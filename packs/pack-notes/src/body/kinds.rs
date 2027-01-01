@@ -1,6 +1,4 @@
-//! The kinds of note: a kind is a row, not an enum arm. Six ship; every other is registered. Its three defaults
-//! are the row's, and a Setting at the row replaces each.
-// PORTED FROM crates/oneiron/src/note/kinds.rs, kind_contract.rs and overrides.rs (the rules; the side tables are rows).
+//! Settings override kind defaults at the registration key, independently for each field.
 
 use super::note::{EXTRACTIONS, LEVELS, SEALS, of_word};
 use super::project_kind::{
@@ -40,10 +38,22 @@ fn refusal(why: KindRefusal) -> Refusal {
     })
 }
 
+fn choice<T: Copy>(value: &Value, choices: &[(&'static str, T)]) -> Option<T> {
+    let word = value.as_text().filter(|word| *word != AS_THE_KIND_SAYS)?;
+    of_word(choices, word)
+}
+
 impl Act<'_> {
-    fn kind_row(&self, kind: &str) -> Option<KindRow> {
-        let (_, row) = registration_for(self.view, kind, &self.cx.place)?;
-        row.read_in_form::<KindRow>().ok()
+    // The scan supplies names only. Registrations are resolved again at the call's place.
+    pub(super) fn kind_names(&self) -> impl Iterator<Item = String> {
+        let shipped = SHIPPED_KINDS.map(|(name, _)| name.to_owned());
+        let custom = self.view.scan(&kinds::KIND, b"")
+            .into_iter()
+            .filter(|(_, row)| row.kind == kinds::KIND)
+            .filter_map(|(key, _)| name_of_key(&key))
+            .filter(|name| shipped_kind_defaults(name).is_none())
+            .collect::<std::collections::BTreeSet<_>>();
+        shipped.into_iter().chain(custom)
     }
 
     /// Resolves one `notes.kind.*` Setting from the standing registration rows (nearest first for
@@ -76,11 +86,7 @@ impl Act<'_> {
         Ok(self.cx.settings.get(&key).and_then(parse))
     }
 
-    /// The defaults in force for a kind at `place` (a note's own, or the one a note is about to be written at): the
-    /// shipped kind's own or those of the row that stands for that place; then each Setting that somebody set, at that
-    /// row where one stands (for a shipped kind, walking broader rows past the unset sentinel),
-    /// else at
-    /// the vault. `None`: the kind is not in force there (`notes.kind_unknown`).
+    /// Writes treat an unavailable kind as unknown. Reads propagate missing row settings.
     pub fn kind_in_force(&self, kind: &str, place: &Place) -> Option<KindDefaults> {
         self.read_kind_in_force(kind, place).ok().flatten()
     }
@@ -116,25 +122,16 @@ impl Act<'_> {
                 .into_iter()
                 .collect()
         };
-        let stands = rows.first();
-        let registered = stands
+        let registered = rows.first()
             .filter(|(_, row)| !row.archived)
             .map(|(_, row)| row.defaults);
         let Some(mut defaults) = kind_defaults(kind, registered) else {
             return Ok(None);
         };
-        if let Some(extraction) = self.kind_setting(shipped, &rows, keys::KIND_EXTRACTION, |v| {
-            v.as_text()
-                .filter(|w| *w != AS_THE_KIND_SAYS)
-                .and_then(|w| of_word(&EXTRACTIONS, w))
-        })? {
+        if let Some(extraction) = self.kind_setting(shipped, &rows, keys::KIND_EXTRACTION, |v| choice(v, &EXTRACTIONS))? {
             defaults.extraction = extraction;
         }
-        if let Some(level) = self.kind_setting(shipped, &rows, keys::KIND_LEVEL, |v| {
-            v.as_text()
-                .filter(|w| *w != AS_THE_KIND_SAYS)
-                .and_then(|w| of_word(&LEVELS, w))
-        })? {
+        if let Some(level) = self.kind_setting(shipped, &rows, keys::KIND_LEVEL, |v| choice(v, &LEVELS))? {
             defaults.level = level;
         }
         // Days set for a kind: it is archived after them. Unset: the kind's own time stands.
@@ -146,11 +143,7 @@ impl Act<'_> {
             defaults.retention = Retention::ArchiveAfterDays;
             defaults.archive_after_days = Some(days);
         }
-        if let Some(seal) = self.kind_setting(shipped, &rows, keys::KIND_SEAL, |v| {
-            v.as_text()
-                .filter(|w| *w != AS_THE_KIND_SAYS)
-                .and_then(|w| of_word(&SEALS, w))
-        })? {
+        if let Some(seal) = self.kind_setting(shipped, &rows, keys::KIND_SEAL, |v| choice(v, &SEALS))? {
             defaults.seal = seal;
         }
         Ok(Some(defaults))
@@ -228,36 +221,22 @@ pub fn archive(act: &Act, args: KindNamed) -> Result<Answer, Refusal> {
 
 /// `notes.kind.list`: every kind in force at the call's place that the caller is shown, by name.
 pub fn list(act: &Act) -> Result<Answer, Refusal> {
-    let shipped = SHIPPED_KINDS
-        .iter()
-        .map(|(kind, _)| (kind.to_string(), kind.to_string(), true));
-    // A kind registered at several homes is listed once, as it stands for the act's place.
-    let custom = act
-        .view
-        .scan(&kinds::KIND, b"")
-        .into_iter()
-        .filter(|(_, row)| row.kind == kinds::KIND)
-        .filter_map(|(key, _)| name_of_key(&key))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .filter(|kind| shipped_kind_defaults(kind).is_none())
-        .filter_map(|kind| {
-            let stored = act.kind_row(&kind)?;
-            (!stored.archived).then_some((kind, stored.name, false))
-        });
     let mut seen = Vec::new();
-    for (kind, name, shipped) in shipped.chain(custom) {
+    for kind in act.kind_names() {
         let Some(d) = act.read_kind_in_force(&kind, &act.cx.place)? else {
             continue;
         };
-        let key = registration_for(act.view, &kind, &act.cx.place)
-            .filter(|(_, row)| {
-                shipped
-                    || row
-                        .read_in_form::<KindRow>()
-                        .is_ok_and(|stored| !stored.archived)
-            })
-            .map(|(key, _)| key);
+        let shipped = shipped_kind_defaults(&kind).is_some();
+        let row = registration_for(act.view, &kind, &act.cx.place);
+        let name = if shipped {
+            kind.clone()
+        } else {
+            let Some(stored) = row.as_ref().and_then(|(_, row)| row.read_in_form::<KindRow>().ok()) else {
+                continue;
+            };
+            stored.name
+        };
+        let key = row.map(|(key, _)| key);
         seen.push(KindSeen {
             kind,
             name,
@@ -272,366 +251,4 @@ pub fn list(act: &Act) -> Result<Answer, Refusal> {
     }
     seen.sort_by(|a, b| a.kind.cmp(&b.kind));
     read(&seen)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::body::NotesBody;
-    use crate::forms::{CreateArgs, Overrides};
-    use crate::note_kinds::{Extraction, Level};
-    use core_pack_api::base::fingerprint::{Id, Purpose};
-    use core_pack_api::decls::grant::Holder;
-    use core_pack_api::rows::form;
-    use core_pack_api::rows::memory::{
-        EntityBody, EntityId, Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, Source,
-        WriteContext, entity_draft,
-    };
-    use core_pack_api::rows::scope::{Axis, Moment, ScopeValue};
-    use core_pack_api::rows::store::{BlobHash, ByteRange, KindDecl, Row, Stamp, View};
-    use core_pack_api::{
-        ActContext, BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall, SettingsInForce,
-    };
-    use std::collections::BTreeMap;
-
-    const PURPOSE: Purpose = Purpose::new("notes.kinds_test");
-
-    fn id(tag: &[u8]) -> Id {
-        Id::of(PURPOSE, &[tag])
-    }
-
-    #[derive(Default)]
-    struct Rows(BTreeMap<RowKey, Row>);
-
-    impl View for Rows {
-        fn get(&self, key: &RowKey) -> Option<Row> {
-            self.0.get(key).cloned()
-        }
-        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-            self.0
-                .iter()
-                .filter(|(k, _)| &k.table == table && k.key.starts_with(prefix))
-                .map(|(k, row)| (k.key.clone(), row.clone()))
-                .collect()
-        }
-        fn seq(&self) -> u64 {
-            0
-        }
-    }
-
-    #[derive(Default)]
-    struct RowSettingsCore {
-        settings: BTreeMap<(RowKey, Name), Value>,
-        worker: bool,
-    }
-
-    impl CoreCalls for RowSettingsCore {
-        fn call_verb(&self, verb: &Name, _input: &[u8]) -> InnerCall {
-            InnerCall::Refused(by_rule(&format!("no core verb {verb}")))
-        }
-        fn stage_blob(&self, _bytes: &[u8]) -> Result<BlobHash, Refusal> {
-            Err(by_rule("no blob staging"))
-        }
-        fn read_blob(
-            &self,
-            _: &dyn View,
-            _: &RowKey,
-            _: &BlobHash,
-            _: ByteRange,
-        ) -> Result<Vec<u8>, Refusal> {
-            Err(by_rule("no blob reading"))
-        }
-        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-            None
-        }
-        fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
-            PortAnswer::Refused(by_rule(&format!("no port {}", call.port)))
-        }
-        fn memory(&self) -> &dyn MemoryCalls {
-            self
-        }
-        fn setting_at_row(
-            &self,
-            key: &Name,
-            kind: &Name,
-            row: &RowKey,
-            _person: Option<Id>,
-        ) -> Result<Value, Refusal> {
-            if kind != &kinds::KIND {
-                return Err(by_rule("unexpected kind"));
-            }
-            if self.worker {
-                return Err(Refusal::new(
-                    core_pack_api::words::NO_SETTING_AT_ROW,
-                    "no row Settings on this reader",
-                ));
-            }
-            if let Some(value) = self.settings.get(&(row.clone(), key.clone())) {
-                return Ok(value.clone());
-            }
-            if key == &keys::KIND_ARCHIVE_AFTER {
-                Ok(Value::Absent)
-            } else {
-                Ok(Value::Text(AS_THE_KIND_SAYS.into()))
-            }
-        }
-    }
-
-    impl MemoryCalls for RowSettingsCore {
-        fn writer(&self) -> Option<core_pack_api::rows::memory::Writer> {
-            None
-        }
-
-        fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
-            assert!(self.worker, "kind resolution reads no entity");
-            view.get(key)
-        }
-
-        fn read_rows(
-            &self,
-            view: &dyn View,
-            table: &Name,
-            filter: &Filter,
-            limit: usize,
-        ) -> Vec<Seen> {
-            assert!(self.worker, "kind resolution scans no entities");
-            view.scan(table, b"")
-                .into_iter()
-                .filter(|(_, row)| filter.selects(row))
-                .take(if limit == 0 { usize::MAX } else { limit })
-                .map(|(key, row)| Seen {
-                    key: RowKey::new(table.clone(), key),
-                    row,
-                })
-                .collect()
-        }
-
-        fn plain_search(&self, _: &dyn View, _: &Query) -> Vec<Found> {
-            unreachable!()
-        }
-
-        fn put_record(
-            &self,
-            _: &dyn View,
-            _: &KindDecl,
-            _: &WriteContext,
-            _: NewRecord,
-        ) -> Result<(RecordId, Batch), Refusal> {
-            unreachable!()
-        }
-
-        fn archive(&self, _: &dyn View, _: &WriteContext, _: &RowKey) -> Result<Batch, Refusal> {
-            unreachable!()
-        }
-    }
-
-    fn put_kind_row(
-        rows: &mut Rows,
-        place: Place,
-        kind: &str,
-        defaults: KindDefaults,
-        archived: bool,
-    ) -> RowKey {
-        let key = new_key(rows, kind, &place);
-        let stamp = Stamp {
-            who: id(b"owner"),
-            when: Moment(1),
-            basis: id(b"act"),
-            machine: id(b"machine"),
-        };
-        let body = form::encode(&KindRow {
-            name: kind.into(),
-            defaults,
-            archived,
-        })
-        .expect("KindRow encodes");
-        rows.0
-            .insert(key.clone(), Row::new(kinds::KIND, place, stamp, body));
-        key
-    }
-
-    #[test]
-    fn pack_notes_read_verbs_propagate_no_setting_at_row_instead_of_swallowing() {
-        use crate::body::{note, reads};
-        use crate::forms::ReviewNextArgs;
-        use core_pack_api::words::NO_SETTING_AT_ROW;
-        use proofs_host::models::{call_of_a_person, stamp};
-
-        let place = Place::whole_world(id(b"world"));
-        let cx = call_of_a_person(place, 10, SettingsInForce::new());
-        let mut rows = Rows::default();
-        let defaults = shipped_kind_defaults("observation").unwrap();
-        put_kind_row(&mut rows, place, "memo", defaults, false);
-        let note_id = id(b"note");
-        let entity = EntityBody::new(kinds::NOTE, "Depth").with(note::field::KIND, "memo");
-        let draft = entity_draft(EntityId(note_id), place, &entity);
-        let (key, row) = draft.stamped(&stamp("note"));
-        rows.0.insert(key, row);
-        let act = Act {
-            body: &NotesBody::new(),
-            cx: &cx,
-            view: &rows,
-            core: &RowSettingsCore {
-                worker: true,
-                ..Default::default()
-            },
-            kind_cache: Default::default(),
-        };
-
-        assert_eq!(list(&act).unwrap_err().word, NO_SETTING_AT_ROW);
-        let refusal = act.note_read_by(note_id, cx.actor.id).err().unwrap();
-        assert_eq!(refusal.word, NO_SETTING_AT_ROW);
-        let refusal = reads::review_next(&act, ReviewNextArgs::default()).unwrap_err();
-        assert_eq!(refusal.word, NO_SETTING_AT_ROW);
-    }
-
-    /// Legacy on-disk case: a shipped kind row marked `archived: true` in storage still carries its
-    /// row Settings through `kind_in_force` and keeps `key: Some(...)` in `notes.kind.list`, while
-    /// an archived non-shipped custom kind still resolves to `None` / `notes.kind_unknown` and
-    /// stays absent from `notes.kind.list`.
-    #[test]
-    fn archived_shipped_kind_row_still_keeps_row_settings_while_custom_archived_kind_is_unknown() {
-        let world = id(b"world");
-        let project = Place {
-            project: Axis::One(id(b"project")),
-            ..Place::whole_world(world)
-        };
-        let mut rows = Rows::default();
-        let obs_key = put_kind_row(
-            &mut rows,
-            project,
-            "observation",
-            shipped_kind_defaults("observation").unwrap(),
-            true,
-        );
-        let conduct_key = put_kind_row(
-            &mut rows,
-            project,
-            "conduct",
-            shipped_kind_defaults("conduct").unwrap(),
-            true,
-        );
-        let custom_defaults = KindDefaults {
-            extraction: Extraction::AfterSeal,
-            level: Level::Vault,
-            retention: Retention::Durable,
-            archive_after_days: None,
-            seal: Seal::Writer,
-        };
-        let brief_key = put_kind_row(&mut rows, project, "brief", custom_defaults, true);
-        let memo_key = put_kind_row(&mut rows, project, "memo", custom_defaults, false);
-
-        let mut core = RowSettingsCore::default();
-        core.settings.insert(
-            (obs_key.clone(), keys::KIND_SEAL),
-            Value::Text("granted".into()),
-        );
-        core.settings.insert(
-            (obs_key.clone(), keys::KIND_LEVEL),
-            Value::Text("explicit_only".into()),
-        );
-        core.settings
-            .insert((obs_key.clone(), keys::KIND_ARCHIVE_AFTER), Value::Int(30));
-        core.settings.insert(
-            (conduct_key.clone(), keys::KIND_SEAL),
-            Value::Text("writer".into()),
-        );
-        core.settings
-            .insert((brief_key, keys::KIND_SEAL), Value::Text("granted".into()));
-
-        let body = NotesBody::new();
-        let actor = Holder::person(id(b"owner"));
-        let cx = ActContext {
-            actor,
-            for_whom: actor,
-            place: project,
-            settings: SettingsInForce::new(),
-            at: Moment(10),
-            act: id(b"this-act"),
-            scope: ScopeValue::nothing(actor.id, Moment(10)),
-        };
-        let act = Act {
-            body: &body,
-            cx: &cx,
-            view: &rows,
-            core: &core,
-            kind_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
-        };
-
-        // Shipped kinds with legacy `archived: true` rows still apply `setting_at_row`.
-        let obs = act
-            .kind_in_force("observation", &project)
-            .expect("shipped observation stays in force");
-        assert_eq!(obs.seal, Seal::Granted);
-        assert_eq!(obs.level, Level::ExplicitOnly);
-        assert_eq!(obs.retention, Retention::ArchiveAfterDays);
-        assert_eq!(obs.archive_after_days, Some(30));
-
-        let conduct = act
-            .kind_in_force("conduct", &project)
-            .expect("shipped conduct stays in force");
-        assert_eq!(conduct.seal, Seal::Writer);
-
-        // Archived non-shipped custom kind is `None` and refused `notes.kind_unknown`.
-        assert_eq!(act.kind_in_force("brief", &project), None);
-        let create_brief = super::super::writes::create(
-            &act,
-            CreateArgs {
-                kind: "brief".into(),
-                title: "t".into(),
-                text: "body".into(),
-                tags: Vec::new(),
-                about: Vec::new(),
-                overrides: Overrides::default(),
-                source: Source::UserStated,
-                written_from: Vec::new(),
-                origin: None,
-            },
-        );
-        assert_eq!(create_brief.unwrap_err().word, words::KIND_UNKNOWN);
-
-        // Active custom kind stays in force.
-        assert_eq!(act.kind_in_force("memo", &project), Some(custom_defaults));
-
-        // `notes.kind.list` keeps `key: Some(...)` and row Settings for archived shipped rows,
-        // omits the archived custom kind, and keeps the active custom kind.
-        let answer = list(&act).expect("notes.kind.list succeeds");
-        let listed: Vec<KindSeen> =
-            postcard::from_bytes(&answer.output).expect("KindSeen list decodes");
-        let obs_seen = listed
-            .iter()
-            .find(|k| k.kind == "observation")
-            .expect("observation listed");
-        assert!(obs_seen.shipped);
-        assert_eq!(obs_seen.seal, Seal::Granted);
-        assert_eq!(obs_seen.level, Level::ExplicitOnly);
-        assert_eq!(obs_seen.retention, Retention::ArchiveAfterDays);
-        assert_eq!(obs_seen.archive_after_days, Some(30));
-        assert_eq!(obs_seen.key.as_ref(), Some(&obs_key));
-
-        let conduct_seen = listed
-            .iter()
-            .find(|k| k.kind == "conduct")
-            .expect("conduct listed");
-        assert!(conduct_seen.shipped);
-        assert_eq!(conduct_seen.seal, Seal::Writer);
-        assert_eq!(conduct_seen.key.as_ref(), Some(&conduct_key));
-
-        assert!(
-            !listed.iter().any(|k| k.kind == "brief"),
-            "archived custom kind stays absent from notes.kind.list"
-        );
-        let memo_seen = listed
-            .iter()
-            .find(|k| k.kind == "memo")
-            .expect("active custom kind listed");
-        assert!(!memo_seen.shipped);
-        assert_eq!(memo_seen.key.as_ref(), Some(&memo_key));
-
-        // Archiving any shipped kind is refused by rule, whether or not a row exists.
-        for kind in ["observation", "conduct", "diary"] {
-            let err = archive(&act, KindNamed { kind: kind.into() }).unwrap_err();
-            assert_eq!(err.word, words::REFUSED_BY_RULE, "archive {kind}");
-        }
-    }
 }

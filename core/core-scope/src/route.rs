@@ -1,12 +1,5 @@
-//! The route out (step 2, seam 4, mend 4): a way a call leaves the vault's machines (to a model on
-//! this machine, to our host, to a provider; DEC-0005's word). A route is not a reader: it has no
-//! say over what it may see. The only question is whether a row may travel on it.
-//!
-//! Each world has the owner's choice of which routes its rows may take; that choice is stored
-//! elsewhere (the risky Setting `scope.model_routes`, ARCH-0086 section 2)
-//! and the Gate makes a [`Route`] value from it. Scope compares; the Gate checks before every call
-//! that leaves through a port or the broker, and again before each fallback. A row that may not
-//! travel goes as empty text or the call is not made: the Gate decides which, from [`Route::sort`].
+//! The owner selects a route through the risky Setting `scope.model_routes`.
+//! Each source must fit at least one of the route's place and band bounds.
 // CHOICE[C27]: Scope compares a row's place and band with the route; the Gate checks before every outgoing call and before each fallback.
 
 use crate::audience::Shown;
@@ -98,16 +91,16 @@ impl Route {
         groups
             .iter()
             .map(|group| {
-                if self.sort(group).withheld.is_empty() {
-                    Ok(())
-                } else if group.iter().any(|r| {
-                    self.check(&r.place, r.level)
-                        .is_err_and(|refusal| refusal.word == words::ROUTE_OUTSIDE)
-                }) {
-                    Err(words::ROUTE_OUTSIDE)
-                } else {
-                    Err(words::ROUTE_LEVEL)
+                let mut verdict = Ok(());
+                for row in *group {
+                    if let Err(reason) = self.check(&row.place, row.level) {
+                        if reason.word == words::ROUTE_OUTSIDE {
+                            return Err(words::ROUTE_OUTSIDE);
+                        }
+                        verdict = Err(words::ROUTE_LEVEL);
+                    }
                 }
+                verdict
             })
             .collect()
     }
@@ -121,74 +114,37 @@ impl Route {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_values::{band, place, shown};
+    use crate::test_values::{assert_partition, band, place, shown};
 
-    use core_base::fingerprint::Purpose;
     use proptest::collection::vec;
     use proptest::prelude::*;
-
-    const P: Purpose = Purpose::new("test.scope.route");
-    fn id(s: &str) -> Id {
-        Id::of(P, &[s.as_bytes()])
-    }
-
-    fn carry() -> impl Strategy<Value = Carry> {
-        (place(), band()).prop_map(|(bound, floor)| Carry { bound, floor })
-    }
 
     proptest! {
         #[test]
         fn sort_groups_matches_check_precedence_and_preserves_order_and_duplicates(
-            carries in vec(carry(), 0..4),
+            carries in vec((place(), band()), 0..4),
             groups in vec(vec(shown(), 1..5), 0..6),
         ) {
             let route = Route {
                 name: Name::new("route.prop"),
-                carries,
+                carries: carries.into_iter().map(|(bound, floor)| Carry { bound, floor }).collect(),
             };
-            let slices: Vec<&[Shown]> = groups.iter().map(Vec::as_slice).collect();
-            let verdicts = route.sort_groups(&slices);
-            prop_assert_eq!(verdicts.len(), groups.len());
-
-            for (group, verdict) in groups.iter().zip(verdicts.iter()) {
-                let mut saw_outside = false;
-                let mut saw_level = false;
-                for row in group {
-                    match route.check(&row.place, row.level) {
-                        Ok(()) => {}
-                        Err(refusal) if refusal.word == words::ROUTE_OUTSIDE => {
-                            saw_outside = true;
-                        }
-                        Err(refusal) if refusal.word == words::ROUTE_LEVEL => {
-                            saw_level = true;
-                        }
-                        Err(other) => prop_assert!(false, "unexpected word: {}", other.word),
-                    }
-                }
-                let expected = if saw_outside {
-                    Err(words::ROUTE_OUTSIDE)
-                } else if saw_level {
-                    Err(words::ROUTE_LEVEL)
-                } else {
-                    Ok(())
-                };
-                prop_assert_eq!(verdict, &expected);
-                prop_assert_eq!(verdict.is_ok(), route.sort(group).withheld.is_empty());
-                prop_assert_eq!(verdict.is_ok(), route.check_all(group).is_ok());
-
-                let mut reversed = group.clone();
-                reversed.reverse();
-                prop_assert_eq!(route.sort_groups(&[reversed.as_slice()]), vec![expected]);
-            }
-
+            let mut slices: Vec<_> = groups.iter().map(Vec::as_slice).collect();
             if let Some(first) = slices.first().copied() {
-                let mut doubled = slices.clone();
-                doubled.push(first);
-                let mut expected_doubled = verdicts.clone();
-                expected_doubled.push(verdicts[0].clone());
-                prop_assert_eq!(route.sort_groups(&doubled), expected_doubled);
-            } else {
-                prop_assert!(verdicts.is_empty());
+                slices.push(first);
+            }
+            let verdicts = route.sort_groups(&slices);
+            prop_assert_eq!(verdicts.len(), slices.len());
+            for (group, verdict) in slices.into_iter().zip(verdicts) {
+                let failures = assert_partition(&route, group)?;
+                let expected = if failures.contains(&words::ROUTE_OUTSIDE) {
+                    Err(words::ROUTE_OUTSIDE)
+                } else {
+                    failures.into_iter().next().map_or(Ok(()), Err)
+                };
+                prop_assert_eq!(&verdict, &expected);
+                let reversed: Vec<_> = group.iter().rev().copied().collect();
+                prop_assert_eq!(route.sort_groups(&[&reversed]), vec![expected]);
             }
         }
     }

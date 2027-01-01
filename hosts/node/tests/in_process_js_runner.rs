@@ -36,27 +36,32 @@ fn childrens_faults() -> [String; 2] {
     [fields.nth(8).unwrap(), fields.nth(1).unwrap()]
 }
 
-/// JavaScript is given its input as text and ends with what it finished last, or with what it printed; it reaches no file,
-/// no login and no clock or chance of the machine's, and shares nothing with the next step. A step that runs or takes too
-/// much ends, and the next one runs.
 #[test]
 fn both_fences_and_javascript_steps_without_children() {
     let mut runner = fenced_runner().unwrap();
     let runner = &mut *runner;
-    let trapped = |word| RunnerStep::Trapped { word };
-    let output = b"python\n".to_vec();
-    assert_eq!(
-        start(runner, FENCE_IN_PROGRAM, "print('python')", b""),
-        RunnerStep::Done { output }
+    let (python, text) =
+        runner::with_trap_text(|| start(runner, FENCE_IN_PROGRAM, "print('python')", b""));
+    assert!(
+        text.is_none(),
+        "the valid Python program cannot raise a guest exception"
     );
-    assert_eq!(
-        start(runner, FENCE_IN_PROGRAM, "const a = 1;", b""),
-        trapped(GUEST_TRAPPED)
-    );
-    assert_eq!(
-        start(runner, Name::new("sandbox.fence.unknown"), "", b""),
-        trapped(FENCE_NOT_PROVED)
-    );
+    match python {
+        RunnerStep::Done { output } => assert_eq!(output, b"python\n"),
+        // macOS can terminate the sealed copy of /usr/bin/python3 before it starts.
+        #[cfg(target_os = "macos")]
+        RunnerStep::Trapped { word } => assert_eq!(word, GUEST_TRAPPED),
+        other => panic!("unexpected Python result: {other:?}"),
+    }
+    for (fence, code, word) in [
+        (FENCE_IN_PROGRAM, "const a = 1;", GUEST_TRAPPED),
+        (Name::new("sandbox.fence.unknown"), "", FENCE_NOT_PROVED),
+    ] {
+        assert_eq!(
+            start(runner, fence, code, b""),
+            RunnerStep::Trapped { word }
+        );
+    }
 
     // Python runs in a child; JavaScript starts none.
     #[cfg(target_os = "linux")]
@@ -89,7 +94,9 @@ fn both_fences_and_javascript_steps_without_children() {
     for code in ["def f(x):\n    return x", "input = 'changed'"] {
         assert_eq!(
             start(runner, FENCE_JS_IN_PROGRAM, code, b""),
-            trapped(GUEST_TRAPPED)
+            RunnerStep::Trapped {
+                word: GUEST_TRAPPED
+            }
         );
     }
 
@@ -119,16 +126,22 @@ fn both_fences_and_javascript_steps_without_children() {
     assert_eq!(childrens_faults(), before);
 }
 
-/// The deadline of a run inside another is never later than the outer one's, and ends with it.
 #[test]
 fn a_nested_budget_cannot_extend_the_parent_or_change_a_later_host_call() {
+    let mut host = fenced_runner().unwrap();
     let ordinary = Duration::from_secs(600);
     runner::with_run_deadline(500, || {
         let end = runner::run_deadline();
         runner::with_run_deadline(60_000, || assert_eq!(runner::run_deadline(), end));
-        runner::with_run_deadline(0, || assert!(runner::run_expired()));
+        runner::with_run_deadline(0, || {
+            assert!(runner::run_expired());
+            assert_eq!(runner::limit_wait(ordinary), Duration::ZERO);
+            let step = start(&mut *host, FENCE_JS_IN_PROGRAM, "finish('late')", b"");
+            assert!(matches!(step, RunnerStep::OutOfBudget { .. }), "{step:?}");
+        });
         assert_eq!(runner::run_deadline(), end);
     });
+    assert_eq!(js(&mut *host, "finish('ok')", b""), "ok");
     assert_eq!(
         (runner::run_deadline(), runner::limit_wait(ordinary)),
         (None, ordinary)

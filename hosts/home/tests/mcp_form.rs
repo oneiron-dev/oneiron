@@ -17,17 +17,15 @@ fn capable(home: &Home, seat: &Seat) -> Mcp {
     mcp
 }
 
-/// A task's creation without these fields, as a named call.
 fn call(name: &str, without: &[&str]) -> Value {
     let mut args = task("Kept line");
     args["brief"]["objective"] = json!("PRIVATE");
-    without
-        .iter()
-        .for_each(|field| drop(args.as_object_mut().unwrap().remove(*field)));
+    for field in without {
+        assert!(args.as_object_mut().unwrap().remove(*field).is_some());
+    }
     json!({"name": "tasks_create", "arguments": {"args": args, "call": name}})
 }
 
-/// The form a call is answered with: the call with the state it goes on from, and the fields asked for.
 fn form(mcp: &mut Mcp, call: &Value) -> (Value, Value) {
     let asked = mcp.result("tools/call", call.clone());
     assert_eq!(asked["resultType"], "input_required", "{asked}");
@@ -45,7 +43,6 @@ fn form(mcp: &mut Mcp, call: &Value) -> (Value, Value) {
     )
 }
 
-/// The same with the form answered.
 fn answered(go_on: &Value, action: &str, content: Value) -> Value {
     let mut call = go_on.clone();
     for answer in call["inputResponses"].as_object_mut().unwrap().values_mut() {
@@ -69,12 +66,12 @@ fn end(mcp: &mut Mcp, call: Value) -> String {
 
 fn lines(home: &Home) -> Vec<Value> {
     let all = json!({"asked": null, "origin": null, "role": null, "live_only": false, "count": 50});
-    let tasks = home.owner("tasks.list", all)["tasks"].take();
-    tasks
+    let result = home.owner("tasks.list", all);
+    result["tasks"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|task| task[1]["line"].clone())
+        .map(|row| row[1]["line"].clone())
         .collect()
 }
 

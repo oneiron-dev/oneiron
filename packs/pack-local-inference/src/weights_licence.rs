@@ -102,17 +102,20 @@ pub fn card_licence(card: &[u8]) -> Option<String> {
         return None;
     }
     let text = std::str::from_utf8(card).ok()?;
-    let mut lines = text.lines();
+    let mut lines = text.lines().peekable();
     if lines.next()?.trim_end() != "---" {
         return None;
     }
-    let front: Vec<&str> = lines.by_ref().take_while(|line| line.trim_end() != "---").collect();
-    let closed = text.lines().nth(1 + front.len()).is_some_and(|line| line.trim_end() == "---");
-    let (at, None) = ({ let mut keys = (0..front.len()).filter(|&at| may_be_the_license_key(front[at])); (keys.next()?, keys.next()) }) else { return None };
-    let value = front[at].strip_prefix("license:")?.trim();
-    let continued = front[at + 1..].iter().find(|line| !line.trim().is_empty()).is_some_and(|line| line.starts_with([' ', '\t']));
-    let document_ended = front[..at].iter().any(|line| line.trim_end() == "..." || line.starts_with('%'));
-    if !closed || continued || document_ended || leaves_a_value_open(&front[..at]) {
+
+    // The first possible key must be literal, and the next boundary must close the card.
+    let boundary = |line: &&str| line.trim_end() == "---" || may_be_the_license_key(line);
+    let before = std::iter::from_fn(|| lines.next_if(|line| !boundary(line)));
+    if ambiguous_prefix(before) {
+        return None;
+    }
+    let value = lines.next()?.strip_prefix("license:")?.trim();
+    let mut after = lines.filter(|line| !line.trim().is_empty()).peekable();
+    if after.peek()?.starts_with([' ', '\t']) || after.find(boundary)?.trim_end() != "---" {
         return None;
     }
     let id = one_quote_pair(value).unwrap_or(value).trim();
@@ -136,12 +139,14 @@ fn may_be_the_license_key(line: &str) -> bool {
     one_quote_pair(key).map_or(key == "license", |inner| inner == "license" || (key.starts_with('"') && inner.contains('\\')))
 }
 
-/// Whether these front lines leave a quoted or flow (`[`, `{`) value open at their end, so that a YAML reader may read
-/// the next line as part of that value. A quote or bracket opens a value only where one starts: after the indentation,
-/// `: ` or `- `, and inside a flow value after `[`, `{` or `,`; a `#` there or after a space starts a comment.
-fn leaves_a_value_open(lines: &[&str]) -> bool {
+/// A document marker or an open quoted or flow value before `license:` makes its meaning ambiguous.
+/// Quotes and brackets only open values at their start. A comment starts there or after whitespace.
+fn ambiguous_prefix<'a>(lines: impl Iterator<Item = &'a str>) -> bool {
     let (mut quote, mut depth) = (None, 0usize);
     for line in lines {
+        if line.trim_end() == "..." || line.starts_with('%') {
+            return true;
+        }
         let (mut chars, mut start, mut previous) = (line.chars().peekable(), quote.is_none(), ' ');
         while let Some(c) = chars.next() {
             match (quote, c) {
@@ -174,7 +179,7 @@ pub fn licence_line(model: &str, card_id: Option<&str>, licence: &Licence) -> St
         LicenceClass::NonCommercial => "its terms allow no use for money",
         LicenceClass::Unknown => "this build does not know its terms; read them in the pinned file",
     };
-    let named = card_id.map_or_else(|| "none named on the card".to_string(), |id| id.trim().to_string());
+    let named = card_id.map_or("none named on the card", str::trim);
     format!("{model}: licence {named} ({}), file {}: {reason}", class.as_str(), licence.file)
 }
 
@@ -246,34 +251,15 @@ mod tests {
         for none in [&b"# no front matter\nlicense: mit\n"[..], b"---\ntags: []\n---\nlicense: mit\n", b"---\n  license: mit\n---\n", b"---\nlicense:\n- mit\n---\n", b"---\nlicense: [mit]\n---\n", b"---\nlicense: \n---\n", b"\xff---\n"] {
             assert_eq!(card_licence(none), None, "{}", String::from_utf8_lossy(none));
         }
-        let long = [b"---\nlicense: mit\n---\n".to_vec(), vec![b' '; CARD_BYTES_AT_MOST]].concat();
+        let mut long = b"---\nlicense: mit\n".to_vec();
+        assert_eq!(card_licence(&long), None, "missing end marker");
+        long.resize(CARD_BYTES_AT_MOST - 4, b'\n');
+        long.extend(b"---\n");
+        assert_eq!(card_licence(&long).as_deref(), Some("mit"));
+        long.push(b' ');
         assert_eq!(card_licence(&long), None);
     }
 
-    /// A quote is taken off only as ONE matched pair of the same quote. An unmatched quote, or a quote left inside
-    /// after one pair, stays in the id: it is no table id, so the line is asked (a YAML read of it is no table id).
-    #[test]
-    fn a_quote_is_taken_off_only_as_one_matched_pair_of_the_same_quote() {
-        for (card, id) in [
-            (&b"---\nlicense: apache-2.0\"\n---\n"[..], "apache-2.0\""),
-            (b"---\nlicense: '\"apache-2.0\"'\n---\n", "\"apache-2.0\""),
-            (b"---\nlicense: \"apache-2.0'\n---\n", "\"apache-2.0'"),
-            (b"---\nlicense: 'apache-2.0\n---\n", "'apache-2.0"),
-            (b"---\nlicense: \"\n---\n", "\""),
-        ] {
-            assert_eq!(card_licence(card).as_deref(), Some(id));
-            assert!(matches!(admit_want("m", Some(id), &licence("apache-2.0"), false, false), LicenceAnswer::ShowFirst { .. }), "{id}");
-        }
-        for card in [&b"---\nlicense: apache-2.0\n---\n"[..], b"---\nlicense: 'apache-2.0'\n---\n", b"---\nlicense: \"apache-2.0\"\n---\n"] {
-            assert_eq!(card_licence(card).as_deref(), Some("apache-2.0"));
-        }
-        assert_eq!(card_licence(b"---\nlicense: \"\"\n---\n"), None, "an empty pair names none");
-    }
-
-    /// The same fault in other forms: the line read must not take an id that a YAML reader reads otherwise. A second
-    /// key a YAML reader reads as `license` (spaced, quoted, escaped, explicit, aliased), a value continued on the next
-    /// line, a `license:` line inside a value an earlier line left open, or one after a document end (`...`) or a
-    /// directive (`%`): the id is unclear, so the line is asked.
     #[test]
     fn a_licence_line_that_a_yaml_reader_reads_otherwise_names_none() {
         for card in [
@@ -320,16 +306,10 @@ mod tests {
         #[test]
         fn only_one_matched_pair_of_quotes_is_taken_off(index in 0..LICENCE_CLASSES.len(), open in "['\"]{0,2}", close in "['\"]{0,2}") {
             let (id, class) = LICENCE_CLASSES[index];
+            prop_assert_eq!(classify(&id.to_ascii_uppercase()), class);
             let read = card_licence(format!("---\nlicense: {open}{id}{close}\n---\n").as_bytes());
             let bare_or_one_pair = (open.is_empty() && close.is_empty()) || (open.len() == 1 && open == close);
             prop_assert_eq!(classify(read.as_deref().unwrap_or("")), if bare_or_one_pair { class } else { LicenceClass::Unknown });
-        }
-
-        /// Case never changes the class (the old `eq_ignore_ascii_case`).
-        #[test]
-        fn case_never_changes_the_class(index in 0..LICENCE_CLASSES.len()) {
-            let (id, class) = LICENCE_CLASSES[index];
-            prop_assert_eq!(classify(&id.to_ascii_uppercase()), class);
         }
     }
 }

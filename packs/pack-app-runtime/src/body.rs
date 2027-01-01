@@ -63,7 +63,6 @@ pub(crate) struct Act<'a> {
     pub pending: BTreeMap<RowKey, (Draft, Vec<RowKey>)>,
     pub batch: Batch,
     pub remaining: u64,
-    used: u64,
     status: QueryStatus,
 }
 
@@ -81,17 +80,13 @@ impl Act<'_> {
     }
 
     pub fn charge(&mut self, cost: u64) -> Work<()> {
-        if cost > self.remaining {
-            return Err(Stop::OverFuel);
-        }
-        self.remaining -= cost;
-        self.used += cost;
+        self.remaining = self.remaining.checked_sub(cost).ok_or(Stop::OverFuel)?;
         Ok(())
     }
 
     pub fn pause(&mut self, resume_cursor: Vec<u8>) {
         self.status = QueryStatus::PausedOverFuel {
-            fuel_used: self.used,
+            fuel_used: setting(self.cx, keys::FUEL) - self.remaining,
             resume_cursor,
         };
     }
@@ -190,7 +185,6 @@ impl CompiledBody for AppBody {
                 pending: BTreeMap::new(),
                 batch: Batch::new(),
                 remaining: setting(cx, keys::FUEL),
-                used: 0,
                 status: QueryStatus::Complete,
             })
         };

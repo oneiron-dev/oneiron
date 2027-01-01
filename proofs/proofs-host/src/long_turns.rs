@@ -1,8 +1,6 @@
-//! Ten thousand long turns of a working conversation, some 2,100 characters each, and forty questions about them: the
-//! fill and the asks that the home's bars at ten thousand turns are measured on. [`Home::put_long_turns`] puts turns in
-//! a vault the program serves, as the Owner's `memory.put_record` in the home's world, a hundred to a line of the door.
-//! `hosts/home/tests/word_search_10k_latency.rs`, which puts them in a vault of its own process, keeps the same words
-//! in a copy of its own.
+//! The Home latency tests share 10,000 turns of about 2,100 characters and 40 questions.
+//! [`Home::put_long_turns`] sends them through the Owner's `memory.put_record` in batches of 100.
+//! In-process tests use [`turn`] and [`questions`] directly.
 //!
 //! ```text
 //! let mut home = Home::with(&["recall"]);

@@ -2,7 +2,7 @@
 //! reader. Ported from the linking half of `T/save.rs` (the `Coref` of each mention, the arms that take an
 //! antecedent's link, and `Linker::link` with its rungs).
 
-use super::{ROWS_CEILING, ResolveBody, SEARCH_CEILING, done, link_of, shows, writer};
+use super::{ROWS_CEILING, ResolveBody, SEARCH_CEILING, done, link_at, shows, writer};
 use crate::forms::{
     Binding, HearOutput, Link, LinkState, MentionAt, Provisional, Rung, provisional_id,
     provisional_key,
@@ -53,7 +53,7 @@ pub(super) struct Mint<'a> {
 /// until exhausted, so ambiguity is never truncated into uniqueness across a batch boundary.
 pub(super) struct ByName {
     page_size: usize,
-    kinds: RefCell<BTreeMap<(String, bool), BTreeMap<String, Vec<EntityId>>>>,
+    kinds: RefCell<BTreeMap<(Name, bool), BTreeMap<String, Vec<EntityId>>>>,
 }
 
 impl Default for ByName {
@@ -79,11 +79,10 @@ impl ByName {
         name: &str,
     ) -> Vec<EntityId> {
         let mut kinds = self.kinds.borrow_mut();
-        let cache_key = (kind.as_str().to_string(), include_aliases);
-        let names = kinds.entry(cache_key).or_insert_with(|| {
+        let names = kinds.entry((kind.clone(), include_aliases)).or_insert_with(|| {
             let mut names: BTreeMap<String, Vec<EntityId>> = BTreeMap::new();
             let filter = Filter {
-                kinds: vec![kind.clone()],
+                kinds: vec![kind],
                 ..Filter::default()
             };
             let mut after: Option<Vec<u8>> = None;
@@ -101,22 +100,10 @@ impl ByName {
                 };
                 let full = page.len() == self.page_size;
                 for seen in page {
-                    let body = seen.row.read::<EntityBody>();
-                    let id = seen.key.key.get(..33).and_then(Id::from_stored);
-                    if let (Some(body), Some(id)) = (body, id) {
-                        if include_aliases {
-                            for own in rungs::names_of(&body) {
-                                names
-                                    .entry(rungs::normal_form(own))
-                                    .or_default()
-                                    .push(EntityId(id));
-                            }
-                        } else {
-                            names
-                                .entry(rungs::normal_form(&body.label))
-                                .or_default()
-                                .push(EntityId(id));
-                        }
+                    let Some(body) = seen.row.read::<EntityBody>() else { continue };
+                    let Some(id) = seen.key.key.get(..33).and_then(Id::from_stored) else { continue };
+                    for own in rungs::matched_names(&body, include_aliases) {
+                        names.entry(rungs::normal_form(own)).or_default().push(EntityId(id));
                     }
                 }
                 if !full {
@@ -146,12 +133,11 @@ impl ResolveBody {
             if !matches!(change.how, HeardHow::Written | HeardHow::Changed) {
                 continue;
             }
-            // The observation's row, read in this act: its place is where the links are written.
             let Some(observed) = view.get(&change.key) else { continue };
             // Read through `tag.read` with the key told, at the observation's place; its answer names the turn.
-            let Some((turn, observation, labels)) = tag_read(core, &change.key, observed.place)? else { continue };
+            let Some(read) = tag_read(core, &change.key, observed.place)? else { continue };
             out.observations += 1;
-            let mentions = mentions_of(&turn, &observation);
+            let mentions = mentions_of(&read);
             // Existing stored links as this act is shown them. Any already-settled link is given to
             // `decide_turn` with its visible served binding, so dependent mentions inherit the
             // settled answer instead of triggering a fresh lookup on its antecedent, and a name
@@ -193,9 +179,7 @@ impl ResolveBody {
                 view,
                 core,
                 observed.place,
-                &turn,
-                &observation,
-                &labels,
+                &read,
                 &settled,
                 &by_name,
                 Some(mint),
@@ -256,9 +240,7 @@ impl ResolveBody {
         view: &dyn View,
         core: &dyn CoreCalls,
         place: Place,
-        turn: &RowKey,
-        observation: &Observation,
-        labels: &BTreeMap<String, String>,
+        (turn, observation, labels): &TagRead,
         stored: &[Option<Stored>],
         by_name: &ByName,
         mut mint: Option<Mint<'_>>,
@@ -268,10 +250,8 @@ impl ResolveBody {
             .context_links
             .iter()
             .map(|context| {
-                // An earlier turn's link, as this act's view gives it: none when that turn is not shown.
                 let link = earlier(turn, context)
-                    .and_then(|earlier| link_of(view, &earlier))
-                    .filter(|(row, _)| row.place.is_inside(&place))
+                    .and_then(|earlier| link_at(view, &place, &earlier))
                     .map(|(_, link)| as_shown(view, core, link));
                 (context.mention, link)
             })
@@ -523,8 +503,7 @@ pub(super) fn antecedent_of(
     }
 }
 
-/// The mentions of an observation, as places in the turn.
-pub(super) fn mentions_of(turn: &RowKey, observation: &Observation) -> Vec<MentionAt> {
+pub(super) fn mentions_of((turn, observation, _): &TagRead) -> Vec<MentionAt> {
     observation.mentions.iter().map(|m| MentionAt { turn: turn.clone(), message: m.message, start: m.start, end: m.end }).collect()
 }
 
@@ -743,81 +722,4 @@ fn turn_people(
     let hex = body.fields.get("author")?;
     let bytes = core_pack_api::base::hex::decode_any_case::<33>(hex)?;
     Some(TurnPeople { author: visible(Id::from_stored(&bytes)?), addressee: None })
-}
-
-#[test]
-fn message_texts_reads_keeper_conversation_message_body_and_preserves_entity_fixture() {
-    use crate::forms::{ReadArgs, ReadOutput};
-    use crate::{tag_stand_in as tag, verbs};
-    use core_pack_api::rows::conversation::{
-        ConversationId, MessageBody, MessageId, TABLE_MESSAGE, TurnId, message_key, turn_key,
-    };
-    use proofs_host::models::{Rows, id, stamp};
-    use proofs_host::{Build, Steered, Steps, Vault};
-
-    let home = Place::whole_world(id("home"));
-    let steps = Steps::default();
-    let build = Build::default()
-        .with_pack(tag::declaration(), tag::body())
-        .with_pack(
-            crate::declaration(),
-            Steered::new(crate::body(), steps.clone()),
-        );
-    let mut vault = Vault::open(build);
-    vault.install(&tag::declaration());
-    vault.install(&crate::declaration());
-    let legacy = "the entity document";
-    let (_, document): (Id, Id) = vault.owner(tag::PUT_TURN, &tag::Text(legacy.into()), home);
-    let person = "Zoë Li";
-    let who: Id = vault.owner(tag::PUT_PERSON, &tag::Text(person.into()), home);
-
-    // Give the conversation the document's id: even a hidden message must not read that document.
-    let conversation = ConversationId(document);
-    let turn = TurnId::of(&[b"turn"]);
-    let message = message_key(conversation, turn, MessageId::of(&[b"message"]));
-    let text = "  Café: Zoë Li!\n";
-    let body = MessageBody {
-        conversation,
-        turn,
-        order: 0,
-        text: text.into(),
-        level: core_pack_api::rows::scope::level::PRIVATE,
-        kept: Vec::new(),
-    };
-    let draft = Draft::in_form(message.clone(), TABLE_MESSAGE, home, &body).unwrap();
-    let unreadable = message_key(conversation, turn, MessageId::of(&[b"unreadable"]));
-    let bad = Draft::new(unreadable.clone(), TABLE_MESSAGE, home, Vec::new());
-    let shown = Rows([bad.stamped(&stamp("bad")), draft.stamped(&stamp("message"))].into());
-
-    steps.next(verbs::READ, move |call| {
-        let texts = message_texts(&shown, call.core, &[unreadable, message.clone()]);
-        assert_eq!(texts, [None, Some(text.to_owned())]);
-        let start = text.find(person).unwrap() as u32;
-        let name = mention_text(&texts, 1, start, start + person.len() as u32).unwrap();
-        assert_eq!(name, person);
-        let (binding, rung, _) = crate::body().decide_name(
-            call.view,
-            call.core,
-            home,
-            &turn_key(conversation, turn),
-            Named {
-                name,
-                kind: tag::PERSON.as_str(),
-                label: "person",
-            },
-            None,
-            &ByName::default(),
-            None,
-        );
-        assert_eq!(
-            (binding, rung),
-            (Binding::Known(EntityId(who)), Rung::ExactKey)
-        );
-
-        let keys = [message, RowKey::by_id(TABLE_ENTITY, document)];
-        let narrowed = message_texts(call.view, call.core, &keys);
-        assert_eq!(narrowed, [None, Some(legacy.to_owned())]);
-        call.answer()
-    });
-    let _: ReadOutput = vault.owner(verbs::READ, &ReadArgs::Turns(vec![]), home);
 }

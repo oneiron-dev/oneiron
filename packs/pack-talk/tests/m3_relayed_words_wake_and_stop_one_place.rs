@@ -1,8 +1,10 @@
-//! The Owner's words and his stop, carried by a relay (`talk.relay.say`, `notes.relay_stop`): they are the relay's own
-//! acts, marked with who carried them for whom, and reach the one place of the binding.
+//! Carried words and a relay's stop apply only at the binding's place.
 
 mod laboratory;
+#[path = "laboratory/relay.rs"]
+mod relay;
 
+use crate::relay::{denied, relay_seats};
 use laboratory::*;
 use pack_notes::forms::{RelayBriefView, RelayStopArgs, RelayStopped};
 use pack_notes::verbs::{ARCHIVE, BRIEF_VIEW, RELAY_STOP};
@@ -15,8 +17,7 @@ const ROUTE: &str = "phone";
 
 #[test]
 fn relayed_words_wake_and_stop_one_place() {
-    let mut lab = Lab::open();
-    let (lead, relay) = (lab.lead("lead"), lab.agent("relay", &[]));
+    let (mut lab, lead, relay) = relay_seats();
     let carrier = lab.carrier("carrier");
     let (key, by, lead_id) = (Some(relay.key), Some(carrier.key), lead.person.0);
     let grant = lab.delegate(relay, &[powers::RELAY_SAY, RELAY_STOP]);

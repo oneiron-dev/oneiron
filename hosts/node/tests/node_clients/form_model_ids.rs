@@ -33,7 +33,6 @@ enum Choice {
     Named { id: ClaimId, word: String },
 }
 
-/// Ids and places in every kind of slot, beside words and bytes that only look like one.
 #[derive(Serialize, Deserialize)]
 struct Nest {
     maybe: Option<Id>,
@@ -47,7 +46,6 @@ struct Nest {
     sits: Location,
 }
 
-/// A row as an answer shows it.
 #[derive(Serialize, Deserialize)]
 struct Seen {
     kind: Name,
@@ -87,14 +85,12 @@ fn walk(forms: &mut Forms) {
     forms.form::<End>(END);
 }
 
-/// The `n`th id: `m1` to `m9` name the first nine, and nothing names the others.
 fn id(n: u8) -> Id {
     let mut bytes = [n; 33];
     bytes[0] = 1;
     Id::from_stored(&bytes).unwrap()
 }
 
-/// The `n`th place: `sp1` to `sp9` name the first nine.
 fn place(n: u8) -> Place {
     let project = Axis::One(id(n));
     Place {
@@ -108,7 +104,6 @@ fn number(text: &str, head: &str) -> Option<u8> {
     (1..=9).contains(&n).then_some(n)
 }
 
-/// Forms whose models are shown ids by their numbers and, with `places`, places too.
 fn forms(places: bool) -> Forms {
     let core = core_gate::tables::core_decl().unwrap();
     let mut decl = Declaration::new(Name::new("fixids"), Version::new(1, 0, 0));
@@ -137,7 +132,6 @@ fn bytes_of(typed: &impl Serialize) -> Vec<u8> {
     postcard::to_allocvec(typed).unwrap()
 }
 
-/// The bytes the forms make of `call`, by each of the two ways a call comes in, or why they refuse it.
 fn taken(forms: &Forms, verb: &Name, call: &Value) -> Result<Vec<u8>, String> {
     let typed = forms.args(verb, &call.to_string(), None).unwrap();
     assert_eq!(typed, forms.rpc_request_bytes(verb, call.clone()).unwrap());
@@ -162,8 +156,6 @@ fn nest() -> Nest {
     }
 }
 
-/// The answer for a model shows a reference in each slot of an id and in no other; taken back it is the same call. An id
-/// may stand as its hex or its 33 numbers beside references, and before places have references they show those of their ids.
 #[test]
 fn an_id_written_as_its_33_numbers_is_taken_beside_a_reference() {
     let (typed, forms) = (bytes_of(&nest()), forms(true));
@@ -187,15 +179,27 @@ fn an_id_written_as_its_33_numbers_is_taken_beside_a_reference() {
     short["clear"] = json!(hex(5));
     assert_eq!(taken(&forms, &NEST, &short).as_ref(), Ok(&typed));
 
-    let forms = self::forms(false);
-    let short = forms.model_output(&NEST, &typed).unwrap();
-    let near =
-        json!({"world": "m1", "facet": "Whole", "relationship": "Whole", "project": {"One": "m2"}});
+    let ids_only = self::forms(false);
+    let short = ids_only.model_output(&NEST, &typed).unwrap();
+    let near = json!({"world":"m1","facet":"Whole","relationship":"Whole","project":{"One":"m2"}});
     assert_eq!(short["at"], near);
-    assert_eq!(taken(&forms, &NEST, &short), Ok(typed));
+    assert_eq!(taken(&ids_only, &NEST, &short), Ok(typed));
+
+    // Exhaust the fixture's byte domain, including every named and unnamed reference.
+    for n in 0..=u8::MAX {
+        let mut args = nest();
+        args.maybe = Some(id(n));
+        args.at = place(n);
+        args.bytes = id(n).to_stored().to_vec();
+        for door in [&forms, &ids_only] {
+            let bytes = bytes_of(&args);
+            let shown = door.model_output(&NEST, &bytes).unwrap();
+            assert_eq!(shown["bytes"], json!(args.bytes));
+            assert_eq!(taken(door, &NEST, &shown), Ok(bytes));
+        }
+    }
 }
 
-/// A reference nobody knows, and one of another machine, are named at their field; so are two spellings of one key.
 #[test]
 fn an_unknown_and_a_foreign_reference_are_named_at_their_field() {
     let forms = forms(true);
@@ -225,7 +229,6 @@ fn an_unknown_and_a_foreign_reference_are_named_at_their_field() {
     assert!(why.starts_with("the field by_id: "), "{why}");
 }
 
-/// No entry of a map is lost where a host would show two ids by one reference.
 #[test]
 fn no_entry_of_a_map_is_lost_to_two_spellings_of_one_id() {
     let one = |_| Some("m1".to_owned());
@@ -234,25 +237,25 @@ fn no_entry_of_a_map_is_lost_to_two_spellings_of_one_id() {
     assert_eq!(short["by_id"].as_object().unwrap().len(), 2);
 }
 
-/// A row opens for its kind and shows references; a body that does not open is shown as its bytes.
 #[test]
 fn an_opened_row_shows_references_and_a_body_that_does_not_open_tells_no_lookup_of_its_ids() {
-    let (writer, class) = (id(6), WriterClass::Agent);
     let body = bytes_of(&RecordBody {
         text: "m6".into(),
         fields: BTreeMap::from([("by".into(), id(6).to_hex())]),
-        writer: Writer { id: writer, class },
+        writer: Writer {
+            id: id(6),
+            class: WriterClass::Agent,
+        },
         source: Source::Observed,
         level: 0,
         occurred: None,
     });
     let longer = [&body[..], &[0]].concat();
-    let (who, when, basis, machine) = (id(1), Moment(7), id(50), id(3));
     let stamp = Stamp {
-        who,
-        when,
-        basis,
-        machine,
+        who: id(1),
+        when: Moment(7),
+        basis: id(50),
+        machine: id(3),
     };
     let rows = [(NOTE, &body), (PLAIN, &body), (NOTE, &longer)];
     let rows = rows.map(|(kind, body)| Seen {
@@ -280,7 +283,6 @@ fn an_opened_row_shows_references_and_a_body_that_does_not_open_tells_no_lookup_
     );
 }
 
-/// Where the form keeps the JSON aside and reads it itself, references are taken in either of its shapes.
 #[test]
 fn a_part_the_form_reads_by_itself_takes_references_too() {
     let forms = forms(true);

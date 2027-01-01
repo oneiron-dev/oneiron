@@ -5,7 +5,7 @@ mod lead_orders;
 
 use host_home::linked::linked;
 use lead_orders::{Status, submit};
-use proofs_host::program::{Seat, read, with};
+use proofs_host::program::{Seat, read, tagged, with};
 use proofs_host::seats::{Company, at_a_door, id, passed_on, raw};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -16,49 +16,20 @@ struct Desk {
 }
 
 impl Desk {
-    /// A company whose lead may choose one offer for hard builds.
     fn new() -> Desk {
         let c = Company::open(linked);
         c.ample();
-        let provider = json!({"name": "cedar", "filler": "wire_chat", "locality": "ThirdParty", "host": "cedar.invalid", "base_path": "/v1",
-            "login": {"login": id("login"), "account": id("account")}, "codecs": {"Generate": "openai.chat"}, "requests_a_minute": 0,
-            "cache": pack_model_routing::forms::CacheWindows::default(), "prepaid": false, "sends_output_cap": false, "max_output_tokens": 0});
-        c.owner("model.provider.put", provider);
-        let model = json!({"id": "fam/cedar-1", "kinds": ["Generate"], "takes_images": false, "takes_audio": false, "context_tokens": 32768, "max_output_tokens": 4096,
-            "prices": pack_model_routing::forms::Prices::default(), "descriptions": ["cedar", "", "", ""], "scores": [], "retires_at": null, "abilities": []});
-        c.owner("model.model.put", model);
-        let offer = json!({"name": "cedar", "model": "fam/cedar-1", "provider": "cedar", "wire_model": "cedar", "kinds": ["Generate"], "paid": "Plan"});
-        c.owner("model.offer.put", offer);
-        c.set(
-            "model.roles",
-            json!({"Map": {"build.hard": {"List": [{"Text": "cedar"}]}}}),
-        );
+        c.offers("cedar", "Plan", true);
+        c.set("model.roles", tagged(&json!({"build.hard":["cedar"]})));
         let state = c.file("orders");
         std::fs::create_dir(&state).unwrap();
         Desk { company: c, state }
     }
 
-    /// The approved order of one more task of the lead's.
     fn work(&self, label: &str) -> Value {
-        let ticket = self
-            .company
-            .ticket(&self.company.team, label, 8_000, |pin, _| {
-                pin["args"].as_array_mut().unwrap().truncate(3);
-            });
-        let mut work = json!({"role": "build", "need": "source", "prompt": format!("make {label}"), "effort": null, "offer": null, "product": "Result"});
-        for field in [
-            "ticket",
-            "target",
-            "assignment",
-            "difficulty",
-            "entry",
-            "inputs",
-            "order",
-            "deadline",
-            "unit",
-        ] {
-            work[field] = ticket[field].clone();
-        }
+        let c = &self.company;
+        let args = json!({"need":"source","prompt":format!("make {label}"),"effort":null});
+        let mut work = c.dispatch(&c.team, label, "Result", args);
         work["ticket"] = json!(id(&format!("{label}, ordered")));
         work["target"]["request"] = work["ticket"].clone();
         work["order"]["output_to"] = Value::Null;
@@ -69,7 +40,6 @@ impl Desk {
         submit(&self.company.seats, &by.key(), &self.state, &read(work))
     }
 
-    /// The ticket as it was frozen before it was authorized.
     fn frozen(&self, work: &Value) -> Value {
         let kept = self
             .state
@@ -160,16 +130,88 @@ fn lead_orders() {
         &read(&next),
     );
     assert_eq!(nowhere, Status::Unknown);
-    let wrong = json!({"at": [["/effort", "huge"], ["/entry", "../worker"], ["/inputs", []], ["/need", "make oak chest"], ["/role", "review"], ["/offer", "other"],
-        ["/order/output_to", next["ticket"]], ["/order/limits/machines", []], ["/order/wait", "Open"], ["/target/carrier", lead.id], ["/target/room", next["ticket"]]]});
-    for change in wrong["at"].as_array().unwrap() {
-        let mut work = next.clone();
-        *work.pointer_mut(change[0].as_str().unwrap()).unwrap() = change[1].clone();
-        assert_eq!(desk.submit(lead, &work), Status::Rejected, "{change}");
+    for (path, value) in [
+        ("/effort", json!("huge")),
+        ("/entry", json!("../worker")),
+        ("/inputs", json!([])),
+        ("/need", json!("make oak chest")),
+        ("/role", json!("review")),
+        ("/offer", json!("other")),
+        ("/order/output_to", next["ticket"].clone()),
+        ("/order/limits/machines", json!([])),
+        ("/order/wait", json!("Open")),
+        ("/target/carrier", lead.id.clone()),
+        ("/target/room", next["ticket"].clone()),
+    ] {
+        let wrong = proofs_host::kit::put(&next, path, value);
+        assert_eq!(desk.submit(lead, &wrong), Status::Rejected, "{path}");
     }
-
     // The Owner wants to be asked first: the order waits for him.
     c.always_ask(lead);
     assert_eq!(desk.submit(lead, &next), Status::Held);
     assert_eq!(desk.submit(lead, &next), Status::Held);
+}
+
+#[test]
+fn only_a_complete_snapshot_for_this_lead_can_start_an_order() {
+    let desk = Desk::new();
+    let c = &desk.company;
+    let lead = &c.team.lead;
+    let dispatch = read(&desk.work("cedar shelf"));
+    let submit_with = |change: &dyn Fn(&mut Value)| {
+        let (mut changed, mut posted, mut authorized) = (false, false, false);
+        let answer = |request: &Value| {
+            let verb = &request["params"]["verb"];
+            posted |= verb == "notes.create";
+            authorized |= verb == "gpu.order.authorize";
+            let mut reply = passed_on(&c.seats, request);
+            if request["method"] == "detached_facts" && reply["result"]["status"] == "facts" {
+                change(&mut reply["result"]);
+                changed = true;
+            }
+            Some(reply)
+        };
+        let status = at_a_door(c.machine.folder(), answer, |door| {
+            submit(door, &lead.key(), &desk.state, &dispatch)
+        });
+        assert!(changed, "the lead must consult the catalogue");
+        (status, posted, authorized)
+    };
+
+    for field in [
+        "person",
+        "rule_revision",
+        "roles_raw",
+        "shown_raw",
+        "offers_raw",
+    ] {
+        for shorten in [true, false] {
+            let attempt = submit_with(&|facts| {
+                let hex = facts[field].as_str().unwrap();
+                facts[field] = if shorten {
+                    json!(&hex[..hex.len() - 2])
+                } else {
+                    json!(format!("{hex}00"))
+                };
+            });
+            assert_eq!(
+                attempt,
+                (Status::Unknown, false, false),
+                "{field}, shorten={shorten}"
+            );
+        }
+    }
+    assert_eq!(
+        submit_with(&|f| f["at"] = json!(-1)),
+        (Status::Unknown, false, false)
+    );
+    assert_eq!(
+        submit_with(&|f| f["person"] = c.rival.lead.id.clone()),
+        (Status::Rejected, false, false)
+    );
+    let retry = submit_with(&|f| f["ticket"] = json!("future field"));
+    assert!(
+        matches!(retry, (Status::Accepted(_), true, true)),
+        "{retry:?}"
+    );
 }

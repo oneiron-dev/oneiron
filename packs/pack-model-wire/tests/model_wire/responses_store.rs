@@ -1,38 +1,31 @@
 //! The Gate supplies the caller, the filler and its settings. At the named port a
 //! test driver sends the exact request to a loopback peer and reads its SSE reply.
 
+use super::{named::Script, test_slot};
 use crate::caller::{self, ATTEMPT, Attempt, home};
 use core_gate::core_body::part_a::setting::{Change, READ, SET, ValueInForce};
 use core_grant::Reach;
-use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, roles};
 use core_pack_api::decls::setting::{SetBy, Source, Value};
 use core_pack_api::outside::named::{Frame, Outcome, Transport};
-use core_pack_api::rows::memory::MemoryCalls;
-use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
-use core_pack_api::{
-    ActContext, Answer, BoundEnvelope, CompiledBody, CoreCalls, FileDecl, HeldAct, HookOutcome,
-    HookPoint, InnerCall, Pin, PortAnswer, PortCall, SettingOrigin,
-};
+use core_pack_api::{CompiledBody, FileDecl, HeldAct, PortCall};
 use core_secret::KeyHandle;
 use core_vault::log::log_place;
-use pack_model_wire::forms::{
-    CallKind, Message, Part, Role, Route, SlotAnswer, SlotRequest, limits_not_stated,
-};
+use pack_model_wire::forms::{CallKind, Role, SlotAnswer, limits_not_stated};
 use pack_model_wire::keys::RESPONSES_STORE_AT_PROVIDER as STORE;
-use pack_model_wire::{Wire, WireBody, body};
+use pack_model_wire::{Wire, WireBody, body, declaration};
+use proofs_host::openings::overlaid;
 use proofs_host::{
     Route as PeerRoute, Service, SettingPlace, Vault, decode, done, refused, setting_key_power,
 };
 use serde_json::{Value as Json, json};
-use std::cell::OnceCell;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::sync::Arc;
 
 const WIRE: Wire = Wire::Responses;
-const HEAD: &str =
-    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
+const HEAD: &str = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
 
 fn peer() -> Service {
     Service::start(vec![PeerRoute::new("POST", "/v1/responses", |_| {
@@ -42,137 +35,58 @@ fn peer() -> Service {
     })])
 }
 
-struct Loopback {
-    wire: WireBody,
-    address: SocketAddr,
-}
-
-impl Loopback {
-    fn exchange(&self, frame: &Frame) -> Outcome {
-        assert_eq!(frame.transport, Transport::Sse);
-        let req = &frame.request;
-        assert_eq!(req.host, self.address.to_string());
-        assert!(req.query.is_empty() && req.login.is_none());
-        let mut socket = TcpStream::connect(self.address).unwrap();
-        write!(
-            socket,
-            "{} {} HTTP/1.1\r\nHost: {}\r\n",
-            req.method, req.path, req.host
-        )
+fn exchange(wire: &WireBody, address: SocketAddr, frame: &Frame) -> Outcome {
+    assert_eq!(frame.transport, Transport::Sse);
+    let req = &frame.request;
+    assert_eq!(req.host, address.to_string());
+    assert!(req.query.is_empty() && req.login.is_none());
+    let mut socket = TcpStream::connect(address).unwrap();
+    write!(
+        socket,
+        "{} {} HTTP/1.1\r\nHost: {}\r\n",
+        req.method, req.path, req.host
+    )
+    .unwrap();
+    for (name, value) in &req.headers {
+        write!(socket, "{name}: {value}\r\n").unwrap();
+    }
+    write!(socket, "Content-Length: {}\r\n\r\n", req.body.len()).unwrap();
+    socket.write_all(&req.body).unwrap();
+    let mut reply = String::new();
+    socket.read_to_string(&mut reply).unwrap();
+    let events = reply.strip_prefix(HEAD).expect("SSE response");
+    let mut reader = wire.named_reader(frame).unwrap();
+    reader
+        .head(200, &[("content-type".into(), "text/event-stream".into())])
         .unwrap();
-        for (name, value) in &req.headers {
-            write!(socket, "{name}: {value}\r\n").unwrap();
-        }
-        write!(socket, "Content-Length: {}\r\n\r\n", req.body.len()).unwrap();
-        socket.write_all(&req.body).unwrap();
-        let mut reply = String::new();
-        socket.read_to_string(&mut reply).unwrap();
-        let events = reply.strip_prefix(HEAD).expect("SSE response");
-        let mut reader = self.wire.named_reader(frame).unwrap();
-        reader
-            .head(200, &[("content-type".into(), "text/event-stream".into())])
-            .unwrap();
-        reader.body(events.as_bytes()).unwrap();
-        Outcome::Finished(reader.end().unwrap().1)
-    }
-}
-
-struct Send<'a> {
-    target: &'a Loopback,
-    held: HeldAct,
-    outcome: OnceCell<Outcome>,
-}
-
-impl CoreCalls for Send<'_> {
-    fn call_port(
-        &self,
-        call: &PortCall,
-        bytes: &[u8],
-        bound: Option<&BoundEnvelope>,
-    ) -> PortAnswer {
-        assert_eq!(
-            call,
-            &PortCall::new(WIRE.provider_port(), WIRE.name("provider.named_send"))
-        );
-        assert!(bound.is_none());
-        let frame = Frame::read(bytes).unwrap();
-        self.outcome.set(self.target.exchange(&frame)).unwrap();
-        PortAnswer::Held(self.held)
-    }
-
-    fn named_outcome(&self) -> Option<Outcome> {
-        self.outcome.get().cloned()
-    }
-
-    fn setting_origin(&self, _: &Name) -> Result<SettingOrigin, Refusal> {
-        panic!("retention is authorized at write time")
-    }
-    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-        None
-    }
-    fn call_verb(&self, _: &Name, _: &[u8]) -> InnerCall {
-        unreachable!()
-    }
-    fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
-        unreachable!()
-    }
-    fn read_blob(
-        &self,
-        _: &dyn View,
-        _: &RowKey,
-        _: &BlobHash,
-        _: ByteRange,
-    ) -> Result<Vec<u8>, Refusal> {
-        unreachable!()
-    }
-    fn memory(&self) -> &dyn MemoryCalls {
-        unreachable!()
-    }
-}
-
-impl CompiledBody for Loopback {
-    fn pin(&self) -> Pin {
-        self.wire.pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        if *name != WIRE.serve() {
-            return self.wire.call(name, cx, view, input, core);
-        }
-        let send = Send {
-            target: self,
-            held: HeldAct(cx.act),
-            outcome: OnceCell::new(),
-        };
-        let first = self.wire.call(name, cx, view, input, &send)?;
-        assert_eq!(first.waits_on, Some(send.held));
-        self.wire.call(name, cx, view, input, &send)
-    }
-
-    fn hook(
-        &self,
-        hook: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        self.wire.hook(hook, cx, view, point)
-    }
+    reader.body(events.as_bytes()).unwrap();
+    Outcome::Finished(reader.end().unwrap().1)
 }
 
 fn installed(peer: &Service) -> Vault {
     let mut vault = caller::vault_reaching(peer, &[]);
-    let driver = Loopback {
-        wire: body(WIRE),
-        address: peer.address(),
-    };
+    let address = peer.address();
+    let driver = overlaid(
+        &declaration(WIRE),
+        body(WIRE),
+        move |wire, name, cx, view, input, _| {
+            if *name != WIRE.serve() {
+                return None;
+            }
+            let mut send = Script::new(HeldAct(cx.act));
+            let first = wire.call(name, cx, view, input, &send).unwrap();
+            assert_eq!(first.waits_on, Some(send.held));
+            let [(call, frame)]: [_; 1] = send.sent.take().try_into().unwrap();
+            assert_eq!(
+                call,
+                PortCall::new(WIRE.provider_port(), WIRE.name("provider.named_send"))
+            );
+            send.outcome = Some(exchange(wire, address, &frame));
+            let answer = wire.call(name, cx, view, input, &send);
+            assert!(send.sent.borrow().is_empty());
+            Some(answer)
+        },
+    );
     let linked = vault
         .build
         .bodies
@@ -202,40 +116,23 @@ fn attempt(store: bool) -> Attempt {
         "store": store, "type": "response.cancel", "conversation": "other",
         "previous_response_id": "old", "background": true, "instructions": "Be brief."
     });
-    let request = SlotRequest {
-        kind: CallKind::Generate,
-        model: "sketch".into(),
-        route: Route {
-            provider: "ink".into(),
-            codec: "openai.responses".into(),
-            host: Some("ink".into()),
-            base_path: "/v1".into(),
-            login: None,
-        },
-        messages: vec![Message {
-            role: Role::User,
-            parts: vec![Part::Text {
-                text: "Hi".into(),
-                signature: None,
-            }],
-        }],
-        params: [
-            ("store".into(), store.to_string()),
-            ("type".into(), json!("response.create").to_string()),
-            ("conversation".into(), json!("elsewhere").to_string()),
-            ("previous_response_id".into(), json!("wrong").to_string()),
-            ("background".into(), "true".into()),
-            ("temperature".into(), "0.5".into()),
-        ]
-        .into(),
-        provider_options: [("openai".into(), options.to_string())].into(),
-        limits: limits_not_stated(),
-        tools: vec![],
-        schema: None,
-        deadline: None,
-        voice: None,
-        raw_controls: vec![],
-    };
+    let mut request = test_slot::request(CallKind::Generate, "sketch", "ink", "openai.responses");
+    request.route.host = Some("ink".into());
+    request.route.base_path = "/v1".into();
+    request.limits = limits_not_stated();
+    request.messages.push(test_slot::message(Role::User, "Hi"));
+    request.params = [
+        ("store".into(), store.to_string()),
+        ("type".into(), json!("response.create").to_string()),
+        ("conversation".into(), json!("elsewhere").to_string()),
+        ("previous_response_id".into(), json!("wrong").to_string()),
+        ("background".into(), "true".into()),
+        ("temperature".into(), "0.5".into()),
+    ]
+    .into();
+    request
+        .provider_options
+        .insert("openai".into(), options.to_string());
     Attempt {
         filler: WIRE.pack(),
         request: postcard::to_allocvec(&request).unwrap(),

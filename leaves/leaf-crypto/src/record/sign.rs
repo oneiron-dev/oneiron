@@ -16,7 +16,9 @@ use rand_core::TryCryptoRng;
 use slh_dsa::Sha2_256s;
 use zeroize::Zeroizing;
 
-use super::{RecordBody, SigPurpose, SignatureEntry, SignatureRecord, check_roster, roster};
+use super::{
+    RECORD_KINDS, RecordBody, SigPurpose, SignatureEntry, SignatureRecord, check_roster, roster,
+};
 use crate::catalogue::mldsa87::{
     FastPqSigningKey, MLDSA87_PUBLIC_KEY_LEN, MlDsa87ProviderId, active_mldsa87_provider,
     fastpq_verify_active, record_mldsa87_sign_provider, record_mldsa87_verify_provider,
@@ -548,14 +550,10 @@ pub fn sign<R: TryCryptoRng + ?Sized>(
     keys: &[(&[u8], &SigningKey)],
     rng: &mut R,
 ) -> Result<SignatureRecord> {
-    let record_suite = Suite::require(
-        suite,
-        &[SuiteKind::Signature, SuiteKind::DualSignature],
-        epoch,
-    )?;
+    let record_suite = Suite::require(suite, RECORD_KINDS, epoch)?;
     let mut chosen = Vec::new();
     let mut entries = Vec::new();
-    for component in roster(record_suite) {
+    for &component in roster(record_suite) {
         let spec = Suite::require(component, &[SuiteKind::Signature], epoch)?;
         let (key_id, key) = keys
             .iter()
@@ -683,11 +681,7 @@ impl SignatureRecord {
                 min: policy.min_epoch,
             });
         }
-        let suite = Suite::require(
-            self.suite,
-            &[SuiteKind::Signature, SuiteKind::DualSignature],
-            self.epoch,
-        )?;
+        let suite = Suite::require(self.suite, RECORD_KINDS, self.epoch)?;
         let RecordBody::Signatures(entries) = &self.body else {
             return Err(Error::CheckpointRefUnverified);
         };

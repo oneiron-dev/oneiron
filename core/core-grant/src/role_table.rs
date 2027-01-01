@@ -314,75 +314,51 @@ pub fn check_roles_against_verbs(table: &RoleTable, verbs: &[(Name, Name)], decl
 mod presets {
     use super::*;
 
-    /// The door of the join (`with_presets`): a preset's powers join the row of a role the table has, a role the
-    /// table has no row for gets none (a preset makes no role), a table with no preset is handed back untouched,
-    /// and a value that is no role table is handed back as it is.
-    #[test]
-    fn a_preset_joins_the_row_of_its_role_and_makes_no_role() {
-        let n = |s: &'static str| Name::new(s);
-        let presets: BTreeMap<Name, BTreeSet<Name>> = [(roles::MEMBER, [n("mail.draft.put")].into()), (n("auditor"), [n("mail.draft.put")].into())].into();
-        let joined = RoleTable::read(&with_presets(default_role_table(), &presets)).expect("a role table");
-        let before = RoleTable::read(&default_role_table()).expect("the default");
-        assert!(joined.powers_of(&roles::MEMBER).is_some_and(|row| row.contains(&n("mail.draft.put"))));
-        assert_eq!(joined.powers_of(&roles::MEMBER).map(BTreeSet::len), before.powers_of(&roles::MEMBER).map(|row| row.len() + 1), "the row keeps what it held");
-        assert_eq!((joined.powers_of(&n("auditor")), joined.powers_of(&roles::GUEST)), (None, before.powers_of(&roles::GUEST)), "no role is made, no other row changes");
-        assert_eq!(with_presets(default_role_table(), &BTreeMap::new()), default_role_table());
-        assert_eq!(with_presets(Value::Int(7), &presets), Value::Int(7));
-    }
-
-    /// B1 (good defaults, 28 Dec 2026): a Member preset (the agent toolkit: Code Mode, the board, folds, notes, recall)
-    /// joins Admin and Deputy too, an Admin preset joins Deputy, and nothing climbs into Steward, Delegate or Guest or
-    /// down the chain. Each of the three joins (`RoleTable::with_presets`, the value's `with_presets`, the hot read's
-    /// `with_presets_ordinary`) gives the same rows.
     #[test]
     fn member_presets_climb_to_admin_and_deputy_and_admin_presets_to_deputy() {
-        let n = |s: &'static str| Name::new(s);
-        let toolkit = [
-            n("codemode.execute"),
-            n("codemode.resume"),
-            n("board.frame.build"),
-            n("board.pin.put"),
-            n("notes.find"),
-            n("notes.pad.open"),
-            n("recall.ask"),
-            n("fold.run"),
-        ];
-        let presets: BTreeMap<Name, BTreeSet<Name>> = [
-            (roles::MEMBER, toolkit.iter().cloned().collect()),
-            (roles::ADMIN, [n("skills.admin.only")].into()),
-            (roles::DELEGATE, [n("room.claim")].into()),
-            (n("auditor"), [n("audit.look")].into()),
-        ]
-        .into();
-        let mut table = default_role_table();
-        if let Value::Map(map) = &mut table {
-            map.insert("auditor".into(), Value::List(vec![Value::Name(powers::READ)]));
-        }
-        let joined = RoleTable::read(&with_presets(table.clone(), &presets)).expect("a role table");
-        let direct = RoleTable::read(&table).expect("a role table").with_presets(&presets);
-        let ordinary = RoleTable::read(&with_presets_ordinary(table.clone(), &presets)).expect("a role table");
-        for t in [&joined, &direct, &ordinary] {
-            let row = |r: &Name| t.powers_of(r).cloned().unwrap_or_default();
-            for role in [roles::MEMBER, roles::ADMIN, roles::DEPUTY] {
-                for p in &toolkit {
-                    assert!(row(&role).contains(p), "{role} holds the member preset {p}");
-                }
+        use roles::*;
+        let auditor = Name::new("auditor");
+        let member = [
+            "codemode.execute", "codemode.resume", "board.frame.build", "board.pin.put",
+            "notes.find", "notes.pad.open", "recall.ask", "fold.run",
+        ].map(Name::new);
+        let admin = Name::new("skills.admin.only");
+        let claim = Name::new("room.claim");
+        let audit = Name::new("audit.look");
+        let presets = BTreeMap::from([
+            (MEMBER, member.clone().into()),
+            (ADMIN, [admin.clone()].into()),
+            (DELEGATE, [claim.clone()].into()),
+            (auditor.clone(), [audit.clone()].into()),
+        ]);
+        let mut value = default_role_table();
+        assert_eq!(with_presets(value.clone(), &BTreeMap::new()), value);
+        assert_eq!(with_presets(Value::Int(7), &presets), Value::Int(7));
+        let before = RoleTable::read(&with_presets(value.clone(), &presets)).unwrap();
+        assert_eq!(before.powers_of(&auditor), None);
+
+        let Value::Map(map) = &mut value else { panic!("expected role table") };
+        map.insert("auditor".into(), Value::List(vec![Value::Name(powers::READ)]));
+        let base = RoleTable::read(&value).unwrap();
+        let mut joined = RoleTable::read(&with_presets(value.clone(), &presets)).unwrap();
+        let ordinary = RoleTable::read(&with_presets_ordinary(value, &presets)).unwrap();
+        let mut elevated = member.to_vec();
+        elevated.push(admin);
+        for (role, extra) in [
+            (MEMBER, &member[..]), (ADMIN, &elevated), (DEPUTY, &elevated),
+            (STEWARD, &[]), (GUEST, &[]), (DELEGATE, &[claim]), (auditor, &[audit]),
+        ] {
+            let mut expected = base.powers_of(&role).unwrap().clone();
+            for power in extra {
+                assert!(expected.insert(power.clone()));
+                assert!(ordinary.powers_of(&role).unwrap().contains(power));
             }
-            assert!(row(&roles::ADMIN).contains(&n("skills.admin.only")) && row(&roles::DEPUTY).contains(&n("skills.admin.only")));
-            assert!(!row(&roles::MEMBER).contains(&n("skills.admin.only")), "an admin preset does not climb down");
-            for role in [roles::STEWARD, roles::GUEST, roles::DELEGATE] {
-                assert!(toolkit.iter().all(|p| !row(&role).contains(p)), "{role} takes no member preset");
-            }
-            assert!(row(&roles::DELEGATE).contains(&n("room.claim")));
-            assert!([roles::MEMBER, roles::ADMIN, roles::DEPUTY].iter().all(|r| !row(r).contains(&n("room.claim"))), "nothing inherits from delegate");
-            assert!(row(&n("auditor")).contains(&n("audit.look")), "a custom row still takes its own preset");
-            assert!(toolkit.iter().all(|p| !row(&n("auditor")).contains(p)), "a custom row inherits nothing");
+            assert_eq!(joined.powers_of(&role), Some(&expected), "{role}");
         }
-        assert_eq!(joined, direct);
-        let mut stripped = joined.clone();
-        stripped.strip_act_powers();
-        assert_eq!(stripped, ordinary, "the hot read joins the same presets; it only strips the act powers as well");
-        assert_eq!(preset_sources_of("guest"), &[roles::GUEST]);
+        assert_eq!(joined, base.with_presets(&presets));
+        joined.strip_act_powers();
+        assert_eq!(ordinary, joined);
+        assert_eq!(preset_sources_of("guest"), &[GUEST]);
         assert!(preset_sources_of("auditor").is_empty());
     }
 }

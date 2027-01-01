@@ -13,7 +13,7 @@ pub mod secret_scan;
 pub mod server;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use admission::{
     DoorHookOutcome, GitAccessPolicy, GitCaller, ProposedRefUpdate, PushAdmissionHook,

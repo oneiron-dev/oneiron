@@ -11,56 +11,36 @@
 //! server.holds("decision/first", &file);
 //! ```
 
-use super::encode;
-use crate::decode;
+use super::slot::Slot;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::rows::store::View;
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
+    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
 };
-use forms_model_call::{
-    CallKind, Failure, FailureClass, Finish, Message, Part, SlotAnswer, Terminal,
-};
-use forms_model_slot::{ModelHere, SlotDescribed, SlotRequest};
+use forms_model_call::Message;
+use forms_model_call::{CallKind, Part};
+use forms_model_slot::SlotRequest;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The pack, which a provider's row names as its filler.
 pub const PACK: Name = Name::new("decision-server");
-const DESCRIBE: Name = Name::new("decision-server.describe");
-const SERVE: Name = Name::new("decision-server.serve");
-const ANSWERS: Name = Name::new("decision-server.answers");
-/// The port it fills.
-const SLOT: Name = Name::new("model.slot");
+const SLOT: Slot = Slot {
+    pack: PACK,
+    describe: Name::new("decision-server.describe"),
+    serve: Name::new("decision-server.serve"),
+    answers: Name::new("decision-server.answers"),
+    kind: CallKind::Score,
+    answer_not_kept: false,
+};
 
 /// The weight of each model it holds, by the model's name here. A clone is the same server.
 #[derive(Clone, Default)]
 pub struct DecisionServer(Arc<Mutex<BTreeMap<String, f32>>>);
 
 pub fn declaration() -> Declaration {
-    let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
-    d.body = BodyForm::Compiled;
-    d.effects = vec![EffectDecl {
-        name: ANSWERS,
-        guarded: false,
-    }];
-    let nothing = Name::new("model.form.nothing");
-    let described = Name::new("model.form.slot_described");
-    let request = Name::new("model.form.slot_request");
-    let answer = Name::new("model.form.slot_answer");
-    let undo = Undo::Unstated;
-    let serve = VerbDecl::write(SERVE, request, answer, REVERSIBLE_WORK, undo, &[ANSWERS]);
-    d.verbs = vec![
-        VerbDecl::read(DESCRIBE, nothing, described)
-            .filling(SLOT, Name::new("model.slot.describe")),
-        serve.filling(SLOT, Name::new("model.slot.serve")),
-    ];
-    d.ports_filled = vec![SLOT];
-    d.grant_asked.powers = [DESCRIBE, SERVE].into_iter().collect();
-    d
+    SLOT.declaration()
 }
 
 /// A candidate, of whose text the model reads the one number.
@@ -81,23 +61,8 @@ impl DecisionServer {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn described(&self) -> SlotDescribed {
-        let here = |model: &String| ModelHere {
-            model: model.clone(),
-            ready: true,
-            kinds: vec![CallKind::Score],
-        };
-        SlotDescribed {
-            models: self.models().keys().map(here).collect(),
-            serve_keeps_no_answer: false,
-        }
-    }
-
-    /// The score of each message after the first, by the model the request names.
-    fn served(&self, request: &SlotRequest) -> SlotAnswer {
-        let Some(weight) = self.models().get(&request.model).copied() else {
-            return SlotAnswer::Failed(Failure::of(FailureClass::InvalidRequest));
-        };
+    fn served(&self, request: SlotRequest) -> Option<Vec<Part>> {
+        let weight = self.models().get(&request.model).copied()?;
         let score = |(index, message): (u32, &Message)| {
             let [Part::Text { text, .. }] = &message.parts[..] else {
                 panic!("a candidate is one text: {message:?}")
@@ -109,15 +74,7 @@ impl DecisionServer {
             }
         };
         let candidates = request.messages.iter().skip(1);
-        SlotAnswer::Served {
-            parts: (0..).zip(candidates).map(score).collect(),
-            terminal: Terminal {
-                finish: Finish::Stop,
-                usage: None,
-                model_answered: None,
-                partial: None,
-            },
-        }
+        Some((0..).zip(candidates).map(score).collect())
     }
 }
 
@@ -134,16 +91,12 @@ impl CompiledBody for DecisionServer {
         input: &[u8],
         _: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        let output = if *verb == DESCRIBE {
-            encode(&self.described())
-        } else {
-            let frame: ActInput = decode(input);
-            encode(&self.served(&decode(&frame.args)))
-        };
-        Ok(Answer {
-            output,
-            ..Answer::default()
-        })
+        Ok(SLOT.answer(
+            verb,
+            input,
+            || self.models().keys().cloned().collect(),
+            |request| self.served(request),
+        ))
     }
 
     fn hook(

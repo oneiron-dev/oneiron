@@ -1,8 +1,8 @@
 use super::*;
-use crate::core_body::part_a::testing::{Bench, KIND_NOTE, core_declaration, output, world};
+use crate::core_body::part_a::testing::{Bench, core_declaration, id, world};
+use core_decls::grant::Holder;
 use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::{Declaration, Version};
-use core_people::PersonKind;
 use core_rows::store::{KindDecl, SettlementBookkeeping, Shape};
 
 const PACK: Name = Name::new("test_settlement");
@@ -74,22 +74,17 @@ fn bench() -> Bench {
 }
 
 // Make a marker directly through Memory: the planner would not pin a proposal as a head.
-fn conflict(origins: [u8; 2], propose: bool, check: impl FnOnce(Lane<'_, '_>, At, RowKey, RowKey)) {
-    let mut b = bench();
-    let owner = b.person("owner", PersonKind::Human);
-    b.owner(owner);
-    let entity = PutEntityInput {
-        kind: KIND_NOTE,
-        origin: b"subject".to_vec(),
-        label: "Ana".into(),
-        fields: BTreeMap::new(),
-        level: 0,
-        written_from: vec![],
+fn conflict(origins: [u8; 2], propose: bool) -> (Bench, Holder, At, RowKey, RowKey) {
+    let (mut b, owner) = bench().with_owner();
+    let subject = b.note(owner, b"subject", "Ana");
+    let key = entity_key(subject);
+    let writer = WriteContext {
+        writer: core_rows::memory::Writer {
+            id: owner.id,
+            class: WriterClass::Human,
+        },
+        at: b.now(),
     };
-    let key: RowKey = output(&b.call(&PUT_ENTITY, owner, world(), &entity).unwrap());
-    let subject = EntityId(Id::from_stored(&key.key).unwrap());
-    let (_, cx) = b.framed(&derive_verb(), owner, world(), vec![]);
-    let writer = write_context(&cx, &b.facts()).unwrap();
     let claim = |predicate, value: &str, origin, written_from| NewClaim {
         subject,
         predicate,
@@ -121,100 +116,94 @@ fn conflict(origins: [u8; 2], propose: bool, check: impl FnOnce(Lane<'_, '_>, At
     let kind = b.tables.kinds.get(&OPEN).unwrap();
     let (id, put) = moves::state_settlement_bookkeeping(&b.view(), kind, &writer, marker).unwrap();
     b.apply(owner.id, put).unwrap();
-    let view = b.view();
-    let facts = CoreFacts {
-        called_by: Some(&PACK),
-        grant_basis: b.grant_basis(&owner),
-        ..b.facts()
+    let marker = pin(&b.view(), claim_key(subject, id));
+    b.called_by = Some(PACK);
+    (b, owner, marker, head, member)
+}
+
+fn derive_one(b: &mut Bench, owner: Holder, item: Item) -> Result<Landed, (u32, Name)> {
+    let request = Derive {
+        round: id("round"),
+        count: 1,
+        items: vec![(vec![0], item)],
     };
-    let lane = Lane::new(&cx, &view, &facts).unwrap();
-    check(lane, pin(&view, claim_key(subject, id)), head, member);
+    let round: Round = b.ask(&DERIVE_BATCH, owner, world(), &request);
+    assert_eq!(round.items.len(), 1);
+    round.items.into_iter().next().unwrap().1
 }
 
 #[test]
 fn marker_refuses_unvetted_proposed_head() {
-    conflict([1, 2], true, |lane, marker, _, proposal| {
-        let try_head = |lane: &Lane<'_, '_>, key: RowKey| {
-            let prior = body(lane.view, &key);
-            let subject = pin(lane.view, entity_key(prior.subject));
-            let fact = Fact {
-                subject: subject.clone(),
-                predicate: prior.predicate.to_string(),
-                value: "water".into(),
-                evidence: Source::Inferred,
-                sources: vec![subject],
-            };
-            let item = Item::Marker(vec![pin(lane.view, key)], vec![fact]);
-            let error = lane
-                .step(lane.view, item, 0, &mut 0)
-                .err()
-                .expect("unvetted head");
-            assert_eq!(error.word, CHANGED);
+    let (mut b, owner, marker, _, proposal) = conflict([1, 2], true);
+    let refuse = |b: &mut Bench, key: RowKey| {
+        let view = b.view();
+        let prior = body(&view, &key);
+        let subject = pin(&view, entity_key(prior.subject));
+        let fact = Fact {
+            subject: subject.clone(),
+            predicate: prior.predicate.to_string(),
+            value: "water".into(),
+            evidence: Source::Inferred,
+            sources: vec![subject],
         };
-        assert_eq!(body(lane.view, &proposal).approval, ApprovalState::Proposed);
-        try_head(&lane, proposal.clone());
-        try_head(&lane, marker.key);
-        let (subject, id) = claim_of_key(&proposal).unwrap();
-        let reject = core_memory::reject_claim(lane.view, subject, id).unwrap();
-        let view = moves::claims_in_batch(lane.view, &reject, &lane.stamp);
-        try_head(&Lane::new(lane.cx, &view, lane.facts).unwrap(), proposal);
-    });
+        let item = Item::Marker(vec![pin(&view, key)], vec![fact]);
+        assert_eq!(derive_one(b, owner, item).err(), Some((0, CHANGED)));
+    };
+    assert_eq!(body(&b.view(), &proposal).approval, ApprovalState::Proposed);
+    refuse(&mut b, proposal.clone());
+    refuse(&mut b, marker.key);
+    let (subject, id) = claim_of_key(&proposal).unwrap();
+    b.apply(
+        owner.id,
+        core_memory::reject_claim(&b.view(), subject, id).unwrap(),
+    )
+    .unwrap();
+    refuse(&mut b, proposal);
 }
 
 #[test]
-fn resolve_keep_one_closes_losers_before_accepting_superseding_winner() {
-    let mut proposal_first = false;
-    let mut head_first = false;
-    for origins in [[1, 2], [2, 1]] {
-        conflict(origins, true, |lane, marker, head, proposal| {
-            proposal_first |= proposal < head;
-            head_first |= head < proposal;
-            let pending = body(lane.view, &proposal);
+fn keep_one_decides_proposals_in_either_key_order_and_reverts_old_held_answers() {
+    let mut orders = BTreeSet::new();
+    for (origins, propose) in [([1, 2], true), ([2, 1], true), ([1, 2], false)] {
+        let (mut b, owner, marker, head, winner) = conflict(origins, propose);
+        if propose {
+            orders.insert(winner.cmp(&head));
+            let pending = body(&b.view(), &winner);
             assert_eq!(pending.approval, ApprovalState::Proposed);
             assert_eq!(pending.supersedes, Some(claim_of_key(&head).unwrap().1));
-            let step = lane
-                .resolve(lane.view, marker, Some(proposal.clone()), "keep_one".into())
-                .unwrap();
-            let Landed::Resolved(_, _, losers, true) = step.landed else {
-                panic!("a proposal was decided")
-            };
-            assert_eq!(losers, [head.clone()]);
-            let after = moves::claims_in_batch(lane.view, &step.batch, &lane.stamp);
-            assert_eq!(body(&after, &head).belief, BeliefState::Withdrawn);
-            assert_eq!(body(&after, &proposal).approval, ApprovalState::Approved);
-        });
-    }
-    assert!(proposal_first && head_first);
-}
-
-#[test]
-fn undo_resolution_rejects_proposed_resolved_and_restores_marker_and_losers() {
-    conflict([1, 2], false, |lane, marker, head, winner| {
-        let step = lane
-            .resolve(lane.view, marker, Some(winner), "keep_one".into())
-            .unwrap();
-        let Landed::Resolved(answer, open, losers, false) = step.landed else {
-            panic!("a reversible settlement")
+        }
+        let item = Item::Resolve(marker.clone(), Some(winner.clone()), "keep_one".into());
+        let Landed::Resolved(answer, open, losers, decided) =
+            derive_one(&mut b, owner, item).unwrap()
+        else {
+            panic!("expected a resolution")
         };
-        // Reproduce an old round with the withdrawals in place but the answer still held.
-        let mut held = body(
-            &moves::claims_in_batch(lane.view, &step.batch, &lane.stamp),
-            &answer,
-        );
+        assert_eq!(decided, propose);
+        assert_eq!(open, marker.key);
+        assert_eq!(losers, [head.clone()]);
+        let view = b.view();
+        for key in [&open, &head] {
+            assert_eq!(body(&view, key).belief, BeliefState::Withdrawn);
+        }
+        assert_eq!(body(&view, &winner).approval, ApprovalState::Approved);
+        if propose {
+            continue;
+        }
+        // Old rounds could leave the answer held under the stamp of the withdrawals.
+        let mut held = body(&view, &answer);
         held.approval = ApprovalState::Proposed;
-        let old = step
-            .batch
-            .put(Draft::of(answer.clone(), RESOLVED, world(), &held));
-        let view = moves::claims_in_batch(lane.view, &old, &lane.stamp);
-        let undo = Lane::new(lane.cx, &view, lane.facts).unwrap();
-        assert_eq!(body(&view, &open).belief, BeliefState::Withdrawn);
-        assert_eq!(body(&view, &head).belief, BeliefState::Withdrawn);
-        let back = undo
-            .undo_resolution(&view, lane.stamp.basis, &answer, &open, &losers)
-            .unwrap();
-        let after = moves::claims_in_batch(&view, &back, &undo.stamp);
+        let old = Draft::of(answer.clone(), RESOLVED, world(), &held);
+        b.apply(owner.id, Batch::new().put(old)).unwrap();
+        let round = RowKey::by_id(Name::new("test_settlement.rounds"), id("round"));
+        let undo: Revert = (round, None);
+        let (done, stayed): Reverted = b.ask(&REVERT_CLAIM, owner, world(), &undo);
+        assert_eq!(done, [0]);
+        assert!(stayed.is_empty());
+        let after = b.view();
         assert_eq!(body(&after, &answer).approval, ApprovalState::Rejected);
-        assert_eq!(body(&after, &open).belief, BeliefState::Believed);
-        assert_eq!(body(&after, &head).belief, BeliefState::Believed);
-    });
+        for key in [&open, &head] {
+            assert_eq!(body(&after, key).belief, BeliefState::Believed);
+        }
+    }
+    assert_eq!(orders.len(), 2);
 }

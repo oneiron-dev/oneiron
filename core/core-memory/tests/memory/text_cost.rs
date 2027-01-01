@@ -3,7 +3,7 @@
 //! saved by a whole replace ten thousand times reads as one page. The measurement runs by a command:
 //! `cargo test -p core-memory --test memory text_cost -- --ignored --nocapture`.
 
-use super::body_moves::{Vault, human, page_kind};
+use super::fixture::{Vault, human, page_kind};
 use super::text_ops::{a_page, edit, read, replace};
 use core_memory::text_ops::{read_at};
 use core_memory::*;

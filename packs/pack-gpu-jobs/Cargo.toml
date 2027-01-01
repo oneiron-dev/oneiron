@@ -31,7 +31,6 @@ pack-model-routing = { path = "../pack-model-routing" }
 pack-talk = { path = "../pack-talk" }
 pack-tasks = { path = "../pack-tasks" }
 core-machine = { workspace = true }
-core-people = { workspace = true }
 core-secret = { workspace = true }
 # A door says the Owner's no to an ask: the reply's own forms.
 core-checkin = { workspace = true }

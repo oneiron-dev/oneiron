@@ -14,13 +14,13 @@ use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use lindera::dictionary::{Dictionary, load_fs_dictionary};
+use lindera::dictionary::load_fs_dictionary;
 use lindera::mode::Mode;
 use lindera::segmenter::Segmenter;
 
-use super::cjk_ngram;
 use super::manifest::{AnalyzerAssetManifest, AnalyzerMode};
 use super::token::{AnalyzerChannel, Token, TokenKind};
+use super::{Dictionary, cjk_ngram};
 
 pub const DICT_SUBDIR: &str = "ko";
 /// Characteristic file that signals a loadable Lindera dict directory.
@@ -37,28 +37,21 @@ const KO_ASSET_SOURCE: &str = "https://bitbucket.org/eunjeon/mecab-ko-dic";
 /// Korean analyzer. Cheaply cloneable — Segmenter is held in `Arc`.
 #[derive(Clone)]
 pub struct KoreanAnalyzer {
-    segmenter: Option<Arc<Segmenter>>,
-    dict_path: Option<PathBuf>,
-    asset: Option<AnalyzerAssetManifest>,
+    dictionary: Option<Dictionary<Arc<Segmenter>>>,
 }
 
 impl std::fmt::Debug for KoreanAnalyzer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("KoreanAnalyzer")
             .field("mode", &self.mode())
-            .field("dict_path", &self.dict_path)
+            .field("dict_path", &self.dict_path())
             .finish()
     }
 }
 
 impl KoreanAnalyzer {
-    /// Analyzer with no dict — Portable path only.
     pub fn portable() -> Self {
-        Self {
-            segmenter: None,
-            dict_path: None,
-            asset: None,
-        }
+        Self { dictionary: None }
     }
 
     /// Walk `search_paths` in order and load the first `<path>/ko/` directory
@@ -76,11 +69,10 @@ impl KoreanAnalyzer {
 
     /// Build a Korean analyzer around a specific Lindera dict directory.
     pub fn with_dict_dir(path: &Path) -> Result<Self, DictLoadError> {
-        let dictionary: Dictionary =
-            load_fs_dictionary(path).map_err(|e| DictLoadError::Lindera {
-                path: path.to_path_buf(),
-                source: Box::new(e),
-            })?;
+        let dictionary = load_fs_dictionary(path).map_err(|e| DictLoadError::Lindera {
+            path: path.to_path_buf(),
+            source: Box::new(e),
+        })?;
         let segmenter = Segmenter::new(Mode::Normal, dictionary, None);
         let asset = AnalyzerAssetManifest::probe_directory(
             KO_ASSET_NAME,
@@ -94,28 +86,24 @@ impl KoreanAnalyzer {
             source: e,
         })?;
         Ok(Self {
-            segmenter: Some(Arc::new(segmenter)),
-            dict_path: Some(path.to_path_buf()),
-            asset: Some(asset),
+            dictionary: Some(Dictionary {
+                engine: Arc::new(segmenter),
+                path: path.to_path_buf(),
+                asset,
+            }),
         })
     }
 
     pub fn mode(&self) -> AnalyzerMode {
-        if self.segmenter.is_some() {
-            AnalyzerMode::Morphological
-        } else {
-            AnalyzerMode::Portable
-        }
+        AnalyzerMode::for_asset(self.asset_manifest())
     }
 
     pub fn dict_path(&self) -> Option<&Path> {
-        self.dict_path.as_deref()
+        self.dictionary.as_ref().map(|dict| dict.path.as_path())
     }
 
-    /// Fingerprint of the currently-loaded ko-dic metadata, or None in
-    /// Portable mode. Binds the LMDB text-index hash to the dict identity.
     pub fn asset_manifest(&self) -> Option<&AnalyzerAssetManifest> {
-        self.asset.as_ref()
+        self.dictionary.as_ref().map(|dict| &dict.asset)
     }
 
     /// Analyze `text` as Korean and append tokens to `out`.
@@ -133,27 +121,13 @@ impl KoreanAnalyzer {
         _query_mode: bool,
         out: &mut Vec<Token>,
     ) -> u32 {
-        // `query_mode` is intentionally ignored for the CjkNgram overlay;
-        // see the Chinese analyzer's morphological path for rationale
-        // (same decision, same channel).
         if text.is_empty() {
             return position_base;
         }
-        match self.segmenter.as_ref() {
-            None => cjk_ngram::analyze(text, offset_base, position_base, out),
-            Some(seg) => self.analyze_morphological(seg, text, offset_base, position_base, out),
-        }
-    }
-
-    fn analyze_morphological(
-        &self,
-        seg: &Segmenter,
-        text: &str,
-        offset_base: u32,
-        position_base: u32,
-        out: &mut Vec<Token>,
-    ) -> u32 {
-        let Ok(tokens) = seg.segment(Cow::Borrowed(text)) else {
+        let Some(dict) = &self.dictionary else {
+            return cjk_ngram::analyze(text, offset_base, position_base, out);
+        };
+        let Ok(tokens) = dict.engine.segment(Cow::Borrowed(text)) else {
             return cjk_ngram::analyze(text, offset_base, position_base, out);
         };
 
@@ -172,11 +146,12 @@ impl KoreanAnalyzer {
             position += 1;
         }
 
-        cjk_ngram::emit_bigram_overlay(text, offset_base, position_base, out);
-
-        let morph_count = position - position_base;
-        let bigram_count = (text.chars().count() as u32).saturating_sub(1);
-        position_base + morph_count.max(bigram_count)
+        position.max(cjk_ngram::emit_bigram_overlay(
+            text,
+            offset_base,
+            position_base,
+            out,
+        ))
     }
 }
 
@@ -196,6 +171,3 @@ pub enum DictLoadError {
         source: std::io::Error,
     },
 }
-
-#[cfg(test)]
-mod tests {}

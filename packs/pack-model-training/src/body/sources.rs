@@ -383,7 +383,6 @@ mod tests {
         RowKey::new(TABLE_RECORD, vec![n as u8])
     }
 
-    /// A row of a made-up vault: the earlier rows it came from, sealed, the caller's own, a source withheld.
     #[derive(Clone, Debug)]
     struct Told {
         sources: BTreeSet<usize>,
@@ -393,117 +392,82 @@ mod tests {
     }
 
     fn vault_strategy() -> impl Strategy<Value = Vec<Told>> {
-        let rare = || prop::sample::select(vec![false, false, false, false, false, false, true]);
-        let row = (
-            prop::collection::vec(any::<prop::sample::Index>(), 0..3),
-            rare(),
-            any::<bool>(),
-            rare(),
-        );
+        let sources = prop::collection::vec(any::<prop::sample::Index>(), 0..3);
+        let rare = prop::bool::weighted(1.0 / 7.0);
+        let row = (sources, rare, any::<bool>(), rare);
         prop::collection::vec(row, 1..14).prop_map(|rows| {
-            let told = |(at, (picks, sealed, own, hidden)): (
-                usize,
-                (Vec<prop::sample::Index>, bool, bool, bool),
-            )| Told {
-                sources: picks
-                    .iter()
-                    .filter(|_| at > 0)
-                    .map(|pick| pick.index(at))
-                    .collect(),
-                sealed,
-                own,
-                hidden,
-            };
-            rows.into_iter().enumerate().map(told).collect()
+            rows.into_iter()
+                .enumerate()
+                .map(|(at, (picks, sealed, own, hidden))| {
+                    let sources = picks.into_iter().filter(|_| at > 0).map(|pick| pick.index(at)).collect();
+                    Told { sources, sealed, own, hidden }
+                })
+                .collect()
         })
     }
 
-    /// Every row a row came from, and the row itself.
-    fn lineage(vault: &[Told], of: usize) -> BTreeSet<usize> {
-        let mut all = BTreeSet::from([of]);
-        for source in &vault[of].sources {
-            all.extend(lineage(vault, *source));
+    fn lineage(vault: &[Told], row: usize) -> BTreeSet<usize> {
+        let mut all = BTreeSet::from([row]);
+        for &source in &vault[row].sources {
+            all.extend(lineage(vault, source));
         }
         all
     }
 
     proptest! {
-        /// Against the plain reading of the rule: a row enters unless something in its WHOLE lineage is sealed or
-        /// withheld; two rows that enter are of one family exactly when a chain of rows that entered connects them by a
-        /// shared source; the family is named by its smallest root; and the foreign sources are the roots of every
-        /// lineage row that is not the caller's own.
         #[test]
         fn families_are_the_connected_lineages_and_nothing_sealed_enters(
             vault in vault_strategy(),
             picks in prop::collection::vec(any::<bool>(), 14),
         ) {
             let read = |k: &RowKey| {
-                let told = &vault[usize::from(k.key[0])];
+                let row = &vault[usize::from(k.key[0])];
                 Seen {
-                    sources: told.sources.iter().map(|n| key(*n)).collect(),
-                    hidden: told.hidden,
-                    sealed: told.sealed,
-                    own: told.own,
+                    sources: row.sources.iter().copied().map(key).collect(),
+                    hidden: row.hidden,
+                    sealed: row.sealed,
+                    own: row.own,
                 }
             };
             let mut families = Families::over(&read);
             let mut entered = Vec::new();
+            let mut groups: Vec<BTreeSet<usize>> = Vec::new();
             for row in (0..vault.len()).rev().filter(|row| picks[*row]) {
-                let all = lineage(&vault, row);
-                match families.enter(&key(row)) {
-                    Ok(at) => {
-                        let open = |n: &usize| !vault[*n].sealed && !vault[*n].hidden;
-                        prop_assert!(all.iter().all(open), "row {} enters", row);
-                        entered.push((row, at));
-                    }
-                    Err(word) if word == pure::LEFT_UNPLACED => {
-                        prop_assert!(all.iter().any(|n| vault[*n].hidden));
-                    }
-                    Err(word) => {
-                        prop_assert_eq!(word, pure::LEFT_SEALED);
-                        prop_assert!(all.iter().any(|n| vault[*n].sealed));
-                    }
+                let mut all = lineage(&vault, row);
+                let result = families.enter(&key(row));
+                if all.iter().any(|&n| vault[n].hidden) {
+                    prop_assert_eq!(result, Err(pure::LEFT_UNPLACED));
+                } else if all.iter().any(|&n| vault[n].sealed) {
+                    prop_assert_eq!(result, Err(pure::LEFT_SEALED));
+                } else {
+                    entered.push((row, result.unwrap()));
+                    // Only the admitted lineages can join two otherwise separate source families.
+                    let (touching, apart): (Vec<_>, Vec<_>) =
+                        groups.into_iter().partition(|group| !all.is_disjoint(group));
+                    all.extend(touching.into_iter().flatten());
+                    groups = apart;
+                    groups.push(all);
                 }
             }
-            // The families told plainly: lineages that share a row are poured together until none do.
-            let mut poured: Vec<BTreeSet<usize>> = Vec::new();
-            for (row, _) in &entered {
-                let mut one = lineage(&vault, *row);
-                let (touching, apart): (Vec<_>, Vec<_>) =
-                    poured.into_iter().partition(|other| !one.is_disjoint(other));
-                poured = apart;
-                one.extend(touching.into_iter().flatten());
-                poured.push(one);
-            }
-            let roots = |of: &BTreeSet<usize>| -> BTreeSet<usize> {
-                let root = |n: &usize| vault[*n].sources.is_empty();
-                of.iter().copied().filter(root).collect()
-            };
+            let root = |n: &usize| vault[*n].sources.is_empty();
             let named = families.named();
-            for (row, at) in &entered {
-                let family = &named[&families.family(*at)];
-                let all = poured.iter().find(|one| one.contains(row)).expect("poured");
-                let smallest = *roots(all).first().expect("a lineage has a root");
+            prop_assert_eq!(named.len(), groups.len());
+            for (row, at) in entered {
+                let family = &named[&families.family(at)];
+                let group = groups.iter().find(|group| group.contains(&row)).unwrap();
+                let smallest = group.iter().copied().find(root).unwrap();
                 prop_assert_eq!(&family.root, &key(smallest));
-                let not_own = all.iter().filter(|n| !vault[**n].own);
-                let foreign: BTreeSet<String> = not_own
-                    .flat_map(|n| roots(&lineage(&vault, *n)))
-                    .map(|n| pure::source_id(&key(n)))
-                    .collect();
+                let foreign: BTreeSet<_> = group.iter().copied().filter(|&n| !vault[n].own)
+                    .flat_map(|n| lineage(&vault, n)).filter(root)
+                    .map(|n| pure::source_id(&key(n))).collect();
                 prop_assert_eq!(family.others.as_deref().cloned().unwrap_or_default(), foreign);
             }
         }
     }
 
-    /// A ring and a lineage past the ceiling cannot be placed, whichever of its rows is asked for first.
     #[test]
     fn a_ring_and_a_lineage_past_the_ceiling_are_unplaced() {
-        let seen = |sources: Vec<RowKey>| Seen {
-            sources,
-            hidden: false,
-            sealed: false,
-            own: true,
-        };
+        let seen = |sources: Vec<RowKey>| Seen { sources, hidden: false, sealed: false, own: true };
         let ring = |k: &RowKey| seen(vec![key(usize::from(k.key[0] ^ 1))]);
         for first in [0, 1] {
             let mut families = Families::over(&ring);

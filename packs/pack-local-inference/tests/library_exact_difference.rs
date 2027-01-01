@@ -1,4 +1,5 @@
 use pack_local_inference::weights_difference::{make, rebuild};
+use proptest::prelude::*;
 use serde_json::{Value, json};
 
 type Files<'a> = &'a [(&'a str, &'a [u8])];
@@ -38,23 +39,6 @@ fn rejected(from: &str, base: Files, to: &str, manifest: &[u8], payload: &[u8]) 
     assert!(result.is_err());
 }
 
-fn bad_manifest(base: Files, manifest: &Value, payload: &[u8]) {
-    // The sparse edit in weights.bin produces a second span at a positive offset.
-    let start = manifest["spans"][1]["offset"].as_u64().unwrap();
-    assert!(start > 0);
-    for field in ["format", "tool", "arithmetic", "signature"] {
-        let mut bad = manifest.clone();
-        bad[field] = json!("other");
-        rejected(
-            "old",
-            base,
-            "new",
-            &serde_json::to_vec(&bad).unwrap(),
-            payload,
-        );
-    }
-}
-
 #[test]
 fn round_trip_bytes() {
     let old: Vec<u8> = (0..=255).cycle().take(256 * 1024).collect();
@@ -87,21 +71,21 @@ fn round_trip_bytes() {
     rejected("old", base, "wrong", &manifest, &payload);
     rejected("old", &[("weights.bin", &new)], "new", &manifest, &payload);
     rejected("old", &[], "new", &manifest, &payload);
-    rejected(
-        "old",
-        base,
-        "new",
-        &manifest[..manifest.len() - 1],
-        &payload,
-    );
-    rejected("old", base, "new", &manifest, &payload[..payload.len() - 1]);
-    bad_manifest(base, &doc, &payload);
+    let invalid = |manifest: &[u8], payload: &[u8]| rejected("old", base, "new", manifest, payload);
+    invalid(&manifest[..manifest.len() - 1], &payload);
+    invalid(&manifest, &payload[..payload.len() - 1]);
+    assert!(doc["spans"][1]["offset"].as_u64().unwrap() > 0);
+    for field in ["format", "tool", "arithmetic", "signature"] {
+        let mut bad = doc.clone();
+        bad[field] = json!("other");
+        invalid(&serde_json::to_vec(&bad).unwrap(), &payload);
+    }
     let mut corrupt = payload.clone();
     *corrupt.last_mut().unwrap() ^= 1;
-    rejected("old", base, "new", &manifest, &corrupt);
+    invalid(&manifest, &corrupt);
     let mut trailing = payload.clone();
     trailing.push(0);
-    rejected("old", base, "new", &manifest, &trailing);
+    invalid(&manifest, &trailing);
 
     let mut calls = 0;
     let status = rebuild("old", base, "new", &manifest, &payload, &mut |_, _| {
@@ -137,4 +121,23 @@ fn reverse_and_identical_regions() {
     let (manifest, payload, _) = difference(a, renamed);
     assert!(payload.is_empty());
     exact(a, renamed, &manifest, &payload);
+}
+
+proptest! {
+    #[test]
+    fn changing_a_byte_keeps_the_rest_of_every_file(
+        len in 4095usize..=4097, edit in 0usize..4097,
+        copied in any::<u8>(), delta in 1u8..=255,
+    ) {
+        let before = vec![copied; len];
+        let mut after = before.clone();
+        after[edit.min(len - 1)] ^= delta;
+        let base: Files = &[("a", b""), ("b", &before)];
+        let target: Files = &[("empty", b""), ("b", &after)];
+        let (manifest, payload, _) = difference(base, target);
+        exact(base, target, &manifest, &payload);
+        prop_assert!(!payload.is_empty());
+        let truncated = &payload[..payload.len() - 1];
+        rejected("old", base, "new", &manifest, truncated);
+    }
 }

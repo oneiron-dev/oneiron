@@ -7,12 +7,21 @@ use core_decls::grant::powers;
 use core_decls::schedule::JobDecl;
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version,
+    HookAt, HookDecl, HookOutcome, HookPoint, InnerCall, OutcomeKind, Pin, Undo, VerbDecl,
+    VerbPattern, VerbSelector, Version,
 };
-use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
+use core_rows::memory::{
+    NewEntity, NewRecord, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass,
+};
+use core_rows::scope::level;
+use core_rows::store::{Batch, DocumentForm, Draft, KindDecl, RowKey, Shape, View};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
+
+pub(crate) fn task_pack() -> Pack {
+    Pack(pack_tasks::declaration(), Arc::new(pack_tasks::body()))
+}
 
 /// One run of a verb or a job of a test's pack, as its body is handed it.
 pub struct Run<'a> {
@@ -23,7 +32,70 @@ pub struct Run<'a> {
     pub core: &'a dyn CoreCalls,
 }
 
+pub(crate) fn human_writer(cx: &ActContext) -> WriteContext {
+    WriteContext {
+        writer: Writer {
+            id: cx.actor.id,
+            class: WriterClass::Human,
+        },
+        at: cx.at,
+    }
+}
+
+pub(crate) fn text_kind(name: Name) -> KindDecl {
+    let shape = Shape::Entity {
+        document: Some(DocumentForm::Text),
+    };
+    let mut kind = KindDecl::new(name, TABLE_ENTITY, shape);
+    kind.indexed.words = true;
+    kind
+}
+
 impl Run<'_> {
+    /// A synchronous nested call. Tests of held or replayed calls match the full InnerCall.
+    #[track_caller]
+    pub fn nested(&self, verb: &Name, frame: &[u8]) -> Result<Vec<u8>, Refusal> {
+        match self.core.call_verb(verb, frame) {
+            InnerCall::Done(output) => Ok(output),
+            InnerCall::Refused(refusal) => Err(refusal),
+            other => panic!("{verb} did not return its result: {other:?}"),
+        }
+    }
+
+    pub fn relay(&self, verb: &Name, frame: &[u8]) -> Result<Answer, Refusal> {
+        let output = self.nested(verb, frame)?;
+        Ok(Answer {
+            output,
+            ..Answer::default()
+        })
+    }
+
+    pub fn entity(&self, origin: Vec<u8>, label: &str, document: Option<String>) -> NewEntity {
+        NewEntity {
+            place: self.cx.place,
+            origin,
+            label: label.into(),
+            document,
+            source: Source::UserStated,
+            level: level::PRIVATE,
+            fields: Default::default(),
+            written_from: Vec::new(),
+        }
+    }
+
+    pub fn record(&self, origin: Vec<u8>, text: String) -> NewRecord {
+        NewRecord {
+            place: self.cx.place,
+            origin,
+            text,
+            source: Source::UserStated,
+            level: level::PRIVATE,
+            fields: Default::default(),
+            written_from: Vec::new(),
+            occurred: None,
+        }
+    }
+
     pub fn args<T: DeserializeOwned>(&self) -> T {
         decode(&decode::<ActInput>(self.input).args)
     }
@@ -106,6 +178,23 @@ pub fn table(kind: &Name) -> KindDecl {
     KindDecl::new(kind.clone(), kind.clone(), Shape::Table)
 }
 
+pub fn hook_decl(name: &str, at: HookAt, outcomes: &[OutcomeKind]) -> HookDecl {
+    HookDecl {
+        name: Name::parse(name).expect("valid hook name"),
+        at,
+        actors: Vec::new(),
+        priority: 0,
+        outcomes: outcomes.to_vec(),
+    }
+}
+
+pub fn on_verb(verb: Name) -> VerbSelector {
+    VerbSelector {
+        verbs: vec![VerbPattern::Exact(verb)],
+        keys: Vec::new(),
+    }
+}
+
 type Body = dyn Fn(Run) -> Result<Answer, Refusal> + Send + Sync;
 type SelectPower = dyn Fn(
         &Name,
@@ -116,22 +205,48 @@ type SelectPower = dyn Fn(
     ) -> Result<core_pack_api::PowerRequirement, Refusal>
     + Send
     + Sync;
-struct ClosureBody(Pin, Box<Body>, Box<SelectPower>);
+type Hook = dyn Fn(&Name, &ActContext, &dyn View, &HookPoint) -> Result<Vec<HookOutcome>, Refusal>
+    + Send
+    + Sync;
+struct ClosureBody {
+    pin: Pin,
+    run: Box<Body>,
+    select: Box<SelectPower>,
+    hook: Box<Hook>,
+}
 
 /// The pack of this declaration whose body is `run`, for each of its verbs and jobs.
 pub fn pack_of(
     d: Declaration,
     run: impl Fn(Run) -> Result<Answer, Refusal> + Send + Sync + 'static,
 ) -> Pack {
+    pack_with_hooks(d, run, |_, _, _, _| Ok(Vec::new()))
+}
+
+pub fn pack_with_hooks(
+    d: Declaration,
+    run: impl Fn(Run) -> Result<Answer, Refusal> + Send + Sync + 'static,
+    hook: impl Fn(&Name, &ActContext, &dyn View, &HookPoint) -> Result<Vec<HookOutcome>, Refusal>
+    + Send
+    + Sync
+    + 'static,
+) -> Pack {
     let act_verbs: std::collections::BTreeSet<Name> =
         d.act_powers.iter().map(|ap| ap.verb.clone()).collect();
-    pack_with_select_power(d, run, move |verb, _, _, _, _| {
+    let select: Box<SelectPower> = Box::new(move |verb, _, _, _, _| {
         if act_verbs.contains(verb) {
             Ok(core_pack_api::PowerRequirement::act_power())
         } else {
             Ok(core_pack_api::PowerRequirement::ordinary())
         }
-    })
+    });
+    let body = ClosureBody {
+        pin: d.pin(),
+        run: Box::new(run),
+        select,
+        hook: Box::new(hook),
+    };
+    Pack(d, Arc::new(body))
 }
 
 /// The same, with an explicit pure pre-effect power selector.
@@ -149,13 +264,18 @@ pub fn pack_with_select_power(
     + Sync
     + 'static,
 ) -> Pack {
-    let body = ClosureBody(d.pin(), Box::new(run), Box::new(select));
+    let body = ClosureBody {
+        pin: d.pin(),
+        run: Box::new(run),
+        select: Box::new(select),
+        hook: Box::new(|_, _, _, _| Ok(Vec::new())),
+    };
     Pack(d, Arc::new(body))
 }
 
 impl CompiledBody for ClosureBody {
     fn pin(&self) -> Pin {
-        self.0.clone()
+        self.pin.clone()
     }
 
     fn call(
@@ -166,7 +286,7 @@ impl CompiledBody for ClosureBody {
         input: &[u8],
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        (self.1)(Run {
+        (self.run)(Run {
             verb,
             cx,
             view,
@@ -183,17 +303,17 @@ impl CompiledBody for ClosureBody {
         input: &[u8],
         select: &dyn core_pack_api::PowerSelect,
     ) -> Result<core_pack_api::PowerRequirement, Refusal> {
-        (self.2)(verb, cx, view, input, select)
+        (self.select)(verb, cx, view, input, select)
     }
 
     fn hook(
         &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
+        name: &Name,
+        cx: &ActContext,
+        view: &dyn View,
+        point: &HookPoint,
     ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
+        (self.hook)(name, cx, view, point)
     }
 }
 
@@ -244,8 +364,7 @@ impl Lab {
     /// The program of these steps, not told yet.
     pub fn program(&mut self, steps: &[(Name, Vec<u8>)]) -> core_gate::CallReq {
         let place = core_gate::open::vault_place();
-        let frame = self.frame(&RUN, encode(&steps.to_vec()), place);
-        self.request(RUN, frame, place)
+        self.request_at(RUN, &steps, place)
     }
 
     /// A rooted vault with these packs installed.

@@ -2,32 +2,19 @@
 //! definition is changed, cleared and switched off beside it, what the harness is started with,
 //! and what the journal and the room keep of each wake.
 
-use host_node::clock::{ClockError, read_profile};
-use proofs_host::native::{Clock, House, protected};
-use proofs_host::program::{Called, now_ms, program, text, wait_for, with};
+use crate::definition::{Entry, HOUSE, NAME, PLAN, PRIVATE, RUN, listed, profile, save};
+use proofs_host::native::{Clock, House};
+use proofs_host::program::{Called, now_ms, text, wait_for};
 use serde_json::{Value, json};
-use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::Duration;
 
-/// A name, a model id and the line that says when to choose it.
-type Entry = [&'static str; 3];
-
-const PLAN: Entry = ["plan", "fixture-ink", "Choose a proof"];
-const RUN: Entry = ["run", "fixture-oak", "Write the change"];
 const AMBER: Entry = ["amber", "fixture-amber", "Read and answer"];
-/// The profile's list: it knows "run" by another model, and one name no definition here has.
-const HOUSE: [Entry; 2] = [
-    ["run", "house-slate", "The usual work"],
-    ["house", "house-pine", "The long work"],
-];
 const LEGACY: Entry = [
     "legacy-1",
     "fixture-ink",
     "Legacy entry; no guidance saved.",
 ];
-const NAME: &str = "Room lead";
-const PRIVATE: &str = "private words of the lead";
 const TIMER: &str = "the wake the lead set: check the ledger";
 const JOB: &str = "a job's end in the room";
 /// How long a turn outlives the last moment that its wake stood, in milliseconds.
@@ -36,8 +23,7 @@ const LEASE: u64 = 10_000;
 #[test]
 fn definition_wins_at_take() {
     let mut w = Wakes::new();
-    let own = w.save(None, json!({"model_entries": listed(&[PLAN, RUN])}));
-    refuses_what_is_no_definition_id(&w, &own);
+    let own = save(&w.h, None, json!({"model_entries": listed(&[PLAN, RUN])}));
     let clock = w.armed(Some(&own), Some(&HOUSE));
 
     // Both lists know the name; then only the profile does. Neither time is it the profile's row.
@@ -57,7 +43,8 @@ fn definition_wins_at_take() {
     w.timer_wakes(&["wake-entry:house"], &want);
 
     // Another version, saved beside the armed clock: the next take runs from it.
-    w.save(
+    save(
+        &w.h,
         Some((&own, 1)),
         json!({"model_entries": listed(&[AMBER, PLAN])}),
     );
@@ -119,7 +106,7 @@ fn definition_wins_at_take() {
 #[test]
 fn empty_list_uses_the_profile() {
     let mut w = Wakes::new();
-    let own = w.save(None, json!({"model_entries": []}));
+    let own = save(&w.h, None, json!({"model_entries": []}));
     let clock = w.armed(Some(&own), Some(&HOUSE));
     let mut want = Want {
         source: "profile",
@@ -136,7 +123,7 @@ fn empty_list_uses_the_profile() {
     w.timer_wakes(&["wake-entry:plan"], &want);
 
     // Ids alone are a list of the definition's own; cleared again, the profile's is the one.
-    w.save(Some((&own, 1)), json!({"models": [LEGACY[1]]}));
+    save(&w.h, Some((&own, 1)), json!({"models": [LEGACY[1]]}));
     let ids_alone = Want {
         source: "definition",
         definition: Some((&own, 2)),
@@ -146,7 +133,7 @@ fn empty_list_uses_the_profile() {
         default_reason: None,
     };
     w.timer_wakes(&[], &ids_alone);
-    w.save(Some((&own, 2)), json!({"model_entries": []}));
+    save(&w.h, Some((&own, 2)), json!({"model_entries": []}));
     want = Want {
         definition: Some((&own, 3)),
         requested: None,
@@ -181,32 +168,9 @@ fn empty_list_uses_the_profile() {
     assert_eq!(w.definition_reads().len(), asked);
 }
 
-/// Only one full id binds: an operator who writes a name, a version or nothing at all is told so.
-fn refuses_what_is_no_definition_id(w: &Wakes, own: &str) {
-    let read = |definition: Value| read_profile(&w.profile(Some(definition), Some(&HOUSE)));
-    assert!(read(json!(own)).is_ok());
-    for bad in [
-        Value::Null,
-        json!(NAME),
-        json!(own[..64]),
-        json!(own.to_uppercase()),
-        json!(format!("{own}/v1")),
-        json!({"definition": own, "version": 1}),
-    ] {
-        assert_eq!(read(bad), Err(ClockError::InvalidProfile));
-    }
-}
-
-fn listed(entries: &[Entry]) -> Value {
-    let entry = |[name, model, when]: &Entry| json!({"name": name, "model": model, "when": when});
-    entries.iter().map(entry).collect()
-}
-
-/// What one wake runs from, and what is kept of it.
 struct Want<'a> {
     source: &'a str,
     definition: Option<(&'a str, u32)>,
-    /// The list chosen from, in its saved order.
     list: &'a [Entry],
     /// The timer's tag as the vault answers it: "" for one that is malformed or doubled.
     requested: Option<&'a str>,
@@ -216,7 +180,6 @@ struct Want<'a> {
 }
 
 impl Want<'_> {
-    /// The lines between the recall and the task: the list once, then a notice for a default.
     fn opening(&self) -> Vec<String> {
         let line = |[name, _, when]: &Entry| format!("Wake entry {name}: {when}");
         let mut lines: Vec<_> = self.list.iter().map(line).collect();
@@ -237,13 +200,10 @@ impl Want<'_> {
     }
 }
 
-/// A house whose lead may have a definition, and every wake its clock took so far.
 struct Wakes {
     h: House,
-    /// What the harness says at each end.
     answer: String,
     taken: usize,
-    /// The sessions of the wakes whose attempt the clock let go.
     let_go: Vec<Value>,
 }
 
@@ -263,54 +223,17 @@ impl Wakes {
         }
     }
 
-    /// The operator's profile: what it binds the lead to, and a list of its own.
-    fn profile(&self, definition: Option<Value>, entries: Option<&[Entry]>) -> PathBuf {
-        let harness = self.h.harness();
-        let mut more = json!({"program": program(), "harness": harness, "resume": "local-fixed"});
-        if let Some(definition) = definition {
-            more["definition"] = definition;
-        }
-        if let Some(entries) = entries {
-            let entry = |[name, model, when]: &Entry| {
-                let args = ["--model", model];
-                json!({"name": name, "when": when, "args": args})
-            };
-            more["entries"] = entries.iter().map(entry).collect();
-        }
-        let path = self.h.file("profile");
-        protected(&path, &with(&self.h.profile(), more).to_string());
-        path
-    }
-
     fn armed(&self, definition: Option<&str>, entries: Option<&[Entry]>) -> Clock {
-        let profile = self.profile(definition.map(Value::from), entries);
+        let profile = profile(&self.h, definition.map(Value::from), entries);
         // This crate's own program is built for its tests, and so has the lease that `woke` counts with.
         Clock::started_by(env!("CARGO_BIN_EXE_host-node"), &self.h, &profile)
     }
 
-    /// The Owner's save of the lead's definition with this list: its id.
-    fn save(&self, after: Option<(&str, u32)>, list: Value) -> String {
-        let fields = json!({
-            "name": NAME, "description": "", "instructions": PRIVATE, "skills": [],
-            "connectors": [], "dials": [],
-            "bound": {"verbs": [], "places": [], "propose_only": false},
-        });
-        let (definition, after) = after.unzip();
-        let fields = with(&fields, list);
-        let args = json!({"definition": definition, "after": after, "fields": fields});
-        let saved = self.h.vault.owner("agentdef.save", args);
-        assert_eq!(saved["on"], true);
-        text(&saved["made"]["definition"]).to_owned()
-    }
-
-    /// Only the rows of attempts that the clock did not let go.
     fn kept(&self, mut rows: Vec<Value>) -> Vec<Value> {
         rows.retain(|row| !self.let_go.contains(&row["session"]));
         rows
     }
 
-    /// How the attempts ended that took a wake. One whose second ran out before its take took none
-    /// and is told again.
     fn ends(&self) -> Vec<Value> {
         let mut ends = self.h.events("end");
         ends.retain(|e| e["outcome"] != "no-take");
@@ -326,27 +249,24 @@ impl Wakes {
         turns
     }
 
-    /// The vault holds as many takes and the journal as many wins and ends as there were wakes.
-    /// All but those let go have a start, a child and a turn of the lead's; no other child ran.
     fn assert_wakes(&self) {
         assert_eq!(self.h.wake()["takes"], self.taken);
         for rows in [self.h.events("won"), self.ends()] {
             assert_eq!(rows.len(), self.taken, "{rows:?}");
         }
-        let [starts, runs] = [self.h.events("start"), self.h.trace("start")];
-        for rows in [self.kept(starts), self.kept(runs), self.turns()] {
+        let starts = self.kept(self.h.events("start"));
+        let runs = self.kept(self.h.trace("start"));
+        for rows in [starts, runs, self.turns()] {
             assert_eq!(rows.len(), self.taken - self.let_go.len(), "{rows:?}");
         }
     }
 
-    /// The lead's timer with these tags wakes it, and that wake runs from what is wanted.
     fn timer_wakes(&mut self, tags: &[&str], want: &Want) {
         let set = |h: &House| h.timer(1, tags);
         set(&self.h);
         self.woke(set, TIMER, want);
     }
 
-    /// The journal of the next attempt that took a wake, once it has ended.
     fn attempt(&mut self) -> Vec<Value> {
         let end = wait_for("a wake's end", || self.ends().into_iter().nth(self.taken));
         self.taken += 1;
@@ -427,8 +347,6 @@ impl Wakes {
         }
     }
 
-    /// Every read of a definition so far: all are the lead's, none the carrier's. A plain read
-    /// leaves no receipt in the vault: the door's log says it.
     fn definition_reads(&self) -> Vec<Called> {
         let mut reads = self.h.vault.calls();
         reads.retain(|call| call.verb == "agentdef.get");

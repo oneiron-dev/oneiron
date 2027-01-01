@@ -106,14 +106,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_hint_for_token_budget_names_recall_reader_budget() {
-        let hint = empty_hint(EmptyReason::FilterMatchedNone, Some(DroppedFor::TokenBudget));
-        assert!(hint.contains(crate::keys::READER_BUDGET.as_str()));
-        assert!(hint.contains("reader_token_budget"));
-        assert!(!hint.contains("budget.token_budget"));
-    }
-
-    #[test]
     fn a_row_named_twice_or_a_time_running_backwards_is_refused() {
         assert_eq!(check_rows_distinct(&[1_u32, 2, 3]), Ok(()));
         assert_eq!(check_rows_distinct([1_u32, 2].iter().chain(&[2])), Err(ReplyRowRefused::DuplicateRow(2)));

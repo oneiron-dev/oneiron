@@ -257,7 +257,7 @@ pub(crate) fn blockers_at(
     {
         blocked.push(reason(words::MACHINE_DRAINING));
     } else if !role.is_empty() {
-        let has_scope = scope_matches(call, machine, asker.placed.is_some());
+        let has_scope = scope_matches(call, machine, serving);
         let allowed = exec.as_str() == fit::EXECUTION_ON
             && epoch_for(call, machine, serving).is_some()
             && has_scope
@@ -271,7 +271,7 @@ pub(crate) fn blockers_at(
                         role: role.clone(),
                         place,
                     };
-                    fits(call, asker, &args, offer, order.workload, pinned, serving)?
+                    fits(call, asker, &args, offer, order.workload, pinned)?
                 }
                 None => false,
             };
@@ -294,7 +294,6 @@ fn fits(
     offer: &OfferRow,
     id: Id,
     row: &WorkloadRow,
-    serving: bool,
 ) -> Result<bool, Refusal> {
     if !exact_pin(call, id, row, args.place) {
         return Ok(false);
@@ -318,7 +317,7 @@ fn fits(
         placed_at: call.cx.at,
     };
     let live = crate::fleet::at_offer(call, asker, None, &row.pin, &order, args.machine, offer)?;
-    Ok(live.is_empty() && fits_now(call, &order, row, offer, serving))
+    Ok(live.is_empty() && fits_now(call, &order, row, offer, asker.placed.is_some()))
 }
 
 pub(super) fn admission(call: &Call) -> Result<Answer, Refusal> {
@@ -430,7 +429,7 @@ fn project(
     };
     for id in entries(call, machine, &args.role).unwrap_or_else(every) {
         if let Some(pin) = call.row(&RowKey::by_id(kinds::WORKLOAD, id))
-            && fits(call, &asker, args, offer, id, &pin, false)?
+            && fits(call, &asker, args, offer, id, &pin)?
         {
             lane.allowed.push(id);
         }

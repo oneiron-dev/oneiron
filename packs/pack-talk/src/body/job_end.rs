@@ -5,7 +5,7 @@
 //! looked for in the room by the core, as the bound lead is.
 
 use super::kept::{self, Ask};
-use super::{Call, refuse};
+use super::{Call, REQUEST_ANSWER, refuse};
 use crate::forms::{Addressed, BoundJobEnd, End, PostArgs, TurnMark};
 use crate::words;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -116,7 +116,7 @@ fn check_bound_shape(bound: &BoundJobEnd) -> Result<Id, Refusal> {
         return Err(invalid("bound job_end must not carry a quote"));
     }
     let prefix = format!(
-        "answer to request {} (job): {}\n",
+        "{REQUEST_ANSWER}{} (job): {}\n",
         bound.request.to_hex(),
         bound.result.to_hex()
     );

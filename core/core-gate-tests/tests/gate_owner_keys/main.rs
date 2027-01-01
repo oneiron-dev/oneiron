@@ -1,3 +1,6 @@
+#[path = "../laboratory/mod.rs"]
+mod laboratory;
+
 mod owner_answers_early;
 mod owner_key_access_log;
 mod owner_key_erase_log;

@@ -1,8 +1,7 @@
 //! Who may say yes to an opening, and with what proof: an Owner of the moment with a key of his, or on a hosted vault
 //! his fresh sign-in until he has one; never the person who asks nor who acts for them; once.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::words::*;
 use core_decls::grant::Reach;
@@ -10,18 +9,15 @@ use core_decls::setting::Value;
 use core_gate::open::vault_place;
 use core_gate_read::opening::OpeningChoice::{ApproveAlways, ApproveOnce, Deny};
 use core_people::PersonKind;
-use core_people::acts::PutOutHow;
 use core_rows::store::{Batch, Draft, RowKey};
 use core_run::{SpawnParent, TABLE_SPAWN};
-use laboratory::*;
 
 const RISKY_BY_SIGN_IN: Name = Name::new("people.sign_in_changes_risky_settings");
 
 /// The first ask to an Owner that is told who else was shown the same: the answer that comes first settles it.
 #[test]
 fn opening_owner_decision() {
-    let mut lab = Lab::with_door(Rooting::Rooted);
-    let agent = lab.let_in_agent("Eve", &[WRITE]);
+    let (mut lab, agent) = Lab::door_agent(&[WRITE]);
     let bea = lab.second_owner("Bea");
     lab.asks_opening(&agent, &WRITE, Some("one"));
     let asked = lab.asked(&WRITE);
@@ -81,8 +77,7 @@ fn a_hosted_owner_decides_by_a_fresh_sign_in_and_then_by_his_key() {
 /// An agent who is an Owner opens nothing for good by itself: who is affected is asked.
 #[test]
 fn an_agent_owner_widens_nothing_alone() {
-    let mut lab = Lab::with_door(Rooting::Rooted);
-    let eve = lab.let_in_agent("Eve", &[WRITE]);
+    let (mut lab, eve) = Lab::door_agent(&[WRITE]);
     let robin = lab.let_in_agent("Robin", &[]);
     let robin = lab.owner_device(&robin);
     let kind = lab.gate.folded.people.kind(&robin.person);
@@ -96,8 +91,7 @@ fn an_agent_owner_widens_nothing_alone() {
 /// Whoever descends from the person who asks does not answer for them, an Owner or not.
 #[test]
 fn a_fork_of_the_asker_does_not_answer() {
-    let mut lab = Lab::with_door(Rooting::Rooted);
-    let eve = lab.let_in_agent("Eve", &[WRITE]);
+    let (mut lab, eve) = Lab::door_agent(&[WRITE]);
     let fork = lab.let_in_agent("Eve's fork", &[]);
     let fork = lab.owner_device(&fork);
     let spawned = SpawnParent {
@@ -117,15 +111,11 @@ fn a_fork_of_the_asker_does_not_answer() {
 
 #[test]
 fn nothing_is_opened_for_a_person_who_was_put_out() {
-    use core_gate::core_body::part_b::people::{PUT_OUT, PutOutArgs};
-    let mut lab = Lab::with_door(Rooting::Rooted);
-    let eve = lab.let_in_agent("Eve", &[WRITE]);
+    let (mut lab, eve) = Lab::door_agent(&[WRITE]);
     lab.asks_opening(&eve, &WRITE, Some("one"));
     let asked = lab.asked(&WRITE);
     assert_eq!(asked.reach, Reach::Vault);
-    let how = PutOutHow::Remove;
-    let person = eve.person;
-    lab.owner(PUT_OUT, &PutOutArgs { person, how });
+    lab.put_out(eve.person);
     refused(lab.choose(OWNER, &asked, ApproveAlways));
     assert!(lab.gate.folded.grant.standing_of(&eve.holder()).is_empty());
 }

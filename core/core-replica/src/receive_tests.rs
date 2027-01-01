@@ -1,7 +1,6 @@
 //! The arriving unit set aside (old quarantine): kept whole, and kept once.
 
 use crate::receive::Outcome;
-use crate::path::{Port};
 use crate::tests::{Copy, Vault, mid, note_key, note_unit, set_aside_rows};
 use crate::unit::Unit;
 use core_rows::store::View;

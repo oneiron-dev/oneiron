@@ -1,6 +1,7 @@
 //! H2 owns the frozen dispatch, brief, limits and return path checks. The
 //! carrier supplies only the exact handle; the lead alone can reconcile it.
 use super::{Binding, Fault, Id, Profile, projection};
+use crate::vault_ids::whole_id;
 use serde_json::json;
 
 pub(super) fn place(p: &Profile, b: &Binding, ticket: Id) -> Result<Id, Fault> {
@@ -267,7 +268,7 @@ fn parse_next_cursor(val: Option<&serde_json::Value>) -> Option<(core_rows::scop
         return None;
     }
     let at = arr[0].as_u64()?;
-    let report = arr[1].as_str().and_then(projection::parse)?;
+    let report = arr[1].as_str().and_then(whole_id)?;
     Some((core_rows::scope::Moment(at), report))
 }
 
@@ -308,10 +309,10 @@ fn fetch_received_intakes(
             break;
         };
         for item in items {
-            let Some(report) = item["report"].as_str().and_then(projection::parse) else {
+            let Some(report) = item["report"].as_str().and_then(whole_id) else {
                 continue;
             };
-            let Some(intake) = item["intake"].as_str().and_then(projection::parse) else {
+            let Some(intake) = item["intake"].as_str().and_then(whole_id) else {
                 continue;
             };
             found.push((report, intake));
@@ -423,38 +424,24 @@ pub(in crate::clock::handoff) fn reconcile_reports(p: &Profile, store: &crate::c
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::ItemKey;
-    use core_base::fingerprint::Purpose;
-    use core_rows::scope::Place;
     use pack_talk::forms::{
         Addressed, BoundJobEnd, End as TalkEnd, PartArgs, PostArgs, TurnPlacing,
     };
+    use proofs_host::seats::id;
 
-    fn id(n: u8) -> Id {
-        Id::of(Purpose::new("clock.handoff.test"), &[&[n]])
-    }
-
-    // Guards against a report for another request being delivered as this item's result.
     #[test]
     fn a_job_end_report_for_another_request_is_not_delivered() {
-        let (item, other, room, vault, lead, order, result, report) =
-            (id(1), id(2), id(3), id(4), id(5), id(6), id(7), id(8));
         let binding = Binding {
-            key: ItemKey {
-                vault,
-                place: Place::whole_world(id(9)),
-                room,
-                kind: "job".into(),
-                item,
-            },
-            asker: id(10),
-            source: [0; 32],
-            messages: vec![],
-            lead,
-            carrier: id(11),
-            handler: id(12),
-            rule: id(13),
+            asker: id("asker"),
+            ..Binding::example("job")
         };
+        let (item, room, vault, lead) = (
+            binding.key.item,
+            binding.key.room,
+            binding.key.vault,
+            binding.lead,
+        );
+        let [other, order, result, report] = ["other", "order", "result", "report"].map(id);
         let report_for = |request| {
             let text = format!(
                 "answer to request {} (job): {}\nverdict kept",
@@ -474,10 +461,7 @@ mod tests {
                         regenerates: None,
                         started_session: None,
                     },
-                    parts: vec![PartArgs {
-                        text,
-                        quote: None,
-                    }],
+                    parts: vec![PartArgs { text, quote: None }],
                     end: TalkEnd::Complete,
                     level: None,
                 },

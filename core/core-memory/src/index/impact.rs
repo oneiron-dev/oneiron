@@ -1,18 +1,12 @@
-//! A search by words over the packed index a snapshot keeps ([`WordIndex`]): the documents in columns, the postings of
-//! each term as numbers. It adds up each document's score term by term, in the order of the terms, and gives the hits
-//! best first until its consumer has enough.
-//!
-//! It narrows before any count. A facet (every document of one table, place, level, sources, kind and holder) that its
-//! reader sees whole is counted by its sums; of any other, each document is asked of the view by a row that stands for
-//! it, once, before it is counted, and one the view does not give adds nothing to any number. A hit of a facet seen
-//! whole is asked of the view as it is served. The view reads the row a document stands for whole to say: the rows of
-//! the documents asked next are asked for ahead together, turn by turn, as every reader of a question's bodies asks for
-//! them ([`crate::read::read_back`]).
-//!
-//! Between the documents it counts and the parts of a term's postings it asks the view for the time
-//! ([`View::past_deadline`]). Past the act's deadline it adds up no more, and gives the best of what it scored by then.
+//! Packed BM25 uses whole-facet counts only for fully visible facets.
+//! Otherwise each document must pass the view before it can affect a count.
+//! A hit still goes through the view when served. Fetches are batched ahead
+//! as in [`crate::read::read_back`]. Deadline checks between documents and
+//! posting chunks bound the work done for a partial result.
 
-use super::words::{add_document, channel_terms, contribution, idf, means, term_id, tokenise};
+use super::words::{
+    Term, add_document, contribution, corpus_key, idf, means, query_terms, term_frequencies,
+};
 use super::{Hit, Narrowing, Query, admitted_now, entry_of};
 use crate::read::{HitRead, HowFar, in_order, read_back};
 use core_base::fingerprint::Id;
@@ -23,7 +17,7 @@ use core_rows::store::{ReaderRule, RowKey, View};
 use core_rows::words::{Corpus, Facet, Impact, LARGE, Lot, NO_FACET, PAGE, Page, WordIndex, unpacked};
 use std::cell::RefCell;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet};
+use std::collections::{BTreeSet, BinaryHeap};
 
 pub fn whole_sight(scope: &ScopeValue, facet: &Facet) -> bool {
     let sees = |(place, level): &(Place, u8)| {
@@ -81,10 +75,9 @@ pub fn walk_words(
     each: &mut dyn FnMut(Hit) -> bool,
 ) -> Option<()> {
     let index = base.word_index()?;
-    let words = channel_terms(query.words.as_deref().filter(|_| query.vector.is_none())?).0;
-    let terms: Vec<Id> = words.keys().map(|word| term_id(word)).collect();
+    let terms = query_terms(query.words.as_deref().filter(|_| query.vector.is_none())?);
     let search = Search::new(index, base, view, scope);
-    search.walk(query, &terms, possible, whole, each);
+    search.walk(query, terms, possible, whole, each);
     Some(())
 }
 
@@ -99,9 +92,6 @@ pub(super) fn corpus_stats_scoped(
     word_corpus_stats(view, view, tables, inside, terms, Some(scope), &sights_reach(scope), &whole)
 }
 
-// The same bound and normalization as words::corpus_stats, before sorting the keys.
-const MAX_CORPUS_STATS_TERMS: usize = 256;
-
 /// The corpus and document frequencies over the same admitted facets as [`walk_words`].
 /// `None` leaves the table scan to a caller whose snapshot has no packed index.
 pub fn word_corpus_stats(
@@ -115,38 +105,25 @@ pub fn word_corpus_stats(
     whole: &dyn Fn(&Facet) -> bool,
 ) -> Option<WordCorpusStats> {
     let search = Search::new(base.word_index()?, base, view, scope);
-    // As in words::corpus, only a complete sum over the view can score a later search.
-    let keep = (scope.is_none() && inside.is_empty()).then(|| {
-        let mut what = b"memory.index.words.corpus".to_vec();
-        for table in tables.iter().collect::<BTreeSet<_>>() {
-            what.push(0);
-            what.extend_from_slice(table.as_str().as_bytes());
-        }
-        what
-    });
-    let keep = keep.filter(|what| view.kept(what).is_none());
+    let keep = (scope.is_none() && inside.is_empty())
+        .then(|| corpus_key(&tables.iter().collect::<BTreeSet<_>>()))
+        .filter(|what| view.kept(what).is_none());
     let (counts, corpus) = search.plan(tables, inside, possible, whole);
     if let Some(what) = keep && !view.past_deadline() {
         view.keep(&what, &postcard::to_allocvec(&corpus).expect("a corpus encodes"));
     }
-    let mut keys = BTreeSet::new();
-    for term in terms {
-        let key = term.trim().to_lowercase();
-        if !key.is_empty() && keys.insert(key) && keys.len() == MAX_CORPUS_STATS_TERMS {
-            break;
-        }
-    }
-    let mut term_df = BTreeMap::new();
     let mut witness = None;
-    for key in keys {
-        if view.past_deadline() {
-            break;
+    let term_df = term_frequencies(view, terms, |term| {
+        if matches!(term, Term::All(_)) && view.past_deadline() {
+            return None;
         }
-        let Some(df) = search.term_df(&counts, &key, &mut witness) else {
-            break;
-        };
-        term_df.insert(key, df);
-    }
+        term.count(view, |id, add| {
+            search.postings(&counts, id, |document, row| {
+                witness.get_or_insert(document);
+                add(row);
+            })
+        })
+    });
     // A narrowed view records evidence of the count as weighed, not handed to the act.
     // One admitted witness suffices even when the plan used only facet sums.
     if scope.is_none()
@@ -284,14 +261,20 @@ impl<'a> Search<'a> {
             }
         }
         if counts.contains(&Count::Each) {
-            // Each document of them is asked of the view, the rows they stand for asked for ahead turn by turn.
-            let counts_one_by_one = |document: &u32| {
-                let (page, at) = self.at(*document);
-                counted(&counts, page.facet[at]) == Count::Each && self.index.witness(*document).is_some_and(|(_, counts)| counts)
+            let documents = |take: &mut dyn FnMut(u32) -> bool| {
+                for document in 0..self.pages.len() * PAGE {
+                    let document = document as u32;
+                    let (page, at) = self.at(document);
+                    if counted(&counts, page.facet[at]) == Count::Each
+                        && self.index.witness(document).is_some_and(|(_, counts)| counts)
+                        && !take(document)
+                    {
+                        break;
+                    }
+                }
             };
-            let documents = (0..self.pages.len() * PAGE).map(|document| document as u32);
-            let one_by_one: Vec<u32> = documents.filter(counts_one_by_one).collect();
-            read_back(self.view, HowFar::Whole, 0, in_order(one_by_one), |document: &u32| self.row_of(*document), |document: u32| {
+            let row_of = |document: &u32| self.row_of(*document);
+            read_back(self.view, HowFar::Whole, 0, documents, row_of, |document| {
                 if self.view.past_deadline() {
                     return HitRead::Enough;
                 }
@@ -312,6 +295,16 @@ impl<'a> Search<'a> {
             .take_while(move |_| !self.view.past_deadline())
     }
 
+    fn admitted(&self, counts: &[Count], document: u32) -> Option<(&Page, usize)> {
+        let (page, at) = self.at(document);
+        let admitted = match counted(counts, page.facet[at]) {
+            Count::Not => false,
+            Count::Whole => true,
+            Count::Each => self.gives(document),
+        };
+        admitted.then_some((page, at))
+    }
+
     /// The postings of a part that count. Those of facets counted one by one are asked of the view first, together
     /// ([`Self::judge`]). Skip the prefetch scan entirely when no facet needs it.
     fn kept<'b>(&self, (documents, frequency): (&'b [u32], &'b [u32]), counts: &'b [Count], any_each: bool) -> impl Iterator<Item = (u32, u32, &Page, usize)> {
@@ -323,13 +316,8 @@ impl<'a> Search<'a> {
             self.judge(one_by_one);
         }
         documents.iter().zip(frequency).filter_map(move |(document, frequency)| {
-            let (page, at) = (self.pages[*document as usize / PAGE], *document as usize % PAGE);
-            let counts = match counted(counts, page.facet[at]) {
-                Count::Not => false,
-                Count::Whole => true,
-                Count::Each => self.gives(*document),
-            };
-            counts.then_some((*document, *frequency, page, at))
+            let (page, at) = self.admitted(counts, *document)?;
+            Some((*document, *frequency, page, at))
         })
     }
 
@@ -337,20 +325,17 @@ impl<'a> Search<'a> {
     fn postings(
         &self,
         counts: &[Count],
-        term: &str,
+        term: &Id,
         mut each: impl FnMut(u32, u32),
     ) -> Option<()> {
-        for lot in self.index.lots(&term_id(term)) {
+        for lot in self.index.lots(term) {
             for part in lot.documents.chunks(POSTINGS_A_LOOK) {
                 if self.view.past_deadline() {
                     return None;
                 }
                 for &document in part {
-                    let (page, at) = self.at(document);
-                    match counted(counts, page.facet[at]) {
-                        Count::Not => continue,
-                        Count::Each if !self.gives(document) => continue,
-                        _ => each(document, page.scored_as[at]),
+                    if let Some((page, at)) = self.admitted(counts, document) {
+                        each(document, page.scored_as[at]);
                     }
                 }
             }
@@ -358,63 +343,32 @@ impl<'a> Search<'a> {
         Some(())
     }
 
-    fn term_df(&self, counts: &[Count], key: &str, witness: &mut Option<u32>) -> Option<u64> {
-        let tokens = tokenise(key);
-        if tokens.iter().any(|t| t == key) {
-            let mut df = 0;
-            self.postings(counts, key, |document, _| {
-                witness.get_or_insert(document);
-                df += 1;
-            })?;
-            return Some(df);
-        }
-        // Intersect by row as the scan does, even for older postings split across documents.
-        // Check each posting's own visibility before using its common number.
-        let mut rows: Option<HashSet<u32>> = None;
-        for part in tokens.into_iter().collect::<BTreeSet<_>>() {
-            if self.view.past_deadline() {
-                return None;
-            }
-            let mut next = HashSet::new();
-            self.postings(counts, &part, |document, row| {
-                witness.get_or_insert(document);
-                if rows.as_ref().is_none_or(|previous| previous.contains(&row)) {
-                    next.insert(row);
-                }
-            })?;
-            if next.is_empty() {
-                return Some(0);
-            }
-            rows = Some(next);
-        }
-        Some(rows.map_or(0, |rows| rows.len() as u64))
-    }
-
-    fn walk(&self, query: &Query, terms: &[Id], possible: &dyn Fn(&Place) -> bool, whole: &dyn Fn(&Facet) -> bool, each: &mut dyn FnMut(Hit) -> bool) {
+    fn walk(
+        &self,
+        query: &Query,
+        terms: impl Iterator<Item = Id>,
+        possible: &dyn Fn(&Place) -> bool,
+        whole: &dyn Fn(&Facet) -> bool,
+        each: &mut dyn FnMut(Hit) -> bool,
+    ) {
         let (counts, corpus) = self.plan(&query.tables, &query.inside, possible, whole);
         let mean = means(&corpus);
         let any_each = counts.contains(&Count::Each);
         let mut scores = vec![0f64; self.pages.len() * PAGE];
         let mut found = Vec::new();
         for term in terms {
-            let lots = self.index.lots(term);
+            let lots = self.index.lots(&term);
             // Old segments can still name deleted documents (NO_FACET). Even if all live
             // facets are visible, count only their postings, not the raw length of a lot.
-            let df: usize = self.parts(&lots).map(|part| {
-                if any_each {
-                    self.kept(part, &counts, true).count()
-                } else {
-                    part.0.iter().take(part.1.len()).filter(|&&document| {
-                        let (page, at) = self.at(document);
-                        counted(&counts, page.facet[at]) == Count::Whole
-                    }).count()
-                }
-            }).sum();
+            let df: usize = self
+                .parts(&lots)
+                .map(|part| self.kept(part, &counts, any_each).count())
+                .sum();
             let weight = idf(corpus.documents, df as u64);
             for part in self.parts(&lots) {
                 for (document, frequency, page, at) in self.kept(part, &counts, any_each) {
                     let frequency = match frequency {
-                        LARGE => self.index.frequency_in(document, term),
+                        LARGE => self.index.frequency_in(document, &term),
                         packed => unpacked(packed),
                     };
                     let score = contribution(Impact { frequency, length: page.length[at] }, weight, &mean);

@@ -243,17 +243,17 @@ impl Profile {
 
 #[cfg(test)]
 mod tests {
-    use super::super::entry_tests::write_private;
-    use super::super::hold_defect_tests::Seat;
+    use super::super::hold_defect_tests::{Seat, write_private};
     use super::super::record::{Decision, Store, create_dir};
-    use super::super::{HarnessHold, HarnessProtocol, LaneOf, READ, read_profile, time};
+    use super::super::{HarnessHold, HarnessProtocol, READ, time};
     use super::*;
+    use crate::test_door::TestDoor;
     use core_base::hex;
     use core_base::register::Name;
     use core_base::{Id, Purpose};
     use core_rows::scope::{Axis, Place};
     use core_vault::ActBody;
-    use proofs_host::native::{StandInDoor, any_challenge};
+    use proofs_host::native::any_challenge;
     use proofs_host::program::in_a_home_of_its_own;
     use proptest::prelude::*;
     use proptest::test_runner::{Config, TestRunner};
@@ -273,7 +273,6 @@ mod tests {
         }
     }
 
-    /// What the others do between two lines at the door.
     #[derive(Clone, Copy, Debug)]
     enum Act {
         Nothing,
@@ -285,7 +284,6 @@ mod tests {
         Hide,
     }
 
-    /// One definition as the vault holds it; the model it names tells its version.
     #[derive(Clone, Copy, Debug)]
     struct State {
         version: u32,
@@ -326,19 +324,15 @@ mod tests {
         json!({"error": {"data": {"word": word}}})
     }
 
-    /// The vault behind a door: the definition, one due wake, and every call it was told. What else
-    /// a clock asks is refused.
     struct Vault {
-        /// Whose lead and carrier it knows.
         seat: Profile,
         state: State,
-        /// The next line of calls finds the first of these done.
         acts: Vec<Act>,
         /// The act the Gate asks the carrier to sign, and how often before it takes.
         frame: String,
         to_sign: usize,
         takes: u64,
-        told: Vec<(String, String)>,
+        visible: Vec<(Value, Option<Place>)>,
     }
 
     impl Vault {
@@ -371,11 +365,18 @@ mod tests {
             let [Some(verb), Some(name)] = ["verb", "call"].map(|key| call[key].as_str()) else {
                 return refused("host.door_not_the_owners_side");
             };
-            self.told.push((verb.into(), name.into()));
-            let (lead, carrier) = (self.seat.lead.clone(), self.seat.carrier.clone());
+            let (lead, carrier) = (&self.seat.lead, &self.seat.carrier);
             let (actor, output) = match verb {
                 GET if !self.state.shown => return refused("agentdef.no_such_definition"),
-                GET => (lead, self.seen(&call["place"])),
+                GET => {
+                    let place = &call["place"];
+                    let output = match self.visible.iter().find(|(at, _)| at == place) {
+                        Some((_, None)) => return refused("agentdef.no_such_definition"),
+                        Some((_, Some(shown))) => self.seen(&json!(shown)),
+                        None => self.seen(place),
+                    };
+                    (lead, output)
+                }
                 "talk.read.room" => (lead, json!({})),
                 READ => (carrier, self.wake("due now: the reason", &Value::Null)),
                 TAKE if self.to_sign > 0 => return refused(SIGN_THIS_FIRST),
@@ -416,17 +417,15 @@ mod tests {
         }
     }
 
-    /// A clock's seat at the door of such a vault, its profile bound to the definition.
     struct Bound {
         seat: Seat,
         profile: Profile,
         vault: Arc<Mutex<Vault>>,
-        _door: StandInDoor,
     }
 
     impl Bound {
         fn new() -> Bound {
-            let seat = Seat::new("");
+            let mut seat = Seat::new("");
             let p = &seat.profile;
             let act = ActBody {
                 vault: None,
@@ -444,45 +443,39 @@ mod tests {
                 acts: Vec::new(),
                 frame: hex::encode(&postcard::to_allocvec(&act).unwrap()),
                 to_sign: 0,
+                visible: Vec::new(),
                 takes: 0,
-                told: Vec::new(),
             }));
             let behind = vault.clone();
-            let door = StandInDoor::new(move |method, params| {
-                behind.lock().unwrap().answer(method, params)
+            drop(seat.door);
+            seat.door = TestDoor::rpc(&p.seats, move |method, params| {
+                Some(behind.lock().unwrap().answer(method, params))
             });
-
-            // What the seat has on disk names its own door, and is led to this one.
-            let led_here = |file: &Path| -> Value {
-                let [was, is] = [&p.seats, &door.door].map(|door| door.to_str().unwrap());
-                let text = fs::read_to_string(file).unwrap().replace(was, is);
-                serde_json::from_str(&text).unwrap()
-            };
-            let (kit, file) = (p.new.join(".mcp.json"), &seat.profile_path);
-            write_private(&kit, &led_here(&kit).to_string(), 0o600);
-            let mut bound = led_here(file);
+            let mut bound: Value =
+                serde_json::from_slice(&fs::read(&seat.profile_path).unwrap()).unwrap();
             bound["definition"] = json!(id("definition"));
             let args = ["--model", "house-pine"];
             bound["entries"] = json!([{"name": "plan", "when": "Always", "args": args}]);
-            write_private(file, &bound.to_string(), 0o600);
+
             Bound {
-                profile: read_profile(file).unwrap(),
+                profile: seat.read(&bound).unwrap(),
                 seat,
                 vault,
-                _door: door,
             }
         }
 
-        /// The same door before the first line of a new history.
+        fn reply(&self, place: Place) -> Value {
+            let call = json!({"verb":GET,"call":"read","place":place});
+            self.vault.lock().unwrap().call(&call)
+        }
         fn begin(&self, state: State, mut acts: Vec<Act>, to_sign: usize) {
             acts.reverse();
+            self.seat.door.heard();
             let mut vault = self.vault.lock().unwrap();
             (vault.state, vault.acts, vault.to_sign) = (state, acts, to_sign);
             vault.takes = 0;
-            vault.told.clear();
         }
 
-        /// The journal of this profile's clock.
         fn store(&self) -> Store {
             let (p, root) = (
                 &self.profile,
@@ -494,7 +487,6 @@ mod tests {
             Store::open_clock(&root, &p.vault, &p.place.world.to_hex(), &p.room).unwrap()
         }
 
-        /// The same profile, boxed: a kit beside the lead's key, and its plugin for `model` alone.
         fn boxed(&self, model: &str) -> Profile {
             let p = Profile {
                 harness_protocol: HarnessProtocol::Antigravity,
@@ -555,8 +547,6 @@ mod tests {
         apart(name, the_list_is_the_one_that_stood_at_the_take);
     }
 
-    /// Whatever others do between the lines, and however often the Gate asks for a signature
-    /// first: the list is the one that stood when the wake was taken, or there is none.
     fn the_list_is_the_one_that_stood_at_the_take() {
         let bound = Bound::new();
         let histories = (0..3usize, prop::collection::vec(an_act(), 4));
@@ -586,285 +576,168 @@ mod tests {
             });
             prop_assert_eq!(sampled, wanted);
 
-            // Each line is the lead's own fresh read, then the same named take.
-            let told = &bound.vault.lock().unwrap().told;
-            prop_assert_eq!(told.len(), 2 * (rounds + 1));
+            let told = bound.seat.door.heard();
             let mut reads = std::collections::BTreeSet::new();
-            for line in told.chunks(2) {
-                prop_assert!(line[0].0 == GET && reads.insert(&line[0].1));
-                prop_assert_eq!(&line[1], &(TAKE.to_owned(), "take".to_owned()));
+            for (method, batch) in told {
+                prop_assert!(method != "call");
+                if method != "calls" {
+                    continue;
+                }
+                let line = batch["calls"].as_array().unwrap();
+                prop_assert_eq!(line.len(), 2);
+                prop_assert_eq!(&line[0]["verb"], GET);
+                prop_assert!(reads.insert(line[0]["call"].as_str().unwrap().to_owned()));
+                prop_assert_eq!(&line[1]["verb"], TAKE);
+                prop_assert_eq!(&line[1]["call"], "take");
             }
+            prop_assert_eq!(reads.len(), rounds + 1);
             Ok(())
         };
         runner.run(&histories, law).unwrap();
     }
 
-    #[test]
-    fn a_definition_that_cannot_run_is_found_before_any_take() {
-        let bound = Bound::new();
-        let ready = bound.profile.lead_ready().unwrap();
-        assert_eq!(ready.map(|own| own.version), Some(1));
-        for act in [Act::EraseTheNewest, Act::Off, Act::Retire, Act::Hide] {
-            bound.begin(FIRST.after(act), Vec::new(), 0);
-            assert_eq!(bound.profile.lead_ready(), Err(InvalidProfile), "{act:?}");
-        }
-        let unbound = Profile {
-            definition: None,
-            ..bound.profile.clone()
-        };
-        assert_eq!(unbound.lead_ready(), Ok(None));
+    fn lane(p: &Profile, place: Place) -> Profile {
+        let room = serde_json::from_value(json!({"room":id("room"),"place":place})).unwrap();
+        super::super::lanes::lane_profile(p, &room, None)
     }
 
-    /// A boxed lead's kit may be for one model alone, and a turn with another never starts.
     #[test]
-    fn a_boxed_lead_is_not_ready_for_a_model_its_kit_is_not_for() {
-        let bound = Bound::new();
-        let boxed = bound.boxed("fixture-1");
-        let ready = boxed.lead_ready().unwrap();
-        assert_eq!(ready.map(|own| own.version), Some(1));
-        bound.begin(FIRST.after(Act::Save), Vec::new(), 0);
-        assert_eq!(boxed.lead_ready(), Err(InvalidProfile));
-    }
-
-    /// An `antigravity` + `house` lead (`uses_box() == false`) with a bound definition skips the
-    /// boxed kit's attachment check both at the world place and on a secondary room lane whose
-    /// place is inside the world, while `antigravity` + `boxed` (`uses_box() == true`) still
-    /// enforces it and rejects unattached models.
-    #[test]
-    fn antigravity_house_with_bound_definition_and_secondary_room_skips_boxed_attached() {
+    fn only_a_boxed_lead_needs_a_kit_for_the_model_its_definition_names() {
         let bound = Bound::new();
         let definition = id("definition");
         let models = [entry("plan", "fixture-1")];
-
-        // (a) Single-room antigravity + house with a bound definition and no boxed kit/plugin.
         let house = Profile {
             harness_protocol: HarnessProtocol::Antigravity,
             harness_hold: HarnessHold::House,
             ..bound.profile.clone()
         };
-        assert!(!house.uses_box());
+        let project = Place {
+            project: Axis::One(proofs_host::seats::id("project")),
+            ..house.place
+        };
+        let secondary = lane(&house, project);
+        assert!(project != house.place && project.is_inside(&house.place));
         assert!(
             !house
                 .lead_key
                 .with_file_name("attach-P.antigravity.txt")
                 .exists()
         );
-        assert_eq!(boxed_turn::attached(&house, &models), Ok(()));
-        let house_call = json!({"verb": GET, "call": "read-house", "place": house.place});
-        let house_reply = bound.vault.lock().unwrap().call(&house_call);
-        let house_sampled = house
-            .sampled(&definition, "read-house", &house_reply)
-            .expect("single-room antigravity+house sampled()");
-        assert_eq!(house_sampled.version, 1);
-        assert_eq!(house_sampled.entries.len(), 1);
-        assert_eq!(house.lead_ready().unwrap(), Some(house_sampled.clone()));
+        let expected = house.lead_ready().unwrap().unwrap();
+        assert_eq!((expected.version, expected.entries.len()), (1, 1));
+        for p in [&house, &secondary] {
+            assert!(!p.uses_box());
+            assert_eq!(boxed_turn::attached(p, &models), Ok(()));
+        }
+        assert_eq!(secondary.lead_ready().unwrap().as_ref(), Some(&expected));
+        let (wake, taken) = secondary
+            .take_with_definition(&definition, "take-secondary", Some("plan"))
+            .unwrap();
+        assert!(matches!(wake, Reply::Done(w, _) if w.taken));
+        assert_eq!(taken.as_ref(), Some(&expected));
 
-        // (b) Secondary room lane under `rooms`: lane place is an inner place while
-        // `lead-P.made` records the world place.
-        let inner_place = Place {
-            project: Axis::One(Id::of(
-                Purpose::new("clock.definition.test"),
-                &[b"secondary-project"],
-            )),
-            ..house.place
-        };
-        assert!(inner_place != house.place && inner_place.is_inside(&house.place));
-        let secondary = Profile {
-            room: id("secondary-room"),
-            place: inner_place,
-            lane_of: Some(LaneOf {
-                room: house.room.clone(),
-                new: house.new.clone(),
-                place: house.place,
-                all_worlds: false,
-            }),
+        let missing = Profile {
+            harness_hold: HarnessHold::Boxed,
             ..house.clone()
         };
-        assert!(!secondary.uses_box());
-        assert_eq!(boxed_turn::attached(&secondary, &models), Ok(()));
-        let secondary_call =
-            json!({"verb": GET, "call": "read-secondary", "place": secondary.place});
-        let secondary_reply = bound.vault.lock().unwrap().call(&secondary_call);
-        let secondary_sampled = secondary
-            .sampled(&definition, "read-secondary", &secondary_reply)
-            .expect("secondary-room antigravity+house sampled()");
-        assert_eq!(secondary_sampled.version, 1);
-        assert_eq!(secondary_sampled.entries.len(), 1);
-        assert_eq!(
-            secondary.lead_ready().unwrap(),
-            Some(secondary_sampled.clone())
-        );
-        let (Reply::Done(wake, _), taken_sampled) = secondary
-            .take_with_definition(&definition, "take-secondary", Some("plan"))
-            .unwrap()
-        else {
-            panic!("secondary-room wake should be taken");
-        };
-        assert!(wake.taken);
-        assert_eq!(taken_sampled, Some(secondary_sampled));
-
-        // (c) Contrast: antigravity + boxed (`uses_box() == true`) still enforces
-        // `boxed_turn::attached()` and rejects both missing kits and unattached models.
-        let boxed_unattached = Profile {
-            harness_protocol: HarnessProtocol::Antigravity,
-            harness_hold: HarnessHold::Boxed,
-            ..bound.profile.clone()
-        };
-        assert!(boxed_unattached.uses_box());
-        assert_eq!(
-            boxed_turn::attached(&boxed_unattached, &models),
-            Err(InvalidProfile)
-        );
-        assert_eq!(
-            boxed_unattached.sampled(&definition, "read-house", &house_reply),
-            None
-        );
-
+        assert!(missing.uses_box());
+        assert_eq!(boxed_turn::attached(&missing, &models), Err(InvalidProfile));
+        assert_eq!(missing.lead_ready(), Err(InvalidProfile));
         let boxed = bound.boxed("fixture-1");
         assert!(boxed.uses_box());
         assert_eq!(boxed_turn::attached(&boxed, &models), Ok(()));
-        assert_eq!(
-            boxed.sampled(&definition, "read-house", &house_reply),
-            Some(house_sampled)
-        );
-        assert_eq!(
-            boxed_turn::attached(&boxed, &[entry("plan", "fixture-2")]),
-            Err(InvalidProfile)
-        );
-        bound.begin(FIRST.after(Act::Save), Vec::new(), 0);
-        let v2_call = json!({"verb": GET, "call": "read-v2", "place": boxed.place});
-        let v2_reply = bound.vault.lock().unwrap().call(&v2_call);
-        assert_eq!(boxed.sampled(&definition, "read-v2", &v2_reply), None);
+        assert_eq!(boxed.lead_ready(), Ok(Some(expected)));
+
+        bound.begin(FIRST.after(Act::Save), vec![], 0);
+        let changed = [entry("plan", "fixture-2")];
+        assert_eq!(boxed_turn::attached(&boxed, &changed), Err(InvalidProfile));
         assert_eq!(boxed.lead_ready(), Err(InvalidProfile));
-        assert_eq!(
-            boxed_turn::attached(&secondary, &[entry("plan", "fixture-2")]),
-            Ok(())
-        );
-        assert_eq!(
-            secondary.lead_ready().unwrap().map(|own| own.version),
-            Some(2)
-        );
+        assert_eq!(boxed_turn::attached(&secondary, &changed), Ok(()));
+        assert_eq!(secondary.lead_ready().unwrap().unwrap().version, 2);
     }
 
     #[test]
-    fn a_project_lane_can_see_its_home_definition_or_fall_back_to_a_home_read() {
-        use super::super::lanes::lane_profile;
-
+    fn a_lane_reads_its_home_definition_and_takes_only_in_the_room() {
         let bound = Bound::new();
         let home = bound.profile.place;
+        let definition = id("definition");
         let project = |name| Place {
             project: Axis::One(proofs_host::seats::id(name)),
             ..home
         };
         let (room, third) = (project("room"), project("third"));
-        let lane = serde_json::from_value(json!({"room": id("room"), "place": room})).unwrap();
-        let mut p = lane_profile(&bound.profile, &lane, None);
-        // The first read may see home. Only a non-done first read lets the taking line use
-        // the second read, and that read must see home, not the room or any third place.
-        for (local_seen, home_seen, ready, taken) in [
-            (Some(home), third, true, true),
-            (None, home, true, true),
-            (None, room, false, false),
-            (Some(third), third, false, false),
-            (Some(third), home, true, false),
+        let away = Place::whole_world(proofs_host::seats::id("away"));
+        for (place, local, remote, ready, taken) in [
+            (room, Some(home), third, true, true),
+            (room, None, home, true, true),
+            (room, None, room, false, false),
+            (room, Some(third), third, false, false),
+            (room, Some(third), home, true, false),
+            (away, None, home, true, true),
         ] {
             bound.begin(FIRST, vec![], 0);
-            let vault = bound.vault.clone();
-            let door = StandInDoor::new(move |method, params| {
-                let mut answer = vault.lock().unwrap().answer(method, params);
-                let show = |call: &Value, reply: &mut Value| {
-                    if call["verb"] != GET {
-                        return;
-                    }
-                    let seen = if call["place"] == json!(room) {
-                        local_seen
-                    } else {
-                        Some(home_seen)
-                    };
-                    if let Some(place) = seen {
-                        reply["result"]["output"]["place"] = json!(place);
-                    } else {
-                        *reply = refused("agentdef.no_such_definition");
-                    }
-                };
-                if method == "calls" {
-                    for (i, call) in params["calls"].as_array().unwrap().iter().enumerate() {
-                        show(call, &mut answer["result"]["answers"][i]);
-                    }
-                } else if method == "call" {
-                    show(params, &mut answer);
-                }
-                answer
-            });
-            p.seats = door.door.clone();
+            bound.vault.lock().unwrap().visible =
+                vec![(json!(place), local), (json!(home), Some(remote))];
+            let p = lane(&bound.profile, place);
             let result = p.lead_ready();
-            if ready {
-                assert_eq!(result.unwrap().unwrap().version, 1);
-            } else {
-                assert_eq!(result, Err(InvalidProfile));
-            }
-            let (wake, sampled) = p
-                .take_with_definition(&id("definition"), "take", None)
-                .unwrap();
+            let version = result.as_ref().map(|s| s.as_ref().unwrap().version);
+            assert_eq!(version, ready.then_some(1).ok_or(&InvalidProfile));
+            let (wake, sampled) = p.take_with_definition(&definition, "take", None).unwrap();
             assert!(matches!(wake, Reply::Done(w, _) if w.taken && w.takes == 1));
-            assert_eq!(sampled.map(|s| s.version), taken.then_some(1));
-            let heard = door.heard();
+            assert_eq!(sampled, taken.then(|| result.unwrap().unwrap()));
+
+            let heard = bound.seat.door.heard();
             let reads: Vec<_> = heard
                 .iter()
                 .filter(|(_, call)| call["verb"] == GET)
-                .map(|(_, call)| call["place"].clone())
+                .map(|(_, call)| &call["place"])
                 .collect();
-            if local_seen == Some(home) {
-                assert_eq!(reads, [json!(room)]);
-            } else {
-                assert_eq!(reads, [json!(room), json!(home)]);
-            }
             let (_, batch) = heard.iter().find(|(method, _)| method == "calls").unwrap();
-            assert_eq!(batch["calls"][0]["place"], json!(room));
+            let line: Vec<_> = batch["calls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|call| (call["verb"].as_str().unwrap(), call["place"].clone()))
+                .collect();
+            if place == away {
+                assert_eq!(reads, [&json!(home)]);
+                assert_eq!(line, [(GET, json!(home)), (TAKE, json!(away))]);
+            } else {
+                if local == Some(home) {
+                    assert_eq!(reads, [&json!(room)]);
+                } else {
+                    assert_eq!(reads, [&json!(room), &json!(home)]);
+                }
+                assert_eq!(
+                    line,
+                    [(GET, json!(room)), (GET, json!(home)), (TAKE, json!(room))]
+                );
+            }
         }
-    }
 
-    #[test]
-    fn a_cross_world_lane_reads_only_at_home_and_takes_only_in_the_room() {
-        use super::super::lanes::lane_profile;
-
-        let bound = Bound::new();
-        let home = bound.profile.place;
-        let room = Place::whole_world(proofs_host::seats::id("away"));
-        let lane = serde_json::from_value(json!({"room": id("room"), "place": room})).unwrap();
-        let p = lane_profile(&bound.profile, &lane, None);
-        let definition = id("definition");
-        let ready = p.lead_ready().unwrap().unwrap();
-        let (wake, sampled) = p.take_with_definition(&definition, "take", None).unwrap();
-        assert!(matches!(wake, Reply::Done(w, _) if w.taken));
-        assert_eq!(sampled, Some(ready));
-        let heard = bound._door.heard();
-        let calls: Vec<_> = heard
-            .iter()
-            .filter(|(_, call)| call["verb"] == GET)
-            .collect();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].1["place"], json!(home));
-        let (_, batch) = heard.iter().find(|(method, _)| method == "calls").unwrap();
-        let line = batch["calls"].as_array().unwrap();
-        assert_eq!(line.len(), 2);
-        assert_eq!(line[0]["verb"], GET);
-        assert_eq!(line[0]["place"], json!(home));
-        assert_eq!(line[1]["verb"], TAKE);
-        assert_eq!(line[1]["place"], json!(room));
-
-        for act in [Act::Off, Act::Retire, Act::EraseTheNewest] {
-            bound.begin(FIRST.after(act), vec![], 0);
-            assert_eq!(p.lead_ready(), Err(InvalidProfile));
-            let (_, sampled) = p.take_with_definition(&definition, "take", None).unwrap();
-            assert_eq!(sampled, None);
+        let p = lane(&bound.profile, away);
+        assert_eq!(bound.profile.lead_ready().unwrap().unwrap().version, 1);
+        let unbound = Profile {
+            definition: None,
+            ..bound.profile.clone()
+        };
+        assert_eq!(unbound.lead_ready(), Ok(None));
+        for profile in [&p, &bound.profile] {
+            for act in [Act::Off, Act::Retire, Act::EraseTheNewest, Act::Hide] {
+                bound.begin(FIRST.after(act), vec![], 0);
+                assert_eq!(profile.lead_ready(), Err(InvalidProfile), "{act:?}");
+                let (_, sampled) = profile
+                    .take_with_definition(&definition, "take", None)
+                    .unwrap();
+                assert_eq!(sampled, None, "{act:?}");
+            }
         }
         bound.begin(FIRST, vec![], 0);
-        let call = json!({"verb": GET, "call": "read", "place": home});
-        let good = bound.vault.lock().unwrap().call(&call);
+
+        let good = bound.reply(home);
         for field in ["receipt", "output"] {
             let mut wrong = good.clone();
-            wrong["result"][field]["place"] = json!(room);
+            wrong["result"][field]["place"] = json!(away);
             assert_eq!(p.sampled(&definition, "read", &wrong), None);
         }
     }
@@ -874,8 +747,8 @@ mod tests {
     fn an_answer_to_anything_else_is_no_sample() {
         let bound = Bound::new();
         let (p, definition) = (&bound.profile, id("definition"));
-        let call = json!({"verb": GET, "call": "read", "place": p.place});
-        let good = bound.vault.lock().unwrap().call(&call);
+
+        let good = bound.reply(p.place);
         assert_eq!(p.sampled(&definition, "read", &good).unwrap().version, 1);
         assert_eq!(p.sampled(&definition, "another read", &good), None);
         assert_eq!(p.sampled(&id("another"), "read", &good), None);
@@ -904,8 +777,6 @@ mod tests {
         assert!(none.entries.is_empty());
     }
 
-    /// The wake is spent, and what it should run from is not known: it is kept as stopped, no
-    /// child is started, and the profile's list does not stand in.
     #[test]
     fn a_win_without_its_definition_is_stopped_before_it_runs() {
         let bound = Bound::new();
@@ -930,9 +801,6 @@ mod tests {
         apart(name, the_definition_alone_runs_it_again);
     }
 
-    /// An input whose provider had no capacity stays held while its lead's definition is off,
-    /// whatever the profile lists. Then it runs from the newest list of the definition, with no
-    /// second take.
     fn the_definition_alone_runs_it_again() {
         let bound = Bound::new();
         let (p, mut store) = (&bound.profile, bound.store());
@@ -951,19 +819,34 @@ mod tests {
         let refused = store.events().len();
         let mut tick = || {
             let due = p.read(false).unwrap().unwrap();
-            p.tick(Path::new("profile"), &mut store, due).unwrap();
-            store.events()[refused..].to_vec()
+
+            let result = p.tick(Path::new("profile"), &mut store, due);
+            let rows = store.events()[refused..].to_vec();
+            (result, rows)
         };
         bound.begin(FIRST.after(Act::Save).after(Act::Off), Vec::new(), 0);
-        assert!(tick().is_empty());
+        assert_eq!(tick(), (Ok(()), vec![]));
         bound.begin(FIRST.after(Act::Save), Vec::new(), 0);
-        // A tick that is slower than its own second starts nothing, and the next one does.
-        let ran = (0..10).map(|_| tick()).find_map(|rows| {
-            let start = rows.iter().position(|e| e["kind"] == "start")?;
-            Some(rows[start - 1..].to_vec())
-        });
-        let ran = ran.expect("the input runs again");
+        // A slow tick can miss its second. Retry until admission.
+        let (result, ran) = (0..10)
+            .map(|_| tick())
+            .find_map(|(result, rows)| {
+                if let Some(start) = rows.iter().position(|e| e["kind"] == "retry") {
+                    return Some((result, rows[start..].to_vec()));
+                }
+                result.unwrap();
+                None
+            })
+            .expect("the input retries");
         let kinds: Vec<_> = ran.iter().map(|e| &e["kind"]).collect();
+        assert_eq!(bound.vault.lock().unwrap().takes, 0);
+        if cfg!(target_os = "macos") {
+            assert_eq!(result, Err(Unavailable));
+            assert_eq!(kinds, ["retry", "end"]);
+            assert_eq!(ran[1]["outcome"], "stopped-before-run");
+            return;
+        }
+        result.unwrap();
         assert_eq!(kinds, ["retry", "start", "end"]);
         let want = json!({
             "requested": "plan", "entry": "plan", "model": "fixture-2", "default_reason": null,
@@ -972,17 +855,15 @@ mod tests {
         for (key, value) in want.as_object().unwrap() {
             assert_eq!(&ran[1][key], value, "{key}");
         }
-        assert_eq!(bound.vault.lock().unwrap().takes, 0);
     }
 
-    /// At least `least` rows, each name with a model of the list `of` alone.
     fn a_list(of: &'static str, least: usize) -> impl Strategy<Value = Vec<ModelEntry>> {
         let model = move |at: usize| entry(["plan", "run", "amber"][at], &format!("{of}-{at}"));
         prop::collection::vec((0..3usize).prop_map(model), least..4)
     }
 
     fn asked() -> impl Strategy<Value = Option<String>> {
-        let names = prop::sample::select(vec!["", "plan", "run", "house"]);
+        let names = prop::sample::select(vec!["", "plan", "run", "house", "Plan"]);
         prop::option::of(names.prop_map(str::to_owned))
     }
 
@@ -995,8 +876,6 @@ mod tests {
     }
 
     proptest! {
-        /// One whole list, never a row or a line of another: the definition's when it names any
-        /// model, else the profile's, else none.
         #[test]
         fn a_win_runs_from_one_whole_list(
             own in prop::option::of(a_list("own", 0)),
@@ -1011,16 +890,41 @@ mod tests {
                 (None, Some(list)) => (Source::Profile, Some(list)),
                 (None, None) => (Source::Legacy, None),
             };
-            let alone = resolve_entry(list.map(Vec::as_slice), asked);
+            let rows = list.map(Vec::as_slice).unwrap_or_default();
+            let requested = asked.as_deref();
+            let exact = rows
+                .iter()
+                .position(|row| Some(row.name.as_str()) == requested);
+            let chosen = rows.get(exact.unwrap_or(0));
+            let mut lines: Vec<_> = rows
+                .iter()
+                .map(|row| format!("Wake entry {}: {}", row.name, row.when))
+                .collect();
+            let reason = match (requested, exact) {
+                (Some(name), None) => {
+                    let runs = chosen.map_or_else(
+                        || "the usual command (no entries)".to_owned(),
+                        |row| format!("{:?}", row.name),
+                    );
+                    let (word, said) = match name {
+                        "" => ("invalid-entry", "<invalid>".to_owned()),
+                        _ => ("entry-not-listed", format!("{name:?}")),
+                    };
+                    lines.push(format!(
+                        "Wake entry {said} is not on your list; running {runs}."
+                    ));
+                    Some(word)
+                }
+                _ => None,
+            };
             prop_assert_eq!(got.start.source, source);
-            prop_assert_eq!(got.start.entry, alone.start.entry);
-            prop_assert_eq!(got.start.model, alone.start.model);
-            prop_assert_eq!(got.start.default_reason, alone.start.default_reason);
-            prop_assert_eq!(got.opening_lines, alone.opening_lines);
+            prop_assert_eq!(got.start.requested.as_deref(), requested);
+            prop_assert_eq!(got.start.entry.as_ref(), chosen.map(|row| &row.name));
+            prop_assert_eq!(got.start.model.as_ref(), chosen.map(|row| &row.args[1]));
+            prop_assert_eq!(got.start.default_reason.as_deref(), reason);
+            prop_assert_eq!(got.opening_lines, lines);
         }
 
-        /// An input that runs again chooses as a new one would from the list that stands now, but
-        /// that the entry it was started with stays while the very list it came from names it.
         #[test]
         fn a_held_input_keeps_an_entry_of_its_own_list(
             (was, house_was) in (prop::option::of(a_list("own", 0)), a_list("house", 1)),
@@ -1038,7 +942,9 @@ mod tests {
             let same_list = first.source == new.source && !(own && rebound);
             let own = now.map(|s| s.entries).filter(|list| !list.is_empty());
             let list = own.unwrap_or(house_is);
-            let row = list.iter().find(|row| Some(&row.name) == first.entry.as_ref());
+            let row = list
+                .iter()
+                .find(|row| Some(&row.name) == first.entry.as_ref());
             let Some(row) = row.filter(|_| same_list) else {
                 prop_assert_eq!(again, new);
                 return Ok(());

@@ -1,6 +1,5 @@
 // PORTED FROM crates/oneiron-contracts/src/temporal.rs @ fc850abbb26
-//! Calendar arithmetic: lines 145 to 203 and 863 to 1001 of the old file. The old reader counted in UTC with weeks
-//! from Monday; here the zone and the first day of the week are the reference's values.
+//! Calendar arithmetic in local time. The caller supplies the UTC offset and first day of the week.
 
 use super::TemporalExpression::{
     Calendar, LastMonth, LastWeek, LastYear, Recent, Rolling, Weekday, Yesterday,
@@ -33,7 +32,10 @@ impl Zone {
 
 /// The range of `expression` against a checked `reference` (its moment at most year 9999, its zone in range);
 /// `None` for a calendar range wholly before 1970.
-pub(super) fn resolve(expression: TemporalExpression, reference: TemporalReference) -> Option<TimeRange> {
+pub(super) fn resolve(
+    expression: TemporalExpression,
+    reference: TemporalReference,
+) -> Option<TimeRange> {
     let now = reference.now;
     let zone = Zone {
         offset: i128::from(reference.utc_offset_secs),
@@ -54,10 +56,10 @@ pub(super) fn resolve(expression: TemporalExpression, reference: TemporalReferen
             let aligned =
                 |length: i128| zone.span(local - local.rem_euclid(length) + moved * length, length);
             match unit {
-                TemporalUnit::Second => aligned(1),
-                TemporalUnit::Minute => aligned(60),
-                TemporalUnit::Hour => aligned(3_600),
-                TemporalUnit::Day => aligned(DAY),
+                TemporalUnit::Second
+                | TemporalUnit::Minute
+                | TemporalUnit::Hour
+                | TemporalUnit::Day => aligned(i128::from(unit.seconds())),
                 TemporalUnit::Week => {
                     let first = today
                         - (monday_weekday(today) - i128::from(reference.week_start)).rem_euclid(7);
@@ -121,7 +123,7 @@ fn month_span(zone: Zone, today: i128, shift: i128, months: i128) -> Option<Time
 /// Year and month (1 to 12) of a Unix day, proleptic Gregorian.
 fn civil_from_unix_days(days: i128) -> (i128, i128) {
     let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
     let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
@@ -133,7 +135,7 @@ fn civil_from_unix_days(days: i128) -> (i128, i128) {
 /// The Unix day of the first of `month` (1 to 12) of `year`.
 fn unix_days_from_civil(year: i128, month: i128) -> i128 {
     let year = year - i128::from(month <= 2);
-    let era = if year >= 0 { year } else { year - 399 } / 400;
+    let era = year.div_euclid(400);
     let yoe = year - era * 400;
     let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5;
     era * 146_097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719_468

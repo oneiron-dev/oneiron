@@ -9,8 +9,11 @@ use core_rows::scope::Moment;
 use core_rows::store::BlobHash;
 use core_secret::{Keystore, PublicKey, PurposeSigner, Signature, verify};
 use host_node::outside::rented::*;
+use pack_gpu_jobs::forms::{
+    End, ScopeLaunch, ScopeOutput, ScopeSignal, ScopeState as State, Signal,
+};
 use proofs_host::decode;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 const EXPIRED: u64 = 7000;
@@ -25,18 +28,10 @@ fn bytes(value: &impl Serialize) -> Vec<u8> {
     postcard::to_allocvec(value).unwrap()
 }
 
-#[derive(Debug, Deserialize, PartialEq, Eq)]
-enum State {
-    NotKnown,
-    Running {
-        cutoff_at: Option<Moment>,
-    },
-    Stopping,
-    Ended {
-        end: (Name, u64, Option<i32>, Option<BlobHash>),
-        outputs: Vec<(String, BlobHash, u64)>,
-    },
-    CannotTell,
+fn state(bytes: &[u8]) -> State {
+    let (state, rest) = postcard::take_from_bytes(bytes).unwrap();
+    assert!(rest.is_empty(), "trailing bytes in scope state");
+    state
 }
 
 const RUNNING: State = State::Running {
@@ -59,7 +54,6 @@ fn post(op: &str, payload: Vec<u8>) -> WireRequest {
     }
 }
 
-/// A launch in the pack's wire order, with a device claim and a tool, that says these outputs.
 fn launch(outputs: &[&str]) -> WireRequest {
     let claim = (Name::new("gpu"), 1u32, 8u64, vec!["f16"], 0u8);
     let request = (
@@ -83,7 +77,11 @@ fn launch(outputs: &[&str]) -> WireRequest {
         Name::new("gpu.closed"),
         outputs,
     );
-    post("launch", bytes(&ask))
+    // Keep the fixed wire order independent of both the pack and the provider adapter.
+    let payload = bytes(&ask);
+    let decoded: ScopeLaunch = decode(&payload);
+    assert_eq!(bytes(&decoded), payload);
+    post("launch", payload)
 }
 
 fn keyed(op: &str) -> WireRequest {
@@ -94,7 +92,6 @@ fn output(name: &str, from: u64, len: u64) -> WireRequest {
     post("output", bytes(&(id("key"), name, from, len)))
 }
 
-/// The question what became of a request.
 fn receipt(of: &WireRequest) -> WireRequest {
     let op = of.path.strip_prefix("/scope/").unwrap().to_string();
     let query = vec![
@@ -141,7 +138,6 @@ fn exit(names: &[&str]) -> Exit {
     }
 }
 
-/// The far side and the house: what they answer, and what they were told.
 struct Both {
     ready: Option<Ready>,
     exit: Option<Exit>,
@@ -178,13 +174,21 @@ impl Transport for Rented {
     fn ready(&self) -> Option<Ready> {
         self.at().ready.clone()
     }
-    fn start(&self, asset: &Asset, _: &[u8], until: u64) {
-        self.at().starts.push((asset.clone(), until));
+    fn start(&self, asset: &Asset, launch: &[u8], until: u64) {
+        let mut state = self.at();
+        assert_eq!(
+            BlobHash::of(launch),
+            state.assignment.as_ref().unwrap().0.pin
+        );
+        state.starts.push((asset.clone(), until));
     }
-    fn signal(&self, _: &Asset, _: &[u8]) {
+    fn signal(&self, at: &Asset, data: &[u8]) {
+        assert_eq!(at, &asset());
+        assert_eq!(decode::<ScopeSignal>(data).signal, Signal::Checkpoint(75));
         self.at().signals += 1;
     }
-    fn stop(&self, _: &Asset) {
+    fn stop(&self, at: &Asset) {
+        assert_eq!(at, &asset());
         self.at().stops += 1;
     }
     fn end(&self) -> Option<Exit> {
@@ -205,7 +209,8 @@ impl Transport for Rented {
     fn inventory(&self) -> Inventory {
         self.at().inventory.clone()
     }
-    fn delete(&self, _: &Asset, linked: &[String]) -> bool {
+    fn delete(&self, at: &Asset, linked: &[String]) -> bool {
+        assert_eq!(at, &asset());
         let mut far = self.at();
         far.deletes.push(linked.to_vec());
         far.confirmed
@@ -237,8 +242,8 @@ impl Custody for Rented {
     fn scan(&self, _: &str, data: &[u8]) -> bool {
         self.at().clean && data == DATA
     }
-    fn committed(&self, _: Id, of: &Object, receipt: Id) -> bool {
-        receipt == id(&of.name)
+    fn committed(&self, key: Id, of: &Object, receipt: Id) -> bool {
+        key == id("key") && receipt == id(&of.name)
     }
     fn load(&self) -> Option<Vec<u8>> {
         self.at().record.clone()
@@ -340,7 +345,6 @@ impl Rig {
         self.both.at()
     }
 
-    /// The host starts again: the assignment was read once, and only its own record is left.
     fn reopen(&mut self) {
         self.at().assignment = None;
         self.scope = RentedScope::new(id("key"), self.both.clone(), self.both.clone());
@@ -354,7 +358,7 @@ impl Rig {
     }
 
     fn state(&self, request: &WireRequest) -> State {
-        decode(&self.send(request))
+        state(&self.send(request))
     }
 
     fn refused(&self, request: &WireRequest) {
@@ -362,10 +366,9 @@ impl Rig {
         assert!(matches!(outcome, SendOutcome::Failed { .. }), "{outcome:?}");
     }
 
-    /// What the port tells of a request that was sent before; none when it cannot tell.
     fn became(&self, asked: &WireRequest) -> Option<State> {
         match self.scope.look_up(asked.act, &bytes(asked)) {
-            LookUp::Answered { answer } => Some(decode(&FarAnswer::read(&answer).unwrap().body)),
+            LookUp::Answered { answer } => Some(state(&FarAnswer::read(&answer).unwrap().body)),
             other => {
                 assert_eq!(other, LookUp::CannotTell);
                 None
@@ -391,10 +394,8 @@ impl Rig {
     }
 }
 
-/// Nothing starts while one condition of the release does not stand, nor for another request than the signed one.
 fn release_fences() {
-    let r = Rig::new(&["out"], false);
-    let changes: [fn(&mut Both); 14] = [
+    let changes: &[fn(&mut Both)] = &[
         |b| b.ready = None,
         |b| b.ready.as_mut().unwrap().cutoff = 0,
         |b| b.ready.as_mut().unwrap().cutoff = EXPIRED + 1,
@@ -409,36 +410,29 @@ fn release_fences() {
         |b| b.now = EXPIRED,
         |b| b.public = false,
         |b| b.assignment = None,
+        |b| b.assignment.as_mut().unwrap().0.place = id("changed after it was signed"),
     ];
-    let good = {
-        let both = r.at();
-        (both.ready.clone(), both.assignment.clone())
-    };
-    for change in changes {
+    for (i, change) in changes.iter().enumerate() {
+        let r = Rig::new(&["out"], false);
         change(&mut r.at());
         r.refused(&r.launch);
-        let mut both = r.at();
-        (both.ready, both.assignment) = good.clone();
-        (both.paused, both.revoked, both.public, both.now) = (false, false, true, RELEASED);
+        let state = r.at();
+        assert!(
+            state.starts.is_empty() && state.record.is_none(),
+            "change {i}"
+        );
     }
-    for other in [
-        WireRequest {
-            number: 1,
-            ..r.launch.clone()
-        },
-        WireRequest {
-            act: id("other"),
-            ..r.launch.clone()
-        },
-        WireRequest {
-            destination: String::new(),
-            ..r.launch.clone()
-        },
-    ] {
+    let r = Rig::new(&["out"], false);
+    let wrong: &[fn(&mut WireRequest)] = &[
+        |w| w.number = 1,
+        |w| w.act = id("other"),
+        |w| w.destination.clear(),
+    ];
+    for change in wrong {
+        let mut other = r.launch.clone();
+        change(&mut other);
         r.refused(&other);
     }
-    r.at().assignment.as_mut().unwrap().0.place = id("changed after it was signed");
-    r.refused(&r.launch);
     assert!(r.at().record.is_none());
     assert!(r.at().starts.is_empty());
     for r in [
@@ -451,10 +445,10 @@ fn release_fences() {
     ] {
         r.refused(&r.launch);
         assert!(r.at().starts.is_empty());
+        assert!(r.at().record.is_none());
     }
 }
 
-/// One launch and one signal, however often they are told and whoever restarts; the end is signed by the paired machine.
 #[test]
 fn signed_scope() {
     release_fences();
@@ -514,15 +508,22 @@ fn signed_scope() {
         (RELEASED, &end, true, false)
     );
     let ended = State::Ended {
-        end: (end.cause, end.at - RELEASED, Some(0), None),
-        outputs: vec![("out".into(), BlobHash::of(DATA), 6)],
+        end: End {
+            cause: end.cause,
+            occupied_ms: end.at - RELEASED,
+            exit: Some(0),
+            checkpoint: None,
+        },
+        outputs: vec![ScopeOutput {
+            name: "out".into(),
+            hash: BlobHash::of(DATA),
+            bytes: 6,
+        }],
     };
     assert_eq!(r.state(&keyed("look_up")), ended);
     assert_eq!(r.became(&receipt(&r.launch)), Some(ended));
 }
 
-/// An output is acknowledged once all of it was read, was what the end named, and is committed; before every one is,
-/// the machine is neither forgotten nor deleted.
 #[test]
 fn custody_before_delete() {
     let r = Rig::launched(&["out"], false);
@@ -537,7 +538,11 @@ fn custody_before_delete() {
     }
     assert_eq!(r.at().ranges, 0);
     for (data, clean) in [(&DATA[1..], true), (b"forged", true), (DATA, false)] {
-        (r.at().data, r.at().clean) = (data.to_vec(), clean);
+        {
+            let mut provider = r.at();
+            provider.data = data.to_vec();
+            provider.clean = clean;
+        }
         r.refused(&output("out", 0, 6));
         assert!(!r.scope.acknowledge("out", id("out")) && !r.scope.down());
     }
@@ -578,8 +583,6 @@ fn custody_before_delete() {
     assert!(r.scope.down());
 }
 
-/// A machine is deleted with what is linked to it, only when nothing else could be meant, and is gone when the
-/// provider's whole inventory says so. A pause stops the run; a disposable one goes at its lease's end.
 #[test]
 fn resume_cleanup() {
     for end in [
@@ -636,39 +639,39 @@ fn resume_cleanup() {
         resource: "slot-2".into(),
         box_id: id("c"),
     };
-    let (own, unrelated) = (asset(), other.clone());
-    for alike in [
-        Asset {
-            account: own.account,
-            ..other.clone()
-        },
-        Asset {
-            key: own.key,
-            ..other.clone()
-        },
-        Asset {
-            label: own.label.clone(),
-            ..other.clone()
-        },
-        Asset {
-            resource: own.resource.clone(),
-            ..other.clone()
-        },
-        Asset {
-            box_id: own.box_id,
-            ..other
-        },
-    ] {
+    let own = asset();
+    // Every non-empty proper subset of the five identifying fields is ambiguous.
+    for shared in 1..31 {
+        let mut alike = other.clone();
+        if shared & 1 != 0 {
+            alike.account = own.account;
+        }
+        if shared & 2 != 0 {
+            alike.key = own.key;
+        }
+        if shared & 4 != 0 {
+            alike.label.clone_from(&own.label);
+        }
+        if shared & 8 != 0 {
+            alike.resource.clone_from(&own.resource);
+        }
+        if shared & 16 != 0 {
+            alike.box_id = own.box_id;
+        }
         r.at().inventory.assets = vec![own.clone(), alike];
-        assert!(!r.scope.down() && r.at().deletes.is_empty());
+        assert!(
+            !r.scope.down() && r.at().deletes.is_empty(),
+            "shared fields {shared:05b}"
+        );
     }
-    r.at().inventory.assets = vec![own, unrelated];
+    r.at().inventory.assets = vec![own, other];
     assert!(!r.scope.down());
     assert_eq!(r.at().deletes, [["disk", "address"]]);
     r.reopen();
     r.at().inventory.resolved = false;
     assert!(!r.scope.down() && r.at().deletes.len() == 1);
-    (r.at().inventory.resolved, r.at().confirmed) = (true, true);
+    r.at().inventory.resolved = true;
+    r.at().confirmed = true;
     assert!(!r.scope.down() && r.at().deletes.len() == 2);
     r.at().inventory.assets.clear();
     assert!(!r.scope.down());

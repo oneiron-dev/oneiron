@@ -474,120 +474,84 @@ fn reading(read_ahead: &mut usize, bytes: usize) {
 mod tests {
     use super::*;
 
-    fn targets(body: &str) -> Vec<String> {
-        wikilinks(body)
-            .into_iter()
-            .map(|link| link.target)
-            .collect()
-    }
-
     #[test]
-    fn escaped_bang_before_wikilink_is_not_an_embed() {
+    fn only_prose_contributes_wikilinks() {
+        let check = |input: &str, expected: &[&str]| {
+            let (_, body) = split_frontmatter(input);
+            let links = wikilinks(body);
+            let targets: Vec<_> = links.iter().map(|link| link.target.as_str()).collect();
+            assert_eq!(targets, expected, "{input:?}");
+        };
+        for input in [
+            "Before `code\n[[a]]\ncode` after [[b]].\n",
+            "Example:\n\n    [[a]]\n\n[[b]]\n",
+            "> ```\n> [[a]]\n> ```\n> [[b]]\n",
+            "\u{feff}~~~\n[[a]]\n~~~\n[[b]]\n",
+            "# Heading `\nSee [[b]] and `.\n",
+            "- a `x\n- b [[b]] `y\n",
+            "- ```\n  [[a]]\n  ```\n\n[[b]]\n",
+            "> ```\n> [[a]]\n\n[[b]]\n",
+            "- - -\n\n    [[a]]\n\n[[b]]\n",
+            "- item\n# Heading\n\n    [[a]]\n\n[[b]]\n",
+            ">\t[[b]]\n",
+            "- # Heading `\n  See [[b]] and `.\n",
+            "> > ```\n> > [[a]]\n> [[b]]\n",
+            "```\n> ```\n[[a]]\n```\n[[b]]\n",
+            "> \t[[b]]\n",
+            "- ```\n  [[a]]\n\n[[b]]\n",
+            "- ```\n  [[a]]\n\n [[b]]\n",
+            "1. ```\n   [[a]]\n\n  [[b]]\n",
+            "1. ```\n   [[a]]\n   ```\n   [[b]]\n",
+            "Heading `\n===\nSee [[b]] and `.\n",
+        ] {
+            check(input, &["b"]);
+        }
+        for input in [
+            "- item\n\n    more [[a]]\n",
+            "- item\n    [[a]]\n",
+            "text\n    [[a]]\n",
+        ] {
+            check(input, &["a"]);
+        }
+        check(
+            "[[a|alias]] ![[b.png]] [[#here]] [[c#h]]",
+            &["a", "b.png", "", "c"],
+        );
+        check("`` a ` [[x]] `` [[y]] ``unclosed [[z]]", &["y", "z"]);
+        check("\\[[a]] [[b]] \\`[[c]]`", &["b", "c"]);
+        for input in [
+            ">\t  [[a]]\n",
+            "# Heading\n    [[alpha]]\n",
+            "```\ncode\n```\n    [[alpha]]\n",
+            "~~~\ncode\n~~~\n    [[alpha]]\n    [[beta]]\n",
+            "***\n    [[alpha]]\n",
+            "1. item\n  > # Heading\n\n    [[alpha]]\n",
+        ] {
+            check(input, &[]);
+        }
+        for input in [
+            "Text and\n    [[alpha]]\n",
+            "# Heading\nText and\n    [[alpha]]\n",
+            "- item\n  > # Heading\n    [[alpha]]\n",
+            "- item\n  > ***\n    [[alpha]]\n",
+            "- item\n  > ```\n  > [[a]]\n  > ```\n    [[alpha]]\n",
+            "- item\n  > - ```\n  >   code\n  > [[alpha]]\n",
+            "Text\n    ===\n    [[alpha]]\n",
+            "Text\n> ===\n>     [[alpha]]\n",
+            "<div>\n# Heading\n    [[alpha]]\n</div>\n",
+            "- item\n  - ```\n    code\n  # Heading\n    [[alpha]]\n",
+            "- item\n  > # Heading\n  # Heading\n    [[alpha]]\n",
+            "\u{a0}# Heading\n    [[alpha]]\n",
+            "- item\n\n  > # Heading\n  >     code\n    [[alpha]]\n",
+        ] {
+            check(input, &["alpha"]);
+        }
         let links = wikilinks(r"\![[page]] ![[page]] \\![[page]]");
         let embeds: Vec<_> = links.iter().map(|link| link.embed).collect();
         assert_eq!(embeds, [false, true, true]);
     }
 
-    /// Sol review 1 (#1, #3, #6, #8) and its re-checks (#1, #3, #13-#16):
-    /// code spans over lines, indented and quoted code, a byte-order mark
-    /// before a fence and escaped brackets hold no links; lists keep theirs;
-    /// a heading, a list item or the end of a quote ends what opened in it.
-    #[test]
-    fn links_in_code_are_not_links() {
-        assert_eq!(targets("Before `code\n[[a]]\ncode` after [[b]].\n"), ["b"]);
-        assert_eq!(targets("Example:\n\n    [[a]]\n\n[[b]]\n"), ["b"]);
-        assert_eq!(targets("> ```\n> [[a]]\n> ```\n> [[b]]\n"), ["b"]);
-        assert_eq!(targets("- item\n\n    more [[a]]\n"), ["a"]);
-        assert_eq!(targets("- item\n    [[a]]\n"), ["a"]);
-        assert_eq!(targets("text\n    [[a]]\n"), ["a"]);
-        let (_, body) = split_frontmatter("\u{feff}~~~\n[[a]]\n~~~\n[[b]]\n");
-        assert_eq!(targets(body), ["b"]);
-        assert_eq!(
-            targets("[[a|alias]] ![[b.png]] [[#here]] [[c#h]]"),
-            ["a", "b.png", "", "c"]
-        );
-        assert_eq!(
-            targets("`` a ` [[x]] `` [[y]] ``unclosed [[z]]"),
-            ["y", "z"]
-        );
-        assert_eq!(targets("\\[[a]] [[b]] \\`[[c]]`"), ["b", "c"]);
-        assert_eq!(targets("# Heading `\nSee [[b]] and `.\n"), ["b"]);
-        assert_eq!(targets("- a `x\n- b [[b]] `y\n"), ["b"]);
-        assert_eq!(targets("- ```\n  [[a]]\n  ```\n\n[[b]]\n"), ["b"]);
-        assert_eq!(targets("> ```\n> [[a]]\n\n[[b]]\n"), ["b"]);
-        assert_eq!(targets("- - -\n\n    [[a]]\n\n[[b]]\n"), ["b"]);
-        assert_eq!(targets("- item\n# Heading\n\n    [[a]]\n\n[[b]]\n"), ["b"]);
-        assert_eq!(targets(">\t[[b]]\n"), ["b"]);
-        assert_eq!(targets("- # Heading `\n  See [[b]] and `.\n"), ["b"]);
-        assert_eq!(targets("> > ```\n> > [[a]]\n> [[b]]\n"), ["b"]);
-        assert_eq!(targets("```\n> ```\n[[a]]\n```\n[[b]]\n"), ["b"]);
-        assert_eq!(targets("> \t[[b]]\n"), ["b"]);
-        assert_eq!(targets(">\t  [[a]]\n"), Vec::<String>::new());
-        assert_eq!(targets("- ```\n  [[a]]\n\n[[b]]\n"), ["b"]);
-        assert_eq!(targets("- ```\n  [[a]]\n\n [[b]]\n"), ["b"]);
-        assert_eq!(targets("1. ```\n   [[a]]\n\n  [[b]]\n"), ["b"]);
-        assert_eq!(targets("1. ```\n   [[a]]\n   ```\n   [[b]]\n"), ["b"]);
-        assert_eq!(targets("Heading `\n===\nSee [[b]] and `.\n"), ["b"]);
-    }
-
-    /// Greptile (#1351, markdown.rs:154): indented code was code only after
-    /// a blank line, so an indented line right after a heading or a closed
-    /// fence read as text and made a link. It is code after such a block
-    /// when the block stands on its own outside any quote; a paragraph's
-    /// indented line still links.
-    #[test]
-    fn indented_code_after_a_block_is_code() {
-        let none = Vec::<String>::new();
-        assert_eq!(targets("# Heading\n    [[alpha]]\n"), none);
-        assert_eq!(targets("```\ncode\n```\n    [[alpha]]\n"), none);
-        assert_eq!(
-            targets("~~~\ncode\n~~~\n    [[alpha]]\n    [[beta]]\n"),
-            none
-        );
-        assert_eq!(targets("***\n    [[alpha]]\n"), none);
-        assert_eq!(targets("Text and\n    [[alpha]]\n"), ["alpha"]);
-        assert_eq!(targets("# Heading\nText and\n    [[alpha]]\n"), ["alpha"]);
-        // Sol on #1359, rounds 1-4: a block that does not stand on its own
-        // (in a quote, after text, inside raw HTML, indented into a
-        // paragraph or an item, behind non-ASCII whitespace) leaves its next
-        // line to the blank-line rule, which keeps these lines text.
-        assert_eq!(targets("- item\n  > # Heading\n    [[alpha]]\n"), ["alpha"]);
-        assert_eq!(targets("- item\n  > ***\n    [[alpha]]\n"), ["alpha"]);
-        assert_eq!(
-            targets("- item\n  > ```\n  > [[a]]\n  > ```\n    [[alpha]]\n"),
-            ["alpha"]
-        );
-        assert_eq!(
-            targets("- item\n  > - ```\n  >   code\n  > [[alpha]]\n"),
-            ["alpha"]
-        );
-        assert_eq!(targets("1. item\n  > # Heading\n\n    [[alpha]]\n"), none);
-        assert_eq!(targets("Text\n    ===\n    [[alpha]]\n"), ["alpha"]);
-        assert_eq!(targets("Text\n> ===\n>     [[alpha]]\n"), ["alpha"]);
-        assert_eq!(
-            targets("<div>\n# Heading\n    [[alpha]]\n</div>\n"),
-            ["alpha"]
-        );
-        assert_eq!(
-            targets("- item\n  - ```\n    code\n  # Heading\n    [[alpha]]\n"),
-            ["alpha"]
-        );
-        assert_eq!(
-            targets("- item\n  > # Heading\n  # Heading\n    [[alpha]]\n"),
-            ["alpha"]
-        );
-        assert_eq!(targets("\u{a0}# Heading\n    [[alpha]]\n"), ["alpha"]);
-        assert_eq!(
-            targets("- item\n\n  > # Heading\n  >     code\n    [[alpha]]\n"),
-            ["alpha"]
-        );
-    }
-
-    /// Astra 4 and Greptile (markdown.rs:301): at every `[[` the scan looked
-    /// for `]]` through the rest of the paragraph, and at every backtick run
-    /// for its closer, so a 1 MiB paragraph of unclosed ones took about
-    /// 2^39 steps. Each such paragraph is now read ahead a bounded number
-    /// of times.
+    // Guard the linear scan on paragraphs with no matching close.
     #[test]
     fn a_paragraph_is_read_in_one_pass() {
         let mib = 1 << 20;
@@ -601,7 +565,10 @@ mod tests {
         ];
         for paragraph in paragraphs {
             let (links, read_ahead) = wikilinks_with_read_ahead(&paragraph);
-            assert!(read_ahead <= 4 * paragraph.len(), "the link scan read a paragraph more than once");
+            assert!(
+                read_ahead <= 4 * paragraph.len(),
+                "the link scan read a paragraph more than once"
+            );
             assert!(links.iter().all(|link| link.target.is_empty()));
         }
     }

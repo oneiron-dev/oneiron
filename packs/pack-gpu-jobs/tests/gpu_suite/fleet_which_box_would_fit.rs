@@ -1,9 +1,7 @@
 //! Where an order would run, asked without placing it: the answer beside what the placing loop does with real orders
 //! on the same rows, and beside what its reader may know of.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_grant::{Reach, words::MISSING_POWER};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -11,7 +9,6 @@ use core_pack_api::decls::grant::{Holder, pack_holder};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::{Answer, VerbDecl};
-use laboratory::*;
 use pack_gpu_jobs::fleet::REPORT;
 use pack_gpu_jobs::fleet::admission::READER_BOUND;
 use pack_gpu_jobs::fleet::disk::BOUND;
@@ -24,9 +21,7 @@ use proofs_host::{decode, done, refused};
 use proptest::prelude::*;
 use proptest::sample::subsequence;
 
-/// Long after every row that is old.
 const NOW: Moment = Moment(10_000_000);
-/// When the work that others run on a machine ends.
 const ENDS: Moment = Moment(NOW.0 + 5_000);
 /// The role of an order that only an open lane takes.
 const ROLE: &str = "training";
@@ -40,11 +35,8 @@ fn nth(n: usize) -> Id {
     id(&format!("machine {n}"))
 }
 
-// ---- the fleets and the questions ----
-
 type Change<T> = (&'static str, fn(&mut T));
 
-/// What moves a machine in the rule's order, or tells whose it is.
 const DIFFERS: &[Change<Machine>] = &[
     ("for builds", |m| m.offer.roles.push("builds".into())),
     ("for experiments", |m| {
@@ -64,7 +56,6 @@ const DIFFERS: &[Change<Machine>] = &[
     ("a box by its offer", |m| m.offer.rented = Some(id("box"))),
 ];
 
-/// What closes a machine to some question, or to every one.
 const LACKS: &[Change<Machine>] = &[
     ("no offer", |m| m.offers = false),
     ("an old offer", |m| m.offer.seen_at = Moment(1)),
@@ -129,7 +120,6 @@ fn disks(machine: &mut Machine, state: State) {
     disks.for_each(|disk| disk.state = state.clone());
 }
 
-/// What a question asks beside the workload, each as an idle machine takes it.
 const ASKS: &[Change<PickAsk>] = &[
     ("less", |ask| ask.request = Some(Request::default())),
     ("a large card", |ask| ask.request = Some(one_card(10_000))),
@@ -160,14 +150,10 @@ fn wants(ask: &mut PickAsk, name: &str, is_cache: bool) {
     ask.wishes.warm.push(WarmInput { name, is_cache });
 }
 
-/// The most that an order of the workload may ask, and what one asks that names nothing.
 fn most() -> Request {
     let card = DeviceClaim {
-        kind: Name::new("gpu"),
         count: 2,
-        memory_mib: 0,
-        features: Vec::new(),
-        sharing: Sharing::Exclusive,
+        ..exclusive_gpu(0)
     };
     Request {
         threads: 8,
@@ -179,12 +165,34 @@ fn most() -> Request {
 }
 
 fn one_card(memory_mib: u64) -> Request {
-    let mut request = most();
-    (request.devices[0].count, request.devices[0].memory_mib) = (1, memory_mib);
-    request
+    Request {
+        devices: vec![exclusive_gpu(memory_mib)],
+        ..most()
+    }
 }
 
-/// The question that names nothing beside the workload, answered on one page.
+#[test]
+fn an_offer_or_an_attempt_above_the_ceiling_is_refused_before_the_match() {
+    use pack_gpu_jobs::device::{ATTEMPT_DEVICES_MAX, OFFER_DEVICES_MAX, place_devices};
+
+    let cards: Vec<_> = (0..=OFFER_DEVICES_MAX)
+        .map(|n| card(&format!("d{n}"), None))
+        .collect();
+    let take = |offered: &[DeviceFacts], count| {
+        let mut request = one_card(0);
+        request.devices[0].count = count;
+        place_devices(&request, offered, &[])
+            .map(|taken| taken.len())
+            .map_err(|blocked| blocked.into_iter().map(|b| b.word).collect::<Vec<_>>())
+    };
+    let cap = u32::try_from(ATTEMPT_DEVICES_MAX).unwrap();
+    let full = &cards[..OFFER_DEVICES_MAX];
+    let ceiling = Err(vec![Name::new("gpu.above_ceiling")]);
+    assert_eq!(take(&cards, 1), ceiling);
+    assert_eq!(take(full, cap + 1), ceiling);
+    assert_eq!(take(full, cap), Ok(cap as usize));
+}
+
 fn plain(workload: Id) -> PickAsk {
     PickAsk {
         workload,
@@ -200,7 +208,6 @@ fn plain(workload: Id) -> PickAsk {
     }
 }
 
-/// A fleet, and a question to it.
 #[derive(Clone, Debug, Default)]
 struct Case {
     fleet: Vec<Vec<Change<Machine>>>,
@@ -237,7 +244,6 @@ fn asleep() -> Machine {
     machine
 }
 
-/// A machine that takes whatever a question here asks.
 fn awake(machine: Id) -> Machine {
     let mut machine = Machine::idle(machine, NOW);
     machine.report.load.strengths = STRENGTHS.into();
@@ -255,7 +261,6 @@ impl Case {
         made.chain([asleep()]).collect()
     }
 
-    /// The rows of `machines`, and the question to them.
     fn told(&self, machines: &[Machine]) -> (Rows, PickAsk) {
         let mut rows = Rows::new([]);
         (rows.at, rows.known) = (NOW.0, Some((id("home"), id("owner"))));
@@ -296,7 +301,6 @@ impl Case {
             (keys::MACHINE_EXECUTION, Value::Name(Name::new("on"))),
             (keys::MACHINE_WORK_ROLES, Value::List(roles)),
             (keys::LANE_ENTRIES, Value::Map(lanes)),
-            // A decider is there to be asked, for whoever would.
             (keys::DECIDE_FILLED_BY, Value::Text(STAND_IN.to_string())),
         ]);
         let mut ask = plain(workload);
@@ -316,7 +320,6 @@ fn pinned(rows: &mut Rows, request: Request, names_disk: bool, at: Place) -> Id 
     pinned.workload
 }
 
-/// The answer: an output, and nothing else that an act can leave behind. Whoever asks a port fails the test.
 fn pick(rows: &Rows, who: Holder, ask: &PickAsk) -> PickSeen {
     let answer = rows.call(who, facet("a"), PICK, ask).unwrap();
     let output = answer.output.clone();
@@ -325,7 +328,6 @@ fn pick(rows: &Rows, who: Holder, ask: &PickAsk) -> PickSeen {
     decode(&answer.output)
 }
 
-/// The question as real orders, one for each list of the machines it may run on, after one pass of the placing loop.
 fn placed(
     rows: &mut Rows,
     ask: &PickAsk,
@@ -348,15 +350,12 @@ fn placed(
         };
         let placed: OrderOutcome = rows.run(owner(), facet("a"), verbs::ORDER_PLACE, &order);
         orders.push(placed.order);
-        // A pass takes the older order first.
         rows.at += 1;
     }
     let _: PassReport = rows.run(pack_holder(&PACK), world(), jobs::LOOP_PLACE, &());
     let read = |order| rows.run(owner(), facet("a"), verbs::ORDER_READ, &OrderRef { order });
     orders.into_iter().map(read).collect()
 }
-
-// ---- the choice ----
 
 /// What the answer should tell of `one`, by what became of an order for it alone: every reason of the loop's, then
 /// the question's own.
@@ -398,7 +397,6 @@ fn candidate(ask: &PickAsk, one: &Machine, order: &OrderState) -> Candidate {
     }
 }
 
-/// Holds the answer to a question against what the placing loop does with orders that ask the same.
 fn check(case: &Case) -> PickSeen {
     let (machines, off) = (case.machines(), asleep().id());
     let (rows, ask) = case.told(&machines);
@@ -415,7 +413,6 @@ fn check(case: &Case) -> PickSeen {
     assert_eq!(whole.default.as_ref(), choice);
     assert!(rest.is_sorted_by_key(|one| one.machine));
 
-    // Every machine that offers or was measured, each once.
     let known = machines.iter().filter(|one| one.offers || one.reports);
     let known: Vec<&Machine> = known.collect();
     let alone = known.iter().map(|one| vec![one.id(), off]);
@@ -433,7 +430,6 @@ fn check(case: &Case) -> PickSeen {
     whole
 }
 
-/// Each page is its part of the whole answer, and a machine that is named is answered alone, as it stands there.
 fn check_parts(rows: &Rows, ask: &PickAsk, whole: &PickSeen) {
     assert_eq!(whole.count as usize, whole.candidates.len());
     let limit = 3;
@@ -450,7 +446,6 @@ fn check_parts(rows: &Rows, ask: &PickAsk, whole: &PickSeen) {
         };
         assert_eq!(pick(rows, owner(), &part), expected);
     }
-    // One of which nothing is known is not ready.
     let machine = id("nowhere");
     let nowhere = Candidate {
         machine,
@@ -477,14 +472,12 @@ fn config(cases: u32) -> ProptestConfig {
     }
 }
 
-/// Whatever is asked of whatever fleet, the answer is what the placing loop would do, to the last reason.
 #[test]
 fn dry_choice_matches_rule() {
     proptest!(config(96), |(case in cases())| {
         check(&case);
     });
 
-    // Of eight that are alike each is told, though the slot holds six, and the lowest id is first.
     let mut case = Case {
         fleet: vec![Vec::new(); 8],
         ..Case::default()
@@ -514,7 +507,6 @@ fn dry_choice_matches_rule() {
         assert_eq!(check(&case).fits, 0);
     }
 
-    // Only of a workload pinned here that stands, and within what its pin allows.
     let (mut rows, ask) = Case::default().told(&[]);
     let mut above = ask.clone();
     above.request = Some(Request {
@@ -542,8 +534,6 @@ fn dry_choice_matches_rule() {
     let read = VerbDecl::read(verb, asked, seen);
     assert!(declaration().verbs.contains(&read));
 }
-
-// ---- who is told of which machine ----
 
 /// Whoever is not the Owner in a call of his own is told what the Owner would be if the machines with no disk in the
 /// place of the call were not there, less the moments that are read off the work of others.

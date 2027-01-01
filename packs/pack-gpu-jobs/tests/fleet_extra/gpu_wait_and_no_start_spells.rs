@@ -2,13 +2,10 @@
 //! spell, and so does the queue that starts nothing, though the orders in it come and go. Both are read on
 //! `gpu.order.read` with the selector `wait`.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::RowKey;
-use laboratory::*;
 use pack_gpu_jobs::forms::waits::{self, AFTER_MS};
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{jobs, keys, kinds, verbs, words};
@@ -21,13 +18,11 @@ fn mark(v: &mut Vault, ms: u64) {
     v.put_setting(AFTER_MS, Value::Int(ms as i64));
 }
 
-/// How many orders of the queue may run at once.
 fn cap(v: &mut Vault, most: i64) {
     let caps = Value::Map([("queue".into(), Value::Int(most))].into());
     v.put_setting(keys::CAPS, caps);
 }
 
-/// An order of the queue, and when it opened.
 fn queued(v: &mut Vault) -> (Id, core_pack_api::rows::scope::Moment) {
     let order = order(v, &pin("waits"), world(), |o| {
         o.limits.caps.push("queue".into())
@@ -39,7 +34,6 @@ fn ask(order: Id, tail: &[u8]) -> core_pack_api::ActInput {
     frame([&bytes(&OrderRef { order }), tail].concat())
 }
 
-/// The crossings of the order's own wait, and those of the queue it was in.
 fn history(v: &mut Vault, order: Id) -> [Vec<WaitEvent>; 2] {
     let read = v.owner_frame(verbs::ORDER_READ, ask(order, waits::TAG), world());
     let read: WaitHistory = decode(&done(read, &verbs::ORDER_READ).0);
@@ -52,7 +46,6 @@ fn members(event: &WaitEvent) -> Vec<Id> {
     event.members.iter().map(|member| member.order).collect()
 }
 
-/// The run of the order's attempt one ends well.
 fn finish(v: &mut Vault, scope: &Scope, order: Id) {
     let key = key_of(&seen(v, order), 1);
     scope.end(v.this_machine().id, key, words::EXITED, Some(0), 1_000);
@@ -94,6 +87,12 @@ fn waiting_order_has_one_crossing() {
     v.reopen();
     assert_eq!(history(&mut v, first), crossed);
 
+    for tail in [&b""[..], waits::TAG] {
+        let query = ask(first, tail);
+        check_form(names::ORDER_QUERY, &query.args);
+        let read = v.owner_frame(verbs::ORDER_READ, query, world());
+        check_form(names::ORDER_SEEN, &done(read, &verbs::ORDER_READ).0);
+    }
     for tail in [&b"wai"[..], b"waitt", b"WAIT", b"\0", b"wait\0"] {
         let refusal = refused(v.owner_frame(verbs::ORDER_READ, ask(first, tail), world()));
         assert_eq!(refusal.word, words::INPUT_UNREADABLE, "{tail:?}");
@@ -185,38 +184,6 @@ fn quiet_queue_survives_turnover() {
         (1, 0),
         "at zero at the first look"
     );
-}
-
-/// The two answers of the one verb read as the one form its declaration names.
-#[test]
-fn walked_order_forms_round_trip_both_gate_answers() {
-    struct RoundTrip(Vec<(core_pack_api::base::register::Name, Vec<u8>)>, usize);
-    impl core_pack_api::FormWalker for RoundTrip {
-        fn bytes(&mut self, _: core_pack_api::base::register::Name) {}
-        fn form<T: serde::Serialize + serde::de::DeserializeOwned + 'static>(
-            &mut self,
-            name: core_pack_api::base::register::Name,
-        ) {
-            for (_, told) in self.0.iter().filter(|(own, _)| *own == name) {
-                assert_eq!(&bytes(&decode::<T>(told)), told);
-                self.1 += 1;
-            }
-        }
-    }
-    let (mut v, _) = vault(false, None);
-    mark(&mut v, 0);
-    let (order, _) = queued(&mut v);
-    passes(&mut v, 1);
-    let mut told = Vec::new();
-    for tail in [&b""[..], waits::TAG] {
-        let ask = ask(order, tail);
-        told.push((names::ORDER_QUERY, ask.args.clone()));
-        let read = v.owner_frame(verbs::ORDER_READ, ask, world());
-        told.push((names::ORDER_SEEN, done(read, &verbs::ORDER_READ).0));
-    }
-    let mut check = RoundTrip(told, 0);
-    walk(&mut check);
-    assert_eq!(check.1, 4);
 }
 
 /// An erased order is in no history row at once, and in no cursor after the next pass; who waited beside it keeps

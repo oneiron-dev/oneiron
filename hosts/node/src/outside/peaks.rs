@@ -202,7 +202,6 @@ impl CardWatch {
     }
 }
 
-/// The slice of the attempt `key` in the cgroup tree `cgroups`.
 fn attempt_slice(cgroups: &Path, key: &Id) -> PathBuf {
     cgroups
         .join(JOBS)
@@ -390,7 +389,6 @@ mod tests {
         Cards::of(TWO_CARDS, processes).used_by(&pids.iter().copied().collect())
     }
 
-    /// What is told of a card is told only when it was read and is the attempt's own.
     #[test]
     fn a_measure_nobody_read_is_none_and_never_zero() {
         let alone = used("card-a, 7, 4000\ncard-a, 8, 96\n", &[7, 8]);
@@ -419,76 +417,46 @@ mod tests {
         assert_eq!(used("no table at all", &[7]), Peaks::default());
     }
 
-    /// A program that is not here, that fails and that hangs each give no answer, the last within its limit.
+    #[cfg(unix)]
+    fn shell(script: &str) -> Command {
+        let mut shell = Command::new("sh");
+        shell.args(["-c", script]);
+        shell
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_tool_that_fails_or_hangs_gives_no_answer() {
-        let shell = |script: &str| {
-            let mut shell = Command::new("sh");
-            shell.args(["-c", script]);
-            shell
-        };
         let limit = Duration::from_secs(20);
-        let told = answer_within(shell("echo told"), limit);
-        assert_eq!(told.as_deref(), Some("told\n"));
+        for wait in [Some(limit), None] {
+            let told = answer_within(shell("echo told"), wait);
+            assert_eq!(told.as_deref(), Some("told\n"));
+        }
         assert_eq!(answer_within(shell("echo told; exit 3"), limit), None);
-        assert_eq!(
-            answer_within(Command::new("no-such-tool-here"), limit),
-            None
-        );
+        let missing = Command::new("no-such-tool-here");
+        assert_eq!(answer_within(missing, limit), None);
         let hung = answer_within(shell("exec sleep 600"), Duration::from_millis(50));
         assert_eq!(hung, None);
-        assert_eq!(
-            answer_within(shell("echo told"), None).as_deref(),
-            Some("told\n")
-        );
-        assert_eq!(
-            card_tool_wait_from_value(&core_pack_api::decls::setting::Value::Int(12_000)),
-            Some(Duration::from_secs(12))
-        );
-        assert_eq!(
-            card_tool_wait_from_value(&core_pack_api::decls::setting::Value::Int(0)),
-            None
-        );
-        assert_eq!(
-            card_tool_wait_from_value(&core_pack_api::decls::setting::Value::Absent),
-            None
-        );
     }
 
-    /// A tool that runs `script`, which finds the question in `$0`.
-    #[cfg(unix)]
-    fn tool(script: String) -> impl Fn() -> Command {
-        move || {
-            let mut shell = Command::new("sh");
-            shell.args(["-c", &script]);
-            shell
-        }
-    }
-
-    /// The tool is asked for both of its tables, and what it says within the limit is read.
-    #[cfg(unix)]
-    #[test]
-    fn a_tool_that_answers_in_time_is_read() {
-        let (cards, processes) = ("card-a, 250.5, 61", "card-a, 7, 4000");
-        let answers = tool(format!(
-            "case $0 in --query-gpu=*) echo '{cards}';; *) echo '{processes}';; esac"
-        ));
-        let told = Cards::asked_of(answers, Duration::from_secs(20));
-        assert_eq!(told, Some(Cards::of(cards, processes)));
-    }
-
-    /// The Owner's `machine.card_tool_wait_ms` is what a real tool is asked within: slower than the
-    /// wait in force it is no answer, the same tool is read once the wait is raised past it, and 0
-    /// waits with no deadline.
     #[cfg(unix)]
     #[test]
     fn a_slow_tool_is_waited_for_as_long_as_the_setting_in_force_says() {
         use core_pack_api::decls::setting::{SettingPlace, Value};
         let mut vault = proofs_host::Vault::open(proofs_host::Build::default());
         let machine = SettingPlace::Machine(vault.host().gate().machine());
-        let slow = proofs_host::cards::card_tool(Duration::from_millis(500), 7, 4_000);
+        let tool = |delay| proofs_host::cards::card_tool(delay, 7, 4_000);
+        let slow = tool(Duration::from_millis(500));
         let told = Cards::of("card-a, 250.5, 61", "card-a, 7, 4000");
+        let quick = Cards::asked_of(tool(Duration::ZERO), Duration::from_secs(20));
+        assert_eq!(quick.as_ref(), Some(&told));
+        for value in [Value::Absent, Value::Int(0)] {
+            assert_eq!(card_tool_wait_from_value(&value), None);
+        }
+        assert_eq!(
+            card_tool_wait_from_value(&Value::Int(12_000)),
+            Some(Duration::from_secs(12))
+        );
         for (set, wait, read) in [
             (50, Some(Duration::from_millis(50)), None),
             (20_000, Some(Duration::from_secs(20)), Some(&told)),
@@ -510,13 +478,16 @@ mod tests {
         for then in ["wait", "echo told"] {
             let holder = tempfile::NamedTempFile::new().unwrap();
             let pid = holder.path().display();
-            let holds = tool(format!("sleep 600 & echo $! >'{pid}'; {then}"));
+            let script = format!("sleep 600 & echo $! >'{pid}'; {then}");
             let (tell, told) = mpsc::channel();
             std::thread::spawn(move || {
-                tell.send(Cards::asked_of(holds, Duration::from_millis(50)))
+                tell.send(Cards::asked_of(
+                    || shell(&script),
+                    Duration::from_millis(50),
+                ))
             });
             let answer = told.recv_timeout(Duration::from_secs(1));
-            let _ = tool(format!("kill $(cat '{pid}')"))().status();
+            let _ = shell(&format!("kill $(cat '{pid}')")).status();
             assert_eq!(answer, Ok(None), "the tool goes on to `{then}`");
         }
     }

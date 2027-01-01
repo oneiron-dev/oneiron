@@ -221,13 +221,13 @@ pub(super) fn planned(
                     let none = DocumentRead::default();
                     let now = named.text(block_id).unwrap_or(&none);
                     let (runs, copied) = changes_to(now, text);
-                    if let Some((start, end)) = copied {
-                        let words = &now.places[start..end];
-                        sources.extend(sources_of_words(act, document.entity, words)?);
+                    if let Some(range) = copied {
+                        sources.extend(sources_of_words(act, document.entity, &now.places[range])?);
                     }
-                    let block = block_id;
-                    let runs = runs.into_iter();
-                    changes.extend(runs.map(|change| LayoutChange::Text { block, change }));
+                    changes.extend(runs.into_iter().map(|change| LayoutChange::Text {
+                        block: block_id,
+                        change,
+                    }));
                 }
             }
             LayoutEdit::Mark {

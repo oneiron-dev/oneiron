@@ -1,6 +1,5 @@
-//! The Gate's access tests in ONE test binary (`cargo test -p core-gate-tests --test gate_access`):
-//! one link where there were twelve. Each file is a module with a laboratory of its own, and a
-//! test's name is `<file>::<test>`.
+#[path = "../laboratory/mod.rs"]
+mod laboratory;
 
 mod a_person_reads_its_own_id_with_no_grant;
 mod app_catalogue_pack_holder_id;

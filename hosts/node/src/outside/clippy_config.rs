@@ -111,7 +111,6 @@ impl Tree<'_> {
         Ok(Some(hex::encode(&key.finish().as_ref()[..8])))
     }
 
-    /// The folders of the members that a manifest gives its workspace.
     fn members(&mut self, manifest: &[u8]) -> io::Result<BTreeSet<PathBuf>> {
         self.at = "Cargo.toml".into();
         let text = std::str::from_utf8(manifest).ok();
@@ -183,7 +182,6 @@ impl Tree<'_> {
         Ok(real.filter(|real| self.root.join(real).is_dir()))
     }
 
-    /// Keeps what stands in `folder` of clippy's configuration.
     fn configs(&mut self, folder: &Path) -> io::Result<()> {
         for name in NAMES {
             self.read(&folder.join(name))?;

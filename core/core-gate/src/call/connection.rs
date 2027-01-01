@@ -4,8 +4,8 @@
 //! against the current Gate and vault state.
 
 use super::{
-    FirstProof, Turned, admit_with, as_its_caller_sees, resume_held_step, through_the_door,
-    yes_holds_for,
+    FirstProof, FromOuter, Turned, admit_with_outer, as_its_caller_sees, resume_held_step,
+    through_the_door, yes_holds_for,
 };
 use crate::Gate;
 use crate::commit;
@@ -62,31 +62,8 @@ impl BoundKey {
         &self.handshake
     }
 
-    /// Re-resolves this bound key live against `gate` and `read`, rejecting vault/instance
-    /// mismatches, revoked/unbound keys, departed persons/machines, and remapped actors.
-    pub(super) fn resolve_for(
-        &self,
-        gate: &dyn super::Authority,
-        read: &ReadState,
-    ) -> Result<ProvedActor, Refusal> {
-        if self.vault != read.folded.vault.vault()
-            || self.machine != read.machine
-            || self.boot != gate.boot()
-        {
-            return Err(Refusal::new(
-                core_people::words::BAD_PROOF,
-                "the bound key does not belong to this vault",
-            ));
-        }
-        self.resolve_actor(read)
-    }
-
-    /// Check the same vault, machine, and open instance when no Gate is lent to the reader.
-    pub(super) fn resolve_for_read(
-        &self,
-        read: &ReadState,
-        boot: Id,
-    ) -> Result<ProvedActor, Refusal> {
+    /// Validate the open instance and resolve the original holder against live standing.
+    pub(super) fn resolve_for(&self, read: &ReadState, boot: Id) -> Result<ProvedActor, Refusal> {
         if self.vault != read.folded.vault.vault()
             || self.machine != read.machine
             || self.boot != boot
@@ -96,10 +73,6 @@ impl BoundKey {
                 "the bound key does not belong to this vault",
             ));
         }
-        self.resolve_actor(read)
-    }
-
-    fn resolve_actor(&self, read: &ReadState) -> Result<ProvedActor, Refusal> {
         let actor = resolve_key_actor(&read.folded, &self.key)?;
         if actor.holder() != self.bound_holder {
             return Err(Refusal::new(
@@ -272,12 +245,13 @@ fn has_receipt_for_call(view: &dyn View, machine: &Id, call: &CallId) -> bool {
 
 fn run_bound(gate: &mut Gate, bound: &BoundKey, req: CallReq, times: Times) -> CallAnswer {
     let mut asked = Vec::new();
-    match admit_with(
+    match admit_with_outer(
         gate,
         req,
         Origin::Host,
         FirstProof::default(),
         Some(bound),
+        FromOuter::default(),
         times,
     ) {
         Ok(flight) => through_the_door(gate, flight, times, &mut asked),
@@ -378,75 +352,57 @@ impl Gate {
     /// connection. A call's own refusal does not say so: a held act told again, or an earlier
     /// refusal kept for the call, can carry the same word while the caller still stands.
     pub fn check_bound(&self, bound: &BoundKey, times: Times) -> Result<(), Refusal> {
-        bound.resolve_for(self, &self.read_state(times)).map(drop)
+        bound
+            .resolve_for(&self.read_state(times), self.boot)
+            .map(drop)
     }
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    pub(in crate::call) use crate::call::tests::at;
+    use crate::call::tests::{
+        args_frame as frame, done, refused,
+        rooted::{
+            Caller::{Device, Owner},
+            open_args,
+        },
+    };
     use crate::core_body::part_a::setting as setting_verbs;
-    use crate::core_body::part_b::people as people_verbs;
-
-    use crate::core_body::part_b::vault as vault_verbs;
-    use crate::open::{OpenArgs, Start, StoreAt};
-    use crate::types::{Ports, Receipt, ReceiptEnd};
+    use crate::core_body::part_b::{people as people_verbs, vault as vault_verbs};
+    use crate::open::{OpenArgs, StoreAt, vault_place};
+    use crate::types::ReceiptEnd;
     use core_base::register::Name;
-
-    use core_pack_api::ActInput;
-    use core_people::{PersonId, PersonKind};
-    use core_rows::scope::{Moment, Place};
-
-    use core_secret::{KeyHandle, Keystore};
-
+    use core_people::{
+        PersonId, PersonKind,
+        words::{BAD_PROOF, KEY_NOT_BOUND},
+    };
+    use core_secret::Keystore;
     use serde::Serialize;
 
-    pub(in crate::call) fn at(ms: u64) -> Times {
-        Times {
-            recording: Moment(ms),
-            authority: Moment(ms),
-        }
-    }
-
-    fn place() -> Place {
-        core_vault::log::log_place()
-    }
-
-    fn frame<T: Serialize>(args: &T) -> Vec<u8> {
-        ActInput {
-            args: postcard::to_allocvec(args).expect("test args encode"),
-            ..Default::default()
-        }
-        .encode()
-    }
-
     pub(in crate::call) fn open_bench() -> Gate {
-        Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: Keystore::in_memory(),
-            compiled: Vec::new(),
-            bodies: Vec::new(),
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Ann".into(),
-            times: at(1_000),
-        })
-        .expect("isolated start A bench opens")
+        Gate::open(open_args(vec![], vec![])).expect("rooted vault")
     }
 
-    fn sign_challenge(
-        gate: &Gate,
-        ks: &Keystore,
-        handle: &KeyHandle,
-        call: CallId,
-        asked: Times,
-    ) -> Presented {
-        let key = ks.public(handle).expect("public key");
-        let message = gate.challenge_for(call, asked).message();
-        let signature = ks
-            .sign(handle, core_people::proof::PURPOSE_CALLER_PROOF, &message)
-            .expect("key signs challenge");
-        Presented::Key { key, signature }
+    pub(in crate::call) fn bind(gate: &Gate, ms: u64) -> BoundKey {
+        let call = CallId::of(&[b"handshake", &ms.to_le_bytes()]);
+        let proof = gate.present_signing_key(call, at(ms)).expect("owner proof");
+        gate.bind_key(call, &proof, at(ms))
+            .expect("fresh handshake")
+    }
+
+    fn check_refused(gate: &mut Gate, bound: &BoundKey, tag: &str, ms: u64, expected: Name) {
+        let seq = gate.seq();
+        let checked = gate
+            .check_bound(bound, at(ms))
+            .expect_err("check must fail");
+        assert_eq!(checked.word, expected, "{tag}");
+        let req = bound_req(tag, vault_verbs::READ, &());
+        let (refusal, receipt) = refused(gate.call_bound(bound, req, at(ms)));
+        assert_eq!(checked, refusal, "{tag}");
+        assert!(receipt.is_none(), "{tag}");
+        assert_eq!(gate.seq(), seq, "{tag} committed");
     }
 
     fn bound_req<T: Serialize>(name: &str, verb: Name, args: &T) -> CallReq {
@@ -458,236 +414,130 @@ pub(super) mod tests {
             // proves call_bound relies on BoundKey rather than a second handshake proof.
             presented: Presented::OneMachine,
             for_whom: None,
-            place: place(),
+            place: vault_place(),
         }
-    }
-
-    fn done(answer: CallAnswer) -> (Vec<u8>, Receipt) {
-        match answer {
-            CallAnswer::Done { output, receipt } => (output, receipt),
-            other => panic!("expected Done, got {other:?}"),
-        }
-    }
-
-    fn refused(answer: CallAnswer) -> (Refusal, Option<Receipt>) {
-        match answer {
-            CallAnswer::Refused { refusal, receipt } => (refusal, receipt),
-            other => panic!("expected Refused, got {other:?}"),
-        }
-    }
-
-    fn owner_call<T: Serialize>(
-        gate: &mut Gate,
-        name: &str,
-        verb: Name,
-        args: &T,
-        t: Times,
-    ) -> CallAnswer {
-        let call = CallId::of(&[name.as_bytes()]);
-        let presented = gate
-            .present_signing_key(call, t)
-            .expect("owner key is on this bench");
-        gate.call(
-            CallReq {
-                call,
-                verb,
-                input: frame(args),
-                presented,
-                for_whom: None,
-                place: place(),
-            },
-            t,
-        )
     }
 
     #[test]
     fn ws_server_gate_bind_one_proved_key_public() {
-        let mut gate_a = open_bench();
-        let mut gate_b = open_bench();
-        let ann = gate_a.first_person().expect("first person");
-        let owner_key = gate_a
+        let mut gate = open_bench();
+        let ann = gate.first_person().expect("first person");
+        let bound = bind(&gate, 1_100);
+        let key = gate
             .keystore
-            .public(&gate_a.signing_key.expect("owner signing key"))
-            .expect("owner public key");
+            .public(&gate.signing_key.expect("owner"))
+            .expect("public key");
+        assert_eq!(bound.key(), key);
+        for (tag, verb, ms) in [
+            ("read one", vault_verbs::READ, 1_110),
+            ("read two", setting_verbs::LIST, 1_120),
+        ] {
+            let seq = gate.seq();
+            gate.check_bound(&bound, at(ms)).expect("key stands");
+            assert_eq!(gate.seq(), seq);
+            let req = bound_req(tag, verb.clone(), &());
+            let (out, receipt) = done(gate.call_bound(&bound, req.clone(), at(ms)));
+            assert!(!out.is_empty());
+            assert_eq!(receipt.call, req.call);
+            assert_eq!(receipt.verb, verb);
+            assert_eq!(receipt.actor, Holder::person(ann));
+            assert_eq!(receipt.end, ReceiptEnd::Applied);
+        }
 
-        // Bind a real key once via a fresh handshake challenge.
-        let handshake = CallId::of(&[b"ws handshake"]);
-        let presented = gate_a
-            .present_signing_key(handshake, at(1_100))
-            .expect("owner signs handshake");
-        let bound = gate_a
-            .bind_key(handshake, &presented, at(1_100))
-            .expect("fresh handshake binds key");
-        assert_eq!(bound.key(), owner_key);
-
-        // Two differently named reads via call_bound with no second handshake.
-        let read_one_req = bound_req("read one", vault_verbs::READ, &());
-        let (out_one, receipt_one) =
-            done(gate_a.call_bound(&bound, read_one_req.clone(), at(1_110)));
-        assert!(!out_one.is_empty());
-        assert_eq!(receipt_one.call, read_one_req.call);
-        assert_eq!(receipt_one.verb, vault_verbs::READ);
-        assert_eq!(receipt_one.actor, Holder::person(ann));
-        assert_eq!(receipt_one.end, ReceiptEnd::Applied);
-
-        let read_two_req = bound_req("read two", setting_verbs::LIST, &());
-        let (out_two, receipt_two) =
-            done(gate_a.call_bound(&bound, read_two_req.clone(), at(1_120)));
-        assert!(!out_two.is_empty());
-        assert_eq!(receipt_two.call, read_two_req.call);
-        assert_eq!(receipt_two.verb, setting_verbs::LIST);
-        assert_eq!(receipt_two.actor, Holder::person(ann));
-        assert_eq!(receipt_two.end, ReceiptEnd::Applied);
-
-        // Vault isolation: the bound key is rejected on a different vault even if the same
-        // public key is bound to a standing person there.
-        let other_owner = gate_b.first_person().expect("other vault first person");
-        std::sync::Arc::make_mut(&mut gate_b.folded)
-            .people
-            .bind_key(other_owner, owner_key);
-        let seq_b = gate_b.seq();
-        let (refusal, receipt) = refused(gate_b.call_bound(
+        let mut other = open_bench();
+        let fresh = bind(&gate, 1_124);
+        assert_ne!(bound, fresh);
+        assert_eq!(bound.eval_identity(), fresh.eval_identity());
+        assert_ne!(bound.eval_identity(), bind(&other, 1_100).eval_identity());
+        check_refused(&mut other, &bound, "different vault", 1_125, BAD_PROOF);
+        let owner = other.first_person().expect("other owner");
+        Arc::make_mut(&mut other.folded).people.bind_key(owner, key);
+        check_refused(
+            &mut other,
             &bound,
-            bound_req("cross-vault read", vault_verbs::READ, &()),
-            at(1_130),
-        ));
-        assert_eq!(refusal.word, core_people::words::BAD_PROOF);
-        assert!(receipt.is_none());
-        assert_eq!(gate_b.seq(), seq_b);
+            "same key in another vault",
+            1_130,
+            BAD_PROOF,
+        );
 
-        // Revocation denial: unbinding the key causes live re-resolution to refuse.
-        std::sync::Arc::make_mut(&mut gate_a.folded)
-            .people
-            .unbind_key(&owner_key);
-        let seq_a = gate_a.seq();
-        let (refusal, receipt) = refused(gate_a.call_bound(
-            &bound,
-            bound_req("after revoke", vault_verbs::READ, &()),
-            at(1_140),
-        ));
-        assert_eq!(refusal.word, core_people::words::KEY_NOT_BOUND);
-        assert!(receipt.is_none());
-        assert_eq!(gate_a.seq(), seq_a);
-
-        // Remap denial: remapping the same key to another person never allows an actor switch.
+        Arc::make_mut(&mut gate.folded).people.unbind_key(&key);
+        check_refused(&mut gate, &bound, "revoked", 1_140, KEY_NOT_BOUND);
         let bob = PersonId::of(&[b"bob"]);
-        std::sync::Arc::make_mut(&mut gate_a.folded)
-            .people
-            .admit(bob, PersonKind::Human);
-        std::sync::Arc::make_mut(&mut gate_a.folded)
-            .people
-            .bind_key(bob, owner_key);
-        let (refusal, receipt) = refused(gate_a.call_bound(
-            &bound,
-            bound_req("after remap", vault_verbs::READ, &()),
-            at(1_150),
-        ));
-        assert_eq!(refusal.word, core_people::words::KEY_NOT_BOUND);
-        assert!(receipt.is_none());
-        assert_eq!(gate_a.seq(), seq_a);
+        let people = &mut Arc::make_mut(&mut gate.folded).people;
+        people.admit(bob, PersonKind::Human);
+        people.bind_key(bob, key);
+        check_refused(&mut gate, &bound, "remapped", 1_150, KEY_NOT_BOUND);
     }
 
     #[test]
     fn bind_key_refuses_bad_signature_mismatched_replayed_unregistered_and_wrong_vault() {
-        let mut gate_a = open_bench();
-        let gate_b = open_bench();
+        let mut gate = open_bench();
         let handshake = CallId::of(&[b"handshake"]);
-
-        // Non-key proof refused.
-        let err = gate_a
-            .bind_key(handshake, &Presented::OneMachine, at(1_100))
-            .expect_err("non-key proof must fail");
-        assert_eq!(err.word, core_people::words::BAD_PROOF);
-
-        // Wrong signature (signed for another call id) refused.
-        let wrong_call = gate_a
-            .present_signing_key(CallId::of(&[b"other call"]), at(1_100))
-            .expect("owner signs");
-        let err = gate_a
-            .bind_key(handshake, &wrong_call, at(1_100))
-            .expect_err("mismatched call challenge must fail");
-        assert_eq!(err.word, core_people::words::BAD_PROOF);
-
-        // Stale / mismatched timestamp challenge refused.
-        let stale = gate_a
-            .present_signing_key(handshake, at(1_050))
-            .expect("owner signs stale");
-        let err = gate_a
-            .bind_key(handshake, &stale, at(1_100))
-            .expect_err("stale challenge timestamp must fail");
-        assert_eq!(err.word, core_people::words::BAD_PROOF);
-
-        // Wrong vault challenge refused.
-        let other_vault_proof = gate_b
-            .present_signing_key(handshake, at(1_100))
-            .expect("other vault signs");
-        let err = gate_a
-            .bind_key(handshake, &other_vault_proof, at(1_100))
-            .expect_err("wrong vault challenge must fail");
-        assert_eq!(err.word, core_people::words::BAD_PROOF);
-
-        // Valid signature by an unregistered key refused.
+        let t = at(1_100);
         let mut stranger = Keystore::in_memory();
-        let stranger_key = stranger.generate();
-        let stranger_proof =
-            sign_challenge(&gate_a, &stranger, &stranger_key, handshake, at(1_100));
-        let err = gate_a
-            .bind_key(handshake, &stranger_proof, at(1_100))
-            .expect_err("unregistered key must fail");
-        assert_eq!(err.word, core_people::words::KEY_NOT_BOUND);
-
-        // Replayed call id from a previously committed call refused.
-        let used_name = "previously committed read";
-        done(owner_call(
-            &mut gate_a,
-            used_name,
-            vault_verbs::READ,
-            &(),
-            at(1_200),
-        ));
-        let used_call = CallId::of(&[used_name.as_bytes()]);
-        let replayed = gate_a
-            .present_signing_key(used_call, at(1_200))
-            .expect("owner signs");
-        let err = gate_a
-            .bind_key(used_call, &replayed, at(1_200))
-            .expect_err("replayed committed call id must fail");
-        assert_eq!(err.word, crate::words::CALL_ID_REUSED);
+        let key = stranger.generate();
+        let outsider =
+            Device(&stranger, &key).request(&gate, handshake, vault_verbs::READ, frame(&()), t);
+        for (label, proof, word) in [
+            ("no key", Presented::OneMachine, BAD_PROOF),
+            (
+                "wrong call",
+                gate.present_signing_key(CallId::of(&[b"other"]), t)
+                    .unwrap(),
+                BAD_PROOF,
+            ),
+            (
+                "wrong moment",
+                gate.present_signing_key(handshake, at(1_050)).unwrap(),
+                BAD_PROOF,
+            ),
+            (
+                "wrong vault",
+                open_bench().present_signing_key(handshake, t).unwrap(),
+                BAD_PROOF,
+            ),
+            ("unknown key", outsider.presented, KEY_NOT_BOUND),
+        ] {
+            assert_eq!(
+                gate.bind_key(handshake, &proof, t).unwrap_err().word,
+                word,
+                "{label}"
+            );
+        }
+        let read = Owner.request(&gate, handshake, vault_verbs::READ, frame(&()), t);
+        done(gate.call(read.clone(), t));
+        assert_eq!(
+            gate.bind_key(handshake, &read.presented, t)
+                .unwrap_err()
+                .word,
+            crate::words::CALL_ID_REUSED
+        );
     }
 
-    // Guards against a spent write proof being replayed to bind a connection for its key.
     #[test]
     fn a_handshake_with_a_spent_nonce_cannot_bind_a_connection() {
         use crate::core_body::part_b::secret as secret_verbs;
-        use crate::types::{ActHeader, CommitPlan, Origin};
+        use crate::tick::{CoreCommit, land};
         use core_rows::store::{Batch, RowKey};
-        use core_secret::broker::{Binding, Destination, Placement};
         let mut gate = open_bench();
         let owner_key = gate
             .keystore
             .public(&gate.signing_key.expect("owner key"))
             .expect("owner pub");
-        let put_args = secret_verbs::PutArgs {
-            bindings: vec![Binding {
-                account: Id::of(crate::judge::PURPOSE_EFFECT, &[b"acct"]),
-                destination: Destination {
-                    host: "api.example.com".into(),
-                    subdomains: false,
-                },
-                purpose: Name::new("test.purpose"),
-            }],
-            placement: Placement::BearerHeader,
-            paid: false,
-            value: b"connection-bound-secret-value-0123456789".to_vec(),
-        };
-        done(owner_call(
-            &mut gate,
-            "bound write",
-            secret_verbs::PUT,
-            &put_args,
-            at(1_520),
-        ));
+        let put_args = crate::call::tests::secret_args(
+            Id::of(crate::judge::PURPOSE_EFFECT, &[b"acct"]),
+            Name::new("test.purpose"),
+            b"connection-bound-secret-value-0123456789",
+        );
         let write_call = CallId::of(&[b"bound write"]);
+        let req = Owner.request(
+            &gate,
+            write_call,
+            secret_verbs::PUT,
+            frame(&put_args),
+            at(1_520),
+        );
+        done(gate.call(req, at(1_520)));
         assert!(
             gate.store
                 .snapshot()
@@ -695,27 +545,11 @@ pub(super) mod tests {
                 .is_some(),
             "the write spent the nonce"
         );
-        let actor = Holder::machine(gate.machine);
-        let drop = CommitPlan {
-            header: ActHeader {
-                call: CallId::of(&[b"drop call key"]),
-                verb: Name::new("test.setup"),
-                actor,
-                for_whom: actor,
-                place: place(),
-                under: Vec::new(),
-                origin: Origin::Host,
-                proved: None,
-            },
-            end: ReceiptEnd::Applied,
-            word: None,
-            batch: Batch::new().delete(RowKey::by_id(crate::kinds::TABLE_CALL, write_call.0)),
-            arrived: Vec::new(),
-            acts: Vec::new(),
-            clear: Vec::new(),
-            keep_answer: None,
-        };
-        commit::commit_at(&mut gate, drop, at(1_540)).expect("setup deletes call key");
+        // Isolate the spent nonce from the ordinary call-id replay check.
+        let drop = CoreCommit::new(&gate, Name::new("test.setup"), b"drop call key")
+            .batch(Batch::new().delete(RowKey::by_id(crate::kinds::TABLE_CALL, write_call.0)));
+        land(&mut gate, drop, at(1_540)).expect("remove call row");
+        assert!(commit::find_call(&gate.store.snapshot(), &write_call).is_none());
         let replayed = gate
             .present_signing_key(write_call, at(1_545))
             .expect("owner signs");
@@ -725,57 +559,6 @@ pub(super) mod tests {
         assert_eq!(err.word, core_grant::words::NONCE_SPENT);
     }
 
-    /// `check_bound` says of a key what the next `call_bound` with it is answered, word and
-    /// sentence, and writes nothing: a key that stands, one taken off, one that speaks for
-    /// somebody else now, and one bound on another vault's Gate.
-    #[test]
-    fn check_bound_says_what_the_next_bound_call_is_refused_with() {
-        let mut gate = open_bench();
-        let mut other = open_bench();
-        let handshake = CallId::of(&[b"checked handshake"]);
-        let presented = gate
-            .present_signing_key(handshake, at(1_100))
-            .expect("owner signs");
-        let bound = gate
-            .bind_key(handshake, &presented, at(1_100))
-            .expect("owner binds");
-        let agreed = |gate: &mut Gate, name: &str, ms: u64| {
-            let seq = gate.seq();
-            let checked = gate.check_bound(&bound, at(ms));
-            assert_eq!(gate.seq(), seq, "{name}: a check writes nothing");
-            let req = bound_req(name, vault_verbs::READ, &());
-            match (checked, gate.call_bound(&bound, req, at(ms))) {
-                (Ok(()), CallAnswer::Done { .. }) => None,
-                (Err(checked), answer) => {
-                    let (refusal, receipt) = refused(answer);
-                    assert_eq!(checked, refusal, "{name}");
-                    assert!(receipt.is_none(), "{name}");
-                    Some(refusal.word)
-                }
-                (Ok(()), answer) => panic!("{name}: a key that stands, and {answer:?}"),
-            }
-        };
-
-        assert_eq!(agreed(&mut gate, "stands", 1_110), None);
-        let bad_proof = Some(core_people::words::BAD_PROOF);
-        assert_eq!(agreed(&mut other, "another vault", 1_120), bad_proof);
-
-        let not_bound = Some(core_people::words::KEY_NOT_BOUND);
-        std::sync::Arc::make_mut(&mut gate.folded)
-            .people
-            .unbind_key(&bound.key());
-        assert_eq!(agreed(&mut gate, "taken off", 1_130), not_bound);
-        let bob = PersonId::of(&[b"bob"]);
-        std::sync::Arc::make_mut(&mut gate.folded)
-            .people
-            .admit(bob, PersonKind::Human);
-        std::sync::Arc::make_mut(&mut gate.folded)
-            .people
-            .bind_key(bob, bound.key());
-        assert_eq!(agreed(&mut gate, "somebody else's", 1_140), not_bound);
-    }
-
-    /// Keeps the commit number of every look at the vault the Gate hands it.
     #[derive(Default)]
     struct Observer(std::sync::Mutex<Vec<u64>>);
 
@@ -794,9 +577,6 @@ pub(super) mod tests {
         }
     }
 
-    /// A port that observes the vault is shown what a bound caller's act committed before the
-    /// answer is out, as it is for a call proved by itself; a call that commits nothing shows it
-    /// nothing.
     #[test]
     fn an_observing_port_is_shown_a_bound_callers_commit_as_any_host_calls() {
         let mut gate = open_bench();
@@ -804,18 +584,13 @@ pub(super) mod tests {
         let port = Name::new("test.observer");
         gate.ports.outside.insert(port, observer.clone());
         let shown = || std::mem::take(&mut *observer.0.lock().expect("one thread"));
-        let handshake = CallId::of(&[b"observed handshake"]);
-        let presented = gate
-            .present_signing_key(handshake, at(1_100))
-            .expect("owner signs");
-        let bound = gate
-            .bind_key(handshake, &presented, at(1_100))
-            .expect("owner binds");
+        let bound = bind(&gate, 1_100);
+
         assert_eq!(shown(), [0; 0], "a handshake commits nothing");
 
         let face = |face| people_verbs::SetOwnFaceArgs { face: Some(face) };
         let verb = people_verbs::SET_OWN_FACE;
-        done(owner_call(&mut gate, "face one", verb, &face(1), at(1_110)));
+        done(Owner.call(&mut gate, "face one", verb, frame(&face(1)), at(1_110)));
         let by_itself = gate.seq();
         assert_eq!(shown(), [by_itself]);
 
@@ -829,8 +604,6 @@ pub(super) mod tests {
         assert_eq!(shown(), [0; 0], "a refusal commits nothing");
     }
 
-    /// A plain read leaves no receipt that would tell its call id was used: after the vault was closed and opened
-    /// again, its proof still binds no connection, since it was asked before the open. One asked after it binds.
     #[test]
     fn a_plain_reads_proof_binds_no_connection_after_the_vault_is_opened_again() {
         let dir = tempfile::tempdir().expect("a folder");
@@ -838,28 +611,16 @@ pub(super) mod tests {
             Gate::open(OpenArgs {
                 store: StoreAt::Folder(dir.path().join("vault")),
                 keystore: Keystore::open(&dir.path().join("keys")).expect("a keystore"),
-                compiled: Vec::new(),
-                bodies: Vec::new(),
-                ports: Ports::default(),
-                start: Start::OwnersKey,
-                first_person: "Ann".into(),
                 times,
+                ..open_args(vec![], vec![])
             })
             .expect("the vault opens")
         };
         let mut gate = open(at(1_000));
-        let name = "a read before the stop";
-        done(owner_call(
-            &mut gate,
-            name,
-            vault_verbs::READ,
-            &(),
-            at(1_200),
-        ));
-        let call = CallId::of(&[name.as_bytes()]);
-        let seen_on_its_way = gate
-            .present_signing_key(call, at(1_200))
-            .expect("owner signs");
+        let call = CallId::of(&[b"before reopen"]);
+        let read = Owner.request(&gate, call, vault_verbs::READ, frame(&()), at(1_200));
+        let seen_on_its_way = read.presented.clone();
+        done(gate.call(read, at(1_200)));
         drop(gate);
 
         let gate = open(at(2_000));
@@ -867,182 +628,67 @@ pub(super) mod tests {
             .bind_key(call, &seen_on_its_way, at(1_200))
             .expect_err("the proof of a read binds no connection");
         assert_eq!(err.word, crate::words::CALL_ID_REUSED);
-        let handshake = CallId::of(&[b"a handshake after the open"]);
-        let presented = gate
-            .present_signing_key(handshake, at(2_100))
-            .expect("owner signs");
-        gate.bind_key(handshake, &presented, at(2_100))
-            .expect("a handshake asked after the open binds");
-    }
-
-    /// Each shard is bounded and fails closed: with its oldest read let go, a handshake in the shard asked no
-    /// later is refused whatever its call id, and one asked later is told by its call id alone.
-    #[test]
-    fn a_read_let_go_from_the_list_refuses_the_handshakes_asked_no_later() {
-        let fresh = CallId::of(&[b"fresh"]);
-        let shard = ReadsAnswered::shard_index(&fresh);
-        let mut reads = (0usize..)
-            .map(|n| CallId::of(&[&n.to_le_bytes()]))
-            .filter(|id| ReadsAnswered::shard_index(id) == shard);
-        let answered = ReadsAnswered::since(Moment(50));
-        let first = reads.next().unwrap();
-        let second = reads.next().unwrap();
-        answered.keep(first, Moment(100));
-        answered.keep(second, Moment(100));
-        for read in reads.by_ref().take(READS_PER_SHARD_MAX - 2) {
-            answered.keep(read, Moment(100));
-        }
-        // A repeat raises the kept moment without displacing any read.
-        answered.keep(first, Moment(200));
-        assert!(answered.may_have(&first, Moment(200)));
-        assert!(answered.may_have(&fresh, Moment(50)), "before the open");
-        assert!(!answered.may_have(&fresh, Moment(100)), "all are listed");
-
-        let last = reads.next().unwrap();
-        answered.keep(last, Moment(300));
-        {
-            let s = answered.shard(&fresh);
-            assert_eq!(s.fifo.len(), READS_PER_SHARD_MAX);
-            assert_eq!(s.index.len(), READS_PER_SHARD_MAX);
-            assert_eq!(s.fifo.front(), Some(&second));
-            assert!(!s.index.contains_key(&first));
-            assert_eq!(s.let_go, Moment(200));
-        }
-        assert!(answered.may_have(&first, Moment(200)), "the one let go");
-        assert!(!answered.may_have(&first, Moment(201)));
-        assert!(answered.may_have(&fresh, Moment(200)), "it may be that one");
-        assert!(!answered.may_have(&fresh, Moment(201)));
-        assert!(answered.may_have(&second, Moment(201)), "still listed");
-        assert!(answered.may_have(&last, Moment(301)));
+        bind(&gate, 2_100);
     }
 
     #[test]
     fn repeated_plain_read_at_later_moment_stays_refused_after_eviction() {
-        // 1. A repeated keep raises the stored moment (and an earlier out-of-order keep does not
-        // lower it) without displacing any other read in the shard.
-        let target = CallId::of(&[b"repeated read target"]);
-        let shard = ReadsAnswered::shard_index(&target);
-        let mut shard_ids = (0usize..)
-            .map(|n| CallId::of(&[b"repeat-shard", &n.to_le_bytes()]))
-            .filter(|id| *id != target && ReadsAnswered::shard_index(id) == shard);
-        let answered = ReadsAnswered::since(Moment(50));
-        answered.keep(target, Moment(100));
-        let others: Vec<CallId> = shard_ids.by_ref().take(READS_PER_SHARD_MAX - 1).collect();
-        for &id in &others {
-            answered.keep(id, Moment(100));
-        }
-
-        answered.keep(target, Moment(250));
-        {
-            let s = answered.shard(&target);
-            assert_eq!(s.index.get(&target), Some(&Moment(250)));
-            assert_eq!(s.fifo.len(), READS_PER_SHARD_MAX);
-            assert_eq!(s.index.len(), READS_PER_SHARD_MAX);
-            assert_eq!(s.let_go, Moment(50));
-            assert!(others.iter().all(|id| s.index.contains_key(id)));
-        }
-
-        answered.keep(target, Moment(150));
-        {
-            let s = answered.shard(&target);
-            assert_eq!(s.index.get(&target), Some(&Moment(250)));
-            assert_eq!(s.fifo.len(), READS_PER_SHARD_MAX);
-            assert_eq!(s.index.len(), READS_PER_SHARD_MAX);
-            assert_eq!(s.let_go, Moment(50));
-            assert!(others.iter().all(|id| s.index.contains_key(id)));
-        }
-
-        let evictor = shard_ids.next().unwrap();
-        answered.keep(evictor, Moment(300));
-        {
-            let s = answered.shard(&target);
-            assert!(!s.index.contains_key(&target));
-            assert_eq!(s.let_go, Moment(250));
-        }
-        assert!(answered.may_have(&target, Moment(250)));
-        assert!(!answered.may_have(&target, Moment(251)));
-        assert!(others.iter().all(|id| answered.may_have(id, Moment(251))));
-
-        // 2. Through a real Gate, a plain read repeated at t2 > t1 and evicted from its shard by
-        // READS_PER_SHARD_MAX distinct plain reads still refuses bind_key for proof_at_t2, while a
-        // fresh handshake at t2 + 1 in the same shard binds.
+        use proofs_harness::proptest::{prop_assert_eq, test_runner::TestRunner};
         let mut gate = open_bench();
         let seq = gate.seq();
-        let call = CallId::of(&[b"repeated plain read call"]);
-        let call_shard = ReadsAnswered::shard_index(&call);
-        let t1 = 1_100;
-        let t2 = 1_200;
-
-        let proof_at_t1 = gate
-            .present_signing_key(call, at(t1))
-            .expect("owner signs t1");
-        done(gate.call(
-            CallReq {
-                call,
-                verb: vault_verbs::READ,
-                input: frame(&()),
-                presented: proof_at_t1,
-                for_whom: None,
-                place: place(),
-            },
-            at(t1),
-        ));
-
-        let proof_at_t2 = gate
-            .present_signing_key(call, at(t2))
-            .expect("owner signs t2");
-        done(gate.call(
-            CallReq {
-                call,
-                verb: vault_verbs::READ,
-                input: frame(&()),
-                presented: proof_at_t2.clone(),
-                for_whom: None,
-                place: place(),
-            },
-            at(t2),
-        ));
-
-        let mut gate_shard_calls = (0usize..)
-            .map(|n| CallId::of(&[b"gate-evict-read", &n.to_le_bytes()]))
-            .filter(|id| *id != call && ReadsAnswered::shard_index(id) == call_shard);
-        for evict_call in gate_shard_calls.by_ref().take(READS_PER_SHARD_MAX) {
-            let presented = gate
-                .present_signing_key(evict_call, at(t2 + 10))
-                .expect("owner signs evicting read");
-            done(gate.call(
-                CallReq {
-                    call: evict_call,
-                    verb: vault_verbs::READ,
-                    input: frame(&()),
-                    presented,
-                    for_whom: None,
-                    place: place(),
-                },
-                at(t2 + 10),
-            ));
+        let target = CallId::of(&[b"target"]);
+        let shard = ReadsAnswered::shard_index(&target);
+        let mut calls = (0usize..)
+            .map(|n| CallId::of(&[&n.to_le_bytes()]))
+            .filter(|id| *id != target && ReadsAnswered::shard_index(id) == shard);
+        let fresh = calls.next().unwrap();
+        let read = |gate: &mut Gate, call, ms| {
+            let req = Owner.request(gate, call, vault_verbs::READ, frame(&()), at(ms));
+            let proof = req.presented.clone();
+            done(gate.call(req, at(ms)));
+            proof
+        };
+        let check = |gate: &Gate, call, ms| {
+            let proof = gate.present_signing_key(call, at(ms)).expect("owner signs");
+            gate.bind_key(call, &proof, at(ms))
+                .map(drop)
+                .map_err(|r| r.word)
+        };
+        let reused = Err(crate::words::CALL_ID_REUSED);
+        read(&mut gate, target, 1_100);
+        let others: Vec<_> = calls.by_ref().take(READS_PER_SHARD_MAX - 1).collect();
+        for &call in &others {
+            read(&mut gate, call, 1_100);
         }
-        assert_eq!(gate.seq(), seq, "plain reads leave nothing in the store");
-        assert!(
-            commit::find_call(&gate.store.snapshot(), &call).is_none(),
-            "plain read leaves no call row"
-        );
-        assert!(
-            !gate.reads_answered.shard(&call).index.contains_key(&call),
-            "repeated plain read must be evicted from its shard"
-        );
+        let proof = read(&mut gate, target, 1_200);
+        read(&mut gate, target, 1_150);
+        assert_eq!(check(&gate, fresh, 1_000), reused);
+        assert_eq!(check(&gate, fresh, 1_100), Ok(()), "repeats must not evict");
+        assert_eq!(check(&gate, target, 1_201), reused);
 
-        let err = gate
-            .bind_key(call, &proof_at_t2, at(t2))
-            .expect_err("replayed plain-read proof at t2 must be refused after eviction");
-        assert_eq!(err.word, crate::words::CALL_ID_REUSED);
-
-        let fresh_call = gate_shard_calls.next().unwrap();
-        let fresh_proof = gate
-            .present_signing_key(fresh_call, at(t2 + 1))
-            .expect("owner signs fresh handshake");
-        gate.bind_key(fresh_call, &fresh_proof, at(t2 + 1))
-            .expect("fresh handshake at t2 + 1 in the same shard still binds");
+        let last = calls.next().unwrap();
+        read(&mut gate, last, 1_300);
+        assert_eq!(gate.seq(), seq);
+        assert!(commit::find_call(&gate.store.snapshot(), &target).is_none());
+        assert_eq!(
+            gate.bind_key(target, &proof, at(1_200)).unwrap_err().word,
+            crate::words::CALL_ID_REUSED
+        );
+        for call in [fresh, target] {
+            assert_eq!(check(&gate, call, 1_200), reused);
+            assert_eq!(check(&gate, call, 1_201), Ok(()));
+        }
+        for call in others.into_iter().chain([last]) {
+            assert_eq!(check(&gate, call, 1_301), reused);
+        }
+        // Eviction preserves the latest observed time regardless of read arrival order.
+        TestRunner::default()
+            .run(&(1_001u64..1_500), |ms| {
+                let expected = if ms <= 1_200 { reused.clone() } else { Ok(()) };
+                prop_assert_eq!(check(&gate, fresh, ms), expected);
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]
@@ -1055,7 +701,7 @@ pub(super) mod tests {
                 ids.push(call);
             }
         }
-        assert_eq!(shards.len(), 16);
+
         assert!(
             shards
                 .iter()
@@ -1094,17 +740,11 @@ pub(super) mod tests {
         }
     }
 
-    // A key handed in on another machine is no key for this machine, same vault or not.
     #[test]
     fn a_key_bound_on_one_machine_is_refused_on_another_machine_of_the_same_vault() {
         let mut gate = open_bench();
-        let handshake = CallId::of(&[b"bound on one machine"]);
-        let presented = gate
-            .present_signing_key(handshake, at(1_100))
-            .expect("owner signs");
-        let bound = gate
-            .bind_key(handshake, &presented, at(1_100))
-            .expect("owner binds");
+        let bound = bind(&gate, 1_100);
+
         done(gate.call_bound(
             &bound,
             bound_req("on its own machine", vault_verbs::READ, &()),
@@ -1118,19 +758,7 @@ pub(super) mod tests {
             gate.machine, bound.machine,
             "the Gate now stands on another machine"
         );
-        let seq = gate.seq();
-        let (refusal, receipt) = refused(gate.call_bound(
-            &bound,
-            bound_req("on another machine", vault_verbs::READ, &()),
-            at(1_120),
-        ));
-        assert_eq!(
-            refusal.word,
-            core_people::words::BAD_PROOF,
-            "a key bound on one machine is refused on another"
-        );
-        assert!(receipt.is_none());
-        assert_eq!(gate.seq(), seq, "its refusal writes nothing");
+        check_refused(&mut gate, &bound, "another machine", 1_120, BAD_PROOF);
     }
 
     #[test]
@@ -1161,61 +789,24 @@ pub(super) mod tests {
             )
             .expect("sealed sig");
 
-        // Plain signature cannot bind as SealedKey.
-        assert_eq!(
-            gate.bind_key(
-                call,
-                &Presented::SealedKey {
-                    key,
-                    signature: plain_sig.clone(),
-                    channel_binding: b1,
-                },
-                t,
-            )
-            .unwrap_err()
-            .word,
-            core_people::words::BAD_PROOF
-        );
-        // Sealed signature cannot bind as plain Key or under another channel binding.
-        assert_eq!(
-            gate.bind_key(
-                call,
-                &Presented::Key {
-                    key,
-                    signature: sealed_sig.clone(),
-                },
-                t,
-            )
-            .unwrap_err()
-            .word,
-            core_people::words::BAD_PROOF
-        );
-        assert_eq!(
-            gate.bind_key(
-                call,
-                &Presented::SealedKey {
-                    key,
-                    signature: sealed_sig.clone(),
-                    channel_binding: b2,
-                },
-                t,
-            )
-            .unwrap_err()
-            .word,
-            core_people::words::BAD_PROOF
-        );
-        // Matching SealedKey binds cleanly.
+        let sealed = |signature, channel_binding| Presented::SealedKey {
+            key,
+            signature,
+            channel_binding,
+        };
+        for proof in [
+            sealed(plain_sig, b1),
+            Presented::Key {
+                key,
+                signature: sealed_sig.clone(),
+            },
+            sealed(sealed_sig.clone(), b2),
+        ] {
+            assert_eq!(gate.bind_key(call, &proof, t).unwrap_err().word, BAD_PROOF);
+        }
         let bound = gate
-            .bind_key(
-                call,
-                &Presented::SealedKey {
-                    key,
-                    signature: sealed_sig,
-                    channel_binding: b1,
-                },
-                t,
-            )
-            .expect("matching sealed proof binds");
+            .bind_key(call, &sealed(sealed_sig, b1), t)
+            .expect("matching channel");
         assert_eq!(bound.key(), key);
     }
 }

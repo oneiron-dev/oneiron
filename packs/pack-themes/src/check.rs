@@ -1,11 +1,4 @@
-//! Pure validation, normalization, and look-folding rules for themes.
-//!
-//! Mirrors the client-side safety boundaries of `themes.ts`:
-//! - Forbidden CSS injection fragments (`url(`, `var(`, `attr(`, `env(`, `;`, `{`, `}`, `<`, `\`).
-//! - CSS-wide keywords (`inherit`, `initial`, `unset`, `revert`, `revert-layer`, `currentcolor`).
-//! - Maximum look value length of 100 bytes.
-//! - Corner radius range `0..=16` (`px` optional) normalizing to `<px>px`.
-//! - Bottom-first look folding across layers, resetting when an overriding stock layer appears.
+//! Theme validation mirrors the client-side safety boundaries of `themes.ts`.
 
 use crate::forms::{STOCK_THEME_NAME, WornLayer};
 use std::collections::BTreeMap;
@@ -107,26 +100,17 @@ pub fn check_look(look: &BTreeMap<String, String>) -> Result<BTreeMap<String, St
 pub fn corner_value(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     let num_str = trimmed.strip_suffix("px").unwrap_or(trimmed);
-    let (int_part, frac_part) = match num_str.split_once('.') {
-        Some((int_part, frac_part)) => (int_part, Some(frac_part)),
-        None => (num_str, None),
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    let whole = match num_str.split_once('.') {
+        Some((whole, fraction)) if digits(fraction) => whole,
+        Some(_) => return None,
+        None => num_str,
     };
-    if int_part.is_empty() || int_part.len() > 2 || !int_part.bytes().all(|b| b.is_ascii_digit()) {
+    if whole.len() > 2 || !digits(whole) {
         return None;
-    }
-    if let Some(frac) = frac_part {
-        if frac.is_empty() || !frac.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
     }
     let px: f64 = num_str.parse().ok()?;
-    if !px.is_finite() || !(0.0..=16.0).contains(&px) {
-        return None;
-    }
-    if px == 0.0 {
-        return Some("0px".to_string());
-    }
-    Some(format!("{px}px"))
+    (0.0..=16.0).contains(&px).then(|| format!("{px}px"))
 }
 
 /// Normalizes an optional theme style note: trims whitespace and turns blank text into `None`.
@@ -139,7 +123,7 @@ pub fn normalize_style(style: Option<String>) -> Option<String> {
 
 /// Normalizes an optional avatar label: trims whitespace and defaults `None` to `""`.
 pub fn normalize_label(label: Option<String>) -> String {
-    label.map(|raw| raw.trim().to_string()).unwrap_or_default()
+    normalize_style(label).unwrap_or_default()
 }
 
 /// Folds the `look` maps of worn layers in bottom-first order.

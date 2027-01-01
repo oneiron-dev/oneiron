@@ -5,10 +5,8 @@ use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_decls::grant::powers;
 use core_pack_api::{Answer, FileKindDecl, file_version_key};
-use core_rows::memory::{
-    EntityId, NewEntity, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass,
-};
-use core_rows::scope::{Place, level};
+use core_rows::memory::{EntityId, TABLE_ENTITY};
+use core_rows::scope::Place;
 use core_rows::store::{BlobHash, Draft, KindDecl, ReaderRule, RowKey, Shape};
 use serde::{Deserialize, Serialize};
 
@@ -82,13 +80,7 @@ impl FilePack {
 
         let spec = self.clone();
         pack_of(d, move |run| {
-            let wcx = WriteContext {
-                writer: Writer {
-                    id: run.cx.actor.id,
-                    class: WriterClass::Human,
-                },
-                at: run.cx.at,
-            };
+            let wcx = super::human_writer(run.cx);
             if *run.verb == spec.upload_verb {
                 let bytes: Vec<u8> = run.args();
                 let hash = run.core.stage_blob(&bytes)?;
@@ -96,16 +88,7 @@ impl FilePack {
                     run.view,
                     &file_decl,
                     &wcx,
-                    NewEntity {
-                        origin: run.cx.act.to_stored().to_vec(),
-                        place: run.cx.place,
-                        label: "picture.png".into(),
-                        fields: Default::default(),
-                        level: level::PRIVATE,
-                        document: None,
-                        source: Source::UserStated,
-                        written_from: Vec::new(),
-                    },
+                    run.entity(run.cx.act.to_stored().to_vec(), "picture.png", None),
                 )?;
                 let vkey = file_version_key(spec.version_table.clone(), file, 1);
                 let vrow = EditionRow {

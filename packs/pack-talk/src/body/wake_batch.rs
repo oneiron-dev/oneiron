@@ -482,9 +482,146 @@ mod tests {
     use super::*;
     use core_pack_api::base::fingerprint::Purpose;
     use proptest::prelude::*;
+    use proptest::test_runner::TestCaseResult;
 
-    // More than a summary's worth of turns can lie beyond one pending turn.
-    // Rescanning from the pinned cursor must neither repeat nor lose any of them.
+    #[derive(Clone, Copy)]
+    enum Event {
+        Post(Option<Id>, bool),
+        Ping,
+        Stop,
+        Draft,
+    }
+    use Event::*;
+
+    enum History {
+        Pinned,
+        ResolvePrior { indexed: bool },
+    }
+
+    fn replay(events: &[Event], id: impl Fn(usize) -> Id, history: History) -> TestCaseResult {
+        let indexed = match history {
+            History::Pinned => true,
+            History::ResolvePrior { indexed } => indexed,
+        };
+        let pinned = matches!(history, History::Pinned);
+        let rows: Vec<_> = events
+            .iter()
+            .enumerate()
+            .map(|(n, &event)| (Moment(n as u64 + 1), id(n), event))
+            .collect();
+        let &(at, turn, _) = rows.last().unwrap();
+        let end = Some(RoomAfter { at, turn });
+        let times: BTreeMap<_, _> = rows.iter().map(|&(at, turn, _)| (turn, at)).collect();
+        let position = |turn: Id| (times[&turn], turn);
+        let mut cursor: Option<RoomAfter> = None;
+        let mut tail = WakeMarkTail::default();
+        let mut delivered = BTreeSet::new();
+        let mut stopped = BTreeSet::<Id>::new();
+        // Each batch picks one target. These traces have at most four.
+        for _ in 0..4 {
+            let mut scan = Scan {
+                indexed,
+                ..Scan::default()
+            };
+            for &(at, turn, event) in &rows {
+                if cursor.is_some_and(|c| (at, turn) <= (c.at, c.turn)) {
+                    continue;
+                }
+                let taken = tail.taken_since_cursor.binary_search(&turn).is_ok();
+                if indexed || (!taken && !matches!(event, Draft)) {
+                    scan.scanned.push((at, turn));
+                }
+                if taken {
+                    continue;
+                }
+                match event {
+                    Draft if indexed => {
+                        scan.first_incomplete.get_or_insert((at, turn));
+                    }
+                    Draft => {}
+                    Stop => scan.stops.push((at, turn)),
+                    Ping => scan.pings.push(WakePing {
+                        turn,
+                        at,
+                        author: id(10_000),
+                        owner: false,
+                    }),
+                    Post(thread, owner_words) => scan.eligible.push(Eligible {
+                        turn: WakeTurn {
+                            turn,
+                            thread,
+                            message: None,
+                        },
+                        at,
+                        owner_words,
+                        job_end: false,
+                    }),
+                }
+            }
+            scan.seen = scan.scanned.len();
+            let draft = scan.first_incomplete;
+            let skip = scan.pings.len().saturating_sub(WAKE_PINGS_MAX);
+            let evicted = scan.pings[..skip].last().map(|p| (p.at, p.turn));
+            let visible = scan.pings[skip..].to_vec();
+            let mut batch = scan.select(end);
+            prop_assert_eq!(batch.evicted_pings, evicted.is_some());
+            prop_assert_eq!(&batch.pings, &visible);
+            let lookup = |t| if pinned { None } else { times.get(&t).copied() };
+            tail = batch.plan_take_with(cursor, &tail, false, lookup);
+            let previous = cursor;
+            cursor = batch.read_on;
+            if let Some(prev) = previous {
+                prop_assert!(cursor.is_some_and(|c| (c.at, c.turn) >= (prev.at, prev.turn)));
+            }
+            let ahead = |pos| cursor.is_none_or(|c| pos > (c.at, c.turn));
+            for item in &batch.turns {
+                prop_assert!(delivered.insert(item.turn));
+            }
+            stopped.extend(batch.stops.iter().map(|&(_, turn)| turn));
+            let remaining = &tail.taken_since_cursor;
+            prop_assert!(remaining.iter().all(|&turn| ahead(position(turn))));
+            if pinned {
+                prop_assert!(!batch.turns.is_empty());
+                let expected = delivered.iter().filter(|&&turn| ahead(position(turn)));
+                prop_assert!(expected.eq(remaining.iter()));
+                if cursor == end {
+                    break;
+                }
+            }
+            let last = batch.turns.last().map(|t| position(t.turn));
+            for ping in visible {
+                let pos = (ping.at, ping.turn);
+                prop_assert!(last.is_some_and(|last| pos < last) || ahead(pos));
+            }
+            if batch.pending
+                && let Some(pos) = draft
+            {
+                prop_assert!(ahead(pos));
+            }
+            if batch.turns.is_empty() {
+                if let Some(pos) = evicted
+                    && draft.is_none_or(|d| d > pos)
+                {
+                    prop_assert!(!ahead(pos));
+                }
+                if batch.stops.is_empty() && evicted.is_none() {
+                    break;
+                }
+            }
+        }
+        if pinned {
+            prop_assert_eq!(cursor, end);
+            prop_assert_eq!(delivered.len(), events.len());
+            prop_assert!(tail.taken_since_cursor.is_empty());
+        }
+        for &turn in delivered.iter().chain(&stopped) {
+            let behind = cursor.is_some_and(|c| position(turn) <= (c.at, c.turn));
+            let tracked = tail.taken_since_cursor.binary_search(&turn).is_ok();
+            prop_assert!(behind ^ tracked);
+        }
+        Ok(())
+    }
+
     proptest! {
         #[test]
         fn a_pinned_window_delivers_every_turn_once(
@@ -495,228 +632,22 @@ mod tests {
             let mut posts = targets;
             posts.push((1, false));
             posts.extend(std::iter::repeat_n((0, true), long_batch));
-            let end = Some(RoomAfter { at: Moment(posts.len() as u64), turn: id(posts.len()-1) });
-            let mut cursor: Option<RoomAfter> = None;
-            let mut tail = WakeMarkTail::default();
-            let mut delivered = BTreeSet::new();
-            for _ in 0..4 {
-                let mut scan = Scan {
-                    indexed: true,
-                    ..Scan::default()
-                };
-                for (i, &(target, owner_words)) in posts.iter().enumerate() {
-                    let turn = id(i);
-                    let at = Moment(i as u64 + 1);
-                    if cursor.is_some_and(|c| (at, turn) <= (c.at, c.turn)) {
-                        continue;
-                    }
-                    scan.seen += 1;
-                    scan.scanned.push((at, turn));
-                    if tail.taken_since_cursor.binary_search(&turn).is_err() {
-                        let thread = (target != 0).then(|| id(posts.len() + usize::from(target)));
-                        scan.eligible.push(Eligible {
-                            turn: WakeTurn { turn, thread, message: None },
-                            at,
-                            owner_words,
-                            job_end: false,
-                        });
-                    }
-                }
-                let mut batch = scan.select(end);
-                let prev_cursor = cursor;
-                tail = batch.plan_take_with(cursor, &tail, false, |_| None);
-                cursor = batch.read_on;
-                prop_assert!(!batch.turns.is_empty());
-                for turn in batch.turns {
-                    prop_assert!(delivered.insert(turn.turn));
-                }
-                if let (Some(prev), Some(next)) = (prev_cursor, cursor) {
-                    prop_assert!((next.at, next.turn) >= (prev.at, prev.turn));
-                }
-                let expected_tail: BTreeSet<Id> = posts
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, _)| {
-                        let turn = id(i);
-                        let at = Moment(i as u64 + 1);
-                        (delivered.contains(&turn)
-                            && cursor.is_none_or(|c| (at, turn) > (c.at, c.turn)))
-                        .then_some(turn)
-                    })
-                    .collect();
-                prop_assert!(
-                    tail.taken_since_cursor
-                        .iter()
-                        .copied()
-                        .eq(expected_tail.iter().copied())
-                );
-                if cursor == end {
-                    prop_assert!(tail.taken_since_cursor.is_empty());
-                    break;
-                }
-            }
-            prop_assert_eq!(cursor, end);
-            prop_assert_eq!(delivered.len(), posts.len());
-            prop_assert!(tail.taken_since_cursor.is_empty());
+            let events: Vec<_> = posts.iter().map(|&(target, owner)| {
+                let thread = (target != 0).then(|| id(posts.len() + usize::from(target)));
+                Post(thread, owner)
+            }).collect();
+            replay(&events, id, History::Pinned)?;
         }
 
-        // Safe watermark advancement with pings, stops, incomplete turns, and WAKE_PINGS_MAX eviction
-        // never moves backwards, never skips a visible uncovered ping / unselected eligible turn /
-        // indexed incomplete turn, and prunes every taken id at or behind the new cursor.
         #[test]
         fn safe_watermark_bounds_tail_and_preserves_visible_remaining(
-            // 0 = ping, 1 = stop, 2 = eligible trunk, 3 = eligible side thread, 4 = incomplete
             kinds in prop::collection::vec(0u8..5, 1..48),
             indexed in any::<bool>(),
         ) {
             let id = |n: usize| Id::of(Purpose::new("talk.wake_watermark"), &[&n.to_le_bytes()]);
-            let author = id(10_000);
-            let side = id(10_001);
-            let positions: BTreeMap<Id, Moment> = kinds
-                .iter()
-                .enumerate()
-                .map(|(i, _)| (id(i), Moment(i as u64 + 1)))
-                .collect();
-            let end = Some(RoomAfter {
-                at: Moment(kinds.len() as u64),
-                turn: id(kinds.len() - 1),
-            });
-
-            let mut cursor: Option<RoomAfter> = None;
-            let mut tail = WakeMarkTail::default();
-            let mut delivered = BTreeSet::new();
-            let mut consumed_stops = BTreeSet::new();
-
-            for _ in 0..4 {
-                let mut scan = Scan {
-                    indexed,
-                    ..Scan::default()
-                };
-                let mut all_pings = Vec::new();
-                let mut first_incomplete = None;
-                for (i, &kind) in kinds.iter().enumerate() {
-                    let turn = id(i);
-                    let at = Moment(i as u64 + 1);
-                    if cursor.is_some_and(|c| (at, turn) <= (c.at, c.turn)) {
-                        continue;
-                    }
-                    let already = tail.taken_since_cursor.binary_search(&turn).is_ok();
-                    if indexed {
-                        scan.seen += 1;
-                        scan.scanned.push((at, turn));
-                    }
-                    if already {
-                        continue;
-                    }
-                    match kind {
-                        4 => {
-                            if indexed {
-                                first_incomplete.get_or_insert((at, turn));
-                                scan.first_incomplete = first_incomplete;
-                            }
-                        }
-                        1 => {
-                            if !indexed {
-                                scan.seen += 1;
-                                scan.scanned.push((at, turn));
-                            }
-                            scan.stops.push((at, turn));
-                        }
-                        0 => {
-                            if !indexed {
-                                scan.seen += 1;
-                                scan.scanned.push((at, turn));
-                            }
-                            all_pings.push((at, turn));
-                            scan.pings.push(WakePing {
-                                turn,
-                                author,
-                                owner: false,
-                                at,
-                            });
-                        }
-                        2 | 3 => {
-                            if !indexed {
-                                scan.seen += 1;
-                                scan.scanned.push((at, turn));
-                            }
-                            let thread = (kind == 3).then_some(side);
-                            scan.eligible.push(Eligible {
-                                turn: WakeTurn {
-                                    turn,
-                                    thread,
-                                    message: None,
-                                },
-                                at,
-                                owner_words: false,
-                                job_end: false,
-                            });
-                        }
-                        _ => unreachable!(),
-                    }
-                }
-                let mut batch = scan.select(end);
-                let skip = all_pings.len().saturating_sub(WAKE_PINGS_MAX);
-                prop_assert_eq!(batch.evicted_pings, skip > 0);
-                let visible_pings: Vec<(Moment, Id)> =
-                    batch.pings.iter().map(|p| (p.at, p.turn)).collect();
-                let prev_cursor = cursor;
-                let planned_tail = batch.plan_take_with(cursor, &tail, false, |tid| {
-                    positions.get(&tid).copied()
-                });
-                let next_cursor = batch.read_on;
-                if let (Some(prev), Some(next)) = (prev_cursor, next_cursor) {
-                    prop_assert!((next.at, next.turn) >= (prev.at, prev.turn));
-                }
-                // Every taken turn is delivered at most once.
-                for t in &batch.turns {
-                    prop_assert!(delivered.insert(t.turn));
-                }
-                for &(_, sid) in &batch.stops {
-                    consumed_stops.insert(sid);
-                }
-                // Every id remaining in planned_tail is strictly after next_cursor.
-                for &tid in &planned_tail.taken_since_cursor {
-                    let at = positions[&tid];
-                    prop_assert!(next_cursor.is_none_or(|c| (at, tid) > (c.at, c.turn)));
-                }
-                // Every visible uncovered ping stays strictly after next_cursor.
-                let last_taken = batch
-                    .turns
-                    .last()
-                    .map(|t| (positions[&t.turn], t.turn));
-                for &(at, pid) in &visible_pings {
-                    if !last_taken.is_some_and(|last| (at, pid) < last) {
-                        prop_assert!(next_cursor.is_none_or(|c| (at, pid) > (c.at, c.turn)));
-                    }
-                }
-                // When pending on indexed scan, cursor never passes an incomplete turn.
-                if batch.pending && indexed && let Some((at, iid)) = first_incomplete {
-                    prop_assert!(next_cursor.is_none_or(|c| (at, iid) > (c.at, c.turn)));
-                }
-                // When evicted pings exist and no incomplete turn precedes them, cursor advances past them.
-                if skip > 0 && batch.turns.is_empty() {
-                    let newest_evicted = all_pings[skip - 1];
-                    let blocked = indexed
-                        && first_incomplete.is_some_and(|inc| inc <= newest_evicted);
-                    if !blocked {
-                        let c = next_cursor.expect("evicted pings advance cursor");
-                        prop_assert!((c.at, c.turn) >= newest_evicted);
-                    }
-                }
-                cursor = next_cursor;
-                tail = planned_tail;
-                if batch.turns.is_empty() && batch.stops.is_empty() && !batch.evicted_pings {
-                    break;
-                }
-            }
-            // All consumed stops and delivered turns are either behind cursor or tracked in tail.
-            for &tid in delivered.iter().chain(consumed_stops.iter()) {
-                let at = positions[&tid];
-                let behind = cursor.is_some_and(|c| (at, tid) <= (c.at, c.turn));
-                let in_tail = tail.taken_since_cursor.binary_search(&tid).is_ok();
-                prop_assert!(behind ^ in_tail);
-            }
+            let choices = [Ping, Stop, Post(None, false), Post(Some(id(10_001)), false), Draft];
+            let events: Vec<_> = kinds.into_iter().map(|k| choices[usize::from(k)]).collect();
+            replay(&events, id, History::ResolvePrior { indexed })?;
         }
     }
 }

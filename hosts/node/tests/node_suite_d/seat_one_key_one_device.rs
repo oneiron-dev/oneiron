@@ -1,29 +1,25 @@
 //! The journal of a machine's jobs: one signed request has one unit and one lease, whatever is asked again.
 
-#[path = "../journal/mod.rs"]
-mod journal;
-
+use crate::journal::{ENTRY, Host, id};
 use core_machine::MachineId;
 use core_rows::scope::Moment;
 use host_node::outside::job_journal::*;
-use journal::{ENTRY, Host, id};
 use std::fs;
 
-fn fresh() -> (Host, Journal) {
+fn job(name: &str) -> (Host, Journal, Request) {
     let (mut host, journal) = Host::new(None);
     host.facts.free_disk = 701;
-    (host, journal)
+    let request = host.request(name, device(), 701);
+    (host, journal, request)
 }
 
 fn device() -> Resource {
     Resource::WholeDevice("card-1".into())
 }
 
-/// A request told again, also after a restart, is the unit that runs; another request under its key is refused.
 #[test]
 fn restart_reuses_unit() {
-    let (host, journal) = fresh();
-    let request = host.request("job", device(), 701);
+    let (host, journal, request) = job("job");
     let first = host.start(&journal, &request).unwrap();
     assert_eq!(
         (&first.state, first.lease),
@@ -46,11 +42,9 @@ fn restart_reuses_unit() {
     );
 }
 
-/// A stop that comes before its start closes the key for good, and needs a signature of its own.
 #[test]
 fn stop_before_start() {
-    let (mut host, journal) = fresh();
-    let request = host.request("cancelled", device(), 701);
+    let (mut host, journal, request) = job("cancelled");
     let start = journal.stop(&request, &host.sign(START, &request), &host, &host);
     assert_eq!(
         (start, host.saved(request.key)),
@@ -67,12 +61,9 @@ fn stop_before_start() {
     assert_eq!((host.stops.get(), host.created.borrow().len()), (0, 0));
 }
 
-/// Whatever stands against a start refuses it before anything is written, for its own reason; one device and one share of
-/// the memory are leased once, until the unit has ended.
 #[test]
 fn lease_before_manager() {
-    let (mut host, journal) = fresh();
-    let request = host.request("job", device(), 701);
+    let (mut host, journal, request) = job("job");
     let facts = host.facts.clone();
     let changes: [(fn(&mut Facts), Error); 14] = [
         (|f| f.issuer = MachineId::of(&[b"other"]), Error::Authority),
@@ -104,23 +95,13 @@ fn lease_before_manager() {
     let signer = std::mem::replace(&mut host.facts.signer, host.keys.public(&other).unwrap());
     assert_eq!(host.start(&journal, &request), Err(Error::Authority));
     host.facts.signer = signer;
-    for (bad, why) in [
-        (
-            Request {
-                expires: Moment(100),
-                ..request.clone()
-            },
-            Error::Expired,
-        ),
-        (
-            Request {
-                memory_bytes: 0,
-                ..request.clone()
-            },
-            Error::Invalid,
-        ),
-    ] {
+    let mut expired = request.clone();
+    expired.expires = Moment(100);
+    let mut empty = request.clone();
+    empty.memory_bytes = 0;
+    for (bad, why) in [(expired, Error::Expired), (empty, Error::Invalid)] {
         assert_eq!(host.start(&journal, &bad), Err(why));
+        assert!(host.saved(request.key).is_none());
     }
     fs::write(&request.entry, "changed").unwrap();
     assert_eq!(
@@ -129,9 +110,19 @@ fn lease_before_manager() {
     );
     fs::write(&request.entry, ENTRY).unwrap();
 
-    for resource in [device(), Resource::Cpu] {
-        let (mut host, journal) = fresh();
-        host.facts.free_bytes = 501;
+    // With all other resources abundant, each lease must still exclude a rival.
+    for (resource, threads, bytes, disk) in [
+        (device(), 8, 501, 701),
+        (Resource::Cpu, 8, 501, 701),
+        (device(), 8, 2_048, 1_402),
+        (Resource::Cpu, 2, 2_048, 1_402),
+        (Resource::Cpu, 8, 501, 1_402),
+        (Resource::Cpu, 8, 2_048, 701),
+    ] {
+        let (mut host, journal) = Host::new(None);
+        host.facts.free_threads = threads;
+        host.facts.free_bytes = bytes;
+        host.facts.free_disk = disk;
         let [first, second] = ["one", "two"].map(|key| host.request(key, resource.clone(), 701));
         let rival = Journal::open(host.dir.path(), first.machine).unwrap();
         assert_eq!(host.start(&journal, &first).unwrap().lease, Some(first.key));
@@ -143,11 +134,9 @@ fn lease_before_manager() {
     }
 }
 
-/// A snapshot that is damaged or gone is an error for every reader, and never an empty journal.
 #[test]
 fn a_lost_or_corrupt_snapshot_never_means_an_empty_journal() {
-    let (host, journal) = fresh();
-    let request = host.request("job", device(), 701);
+    let (host, journal, request) = job("job");
     host.start(&journal, &request).unwrap();
     let (dir, machine) = (host.dir.path(), request.machine);
     assert_eq!(

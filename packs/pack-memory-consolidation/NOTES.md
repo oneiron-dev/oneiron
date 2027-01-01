@@ -3,9 +3,6 @@
 ## Five-Loss Guard List (break-to-prove)
 
 - **read/write beyond grant**: Health does not count a claim's strength once a source is no longer shown, even if the claim remains visible. Guard: `tests/memory_consolidation/main.rs::health::consolidate_health_matches_archived_sealed_and_cross_place_visibility_after_optimization`. Break: in `src/body.rs`, `health_rows`, `self.every_source_shown(view, core, claim)` becomes `true`.
-
-## Five-Loss Guard List
-
 - **read/write beyond grant**: A tainted round sends no more derivations to Memory than the Owner's fanout limit allows. Guard: `tests/memory_consolidation/main.rs::settle::settlement_enforces_fanout_tainted_width_cap_per_round`. Break: in `src/settlement.rs`, `execute`, `request.items.len() >= plan.width as usize` becomes `request.items.len() > plan.width as usize`.
 - **read/write beyond grant**: An observed preference about a live Owner cannot land below the Owner's minimum counts of turns and sessions. Guard: `tests/memory_consolidation/main.rs::settle::settlement_holds_observed_preference_below_bar_and_lands_above_bar`. Break: in `src/settlement.rs`, `below_bar`, `owners.contains(&subject.0)` becomes `false`.
 

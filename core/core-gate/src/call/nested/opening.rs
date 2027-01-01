@@ -6,9 +6,9 @@
 //! down solely through `InnerCaller::Program` (never inferred from a one-element
 //! `InnerCaller::Chain`, a forward, a claimed source, or caller-supplied data).
 
-use super::GateCalls;
+use super::{GateCalls, InnerCaller, InnerRoute};
 use crate::Gate;
-use crate::call::opening::{self, OpeningHold, ProgramHoldMeta};
+use crate::call::opening::{self, ProgramHoldMeta};
 use crate::call::{
     Flight, FromOuter, Stage, Waits, closed_write, hands, hooks, refuse, run_cut, waiting,
 };
@@ -21,10 +21,12 @@ use core_base::register::{Name, Refusal};
 use core_decls::grant::Holder;
 use core_gate_read::carry;
 use core_gate_read::opening::{OpeningSource, REQUEST_OPENING, normalize_reach};
-use core_pack_api::{AnswerNotAtHand, InnerCall};
+use core_grant::HolderPerson;
+use core_pack_api::{ActInput, AnswerNotAtHand, InnerCall};
 use core_people::{
     KeyClass, KeyState, PersonId, PersonKind, Presented, ProofKind, Proved, Strength,
 };
+use core_rows::scope::Place;
 use core_rows::store::View;
 use core_secret::PublicKey;
 
@@ -225,6 +227,75 @@ pub(super) fn is_replaying_inner(calls: &GateCalls<'_>, verb: &Name, placed_inpu
     commit::find_call(&gate.store.snapshot(), &next_call).is_some()
 }
 
+/// A caller program can propose a recognized setting change, never write it directly.
+/// A replay must use the original inner call even if the holder's authority has changed.
+#[inline(never)]
+fn try_setting_proposal(
+    calls: &GateCalls<'_>,
+    verb: &Name,
+    input: &[u8],
+    at: Option<Place>,
+    call: CallId,
+) -> Option<InnerCall> {
+    let holders = calls.caller_program?;
+    let input = {
+        let gate = match calls.try_gate() {
+            Ok(gate) => gate,
+            Err(r) => return Some(InnerCall::Refused(r)),
+        };
+        let read = gate.read_state(calls.times);
+        let verb_row = read.verbs.get(verb)?;
+        let decl = &verb_row.entry.decl;
+        let frame = postcard::from_bytes::<ActInput>(input).ok()?;
+        judge::setting_proposal::recognize_call(&read, decl, &frame.args)?;
+
+        let held = judge::held_of(call);
+        let replay = calls.dropped.as_ref().is_some_and(|(h, _)| *h == held)
+            || commit::find_call(&read.snapshot, &call).is_some();
+        let req = CallReq {
+            call,
+            verb: verb.clone(),
+            input: input.to_vec(),
+            presented: Presented::OneMachine,
+            for_whom: calls.for_whom,
+            place: calls.call_place(at),
+        };
+        if !replay {
+            if holders.len() == 1
+                && holders[0].as_person().is_some_and(|p| {
+                    core_grant::is_owner(p, &read.folded.grant, &read.folded.people)
+                })
+            {
+                return None;
+            }
+            let args = match judge::read_input(decl, &req) {
+                Ok(args) => args,
+                Err(r) => return Some(InnerCall::Refused(r)),
+            };
+            let actor = ProvedActor::Carried {
+                outer: calls.outer,
+                first: holders[0],
+                chain: holders.to_vec(),
+                owner_grade: false,
+                sign_in_alone: calls.of_first.sign_in_alone,
+            };
+            match judge::judge_power_of_call(&read, decl, &actor, calls.for_whom, &args) {
+                Ok(power) if power.is_setting_proposal() => {}
+                Ok(_) => return None,
+                Err(r) => return Some(InnerCall::Refused(r)),
+            }
+        }
+        req.input
+    };
+    Some(calls.inner_act(
+        verb,
+        input,
+        InnerCaller::Program(holders.to_vec()),
+        at,
+        InnerRoute::Verb,
+    ))
+}
+
 /// Handles a `direct_only_in_program` target called via `CoreCalls::call_as_caller`:
 /// - Replays any already-decided or already-held direct-only proposal cleanly with zero private
 ///   output bytes (`InnerCall::DoneNotAtHand(AnswerNotAtHand::NotKept)` on applied).
@@ -241,10 +312,11 @@ pub(super) fn call_direct_only(calls: &GateCalls<'_>, verb: &Name, input: &[u8])
     };
     let placed = calls.placed(verb, input);
 
-    // 1. Check replay of an already-dropped or already-kept direct-only proposal first so rerun or
-    //    crash-after-commit never re-executes or re-asks.
     if let Ok((ref placed_input, at)) = placed {
         let next_call = calls.next_inner_call(verb, placed_input);
+        if let Some(answer) = try_setting_proposal(calls, verb, placed_input, at, next_call) {
+            return answer;
+        }
         let inner_held = judge::held_of(next_call);
         if let Some((held, refusal)) = &calls.dropped
             && *held == inner_held
@@ -252,11 +324,9 @@ pub(super) fn call_direct_only(calls: &GateCalls<'_>, verb: &Name, input: &[u8])
             let _ = calls.inner_call(verb, placed_input);
             return calls.inner_refused(refusal.clone());
         }
-        let Ok(mut gate) = calls.gate.try_borrow_mut() else {
-            return InnerCall::Refused(Refusal::new(
-                crate::call::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            ));
+        let mut gate = match calls.try_gate_mut() {
+            Ok(gate) => gate,
+            Err(r) => return InnerCall::Refused(r),
         };
         let snapshot = gate.store.snapshot();
         if let Some(kept) = commit::find_call(&snapshot, &next_call) {
@@ -272,7 +342,7 @@ pub(super) fn call_direct_only(calls: &GateCalls<'_>, verb: &Name, input: &[u8])
                 input: placed_input.clone(),
                 presented: Presented::OneMachine,
                 for_whom: calls.for_whom,
-                place: at.unwrap_or(calls.place),
+                place: calls.call_place(at),
             };
             let request = commit::request_digest(&req, &holder);
             if kept.request != request {
@@ -302,15 +372,12 @@ pub(super) fn call_direct_only(calls: &GateCalls<'_>, verb: &Name, input: &[u8])
         }
     }
 
-    // 2. Verify sole live Owner caller-program provenance and direct-only Owner-open barrier.
     let Some(outer_owner) = calls.outer_program_owner else {
         return InnerCall::Refused(direct_only_err());
     };
-    let Ok(mut gate) = calls.gate.try_borrow_mut() else {
-        return InnerCall::Refused(Refusal::new(
-            crate::call::words::NESTED_TOO_DEEP,
-            "the Gate is already lent to a call of this body",
-        ));
+    let mut gate = match calls.try_gate_mut() {
+        Ok(gate) => gate,
+        Err(r) => return InnerCall::Refused(r),
     };
     let read = gate.read_state(calls.times);
     let Ok(live_proved) = verify_sole_live_owner(&read, outer_owner.owner, outer_owner.owner_key)
@@ -362,9 +429,8 @@ pub(super) fn call_direct_only(calls: &GateCalls<'_>, verb: &Name, input: &[u8])
         return InnerCall::Refused(refusal);
     }
 
-    // 3. Validate that a fresh direct call by the sole live Owner would otherwise be lawful.
     let call = calls.next_inner_call(verb, &placed_input);
-    let place = at.unwrap_or(calls.place);
+    let place = calls.call_place(at);
     let direct_req = CallReq {
         call,
         verb: verb.clone(),
@@ -451,29 +517,20 @@ pub(super) fn call_direct_only(calls: &GateCalls<'_>, verb: &Name, input: &[u8])
         };
     direct_flight.place = direct_judged.input.place;
 
-    // 4. Advance the inner call counter and park ONE frozen proposed direct act for fresh K confirm.
     let committed_call = calls.inner_call(verb, &direct_req.input);
     debug_assert_eq!(committed_call, call);
-    let hold = OpeningHold {
-        requester: outer_owner.owner,
-        key,
-        reach: normalize_reach(direct_judged.power.reach),
-        reason: None,
-        source: OpeningSource::Program { outer: calls.outer },
-        program: true,
-        attached: true,
-        independent_wait: matches!(target_wait, Waits::Ask { .. }),
-        program_meta: Some(ProgramHoldMeta {
-            owner_key: outer_owner.owner_key,
-            direct_only: true,
-        }),
+    let program = ProgramOpeningOrigin {
+        outer: calls.outer,
+        owner: outer_owner.owner,
+        owner_key: outer_owner.owner_key,
     };
-    match opening::hold_opening(
+    match opening::hold_program_opening(
         &mut gate,
         &read,
         &direct_flight,
         &direct_judged,
-        &hold,
+        program,
+        matches!(target_wait, Waits::Ask { .. }),
         calls.times,
     ) {
         CallAnswer::Held { held, .. } => {

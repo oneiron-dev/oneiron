@@ -2,27 +2,27 @@
 //! started with, the program run beside a test, and a receiver outside it that keeps what it accepted.
 
 use super::Team;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use super::{id, private};
 use crate::program::{Home, PATIENCE, Seat, now_ms, text, wait_within};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use crate::program::{program, read, script};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use core_pack_api::base::fingerprint::Id;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use host_node::clock::handoff::{Acceptance, Outcome, Reply, Request, Status};
 use serde_json::{Value, json};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::collections::BTreeMap;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::io::{BufRead, BufReader, Write};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::sync::{Arc, Mutex};
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -34,6 +34,10 @@ impl Home {
 
     /// The same, with a per-turn deadline in seconds (`deadline_s`).
     pub fn wake_limits_with_deadline(&self, gap_s: u64, per_hour: u64, deadline_s: u64) {
+        self.wake_limits_at(&self.place, gap_s, per_hour, deadline_s);
+    }
+
+    pub(crate) fn wake_limits_at(&self, place: &Value, gap_s: u64, per_hour: u64, deadline_s: u64) {
         let limits = json!({
             "gap_s": {"Int": gap_s},
             "per_hour": {"Int": per_hour},
@@ -41,7 +45,7 @@ impl Home {
         });
         self.set(
             "talk.wake.clock",
-            json!({"Map": {(text(&self.place["world"])): {"Map": limits}}}),
+            json!({"Map": {(text(&place["world"])): {"Map": limits}}}),
         );
     }
 
@@ -73,7 +77,7 @@ impl Home {
     }
 
     /// The record of each of the team's two seats beside its key, as what made the seat leaves it.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub(super) fn records(&self, team: &Team) {
         for seat in [&team.lead, &team.carrier] {
             let folder = seat.folder.to_str().expect("a plain path");
@@ -93,7 +97,7 @@ impl Home {
     }
 
     /// The profile of the clock for this team, its harness a script of the shell that is run in the folder `new`.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn profile(&self, team: &Team, harness: &str, receivers: &[&Peer]) -> PathBuf {
         self.records(team);
         let new = self.file("new");
@@ -105,9 +109,7 @@ impl Home {
             "harness",
             &format!("#!/bin/sh\nset -eu\n{harness}"),
         );
-        let server = json!({"command": program(), "args": ["--as", team.lead.folder, "mcp"],
-            "env": {"ONEIRON_DOOR": self.seats, "ONEIRON_PLACE": self.place.to_string(), "ONEIRON_ROOM": team.room, "ONEIRON_HARNESS": "claude-code", "ONEIRON_MODEL": "unknown"}});
-        let servers = json!({"mcpServers": {"oneiron": server}}).to_string();
+        let servers = self.kit_servers(&team.lead, &team.room, &self.place, "unknown");
         std::fs::write(new.join(".mcp.json"), servers).expect("the lead's servers");
         let receiver = |peer: &&Peer| json!({"person": peer.seat, "socket": peer.socket});
         let receivers: Vec<Value> = receivers.iter().map(receiver).collect();
@@ -120,15 +122,6 @@ impl Home {
         file
     }
 
-    fn clock_journal(&self) -> Vec<Value> {
-        self.clock_journal_in(&self.file("home"))
-    }
-
-    fn clock_journal_in(&self, home_dir: &Path) -> Vec<Value> {
-        let (vault, world) = (text(&self.status["vault"]), text(&self.place["world"]));
-        clock_journal_at(home_dir, &vault, &world)
-    }
-
     /// The clock's own record of what it did, one kind of event.
     pub fn clock_events(&self, kind: &str) -> Vec<Value> {
         self.clock_events_in(&self.file("home"), kind)
@@ -137,7 +130,7 @@ impl Home {
     /// The same, reading from a clock whose `HOME` folder is `home_dir`.
     pub fn clock_events_in(&self, home_dir: &Path, kind: &str) -> Vec<Value> {
         let (vault, world) = (text(&self.status["vault"]), text(&self.place["world"]));
-        clock_events_at(home_dir, &vault, &world, kind)
+        clock_events_at(home_dir, vault, world, kind)
     }
 
     /// The ends of attempts that took a wake, in journal order. An attempt whose read outlived its
@@ -145,20 +138,21 @@ impl Home {
     /// `take_with`) and the clock asks again on the next tick; every `no-take` session in the
     /// journal is checked to have only `intent` and `end` (it took and ran nothing).
     pub fn clock_taken_ends(&self) -> Vec<Value> {
-        taken_ends(&self.clock_journal())
+        let events = clock_journal_at(
+            &self.file("home"),
+            text(&self.status["vault"]),
+            text(&self.place["world"]),
+        );
+        taken_ends(&events)
     }
 }
 
-fn clock_journal_at(home_dir: &Path, vault: &str, world: &str) -> Vec<Value> {
+pub(crate) fn clock_journal_at(home_dir: &Path, vault: &str, world: &str) -> Vec<Value> {
     let record = home_dir.join(format!(".oneiron/clock/{vault}/{world}/events.jsonl"));
-    let lines = std::fs::read_to_string(record).unwrap_or_default();
-    lines
-        .lines()
-        .map(|line| serde_json::from_str::<Value>(line).expect("an event"))
-        .collect()
+    crate::native::json_lines(&record)
 }
 
-fn clock_events_at(home_dir: &Path, vault: &str, world: &str, kind: &str) -> Vec<Value> {
+pub(crate) fn clock_events_at(home_dir: &Path, vault: &str, world: &str, kind: &str) -> Vec<Value> {
     clock_journal_at(home_dir, vault, world)
         .into_iter()
         .filter(|event| event["kind"] == kind)
@@ -198,7 +192,7 @@ fn taken_ends(events: &[Value]) -> Vec<Value> {
 }
 
 /// A program's home where the clock carries for one team, and a receiver for each kind of request.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub struct Carrying {
     pub peers: Vec<Peer>,
     pub team: Team,
@@ -206,7 +200,7 @@ pub struct Carrying {
     profile: PathBuf,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Carrying {
     pub fn to(kinds: &[&str], harness: &str) -> Carrying {
         let home = Home::with(&["notes", "talk", "tasks", "gpu"]);
@@ -347,14 +341,14 @@ impl Drop for Clock {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 type Kept = Arc<Mutex<BTreeMap<Id, Reply>>>;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 type Heard = Arc<Mutex<Vec<Request>>>;
 
 /// A receiver outside the clock: a person of the vault at a socket of their own, who accepts each item once and
 /// answers a look-up from what they kept.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub struct Peer {
     pub seat: Value,
     pub socket: PathBuf,
@@ -363,7 +357,7 @@ pub struct Peer {
     worker: Option<JoinHandle<()>>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Peer {
     /// A person in the team's room who may post there, listening for items of this kind.
     pub fn listen(home: &Home, room: &Value, kind: &str) -> Peer {
@@ -460,7 +454,7 @@ impl Peer {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl Drop for Peer {
     /// What failed in the receiver's thread fails its test here, unless the test is failing already.
     fn drop(&mut self) {
@@ -474,7 +468,7 @@ impl Drop for Peer {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {
     use super::*;
     use core_pack_api::rows::scope::Place;
@@ -547,29 +541,19 @@ mod tests {
         let dir = tempfile::tempdir().expect("a temp home");
         let journal = dir.path().join(".oneiron/clock/v1/w1/events.jsonl");
         std::fs::create_dir_all(journal.parent().expect("parent")).expect("clock dir");
-        let contents = [
+        let events = [
             json!({"kind": "intent", "session": "s1"}),
             json!({"kind": "start", "session": "s1"}),
             json!({"kind": "end", "session": "s1", "outcome": "done"}),
-        ]
-        .into_iter()
-        .map(|event| event.to_string())
-        .collect::<Vec<_>>()
-        .join("\n");
-        std::fs::write(&journal, format!("{contents}\n")).expect("journal written");
-
-        let all = clock_journal_at(dir.path(), "v1", "w1");
-        assert_eq!(all.len(), 3);
-
-        let ends = clock_events_at(dir.path(), "v1", "w1", "end");
-        assert_eq!(ends.len(), 1);
-        assert_eq!(ends[0]["kind"], "end");
-        assert_eq!(ends[0]["outcome"], "done");
-
-        let native = clock_events_at(dir.path(), "v1", "w1", "native");
-        assert!(native.is_empty());
-
-        let missing = clock_events_at(dir.path(), "v1", "missing-world", "end");
-        assert!(missing.is_empty());
+        ];
+        let mut file = std::fs::File::create(journal).expect("new journal");
+        for event in &events {
+            writeln!(file, "{event}").expect("journal written");
+        }
+        assert_eq!(clock_journal_at(dir.path(), "v1", "w1"), events);
+        assert_eq!(clock_events_at(dir.path(), "v1", "w1", "end"), events[2..]);
+        for (world, kind) in [("w1", "native"), ("missing-world", "end")] {
+            assert!(clock_events_at(dir.path(), "v1", world, kind).is_empty());
+        }
     }
 }

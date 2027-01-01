@@ -1,25 +1,17 @@
-//! One test for each seam of the pack contract that is a decision written as code. They test signatures and
-//! encodings; what needs a running Gate is tested by the crates that hold the Gate.
-
 use crate::*;
 
 mod act_deadline;
 mod declared_forms;
-mod owners_and_verb_forms;
 mod run_evidence;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::hex;
 use core_base::register::{Name, Refusal};
-use core_decls::grant::Holder;
+use core_decls::grant::{Holder, pack_holder};
 use core_decls::schedule::{JobDecl, When};
 use core_decls::secret::{RequestClass, RequestShape};
 use core_decls::setting::{CompareRule, KeyDecl, Value};
-use core_rows::memory::{
-    Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, WriteContext,
-};
-use core_rows::scope::{Axis, Moment, Place, ScopeValue, Sight, Window, level};
-use core_rows::store::{Batch, BlobHash, ByteRange, Draft, KindDecl, Row, RowKey, Shape, View};
-use std::cell::Cell;
+use core_rows::scope::{Moment, Place, ScopeValue};
+use core_rows::store::{BlobHash, KindDecl, RowKey, Shape};
 use std::collections::BTreeSet;
 
 const P: Purpose = Purpose::new("test.pack_api");
@@ -32,7 +24,8 @@ fn n(s: &'static str) -> Name {
 fn world() -> Place {
     Place::whole_world(id("world"))
 }
-fn context(reader: &str, scope: ScopeValue) -> ActContext {
+
+fn act_of(reader: &str) -> ActContext {
     let who = Holder::person(id(reader));
     ActContext {
         actor: who,
@@ -41,7 +34,7 @@ fn context(reader: &str, scope: ScopeValue) -> ActContext {
         settings: Default::default(),
         at: Moment(100),
         act: id("act"),
-        scope,
+        scope: ScopeValue::nothing(id(reader), Moment(100)),
     }
 }
 
@@ -50,62 +43,21 @@ const SETTLE: Name = Name::new("mail.send.settle");
 const WIRE: Name = Name::new("mail.wire");
 const SENT: Name = Name::new("mail.sent");
 const MESSAGE: Name = Name::new("mail.message");
-const NOT_A_VERB: Name = Name::new("mail.no_such_verb");
+
+const WIRE_SEND: Name = Name::new("mail.wire.send");
+const OUTCOME: Name = Name::new("mail.send.outcome");
 
 fn send_verb() -> VerbDecl {
     let undo = Undo::ByVerbWithin {
         verb: n("mail.unsend"),
         window: n("gate.undo_send_window_ms"),
     };
-    let verb = VerbDecl {
-        reads_recipients: true,
-        ..VerbDecl::write(
-            SEND,
-            n("mail.draft"),
-            n("mail.queued"),
-            n("checkin.outbound_send"),
-            undo,
-            &[n("mail.leaves")],
-        )
-    };
-    VerbDecl {
-        on_outcome: Some(OUTCOME),
-        ..verb.calling(WIRE, WIRE_SEND)
-    }
-}
-
-const WIRE_SEND: Name = Name::new("mail.wire.send");
-const OUTCOME: Name = Name::new("mail.send.outcome");
-
-/// The verb that hears the outcome of a send: only the core calls it (card T12).
-fn outcome_verb() -> VerbDecl {
-    let verb = VerbDecl::write(
-        OUTCOME,
-        n("mail.outcome"),
-        MESSAGE,
-        n("checkin.class.reversible_work"),
-        Undo::Unstated,
-        &[n("mail.marked")],
+    let mut send = VerbDecl::write(
+        SEND, n("mail.draft"), n("mail.queued"), n("checkin.outbound_send"), undo, &[n("mail.leaves")],
     );
-    VerbDecl {
-        callers: Callers::CoreOnly,
-        ..verb
-    }
-}
-
-fn wire_port() -> PortDecl {
-    let mut port = PortDecl::new(WIRE, n("mail.request"), SENT);
-    port.operations = vec![PortOperation {
-        name: WIRE_SEND,
-        reach: Reach::EffectOutside,
-        request: n("mail.request"),
-        answer: SENT,
-        look_up: true,
-        safe_to_repeat: false,
-        awaited: false,
-        host_filled: false,
-    }];
-    port
+    send.reads_recipients = true;
+    send.on_outcome = Some(OUTCOME);
+    send.calling(WIRE, WIRE_SEND)
 }
 
 #[test]
@@ -124,16 +76,21 @@ fn body_form_keeps_the_postcard_tags_of_installed_declarations() {
     }
 }
 
-/// A declaration with one of everything a pack may declare.
 fn golden_declaration() -> Declaration {
     let mut d = Declaration::new(n("mail"), Version::new(1, 2, 3));
-    d.body = BodyForm::Sandboxed {
-        code: ContentHash::of(b"the code of the body"),
-    };
+    d.body = BodyForm::Sandboxed { code: ContentHash::of(b"the code of the body") };
+    let mut outcome = VerbDecl::write(
+        OUTCOME, n("mail.outcome"), MESSAGE, n("checkin.class.reversible_work"),
+        Undo::Unstated, &[n("mail.marked")],
+    );
+    outcome.callers = Callers::CoreOnly;
+    let mut send = PortOperation::new(WIRE_SEND, Reach::EffectOutside, n("mail.request"), SENT);
+    send.look_up = true;
+    d.ports_offered = vec![PortDecl::new(WIRE, n("mail.request"), SENT).with(send)];
     d.kinds = vec![KindDecl::new(MESSAGE, MESSAGE, Shape::Record)];
     d.verbs = vec![
         send_verb(),
-        outcome_verb(),
+        outcome,
         VerbDecl::read(n("mail.find"), n("mail.query"), n("mail.hits")),
     ];
     d.effects = vec![
@@ -167,7 +124,6 @@ fn golden_declaration() -> Declaration {
         priority: -1,
         outcomes: vec![OutcomeKind::Annotate],
     }];
-    d.ports_offered = vec![wire_port()];
     d.words.receipt_words = vec![n("mail.queued")];
     d.grant_asked.powers = BTreeSet::from([n("mail.fetch.run")]);
     d.files = vec![FileDecl::of(
@@ -228,30 +184,25 @@ const GOLDEN_DECLARATION_HASH: &str =
 #[test]
 fn t16_the_golden_declaration_of_version_1_keeps_its_bytes_and_its_pin() {
     let decl = golden_declaration();
-    let bytes = decl.encode();
-    assert_eq!(
-        hex::encode(&bytes),
-        GOLDEN_DECLARATION_V1,
-        "the stored form of a declaration changed: that is a new version, beside this one"
-    );
     let frozen = hex::decode_vec(GOLDEN_DECLARATION_V1).unwrap();
-    assert_eq!(hex::encode(&decl.content_hash().0), GOLDEN_DECLARATION_HASH);
     let pin = ContentHash(hex::decode::<32>(GOLDEN_DECLARATION_HASH).unwrap());
-    assert_eq!(
-        Declaration::decode_pinned(&frozen, &pin),
-        Ok(decl.canonical()),
-        "the frozen bytes read back under the frozen pin"
-    );
-    // A changed declared value is another pin, and the old pin no longer opens the new bytes.
-    let mut changed = decl.clone();
-    changed.keys[0].default = Value::Int(600_000);
-    assert_ne!(changed.content_hash(), pin);
-    assert_eq!(
-        Declaration::decode_pinned(&changed.encode(), &pin)
-            .unwrap_err()
-            .word,
-        words::DECLARATION_UNREADABLE
-    );
+    assert_eq!(decl.encode(), frozen);
+    assert_eq!(decl.content_hash(), pin);
+    let mut old = Declaration::decode_pinned(&frozen, &pin).unwrap();
+    assert_eq!(old, decl.canonical());
+    assert!(old.forms.is_empty());
+    assert_eq!(old.encode(), frozen);
+    assert_eq!(old.content_hash(), pin);
+    old.forms.push(FormDecl { name: n("mail.sent"), shape: FormShape::Bytes });
+    assert_ne!(old.content_hash(), pin);
+    old.forms.clear();
+    assert_eq!(old.encode(), frozen);
+    assert_eq!(old.content_hash(), pin);
+
+    old.keys[0].default = Value::Int(600_000);
+    assert_ne!(old.content_hash(), pin);
+    let err = Declaration::decode_pinned(&old.encode(), &pin).unwrap_err();
+    assert_eq!(err.word, words::DECLARATION_UNREADABLE);
 }
 
 #[test]
@@ -286,38 +237,15 @@ fn override_asks_pin_one_unambiguous_diff_and_removing_them_restores_the_old_byt
 
 #[test]
 fn t16_an_item_that_says_nothing_is_not_in_the_bytes_so_older_bytes_keep_their_pin() {
-    // The items added in wave 0 (an effect outside, recipients, a job's power, place and "paid", a switch asked)
-    // carry a default and are left out when they say nothing: a declaration written before they existed has the
-    // bytes this one has, reads back, and keeps its pin.
     let mut plain = Declaration::new(n("notes"), Version::new(1, 0, 0));
-    plain.verbs = vec![VerbDecl::read(
-        n("notes.list"),
-        n("notes.nothing"),
-        n("notes.list_of_notes"),
-    )];
-    plain.jobs = vec![JobDecl::new(
-        n("notes.digest"),
-        When::Every { period_ms: 60_000 },
-    )];
+    plain.verbs.push(VerbDecl::read(n("notes.list"), n("notes.nothing"), n("notes.list_of_notes")));
+    plain.jobs.push(JobDecl::new(n("notes.digest"), When::Every { period_ms: 60_000 }));
     let bytes = plain.encode();
-    for item in [
-        "reads_recipients",
-        "switches_asked",
-        "paid",
-        "operations",
-        "on_outcome",
-        "callers",
-    ] {
-        assert!(
-            !bytes.windows(item.len()).any(|w| w == item.as_bytes()),
-            "{item:?} is in the bytes of a declaration that does not say it"
-        );
+    for item in ["reads_recipients", "switches_asked", "paid", "operations", "on_outcome", "callers"] {
+        assert!(!bytes.windows(item.len()).any(|w| w == item.as_bytes()), "{item}");
     }
-    assert_eq!(
-        Declaration::decode_pinned(&bytes, &plain.content_hash()),
-        Ok(plain.canonical())
-    );
-    // Lists in another order are the same declaration; bytes that hold them out of order are not its form.
+    assert_eq!(Declaration::decode_pinned(&bytes, &plain.content_hash()), Ok(plain.canonical()));
+
     let mut reordered = golden_declaration();
     reordered.verbs.reverse();
     assert_eq!(reordered.encode(), golden_declaration().encode());
@@ -330,330 +258,65 @@ fn t16_an_item_that_says_nothing_is_not_in_the_bytes_so_older_bytes_keep_their_p
     );
 }
 
-/// A body of the mail pack for these tests: one verb for callers, one entry for the answer from outside.
-struct MailBody;
-
-impl CompiledBody for MailBody {
-    fn pin(&self) -> Pin {
-        golden_declaration().pin()
-    }
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        _view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        match name.as_str() {
-            "mail.send" => {
-                let request = core
-                    .call_port(&PortCall::new(WIRE, WIRE_SEND), input, None)
-                    .journalled()?;
-                Ok(Answer {
-                    output: request.number.to_le_bytes().to_vec(),
-                    ..Answer::default()
-                })
-            }
-            "mail.relay" => match core.call_verb(&n("memory.put_record"), input) {
-                InnerCall::Done(output) => Ok(Answer {
-                    output,
-                    ..Answer::default()
-                }),
-                InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
-                InnerCall::DoneNotAtHand(_) => Ok(Answer::default()),
-                InnerCall::Refused(refusal) => Err(refusal),
-            },
-            "mail.who_reads" => Ok(Answer {
-                output: vec![
-                    cx.scope.sights.len() as u8,
-                    cx.scope.sights.iter().map(|s| s.floor).max().unwrap_or(0),
-                ],
-                ..Answer::default()
-            }),
-            "mail.attach" => {
-                let hash = core.stage_blob(input)?;
-                let key = RowKey::by_id(MESSAGE, cx.act);
-                let batch = Batch::new()
-                    .put(Draft::of(
-                        key.clone(),
-                        MESSAGE,
-                        cx.place,
-                        &"with a file".to_string(),
-                    ))
-                    .use_blob(key, hash);
-                Ok(Answer {
-                    output: hash.0.to_vec(),
-                    batch,
-                    ..Answer::default()
-                })
-            }
-            _ => Err(Refusal::new(
-                NOT_A_VERB,
-                format!("{name} is no verb of mail"),
-            )),
-        }
-    }
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
-
-struct NoRows;
-impl View for NoRows {
-    fn get(&self, _: &RowKey) -> Option<Row> {
-        None
-    }
-    fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        Vec::new()
-    }
-    fn seq(&self) -> u64 {
-        0
-    }
-}
-
-struct NoMemory;
-impl MemoryCalls for NoMemory {
-    fn put_record(
-        &self,
-        _: &dyn View,
-        _: &KindDecl,
-        _: &WriteContext,
-        _: NewRecord,
-    ) -> Result<(RecordId, Batch), Refusal> {
-        Err(Refusal::new(NOT_A_VERB, "no Memory in this test"))
-    }
-    fn archive(&self, _: &dyn View, _: &WriteContext, _: &RowKey) -> Result<Batch, Refusal> {
-        Err(Refusal::new(NOT_A_VERB, "no Memory in this test"))
-    }
-    fn read_row(&self, _: &dyn View, _: &RowKey) -> Option<Row> {
-        None
-    }
-    fn read_rows(&self, _: &dyn View, _: &Name, _: &Filter, _: usize) -> Vec<Seen> {
-        Vec::new()
-    }
-    fn plain_search(&self, _: &dyn View, _: &Query) -> Vec<Found> {
-        Vec::new()
-    }
-}
-
-/// The core as these tests need it: an inner act that is held until it is decided, requests that are numbered,
-/// bytes that are staged and read back only through a row that uses them.
-#[derive(Default)]
-struct TestCore {
-    inner_decided: Cell<bool>,
-    inner_acts_started: Cell<u32>,
-    requests: Cell<u32>,
-    staged: Cell<Option<(BlobHash, &'static [u8])>>,
-    row_using_the_bytes: Option<RowKey>,
-}
-
-impl CoreCalls for TestCore {
-    fn call_verb(&self, _verb: &Name, input: &[u8]) -> InnerCall {
-        if input.is_empty() {
-            return InnerCall::Refused(Refusal::new(NOT_A_VERB, "nothing to put"));
-        }
-        if !self.inner_decided.get() {
-            // One inner act, however often the outer body asks: its id is made from the outer act alone.
-            self.inner_acts_started.set(1);
-            return InnerCall::Held(HeldAct(id("the inner act")));
-        }
-        InnerCall::Done(b"put".to_vec())
-    }
-    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-        None
-    }
-    fn call_port(
-        &self,
-        call: &PortCall,
-        request: &[u8],
-        _bound: Option<&BoundEnvelope>,
-    ) -> PortAnswer {
-        if call.operation != WIRE_SEND {
-            return PortAnswer::Answered(request.to_vec());
-        }
-        self.requests.set(self.requests.get() + 1);
-        PortAnswer::Journalled(RequestKey {
-            act: id("act"),
-            number: self.requests.get() - 1,
-        })
-    }
-    fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
-        let hash = BlobHash::of(bytes);
-        self.staged.set(Some((hash, b"a scanned page")));
-        Ok(hash)
-    }
-    fn read_blob(
-        &self,
-        _view: &dyn View,
-        row: &RowKey,
-        hash: &BlobHash,
-        range: ByteRange,
-    ) -> Result<Vec<u8>, Refusal> {
-        let staged = self.staged.get().filter(|(h, _)| h == hash);
-        match (staged, self.row_using_the_bytes.as_ref() == Some(row)) {
-            (Some((_, bytes)), true) => Ok(bytes
-                .iter()
-                .skip(range.from as usize)
-                .take(range.len as usize)
-                .copied()
-                .collect()),
-            _ => Err(Refusal::new(
-                NOT_A_VERB,
-                "no row the view shows uses these bytes",
-            )),
-        }
-    }
-    fn memory(&self) -> &dyn MemoryCalls {
-        &NoMemory
-    }
-}
-
-fn nobody() -> ActContext {
-    context("ann", ScopeValue::nothing(id("ann"), Moment(100)))
-}
-
 #[test]
 fn t12_an_effect_outside_is_declared_on_the_verb_and_its_answer_is_no_verb_a_caller_can_name() {
-    let decl = golden_declaration();
-    // Card T12, "Declared": the verb lists the port operations it may call, and that its effect leaves the vault is
-    // read from the operation's reach, said once, on the port. The verb carries no field of its own for it.
+    let decl = Declaration::decode(&golden_declaration().encode()).unwrap();
     let send = decl.verbs.iter().find(|v| v.name == SEND).unwrap();
     assert_eq!(send.ports, [PortCall::new(WIRE, WIRE_SEND)]);
-    let operation = decl
-        .ports_offered
-        .iter()
-        .find(|p| p.name == WIRE)
-        .and_then(|p| p.operation(&WIRE_SEND))
-        .expect("the port declares the operation");
-    assert_eq!(
-        (operation.reach, &operation.answer, operation.leaves_vault()),
-        (Reach::EffectOutside, &SENT, true)
-    );
-    assert!(
-        decl.verbs.iter().all(|v| v.name != SETTLE),
-        "no verb settles a send: the outcome is told at the entry the verb names in `on_outcome`"
-    );
-
-    let core = TestCore::default();
-    let cx = nobody();
-    let sent = MailBody
-        .call(&SEND, &cx, &NoRows, b"to: bob", &core)
-        .unwrap();
-    assert_eq!(
-        sent.output,
-        0u32.to_le_bytes(),
-        "the request has a number of its own within the act"
-    );
-    // A caller who names an entry that is no verb, with an answer of its own making as input, reaches nothing:
-    // the outcome is told only by the core, at the entry the verb names in `on_outcome`.
-    let forged = MailBody.call(&SETTLE, &cx, &NoRows, b"it arrived, trust me", &core);
-    assert_eq!(forged.unwrap_err().word, NOT_A_VERB);
-    // A verb that leaves nothing says nothing of it.
-    assert!(
-        VerbDecl::read(n("mail.find"), n("mail.query"), n("mail.hits"))
-            .ports
-            .is_empty()
-    );
+    let port = decl.ports_offered.iter().find(|p| p.name == WIRE).unwrap();
+    let op = port.operation(&WIRE_SEND).unwrap();
+    assert!(op.look_up && !op.repeats_safely());
+    assert_eq!((op.reach, &op.answer, op.leaves_vault()), (Reach::EffectOutside, &SENT, true));
+    assert_eq!(send.on_outcome, Some(OUTCOME));
+    let outcome = decl.verbs.iter().find(|v| v.name == OUTCOME).unwrap();
+    assert_eq!(outcome.callers, Callers::CoreOnly);
+    assert!(decl.verbs.iter().all(|v| v.name != SETTLE));
+    let find = decl.verbs.iter().find(|v| v.name == n("mail.find")).unwrap();
+    assert!(find.ports.is_empty() && find.callers.is_holders_of_power());
 }
 
 #[test]
-fn an_inner_call_ends_done_held_or_refused_and_a_held_act_is_no_refusal() {
-    let core = TestCore::default();
-    let cx = nobody();
-    let waiting = MailBody
-        .call(&n("mail.relay"), &cx, &NoRows, b"words", &core)
-        .expect("a held inner act is not a refusal");
-    let held = waiting
-        .waits_on
-        .expect("the body says which act it waits on");
-    assert_eq!(held, HeldAct(id("the inner act")));
-    assert!(
-        waiting.batch.is_empty() && waiting.output.is_empty(),
-        "nothing is applied while the act waits"
-    );
-    // Asked again before the decision, the body gets the same waiting act, not a second one.
-    assert_eq!(
-        MailBody
-            .call(&n("mail.relay"), &cx, &NoRows, b"words", &core)
-            .unwrap()
-            .waits_on,
-        Some(held)
-    );
-    assert_eq!(core.inner_acts_started.get(), 1);
-    // Decided: the same call now gives the inner act's output.
-    core.inner_decided.set(true);
-    let done = MailBody
-        .call(&n("mail.relay"), &cx, &NoRows, b"words", &core)
-        .unwrap();
-    assert_eq!((done.output.as_slice(), done.waits_on), (&b"put"[..], None));
-    // A refusal is the third result, apart from both.
-    assert_eq!(
-        MailBody
-            .call(&n("mail.relay"), &cx, &NoRows, b"", &core)
-            .unwrap_err()
-            .word,
-        NOT_A_VERB
-    );
-    assert_ne!(
-        InnerCall::Held(held),
-        InnerCall::Refused(Refusal::new(NOT_A_VERB, "held"))
-    );
+fn port_answers_distinguish_held_journalled_and_refused_calls() {
+    let held = HeldAct(id("inner"));
+    let waiting = Answer::waiting_on(held);
+    assert_eq!(waiting.waits_on, Some(held));
+    assert!(waiting.output.is_empty() && waiting.batch.is_empty());
+    for number in [0, 1] {
+        let key = RequestKey { act: id("act"), number };
+        assert_eq!(PortAnswer::Journalled(key).journalled(), Ok(key));
+        assert_eq!(PortAnswer::Journalled(key).answered().unwrap_err().word, words::PORT_ANSWERED_OTHERWISE);
+    }
+    for reply in [
+        PortAnswer::Held(held),
+        PortAnswer::DoneNotAtHand(AnswerNotAtHand::NotKept),
+        PortAnswer::DoneNotAtHand(AnswerNotAtHand::Withheld),
+    ] {
+        assert_eq!(reply.clone().answered().unwrap_err().word, words::PORT_ANSWERED_OTHERWISE);
+        assert_eq!(reply.journalled().unwrap_err().word, words::PORT_ANSWERED_OTHERWISE);
+    }
+    let reply = PortAnswer::Answered(b"done".to_vec());
+    assert_eq!(reply.clone().answered().unwrap(), b"done");
+    assert_eq!(reply.journalled().unwrap_err().word, words::PORT_ANSWERED_OTHERWISE);
+    let refusal = Refusal::new(n("mail.closed"), "closed");
+    assert_eq!(PortAnswer::Refused(refusal.clone()).answered(), Err(refusal.clone()));
+    assert_eq!(PortAnswer::Refused(refusal.clone()).journalled(), Err(refusal));
 }
 
 #[test]
-fn t13_two_readers_at_the_same_act_place_are_handed_their_own_sight() {
-    let room = Place {
-        relationship: Axis::One(id("room")),
-        ..world()
-    };
-    let whole_history = ScopeValue {
-        reader: id("ann"),
-        at: Moment(100),
-        sights: vec![Sight {
-            place: room,
-            window: Window::ALWAYS,
-            floor: level::RESTRICTED,
-        }],
-    };
-    let since_joining = ScopeValue {
-        reader: id("bob"),
-        at: Moment(100),
-        sights: vec![Sight {
-            place: room,
-            window: Window {
-                from: Some(Moment(90)),
-                until: None,
-            },
-            floor: level::PRIVATE,
-        }],
-    };
-    let (ann, bob) = (
-        context("ann", whole_history.clone()),
-        context("bob", since_joining),
-    );
-    let core = TestCore::default();
-    // The same input from both: what a body is told of the reader comes from the context, not from the input.
-    let seen_by = |cx: &ActContext| {
-        MailBody
-            .call(&n("mail.who_reads"), cx, &NoRows, b"the same input", &core)
-            .unwrap()
-            .output
-    };
-    assert_eq!(seen_by(&ann), vec![1, level::RESTRICTED]);
-    assert_eq!(seen_by(&bob), vec![1, level::PRIVATE]);
-    assert_eq!(
-        seen_by(&nobody()),
-        vec![0, 0],
-        "a reader with no sight is handed an empty scope, not a wide one"
-    );
-    assert_eq!(ann.scope, whole_history);
+fn the_proved_actor_is_an_owner_only_as_a_person_on_the_list_the_core_hands() {
+    let ann = id("ann");
+    let owners = [ann, id("cleo")];
+    assert!(act_of("ann").actor_is_owner(&owners));
+    assert!(act_of("cleo").actor_is_owner(&owners));
+    assert!(!act_of("ann").actor_is_owner(&[]));
+    assert!(!act_of("bob").actor_is_owner(&owners));
+    let pack = n("postbox");
+    let mut act = act_of("ann");
+    for actor in [Holder::person(id("bob")), Holder::machine(ann), Holder::pack(ann), pack_holder(&pack)] {
+        act.actor = actor;
+        assert!(!act.actor_is_owner(&owners), "{actor:?} acting for Ann");
+        assert_eq!(act.is_own_act_of(&pack), actor == pack_holder(&pack));
+    }
 }
 
 struct CoreTables;
@@ -674,37 +337,37 @@ impl NameTables for CoreTables {
 
 #[test]
 fn t15_every_class_effect_power_port_and_switch_resolves_against_the_table_that_owns_it() {
-    let decl = golden_declaration();
+    use NameTable::{CheckinClass, Effect, Port, Power, SettingKey};
+    let usage = |table, name, by| NameUsed { table, name, by };
+    let mut decl = golden_declaration();
     let used = decl.names_used();
-    for (table, name, by) in [
-        (NameTable::CheckinClass, n("checkin.outbound_send"), SEND),
-        (NameTable::Effect, n("mail.leaves"), SEND),
-        (NameTable::Power, SEND, SEND),
-        (NameTable::Port, WIRE, SEND),
-        (NameTable::Power, n("mail.fetch.run"), n("mail.fetch")),
-        (
-            NameTable::SettingKey,
-            n("gate.allow_send_without_undo_window"),
-            n("mail"),
-        ),
+    for item in [
+        usage(CheckinClass, n("checkin.outbound_send"), SEND),
+        usage(Effect, n("mail.leaves"), SEND),
+        usage(Power, SEND, SEND),
+        usage(Port, WIRE, SEND),
+        usage(Power, n("mail.fetch.run"), n("mail.fetch")),
+        usage(SettingKey, n("gate.allow_send_without_undo_window"), n("mail")),
     ] {
-        assert!(
-            used.contains(&NameUsed {
-                table,
-                name: name.clone(),
-                by
-            }),
-            "{name} of {table:?} is listed"
-        );
+        assert!(used.contains(&item), "{item:?}");
     }
-    assert_eq!(
-        decl.unresolved(&CoreTables),
-        Vec::new(),
-        "its own effect, port and verbs' powers, and the core's names"
-    );
-    // The fault the trial found four times by hand: a class Check-in does not have, an effect nobody declared.
-    let mut wrong = decl.clone();
-    wrong.verbs.push(VerbDecl::write(
+    assert!(decl.unresolved(&CoreTables).is_empty());
+
+    let before = decl.content_hash();
+    let key = n("gate.allow_code_outside_the_sandbox");
+    let request = RiskyAsked { key: key.clone(), why: "the provider's library is native code".into() };
+    let existing = decl.risky_asked[0].clone();
+    decl.risky_asked.push(request.clone());
+    let read = Declaration::decode(&decl.encode()).unwrap();
+    assert_eq!(read.risky_asked, [request, existing]);
+    assert!(read.risky_asked.iter().all(|s| !s.why.is_empty()));
+    assert_ne!(decl.content_hash(), before);
+    let ask = usage(SettingKey, key, n("mail"));
+    assert!(decl.names_used().contains(&ask));
+    assert_eq!(read.unresolved(&CoreTables), [ask]);
+    decl.risky_asked.truncate(1);
+
+    decl.verbs.push(VerbDecl::write(
         n("mail.purge"),
         n("mail.query"),
         n("mail.nothing"),
@@ -712,315 +375,146 @@ fn t15_every_class_effect_power_port_and_switch_resolves_against_the_table_that_
         Undo::OneWay,
         &[n("mail.destroys")],
     ));
-    wrong.jobs[0].power = Some(n("mail.fetch.all_worlds"));
-    let unresolved = wrong.unresolved(&CoreTables);
+    decl.jobs[0].power = Some(n("mail.fetch.all_worlds"));
     assert_eq!(
-        unresolved
-            .iter()
-            .map(|u| (u.table, u.name.as_str(), u.by.as_str()))
-            .collect::<Vec<_>>(),
-        vec![
-            (
-                NameTable::CheckinClass,
-                "checkin.reversible_wrk",
-                "mail.purge"
-            ),
-            (NameTable::Effect, "mail.destroys", "mail.purge"),
-            (NameTable::Power, "mail.fetch.all_worlds", "mail.fetch"),
+        decl.unresolved(&CoreTables),
+        [
+            usage(CheckinClass, n("checkin.reversible_wrk"), n("mail.purge")),
+            usage(Effect, n("mail.destroys"), n("mail.purge")),
+            usage(Power, n("mail.fetch.all_worlds"), n("mail.fetch")),
         ]
     );
 }
 
 #[test]
 fn a_send_names_its_recipients_in_the_frame_and_leaves_bound_to_the_envelope_that_was_admitted() {
-    let to = Recipient {
-        role: RecipientRole::To,
-        address: "bob@example.com".into(),
-    };
-    let bcc = Recipient {
-        role: RecipientRole::Bcc,
-        address: "audit@example.com".into(),
-    };
-    let frame = ActInput {
-        recipients: vec![to.clone(), bcc.clone()],
+    use RecipientRole::{Bcc, Cc, To};
+
+    fn named(role: RecipientRole, address: &str) -> Recipient {
+        Recipient { role, address: address.into() }
+    }
+    let recipients = vec![named(To, "bob@example.com"), named(Bcc, "copy@example.com")];
+    let message = ActInput {
+        recipients: recipients.clone(),
         args: b"draft 7".to_vec(),
         ..ActInput::default()
-    };
-    let read =
-        read_input(&send_verb(), &world(), &frame.encode()).expect("the send reads recipients");
-    assert_eq!(
-        read.recipients,
-        vec![to.clone(), bcc.clone()],
-        "the core reads every address, Bcc too"
-    );
-    // A verb that reads no recipients is not handed any in passing.
+    }
+    .encode();
+    assert_eq!(read_input(&send_verb(), &world(), &message).unwrap().recipients, recipients);
     let find = VerbDecl::read(n("mail.find"), n("mail.query"), n("mail.hits"));
-    assert_eq!(
-        read_input(&find, &world(), &frame.encode())
-            .unwrap_err()
-            .word,
-        words::INPUT_FRAME
-    );
+    assert_eq!(read_input(&find, &world(), &message).unwrap_err().word, words::INPUT_FRAME);
 
-    let attachment = AttachmentEvidence {
-        hash: BlobHash::of(b"a scanned page"),
-        len: 14,
+    let attachment = |bytes: &[u8]| AttachmentEvidence {
+        hash: BlobHash::of(bytes),
+        len: bytes.len() as u64,
     };
     let envelope = BoundEnvelope {
         row: RowKey::by_id(MESSAGE, id("draft 7")),
         revision: id("revision 3"),
-        recipients: vec![to.clone(), bcc.clone()],
-        account: id("ann's login"),
-        attachments: vec![attachment],
+        recipients,
+        account: id("ann"),
+        attachments: vec![attachment(b"first"), attachment(b"second")],
     };
     let bound = envelope.binding();
-    assert_eq!(
-        BoundEnvelope {
-            recipients: vec![bcc.clone(), to.clone()],
-            ..envelope.clone()
-        }
-        .binding(),
-        bound,
-        "the order of the recipients changes nothing"
-    );
-    let changed = [
-        BoundEnvelope {
-            revision: id("revision 4"),
-            ..envelope.clone()
-        },
-        BoundEnvelope {
-            recipients: vec![to.clone()],
-            ..envelope.clone()
-        },
-        BoundEnvelope {
-            recipients: vec![
-                to.clone(),
-                bcc,
-                Recipient {
-                    role: RecipientRole::Bcc,
-                    address: "eve@example.com".into(),
-                },
-            ],
-            ..envelope.clone()
-        },
-        BoundEnvelope {
-            account: id("bob's login"),
-            ..envelope.clone()
-        },
-        BoundEnvelope {
-            attachments: Vec::new(),
-            ..envelope.clone()
-        },
+    let mut reordered = envelope.clone();
+    reordered.recipients.reverse();
+    assert_eq!(reordered.binding(), bound);
+    reordered.attachments.reverse();
+    assert_eq!(reordered.binding(), bound);
+
+    let changes: [fn(&mut BoundEnvelope); 10] = [
+        |e| e.row = RowKey::by_id(MESSAGE, id("draft 8")),
+        |e| e.revision = id("revision 4"),
+        |e| e.account = id("bob"),
+        |e| e.recipients.truncate(1),
+        |e| e.recipients.push(named(Bcc, "new@example.com")),
+        |e| e.recipients[1].role = Cc,
+        |e| e.recipients[1].address = "next@example.com".into(),
+        |e| e.attachments.clear(),
+        |e| e.attachments[0].len += 1,
+        |e| e.attachments[0].hash = BlobHash::of(b"other"),
     ];
-    for other in &changed {
-        assert_ne!(
-            other.binding(),
-            bound,
-            "a changed envelope is not the one that was admitted"
-        );
+    for (i, change) in changes.into_iter().enumerate() {
+        let mut changed = envelope.clone();
+        change(&mut changed);
+        assert_ne!(changed.binding(), bound, "change {i}");
     }
-    // The request is handed over with its envelope and gets its number; nothing is answered from outside here.
-    let core = TestCore::default();
-    let send = PortCall::new(WIRE, WIRE_SEND);
-    assert_eq!(
-        core.call_port(&send, b"the message", Some(&envelope))
-            .journalled()
-            .map(|key| key.number),
-        Ok(0)
-    );
-    assert_eq!(
-        core.call_port(&send, b"another", Some(&envelope))
-            .journalled()
-            .map(|key| key.number),
-        Ok(1)
-    );
 }
 
 #[test]
-fn a_pack_says_in_its_declaration_which_switch_it_asks_to_have_off_and_why() {
-    let mut decl = golden_declaration();
-    decl.risky_asked.push(RiskyAsked {
-        key: n("gate.allow_code_outside_the_sandbox"),
-        why: "the provider's library is native code".into(),
-    });
-    let read = Declaration::decode(&decl.encode()).unwrap();
-    assert_eq!(
-        read.risky_asked
-            .iter()
-            .map(|s| s.key.as_str())
-            .collect::<Vec<_>>(),
-        vec![
-            "gate.allow_code_outside_the_sandbox",
-            "gate.allow_send_without_undo_window"
-        ],
-        "one order, by the switch's name"
-    );
-    assert!(
-        read.risky_asked.iter().all(|s| !s.why.is_empty()),
-        "each with its reason"
-    );
-    assert_ne!(
-        decl.content_hash(),
-        golden_declaration().content_hash(),
-        "asking for one more switch is another declaration: the owner is asked again"
-    );
-    assert!(decl.names_used().contains(&NameUsed {
-        table: NameTable::SettingKey,
-        name: n("gate.allow_code_outside_the_sandbox"),
-        by: n("mail")
-    }));
-}
-
-#[test]
-fn t12_a_port_operation_says_its_reach_and_only_an_effect_outside_can_be_unsafe_to_repeat() {
-    // Card T12: the reach is said once, on the port's operation; "leaves the vault" and "safe to repeat" are read
-    // from it, and a verb names the operations it may call, which the build resolves against the ports (card T15).
-    let op = |reach: Reach, safe_to_repeat: bool| {
+fn an_outside_operation_repeats_only_when_it_is_declared_safe() {
+    for (reach, outside, repeats) in [
+        (Reach::Inside, false, [true, true]),
+        (Reach::ReadOutside, true, [false, true]),
+        (Reach::EffectOutside, true, [false, true]),
+    ] {
         let mut op = PortOperation::new(WIRE_SEND, reach, n("mail.request"), SENT);
-        op.safe_to_repeat = safe_to_repeat;
-        op
-    };
-    assert!(op(Reach::Inside, false).repeats_safely() && !op(Reach::Inside, false).leaves_vault());
-    assert!(
-        !op(Reach::ReadOutside, false).repeats_safely()
-            && op(Reach::ReadOutside, false).leaves_vault()
-    );
-    assert!(
-        op(Reach::ReadOutside, true).repeats_safely()
-            && op(Reach::ReadOutside, true).leaves_vault()
-    );
-    assert!(!op(Reach::EffectOutside, false).repeats_safely());
-    assert!(op(Reach::EffectOutside, true).repeats_safely());
-    assert_eq!(
-        wire_port().operation(&WIRE_SEND).map(|o| o.reach),
-        Some(Reach::EffectOutside)
-    );
-    let used = golden_declaration().names_used();
-    assert!(
-        used.iter()
-            .any(|u| u.table == NameTable::Port && u.name == WIRE && u.by == SEND),
-        "a verb's port call is a name the build resolves"
-    );
-    assert_eq!(outcome_verb().callers, Callers::CoreOnly);
-    assert!(
-        VerbDecl::read(n("mail.find"), n("mail.query"), n("mail.hits"))
-            .callers
-            .is_holders_of_power()
-    );
-}
-
-/// The seam of read coverage: a body's answer says what its try was asked to read, and by default
-/// it says nothing. An entry for a whole row is stored without `parts`, and bytes written without
-/// that field read as the whole row.
-#[test]
-fn a_bodys_answer_names_nothing_asked_by_default_and_a_whole_source_is_stored_without_its_parts() {
-    assert!(
-        Answer::default().asked.is_empty(),
-        "nothing asked unless the body says so"
-    );
-    let source = RowKey::new(n("notes.note"), b"a note".to_vec());
-    let whole = AskedToRead::whole(source.clone(), id("version"));
-    let part = AskedToRead {
-        parts: Some(vec![(0, 10), (20, 30)]),
-        ..whole.clone()
-    };
-    let (stored_whole, stored_part) = (
-        core_rows::form::encode(&whole).unwrap(),
-        core_rows::form::encode(&part).unwrap(),
-    );
-    assert!(
-        stored_whole.len() < stored_part.len(),
-        "no parts: the field is not written"
-    );
-    assert_eq!(
-        core_rows::form::decode::<AskedToRead>(&stored_whole).unwrap(),
-        whole
-    );
-    assert_eq!(
-        core_rows::form::decode::<AskedToRead>(&stored_part).unwrap(),
-        part
-    );
-    let answer = Answer {
-        asked: vec![whole.clone()],
-        ..Answer::default()
-    };
-    assert_eq!(answer.asked, [whole]);
-}
-
-/// Join line C8 of the encryption switch: a pack's sealed formats are an item that says nothing when empty. The
-/// golden bytes above hold that a stored declaration keeps its bytes and its pin; here, a declaration that names
-/// formats is another pin, reads back, and holds its formats in one order whatever order they were written in.
-#[test]
-fn a_declaration_that_names_no_sealed_format_keeps_its_bytes_and_one_that_names_some_reads_back_in_one_order()
- {
-    use core_decls::secret::{CapsuleClass, SealedFormatDecl};
-    let plain = golden_declaration();
-    assert!(
-        !plain.encode().windows(14).any(|w| w == b"sealed_formats"),
-        "the item is in the bytes of a declaration that does not say it"
-    );
-    let format = |purpose: &'static str, class| SealedFormatDecl {
-        purpose: n(purpose),
-        class,
-    };
-    let mut sealing = golden_declaration();
-    sealing.sealed_formats = vec![
-        format("mail.sealed_draft", CapsuleClass::BetweenYourMachines),
-        format("mail.kept_copy", CapsuleClass::KeptForYears),
-    ];
-    assert_ne!(
-        sealing.content_hash(),
-        plain.content_hash(),
-        "a declaration that names a sealed format is another declaration"
-    );
-    let back = Declaration::decode_pinned(&sealing.encode(), &sealing.content_hash())
-        .expect("it reads back under its own pin");
-    assert_eq!(
-        back.sealed_formats,
-        vec![
-            format("mail.kept_copy", CapsuleClass::KeptForYears),
-            format("mail.sealed_draft", CapsuleClass::BetweenYourMachines)
-        ]
-    );
-    let mut reordered = sealing.clone();
-    reordered.sealed_formats.reverse();
-    assert_eq!(reordered.encode(), sealing.encode());
-}
-
-/// The plain facts a pack says of its verbs and its kinds are items that say nothing when empty, so a declaration that
-/// says none keeps its bytes and its pin (the golden bytes above); one that says some reads back in one order, whatever
-/// order they were written in.
-#[test]
-fn a_declaration_that_says_no_plain_fact_keeps_its_bytes_and_one_that_says_some_reads_back_in_one_order() {
-    let plain = golden_declaration().encode();
-    for item in [&b"verb_marks"[..], b"kind_marks", b"cited"] {
-        let says = plain.windows(item.len()).any(|w| w == item);
-        assert!(!says, "an item is in the bytes of a declaration that does not say it");
+        for (safe, expected) in [false, true].into_iter().zip(repeats) {
+            op.safe_to_repeat = safe;
+            assert_eq!(op.repeats_safely(), expected);
+            assert_eq!(op.leaves_vault(), outside);
+        }
     }
-    let marks = [
+}
+
+#[test]
+fn whole_sources_omit_parts_and_partial_sources_record_them() {
+    assert!(Answer::default().asked.is_empty());
+    let source = RowKey::new(n("notes.note"), b"a note".to_vec());
+    let whole = AskedToRead::whole(source, id("version"));
+    let part = AskedToRead { parts: Some(vec![(0, 10), (20, 30)]), ..whole.clone() };
+    for asked in [whole, part] {
+        let bytes = core_rows::form::encode(&asked).unwrap();
+        assert_eq!(bytes.windows(5).any(|w| w == b"parts"), asked.parts.is_some());
+        assert_eq!(core_rows::form::decode::<AskedToRead>(&bytes), Ok(asked));
+    }
+}
+
+#[test]
+fn sealed_formats_and_marks_have_one_order_and_move_the_pin() {
+    use core_decls::secret::{CapsuleClass, SealedFormatDecl};
+    let mut decl = golden_declaration();
+    let plain = decl.encode();
+    for key in ["sealed_formats", "verb_marks", "kind_marks", "cited"] {
+        assert!(!plain.windows(key.len()).any(|w| w == key.as_bytes()));
+    }
+    let original = decl.content_hash();
+    decl.sealed_formats = vec![
+        SealedFormatDecl { purpose: n("mail.kept_copy"), class: CapsuleClass::KeptForYears },
+        SealedFormatDecl { purpose: n("mail.sealed_draft"), class: CapsuleClass::BetweenYourMachines },
+    ];
+    let sealed_bytes = decl.encode();
+    let sealing = decl.content_hash();
+    assert_ne!(sealing, original);
+    let formats = decl.sealed_formats.clone();
+    decl.sealed_formats.reverse();
+    assert_eq!(decl.encode(), sealed_bytes);
+    assert_eq!(decl.content_hash(), sealing);
+    assert_eq!(Declaration::decode_pinned(&decl.encode(), &sealing).unwrap().sealed_formats, formats);
+
+    let marks = vec![
         (n("mail.find"), VerbMark::WatchedLive),
         (n("mail.list"), VerbMark::ListsRows),
         (n("mail.list"), VerbMark::ReadBeside),
+        (n("mail.list"), VerbMark::RequiresReadSight),
     ];
-    let kind_marks = [(n("mail.handle"), KindMark::ArmersProgramSkill)];
-    let cited = [
+    let kinds = vec![(n("mail.handle"), KindMark::ArmersProgramSkill), (MESSAGE, KindMark::ArmersProgramSkill)];
+    let cited = vec![
         (n("mail.handle"), Citation::NotAThing),
         (n("mail.message"), Citation::As("ml".into())),
     ];
-    let mut says = golden_declaration();
-    (says.verb_marks, says.kind_marks, says.cited) =
-        (marks.to_vec(), kind_marks.to_vec(), cited.to_vec());
-    let mut reordered = says.clone();
-    reordered.verb_marks.reverse();
-    reordered.kind_marks.reverse();
-    reordered.cited.reverse();
-    assert_eq!(reordered.encode(), says.encode());
-    let back = Declaration::decode_pinned(&reordered.encode(), &says.content_hash());
-    let back = back.expect("it reads back under its own pin");
-    assert_eq!(
-        (&back.verb_marks[..], &back.kind_marks[..], &back.cited[..]),
-        (&marks[..], &kind_marks[..], &cited[..])
-    );
+    decl.verb_marks = marks.clone();
+    decl.kind_marks = kinds.clone();
+    decl.cited = cited.clone();
+    let hash = decl.content_hash();
+    assert_ne!(hash, sealing);
+    let bytes = decl.encode();
+    decl.verb_marks.reverse();
+    decl.kind_marks.reverse();
+    decl.cited.reverse();
+    assert_eq!(decl.encode(), bytes);
+    let back = Declaration::decode_pinned(&bytes, &hash).unwrap();
+    assert_eq!((back.verb_marks, back.kind_marks, back.cited), (marks, kinds, cited));
 }
 
 #[test]
@@ -1055,16 +549,6 @@ fn payer_line_of_place_if_present_reads_without_input_payer_and_rejects_explicit
         payer: Some(id("explicit-line")),
         ..ActInput::default()
     };
-    assert!(read_input(&verb, &place, &bad.encode()).is_err());
-}
-
-#[test]
-fn requires_read_sight_mark_and_default_readers_cover_place_fail_closed() {
-    let mut decl = golden_declaration();
-    decl.verb_marks = vec![(n("mail.list"), VerbMark::RequiresReadSight)];
-    let back = Declaration::decode_pinned(&decl.encode(), &decl.content_hash())
-        .expect("declaration with RequiresReadSight round-trips");
-    assert_eq!(back.verb_marks, vec![(n("mail.list"), VerbMark::RequiresReadSight)]);
-    let core = TestCore::default();
-    assert!(!core.readers_cover_place(&Place::whole_world(id("home"))));
+    let err = read_input(&verb, &place, &bad.encode()).unwrap_err();
+    assert_eq!(err.word, words::INPUT_FRAME);
 }

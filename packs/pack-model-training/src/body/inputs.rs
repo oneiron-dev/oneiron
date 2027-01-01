@@ -1,24 +1,18 @@
-//! `train.inputs`: what a run is trained from, handed out file by file. The manifest names every file of the run's
-//! folder with its length and its hash, as the start pinned it: the program's own files (`SKILL.md` among them), the
-//! training part, the settings, the base's files under the base's folder, and the outputs of each build step the build
-//! cache served the start, under their declared paths. The bytes of one are read a stretch at a time from where the
-//! vault keeps them, a served output's with the cache's own lookup. The held-out part is no input of the training, and
-//! nothing of it names it.
-//!
-//! The inputs of the run's evaluation (`evaluation`) are those `train.evaluate` pinned for its unit: the program's
-//! files, then the held-out part and the run's result under the names the start gave them, and nothing else of the
-//! run.
+//! Training receives program files, settings, training rows, base files and
+//! served build outputs. Evaluation receives only its pinned program, the
+//! held-out part and the result files. Neither sees the other's data.
 
-use super::transfer::{across, pin_and_parts};
+use super::transfer::{read_parts, result_file_at};
 use super::{
-    PART_BYTES, TrainBody, base, beside_run, build, decode, done, judging, nested_at,
-    on_disk_beside, recipe, refuse,
+    TrainBody, base, build, decode, done, judging, nested_at, on_disk_beside, recipe, refuse,
 };
 use crate::buildcache as cache;
 use crate::forms::buildcache::{LookupArgs, LookupOutput, OutputRead, ReapiDigest};
 use crate::forms::skills::SKILL_FILE;
-use crate::forms::{Base, FilePin, InputsAsk, InputsSeen, PinnedPlan, RunRow, SET_BYTES, StepMade};
-use crate::{kinds, words};
+use crate::forms::{
+    Base, FilePin, InputsAsk, InputsSeen, PinnedPlan, RunRow, SET_BYTES, SetSide, StepMade,
+};
+use crate::words;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{RecordBody, RecordId, record_key};
@@ -30,7 +24,7 @@ use core_pack_api::{ActContext, Answer, CoreCalls, InnerCall};
 enum Kept {
     /// In hand: a file of the program, read with its whole version, or the settings, which lie in the run's row.
     Here(Vec<u8>),
-    /// Large bytes this row uses, in parts of [`PART_BYTES`], the last one shorter.
+    /// Blobs in file order, with a possibly shorter final part.
     Under(RowKey, Vec<BlobHash>),
     /// An output of the result the build cache served for a step, at the run's place: the step's key and the result.
     Served(Place, ReapiDigest, Id),
@@ -47,59 +41,50 @@ fn here(name: &str, bytes: Vec<u8>) -> Input {
     (pin, Kept::Here(bytes))
 }
 
-/// The training part: the one blob of its record, which also tells its length.
-fn training(
+/// Set records are ordered by side. Their live Memory rows supply the
+/// length, and the run supplies the hash pinned when the set was cut.
+pub(super) fn part_file(
     view: &dyn View,
     core: &dyn CoreCalls,
     body: &RunRow,
-    name: &str,
-) -> Result<Input, Refusal> {
-    let key = body.sets.first().map(|id| record_key(RecordId(*id)));
-    let record = |key: &RowKey| core.memory().read_row(view, key)?.read::<RecordBody>();
-    let (Some(record), Some(key)) = (key.as_ref().and_then(record), key) else {
-        return refuse(
-            words::PART_GONE,
-            "the run's training part was erased or discarded, or is sealed from this act: prepare the run again",
-        );
-    };
-    let length = record.fields.get(SET_BYTES);
-    let Some(bytes) = length.and_then(|bytes| bytes.parse().ok()) else {
-        return refuse(
-            words::WRONG_STATE,
-            "the run was prepared before a part told its length: prepare it again",
-        );
-    };
-    let hash = body.training.hash;
-    let name = name.into();
-    let pin = FilePin { name, bytes, hash };
-    Ok((pin, Kept::Under(key, vec![hash])))
-}
-
-/// The held-out part, under `name`: the one blob of its record, which also tells its length, and where it is kept. A
-/// run cut for training alone has none.
-pub(super) fn held_out(
-    view: &dyn View,
-    core: &dyn CoreCalls,
-    body: &RunRow,
+    side: SetSide,
     name: &str,
 ) -> Result<(FilePin, RowKey), Refusal> {
-    let key = body.sets.get(1).map(|id| record_key(RecordId(*id)));
+    let (index, hash, missing) = match side {
+        SetSide::Training => (
+            0,
+            body.training.hash,
+            "the run's training part was erased or discarded, or is sealed from this act: prepare the run again",
+        ),
+        SetSide::HeldOut => (
+            1,
+            body.held_out.hash,
+            "the run's held-out part was never cut, or was erased or discarded, or is sealed from this act",
+        ),
+    };
+    let key = body.sets.get(index).map(|id| record_key(RecordId(*id)));
     let record = |key: &RowKey| core.memory().read_row(view, key)?.read::<RecordBody>();
     let (Some(record), Some(key)) = (key.as_ref().and_then(record), key) else {
-        return refuse(
-            words::PART_GONE,
-            "the run's held-out part was never cut, or was erased or discarded, or is sealed from this act",
-        );
+        return refuse(words::PART_GONE, missing);
     };
-    let length = record.fields.get(SET_BYTES);
-    let Some(bytes) = length.and_then(|bytes| bytes.parse().ok()) else {
+    let Some(bytes) = record
+        .fields
+        .get(SET_BYTES)
+        .and_then(|len| len.parse().ok())
+    else {
         return refuse(
             words::WRONG_STATE,
             "the run was prepared before a part told its length: prepare it again",
         );
     };
-    let (name, hash) = (name.into(), body.held_out.hash);
-    Ok((FilePin { name, bytes, hash }, key))
+    Ok((
+        FilePin {
+            name: name.into(),
+            bytes,
+            hash,
+        },
+        key,
+    ))
 }
 
 /// What the run's evaluation is shown beside the program's files, as `train.evaluate` pinned it, each kept as it was
@@ -118,14 +103,13 @@ fn shown_to_the_evaluation(
     };
     let mut inputs = Vec::new();
     for pin in &evaluation.pinned.shown {
-        let key = beside_run(run, &[b"result/".as_slice(), pin.name.as_bytes()].concat());
-        let kept = view.get(&key).filter(|row| row.kind == kinds::RESULT);
-        let result = kept.and_then(|row| pin_and_parts(&row));
-        if let Some((file, parts)) = result.filter(|(file, _)| file == pin) {
+        if let Some((file, key, parts)) = result_file_at(view, run, &pin.name)
+            && file == *pin
+        {
             inputs.push((file, Kept::Under(key, parts)));
             continue;
         }
-        let (part, key) = held_out(view, core, body, &pin.name)?;
+        let (part, key) = part_file(view, core, body, SetSide::HeldOut, &pin.name)?;
         if part != *pin {
             return refuse(
                 words::PART_GONE,
@@ -145,7 +129,8 @@ fn beside_the_program(
     pinned: &PinnedPlan,
 ) -> Result<Vec<Input>, Refusal> {
     let plan = &pinned.plan;
-    let rows = training(view, core, body, &plan.layout.rows)?;
+    let (pin, key) = part_file(view, core, body, SetSide::Training, &plan.layout.rows)?;
+    let rows = (pin, Kept::Under(key, vec![body.training.hash]));
     let mut inputs = vec![rows, here(&plan.layout.settings, plan.settings.clone())];
     if let Base::Content(checkpoint) = &plan.base {
         for file in &checkpoint.files {
@@ -216,12 +201,14 @@ fn served_stretch(
         InnerCall::Refused(refusal) => return Err(refusal),
         _ => return not_served(),
     };
-    match found {
-        LookupOutput::Hit(seen) if seen.result == result => match seen.bytes {
-            Some(bytes) if bytes.len() as u64 == len => Ok(bytes),
-            _ => not_served(),
-        },
-        _ => not_served(),
+    if let LookupOutput::Hit(seen) = found
+        && seen.result == result
+        && let Some(bytes) = seen.bytes
+        && bytes.len() as u64 == len
+    {
+        Ok(bytes)
+    } else {
+        not_served()
     }
 }
 
@@ -238,10 +225,7 @@ fn stretch(
     };
     match kept {
         Kept::Here(bytes) => Ok(bytes[from as usize..end as usize].to_vec()),
-        Kept::Under(key, parts) => {
-            let read = |part: &BlobHash, range| core.read_blob(view, key, part, range);
-            across(parts, PART_BYTES as u64, from, len, read)
-        }
+        Kept::Under(key, parts) => read_parts(view, core, key, parts, ByteRange { from, len }),
         Kept::Served(place, key, result) => {
             let range = ByteRange { from, len };
             served_stretch(core, (*place, *key, *result), &pin.name, range)
@@ -259,10 +243,7 @@ impl TrainBody {
         core: &dyn CoreCalls,
         ask: InputsAsk,
     ) -> Result<Answer, Refusal> {
-        let (row, body) = self.run_row(cx, view, core, ask.run)?;
-        if row.place != cx.place {
-            return Err(Self::no_run());
-        }
+        let body = self.run_for_files(cx, view, core, ask.run)?;
         let (Some(pinned), Some(spec)) = (recipe::plan_of(&body), body.spec) else {
             return refuse(
                 words::WRONG_STATE,
@@ -273,7 +254,7 @@ impl TrainBody {
             shown_to_the_evaluation(view, core, &body, ask.run)?
         } else {
             let mut inputs = beside_the_program(view, core, &body, pinned)?;
-            inputs.extend(served(view, row.place, ask.run));
+            inputs.extend(served(view, cx.place, ask.run));
             (spec, inputs)
         };
         let is_asked = |(pin, _): &Input| ask.input.as_ref() == Some(&pin.name);

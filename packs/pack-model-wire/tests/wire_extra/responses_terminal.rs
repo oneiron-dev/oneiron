@@ -1,5 +1,6 @@
+use crate::terminal::check_end;
 use pack_model_wire::forms::{
-    FailureClass, Finish, InputUsage, OutputUsage, Role, StreamEvent, Terminal, Usage,
+    FailureClass, Finish, InputUsage, OutputUsage, StreamEvent, Terminal, Usage,
 };
 use pack_model_wire::responses::{ResponsesStream, parse_output};
 use proptest::prelude::*;
@@ -12,28 +13,11 @@ fn matches_whole(whole: &Value, events: &[Value]) -> Terminal {
     for event in events {
         emitted.extend(stream.push_event(event).unwrap());
     }
-    let Some(StreamEvent::Done { message, terminal }) = emitted.pop() else {
-        panic!("the stream must end in Done");
-    };
-    assert!(
-        !emitted
-            .iter()
-            .any(|e| matches!(e, StreamEvent::Done { .. }))
-    );
-    assert_eq!(message.role, Role::Assistant);
-    assert_eq!(message.parts, parts);
-    assert_eq!(terminal, expected);
-
     let late = json!({"type": "response.output_text.delta", "delta": "late"});
     assert!(stream.push_event(&late).unwrap().is_empty());
-    assert!(
-        stream
-            .push_event(events.last().unwrap())
-            .unwrap()
-            .is_empty()
-    );
+    assert!(stream.push_event(events.last().unwrap()).unwrap().is_empty());
     assert!(stream.finish_eof().unwrap().is_empty());
-    terminal
+    check_end(&emitted, parts, expected)
 }
 
 proptest! {
@@ -80,7 +64,11 @@ fn streamed_arguments_are_not_repeated_when_the_tool_item_closes() {
     let call = json!({"type": "function_call", "name": "look", "call_id": "c1"});
     let mut item = call.clone();
     item["arguments"] = json!(r#"{"q": 1}"#);
-    let response = json!({"status": "completed", "model": "final", "output": [item]});
+    let other = json!({"type": "function_call", "name": "lookup", "call_id": "c2"});
+    let mut whole = other.clone();
+    whole["arguments"] = json!(r#"{"q":2}"#);
+    let text = json!({"type":"message","content":[{"text":"hello"}]});
+    let response = json!({"status": "completed", "model": "final", "output": [item,text,whole]});
     let terminal = matches_whole(
         &response,
         &[
@@ -88,6 +76,9 @@ fn streamed_arguments_are_not_repeated_when_the_tool_item_closes() {
             json!({"type": "response.function_call_arguments.delta", "delta": "{\"q\":"}),
             json!({"type": "response.function_call_arguments.delta", "delta": "1}"}),
             json!({"type": "response.output_item.done", "item": item}),
+            json!({"type": "response.output_text.delta", "output_index":1, "delta":"hello"}),
+            json!({"type": "response.output_item.added", "output_index":2, "item":other}),
+            json!({"type": "response.output_item.done", "output_index":2, "item":whole}),
             json!({"type": "response.completed", "response": response}),
         ],
     );
@@ -102,6 +93,14 @@ fn failures_and_an_early_eof_do_not_complete_the_answer() {
     });
     for (event, class) in [
         (failed, FailureClass::RateLimited),
+        (
+            json!({"type":"response.output_item.added", "item":{"type":"web_search_call"}}),
+            FailureClass::InvalidRequest,
+        ),
+        (
+            json!({"type":"response.function_call_arguments.delta","output_index":4,"delta":"{"}),
+            FailureClass::InvalidRequest,
+        ),
         (json!({"type": "error", "status": 401}), FailureClass::Auth),
         (
             json!({"type": "response.function_call_arguments.delta"}),
@@ -115,4 +114,8 @@ fn failures_and_an_early_eof_do_not_complete_the_answer() {
     let delta = json!({"type": "response.output_text.delta", "delta": "half"});
     let events = stream.push_event(&delta).unwrap();
     assert!(!events.iter().any(|e| matches!(e, StreamEvent::Done { .. })));
+    assert_eq!(
+        stream.finish_eof().unwrap_err().class,
+        FailureClass::CutAfterSend
+    );
 }

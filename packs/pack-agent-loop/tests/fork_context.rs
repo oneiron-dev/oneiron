@@ -1,7 +1,7 @@
 //! The context a child was started with, at the model: what `loop.window` builds and what the model is sent for a run
 //! whose start recorded one.
 
-mod laboratory;
+pub mod laboratory;
 
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::RowKey;

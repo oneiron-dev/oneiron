@@ -1,15 +1,8 @@
 //! A resumed run reads the current rooms in its original view of ids.
-use proofs_host::program::{Home, read};
+use crate::code::{program, written};
+use proofs_host::program::Home;
 use proofs_host::shows;
 use serde_json::{Value, json};
-
-fn execute(home: &Home, code: &str, asks: Option<bool>) -> Value {
-    let mut input = json!({"code": code, "input": [], "source": "Vault", "framed": [], "imports": ["scope.read_rooms"], "language": "javascript"});
-    if let Some(asks) = asks {
-        input["model_ids"] = json!(asks);
-    }
-    home.owner("codemode.execute", input)
-}
 
 #[test]
 fn a_resume_reads_live_rooms_in_the_requested_id_view() {
@@ -28,7 +21,11 @@ fn a_resume_reads_live_rooms_in_the_requested_id_view() {
          finish(rooms);"
     );
     let runs = [Some(true), Some(false), None].map(|asks| {
-        let stopped = execute(&home, &code, asks);
+        let mut request = program(&code, "javascript", &["scope.read_rooms"]);
+        if let Some(view) = asks {
+            request["model_ids"] = json!(view);
+        }
+        let stopped = home.owner("codemode.execute", request);
         assert!(
             stopped["state"]["Failed"].is_object() && stopped["calls"] == 1,
             "{stopped}"
@@ -51,8 +48,7 @@ fn a_resume_reads_live_rooms_in_the_requested_id_view() {
     for (asks, run) in runs {
         let resumed = home.owner("codemode.resume", json!({"run": run}));
         shows!(resumed, {"state": "Finished", "calls": 1});
-        let bytes = read::<Vec<u8>>(&resumed["output"]);
-        let live: Value = serde_json::from_slice(&bytes).unwrap();
+        let live: Value = serde_json::from_str(&written(&resumed)).unwrap();
         assert_eq!(&live, if asks == Some(true) { model } else { whole });
         let calls = home.owner(
             "codemode.calls.read",

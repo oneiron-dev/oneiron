@@ -30,27 +30,6 @@ fn read_segmented(rules: &Rules, text: &str) -> (Vec<RuleSpan>, usize) {
     (spans, segments)
 }
 
-#[derive(Debug, PartialEq)]
-enum Kind {
-    Date,
-    Name,
-}
-
-fn flags(rules: &Rules, text: &str) -> Vec<(Kind, String)> {
-    read_segmented(rules, text)
-        .0
-        .iter()
-        .map(|span| {
-            let kind = if span.class.is_date() {
-                Kind::Date
-            } else {
-                Kind::Name
-            };
-            (kind, text[span.start..span.end].to_owned())
-        })
-        .collect()
-}
-
 /// Sol R10 (P2): a word with no space in it ran past the bound whole. A segment cuts such a word at the segment
 /// size and drops what runs across the cut, so every pass stays within the bound, and the read goes on to what
 /// follows the word.
@@ -58,23 +37,27 @@ fn flags(rules: &Rules, text: &str) -> Vec<(Kind, String)> {
 fn a_word_with_no_space_is_read_within_the_bound_sol_r10() {
     let rules = Rules::default();
     let text = "アリス".repeat(20_000) + " Alice arrives.";
-    let (_, segments) = read_segmented(&rules, &text);
+    let (spans, segments) = read_segmented(&rules, &text);
     assert!(segments > 2, "the word takes more than one segment");
-    assert_eq!(flags(&rules, &text), [(Kind::Name, "Alice".to_owned())]);
+    let [span] = spans.as_slice() else {
+        panic!("{spans:?}");
+    };
+    assert!(!span.class.is_date());
+    assert_eq!(&text[span.start..span.end], "Alice");
 }
 
-/// A fence across a cut, a phrase the character before a segment read as a word of its own, a chain of
-/// overlapping dates, and a long run of number words read differently a segment at a time than in one window.
-/// A segment keeps every span that starts in it, and each rule reads on in the next from where it stood, so
-/// each text below reads span for span as one window reads it.
 #[test]
 fn a_long_text_reads_a_segment_at_a_time_as_in_one_window() {
     let rules = Rules::default();
     let fence = " ".repeat(5_000) + "```\nAlice 2026-10-12\n```\nBob arrives.";
     let phrase = "x".repeat(4_095) + "a few days ago " + &"x ".repeat(300);
+    for (text, expected) in [(fence, "Bob"), (phrase, "few days ago")] {
+        let spans = read_segmented(&rules, &text).0;
+        assert_eq!(spans, read_whole(&rules, &text));
+        assert_eq!(spans.len(), 1);
+        assert_eq!(&text[spans[0].start..spans[0].end], expected);
+    }
     let texts = [
-        fence.clone(),
-        phrase.clone(),
         "May 5 June 6 July 7 ".repeat(300),
         "1/2/3/4 ".repeat(1_000),
         "2026年10月12日".repeat(400),
@@ -96,15 +79,6 @@ fn a_long_text_reads_a_segment_at_a_time_as_in_one_window() {
             "{head}"
         );
     }
-    let read = |text: &str| -> Vec<String> {
-        read_segmented(&rules, text)
-            .0
-            .iter()
-            .map(|span| text[span.start..span.end].to_owned())
-            .collect()
-    };
-    assert_eq!(read(&fence), ["Bob"]);
-    assert_eq!(read(&phrase), ["few days ago"]);
 }
 
 /// Sol R13 (P2): the character before a segment read `.5` as a number the text does not hold there, and the

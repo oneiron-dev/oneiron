@@ -3,7 +3,7 @@
 
 use super::{WireBody, answered, bounded, counted, failed, keys, parts, ports};
 use crate::forms::{
-    FailureClass, ImageContent, Part, SlotAnswer, SlotRequest, WireReply, WireRequest, WireResult,
+    FailureClass, ImageContent, Part, SlotAnswer, SlotRequest, WireRequest, WireResult,
 };
 use crate::wire_common::fail;
 use crate::{chat, comfyui, image_request, multipart, system_one};
@@ -197,11 +197,7 @@ impl Job<'_> {
             self.wire.send(self.request, self.host, built, self.core)?
         };
         if !(200..300).contains(&far.status) {
-            return checked(Err(chat::classify_status(WireReply {
-                status: far.status,
-                headers: &far.headers,
-                body: &far.body,
-            })));
+            return checked(Err(chat::classify_status(super::reply(&far))));
         }
         Ok(far)
     }

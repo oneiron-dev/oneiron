@@ -419,10 +419,13 @@ pub(super) fn seed(lease: &MaterializationLeaseV1, inputs: &WorkspaceInputs<'_>)
     File::open(seed)?.sync_all()
 }
 
+#[cfg(target_os = "linux")]
 fn clone_file(to: &File, from: &File) -> io::Result<()> {
-    #[cfg(target_os = "linux")]
-    return Ok(rustix::fs::ioctl_ficlone(to, from)?);
-    #[cfg(not(target_os = "linux"))]
+    Ok(rustix::fs::ioctl_ficlone(to, from)?)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn clone_file(_: &File, _: &File) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 

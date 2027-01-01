@@ -1,7 +1,7 @@
 //! Calls beside the usual ones: for another person, at a narrower place, on a second machine, paid from a line; and the
 //! accept of a link.
 
-use super::{Device, Lab, OWNER, at, decode, done, encode, frame_on, granted, id};
+use super::{Device, Lab, OWNER, at, done, done_as, encode, frame_on, granted, id};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_checkin::{ProofKind, Reply};
@@ -12,13 +12,13 @@ use core_gate::call::invitee::accept_on_own_proof;
 use core_gate::call::read_held;
 use core_gate::commit::commit_at;
 use core_gate::core_body::part_a::memory::{
-    PUT_EDGE, PUT_ENTITY, PUT_RECORD, PutEdgeInput, PutEntityInput, PutRecordInput,
+    PUT_EDGE, PUT_ENTITY, PUT_RECORD, PutEdgeInput, PutEntityInput, PutRecordInput, SearchQuery,
 };
 use core_gate::core_body::part_b::checkin::{ANSWER, AnswerArgs};
 use core_gate::core_body::part_b::grant::GIVE;
 use core_gate::core_body::part_b::line::OPEN;
 use core_gate::core_body::part_b::people::Invited;
-use core_gate::meter::{Admission, Mode, Quote};
+use core_gate::meter::{Admission, Mode, Quote, Restriction};
 use core_gate::open::{plan_of, vault_place};
 use core_gate::receive::exchange_until_quiet;
 use core_gate::tables::COMPACTION_THRESHOLD_DEFAULT_BYTES;
@@ -34,8 +34,41 @@ use serde::Serialize;
 /// A call the Owner pays for, and what this machine reserved for it.
 pub struct Reserved {
     req: CallReq,
-    quote: Quote,
+    pub quote: Quote,
     lease: Admission,
+}
+
+pub(crate) fn role_extension(
+    gate: &Gate,
+    role: Name,
+    powers: &[Name],
+) -> core_decls::setting::SlotValue {
+    use core_decls::setting::{SlotValue, Value};
+    use core_setting::{ReadAt, SettingPlace};
+    let in_force = core_setting::value_in_force(
+        &gate.store.snapshot(),
+        &gate.tables.keys,
+        &core_grant::KEY_ROLE_TABLE,
+        &ReadAt::vault(),
+    )
+    .expect("role table reads")
+    .value;
+    let Value::Map(mut roles) = in_force else {
+        panic!("role table is a map");
+    };
+    let Some(Value::List(list)) = roles.get_mut(role.as_str()) else {
+        panic!("role {role} missing from role table");
+    };
+    for power in powers.iter().cloned().map(Value::Name) {
+        if !list.contains(&power) {
+            list.push(power);
+        }
+    }
+    SlotValue {
+        key: core_grant::KEY_ROLE_TABLE,
+        place: SettingPlace::Vault,
+        value: Value::Map(roles),
+    }
 }
 
 impl Lab {
@@ -47,24 +80,39 @@ impl Lab {
         verb: Name,
         args: &T,
     ) -> CallAnswer {
-        let frame = self.frame(&verb, encode(args), vault_place());
-        let mut req = self.request(verb, frame, vault_place());
+        let mut req = self.request_at(verb, args, vault_place());
         req.for_whom = Some(for_whom);
         self.tell(who, &req)
     }
 
-    /// A call of the Owner's to `verb` with `amount` reserved for it on a new line of theirs, not told yet.
-    pub fn reserved(&mut self, verb: Name, amount: u64) -> Reserved {
-        let unit = Unit::new(UnitClass::Cash, Name::new("laboratory.cents"));
+    pub fn open_line(&mut self, unit: Unit) -> LineId {
+        self.open_line_at(self.owner.0, unit, vault_place())
+    }
+
+    pub fn open_line_at(&mut self, payer: Id, unit: Unit, place: Place) -> LineId {
         let spec = LineSpec {
-            payer: self.owner.0,
-            unit: unit.clone(),
-            place: vault_place(),
+            payer,
+            unit,
+            place,
             issuer: Some(self.machine()),
         };
-        let line: LineId = self.read(OWNER, OPEN, &spec);
-        let frame = self.frame(&verb, encode(&()), vault_place());
-        let mut req = self.request(verb, frame, vault_place());
+        self.read(OWNER, OPEN, &spec)
+    }
+
+    pub fn reserved(&mut self, verb: Name, amount: u64) -> Reserved {
+        self.reserved_under(verb, amount, Name::new("laboratory.cents"), Vec::new())
+    }
+
+    pub fn reserved_under(
+        &mut self,
+        verb: Name,
+        amount: u64,
+        cents: Name,
+        restrictions: Vec<Restriction>,
+    ) -> Reserved {
+        let unit = Unit::new(UnitClass::Cash, cents);
+        let line = self.open_line(unit.clone());
+        let mut req = self.request_at(verb, &(), vault_place());
         let hold = HoldRequest {
             line,
             amount,
@@ -86,7 +134,7 @@ impl Lab {
             mode: Mode::Measured,
             quantum_ms: 1_000,
             units: 1,
-            restrictions: Vec::new(),
+            restrictions,
         };
         let t = self.next();
         req.presented = self.proof(OWNER, req.call, t);
@@ -125,40 +173,16 @@ impl Lab {
 
     /// The Owner adds `powers` to `role` in `grant.role_scope` at the vault slot.
     pub fn add_role_powers(&mut self, role: Name, powers: &[Name]) {
-        use core_decls::setting::{SlotValue, Value};
         use core_gate::core_body::part_a::setting;
-        use core_setting::{ReadAt, SettingPlace};
-        let in_force = core_setting::value_in_force(
-            &self.rows(),
-            &self.gate.tables.keys,
-            &core_grant::KEY_ROLE_TABLE,
-            &ReadAt::vault(),
-        )
-        .expect("role table reads")
-        .value;
-        let Value::Map(mut roles) = in_force else {
-            panic!("role table is a map");
-        };
-        let Some(Value::List(list)) = roles.get_mut(role.as_str()) else {
-            panic!("role {role} missing from role table");
-        };
-        for power in powers {
-            if !list.iter().any(|v| v == &Value::Name(power.clone())) {
-                list.push(Value::Name(power.clone()));
-            }
-        }
-        let args = SlotValue {
-            key: core_grant::KEY_ROLE_TABLE,
-            place: SettingPlace::Vault,
-            value: Value::Map(roles),
-        };
+        let args = role_extension(&self.gate, role, powers);
         done(self.call(OWNER, setting::SET, &args));
     }
 
     /// The accept of an invitation by link, with a new device's own proof.
     pub fn join(&mut self, label: &str, invited: &Invited, secret: [u8; 32]) -> Device {
         let device = Device::new(invited.person);
-        let (call, t) = (format!("join-{label}"), self.next());
+        let t = self.next();
+        let call = format!("join-{label}-{}", t.recording.0);
         let joined = accept_on_own_proof(
             &mut self.gate,
             &device.keys,
@@ -181,8 +205,8 @@ impl Lab {
         text: &str,
         place: Place,
     ) -> RowKey {
-        let record = record(kind, text, self.clock);
-        decode(&done(self.call_at(who, PUT_RECORD, &record, place)).0)
+        let record = record_input(kind, text, self.clock);
+        self.read_at(who, PUT_RECORD, &record, place)
     }
 
     /// An entity of `kind` with this name, open to whoever reads `place`, kept there by `who`: its key.
@@ -193,15 +217,8 @@ impl Lab {
         label: &str,
         place: Place,
     ) -> RowKey {
-        let entity = PutEntityInput {
-            kind,
-            origin: self.clock.to_le_bytes().to_vec(),
-            label: label.into(),
-            fields: Default::default(),
-            level: level::PUBLIC,
-            written_from: Vec::new(),
-        };
-        decode(&done(self.call_at(who, PUT_ENTITY, &entity, place)).0)
+        let entity = entity_input(kind, self.clock.to_le_bytes(), label, level::PUBLIC);
+        self.read_at(who, PUT_ENTITY, &entity, place)
     }
 
     /// An edge of Memory's own from one entity to another, put at `place` by the Owner: its key.
@@ -214,7 +231,7 @@ impl Lab {
             level: level::PUBLIC,
             written_from: Vec::new(),
         };
-        decode(&done(self.call_at(OWNER, PUT_EDGE, &edge, place)).0)
+        self.read_at(OWNER, PUT_EDGE, &edge, place)
     }
 
     /// The Owner's yes by hand to the ask of a held act, where the ask wants no key.
@@ -263,6 +280,21 @@ impl Lab {
         let folder = self.store_folder();
         let (_, key) = self.gate.keystore.file_key_for_folder(&folder).unwrap();
         core_store::unpack(&core_store::FolderFiles::new(&folder), &key).unwrap()
+    }
+
+    #[track_caller]
+    pub fn assert_on_disk(&mut self, words: &[&str], present: bool) -> core_store::Unpacked {
+        let files = self.unpacked();
+        assert_eq!(files.unopened, 0);
+        assert!(
+            files.unlisted.is_empty(),
+            "unlisted files: {:?}",
+            files.unlisted
+        );
+        for word in words {
+            assert_eq!(files.holds(word.as_bytes()), present, "on disk: {word:?}");
+        }
+        files
     }
 
     /// The files of rows that the journal's head names, by name.
@@ -355,20 +387,53 @@ pub fn call_on_at<T: Serialize>(
 
 /// [`Lab::keep`] by `device` on another machine's Gate at `ms`, at the vault's own place.
 pub fn keep_on(gate: &mut Gate, device: &Device, kind: Name, text: &str, ms: u64) -> RowKey {
-    let record = record(kind, text, ms);
-    decode(&done(call_on(gate, device, PUT_RECORD, &record, ms)).0)
+    let record = record_input(kind, text, ms);
+    done_as(call_on(gate, device, PUT_RECORD, &record, ms))
 }
 
 /// A record its writer states, which no other of that moment is.
-fn record(kind: Name, text: &str, ms: u64) -> PutRecordInput {
+pub fn record_input(kind: Name, text: &str, ms: u64) -> PutRecordInput {
     PutRecordInput {
         kind,
+        ..stated_record(text, ms.to_le_bytes())
+    }
+}
+
+pub(crate) fn stated_record(text: &str, origin: impl AsRef<[u8]>) -> PutRecordInput {
+    PutRecordInput {
+        kind: core_memory::shapes::KIND_RECORD,
         text: text.into(),
         fields: Default::default(),
         source: Source::UserStated,
         level: level::PRIVATE,
         written_from: Vec::new(),
-        origin: ms.to_le_bytes().to_vec(),
+        origin: origin.as_ref().to_vec(),
         occurred: None,
+    }
+}
+
+pub fn word_query(table: Name, words: &str) -> SearchQuery {
+    SearchQuery {
+        words: Some(words.into()),
+        vector: None,
+        tables: vec![table],
+        limit: 0,
+        inside: Vec::new(),
+    }
+}
+
+pub fn entity_input(
+    kind: Name,
+    origin: impl Into<Vec<u8>>,
+    label: &str,
+    level: u8,
+) -> PutEntityInput {
+    PutEntityInput {
+        kind,
+        origin: origin.into(),
+        label: label.into(),
+        fields: Default::default(),
+        level,
+        written_from: Vec::new(),
     }
 }

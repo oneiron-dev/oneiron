@@ -2,40 +2,18 @@
 //! take: one claim wins and holds the place's slot until it is finished, within the Owner's gap and starts an hour.
 
 use super::laboratory::*;
-use super::lane_stored_read_makes_wake_due::watch_only_wake;
+use super::lane_stored_read_makes_wake_due::Lane;
+use crate::history::mark_key;
+use crate::placement::{claim_for, ended};
 use core_gate::types::CallAnswer;
-use pack_talk::forms::*;
 use pack_talk::placed::*;
-use pack_talk::{keys, kinds, verbs, words};
-use serde_json::json;
+use pack_talk::{kinds, verbs, words};
+use proofs_host::KEPT_ASIDE;
 
 struct Placed {
     lab: Lab,
     lead: LetIn,
     carrier: LetIn,
-}
-
-fn win(name: &str) -> Win {
-    let [order, key, machine, generation, session] =
-        ["order", "key", "machine", "generation", "session"].map(|of| id(&format!("{name} {of}")));
-    Win {
-        order,
-        key,
-        machine,
-        generation,
-        session,
-    }
-}
-
-fn ended(at: u64, turn: Option<Id>, repo: Option<&str>) -> Outcome {
-    Outcome::Ended {
-        started_ms: at,
-        ended_ms: at,
-        empty_tree: true,
-        complete: true,
-        turn,
-        repo: repo.map(Into::into),
-    }
 }
 
 impl Placed {
@@ -51,42 +29,26 @@ impl Placed {
     }
 
     fn place(&mut self, authority: &str) {
-        let world = self.lab.room.place.world.to_hex();
-        let entry = json!({"room": self.lab.room.id, "lead": self.lead.person, "carrier": self.carrier.person,
-            "workload": id("workload"), "authority": id(authority)});
-        self.lab
-            .set(keys::WAKE_PLACEMENT, json!({ (world): entry }));
+        self.lab.place_carrier(self.lead, self.carrier, authority);
     }
 
     fn turn(&mut self) {
-        self.lab.post(None, self.lab.to(&[]), "for the lead");
+        self.lab.say(None, "for the lead");
     }
 
     fn read(&mut self) -> GuardedWake {
-        let args = encode_read_args(&self.lab.wake_args(self.lead.person.0));
-        let (at, key) = (self.lab.room.place, Some(self.carrier.key));
-        let answer = self.lab.call_raw(at, key, verbs::WAKE_READ, args);
-        decode(&done(answer, &verbs::WAKE_READ).0)
+        self.lab
+            .guarded_read(self.carrier, &self.lab.wake_args(self.lead.person.0))
     }
 
     fn take(&mut self, who: LetIn, action: Action) -> CallAnswer {
-        let args = encode_take_args(&self.lab.wake_args(self.lead.person.0), &action);
-        let at = self.lab.room.place;
-        self.lab.call_raw(at, Some(who.key), verbs::WAKE_TAKE, args)
+        self.lab
+            .guarded_take(who, &self.lab.wake_args(self.lead.person.0), &action)
     }
 
     /// The claim a carrier makes of what it read.
     fn claim(&self, read: &GuardedWake, name: &str) -> Claim {
-        let clock = read.line.clock.as_ref().unwrap();
-        Claim {
-            place: self.lab.room.place,
-            prior: read.line.takes,
-            token: clock.due_token.clone().unwrap(),
-            entry: None,
-            control: clock.stop_revision.clone(),
-            revision: read.revision,
-            win: win(name),
-        }
+        claim_for(self.lab.room.place, read, name)
     }
 
     fn claimed(&mut self, claim: Claim) -> CallAnswer {
@@ -196,7 +158,7 @@ fn place_limits_survive_a_new_client() {
     p.turn();
     // Busy, however long: no time takes a slot away.
     p.shut_at(p.lab.vault.now() + 600_000);
-    let turn = p.lab.post(Some(p.lead.key), p.lab.to(&[]), "done").turn;
+    let turn = p.lab.say(Some(p.lead.key), "done").turn;
     let start = p.lab.vault.now();
     let commit = "a".repeat(40);
     for wrong in [
@@ -229,7 +191,7 @@ fn place_limits_survive_a_new_client() {
 
 #[test]
 fn watch_only_due_wake_emits_guarded_due_token_and_allows_claim() {
-    let (lab, lead, carrier) = watch_only_wake();
+    let (lab, lead, carrier, _) = Lane::open().inbox_hit(60, 2);
     let mut p = Placed { lab, lead, carrier };
     p.place("one");
     let read = p.read();
@@ -256,10 +218,7 @@ fn guarded_wake_finish_accepts_lead_turn_completed_by_continuation() {
     let outcome = ended(p.lab.vault.now(), Some(turn), None);
     assert_eq!(word(p.finish("one", outcome.clone())), words::SHAPE_REFUSED);
 
-    let more = TurnPlacing {
-        continues: Some(turn),
-        ..placing(p.lab.room.id, None)
-    };
+    let more = continuing(placing(p.lab.room.id, None), turn);
     assert_eq!(p.lab.post(lead, more, "finished").turn, turn);
     let answer = p.finish("one", outcome.clone());
     let finished: GuardedWake = decode(&done(answer, &verbs::WAKE_TAKE).0);

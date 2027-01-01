@@ -58,18 +58,23 @@ pub(super) fn open_ask(
     Some(ask)
 }
 
-fn push_named_unique(
-    named: &mut Vec<part_b::checkin::NamedRowShown>,
-    key: RowKey,
-    shown: Option<Id>,
-    through: Option<Name>,
-) {
-    if !named.iter().any(|n| n.key == key) {
-        named.push(part_b::checkin::NamedRowShown {
+const TARGET_PROVIDER: Name = Name::new("checkin.target.provider");
+const TARGET_ROUTE: Name = Name::new("checkin.target.route");
+const TARGET_MODEL: Name = Name::new("checkin.target.model");
+
+fn push_named_unique(ask: &mut part_b::checkin::OpenAskSeen, key: RowKey, shown: Option<Id>) {
+    if !ask.named.iter().any(|n| n.key == key) {
+        ask.named.push(part_b::checkin::NamedRowShown {
             key,
             shown,
-            through,
+            through: None,
         });
+    }
+}
+
+fn show_target(ask: &mut part_b::checkin::OpenAskSeen, kind: Name, name: String) {
+    if !name.is_empty() {
+        push_named_unique(ask, RowKey::new(kind, name.into_bytes()), None);
     }
 }
 
@@ -90,10 +95,10 @@ pub(super) fn show_held(
     ask.named.extend(
         origin
             .named_rows()
-            .into_iter()
+            .iter()
             .map(|(key, shown)| NamedRowShown {
-                key,
-                shown,
+                key: key.clone(),
+                shown: *shown,
                 through: None,
             }),
     );
@@ -106,25 +111,15 @@ pub(super) fn show_held(
         }));
     }
     if let Some((key, shown)) = origin.run_bound().and_then(|b| b.subject.as_ref()) {
-        push_named_unique(&mut ask.named, key.clone(), *shown, None);
+        push_named_unique(ask, key.clone(), *shown);
     }
     // Non-secret egress target metadata for policy holds and model.slot / wire_*.serve calls.
     if let Some(target) = crate::call::held::read_policy_hold_target(&read.snapshot, held) {
-        if let Some(provider) = target.provider.filter(|s| !s.is_empty()) {
-            push_named_unique(
-                &mut ask.named,
-                RowKey::new(Name::new("checkin.target.provider"), provider.into_bytes()),
-                None,
-                None,
-            );
+        if let Some(provider) = target.provider {
+            show_target(ask, TARGET_PROVIDER, provider);
         }
-        if let Some(route) = target.route.filter(|s| !s.is_empty()) {
-            push_named_unique(
-                &mut ask.named,
-                RowKey::new(Name::new("checkin.target.route"), route.into_bytes()),
-                None,
-                None,
-            );
+        if let Some(route) = target.route {
+            show_target(ask, TARGET_ROUTE, route);
         }
     }
     let is_model_slot_serve = held
@@ -139,32 +134,10 @@ pub(super) fn show_held(
     if (is_model_slot_serve || is_wire_serve)
         && let Some(target) = decode_slot_target(&held.input)
     {
-        if !target.provider.is_empty() {
-            push_named_unique(
-                &mut ask.named,
-                RowKey::new(
-                    Name::new("checkin.target.provider"),
-                    target.provider.into_bytes(),
-                ),
-                None,
-                None,
-            );
-        }
-        if !target.model.is_empty() {
-            push_named_unique(
-                &mut ask.named,
-                RowKey::new(Name::new("checkin.target.model"), target.model.into_bytes()),
-                None,
-                None,
-            );
-        }
-        if let Some(route_name) = target.route_name.filter(|s| !s.is_empty()) {
-            push_named_unique(
-                &mut ask.named,
-                RowKey::new(Name::new("checkin.target.route"), route_name.into_bytes()),
-                None,
-                None,
-            );
+        show_target(ask, TARGET_PROVIDER, target.provider);
+        show_target(ask, TARGET_MODEL, target.model);
+        if let Some(route) = target.route_name {
+            show_target(ask, TARGET_ROUTE, route);
         }
     }
 }
@@ -176,53 +149,18 @@ fn show_intent(ask: &mut part_b::checkin::OpenAskSeen, intent: &crate::effect::r
         .map(|duplex| duplex.named)
         .or_else(|_| core_pack_api::outside::named::Frame::read(&intent.request));
     if let Ok(frame) = named_frame {
-        if !frame.name.is_empty() {
-            push_named_unique(
-                &mut ask.named,
-                RowKey::new(frame.key, frame.name.into_bytes()),
-                None,
-                None,
-            );
-        }
-        if !frame.quote.model.is_empty() {
-            push_named_unique(
-                &mut ask.named,
-                RowKey::new(
-                    Name::new("checkin.target.model"),
-                    frame.quote.model.into_bytes(),
-                ),
-                None,
-                None,
-            );
-        }
-        if !frame.request.host.is_empty() {
-            push_named_unique(
-                &mut ask.named,
-                RowKey::new(intent.port.clone(), frame.request.host.into_bytes()),
-                None,
-                None,
-            );
-        }
-    } else if let Some(req) = core_pack_api::RequestFrame::read(&intent.request)
-        && !req.host.is_empty()
-    {
-        push_named_unique(
-            &mut ask.named,
-            RowKey::new(intent.port.clone(), req.host.into_bytes()),
-            None,
-            None,
-        );
+        show_target(ask, frame.key, frame.name);
+        show_target(ask, TARGET_MODEL, frame.quote.model);
+        show_target(ask, intent.port.clone(), frame.request.host);
+    } else if let Some(req) = core_pack_api::RequestFrame::read(&intent.request) {
+        show_target(ask, intent.port.clone(), req.host);
     }
     if ask.named.is_empty() {
-        push_named_unique(
-            &mut ask.named,
-            RowKey::new(
-                intent.port.clone(),
-                intent.port.as_str().as_bytes().to_vec(),
-            ),
-            None,
-            None,
+        let key = RowKey::new(
+            intent.port.clone(),
+            intent.port.as_str().as_bytes().to_vec(),
         );
+        push_named_unique(ask, key, None);
     }
 }
 

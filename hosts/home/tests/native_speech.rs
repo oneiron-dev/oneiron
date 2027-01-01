@@ -6,7 +6,7 @@ mod speech;
 use core_gate::CallId;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Place;
-use pack_talk::forms::{End, PostArgs, Posted, ReadTurnArgs, RoomPage, TurnRead, TurnSeen};
+use pack_talk::forms::{End, PostArgs, Posted, ReadTurnArgs, TurnRead, TurnSeen};
 use proofs_host::program::{Home, Seat, read, with};
 use serde_json::{Value, json};
 use speech::{Binding, Evidence, Talk, continue_turn};

@@ -55,16 +55,18 @@ pub enum ClaimRefusal {
     TooManyWaiting,
 }
 
-/// The claims waiting for room in one class, and the callers they belong to in the order their turns come round.
-/// Every step is a lookup in an ordered map: no scan of the queue.
+/// A caller occupies one turn, even when it has several tickets.
+#[derive(Clone, Debug)]
+struct Waiting {
+    turn: u64,
+    tickets: BTreeSet<u64>,
+}
+
 #[derive(Clone, Debug)]
 struct ClassQueue<C> {
-    /// Each caller's waiting tickets; the smallest is the oldest.
-    by_caller: BTreeMap<C, BTreeSet<u64>>,
+    by_caller: BTreeMap<C, Waiting>,
     caller_of: BTreeMap<u64, C>,
-    /// Each caller with a waiting claim, once, by the number of its turn; the smallest turn is the front.
     turns: BTreeMap<u64, C>,
-    turn_of: BTreeMap<C, u64>,
     next_turn: u64,
 }
 
@@ -74,59 +76,44 @@ impl<C> Default for ClassQueue<C> {
             by_caller: BTreeMap::new(),
             caller_of: BTreeMap::new(),
             turns: BTreeMap::new(),
-            turn_of: BTreeMap::new(),
             next_turn: 0,
         }
     }
 }
 
 impl<C: Ord + Clone> ClassQueue<C> {
-    fn join_turns_at_the_back(&mut self, caller: &C) {
-        let turn = self.next_turn;
-        self.next_turn += 1;
-        self.turns.insert(turn, caller.clone());
-        self.turn_of.insert(caller.clone(), turn);
-    }
-
     fn enqueue(&mut self, id: u64, caller: &C) {
-        if !self.turn_of.contains_key(caller) {
-            self.join_turns_at_the_back(caller);
-        }
-        self.by_caller.entry(caller.clone()).or_default().insert(id);
+        let waiting = self.by_caller.entry(caller.clone()).or_insert_with(|| {
+            let turn = self.next_turn;
+            self.next_turn += 1;
+            self.turns.insert(turn, caller.clone());
+            Waiting { turn, tickets: BTreeSet::new() }
+        });
+        waiting.tickets.insert(id);
         self.caller_of.insert(id, caller.clone());
     }
 
-    /// The claim whose turn it is: the oldest of the caller at the front.
     fn head(&self) -> Option<u64> {
         let (_, caller) = self.turns.first_key_value()?;
-        self.by_caller.get(caller)?.first().copied()
+        self.by_caller[caller].tickets.first().copied()
     }
 
-    /// Takes claim `id` out; whether it was waiting. Its caller's turn passes to the next caller when `served` and it
-    /// was at the front, and the caller leaves the turns once it has no claim left.
+    /// Service advances a caller to the back. A withdrawal keeps its place
+    /// unless that was its last ticket.
     fn take(&mut self, id: u64, served: bool) -> bool {
         let Some(caller) = self.caller_of.remove(&id) else { return false };
-        let tickets = self.by_caller.get_mut(&caller).unwrap();
-        tickets.remove(&id);
-        let more = !tickets.is_empty();
-        if !more {
+        let waiting = self.by_caller.get_mut(&caller).expect("a ticket belongs to a waiting caller");
+        waiting.tickets.remove(&id);
+        if waiting.tickets.is_empty() {
+            self.turns.remove(&waiting.turn);
             self.by_caller.remove(&caller);
-        }
-        let at_front = self.turns.first_key_value().is_some_and(|(_, front)| *front == caller);
-        if let Some(turn) = self.turn_of.get(&caller).copied() {
-            if !more {
-                self.turns.remove(&turn);
-                self.turn_of.remove(&caller);
-            } else if served && at_front {
-                self.turns.remove(&turn);
-                self.join_turns_at_the_back(&caller);
-            }
+        } else if served {
+            self.turns.remove(&waiting.turn);
+            waiting.turn = self.next_turn;
+            self.next_turn += 1;
+            self.turns.insert(waiting.turn, caller);
         }
         true
-    }
-
-    fn waiting(&self) -> usize {
-        self.caller_of.len()
     }
 }
 
@@ -161,7 +148,7 @@ impl<C: Ord + Clone> FairClaims<C> {
 
     /// Enters a claim of `caller`'s in `class`; its ticket.
     pub fn enqueue(&mut self, class: WorkClass, caller: &C) -> Result<u64, ClaimRefusal> {
-        if self.class(class).waiting() >= WAITING_CLAIMS_AT_MOST {
+        if self.class(class).caller_of.len() >= WAITING_CLAIMS_AT_MOST {
             return Err(ClaimRefusal::TooManyWaiting);
         }
         let ticket = self.next_ticket;
@@ -268,55 +255,37 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
-    /// Serves every waiting claim of `class` one at a time, as the room rule hands them out; the callers in order.
-    fn serve_all(claims: &mut FairClaims<char>, tickets: &[(u64, char)]) -> Vec<char> {
+    use WorkClass::{Bulk, Live};
+
+    #[test]
+    fn withdrawing_a_claim_frees_its_turn_only_once() {
+        let mut claims = FairClaims::default();
+        let first = claims.enqueue(Bulk, &'a').unwrap();
+        let second = claims.enqueue(Bulk, &'b').unwrap();
+        assert!(claims.withdraw(Bulk, first));
+        assert!(!claims.withdraw(Bulk, first));
+        assert!(claims.is_next(Bulk, second));
+    }
+
+    fn serve_all(callers: &[u8]) -> Vec<usize> {
+        let mut claims = FairClaims::default();
+        let cap = DispatchCaps::default().live_pending_cap;
+        let tickets: Vec<_> = callers.iter().map(|who| claims.enqueue(Live, who).unwrap()).collect();
         let mut order = Vec::new();
-        while order.len() < tickets.len() {
-            let (ticket, caller) = tickets.iter().find(|(t, _)| claims.is_next(WorkClass::Live, *t)).copied().unwrap();
-            assert!(claims.take_room(WorkClass::Live, ticket, 0, 1));
-            order.push(caller);
+        for _ in callers {
+            let index = tickets.iter().position(|&ticket| claims.is_next(Live, ticket)).unwrap();
+            let ticket = tickets[index];
+            assert!(!claims.take_room(Live, ticket, cap, cap));
+            assert!(claims.take_room(Live, ticket, cap - 1, cap));
+            assert!(!claims.withdraw(Live, ticket));
+            order.push(index);
         }
         order
     }
 
     #[test]
     fn fix_9519_a_long_backlog_takes_one_then_every_other_caller_takes_one() {
-        let mut claims = FairClaims::default();
-        let mut tickets = Vec::new();
-        for caller in ['a', 'a', 'a', 'b', 'c', 'b'] {
-            tickets.push((claims.enqueue(WorkClass::Live, &caller).unwrap(), caller));
-        }
-        assert_eq!(serve_all(&mut claims, &tickets), vec!['a', 'b', 'c', 'a', 'b', 'a']);
-    }
-
-    #[test]
-    fn fix_9519_a_withdrawn_claim_leaves_at_once_and_the_next_is_owed_its_room() {
-        let mut claims = FairClaims::default();
-        let first = claims.enqueue(WorkClass::Bulk, &'a').unwrap();
-        let second = claims.enqueue(WorkClass::Bulk, &'b').unwrap();
-        assert!(claims.withdraw(WorkClass::Bulk, first));
-        assert!(!claims.withdraw(WorkClass::Bulk, first));
-        assert!(claims.is_next(WorkClass::Bulk, second));
-    }
-
-    #[test]
-    fn fix_6755_past_the_pending_cap_a_claim_waits_and_is_never_refused() {
-        let mut claims = FairClaims::default();
-        let ticket = claims.enqueue(WorkClass::Live, &'a').unwrap();
-        let caps = DispatchCaps::default();
-        assert!(!claims.take_room(
-            WorkClass::Live,
-            ticket,
-            caps.live_pending_cap,
-            caps.live_pending_cap
-        ));
-        assert!(claims.is_next(WorkClass::Live, ticket));
-        assert!(claims.take_room(
-            WorkClass::Live,
-            ticket,
-            caps.live_pending_cap - 1,
-            caps.live_pending_cap
-        ));
+        assert_eq!(serve_all(b"aaabcb"), [0, 3, 4, 1, 5, 2]);
     }
 
     #[test]
@@ -343,27 +312,20 @@ mod tests {
     }
 
     proptest! {
-        /// Within one caller, claims are served oldest first; between two turns of one caller, every other caller
-        /// that was waiting before the first of them is served once.
         #[test]
-        fn every_caller_is_served_oldest_first_and_in_turn(callers in proptest::collection::vec(0u8..4, 1..40)) {
-            let mut claims = FairClaims::default();
-            let tickets: Vec<(u64, u8)> =
-                callers.iter().map(|c| (claims.enqueue(WorkClass::Live, c).unwrap(), *c)).collect();
-            let mut served: Vec<(u64, u8)> = Vec::new();
-            while served.len() < tickets.len() {
-                let next = *tickets.iter().find(|(t, _)| claims.is_next(WorkClass::Live, *t)).unwrap();
-                prop_assert!(claims.take_room(WorkClass::Live, next.0, 0, 1));
-                served.push(next);
+        fn a_turn_serves_the_oldest_claim_of_each_remaining_caller(
+            callers in proptest::collection::vec(0u8..4, 1..40)
+        ) {
+            let mut seen = BTreeSet::new();
+            let order: Vec<_> = callers.iter().copied().filter(|who| seen.insert(*who)).collect();
+            let mut expected = Vec::new();
+            for round in 0..callers.len() {
+                for who in &order {
+                    let oldest = callers.iter().enumerate().filter(|(_, c)| *c == who).nth(round);
+                    if let Some((index, _)) = oldest { expected.push(index); }
+                }
             }
-            for caller in 0u8..4 {
-                let mine: Vec<u64> = served.iter().filter(|(_, c)| *c == caller).map(|(t, _)| *t).collect();
-                prop_assert!(mine.windows(2).all(|w| w[0] < w[1]));
-            }
-            let distinct = callers.iter().collect::<BTreeSet<_>>().len();
-            // The first round serves every caller once before any second claim.
-            let first_round: BTreeSet<u8> = served.iter().take(distinct).map(|(_, c)| *c).collect();
-            prop_assert_eq!(first_round.len(), distinct);
+            prop_assert_eq!(serve_all(&callers), expected);
         }
     }
 }

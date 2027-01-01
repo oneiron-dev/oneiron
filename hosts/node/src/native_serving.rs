@@ -12,6 +12,7 @@
 
 use crate::native_job::{self, BoundJob};
 use crate::outside::local_scope::{self, LocalScope};
+use crate::vault_ids::whole_id;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_gate::effect::rows::read_intent;
@@ -280,8 +281,7 @@ impl NativeServing {
 
     /// Whether the run `actor` (the act's proved actor, as hex) asked may start now.
     pub(crate) fn admit_run(self: &Arc<Self>, actor: &str) -> Admission {
-        let person = core_base::hex::decode_vec(actor).and_then(|bytes| Id::from_stored(&bytes));
-        person.map_or(Admission::Ordinary, |person| self.admission(person))
+        whole_id(actor).map_or(Admission::Ordinary, |person| self.admission(person))
     }
 
     /// Whether the named send under `sent_under` may start now, read from the intent the Gate kept for it. A send
@@ -506,26 +506,21 @@ impl CompiledBody for Tap {
 /// The Gate's id of a native builder's model ask, from its name: the six parts [`CallId::of`] is made of, as
 /// `native.attempt:<session>:<turn>:<ordinal>:<operation>:<digest>`. `None`: the name is an ordinary call's.
 pub(crate) fn id_of_ask(name: &str) -> Option<CallId> {
-    let id = |hex: &str| {
-        core_base::hex::decode_vec(hex)
-            .and_then(|bytes| Id::from_stored(&bytes))
-            .filter(|id| id.to_hex() == hex)
-    };
-    let parts: Vec<&str> = name.split(':').collect();
-    let ["native.attempt", session, turn, ordinal, operation, digest] = parts[..] else {
-        return None;
-    };
+    let (session, rest) = name.strip_prefix("native.attempt:")?.split_once(':')?;
+    let (turn, rest) = rest.split_once(':')?;
+    let (ordinal, rest) = rest.split_once(':')?;
+    let (operation, digest) = rest.split_once(':')?;
     let number: u32 = ordinal.parse().ok()?;
     if number.to_string() != ordinal || operation.is_empty() {
         return None;
     }
     Some(CallId::of(&[
         b"native.attempt",
-        &id(session)?.to_stored(),
-        &id(turn)?.to_stored(),
+        &whole_id(session)?.to_stored(),
+        &whole_id(turn)?.to_stored(),
         &number.to_le_bytes(),
         operation.as_bytes(),
-        &id(digest)?.to_stored(),
+        &whole_id(digest)?.to_stored(),
     ]))
 }
 
@@ -585,30 +580,52 @@ mod tests {
             ]);
             prop_assert_eq!(id_of_ask(&name), Some(parts));
             prop_assert_ne!(parts, CallId::of(&[name.as_bytes()]));
+            let malformed = name.replacen(&turn.to_hex(), &"0".repeat(66), 1);
+            prop_assert_eq!(id_of_ask(&malformed), None);
+            let upper_id = format!("{}{}", &session.to_hex()[..2], "AB".repeat(32));
+            let uppercase = name.replacen(&session.to_hex(), &upper_id, 1);
+            prop_assert_eq!(id_of_ask(&uppercase), None);
             prop_assert_eq!(id_of_ask(&name[1..]), None);
             prop_assert_eq!(id_of_ask(&format!("{name}:more")), None);
             prop_assert_eq!(id_of_ask(&named(&format!("0{ordinal}"))), None);
         }
     }
 
-    /// A bound that is full lets an answer that was handed over go before any that was not, whatever their ids: an ask
-    /// in flight, and an answer that is made and waits for its first look, stay.
-    #[test]
-    fn a_full_bound_lets_a_handed_answer_go_before_an_ask_in_flight() {
-        let id = |label: &str| Id::of(Purpose::new("test.native.bound"), &[label.as_bytes()]);
-        let nowhere = std::path::PathBuf::new;
+    fn id(label: &str) -> Id {
+        Id::of(Purpose::new("test.native"), &[label.as_bytes()])
+    }
+
+    fn fixture() -> (tempfile::TempDir, Arc<NativeServing>) {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let [mirror, state, scratch] = ["mirror", "state", "scratch"].map(|name| {
+            let at = folder.path().join(name);
+            std::fs::create_dir(&at).unwrap();
+            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700)).unwrap();
+            at
+        });
         let scope = LocalScope {
             machine: id("machine"),
             place: Place::whole_world(id("world")),
             room: id("room"),
             lead: id("lead"),
-            mirror: nowhere(),
-            state: nowhere(),
-            scratch: nowhere(),
+            mirror,
+            state,
+            scratch,
             account: "worker".into(),
             line: id("line"),
             unit: Name::new("second"),
         };
+        let serving = NativeServing::new(scope, |_, _, _, _, _| unreachable!());
+        (folder, serving)
+    }
+
+    /// A bound that is full lets an answer that was handed over go before any that was not, whatever their ids: an ask
+    /// in flight, and an answer that is made and waits for its first look, stay.
+    #[test]
+    fn a_full_bound_lets_a_handed_answer_go_before_an_ask_in_flight() {
+        let (_folder, serving) = fixture();
+        let scope = &serving.scope;
         let person = json!({"kind": "Person", "id": id("builder")});
         let receipt = |ask: CallId| -> Receipt {
             let made = json!({
@@ -618,7 +635,6 @@ mod tests {
             });
             serde_json::from_value(made).expect("a receipt")
         };
-        let serving = NativeServing::new(scope.clone(), |_, _, _, _, _| unreachable!());
         let mut asks: Vec<CallId> = (0..MOST_ASKS)
             .map(|n| CallId(id(&format!("ask {n}"))))
             .collect();
@@ -647,28 +663,8 @@ mod tests {
     #[test]
     fn a_leads_sends_leave_only_while_its_win_stands() {
         use crate::native_job::{LeadWin, arm_lead, disarm_lead};
-        use std::os::unix::fs::PermissionsExt;
-        let id = |label: &str| Id::of(Purpose::new("test.native.lead"), &[label.as_bytes()]);
-        let folder = tempfile::tempdir().unwrap();
-        let [mirror, state, scratch] = ["mirror", "state", "scratch"].map(|name| {
-            let at = folder.path().join(name);
-            std::fs::create_dir(&at).unwrap();
-            std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o700)).unwrap();
-            at
-        });
-        let scope = LocalScope {
-            machine: id("machine"),
-            place: Place::whole_world(id("world")),
-            room: id("room"),
-            lead: id("lead"),
-            mirror,
-            state,
-            scratch,
-            account: "worker".into(),
-            line: id("line"),
-            unit: Name::new("second"),
-        };
-        let serving = NativeServing::new(scope.clone(), |_, _, _, _, _| unreachable!());
+        let (_folder, serving) = fixture();
+        let scope = &serving.scope;
         let (store, _write) = core_store::Store::open_in_memory();
         let shown = |at: u64, word: Option<&str>| {
             *held(&serving.seen) = Some(Seen {
@@ -699,7 +695,7 @@ mod tests {
             until: Moment(600_000),
             active: true,
         };
-        arm_lead(&scope, &win).unwrap();
+        arm_lead(scope, &win).unwrap();
         assert_eq!(says(), "native");
         for word in [None, Some("resumed again")] {
             shown(1_000, word);
@@ -710,10 +706,10 @@ mod tests {
         let kept = std::fs::File::options().write(true).open(&file).unwrap();
         kept.set_modified(SystemTime::now() - WIN_LEASE).unwrap();
         assert_eq!(says(), LEADS_WIN_DOES_NOT_STAND, "its clock died");
-        arm_lead(&scope, &win).unwrap();
+        arm_lead(scope, &win).unwrap();
         assert_eq!(says(), "native");
 
-        disarm_lead(&scope, scope.lead).unwrap();
+        disarm_lead(scope, scope.lead).unwrap();
         assert_eq!(says(), LEADS_WIN_DOES_NOT_STAND);
         shown(600_000, Some("resumed"));
         assert_eq!(says(), "ordinary", "the turn's time is over");

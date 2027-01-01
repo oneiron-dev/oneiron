@@ -257,104 +257,37 @@ impl CompiledBody for ModelBody {
 
 #[cfg(test)]
 mod tests {
-    use super::{read, read_with_last_flag};
-    use crate::forms::{Bound, CallKind, OfferRow, OffersShown, PaidBy};
-    use core_pack_api::rows::scope::Moment;
+    use crate::forms::{Bound, CallKind, OffersAsked, OffersShown, PassedOver, Unable};
+    use crate::{body, keys, test_slot, verbs, words};
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::rows::scope::{Moment, Place};
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode, id};
 
-    // A binding the Gate kept from before `Bound` named the provider of the role's first bound offer is the moment
-    // and the offers, and nothing after them: it reads with no provider, so a walk that runs again on it refuses a
-    // voice that names none. A binding with no known provider is written as those same bytes.
     #[test]
     fn a_binding_kept_from_before_it_named_the_first_bound_offers_provider_reads_with_no_provider()
     {
-        let offers = OffersShown {
-            role: "chat".into(),
-            able: Vec::new(),
-            unable: Vec::new(),
+        let roles = Value::Map([("reader".into(), Value::List(vec![Value::Text("gone".into())]))].into());
+        let settings = [(keys::ROLES, roles), (keys::LOCAL_ONLY, Value::List(vec![]))].into();
+        let cx = call_of_a_person(Place::whole_world(id("voice")), 7, settings);
+        let body = body();
+        let pack = BodyAlone::new(&body, cx, Rows::default(), []);
+        let mut speech = test_slot::chat("reader", "hello");
+        let ask = OffersAsked { bind: speech.bind.clone(), kind: CallKind::Speak };
+        let binding = pack.call(&verbs::BIND, encode(&ask)).unwrap();
+        let shown = OffersShown {
+            role: "reader".into(),
+            able: vec![],
+            unable: vec![PassedOver { offer: "gone".into(), why: Unable::NotInCatalogue }],
         };
-        let old = postcard::to_allocvec(&(Moment(7), &offers)).unwrap();
-        let bound = |first_provider: Option<&str>| Bound {
-            at: Moment(7),
-            offers: offers.clone(),
-            first_provider: first_provider.map(str::to_string),
-        };
-        assert_eq!(
-            read_with_last_flag::<Bound>(&old, "the binding").unwrap(),
-            bound(None)
-        );
-        assert_eq!(
-            postcard::to_allocvec(&bound(None)).unwrap(),
-            old,
-            "no provider known: the bytes of the old shape"
-        );
-        assert_eq!(
-            read_with_last_flag::<Bound>(
-                &postcard::to_allocvec(&bound(Some("a"))).unwrap(),
-                "the binding"
-            )
-            .unwrap(),
-            bound(Some("a"))
-        );
-    }
+        assert_eq!(binding.output, encode(&(Moment(7), &shown)));
+        speech.voice = Some("unqualified".into());
+        let failure = pack.call(&verbs::SPEAK, encode(&speech)).unwrap_err();
+        assert_eq!(failure.word, words::VOICE_NOT_SERVED);
+        assert!(pack.ports.borrow().is_empty());
 
-    // The offer a caller puts is exactly the form with the mark or exactly the form from before it: bytes that go
-    // on after either are refused, and so are bytes that end earlier.
-    #[test]
-    fn a_form_whose_last_flag_is_left_out_reads_in_exactly_its_old_shape_or_its_new_one_and_a_byte_after_either_is_refused()
-     {
-        let offer = |outside_agent| OfferRow {
-            name: "an-offer".into(),
-            model: "family/a".into(),
-            provider: "a".into(),
-            wire_model: "a-model".into(),
-            kinds: vec![CallKind::Generate],
-            paid: PaidBy::Free,
-            outside_agent,
-            question_prefix: String::new(),
-            document_prefix: String::new(),
-            question_fields: Default::default(),
-            document_fields: Default::default(),
-        };
-        let (marked, unmarked) = (
-            postcard::to_allocvec(&offer(true)).unwrap(),
-            postcard::to_allocvec(&offer(false)).unwrap(),
-        );
-        assert_eq!(
-            marked.len(),
-            unmarked.len() + 1,
-            "the flag is left out of the bytes when it is not set"
-        );
-        assert_eq!(
-            read_with_last_flag::<OfferRow>(&marked, "the row").unwrap(),
-            offer(true)
-        );
-        assert_eq!(
-            read_with_last_flag::<OfferRow>(&unmarked, "the row").unwrap(),
-            offer(false)
-        );
-        assert_eq!(
-            read_with_last_flag::<OfferRow>(&[unmarked.as_slice(), &[0]].concat(), "the row")
-                .unwrap(),
-            offer(false)
-        );
-        for after in [
-            [marked.as_slice(), &[0][..]].concat(),
-            [unmarked.as_slice(), &[0, 0][..]].concat(),
-            [unmarked.as_slice(), &[7][..]].concat(),
-        ] {
-            assert!(
-                read_with_last_flag::<OfferRow>(&after, "the row").is_err(),
-                "a byte after the form, or a flag that is no flag: {after:?}"
-            );
-        }
-        assert!(
-            read_with_last_flag::<OfferRow>(&unmarked[..unmarked.len() - 1], "the row").is_err(),
-            "bytes that end before the old shape does"
-        );
-        assert!(
-            read::<OfferRow>(&[marked.as_slice(), &[0][..]].concat(), "the row").is_err()
-                && read::<OfferRow>(&marked, "the row").is_ok(),
-            "every form of the pack is read exactly"
-        );
+        let current = encode(&(Moment(7), &shown, Some("a")));
+        let expected = Bound { at: Moment(7), offers: shown, first_provider: Some("a".into()) };
+        assert_eq!(proofs_host::decode::<Bound>(&current), expected);
+        assert_eq!(encode(&expected), current);
     }
 }

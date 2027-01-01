@@ -1,7 +1,7 @@
 use super::laboratory::*;
+use crate::history::{pings, reply_to};
 use pack_talk::forms::*;
-use pack_talk::placed::WakeInput;
-use pack_talk::{keys, kinds, verbs};
+use pack_talk::{keys, verbs};
 use serde_json::json;
 
 fn expected(post: &Posted, thread: Option<Id>) -> WakeTurn {
@@ -23,18 +23,14 @@ fn wake_take_returns_one_thread_at_a_time_with_turn_thread_and_message_and_leave
     lab.enrol(1, 100);
     lab.say_wakes(None, "resumed");
     let room = lab.room.id;
-    let a = lab.post(Some(author.key), lab.to(&[]), "A").turn;
-    let b = lab.post(Some(author.key), lab.to(&[]), "B").turn;
-    let key = mark_key(room, Some(lead));
+    let a = lab.say(Some(author.key), "A").turn;
+    let b = lab.say(Some(author.key), "B").turn;
     assert!(!lab.take(by, lead).taken);
-    let reply = |root, head| TurnPlacing {
-        thread: Some(root),
-        ..placing(room, Some(head))
-    };
+    let reply = |root, head| reply_to(room, root, head);
     let a1 = lab.post(peer, reply(a, a), "first in A");
     let b1 = lab.post(peer, reply(b, b), "first in B");
-    let trunk = lab.post(peer, lab.to(&[]), "trunk");
-    let stop = lab.post(None, lab.to(&[]), "/stop").turn;
+    let trunk = lab.say(peer, "trunk");
+    let stop = lab.say(None, "/stop").turn;
     let mut parts = turn(reply(b, b1.turn), "Owner in B");
     parts.parts.push(PartArgs {
         text: "newest message".into(),
@@ -72,7 +68,7 @@ fn wake_take_returns_one_thread_at_a_time_with_turn_thread_and_message_and_leave
         let taken: WakeLine = lab.done(by, verbs::WAKE_TAKE, &args);
         assert!(taken.taken);
         assert_eq!(taken.turns, turns);
-        let mark: WakeMark = lab.rows(&kinds::WAKE_MARK)[&key].read().unwrap();
+        let (mark, _) = lab.mark(lead);
         if i == 0 {
             assert_eq!(mark.took, [b2.turn, b1.turn]);
             assert_eq!(mark.read_on.unwrap().turn, b);
@@ -89,14 +85,11 @@ fn wake_take_returns_one_thread_at_a_time_with_turn_thread_and_message_and_leave
 
 #[test]
 fn owner_stop_word_sets_stop_turn_without_pausing_or_waking_and_ignores_peer_stop() {
-    let mut lab = Lab::open();
-    let by = Some(lab.carrier("carrier").key);
-    let lead = lab.lead("lead").person.0;
-    let peer = Some(lab.person("peer").key);
+    let (mut lab, by, lead, peer) = gated_room();
     lab.enrol(1, 100);
     let revision = lab.say_wakes(None, "resumed").to_hex();
     for (who, text) in [(peer, "/stop"), (None, "/stopwatch"), (None, "/stopped")] {
-        let post = lab.post(who, lab.to(&[]), text);
+        let post = lab.say(who, text);
         let read = lab.wake(by, lead);
         assert_eq!(read.stop_turn, None);
         assert_eq!(read.turns, [expected(&post, None)]);
@@ -104,15 +97,9 @@ fn owner_stop_word_sets_stop_turn_without_pausing_or_waking_and_ignores_peer_sto
     }
 
     lab.set(keys::WAKE_DEBOUNCE_MS, json!(3_500));
-    let args = WakeInput::Plain(WakeArgs {
-        filter: Some(WakeFilter {
-            gate: WakeGate::Mentions,
-            admit: vec![],
-        }),
-        ..lab.wake_args(lead)
-    });
-    let gated = |lab: &mut Lab, verb| -> WakeLine { lab.done(by, verb, &args) };
-    let bare = lab.post(None, lab.to(&[]), "/stop").turn;
+    let mentions = filter(WakeGate::Mentions, &[]);
+    let gated = |lab: &mut Lab, verb| lab.gated(by, verb, lead, &mentions);
+    let bare = lab.say(None, "/stop").turn;
     let read = gated(&mut lab, verbs::WAKE_READ);
     assert_eq!(read.line, "nothing due");
     assert!(read.pings.is_empty() && read.turns.is_empty());
@@ -124,11 +111,11 @@ fn owner_stop_word_sets_stop_turn_without_pausing_or_waking_and_ignores_peer_sto
     assert_eq!(consumed.stop_turn, Some(bare));
     assert_eq!(lab.wake(by, lead).stop_turn, None);
 
-    let ping = lab.post(peer, lab.to(&[]), "for the gate");
-    lab.post(None, lab.to(&[]), "  /stop\n");
+    let ping = lab.say(peer, "for the gate");
+    lab.say(None, "  /stop\n");
     let question = lab.post(None, lab.to(&[lead]), "first question");
-    let later = lab.post(peer, lab.to(&[]), "later ping");
-    let newest = lab.post(None, lab.to(&[]), "/stop please").turn;
+    let later = lab.say(peer, "later ping");
+    let newest = lab.say(None, "/stop please").turn;
     let settling = gated(&mut lab, verbs::WAKE_READ);
     assert!(settling.line.contains("settling"));
     assert!(settling.turns.is_empty());
@@ -137,8 +124,7 @@ fn owner_stop_word_sets_stop_turn_without_pausing_or_waking_and_ignores_peer_sto
     assert!(stop.taken && stop.turns.is_empty());
     assert_eq!(stop.line, "taken: owner stop");
     assert_eq!(stop.stop_turn, Some(newest));
-    let key = mark_key(lab.room.id, Some(lead));
-    let mark: WakeMark = lab.rows(&kinds::WAKE_MARK)[&key].read().unwrap();
+    let (mark, _) = lab.mark(lead);
     assert!(mark.took.is_empty());
     assert_eq!(mark.read_on.unwrap().turn, bare);
     assert_eq!(gated(&mut lab, verbs::WAKE_READ).stop_turn, None);
@@ -148,299 +134,121 @@ fn owner_stop_word_sets_stop_turn_without_pausing_or_waking_and_ignores_peer_sto
     assert_eq!(due.turns, [expected(&question, None)]);
     assert!(gated(&mut lab, verbs::WAKE_TAKE).taken);
     let pending = gated(&mut lab, verbs::WAKE_READ);
-    assert_eq!(
-        pending.pings.iter().map(|p| p.turn).collect::<Vec<_>>(),
-        [later.turn]
-    );
+    assert_eq!(pings(&pending), [later.turn]);
     assert_eq!(lab.take(by, lead).turns, [expected(&later, None)]);
 
-    let next = lab.post(None, lab.to(&[]), "next question");
+    let next = lab.say(None, "next question");
     lab.vault.machine.later(4_000);
     let awake = lab.wake(by, lead);
     assert_eq!(awake.turns, [expected(&next, None)]);
     assert_eq!(awake.stop_turn, None);
     assert_eq!(awake.clock.unwrap().stop_revision, revision);
     lab.say_wakes(None, "paused");
-    lab.post(None, lab.to(&[]), "/stop");
+    lab.say(None, "/stop");
     let paused = lab.wake(by, lead);
     assert_eq!(paused.line, "paused");
     assert!(paused.turns.is_empty() && paused.stop_turn.is_none());
 }
 
-fn mark_and_tail(lab: &mut Lab, lead: Id) -> (WakeMark, Vec<Id>) {
-    let key = mark_key(lab.room.id, Some(lead));
-    let row = &lab.rows(&kinds::WAKE_MARK)[&key];
-    let (mark, rest) = postcard::take_from_bytes::<WakeMark>(&row.body).unwrap();
-    let tail = if rest.is_empty() {
-        Vec::new()
-    } else {
-        postcard::from_bytes::<Vec<Id>>(rest).unwrap()
-    };
-    (mark, tail)
-}
-
-fn gated_wake(lab: &mut Lab, who: Who, verb: Name, lead: Id, filter: &WakeFilter) -> WakeLine {
-    let args = WakeArgs {
-        filter: Some(filter.clone()),
-        ..lab.wake_args(lead)
-    };
-    lab.done(who, verb, &WakeInput::Plain(args))
+fn gated_room() -> (Lab, Who, Id, Who) {
+    let mut lab = Lab::open();
+    let by = Some(lab.carrier("carrier").key);
+    let lead = lab.lead("lead").person.0;
+    let peer = Some(lab.person("peer").key);
+    (lab, by, lead, peer)
 }
 
 #[test]
-fn wake_hold_declined_side_thread_ping_and_evicted_pings_do_not_pin_cursor() {
-    // (a) Under `WakeGate::Mentions` and `WakeGate::MentionsAndOwner`, declined peer pings in
-    // side thread B are covered by later eligible turns on trunk or thread A, advancing
-    // `mark.read_on` and draining `taken_since_cursor`, while admitted side-thread turns stay
-    // pending and later pings remain visible.
-    {
-        let mut lab = Lab::open();
-        let by = Some(lab.carrier("carrier").key);
-        let lead = lab.lead("lead").person.0;
-        let peer = Some(lab.person("peer").key);
-        let room = lab.room.id;
-        let reply = |root, head, addressed: &[Id]| TurnPlacing {
-            thread: Some(root),
-            addressed: addressed.iter().copied().map(Addressed::Person).collect(),
-            ..placing(room, Some(head))
-        };
+fn a_declined_ping_yields_to_later_turns_but_an_admitted_ping_holds_the_cursor() {
+    let (mut lab, by, lead, peer) = gated_room();
+    let room = lab.room.id;
+    let side = lab.say(peer, "side thread B").turn;
+    let other = lab.say(peer, "thread A").turn;
+    assert!(lab.take(by, lead).taken);
 
-        // Peer authors both thread trunks so unaddressed peer replies in B are gated into pings.
-        let root_b = lab.post(peer, lab.to(&[]), "side thread B").turn;
-        let root_a = lab.post(peer, lab.to(&[]), "thread A").turn;
-        assert!(lab.take(by, lead).taken);
+    let pending = |lab: &mut Lab, gate: &WakeFilter, ids: &[Id]| {
+        let line = lab.gated(by, verbs::WAKE_READ, lead, gate);
+        assert_eq!(line.line, "nothing due");
+        assert_eq!(pings(&line), ids);
+    };
+    let take = |lab: &mut Lab, gate: &WakeFilter, post: &Posted, thread, cursor, tail: &[Id]| {
+        let line = lab.gated(by, verbs::WAKE_TAKE, lead, gate);
+        assert!(line.taken);
+        assert_eq!(line.turns, [expected(post, thread)]);
+        lab.assert_cursor(lead, Some(cursor), tail);
+    };
+    let ping = |lab: &mut Lab, head| lab.post(peer, reply_to(room, side, head), "ping");
+    let mentions = filter(WakeGate::Mentions, &[]);
+    let first = ping(&mut lab, side);
+    pending(&mut lab, &mentions, &[first.turn]);
+    let trunk = lab.post(peer, lab.to(&[lead]), "hey lead on trunk");
+    take(&mut lab, &mentions, &trunk, None, trunk.turn, &[]);
+    pending(&mut lab, &mentions, &[]);
 
-        let mentions = WakeFilter {
-            gate: WakeGate::Mentions,
-            admit: vec![],
-        };
-        let ping_b1 = lab
-            .post(peer, reply(root_b, root_b, &[]), "declined ping in B")
-            .turn;
-        let read_ping = gated_wake(&mut lab, by, verbs::WAKE_READ, lead, &mentions);
-        assert_eq!(read_ping.line, "nothing due");
-        assert_eq!(
-            read_ping.pings.iter().map(|p| p.turn).collect::<Vec<_>>(),
-            vec![ping_b1]
-        );
+    let second = ping(&mut lab, first.turn);
+    let mut reply = reply_to(room, other, other);
+    reply.addressed.push(Addressed::Person(lead));
+    let addressed = lab.post(peer, reply, "hey lead in A");
+    take(
+        &mut lab,
+        &mentions,
+        &addressed,
+        Some(other),
+        addressed.turn,
+        &[],
+    );
 
-        // Eligible trunk turn covers the earlier side-thread ping and drains the cursor.
-        let trunk_el = lab.post(peer, lab.to(&[lead]), "hey lead on trunk");
-        let taken_trunk = gated_wake(&mut lab, by, verbs::WAKE_TAKE, lead, &mentions);
-        assert!(taken_trunk.taken);
-        assert_eq!(taken_trunk.turns, vec![expected(&trunk_el, None)]);
-        let (mark, tail) = mark_and_tail(&mut lab, lead);
-        assert_eq!(mark.read_on.unwrap().turn, trunk_el.turn);
-        assert!(tail.is_empty());
-        let after_trunk = gated_wake(&mut lab, by, verbs::WAKE_READ, lead, &mentions);
-        assert_eq!(after_trunk.line, "nothing due");
-        assert!(after_trunk.pings.is_empty());
+    let owners = filter(WakeGate::MentionsAndOwner, &[]);
+    let third = ping(&mut lab, second.turn);
+    let owner = lab.say(None, "owner word on trunk");
+    let later = ping(&mut lab, third.turn);
+    take(&mut lab, &owners, &owner, None, owner.turn, &[]);
+    pending(&mut lab, &owners, &[later.turn]);
 
-        // Declined ping in B followed by an eligible turn in thread A likewise advances and drains.
-        let ping_b2 = lab
-            .post(
-                peer,
-                reply(root_b, ping_b1, &[]),
-                "second declined ping in B",
-            )
-            .turn;
-        let a_el = lab.post(peer, reply(root_a, root_a, &[lead]), "hey lead in A");
-        let taken_a = gated_wake(&mut lab, by, verbs::WAKE_TAKE, lead, &mentions);
-        assert!(taken_a.taken);
-        assert_eq!(taken_a.turns, vec![expected(&a_el, Some(root_a))]);
-        let (mark, tail) = mark_and_tail(&mut lab, lead);
-        assert_eq!(mark.read_on.unwrap().turn, a_el.turn);
-        assert!(tail.is_empty());
+    // Owner priority puts the newer turn in the tail until the admitted ping is taken.
+    let next = lab.say(None, "more owner words");
+    let admitted = filter(WakeGate::MentionsAndOwner, &[later.turn]);
+    take(&mut lab, &admitted, &next, None, owner.turn, &[next.turn]);
+    take(&mut lab, &admitted, &later, Some(side), next.turn, &[]);
+}
 
-        // Under `WakeGate::MentionsAndOwner`: earlier side-thread ping is covered, cursor advances
-        // to the Owner turn, tail stays empty, and a ping strictly AFTER the Owner turn stays visible.
-        let mentions_and_owner = WakeFilter {
-            gate: WakeGate::MentionsAndOwner,
-            admit: vec![],
-        };
-        let ping_b3 = lab
-            .post(
-                peer,
-                reply(root_b, ping_b2, &[]),
-                "declined ping before owner",
-            )
-            .turn;
-        let owner_trunk = lab.post(None, lab.to(&[]), "owner word on trunk");
-        let later_ping = lab.post(
-            peer,
-            reply(root_b, ping_b3, &[]),
-            "ping strictly after owner turn",
-        );
-        let taken_owner = gated_wake(&mut lab, by, verbs::WAKE_TAKE, lead, &mentions_and_owner);
-        assert!(taken_owner.taken);
-        assert_eq!(taken_owner.turns, vec![expected(&owner_trunk, None)]);
-        let (mark, tail) = mark_and_tail(&mut lab, lead);
-        assert_eq!(mark.read_on.unwrap().turn, owner_trunk.turn);
-        assert!(tail.is_empty());
-        let after_owner = gated_wake(&mut lab, by, verbs::WAKE_READ, lead, &mentions_and_owner);
-        assert_eq!(after_owner.line, "nothing due");
-        assert_eq!(
-            after_owner.pings.iter().map(|p| p.turn).collect::<Vec<_>>(),
-            vec![later_ping.turn]
-        );
-
-        // An admitted side-thread turn enters `eligible` (not `pings`), so an Owner trunk batch
-        // takes first while keeping the admitted side-thread turn pending for the very next wake.
-        let owner_trunk2 = lab.post(None, lab.to(&[]), "second owner word on trunk");
-        let admitted = WakeFilter {
-            gate: WakeGate::MentionsAndOwner,
-            admit: vec![later_ping.turn],
-        };
-        let first_take = gated_wake(&mut lab, by, verbs::WAKE_TAKE, lead, &admitted);
-        assert!(first_take.taken);
-        assert_eq!(first_take.turns, vec![expected(&owner_trunk2, None)]);
-        let (pinned, pinned_tail) = mark_and_tail(&mut lab, lead);
-        assert_eq!(pinned.read_on.unwrap().turn, owner_trunk.turn);
-        assert_eq!(pinned_tail, vec![owner_trunk2.turn]);
-
-        let second_take = gated_wake(&mut lab, by, verbs::WAKE_TAKE, lead, &admitted);
-        assert!(second_take.taken);
-        assert_eq!(second_take.turns, vec![expected(&later_ping, Some(root_b))]);
-        let (drained, drained_tail) = mark_and_tail(&mut lab, lead);
-        assert_eq!(drained.read_on.unwrap().turn, owner_trunk2.turn);
-        assert!(drained_tail.is_empty());
+#[test]
+fn even_with_stops_only_evicted_pings_leave_the_pending_window() {
+    let (mut lab, by, lead, peer) = gated_room();
+    let mentions = filter(WakeGate::Mentions, &[]);
+    let mut sent = Vec::new();
+    let mut second_stop = None;
+    assert_eq!(WAKE_PINGS_MAX, 16);
+    for (start, end) in [(6, 22), (12, 28), (28, 44), (33, 49), (45, 61)] {
+        let mut stop = (end == 28).then(|| lab.say(None, "/stop").turn);
+        for i in sent.len()..end {
+            sent.push(lab.say(peer, &format!("declined ping {i}")).turn);
+        }
+        if end == 44 {
+            second_stop = Some(lab.say(None, "/stop again").turn);
+            stop = second_stop;
+        }
+        let taken = lab.gated(by, verbs::WAKE_TAKE, lead, &mentions);
+        assert_eq!(taken.taken, stop.is_some());
+        assert_eq!(taken.stop_turn, stop);
+        assert!(taken.turns.is_empty());
+        assert_eq!(pings(&taken), sent[start..end]);
+        // This stop remains ahead of the cursor through one empty poll.
+        let tail = if end == 49 { second_stop } else { stop };
+        lab.assert_cursor(lead, Some(sent[start - 1]), tail.as_slice());
+        let read = lab.gated(by, verbs::WAKE_READ, lead, &mentions);
+        assert_eq!(read.line, "nothing due");
+        assert_eq!(pings(&read), sent[start..end]);
+        if stop.is_none() {
+            assert_eq!(taken.line, "nothing due");
+        }
     }
-
-    // (b) When > WAKE_PINGS_MAX (22+) declined pings accumulate, empty WAKE_TAKE polls and `/stop`
-    // takes advance `mark.read_on` past evicted oldest pings while keeping all 16 newest visible
-    // pings intact and keeping `taken_since_cursor` strictly bounded.
-    {
-        let mut lab = Lab::open();
-        let by = Some(lab.carrier("carrier").key);
-        let lead = lab.lead("lead").person.0;
-        let peer = Some(lab.person("peer").key);
-        let mentions = WakeFilter {
-            gate: WakeGate::Mentions,
-            admit: vec![],
-        };
-
-        let mut pings = Vec::new();
-        for i in 0..22 {
-            pings.push(
-                lab.post(peer, lab.to(&[]), &format!("declined ping {i}"))
-                    .turn,
-            );
-        }
-
-        // Empty WAKE_TAKE poll advances `read_on` to the newest evicted ping (`pings[5]`),
-        // preserving all 16 newest visible pings (`pings[6..22]`) and an empty tail.
-        let empty = gated_wake(&mut lab, by, verbs::WAKE_TAKE, lead, &mentions);
-        assert!(!empty.taken);
-        assert_eq!(empty.line, "nothing due");
-        assert_eq!(empty.pings.len(), WAKE_PINGS_MAX);
-        assert_eq!(
-            empty.pings.iter().map(|p| p.turn).collect::<Vec<_>>(),
-            pings[6..22].to_vec()
-        );
-        let (mark, tail) = mark_and_tail(&mut lab, lead);
-        assert_eq!(mark.read_on.unwrap().turn, pings[5]);
-        assert!(tail.is_empty());
-        let read_after = gated_wake(&mut lab, by, verbs::WAKE_READ, lead, &mentions);
-        assert_eq!(
-            read_after.pings.iter().map(|p| p.turn).collect::<Vec<_>>(),
-            pings[6..22].to_vec()
-        );
-
-        // Interleave `/stop` takes with further declined pings past `WAKE_PINGS_MAX`:
-        // `read_on` keeps advancing past evicted pings, older consumed stops are pruned,
-        // and `taken_since_cursor` remains strictly bounded.
-        let stop1 = lab.post(None, lab.to(&[]), "/stop").turn;
-        for i in 22..28 {
-            pings.push(
-                lab.post(peer, lab.to(&[]), &format!("declined ping {i}"))
-                    .turn,
-            );
-        }
-        let take_stop1 = gated_wake(&mut lab, by, verbs::WAKE_TAKE, lead, &mentions);
-        assert!(take_stop1.taken);
-        assert_eq!(take_stop1.stop_turn, Some(stop1));
-        assert!(take_stop1.turns.is_empty());
-        assert_eq!(
-            take_stop1.pings.iter().map(|p| p.turn).collect::<Vec<_>>(),
-            pings[12..28].to_vec()
-        );
-        let (mark, tail) = mark_and_tail(&mut lab, lead);
-        assert_eq!(mark.read_on.unwrap().turn, pings[11]);
-        assert_eq!(tail, vec![stop1]);
-
-        for i in 28..44 {
-            pings.push(
-                lab.post(peer, lab.to(&[]), &format!("declined ping {i}"))
-                    .turn,
-            );
-        }
-        let stop2 = lab.post(None, lab.to(&[]), "/stop again").turn;
-        let take_stop2 = gated_wake(&mut lab, by, verbs::WAKE_TAKE, lead, &mentions);
-        assert!(take_stop2.taken);
-        assert_eq!(take_stop2.stop_turn, Some(stop2));
-        assert!(take_stop2.turns.is_empty());
-        assert_eq!(
-            take_stop2.pings.iter().map(|p| p.turn).collect::<Vec<_>>(),
-            pings[28..44].to_vec()
-        );
-        let (mark, tail) = mark_and_tail(&mut lab, lead);
-        assert_eq!(mark.read_on.unwrap().turn, pings[27]);
-        assert_eq!(tail, vec![stop2]);
-
-        // Empty polls preserve `stop2` while it is ahead of `read_on`, then prune it once
-        // further evicted pings push `read_on` past `stop2`, keeping all 16 visible pings intact.
-        for i in 44..49 {
-            pings.push(
-                lab.post(peer, lab.to(&[]), &format!("declined ping {i}"))
-                    .turn,
-            );
-        }
-        let poll1 = gated_wake(&mut lab, by, verbs::WAKE_TAKE, lead, &mentions);
-        assert!(!poll1.taken);
-        assert_eq!(poll1.stop_turn, None);
-        let (mark, tail) = mark_and_tail(&mut lab, lead);
-        assert_eq!(mark.read_on.unwrap().turn, pings[32]);
-        assert_eq!(tail, vec![stop2]);
-
-        for i in 49..61 {
-            pings.push(
-                lab.post(peer, lab.to(&[]), &format!("declined ping {i}"))
-                    .turn,
-            );
-        }
-        let poll2 = gated_wake(&mut lab, by, verbs::WAKE_TAKE, lead, &mentions);
-        assert!(!poll2.taken);
-        assert_eq!(poll2.stop_turn, None);
-        assert_eq!(
-            poll2.pings.iter().map(|p| p.turn).collect::<Vec<_>>(),
-            pings[45..61].to_vec()
-        );
-        let (mark, tail) = mark_and_tail(&mut lab, lead);
-        assert_eq!(mark.read_on.unwrap().turn, pings[44]);
-        assert!(tail.is_empty());
-
-        // The oldest still-visible ping (`pings[45]`) remains intact and can still be admitted.
-        let admit_visible = WakeFilter {
-            gate: WakeGate::Mentions,
-            admit: vec![pings[45]],
-        };
-        let wake_admitted = gated_wake(&mut lab, by, verbs::WAKE_TAKE, lead, &admit_visible);
-        assert!(wake_admitted.taken);
-        assert_eq!(
-            wake_admitted
-                .turns
-                .iter()
-                .map(|t| t.turn)
-                .collect::<Vec<_>>(),
-            vec![pings[45]]
-        );
-        let (mark, tail) = mark_and_tail(&mut lab, lead);
-        assert_eq!(mark.read_on.unwrap().turn, pings[45]);
-        assert!(tail.is_empty());
-        let remaining = gated_wake(&mut lab, by, verbs::WAKE_READ, lead, &mentions);
-        assert_eq!(
-            remaining.pings.iter().map(|p| p.turn).collect::<Vec<_>>(),
-            pings[46..61].to_vec()
-        );
-    }
+    let admit = filter(WakeGate::Mentions, &[sent[45]]);
+    let taken = lab.gated(by, verbs::WAKE_TAKE, lead, &admit);
+    assert!(taken.taken);
+    assert_eq!(taken.turns.len(), 1);
+    assert_eq!(taken.turns[0].turn, sent[45]);
+    lab.assert_cursor(lead, Some(sent[45]), &[]);
+    let remaining = lab.gated(by, verbs::WAKE_READ, lead, &mentions);
+    assert_eq!(pings(&remaining), sent[46..]);
 }

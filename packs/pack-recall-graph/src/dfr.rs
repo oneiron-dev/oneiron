@@ -2,10 +2,8 @@ use crate::terms::{morph_root, stem_en_deep, tokenize_raw_and_lemmas, within_edi
 use crate::{LemmaSpanIndex, SubwordMorphIndex};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Divergence-From-Randomness (`I(n)B2`) + Super-Linear `IDF^1.85` Rare-Head Anchor &
-/// Ordered/Unordered Lemma Bigram BM25+
-/// Solves the generic-query-frame trap (`"How should I choose a creator monitor?"` -> `"monitor"`
-/// dominates `"choose"` + `"creator"` via `IDF^1.85` + top-1/top-2 rarest-concept anchor check!).
+/// Divergence-from-randomness ranking with lemma bigrams. The two rarest query concepts carry extra
+/// weight so common question phrasing has less influence.
 pub struct DfrRareAnchorIndex {
     pub n_docs: usize,
     pub n_active: usize,
@@ -29,10 +27,8 @@ impl DfrRareAnchorIndex {
             doc_len.push((seq.len().max(1)) as f64);
             let mut bi_tf: BTreeMap<String, u32> = BTreeMap::new();
             for win in seq.windows(2) {
-                // Ordered adjacent bigram
                 let ord_key = format!("{}>{}", win[0].0, win[1].0);
                 *bi_tf.entry(ord_key).or_insert(0) += 1;
-                // Unordered pair (canonical order)
                 let uo_key = if win[0].0 <= win[1].0 {
                     format!("{}~{}", win[0].0, win[1].0)
                 } else {
@@ -88,9 +84,8 @@ impl DfrRareAnchorIndex {
         }
     }
 
-    /// Runs DFR `I(n)B2` + `IDF^1.85` Rare-Head Anchor + Bigram phrase scoring.
-    /// Also returns per-doc rare-anchor diagnostics `(rare1_hit, rare2_hit, rare_idf_cov, bigram_idf)`
-    /// for every scored document
+    /// Returns ranked hits and per-document signals in the order (rarest hit, second-rarest hit,
+    /// IDF coverage, bigram IDF).
     pub fn search_with_signals(
         &self,
         query: &str,
@@ -103,7 +98,6 @@ impl DfrRareAnchorIndex {
             return (Vec::new(), BTreeMap::new());
         }
 
-        // Deduplicate query concepts and rank strictly by IDF descending to identify Rare Head Nouns
         let mut uniq_q: Vec<(f64, String, String)> = Vec::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
         for (raw, l) in &q_pairs {
@@ -129,7 +123,6 @@ impl DfrRareAnchorIndex {
             let idf_sq = eff_idf.powf(1.85);
             total_idf_sq += idf_sq;
 
-            // Collect all active docs matching this concept (exact lemma > deep stem > morph root)
             let mut doc_match: BTreeMap<usize, (f64, u32)> = BTreeMap::new();
             if let Some(plist) = lemma_idx.lemma_postings.get(lem) {
                 for &(doc_id, tf) in plist {
@@ -162,7 +155,7 @@ impl DfrRareAnchorIndex {
                     }
                 }
             }
-            // Edit-1 fallback if zero exact/stem matches (typo rescue on rare anchor!)
+            // Allow a typo only if the stronger spelling matches found nothing.
             if doc_match.is_empty() && lem.chars().count() >= 5 {
                 for (cand_l, plist) in &lemma_idx.lemma_postings {
                     if within_edit_distance_1(lem, cand_l) {
@@ -176,7 +169,6 @@ impl DfrRareAnchorIndex {
             }
 
             let df = (doc_match.len().max(1)) as f64;
-            // DFR I(n)B2 information content: log2((N + 1) / (df + 0.5))
             let dfr_info = ((nf + 1.0) / (df + 0.5)).log2().max(0.1);
             for (doc_id, (qual, tf)) in doc_match {
                 let tfn =
@@ -202,8 +194,7 @@ impl DfrRareAnchorIndex {
             }
         }
 
-        // Adjacent lemma bigrams (ordered + unordered), weighted by constituent IDF geometric mean
-        // so two common frame words ("choose creator") NEVER outscore a rare head noun ("monitor")
+        // The geometric mean discounts bigrams containing a common word.
         let mut max_bi_idf = 0.0_f64;
         for win in q_pairs.windows(2) {
             let a = &win[0].1;
@@ -251,7 +242,6 @@ impl DfrRareAnchorIndex {
             let r2 = rare2_hit.get(&doc_id).copied().unwrap_or(0.0);
             let cov = (matched_idf_sq.get(&doc_id).copied().unwrap_or(0.0) * inv_tot).min(1.0);
             let bi = (bigram_acc.get(&doc_id).copied().unwrap_or(0.0) * inv_bi).min(1.5);
-            // Rare-head multiplicative boost: hitting the #1 rarest concept lifts cleanly above frame-word decoys
             let boosted = base_sc * (0.62 + 0.34 * cov + 0.36 * r1 + 0.14 * r2);
             signals.insert(doc_id, [r1, r2, cov, bi]);
             out.push((doc_id, boosted as f32));

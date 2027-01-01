@@ -1,14 +1,12 @@
 //! `grant.pact_resign`: a standing pact is widened only by terms of a later epoch that both Owners signed as they are.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_decls::grant::GuestPower::{Propose, Read};
 use core_grant::act_kinds;
 use core_grant::fold::PactEnd;
 use core_grant::pact::PactSignedTerms;
 use core_grant::words::*;
-use laboratory::*;
 
 const RESIGN: Name = Name::new("grant.pact_resign");
 

@@ -1,8 +1,5 @@
-//! The reads a pack's body asks of the core while it runs, beside the values handed with its act
-//! (`core_pack_api::CoreCalls::setting_at`, `setting_of_person`, `setting_origin`; needs TAG-N4, SHARE-PERSON-KEY,
-//! AV-3, C-4 and OPS-MARK-READ of the fan-out). Each is the ONE read ([`value_in_force`]) at another reader, behind
-//! the check of what the asking act may read: a key of its own pack, inside what the Gate judged for the act. The
-//! Gate hands values (the pack, the judged place, the proved actor, a chain of parents); Setting decides.
+//! A pack may read only its own keys, within the place and for the people
+//! established by the Gate. Use the same resolution as the act's initial values.
 
 use crate::key::KeyTable;
 use crate::read::{InForce, ReadAt, Source, places_that_decide, read_mark, value_in_force};
@@ -11,25 +8,19 @@ use crate::slot::SettingPart;
 use crate::words;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_decls::setting::{KeyDecl, PlaceKind, SetBy};
+use core_decls::setting::{KeyDecl, PlaceKind, SetBy, WriteMode};
 use core_rows::scope::Place;
 use core_rows::store::View;
 use core_scope::ancestry::inside_along;
 
-/// A key the pack `owner` declared, or the refusal of every read here: a body reads no key of another pack.
 fn own_key<'a>(keys: &'a KeyTable, owner: &Name, key: &Name) -> Result<&'a KeyDecl, Refusal> {
-    match keys.owner_of(key) == Some(owner) {
-        true => keys.require(key),
-        false => Err(Refusal::new(words::UNKNOWN_KEY, format!("the pack {owner} declares no setting key {key}"))),
+    if keys.owner_of(key) != Some(owner) {
+        return Err(Refusal::new(words::UNKNOWN_KEY, format!("the pack {owner} declares no setting key {key}")));
     }
+    keys.require(key)
 }
 
-/// The value in force of `key`, a key of the pack `owner`, at `place` for the reader `at`, asked by an act the Gate
-/// judged at `judged`. `at.chain` is the chain of parents of `place` (distance 0: the place itself); the person and
-/// the machine are the act's own, as for the values handed with the act.
-/// Refused: a key of another pack (`setting.unknown_key`), and a place that is not inside `judged` along that chain
-/// (`setting.outside_the_judged_place`): another world, a project that does not descend from the judged one, a wider
-/// facet or relationship, or a chain that is not the place's own.
+/// Read at a place inside the judged place. The chain must start at the requested project.
 pub fn value_at_place(view: &dyn View, keys: &KeyTable, owner: &Name, key: &Name, judged: &Place, place: &Place, at: &ReadAt) -> Result<InForce, Refusal> {
     own_key(keys, owner, key)?;
     let own_chain = at.chain.ancestors.iter().any(|(distance, p)| *distance == 0 && p.project == place.project);
@@ -48,11 +39,8 @@ pub enum PersonReader {
     ByHand { actor: Id, for_whom: Id },
 }
 
-/// The value in force of `key`, a key of the pack `owner` kept at a person's place, for `person`, at the act's own
-/// place and machine (`at`, whose person is replaced by `person`).
-/// Refused: a key of another pack (`setting.unknown_key`); a key that admits no person's place
-/// (`setting.place_not_admitted`); and for an act by hand the value of anyone but its actor and the one it is made
-/// for (`setting.another_persons_value`): the pack's own act reads every person's value of the pack's own keys.
+/// The pack's own job may read any person's value. An act by hand can ask
+/// only for its actor or the person for whom it acts.
 pub fn value_of_person(view: &dyn View, keys: &KeyTable, owner: &Name, key: &Name, person: Id, reader: PersonReader, at: &ReadAt) -> Result<InForce, Refusal> {
     let decl = own_key(keys, owner, key)?;
     if !decl.admits(PlaceKind::Person) {
@@ -76,59 +64,59 @@ pub struct Origin {
     pub acts: Vec<Id>,
 }
 
-/// The value in force of `key`, a key of the pack `owner`, for the reader `at`, with its [`Origin`]. `part`: the
-/// folded acts of Setting the Gate holds; `rooted`: the Gate's word that the vault has its root. The mark is the one
-/// the Gate judges a change by: in a rooted vault the Owner's signed moves, else the declared mark; with no root the
-/// stored mark, and no act is named. The Gate names each act's moment and signer from the vault's log of acts.
-/// Refused: a key of another pack (`setting.unknown_key`).
+/// Name the signed heads that decided the value. Without a root the mark
+/// comes from the stored row and no signed acts are attributed.
 pub fn value_with_origin(view: &dyn View, part: &SettingPart, keys: &KeyTable, owner: &Name, key: &Name, at: &ReadAt, rooted: bool) -> Result<Origin, Refusal> {
     let decl = own_key(keys, owner, key)?;
-    let in_force = value_in_force(view, keys, key, at)?;
-    let acts = match in_force.source {
-        Source::Row(place) if rooted => part.heads(&SlotId { key: key.clone(), place }),
-        Source::Pin(place) if rooted => part.pin_heads(&SlotId { key: key.clone(), place }),
-        Source::Unreadable(Some(place)) if rooted => {
-            let slot = SlotId { key: key.clone(), place };
-            if read_pin_slot(view, decl, &place).0 == SlotRead::Unreadable {
-                part.pin_heads(&slot)
-            } else {
-                part.heads(&slot)
-            }
-        }
-        _ => Vec::new(),
-    };
-    let mark = if rooted { part.mark(key).unwrap_or(decl.set_by) } else { read_mark(view, decl) };
-    Ok(Origin { in_force, mark, acts })
+    let (origin, _) = origin(view, rooted.then_some(part), keys, decl, at)?;
+    Ok(origin)
 }
 
-/// [`value_with_origin`], with every place whose own value decided it, the narrowest first, and the heads of the signed
-/// acts at each (none where the vault has no root or the key is one machine's own). What `at` does not reach is not
-/// named: the chain is the one the Gate judged for the act.
+/// Include all deciding places, narrowest first, within the chain judged for this act.
 pub fn value_with_contributors(view: &dyn View, part: &SettingPart, keys: &KeyTable, owner: &Name, key: &Name, at: &ReadAt, rooted: bool) -> Result<(Origin, Vec<(SettingPlace, Vec<Id>)>), Refusal> {
     let decl = own_key(keys, owner, key)?;
-    let origin = value_with_origin(view, part, keys, owner, key, at, rooted)?;
-    let pin_decided = matches!(origin.in_force.source, Source::Pin(_))
-        || matches!(
-            origin.in_force.source,
-            Source::Unreadable(Some(p)) if read_pin_slot(view, decl, &p).0 == SlotRead::Unreadable
-        );
-    let acts = |place: SettingPlace| {
-        if !rooted {
-            return Vec::new();
-        }
-        let slot = SlotId {
-            key: key.clone(),
-            place,
-        };
-        if pin_decided {
-            part.pin_heads(&slot)
-        } else {
-            part.heads(&slot)
-        }
-    };
+    let part = rooted.then_some(part);
+    let (origin, mode) = origin(view, part, keys, decl, at)?;
     let by = places_that_decide(view, decl, at, &origin.in_force)
         .into_iter()
-        .map(|place| (place, acts(place)))
+        .map(|place| (place, heads(part, key, place, mode)))
         .collect();
     Ok((origin, by))
+}
+
+fn origin(
+    view: &dyn View,
+    part: Option<&SettingPart>,
+    keys: &KeyTable,
+    decl: &KeyDecl,
+    at: &ReadAt,
+) -> Result<(Origin, WriteMode), Refusal> {
+    let key = &decl.name;
+    let in_force = value_in_force(view, keys, key, at)?;
+    let mark = match part {
+        Some(part) => part.mark(key).unwrap_or(decl.set_by),
+        None => read_mark(view, decl),
+    };
+    // An unreadable Pin can still be the row whose heads imposed the strictest value.
+    let (place, mode) = match in_force.source {
+        Source::Pin(place) => (Some(place), WriteMode::Pin),
+        Source::Unreadable(Some(place))
+            if part.is_some() && read_pin_slot(view, decl, &place).0 == SlotRead::Unreadable =>
+        {
+            (Some(place), WriteMode::Pin)
+        }
+        Source::Row(place) | Source::Unreadable(Some(place)) => (Some(place), WriteMode::Value),
+        _ => (None, WriteMode::Value),
+    };
+    let acts = place.map_or_else(Vec::new, |place| heads(part, key, place, mode));
+    Ok((Origin { in_force, mark, acts }, mode))
+}
+
+fn heads(part: Option<&SettingPart>, key: &Name, place: SettingPlace, mode: WriteMode) -> Vec<Id> {
+    let Some(part) = part else { return Vec::new() };
+    let slot = SlotId { key: key.clone(), place };
+    match mode {
+        WriteMode::Value => part.heads(&slot),
+        WriteMode::Pin => part.pin_heads(&slot),
+    }
 }

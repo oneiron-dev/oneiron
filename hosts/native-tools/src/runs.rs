@@ -9,14 +9,6 @@ use std::time::{Duration, Instant};
 // and TMPDIR belong to the host's process port (its toolchain and private scratch).
 const BASE_ENV: [(&str, &str); 2] = [("GIT_CONFIG_NOSYSTEM", "1"), ("LC_ALL", "C")];
 
-pub(super) fn run_env(pairs: Vec<(String, String)>) -> Vec<(String, String)> {
-    BASE_ENV
-        .iter()
-        .map(|(key, value)| (key.to_string(), value.to_string()))
-        .chain(pairs)
-        .collect()
-}
-
 pub(super) fn last_line(run: &RunSeen) -> Option<&str> {
     // The pack ignores trailing whitespace, but the builder requires an exact line.
     run.last_lines
@@ -61,20 +53,32 @@ fn of_head(seen: RunSeen, head: &str) -> Result<RunSeen, Refusal> {
 }
 
 impl Assignment {
-    pub(super) fn read_run(&self, port: &mut dyn CallerPort) -> Result<RunSeen, Refusal> {
-        call(port, self.table_place, verbs::READ, &self.work_key)
-    }
-
-    // The request names the commit it checks. The same command after a mend is another run, and told again of the
-    // same commit it is the same one: a journal that makes no step twice tells the two apart by these bytes alone.
-    pub(super) fn check_request(&self, head: &str) -> Result<RunArgs, Refusal> {
+    pub(super) fn run_request(
+        &self,
+        command: &str,
+        expect: &str,
+        env: impl IntoIterator<Item = (String, String)>,
+    ) -> Result<RunArgs, Refusal> {
         Ok(RunArgs {
             work: self.work_key.clone(),
             worktree: self.repo()?.into(),
-            command: self.done_command.clone(),
-            expect: self.done_expect.clone(),
-            env: run_env(vec![("CHECKED_COMMIT".into(), head.into())]),
+            command: command.into(),
+            expect: expect.into(),
+            env: BASE_ENV
+                .into_iter()
+                .map(|(key, value)| (key.into(), value.into()))
+                .chain(env)
+                .collect(),
         })
+    }
+
+    // The journal keys a run by its request bytes. A mend must start a distinct check.
+    pub(super) fn check_request(&self, head: &str) -> Result<RunArgs, Refusal> {
+        self.run_request(
+            &self.done_command,
+            &self.done_expect,
+            [("CHECKED_COMMIT".into(), head.into())],
+        )
     }
 
     pub(super) fn run(
@@ -112,15 +116,6 @@ impl Assignment {
         head: &str,
         request: &RunArgs,
     ) -> Result<RunSeen, Refusal> {
-        of_head(self.poll(port, request, holder)?, head)
-    }
-
-    fn poll(
-        &self,
-        port: &mut dyn CallerPort,
-        request: &RunArgs,
-        holder: Id,
-    ) -> Result<RunSeen, Refusal> {
         let start = port.now().0;
         let clock = Instant::now();
         let limit = Duration::from_millis(self.deadline_ms);
@@ -129,13 +124,13 @@ impl Assignment {
         let mut receipt = None;
         let mut pause = Duration::from_millis(10);
         loop {
-            let seen = self.read_run(port)?;
+            let seen: RunSeen = call(port, self.table_place, verbs::READ, &self.work_key)?;
             let id = receipt_id(&seen, request, holder)?;
             if receipt.get_or_insert_with(|| id.clone()) != id {
                 return Err(problem("Run receipt is stale or superseded"));
             }
             match seen.state {
-                State::Ended => return Ok(seen),
+                State::Ended => return of_head(seen, head),
                 State::Cut => return Err(problem("Run was cut short")),
                 State::Stopped => return Err(problem("Run was stopped")),
                 State::Running => (),

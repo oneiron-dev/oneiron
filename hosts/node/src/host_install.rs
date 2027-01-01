@@ -1,6 +1,7 @@
 //! Install one release without ever replacing the user's command. Only the updater replaces it.
 
 mod home;
+mod paths;
 mod shells;
 
 use anyhow::{Context, Result, ensure};
@@ -12,12 +13,47 @@ use std::process::ExitCode;
 /// The program that links the packs. Its `host init` chooses the places nobody named ([`home`]).
 pub(crate) const LINKED: &str = "oneiron";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Options<'a> {
-    to: &'a str,
-    from: Option<&'a str>,
-    shells: bool,
-    no_shell_changes: bool,
+enum Request<'a> {
+    Vault(home::Request<'a>),
+    Shells {
+        to: &'a str,
+        from: Option<&'a str>,
+        preview: bool,
+    },
+    Copy {
+        to: &'a str,
+        from: Option<&'a str>,
+    },
+}
+
+fn parse<'a>(program: &str, args: &[&'a str]) -> Option<Request<'a>> {
+    let (mut to, mut from, mut vault) = (None, None, None);
+    let (mut shells, mut preview) = (false, false);
+    let mut words = args.iter().copied();
+    while let Some(flag) = words.next() {
+        let mut value = || words.next().filter(|arg| !arg.starts_with('-'));
+        match flag {
+            "--to" if to.is_none() => to = Some(value()?),
+            "--from" if from.is_none() => from = Some(value()?),
+            "--path" if vault.is_none() => vault = Some(value()?),
+            "--shells" if !shells => shells = true,
+            "--no-shell-changes" if !preview => preview = true,
+            _ => return None,
+        }
+    }
+    // An engine named alone selects a copy. Only the linked program can make a vault.
+    match (program, to, from, vault, shells, preview) {
+        (LINKED, None, None, None, false, _) | (LINKED, _, None, Some(_), false, _) => {
+            Some(Request::Vault(home::Request {
+                engine: to,
+                vault,
+                no_shell_changes: preview,
+            }))
+        }
+        (_, Some(to), _, None, true, _) => Some(Request::Shells { to, from, preview }),
+        (_, Some(to), _, None, false, false) => Some(Request::Copy { to, from }),
+        _ => None,
+    }
 }
 
 /// Runs `<program> host init`. `make` makes a vault in its data and keys folders, hands its kit to
@@ -27,18 +63,18 @@ pub(crate) fn main(
     args: &[&str],
     make: impl FnOnce(&str, &str) -> Result<String, ExitCode>,
 ) -> ExitCode {
-    if program == LINKED
-        && let Some(request) = home::parse(args)
-    {
-        return home::run(request, make);
+    match args {
+        ["zsh", rest @ ..] => return shells::Shell::Zsh.init(program, rest),
+        ["fish", rest @ ..] => return shells::Shell::Fish.init(program, rest),
+        _ => {}
     }
-    let Ok(options) = parse_options(args) else {
-        return usage(program);
+    let (to, from) = match parse(program, args) {
+        Some(Request::Vault(request)) => return home::run(request, make),
+        Some(Request::Shells { to, from, preview }) => return shells::run(to, from, preview),
+        Some(Request::Copy { to, from }) => (to, from),
+        None => return usage(program),
     };
-    if options.shells {
-        return shells::run(options.to, options.from, options.no_shell_changes);
-    }
-    match install(Path::new(options.to), options.from) {
+    match install(Path::new(to), from) {
         Ok(path) => {
             println!("{}", path.display());
             ExitCode::SUCCESS
@@ -60,59 +96,6 @@ fn usage(program: &str) -> ExitCode {
         );
     }
     ExitCode::from(2)
-}
-
-fn take_value<'a>(
-    args: &[&'a str],
-    index: &mut usize,
-    slot: &mut Option<&'a str>,
-) -> Result<(), ()> {
-    if slot.is_some() {
-        return Err(());
-    }
-    let value = *args.get(*index + 1).ok_or(())?;
-    if value.starts_with('-') {
-        return Err(());
-    }
-    *slot = Some(value);
-    *index += 2;
-    Ok(())
-}
-
-fn take_flag(index: &mut usize, slot: &mut bool) -> Result<(), ()> {
-    if *slot {
-        return Err(());
-    }
-    *slot = true;
-    *index += 1;
-    Ok(())
-}
-
-fn parse_options<'a>(args: &[&'a str]) -> Result<Options<'a>, ()> {
-    let mut to = None;
-    let mut from = None;
-    let mut shells = false;
-    let mut no_shell_changes = false;
-    let mut index = 0;
-    while index < args.len() {
-        match args[index] {
-            "--to" => take_value(args, &mut index, &mut to)?,
-            "--from" => take_value(args, &mut index, &mut from)?,
-            "--shells" => take_flag(&mut index, &mut shells)?,
-            "--no-shell-changes" => take_flag(&mut index, &mut no_shell_changes)?,
-            _ => return Err(()),
-        }
-    }
-    let to = to.ok_or(())?;
-    if no_shell_changes && !shells {
-        return Err(());
-    }
-    Ok(Options {
-        to,
-        from,
-        shells,
-        no_shell_changes,
-    })
 }
 
 fn install(to: &Path, from: Option<&str>) -> Result<PathBuf> {
@@ -217,48 +200,6 @@ fn stage(mut content: impl io::Read, mut file: File, mode: u32) -> io::Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parse_options_handles_raw_and_shells_orders() {
-        assert_eq!(
-            parse_options(&["--to", "/tmp/engine"]),
-            Ok(Options {
-                to: "/tmp/engine",
-                from: None,
-                shells: false,
-                no_shell_changes: false,
-            })
-        );
-        assert_eq!(
-            parse_options(&["--from", "/tmp/bin", "--to", "/tmp/engine"]),
-            Ok(Options {
-                to: "/tmp/engine",
-                from: Some("/tmp/bin"),
-                shells: false,
-                no_shell_changes: false,
-            })
-        );
-        assert_eq!(
-            parse_options(&[
-                "--no-shell-changes",
-                "--from",
-                "/tmp/bin",
-                "--to",
-                "/tmp/engine",
-                "--shells",
-            ]),
-            Ok(Options {
-                to: "/tmp/engine",
-                from: Some("/tmp/bin"),
-                shells: true,
-                no_shell_changes: true,
-            })
-        );
-        assert!(parse_options(&["--to", "/tmp/engine", "--no-shell-changes"]).is_err());
-        assert!(parse_options(&["--shells"]).is_err());
-        assert!(parse_options(&["--shells", "--shells", "--to", "/tmp/engine"]).is_err());
-        assert!(parse_options(&["--shells", "--to", "--no-shell-changes"]).is_err());
-    }
 
     // Guards against a later install silently swapping the copy already installed.
     #[test]

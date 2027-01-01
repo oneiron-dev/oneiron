@@ -74,6 +74,12 @@ pub struct FencesHere {
     pub container: bool,
 }
 
+impl FencesHere {
+    pub(crate) const fn has_microvm(self) -> bool {
+        self.kvm_device && self.microvm_installed
+    }
+}
+
 /// The error word when no fence the Setting allows can start here.
 pub const NO_FENCE_HERE: &str = "sandbox.no_fence_here";
 
@@ -94,7 +100,7 @@ pub fn choose_fence(
     // `none` is the Owner's "no fence" (the old merge queue's check on the host): where no strong fence can start it
     // is answered as no fence, never with the in-program fence put in its place.
     let candidates = [
-        (Fence::MicroVm, here.kvm_device && here.microvm_installed),
+        (Fence::MicroVm, here.has_microvm()),
         (Fence::Container, here.container),
         (Fence::InProgram, floor != ForeignFenceFloor::None),
         (Fence::None, true),
@@ -115,13 +121,7 @@ pub fn choose_session_fence(origin: CodeOrigin, here: FencesHere) -> Result<Fenc
     if origin == CodeOrigin::Own {
         return Err(NO_FENCE_HERE);
     }
-    if here.kvm_device && here.microvm_installed {
-        return Ok(Fence::MicroVm);
-    }
-    if here.container {
-        return Ok(Fence::Container);
-    }
-    Err(NO_FENCE_HERE)
+    choose_fence(origin, ForeignFenceFloor::MicroVmElseContainer, here)
 }
 
 /// Whether foreign code on this fence can reach the engine's files and memory: the run's manifest, its receipt and
@@ -135,52 +135,30 @@ pub fn foreign_code_reaches_the_engine(origin: CodeOrigin, fence: Fence) -> bool
 mod tests {
     use super::*;
 
-    const ALL: FencesHere = FencesHere {
-        kvm_device: true,
-        microvm_installed: true,
-        container: true,
-    };
-    const NONE: FencesHere = FencesHere {
-        kvm_device: false,
-        microvm_installed: false,
-        container: false,
-    };
+    use CodeOrigin::{Foreign, Own};
 
     #[test]
     fn the_owners_none_gives_no_fence_where_no_strong_fence_can_start() {
-        assert_eq!(
-            choose_fence(CodeOrigin::Foreign, ForeignFenceFloor::None, NONE),
-            Ok(Fence::None)
-        );
-        assert_eq!(
-            choose_fence(CodeOrigin::Foreign, ForeignFenceFloor::None, ALL),
-            Ok(Fence::MicroVm)
-        );
-        assert!(foreign_code_reaches_the_engine(CodeOrigin::Foreign, Fence::None));
-    }
-
-    #[test]
-    fn a_session_takes_a_strong_fence_or_none() {
-        assert_eq!(
-            choose_session_fence(CodeOrigin::Foreign, ALL),
-            Ok(Fence::MicroVm)
-        );
-        let container = FencesHere {
-            kvm_device: true,
-            microvm_installed: false,
-            container: true,
-        };
-        assert_eq!(
-            choose_session_fence(CodeOrigin::Foreign, container),
-            Ok(Fence::Container)
-        );
-        assert_eq!(
-            choose_session_fence(CodeOrigin::Foreign, NONE),
-            Err(NO_FENCE_HERE)
-        );
-        assert_eq!(
-            choose_session_fence(CodeOrigin::Own, ALL),
-            Err(NO_FENCE_HERE)
-        );
+        for kvm_device in [false, true] {
+            for microvm_installed in [false, true] {
+                for container in [false, true] {
+                    let here = FencesHere { kvm_device, microvm_installed, container };
+                    let session = match (kvm_device, microvm_installed, container) {
+                        (true, true, _) => Ok(Fence::MicroVm),
+                        (_, _, true) => Ok(Fence::Container),
+                        _ => Err(NO_FENCE_HERE),
+                    };
+                    assert_eq!(choose_session_fence(Foreign, here), session);
+                    assert_eq!(choose_session_fence(Own, here), Err(NO_FENCE_HERE));
+                    let floor = ForeignFenceFloor::None;
+                    assert_eq!(choose_fence(Foreign, floor, here), Ok(session.unwrap_or(Fence::None)));
+                }
+            }
+        }
+        for fence in [Fence::MicroVm, Fence::Container, Fence::InProgram, Fence::None] {
+            assert!(!foreign_code_reaches_the_engine(Own, fence));
+            let exposed = matches!(fence, Fence::InProgram | Fence::None);
+            assert_eq!(foreign_code_reaches_the_engine(Foreign, fence), exposed);
+        }
     }
 }

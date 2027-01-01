@@ -1,7 +1,6 @@
 //! `replica.export_with_secrets` obeys the Setting `secret.archive_carries_values`; the plain export never carries them.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_decls::setting::Value;
 use core_gate::CallAnswer;
@@ -14,7 +13,6 @@ use core_secret::broker::{Binding, Destination, Placement};
 use core_secret::custody::{SealedValues, TABLE_CUSTODY};
 use core_secret::settings::KEY_ARCHIVE_CARRIES_VALUES;
 use core_secret::words::ARCHIVE_VALUES_OFF;
-use laboratory::*;
 use std::collections::BTreeMap;
 
 const EXPORT: Name = Name::new("replica.export");

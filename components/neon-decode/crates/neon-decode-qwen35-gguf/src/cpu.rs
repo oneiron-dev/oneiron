@@ -96,8 +96,8 @@
 //! `crate::engine`, which the tests hold to the bits of this file. `CpuCache` state is only
 //! mutated through `forward`; cloning it snapshots a continuation.
 
-use crate::gguf::{Hp, Model};
-use crate::quant::{dequant, f16_to_f32, f32_to_f16, row_bytes};
+use crate::gguf::{Block, Hp, Model};
+use crate::quant::{dequant, f16_to_f32, f32_to_f16, row_bytes, Q8_0_BLOCK_BYTES};
 use crate::Result;
 
 /// Per-sequence recurrent + KV state for [`forward`].
@@ -489,9 +489,6 @@ pub(crate) fn conv1d_hist_push(hist: &mut [f32], in_c: &[f32], channels: usize, 
     hist[(slots - 1) * channels..slots * channels].copy_from_slice(&in_c[..channels]);
 }
 
-/// Bytes per packed Q8_0 block: `u16` LE scale + 32 `i8` codes.
-pub(crate) const Q8_0_BLOCK_BYTES: usize = 34;
-
 /// Quantise one head row (`n % 32 == 0`) into packed Q8_0 bytes, per
 /// 32-element block: `d = amax/127`, stored `f16(d)` scale (LE), codes
 /// `round-half-away(x / d)` clamped to `[-128, 127]`. Mirrors
@@ -620,25 +617,14 @@ pub(crate) fn attn_decode_head(q: &[f32], k_cache: &[u8], v_cache: &[u8], seq_le
     out
 }
 
-
-pub(crate) fn has_tensor(model: &Model, name: &str) -> bool {
-    model.tensors.contains_key(name)
-}
-
 /// `y[r] = dot(dequant(row r of W), x)`, dequantising one GGML row at a
 /// time. `W` must have GGML dims `[expect_in, expect_out]`.
 fn linear(model: &Model, data: &[u8], candidates: &[String], x: &[f32], expect_in: usize, expect_out: usize, what: &str) -> Result<Vec<f32>> {
     if x.len() != expect_in {
         return Err(format!("{what}: input length {} != {expect_in}", x.len()));
     }
-    let name = candidates
-        .iter()
-        .find(|n| model.tensors.contains_key(n.as_str()))
-        .ok_or_else(|| format!("missing tensor for {what}: {}", candidates.join(", ")))?;
-    let t = &model.tensors[name.as_str()];
-    if t.dims.len() != 2 || t.dims[0] != expect_in || t.dims[1] != expect_out {
-        return Err(format!("tensor {name} dims {:?}, expected [{expect_in}, {expect_out}]", t.dims));
-    }
+    let (name, t) = model.tensor(candidates, what)?;
+    t.check_dims(name, &[expect_in, expect_out])?;
     let rb = row_bytes(t.kind, expect_in)?;
     let bytes = t.bytes(data)?;
     let expected = rb.checked_mul(expect_out).ok_or_else(|| "tensor byte size overflow".to_string())?;
@@ -661,14 +647,8 @@ pub(crate) fn vec_weight(model: &Model, data: &[u8], candidates: &[String], expe
 
 /// Dequantise a tensor with expected GGML dims, flattened in storage order.
 pub(crate) fn vec_weight_dims(model: &Model, data: &[u8], candidates: &[String], expect_dims: &[usize], what: &str) -> Result<Vec<f32>> {
-    let name = candidates
-        .iter()
-        .find(|n| model.tensors.contains_key(n.as_str()))
-        .ok_or_else(|| format!("missing tensor for {what}: {}", candidates.join(", ")))?;
-    let t = &model.tensors[name.as_str()];
-    if t.dims.as_slice() != expect_dims {
-        return Err(format!("tensor {name} dims {:?}, expected {:?}", t.dims, expect_dims));
-    }
+    let (name, t) = model.tensor(candidates, what)?;
+    t.check_dims(name, expect_dims)?;
     let mut len = 1usize;
     for &d in expect_dims {
         len = len.checked_mul(d).ok_or_else(|| "tensor element count overflow".to_string())?;
@@ -701,7 +681,7 @@ fn embedding(model: &Model, data: &[u8], id: u32, hp: &Hp) -> Result<Vec<f32>> {
 }
 
 fn gdn_layer(model: &Model, data: &[u8], cache: &mut CpuCache, hp: &Hp, dims: &Dims, il: usize, normed: &[f32]) -> Result<Vec<f32>> {
-    let p = format!("blk.{il}.");
+    let block = Block(il);
     let embd = hp.embd;
     let inner = hp.inner;
     let rank = hp.rank;
@@ -709,32 +689,32 @@ fn gdn_layer(model: &Model, data: &[u8], cache: &mut CpuCache, hp: &Hp, dims: &D
     let dv = dims.head_v;
 
     let (qkv_mixed, z) = {
-        let fused_candidates = vec![format!("{p}attn_qkv_gate.weight"), format!("{p}attn_qkvz.weight")];
-        if fused_candidates.iter().any(|n| has_tensor(model, n)) {
+        let fused_candidates = block.qkvz();
+        if model.has_any(&fused_candidates) {
             let fused = linear(model, data, &fused_candidates, normed, embd, dims.conv_dim + inner, "gdn fused qkvz")?;
             (fused[..dims.conv_dim].to_vec(), fused[dims.conv_dim..].to_vec())
         } else {
-            let qkv = linear(model, data, &[format!("{p}attn_qkv.weight")], normed, embd, dims.conv_dim, "gdn qkv")?;
-            let gate_c = vec![format!("{p}attn_gate.weight"), format!("{p}attn_z.weight")];
+            let qkv = linear(model, data, &[block.name("attn_qkv.weight")], normed, embd, dims.conv_dim, "gdn qkv")?;
+            let gate_c = block.gate();
             let z = linear(model, data, &gate_c, normed, embd, inner, "gdn z (attn_gate)")?;
             (qkv, z)
         }
     };
 
     let (beta_raw, alpha_raw) = {
-        let fused_candidates = vec![format!("{p}ssm_beta_alpha.weight"), format!("{p}ssm_beta_alpha_cat.weight")];
-        if fused_candidates.iter().any(|n| has_tensor(model, n)) {
+        let fused_candidates = block.beta_alpha();
+        if model.has_any(&fused_candidates) {
             let ba = linear(model, data, &fused_candidates, normed, embd, 2 * rank, "gdn fused beta_alpha")?;
             (ba[..rank].to_vec(), ba[rank..].to_vec())
         } else {
-            let beta = linear(model, data, &[format!("{p}ssm_beta.weight")], normed, embd, rank, "gdn beta")?;
-            let alpha = linear(model, data, &[format!("{p}ssm_alpha.weight")], normed, embd, rank, "gdn alpha")?;
+            let beta = linear(model, data, &[block.name("ssm_beta.weight")], normed, embd, rank, "gdn beta")?;
+            let alpha = linear(model, data, &[block.name("ssm_alpha.weight")], normed, embd, rank, "gdn alpha")?;
             (beta, alpha)
         }
     };
 
-    let dt = vec_weight(model, data, &[format!("{p}ssm_dt.bias")], rank, "gdn ssm_dt bias")?;
-    let a_w = vec_weight(model, data, &[format!("{p}ssm_a"), format!("{p}ssm_a.weight")], rank, "gdn ssm_a")?;
+    let dt = vec_weight(model, data, &[block.name("ssm_dt.bias")], rank, "gdn ssm_dt bias")?;
+    let a_w = vec_weight(model, data, &block.ssm_a(), rank, "gdn ssm_a")?;
     let beta: Vec<f32> = beta_raw.iter().map(|&b| sigmoid(b)).collect();
     let decay: Vec<f32> = alpha_raw
         .iter()
@@ -743,8 +723,14 @@ fn gdn_layer(model: &Model, data: &[u8], cache: &mut CpuCache, hp: &Hp, dims: &D
         .map(|((&al, &db), &av)| gdn_decay(al, db, av))
         .collect();
 
-    let conv_w = vec_weight_dims(model, data, &[format!("{p}ssm_conv1d.weight")], &[hp.conv, dims.conv_dim], "gdn ssm_conv1d")?;
-    let ssm_norm_w = vec_weight(model, data, &[format!("{p}ssm_norm.weight")], hp.state, "gdn ssm_norm")?;
+    let conv_w = vec_weight_dims(
+        model,
+        data,
+        &[block.name("ssm_conv1d.weight")],
+        &[hp.conv, dims.conv_dim],
+        "gdn ssm_conv1d",
+    )?;
+    let ssm_norm_w = vec_weight(model, data, &[block.name("ssm_norm.weight")], hp.state, "gdn ssm_norm")?;
 
     let hist = &mut cache.conv_hist[il];
     let state = &mut cache.gdn_state[il];
@@ -769,51 +755,49 @@ fn gdn_layer(model: &Model, data: &[u8], cache: &mut CpuCache, hp: &Hp, dims: &D
         gated[hv * dv..(hv + 1) * dv].copy_from_slice(&g);
     }
 
-    linear(model, data, &[format!("{p}ssm_out.weight")], &gated, inner, embd, "gdn ssm_out")
+    linear(model, data, &[block.name("ssm_out.weight")], &gated, inner, embd, "gdn ssm_out")
 }
 
 fn attention_layer(model: &Model, data: &[u8], cache: &mut CpuCache, hp: &Hp, dims: &Dims, il: usize, normed: &[f32], pos: usize) -> Result<Vec<f32>> {
-    let p = format!("blk.{il}.");
+    let block = Block(il);
     let embd = hp.embd;
     let hd = hp.head_dim;
     let vd = hp.value_dim;
     let qgate_rows = 2 * dims.q_dim;
 
-    let gate_candidates = vec![format!("{p}attn_gate.weight"), format!("{p}attn_z.weight")];
-    let (q_heads_raw, gate_heads, k_raw, v_raw) = if has_tensor(model, &format!("{p}attn_qkv.weight")) {
-        let fused = linear(model, data, &[format!("{p}attn_qkv.weight")], normed, embd, qgate_rows + 2 * dims.kv_dim, "attention fused qkv")?;
-        let mut q = vec![0.0f32; dims.q_dim];
-        let mut g = vec![0.0f32; dims.q_dim];
-        for h in 0..hp.heads {
-            let base = h * 2 * hd;
-            q[h * hd..(h + 1) * hd].copy_from_slice(&fused[base..base + hd]);
-            g[h * hd..(h + 1) * hd].copy_from_slice(&fused[base + hd..base + 2 * hd]);
+    let split_query = |packed: &[f32]| {
+        let mut q = Vec::with_capacity(dims.q_dim);
+        let mut gate = Vec::with_capacity(dims.q_dim);
+        for head in packed.chunks_exact(2 * hd) {
+            q.extend_from_slice(&head[..hd]);
+            gate.extend_from_slice(&head[hd..]);
         }
-        let k = fused[qgate_rows..qgate_rows + dims.kv_dim].to_vec();
-        let v = fused[qgate_rows + dims.kv_dim..].to_vec();
-        (q, g, k, v)
-    } else if gate_candidates.iter().any(|n| has_tensor(model, n)) {
-        let q = linear(model, data, &[format!("{p}attn_q.weight")], normed, embd, dims.q_dim, "attention q")?;
-        let g = linear(model, data, &gate_candidates, normed, embd, dims.q_dim, "attention gate")?;
-        let k = linear(model, data, &[format!("{p}attn_k.weight")], normed, embd, dims.kv_dim, "attention k")?;
-        let v = linear(model, data, &[format!("{p}attn_v.weight")], normed, embd, hp.kv_heads * vd, "attention v")?;
-        (q, g, k, v)
+        (q, gate)
+    };
+    let qkv = block.name("attn_qkv.weight");
+    let (q_heads_raw, gate_heads, k_raw, v_raw) = if model.tensors.contains_key(&qkv) {
+        let fused = linear(model, data, &[qkv], normed, embd, qgate_rows + 2 * dims.kv_dim, "attention fused qkv")?;
+        let (q, gate) = split_query(&fused[..qgate_rows]);
+        let (k, v) = fused[qgate_rows..].split_at(dims.kv_dim);
+        (q, gate, k.to_vec(), v.to_vec())
     } else {
-        let qfull = linear(model, data, &[format!("{p}attn_q.weight")], normed, embd, qgate_rows, "attention q (with fused gate)")?;
-        let mut q = vec![0.0f32; dims.q_dim];
-        let mut g = vec![0.0f32; dims.q_dim];
-        for h in 0..hp.heads {
-            let base = h * 2 * hd;
-            q[h * hd..(h + 1) * hd].copy_from_slice(&qfull[base..base + hd]);
-            g[h * hd..(h + 1) * hd].copy_from_slice(&qfull[base + hd..base + 2 * hd]);
-        }
-        let k = linear(model, data, &[format!("{p}attn_k.weight")], normed, embd, dims.kv_dim, "attention k")?;
-        let v = linear(model, data, &[format!("{p}attn_v.weight")], normed, embd, hp.kv_heads * vd, "attention v")?;
-        (q, g, k, v)
+        let gates = block.gate();
+        let query = [block.name("attn_q.weight")];
+        let (q, gate) = if model.has_any(&gates) {
+            let q = linear(model, data, &query, normed, embd, dims.q_dim, "attention q")?;
+            let gate = linear(model, data, &gates, normed, embd, dims.q_dim, "attention gate")?;
+            (q, gate)
+        } else {
+            let packed = linear(model, data, &query, normed, embd, qgate_rows, "attention q (with fused gate)")?;
+            split_query(&packed)
+        };
+        let k = linear(model, data, &[block.name("attn_k.weight")], normed, embd, dims.kv_dim, "attention k")?;
+        let v = linear(model, data, &[block.name("attn_v.weight")], normed, embd, dims.kv_dim, "attention v")?;
+        (q, gate, k, v)
     };
 
-    let q_norm_w = vec_weight(model, data, &[format!("{p}attn_q_norm.weight")], hd, "attention q norm")?;
-    let k_norm_w = vec_weight(model, data, &[format!("{p}attn_k_norm.weight")], hd, "attention k norm")?;
+    let q_norm_w = vec_weight(model, data, &[block.name("attn_q_norm.weight")], hd, "attention q norm")?;
+    let k_norm_w = vec_weight(model, data, &[block.name("attn_k_norm.weight")], hd, "attention k norm")?;
     let pos4 = [pos as f32; 4];
     let chunk_k = hadamard_chunk_k(hd);
     let chunk_v = hadamard_chunk_v(vd);
@@ -864,23 +848,23 @@ fn attention_layer(model: &Model, data: &[u8], cache: &mut CpuCache, hp: &Hp, di
         attn_flat[h * vd..(h + 1) * vd].copy_from_slice(&out_h);
     }
 
-    let wo_candidates = vec![format!("{p}attn_output.weight"), format!("{p}attn_out.weight")];
+    let wo_candidates = block.attn_output();
     linear(model, data, &wo_candidates, &attn_flat, hp.heads * vd, embd, "attention output")
 }
 
 fn ffn_layer(model: &Model, data: &[u8], hp: &Hp, il: usize, x: &[f32]) -> Result<Vec<f32>> {
-    let p = format!("blk.{il}.");
-    let gate = linear(model, data, &[format!("{p}ffn_gate.weight")], x, hp.embd, hp.ff, "ffn gate")?;
-    let up = linear(model, data, &[format!("{p}ffn_up.weight")], x, hp.embd, hp.ff, "ffn up")?;
+    let block = Block(il);
+    let gate = linear(model, data, &[block.name("ffn_gate.weight")], x, hp.embd, hp.ff, "ffn gate")?;
+    let up = linear(model, data, &[block.name("ffn_up.weight")], x, hp.embd, hp.ff, "ffn up")?;
     let hidden: Vec<f32> = gate.iter().zip(up.iter()).map(|(&g, &u)| silu(g) * u).collect();
-    linear(model, data, &[format!("{p}ffn_down.weight")], &hidden, hp.ff, hp.embd, "ffn down")
+    linear(model, data, &[block.name("ffn_down.weight")], &hidden, hp.ff, hp.embd, "ffn down")
 }
 
 fn step_hidden(model: &Model, data: &[u8], cache: &mut CpuCache, hp: &Hp, dims: &Dims, id: u32, pos: usize) -> Result<Vec<f32>> {
     let mut x = embedding(model, data, id, hp)?;
     for il in 0..hp.layers {
-        let p = format!("blk.{il}.");
-        let attn_norm_w = vec_weight(model, data, &[format!("{p}attn_norm.weight")], hp.embd, "attn norm")?;
+        let block = Block(il);
+        let attn_norm_w = vec_weight(model, data, &[block.name("attn_norm.weight")], hp.embd, "attn norm")?;
         let normed = rms_norm(&x, &attn_norm_w, hp.eps);
         let attn_out = if hp.recurrent(il) {
             gdn_layer(model, data, cache, hp, dims, il, &normed)?
@@ -891,7 +875,7 @@ fn step_hidden(model: &Model, data: &[u8], cache: &mut CpuCache, hp: &Hp, dims: 
             *a += *b;
         }
 
-        let post_candidates = vec![format!("{p}post_attention_norm.weight"), format!("{p}attn_post_norm.weight")];
+        let post_candidates = block.post_norm();
         let post_w = vec_weight(model, data, &post_candidates, hp.embd, "post-attention norm")?;
         let post = rms_norm(&x, &post_w, hp.eps);
         let ffn_out = ffn_layer(model, data, hp, il, &post)?;
@@ -926,7 +910,7 @@ pub fn forward(model: &Model, data: &[u8], cache: &mut CpuCache, ids: &[u32]) ->
         cache.pos += 1;
     }
 
-    let out_name = if has_tensor(model, "output.weight") {
+    let out_name = if model.tensors.contains_key("output.weight") {
         "output.weight"
     } else {
         "token_embd.weight"
@@ -948,288 +932,201 @@ pub fn forward(model: &Model, data: &[u8], cache: &mut CpuCache, ids: &[u32]) ->
 mod tests {
     use super::*;
 
-    fn assert_close(actual: &[f32], expected: &[f32], tol: f32) {
-        assert_eq!(actual.len(), expected.len(), "length mismatch: {actual:?} vs {expected:?}");
-        for (i, (&a, &e)) in actual.iter().zip(expected.iter()).enumerate() {
-            assert!((a - e).abs() <= tol, "index {i}: {a} vs expected {e} (tol {tol})");
+    fn close(got: &[f32], want: &[f32], eps: f32) {
+        assert_eq!(got.len(), want.len());
+        for (i, (&x, &y)) in got.iter().zip(want).enumerate() {
+            assert!((x - y).abs() <= eps, "value {i}: {x} vs {y}");
         }
     }
 
     #[test]
-    fn sigmoid_silu_softplus_values() {
-        assert!((sigmoid(0.0) - 0.5).abs() < 1e-7);
-        assert!((sigmoid(1.0) - 0.731_058_6).abs() < 1e-6);
-        assert!((sigmoid(-1.0) - 0.268_941_4).abs() < 1e-6);
-        assert!((silu(0.0)).abs() < 1e-7);
-        assert!((silu(1.0) - 0.731_058_6).abs() < 1e-6);
-        assert!((silu(-1.0) + 0.268_941_4).abs() < 1e-6);
-        assert!((softplus(0.0) - 0.693_147_2).abs() < 1e-6);
-        assert!((softplus(20.0) - 20.0).abs() < 1e-6);
-        assert!((softplus(30.0) - 30.0).abs() < 1e-6);
-        let sp = softplus(-20.0);
-        assert!(sp >= 0.0 && sp < 1e-7, "softplus(-20) = {sp}");
+    fn gates_and_normalization_keep_epsilon_under_the_root() {
+        assert_eq!((sigmoid(0.), silu(0.)), (0.5, 0.));
+        for (x, y) in [(1., 0.731_058_6), (-1., 0.268_941_4)] {
+            close(&[sigmoid(x), silu(x)], &[y, x * y], 1e-6);
+        }
+        close(
+            &[0., 20., 30.].map(softplus),
+            &[std::f32::consts::LN_2, 20., 30.],
+            1e-6,
+        );
+        assert!((0.0..1e-7).contains(&softplus(-20.)));
+        for (w, eps) in [([1.; 4], 0.), ([2., 1., 0.5, 1.], 0.), ([1.; 4], 2.5)] {
+            let x = [1., 2., 3., 4.];
+            let y = std::array::from_fn::<_, 4, _>(|i| x[i] * w[i] / (7.5f32 + eps).sqrt());
+            close(&rms_norm(&x, &w, eps), &y, 1e-6);
+        }
+        let gated = gated_rms_norm(&[1., 2.], &[1., 2.], &[0., 1.], 0.);
+        close(&gated, &[0., 1.849_448_2], 1e-6);
+        for (mut x, eps, y) in [
+            ([3., 4.], 0., [0.6, 0.8]),
+            ([1., 0.], 3., [0.5, 0.]),
+            ([0.; 2], 1e-6, [0.; 2]),
+        ] {
+            l2_norm(&mut x, eps);
+            close(&x, &y, 1e-7);
+        }
+        let mut x = [2., 0., 0., 0.];
+        l2_norm(&mut x, 0.);
+        assert_eq!(x, [1., 0., 0., 0.]);
     }
 
     #[test]
-    fn rms_norm_known_values() {
-        let x = [1.0f32, 2.0, 3.0, 4.0];
-        let w = [1.0f32, 1.0, 1.0, 1.0];
-        // mean(x^2) = 30/4 = 7.5, scale = 1/sqrt(7.5)
-        let y = rms_norm(&x, &w, 0.0);
-        assert_close(&y, &[0.365_148_37, 0.730_296_75, 1.095_445_1, 1.460_593_5], 1e-6);
-        let w2 = [2.0f32, 1.0, 0.5, 1.0];
-        let y2 = rms_norm(&x, &w2, 0.0);
-        assert_close(&y2, &[0.730_296_75, 0.730_296_75, 0.547_722_6, 1.460_593_5], 1e-6);
-        // eps inside the sqrt: mean 7.5 + eps 2.5 = 10
-        let y3 = rms_norm(&x, &w, 2.5);
-        assert_close(&y3, &[0.316_227_77, 0.632_455_5, 0.948_683_3, 1.264_911_1], 1e-6);
+    fn convolution_history_and_decay_before_delta_update() {
+        let taps = [1., 0., -1., 0.5, 0.5, 0.5];
+        let mut hist = [1., 10., 2., 20.];
+        let now = [3., 30.];
+        assert_eq!(conv1d_step(&now, &[0.; 4], &taps, 2, 3), [-3., 15.]);
+        assert_eq!(conv1d_step(&now, &hist, &taps, 2, 3), [-2., 30.]);
+        conv1d_hist_push(&mut hist, &now, 2, 3);
+        assert_eq!(hist, [2., 20., 3., 30.]);
+        assert_eq!(conv1d_step(&[4., 5.], &[], &[2., -1.], 2, 1), [8., -5.]);
+
+        assert!((gdn_decay(0., 0., -1.) - 0.5).abs() < 1e-6);
+        let (mut state, mut out) = ([0.; 4], [0.; 2]);
+        let axis = &[1., 0.];
+        let scale = 1. / 2f32.sqrt();
+        for (v, decay, beta, a, b) in [
+            ([2., 3.], 0.5, 0.5, 1., 1.5),
+            ([2., 3.], 0.5, 0.5, 1.25, 1.875),
+            ([9., 9.], 1., 0., 1.25, 1.875),
+        ] {
+            gdn_step(&mut state, axis, axis, &v, decay, beta, scale, &mut out);
+            assert_eq!(state, [a, 0., b, 0.]);
+            close(&out, &[a * scale, b * scale], 1e-6);
+        }
     }
 
     #[test]
-    fn l2_norm_eps_inside_sqrt() {
-        let mut x = [3.0f32, 4.0];
-        l2_norm(&mut x, 0.0);
-        assert_close(&x, &[0.6, 0.8], 1e-7);
-        // sqrt(sum + eps) = sqrt(1 + 3) = 2, not max(sqrt(sum), eps) = 3.
-        let mut y = [1.0f32, 0.0];
-        l2_norm(&mut y, 3.0);
-        assert_close(&y, &[0.5, 0.0], 1e-7);
-        let mut z = [2.0f32, 0.0, 0.0, 0.0];
-        l2_norm(&mut z, 0.0);
-        assert_close(&z, &[1.0, 0.0, 0.0, 0.0], 1e-7);
-        let mut zero = [0.0f32, 0.0];
-        l2_norm(&mut zero, 1e-6);
-        assert_close(&zero, &[0.0, 0.0], 1e-7);
-    }
-
-    #[test]
-    fn gated_rms_norm_known_values() {
-        // mean(x^2) = 2.5, normed = [(1/sqrt(2.5))*1, (2/sqrt(2.5))*2],
-        // silu(z) = [0, sigmoid(1)].
-        let y = gated_rms_norm(&[1.0, 2.0], &[1.0, 2.0], &[0.0, 1.0], 0.0);
-        assert_close(&y, &[0.0, 1.849_448_2], 1e-6);
-    }
-
-    #[test]
-    fn conv1d_step_and_history() {
-        // hist slots (oldest first): [1, 10], [2, 20]; current [3, 30].
-        // channel 0 taps [1, 0, -1]: 1*1 + 2*0 + 3*(-1) = -2
-        // channel 1 taps [.5, .5, .5]: 5 + 10 + 15 = 30
-        let hist = [1.0f32, 10.0, 2.0, 20.0];
-        let weight = [1.0f32, 0.0, -1.0, 0.5, 0.5, 0.5];
-        let out = conv1d_step(&[3.0, 30.0], &hist, &weight, 2, 3);
-        assert_close(&out, &[-2.0, 30.0], 1e-7);
-
-        let mut hist2 = hist;
-        conv1d_hist_push(&mut hist2, &[3.0, 30.0], 2, 3);
-        assert_close(&hist2, &[2.0, 20.0, 3.0, 30.0], 1e-7);
-
-        // ksize 1: only the current tap, history ignored.
-        let out1 = conv1d_step(&[4.0, 5.0], &[], &[2.0, -1.0], 2, 1);
-        assert_close(&out1, &[8.0, -5.0], 1e-7);
-        // zero history at sequence start.
-        let out0 = conv1d_step(&[3.0, 30.0], &[0.0, 0.0, 0.0, 0.0], &weight, 2, 3);
-        assert_close(&out0, &[-3.0, 15.0], 1e-7);
-    }
-
-    #[test]
-    fn gdn_step_decay_delta_and_scale() {
-        // dk = dv = 2, state layout state[j*dk + i].
-        let mut state = vec![0.0f32; 4];
-        let scale = 1.0f32 / (2.0f32).sqrt();
-        let mut out = vec![0.0f32; 2];
-        // Step 1: decay on a zero state is a no-op; delta = beta*(v-0).
-        // rows become [1, 0] (j=0) and [1.5, 0] (j=1);
-        // out = dot(row, q) * scale with q = [1, 0].
-        gdn_step(&mut state, &[1.0, 0.0], &[1.0, 0.0], &[2.0, 3.0], 0.5, 0.5, scale, &mut out);
-        assert_close(&state, &[1.0, 0.0, 1.5, 0.0], 1e-7);
-        assert_close(&out, &[0.707_106_78, 1.060_660_2], 1e-6);
-        // Step 2: decay first (rows halve to [0.5, 0] / [0.75, 0]), then
-        // delta against the decayed state, then output.
-        gdn_step(&mut state, &[1.0, 0.0], &[1.0, 0.0], &[2.0, 3.0], 0.5, 0.5, scale, &mut out);
-        assert_close(&state, &[1.25, 0.0, 1.875, 0.0], 1e-7);
-        assert_close(&out, &[0.883_883_5, 1.325_825_2], 1e-6);
-        // beta = 0, decay = 1: state unchanged, output reads old state.
-        gdn_step(&mut state, &[1.0, 0.0], &[1.0, 0.0], &[9.0, 9.0], 1.0, 0.0, scale, &mut out);
-        assert_close(&state, &[1.25, 0.0, 1.875, 0.0], 1e-7);
-        assert_close(&out, &[0.883_883_5, 1.325_825_2], 1e-6);
-        // decay gate helper: exp(softplus(alpha + dt) * a)
-        let d = gdn_decay(0.0, 0.0, -1.0);
-        assert!((d - (-0.693_147_2f32).exp()).abs() < 1e-6, "decay {d}");
-    }
-
-    #[test]
-    fn head_repeat_mappings() {
-        // GDN: v-head hv uses k-head hv % groups (16 k-heads, 32 v-heads).
-        assert_eq!(gdn_k_head(0, 16), 0);
-        assert_eq!(gdn_k_head(15, 16), 15);
-        assert_eq!(gdn_k_head(16, 16), 0);
-        assert_eq!(gdn_k_head(17, 16), 1);
-        assert_eq!(gdn_k_head(31, 16), 15);
-        // Attention GQA: contiguous groups (16 q-heads, 4 kv-heads).
-        assert_eq!(attn_kv_head(0, 16, 4), 0);
-        assert_eq!(attn_kv_head(3, 16, 4), 0);
-        assert_eq!(attn_kv_head(4, 16, 4), 1);
-        assert_eq!(attn_kv_head(8, 16, 4), 2);
-        assert_eq!(attn_kv_head(15, 16, 4), 3);
-    }
-
-    #[test]
-    fn hadamard_chunk_selection() {
-        assert_eq!(hadamard_chunk_k(32), 0);
-        assert_eq!(hadamard_chunk_v(32), 0);
-        assert_eq!(hadamard_chunk_k(64), 64);
-        assert_eq!(hadamard_chunk_k(128), 128);
-        assert_eq!(hadamard_chunk_k(192), 64);
-        assert_eq!(hadamard_chunk_k(256), 256);
-        assert_eq!(hadamard_chunk_v(256), 64);
-        assert_eq!(hadamard_chunk_k(96), 0);
-        assert_eq!(hadamard_chunk_k(0), 0);
-    }
-
-    #[test]
-    fn hadamard_butterfly_and_involution() {
-        // Sylvester H4 / 2 applied to [1, 2, 3, 4].
-        let mut x = [1.0f32, 2.0, 3.0, 4.0];
+    fn repeated_heads_and_orthogonal_hadamard_blocks() {
+        assert!((0..32).map(|i| gdn_k_head(i, 16)).eq((0..16).chain(0..16)));
+        let groups = (0..4).flat_map(|i| [i; 4]);
+        assert!((0..16).map(|i| attn_kv_head(i, 16, 4)).eq(groups));
+        let mut x = [1., 2., 3., 4.];
         hadamard_apply(&mut x, 4);
-        assert_close(&x, &[5.0, -1.0, -2.0, 0.0], 1e-7);
-        // Orthonormal and symmetric: applying it again inverts it.
+        assert_eq!(x, [5., -1., -2., 0.]);
         hadamard_apply(&mut x, 4);
-        assert_close(&x, &[1.0, 2.0, 3.0, 4.0], 1e-6);
-        // head_dim 32: chunk 0, no rotation.
-        let mut y: Vec<f32> = (0..32).map(|i| i as f32 - 16.0).collect();
-        let orig = y.clone();
-        hadamard_apply(&mut y, hadamard_chunk_k(32));
-        assert_close(&y, &orig, 0.0);
-        // Chunked: norm preserved per 64-block on a 256 vector.
-        let mut z: Vec<f32> = (0..256).map(|i| ((i * 37) % 11) as f32 - 5.0).collect();
-        let sum0: f32 = z.iter().map(|v| v * v).sum();
-        hadamard_apply(&mut z, hadamard_chunk_v(256));
-        let sum1: f32 = z.iter().map(|v| v * v).sum();
-        assert!((sum0 - sum1).abs() < 1e-3, "norm {sum0} vs {sum1}");
-        hadamard_apply(&mut z, hadamard_chunk_v(256));
-        let back: Vec<f32> = (0..256).map(|i| ((i * 37) % 11) as f32 - 5.0).collect();
-        assert_close(&z, &back, 1e-4);
-    }
-
-    #[test]
-    fn mrope_text_reduces_to_global_neox() {
-        // rope_dim 8 (4 pairs), sections [2, 1, 1, 0], all axes at pos 2,
-        // base 10000: theta_scale = 10000^(-2/8) = 0.1, pair angles are
-        // 2 * 0.1^i regardless of section (global pair exponent).
-        let mut x = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0];
-        mrope_neox(&mut x, [2.0, 2.0, 2.0, 2.0], [2, 1, 1, 0], 8, 10_000.0);
-        let thetas = [2.0f32, 0.2, 0.02, 0.002];
-        let src = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
-        let mut expected = src;
-        for i in 0..4 {
-            let (cs, sn) = (thetas[i].cos(), thetas[i].sin());
-            expected[i] = src[i] * cs - src[i + 4] * sn;
-            expected[i + 4] = src[i] * sn + src[i + 4] * cs;
+        assert_eq!(x, [1., 2., 3., 4.]);
+        for (n, k, v) in [
+            (0, 0, 0),
+            (32, 0, 0),
+            (64, 64, 64),
+            (96, 0, 0),
+            (128, 128, 64),
+            (192, 64, 64),
+            (256, 256, 64),
+        ] {
+            assert_eq!((hadamard_chunk_k(n), hadamard_chunk_v(n)), (k, v));
+            let orig: Vec<_> = (0..n)
+                .map(|i| {
+                    if n == 32 {
+                        i as f32 - 16.
+                    } else {
+                        (i * 37 % 11) as f32 - 5.
+                    }
+                })
+                .collect();
+            for width in [k, v] {
+                let mut y = orig.clone();
+                hadamard_apply(&mut y, width);
+                if width == 0 {
+                    assert_eq!(y, orig);
+                    continue;
+                }
+                let energy = |v: &[f32]| v.iter().map(|&x| x * x).sum::<f32>();
+                assert!((energy(&orig) - energy(&y)).abs() < 1e-3);
+                hadamard_apply(&mut y, width);
+                close(&y, &orig, 1e-4);
+            }
         }
-        assert_close(&x[..8], &expected, 1e-6);
-        // Dims past rope_dim are untouched.
-        assert_close(&x[8..], &[9.0, 10.0, 11.0, 12.0], 0.0);
     }
 
     #[test]
-    fn mrope_sector_selects_axis_angle() {
-        // Distinct axis positions, sections [2, 1, 1, 0]: pair 0 uses
-        // t=1, pair 1 uses t advanced once (0.1), pair 2 uses h advanced
-        // twice (2 * 0.01), pair 3 uses w advanced thrice (3 * 0.001).
-        let mut x = [1.0f32, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-        mrope_neox(&mut x, [1.0, 2.0, 3.0, 4.0], [2, 1, 1, 0], 8, 10_000.0);
-        assert!((x[0] - 1.0f32.cos()).abs() < 1e-6, "x0 {}", x[0]);
-        assert!((x[4] - 1.0f32.sin()).abs() < 1e-6, "x4 {}", x[4]);
-        assert!((x[1] + 0.1f32.sin()).abs() < 1e-6, "x1 {}", x[1]);
-        assert!((x[5] - 0.1f32.cos()).abs() < 1e-6, "x5 {}", x[5]);
-        assert_close(&x[2..4], &[0.0, 0.0], 1e-7);
-        assert_close(&x[6..8], &[0.0, 0.0], 1e-7);
-    }
-
-    #[test]
-    fn attention_decode_and_softmax() {
-        assert_close(&softmax(&[0.0, 0.0]), &[0.5, 0.5], 1e-7);
-        assert_close(&softmax(&[5.0]), &[1.0], 1e-7);
-        // Packed Q8_0 rows at head_dim 32. The sentinel 127 at index 31
-        // makes amax = 127, so d = 1 exactly and integer entries
-        // quantise/dequantise exactly.
-        fn row32(first: &[f32]) -> Vec<f32> {
-            let mut r = vec![0.0f32; 32];
-            r[..first.len()].copy_from_slice(first);
-            r[31] = 127.0;
-            r
+    fn neox_uses_global_pair_exponents_and_only_rotates_the_prefix() {
+        let axes = [1., 2., 3., 4.];
+        let text = [2., 0.2, 0.02, 0.002];
+        let spatial = [1., 0.1, 0.02, 0.003];
+        let full = std::array::from_fn::<_, 12, _>(|i| (i + 1) as f32);
+        let sparse = [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 0., 0.];
+        for (src, pos, angles) in [
+            (full, [2.; 4], text),
+            (sparse, axes, spatial),
+            (full, axes, spatial),
+        ] {
+            let mut y = src;
+            mrope_neox(&mut y, pos, [2, 1, 1, 0], 8, 10_000.);
+            for (i, angle) in angles.into_iter().enumerate() {
+                let (sin, cos) = f32::sin_cos(angle);
+                let (a, b) = (src[i], src[i + 4]);
+                close(
+                    &[y[i], y[i + 4]],
+                    &[a * cos - b * sin, a * sin + b * cos],
+                    if a == 0. && b == 0. { 0. } else { 1e-6 },
+                );
+            }
+            assert_eq!(y[8..], src[8..]);
         }
-        fn pack(rows: &[Vec<f32>]) -> Vec<u8> {
-            rows.iter().flat_map(|r| quantize_q8_0_row(r)).collect()
+    }
+
+    #[test]
+    fn grouped_attention_reads_the_correct_packed_head_per_token() {
+        close(&softmax(&[0., 0.]), &[0.5, 0.5], 1e-7);
+        close(&softmax(&[5.]), &[1.], 1e-7);
+        // The sentinel at 31 fixes the Q8 scale at exactly one.
+        let row = |a, b| {
+            let mut x = [0.; 32];
+            x[0] = a;
+            x[1] = b;
+            x[31] = 127.;
+            x
+        };
+        let pack = |rows: &[[f32; 32]]| {
+            rows.iter()
+                .flat_map(|v| quantize_q8_0_row(v))
+                .collect::<Vec<_>>()
+        };
+        let (a, b) = (row(127., 0.), row(0., 127.));
+        let mut q = [0.; 32];
+        q[0] = 1.;
+        let values = [row(10., 20.), row(30., 40.), row(50., 60.), row(70., 80.)];
+        let run = |keys: &[_], ids: &[usize], heads, head, scale| {
+            let v: Vec<_> = ids.iter().map(|&i| values[i]).collect();
+            attn_decode_head(
+                &q,
+                &pack(keys),
+                &pack(&v),
+                keys.len() / heads,
+                heads,
+                head,
+                32,
+                32,
+                scale,
+            )
+        };
+        close(&run(&[a], &[0], 1, 0, 0.5), &values[0], 1e-6);
+        let first = run(&[a, b], &[0, 1], 1, 0, 1. / 127.);
+        let second = run(&[a, b, b, a], &[0, 2, 1, 3], 2, 1, 1. / 127.);
+        close(&first, &row(15.378_83, 25.378_83), 1e-4);
+        close(&second, &row(64.621_17, 74.621_17), 1e-4);
+    }
+
+    #[test]
+    fn packed_q8_round_trip_and_dot() {
+        let mut x = [0.; 32];
+        x[..3].copy_from_slice(&[12.7, 1.27, -12.7]);
+        let bytes = quantize_q8_0_row(&x);
+        assert_eq!(bytes.len(), 34);
+        assert_eq!(bytes[..5], [0x66, 0x2e, 127, 13, (-127i8) as u8]);
+        let mut back = [0.; 32];
+        dequantize_q8_0_row(&bytes, &mut back);
+        close(&back[..3], &[12.6969, 1.29968, -12.6969], 1e-3);
+        assert_eq!(back[3..], [0.; 29]);
+        for i in 0..32 {
+            let mut basis = [0.; 32];
+            basis[i] = 1.;
+            assert_eq!(q8_0_dot(&basis, &bytes), back[i]);
         }
-        let mut q = vec![0.0f32; 32];
-        q[0] = 1.0;
-        // One cached token: output is its dequantised V row.
-        let kc1 = pack(&[row32(&[127.0])]);
-        let vc1 = pack(&[row32(&[10.0, 20.0])]);
-        let out1 = attn_decode_head(&q, &kc1, &vc1, 1, 1, 0, 32, 32, 0.5);
-        assert_close(&out1, &row32(&[10.0, 20.0]), 1e-6);
-        // Two tokens, scores [1, 0] (dot 127 * scale 1/127):
-        // p0 = e/(e+1) = 0.7310586 on token 0.
-        let kc = pack(&[row32(&[127.0]), row32(&[0.0, 127.0])]);
-        let vc = pack(&[row32(&[10.0, 20.0]), row32(&[30.0, 40.0])]);
-        let out = attn_decode_head(&q, &kc, &vc, 2, 1, 0, 32, 32, 1.0 / 127.0);
-        let mut expected = vec![0.0f32; 32];
-        expected[0] = 15.378_83;
-        expected[1] = 25.378_83;
-        expected[31] = 127.0;
-        assert_close(&out, &expected, 1e-4);
-        // GQA stride: kv_head 1 of 2 reads the second head slot per
-        // token; its scores are [0, 1], so p = 0.7310586 on token 1.
-        let kc2 = pack(&[row32(&[127.0]), row32(&[0.0, 127.0]), row32(&[0.0, 127.0]), row32(&[127.0])]);
-        let vc2 = pack(&[row32(&[10.0, 20.0]), row32(&[50.0, 60.0]), row32(&[30.0, 40.0]), row32(&[70.0, 80.0])]);
-        let out2 = attn_decode_head(&q, &kc2, &vc2, 2, 2, 1, 32, 32, 1.0 / 127.0);
-        let mut expected2 = vec![0.0f32; 32];
-        expected2[0] = 64.621_17;
-        expected2[1] = 74.621_17;
-        expected2[31] = 127.0;
-        assert_close(&out2, &expected2, 1e-4);
-    }
-
-    #[test]
-    fn q8_0_packed_round_trip() {
-        let mut x = vec![0.0f32; 32];
-        x[0] = 12.7;
-        x[1] = 1.27;
-        x[2] = -12.7;
-        let packed = quantize_q8_0_row(&x);
-        assert_eq!(packed.len(), Q8_0_BLOCK_BYTES);
-        // stored scale f16(12.7/127) = f16(0.1) = 0.099975586 (LE u16);
-        // codes 127, 13, -127.
-        let scale = f16_to_f32(u16::from_le_bytes([packed[0], packed[1]]));
-        assert!((scale - 0.099_975_59).abs() < 1e-7, "scale {scale}");
-        assert_eq!(packed[2], 127);
-        assert_eq!(packed[3], 13);
-        assert_eq!(packed[4], (-127i8) as u8);
-        let mut back = vec![0.0f32; 32];
-        dequantize_q8_0_row(&packed, &mut back);
-        assert!((back[0] - 12.696_9).abs() < 1e-3, "x0 {}", back[0]);
-        assert!((back[1] - 1.299_68).abs() < 1e-3, "x1 {}", back[1]);
-        assert!((back[2] + 12.696_9).abs() < 1e-3, "x2 {}", back[2]);
-        assert_close(&back[3..], &vec![0.0f32; 29], 0.0);
-        // Dot against the packed block reads the same dequantised values.
-        let mut q = vec![0.0f32; 32];
-        q[0] = 1.0;
-        assert!((q8_0_dot(&q, &packed) - 12.696_9).abs() < 1e-3);
-        // Zero row: zero scale and codes; non-multiple-of-32 rejected.
-        let packed_zero = quantize_q8_0_row(&vec![0.0f32; 32]);
-        assert!(packed_zero.iter().all(|&b| b == 0));
-        assert!(quantize_q8_0_row(&[1.0, 2.0]).is_empty());
-    }
-
-    #[test]
-    fn cache_default_and_clone() {
-        let cache = CpuCache::default();
-        assert_eq!(cache.pos, 0);
-        assert!(cache.fingerprint.is_empty());
-        let cloned = cache.clone();
-        assert_eq!(cloned.pos, 0);
-        assert_eq!(cloned.conv_hist.len(), 0);
+        assert_eq!(quantize_q8_0_row(&[0.; 32]), [0; 34]);
+        assert!(quantize_q8_0_row(&[1., 2.]).is_empty());
     }
 }

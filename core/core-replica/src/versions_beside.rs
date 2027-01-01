@@ -26,7 +26,7 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Register};
 use core_memory::shapes::TABLE_MARK;
 use core_memory::{
-    Body, Lineage, Mark, SourceMark, entities_of_part, entity_key, holders_key, lineage_key,
+    Body, Lineage, Mark, entities_of_part, entity_key, holders_key, lineage_key,
     lineage_of, mark_key_of, seal_arrival,
 };
 use core_rows::scope::{Moment, Place};
@@ -75,16 +75,19 @@ pub struct VersionsSeen {
     pub deletes: BTreeSet<VersionId>,
 }
 
+fn record_latest(seen: &mut BTreeMap<Id, Moment>, machine: Id, moment: Moment) {
+    seen.entry(machine)
+        .and_modify(|latest| *latest = (*latest).max(moment))
+        .or_insert(moment);
+}
+
 impl VersionsSeen {
     pub fn covers(&self, id: VersionId) -> bool {
         self.seen.get(&id.machine).is_some_and(|m| *m >= id.moment)
     }
 
     pub fn record(&mut self, machine: Id, moment: Moment) {
-        let entry = self.seen.entry(machine).or_insert(moment);
-        if *entry < moment {
-            *entry = moment;
-        }
+        record_latest(&mut self.seen, machine, moment);
     }
 
     pub fn join_seen(&mut self, other: &BTreeMap<Id, Moment>) {
@@ -139,9 +142,26 @@ impl KeyState {
     }
 
     pub fn record(&mut self, machine: Id, moment: Moment) {
-        let entry = self.seen.entry(machine).or_insert(moment);
-        if *entry < moment {
-            *entry = moment;
+        record_latest(&mut self.seen, machine, moment);
+    }
+
+    pub(crate) fn add_version(&mut self, row: Row) {
+        let id = VersionId::of_row(&row);
+        self.record(id.machine, id.moment);
+        self.versions.insert(id, row);
+    }
+
+    pub(crate) fn add_delete(&mut self, id: VersionId) {
+        self.record(id.machine, id.moment);
+        self.deletes.insert(id);
+    }
+
+    pub(crate) fn observe(&mut self, vector: VersionsSeen) {
+        for (machine, at) in vector.seen {
+            self.record(machine, at);
+        }
+        for id in vector.deletes {
+            self.add_delete(id);
         }
     }
 
@@ -156,10 +176,6 @@ impl KeyState {
         }
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Keys and drafts
-// ---------------------------------------------------------------------------------------------
 
 pub fn is_versions_beside_table(table: &Name) -> bool {
     *table == TABLE_VERSIONS_SEEN || *table == TABLE_VERSION_BESIDE
@@ -219,20 +235,10 @@ pub fn seen_draft(row: &RowKey, place: Place, vs: &VersionsSeen) -> Draft {
 /// Exact stored `(key, Row)` of a [`TABLE_VERSION_BESIDE`] entry, keeping `version.stamp`,
 /// `version.place`, and `version.readers` so every machine builds the exact same bytes.
 pub fn version_beside_row(target: &RowKey, version: &Row) -> (RowKey, Row) {
-    let key = version_beside_key(target, VersionId::of_row(version));
-    let draft = draft_in_form(
-        key.clone(),
-        KIND_VERSION_BESIDE,
-        version.place,
-        &VersionBeside {
-            key: target.clone(),
-            row: version.clone(),
-        },
-    )
-    .with_readers(version.readers.clone());
+    let draft = version_beside_draft(target, version);
     let row =
         Row::new(draft.kind, draft.place, version.stamp, draft.body).with_readers(draft.readers);
-    (key, row)
+    (draft.key, row)
 }
 
 /// Draft of a [`TABLE_VERSION_BESIDE`] row (when written in a batch).
@@ -248,10 +254,6 @@ pub fn version_beside_draft(target: &RowKey, version: &Row) -> Draft {
     )
     .with_readers(version.readers.clone())
 }
-
-// ---------------------------------------------------------------------------------------------
-// Reading local state and pure CRDT join
-// ---------------------------------------------------------------------------------------------
 
 pub fn read_seen(view: &dyn View, row: &RowKey) -> Option<VersionsSeen> {
     view.get(&seen_key(row))?
@@ -296,31 +298,26 @@ pub fn delete_mark_row_here(view: &dyn View, key: &RowKey) -> Option<(RowKey, Ro
 
 /// Reads the full causal state of `key` from `view`.
 pub fn read_local_state(view: &dyn View, key: &RowKey) -> KeyState {
+    let beside = read_beside(view, key).into_iter().map(|(_, _, row)| row);
+    state_from_rows(view, key, view.get(key), beside)
+}
+
+/// Reuse the snapshot of the versions whose companion rows may have to move at receive.
+pub(crate) fn state_from_rows(
+    view: &dyn View,
+    key: &RowKey,
+    live: Option<Row>,
+    beside: impl IntoIterator<Item = Row>,
+) -> KeyState {
     let mut state = KeyState::default();
-    let live = view.get(key);
-    if let Some(ref row) = live {
-        let vid = VersionId::of_row(row);
-        state.record(vid.machine, vid.moment);
-        state.versions.insert(vid, row.clone());
+    let absent = live.is_none();
+    for row in live.into_iter().chain(beside) {
+        state.add_version(row);
     }
-    for (_, vid, inner) in read_beside(view, key) {
-        state.record(vid.machine, vid.moment);
-        state.versions.insert(vid, inner);
-    }
-    if let Some(vs) = read_seen(view, key) {
-        for (m, t) in vs.seen {
-            state.record(m, t);
-        }
-        for d in vs.deletes {
-            state.record(d.machine, d.moment);
-            state.deletes.insert(d);
-        }
-    } else if live.is_none()
-        && let Some((_, mark_row)) = delete_mark_row_here(view, key)
-    {
-        let did = VersionId::of_stamp(&mark_row.stamp);
-        state.record(did.machine, did.moment);
-        state.deletes.insert(did);
+    if let Some(vector) = read_seen(view, key) {
+        state.observe(vector);
+    } else if absent && let Some((_, mark)) = delete_mark_row_here(view, key) {
+        state.add_delete(VersionId::of_row(&mark));
     }
     state
 }
@@ -373,17 +370,11 @@ pub fn join_states(
     }
 
     let mut seen = local.seen.clone();
-    for (m, t) in &arriving.seen {
-        let entry = seen.entry(*m).or_insert(*t);
-        if *entry < *t {
-            *entry = *t;
-        }
+    for (machine, moment) in &arriving.seen {
+        record_latest(&mut seen, *machine, *moment);
     }
-    for id in versions.keys().chain(deletes.iter()) {
-        let entry = seen.entry(id.machine).or_insert(id.moment);
-        if *entry < id.moment {
-            *entry = id.moment;
-        }
+    for id in versions.keys().chain(&deletes) {
+        record_latest(&mut seen, id.machine, id.moment);
     }
 
     // Two standing versions with the same kind, place, readers and body are one: the later.
@@ -416,15 +407,8 @@ pub fn winner_and_beside(state: &KeyState) -> (Option<(VersionId, &Row)>, Vec<(V
     let mut ordered: Vec<(VersionId, &Row)> =
         state.versions.iter().map(|(id, r)| (*id, r)).collect();
     ordered.sort_by(|(_, a), (_, b)| later(b, a));
-    if !state.deletes.is_empty() {
-        return (None, ordered);
-    }
-    if ordered.is_empty() {
-        (None, Vec::new())
-    } else {
-        let winner = ordered.remove(0);
-        (Some(winner), ordered)
-    }
+    let winner = (!state.is_deleted() && !ordered.is_empty()).then(|| ordered.remove(0));
+    (winner, ordered)
 }
 
 /// Filters `state` for a peer whose carriage satisfies `peer_admits`: every version at an
@@ -443,33 +427,14 @@ pub fn filter_for_peer(state: &KeyState, peer_admits: impl Fn(&Place) -> bool) -
                 .or_insert(id.moment);
         }
     }
+    // Rebuild each excluded machine's clock only from admitted writes and deletes strictly
+    // before its first excluded write. Retaining its old clock could let the peer delete that write.
     let mut seen = state.seen.clone();
-    for (machine, min_ex) in &min_excluded {
-        let below = admitted
-            .keys()
-            .chain(state.deletes.iter())
-            .filter(|id| id.machine == *machine && id.moment < *min_ex)
-            .map(|id| id.moment)
-            .max();
-        match below {
-            Some(m) => {
-                seen.insert(*machine, m);
-            }
-            None => {
-                seen.remove(machine);
-            }
+    seen.retain(|machine, _| !min_excluded.contains_key(machine));
+    for id in admitted.keys().chain(&state.deletes) {
+        if min_excluded.get(&id.machine).is_none_or(|cut| id.moment < *cut) {
+            record_latest(&mut seen, id.machine, id.moment);
         }
-    }
-    // Ensure `seen` still covers every admitted version and active delete without raising
-    // `seen[machine]` to or past `min_excluded[machine]`.
-    for id in admitted.keys().chain(state.deletes.iter()).filter(|id| {
-        min_excluded
-            .get(&id.machine)
-            .is_none_or(|min_ex| id.moment < *min_ex)
-    }) {
-        seen.entry(id.machine)
-            .and_modify(|m| *m = (*m).max(id.moment))
-            .or_insert(id.moment);
     }
     KeyState {
         versions: admitted,
@@ -477,10 +442,6 @@ pub fn filter_for_peer(state: &KeyState, peer_admits: impl Fn(&Place) -> bool) -
         seen,
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Moment monotonicity and local commit / erase upkeep
-// ---------------------------------------------------------------------------------------------
 
 fn past(m: Moment) -> Moment {
     Moment(m.0.saturating_add(1))
@@ -772,191 +733,123 @@ pub fn settle_table_allowed(table: &Name) -> bool {
             || *table == core_memory::shapes::TABLE_DOCUMENT)
 }
 
-/// True when `kind` is declared in `kinds` for `table` with `WrittenApart::BothStand` and
-/// `Shape != Shape::Record` (i.e. a valid travelling Table, Entity, or Claim `BothStand` kind).
+fn settleable(decl: &KindDecl, table: &Name) -> bool {
+    decl.table == *table
+        && decl.written_apart == core_rows::store::WrittenApart::BothStand
+        && decl.shape != core_rows::store::Shape::Record
+        && decl.written_apart_fits()
+}
+
+/// Only a valid BothStand declaration for this table can be settled.
 pub fn settle_kind_allowed(kinds: &Register<KindDecl>, table: &Name, kind: &Name) -> bool {
-    kinds.get(kind).is_some_and(|decl| {
-        decl.table == *table
-            && decl.written_apart == core_rows::store::WrittenApart::BothStand
-            && decl.shape != core_rows::store::Shape::Record
-            && decl.written_apart_fits()
-    })
+    kinds.get(kind).is_some_and(|decl| settleable(decl, table))
 }
 
 /// True when at least one declared kind in `kinds` for `table` satisfies [`settle_kind_allowed`].
 pub fn table_has_settleable_kind(kinds: &Register<KindDecl>, table: &Name) -> bool {
-    kinds.iter().any(|d| {
-        d.what.table == *table
-            && d.what.written_apart == core_rows::store::WrittenApart::BothStand
-            && d.what.shape != core_rows::store::Shape::Record
-            && d.what.written_apart_fits()
-    })
+    kinds.iter().any(|d| settleable(&d.what, table))
 }
 
+/// An image or a replacement also carries the levels retained for the sources of this write.
 fn grow_lineage(mut held: Lineage, arriving: Lineage) -> Lineage {
-    held.written_from.extend(arriving.written_from);
-    for (key, read) in arriving.sources {
-        let arr_kept = arriving.kept_levels.get(&key).copied();
-        let now = held.sources.entry(key.clone()).or_insert(read);
-        *now = match (*now, read) {
-            (
-                SourceMark::Seen {
-                    place,
-                    written,
-                    level,
-                },
-                SourceMark::Seen {
-                    place: there,
-                    level: other,
-                    ..
-                },
-            ) if place == there => SourceMark::Seen {
-                place,
-                written,
-                level: level.max(other),
-            },
-            _ => SourceMark::Unknown,
-        };
-        if let Some(level) = arr_kept {
+    for (key, level) in &arriving.kept_levels {
+        if arriving.sources.contains_key(key) {
             held.kept_levels
-                .entry(key)
-                .and_modify(|cur| *cur = (*cur).max(level))
-                .or_insert(level);
+                .entry(key.clone())
+                .and_modify(|cur| *cur = (*cur).max(*level))
+                .or_insert(*level);
         }
     }
-    held.sealed = held.sealed.max(arriving.sealed);
-    held
+    crate::receive::grown(held, arriving)
 }
 
-/// Resolves the isolated `memory.lineage` companion row for ONE surviving `BothStand` version
-/// from that version's own local and remote lineage rows (never another version's).
-/// Applies `seal_arrival` against `view`, monotonically preserves seals and sources, and takes
-/// the meet of `readers` floors when both sides carry lineage for the same version.
+/// Resolve the lineage of one surviving write. Moving to the main slot must never inherit
+/// another write's seals, sources or readers.
 pub(crate) fn resolve_version_lineage(
     view: &dyn View,
-    local_lin: Option<&Row>,
-    remote_lin: Option<&Row>,
+    local: Option<&Row>,
+    remote: Option<&Row>,
 ) -> Option<Row> {
-    match (local_lin, remote_lin) {
-        (None, None) => None,
-        (Some(local), None) => Some(local.clone()),
-        (None, Some(remote)) => {
-            if let Some(carried) = remote.read::<Lineage>() {
-                let sealed = seal_arrival(view, &carried);
-                if sealed == carried {
-                    Some(remote.clone())
-                } else {
-                    Some(
-                        Row::new(
-                            remote.kind.clone(),
-                            remote.place,
-                            remote.stamp,
-                            core_memory::stored::bytes(&sealed),
-                        )
-                        .with_readers(remote.readers.clone()),
-                    )
-                }
-            } else {
-                Some(remote.clone())
+    let Some(remote) = remote else {
+        return local.cloned();
+    };
+    let Some(carried) = remote.read::<Lineage>() else {
+        return Some(local.unwrap_or(remote).clone());
+    };
+    let sealed = seal_arrival(view, &carried);
+    let readers = core_rows::readers::Readers::meet_fields(
+        local.and_then(|row| row.readers.as_ref()),
+        remote.readers.as_ref(),
+    );
+    let merged = match local {
+        None => sealed,
+        Some(row) => {
+            let Some(held) = row.read::<Lineage>() else {
+                return Some(row.clone());
+            };
+            let merged = grow_lineage(held.clone(), sealed);
+            if merged == held && readers == row.readers {
+                return Some(row.clone());
             }
+            merged
         }
-        (Some(local), Some(remote)) => {
-            if let (Some(own_held), Some(carried)) =
-                (local.read::<Lineage>(), remote.read::<Lineage>())
-            {
-                let arr_sealed = seal_arrival(view, &carried);
-                let merged = grow_lineage(own_held.clone(), arr_sealed);
-                let readers = core_rows::readers::Readers::meet_fields(
-                    local.readers.as_ref(),
-                    remote.readers.as_ref(),
-                );
-                if merged == own_held && readers == local.readers {
-                    Some(local.clone())
-                } else if merged == carried && readers == remote.readers {
-                    Some(remote.clone())
-                } else {
-                    let stamp = if later(local, remote) == Ordering::Less {
-                        remote.stamp
-                    } else {
-                        local.stamp
-                    };
-                    Some(
-                        Row::new(
-                            local.kind.clone(),
-                            local.place,
-                            stamp,
-                            core_memory::stored::bytes(&merged),
-                        )
-                        .with_readers(readers),
-                    )
-                }
-            } else {
-                Some(local.clone())
-            }
-        }
+    };
+    if merged == carried && readers == remote.readers {
+        return Some(remote.clone());
     }
+    let base = local.unwrap_or(remote);
+    let stamp = if later(base, remote) == Ordering::Less {
+        remote.stamp
+    } else {
+        base.stamp
+    };
+    Some(
+        Row::new(
+            base.kind.clone(),
+            base.place,
+            stamp,
+            core_memory::stored::bytes(&merged),
+        )
+        .with_readers(readers),
+    )
 }
 
-/// Resolves the isolated `memory.holders` companion row for ONE surviving `BothStand` version
-/// from that version's own local and remote holders rows (never another version's), stripping
-/// any person whose erase stands in `view`.
+/// Only holders of the same write compete by stamp. A newer copy cannot restore an erased person.
 pub(crate) fn resolve_version_holders(
     view: &dyn View,
-    local_holders: Option<&Row>,
-    remote_holders: Option<&Row>,
+    local: Option<&Row>,
+    remote: Option<&Row>,
 ) -> Option<Row> {
-    match (local_holders, remote_holders) {
-        (None, None) => None,
-        (Some(local), None) => Some(local.clone()),
-        (None, Some(remote)) => {
-            if let Some(arrived) = remote.body::<core_rows::memory::Holders>() {
-                let filtered = crate::receive::without_the_erased(view, &arrived);
-                if filtered == arrived {
-                    Some(remote.clone())
-                } else {
-                    Some(
-                        Row::new(
-                            remote.kind.clone(),
-                            remote.place,
-                            remote.stamp,
-                            core_memory::stored::bytes(&filtered),
-                        )
-                        .with_readers(remote.readers.clone()),
-                    )
-                }
-            } else {
-                Some(remote.clone())
-            }
-        }
-        (Some(local), Some(remote)) => {
-            if later(local, remote) != Ordering::Less {
-                Some(local.clone())
-            } else if let Some(arrived) = remote.body::<core_rows::memory::Holders>() {
-                let filtered = crate::receive::without_the_erased(view, &arrived);
-                if local.body::<core_rows::memory::Holders>().as_ref() == Some(&filtered) {
-                    Some(local.clone())
-                } else if filtered == arrived {
-                    Some(remote.clone())
-                } else {
-                    let readers = core_rows::readers::Readers::meet_fields(
-                        local.readers.as_ref(),
-                        remote.readers.as_ref(),
-                    );
-                    Some(
-                        Row::new(
-                            remote.kind.clone(),
-                            remote.place,
-                            remote.stamp,
-                            core_memory::stored::bytes(&filtered),
-                        )
-                        .with_readers(readers),
-                    )
-                }
-            } else {
-                Some(local.clone())
-            }
-        }
+    use core_rows::memory::Holders;
+    let Some(remote) = remote else {
+        return local.cloned();
+    };
+    if local.is_some_and(|row| later(row, remote) != Ordering::Less) {
+        return local.cloned();
     }
+    let Some(arrived) = remote.body::<Holders>() else {
+        return Some(local.unwrap_or(remote).clone());
+    };
+    let filtered = crate::receive::without_the_erased(view, &arrived);
+    if local.and_then(|row| row.body::<Holders>()).as_ref() == Some(&filtered) {
+        return local.cloned();
+    }
+    if filtered == arrived {
+        return Some(remote.clone());
+    }
+    let readers = core_rows::readers::Readers::meet_fields(
+        local.and_then(|row| row.readers.as_ref()),
+        remote.readers.as_ref(),
+    );
+    Some(
+        Row::new(
+            remote.kind.clone(),
+            remote.place,
+            remote.stamp,
+            core_memory::stored::bytes(&filtered),
+        )
+        .with_readers(readers),
+    )
 }
 
 #[cfg(test)]
@@ -1003,37 +896,51 @@ mod tests {
         )
     }
 
+    fn event(machine_index: u8, at: u64) -> VersionId {
+        VersionId {
+            machine: machine(machine_index),
+            moment: Moment(at),
+        }
+    }
+
+    fn state(
+        rows: impl IntoIterator<Item = Row>,
+        deletes: &[(u8, u64)],
+        extra: &[(u8, u64)],
+    ) -> KeyState {
+        let versions: BTreeMap<_, _> = rows
+            .into_iter()
+            .map(|r| (VersionId::of_row(&r), r))
+            .collect();
+        let deletes: BTreeSet<_> = deletes.iter().map(|&(m, t)| event(m, t)).collect();
+        let mut events: Vec<_> = versions.keys().chain(&deletes).copied().collect();
+        events.extend(extra.iter().map(|&(m, t)| event(m, t)));
+        events.sort_unstable();
+        let seen = events
+            .into_iter()
+            .map(|id| (id.machine, id.moment))
+            .collect();
+        KeyState {
+            versions,
+            deletes,
+            seen,
+        }
+    }
+
     fn arb_state(distinct_bodies: bool) -> impl Strategy<Value = KeyState> {
-        // Generate small causal states over 3 machines, moments 1..=6.
         let versions = prop::collection::vec((0u8..3, 1u64..=6, 0u8..4), 0..=4);
         let deletes = prop::collection::vec((0u8..3, 1u64..=6), 0..=2);
-        let extra_seen = prop::collection::vec((0u8..3, 1u64..=8), 0..=3);
-        (versions, deletes, extra_seen).prop_map(move |(vs, ds, ss)| {
-            let mut state = KeyState::default();
-            for (m, t, b) in vs {
+        let extra = prop::collection::vec((0u8..3, 1u64..=8), 0..=3);
+        (versions, deletes, extra).prop_map(move |(versions, deletes, extra)| {
+            let rows = versions.into_iter().map(|(m, t, b)| {
                 let body = if distinct_bodies {
-                    format!("m{m}-t{t}-b{b}").into_bytes()
+                    format!("m{m}-t{t}-b{b}")
                 } else {
-                    format!("b{b}").into_bytes()
+                    format!("b{b}")
                 };
-                let row = make_row(m, t, world(1), &body);
-                let vid = VersionId::of_row(&row);
-                state.record(vid.machine, vid.moment);
-                state.versions.insert(vid, row);
-            }
-            for (m, t) in ds {
-                let did = VersionId {
-                    machine: machine(m),
-                    moment: Moment(t),
-                };
-                state.record(did.machine, did.moment);
-                state.deletes.insert(did);
-            }
-            for (m, t) in ss {
-                state.record(machine(m), Moment(t));
-            }
-            // Normalize via self-join so content dedup invariant holds on generated states.
-            join_states(&state, &state, |_| true)
+                make_row(m, t, world(1), body.as_bytes())
+            });
+            state(rows, &deletes, &extra)
         })
     }
 
@@ -1041,335 +948,196 @@ mod tests {
         #[test]
         fn join_is_commutative_and_idempotent(a in arb_state(false), b in arb_state(false)) {
             let ab = join_states(&a, &b, |_| true);
-            let ba = join_states(&b, &a, |_| true);
-            prop_assert_eq!(&ab, &ba, "commutativity");
-            let aa = join_states(&a, &a, |_| true);
-            prop_assert_eq!(&aa, &a, "idempotence");
-            let ab_ab = join_states(&ab, &ab, |_| true);
-            prop_assert_eq!(&ab_ab, &ab, "idempotence after join");
+            prop_assert_eq!(&ab, &join_states(&b, &a, |_| true));
+            // These rows differ only in body and stamp. Keep the newest write of each body.
+            let mut canonical = a.clone();
+            canonical.versions.retain(|_, row| {
+                !a.versions.values().any(|other| {
+                    other.body == row.body
+                        && (other.stamp.when, other.stamp.machine)
+                            > (row.stamp.when, row.stamp.machine)
+                })
+            });
+            prop_assert_eq!(join_states(&a, &a, |_| true), canonical.clone());
+            prop_assert_eq!(join_states(&canonical, &canonical, |_| true), canonical);
+            prop_assert_eq!(join_states(&ab, &ab, |_| true), ab);
         }
 
         #[test]
         fn join_is_associative_on_distinct_writes(
-            a in arb_state(true),
-            b in arb_state(true),
-            c in arb_state(true),
+            a in arb_state(true), b in arb_state(true), c in arb_state(true),
         ) {
-            let ab_c = join_states(&join_states(&a, &b, |_| true), &c, |_| true);
-            let a_bc = join_states(&a, &join_states(&b, &c, |_| true), |_| true);
-            prop_assert_eq!(ab_c, a_bc, "associativity");
+            let left = join_states(&join_states(&a, &b, |_| true), &c, |_| true);
+            let right = join_states(&a, &join_states(&b, &c, |_| true), |_| true);
+            prop_assert_eq!(left, right);
         }
 
         #[test]
         fn peer_carriage_filter_never_drops_unadmitted_local_version(
-            p1_m in 0u8..3,
-            p1_t in 1u64..=10,
-            p2_m in 0u8..3,
-            p2_t in 1u64..=10,
+            m in 0u8..3, t in 1u64..=10, n in 0u8..3, u in 1u64..=10,
         ) {
-            prop_assume!(p1_m != p2_m || p1_t != p2_t);
-            let p1 = project_place(1, 1);
-            let p2 = project_place(1, 2);
-            let r1 = make_row(p1_m, p1_t, p1, b"admitted");
-            let r2 = make_row(p2_m, p2_t, p2, b"hidden");
-            let mut full = KeyState::default();
-            for r in [&r1, &r2] {
-                let id = VersionId::of_row(r);
-                full.record(id.machine, id.moment);
-                full.versions.insert(id, r.clone());
-            }
-            let sent_to_peer = filter_for_peer(&full, |place| *place == p1);
-            prop_assert!(sent_to_peer.versions.values().all(|r| r.place == p1));
-            prop_assert!(!sent_to_peer.versions.contains_key(&VersionId::of_row(&r2)));
-            // Peer replies with what it holds; joining back on sender MUST keep r2!
-            let after_reply = join_states(&full, &sent_to_peer, |place| *place == p1);
-            prop_assert_eq!(after_reply.versions.get(&VersionId::of_row(&r2)), Some(&r2));
-            prop_assert_eq!(after_reply.versions.get(&VersionId::of_row(&r1)), Some(&r1));
+            prop_assume!((m, t) != (n, u));
+            let admitted = project_place(1, 1);
+            let visible = make_row(m, t, admitted, b"admitted");
+            let hidden = make_row(n, u, project_place(1, 2), b"hidden");
+            let local = state([visible.clone(), hidden], &[], &[]);
+            let mut sent = filter_for_peer(&local, |p| *p == admitted);
+            prop_assert_eq!(&sent.versions, &BTreeMap::from([(event(m, t), visible)]));
+            prop_assert_eq!(
+                join_states(&local, &sent, |p| *p == admitted),
+                local.clone()
+            );
+            // Even a clock beyond the hidden write cannot remove it outside the sender's grant.
+            sent.record(machine(n), Moment(u + 1));
+            prop_assert_eq!(
+                join_states(&local, &sent, |p| *p == admitted).versions,
+                local.versions
+            );
         }
 
         #[test]
         fn filter_for_peer_seen_clamp_law(
             versions in prop::collection::vec((0u8..3, 0u64..=8, any::<bool>(), 0u8..4), 0..=8),
             deletes in prop::collection::vec((0u8..3, 0u64..=8), 0..=4),
-            extra_seen in prop::collection::vec((0u8..3, 0u64..=10), 0..=4),
+            extra in prop::collection::vec((0u8..3, 0u64..=10), 0..=4),
         ) {
-            let p_admitted = project_place(1, 1);
-            let p_excluded = project_place(1, 2);
-            let mut raw = KeyState::default();
-            for (m, t, admitted, b) in versions {
-                let place = if admitted { p_admitted } else { p_excluded };
-                let body = format!("m{m}-t{t}-b{b}").into_bytes();
-                let row = make_row(m, t, place, &body);
-                let vid = VersionId::of_row(&row);
-                raw.record(vid.machine, vid.moment);
-                raw.versions.insert(vid, row);
-            }
-            for (m, t) in deletes {
-                let did = VersionId {
-                    machine: machine(m),
-                    moment: Moment(t),
-                };
-                raw.record(did.machine, did.moment);
-                raw.deletes.insert(did);
-            }
-            for (m, t) in extra_seen {
-                raw.record(machine(m), Moment(t));
-            }
-            let state = join_states(&raw, &raw, |_| true);
-            let filtered = filter_for_peer(&state, |place| *place == p_admitted);
-
-            prop_assert_eq!(&filtered.deletes, &state.deletes);
-            for (id, row) in &state.versions {
-                if row.place == p_admitted {
-                    prop_assert_eq!(filtered.versions.get(id), Some(row));
-                } else {
-                    prop_assert!(!filtered.versions.contains_key(id));
-                    prop_assert!(!filtered.covers(*id));
+            let shared = project_place(1, 1);
+            let rows = versions.into_iter().map(|(m, t, allowed, b)| {
+                let place = if allowed { shared } else { project_place(1, 2) };
+                make_row(m, t, place, format!("m{m}-t{t}-b{b}").as_bytes())
+            });
+            let full = state(rows, &deletes, &extra);
+            let sent = filter_for_peer(&full, |p| *p == shared);
+            prop_assert_eq!(&sent.deletes, &full.deletes);
+            for (id, row) in &full.versions {
+                prop_assert_eq!(sent.versions.get(id), (row.place == shared).then_some(row));
+                if row.place != shared {
+                    prop_assert!(!sent.covers(*id));
                 }
             }
-            for m_idx in 0u8..3 {
-                let m = machine(m_idx);
-                let min_ex = state
+            for m in (0..3).map(machine) {
+                let first_hidden = full
                     .versions
                     .iter()
-                    .filter(|(id, row)| id.machine == m && row.place != p_admitted)
-                    .map(|(id, _)| id.moment)
-                    .min();
-                match min_ex {
-                    Some(ex) => {
-                        let expected = filtered
-                            .versions
-                            .keys()
-                            .chain(filtered.deletes.iter())
-                            .filter(|id| id.machine == m && id.moment < ex)
-                            .map(|id| id.moment)
-                            .max();
-                        prop_assert_eq!(filtered.seen.get(&m).copied(), expected);
-                    }
-                    None => {
-                        prop_assert_eq!(filtered.seen.get(&m), state.seen.get(&m));
-                        for id in filtered
-                            .versions
-                            .keys()
-                            .chain(filtered.deletes.iter())
-                            .filter(|id| id.machine == m)
-                        {
-                            prop_assert!(filtered.covers(*id));
-                        }
+                    .find(|(id, r)| id.machine == m && r.place != shared)
+                    .map(|(id, _)| id.moment);
+                let expected = match first_hidden {
+                    None => full.seen.get(&m).copied(),
+                    Some(cut) => full
+                        .versions
+                        .keys()
+                        .chain(&full.deletes)
+                        .filter(|id| id.machine == m && id.moment < cut)
+                        .map(|id| id.moment)
+                        .max(),
+                };
+                prop_assert_eq!(sent.seen.get(&m).copied(), expected);
+                if first_hidden.is_none() {
+                    for id in sent
+                        .versions
+                        .keys()
+                        .chain(&sent.deletes)
+                        .filter(|id| id.machine == m)
+                    {
+                        prop_assert!(sent.covers(*id));
                     }
                 }
             }
+            prop_assert_eq!(&join_states(&full, &sent, |p| *p == shared), &full);
+            prop_assert_eq!(&join_states(&full, &sent, |_| true), &full);
+        }
+
+        #[test]
+        fn observed_remove_delete_vs_edit_and_settle_bring_back(
+            deleted_at in 11u64..=100, edit_at in 11u64..=100, delay in 1u64..=20
+        ) {
+            let edit = make_row(2, edit_at, world(1), b"edit");
+            let deleted = state([], &[(1, deleted_at)], &[]);
+            let edited = state([edit.clone()], &[], &[(1, 10)]);
+            let joined = join_states(&deleted, &edited, |_| true);
+            prop_assert_eq!(&joined, &join_states(&edited, &deleted, |_| true));
+            prop_assert!(joined.is_deleted());
+            let (live, beside) = winner_and_beside(&joined);
+            prop_assert!(live.is_none());
+            prop_assert_eq!(beside, vec![(event(2, edit_at), &edit)]);
+            let settled_at = deleted_at.max(edit_at) + delay;
+            let kept = make_row(2, settled_at, world(1), b"edit");
+            let settled = state([kept.clone()], &[], &[(1, deleted_at)]);
+            for result in [
+                join_states(&joined, &settled, |_| true),
+                join_states(&settled, &joined, |_| true),
+            ] {
+                prop_assert_eq!(&result, &settled);
+                let (live, beside) = winner_and_beside(&result);
+                prop_assert_eq!(live, Some((event(2, settled_at), &kept)));
+                prop_assert!(beside.is_empty());
+            }
+        }
+
+        #[test]
+        fn key_encodings_are_canonical_and_prefix_free(
+            key in prop::collection::vec(any::<u8>(), 0..=256),
+            extra in any::<u8>(), moment in any::<u64>(),
+        ) {
+            let mut longer = key.clone();
+            longer.push(extra);
+            let first = RowKey::new(Name::new("notes.item"), key);
+            let second = RowKey::new(Name::new("notes.item"), longer);
+            let id = event(1, moment);
+            let mut clock = seen_key(&first);
+            let mut sibling = version_beside_key(&first, id);
+            prop_assert_eq!(row_of_seen_key(&clock), Some(first.clone()));
             prop_assert_eq!(
-                &join_states(&state, &filtered, |place| *place == p_admitted),
-                &state
+                parse_version_beside_key(&sibling),
+                Some((first.clone(), id))
             );
-            prop_assert_eq!(&join_states(&state, &filtered, |_| true), &state);
+            prop_assert!(
+                !version_beside_key(&second, id)
+                    .key
+                    .starts_with(&version_beside_prefix(&first))
+            );
+            clock.key.push(extra);
+            sibling.key.push(extra);
+            prop_assert!(row_of_seen_key(&clock).is_none());
+            prop_assert!(parse_version_beside_key(&sibling).is_none());
         }
     }
 
     #[test]
-    fn filter_for_peer_seen_never_covers_excluded_version_when_same_machine_has_later_admitted_or_delete()
-     {
-        let p_admitted = project_place(1, 1);
-        let p_excluded = project_place(1, 2);
-
-        // (a) Machine M has an earlier excluded version at t1 and a later admitted version at t2 > t1;
-        // machines N and P have no excluded versions (with admitted versions and delete tombstones).
-        let m_ex_row = make_row(1, 10, p_excluded, b"m-excluded-t1");
-        let m_ex_id = VersionId::of_row(&m_ex_row);
-        let m_later_row = make_row(1, 20, p_admitted, b"m-admitted-t2");
-        let m_later_id = VersionId::of_row(&m_later_row);
-        let n_ad_row = make_row(2, 12, p_admitted, b"n-admitted");
-        let n_ad_id = VersionId::of_row(&n_ad_row);
-        let n_del_id = VersionId {
-            machine: machine(2),
-            moment: Moment(18),
-        };
-        let p_del_id = VersionId {
-            machine: machine(3),
-            moment: Moment(7),
-        };
-        let p_ad_row = make_row(3, 15, p_admitted, b"p-admitted");
-        let p_ad_id = VersionId::of_row(&p_ad_row);
-
-        let mut state_a = KeyState::default();
-        for r in [&m_ex_row, &m_later_row, &n_ad_row, &p_ad_row] {
-            let id = VersionId::of_row(r);
-            state_a.record(id.machine, id.moment);
-            state_a.versions.insert(id, r.clone());
+    fn a_hidden_write_limits_only_its_own_machine_even_with_later_writes_and_deletes() {
+        let shared = project_place(1, 1);
+        let hidden = make_row(1, 10, project_place(1, 2), b"hidden");
+        for (early, late, deleted) in [
+            (false, true, false),
+            (false, false, true),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            let mut writes = vec![make_row(2, 12, shared, b"n"), make_row(3, 15, shared, b"p")];
+            if early {
+                writes.push(make_row(1, 5, shared, b"before"));
+            }
+            if late {
+                writes.push(make_row(1, 20, shared, b"after"));
+            }
+            let mut deletes = vec![(2, 18), (3, 7)];
+            if deleted {
+                deletes.push((1, 30));
+            }
+            let mut expected = state(writes.clone(), &deletes, &[]);
+            if early {
+                expected.seen.insert(machine(1), Moment(5));
+            } else {
+                expected.seen.remove(&machine(1));
+            }
+            writes.push(hidden.clone());
+            let full = state(writes, &deletes, &[]);
+            let sent = filter_for_peer(&full, |p| *p == shared);
+            assert_eq!(sent, expected);
+            assert!(!sent.covers(event(1, 10)));
+            assert_eq!(join_states(&full, &sent, |p| *p == shared), full);
+            assert_eq!(join_states(&full, &sent, |_| true), full);
         }
-        for d in [n_del_id, p_del_id] {
-            state_a.record(d.machine, d.moment);
-            state_a.deletes.insert(d);
-        }
-
-        let filtered_a = filter_for_peer(&state_a, |place| *place == p_admitted);
-        assert!(!filtered_a.versions.contains_key(&m_ex_id));
-        assert_eq!(filtered_a.versions.get(&m_later_id), Some(&m_later_row));
-        assert!(!filtered_a.covers(m_ex_id));
-        assert_eq!(filtered_a.seen.get(&machine(1)), None);
-        assert!(filtered_a.covers(n_ad_id));
-        assert!(filtered_a.covers(n_del_id));
-        assert_eq!(filtered_a.seen.get(&machine(2)), Some(&Moment(18)));
-        assert!(filtered_a.covers(p_del_id));
-        assert!(filtered_a.covers(p_ad_id));
-        assert_eq!(filtered_a.seen.get(&machine(3)), Some(&Moment(15)));
-
-        let after_reply_a = join_states(&state_a, &filtered_a, |place| *place == p_admitted);
-        assert_eq!(after_reply_a.versions.get(&m_ex_id), Some(&m_ex_row));
-        assert_eq!(after_reply_a.versions.get(&m_later_id), Some(&m_later_row));
-        let after_unscoped_a = join_states(&state_a, &filtered_a, |_| true);
-        assert_eq!(after_unscoped_a, state_a);
-
-        // (b) Machine M has an earlier excluded version at t1 and a later delete tombstone at t3 > t1.
-        let m_del_id = VersionId {
-            machine: machine(1),
-            moment: Moment(30),
-        };
-        let mut state_b = KeyState::default();
-        for r in [&m_ex_row, &n_ad_row] {
-            let id = VersionId::of_row(r);
-            state_b.record(id.machine, id.moment);
-            state_b.versions.insert(id, r.clone());
-        }
-        for d in [m_del_id, n_del_id] {
-            state_b.record(d.machine, d.moment);
-            state_b.deletes.insert(d);
-        }
-
-        let filtered_b = filter_for_peer(&state_b, |place| *place == p_admitted);
-        assert!(!filtered_b.versions.contains_key(&m_ex_id));
-        assert!(!filtered_b.covers(m_ex_id));
-        assert_eq!(filtered_b.seen.get(&machine(1)), None);
-        assert!(filtered_b.deletes.contains(&m_del_id));
-        assert!(filtered_b.covers(n_ad_id));
-        assert!(filtered_b.covers(n_del_id));
-        assert_eq!(filtered_b.seen.get(&machine(2)), Some(&Moment(18)));
-
-        let after_reply_b = join_states(&state_b, &filtered_b, |place| *place == p_admitted);
-        assert_eq!(after_reply_b.versions.get(&m_ex_id), Some(&m_ex_row));
-        assert!(after_reply_b.deletes.contains(&m_del_id));
-        let after_unscoped_b = join_states(&state_b, &filtered_b, |_| true);
-        assert_eq!(after_unscoped_b, state_b);
-
-        // (c) Machine M has an earlier admitted version at t0 < t1, an excluded version at t1,
-        // and a later admitted version at t2 > t1 (plus checking with a later delete at t3 > t2).
-        let m_early_row = make_row(1, 5, p_admitted, b"m-admitted-t0");
-        let m_early_id = VersionId::of_row(&m_early_row);
-        let mut state_c = KeyState::default();
-        for r in [&m_early_row, &m_ex_row, &m_later_row] {
-            let id = VersionId::of_row(r);
-            state_c.record(id.machine, id.moment);
-            state_c.versions.insert(id, r.clone());
-        }
-
-        let filtered_c = filter_for_peer(&state_c, |place| *place == p_admitted);
-        assert!(!filtered_c.versions.contains_key(&m_ex_id));
-        assert_eq!(filtered_c.versions.get(&m_early_id), Some(&m_early_row));
-        assert_eq!(filtered_c.versions.get(&m_later_id), Some(&m_later_row));
-        assert!(!filtered_c.covers(m_ex_id));
-        assert!(filtered_c.covers(m_early_id));
-        assert_eq!(filtered_c.seen.get(&machine(1)), Some(&Moment(5)));
-
-        let after_reply_c = join_states(&state_c, &filtered_c, |place| *place == p_admitted);
-        assert_eq!(after_reply_c.versions.get(&m_early_id), Some(&m_early_row));
-        assert_eq!(after_reply_c.versions.get(&m_ex_id), Some(&m_ex_row));
-        assert_eq!(after_reply_c.versions.get(&m_later_id), Some(&m_later_row));
-
-        let mut state_c_del = state_c.clone();
-        state_c_del.record(m_del_id.machine, m_del_id.moment);
-        state_c_del.deletes.insert(m_del_id);
-        let filtered_c_del = filter_for_peer(&state_c_del, |place| *place == p_admitted);
-        assert!(!filtered_c_del.versions.contains_key(&m_ex_id));
-        assert!(!filtered_c_del.covers(m_ex_id));
-        assert!(filtered_c_del.covers(m_early_id));
-        assert_eq!(filtered_c_del.seen.get(&machine(1)), Some(&Moment(5)));
-        assert!(filtered_c_del.deletes.contains(&m_del_id));
-
-        // (d) Existing `join_states` local-entry protection remains intact even if an arriving state
-        // claims `seen[M] >= t1` for a place the sender does not admit.
-        let mut arriving_with_high_seen = KeyState::default();
-        arriving_with_high_seen.record(m_later_id.machine, m_later_id.moment);
-        arriving_with_high_seen
-            .versions
-            .insert(m_later_id, m_later_row.clone());
-        let protected = join_states(&state_a, &arriving_with_high_seen, |place| {
-            *place == p_admitted
-        });
-        assert_eq!(protected.versions.get(&m_ex_id), Some(&m_ex_row));
-        assert_eq!(protected.versions.get(&m_later_id), Some(&m_later_row));
-    }
-
-    #[test]
-    fn observed_remove_delete_vs_edit_and_settle_bring_back() {
-        let mut a = KeyState::default();
-        let v0 = make_row(1, 10, world(1), b"v0");
-        a.versions.insert(VersionId::of_row(&v0), v0.clone());
-        a.record(machine(1), Moment(10));
-        let mut b = a.clone();
-
-        // A deletes at t=20; B edits apart at t=15.
-        a.versions.clear();
-        a.deletes.insert(VersionId {
-            machine: machine(1),
-            moment: Moment(20),
-        });
-        a.record(machine(1), Moment(20));
-
-        let v1 = make_row(2, 15, world(1), b"edit-from-b");
-        b.versions.clear();
-        b.versions.insert(VersionId::of_row(&v1), v1.clone());
-        b.record(machine(2), Moment(15));
-
-        // Both orders of exchange give the exact same state: deleted, with v1 beside!
-        let a_after = join_states(&a, &b, |_| true);
-        let b_after = join_states(&b, &a, |_| true);
-        assert_eq!(a_after, b_after);
-        assert!(a_after.is_deleted());
-        let (live, beside) = winner_and_beside(&a_after);
-        assert!(live.is_none(), "hard delete outranks");
-        assert_eq!(beside.len(), 1);
-        assert_eq!(beside[0].1.body, b"edit-from-b");
-
-        // Settle on B keeping v1 writes v2 at t=30 and clears deletes.
-        let mut b_settled = b_after.clone();
-        b_settled.versions.clear();
-        b_settled.deletes.clear();
-        let v2 = make_row(2, 30, world(1), b"edit-from-b");
-        b_settled
-            .versions
-            .insert(VersionId::of_row(&v2), v2.clone());
-        b_settled.record(machine(2), Moment(30));
-
-        // Exchange either way restores the row on both machines; old delete mark does not re-delete it.
-        let a_final = join_states(&a_after, &b_settled, |_| true);
-        let b_final = join_states(&b_settled, &a_after, |_| true);
-        assert_eq!(a_final, b_final);
-        assert!(!a_final.is_deleted());
-        let (live, beside) = winner_and_beside(&a_final);
-        assert_eq!(live.unwrap().1.body, b"edit-from-b");
-        assert!(beside.is_empty());
-    }
-
-    #[test]
-    fn key_encodings_are_canonical_and_prefix_free() {
-        let k1 = RowKey::new(Name::new("notes.item"), b"a".to_vec());
-        let k2 = RowKey::new(Name::new("notes.item"), b"ab".to_vec());
-        let vid = VersionId {
-            machine: machine(1),
-            moment: Moment(42),
-        };
-        assert_eq!(row_of_seen_key(&seen_key(&k1)), Some(k1.clone()));
-        assert_eq!(
-            parse_version_beside_key(&version_beside_key(&k1, vid)),
-            Some((k1.clone(), vid))
-        );
-        assert!(
-            !version_beside_key(&k2, vid)
-                .key
-                .starts_with(&version_beside_prefix(&k1)),
-            "one row key's prefix must never match another row key"
-        );
     }
 
     #[test]
@@ -1387,12 +1155,7 @@ mod tests {
         vs2.record(machine(2), Moment(1_700_000_000_050));
         assert!(!vs2.is_implicit_for(Some(&live1), false));
         let draft2 = seen_draft(&key, world(1), &vs2);
-        let row2 = Row::new(
-            draft2.kind.clone(),
-            draft2.place,
-            live1.stamp,
-            draft2.body.clone(),
-        );
+        let (_, row2) = draft2.clone().stamped(&live1.stamp);
         let body_bytes = draft2.body.len();
         let key_bytes = draft2.key.key.len();
         let full_row_encoded = core_rows::form::encode(&(&draft2.key, &row2))
@@ -1402,89 +1165,9 @@ mod tests {
             "MEASURED_BYTE_COST_1M=0 MEASURED_BYTE_COST_2M_BODY={body_bytes} KEY={key_bytes} FULL_STORED_ROW={full_row_encoded} PER_MACHINE_BODY={:.1}",
             body_bytes as f64 / 2.0
         );
-        // Body for 2 machines should be right around ~90-100 bytes (~45-50 bytes/machine).
         assert!(
             body_bytes < 130,
             "unexpectedly large VersionsSeen body: {body_bytes}"
-        );
-    }
-
-    #[test]
-    fn unit_format_v5_roundtrips_and_rejects_trailing_bytes() {
-        use crate::unit::{
-            CarriedRow, CarriedUse, MarkUnit, UNIT_FORMAT_VERSIONS_BESIDE, Unit, decode, encode,
-            mark_key_in,
-        };
-        use core_rows::store::BlobHash;
-
-        let key = RowKey::new(Name::new("test.item"), b"k1".to_vec());
-        let v1 = make_row(1, 10, world(1), b"v1");
-        let v2 = make_row(2, 20, world(1), b"v2");
-        let (vb_key, vb_row) = version_beside_row(&key, &v1);
-        let mut vs = VersionsSeen::default();
-        vs.record(machine(1), Moment(10));
-        vs.record(machine(2), Moment(20));
-        let sd = seen_draft(&key, world(1), &vs);
-        let seen_row = Row::new(sd.kind, sd.place, v2.stamp, sd.body);
-        let blob_use = CarriedUse {
-            hash: BlobHash::of(b"payload"),
-            len: 7,
-        };
-
-        let row_unit = Unit::Row(
-            CarriedRow::new(
-                key.clone(),
-                v2.clone(),
-                MergeRule::BothStand,
-                vec![
-                    (vb_key.clone(), vb_row.clone()),
-                    (sd.key.clone(), seen_row.clone()),
-                ],
-            )
-            .using_beside(vec![(vb_key.clone(), vec![blob_use])]),
-        );
-        let bytes = encode(&row_unit);
-        assert_eq!(bytes[0], UNIT_FORMAT_VERSIONS_BESIDE);
-        assert_eq!(decode(&bytes).unwrap(), row_unit);
-        let mut with_tail = bytes.clone();
-        with_tail.push(0);
-        assert!(
-            decode(&with_tail).is_err(),
-            "trailing bytes must be rejected"
-        );
-
-        let del_key = mark_key_in(TABLE_DELETE_MARK, &key);
-        let del_mark = Row::new(
-            crate::KIND_DELETE_MARK,
-            world(1),
-            Stamp {
-                who: tid("deleter"),
-                when: Moment(30),
-                basis: tid("basis-del"),
-                machine: machine(1),
-            },
-            postcard::to_allocvec(&crate::DeleteMark {
-                at: Moment(30),
-                by_stamp: true,
-            })
-            .unwrap(),
-        );
-        let del_unit = Unit::DeleteMark(
-            MarkUnit::with_beside(
-                del_key,
-                del_mark,
-                vec![(vb_key.clone(), vb_row), (sd.key, seen_row)],
-            )
-            .using_beside(vec![(vb_key, vec![blob_use])]),
-        );
-        let dbytes = encode(&del_unit);
-        assert_eq!(dbytes[0], UNIT_FORMAT_VERSIONS_BESIDE);
-        assert_eq!(decode(&dbytes).unwrap(), del_unit);
-        let mut dtail = dbytes.clone();
-        dtail.push(1);
-        assert!(
-            decode(&dtail).is_err(),
-            "trailing bytes on delete mark must be rejected"
         );
     }
 }

@@ -30,7 +30,6 @@ core-vault = { workspace = true }
 pack-artifacts = { path = "../pack-artifacts" }
 pack-context-board = { path = "../pack-context-board" }
 pack-notes = { path = "../pack-notes" }
-proofs-test-client = { path = "../../proofs/proofs-test-client" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 

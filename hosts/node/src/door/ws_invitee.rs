@@ -7,13 +7,12 @@
 //! [`super::ws_rpc::Route::serve`], `Gate::call_bound`, `SubOpen`, or any verb or read other than
 //! `people.accept_invite` on its own invitation.
 
-use super::ws_rpc::{Route, bad_request, line, parse_rpc_object, stopped};
+use super::ws_rpc::{Route, bad_request, line, unbound_request};
 use super::ws_sub::sub_line;
-use super::{Asked, Ends, Reply, What, refused};
+use super::{Ends, Reply, What, refused};
 use crate::Host;
-use crate::forms::Forms;
 use crate::ws::{Answer, Complete, DoorHandler, Sink, Socket, Wire};
-use core_base::register::{Name, Refusal};
+use core_base::register::Refusal;
 use core_gate::core_body::part_b::people;
 use core_gate::types::{CallAnswer, CallId, CallReq, Times};
 use core_people::acts::KeyClass;
@@ -28,7 +27,6 @@ use serde_json::{Value, json};
 use std::fmt;
 use std::io;
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 use zeroize::Zeroizing;
 
 /// What the loop's trace calls invitee accept steps on the outside door.
@@ -279,36 +277,6 @@ impl Route {
         };
         wire.pump_door(&mut handler)
     }
-
-    fn submit_invitee_prepare(
-        &self,
-        prep: InviteePrepare,
-        complete: Complete<Answer>,
-    ) -> io::Result<()> {
-        let asked = Asked {
-            what: What::InviteePrepare(Box::new(prep)),
-            reply: Reply::Rpc(complete),
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
-        self.queue.send(asked).map_err(|_| stopped())?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-
-    fn submit_invitee_land(&self, land: InviteeLand, complete: Complete<Answer>) -> io::Result<()> {
-        let asked = Asked {
-            what: What::InviteeLand(Box::new(land)),
-            reply: Reply::Rpc(complete),
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
-        self.queue.send(asked).map_err(|_| stopped())?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
-    }
 }
 
 struct InviteeConnHandler<'a> {
@@ -391,31 +359,10 @@ fn parse_invitee_step(
 
 impl DoorHandler for InviteeConnHandler<'_> {
     fn on_rpc(&mut self, request: Vec<u8>, complete: Complete<Answer>) -> io::Result<()> {
-        let map = match parse_rpc_object(&request) {
+        let map = match unbound_request(&request, people::ACCEPT_INVITE, unbound_refusal) {
             Ok(map) => map,
             Err(err) => return complete(line(Err(err)).into_bytes().into()),
         };
-        if map.contains_key("method") {
-            return complete(line(Err(unbound_refusal())).into_bytes().into());
-        }
-        let Some(verb_str) = map.get("verb").and_then(Value::as_str) else {
-            return complete(
-                line(Err(bad_request("the call names no verb")))
-                    .into_bytes()
-                    .into(),
-            );
-        };
-        let Ok(verb) = Name::parse(verb_str) else {
-            return complete(
-                line(Err(bad_request("the call's verb is no name")))
-                    .into_bytes()
-                    .into(),
-            );
-        };
-        // Every verb and read other than `people.accept_invite` is refused as an unbound key.
-        if verb != people::ACCEPT_INVITE {
-            return complete(line(Err(unbound_refusal())).into_bytes().into());
-        }
         let Some(admitted) = &self.admitted else {
             let closed = refused(Refusal::new(
                 core_people::words::INVITATION_CLOSED,
@@ -428,7 +375,8 @@ impl DoorHandler for InviteeConnHandler<'_> {
                 let prep = InviteePrepare {
                     admitted: admitted.clone(),
                 };
-                self.route.submit_invitee_prepare(prep, complete)
+                self.route
+                    .dispatch(What::InviteePrepare(Box::new(prep)), Reply::Rpc(complete))
             }
             Ok(ParsedInviteeStep::Land(signed_act)) => {
                 // Take `self.admitted` so at most one land step is ever dispatched on this wire.
@@ -437,7 +385,8 @@ impl DoorHandler for InviteeConnHandler<'_> {
                     admitted,
                     signed_act,
                 };
-                self.route.submit_invitee_land(land, complete)
+                self.route
+                    .dispatch(What::InviteeLand(Box::new(land)), Reply::Rpc(complete))
             }
             Err(err) => complete(line(Err(err)).into_bytes().into()),
         }
@@ -510,71 +459,7 @@ impl Host {
             }
             other => other,
         };
-        let reply =
-            line(self.call_answer_with(people::ACCEPT_INVITE, answer, Forms::rpc_result_value));
+        let reply = line(super::Answers::Live(self).rpc(&people::ACCEPT_INVITE, answer, false));
         (reply, Ends::Connection)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use core_base::fingerprint::{Id, Purpose};
-    use core_people::InvitationId;
-    use core_vault::VaultId;
-    use host_door_client::invite::{INVITE_LINE_PREFIX, INVITE_LINE_UNREADABLE, InviteLine};
-    use proptest::prelude::*;
-
-    fn chat_safe_address() -> impl Strategy<Value = Option<String>> {
-        prop_oneof![
-            Just(None),
-            "[a-z0-9.-]{1,32}:[1-9][0-9]{0,4}".prop_map(Some),
-        ]
-    }
-
-    proptest! {
-        #[test]
-        fn invite_line_round_trips_chat_safe_and_rejects_mutations(
-            address in chat_safe_address(),
-            rooted in any::<bool>(),
-            vault_seed in any::<[u8; 8]>(),
-            machine_seed in any::<[u8; 8]>(),
-            inv_seed in any::<[u8; 8]>(),
-            secret in any::<[u8; 32]>(),
-            flip_pos in any::<usize>(),
-        ) {
-            let vault = rooted.then(|| VaultId(Id::of(Purpose::new("prop.vault"), &[&vault_seed])));
-            let machine = Id::of(Purpose::new("prop.machine"), &[&machine_seed]);
-            let invitation = InvitationId::of(&[&inv_seed]);
-            let line = InviteLine::new(address, vault, machine, invitation, secret);
-            let encoded = line.encode();
-            prop_assert!(encoded.starts_with(INVITE_LINE_PREFIX));
-            prop_assert!(
-                encoded
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-            );
-            let parsed = InviteLine::parse(&encoded).expect("encoded line must parse");
-            prop_assert_eq!(parsed, line);
-
-            // Flipping any character in the hex payload breaks the integrity tag or hex check.
-            let payload_len = encoded.len() - INVITE_LINE_PREFIX.len();
-            let idx = INVITE_LINE_PREFIX.len() + (flip_pos % payload_len);
-            let mut mutated = encoded.into_bytes();
-            mutated[idx] = if mutated[idx] == b'a' { b'b' } else { b'a' };
-            let mutated = String::from_utf8(mutated).unwrap();
-            let err = InviteLine::parse(&mutated).expect_err("mutated line must refuse");
-            prop_assert_eq!(err.word(), INVITE_LINE_UNREADABLE);
-        }
-
-        #[test]
-        fn random_text_is_never_read_as_an_invite_line(text in ".*") {
-            let parsed = InviteLine::parse(&text);
-            prop_assert!(
-                parsed.is_err(),
-                "random text must not parse as an invite line: {parsed:?}"
-            );
-            let err = parsed.unwrap_err();
-            prop_assert_eq!(err.word(), INVITE_LINE_UNREADABLE);
-        }
     }
 }

@@ -18,10 +18,8 @@ with zipfile.ZipFile(out, 'w') as made:
         info = zipfile.ZipInfo(name); info.external_attr = mode << 16; made.writestr(info, data)
 sys.stdout.buffer.write(out.getvalue())";
 
-/// An answer of the program to an upload that it does not make now.
 const STALE: &str = r#"{"code":1, "data":{"word":"gate.stale"}}"#;
 
-/// The source of the route, how often each item was asked for, and what somebody does while one is on its way.
 #[derive(Default)]
 struct Held {
     albums: BTreeMap<String, Value>,
@@ -40,7 +38,6 @@ struct Desk {
     held: Arc<Mutex<Held>>,
 }
 
-/// An item of these bytes.
 fn file(name: &str, data: &[u8]) -> Value {
     json!({"name":name, "bytes":data.len(), "answer":{"bytes":base64(data)}})
 }
@@ -139,7 +136,6 @@ impl Desk {
         self.run("stage", id, revision, json!({}))
     }
 
-    /// An album taken as far as its turn.
     fn said(&self, id: &str, revision: &str) -> Value {
         let staged = self.stage(id, revision).is("done").refs;
         let said = self.run("say", id, revision, json!({"items":staged}));
@@ -150,7 +146,6 @@ impl Desk {
         self.run("deliver", id, revision, json!({"turn":turn}))
     }
 
-    /// The handles of an album taken the whole way, in order.
     fn carried(&self, id: &str, items: &Value) -> Vec<Value> {
         let revision = self.send(id, "", items);
         let turn = self.said(id, &revision);
@@ -169,7 +164,6 @@ impl Desk {
         (standing.count(), kit.said_in(&self.room).len(), albums)
     }
 
-    /// What the source answers for an item from now on.
     fn now(&self, item: &str, answer: Value) {
         let mut held = self.held.lock().unwrap();
         held.items.insert(item.into(), answer);
@@ -188,7 +182,6 @@ impl Desk {
         )
     }
 
-    /// The answer when a seat opens what a handle names.
     fn opens(&self, seat: &Seat, handle: &Value) -> Value {
         let whole = json!({"artifact":handle["artifact"], "version":handle["version"], "from":0, "len":null});
         self.kit

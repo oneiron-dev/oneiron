@@ -1,10 +1,7 @@
-//! A change of a document line taken back (row document-fork-keeps-the-tree): new operations that make the line read
-//! as it did before the change, made on the version after it.
-//!
-//! No version is reset and no operation is unmade, so whatever was written beside the change or after it stays. A child
-//! that was taken out is out for good; its content comes back as a new child, under a fresh id, and a character that
-//! was deleted comes back as a new one. Every operation made here is written from the operations that first wrote what
-//! it restores, so an erase of one of those takes the copy with it.
+//! Undo writes compensating operations on the version after the change.
+//! Concurrent and later edits survive. Restored children and characters get
+//! fresh ids. Their lineage includes the original writes so an erase still
+//! reaches every restored copy.
 
 use super::block_text::BlockText;
 use super::cut::{Made, Making, cut_after, written};

@@ -136,7 +136,6 @@ pub fn line_of_tries(view: &dyn View, try_id: TryId) -> Vec<TryRow> {
     line
 }
 
-/// True when the journal holds "started" for the try.
 pub(crate) fn journal_says_started(view: &dyn View, try_id: TryId) -> bool {
     view.get(&journal_key(try_id, 0)).is_some()
 }

@@ -1,32 +1,22 @@
 use super::*;
+use crate::call::tests::{at, done, rooted::Caller};
+use crate::core_body::part_b::line::OPEN;
 use crate::{
     host::named::Line,
     open::{OpenArgs, Start, StoreAt},
-    tick::{self, CoreCommit},
 };
-use core_line::{HoldRequest, LineSpec, Unit};
+use core_line::{LineSpec, Unit};
 use core_pack_api::outside::named::{Price, Usage};
+use proofs_host::openings::plain;
 use std::path::Path;
 
-fn at(n: u64) -> Times {
-    Times {
-        authority: Moment(n),
-        recording: Moment(n),
-    }
-}
-
 fn open(dir: &Path) -> Gate {
-    Gate::open(OpenArgs {
-        store: StoreAt::Folder(dir.join("rows")),
-        keystore: core_secret::Keystore::open(&dir.join("keys")).unwrap(),
-        compiled: vec![],
-        bodies: vec![],
-        ports: Default::default(),
-        start: Start::OwnersKey,
-        first_person: "0".into(),
-        times: at(1000),
-    })
-    .unwrap()
+    let keys = core_secret::Keystore::open(&dir.join("keys")).unwrap();
+    OpenArgs::new(StoreAt::Folder(dir.join("rows")), keys, at(1000))
+        .start(Start::OwnersKey)
+        .first_person("0")
+        .open()
+        .unwrap()
 }
 
 fn spec(gate: &Gate) -> LineSpec {
@@ -40,13 +30,9 @@ fn spec(gate: &Gate) -> LineSpec {
 
 fn setup(dir: &Path) -> (Gate, LineId) {
     let mut gate = open(dir);
-    let view = gate.store.snapshot();
-    let spec = spec(&gate);
-    let (line, batch) =
-        core_line::open_line(&view, &effect::this_machine(&gate), &spec, spec.payer).unwrap();
-    let plan = CoreCommit::new(&gate, crate::core_body::part_b::line::OPEN, b"open").batch(batch);
-    tick::land(&mut gate, plan, at(1001)).unwrap();
-    (gate, line)
+    let input = plain(&spec(&gate)).encode();
+    let out = done(Caller::Owner.call(&mut gate, "open", OPEN, input, at(1001))).0;
+    (gate, postcard::from_bytes(&out).unwrap())
 }
 
 struct Flight {
@@ -63,18 +49,7 @@ fn flight(gate: &Gate, line: LineId, n: u8) -> Flight {
     let spec = spec(gate);
     let times = at(1100 + u64::from(n));
     let call = CallId::of(&[&[n]]);
-    let req = CallReq {
-        call,
-        verb: crate::core_body::part_b::line::OPEN,
-        input: core_pack_api::ActInput {
-            args: postcard::to_allocvec(&spec).unwrap(),
-            ..Default::default()
-        }
-        .encode(),
-        presented: gate.present_signing_key(call, times).unwrap(),
-        place: spec.place,
-        for_whom: None,
-    };
+    let req = Caller::Owner.request(gate, call, OPEN, plain(&spec).encode(), times);
     let (mut header, _, judged) =
         call::for_meter(gate, &gate.read_state(times), &req, times).unwrap();
     header.origin = Origin::Nested {
@@ -95,27 +70,12 @@ fn flight(gate: &Gate, line: LineId, n: u8) -> Flight {
         unit: spec.unit,
         evidence: vec![n],
     };
+    let row = core_line::read_line(&gate.store.snapshot(), &line).unwrap();
+    assert_eq!((row.issuer, row.generation), (MachineId(gate.machine), 1));
     let quote = Quote {
-        request: IssuerRequest {
-            issuer: MachineId(gate.machine),
-            generation: 1,
-            hold: HoldRequest {
-                line,
-                amount: issued.amount,
-                unit: issued.unit.clone(),
-                held_for: HeldFor::Act(call.0),
-            },
-        },
-        effect: intent.sent_under(),
-        client: MachineId(gate.machine),
-        person: spec.payer,
         provider: "0".into(),
         account: "1".into(),
-        parents: vec![],
-        mode: Mode::Measured,
-        quantum_ms: 1000,
-        units: 1,
-        restrictions: vec![],
+        ..Quote::for_call(row, call, spec.payer, intent.sent_under(), issued.amount)
     };
     let issuer = IssuerFacts {
         line: Line {
@@ -215,38 +175,6 @@ fn reading(gate: &Gate, lease: &Lease) -> Reading {
     gate.read_metered(lease.effect, at(2000)).unwrap().unwrap()
 }
 
-fn reports() -> [Reported; 5] {
-    let usage = Some(Usage {
-        input_tokens: 33,
-        cache_read_tokens: 10,
-        cache_write_tokens: 5,
-        output_tokens: 21,
-        reasoning_tokens: 8,
-    });
-    let price = |amount| {
-        Some(Price {
-            amount,
-            unit: Name::new("test.stated"),
-        })
-    };
-    [
-        Reported::default(),
-        Reported {
-            usage: Some(Usage::default()),
-            price: None,
-        },
-        Reported {
-            usage: None,
-            price: price(0),
-        },
-        Reported { usage, price: None },
-        Reported {
-            usage,
-            price: price(u64::MAX),
-        },
-    ]
-}
-
 #[test]
 fn uncertainty_stays_exposed_across_reopen_until_late_answer() {
     let dir = tempfile::tempdir().unwrap();
@@ -267,14 +195,20 @@ fn uncertainty_stays_exposed_across_reopen_until_late_answer() {
     assert!(fence(&mut gate, &lease, at(1400)).is_err());
     finish(&mut gate, &lease, &SendEnd::Unknown, &empty, at(1400)).unwrap();
     assert_eq!(before, reading(&gate, &lease));
-    finish(
-        &mut gate,
-        &lease,
-        &SendEnd::Answered,
-        &reports()[4],
-        at(1500),
-    )
-    .unwrap();
+    let late = Reported {
+        usage: Some(Usage {
+            input_tokens: 33,
+            cache_read_tokens: 10,
+            cache_write_tokens: 5,
+            output_tokens: 21,
+            reasoning_tokens: 8,
+        }),
+        price: Some(Price {
+            amount: u64::MAX,
+            unit: Name::new("test.stated"),
+        }),
+    };
+    finish(&mut gate, &lease, &SendEnd::Answered, &late, at(1500)).unwrap();
     assert!(finish(&mut gate, &lease, &SendEnd::Answered, &empty, at(1501)).is_err());
     assert_eq!(reading(&gate, &lease).count.spent, 7);
 }

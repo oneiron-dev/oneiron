@@ -1,12 +1,11 @@
-//! A role whose offer is a model the device worker holds, called through the Gate. The worker is played back from the
-//! recorded wire (`WIRE_DIR`: the twelve files of WIRE-LOCKED.md, section j) behind the host's real supervisor, so a
-//! request is read where the worker heard it and an answer where its caller gets it: no model and no GPU. Without
-//! `WIRE_DIR` only the streams a test makes itself are played.
+//! Exercise the real local supervisor and Gate. WIRE_DIR supplies the recorded protocol.
+//! The optional locked-build cases additionally require their worker and model files.
 #![cfg(all(
     target_os = "linux",
     any(target_arch = "x86_64", target_arch = "aarch64")
 ))]
 
+use crate::seat_window_support::chat::{chat_call, model, offer, text_part};
 use core_gate::types::Receipt;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
@@ -20,15 +19,15 @@ use pack_local_inference::organ_entry::TextFinish;
 use pack_local_inference::slot_failure::{DEADLINE, DONE_WITHOUT_MESSAGE, STREAM_OP, STREAM_SEQ};
 use pack_model_routing::forms::{
     AttemptAnswered, AttemptAsked, Bind, CacheWindows, CallAnswered, CallAsked, CallKind,
-    FailureClass, Finish, Locality, Message, Model, Offer, PaidBy, Part, PassedOver, Prices,
-    Provider, Role, RowsChanged, Season, SlotAnswer, Unable,
+    FailureClass, Finish, Locality, Model, PaidBy, Part, PassedOver, Provider, RowsChanged, Season,
+    SlotAnswer, Unable,
 };
 use pack_model_routing::verbs;
 use proofs_host::kit::sha256;
 use proofs_host::models::id;
 use proofs_host::models::live_worker::LiveWorker;
 use proofs_host::models::recorded_worker::{Exchange, RecordedWorker};
-use proofs_host::program::wait_for;
+use proofs_host::program::{text, wait_for};
 use proofs_host::{Build, Vault};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -40,12 +39,12 @@ use std::time::Instant;
 
 const HELLO: &str = "wire_01_hello_no_budget";
 const TEXT_TALK: &str = "wire_05_generate_text_json_streamed";
-/// What file 05 answers.
 const TEXT_ANSWER: &str = " over water.\n月夜猫。\n";
 
 fn path_in(variable: &str) -> Option<PathBuf> {
-    let path = std::env::var_os(variable).filter(|path| !path.is_empty());
-    path.map(PathBuf::from)
+    std::env::var_os(variable)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
 }
 
 fn recorded(wire: &Path, name: &str) -> Exchange {
@@ -101,34 +100,18 @@ fn with_local_provider(runtime: Arc<LocalModelRuntime>) -> (Vault, Provider) {
     (vault, provider)
 }
 
-/// A vault whose local models are `runtime`'s. The model of each talk is the one offer of a role of its name, and the
-/// role `any` has them all in this order.
+/// The role `any` tries the models in wire order.
 fn home(runtime: &Arc<LocalModelRuntime>, talks: &[&Exchange]) -> Vault {
     let (mut vault, provider) = with_local_provider(runtime.clone());
     let names: Vec<String> = talks.iter().map(|talk| held(talk).handle).collect();
     let mut roles = BTreeMap::from([("any".to_string(), names.clone())]);
     for name in names {
         let model = Model {
-            id: format!("local/{name}"),
-            kinds: vec![CallKind::Generate],
-            takes_images: false,
-            takes_audio: false,
             context_tokens: 2048,
             max_output_tokens: 256,
-            prices: Prices::default(),
-            descriptions: ["a local model", "", "", ""].map(String::from),
-            scores: Vec::new(),
-            retires_at: None,
-            abilities: Vec::new(),
+            ..model(&format!("local/{name}"), "a local model")
         };
-        let offer = Offer {
-            name: name.clone(),
-            model: model.id.clone(),
-            provider: provider.name.clone(),
-            wire_model: name.clone(),
-            kinds: vec![CallKind::Generate],
-            paid: PaidBy::Free,
-        };
+        let offer = offer(&name, &model.id, &provider.name, &name, PaidBy::Free).offer();
         put(&mut vault, verbs::MODEL_PUT, &model);
         put(&mut vault, verbs::OFFER_PUT, &offer);
         roles.insert(name.clone(), vec![name]);
@@ -146,31 +129,17 @@ fn home(runtime: &Arc<LocalModelRuntime>, talks: &[&Exchange]) -> Vault {
 /// The call that asks a recorded request again: its input and its parameters, for the role of its model.
 fn ask(talk: &Exchange) -> CallAsked {
     let input = &talk.file["payload_json"];
-    let text = input["text"].as_str();
-    let text = text.or_else(|| input["messages"][0]["content"].as_str());
-    let params = talk.request["body"]["params"].as_object();
-    let params = params.expect("its parameters").iter();
+    let text = input["text"]
+        .as_str()
+        .or_else(|| input["messages"][0]["content"].as_str())
+        .expect("input");
+    let params = talk.request["body"]["params"].as_object().unwrap();
     CallAsked {
-        bind: Bind::Role(held(talk).handle),
-        messages: vec![Message {
-            role: Role::User,
-            parts: vec![said(text.expect("its input"))],
-        }],
-        tools: Vec::new(),
         params: params
+            .iter()
             .map(|(name, value)| (name.clone(), value.to_string()))
             .collect(),
-        schema: None,
-        deadline: None,
-        nobody_waits: false,
-        voice: None,
-    }
-}
-
-fn said(text: &str) -> Part {
-    Part::Text {
-        text: text.into(),
-        signature: None,
+        ..chat_call(Bind::Role(held(talk).handle), text)
     }
 }
 
@@ -197,9 +166,41 @@ fn without_its_ids(mut request: Value) -> Value {
     request
 }
 
-/// Files 05, 06 and 10, kept and unkept: the request is the recorded one, the answer is the final's content to the
-/// byte (its U+FFFD too, and the character that came as three tokens), and the receipts say its usage, its finish and
-/// which model made it.
+/// Compare the final frame to both the caller's answer and the worker's receipt.
+fn recorded_answer(talk: &Exchange, answered: &CallAnswered, receipt: &CallReceipt) -> Value {
+    let mut frame: Value = serde_json::from_str(talk.said.last().unwrap()).unwrap();
+    let body = frame["body"].take();
+    assert_eq!(
+        answered.parts,
+        [text_part(text(&body["message"]["content"]))]
+    );
+    let usage = &body["usage"];
+    let tokens = [receipt.prompt_tokens, receipt.completion_tokens];
+    assert_eq!(
+        json!(tokens),
+        json!([usage["prompt_tokens"], usage["completion_tokens"]])
+    );
+    let reported = answered.usage.as_ref().expect("caller usage");
+    assert_eq!([reported.input.total, reported.output.total], tokens);
+    body
+}
+
+fn assert_cancelled(
+    vault: &mut Vault,
+    runtime: &LocalModelRuntime,
+    talk: &Exchange,
+    in_flight: impl Fn() -> bool + Send,
+) {
+    let answer: CallAnswered = std::thread::scope(|scope| {
+        scope.spawn(move || {
+            wait_for("the request at the worker", || in_flight().then_some(()));
+            runtime.cancel_talks();
+        });
+        vault.owner(verbs::GENERATE, &ask(talk), place())
+    });
+    assert_eq!((answer.parts, answer.finish), (vec![], Finish::Cancelled));
+}
+
 #[test]
 fn a_recorded_talk_is_answered_by_its_finals_content_and_receipted_by_its_worker() {
     let Some(wire) = path_in("WIRE_DIR") else {
@@ -219,22 +220,15 @@ fn a_recorded_talk_is_answered_by_its_finals_content_and_receipted_by_its_worker
     let mut made_by = BTreeSet::new();
     for ((talk, verb), text) in talks.iter().zip(verbs).zip(texts) {
         let answered: CallAnswered = vault.owner(verb, &ask(talk), place());
-        assert_eq!(answered.parts, [said(text)]);
-        let last: Value = serde_json::from_str(talk.said.last().unwrap()).unwrap();
-        let (last, usage) = (&last["body"], &last["body"]["usage"]);
-        assert_eq!(last["message"]["content"], text);
         let receipt = runtime.stats().device.last_receipt.expect("its receipt");
+        let last = recorded_answer(talk, &answered, &receipt);
+        assert_eq!(last["message"]["content"], text);
         let finishes = match last["finish_reason"].as_str() {
             Some("stop") => (Finish::Stop, TextFinish::Stop),
             _ => (Finish::Length, TextFinish::Length),
         };
         assert_eq!((answered.finish, receipt.finish), finishes);
-        let counts = [receipt.prompt_tokens, receipt.completion_tokens];
-        let recorded = json!([usage["prompt_tokens"], usage["completion_tokens"]]);
-        assert_eq!(json!(counts), recorded);
-        let told = answered.usage.expect("its usage");
-        assert_eq!([told.input.total, told.output.total], counts);
-        let identity = &usage["inference_calls"][0]["worker"];
+        let identity = &last["usage"]["inference_calls"][0]["worker"];
         assert_eq!(&receipt.worker, identity);
         let model = identity["identity"]["model"].as_str().expect("its pin");
         made_by.insert(format!("{}@{model}", held(talk).handle));
@@ -266,16 +260,7 @@ fn a_cancelled_talk_is_released_on_its_socket_and_keeps_no_text() {
     let worker = RecordedWorker::new(&recorded(&wire, HELLO), &[&talk, &talk]);
     let runtime = worker.runtime(vec![held(&talk)]);
     let mut vault = home(&runtime, &[&talk]);
-    let answered: CallAnswered = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let asked = || (!worker.heard().is_empty()).then_some(());
-            wait_for("the request at the worker", asked);
-            runtime.cancel_talks();
-        });
-        vault.owner(verbs::GENERATE, &ask(&talk), place())
-    });
-    let ended = (answered.parts, answered.finish);
-    assert_eq!(ended, (vec![], Finish::Cancelled));
+    assert_cancelled(&mut vault, &runtime, &talk, || !worker.heard().is_empty());
     let late = CallAsked {
         deadline: Some(Moment(vault.now() + 500)),
         ..ask(&talk)
@@ -311,7 +296,7 @@ fn an_unknown_model_falls_through_to_the_next_offer_of_the_same_worker() {
         ..ask(&talk)
     };
     let answered: CallAnswered = vault.owner(verbs::GENERATE, &call, place());
-    assert_eq!(answered.parts, [said(TEXT_ANSWER)]);
+    assert_eq!(answered.parts, [text_part(TEXT_ANSWER)]);
     let passed = PassedOver {
         offer: held(&refused).handle,
         why: Unable::Failed(FailureClass::NotSent),
@@ -358,8 +343,6 @@ fn local_inference_pack_activates_and_reports_ready_through_gate() {
     assert!(here.models.iter().any(|m| m.model == model && m.ready));
 }
 
-/// A stream that is right but for one thing ends as a failure of the closed list that says what it was. The tokens it
-/// gave are no answer.
 #[test]
 fn a_stream_that_is_not_exact_or_ends_without_its_message_is_a_named_failure() {
     let frame = |seq: usize, op: &str, body: Value| {
@@ -406,27 +389,23 @@ fn a_stream_that_is_not_exact_or_ends_without_its_message_is_a_named_failure() {
     }
 }
 
-/// The build a live test holds the program to, by its SHA-256 and length, and the `pins` of a recorded load made that
-/// build's: both by the build record at `NEON_RELEASE`, which the run that built the program (`NEON_DEVICE_WORKER`)
-/// wrote of it. A record speaks for the build alone: the model, its tokenizer, its template and its library stay as
-/// recorded. The worker compares `runtime` whole, with the library of the model it loads in it. The record's names a
-/// keepsake's library, so the load's own is put in its place.
+/// The release supplies the executable pins. The loaded model keeps its own library.
 fn released(pins: &mut Value) -> (String, u64) {
     let record = path_in("NEON_RELEASE").expect("NEON_RELEASE has the program's build record");
     let record = fs::read(record).expect("the build record");
     let record: Value = serde_json::from_slice(&record).expect("the build record is JSON");
-    let word = |key: &str| {
-        let word = record[key].as_str();
-        word.unwrap_or_else(|| panic!("the build record has no {key}"))
-            .to_string()
-    };
-    let library = pins["library_version"].as_str().expect("its library");
-    let runtime = word("runtime").replace(&word("library_version"), library);
-    pins["runtime"] = runtime.into();
-    pins["features"] = word("features").into();
-    pins["kernel_sha256"] = word("kernel_sha256").into();
-    let bytes = record["bytes"].as_u64().expect("the build's length");
-    (word("sha256"), bytes)
+    let word = |key: &str| text(&record[key]);
+    let library = text(&pins["library_version"]);
+    pins["runtime"] = word("runtime")
+        .replace(word("library_version"), library)
+        .into();
+    for field in ["features", "kernel_sha256"] {
+        pins[field] = word(field).into();
+    }
+    (
+        word("sha256").into(),
+        record["bytes"].as_u64().expect("length"),
+    )
 }
 
 /// Asks one live call, and prints what a proof reports of it (`-- --show-output`): how long its caller waited (for a
@@ -450,23 +429,21 @@ fn observed(
     (answered, receipt)
 }
 
-/// The locked build itself, on a machine that has it (`NEON_DEVICE_WORKER`): its bytes are the ones of its build record
-/// ([`released`]), and with the specimen (`KEEPSAKE_GGUF`) it loads the model by the recorded request and answers
-/// file 05's input. Where they are not set there is nothing to check.
 #[test]
 fn the_locked_build_itself_answers_about_a_model_it_loaded() {
     let Some(program) = path_in("NEON_DEVICE_WORKER") else {
         return;
     };
     let wire = path_in("WIRE_DIR").expect("WIRE_DIR has the recorded load");
-    let loads = fs::read(wire.join("wire_04_load_two_handles_and_list.json")).unwrap();
-    let loads: Value = serde_json::from_slice(&loads).unwrap();
-    let mut load = Exchange::of(&loads["load_keepsake_moon"]).request["body"].clone();
+    let loads = recorded_part(
+        &wire,
+        "wire_04_load_two_handles_and_list",
+        "load_keepsake_moon",
+    );
+    let mut load = loads.request["body"].clone();
     let (hash, bytes) = released(&mut load["pins"]);
     let pins = load["pins"].clone();
-    let mut release = pins.clone();
-    release["sha256"] = json!(hash);
-    release["bytes"] = json!(bytes);
+    let release = proofs_host::program::with(&pins, json!({"sha256":hash,"bytes":bytes}));
     let folder = tempfile::tempdir().unwrap();
     let record = folder.path().join("release.json");
     fs::write(&record, release.to_string()).unwrap();
@@ -480,8 +457,9 @@ fn the_locked_build_itself_answers_about_a_model_it_loaded() {
     let runtime = Arc::new(runtime.with_device(
         vec![held(&talk)],
         Box::new(move |worker| {
-            let loaded = worker.ask("model.load", load.clone(), Some(&specimen));
-            loaded.map(drop)
+            worker
+                .ask("model.load", load.clone(), Some(&specimen))
+                .map(drop)
         }),
     ));
     let mut vault = home(&runtime, &[&talk]);
@@ -493,8 +471,6 @@ fn the_locked_build_itself_answers_about_a_model_it_loaded() {
     assert_eq!(identity["model"], pins["model"]);
 }
 
-/// A build record is of one program to the byte: it takes the program as it was built, and refuses a copy with one byte
-/// changed by its hash, and one that is a byte short by its length.
 #[test]
 fn a_tampered_tree_built_worker_is_refused_against_its_build_record() {
     let build = path_in("NEON_DEVICE_WORKER").zip(path_in("NEON_RELEASE"));
@@ -517,8 +493,6 @@ fn a_tampered_tree_built_worker_is_refused_against_its_build_record() {
     assert!(by_length.contains("executable length"), "{by_length}");
 }
 
-/// The locked build itself with the model at the path in `file`, loaded by the recorded request that `load` finds in the
-/// wire's folder, by the pins of its build record ([`released`]), and that folder. None on a machine that has not both.
 fn locked_build(file: &str, load: fn(&Path) -> Exchange) -> Option<(LiveWorker, PathBuf)> {
     let (program, model) = path_in("NEON_DEVICE_WORKER").zip(path_in(file))?;
     let wire = path_in("WIRE_DIR").expect("WIRE_DIR has the recorded load");
@@ -528,27 +502,18 @@ fn locked_build(file: &str, load: fn(&Path) -> Exchange) -> Option<(LiveWorker, 
     Some((worker, wire))
 }
 
-/// The exchange that a file of several keeps under `name`.
 fn recorded_part(wire: &Path, file: &str, name: &str) -> Exchange {
     let parts = fs::read(wire.join(format!("{file}.json"))).expect("the record");
     let parts: Value = serde_json::from_slice(&parts).expect("the record is JSON");
     Exchange::of(&parts[name])
 }
 
-/// Asks the locked build a recorded request again, `stream` as it was asked: the answer and the tokens it cost are the
-/// recorded ones, and it was made by the model that was loaded, by each of its pins.
 fn answers_as_recorded(vault: &mut Vault, worker: &LiveWorker, talk: &Exchange) -> Vec<Part> {
     let mut call = ask(talk);
     let stream = talk.request["body"]["stream"].to_string();
     call.params.insert("stream".into(), stream);
     let (answered, receipt) = observed(vault, &worker.runtime, &call);
-    let last: Value = serde_json::from_str(talk.said.last().unwrap()).unwrap();
-    let (message, usage) = (&last["body"]["message"], &last["body"]["usage"]);
-    let text = message["content"].as_str().expect("its answer");
-    assert_eq!(answered.parts, [said(text)]);
-    let counts = json!([receipt.prompt_tokens, receipt.completion_tokens]);
-    let recorded = json!([usage["prompt_tokens"], usage["completion_tokens"]]);
-    assert_eq!(counts, recorded);
+    recorded_answer(talk, &answered, &receipt);
     for (name, pin) in worker.pins.as_object().expect("the pins") {
         assert_eq!(&receipt.worker["identity"][name], pin, "{name}");
     }
@@ -570,8 +535,6 @@ fn unloads_as_recorded(worker: &LiveWorker, unload: &Exchange) {
     assert_eq!(worker.runtime.stats().device.starts, 1);
 }
 
-/// Files 04, 06, 07 and 08 with the locked build itself (`QWEN35_TINY_GGUF`): it answers a chat, lets a call go that is
-/// cancelled while it is at it, and unloads the model.
 #[test]
 fn the_locked_build_itself_serves_qwen35_tiny_chat_json() {
     let load = |wire: &Path| {
@@ -585,23 +548,14 @@ fn the_locked_build_itself_serves_qwen35_tiny_chat_json() {
     let mut vault = home(&worker.runtime, &[&talk]);
     answers_as_recorded(&mut vault, &worker, &talk);
     let long = recorded(&wire, "wire_07_generate_chat_json_streamed_cancelled");
-    let let_go: CallAnswered = std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let at_it = || worker.ask("model.list", json!({}))["models"][0]["in_flight"] == 1;
-            wait_for("the call at the worker", || at_it().then_some(()));
-            worker.runtime.cancel_talks();
-        });
-        vault.owner(verbs::GENERATE, &ask(&long), place())
+    assert_cancelled(&mut vault, &worker.runtime, &long, || {
+        worker.ask("model.list", json!({}))["models"][0]["in_flight"] == 1
     });
-    let ended = (let_go.parts, let_go.finish);
-    assert_eq!(ended, (vec![], Finish::Cancelled));
     let unload = "wire_08_model_unload_both_and_list";
     let unload = recorded_part(&wire, unload, "unload_qwen35_tiny");
     unloads_as_recorded(&worker, &unload);
 }
 
-/// Files 09 to 12 with the locked build itself (`QWEN35_UTF8_SPLIT_GGUF`): a character that is three tokens comes whole,
-/// from a call that streams and from one that does not, which would fail at a `token` frame.
 #[test]
 fn the_locked_build_itself_serves_qwen35_utf8_split_streamed_and_non_streamed() {
     let load = |wire: &Path| recorded(wire, "wire_09_load_qwen35_utf8_split");
@@ -614,7 +568,7 @@ fn the_locked_build_itself_serves_qwen35_utf8_split_streamed_and_non_streamed() 
     for (talk, streams) in [(&streamed, true), (&whole, false)] {
         assert_eq!(talk.request["body"]["stream"], streams);
         let answer = answers_as_recorded(&mut vault, &worker, talk);
-        assert_eq!(answer, [said("月\n")]);
+        assert_eq!(answer, [text_part("月\n")]);
     }
     // What a caller says of the stream comes to the worker's call as he said it: a word that does not read ends it there.
     let mut neither = ask(&whole);

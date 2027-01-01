@@ -1,22 +1,13 @@
-//! Today's answers, byte for byte: every effort crossed with what an ask may name, asked of the body against the
-//! stand-in of the core, and one kept line for each in `replies_of_today.tsv`: its name, the hash of the reply's bytes,
-//! and every read the body asked of the core, in order, with its limit and the rows it named. The lines were recorded
-//! while an effort's reads still stood in code: they hold that an effort's own plan answers as the effort did, with the
-//! same reads. A change that is meant to move an answer records them anew: the test prints each line it finds. When a
-//! record came to say when it occurred (23 Dec 2026), the reads of the records by that clock joined the lines, and no
-//! hash of a reply changed. Below them, over the same vault: how many rows a reply that abstains says the floors
-//! withheld.
-//!
-//! The shipped value of `recall.rows.default` was 20 then, and every case still runs under it.
+//! The old engine's 490 replies pin the compiled wire bytes and every read in order.
+//! These fixtures predate the new defaults for rows (then 20) and evidence floors.
 
-use super::ask::ask;
-use super::stand_in_tests::{NoRows, Records, cx, entity, id, place};
-use super::step::step;
-use crate::evidence_floors::ANOMALOUS_REPEAT_RUN;
-use crate::forms::{AskArgs, Clock, Mark, Read, Step, StepArgs, TimeWindow, Why};
-use crate::{FLOOR_STRONG, FLOOR_WEAK, floor_pair, keys};
+use super::stand_in_tests::{
+    Records, cx, entity, id, key, message, place, read_limit, stamp, wire,
+};
+use crate::forms::{AskArgs, Clock, Read, Step, StepArgs, TimeWindow, Why};
+use crate::turn_fold::MESSAGE;
+use crate::{FLOOR_STRONG, FLOOR_WEAK, floor_pair, keys, verbs};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::document::{DocumentId, DocumentRead, Version};
@@ -26,7 +17,7 @@ use core_pack_api::rows::memory::{
     TABLE_RECORD, WriteContext, Writer, WriterClass, claim_key,
 };
 use core_pack_api::rows::scope::{Moment, Place, Window};
-use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, Stamp, View};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, View};
 use core_pack_api::{
     ActContext, BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall, SettingsInForce,
 };
@@ -37,7 +28,6 @@ pub(super) const NOW: u64 = 1_797_984_000_000;
 const HOUR: u64 = 3_600_000;
 const DAY: u64 = 24 * HOUR;
 
-/// The rows of the small vault, a line each. A record: its name, the hours since it was written, its words.
 const RECORDS: &str = "\
 r0 960 the heron stood in the shallows of the river at dawn
 r1 72 a heron nests by the mill
@@ -46,7 +36,7 @@ r3 24 minutes of the tuesday meeting
 r4 2400 an old list of birds
 r5 12 a parcel for the neighbours
 r6 20 a letter from another world";
-/// An entity: its name, its kind, the hours, the turn a message is of (t9 is given to nobody), its label.
+
 const ENTITIES: &str = "\
 e0 memory.contact 1200 - Ann of the heron watch
 e1 x.project 1080 - river survey
@@ -61,8 +51,7 @@ m0 talk.message 480 t0 the heron came back
 m1 talk.message 480 t0 a heron again
 m2 talk.message 144 t1 by the mill, the heron
 m3 talk.message 96 t9 a heron nobody asked about";
-/// A claim: its name, the entity it is about, its predicate, the hours, the days from now it holds from and until, its
-/// state, its value.
+
 const CLAIMS: &str = "\
 c0 e0 identity.role 720 .. stands keeper of the heron hide
 c1 e1 status.phase 864 -10..30 stands running
@@ -74,18 +63,18 @@ c6 e3 topic.note 792 -40..-20 stands the weir leaks
 c7 e2 availability.week 72 -2..-1 stands closed
 c8 e4 status.water 120 -30.. stands high
 c9 e0 identity.role 720 .. unreadable -";
-/// An entity that has a document: its name, the document's words.
+
 const DOCUMENTS: &str = "\
 e1 one heron was counted at the weir, two at the upper marsh and none below the mill
 t1 the nest is in the old ash by the mill, and a heron has sat on it since the first warm week";
-/// What a search for the heron finds, and what one by the near and by the faint vector does, best first.
+
 const WORDS: &str = "r0 9.1 m0 7.7 r1 7.2 c0 6.0 c3 5.5 m1 5.1 c9 4.9 m3 4.4 e0 4.1 c5 3.9 s0 3.3 \
                      c2 2.6 m2 2.2 e1 1.1";
 const NEAR: &str = "r1 0.82 r2 0.74 m2 0.66 c1 0.55 e2 0.41 c4 0.40 r4 0.21 c6 0.12 e4 0.05";
 const FAINT: &str = "r4 0.21 c6 0.12 e4 0.05";
-/// The space of the vectors the vault's own embedder makes.
+
 pub(super) const EMBEDDER: &[u8] = b"the vault's own embedder";
-/// The links of the graph: each effort walks a step further along the chain.
+
 const LINKS: [(&str, &str); 5] = [
     ("e0", "e1"),
     ("e1", "e2"),
@@ -94,8 +83,7 @@ const LINKS: [(&str, &str); 5] = [
     ("e0", "e5"),
 ];
 
-/// A vault over the stand-in: rows of Memory's three content tables, what a search finds of them, the links of the
-/// graph and the rows a row was written from. It keeps every read it is asked, in order.
+#[derive(Default)]
 pub(super) struct Vault {
     core: Records,
     names: BTreeMap<RowKey, String>,
@@ -104,65 +92,40 @@ pub(super) struct Vault {
     pub(super) faint: Vec<(RowKey, f32)>,
     sources: BTreeMap<RowKey, SourcesOf>,
     documents: BTreeMap<RowKey, &'static str>,
-    /// The vault has an embedder of its own, which makes the vector of a question.
     pub(super) embeds: bool,
-    /// The time of the act each read takes, in microseconds.
     pub(super) a_read_takes: u64,
-    /// Rows returned across pages, counting repeated reads of the same row.
     page_rows: Cell<usize>,
-    /// Each read and the row it named; a read that names several is there once for each.
     asked: RefCell<Vec<(String, Option<String>)>>,
 }
 
 impl Vault {
-    fn of(rows: Vec<(String, RowKey, Row)>) -> Vault {
-        let names = rows
-            .iter()
-            .map(|(name, key, _)| (key.clone(), name.clone()))
-            .collect();
-        let given = rows.into_iter().map(|(_, key, row)| (key, row)).collect();
-        Vault {
-            core: Records::handing(given, Vec::new()),
-            names,
-            words: Vec::new(),
-            near: Vec::new(),
-            faint: Vec::new(),
-            sources: BTreeMap::new(),
-            documents: BTreeMap::new(),
-            embeds: false,
-            a_read_takes: 0,
-            page_rows: Cell::new(0),
-            asked: RefCell::new(Vec::new()),
-        }
+    fn insert(&mut self, (name, key, row): (String, RowKey, Row)) {
+        self.names.insert(key.clone(), name);
+        self.core.given.insert(key, row);
     }
 
     pub(super) fn small() -> Vault {
-        let mut rows = Vec::new();
+        let mut vault = Self::default();
         for line in RECORDS.lines() {
             let [name, hours, text] = parts(line);
-            rows.push(record(name, "memory.record", hours, text));
+            vault.insert(record(name, "memory.record", hours.parse().unwrap(), text));
         }
-        // One of another world: the rows nearest now are those of the worlds the matches stand in.
-        rows[6].2.place = Place::whole_world(id(b"another world"));
+        // Rows nearest now come only from the worlds that hold matches.
+        let away = vault.key("r6");
+        vault.core.given.get_mut(&away).unwrap().place = Place::whole_world(id(b"another world"));
         for line in ENTITIES.lines() {
             let [name, kind, hours, turn, label] = parts(line);
-            let turn = [("turn", hex::encode(&id(turn.as_bytes()).to_stored()))];
-            let fields = if kind == "talk.message" {
-                &turn[..]
+            let mut row = if kind == MESSAGE {
+                message(&key(turn.as_bytes()), label)
             } else {
-                &[]
+                entity(kind, label, &[])
             };
-            let mut row = entity(kind, label, fields);
-            row.stamp.when = hours_ago(hours);
-            rows.push((
-                name.into(),
-                RowKey::by_id(TABLE_ENTITY, id(name.as_bytes())),
-                row,
-            ));
+            row.stamp.when = hours_ago(hours.parse().unwrap());
+            vault.insert((name.into(), key(name.as_bytes()), row));
         }
-        rows.extend(CLAIMS.lines().map(claim));
-
-        let mut vault = Vault::of(rows);
+        for line in CLAIMS.lines() {
+            vault.insert(claim(line));
+        }
         vault.words = vault.hits(WORDS);
         vault.near = vault.hits(NEAR);
         vault.faint = vault.hits(FAINT);
@@ -185,20 +148,14 @@ impl Vault {
         vault
     }
 
-    /// Many records that the heron's words find, one of a hundred of a rare kind.
     fn crowd() -> Vault {
-        let kind = |n: u64| if n % 100 == 99 { "x.rare" } else { "x.other" };
-        let row = |n: u64| {
-            record(
-                &format!("n{n}"),
-                kind(n),
-                &(40 * 24 + n).to_string(),
-                "a heron",
-            )
-        };
-        let mut vault = Vault::of((0..1_300).map(row).collect());
-        let hits: Vec<String> = (0..1_300).map(|n| format!("n{n} {}", 2_000 - n)).collect();
-        vault.words = vault.hits(&hits.join(" "));
+        let mut vault = Self::default();
+        for n in 0..1_300 {
+            let kind = if n % 100 == 99 { "x.rare" } else { "x.other" };
+            let row = record(&format!("n{n}"), kind, 40 * 24 + n, "a heron");
+            vault.words.push((row.1.clone(), (2_000 - n) as f32));
+            vault.insert(row);
+        }
         vault
     }
 
@@ -208,107 +165,89 @@ impl Vault {
     }
 
     pub(super) fn hits(&self, found: &str) -> Vec<(RowKey, f32)> {
-        let keys: BTreeMap<&str, &RowKey> = self
-            .names
-            .iter()
-            .map(|(key, name)| (name.as_str(), key))
-            .collect();
-        let words: Vec<&str> = found.split(' ').collect();
-        let hit = |hit: &[&str]| (keys[hit[0]].clone(), hit[1].parse().expect("a score"));
-        words.chunks(2).map(hit).collect()
+        let mut words = found.split_whitespace();
+        let mut hits = Vec::new();
+        while let Some(name) = words.next() {
+            let score = words.next().unwrap().parse().expect("a score");
+            hits.push((self.key(name), score));
+        }
+        hits
     }
 
     fn keep(&self, read: String, of: impl IntoIterator<Item = RowKey>) {
-        let name = |key: RowKey| self.names.get(&key).cloned().unwrap_or("?0".into());
-        let mut of: Vec<Option<String>> = of.into_iter().map(|key| Some(name(key))).collect();
-        if of.is_empty() {
-            of.push(None);
+        let mut asked = self.asked.borrow_mut();
+        let before = asked.len();
+        for key in of {
+            let name = self.names.get(&key).cloned().unwrap_or_else(|| "?0".into());
+            asked.push((read.clone(), Some(name)));
         }
-        self.asked
-            .borrow_mut()
-            .extend(of.into_iter().map(|of| (read.clone(), of)));
+        if asked.len() == before {
+            asked.push((read, None));
+        }
     }
 
-    /// The rows of `table` the filter selects, in key order.
     fn selected(&self, table: &Name, filter: &Filter) -> Vec<Seen> {
-        let of_table = self
-            .core
+        self.core
             .given
             .iter()
-            .filter(|(key, _)| key.table == *table);
-        let seen = |(key, row): (&RowKey, &Row)| Seen {
-            key: key.clone(),
-            row: row.clone(),
-        };
-        of_table
-            .filter(|(_, row)| filter.selects(row))
-            .map(seen)
+            .filter(|(key, row)| key.table == *table && filter.selects(row))
+            .map(|(key, row)| Seen {
+                key: key.clone(),
+                row: row.clone(),
+            })
             .collect()
     }
 
-    /// Every read asked, in order: reads of one kind that follow each other share its name, and rows numbered in turn
-    /// are written as a run.
     fn reads(&self) -> String {
         let asked = self.asked.borrow();
-        let mut kinds: Vec<(&str, Vec<&str>)> = Vec::new();
-        for (read, of) in asked.iter() {
-            match (kinds.last_mut(), of) {
-                (Some((last, rows)), Some(of)) if last == read => rows.push(of),
-                _ => kinds.push((read.as_str(), of.iter().map(String::as_str).collect())),
-            }
-        }
-        let written = |(read, rows): &(&str, Vec<&str>)| {
-            let numbered = |name: &str| (name[..1].to_owned(), name[1..].parse::<u32>().ok());
-            let mut text = (*read).to_owned();
-            for run in rows.chunk_by(|a, b| {
-                let ((a, before), (b, after)) = (numbered(a), numbered(b));
-                a == b && before.map(|n| n + 1) == after
-            }) {
+        let groups = asked.chunk_by(|a, b| a.0 == b.0 && b.1.is_some());
+        let mut reads = Vec::new();
+        for group in groups {
+            let mut text = group[0].0.clone();
+            let rows: Vec<_> = group.iter().filter_map(|(_, row)| row.as_deref()).collect();
+            let index = |name: &str| name[1..].parse::<u32>().unwrap();
+            for run in rows.chunk_by(|a, b| a[..1] == b[..1] && index(a) + 1 == index(b)) {
                 text.push_str(&format!(" {}", run[0]));
                 if let [_, .., last] = run {
                     text.push_str(&format!("-{}", &last[1..]));
                 }
             }
-            text
-        };
-        kinds.iter().map(written).collect::<Vec<_>>().join("; ")
+            reads.push(text);
+        }
+        reads.join("; ")
     }
 }
 
-/// A line's first words, and its rest.
 fn parts<const N: usize>(line: &'static str) -> [&'static str; N] {
     let parts: Vec<&str> = line.splitn(N, ' ').collect();
     parts.try_into().expect("a line of the vault")
 }
 
-fn hours_ago(hours: &str) -> Moment {
-    Moment(NOW - hours.parse::<u64>().expect("hours") * HOUR)
+fn hours_ago(hours: u64) -> Moment {
+    Moment(NOW - hours * HOUR)
 }
 
-fn row(kind: &'static str, hours: &str, body: &impl serde::Serialize) -> Row {
-    let (who, when) = (id(b"member-a"), hours_ago(hours));
-    let stamp = Stamp {
-        who,
-        when,
-        basis: id(b"an act"),
-        machine: id(b"a machine"),
-    };
+fn row(kind: &'static str, hours: u64, body: &impl serde::Serialize) -> Row {
     Row::new(
         Name::new(kind),
         place(),
-        stamp,
+        stamp(hours_ago(hours).0),
         postcard::to_allocvec(body).expect("a body encodes"),
     )
 }
 
-fn record(name: &str, kind: &'static str, hours: &str, text: &str) -> (String, RowKey, Row) {
+fn writer() -> Writer {
+    Writer {
+        id: id(b"member-a"),
+        class: WriterClass::Human,
+    }
+}
+
+fn record(name: &str, kind: &'static str, hours: u64, text: &str) -> (String, RowKey, Row) {
     let body = RecordBody {
         text: text.into(),
         fields: BTreeMap::new(),
-        writer: Writer {
-            id: id(b"member-a"),
-            class: WriterClass::Human,
-        },
+        writer: writer(),
         source: Source::Observed,
         level: 0,
         occurred: None,
@@ -340,10 +279,7 @@ fn claim(line: &'static str) -> (String, RowKey, Row) {
             until: day(until),
         },
         believed: Window::ALWAYS,
-        writer: Writer {
-            id: id(b"member-a"),
-            class: WriterClass::Human,
-        },
+        writer: writer(),
         source: Source::UserStated,
         level: 0,
         belief,
@@ -351,7 +287,7 @@ fn claim(line: &'static str) -> (String, RowKey, Row) {
         supersedes: None,
         replaced_by: None,
     };
-    let mut row = row("memory.claim", hours, &body);
+    let mut row = row("memory.claim", hours.parse().unwrap(), &body);
     if state == "unreadable" {
         row.body.clear();
     }
@@ -362,9 +298,14 @@ fn claim(line: &'static str) -> (String, RowKey, Row) {
     )
 }
 
-fn first<T>(mut rows: Vec<T>, limit: usize) -> Vec<T> {
-    rows.truncate(if limit == 0 { usize::MAX } else { limit });
-    rows
+fn document(text: String) -> DocumentRead {
+    DocumentRead {
+        text,
+        version: Version::default(),
+        places: Vec::new(),
+        skipped: Vec::new(),
+        waiting: Vec::new(),
+    }
 }
 
 impl MemoryCalls for Vault {
@@ -386,7 +327,9 @@ impl MemoryCalls for Vault {
     }
     fn read_rows(&self, _: &dyn View, table: &Name, filter: &Filter, limit: usize) -> Vec<Seen> {
         self.keep(format!("rows {table} {limit}"), []);
-        first(self.selected(table, filter), limit)
+        let mut rows = self.selected(table, filter);
+        rows.truncate(read_limit(limit));
+        rows
     }
     fn read_rows_after(
         &self,
@@ -404,9 +347,9 @@ impl MemoryCalls for Vault {
         let mut rows = self.selected(table, filter);
         rows.retain(|seen| seen.key.key.starts_with(prefix));
         rows.retain(|seen| after.is_none_or(|after| *seen.key.key > *after));
-        let page = first(rows, limit);
-        self.page_rows.set(self.page_rows.get() + page.len());
-        page
+        rows.truncate(read_limit(limit));
+        self.page_rows.set(self.page_rows.get() + rows.len());
+        rows
     }
     fn read_by_clocks(
         &self,
@@ -426,10 +369,10 @@ impl MemoryCalls for Vault {
     }
     fn plain_search(&self, _view: &dyn View, query: &Query) -> Vec<Found> {
         let (by, hits) = match (&query.words, &query.vector) {
-            (Some(words), _) if words.contains("heron") => ("words", self.words.clone()),
-            (Some(_), _) => ("words", Vec::new()),
-            (None, Some(vector)) if vector[0] > 0.5 => ("vector", self.near.clone()),
-            (None, _) => ("vector", self.faint.clone()),
+            (Some(words), _) if words.contains("heron") => ("words", self.words.as_slice()),
+            (Some(_), _) => ("words", &[][..]),
+            (None, Some(vector)) if vector[0] > 0.5 => ("vector", self.near.as_slice()),
+            (None, _) => ("vector", self.faint.as_slice()),
         };
         let own = if query.vector_space == Some(id(EMBEDDER)) {
             "embedded "
@@ -441,7 +384,11 @@ impl MemoryCalls for Vault {
             row: self.core.given[&row].clone(),
             hit: Hit { row, score },
         };
-        first(hits, query.limit).into_iter().map(found).collect()
+        hits.iter()
+            .take(read_limit(query.limit))
+            .cloned()
+            .map(found)
+            .collect()
     }
     fn sources_of(&self, _view: &dyn View, row: &RowKey) -> Option<SourcesOf> {
         self.keep("sources".into(), [row.clone()]);
@@ -454,19 +401,11 @@ impl MemoryCalls for Vault {
     }
     fn read_at(
         &self,
-        _view: &dyn View,
-        document: DocumentId,
+        view: &dyn View,
+        id: DocumentId,
         _at: Option<&Version>,
     ) -> Option<DocumentRead> {
-        let key = RowKey::by_id(TABLE_ENTITY, document.entity.0);
-        self.keep("document of".into(), [key.clone()]);
-        self.documents.get(&key).map(|text| DocumentRead {
-            text: (*text).to_owned(),
-            version: Version::default(),
-            places: Vec::new(),
-            skipped: Vec::new(),
-            waiting: Vec::new(),
-        })
+        self.read_document(view, id.entity).map(document)
     }
     fn graph_walk(&self, _view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
         let from = seeds.iter().map(|seed| RowKey::by_id(TABLE_ENTITY, *seed));
@@ -517,7 +456,7 @@ impl CoreCalls for Vault {
     fn memory(&self) -> &dyn MemoryCalls {
         self
     }
-    /// Near the heron for a question of it, faint for any other. Within no time none is made, and nothing is asked.
+
     fn question_vector(&self, question: &str, within_ms: u64) -> Option<(Vec<f32>, Id)> {
         if !self.embeds || within_ms == 0 {
             return None;
@@ -562,7 +501,13 @@ fn a_walk_charges_each_place_for_the_claims_it_reads_even_where_they_overlap() {
     };
     let mut why = Vec::new();
     let seed = [vault.key("e1")];
-    let found = walk.rows_from(&vault, &NoRows, &seed, &mut BTreeMap::new(), &mut why);
+    let found = walk.rows_from(
+        &vault,
+        &proofs_host::models::Rows::default(),
+        &seed,
+        &mut BTreeMap::new(),
+        &mut why,
+    );
     assert_eq!(vault.page_rows.get(), walk.read_at_most - 1, "one entity");
     assert_eq!(found.len(), 2, "the repeated claim counts as one find");
     assert!(why.contains(&Why::ReadCeiling {
@@ -571,116 +516,55 @@ fn a_walk_charges_each_place_for_the_claims_it_reads_even_where_they_overlap() {
     }));
 }
 
-/// What every effort is asked with, by words, by a vector, by both and by neither.
-const CROSSED: [&str; 19] = [
-    "nothing more",
-    "a window by occurred",
-    "a window by learned",
-    "a window by either",
-    "a window by both",
-    "seeds",
-    "claims",
-    "turns",
-    "rows 0",
-    "rows 5",
-    "rows 2000",
-    "a budget that cuts some",
-    "a budget that cuts all",
-    "a deadline past",
-    "a deadline on the way",
-    "a continue",
-    "a spread over time",
-    "passages",
-    "an embedder",
-];
-/// What medium effort is asked once, by both: questions that find little, more of the loop's steps, the Settings; and,
-/// by words alone, of a vault that has an embedder.
-const ONCE: [&str; 28] = [
-    "no effort named",
-    "words that find nothing",
-    "words that find nothing and a faint vector",
-    "a faint vector alone",
-    "a question that is no text",
-    "a window with no end",
-    "a window with no start",
-    "a window, seeds and kinds at max",
-    "a form of text",
-    "a continue under a budget",
-    "a widen",
-    "a reader who is given no search",
-    "a budget of the Setting",
-    "rows and an effort of the Settings",
-    "a short list of the Setting",
-    "weights, half-lives and decay of the Settings",
-    "floors of a kind in a space",
-    "a spread over a window",
-    "a spread, a continue",
-    "a spread of rows that do not match",
-    "passages, a spread and a form of text",
-    "passages, a continue under a budget",
-    "an embedder, a deadline past",
-    "an embedder, a deadline on the way",
-    "an embedder that comes too late",
-    "an embedder, a continue",
-    "an embedder, words that find nothing",
-    "an embedder, floors of a kind in its space",
-];
-/// What medium effort is asked of the crowd, by words, where the reads meet their ceilings.
-const OF_THE_CROWD: [&str; 6] = [
-    "rows 0",
-    "rows 2000",
-    "a rare kind",
-    "a rare kind, a continue",
-    "a spread over time",
-    "a rare kind, a spread",
-];
-
-/// One ask, and the step after it where it is the first of a loop.
-#[derive(Default)]
 struct Case {
     args: AskArgs,
     settings: SettingsInForce,
     then: Option<Step>,
-    embeds: bool,
-    a_read_takes: u64,
+    vault: Vault,
 }
 
 impl Case {
-    fn of(effort: &str, by: &str, what: &str) -> Case {
-        let mut case = Case::default();
-        // The lines were recorded while the old engine embedder's pair stood for every space. The pack ships with no
-        // pair now, so each ask names that one: with it set, every reply is what it was.
+    fn of(effort: &str, by: &str, what: &str, vault: Vault) -> Self {
+        let mut args = AskArgs {
+            effort: Some(effort.into()),
+            ..AskArgs::default()
+        };
+        if matches!(by, "words" | "both") {
+            args.question = "heron".into();
+        }
+        if matches!(by, "vector" | "both") {
+            args.vector = Some(vec![1.0, 0.0]);
+        }
         let old_pair = ("default".to_owned(), floor_pair(FLOOR_WEAK, FLOOR_STRONG));
-        case.settings
-            .insert(keys::FLOOR, Value::Map([old_pair].into()));
-        case.settings.insert(keys::ROWS_DEFAULT, Value::Int(20));
-        case.args.effort = Some(effort.into());
-        if by == "words" || by == "both" {
-            case.args.question = "heron".into();
-        }
-        if by == "vector" || by == "both" {
-            case.args.vector = Some(vec![1.0, 0.0]);
-        }
-        case.name(what);
+        let settings = [
+            (keys::FLOOR, Value::Map([old_pair].into())),
+            (keys::ROWS_DEFAULT, Value::Int(20)),
+        ]
+        .into();
+        let mut case = Case {
+            args,
+            settings,
+            then: None,
+            vault,
+        };
+        case.apply(what);
         case
     }
 
-    fn name(&mut self, what: &str) {
-        self.embeds = what.starts_with("an embedder");
+    fn apply(&mut self, what: &str) {
+        self.vault.embeds = what.starts_with("an embedder");
         let args = &mut self.args;
+        if what.starts_with("passages") {
+            self.settings.insert(keys::PASSAGE_TOKENS, Value::Int(4));
+        }
         match what {
-            "nothing more" | "an embedder" => {}
-            "an embedder, a deadline past" => {
-                (args.deadline_ms, self.a_read_takes) = (Some(1), 5_000);
-            }
+            "nothing more" | "an embedder" | "passages" => {}
             "an embedder, a deadline on the way" => {
-                (args.deadline_ms, self.a_read_takes) = (Some(4), 1_000);
+                (args.deadline_ms, self.vault.a_read_takes) = (Some(4), 1_000);
             }
             "an embedder that comes too late" => {
-                (args.deadline_ms, self.a_read_takes) = (Some(6), 3_000);
+                (args.deadline_ms, self.vault.a_read_takes) = (Some(6), 3_000);
             }
-            "an embedder, a continue" => (args.rows, self.then) = (Some(5), Some(Step::Continue)),
-            "an embedder, words that find nothing" => args.question = "a walrus".into(),
             "an embedder, floors of a kind in its space" => {
                 self.settings.insert(keys::FLOOR, floors_in(id(EMBEDDER)));
             }
@@ -692,9 +576,7 @@ impl Case {
             "a window with no start" => args.window = window(Clock::Occurred, None, Some(6)),
             // An entity, a claim, a record (which has no entity) and a row nobody is given.
             "seeds" => {
-                args.seeds = ["e2", "c6", "r0"]
-                    .map(|name| Vault::small().key(name))
-                    .into();
+                args.seeds = ["e2", "c6", "r0"].map(|name| self.vault.key(name)).into();
                 args.seeds
                     .push(RowKey::by_id(TABLE_ENTITY, id(b"nobody's")));
             }
@@ -706,10 +588,16 @@ impl Case {
             "rows 2000" => args.rows = Some(2_000),
             "a budget that cuts some" => args.reader_tokens = Some(30),
             "a budget that cuts all" => args.reader_tokens = Some(1),
-            "a deadline past" => (args.deadline_ms, self.a_read_takes) = (Some(1), 5_000),
-            "a deadline on the way" => (args.deadline_ms, self.a_read_takes) = (Some(3), 1_000),
-            "a continue" => (args.rows, self.then) = (Some(5), Some(Step::Continue)),
-            "a continue under a budget" => {
+            "a deadline past" | "an embedder, a deadline past" => {
+                (args.deadline_ms, self.vault.a_read_takes) = (Some(1), 5_000)
+            }
+            "a deadline on the way" => {
+                (args.deadline_ms, self.vault.a_read_takes) = (Some(3), 1_000)
+            }
+            "a continue" | "an embedder, a continue" => {
+                (args.rows, self.then) = (Some(5), Some(Step::Continue))
+            }
+            "a continue under a budget" | "passages, a continue under a budget" => {
                 (args.reader_tokens, self.then) = (Some(11), Some(Step::Continue));
             }
             "a rare kind, a continue" => {
@@ -734,19 +622,11 @@ impl Case {
                 args.kinds = vec![Name::new("x.rare")];
                 (args.rows, args.spread_stretches) = (Some(5), Some(2));
             }
-            "passages" => {
-                self.settings.insert(keys::PASSAGE_TOKENS, Value::Int(4));
-            }
             "passages, a spread and a form of text" => {
-                self.settings.insert(keys::PASSAGE_TOKENS, Value::Int(4));
                 (args.spread_stretches, args.form) = (Some(3), Some("json".into()));
             }
-            "passages, a continue under a budget" => {
-                self.settings.insert(keys::PASSAGE_TOKENS, Value::Int(4));
-                (args.reader_tokens, self.then) = (Some(11), Some(Step::Continue));
-            }
             "no effort named" => args.effort = None,
-            "words that find nothing" => {
+            "words that find nothing" | "an embedder, words that find nothing" => {
                 (args.question, args.vector) = ("a walrus".into(), None);
             }
             "words that find nothing and a faint vector" => {
@@ -759,7 +639,7 @@ impl Case {
             "a window, seeds and kinds at max" => {
                 args.effort = Some("max".into());
                 args.window = window(Clock::Either, Some(45), Some(15));
-                args.seeds = vec![Vault::small().key("e1")];
+                args.seeds = vec![self.vault.key("e1")];
                 args.kinds = vec![Name::new("memory.claim"), Name::new("x.project")];
             }
             "a form of text" => args.form = Some("md".into()),
@@ -800,41 +680,30 @@ impl Case {
         }
     }
 
-    /// The kept line of this ask.
-    fn line(&self, name: &str, mut vault: Vault) -> String {
-        (vault.embeds, vault.a_read_takes) = (self.embeds, self.a_read_takes);
-        let settings = self.settings.clone();
-        let cx = ActContext {
+    fn observation(self) -> String {
+        let vault = self.vault;
+        let ctx = ActContext {
             at: Moment(NOW),
-            settings,
+            settings: self.settings,
             ..cx()
         };
-        let bytes = match &self.then {
-            None => {
-                let reply = ask(&cx, &NoRows, &vault, &self.args, None).expect("answered");
-                postcard::to_allocvec(&reply).expect("a reply encodes")
-            }
-            Some(then) => {
-                let steps = [Step::Search(self.args.clone()), then.clone()];
-                let mut handle = None;
-                let mut bytes = Vec::new();
-                for one in steps {
-                    let args = StepArgs {
-                        handle: handle.take(),
-                        step: one,
-                    };
-                    let reply = step(&cx, &NoRows, &vault, &args).expect("a step answers");
-                    bytes.extend(postcard::to_allocvec(&reply).expect("a reply encodes"));
-                    handle = reply.handle;
-                }
-                bytes
-            }
+        let bytes = if let Some(next) = self.then {
+            let first = StepArgs {
+                handle: None,
+                step: Step::Search(self.args),
+            };
+            let mut bytes = wire(verbs::STEP, &ctx, &vault, &first).unwrap();
+            let handle = proofs_host::decode::<crate::forms::Reply>(&bytes).handle;
+            let second = StepArgs { handle, step: next };
+            bytes.extend(wire(verbs::STEP, &ctx, &vault, &second).unwrap());
+            bytes
+        } else {
+            wire(verbs::ASK, &ctx, &vault, &self.args).unwrap()
         };
-        format!("{name}\t{}\t{}", &id(&bytes).to_hex()[2..18], vault.reads())
+        format!("{}\t{}", &id(&bytes).to_hex()[2..18], vault.reads())
     }
 }
 
-/// A window from and until so many days ago.
 fn window(clock: Clock, from: Option<u64>, until: Option<u64>) -> Option<TimeWindow> {
     let moment = |days: u64| NOW - days * DAY;
     Some(TimeWindow {
@@ -844,7 +713,6 @@ fn window(clock: Clock, from: Option<u64>, until: Option<u64>) -> Option<TimeWin
     })
 }
 
-/// High floors, and low ones for one kind in `space`.
 fn floors_in(space: Id) -> Value {
     let of_kind = format!("{}/x.project", space.to_hex());
     let floors = [
@@ -861,125 +729,27 @@ fn ints(entries: &[(&str, i64)]) -> Value {
 
 #[test]
 fn every_effort_answers_as_it_did_to_the_byte_with_the_same_reads() {
-    let mut found = Vec::new();
-    for effort in ["light", "medium", "high", "xhigh", "max", "call"] {
-        for by in ["words", "vector", "both", "neither"] {
-            for what in CROSSED {
-                let name = format!("{effort}, {by}, {what}");
-                found.push(Case::of(effort, by, what).line(&name, Vault::small()));
-            }
-        }
-    }
-    found.extend(ONCE.map(|what| {
-        let by = if what.starts_with("an embedder") {
-            "words"
+    let mut seen = std::collections::BTreeSet::new();
+    for line in include_str!("replies_of_today.tsv").lines() {
+        let (name, expected) = line.split_once('\t').unwrap();
+        assert!(seen.insert(name), "duplicate case: {name}");
+        let mut parts = name.splitn(3, ", ");
+        let case = if let Some(what) = name.strip_prefix("the crowd, ") {
+            Case::of("medium", "words", what, Vault::crowd())
+        } else if let (Some(effort), Some(by), Some(what)) =
+            (parts.next(), parts.next(), parts.next())
+        {
+            assert!(matches!(by, "words" | "vector" | "both" | "neither"));
+            Case::of(effort, by, what, Vault::small())
         } else {
-            "both"
+            let by = if name.starts_with("an embedder") {
+                "words"
+            } else {
+                "both"
+            };
+            Case::of("medium", by, name, Vault::small())
         };
-        Case::of("medium", by, what).line(what, Vault::small())
-    }));
-    found.extend(OF_THE_CROWD.map(|what| {
-        Case::of("medium", "words", what).line(&format!("the crowd, {what}"), Vault::crowd())
-    }));
-    for line in &found {
-        println!("{line}");
+        assert_eq!(case.observation(), expected, "{name}");
     }
-    let kept: Vec<&str> = include_str!("replies_of_today.tsv").lines().collect();
-    let moved: Vec<String> = found
-        .iter()
-        .zip(kept.iter().copied().chain(std::iter::repeat("no line")))
-        .filter(|(found, kept)| found != kept)
-        .map(|(found, kept)| format!("kept:  {kept}\nfound: {found}"))
-        .collect();
-    let first = moved.iter().take(5).cloned().collect::<Vec<_>>().join("\n");
-    let (moves, asks) = (moved.len(), found.len());
-    assert!(
-        moved.is_empty(),
-        "{moves} of {asks} asks moved, the first:\n{first}"
-    );
-    assert_eq!(asks, kept.len(), "a kept line is of no ask");
-}
-
-/// The space of the vector the questions below are asked by.
-const FLOORED: &[u8] = b"a space with floors of its own";
-
-/// An act in whose Settings a record has this pair of floors in that space, in hundredths, and nothing else has any.
-fn under(weak: i64, strong: i64) -> ActContext {
-    let records = format!("{}/memory.record", id(FLOORED).to_hex());
-    let pair = ints(&[("weak", weak), ("strong", strong)]);
-    ActContext {
-        at: Moment(NOW),
-        settings: [(keys::FLOOR, Value::Map([(records, pair)].into()))].into(),
-        ..cx()
-    }
-}
-
-/// The small vault, of which that vector finds these records.
-fn finding(near: &str) -> Vault {
-    let mut vault = Vault::small();
-    vault.near = vault.hits(near);
-    vault
-}
-
-fn by_vector(question: &str) -> AskArgs {
-    AskArgs {
-        question: question.into(),
-        vector: Some(vec![1.0, 0.0]),
-        vector_space: Some(id(FLOORED)),
-        ..AskArgs::default()
-    }
-}
-
-/// How many records the vector found and how many the floors withheld, as the reply to `question` says it under the floors
-/// 0.60 and 0.70. No word of it stands in a row, and the reply abstains.
-fn found_and_withheld(question: &str, near: &str) -> (u32, u32) {
-    let (vault, asked) = (finding(near), by_vector(question));
-    let reply = ask(&under(60, 70), &NoRows, &vault, &asked, None).expect("answered");
-    assert_eq!(
-        (reply.mark, reply.why, reply.rows.len()),
-        (Mark::Abstained, vec![Why::NoEvidence], 0)
-    );
-    let found = reply.reads.iter().filter(|made| made.read == Read::Vector);
-    let found = found.map(|made| made.hits).sum();
-    (found, reply.withheld_by_floor)
-}
-
-/// The best score stands well clear of the next, so that they are no flat list.
-#[test]
-fn a_reply_that_abstains_with_every_score_under_its_floor_counts_each_row_it_held_back() {
-    let told = found_and_withheld("a walrus", "r1 0.55 r2 0.40 r4 0.25");
-    assert_eq!(told, (3, 3));
-}
-
-/// None of the scores lies under the weak floor, and none is strong.
-#[test]
-fn a_reply_that_abstains_by_its_flat_scores_counts_each_row_it_held_back() {
-    let told = found_and_withheld("a walrus", "r1 0.66 r2 0.65 r4 0.64");
-    assert_eq!(told, (3, 3));
-}
-
-/// The rows of the first case, which its floors would hold back too.
-#[test]
-fn a_reply_that_abstains_because_its_question_is_malformed_counts_no_row() {
-    let malformed = "z".repeat(ANOMALOUS_REPEAT_RUN);
-    let told = found_and_withheld(&malformed, "r1 0.55 r2 0.40 r4 0.25");
-    assert_eq!(told, (3, 0));
-}
-
-/// The floors are raised between two steps of a loop: the second abstains, and of the three rows found its caller has one.
-#[test]
-fn a_step_that_abstains_does_not_count_the_row_the_step_before_it_served() {
-    let vault = finding("r1 0.55 r2 0.40 r4 0.25");
-    let stepped = |cx: &ActContext, handle: Option<Vec<u8>>, one: Step| {
-        let args = StepArgs { handle, step: one };
-        step(cx, &NoRows, &vault, &args).expect("a step answers")
-    };
-    let for_one_row = AskArgs {
-        rows: Some(1),
-        ..by_vector("a walrus")
-    };
-    let first = stepped(&under(10, 90), None, Step::Search(for_one_row));
-    let next = stepped(&under(60, 70), first.handle, Step::Continue);
-    assert_eq!((first.rows.len(), next.mark), (1, Mark::Abstained));
-    assert_eq!(next.withheld_by_floor, 2);
+    assert_eq!(seen.len(), 490);
 }

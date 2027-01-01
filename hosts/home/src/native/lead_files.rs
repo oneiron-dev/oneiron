@@ -323,7 +323,11 @@ mod tests {
             String::from_utf8_lossy(&init.stderr)
         );
         let repo = File::open(&bare).unwrap();
-        let ran = git(&repo)
+        let mut child = git(&repo);
+        // The guard exercises the child's environment even on hosts without /proc/self/fd.
+        #[cfg(not(target_os = "linux"))]
+        child.current_dir(&bare);
+        let ran = child
             .args(["config", "--list"])
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

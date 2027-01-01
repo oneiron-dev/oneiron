@@ -2,15 +2,13 @@
 //! else that something is held, not what, until he opens each of them.
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::{Holder, Reach, pack_holder, powers};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::View;
 use core_pack_api::runner::{self, GuestStep, ImportAnswer, InProgramFence, InProgramGuest};
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
+    ActInput, BodyForm, Declaration, EffectDecl, Undo, VerbDecl, Version,
 };
 use pack_code_mode::forms::{self, *};
 use pack_code_mode::typed_prepare::ProgramLanguage;
@@ -34,9 +32,6 @@ fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("codemode.test"), &[b"workshop"]))
 }
 
-/// A pack whose one verb always waits for its person: nobody confirms it here, so it never runs.
-struct Holds;
-
 fn holds() -> Declaration {
     let rows = Name::new("holdstub.rows");
     let (args, done) = (Name::new("holdstub.args"), Name::new("holdstub.done"));
@@ -57,29 +52,11 @@ fn holds() -> Declaration {
     d
 }
 
-impl CompiledBody for Holds {
-    fn pin(&self) -> Pin {
-        holds().pin()
-    }
-    fn call(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &[u8],
-        _: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        panic!("the held act ran")
-    }
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
+fn never_called() -> proofs_host::Steered {
+    let steps = proofs_host::Steps::default();
+    steps.next(STEP, |_| panic!("the held act ran"));
+    let (_, unused) = proofs_host::calling_pack::calling_any([]);
+    proofs_host::Steered::pinned(holds().pin(), unused, steps)
 }
 
 /// A runner whose program ends on the held step (`hold`, `framed`), fails once and then does (`fail`), or finishes.
@@ -181,7 +158,7 @@ fn read(named: bool) -> impl Fn(&mut Vault, &ActInput, &[u8]) {
 #[test]
 fn owner_key_held_id() {
     Openings::of(declaration(), body())
-        .beside(holds(), Holds)
+        .beside(holds(), never_called())
         .built(build)
         .prepared(prepare)
         .ordinary(&POWERS, home())
@@ -207,7 +184,7 @@ fn owner_key_held_id() {
 fn an_opening_changes_no_other_rule_of_a_run() {
     let mut v = Vault::open(build(
         Build::default()
-            .with_pack(holds(), Holds)
+            .with_pack(holds(), never_called())
             .with_pack(declaration(), body()),
     ));
     v.install(&holds());

@@ -1,7 +1,3 @@
-//! The second run of the core wave: the stored form of every row, the index of open tries, the
-//! Grant's value at the claim, a park the feed's page does not reach, the run tree, and the lengths
-//! of time the Gate hands in at a close.
-
 use super::*;
 use core_rows::time::{Measured, NotMeasured};
 
@@ -45,13 +41,12 @@ fn every_row_of_the_run_is_written_in_the_stored_form_and_read_by_its_one_reader
 
 #[test]
 fn how_long_a_try_took_and_waited_is_handed_in_at_its_close_and_kept_as_handed() {
-    let mut a = Bench::a();
-    let holder = worker(ma(), "boot 1");
-    let t = a.running(new_work("w", effect()), 0);
+    let (mut a, at, holder) = running_effect();
+    let t = at.try_id;
     assert_eq!((a.tr(t).took(), a.tr(t).waited()), (None, None));
-    let not_a_close = renew(&a.view(), &a.here(1), a.tr(t).reference(), &holder, LEASE).unwrap();
+    let not_a_close = renew(&a.view(), &a.here(1), at, &holder, LEASE).unwrap();
     assert_eq!(word(close_timed(t, Measured::Micros(1), Measured::Micros(1), not_a_close)), words::NOT_A_CLOSE);
-    let closing = end(&a.view(), &a.here(90), a.tr(t).reference(), &holder, EndHow::Done).unwrap();
+    let closing = end(&a.view(), &a.here(90), at, &holder, EndHow::Done).unwrap();
     let not_measured = Measured::NotMeasured(NotMeasured::SpannedARestart);
     a.apply(close_timed(t, Measured::Micros(3_000), not_measured, closing), 90);
     // As handed: 3 ms, not the 90 ms between the moments on its rows; and "not measured" keeps its reason.

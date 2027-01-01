@@ -2,46 +2,28 @@
 //! lead's ticket and the carrier's redemption. The catalogue, the tasks, the notes, the meter and the Gate are the
 //! real ones. Only the machine's scope is a stand-in.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-#[path = "../laboratory/seats.rs"]
-mod seats;
-
-use core_gate::Gate;
-use core_gate::core_body::part_a::{scope, setting};
-use core_gate::meter::{self, Admission};
-use core_gate::open::{OpenArgs, Start, StoreAt};
-use core_gate::types::{CallAnswer, CallId, CallReq, Times};
-use core_line::{HeldFor, HoldRequest, IssuerRequest, Unit, UnitClass};
-use core_machine::MachineId;
+use super::catalogue::{Catalogue, Frozen, OFFERS, prefer, texts, unit};
+use crate::laboratory::{bytes, end, frame, id, lane_script, switch};
+use crate::meter::{Booking, SECONDS, reserve, settled};
+use crate::seats::{Job, Seats, place};
+use core_gate::core_body::part_a::scope;
+use core_gate::types::CallAnswer;
+use core_line::{Unit, UnitClass};
+use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, file_hash};
-use core_pack_api::base::hex;
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::{Holder, pack_holder};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::{ActInput, ContentHash};
-use core_secret::Keystore;
-use laboratory::{bytes, end, frame, id, pin, switch};
-use pack_gpu_jobs::{self as gpu, forms::*, jobs, keys, verbs, words};
-use pack_model_routing::{self as routing, forms as model};
+use pack_gpu_jobs::{forms::*, jobs, keys, verbs, words};
 use pack_tasks::{self as tasks, forms as task};
 use proofs_host::{decode, done, refused};
-use seats::{Job, Seats, place};
-use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
-use std::process::{Command, Stdio};
 
-const UNIT_FORM: Name = Name::new("linux-scope.form.unit");
 const MACHINE_ONLY: &str = "machine-only";
-const OFFERS: [&str; 2] = ["primary", "backup"];
-/// The commit a machine-only entry works at.
 const SOURCE: &str = "9b1f3c7ad0e24c5f8a6b2d3e4f5061728394a5b6";
-/// The ceiling of a job: its plan's maximum and its order's cutoff.
 const CEILING_MS: u64 = 5_000;
 
-/// Every kind with the difficulty of the model work it is entered for. None is machine-only work.
+/// A missing tier means machine-only work.
 const KINDS: [(&str, Option<Difficulty>); 5] = [
     ("build", Some(Difficulty::Hard)),
     ("tester", Some(Difficulty::Medium)),
@@ -50,54 +32,10 @@ const KINDS: [(&str, Option<Difficulty>); 5] = [
     ("ahead", None),
 ];
 
-fn texts<S: ToString>(list: &[S]) -> Value {
-    Value::List(
-        list.iter()
-            .map(|text| Value::Text(text.to_string()))
-            .collect(),
-    )
-}
-
 fn denied(answer: CallAnswer, word: Name, case: &str) {
     assert_eq!(refused(answer).word, word, "{case}");
 }
 
-/// A frozen `plan-v1:` selection in its wire order. No offer is skipped in these lists.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Frozen {
-    role: String,
-    person: Id,
-    rule_revision: Id,
-    revision: Id,
-    skips: Vec<()>,
-    selected: model::OfferAble,
-    route: model::OfferRoute,
-    auto: String,
-    requested: Option<String>,
-    effort: Option<String>,
-    account: String,
-    maximum_ms: u64,
-    at: Moment,
-}
-
-impl Frozen {
-    fn of(ticket: &JobTicket) -> Frozen {
-        let plan = route_of(&ticket.rule)
-            .strip_prefix("plan-v1:")
-            .expect("a frozen plan");
-        decode(&hex::decode_vec(plan).unwrap())
-    }
-
-    /// Puts this plan in the ticket, in place of the route that stands there.
-    fn put_in(&self, ticket: &mut JobTicket) {
-        let lane = ticket.rule[route_of(&ticket.rule).len()..].to_string();
-        ticket.rule = format!("plan-v1:{}{lane}", hex::encode(&bytes(self)));
-        ticket.model = self.selected.model.clone();
-        ticket.revision = self.revision.to_hex();
-    }
-}
-
-/// Changes the lane part of a ticket: its kind and its role together.
 fn as_kind(ticket: &mut JobTicket, kind: &str) {
     let epoch = ticket.rule.rsplit(':').next().unwrap().to_string();
     ticket.rule = format!("{}{LANE_V1}{kind}:{epoch}", route_of(&ticket.rule));
@@ -124,86 +62,44 @@ except ValueError as no:
 assert json.dumps(given) == before
 print(json.dumps(out))
 ";
-    let mut python = Command::new("python3")
-        .args(["-I", "-B", "-c", SCRIPT])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let given = serde_json::to_vec(&(request, kind, pin, admission)).unwrap();
-    python.stdin.take().unwrap().write_all(&given).unwrap();
-    let out = python.wait_with_output().unwrap();
-    assert!(out.status.success(), "the binder ran to its end");
-    serde_json::from_slice(&out.stdout).unwrap()
+    lane_script(SCRIPT, &(request, kind, pin, admission))
 }
 
 /// The Owner's entry of a kind. One that asks a model is the unit its plan wants, with nothing beside it. A
 /// machine-only one says so in its own arguments.
 fn entry(kind: &str, machine_only: bool) -> WorkloadPin {
-    let (file, input) = (format!("bin/{kind}"), file_hash(kind.as_bytes()));
-    let mut args = vec![file.clone()];
+    let input = ("source.tar", file_hash(kind.as_bytes()));
+    let mut job = unit(&format!("bin/{kind}"), [7; 32], input, 1_000);
     if machine_only {
-        args.extend([SOURCE.into(), MACHINE_ONLY.into()]);
+        job.args.splice(1..1, [SOURCE.into(), MACHINE_ONLY.into()]);
+        job.outputs = vec!["VERDICT".into()];
     }
-    args.extend(["source.tar".into(), hex::encode(&input)]);
-    let source = vec![("source.tar", ContentHash(input))];
-    let unit = (file, ContentHash([7; 32]), source, 1u32, 1_000u64);
-    let outputs = if machine_only {
-        vec!["VERDICT".into()]
-    } else {
-        ["RESULT", "VERDICT", "COMPLETE"].map(String::from).to_vec()
-    };
-    WorkloadPin {
-        spec: bytes(&unit),
-        scope_form: UNIT_FORM,
-        args,
-        request: Request {
-            threads: 1,
-            memory_mib: 512,
-            disk_mib: 128,
-            ..Default::default()
-        },
-        outputs,
-        retry_safe: false,
-        ..pin(kind)
-    }
+    job
 }
 
-/// The seats of the laboratory with two paid offers in the real catalogue, and their machine as the one lane.
 struct Lane {
     s: Seats,
     machine: Id,
-    /// The signed act that set `model.roles` last.
-    rules: Id,
-    /// The version of each offer's row.
-    offers: BTreeMap<String, Id>,
-    /// The Owner's entry of each kind.
+    catalogue: Catalogue,
     pins: BTreeMap<&'static str, WorkloadSeen>,
     drafts: u32,
 }
 
+fn role_keys() -> [String; 5] {
+    KINDS.map(|(kind, tier)| role_key(kind, &tier))
+}
+
 impl Lane {
     fn open() -> Lane {
-        let mut s = Seats::open();
-        let build = s.v.build.clone();
-        s.v.build = build.with_pack(routing::declaration(), routing::body());
-        s.v.reopen();
-        s.v.install(&routing::declaration());
-        let lead = Holder::person(s.lead.person);
-        for who in [pack_holder(&gpu::PACK), lead] {
-            s.may(who, &[routing::verbs::OFFERS]);
-        }
+        let (mut s, catalogue) = Catalogue::open(role_keys());
         let machine = s.v.this_machine().id;
-        s.scope.tell(machine, |facts| facts.scopes.push(UNIT_FORM));
         let mut lane = Lane {
             machine,
-            rules: s.room,
+            catalogue,
             s,
-            offers: BTreeMap::new(),
             pins: BTreeMap::new(),
             drafts: 0,
         };
-        lane.stock_the_catalogue();
         let roles = texts(&KINDS.map(|(kind, _)| kind));
         lane.s.v.put_setting(keys::MACHINE_WORK_ROLES, roles);
         for (kind, tier) in KINDS {
@@ -214,7 +110,6 @@ impl Lane {
         lane
     }
 
-    /// The Owner pins an entry, kept under this name with what the read of it shows.
     fn pin(&mut self, name: &'static str, pin: &WorkloadPin) {
         let v = &mut self.s.v;
         let pinned: WorkloadRef = v.owner(verbs::WORKLOAD_PIN, pin, place());
@@ -222,7 +117,6 @@ impl Lane {
         self.pins.insert(name, seen);
     }
 
-    /// The Owner lists, under each kind, the entry pinned under the second name.
     fn enter(&mut self, listed: &[(&str, &str)]) {
         let under = |(kind, of): &(&str, &str)| {
             let digest = self.pins[of].workload.to_hex();
@@ -254,103 +148,17 @@ impl Lane {
         done(self.s.v.owner_frame(verb.clone(), frame, place()), &verb);
     }
 
-    /// Two offers on one account's plan, and both in the list of every kind.
-    fn stock_the_catalogue(&mut self) {
-        let provider = model::Provider {
-            name: "house".into(),
-            filler: Name::new("offline"),
-            locality: model::Locality::ThirdParty,
-            host: Some("house.invalid".into()),
-            base_path: "/v1".into(),
-            login: Some(model::LoginHandle {
-                login: id("login"),
-                account: id("account"),
-            }),
-            codecs: BTreeMap::from([(model::CallKind::Generate, "openai.chat".into())]),
-            requests_a_minute: 0,
-            cache: Default::default(),
-            prepaid: false,
-            sends_output_cap: false,
-            max_output_tokens: 0,
-        };
-        let put = routing::verbs::PROVIDER_PUT;
-        let _: model::RowsChanged = self.s.v.owner(put, &provider, place());
-        for name in OFFERS {
-            let row = model::Model {
-                id: format!("house/{name}"),
-                kinds: vec![model::CallKind::Generate],
-                takes_images: false,
-                takes_audio: false,
-                context_tokens: 4096,
-                max_output_tokens: 512,
-                prices: Default::default(),
-                descriptions: [name.into(), String::new(), String::new(), String::new()],
-                scores: vec![],
-                retires_at: None,
-                abilities: vec![],
-            };
-            let put = routing::verbs::MODEL_PUT;
-            let _: model::RowsChanged = self.s.v.owner(put, &row, place());
-            self.put_offer(name, name);
-        }
-        self.prefer(OFFERS);
-    }
-
-    fn put_offer(&mut self, name: &str, wire_model: &str) {
-        let offer = model::Offer {
-            name: name.into(),
-            model: format!("house/{name}"),
-            provider: "house".into(),
-            wire_model: wire_model.into(),
-            kinds: vec![model::CallKind::Generate],
-            paid: model::PaidBy::Plan,
-        };
-        let put = routing::verbs::OFFER_PUT;
-        let _: model::RowsChanged = self.s.v.owner(put, &offer, place());
-        // No verb shows the version of a row.
-        let rows = self.s.v.rows_and_reopen();
-        let versions = rows.iter().filter_map(|(key, row)| {
-            let offer = (key.table == routing::kinds::OFFER).then(|| row.read_in_form());
-            let offer: model::OfferRow = offer?.unwrap();
-            Some((offer.name, row.version()))
-        });
-        self.offers = versions.collect();
-    }
-
-    /// The Owner orders the offers in the list of every kind, the machine-only ones too.
     fn prefer(&mut self, order: [&str; 2]) {
-        let list =
-            |(kind, tier): (&str, Option<Difficulty>)| (role_key(kind, &tier), texts(&order));
-        let lists = Value::Map(KINDS.into_iter().map(list).collect());
-        let set = self.s.v.set(None, routing::keys::ROLES, lists);
-        let (_, receipt) = done(set, &setting::SET);
-        self.rules = receipt.acts[0].id();
+        self.catalogue.rules = prefer(&mut self.s.v, role_keys(), order);
     }
 
-    /// The plan the lead can freeze now for this kind, with the offer that stands at this rank of its list.
-    fn plan(&mut self, kind: &str, rank: usize) -> Frozen {
-        let asked = model::OffersAsked {
-            bind: model::Bind::Role(role_key(kind, &tier_of(kind))),
-            kind: model::CallKind::Generate,
-        };
-        let lead = self.s.lead;
-        let shown: model::OffersShownOnRoutes = self.s.call(lead, routing::verbs::OFFERS, &asked);
-        let selected = shown.offers.able[rank].clone();
-        Frozen {
-            role: kind.into(),
-            person: lead.person.0,
-            rule_revision: self.rules,
-            revision: self.offers[&selected.offer],
-            skips: vec![],
-            route: shown.routes[rank].clone(),
-            auto: shown.offers.able[0].offer.clone(),
-            requested: (rank > 0).then(|| selected.offer.clone()),
-            selected,
-            effort: Some("high".into()),
-            account: id("account").to_hex(),
-            maximum_ms: CEILING_MS,
-            at: Moment(self.s.v.now()),
-        }
+    fn plan(&mut self, kind: &str) -> Frozen {
+        self.catalogue.select(
+            &mut self.s,
+            kind,
+            role_key(kind, &tier_of(kind)),
+            CEILING_MS,
+        )
     }
 
     /// The lead's draft of a job on this kind's entry: an ordinary job of the lead's, asked by a note that names its
@@ -384,7 +192,7 @@ impl Lane {
             ..job
         };
         if tier.is_some() {
-            self.plan(kind, 0).put_in(&mut draft);
+            self.plan(kind).put_in(&mut draft);
         }
         draft
     }
@@ -399,7 +207,6 @@ impl Lane {
         self.s.v.owner(verb, &asked, place())
     }
 
-    /// A ticket of this kind, as the binder makes it from what the lead and the Owner read now.
     fn bound(&mut self, kind: &str) -> JobTicket {
         let request = self.draft(kind);
         let admission = self.admission(kind);
@@ -421,7 +228,6 @@ impl Lane {
         self.s.redeem(&job(ticket), |_| {})
     }
 
-    /// The carrier's redemption, and the order it placed as the lead reads it.
     fn redeemed(&mut self, ticket: &JobTicket) -> BoundOrder {
         let (order, _) = self.s.redeemed(&job(ticket));
         let (lead, asked) = (self.s.lead, OrderRef { order });
@@ -433,35 +239,28 @@ impl Lane {
         seen
     }
 
-    fn orders(&mut self) -> usize {
-        let listed: Vec<OrderListed> = self.s.v.owner(verbs::ORDER_LIST, &(), place());
-        listed.len()
+    fn orders(&mut self) -> Vec<OrderListed> {
+        self.s.v.owner(verbs::ORDER_LIST, &(), place())
     }
 
-    /// One act on the Gate itself, which a host's meter works on. The vault is closed around it.
-    fn on_the_gate<R>(&mut self, act: impl FnOnce(&mut Gate, Times) -> R) -> R {
-        let v = &mut self.s.v;
-        let now = Moment(v.now());
-        let times = Times {
-            recording: now,
-            authority: now,
-        };
-        let (store, build) = (StoreAt::Folder(v.machine.data()), v.build.clone());
-        v.close();
-        let keystore = Keystore::open(&v.machine.keys()).unwrap();
-        let args = OpenArgs::new(store, keystore, times)
-            .compiled(build.compiled)
-            .bodies(build.bodies)
-            .start(Start::OwnersKey);
-        let mut gate = Gate::open_existing(args.into()).expect("the vault opens again");
-        let out = act(&mut gate, times);
-        drop(gate);
-        v.reopen();
-        out
+    #[track_caller]
+    fn rejects(&mut self, ticket: &JobTicket, change: impl FnOnce(&mut JobTicket)) {
+        let mut wrong = ticket.clone();
+        change(&mut wrong);
+        assert_ne!(&wrong, ticket);
+        let before = self.orders();
+        assert_eq!(refused(self.authorize(&wrong)).word, words::INVALID_BINDING);
+        assert_eq!(self.orders(), before);
+        assert_eq!(refused(self.redeem(&wrong)).word, words::INVALID_BINDING);
+        assert_eq!(self.orders(), before);
+    }
+
+    fn accepts(&mut self, ticket: &JobTicket) -> BoundOrder {
+        self.authorized(ticket);
+        self.redeemed(ticket)
     }
 }
 
-/// The ticket as the seats of the laboratory hand it on.
 fn job(ticket: &JobTicket) -> Job {
     Job {
         ticket: ticket.clone(),
@@ -485,13 +284,11 @@ fn role_key(kind: &str, tier: &Option<Difficulty>) -> String {
     format!("{kind}.{tier}")
 }
 
-/// Each kind goes its own way, from the Owner's entry to a start on the lane's machine.
 fn five_dispositions(lane: &mut Lane) {
     let mut started = BTreeSet::new();
     for (kind, tier) in KINDS {
         let ticket = lane.bound(kind);
-        lane.authorized(&ticket);
-        let seen = lane.redeemed(&ticket);
+        let seen = lane.accepts(&ticket);
         let epoch = lane.admission(kind).epoch.unwrap().to_hex();
         assert_eq!(
             ticket.rule[route_of(&ticket.rule).len()..],
@@ -522,167 +319,81 @@ fn five_dispositions(lane: &mut Lane) {
     assert_eq!(BTreeSet::from_iter(launched), started);
 }
 
-type Change<'a> = Box<dyn Fn(&mut JobTicket) + 'a>;
-
-/// Refuses each changed ticket at its authorising. None of them reserves a thing: the ticket as it was bound is
-/// authorised and redeemed after them, under the same id.
-fn refuses_each(lane: &mut Lane, ticket: &JobTicket, cases: Vec<(&str, Change)>) {
-    let before = lane.orders();
-    for (case, change) in cases {
-        let mut wrong = ticket.clone();
-        change(&mut wrong);
-        assert_ne!(&wrong, ticket, "{case}");
-        denied(lane.authorize(&wrong), words::INVALID_BINDING, case);
-        denied(lane.redeem(&wrong), words::INVALID_BINDING, case);
-    }
-    assert_eq!(lane.orders(), before);
-    lane.authorized(ticket);
-    lane.redeemed(ticket);
-}
-
-/// No ticket says one kind and is another, and none takes an entry the Owner did not list for its kind there.
 fn wrong_kind_or_entry(lane: &mut Lane) {
     let build = lane.bound("build");
     let mut for_a_tester = Frozen::of(&build);
     for_a_tester.role = "tester".into();
-    let of_a_tester = lane.plan("tester", 0);
+    let of_a_tester = lane.plan("tester");
     let tester = lane.pins["tester"].workload;
     let elsewhere = id("another machine");
-    let cases: Vec<(&str, Change)> = vec![
-        ("no role", Box::new(|t| t.order.wishes.role.clear())),
-        (
-            "the role of another kind",
-            Box::new(|t| t.order.wishes.role = "tester".into()),
-        ),
-        (
-            "another kind than the role",
-            Box::new(|t| {
-                as_kind(t, "tester");
-                t.order.wishes.role = "build".into();
-            }),
-        ),
-        (
-            "a kind with no admission",
-            Box::new(|t| t.rule = route_of(&t.rule).into()),
-        ),
-        ("a word that is no kind", Box::new(|t| as_kind(t, "deploy"))),
-        (
-            "another kind than the plan's",
-            Box::new(|t| as_kind(t, "tester")),
-        ),
-        (
-            "a plan that calls itself another kind's",
-            Box::new(|t| for_a_tester.put_in(t)),
-        ),
-        (
-            "a plan of another kind",
-            Box::new(|t| {
-                of_a_tester.put_in(t);
-                t.difficulty = Difficulty::Medium;
-            }),
-        ),
-        (
-            "another kind's entry",
-            Box::new(|t| t.order.workload = tester),
-        ),
-        (
-            "another admission",
-            Box::new(|t| {
-                let from = t.rule.rfind(':').unwrap() + 1;
-                t.rule.replace_range(from.., &id("another epoch").to_hex());
-            }),
-        ),
-        (
-            "another machine",
-            Box::new(|t| t.order.limits.machines = vec![elsewhere]),
-        ),
-        (
-            "a choice of machines",
-            Box::new(|t| t.order.limits.machines.push(elsewhere)),
-        ),
-    ];
-    refuses_each(lane, &build, cases);
+    lane.rejects(&build, |t| t.order.wishes.role.clear());
+    lane.rejects(&build, |t| t.order.wishes.role = "tester".into());
+    lane.rejects(&build, |t| {
+        as_kind(t, "tester");
+        t.order.wishes.role = "build".into();
+    });
+    lane.rejects(&build, |t| t.rule = route_of(&t.rule).into());
+    lane.rejects(&build, |t| as_kind(t, "deploy"));
+    lane.rejects(&build, |t| as_kind(t, "tester"));
+    lane.rejects(&build, |t| for_a_tester.put_in(t));
+    lane.rejects(&build, |t| {
+        of_a_tester.put_in(t);
+        t.difficulty = Difficulty::Medium;
+    });
+    lane.rejects(&build, |t| t.order.workload = tester);
+    lane.rejects(&build, |t| {
+        let from = t.rule.rfind(':').unwrap() + 1;
+        t.rule.replace_range(from.., &id("another epoch").to_hex());
+    });
+    lane.rejects(&build, |t| t.order.limits.machines = vec![elsewhere]);
+    lane.rejects(&build, |t| t.order.limits.machines.push(elsewhere));
+    lane.accepts(&build);
 }
 
-/// Machine-only work names no model and gets none, and work that asks a model has no machine-only way.
 fn neither_route_stands_in(lane: &mut Lane) {
     let reprove = lane.bound("reprove");
-    let plan = lane.plan("reprove", 0);
+    let plan = lane.plan("reprove");
     let ahead = lane.pins["ahead"].workload;
-    let cases: Vec<(&str, Change)> = vec![
-        (
-            "a model beside machine-only",
-            Box::new(|t| t.model = "house/primary".into()),
-        ),
-        ("a model of blanks", Box::new(|t| t.model = " ".into())),
-        (
-            "a plan, though the Owner has a list for this role",
-            Box::new(|t| plan.put_in(t)),
-        ),
-        (
-            "an ordinary job whose words all stand in the entry",
-            Box::new(|t| {
-                t.order.wishes.role.clear();
-                t.model = SOURCE.into();
-                t.rule = "source.tar".into();
-            }),
-        ),
-        (
-            "machine-only of no kind",
-            Box::new(|t| {
-                t.order.wishes.role.clear();
-                t.rule = MACHINE_ONLY.into();
-            }),
-        ),
-        (
-            "a machine-only kind this entry is not listed for",
-            Box::new(|t| as_kind(t, "ahead")),
-        ),
-        (
-            "another source revision",
-            Box::new(|t| t.revision = SOURCE.replace('9', "8")),
-        ),
-        (
-            "a choice of machines",
-            Box::new(|t| t.order.limits.machines.push(id("another machine"))),
-        ),
-        ("no machine", Box::new(|t| t.order.limits.machines.clear())),
-        (
-            "another machine-only entry",
-            Box::new(|t| t.order.workload = ahead),
-        ),
-    ];
-    refuses_each(lane, &reprove, cases);
+    lane.rejects(&reprove, |t| t.model = "house/primary".into());
+    lane.rejects(&reprove, |t| t.model = " ".into());
+    lane.rejects(&reprove, |t| plan.put_in(t));
+    lane.rejects(&reprove, |t| {
+        t.order.wishes.role.clear();
+        t.model = SOURCE.into();
+        t.rule = "source.tar".into();
+    });
+    lane.rejects(&reprove, |t| {
+        t.order.wishes.role.clear();
+        t.rule = MACHINE_ONLY.into();
+    });
+    lane.rejects(&reprove, |t| as_kind(t, "ahead"));
+    lane.rejects(&reprove, |t| t.revision = SOURCE.replace('9', "8"));
+    lane.rejects(&reprove, |t| {
+        t.order.limits.machines.push(id("another machine"))
+    });
+    lane.rejects(&reprove, |t| t.order.limits.machines.clear());
+    lane.rejects(&reprove, |t| t.order.workload = ahead);
+    lane.accepts(&reprove);
 
     let work = lane.bound("work");
-    let cases: Vec<(&str, Change)> = vec![(
-        "machine-only for an entry that asks a model",
-        Box::new(|t| {
-            let lane = t.rule[route_of(&t.rule).len()..].to_string();
-            t.rule = format!("{MACHINE_ONLY}{lane}");
-            t.model.clear();
-        }),
-    )];
-    refuses_each(lane, &work, cases);
+    lane.rejects(&work, |t| {
+        let lane = &t.rule[route_of(&t.rule).len()..];
+        t.rule = format!("{MACHINE_ONLY}{lane}");
+        t.model.clear();
+    });
+    lane.accepts(&work);
 
-    // The Owner may list one entry for two kinds. A ticket is still of one of them, in its rule and its role.
+    // Two kinds can share an entry without making their roles interchangeable.
     lane.enter(&[("reprove", "reprove"), ("ahead", "reprove")]);
     let reprove = lane.bound("reprove");
-    let cases: Vec<(&str, Change)> = vec![(
-        "the kind of one and the role of the other",
-        Box::new(|t| t.order.wishes.role = "ahead".into()),
-    )];
-    refuses_each(lane, &reprove, cases);
+    lane.rejects(&reprove, |t| t.order.wishes.role = "ahead".into());
+    lane.accepts(&reprove);
 
     // The Owner may even list an entry that claims a device. Machine-only work is work on the CPU.
     let mut pin = lane.pins["reprove"].row.pin.clone();
-    pin.request.devices.push(DeviceClaim {
-        kind: Name::new("gpu"),
-        count: 1,
-        memory_mib: 512,
-        features: vec![],
-        sharing: Sharing::Exclusive,
-    });
+    pin.request
+        .devices
+        .push(crate::laboratory::exclusive_gpu(512));
     lane.pin("with a device", &pin);
     let mut claims = lane.bound("reprove");
     lane.enter(&[("reprove", "with a device")]);
@@ -692,9 +403,8 @@ fn neither_route_stands_in(lane: &mut Lane) {
     lane.enter(&KINDS.map(|(kind, _)| (kind, kind)));
 }
 
-/// What stood at the authorising is asked again at the redemption.
 fn redemption_asks_again(lane: &mut Lane) {
-    let before = lane.orders();
+    let before = lane.orders().len();
     let ticket = lane.bound("reprove");
     lane.authorized(&ticket);
     lane.enter(&[("ahead", "reprove")]);
@@ -709,13 +419,14 @@ fn redemption_asks_again(lane: &mut Lane) {
     lane.s.v.machine.later(61_000);
     let silent = "a machine that went silent";
     denied(lane.redeem(&ticket), words::LANE_CLOSED, silent);
-    assert_eq!(lane.orders(), before);
+    assert_eq!(lane.orders().len(), before);
     lane.pass(jobs::LOOP_SERVE);
     lane.redeemed(&ticket);
 
     let planned = lane.bound("work");
     lane.authorized(&planned);
-    lane.put_offer("primary", "primary, revised");
+    lane.catalogue
+        .revise(&mut lane.s.v, "primary", "primary, revised");
     let revised = "an offer that changed under its plan";
     denied(lane.redeem(&planned), words::INVALID_BINDING, revised);
 
@@ -741,9 +452,8 @@ fn redemption_asks_again(lane: &mut Lane) {
     denied(lane.redeem(&early), words::INVALID_BINDING, again);
     let admission = lane.admission("ahead");
     let fresh = bind(&request, "ahead", &lane.pins["ahead"], &admission).unwrap();
-    lane.authorized(&fresh);
-    lane.redeemed(&fresh);
-    assert_eq!(lane.orders(), before + 2);
+    lane.accepts(&fresh);
+    assert_eq!(lane.orders().len(), before + 2);
 }
 
 /// The first authorising freezes the route. Nothing after it chooses again.
@@ -752,14 +462,13 @@ fn first_authorising_freezes(lane: &mut Lane) {
     lane.authorized(&ticket);
     let late = lane.draft("build");
     lane.prefer(["backup", "primary"]);
-    // The same ticket stands, though its list is no longer the one its plan was made from.
     lane.authorized(&ticket);
     let admission = lane.admission("build");
     let late = bind(&late, "build", &lane.pins["build"], &admission).unwrap();
     let stale = "a first authorising of a plan from an earlier list";
     denied(lane.authorize(&late), words::INVALID_BINDING, stale);
     let mut again = ticket.clone();
-    lane.plan("build", 0).put_in(&mut again);
+    lane.plan("build").put_in(&mut again);
     assert_eq!(Frozen::of(&again).selected.offer, "backup");
     let chosen = "a second route for one ticket";
     denied(lane.authorize(&again), words::KEY_OF_ANOTHER_ORDER, chosen);
@@ -772,99 +481,45 @@ fn first_authorising_freezes(lane: &mut Lane) {
 /// A machine-only job holds and settles compute seconds as any other, and its cost names no model.
 fn machine_only_is_metered(lane: &mut Lane) {
     let ticket = lane.bound("ahead");
-    lane.authorized(&ticket);
-    let order = lane.redeemed(&ticket).order.order;
+    let order = lane.accepts(&ticket).order.order;
     lane.pass(jobs::LOOP_PLACE);
     let placement = lane.s.seen(order).placements[0].1.clone();
 
     let home = lane.s.v.this_machine();
     lane.s.may(home, &[verbs::RESULT_OBSERVE]);
     let owner = lane.s.v.owner_person();
-    let unit = Unit::new(UnitClass::ComputeSeconds, Name::new("gpu.compute_seconds"));
+    let unit = Unit::new(UnitClass::ComputeSeconds, SECONDS);
     let line = lane
         .s
         .v
         .open_line_with_cap(owner, unit.clone(), place(), 100);
-    let home = MachineId(home.id);
-    let started = lane.on_the_gate(|gate, times| {
-        let call = CallId::of(&[b"the start the meter holds for"]);
-        let create = task::CreateArgs::line("The metered start");
-        let ask = CallReq {
-            call,
-            verb: tasks::verbs::CREATE,
-            input: frame(bytes(&create)).encode(),
-            presented: gate.present_signing_key(call, times).unwrap(),
-            for_whom: None,
-            place: place(),
-        };
-        let quote = meter::Quote {
-            request: IssuerRequest {
-                issuer: home,
-                generation: 1,
-                hold: HoldRequest {
-                    line,
-                    amount: ticket.budget,
-                    unit: unit.clone(),
-                    held_for: HeldFor::Act(call.0),
-                },
-            },
-            effect: placement.key,
-            client: home,
-            person: owner.0,
-            provider: "home".into(),
-            account: "local".into(),
-            parents: vec![],
-            mode: meter::Mode::Measured,
-            quantum_ms: 1_000,
-            units: 1,
-            restrictions: vec![],
-        };
-        let admission = gate.reserve_metered(&ask, &quote, times).unwrap();
-        let answer = gate.call_metered(ask, &quote, &admission, times);
-        done(answer, &tasks::verbs::CREATE);
-        admission
-    });
-    let Admission { lease, .. } = started;
+    let create = task::CreateArgs::line("The metered start");
+    let held = reserve(
+        &mut lane.s,
+        line,
+        tasks::verbs::CREATE,
+        placement.key,
+        ticket.budget,
+        Booking::Owner(bytes(&create)),
+    )
+    .unwrap();
 
     assert!(lane.pass(jobs::LOOP_SERVE).launched.contains(&(order, 1)));
     lane.s.v.machine.later(2_500);
-    let (exited, verdict) = (end(words::EXITED, Some(0), 2_500), &b"stands\n"[..]);
-    let ended = [("VERDICT", verdict)];
-    let scope = lane.s.scope.clone();
-    let outputs = scope.ended(placement.machine, placement.key, exited, &ended);
+    let exited = end(words::EXITED, Some(0), 2_500);
+    let mut seen = crate::results::measured(
+        &mut lane.s,
+        &job(&ticket),
+        order,
+        exited,
+        &[("VERDICT", b"stands\n")],
+    );
     lane.pass(jobs::LOOP_SERVE);
-    let attempt = lane.s.seen(order).attempts[0].1.clone();
-    let (start, end) = (attempt.started_at, attempt.end.unwrap());
-    let empty = Moment(start.0 + end.occupied_ms);
-    let evidence = id("the measured end");
-    let measured = meter::End::Measured {
-        evidence,
-        start,
-        empty,
-    };
-    let settled = lane.on_the_gate(|gate, times| gate.finish_metered(&lease, &measured, times));
-    let mut seen = EndEvidence {
-        attempt: AttemptRef { order, n: 1 },
-        key: placement.key,
-        machine: placement.machine,
-        devices: placement.devices,
-        start,
-        empty,
-        end,
-        evidence,
-        evaluated_model: "house/primary".into(),
-        worker_model: None,
-        outputs,
-        charge: Some(ChargeRef {
-            line: lease.line.0,
-            generation: lease.generation,
-            hold: lease.hold.0,
-            take: lease.take,
-            effect: lease.effect,
-            receipt: settled.unwrap().id.0,
-            unit: unit.name.to_string(),
-        }),
-    };
+    let attempt = &lane.s.seen(order).attempts[0].1;
+    assert_eq!(attempt.end.as_ref(), Some(&seen.end));
+    assert_eq!(attempt.started_at, seen.start);
+    seen.charge = Some(settled(&mut lane.s, &held, &seen));
+    seen.evaluated_model = "house/primary".into();
     let observe = verbs::RESULT_OBSERVE;
     let named = lane.s.machine(observe.clone(), &seen);
     denied(named, words::RESULT_INVALID, "a cost that names a model");
@@ -873,17 +528,14 @@ fn machine_only_is_metered(lane: &mut Lane) {
     assert_eq!((cost.seconds, cost.observed), (3, seen));
 }
 
-/// A job of no lane is bound as it always was: one that names its model in its entry, and one on a frozen plan.
 fn ordinary_jobs_stand(lane: &mut Lane) {
     let plain = lane.s.job("an ordinary job").ticket;
     let planned = lane.draft("tester");
     for ticket in [plain, planned] {
-        lane.authorized(&ticket);
-        assert_eq!(lane.redeemed(&ticket).order.row.wishes, Wishes::default());
+        assert_eq!(lane.accepts(&ticket).order.row.wishes, Wishes::default());
     }
 }
 
-/// The binder refuses before the Gate is asked, and never turns to another route or kind.
 fn the_binder_refuses(lane: &mut Lane) {
     let (model, machine_only) = (lane.draft("build"), lane.draft("reprove"));
     let (pin, alone) = (lane.pins["build"].clone(), lane.pins["reprove"].clone());
@@ -922,7 +574,6 @@ fn the_binder_refuses(lane: &mut Lane) {
     }
 }
 
-/// Where the Owner set nothing the lane takes a job of every kind, and a ticket from before he set the switch is void.
 #[test]
 fn a_lane_nobody_set_up_takes_a_job_of_every_kind() {
     let mut lane = Lane::open();
@@ -936,8 +587,7 @@ fn a_lane_nobody_set_up_takes_a_job_of_every_kind() {
     lane.pass(jobs::LOOP_SERVE);
     for (kind, _) in KINDS {
         let ticket = lane.bound(kind);
-        lane.authorized(&ticket);
-        lane.redeemed(&ticket);
+        lane.accepts(&ticket);
     }
     let early = lane.bound("reprove");
     lane.authorized(&early);

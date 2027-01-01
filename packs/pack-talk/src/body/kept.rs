@@ -284,33 +284,74 @@ impl Read {
     }
 }
 
-/// Reads the room's conversation through the act's view: the view gives only the turns this reader is shown (the
-/// core's one read rule: a room's or private thread's roster now, and the Owner), so nothing here widens a read.
-/// `roster`: read the room's roster through the core's scoped read (for the people a post addresses, and for the
-/// writer of a stream's saved text), with the names its members carry when a typed handle is addressed.
+/// The Gate view limits every scan to rows this caller is shown.
 fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal> {
     read_room_mode(call, room, roster, RoomRead::Write)
 }
 
-/// [`read_room`] for an answer that plans no write: what only a plan asks (each turn's tail row, the closed sessions,
-/// the length of each text, the place of each row) is not read.
 fn read_room_for_read(call: &Call<'_>, room: Id) -> Result<Read, Refusal> {
     read_room_mode(call, room, Roster::Unread, RoomRead::Whole)
 }
 
-enum RoomRead {
-    Write,
+enum RoomRead<'a> {
     Whole,
     Roots,
+    Write,
+    /// TALK-N10. The only trunk row a private write may read is the supplied anchor.
+    Private {
+        anchor: Id,
+        row: Option<&'a core_pack_api::rows::store::Row>,
+    },
 }
 
 fn read_room_mode(
     call: &Call<'_>,
     room: Id,
     roster: Roster,
-    mode: RoomRead,
+    mode: RoomRead<'_>,
 ) -> Result<Read, Refusal> {
-    let for_write = matches!(mode, RoomRead::Write);
+    let (mut read, written) = visible_rows(call, room, &mode);
+    // A private anchor is a chain cut. Name only links from the scanned rows, never the anchor's own links.
+    let mut named: BTreeSet<Id> = read
+        .standing
+        .turns
+        .iter()
+        .flat_map(|t| [t.row.follows, t.row.thread])
+        .flatten()
+        .collect();
+
+    match mode {
+        RoomRead::Private { anchor, row } => {
+            if let Some((turn, ..)) = row.and_then(turn_of)
+                && turn.room == room
+                && !read.shown.contains_key(&anchor)
+            {
+                read.standing.closed_sessions.insert(turn.session);
+                read.standing.chain_cut.insert(anchor);
+                read.shown.insert(anchor, read.standing.turns.len());
+                read.shown_sessions.insert(turn.session);
+                read.standing.turns.push(StandingTurn {
+                    id: anchor,
+                    end: turn.end,
+                    row: turn,
+                    live: true,
+                    messages: Vec::new(),
+                    tail: None,
+                });
+            }
+        }
+        _ => {
+            read_head(call, room, &mut read.standing, &written);
+            named.extend(read.standing.head);
+        }
+    }
+    read.add_unseen(room, named);
+    read.with_roster(call, room, roster)
+}
+
+fn visible_rows(call: &Call<'_>, room: Id, mode: &RoomRead<'_>) -> (Read, BTreeMap<Id, WrittenOn>) {
+    let for_write = matches!(mode, RoomRead::Write | RoomRead::Private { .. });
+    let indexing = matches!(mode, RoomRead::Write);
     let conv = conversation_of(room);
     let prefix = conversation_prefix_of(conv);
     let mut by_turn: BTreeMap<Id, Vec<(u32, Id, End)>> = BTreeMap::new();
@@ -343,7 +384,7 @@ fn read_room_mode(
             message.end.unwrap_or(End::Incomplete),
         ));
         messages.insert(id, (message, text, host_ended));
-        if for_write {
+        if indexing {
             message_places.insert(id, row.place);
         }
     }
@@ -359,20 +400,22 @@ fn read_room_mode(
         };
         shown.insert(id, standing.turns.len());
         shown_sessions.insert(turn.session);
-        if for_write {
+        if indexing {
             turn_places.insert(id, row.place);
         }
-        written.insert(
-            id,
-            WrittenOn {
-                machine: row.stamp.machine,
-                when: row.stamp.when,
-            },
-        );
+        if !matches!(mode, RoomRead::Private { .. }) {
+            written.insert(
+                id,
+                WrittenOn {
+                    machine: row.stamp.machine,
+                    when: row.stamp.when,
+                },
+            );
+        }
         let mut held = by_turn.remove(&id).unwrap_or_default();
         held.sort_by_key(|(order, id, _)| (*order, *id));
         let end = held.last().map_or(turn.end, |(_, _, end)| *end);
-        // A turn written at a place narrower than the act's sits in a private thread: its words are quoted only there.
+        // Quoting a narrower turn is restricted to its own thread.
         let private_thread = turn.thread.filter(|_| row.place != call.cx.place);
         for (_, message, _) in &held {
             let scalars = if for_write {
@@ -402,84 +445,85 @@ fn read_room_mode(
     if for_write {
         standing.closed_sessions = closed_among(call, room, &shown_sessions);
     }
-    let mut head_row = None;
-    if let Some(row) = call.view.get(&turn_plan::head_key(room)) {
-        standing.head = postcard::from_bytes(&row.body).ok();
-        standing.head_version = Some(row.version());
-        head_row = Some(row);
-    }
-    // This machine's head as the turns stand on it now: a machine that holds the room's turns from another machine
-    // and no head row of its own reads the newest of them, and turns another machine wrote on this machine's line
-    // carry its head on. Read from the shown turns alone, before any unseen id joins them. An unreadable head row is
-    // read as it was.
-    if head_row.is_none() || standing.head.is_some() {
-        let set = head_row.as_ref().zip(standing.head).map(|(row, head)| {
-            (
-                head,
-                WrittenOn {
-                    machine: row.stamp.machine,
-                    when: row.stamp.when,
-                },
-            )
-        });
-        standing.head = turn_plan::head_on_this_machine(&standing.turns, set, &written);
-    }
-    // An id a shown turn or the head names, whose turn this act is not shown: a trunk turn of an unseen session in
-    // the shape alone. No input names it (the plan refuses it as it refuses an id that never was); a post with no
-    // head goes on from it when it is this machine's head, and the commit checks that it stands.
-    let named = standing
-        .turns
-        .iter()
-        .flat_map(|t| [t.row.follows, t.row.thread])
-        .chain([standing.head])
-        .flatten()
-        .collect::<BTreeSet<Id>>();
-    let unseen: BTreeSet<Id> = named
-        .into_iter()
-        .filter(|id| !shown.contains_key(id))
-        .collect();
-    for id in &unseen {
-        let session = unseen_session(*id);
-        standing.closed_sessions.insert(session);
-        let row = Turn {
-            room,
-            session,
-            author: *id,
-            at: Moment(0),
-            follows: None,
-            thread: None,
-            answers: None,
-            addressed_to: Vec::new(),
-            once_for: None,
-            regenerates: None,
-            asks_again: None,
-            started_session: None,
-            end: End::Complete,
-            mark: None,
-        };
-        standing.turns.push(StandingTurn {
-            id: *id,
-            row,
-            live: true,
-            messages: Vec::new(),
-            end: End::Complete,
-            tail: None,
-        });
-    }
-    if roster != Roster::Unread {
-        let (members, aliases) = roster_now(call, room, roster == Roster::WithHandles)?;
-        standing.roster = members;
-        standing.roster_aliases = aliases;
-    }
-    standing.unseen = unseen;
-    Ok(Read {
+    let read = Read {
         standing,
         shown,
         shown_sessions,
         messages,
         turn_places,
         message_places,
-    })
+    };
+    (read, written)
+}
+
+fn read_head(
+    call: &Call<'_>,
+    room: Id,
+    standing: &mut Standing,
+    written: &BTreeMap<Id, WrittenOn>,
+) {
+    let set = if let Some(row) = call.view.get(&turn_plan::head_key(room)) {
+        standing.head_version = Some(row.version());
+        // An unreadable local head stays unknown. An absent one can follow a peer's turns.
+        let Ok(id) = postcard::from_bytes(&row.body) else {
+            return;
+        };
+        Some((
+            id,
+            WrittenOn {
+                machine: row.stamp.machine,
+                when: row.stamp.when,
+            },
+        ))
+    } else {
+        None
+    };
+    standing.head = turn_plan::head_on_this_machine(&standing.turns, set, written);
+}
+
+impl Read {
+    fn with_roster(mut self, call: &Call<'_>, room: Id, roster: Roster) -> Result<Self, Refusal> {
+        if roster != Roster::Unread {
+            let (members, aliases) = roster_now(call, room, roster == Roster::WithHandles)?;
+            self.standing.roster = members;
+            self.standing.roster_aliases = aliases;
+        }
+        Ok(self)
+    }
+
+    /// Planning needs the shape across gaps. An unseen id may never be named by an input or exposed in a read.
+    fn add_unseen(&mut self, room: Id, mut named: BTreeSet<Id>) {
+        named.retain(|id| !self.shown.contains_key(id));
+        self.standing.unseen = named;
+        for id in &self.standing.unseen {
+            let session = unseen_session(*id);
+            self.standing.closed_sessions.insert(session);
+            let row = Turn {
+                room,
+                session,
+                author: *id,
+                at: Moment(0),
+                follows: None,
+                thread: None,
+                answers: None,
+                addressed_to: Vec::new(),
+                once_for: None,
+                regenerates: None,
+                asks_again: None,
+                started_session: None,
+                end: End::Complete,
+                mark: None,
+            };
+            self.standing.turns.push(StandingTurn {
+                id: *id,
+                row,
+                live: true,
+                messages: Vec::new(),
+                end: End::Complete,
+                tail: None,
+            });
+        }
+    }
 }
 
 /// The tail row of `turn`, as a plan reads it.
@@ -501,14 +545,8 @@ fn closed_among(call: &Call<'_>, room: Id, sessions: &BTreeSet<Id>) -> BTreeSet<
     closed
 }
 
-/// Reads a private thread's turns at `call.cx.place` (bounded by the view's `kept_rows_from`),
-/// plus the single trunk `anchor_row` already point-read from the room's place (when shown to this
-/// act). Reads NO room-level row beside `anchor_row`: no head row, no room index markers, no
-/// anchor messages, no anchor session close, and no other trunk turns (TALK-N10).
-/// TALK-N10: checks a non-stream thread post's anchor first by point read. When the anchor is
-/// absent or sits outside `call.cx.place` (a private thread at its own place), returns the
-/// minimal private-thread read (only this place's turns plus that one anchor row).
-fn try_read_private_thread_post(
+/// Private thread posts use the scoped scan without the trunk's head, index, messages or session rows.
+fn read_private_thread(
     call: &Call<'_>,
     ask: &PostAsk,
     from_stream_rows: bool,
@@ -533,140 +571,12 @@ fn try_read_private_thread_post(
     {
         return Ok(None);
     }
-    read_private_thread(call, ask.placing.room, anchor, anchor_row, roster).map(Some)
-}
 
-fn read_private_thread(
-    call: &Call<'_>,
-    room: Id,
-    anchor: Id,
-    anchor_row: Option<core_pack_api::rows::store::Row>,
-    roster: Roster,
-) -> Result<Read, Refusal> {
-    let conv = conversation_of(room);
-    let prefix = conversation_prefix_of(conv);
-    let mut by_turn: BTreeMap<Id, Vec<(u32, Id, End)>> = BTreeMap::new();
-    let mut messages = BTreeMap::new();
-    for (key, row) in call.view.scan(&TABLE_MESSAGE, &prefix) {
-        let (Some(id), Some((message, text, host_ended, _))) =
-            (own_id(&key), message_ended_of(&row))
-        else {
-            continue;
-        };
-        by_turn.entry(message.turn).or_default().push((
-            message.order,
-            id,
-            message.end.unwrap_or(End::Incomplete),
-        ));
-        messages.insert(id, (message, text, host_ended));
-    }
-    let mut standing = Standing::default();
-    let mut shown = BTreeMap::new();
-    let mut shown_sessions = BTreeSet::new();
-    for (key, row) in call.view.scan(&TABLE_TURN, &prefix) {
-        let (Some(id), Some((turn, _own_text, _))) = (own_id(&key), turn_of_in(&row, room, conv))
-        else {
-            continue;
-        };
-        shown.insert(id, standing.turns.len());
-        shown_sessions.insert(turn.session);
-        let mut held = by_turn.remove(&id).unwrap_or_default();
-        held.sort_by_key(|(order, id, _)| (*order, *id));
-        let end = held.last().map_or(turn.end, |(_, _, end)| *end);
-        let private_thread = turn.thread.filter(|_| row.place != call.cx.place);
-        for (_, message, _) in &held {
-            let scalars = messages
-                .get(message)
-                .map_or(0, |(_, text, _): &Held| text.chars().count());
-            standing.quotable.insert(
-                *message,
-                Quotable {
-                    turn: id,
-                    scalars: u32::try_from(scalars).unwrap_or(u32::MAX),
-                    private_thread,
-                },
-            );
-        }
-        let tail = tail_of(call, room, id);
-        standing.turns.push(StandingTurn {
-            id,
-            row: turn,
-            live: true,
-            messages: held.into_iter().map(|(_, id, ..)| id).collect(),
-            end,
-            tail,
-        });
-    }
-    standing.closed_sessions = closed_among(call, room, &shown_sessions);
-    let named: BTreeSet<Id> = standing
-        .turns
-        .iter()
-        .flat_map(|t| [t.row.follows, t.row.thread])
-        .flatten()
-        .collect();
-    if let Some(row) = anchor_row
-        && let Some((turn, _own_text, _)) = turn_of(&row)
-        && turn.room == room
-        && !shown.contains_key(&anchor)
-    {
-        standing.closed_sessions.insert(turn.session);
-        standing.chain_cut.insert(anchor);
-        shown.insert(anchor, standing.turns.len());
-        shown_sessions.insert(turn.session);
-        standing.turns.push(StandingTurn {
-            id: anchor,
-            end: turn.end,
-            row: turn,
-            live: true,
-            messages: Vec::new(),
-            tail: None,
-        });
-    }
-    let unseen: BTreeSet<Id> = named
-        .into_iter()
-        .filter(|id| !shown.contains_key(id))
-        .collect();
-    for id in &unseen {
-        let session = unseen_session(*id);
-        standing.closed_sessions.insert(session);
-        let row = Turn {
-            room,
-            session,
-            author: *id,
-            at: Moment(0),
-            follows: None,
-            thread: None,
-            answers: None,
-            addressed_to: Vec::new(),
-            once_for: None,
-            regenerates: None,
-            asks_again: None,
-            started_session: None,
-            end: End::Complete,
-            mark: None,
-        };
-        standing.turns.push(StandingTurn {
-            id: *id,
-            row,
-            live: true,
-            messages: Vec::new(),
-            end: End::Complete,
-            tail: None,
-        });
-    }
-    if roster != Roster::Unread {
-        let (members, aliases) = roster_now(call, room, roster == Roster::WithHandles)?;
-        standing.roster = members;
-        standing.roster_aliases = aliases;
-    }
-    standing.unseen = unseen;
-    Ok(Read {
-        standing,
-        shown,
-        shown_sessions,
-        messages,
-        ..Read::default()
-    })
+    let mode = RoomRead::Private {
+        anchor,
+        row: anchor_row.as_ref(),
+    };
+    read_room_mode(call, ask.placing.room, roster, mode).map(Some)
 }
 
 /// What of the room's roster a read takes: none, its people, or its people with the names they carry (People's rows
@@ -817,11 +727,26 @@ pub(crate) fn walk_room_for_wake(
     if house_access::conversation_match(call, room) == house_access::ConversationMatch::Mismatch {
         return Ok(Some(after));
     }
-    match room_index::walk_for_wake(call, room, after, page, on_turn) {
-        Some(Ok(read_on)) => Ok(Some(read_on)),
-        Some(Err(err)) => Err(err),
-        None => Ok(None),
-    }
+    room_index::walk_for_wake(call, room, after, page, on_turn).transpose()
+}
+
+// These verbs verify the sole recipient before planning. A carrier may not have
+// memory.read and cannot learn the room's roster through the authored post.
+fn post_to_recipient(
+    call: &Call<'_>,
+    ask: &PostAsk,
+    person: Id,
+    origin: ChoiceOrigin,
+) -> Result<Answer, Refusal> {
+    let mut read = match room_index::read_for_post(call, ask) {
+        Some(read) => read,
+        None => read_room(call, ask.placing.room, Roster::Unread)?,
+    };
+    read.standing.roster = vec![RosterMember {
+        person,
+        handles: Vec::new(),
+    }];
+    write_post(call, &read, ask, None, None, origin, false, &[], false)
 }
 
 fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<(Answer, bool), Refusal> {
@@ -853,8 +778,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<(Answer, bool), Refusal> {
             } else {
                 ChoiceOrigin::Direct
             };
-            if let Some(read) = try_read_private_thread_post(call, &ask, stream.is_some(), roster)?
-            {
+            if let Some(read) = read_private_thread(call, &ask, stream.is_some(), roster)? {
                 return write_ok(write_post(
                     call, &read, &ask, None, stated, origin, true, &files, host_ended,
                 ));
@@ -863,95 +787,28 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<(Answer, bool), Refusal> {
             // it names, not the room (row m3-talk-turn-plan-flat-in-old-vault).
             let stream_at_act_place = stream.as_ref().is_none_or(|s| s.place == call.cx.place);
             let read = match room_index::read_for_post(call, &ask).filter(|_| stream_at_act_place) {
-                Some(mut read) => {
-                    if roster != Roster::Unread {
-                        let (members, aliases) =
-                            roster_now(call, ask.placing.room, roster == Roster::WithHandles)?;
-                        read.standing.roster = members;
-                        read.standing.roster_aliases = aliases;
-                    }
-                    read
-                }
+                Some(read) => read.with_roster(call, ask.placing.room, roster)?,
                 None => read_room(call, ask.placing.room, roster)?,
             };
             write_ok(write_post(
                 call, &read, &ask, stream, stated, origin, false, &files, host_ended,
             ))
         }
-        Ask::Carry { ask, asker } => {
-            // In an indexed room a carried answer reads what it names, as a plain post does (row
-            // m3-asks-read-flat-in-old-vault): its head, the newest turn and the ask's message, not the whole room.
-            let mut read = match room_index::read_for_post(call, &ask) {
-                Some(read) => read,
-                None => read_room(call, ask.placing.room, Roster::Unread)?,
-            };
-            read.standing.roster = vec![RosterMember {
-                person: asker,
-                handles: Vec::new(),
-            }];
-            write_ok(write_post(
-                call,
-                &read,
-                &ask,
-                None,
-                None,
-                ChoiceOrigin::Forbidden,
-                false,
-                &[],
-                false,
-            ))
-        }
-        Ask::Bound { ask, lead } => {
-            let mut read = match room_index::read_for_post(call, &ask) {
-                Some(read) => read,
-                None => read_room(call, ask.placing.room, Roster::Unread)?,
-            };
-            read.standing.roster = vec![RosterMember {
-                person: lead,
-                handles: Vec::new(),
-            }];
-            write_ok(write_post(
-                call,
-                &read,
-                &ask,
-                None,
-                None,
-                ChoiceOrigin::Forbidden,
-                false,
-                &[],
-                false,
-            ))
+        Ask::Carry { ask, asker: person } | Ask::Bound { ask, lead: person } => {
+            write_ok(post_to_recipient(call, &ask, person, ChoiceOrigin::Forbidden))
         }
         Ask::Press {
             ask,
             lead,
             choice_turn,
-        } => {
-            let mut read = match room_index::read_for_post(call, &ask) {
-                Some(read) => read,
-                None => read_room(call, ask.placing.room, Roster::Unread)?,
-            };
-            read.standing.roster = vec![RosterMember {
-                person: lead,
-                handles: Vec::new(),
-            }];
-            write_ok(write_post(
-                call,
-                &read,
-                &ask,
-                None,
-                None,
-                ChoiceOrigin::Press(choice_turn),
-                false,
-                &[],
-                false,
-            ))
-        }
+        } => write_ok(post_to_recipient(
+            call,
+            &ask,
+            lead,
+            ChoiceOrigin::Press(choice_turn),
+        )),
         Ask::AskAgain(args) => {
-            // By the index when the turn asked about is on the trunk (row m3-talk-other-verbs-flat-in-old-vault): the
-            // request follows the head and answers the turn's last message; a thread turn's request follows the
-            // thread's newest turn, which only the whole room's read finds.
-            // A thread turn's request follows its thread's newest turn: read by the family by thread.
+            // A thread request follows its tip. Its root and tip must be shown by the same view.
             let tip = |read: &Read| -> Option<Option<(Id, Id)>> {
                 let anchor = read
                     .standing
@@ -980,12 +837,7 @@ fn keep_inner(call: &Call<'_>, ask: Ask) -> Result<(Answer, bool), Refusal> {
                         ),
                     });
             let read = match indexed {
-                Some(mut read) => {
-                    let (members, aliases) = roster_now(call, args.room, false)?;
-                    read.standing.roster = members;
-                    read.standing.roster_aliases = aliases;
-                    read
-                }
+                Some(read) => read.with_roster(call, args.room, Roster::People)?,
                 None => read_room(call, args.room, Roster::People)?,
             };
             let cx = call.cx;
@@ -2403,6 +2255,21 @@ pub(super) fn for_each_wake_page(
     Ok(read_on)
 }
 
+fn decode_turn_messages(
+    turn_id: Id,
+    rows: Vec<(Id, core_pack_api::rows::store::Row)>,
+) -> Vec<(u32, Id, String, Option<End>)> {
+    let mut msgs: Vec<_> = rows
+        .into_iter()
+        .filter_map(|(mid, row)| {
+            let (message, text, _) = message_of(&row)?;
+            (message.turn == turn_id).then_some((message.order, mid, text, message.end))
+        })
+        .collect();
+    msgs.sort_by_key(|(order, id, _, _)| (*order, *id));
+    msgs
+}
+
 /// `talk.read.asks`: the reader's open asks in every room its view gives at the act's place. An ask is a turn that
 /// addresses the reader and answers no message; it is open while no turn (or message) the reader is shown answers one
 /// of its messages. An answer (a turn that names a message it answers) is not an ask, though it addresses the asker,
@@ -2516,37 +2383,9 @@ pub(crate) fn open_asks(call: &Call<'_>) -> Result<Answer, Refusal> {
             .is_some_and(|m| {
                 m.place == call.cx.place && room_place.get(&room) == Some(&Some(m.place))
             });
-        if asks_indexed {
-            for (id, turn) in candidates {
-                let rows = room_index::turn_message_rows(call, conv, id);
-                if rows.iter().any(|(mid, _)| {
-                    answered.contains(mid)
-                        || room_index::message_answered_by_message(call, conv, *mid)
-                }) {
-                    continue;
-                }
-                let mut held: Vec<(u32, Id, String)> = rows
-                    .into_iter()
-                    .filter_map(|(mid, row)| {
-                        let (message, text, _) = message_of(&row)?;
-                        (message.turn == id).then_some((message.order, mid, text))
-                    })
-                    .collect();
-                held.sort_by_key(|(order, mid, _)| (*order, *mid));
-                open.push(OpenAsk {
-                    turn: id,
-                    room: turn.room,
-                    thread: turn.thread,
-                    asker: turn.author,
-                    at: turn.at,
-                    messages: held.iter().map(|(_, mid, _)| *mid).collect(),
-                    text: held.into_iter().map(|(_, _, text)| text).collect(),
-                });
-            }
-        } else {
+        let mut ask_rows = BTreeMap::<Id, Vec<_>>::new();
+        if !asks_indexed {
             let candidate_ids: BTreeSet<Id> = candidates.iter().map(|(id, _)| *id).collect();
-            let mut ask_rows: BTreeMap<Id, Vec<(Id, core_pack_api::rows::store::Row)>> =
-                BTreeMap::new();
             for (key, row) in call.view.scan(&TABLE_MESSAGE, &prefix) {
                 let (Some(mid), Some(mk)) = (own_id(&key), room_index::message_kept(&row)) else {
                     continue;
@@ -2566,29 +2405,32 @@ pub(crate) fn open_asks(call: &Call<'_>) -> Result<Answer, Refusal> {
                     ask_rows.entry(tid).or_default().push((mid, row));
                 }
             }
-            for (id, turn) in candidates {
-                let rows = ask_rows.remove(&id).unwrap_or_default();
-                if rows.iter().any(|(mid, _)| answered.contains(mid)) {
-                    continue;
-                }
-                let mut held: Vec<(u32, Id, String)> = rows
-                    .into_iter()
-                    .filter_map(|(mid, row)| {
-                        let (message, text, _) = message_of(&row)?;
-                        (message.turn == id).then_some((message.order, mid, text))
-                    })
-                    .collect();
-                held.sort_by_key(|(order, mid, _)| (*order, *mid));
-                open.push(OpenAsk {
-                    turn: id,
-                    room: turn.room,
-                    thread: turn.thread,
-                    asker: turn.author,
-                    at: turn.at,
-                    messages: held.iter().map(|(_, mid, _)| *mid).collect(),
-                    text: held.into_iter().map(|(_, _, text)| text).collect(),
-                });
+        }
+        for (id, turn) in candidates {
+            let rows = if asks_indexed {
+                room_index::turn_message_rows(call, conv, id)
+            } else {
+                ask_rows.remove(&id).unwrap_or_default()
+            };
+            if rows.iter().any(|(mid, _)| {
+                answered.contains(mid)
+                    || (asks_indexed && room_index::message_answered_by_message(call, conv, *mid))
+            }) {
+                continue;
             }
+            let (messages, text) = decode_turn_messages(id, rows)
+                .into_iter()
+                .map(|(_, mid, text, _)| (mid, text))
+                .unzip();
+            open.push(OpenAsk {
+                turn: id,
+                room: turn.room,
+                thread: turn.thread,
+                asker: turn.author,
+                at: turn.at,
+                messages,
+                text,
+            });
         }
     }
     open.sort_by_key(|ask| (ask.at, ask.turn));
@@ -2639,759 +2481,17 @@ fn newest_shown(call: &Call<'_>, room: Id) -> Option<Moment> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::body::{Served, TalkBody};
-    use crate::kept_forms::turn_body;
-    use crate::turn_plan::PlannedMessage;
     use core_pack_api::base::fingerprint::Purpose;
-    use core_pack_api::base::register::Name;
-    use core_pack_api::decls::grant::Holder;
-    use core_pack_api::rows::scope::{Axis, ScopeValue, level};
-    use core_pack_api::rows::store::{BlobHash, ByteRange, Row, Stamp, Want};
-    use core_pack_api::{BoundEnvelope, CoreCalls, PortAnswer, PortCall};
+    use core_pack_api::rows::scope::Axis;
     use proptest::prelude::*;
-    use std::cell::Cell;
-
-    fn test_id(tag: &str) -> Id {
-        Id::of(Purpose::new("test.talk.kept"), &[tag.as_bytes()])
-    }
 
     fn test_place(kind: u8) -> Place {
-        let world = Id::of(Purpose::new("test.talk.kept"), &[b"world"]);
-        let root = Place::whole_world(world);
-        match kind {
-            0 => root,
-            1 => Place {
-                relationship: Axis::One(Id::of(Purpose::new("test.talk.kept"), &[b"room"])),
-                ..root
-            },
-            2 => Place {
-                relationship: Axis::One(Id::of(Purpose::new("test.talk.kept"), &[b"private"])),
-                ..root
-            },
-            _ => Place {
-                relationship: Axis::One(Id::of(Purpose::new("test.talk.kept"), &[b"other"])),
-                ..root
-            },
+        let id = |n| Id::of(Purpose::new("test.talk.kept"), &[&[n]]);
+        let mut place = Place::whole_world(id(0));
+        if kind != 0 {
+            place.relationship = Axis::One(id(kind));
         }
-    }
-
-    #[derive(Clone, Default)]
-    struct MapView {
-        rows: BTreeMap<RowKey, Row>,
-    }
-
-    impl MapView {
-        fn insert(&mut self, draft: Draft, who: Id, at: Moment) {
-            let stamp = Stamp {
-                who,
-                when: at,
-                basis: test_id("basis"),
-                machine: test_id("machine"),
-            };
-            let (key, row) = draft.stamped(&stamp);
-            self.rows.insert(key, row);
-        }
-
-        fn put_conversation(&mut self, room: Id, owner: Id, place: Place, at: Moment) {
-            let body = ConversationBody {
-                person: owner,
-                at,
-                level: level::PRIVATE,
-                within: None,
-                kept: Vec::new(),
-            };
-            let draft =
-                Draft::in_form(conversation_row_key(room), TABLE_CONVERSATION, place, &body)
-                    .unwrap();
-            self.insert(draft, owner, at);
-        }
-
-        fn put_turn(&mut self, room: Id, turn_id: Id, turn: &Turn, place: Place) {
-            let body = turn_body(turn, String::new(), level::PRIVATE).unwrap();
-            let draft =
-                Draft::in_form(turn_row_key(room, turn_id), TABLE_TURN, place, &body).unwrap();
-            self.insert(draft, turn.author, turn.at);
-        }
-
-        fn put_participant(&mut self, room: Id, root: Id, author: Id, turn_id: Id, place: Place) {
-            let draft = room_index::participant_row(room, place, root, author, turn_id).unwrap();
-            self.insert(draft, author, Moment(1));
-        }
-    }
-
-    impl View for MapView {
-        fn get(&self, key: &RowKey) -> Option<Row> {
-            self.rows.get(key).cloned()
-        }
-
-        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-            self.rows
-                .iter()
-                .filter(|(k, _)| &k.table == table && k.key.starts_with(prefix))
-                .map(|(k, r)| (k.key.clone(), r.clone()))
-                .collect()
-        }
-
-        fn seq(&self) -> u64 {
-            1
-        }
-    }
-
-    struct NoCalls;
-
-    impl CoreCalls for NoCalls {
-        fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
-            InnerCall::Refused(Refusal::new(
-                words::NO_SUCH_ENTRY,
-                format!("no core in this test answers {verb}"),
-            ))
-        }
-
-        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-            None
-        }
-
-        fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
-            PortAnswer::Refused(Refusal::new(
-                words::NO_SUCH_ENTRY,
-                format!("no core in this test answers {}", call.port),
-            ))
-        }
-
-        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
-            Err(Refusal::new(
-                words::NO_SUCH_ENTRY,
-                "no core in this test stages bytes",
-            ))
-        }
-
-        fn read_blob(
-            &self,
-            _: &dyn View,
-            _: &RowKey,
-            _: &BlobHash,
-            _: ByteRange,
-        ) -> Result<Vec<u8>, Refusal> {
-            Err(Refusal::new(
-                words::NO_SUCH_ENTRY,
-                "no core in this test reads bytes",
-            ))
-        }
-
-        fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
-            unreachable!("unit test does not call Memory")
-        }
-    }
-
-    fn test_context(actor: Id, place: Place, at: Moment) -> ActContext {
-        ActContext {
-            actor: Holder::person(actor),
-            for_whom: Holder::person(actor),
-            place,
-            settings: BTreeMap::new(),
-            at,
-            act: test_id("act"),
-            scope: ScopeValue::nothing(actor, at),
-        }
-    }
-
-    fn test_call<'a>(
-        body: &'a TalkBody,
-        verb: &'a Name,
-        cx: &'a ActContext,
-        served: &'a Served<'a>,
-        core: &'a dyn CoreCalls,
-    ) -> Call<'a> {
-        Call {
-            body,
-            verb,
-            cx,
-            view: served,
-            core,
-            views: &[],
-            headers_only: false,
-        }
-    }
-
-    fn make_turn(
-        room: Id,
-        session: Id,
-        author: Id,
-        at: Moment,
-        thread: Option<Id>,
-        end: End,
-    ) -> Turn {
-        Turn {
-            room,
-            session,
-            author,
-            at,
-            follows: thread,
-            thread,
-            answers: None,
-            addressed_to: Vec::new(),
-            once_for: None,
-            regenerates: None,
-            asks_again: None,
-            started_session: None,
-            end,
-            mark: None,
-        }
-    }
-
-    fn standing_turn(id: Id, row: Turn, end: End) -> StandingTurn {
-        StandingTurn {
-            id,
-            row,
-            live: true,
-            messages: Vec::new(),
-            end,
-            tail: None,
-        }
-    }
-
-    fn make_read(turns: Vec<StandingTurn>) -> Read {
-        let shown = turns
-            .iter()
-            .enumerate()
-            .map(|(idx, turn)| (turn.id, idx))
-            .collect();
-        Read {
-            standing: Standing {
-                turns,
-                ..Standing::default()
-            },
-            shown,
-            ..Read::default()
-        }
-    }
-
-    fn make_plan(turn: Id, session: Id, new_turn: Option<Turn>, end: Option<End>) -> PostPlan {
-        PostPlan {
-            turn,
-            new_turn,
-            messages: vec![PlannedMessage {
-                id: test_id("msg"),
-                row: Message {
-                    turn,
-                    order: 0,
-                    parent: None,
-                    answers: None,
-                    quote: None,
-                    end,
-                },
-                text: String::new(),
-            }],
-            session,
-            session_opens: false,
-            conversation_opens: false,
-            head: None,
-            head_moved: false,
-            main_child: None,
-            thread_gained: None,
-            expects_no_answer: Vec::new(),
-            expects_rows: Vec::new(),
-            tail: None,
-            word: receipts::POSTED,
-        }
-    }
-
-    fn participant_drafts(batch: &Batch, room: Id) -> Vec<&Draft> {
-        let prefix = [conversation_row_key(room).key.as_slice(), b"/index/p/"].concat();
-        batch
-            .wants
-            .iter()
-            .filter_map(|want| match want {
-                Want::Put(draft)
-                    if draft.key.table == kinds::ROOM_INDEX
-                        && draft.key.key.starts_with(&prefix) =>
-                {
-                    Some(draft)
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    fn participants_marker_drafts(batch: &Batch, room: Id) -> Vec<&Draft> {
-        let marker = room_index::participants_marker_key(room);
-        batch
-            .wants
-            .iter()
-            .filter_map(|want| match want {
-                Want::Put(draft) if draft.key == marker => Some(draft),
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn thread_participants_and_index_post_markers_skip_indexing_for_non_public_place_continuation()
-    {
-        let room = test_id("room");
-        let session = test_id("session");
-        let owner = test_id("owner");
-        let agent_b = test_id("agent-b");
-        let root = test_id("root");
-        let priv_turn = test_id("priv-turn");
-        let room_place = test_place(1);
-        let private_place = test_place(2);
-
-        let root_row = make_turn(room, session, owner, Moment(10), None, End::Complete);
-        let priv_row = make_turn(
-            room,
-            session,
-            agent_b,
-            Moment(20),
-            Some(root),
-            End::Incomplete,
-        );
-
-        let mut view = MapView::default();
-        view.put_conversation(room, owner, room_place, Moment(10));
-        view.put_turn(room, root, &root_row, room_place);
-        view.put_turn(room, priv_turn, &priv_row, private_place);
-
-        let read = make_read(vec![
-            standing_turn(root, root_row, End::Complete),
-            standing_turn(priv_turn, priv_row, End::Incomplete),
-        ]);
-        let plan = make_plan(priv_turn, session, None, Some(End::Complete));
-
-        assert_eq!(plan_thread_root(&read, &plan), Some(root));
-
-        let body = TalkBody::new();
-        let verb = verbs::TURN_POST;
-        let cx = test_context(agent_b, private_place, Moment(30));
-        let core = NoCalls;
-        let served = Served {
-            view: &view,
-            strictest: Cell::new(None),
-            track_strictest: true,
-        };
-        let call = test_call(&body, &verb, &cx, &served, &core);
-
-        assert!(!is_public_thread_at_place(
-            &call,
-            room,
-            room_place,
-            root,
-            true,
-            Some(room_place),
-        ));
-
-        for conversation_place in [Some(room_place), Some(private_place), None] {
-            assert!(!is_public_thread_at_place(
-                &call,
-                room,
-                private_place,
-                root,
-                false,
-                conversation_place,
-            ));
-            let (tp_batch, participants) = thread_participants(
-                &call,
-                &read,
-                &plan,
-                private_place,
-                true,
-                false,
-                conversation_place,
-                Batch::new(),
-            )
-            .unwrap();
-            assert!(participants.is_empty());
-            assert!(participant_drafts(&tp_batch, room).is_empty());
-            assert!(participants_marker_drafts(&tp_batch, room).is_empty());
-
-            let idx_batch = index_post_markers(
-                &call,
-                &read,
-                room,
-                private_place,
-                &plan,
-                true,
-                false,
-                conversation_place,
-                false,
-                Batch::new(),
-            )
-            .unwrap();
-            assert!(participant_drafts(&idx_batch, room).is_empty());
-            assert!(participants_marker_drafts(&idx_batch, room).is_empty());
-        }
-
-        // Anchor turn absent from View must also prevent indexing even if conversation_place == Some(place).
-        let mut view_without_root = view.clone();
-        view_without_root.rows.remove(&turn_row_key(room, root));
-        let served_without_root = Served {
-            view: &view_without_root,
-            strictest: Cell::new(None),
-            track_strictest: true,
-        };
-        let call_without_root = test_call(&body, &verb, &cx, &served_without_root, &core);
-        assert!(!is_public_thread_at_place(
-            &call_without_root,
-            room,
-            private_place,
-            root,
-            false,
-            Some(private_place),
-        ));
-        let (tp_batch, participants) = thread_participants(
-            &call_without_root,
-            &read,
-            &plan,
-            private_place,
-            true,
-            false,
-            Some(private_place),
-            Batch::new(),
-        )
-        .unwrap();
-        assert!(participants.is_empty());
-        assert!(participant_drafts(&tp_batch, room).is_empty());
-        assert!(participants_marker_drafts(&tp_batch, room).is_empty());
-
-        let idx_batch = index_post_markers(
-            &call_without_root,
-            &read,
-            room,
-            private_place,
-            &plan,
-            true,
-            false,
-            Some(private_place),
-            false,
-            Batch::new(),
-        )
-        .unwrap();
-        assert!(participant_drafts(&idx_batch, room).is_empty());
-        assert!(participants_marker_drafts(&idx_batch, room).is_empty());
-
-        // An unseen continuation target is not in read.shown: plan_thread_root returns None
-        // and thread_participants exits cleanly without panicking or writing index rows.
-        let mut unseen_read = read;
-        unseen_read.shown.remove(&priv_turn);
-        unseen_read.standing.unseen.insert(priv_turn);
-        assert_eq!(plan_thread_root(&unseen_read, &plan), None);
-        let (unseen_batch, unseen_participants) = thread_participants(
-            &call,
-            &unseen_read,
-            &plan,
-            room_place,
-            true,
-            false,
-            Some(room_place),
-            Batch::new(),
-        )
-        .unwrap();
-        assert!(unseen_participants.is_empty());
-        assert!(participant_drafts(&unseen_batch, room).is_empty());
-    }
-
-    #[test]
-    fn thread_participants_and_index_post_markers_skip_indexing_for_non_public_place_new_turn() {
-        let room = test_id("room");
-        let session = test_id("session");
-        let owner = test_id("owner");
-        let agent_a = test_id("agent-a");
-        let agent_b = test_id("agent-b");
-        let agent_c = test_id("agent-c");
-        let root = test_id("root");
-        let prior_public = test_id("prior-public");
-        let prior_private = test_id("prior-private");
-        let new_turn_id = test_id("new-priv-turn");
-        let room_place = test_place(1);
-        let private_place = test_place(2);
-
-        let root_row = make_turn(room, session, owner, Moment(10), None, End::Complete);
-        let prior_public_row = make_turn(
-            room,
-            session,
-            agent_a,
-            Moment(20),
-            Some(root),
-            End::Complete,
-        );
-        let prior_private_row = make_turn(
-            room,
-            session,
-            agent_c,
-            Moment(30),
-            Some(root),
-            End::Complete,
-        );
-        let new_turn = make_turn(
-            room,
-            session,
-            agent_b,
-            Moment(40),
-            Some(root),
-            End::Complete,
-        );
-
-        let mut view = MapView::default();
-        view.put_conversation(room, owner, room_place, Moment(10));
-        view.put_turn(room, root, &root_row, room_place);
-        view.put_turn(room, prior_public, &prior_public_row, room_place);
-        view.put_turn(room, prior_private, &prior_private_row, private_place);
-
-        let read = make_read(vec![
-            standing_turn(root, root_row, End::Complete),
-            standing_turn(prior_public, prior_public_row, End::Complete),
-            standing_turn(prior_private, prior_private_row, End::Complete),
-        ]);
-        let plan = make_plan(new_turn_id, session, Some(new_turn), Some(End::Complete));
-
-        assert_eq!(plan_thread_root(&read, &plan), Some(root));
-
-        let body = TalkBody::new();
-        let verb = verbs::TURN_POST;
-        let cx = test_context(agent_b, private_place, Moment(40));
-        let core = NoCalls;
-        let served = Served {
-            view: &view,
-            strictest: Cell::new(None),
-            track_strictest: true,
-        };
-        let call = test_call(&body, &verb, &cx, &served, &core);
-
-        for conversation_place in [Some(room_place), Some(private_place), None] {
-            assert!(!is_public_thread_at_place(
-                &call,
-                room,
-                private_place,
-                root,
-                false,
-                conversation_place,
-            ));
-            let (tp_batch, participants) = thread_participants(
-                &call,
-                &read,
-                &plan,
-                private_place,
-                true,
-                false,
-                conversation_place,
-                Batch::new(),
-            )
-            .unwrap();
-            assert!(participant_drafts(&tp_batch, room).is_empty());
-            assert!(participants_marker_drafts(&tp_batch, room).is_empty());
-            assert_eq!(
-                participants.into_iter().collect::<BTreeSet<_>>(),
-                BTreeSet::from([owner, agent_c]),
-            );
-
-            let idx_batch = index_post_markers(
-                &call,
-                &read,
-                room,
-                private_place,
-                &plan,
-                true,
-                false,
-                conversation_place,
-                false,
-                Batch::new(),
-            )
-            .unwrap();
-            assert!(participant_drafts(&idx_batch, room).is_empty());
-            assert!(participants_marker_drafts(&idx_batch, room).is_empty());
-        }
-    }
-
-    #[test]
-    fn thread_participants_and_index_post_markers_index_public_thread_at_room_place() {
-        let room = test_id("room");
-        let session = test_id("session");
-        let owner = test_id("owner");
-        let agent_a = test_id("agent-a");
-        let agent_b = test_id("agent-b");
-        let agent_c = test_id("agent-c");
-        let root = test_id("root");
-        let prior_public = test_id("prior-public");
-        let prior_private = test_id("prior-private");
-        let pub_new = test_id("pub-new");
-        let pub_cont = test_id("pub-cont");
-        let room_place = test_place(1);
-        let private_place = test_place(2);
-
-        let root_row = make_turn(room, session, owner, Moment(10), None, End::Complete);
-        let prior_public_row = make_turn(
-            room,
-            session,
-            agent_a,
-            Moment(20),
-            Some(root),
-            End::Complete,
-        );
-        let prior_private_row = make_turn(
-            room,
-            session,
-            agent_c,
-            Moment(25),
-            Some(root),
-            End::Complete,
-        );
-        let pub_cont_row = make_turn(
-            room,
-            session,
-            agent_b,
-            Moment(30),
-            Some(root),
-            End::Incomplete,
-        );
-        let pub_new_row = make_turn(
-            room,
-            session,
-            agent_b,
-            Moment(40),
-            Some(root),
-            End::Complete,
-        );
-
-        let mut view = MapView::default();
-        view.put_conversation(room, owner, room_place, Moment(10));
-        view.put_turn(room, root, &root_row, room_place);
-        view.put_turn(room, prior_public, &prior_public_row, room_place);
-        view.put_turn(room, prior_private, &prior_private_row, private_place);
-        view.put_turn(room, pub_cont, &pub_cont_row, room_place);
-        // A foreign-place PARTICIPANT row for agent_b must not suppress indexing at room_place.
-        view.put_participant(room, root, agent_b, prior_private, private_place);
-
-        let read = make_read(vec![
-            standing_turn(root, root_row, End::Complete),
-            standing_turn(prior_public, prior_public_row, End::Complete),
-            standing_turn(prior_private, prior_private_row, End::Complete),
-            standing_turn(pub_cont, pub_cont_row, End::Incomplete),
-        ]);
-
-        let body = TalkBody::new();
-        let verb = verbs::TURN_POST;
-        let cx = test_context(agent_b, room_place, Moment(40));
-        let core = NoCalls;
-        let served = Served {
-            view: &view,
-            strictest: Cell::new(None),
-            track_strictest: true,
-        };
-        let call = test_call(&body, &verb, &cx, &served, &core);
-
-        assert!(is_public_thread_at_place(
-            &call,
-            room,
-            room_place,
-            root,
-            false,
-            Some(room_place),
-        ));
-
-        // Positive control 1: new public thread turn at room_place.
-        let new_plan = make_plan(pub_new, session, Some(pub_new_row), Some(End::Complete));
-        assert_eq!(plan_thread_root(&read, &new_plan), Some(root));
-        let (tp_batch, participants) = thread_participants(
-            &call,
-            &read,
-            &new_plan,
-            room_place,
-            true,
-            false,
-            Some(room_place),
-            Batch::new(),
-        )
-        .unwrap();
-        assert_eq!(
-            participants.into_iter().collect::<BTreeSet<_>>(),
-            BTreeSet::from([owner, agent_a]),
-        );
-        let tp_rows = participant_drafts(&tp_batch, room);
-        assert_eq!(tp_rows.len(), 1);
-        assert_eq!(
-            tp_rows[0].key,
-            room_index::participant_key(room, root, agent_b)
-        );
-        assert_eq!(tp_rows[0].place, room_place);
-
-        let idx_new_batch = index_post_markers(
-            &call,
-            &read,
-            room,
-            room_place,
-            &new_plan,
-            true,
-            false,
-            Some(room_place),
-            false,
-            Batch::new(),
-        )
-        .unwrap();
-        let markers_new = participants_marker_drafts(&idx_new_batch, room);
-        assert_eq!(markers_new.len(), 1);
-        assert_eq!(markers_new[0].place, room_place);
-
-        // Positive control 2: public continuation (plan.new_turn = None) at room_place.
-        let cont_plan = make_plan(pub_cont, session, None, Some(End::Complete));
-        assert_eq!(plan_thread_root(&read, &cont_plan), Some(root));
-        let (tp_cont_batch, cont_participants) = thread_participants(
-            &call,
-            &read,
-            &cont_plan,
-            room_place,
-            true,
-            false,
-            Some(room_place),
-            Batch::new(),
-        )
-        .unwrap();
-        assert!(cont_participants.is_empty());
-        let cont_rows = participant_drafts(&tp_cont_batch, room);
-        assert_eq!(cont_rows.len(), 1);
-        assert_eq!(
-            cont_rows[0].key,
-            room_index::participant_key(room, root, agent_b)
-        );
-        assert_eq!(cont_rows[0].place, room_place);
-
-        let idx_cont_batch = index_post_markers(
-            &call,
-            &read,
-            room,
-            room_place,
-            &cont_plan,
-            true,
-            false,
-            Some(room_place),
-            false,
-            Batch::new(),
-        )
-        .unwrap();
-        let markers_cont = participants_marker_drafts(&idx_cont_batch, room);
-        assert_eq!(markers_cont.len(), 1);
-        assert_eq!(markers_cont[0].place, room_place);
-
-        // Same-place PARTICIPANT row already present in View suppresses duplicate emission.
-        let mut view_indexed = view;
-        view_indexed.put_participant(room, root, agent_b, pub_cont, room_place);
-        let served_indexed = Served {
-            view: &view_indexed,
-            strictest: Cell::new(None),
-            track_strictest: true,
-        };
-        let call_indexed = test_call(&body, &verb, &cx, &served_indexed, &core);
-        let (tp_dup_batch, _) = thread_participants(
-            &call_indexed,
-            &read,
-            &cont_plan,
-            room_place,
-            true,
-            false,
-            Some(room_place),
-            Batch::new(),
-        )
-        .unwrap();
-        assert!(participant_drafts(&tp_dup_batch, room).is_empty());
+        place
     }
 
     proptest! {

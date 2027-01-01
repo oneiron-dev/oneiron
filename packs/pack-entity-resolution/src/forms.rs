@@ -168,7 +168,6 @@ pub struct Provisional {
     pub made_at: Moment,
 }
 
-/// The purpose a provisional row's id is made for.
 const PROVISIONAL_ID: Purpose = Purpose::new("resolve.provisional");
 
 /// The id of THE provisional row of a name: one for a place, a kind, a name with case and runs of white space set

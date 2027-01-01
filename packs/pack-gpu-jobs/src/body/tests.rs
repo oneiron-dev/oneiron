@@ -1,17 +1,24 @@
-//! Two acts that cross on one row, proved on a real store: the body answers a batch from a view of one moment, and
-//! the store applies it over what another act committed since.
+//! A stale placement cannot overwrite a committed end or its output. A paid call stays bound to
+//! the order row it read and never reaches a provider after the quote has expired.
 
 use super::orders::output_key;
 use super::{Call, GpuBody, numbered, part};
-use crate::forms::{AttemptPhase, AttemptRow, Decision, End, Limits, NETWORK_NONE, OpenRow, OrderClass, OrderRow, OrderState, OrderStateRow, OutputRow, PlacementRow, Request, Wait, Wishes};
+use crate::forms::{
+    AttemptPhase, AttemptRow, Decision, End, OpenRow, OrderRow, OrderState, OrderStateRow, OutputRow,
+    PlacementRow, RentTerms, Request,
+};
+use crate::tests::{bytes, terms};
 use crate::{PACK, declaration, jobs, kinds, ports, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::pack_holder;
 use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
-use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Change, Draft, RowKey, Stamp, View, Want};
-use core_pack_api::{ActContext, ActInput, Answer, BoundEnvelope, CompiledBody, CoreCalls, InnerCall, PortAnswer, PortCall, read_input};
+use core_pack_api::rows::store::{Batch, BlobHash, Change, Draft, RowKey, Stamp, View, Want};
+use core_pack_api::{
+    ActContext, ActInput, Answer, BoundEnvelope, CompiledBody, PortAnswer, PortCall, read_input,
+};
 use core_store::{Store, WriteHandle};
+use proofs_host::models::{BodyAlone, Rows};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -19,62 +26,21 @@ fn id(text: &str) -> Id {
     Id::of(Purpose::new("gpu.test_crossing"), &[text.as_bytes()])
 }
 
-/// No port answers: the pass under proof asks none (no offer, no box).
-struct NoCalls;
-
-impl CoreCalls for NoCalls {
-    fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
-        InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("no core in this test answers {verb}")))
-    }
-    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-        None
-    }
-    fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
-        PortAnswer::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("no core in this test answers {}", call.port)))
-    }
-    fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, "no core in this test stages bytes"))
-    }
-    fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, "no core in this test reads bytes"))
-    }
-    fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
-        unreachable!("the pack keeps no record of Memory")
-    }
+fn row<T: Serialize>(key: RowKey, place: Place, value: &T) -> Draft {
+    Draft::in_form(key.clone(), key.table, place, value).expect("a form of the pack")
 }
 
-/// A provider whose terms were read at the first moment, and that counts the boxes it is asked for.
-struct StaleProvider {
-    ups: std::sync::atomic::AtomicUsize,
-}
-
-impl CoreCalls for StaleProvider {
-    fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
-        InnerCall::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("no core in this test answers {verb}")))
-    }
-    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-        None
-    }
-    fn call_port(&self, call: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
-        if call.operation == ports::RENT_QUOTE {
-            let terms = crate::forms::RentTerms { class: "one-card".into(), region: "region-one".into(), rate: 3, startup_ms: 60_000, teardown_ms: 30_000, rounding_ms: 1_000, provider_ends_box: true, quoted_at: Moment(0), kept_disk_rate: None };
-            PortAnswer::Answered(postcard::to_allocvec(&terms).expect("plain data"))
-        } else if call.operation == ports::RENT_UP {
-            self.ups.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            PortAnswer::Answered(postcard::to_allocvec(&crate::forms::RentState::Asked).expect("plain data"))
-        } else {
-            PortAnswer::Refused(Refusal::new(words::NO_SUCH_ENTRY, format!("no port in this test answers {}", call.operation)))
-        }
-    }
-    fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, "no core in this test stages bytes"))
-    }
-    fn read_blob(&self, _: &dyn View, _: &RowKey, _: &BlobHash, _: ByteRange) -> Result<Vec<u8>, Refusal> {
-        Err(Refusal::new(words::NO_SUCH_ENTRY, "no core in this test reads bytes"))
-    }
-    fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
-        unreachable!("the pack keeps no record of Memory")
-    }
+fn open(place: Place, order: Id, payer: Option<Id>) -> Batch {
+    let initial = OrderRow {
+        workload: id("workload"),
+        cutoff_ms: payer.map(|_| 600_000),
+        rent_from: payer,
+        placed_at: Moment(1),
+        ..crate::fit::fixtures::order(Request::default())
+    };
+    Batch::new()
+        .put(row(RowKey::by_id(kinds::ORDER, order), place, &initial))
+        .put(row(part(kinds::OPEN, order, &[]), place, &OpenRow { since: Moment(1) }))
 }
 
 fn applied(write: &mut WriteHandle, batch: Batch, n: u64) -> Result<(), Refusal> {
@@ -87,7 +53,10 @@ fn placing_pass(view: &dyn View, place: Place, at: u64) -> Answer {
     let actor = pack_holder(&PACK);
     let settings = declaration().keys.into_iter().map(|key| (key.name, key.default)).collect();
     let cx = ActContext { actor, for_whom: actor, place, settings, at: Moment(at), act: id(&format!("pass at {at}")), scope: ScopeValue::nothing(actor.id, Moment(at)) };
-    GpuBody::new().call(&jobs::LOOP_PLACE, &cx, view, &ActInput::default().encode(), &NoCalls).expect("the pass answers")
+    let body = GpuBody::new();
+    let core = BodyAlone::new(&body, cx, Rows::default(), []);
+    body.call(&jobs::LOOP_PLACE, &core.cx, view, &ActInput::default().encode(), &core)
+        .expect("the pass answers")
 }
 
 /// The attempt's row has two writers, the placing loop and the serving loop. A placing pass that read the attempt
@@ -98,9 +67,6 @@ fn placing_pass(view: &dyn View, place: Place, at: u64) -> Answer {
 fn a_placing_pass_built_from_an_attempt_row_the_serving_pass_ended_meanwhile_is_refused_whole_and_the_end_and_the_output_stand() {
     let (store, mut write) = Store::open_in_memory();
     let (place, order, machine) = (Place::whole_world(id("home")), id("order"), id("machine"));
-    fn row<T: Serialize>(key: RowKey, place: Place, value: &T) -> Draft {
-        Draft::in_form(key.clone(), key.table, place, value).expect("a form of the pack")
-    }
     let decision = Decision { options: Vec::new(), pick: String::new(), by: Name::new("gpu.decide.default"), why: String::new() };
     let attempt_key = numbered(kinds::ATTEMPT, order, 1);
     let running = AttemptRow {
@@ -117,9 +83,7 @@ fn a_placing_pass_built_from_an_attempt_row_the_serving_pass_ended_meanwhile_is_
         output_owed_since: None,
         scope_not_known: false,
     };
-    let placed = Batch::new()
-        .put(row(RowKey::by_id(kinds::ORDER, order), place, &OrderRow { workload: id("workload"), request: Request::default(), cutoff_ms: None, limits: Limits::default(), wishes: Wishes::default(), class: OrderClass::Normal, wait: Wait::Open, retry_on: Vec::new(), rent_from: None, after: None, output_to: None, network: NETWORK_NONE, placed_at: Moment(1) }))
-        .put(row(part(kinds::OPEN, order, &[]), place, &OpenRow { since: Moment(1) }))
+    let placed = open(place, order, None)
         .put(row(part(kinds::ORDER_STATE, order, &[]), place, &OrderStateRow { state: OrderState::Placed { n: 1 }, tries_by_cause: BTreeMap::new(), retry_not_before: None }))
         .put(row(numbered(kinds::PLACEMENT, order, 1), place, &PlacementRow { machine, devices: Vec::new(), box_id: None, hold: None, key: running.key, ranked: decision.clone(), placed: decision, at: Moment(1) }))
         .put(row(attempt_key.clone(), place, &running));
@@ -147,24 +111,30 @@ fn a_placing_pass_built_from_an_attempt_row_the_serving_pass_ended_meanwhile_is_
     applied(&mut write, next.batch, 4).expect("the next pass lands");
 }
 
-/// A call of a port that names the row its request was made from is BOUND to that row, or it is not sent. With the
-/// row not in the act's view the call went out unbound, silently: a held fill of it would have left on the Owner's
-/// yes whatever became of the row. The core of this test answers every call that reaches it with its own word.
+/// An absent source row must stop the call before it reaches the core.
 #[test]
 fn a_port_call_that_names_a_row_the_act_is_not_shown_is_refused_and_does_not_reach_the_core() {
-    let (store, _write) = Store::open_in_memory();
-    let (view, place, actor) = (store.snapshot(), Place::whole_world(id("home")), pack_holder(&PACK));
+    let (place, actor) = (Place::whole_world(id("home")), pack_holder(&PACK));
     let cx = ActContext { actor, for_whom: actor, place, settings: BTreeMap::new(), at: Moment(1), act: id("an act"), scope: ScopeValue::nothing(actor.id, Moment(1)) };
     let declared = declaration();
     let entry = declared.verbs.iter().find(|verb| verb.name == jobs::LOOP_PLACE).expect("the loop's entry");
-    let call = Call { cx: &cx, view: &view, core: &NoCalls, input: read_input(entry, &place, &ActInput::default().encode()).expect("an empty frame"), own: true };
-    let down = PortCall::new(ports::RENT, ports::RENT_DOWN).filled_by(Name::new("a-provider"));
-    let word = |answer: PortAnswer| match answer {
-        PortAnswer::Refused(refusal) => refusal.word,
-        other => panic!("refused: {other:?}"),
+    let body = GpuBody::new();
+    let refusal = PortAnswer::Refused(Refusal::new(words::NO_SUCH_ENTRY, "no provider"));
+    let core = BodyAlone::new(&body, cx, Rows::default(), [refusal.clone()]);
+    let call = Call {
+        cx: &core.cx,
+        view: &core.rows,
+        core: &core,
+        input: read_input(entry, &place, &ActInput::default().encode()).unwrap(),
+        own: true,
     };
-    assert_eq!(word(call.call_of(&down, &[], Some(&RowKey::by_id(kinds::BOX, id("a box no row holds"))))), words::PORT_ROW_NOT_SHOWN, "the call names a row the view does not show: refused here, and the core is not called");
-    assert_eq!(word(call.call_of(&down, &[], None)), words::NO_SUCH_ENTRY, "a call that names no row reaches the core");
+    let down = PortCall::new(ports::RENT, ports::RENT_DOWN).filled_by(Name::new("a-provider"));
+    let missing = RowKey::by_id(kinds::BOX, id("a box no row holds"));
+    let answer = call.call_of(&down, &[], Some(&missing));
+    assert_eq!(answer.answered().unwrap_err().word, words::PORT_ROW_NOT_SHOWN);
+    assert!(core.ports.borrow().is_empty());
+    assert_eq!(call.call_of(&down, &[], None), refusal);
+    assert_eq!(core.ports.into_inner(), [(down, vec![], None)]);
 }
 
 // Loss guarded: money is spent whole on terms nobody re-read after they went stale.
@@ -173,16 +143,10 @@ fn a_rent_quoted_from_stale_terms_is_refused_and_no_box_is_asked() {
     use crate::forms::RentArgs;
     use crate::{keys, verbs};
     use core_pack_api::decls::setting::Value;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    fn row<T: Serialize>(key: RowKey, place: Place, value: &T) -> Draft {
-        Draft::in_form(key.clone(), key.table, place, value).expect("a form of the pack")
-    }
     let (store, mut write) = Store::open_in_memory();
     let place = Place::whole_world(id("home"));
     let (order, line, account) = (id("order"), id("line"), id("account"));
-    let placed = Batch::new()
-        .put(row(RowKey::by_id(kinds::ORDER, order), place.clone(), &OrderRow { workload: id("workload"), request: Request::default(), cutoff_ms: Some(600_000), limits: Limits::default(), wishes: Wishes::default(), class: OrderClass::Normal, wait: Wait::Open, retry_on: Vec::new(), rent_from: Some(line), after: None, output_to: None, network: NETWORK_NONE, placed_at: Moment(1) }))
-        .put(row(part(kinds::OPEN, order, &[]), place.clone(), &OpenRow { since: Moment(1) }));
+    let placed = open(place, order, Some(line));
     applied(&mut write, placed, 1).expect("an open order that may rent");
     let view = store.snapshot();
     let actor = pack_holder(&PACK);
@@ -191,16 +155,27 @@ fn a_rent_quoted_from_stale_terms_is_refused_and_no_box_is_asked() {
     settings.insert(keys::RENT_KEEP_OUTPUT_MS, Value::Int(0));
     let entry = format!("stand-in/{}", account.to_hex());
     settings.insert(keys::RENT_ACCOUNTS, Value::Map([(entry, Value::List(vec![Value::Text(line.to_hex())]))].into()));
-    let provider = StaleProvider { ups: AtomicUsize::new(0) };
     let args = RentArgs { order, n: 1, provider: Name::new("stand-in"), account, class: String::new(), region: String::new() };
     // The quote of those terms for this order: 691 whole seconds at the rate, nothing kept.
     let input = ActInput { args: postcard::to_allocvec(&args).expect("plain data"), amount: Some(3 * 691), payer: Some(line), ..ActInput::default() };
     let cx = ActContext { actor, for_whom: actor, place, settings, at: Moment(2_000_000), act: id("a rent"), scope: ScopeValue::nothing(actor.id, Moment(2_000_000)) };
-    let answer = GpuBody::new().call(&verbs::BOX_RENT, &cx, &view, &input.encode(), &provider);
-    let refusal = match answer {
-        Err(refusal) => refusal,
-        Ok(_) => panic!("terms read at 0 with a validity of 1000 refuse a rent at 2_000_000"),
+    let stale = RentTerms {
+        class: "one-card".into(),
+        region: "region-one".into(),
+        quoted_at: Moment(0),
+        ..terms()
     };
-    assert_eq!(refusal.word, words::QUOTE_STALE, "{refusal:?}");
-    assert_eq!(provider.ups.load(Ordering::SeqCst), 0, "no box was asked for");
+    let body = GpuBody::new();
+    let quote = PortAnswer::Answered(bytes(&stale));
+    let provider = BodyAlone::new(&body, cx, Rows::default(), [quote]);
+    let rent = body.call(&verbs::BOX_RENT, &provider.cx, &view, &input.encode(), &provider);
+    assert_eq!(rent.unwrap_err().word, words::QUOTE_STALE);
+    let key = RowKey::by_id(kinds::ORDER, order);
+    let revision = view.get(&key).unwrap().version();
+    let source = BoundEnvelope::of_row(key, revision, actor.id);
+    let calls = provider.ports.into_inner();
+    assert_eq!(calls.len(), 1, "no box was asked for");
+    let (port, _, bound) = &calls[0];
+    let expected = PortCall::new(ports::RENT, ports::RENT_QUOTE).filled_by(args.provider);
+    assert_eq!((port, bound), (&expected, &Some(source)));
 }

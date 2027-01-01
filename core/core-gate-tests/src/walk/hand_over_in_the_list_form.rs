@@ -14,8 +14,6 @@ use crate::core_body::part_b::machine::PUBLISH_KEY_RECORD;
 use crate::core_body::part_b::replica::{OpenedByThisMachine, PURPOSE_IMAGE_FOR_NEXT_HOME};
 use core_decls::grant::Holder;
 use core_gate_read::crypto_policy::Inventory;
-use core_grant::fold::Give;
-use core_grant::{GrantKind, Reach};
 use core_machine::{KeyMaterial, KeyRecordRef, KeyStated, MachineId, PURPOSE_RECEIVES_SEALED, Recipient};
 use core_replica::copies::{HomeState, OpenSealedHere};
 use core_secret::policy::{Policy, Span};
@@ -55,7 +53,7 @@ fn what_a_machine_seals_under_a_three_part_list_is_opened_by_its_receiver_on_the
     // The Owner lets B publish its own key records; B's keystore makes the third part's key and B's own key publishes
     // its record (a machine's trust path).
     let me = owner(&a);
-    let publish = Give { holder: Holder::machine(m.0), role: None, powers: [PUBLISH_KEY_RECORD].into_iter().collect(), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: Default::default(), widens: None };
+    let publish = crate::laboratory::grant_of(Holder::machine(m.0), &[PUBLISH_KEY_RECORD]);
     done(call(&mut a, me, "the Owner lets B publish its key records", "grant.give", &publish, vault_place(), at(4_250)));
     in_step(&mut a, &mut b.gate, 4_260);
     let mut draw = |bytes: &mut [u8]| {
@@ -74,7 +72,7 @@ fn what_a_machine_seals_under_a_three_part_list_is_opened_by_its_receiver_on_the
     assert_eq!(asks.len(), 1, "B's ask waits for the Owner");
     let yes = AnswerArgs { ask: asks[0].ask, reply: core_checkin::Reply::ApproveOnce, proof: core_checkin::ProofKind::ConfirmByHand, effect: asks[0].effect };
     done(call_signed(&mut b.gate, &a.keystore, &owners_key, "yes", "checkin.answer", &yes, vault_place(), at(4_330)));
-    let _ = b.gate.tick(at(4_350), crate::tick::TickBudget::default());
+    crate::g1::quiet_tick(&mut b.gate, 4_350);
     in_step(&mut a, &mut b.gate, 4_400);
     let record = a.folded.machine.key_records_of(&Recipient::machine(m)).into_iter().find(|record| record.stated.algorithm == AlgorithmId::HQC_5).map(|record| record.id).expect("B's third record is published");
     done(call(&mut a, me, "the Owner makes it active", "machine.activate_key_record", &KeyRecordRef { record }, vault_place(), at(4_500)));

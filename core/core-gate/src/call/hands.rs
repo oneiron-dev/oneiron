@@ -932,36 +932,10 @@ fn commit_offer_left(
 /// of their sources (SC26: a served row or a source that cannot be found is shown to nobody), as a body's answer has.
 pub(super) fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedView) -> BodyOut {
     BodyOut {
-        output,
-        exact_grants: None,
         batch,
-        acts: Vec::new(),
-        outside: Vec::new(),
-        bound: Batch::new(),
-        gate_ops: Vec::new(),
         shown: view.shown(),
-        sources: view.sources(),
-        served: Vec::new(),
-        weighed: Default::default(),
-        read_inside: Vec::new(),
-        asked: Vec::new(),
-        after: After::Nothing,
-        staged: Default::default(),
-        read_bytes: false,
-        arms: Vec::new(),
-        work: Vec::new(),
-        work_about: Vec::new(),
-        logged_from: Vec::new(),
-        next: Default::default(),
-        made: Default::default(),
-        ends_in: None,
-        named: Default::default(),
-        paid: Default::default(),
         floor: view.served_floor(),
-        held_from_helper: false,
-        run_facts: Vec::new(),
-        searched: false,
-        partial: false,
+        ..BodyOut::new(output, view.sources())
     }
 }
 
@@ -1106,7 +1080,7 @@ fn draft_refs(
     if let crate::types::Origin::Nested { read, .. } = origin.thaw() {
         keys.extend(read.into_iter().map(|(key, _)| key));
     }
-    keys.extend(origin.named_rows().into_iter().map(|(key, _)| key));
+    keys.extend(origin.named_rows().iter().map(|(key, _)| key.clone()));
     if let Some((_, rows)) = origin.callee_rows() {
         keys.extend(rows.iter().map(|(key, _)| key.clone()));
     }
@@ -1208,141 +1182,8 @@ pub(super) fn run(
             let batch = d.batch_unsigned(cx.place)?.and(ends);
             Ok(plain(part_b::output(&invited), batch, &view))
         }
-        Step::Accept => {
-            // TRIAL[gate-j1-15]: step 3, 1.6 row "accept" names "the invited person" as the one who accepts, and People's `prove` proves only a person who is in (`Presented` has no form for an invitee, the invitation names no key and holds no secret); built: the accept is the act of whoever holds `people.accept` (an Owner), for the person the invitation names.
-            let a: people::InvitationArgs = part_b::args(&people::ACCEPT, input)?;
-            let inv_kind = core_people::invitation::read_invitation(&view, &a.invitation)
-                .map(|(inv, _)| inv.kind);
-            let accepted = core_people::invitation::accept(
-                &view,
-                &a.invitation,
-                facts.machine,
-                cx.at,
-                cx.place,
-            )?;
-            let ends = people::disarm_invitation_end(&view, &facts, &a.invitation)?;
-            let admission = match accepted.admission {
-                // A row written before the mend of gate-j1-4: the inviter signed it at the invite (people-7); appended as it is.
-                Some(signed) => vec![signed],
-                // Signed now, so it takes its signer's next number at the accept, whatever the inviter signed since the
-                // invite: the inviter's own key when this machine keeps it (the admission stays the inviter's act,
-                // judged by the inviter's power to add people), else the key of the one who accepts.
-                None if read.folded.rooted => {
-                    let (inv, _) = core_people::invitation::read_invitation(&view, &a.invitation)
-                        .ok_or_else(|| {
-                        Refusal::new(
-                            core_people::words::INVITATION_UNKNOWN,
-                            "no such invitation on this machine",
-                        )
-                    })?;
-                    let draft = part_b::act(core_people::invitation::admission_draft(&inv));
-                    match super::sign::key_of_person(gate, &read.folded, inv.inviter) {
-                        Some(key) => super::sign::sign_drafts_with(
-                            gate,
-                            read,
-                            &judged.actor,
-                            key,
-                            &[draft],
-                            times,
-                        )?,
-                        None => sign_drafts(gate, read, &judged.actor, &[draft], times)?,
-                    }
-                }
-                None => Vec::new(),
-            };
-            let house = if !read.folded.rooted && inv_kind == Some(core_people::PersonKind::Agent) {
-                let mut people = read.folded.people.clone();
-                people.admit(accepted.person, core_people::PersonKind::Agent);
-                core_gate_read::fold::house_agents_rows_for(&view, &read.folded.scope, &people)
-            } else {
-                Batch::new()
-            };
-            let mut out = plain(
-                part_b::output(&accepted.person),
-                accepted.batch.and(ends).and(house),
-                &view,
-            );
-            out.acts = admission;
-            Ok(out)
-        }
-        // Card T23: an invitee proved by their account holds no key. This machine's key signs the accept
-        // and names the invitee as its actor; People's fold counts it only from the machine the
-        // invitation names, while Grant says that machine signs people in.
-        Step::AcceptInvite if matches!(&judged.actor, ProvedActor::Invitee { proved, .. } if proved.kind == ProofKind::SignIn) =>
-        {
-            let a: people::AcceptArgs = part_b::args(&people::ACCEPT_INVITE, input)?;
-            let people::AcceptWith::Account { subject } = a.with else {
-                return Err(accept_proof_differs());
-            };
-            let proved = crate::judge::account_invitee_of(&judged.actor, subject)
-                .expect("the guard of this arm");
-            let draft = part_b::act(core_people::invitee::account_accept_draft(
-                &view, &proved, a.secret,
-            )?);
-            let signed = sign_drafts(gate, read, &judged.actor, &[draft], times)?.pop();
-            let inv_kind = core_people::invitation::read_invitation(&view, &a.invitation)
-                .map(|(inv, _)| inv.kind);
-            let accepted = core_people::invitee::accept_by_account(
-                &view,
-                &proved,
-                signed,
-                facts.machine,
-                cx.at,
-                cx.place,
-            )?;
-            let ends = people::disarm_invitation_end(&view, &facts, &a.invitation)?;
-            let house = if !read.folded.rooted && inv_kind == Some(core_people::PersonKind::Agent) {
-                let mut people = read.folded.people.clone();
-                people.admit(accepted.person, core_people::PersonKind::Agent);
-                core_gate_read::fold::house_agents_rows_for(&view, &read.folded.scope, &people)
-            } else {
-                Batch::new()
-            };
-            let mut out = plain(
-                part_b::output(&accepted.person),
-                accepted.batch.and(ends).and(house),
-                &view,
-            );
-            out.acts = accepted.admission.into_iter().collect();
-            Ok(out)
-        }
-        Step::AcceptInvite => {
-            let proved = crate::judge::invitee_of(&judged.actor).ok_or_else(|| {
-                Refusal::new(
-                    core_people::words::KEY_NOT_BOUND,
-                    "only the invitee, proved by the invitation, accepts it on their own proof",
-                )
-            })?;
-            let a: people::AcceptArgs = part_b::args(&people::ACCEPT_INVITE, input)?;
-            let people::AcceptWith::Key { signed, .. } = a.with else {
-                return Err(accept_proof_differs());
-            };
-            let inv_kind = core_people::invitation::read_invitation(&view, &a.invitation)
-                .map(|(inv, _)| inv.kind);
-            let accepted = core_people::invitee::accept_by_invitee(
-                &view,
-                &proved,
-                signed,
-                facts.machine,
-                cx.at,
-                cx.place,
-            )?;
-            let ends = people::disarm_invitation_end(&view, &facts, &a.invitation)?;
-            let house = if !read.folded.rooted && inv_kind == Some(core_people::PersonKind::Agent) {
-                let mut people = read.folded.people.clone();
-                people.admit(accepted.person, core_people::PersonKind::Agent);
-                core_gate_read::fold::house_agents_rows_for(&view, &read.folded.scope, &people)
-            } else {
-                Batch::new()
-            };
-            let mut out = plain(
-                part_b::output(&accepted.person),
-                accepted.batch.and(ends).and(house),
-                &view,
-            );
-            // Appended as it is: the invitee's own device signed it.
-            out.acts = accepted.admission.into_iter().collect();
-            Ok(out)
+        Step::Accept | Step::AcceptInvite => {
+            accept_invitation(gate, read, judged, &view, &facts, route.step, input)
         }
         // The input carries the handle of the deposit made at the door; the keystore is read.
         Step::Put => {
@@ -1731,6 +1572,104 @@ pub(super) fn run(
     })
 }
 
+fn accept_invitation(
+    gate: &mut Gate,
+    read: &ReadState,
+    judged: &Judged,
+    view: &crate::view::NarrowedView,
+    facts: &CoreFacts<'_>,
+    step: Step,
+    input: &[u8],
+) -> Result<BodyOut, Refusal> {
+    use core_people::{PersonKind, invitation, invitee};
+    let actor = &judged.actor;
+    let place = judged.input.place;
+    let at = judged.times.recording;
+    let times = facts.times;
+    let kind = |id: &invitation::InvitationId| {
+        invitation::read_invitation(view, id).map(|(inv, _)| inv.kind)
+    };
+    let (id, kind, accepted) = if step == Step::Accept {
+        let args: people::InvitationArgs = part_b::args(&people::ACCEPT, input)?;
+        let id = args.invitation;
+        (
+            id,
+            kind(&id),
+            invitation::accept(view, &id, facts.machine, at, place)?,
+        )
+    } else if matches!(actor, ProvedActor::Invitee { proved, .. } if proved.kind == ProofKind::SignIn)
+    {
+        // An account invitee has no key. The machine named by the invitation signs for them.
+        let args: people::AcceptArgs = part_b::args(&people::ACCEPT_INVITE, input)?;
+        let people::AcceptWith::Account { subject } = args.with else {
+            return Err(accept_proof_differs());
+        };
+        let proved =
+            crate::judge::account_invitee_of(actor, subject).expect("the invitee proved a sign-in");
+        let draft = part_b::act(invitee::account_accept_draft(view, &proved, args.secret)?);
+        let signed = sign_drafts(gate, read, actor, &[draft], times)?.pop();
+        let id = args.invitation;
+        (
+            id,
+            kind(&id),
+            invitee::accept_by_account(view, &proved, signed, facts.machine, at, place)?,
+        )
+    } else {
+        let proved = crate::judge::invitee_of(actor).ok_or_else(|| {
+            Refusal::new(
+                core_people::words::KEY_NOT_BOUND,
+                "only the invitee, proved by the invitation, accepts it on their own proof",
+            )
+        })?;
+        let args: people::AcceptArgs = part_b::args(&people::ACCEPT_INVITE, input)?;
+        let people::AcceptWith::Key { signed, .. } = args.with else {
+            return Err(accept_proof_differs());
+        };
+        let id = args.invitation;
+        (
+            id,
+            kind(&id),
+            invitee::accept_by_invitee(view, &proved, signed, facts.machine, at, place)?,
+        )
+    };
+    let ends = people::disarm_invitation_end(view, facts, &id)?;
+    let acts = match accepted.admission {
+        // Includes legacy invitations signed at issue and the device-signed invitee proof.
+        Some(signed) => vec![signed],
+        None if step == Step::Accept && read.folded.rooted => {
+            // Take a sequence number only on acceptance, preferring the inviter's own key.
+            let (inv, _) = invitation::read_invitation(view, &id).ok_or_else(|| {
+                Refusal::new(
+                    core_people::words::INVITATION_UNKNOWN,
+                    "no such invitation on this machine",
+                )
+            })?;
+            let draft = part_b::act(invitation::admission_draft(&inv));
+            match super::sign::key_of_person(gate, &read.folded, inv.inviter) {
+                Some(key) => {
+                    super::sign::sign_drafts_with(gate, read, actor, key, &[draft], times)?
+                }
+                None => sign_drafts(gate, read, actor, &[draft], times)?,
+            }
+        }
+        None => Vec::new(),
+    };
+    let mut batch = accepted.batch.and(ends);
+    if !read.folded.rooted && kind == Some(PersonKind::Agent) {
+        let mut people = read.folded.people.clone();
+        people.admit(accepted.person, PersonKind::Agent);
+        batch = batch.and(core_gate_read::fold::house_agents_rows_for(
+            view,
+            &read.folded.scope,
+            &people,
+        ));
+    }
+    Ok(BodyOut {
+        acts,
+        ..plain(part_b::output(&accepted.person), batch, view)
+    })
+}
+
 /// An invitation by a link (People's second pass, "the calls the Gate must make", 1): the link's
 /// secret drawn here, only its commitment written; in a rooted vault the inviter's key co-signs
 /// the terms (a signature, not an act: no number is taken, so the inviter may sign anything
@@ -1943,931 +1882,295 @@ fn accept_proof_differs() -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::call::{
+        hold_before,
+        tests::{
+            done, held_of,
+            rooted::{Vault, open_args},
+        },
+    };
+    use crate::open::vault_place;
+    use crate::tick::TickBudget;
+    use crate::types::{CallId, Origin, ReceiptEnd};
     use core_base::fingerprint::{Id, Purpose};
+    use core_checkin::{Mode, ProofKind, Reply, Whom, classes};
+    use core_decls::grant::Holder;
     use core_pack_api::ActInput;
+    use core_people::PersonKind;
     use core_secret::broker::{Binding, Destination, Placement};
-    use core_secret::custody::PendingHandle;
-    use core_secret::{SecretId, WrapKeyHandle};
+    use core_secret::custody::{PendingHandle, deposit};
+    use core_secret::{Keystore, SecretValue, WrapKeyHandle};
+    use proofs_host::openings::plain;
 
-    fn frame<T: Serialize>(args: &T) -> Vec<u8> {
-        ActInput {
-            args: postcard::to_allocvec(args).expect("args encode"),
-            ..ActInput::default()
-        }
-        .encode()
-    }
-
-    #[test]
-    fn carries_value_after_door_rejects_raw_args_and_accept_invite_and_allows_deposited() {
-        let put_route = route_of(&secret::PUT, true).expect("secret.put route");
-        let rotate_route = route_of(&secret::ROTATE, true).expect("secret.rotate route");
-        let accept_route = route_of(&people::ACCEPT_INVITE, true).expect("accept_invite route");
-        let erase_route = route_of(&secret::ERASE, true).expect("secret.erase route");
-
-        assert!(carries_a_value(put_route));
-        assert!(carries_a_value(rotate_route));
-        assert!(carries_a_value(accept_route));
-        assert!(!carries_a_value(erase_route));
-
-        let mut keystore = core_secret::Keystore::in_memory();
-        let binding = Binding {
+    pub(super) fn binding() -> Binding {
+        Binding {
             account: Id::of(Purpose::new("test.gate.hands"), &[b"account"]),
             destination: Destination {
                 host: "api.example.com".into(),
                 subdomains: false,
             },
             purpose: secret::USE,
-        };
-        let secret_id = SecretId::of(&[b"secret"]);
-        let put_pending = core_secret::custody::deposit(
-            &mut keystore,
-            core_secret::SecretValue::new(b"live-put-secret-value".to_vec()),
+        }
+    }
+
+    pub(super) fn put(value: &[u8]) -> secret::PutArgs {
+        secret::PutArgs {
+            bindings: vec![binding()],
+            placement: Placement::BearerHeader,
+            paid: false,
+            value: value.to_vec(),
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    enum Operation {
+        Put,
+        Rotate(SecretId),
+    }
+
+    impl Operation {
+        fn verb(self) -> Name {
+            match self {
+                Self::Put => secret::PUT,
+                Self::Rotate(_) => secret::ROTATE,
+            }
+        }
+
+        fn raw(self, value: &[u8]) -> ActInput {
+            match self {
+                Self::Put => plain(&put(value)),
+                Self::Rotate(secret) => plain(&secret::RotateArgs {
+                    secret,
+                    value: value.to_vec(),
+                }),
+            }
+        }
+
+        fn deposited(self, pending: PendingHandle) -> ActInput {
+            match self {
+                Self::Put => plain(&secret::PutDepositedArgs {
+                    bindings: vec![binding()],
+                    placement: Placement::BearerHeader,
+                    paid: false,
+                    pending,
+                }),
+                Self::Rotate(secret) => plain(&secret::RotateDepositedArgs { secret, pending }),
+            }
+        }
+    }
+
+    // The untagged postcard form of a 33-byte value with a leading rule byte can also decode as an Id.
+    fn alias(byte: u8) -> Vec<u8> {
+        let mut value = vec![byte; 33];
+        value[0] = 1;
+        value
+    }
+
+    #[test]
+    fn carries_value_after_door_rejects_raw_args_and_accept_invite_and_allows_deposited() {
+        let mut keys = Keystore::in_memory();
+        let secret = SecretId::of(&[b"secret"]);
+        let put = deposit(
+            &mut keys,
+            SecretValue::new(b"live-put-secret-value".to_vec()),
             None,
         )
-        .expect("live put deposit");
-        let rotate_pending = core_secret::custody::deposit(
-            &mut keystore,
-            core_secret::SecretValue::new(b"live-rotate-secret-value".to_vec()),
-            Some(secret_id),
+        .unwrap();
+        let rotate = deposit(
+            &mut keys,
+            SecretValue::new(b"live-rotate-secret-value".to_vec()),
+            Some(secret),
         )
-        .expect("live rotate deposit");
-        let forged_pending = PendingHandle(WrapKeyHandle(Id::of(
+        .unwrap();
+        let forged = PendingHandle(WrapKeyHandle(Id::of(
             Purpose::new("test.gate.hands"),
             &[b"forged-wrap"],
         )));
-
-        for len in [20usize, 31, 32, 41] {
-            let raw_put = frame(&secret::PutArgs {
-                bindings: vec![binding.clone()],
-                placement: Placement::BearerHeader,
-                paid: false,
-                value: vec![b'p'; len],
-            });
-            let raw_rotate = frame(&secret::RotateArgs {
-                secret: secret_id,
-                value: vec![b'r'; len],
-            });
-            assert_eq!(
-                deposit_named_by(&secret::PUT, &raw_put),
-                None,
-                "raw put of len {len} must not decode as deposited args"
-            );
-            assert_eq!(
-                deposit_named_by(&secret::ROTATE, &raw_rotate),
-                None,
-                "raw rotate of len {len} must not decode as deposited args"
-            );
-            assert!(carries_value_after_door(
-                put_route, &raw_put, None, &keystore
-            ));
-            assert!(carries_value_after_door(
-                put_route,
-                &raw_put,
-                Some(put_pending),
-                &keystore
-            ));
-            assert!(carries_value_after_door(
-                rotate_route,
-                &raw_rotate,
-                None,
-                &keystore
-            ));
-            assert!(carries_value_after_door(
-                rotate_route,
-                &raw_rotate,
-                Some(rotate_pending),
-                &keystore
-            ));
+        for (op, pending, other, byte, alias_byte) in [
+            (Operation::Put, put, rotate, b'p', b'A'),
+            (Operation::Rotate(secret), rotate, put, b'r', b'B'),
+        ] {
+            let verb = op.verb();
+            let route = route_of(&verb, true).unwrap();
+            assert!(carries_a_value(route));
+            let carries =
+                |input: &[u8], handle| carries_value_after_door(route, input, handle, &keys);
+            for len in [20, 31, 32, 41] {
+                for byte in [byte, alias_byte] {
+                    let input = op.raw(&vec![byte; len]).encode();
+                    assert_eq!(deposit_named_by(&verb, &input), None);
+                    for handle in [None, Some(pending)] {
+                        assert!(carries(&input, handle), "{verb} length {len}");
+                    }
+                }
+            }
+            let aliased = op.raw(&alias(alias_byte)).encode();
+            let decoded = deposit_named_by(&verb, &aliased).expect("alias must decode as handle");
+            for handle in [None, Some(pending), Some(decoded)] {
+                assert!(carries(&aliased, handle));
+            }
+            let deposited = op.deposited(pending);
+            let clean = deposited.encode();
+            assert_eq!(deposit_named_by(&verb, &clean), Some(pending));
+            assert!(carries(&clean, None));
+            assert!(carries(&clean, Some(other)));
+            assert!(!carries(&clean, Some(pending)));
+            let fake = op.deposited(forged).encode();
+            for handle in [None, Some(forged)] {
+                assert!(carries(&fake, handle));
+            }
+            let mut outside = clean;
+            outside.extend_from_slice(&[0xff, 0xee]);
+            let mut inside = deposited;
+            inside.args.push(1);
+            for malformed in [outside, inside.encode()] {
+                assert_eq!(deposit_named_by(&verb, &malformed), None);
+                assert!(carries(&malformed, Some(pending)));
+            }
         }
-
-        let deposited_put = frame(&secret::PutDepositedArgs {
-            bindings: vec![binding.clone()],
-            placement: Placement::BearerHeader,
-            paid: false,
-            pending: put_pending,
-        });
-        let deposited_rotate = frame(&secret::RotateDepositedArgs {
-            secret: secret_id,
-            pending: rotate_pending,
-        });
-        let forged_put = frame(&secret::PutDepositedArgs {
-            bindings: vec![binding.clone()],
-            placement: Placement::BearerHeader,
-            paid: false,
-            pending: forged_pending,
-        });
-        let forged_rotate = frame(&secret::RotateDepositedArgs {
-            secret: secret_id,
-            pending: forged_pending,
-        });
-
-        // Trailing bytes on either the outer frame or inner args are rejected.
-        let mut trailing_frame = deposited_put.clone();
-        trailing_frame.extend_from_slice(&[0xff, 0xee]);
-        assert_eq!(deposit_named_by(&secret::PUT, &trailing_frame), None);
+        let accept = route_of(&people::ACCEPT_INVITE, true).unwrap();
+        let erase = route_of(&secret::ERASE, true).unwrap();
+        let deposited = Operation::Put.deposited(put).encode();
+        assert!(carries_a_value(accept));
         assert!(carries_value_after_door(
-            put_route,
-            &trailing_frame,
-            Some(put_pending),
-            &keystore
+            accept,
+            &deposited,
+            Some(put),
+            &keys
         ));
-        let mut trailing_args = postcard::to_allocvec(&secret::PutDepositedArgs {
-            bindings: vec![binding.clone()],
-            placement: Placement::BearerHeader,
-            paid: false,
-            pending: put_pending,
-        })
-        .expect("deposited args encode");
-        trailing_args.push(0x01);
-        let trailing_args_frame = ActInput {
-            args: trailing_args,
-            ..ActInput::default()
+        assert!(!carries_a_value(erase));
+        assert_eq!(deposit_named_by(&secret::ERASE, &deposited), None);
+        assert!(!carries_value_after_door(
+            erase,
+            &Operation::Put.raw(&[b'x'; 20]).encode(),
+            None,
+            &keys
+        ));
+    }
+
+    fn assert_no_raw_bytes(gate: &Gate, needle: &[u8]) {
+        for (_, row) in gate.store.snapshot().raw_rows() {
+            assert!(
+                !row.body.windows(needle.len()).any(|w| w == needle),
+                "raw value in {}",
+                row.kind
+            );
         }
-        .encode();
-        assert_eq!(deposit_named_by(&secret::PUT, &trailing_args_frame), None);
-        assert!(carries_value_after_door(
-            put_route,
-            &trailing_args_frame,
-            Some(put_pending),
-            &keystore
-        ));
-
-        assert_eq!(
-            deposit_named_by(&secret::PUT, &deposited_put),
-            Some(put_pending)
-        );
-        assert_eq!(
-            deposit_named_by(&secret::ROTATE, &deposited_rotate),
-            Some(rotate_pending)
-        );
-        assert_eq!(deposit_named_by(&secret::ERASE, &deposited_put), None);
-
-        // Forged/unknown handle is always rejected, even when `deposited` claims it.
-        assert!(carries_value_after_door(
-            put_route,
-            &forged_put,
-            None,
-            &keystore
-        ));
-        assert!(carries_value_after_door(
-            put_route,
-            &forged_put,
-            Some(forged_pending),
-            &keystore
-        ));
-        assert!(carries_value_after_door(
-            rotate_route,
-            &forged_rotate,
-            Some(forged_pending),
-            &keystore
-        ));
-
-        // Genuine live handle requires matching `deposited`.
-        assert!(carries_value_after_door(
-            put_route,
-            &deposited_put,
-            None,
-            &keystore
-        ));
-        assert!(carries_value_after_door(
-            put_route,
-            &deposited_put,
-            Some(rotate_pending),
-            &keystore
-        ));
-        assert!(!carries_value_after_door(
-            put_route,
-            &deposited_put,
-            Some(put_pending),
-            &keystore
-        ));
-        assert!(carries_value_after_door(
-            rotate_route,
-            &deposited_rotate,
-            None,
-            &keystore
-        ));
-        assert!(carries_value_after_door(
-            rotate_route,
-            &deposited_rotate,
-            Some(put_pending),
-            &keystore
-        ));
-        assert!(!carries_value_after_door(
-            rotate_route,
-            &deposited_rotate,
-            Some(rotate_pending),
-            &keystore
-        ));
-
-        // AcceptInvite is still never held; non-secret-carrying routes stay unaffected.
-        assert!(carries_value_after_door(
-            accept_route,
-            &deposited_put,
-            Some(put_pending),
-            &keystore
-        ));
-        let raw_put_20 = frame(&secret::PutArgs {
-            bindings: vec![binding],
-            placement: Placement::BearerHeader,
-            paid: false,
-            value: vec![b'x'; 20],
-        });
-        assert!(!carries_value_after_door(
-            erase_route,
-            &raw_put_20,
-            None,
-            &keystore
-        ));
     }
 
     #[test]
     fn carries_value_after_door_rejects_31_32_41_byte_raw_secret_aliasing_and_hold_before() {
-        use crate::open::{OpenArgs, Start, StoreAt, vault_place};
-        use crate::tick::TickBudget;
-        use crate::types::{CallAnswer, CallId, CallReq, Origin, Ports, ReceiptEnd};
-        use core_rows::scope::Moment;
-
-        let at = |ms: u64| Times {
-            recording: Moment(ms),
-            authority: Moment(ms),
-        };
-        let put_route = route_of(&secret::PUT, true).expect("secret.put route");
-        let rotate_route = route_of(&secret::ROTATE, true).expect("secret.rotate route");
-
-        let binding = Binding {
-            account: Id::of(Purpose::new("test.gate.hands.aliasing"), &[b"account"]),
-            destination: Destination {
-                host: "api.example.com".into(),
-                subdomains: false,
-            },
-            purpose: secret::USE,
-        };
-
-        // 1. Direct unit proof: raw 31-, 32-, and 41-byte PutArgs/RotateArgs fail closed even when
-        //    `deposited` is `None`, points to a different live deposit (simulating a `hooks::before`
-        //    rewrite back to raw args), or even equals the aliased 31-byte handle (not live in
-        //    Keystore).
-        let mut ks = core_secret::Keystore::in_memory();
-        let live_put = core_secret::custody::deposit(
-            &mut ks,
-            core_secret::SecretValue::new(b"genuine-door-put-value".to_vec()),
-            None,
-        )
-        .expect("live put deposit");
-        let dummy_secret = SecretId::of(&[b"existing-secret"]);
-        let live_rotate = core_secret::custody::deposit(
-            &mut ks,
-            core_secret::SecretValue::new(b"genuine-door-rotate-value".to_vec()),
-            Some(dummy_secret),
-        )
-        .expect("live rotate deposit");
-
-        // Exact wire alias: `Id` encodes as `serialize_bytes(&[rule = 1, 32 bytes])` (33 bytes),
-        // so a raw 33-byte secret whose first byte is `1` aliases `PendingHandle` bit-for-bit in
-        // untagged `postcard` even with zero trailing bytes; `carries_value_after_door` must still
-        // fail closed on it (and on 31-, 32-, and 41-byte raw values).
-        let mut aliased_put_val = vec![b'A'; 33];
-        aliased_put_val[0] = 1;
-        let mut aliased_rotate_val = vec![b'B'; 33];
-        aliased_rotate_val[0] = 1;
-        let aliased_put_frame = frame(&secret::PutArgs {
-            bindings: vec![binding.clone()],
-            placement: Placement::BearerHeader,
-            paid: false,
-            value: aliased_put_val.clone(),
-        });
-        let aliased_rotate_frame = frame(&secret::RotateArgs {
-            secret: dummy_secret,
-            value: aliased_rotate_val.clone(),
-        });
-        let aliased_put = deposit_named_by(&secret::PUT, &aliased_put_frame);
-        let aliased_rotate = deposit_named_by(&secret::ROTATE, &aliased_rotate_frame);
-        assert!(aliased_put.is_some());
-        assert!(aliased_rotate.is_some());
-        for deposited in [None, Some(live_put), aliased_put] {
-            assert!(carries_value_after_door(
-                put_route,
-                &aliased_put_frame,
-                deposited,
-                &ks
-            ));
-        }
-        for deposited in [None, Some(live_rotate), aliased_rotate] {
-            assert!(carries_value_after_door(
-                rotate_route,
-                &aliased_rotate_frame,
-                deposited,
-                &ks
-            ));
-        }
-
-        for len in [31usize, 32, 41] {
-            let raw_put = frame(&secret::PutArgs {
-                bindings: vec![binding.clone()],
-                placement: Placement::BearerHeader,
-                paid: false,
-                value: vec![b'A'; len],
-            });
-            let raw_rotate = frame(&secret::RotateArgs {
-                secret: dummy_secret,
-                value: vec![b'B'; len],
-            });
-
-            assert_eq!(deposit_named_by(&secret::PUT, &raw_put), None);
-            assert_eq!(deposit_named_by(&secret::ROTATE, &raw_rotate), None);
-            assert!(carries_value_after_door(put_route, &raw_put, None, &ks));
-            assert!(carries_value_after_door(
-                put_route,
-                &raw_put,
-                Some(live_put),
-                &ks
-            ));
-            assert!(carries_value_after_door(
-                rotate_route,
-                &raw_rotate,
-                None,
-                &ks
-            ));
-            assert!(carries_value_after_door(
-                rotate_route,
-                &raw_rotate,
-                Some(live_rotate),
-                &ks
-            ));
-        }
-
-        // 2. End-to-end Gate proof: `hold_before` on raw 31-, 32-, and 41-byte `secret.put` and
-        //    `secret.rotate` under `AlwaysAsk` returns `VALUE_NEVER_HELD` (NOT
-        //    `PAID_FIRING_WOULD_WAIT`) and never leaks raw bytes or creates deposits.
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: core_secret::Keystore::in_memory(),
-            compiled: Vec::new(),
-            bodies: Vec::new(),
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "owner".into(),
-            times: at(1_000),
-        })
-        .expect("rooted vault");
-        let owner = gate.folded.people.first_person().expect("owner");
-        let place = vault_place();
-
-        let owner_call = |gate: &mut Gate, tag: &[u8], verb: Name, input: Vec<u8>, ms: u64| {
-            let call = CallId::of(&[tag]);
-            let presented = gate
-                .present_signing_key(call, at(ms))
-                .expect("owner signing key");
-            gate.call(
-                CallReq {
-                    call,
-                    verb,
-                    input,
-                    presented,
-                    for_whom: None,
-                    place,
-                },
-                at(ms),
-            )
-        };
-
-        // Invite and join an agent under AlwaysAsk with [secret.put, secret.rotate].
-        let CallAnswer::Done { output, .. } = owner_call(
-            &mut gate,
-            b"invite-keeper",
-            people::INVITE,
-            frame(&core_decls::people::InviteArgs {
-                kind: core_people::PersonKind::Agent,
-                label: "keeper".into(),
-                lasts: 86_400_000,
-                by_link: true,
-                asks_account: false,
-            }),
-            2_000,
-        ) else {
-            panic!("owner invite must succeed");
-        };
-        let handed: HandedValue = postcard::from_bytes(&output).expect("handed invite value");
-        let invited: core_decls::people::Invited =
-            postcard::from_bytes(&handed.answer).expect("invited answer");
-        let link_secret: [u8; 32] = handed.value.as_slice().try_into().expect("32-byte link");
-
-        let mut agent_keys = core_secret::Keystore::in_memory();
-        let agent_key = agent_keys.generate();
-        let joined = crate::call::invitee::accept_on_own_proof(
-            &mut gate,
-            &agent_keys,
-            &agent_key,
-            invited.invitation,
-            link_secret,
-            "join-keeper",
-            place,
-            at(2_100),
-        )
-        .expect("agent accept_on_own_proof");
-        assert!(matches!(joined, CallAnswer::Done { .. }));
-
-        let machine = core_machine::MachineId(gate.machine);
-        assert!(matches!(
-            owner_call(
-                &mut gate,
-                b"name-keeper",
-                part_b::machine::NAME_AGENT,
-                frame(&core_machine::acts::AgentNamed {
-                    agent: invited.person,
-                    machine,
-                    moved_from: None,
-                }),
-                2_200,
-            ),
-            CallAnswer::Done { .. }
-        ));
-        assert!(matches!(
-            owner_call(
-                &mut gate,
-                b"grant-keeper",
-                part_b::grant::GIVE,
-                frame(&core_grant::fold::Give {
-                    holder: core_decls::grant::Holder::person(invited.person),
-                    role: None,
-                    powers: [secret::PUT, secret::ROTATE].into_iter().collect(),
-                    reach: core_grant::Reach::Vault,
-                    kind: core_grant::GrantKind::Ordinary,
-                    line_maxima: std::collections::BTreeMap::new(),
-                    widens: None,
-                }),
-                2_300,
-            ),
-            CallAnswer::Done { .. }
-        ));
-
-        let about = core_checkin::Subject::Class(core_checkin::classes::REVERSIBLE_WORK);
-        let whom = core_checkin::Whom::Person(invited.person);
-        let author = core_checkin::Author::PolicyHolder(owner);
-        let mode_row = core_checkin::ModeRow {
-            id: core_checkin::mode_row_id(&about, &core_grant::Reach::Vault, &whom, &author),
-            about,
-            at: core_grant::Reach::Vault,
-            whom,
-            mode: core_checkin::Mode::AlwaysAsk,
-            author,
-        };
-        assert!(matches!(
-            owner_call(
-                &mut gate,
-                b"mode-always-ask",
-                part_b::checkin::WRITE_MODE_ROW,
-                frame(&part_b::checkin::ModeChange::Put(mode_row)),
-                2_400,
-            ),
-            CallAnswer::Done { .. }
-        ));
-
-        // Seed an existing secret as Owner and settle its deposit.
-        let CallAnswer::Done { output, .. } = owner_call(
-            &mut gate,
-            b"seed-secret",
-            secret::PUT,
-            frame(&secret::PutArgs {
-                bindings: vec![binding.clone()],
-                placement: Placement::BearerHeader,
-                paid: false,
-                value: b"initial-owner-secret-0001".to_vec(),
-            }),
-            2_500,
-        ) else {
-            panic!("owner secret.put must succeed");
-        };
-        let existing_secret = postcard::from_bytes::<secret::PutDone>(&output)
-            .expect("put done")
+        let mut vault = Vault::open(open_args(vec![], vec![]));
+        let agent = vault.device(PersonKind::Agent, "keeper");
+        vault.name_agent(agent.person);
+        vault.grant(Holder::person(agent.person), &[secret::PUT, secret::ROTATE]);
+        vault.set_mode(
+            classes::REVERSIBLE_WORK,
+            Whom::Person(agent.person),
+            Mode::AlwaysAsk,
+        );
+        let out = done(vault.call(secret::PUT, &put(b"initial-owner-secret-0001"))).0;
+        let existing = postcard::from_bytes::<secret::PutDone>(&out)
+            .unwrap()
             .secret;
-        let report = gate.tick(at(2_600), TickBudget::default());
-        assert!(report.refused.is_empty(), "{:?}", report.refused);
-        assert!(gate.keystore.pending_deposits().is_empty());
+        vault.tick();
+        assert!(vault.gate.keystore.pending_deposits().is_empty());
 
-        let agent_req = |gate: &Gate, tag: &[u8], verb: Name, input: Vec<u8>, ms: u64| {
-            let call = CallId::of(&[tag]);
-            let message = gate.challenge_for(call, at(ms)).message();
-            let presented = core_people::Presented::Key {
-                key: agent_keys.public(&agent_key).expect("agent pubkey"),
-                signature: agent_keys
-                    .sign(
-                        &agent_key,
-                        core_people::proof::PURPOSE_CALLER_PROOF,
-                        &message,
-                    )
-                    .expect("agent signs"),
-            };
-            CallReq {
-                call,
-                verb,
-                input,
-                presented,
-                for_whom: None,
-                place,
-            }
+        let reject = |vault: &mut Vault, op: Operation, input: ActInput| {
+            let t = vault.next_time();
+            let call = CallId::of(&[b"hold-before", &vault.seq.to_le_bytes()]);
+            let req = agent.request(vault, call, op.verb(), input, vault_place(), t);
+            let refusal =
+                hold_before(&mut vault.gate, req, Origin::Host, t).expect_err("no door deposit");
+            assert_eq!(refusal.word, crate::call::words::VALUE_NEVER_HELD);
         };
-
-        let assert_no_raw_bytes = |gate: &Gate, needle: &[u8]| {
-            for (_, row) in gate.store.snapshot().raw_rows() {
-                assert!(
-                    !row.body.windows(needle.len()).any(|w| w == needle),
-                    "raw secret bytes leaked into row of kind {}",
-                    row.kind
-                );
-            }
-        };
-
-        let mut clock = 3_000u64;
-        for (label, put_secret, rotate_secret) in [
-            ("31", vec![b'P'; 31], vec![b'R'; 31]),
-            ("32", vec![b'P'; 32], vec![b'R'; 32]),
-            ("33-alias", aliased_put_val, aliased_rotate_val),
-            ("41", vec![b'P'; 41], vec![b'R'; 41]),
+        for (op, byte, alias_byte) in [
+            (Operation::Put, b'P', b'A'),
+            (Operation::Rotate(existing), b'R', b'B'),
         ] {
-            let put_req = agent_req(
-                &gate,
-                format!("hold-before-put-{label}").as_bytes(),
-                secret::PUT,
-                frame(&secret::PutArgs {
-                    bindings: vec![binding.clone()],
-                    placement: Placement::BearerHeader,
-                    paid: false,
-                    value: put_secret.clone(),
-                }),
-                clock,
-            );
-            let put_err = crate::call::hold_before(&mut gate, put_req, Origin::Host, at(clock))
-                .expect_err("hold_before on raw secret.put must refuse");
-            assert_eq!(
-                put_err.word,
-                crate::call::words::VALUE_NEVER_HELD,
-                "hold_before on {label} raw secret.put returned {} instead of VALUE_NEVER_HELD",
-                put_err.word
-            );
-            assert_ne!(put_err.word, crate::call::words::PAID_FIRING_WOULD_WAIT);
-            assert_no_raw_bytes(&gate, &put_secret);
-            clock += 100;
-
-            let rotate_req = agent_req(
-                &gate,
-                format!("hold-before-rotate-{label}").as_bytes(),
-                secret::ROTATE,
-                frame(&secret::RotateArgs {
-                    secret: existing_secret,
-                    value: rotate_secret.clone(),
-                }),
-                clock,
-            );
-            let rotate_err =
-                crate::call::hold_before(&mut gate, rotate_req, Origin::Host, at(clock))
-                    .expect_err("hold_before on raw secret.rotate must refuse");
-            assert_eq!(
-                rotate_err.word,
-                crate::call::words::VALUE_NEVER_HELD,
-                "hold_before on {label} raw secret.rotate returned {} instead of VALUE_NEVER_HELD",
-                rotate_err.word
-            );
-            assert_ne!(rotate_err.word, crate::call::words::PAID_FIRING_WOULD_WAIT);
-            assert_no_raw_bytes(&gate, &rotate_secret);
-            clock += 100;
+            for raw in [
+                vec![byte; 31],
+                vec![byte; 32],
+                alias(alias_byte),
+                vec![byte; 41],
+            ] {
+                reject(&mut vault, op, op.raw(&raw));
+                assert_no_raw_bytes(&vault.gate, &raw);
+                assert!(vault.gate.keystore.pending_deposits().is_empty());
+            }
         }
-        assert!(gate.keystore.pending_deposits().is_empty());
-
-        // 3. Genuine `deposit_at_the_door` -> held 32-byte `secret.put` and `secret.rotate` ->
-        //    approve -> resume still succeeds end-to-end with zero raw bytes in store.
-        let genuine_put_val = vec![b'G'; 32];
-        let put_req = agent_req(
-            &gate,
-            b"genuine-held-put-32",
-            secret::PUT,
-            frame(&secret::PutArgs {
-                bindings: vec![binding.clone()],
-                placement: Placement::BearerHeader,
-                paid: false,
-                value: genuine_put_val.clone(),
-            }),
-            clock,
-        );
-        let CallAnswer::Held {
-            held: put_held,
-            receipt: put_receipt,
-        } = gate.call(put_req, at(clock))
-        else {
-            panic!("genuine 32-byte secret.put under AlwaysAsk must be held");
-        };
-        assert_no_raw_bytes(&gate, &genuine_put_val);
-        assert_eq!(gate.keystore.pending_deposits().len(), 1);
-
-        // Even while a real live deposit exists in gate.keystore, `hold_before` with a forged
-        // PutDepositedArgs naming that live handle still refuses with VALUE_NEVER_HELD because
-        // `hold_before` never ran `deposit_at_the_door` (`deposited == None`).
-        let live_handle = gate.keystore.pending_deposits()[0].handle;
-        clock += 100;
-        let forged_hold_before = agent_req(
-            &gate,
-            b"hold-before-forged-live-handle",
-            secret::PUT,
-            frame(&secret::PutDepositedArgs {
-                bindings: vec![binding],
-                placement: Placement::BearerHeader,
-                paid: false,
-                pending: live_handle,
-            }),
-            clock,
-        );
-        let forged_err =
-            crate::call::hold_before(&mut gate, forged_hold_before, Origin::Host, at(clock))
-                .expect_err("hold_before with forged live PendingHandle must refuse");
-        assert_eq!(forged_err.word, crate::call::words::VALUE_NEVER_HELD);
-
-        clock += 100;
-        let (held_row, _) = read_held(&gate.store.snapshot(), &put_held).expect("held put row");
-        assert!(matches!(
-            owner_call(
-                &mut gate,
-                b"approve-held-put-32",
-                part_b::checkin::ANSWER,
-                frame(&part_b::checkin::AnswerArgs {
-                    ask: held_row.ask,
-                    reply: core_checkin::Reply::ApproveOnce,
-                    proof: core_checkin::ProofKind::HolderKey,
-                    effect: held_row.effect,
-                }),
-                clock,
-            ),
-            CallAnswer::Done { .. }
-        ));
-        clock += 100;
-        let report = gate.tick(at(clock), TickBudget::default());
-        assert!(report.refused.is_empty(), "{:?}", report.refused);
-        assert!(
-            report
-                .receipts
-                .iter()
-                .any(|r| r.call == put_receipt.call && r.end == ReceiptEnd::Applied),
-            "held 32-byte secret.put must resume and apply"
-        );
-        clock += 100;
-        let report = gate.tick(at(clock), TickBudget::default());
-        assert!(report.refused.is_empty(), "{:?}", report.refused);
-        assert!(gate.keystore.pending_deposits().is_empty());
-        assert_no_raw_bytes(&gate, &genuine_put_val);
-
-        let genuine_rotate_val = vec![b'H'; 32];
-        clock += 100;
-        let rot_req = agent_req(
-            &gate,
-            b"genuine-held-rotate-32",
-            secret::ROTATE,
-            frame(&secret::RotateArgs {
-                secret: existing_secret,
-                value: genuine_rotate_val.clone(),
-            }),
-            clock,
-        );
-        let CallAnswer::Held {
-            held: rot_held,
-            receipt: rot_receipt,
-        } = gate.call(rot_req, at(clock))
-        else {
-            panic!("genuine 32-byte secret.rotate under AlwaysAsk must be held");
-        };
-        assert_no_raw_bytes(&gate, &genuine_rotate_val);
-        assert_eq!(gate.keystore.pending_deposits().len(), 1);
-
-        clock += 100;
-        let (held_row, _) = read_held(&gate.store.snapshot(), &rot_held).expect("held rotate row");
-        assert!(matches!(
-            owner_call(
-                &mut gate,
-                b"approve-held-rotate-32",
-                part_b::checkin::ANSWER,
-                frame(&part_b::checkin::AnswerArgs {
-                    ask: held_row.ask,
-                    reply: core_checkin::Reply::ApproveOnce,
-                    proof: core_checkin::ProofKind::HolderKey,
-                    effect: held_row.effect,
-                }),
-                clock,
-            ),
-            CallAnswer::Done { .. }
-        ));
-        clock += 100;
-        let report = gate.tick(at(clock), TickBudget::default());
-        assert!(report.refused.is_empty(), "{:?}", report.refused);
-        assert!(
-            report
-                .receipts
-                .iter()
-                .any(|r| r.call == rot_receipt.call && r.end == ReceiptEnd::Applied),
-            "held 32-byte secret.rotate must resume and apply"
-        );
-        clock += 100;
-        let report = gate.tick(at(clock), TickBudget::default());
-        assert!(report.refused.is_empty(), "{:?}", report.refused);
-        assert!(gate.keystore.pending_deposits().is_empty());
-        assert_no_raw_bytes(&gate, &genuine_rotate_val);
+        for (op, byte) in [(Operation::Put, b'G'), (Operation::Rotate(existing), b'H')] {
+            let raw = [byte; 32];
+            let t = vault.next_time();
+            let req = agent.request(
+                &vault,
+                CallId::of(&[b"genuine", &[byte]]),
+                op.verb(),
+                op.raw(&raw),
+                vault_place(),
+                t,
+            );
+            let (held, receipt) = held_of(vault.gate.call(req, t));
+            assert_no_raw_bytes(&vault.gate, &raw);
+            let live = vault.gate.keystore.pending_deposits();
+            assert_eq!(live.len(), 1);
+            // A live handle alone carries no authority to claim this call passed through the door.
+            reject(&mut vault, op, op.deposited(live[0].handle));
+            let (row, _) = read_held(&vault.gate.store.snapshot(), &held).unwrap();
+            done(vault.call(
+                checkin::ANSWER,
+                &checkin::AnswerArgs {
+                    ask: row.ask,
+                    reply: Reply::ApproveOnce,
+                    proof: ProofKind::HolderKey,
+                    effect: row.effect,
+                },
+            ));
+            let t = vault.next_time();
+            let report = vault.gate.tick(t, TickBudget::default());
+            assert!(report.refused.is_empty(), "{:?}", report.refused);
+            assert!(
+                report
+                    .receipts
+                    .iter()
+                    .any(|r| r.call == receipt.call && r.end == ReceiptEnd::Applied)
+            );
+            vault.tick();
+            assert!(vault.gate.keystore.pending_deposits().is_empty());
+            assert_no_raw_bytes(&vault.gate, &raw);
+        }
     }
 }
 
 #[cfg(test)]
 mod basis_verification_tests {
     use super::*;
-    use crate::call::invitee::accept_on_own_proof;
-    use crate::call::{FirstProof, admit, judge_flight};
-    use crate::core_body::part_b::{
-        checkin as checkin_verbs, grant as grant_verbs, people as people_verbs,
-        secret as secret_verbs,
+    use crate::call::{
+        judge_flight,
+        nested::tests::admitted,
+        tests::{
+            done, held_of, refused,
+            rooted::{Vault, open_args},
+        },
     };
-    use crate::open::{OpenArgs, Start, StoreAt, vault_place};
-    use crate::types::{CallAnswer, CallId, CallReq, Origin, Ports, ReceiptEnd, Times};
+    use crate::open::vault_place;
+    use crate::types::{CallId, Ports, ReceiptEnd};
     use core_base::fingerprint::{Id, Purpose};
     use core_checkin::{
-        AskRow, AskState, Author, Mode, ModeRow, ProofKind as AnswerProof, Reply, SettledBy,
-        Settlement, Subject, TABLE_ASK, Whom, classes, mode_row_id,
+        AskState, Mode, ProofKind as AnswerProof, Reply, SettledBy, Settlement, TABLE_ASK, Whom,
+        classes,
     };
-    use core_decls::grant::{Give, GrantKind, Holder, Reach};
+    use core_decls::grant::Holder;
     use core_pack_api::ActInput;
-    use core_people::{PersonId, PersonKind, Presented};
+    use core_people::PersonKind;
     use core_rows::scope::Moment;
-    use core_rows::store::{Batch, Change, Draft, RowKey, Stamp};
-    use core_secret::broker::{Binding, Destination, Placement};
+    use core_rows::store::{Change, Draft, Stamp};
     use core_secret::custody::{LendBasis, LendTarget, RevealBasis};
-    use core_secret::{KeyHandle, Keystore};
+    use core_secret::words::{LEND_WITHOUT_BASIS, REVEAL_WITHOUT_BASIS};
     use proofs_harness::recording::Taken;
-    use serde::Serialize;
+    use proofs_host::openings::plain;
 
     const TEST_SECRET: &[u8] = b"sk-basis-test-0123456789abcdefgh";
-
-    fn at(ms: u64) -> Times {
-        Times {
-            recording: Moment(ms),
-            authority: Moment(ms),
-        }
-    }
-
-    fn frame<T: Serialize>(args: &T) -> Vec<u8> {
-        ActInput {
-            args: postcard::to_allocvec(args).expect("args encode"),
-            ..ActInput::default()
-        }
-        .encode()
-    }
-
-    fn owner_call<T: Serialize>(
-        gate: &mut Gate,
-        call_name: &str,
-        verb: Name,
-        args: &T,
-        t: Times,
-    ) -> CallAnswer {
-        let call = CallId::of(&[call_name.as_bytes()]);
-        let presented = gate
-            .present_signing_key(call, t)
-            .expect("owner signing key present");
-        gate.call(
-            CallReq {
-                call,
-                verb,
-                input: frame(args),
-                presented,
-                for_whom: None,
-                place: vault_place(),
-            },
-            t,
-        )
-    }
-
-    fn owner_done<T: Serialize>(
-        gate: &mut Gate,
-        call_name: &str,
-        verb: Name,
-        args: &T,
-        ms: &mut u64,
-    ) -> Vec<u8> {
-        *ms += 10;
-        match owner_call(gate, call_name, verb, args, at(*ms)) {
-            CallAnswer::Done { output, .. } => output,
-            CallAnswer::Held { held, .. } => {
-                let (row, _) = read_held(&gate.store.snapshot(), &held).expect("held row");
-                *ms += 10;
-                let a = checkin_verbs::AnswerArgs {
-                    ask: row.ask,
-                    reply: Reply::ApproveOnce,
-                    proof: AnswerProof::ConfirmByHand,
-                    effect: row.effect,
-                };
-                match owner_call(
-                    gate,
-                    &format!("{call_name}:confirm"),
-                    checkin_verbs::ANSWER,
-                    &a,
-                    at(*ms),
-                ) {
-                    CallAnswer::Done { .. } => {}
-                    other => panic!("confirm failed: {other:?}"),
-                }
-                *ms += 10;
-                let report = gate.tick(at(*ms), crate::tick::TickBudget::default());
-                assert!(report.refused.is_empty(), "{:?}", report.refused);
-                Vec::new()
-            }
-            other => panic!("owner call {call_name} failed: {other:?}"),
-        }
-    }
-
-    fn dev_req<T: Serialize>(
-        gate: &Gate,
-        keys: &Keystore,
-        handle: &KeyHandle,
-        call_name: &str,
-        verb: Name,
-        args: &T,
-        t: Times,
-    ) -> CallReq {
-        let call = CallId::of(&[call_name.as_bytes()]);
-        let message = gate.challenge_for(call, t).message();
-        let presented = Presented::Key {
-            key: keys.public(handle).expect("dev public key"),
-            signature: keys
-                .sign(handle, core_people::proof::PURPOSE_CALLER_PROOF, &message)
-                .expect("dev signs"),
-        };
-        CallReq {
-            call,
-            verb,
-            input: frame(args),
-            presented,
-            for_whom: None,
-            place: vault_place(),
-        }
-    }
-
-    fn dev_call<T: Serialize>(
-        gate: &mut Gate,
-        keys: &Keystore,
-        handle: &KeyHandle,
-        call_name: &str,
-        verb: Name,
-        args: &T,
-        t: Times,
-    ) -> CallAnswer {
-        let req = dev_req(gate, keys, handle, call_name, verb, args, t);
-        gate.call(req, t)
-    }
-
-    fn give_grant(
-        gate: &mut Gate,
-        label: &str,
-        person: PersonId,
-        powers: &[Name],
-        ms: &mut u64,
-    ) -> core_base::fingerprint::Id {
-        let before: Vec<Id> = gate.folded.grant.all().map(|(g, _)| g.id.0).collect();
-        let give = Give::new(
-            Holder::person(person),
-            None,
-            powers.iter().cloned().collect(),
-            Reach::Vault,
-            GrantKind::Ordinary,
-        );
-        owner_done(gate, label, grant_verbs::GIVE, &give, ms);
-        gate.folded
-            .grant
-            .all()
-            .map(|(g, _)| g.id.0)
-            .find(|id| !before.contains(id))
-            .expect("new grant id present")
-    }
-
-    fn set_outbound_mode(
-        gate: &mut Gate,
-        owner: PersonId,
-        person: PersonId,
-        mode: Mode,
-        label: &str,
-        ms: &mut u64,
-    ) {
-        let about = Subject::Class(classes::OUTBOUND_SEND);
-        let author = Author::PolicyHolder(owner);
-        let row = ModeRow {
-            id: mode_row_id(&about, &Reach::Vault, &Whom::Person(person), &author),
-            about,
-            at: Reach::Vault,
-            whom: Whom::Person(person),
-            mode,
-            author,
-        };
-        owner_done(
-            gate,
-            label,
-            checkin_verbs::WRITE_MODE_ROW,
-            &checkin_verbs::ModeChange::Put(row),
-            ms,
-        );
-    }
 
     fn test_id(tag: &str) -> Id {
         Id::of(Purpose::new("test.gate.hands.basis"), &[tag.as_bytes()])
@@ -2875,502 +2178,230 @@ mod basis_verification_tests {
 
     #[test]
     fn lend_and_reveal_reject_fabricated_grant_and_owner_yes_basis() {
-        let mut ms = 1_000u64;
         let sandbox = Taken::default();
         let recipient = Taken::default();
-        let ports = Ports {
+        let mut args = open_args(vec![], vec![]);
+        args.ports = Ports {
             sandbox: Some(Box::new(sandbox.clone())),
             reveal_recipient: Some(Box::new(recipient.clone())),
             ..Ports::default()
         };
-
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: Keystore::in_memory(),
-            compiled: Vec::new(),
-            bodies: Vec::new(),
-            ports,
-            start: Start::OwnersKey,
-            first_person: "Ann".into(),
-            times: at(ms),
-        })
-        .expect("vault opens");
-        let owner = gate.folded.people.first_person().expect("owner");
-
-        // Owner puts a secret.
-        let put_args = secret_verbs::PutArgs {
-            bindings: vec![Binding {
-                account: test_id("acct"),
-                destination: Destination {
-                    host: "api.example.com".into(),
-                    subdomains: false,
-                },
-                purpose: secret_verbs::USE,
-            }],
-            placement: Placement::BearerHeader,
-            paid: false,
-            value: TEST_SECRET.to_vec(),
-        };
-        let put_out = owner_done(
-            &mut gate,
-            "put-secret",
-            secret_verbs::PUT,
-            &put_args,
-            &mut ms,
-        );
-        let secret_id = postcard::from_bytes::<secret_verbs::PutDone>(&put_out)
-            .expect("PutDone")
+        let mut vault = Vault::open(args);
+        let owner = vault.owner;
+        let place = vault_place();
+        let out = done(vault.call(secret::PUT, &tests::put(TEST_SECRET))).0;
+        let secret = postcard::from_bytes::<secret::PutDone>(&out)
+            .unwrap()
             .secret;
-
-        // Invite and accept non-Owner Bob.
-        let inv_out = owner_done(
-            &mut gate,
-            "invite-bob",
-            people_verbs::INVITE,
-            &people_verbs::InviteArgs {
-                kind: PersonKind::Human,
-                label: "Bob".into(),
-                lasts: 86_400_000,
-                by_link: true,
-                asks_account: false,
-            },
-            &mut ms,
-        );
-        let handed: crate::call::HandedValue = postcard::from_bytes(&inv_out).expect("handed");
-        let invited: people_verbs::Invited = postcard::from_bytes(&handed.answer).expect("invited");
-        let bob = invited.person;
-        let mut bob_keys = Keystore::in_memory();
-        let bob_key = bob_keys.generate();
-        ms += 10;
-        let accepted = accept_on_own_proof(
-            &mut gate,
-            &bob_keys,
-            &bob_key,
-            invited.invitation,
-            handed.value.as_slice().try_into().expect("32 bytes"),
-            "accept-bob",
-            vault_place(),
-            at(ms),
-        )
-        .expect("accept succeeds");
-        assert!(matches!(accepted, CallAnswer::Done { .. }), "{accepted:?}");
-
-        // Give Bob two grants: one covering secret.lend/secret.reveal, and one unrelated grant.
-        let grant_lend_reveal = give_grant(
-            &mut gate,
-            "give-bob-lend-reveal",
-            bob,
-            &[secret_verbs::LEND, secret_verbs::REVEAL],
-            &mut ms,
-        );
-        let grant_unrelated = give_grant(
-            &mut gate,
-            "give-bob-unrelated",
-            bob,
-            &[secret_verbs::LIST],
-            &mut ms,
-        );
-
-        let mk_lend = |basis: LendBasis| secret_verbs::LendArgs {
-            secret: secret_id,
+        let bob = vault.device(PersonKind::Human, "Bob");
+        let holder = Holder::person(bob.person);
+        let permitted = vault.grant(holder, &[secret::LEND, secret::REVEAL]).0;
+        let unrelated = vault.grant(holder, &[secret::LIST]).0;
+        let lend = |basis| secret::LendArgs {
+            secret,
             holder: test_id("sandbox-holder"),
             target: LendTarget::Sandbox(test_id("sandbox")),
             until: Moment(999_000),
             basis: Some(basis),
         };
-        let mk_reveal = |basis: RevealBasis| secret_verbs::RevealArgs {
-            secret: secret_id,
+        let reveal = |basis| secret::RevealArgs {
+            secret,
             why: "audit test".into(),
             basis: Some(basis),
         };
+        let by_bob = |vault: &mut Vault, verb, input: ActInput| {
+            let t = vault.next_time();
+            let call = CallId::of(&[b"bob", &vault.seq.to_le_bytes()]);
+            let req = bob.request(vault, call, verb, input, place, t);
+            vault.gate.call(req, t)
+        };
 
-        // --- A. Resumed Check-in OwnerYes verification (end-to-end wrong-id + unit edge cases) ---
-        set_outbound_mode(
-            &mut gate,
-            owner,
-            bob,
+        vault.set_mode(
+            classes::OUTBOUND_SEND,
+            Whom::Person(bob.person),
             Mode::AlwaysAsk,
-            "bob-outbound-always-ask",
-            &mut ms,
         );
-        ms += 10;
-        let held_wrong_yes = match dev_call(
-            &mut gate,
-            &bob_keys,
-            &bob_key,
-            "bob-held-wrong-owner-yes",
-            secret_verbs::LEND,
-            &mk_lend(LendBasis::OwnerYes(test_id("fabricated-yes"))),
-            at(ms),
-        ) {
-            CallAnswer::Held { held, .. } => held,
-            other => panic!("expected Held under AlwaysAsk, got {other:?}"),
+        let fake = lend(LendBasis::OwnerYes(test_id("fabricated-yes")));
+        let (held, _) = held_of(by_bob(&mut vault, secret::LEND, plain(&fake)));
+        let (row, version) = read_held(&vault.gate.store.snapshot(), &held).unwrap();
+        let ask = row.ask;
+        let read = vault.read_state();
+        let req = bob.request(
+            &vault,
+            CallId::of(&[b"bob-probe-basis"]),
+            secret::LEND,
+            plain(&lend(LendBasis::OwnerYes(ask.0))),
+            place,
+            read.times,
+        );
+        let mut flight = admitted(&vault.gate, req, read.times);
+        flight.resumed = Some((row.clone(), version));
+        let judged = judge_flight(&vault.gate, &read, &flight, false).expect("judged");
+        let check = |read: &ReadState, id, allowed: bool| {
+            let can_lend = verify_lend_basis(read, &judged, &flight, Some(LendBasis::OwnerYes(id)));
+            let can_reveal =
+                verify_reveal_basis(read, &judged, &flight, Some(RevealBasis::OwnerYes(id)));
+            if allowed {
+                can_lend.expect("owner approved this lend");
+                can_reveal.expect("owner approved this reveal");
+            } else {
+                assert_eq!(can_lend.unwrap_err().word, LEND_WITHOUT_BASIS);
+                assert_eq!(can_reveal.unwrap_err().word, REVEAL_WITHOUT_BASIS);
+            }
         };
-        let (held_row, held_ver) =
-            read_held(&gate.store.snapshot(), &held_wrong_yes).expect("held row exists");
-        let ask_id = held_row.ask;
+        check(&read, ask.0, false);
+        done(vault.call(
+            checkin::ANSWER,
+            &checkin::AnswerArgs {
+                ask,
+                reply: Reply::ApproveOnce,
+                proof: AnswerProof::ConfirmByHand,
+                effect: row.effect,
+            },
+        ));
+        let answered = vault.read_state();
+        check(&answered, ask.0, true);
+        check(&answered, test_id("other-ask-id"), false);
+        let t = vault.next_time();
+        let report = vault.gate.tick(t, crate::tick::TickBudget::default());
+        assert!(report.receipts.iter().any(|r| r.verb == secret::LEND
+            && r.end == ReceiptEnd::Refused
+            && r.word == Some(LEND_WITHOUT_BASIS)));
+        assert!(sandbox.bytes().is_empty());
 
-        // Build a real Flight/Judged for Bob to verify every resumed AskRow condition directly.
-        ms += 10;
-        let probe_req = dev_req(
-            &gate,
-            &bob_keys,
-            &bob_key,
-            "bob-probe-basis",
-            secret_verbs::LEND,
-            &mk_lend(LendBasis::OwnerYes(ask_id.0)),
-            at(ms),
-        );
-        let mut probe_flight = admit(
-            &gate,
-            probe_req,
-            Origin::Host,
-            FirstProof::default(),
-            at(ms),
-        )
-        .unwrap_or_else(|a| panic!("admit failed: {a:?}"));
-        probe_flight.resumed = Some((held_row.clone(), held_ver));
-        let read_open = gate.read_state(at(ms));
-        let probe_judged = judge_flight(&gate, &read_open, &probe_flight, false).expect("judged");
-
-        // Open (unsettled) AskRow must be rejected for OwnerYes(ask_id).
-        assert_eq!(
-            verify_lend_basis(
-                &read_open,
-                &probe_judged,
-                &probe_flight,
-                Some(LendBasis::OwnerYes(ask_id.0)),
-            )
-            .unwrap_err()
-            .word,
-            core_secret::words::LEND_WITHOUT_BASIS
-        );
-        assert_eq!(
-            verify_reveal_basis(
-                &read_open,
-                &probe_judged,
-                &probe_flight,
-                Some(RevealBasis::OwnerYes(ask_id.0)),
-            )
-            .unwrap_err()
-            .word,
-            core_secret::words::REVEAL_WITHOUT_BASIS
-        );
-
-        // Now Owner genuinely approves the held ask; check that:
-        // 1) matching yes_id == held.ask.0 passes verify_lend_basis / verify_reveal_basis,
-        // 2) mismatched yes_id != held.ask.0 still fails, and
-        // 3) resuming the held act (which named fabricated-yes) via tick refuses with LEND_WITHOUT_BASIS.
-        ms += 10;
-        let ans_args = checkin_verbs::AnswerArgs {
-            ask: ask_id,
-            reply: Reply::ApproveOnce,
-            proof: AnswerProof::ConfirmByHand,
-            effect: held_row.effect,
-        };
-        owner_done(
-            &mut gate,
-            "owner-approve-bob-lend",
-            checkin_verbs::ANSWER,
-            &ans_args,
-            &mut ms,
-        );
-        let read_answered = gate.read_state(at(ms));
-        assert!(
-            verify_lend_basis(
-                &read_answered,
-                &probe_judged,
-                &probe_flight,
-                Some(LendBasis::OwnerYes(ask_id.0)),
-            )
-            .is_ok(),
-            "settled Owner Check-in for this resumed act must verify LendBasis::OwnerYes"
-        );
-        assert!(
-            verify_reveal_basis(
-                &read_answered,
-                &probe_judged,
-                &probe_flight,
-                Some(RevealBasis::OwnerYes(ask_id.0)),
-            )
-            .is_ok(),
-            "settled Owner Check-in for this resumed act must verify RevealBasis::OwnerYes"
-        );
-        assert_eq!(
-            verify_lend_basis(
-                &read_answered,
-                &probe_judged,
-                &probe_flight,
-                Some(LendBasis::OwnerYes(test_id("other-ask-id"))),
-            )
-            .unwrap_err()
-            .word,
-            core_secret::words::LEND_WITHOUT_BASIS
-        );
-
-        // End-to-end resume of the held act carrying fabricated OwnerYes must refuse and hand over 0 bytes.
-        ms += 10;
-        let tick_report = gate.tick(at(ms), crate::tick::TickBudget::default());
-        assert!(
-            tick_report.receipts.iter().any(|r| {
-                r.verb == secret_verbs::LEND
-                    && r.end == ReceiptEnd::Refused
-                    && r.word == Some(core_secret::words::LEND_WITHOUT_BASIS)
-            }),
-            "resumed lend with fabricated OwnerYes must be refused: {:?}",
-            tick_report.receipts
-        );
-        assert!(
-            sandbox.bytes().is_empty(),
-            "no secret bytes handed to sandbox on fabricated OwnerYes"
-        );
-
-        // Also verify AskRow settlement rejections (Window, Silence, Deny, non-Owner, empty `by`).
-        let base_ask: AskRow = gate
-            .store
-            .snapshot()
-            .get(&RowKey::by_id(TABLE_ASK, ask_id.0))
-            .and_then(|r| r.read())
-            .expect("ask row present");
-        let bad_settlements = [
+        let (mut stored, _) = core_checkin::read_ask(&vault.gate.store.snapshot(), ask).unwrap();
+        let hand = Some(AnswerProof::ConfirmByHand);
+        for (case, by, proof, how, reply) in [
             (
-                AskState::Answered,
-                Settlement {
-                    reply: Reply::ApproveOnce,
-                    by: vec![bob],
-                    proof: Some(AnswerProof::ConfirmByHand),
-                    how: SettledBy::Answer,
-                    effect: held_row.effect,
-                    at: Moment(ms),
-                },
+                "non-owner",
+                vec![bob.person],
+                hand,
+                SettledBy::Answer,
+                Reply::ApproveOnce,
             ),
             (
-                AskState::Answered,
-                Settlement {
-                    reply: Reply::ApproveOnce,
-                    by: Vec::new(),
-                    proof: None,
-                    how: SettledBy::Answer,
-                    effect: held_row.effect,
-                    at: Moment(ms),
-                },
+                "no holder",
+                vec![],
+                None,
+                SettledBy::Answer,
+                Reply::ApproveOnce,
             ),
             (
-                AskState::Answered,
-                Settlement {
-                    reply: Reply::ApproveOnce,
-                    by: vec![owner],
-                    proof: None,
-                    how: SettledBy::Window,
-                    effect: held_row.effect,
-                    at: Moment(ms),
-                },
+                "window",
+                vec![owner],
+                None,
+                SettledBy::Window,
+                Reply::ApproveOnce,
             ),
             (
-                AskState::Answered,
-                Settlement {
-                    reply: Reply::ApproveOnce,
-                    by: vec![owner],
-                    proof: None,
-                    how: SettledBy::Silence,
-                    effect: held_row.effect,
-                    at: Moment(ms),
-                },
+                "silence",
+                vec![owner],
+                None,
+                SettledBy::Silence,
+                Reply::ApproveOnce,
             ),
-            (
-                AskState::Answered,
-                Settlement {
-                    reply: Reply::Deny,
-                    by: vec![owner],
-                    proof: Some(AnswerProof::ConfirmByHand),
-                    how: SettledBy::Answer,
-                    effect: held_row.effect,
-                    at: Moment(ms),
-                },
-            ),
-        ];
-        for (idx, (state, settlement)) in bad_settlements.into_iter().enumerate() {
-            let mut tampered = base_ask.clone();
-            tampered.state = state;
-            tampered.settlement = Some(settlement);
-            let ask_key = RowKey::by_id(TABLE_ASK, ask_id.0);
-            let draft = Draft::of(ask_key, core_checkin::KIND_ASK, vault_place(), &tampered);
-            ms += 1;
+            ("denied", vec![owner], hand, SettledBy::Answer, Reply::Deny),
+        ] {
+            stored.state = AskState::Answered;
+            stored.settlement = Some(Settlement {
+                reply,
+                by,
+                proof,
+                how,
+                effect: row.effect,
+                at: t.recording,
+            });
+            let draft = Draft::of(
+                RowKey::by_id(TABLE_ASK, ask.0),
+                core_checkin::KIND_ASK,
+                place,
+                &stored,
+            );
             let stamp = Stamp {
                 who: owner.0,
-                when: Moment(ms),
-                basis: test_id(&format!("tamper-ask-{idx}")),
-                machine: gate.machine,
+                when: vault.next_time().recording,
+                basis: test_id(case),
+                machine: vault.gate.machine,
             };
-            let committed = gate
+            let committed = vault
+                .gate
                 .writer
                 .handle
                 .apply(Change::from_batch(Batch::new().put(draft), &stamp))
-                .expect("tampered ask applied");
-            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
-            let read_bad = gate.read_state(at(ms));
-            assert_eq!(
-                verify_lend_basis(
-                    &read_bad,
-                    &probe_judged,
-                    &probe_flight,
-                    Some(LendBasis::OwnerYes(ask_id.0)),
-                )
-                .unwrap_err()
-                .word,
-                core_secret::words::LEND_WITHOUT_BASIS,
-                "bad settlement case {idx} must be rejected for lend"
-            );
-            assert_eq!(
-                verify_reveal_basis(
-                    &read_bad,
-                    &probe_judged,
-                    &probe_flight,
-                    Some(RevealBasis::OwnerYes(ask_id.0)),
-                )
-                .unwrap_err()
-                .word,
-                core_secret::words::REVEAL_WITHOUT_BASIS,
-                "bad settlement case {idx} must be rejected for reveal"
-            );
+                .unwrap();
+            std::sync::Arc::make_mut(&mut vault.gate.folded).store_seq = committed.seq;
+            check(&vault.read_state(), ask.0, false);
         }
 
-        // --- B. Direct non-Owner calls under NeverAsk: fabricated vs legitimate basis ---
-        set_outbound_mode(
-            &mut gate,
-            owner,
-            bob,
+        vault.set_mode(
+            classes::OUTBOUND_SEND,
+            Whom::Person(bob.person),
             Mode::NeverAsk,
-            "bob-outbound-never-ask",
-            &mut ms,
         );
-
-        for (tag, basis) in [
+        let bogus = test_id("bogus-grant");
+        let yes = test_id("bogus-yes");
+        for (lend_basis, reveal_basis) in [
             (
-                "lend-bogus-grant",
-                LendBasis::FurtherGrant(test_id("bogus-grant")),
+                LendBasis::FurtherGrant(bogus),
+                RevealBasis::CoveringGrant(bogus),
             ),
             (
-                "lend-unrelated-grant",
-                LendBasis::FurtherGrant(grant_unrelated),
+                LendBasis::FurtherGrant(unrelated),
+                RevealBasis::CoveringGrant(unrelated),
             ),
-            (
-                "lend-bogus-owner-yes",
-                LendBasis::OwnerYes(test_id("bogus-yes")),
-            ),
+            (LendBasis::OwnerYes(yes), RevealBasis::OwnerYes(yes)),
         ] {
-            ms += 10;
-            match dev_call(
-                &mut gate,
-                &bob_keys,
-                &bob_key,
-                tag,
-                secret_verbs::LEND,
-                &mk_lend(basis),
-                at(ms),
-            ) {
-                CallAnswer::Refused { refusal, .. } => {
-                    assert_eq!(
-                        refusal.word,
-                        core_secret::words::LEND_WITHOUT_BASIS,
-                        "{tag}: {refusal:?}"
-                    );
-                }
-                other => panic!("{tag} must be refused, got {other:?}"),
-            }
+            let denied = by_bob(&mut vault, secret::LEND, plain(&lend(lend_basis)));
+            assert_eq!(refused(denied).0.word, LEND_WITHOUT_BASIS);
+            let denied = by_bob(&mut vault, secret::REVEAL, plain(&reveal(reveal_basis)));
+            assert_eq!(refused(denied).0.word, REVEAL_WITHOUT_BASIS);
+            assert!(sandbox.bytes().is_empty() && recipient.bytes().is_empty());
         }
-        assert!(
-            sandbox.bytes().is_empty(),
-            "fabricated lend bases must never hand over bytes"
-        );
 
-        for (tag, basis) in [
-            (
-                "reveal-bogus-grant",
-                RevealBasis::CoveringGrant(test_id("bogus-grant")),
-            ),
-            (
-                "reveal-unrelated-grant",
-                RevealBasis::CoveringGrant(grant_unrelated),
-            ),
-            (
-                "reveal-bogus-owner-yes",
-                RevealBasis::OwnerYes(test_id("bogus-yes")),
-            ),
-        ] {
-            ms += 10;
-            match dev_call(
-                &mut gate,
-                &bob_keys,
-                &bob_key,
-                tag,
-                secret_verbs::REVEAL,
-                &mk_reveal(basis),
-                at(ms),
-            ) {
-                CallAnswer::Refused { refusal, .. } => {
-                    assert_eq!(
-                        refusal.word,
-                        core_secret::words::REVEAL_WITHOUT_BASIS,
-                        "{tag}: {refusal:?}"
-                    );
-                }
-                other => panic!("{tag} must be refused, got {other:?}"),
-            }
-        }
-        assert!(
-            recipient.bytes().is_empty(),
-            "fabricated reveal bases must never hand over bytes"
-        );
-
-        // Legitimate non-Owner lend & reveal using the real Grant in `judged.under()`.
-        ms += 10;
-        match dev_call(
-            &mut gate,
-            &bob_keys,
-            &bob_key,
-            "bob-legit-lend",
-            secret_verbs::LEND,
-            &mk_lend(LendBasis::FurtherGrant(grant_lend_reveal)),
-            at(ms),
-        ) {
-            CallAnswer::Done { .. } => {}
-            other => panic!("legitimate FurtherGrant lend must succeed: {other:?}"),
-        }
+        done(by_bob(
+            &mut vault,
+            secret::LEND,
+            plain(&lend(LendBasis::FurtherGrant(permitted))),
+        ));
+        done(by_bob(
+            &mut vault,
+            secret::REVEAL,
+            plain(&reveal(RevealBasis::CoveringGrant(permitted))),
+        ));
         assert_eq!(sandbox.bytes(), [TEST_SECRET.to_vec()]);
-
-        ms += 10;
-        match dev_call(
-            &mut gate,
-            &bob_keys,
-            &bob_key,
-            "bob-legit-reveal",
-            secret_verbs::REVEAL,
-            &mk_reveal(RevealBasis::CoveringGrant(grant_lend_reveal)),
-            at(ms),
-        ) {
-            CallAnswer::Done { .. } => {}
-            other => panic!("legitimate CoveringGrant reveal must succeed: {other:?}"),
-        }
         assert_eq!(recipient.bytes(), [TEST_SECRET.to_vec()]);
 
-        // Legitimate direct proved Owner lend & reveal with OwnerYes still succeed.
-        owner_done(
-            &mut gate,
-            "owner-legit-lend",
-            secret_verbs::LEND,
-            &mk_lend(LendBasis::OwnerYes(test_id("owner-direct-lend-yes"))),
-            &mut ms,
-        );
-        assert_eq!(sandbox.bytes().len(), 2);
-
-        owner_done(
-            &mut gate,
-            "owner-legit-reveal",
-            secret_verbs::REVEAL,
-            &mk_reveal(RevealBasis::OwnerYes(test_id("owner-direct-reveal-yes"))),
-            &mut ms,
-        );
-        assert_eq!(recipient.bytes().len(), 2);
+        for (verb, input) in [
+            (
+                secret::LEND,
+                plain(&lend(LendBasis::OwnerYes(test_id("owner-direct-lend-yes")))),
+            ),
+            (
+                secret::REVEAL,
+                plain(&reveal(RevealBasis::OwnerYes(test_id(
+                    "owner-direct-reveal-yes",
+                )))),
+            ),
+        ] {
+            let answer = vault.call_at(verb, input, place);
+            if let crate::types::CallAnswer::Held { held, .. } = answer {
+                let (row, _) = read_held(&vault.gate.store.snapshot(), &held).unwrap();
+                done(vault.call(
+                    checkin::ANSWER,
+                    &checkin::AnswerArgs {
+                        ask: row.ask,
+                        reply: Reply::ApproveOnce,
+                        proof: AnswerProof::ConfirmByHand,
+                        effect: row.effect,
+                    },
+                ));
+                vault.tick();
+            } else {
+                done(answer);
+            }
+        }
+        let expected = [TEST_SECRET.to_vec(), TEST_SECRET.to_vec()];
+        assert_eq!(sandbox.bytes(), expected);
+        assert_eq!(recipient.bytes(), expected);
     }
 }

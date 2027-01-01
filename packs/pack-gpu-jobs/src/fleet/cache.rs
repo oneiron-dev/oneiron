@@ -762,8 +762,7 @@ fn stand(c: &Call, batch: Batch, machine: Id, request: Option<Request>) -> Resul
     };
     // A report that comes in between makes this batch stale: the picks were made from the one before.
     let from = RowKey::by_id(SAMPLE, machine);
-    let seen = c.view.get(&from).map(|row| row.version());
-    let batch = batch.expect(from, seen.map_or(Expected::Absent, Expected::Version));
+    let batch = c.expect_as_read(batch, from);
     Ok(c.put_as_read(batch, c.draft(key, &request)?))
 }
 

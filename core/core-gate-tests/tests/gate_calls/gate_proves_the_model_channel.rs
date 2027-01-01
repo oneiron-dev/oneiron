@@ -1,8 +1,7 @@
 //! The host says what each path to a model is, and the Gate believes it only for exactly the path that was wired, a
 //! live session of this vault, and a peer that is still a machine of the Owner's.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome};
 use core_gate::host::model_channel::ChannelKind::{External, InProcess, Paired, Supervised};
@@ -10,7 +9,6 @@ use core_gate::host::model_channel::*;
 use core_machine::MachineId;
 use core_pack_api::{ContentHash, PortCall, Version};
 use core_people::PersonId;
-use laboratory::*;
 use std::sync::{Arc, Mutex};
 
 struct Far;

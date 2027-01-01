@@ -1,0 +1,14 @@
+source = "trigger.rs"
+root = "trigger::retry_after"
+item = "pub fn retry_after(failures: u32, first: u64, cap: u64) -> u64 {"
+lemmas = ["Lemmas", "Calls"]
+
+[[fault]]
+name = "first retry doubles too soon"
+before = "failures.saturating_sub(1)"
+after = "failures.saturating_sub(0)"
+
+[[fault]]
+name = "overflow resets the delay"
+before = "unwrap_or(u64::MAX)"
+after = "unwrap_or(0)"

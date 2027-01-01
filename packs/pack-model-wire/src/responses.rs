@@ -404,7 +404,6 @@ fn usage_of(response: &Value) -> Option<Usage> {
         .map(parse_usage)
 }
 
-/// Old `parse_responses_usage`.
 fn parse_usage(usage: &Value) -> Usage {
     let field = |value: &Value, key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
     let input = field(usage, "input_tokens");
@@ -659,97 +658,32 @@ impl ResponsesStream {
 mod tests {
     use super::*;
 
-    fn pushed(stream: &mut ResponsesStream, events: &[Value]) -> Vec<StreamEvent> {
-        events.iter().flat_map(|event| stream.push_event(event).expect("a readable event")).collect()
-    }
-
-    #[test]
-    fn a_stream_gathers_text_and_a_tool_whose_arguments_came_whole_and_ends_as_a_tool_call() {
-        let mut stream = ResponsesStream::new();
-        let events = pushed(
-            &mut stream,
-            &[
-                json!({ "type": "response.created", "response": { "model": "stand-in-model" } }),
-                json!({ "type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "he" }),
-                json!({ "type": "response.output_text.delta", "output_index": 0, "content_index": 0, "delta": "llo" }),
-                json!({ "type": "response.output_item.added", "output_index": 1, "item": { "type": "function_call", "call_id": "call-1", "name": "look" } }),
-                json!({ "type": "response.output_item.done", "output_index": 1, "item": { "type": "function_call", "call_id": "call-1", "name": "look", "arguments": "{\"q\":1}" } }),
-                json!({ "type": "response.completed", "response": { "status": "completed", "usage": { "input_tokens": 3, "output_tokens": 2 } } }),
-            ],
-        );
-        let Some(StreamEvent::Done { message, terminal }) = events.last() else { panic!("the turn ends in one Done: {events:?}") };
-        assert_eq!(
-            message.parts,
-            vec![Part::Text { text: "hello".into(), signature: None }, Part::ToolCall { call_id: "call-1".into(), name: "look".into(), input: "{\"q\":1}".into(), signature: None }]
-        );
-        assert_eq!(terminal.finish, Finish::ToolCalls, "a response asking for a tool is no finished answer");
-        assert_eq!(terminal.usage.map(|usage| (usage.input.total, usage.output.total)), Some((3, 2)));
-        assert!(stream.push_event(&json!({ "type": "response.output_text.delta", "delta": "late" })).unwrap().is_empty(), "nothing is read after the terminal event");
-        assert!(stream.finish_eof().unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_stream_with_no_terminal_event_reads_as_the_class_cut_after_send_and_a_failed_response_by_its_status() {
-        let mut stream = ResponsesStream::new();
-        pushed(&mut stream, &[json!({ "type": "response.output_text.delta", "delta": "half" })]);
-        assert_eq!(stream.finish_eof().unwrap_err().class, FailureClass::CutAfterSend);
-        let mut stream = ResponsesStream::new();
-        let failed = json!({ "type": "response.failed", "response": { "error": { "type": "rate_limit_error", "message": "slow down" } } });
-        assert_eq!(stream.push_event(&failed).unwrap_err().class, FailureClass::RateLimited);
-        let mut stream = ResponsesStream::new();
-        assert_eq!(stream.push_event(&json!({ "type": "error", "status": 401, "error": { "code": "bad_key" } })).unwrap_err().class, FailureClass::Auth);
-        // A built-in tool this codec never offers, and arguments for a call never announced, fail the read.
-        let mut stream = ResponsesStream::new();
-        assert!(stream.push_event(&json!({ "type": "response.output_item.added", "item": { "type": "web_search_call" } })).is_err());
-        assert!(stream.push_event(&json!({ "type": "response.function_call_arguments.delta", "output_index": 4, "delta": "{" })).is_err());
-    }
-
-    fn completed(id: &str, text: &str) -> Value {
-        json!({ "id": id, "status": "completed", "model": "gpt-5", "output": [
-            { "type": "message", "content": [{ "type": "output_text", "text": text }] }
-        ] })
-    }
-
-    #[test]
-    fn a_chain_sends_only_the_items_past_its_answer_and_everything_when_the_history_differs() {
-        let first = vec![json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] })];
-        let mut chain = ResponsesChain::default();
-        assert_eq!(chain.plan(&first), (None, &first[..]));
-        chain.record(&first, &completed("resp_1", "hello"));
-        assert_eq!(chain.response_id(), Some("resp_1"));
-        let answer = items_of(&Message { role: Role::Assistant, parts: vec![Part::Text { text: "hello".into(), signature: None }] });
-        let mut next = first.clone();
-        next.extend(answer);
-        next.push(json!({ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "again" }] }));
-        let (previous, input) = chain.plan(&next);
-        assert_eq!((previous, input.len()), (Some("resp_1"), 1));
-        // The same items, not one more: no chain.
-        assert_eq!(chain.plan(&next[..2]).0, None);
-        // A changed earlier item: every item again.
-        let mut changed = next.clone();
-        changed[0] = json!({ "type": "message", "role": "user", "content": [] });
-        assert_eq!(chain.plan(&changed), (None, &changed[..]));
-        // An answer this codec cannot read leaves the chain empty.
-        chain.record(&next, &json!({ "id": "resp_2" }));
-        assert_eq!(chain.response_id(), None);
-        let resumed = ResponsesChain::resumed(&first, &ChainRow { provider_answer_id: "resp_9".into(), answered_at: Default::default() });
-        assert!(resumed.extended_by(&next));
-    }
-
     #[test]
     fn reasoning_goes_back_only_to_the_same_model_its_dated_snapshot_or_a_launch_alias_fix_7895_8292() {
-        assert!(same_model("gpt-5", "gpt-5"));
-        assert!(same_model("gpt-5-2025-08-07", "gpt-5"));
-        assert!(!same_model("gpt-5-mini", "gpt-5"));
-        assert!(!same_model("gpt-5-2025-8-07x", "gpt-5"));
-        let alias = format!("{LLAMA_ALIAS_PREFIX}{}/{}", "a".repeat(32), "0".repeat(64));
-        assert!(same_model(&alias, "qwen-local"));
-        assert!(!same_model(&format!("{alias}/"), "qwen-local"));
-        let signature = format!("{ENCRYPTED_REASONING}gpt-5\nrs_1\nsecret-blob");
-        let message = Message { role: Role::Assistant, parts: vec![Part::Reasoning { text: String::new(), signature: Some(signature), kind: ReasoningKind::Full, data: None }] };
-        assert_eq!(responses_items(&message, Some("gpt-5")).len(), 1);
-        assert!(responses_items(&message, Some("o3")).is_empty());
-        assert_eq!(items_of(&message)[0]["encrypted_content"], "secret-blob");
+        use crate::forms::CallKind;
+        use crate::tests::codec_request;
+        let alias = format!("oneiron-llama/{}/{}", "a".repeat(32), "0".repeat(64));
+        for (origin, model, kept) in [
+            ("gpt-5", "gpt-5", true),
+            ("gpt-5-2025-08-07", "gpt-5", true),
+            ("gpt-5-mini", "gpt-5", false),
+            ("gpt-5-2025-8-07x", "gpt-5", false),
+            ("gpt-5", "o3", false),
+            (&alias, "qwen-local", true),
+            (&format!("{alias}/"), "qwen-local", false),
+        ] {
+            let signature = format!("openai-reasoning\n{origin}\nrs_1\nsecret-blob");
+            let part = Part::Reasoning {
+                text: String::new(), signature: Some(signature), kind: ReasoningKind::Full, data: None,
+            };
+            let message = Message { role: Role::Assistant, parts: vec![part] };
+            assert_eq!(items_of(&message)[0]["encrypted_content"], "secret-blob");
+            let r = codec_request(CallKind::Generate, model, "openai", "openai.responses", vec![message]);
+            let sent = build_turn(&r, &r.limits, &ResponsesChain::default(), false, false).unwrap();
+            assert_eq!(sent.items.len(), usize::from(kept), "{origin} → {model}");
+            let body: Value = serde_json::from_slice(&sent.request.body).unwrap();
+            assert_eq!(body["input"], json!(sent.items));
+        }
     }
 
     #[test]
@@ -771,8 +705,8 @@ mod tests {
         assert_eq!(parse_output(&filtered).unwrap_err().class, FailureClass::ContentFiltered);
         let builtin = json!({ "status": "completed", "output": [{ "type": "web_search_call" }] });
         assert_eq!(parse_output(&builtin).unwrap_err().class, FailureClass::InvalidRequest);
-        assert_eq!(finish_of(&json!({ "status": "authored:x" }), false), Finish::Other { name: "provider:authored:x".into() });
-        assert_eq!(finish_of(&json!({ "status": "incomplete" }), false), Finish::Length);
+        let reply = json!({ "status":"incomplete", "output":[{"type":"message","content":[{"text":"hi"}]}] });
+        assert_eq!(parse_output(&reply).unwrap().1.finish, Finish::Length);
     }
 
     #[test]

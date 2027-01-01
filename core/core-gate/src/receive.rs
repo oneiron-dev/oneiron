@@ -1,42 +1,11 @@
-//! G7-receive: `Gate::receive` (step 2, 4.4 `receive` and its table of what an arriving unit
-//! makes this machine do; 4.5 "A machine that joins later"; seam 8, seam 11; step 3, 1.13; the
-//! second design, C.4 and D.7): Replica (form and signature of what arrives; what this machine may
-//! carry) -> for a signed act, the fold step -> the Store, with markers. It does not pass `call`:
-//! "the rules for content are not run again on it". And the other direction: what this machine
-//! sends a peer ([`Gate::units_for`]).
+//! Replica judges units against what their sender may carry. Signed acts are
+//! folded as a chain. Other rows are judged in order against an overlay, with
+//! a commit before overlapping writes and after catalogue changes.
 //!
-//! SEAM (keep the names and signatures): [`ReceiveReport`], [`Gate::receive`],
-//! [`Gate::units_for`].
-//!
-//! For hosts and tests (`pub`): [`exchange`] (one round both ways through a `MemoryPort`),
-//! [`exchange_until_quiet`] and its answer [`Exchanged`]; [`Gate::say_follows`] (this machine's
-//! own word of what it follows, Replica's `replica.follows`).
-//!
-//! For the builders of `open`, `call` and `tick` (`pub(crate)`):
-//! - [`fold_and_commit`]: signed acts with a batch of the caller's in ONE commit, through the
-//!   commit door (`commit::commit_acts_at`: the door folds `CommitPlan::acts` as one run, so a
-//!   chain made in one commit counts whole), each act's outcome given back;
-//! - [`handed::carriage_of`]: what a machine may carry by its Grants;
-//! - [`retry_held_now`]: the acts held aside whose wait has landed, folded in waves until none moves.
-//!
-//! How the units of one `receive` share commits (CHOICE, said in NOTES-G7-RECEIVE.md):
-//! - a run of signed acts is ONE commit (`fold_run` chains them), then one more commit per wave of
-//!   acts held aside that can now count (the second design, C.4 step 11);
-//! - a run of other units shares ONE commit: each is judged by Replica on the raw snapshot with the
-//!   units before it laid over it (`pending::RowRun`), and the run is committed early only when a
-//!   unit would carry a row onto a key an earlier unit's batch writes (the door applies the arriving
-//!   ops of a plan before its stamped batch, so that order would be wrong), and after a catalogue row
-//!   (the tables are built again before the rest is judged);
-//! - a unit that changes nothing on this machine is "known" and makes no commit and no receipt
-//!   (the second design, C.4 step 9: "identical rows and acts alone make deltas of zero").
-//!
-//! Every commit has a receipt with the end `Received` whose actor is the sending machine.
-//!
-//! On a copy that joins (J3): the first act that arrives is checked against the pin this copy
-//! answered (Vault's `check_first_act`), and the act that pairs it against its own answer
-//! (Machine's `check_own_pairing`); a view of the fold (`grant.grant`) that arrives in a rooted
-//! vault changes nothing (this machine's fold writes its own, VA-9); an intent with its outcome
-//! that reaches the line's issuer moves the act's hold (`effect::hold_move_for_act`).
+//! A known unit alone leaves no receipt. A changed run has a Received receipt
+//! naming its sender. Content rules run on the originating call only.
+//! On a joining copy the first act must match its pin and the pairing must
+//! match its own answer. Rooted copies rebuild grant rows locally (VA-9).
 
 pub(crate) mod handed;
 pub use send::{Handing, Outgoing, OutgoingCursor, OutgoingView, Pass};
@@ -51,7 +20,7 @@ mod tests_round3;
 mod tests_erased_person;
 
 use crate::fold::{self, FoldOutcome};
-use crate::types::{ActHeader, CallId, CommitDone, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
+use crate::types::{CallId, CommitDone, CommitPlan, Origin, Receipt, ReceiptEnd, Times};
 use crate::Gate;
 use core_base::fingerprint::{Id, Purpose};
 use core_decls::grant::Holder;
@@ -60,7 +29,7 @@ use core_rows::memory::{WriteContext, Writer, WriterClass};
 use core_memory::index;
 use core_base::register::{Name, Refusal};
 use core_replica::{BytesBound, BytesHere, Gathered, Gathering, MemoryPort, Outcome, Port, Step, Taken, Then, Unit};
-use core_rows::store::{Batch, BlobHash, Draft, Expected, Marker, Op, View, Want};
+use core_rows::store::{Batch, BlobHash, Draft, Expected, Op, View, Want};
 use crate::tables::keys;
 use core_vault::SignedAct;
 use core_vault::log::{self, TABLE_ACT};
@@ -731,7 +700,7 @@ impl Gate {
         exchange: ReconnectExchange,
         units: Vec<Vec<u8>>,
         times: Times,
-        mut ask: Option<AskSender<'_>>,
+        ask: Option<AskSender<'_>>,
         at_home_phone_journal: bool,
     ) -> Result<ReplayStepReport, Refusal> {
         use ReconnectBlockReason::StaleExchange;
@@ -762,13 +731,8 @@ impl Gate {
             self.rewind(StaleExchange)?;
         } else {
             self.begin_reconnect(e, at_home_phone_journal)?;
-            let before = self.seq();
             let count = units.len();
-            receive = self.receive_and_publish(e.peer, units, times, &mut ask);
-            self.note_came_in(before);
-            if before != self.seq() {
-                self.notify_observing_ports(times);
-            }
+            receive = self.receive_and_publish(e.peer, units, times, ask);
             already_applied = count > 0 && receive.known == count;
             if let Some(r) = receive.refused.first() {
                 self.rewind(debt(r.why.clone()))?;
@@ -811,24 +775,18 @@ impl Gate {
 mod reconnect_tests {
     use super::tests::{fixture, id, me, t};
     use super::*;
-    use crate::core_body::part_b::machine;
+    use crate::CallReq;
     use crate::open::{OpenArgs, Start, StoreAt};
-    use crate::{CallAnswer, CallReq, tick};
+    use crate::walk::paired::{compare, disk, hand_lane, interrupted_pack_work, land, pair, proof};
+    use crate::{CallAnswer, tick};
     use core_grant::Reach;
     use core_run::{TryState, WorkId};
     use core_secret::Keystore;
+    use proofs_host::openings::plain;
     use tempfile::TempDir;
 
     fn on_disk(dir: &TempDir, start: Start, ms: u64) -> Gate {
-        OpenArgs::new(
-            StoreAt::Folder(dir.path().join("data")),
-            Keystore::open(&dir.path().join("keys")).unwrap(),
-            t(ms),
-        )
-        .start(start)
-        .first_person("Owner")
-        .open()
-        .unwrap()
+        disk(dir.path(), start, ms).open().unwrap()
     }
 
     fn leaf(dir: &TempDir, ms: u64) -> Gate {
@@ -842,27 +800,21 @@ mod reconnect_tests {
         input: &impl Serialize,
         ms: u64,
     ) -> CallAnswer {
-        let args = postcard::to_allocvec(input).unwrap();
-        let call = CallId::of(&[&args, &ms.to_le_bytes()]);
+        let input = plain(input);
+        let call = CallId::of(&[&input.args, &ms.to_le_bytes()]);
         let presented = signer
             .unwrap_or(g)
             .present_signing_key(call, t(ms))
             .unwrap();
-        g.call(
-            CallReq {
-                call,
-                verb,
-                presented,
-                input: core_pack_api::ActInput {
-                    args,
-                    ..Default::default()
-                }
-                .encode(),
-                for_whom: None,
-                place: log::log_place(),
-            },
-            t(ms),
-        )
+        let request = CallReq {
+            call,
+            verb,
+            input: input.encode(),
+            presented,
+            place: log::log_place(),
+            for_whom: None,
+        };
+        g.call(request, t(ms))
     }
 
     fn paired(dir: &TempDir) -> (Gate, Gate) {
@@ -876,89 +828,18 @@ mod reconnect_tests {
 
     fn pair_leaf(mut home: Gate, dir: &TempDir) -> (Gate, Gate) {
         let mut b = leaf(dir, 2);
-        let args = machine::ShowLinkArgs {
-            reach: Reach::Vault,
-            answer: None,
-            temporary: None,
-        };
-        let CallAnswer::Done { output, .. } = call(&mut home, None, machine::SHOW_LINK, &args, 3)
-        else {
-            panic!("pairing offer");
-        };
-        let answer = b
-            .answer_pairing(&postcard::from_bytes(&output).unwrap(), t(4))
-            .unwrap();
-        assert!(matches!(
-            call(&mut home, None, machine::REDEEM, &answer, 5),
-            CallAnswer::Done { .. }
-        ));
+        pair(&mut home, &mut b, None, 3);
         exchange(&mut home, &mut b, t(6));
         assert_eq!(b.folded.machine.effective_home(), Some(me(&home)));
         (home, b)
     }
 
-    fn land(g: &mut Gate, batch: Batch, ms: u64) {
-        let commit = tick::CoreCommit::new(g, tick::VERB_TICK, &ms.to_le_bytes()).batch(batch);
-        tick::land(g, commit, t(ms)).unwrap();
-    }
-
-    fn proof(peer: MachineId, ms: u64) -> ReconnectExchange {
-        ReconnectExchange {
-            peer,
-            home_term: 1,
-            cut: id("compare"),
-            exchange_id: id(&format!("contact {ms}")),
-            authenticated_at: Moment(ms),
-            expires_at: Some(Moment(ms + 100)),
-        }
-    }
-
-    fn compare(g: &mut Gate, e: ReconnectExchange) {
-        use core_replica::behind::{StoredBehind, move_copy, peer_copy};
-        use core_replica::{BehindMove, BehindState};
-        let view = g.store.snapshot();
-        let by = match peer_copy(&view, e.peer).state {
-            StoredBehind::NotFilled => BehindMove::Fill,
-            StoredBehind::CaughtUp => BehindMove::Change,
-            other => panic!("{other:?}"),
-        };
-        let batch = move_copy(&view, e.peer, by, BehindState::Behind, None).unwrap();
-        land(g, batch, e.authenticated_at.0);
-        let batch = core_replica::exchanged(
-            &g.store.snapshot(),
-            e.peer,
-            e.cut,
-            e.cut,
-            e.authenticated_at,
-        )
-        .unwrap();
-        land(g, batch, e.authenticated_at.0);
-    }
-
-    fn hand_lane(g: &mut Gate, e: ReconnectExchange) {
-        g.set_authority_snapshot(AuthoritySnapshot {
-            home_term: e.home_term,
-            contact_generation: e.authenticated_at.0,
-            state: HomeLinkState::Handed,
-            executor_epoch: 2,
-            account_epoch: 3,
-            expires_at: e.expires_at,
-        });
-    }
-
     fn abandoned(g: &mut Gate, started: bool) -> core_run::TryId {
         let act = if started { id("wire") } else { id("unstarted") };
         let here = crate::open::run_here(g, t(10));
-        let new = core_run::NewWork {
-            work: WorkId(act),
-            kind: core_run::WorkKind::new(crate::effect::rows::KIND_SEND_WORK),
-            place: log::log_place(),
-            paid: false,
-            named: [me(g)].into_iter().collect(),
-            root: None,
-            started_under: core_run::StartedUnder { act, grant: None },
-            parent: None,
-        };
+        let new = crate::walk::bench::local_work(
+            g, crate::effect::rows::KIND_SEND_WORK, WorkId(act), log::log_place(),
+        );
         let holder = tick::due::worker(g);
         let (tr, batch) = core_run::enqueue(&g.store.snapshot(), &here, new, 60).unwrap();
         land(g, batch, 10);
@@ -968,34 +849,6 @@ mod reconnect_tests {
             core_run::claim(&g.store.snapshot(), &here, tr, holder, 60, None)
         };
         land(g, batch.unwrap(), 10);
-        tr
-    }
-
-    fn interrupted_pack_work(g: &mut Gate) -> core_run::TryId {
-        let here = crate::open::run_here(g, t(12));
-        let new = core_run::NewPackWork {
-            pack: &Name::new("notes"),
-            kind: &Name::new("notes.index"),
-            may_be_taken_again: true,
-            tried_again_on: &[],
-            key: b"index",
-            bytes: &[],
-            place: log::log_place(),
-            started_under: core_run::StartedUnder {
-                act: id("index"),
-                grant: None,
-            },
-            asker: None,
-            started_by: None,
-        };
-        let work = core_run::pack_work_id(new.pack, new.kind, new.key);
-        let batch = core_run::enqueue_pack_work(&g.store.snapshot(), &here, new, 60).unwrap();
-        land(g, batch, 12);
-        let view = g.store.snapshot();
-        let tr = core_run::open_try_of(&view, work).unwrap().id();
-        let holder = tick::due::worker(g);
-        let batch = core_run::claim_and_start(&view, &here, tr, holder, 60, true, None).unwrap();
-        land(g, batch, 12);
         tr
     }
 
@@ -1024,38 +877,6 @@ mod reconnect_tests {
                 TryState::Unconfirmed
             );
         }
-    }
-
-    #[test]
-    fn a_paired_home_cannot_reclaim_on_open_or_first_tick() {
-        let dir = tempfile::tempdir().unwrap();
-        let peer_dir = tempfile::tempdir().unwrap();
-        let home = on_disk(&dir, Start::OwnersKey, 1);
-        let (mut g, b) = pair_leaf(home, &peer_dir);
-        let pack = interrupted_pack_work(&mut g);
-        let running = core_run::read_try(&g.store.snapshot(), pack).unwrap();
-        drop(g);
-        let mut g = on_disk(&dir, Start::NoRootYet, 100);
-        let state = g.reconnect_state();
-        assert_eq!(state.phase, ReconnectPhase::Fenced);
-        assert!(!state.reclaimed_after_restart);
-        g.tick(t(101), tick::TickBudget::default());
-        let view = g.store.snapshot();
-        assert_eq!(core_run::read_try(&view, pack).unwrap(), running);
-        assert!(core_run::ready(&view).is_empty());
-
-        let e = proof(me(&b), 102);
-        compare(&mut g, e);
-        let result = g
-            .reconnect_and_replay(e, vec![], t(102), None, false)
-            .unwrap();
-        assert_eq!(result.phase, ReconnectPhase::Ready, "{result:?}");
-        assert_eq!(result.reclaimed_tries, 1);
-        let view = g.store.snapshot();
-        let ready = core_run::ready(&view);
-        assert_eq!(ready.len(), 1);
-        let next = core_run::read_try(&view, ready[0]).unwrap();
-        assert_eq!(next.goes_on_from(), Some(pack));
     }
 
     #[test]
@@ -1342,13 +1163,7 @@ impl Gate {
     /// Takes in encoded units that arrived from another machine of the vault. A row that names large bytes this
     /// machine lacks waits ([`ReceiveReport::waiting`]): this entry has no way to ask for them.
     pub fn receive(&mut self, from: MachineId, units: Vec<Vec<u8>>, times: Times) -> ReceiveReport {
-        let before = self.seq();
-        let report = self.receive_and_publish(from, units, times, &mut None);
-        self.note_came_in(before);
-        if self.seq() != before {
-            self.notify_observing_ports(times);
-        }
-        report
+        self.receive_and_publish(from, units, times, None)
     }
 
     /// [`Gate::receive`], with the way to ask the sending machine for the large bytes its rows name (need G3 on a
@@ -1356,13 +1171,7 @@ impl Gate {
     /// and the hash, bounded by this machine's two Settings for large bytes, and kept only when the whole is the
     /// bytes the hash names; a unit over the bound is refused before a byte is asked.
     pub fn receive_asking(&mut self, from: MachineId, units: Vec<Vec<u8>>, times: Times, ask: AskSender<'_>) -> ReceiveReport {
-        let before = self.seq();
-        let report = self.receive_and_publish(from, units, times, &mut Some(ask));
-        self.note_came_in(before);
-        if self.seq() != before {
-            self.notify_observing_ports(times);
-        }
-        report
+        self.receive_and_publish(from, units, times, Some(ask))
     }
 
     /// This machine's answer to one encoded ask of `peer` for a piece of the large bytes of a row
@@ -1388,9 +1197,15 @@ impl Gate {
         from: MachineId,
         units: Vec<Vec<u8>>,
         times: Times,
-        ask: &mut Option<AskSender<'_>>,
+        mut ask: Option<AskSender<'_>>,
     ) -> ReceiveReport {
-        self.publish_after(|gate| gate.receive_through(from, units, times, ask))
+        let before = self.seq();
+        let report = self.publish_after(|gate| gate.receive_through(from, units, times, &mut ask));
+        self.note_came_in(before);
+        if self.seq() != before {
+            self.notify_observing_ports(times);
+        }
+        report
     }
 
     fn receive_through(
@@ -1769,47 +1584,45 @@ fn as_act(unit: Unit) -> Unit {
     }
 }
 
-fn header(cx: &Receiving) -> ActHeader {
-    let sender = Holder::machine(cx.from.0);
-    ActHeader {
-        call: cx.call,
-        verb: VERB_RECEIVE,
-        actor: sender,
-        for_whom: sender,
-        // TRIAL[gate-g7r-1]: an arrival has no place of its own and Scope has no place for the whole vault; the receipt sits at the log's place (vault-7).
-        place: log::log_place(),
-        under: Vec::new(),
-        // TRIAL[gate-g7r-2]: the fixed `Origin` has no variant for an arrival from a peer; `Host` stands in (it only decides `Receipt::outer`).
-        origin: Origin::Host,
-        proved: None,
+impl Receiving {
+    fn plan(&self, batch: Batch) -> CommitPlan {
+        // TRIAL[gate-g7r-2]: Origin has no peer variant. Host only decides Receipt::outer.
+        let mut plan = crate::open::plan_of(
+            self.call,
+            VERB_RECEIVE,
+            Holder::machine(self.from.0),
+            Origin::Host,
+            ReceiptEnd::Received,
+            batch,
+        );
+        // TRIAL[gate-g7r-1]: An arrival has no single place. Its receipt sits at the log (vault-7).
+        plan.header.place = log::log_place();
+        plan
     }
-}
 
-fn plan(header: ActHeader, end: ReceiptEnd, batch: Batch, arrived: Vec<Op>, clear: Vec<Marker>) -> CommitPlan {
-    CommitPlan { header, end, word: None, batch, arrived, acts: Vec::new(), clear, keep_answer: None }
-}
+    fn commit(&self, gate: &mut Gate, batch: Batch) -> Result<CommitDone, Refusal> {
+        crate::commit::commit_at(gate, self.plan(batch), self.times)
+    }
 
-// ---------------------------------------------------------------------------------------------
-// Signed acts: the fold step, in one commit per run
-// ---------------------------------------------------------------------------------------------
-
-/// Folds `acts` in the order given (each on the state the ones before it leave) with `batch`
-/// after their rows, applies the whole as ONE commit with `header` and `end` through the commit
-/// door, clears `clear`, and gives back every act's outcome. The door moves the live folded state.
-/// An act made here that does not count refuses the whole commit; one that arrived (`end` is
-/// `Received`) lands with its verdict.
-pub(crate) fn fold_and_commit(
-    gate: &mut Gate,
-    header: ActHeader,
-    end: ReceiptEnd,
-    acts: &[SignedAct],
-    batch: Batch,
-    clear: Vec<Marker>,
-    times: Times,
-) -> Result<(CommitDone, Vec<FoldOutcome>), Refusal> {
-    let mut p = plan(header, end, batch, Vec::new(), clear);
-    p.acts = acts.to_vec();
-    crate::commit::commit_acts_at(gate, p, times)
+    fn fold_and_commit<'a>(
+        &self,
+        gate: &mut Gate,
+        acts: impl IntoIterator<Item = &'a SignedAct>,
+        report: &mut ReceiveReport,
+    ) -> Result<(), Refusal> {
+        let mut plan = self.plan(Batch::new());
+        plan.acts = acts.into_iter().cloned().collect();
+        let (done, outcomes) = crate::commit::commit_acts_at(gate, plan, self.times)?;
+        report.receipts.push(done.receipt);
+        for outcome in outcomes {
+            if outcome == FoldOutcome::Known {
+                report.known += 1;
+            } else {
+                report.taken += 1;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// What a copy that joins checks of the log that arrives, against the challenge-bound pin it
@@ -1851,7 +1664,7 @@ fn take_acts(gate: &mut Gate, cx: &Receiving, acts: &[SignedAct], report: &mut R
     let snapshot = gate.store.snapshot();
     let values = HandedValues::of(gate, &snapshot, cx.from, cx.times);
     let joining = JoiningChecks::of(gate, &snapshot);
-    let mut to_fold: Vec<SignedAct> = Vec::new();
+    let mut to_fold = Vec::new();
     let mut seen: BTreeSet<core_vault::ActId> = BTreeSet::new();
     for act in acts {
         if !seen.insert(act.id()) {
@@ -1867,36 +1680,14 @@ fn take_acts(gate: &mut Gate, cx: &Receiving, acts: &[SignedAct], report: &mut R
             Ok(t) if t.outcome == Outcome::Unchanged => report.known += 1,
             // Still waiting for what it waited for: nothing new to write (C.4 step 9).
             Ok(t) if t.outcome == Outcome::Waiting && log::held(&snapshot, &act.id()).is_some() => report.known += 1,
-            Ok(_) => to_fold.push(act.clone()),
+            Ok(_) => to_fold.push(act),
         }
     }
-    if !to_fold.is_empty() {
-        match fold_and_commit(gate, header(cx), ReceiptEnd::Received, &to_fold, Batch::new(), Vec::new(), cx.times) {
-            Ok((done, outcomes)) => {
-                report.receipts.push(done.receipt);
-                for o in outcomes {
-                    if o == FoldOutcome::Known {
-                        report.known += 1;
-                    } else {
-                        report.taken += 1;
-                    }
-                }
-            }
-            // One act's frame refuses the whole run: each is folded alone, so the others land.
-            Err(_) => {
-                for act in &to_fold {
-                    match fold_and_commit(gate, header(cx), ReceiptEnd::Received, std::slice::from_ref(act), Batch::new(), Vec::new(), cx.times) {
-                        Ok((done, outcomes)) => {
-                            report.receipts.push(done.receipt);
-                            if outcomes.contains(&FoldOutcome::Known) {
-                                report.known += 1;
-                            } else {
-                                report.taken += 1;
-                            }
-                        }
-                        Err(refusal) => report.refused.push(refusal),
-                    }
-                }
+    if !to_fold.is_empty() && cx.fold_and_commit(gate, to_fold.iter().copied(), report).is_err() {
+        // One bad frame refuses a run. Retry each act so the others can land.
+        for act in to_fold {
+            if let Err(refusal) = cx.fold_and_commit(gate, [act], report) {
+                report.refused.push(refusal);
             }
         }
     }
@@ -1923,7 +1714,9 @@ pub(crate) fn retry_held_now(gate: &mut Gate, cx: &Receiving, report: &mut Recei
         };
         let next = steps.last().map(|s| s.next.clone());
         let batch = steps.into_iter().fold(Batch::new(), |b, s| b.and(s.batch));
-        match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), markers), cx.times) {
+        let mut plan = cx.plan(batch);
+        plan.clear = markers;
+        match crate::commit::commit_at(gate, plan, cx.times) {
             Ok(done) => {
                 if let Some(mut next) = next {
                     next.store_seq = done.committed.seq;
@@ -2536,7 +2329,9 @@ fn flush(gate: &mut Gate, run: &mut Option<RowRun>, cx: &Receiving, report: &mut
         return;
     }
     let RowRun { carried, batch, thens, units, staged, .. } = r;
-    match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, carried, Vec::new()), cx.times) {
+    let mut plan = cx.plan(batch);
+    plan.arrived = carried;
+    match crate::commit::commit_at(gate, plan, cx.times) {
         Ok(done) => {
             // The commit bound the run's parts; the run's holds end with it.
             unstage_each(gate, &staged);
@@ -2572,7 +2367,7 @@ fn after_commit(gate: &mut Gate, cx: &Receiving, thens: Vec<Then>, report: &mut 
         match then {
             Then::RebuildTables if !rebuilt => {
                 rebuilt = true;
-                match crate::open::rebuild_tables(gate, cx.times) {
+                match crate::open::rebuild_tables(gate) {
                     Ok(()) => {}
                     // In this wave `open` is a stub: the row is kept and the tables wait for it.
                     Err(r) if r.word == crate::words::NOT_BUILT => {}
@@ -2617,7 +2412,7 @@ fn move_holds_of_arrived_intents(gate: &mut Gate, cx: &Receiving, units: &[Unit]
         let snapshot = gate.store.snapshot();
         match crate::effect::hold_move_for_act(gate, &snapshot, &call) {
             Ok(Some(batch)) if !batch.is_empty() => {
-                match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), Vec::new()), cx.times) {
+                match cx.commit(gate, batch) {
                     Ok(done) => report.receipts.push(done.receipt),
                     Err(refusal) => report.refused.push(refusal),
                 }
@@ -2641,7 +2436,7 @@ fn fold_arrived_projects(gate: &mut Gate, cx: &Receiving, units: &[Unit], report
     if batch.is_empty() {
         return;
     }
-    match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), Vec::new()), cx.times) {
+    match cx.commit(gate, batch) {
         Ok(done) => report.receipts.push(done.receipt),
         Err(refusal) => return report.refused.push(refusal),
     }
@@ -2659,7 +2454,7 @@ fn fold_arrived_projects(gate: &mut Gate, cx: &Receiving, units: &[Unit], report
         gate.end_organs_of_ended_grants(&before);
         return;
     }
-    match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, step.batch, Vec::new(), Vec::new()), cx.times) {
+    match cx.commit(gate, step.batch) {
         Ok(done) => {
             next.store_seq = done.committed.seq;
             let before = std::mem::replace(&mut gate.folded, std::sync::Arc::new(next));
@@ -2679,7 +2474,7 @@ fn fold_confirmations(gate: &mut Gate, cx: &Receiving, asked: &core_rows::store:
     for _ in 0..CONFIRMATIONS_AT_ONCE {
         let snapshot = gate.store.snapshot();
         let Ok(Some(batch)) = core_replica::next_memory_confirmation(&snapshot, &wcx, asked) else { return };
-        match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, batch, Vec::new(), Vec::new()), cx.times) {
+        match cx.commit(gate, batch) {
             Ok(done) => report.receipts.push(done.receipt),
             Err(refusal) => {
                 report.refused.push(refusal);

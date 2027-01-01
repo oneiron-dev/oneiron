@@ -6,21 +6,21 @@
 use super::GateCalls;
 use super::runner::{PURPOSE_RUNNER_ACT, PURPOSE_RUNNER_INSTANCE, PURPOSE_RUNNER_SEED};
 use crate::Gate;
+use crate::call::session_evidence::json::{Json, write_json_str};
 use crate::types::ReadState;
 use crate::verbs::PinnedSource;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_pack::HookEntry;
 use core_pack_api::runner::{
-    self, GuestOrigin, ImportAnswer, OwnedFenceLoadContext, RunValues, RunnerDrop, RunnerInstance,
-    RunnerResume, RunnerStart, RunnerStep,
+    self, ImportAnswer, RunValues, RunnerDrop, RunnerInstance, RunnerResume, RunnerStart,
+    RunnerStep,
 };
 use core_pack_api::{
     ActContext, ActInput, Answer, ContentHash, CoreCalls, HeardChanges, HeardHow, HookOutcome,
     HookPoint, Phase, PortCall, VerbDecl,
 };
 use core_rows::scope::{Axis, Place};
-use core_rows::store::View;
 
 // A pack start must be distinguishable from every Code Mode text input, including
 // JSON that looks like a call. The tag cannot start UTF-8. It conveys no authority.
@@ -211,7 +211,8 @@ pub(crate) fn run_sandboxed_hook(
         .expect("a tag, hook name and bytes encode");
     // SECURITY INVARIANT (ARCH-0080 §6): a hook NEVER holds any imports.
     let start = RunnerStart::new(code, data, runner::FENCE_JS_IN_PROGRAM, Vec::new());
-    let mut load_ctx = build_hook_fence_load_context(gate, &read.snapshot, context.place, &start);
+    let mut load_ctx =
+        super::runner::fence_load_context(gate, &read.snapshot, context.place, &start);
     let phase_tag = match point.phase {
         Phase::Before => b"before".as_slice(),
         Phase::After => b"after".as_slice(),
@@ -290,52 +291,6 @@ pub(crate) fn run_sandboxed_hook(
             format!("the sandboxed hook {} ran out of budget", hook.decl.name),
         )),
     }
-}
-
-fn build_hook_fence_load_context(
-    gate: &Gate,
-    now: &dyn View,
-    place: Place,
-    start: &RunnerStart,
-) -> OwnedFenceLoadContext {
-    let mut ctx = OwnedFenceLoadContext {
-        origin: runner::guest_origin().unwrap_or(GuestOrigin::Foreign),
-        start: start.clone(),
-        foreign_fence: None,
-        unproven_fence: None,
-        unproven_fence_payment_keys: None,
-        network: None,
-        in_program_proved: runner::in_program_proved(),
-    };
-    let Some((_, policy)) = gate.tables.fence_policy.as_ref() else {
-        return ctx;
-    };
-    let chain = match place.project {
-        Axis::One(project) => {
-            let Ok(chain) = core_project::parent_chain(now, core_project::ProjectId(project))
-            else {
-                return ctx;
-            };
-            chain
-        }
-        Axis::Whole => core_scope::ParentChain::alone(place),
-    };
-    let at = core_setting::ReadAt {
-        chain,
-        machine: Some(gate.machine),
-        ..core_setting::ReadAt::vault()
-    };
-    let read_key = |key: &Name| {
-        gate.tables.keys.get(key)?;
-        core_setting::value_in_force(now, &gate.tables.keys, key, &at)
-            .ok()
-            .map(|in_force| in_force.value)
-    };
-    ctx.foreign_fence = read_key(&policy.foreign_fence);
-    ctx.unproven_fence = read_key(&policy.unproven_fence);
-    ctx.unproven_fence_payment_keys = read_key(&policy.unproven_fence_payment_keys);
-    ctx.network = read_key(&policy.network);
-    ctx
 }
 
 fn encode_heard_changes_json(heard: &HeardChanges) -> String {
@@ -421,13 +376,15 @@ fn encode_hook_event_json(hook: &HookEntry, context: &ActContext, point: &HookPo
         )
         .expect("writing to a string");
     } else {
-        parse_json(args).unwrap_or(Json::Null).write_json(&mut out);
+        Json::parse_bounded(args, MAX_JSON_DEPTH)
+            .unwrap_or(Json::Null)
+            .write_json(&mut out);
     }
     out.push_str(",\"args_b64\":");
     write_json_str(&base64_encode(args), &mut out);
     out.push_str(",\"result\":");
     match &point.result {
-        Some(bytes) => match parse_json(bytes) {
+        Some(bytes) => match Json::parse_bounded(bytes, MAX_JSON_DEPTH) {
             Ok(value) => value.write_json(&mut out),
             Err(()) => out.push_str("null"),
         },
@@ -471,7 +428,8 @@ fn decode_hook_outcomes(
     bytes: &[u8],
 ) -> Result<Vec<HookOutcome>, Refusal> {
     let bad = |why: &str| Refusal::new(crate::words::INPUT_UNREADABLE, why.to_owned());
-    let root = parse_json(bytes).map_err(|()| bad("sandboxed hook output is not valid JSON"))?;
+    let root = Json::parse_bounded(bytes, MAX_JSON_DEPTH)
+        .map_err(|()| bad("sandboxed hook output is not valid JSON"))?;
     match root {
         Json::Obj(entries) => Ok(vec![decode_one_outcome(hook, point, &entries)?]),
         Json::Arr(items) => {
@@ -653,302 +611,4 @@ fn base64_decode(s: &str) -> Result<Vec<u8>, ()> {
     Ok(out)
 }
 
-#[derive(Clone, Debug)]
-enum Json {
-    Null,
-    Bool(bool),
-    Num(String),
-    Str(String),
-    Arr(Vec<Json>),
-    Obj(Vec<(String, Json)>),
-}
-
-impl Json {
-    fn to_json_string(&self) -> String {
-        let mut out = String::new();
-        self.write_json(&mut out);
-        out
-    }
-
-    fn write_json(&self, out: &mut String) {
-        match self {
-            Json::Null => out.push_str("null"),
-            Json::Bool(true) => out.push_str("true"),
-            Json::Bool(false) => out.push_str("false"),
-            Json::Num(n) => out.push_str(n),
-            Json::Str(s) => write_json_str(s, out),
-            Json::Arr(items) => {
-                out.push('[');
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    item.write_json(out);
-                }
-                out.push(']');
-            }
-            Json::Obj(entries) => {
-                out.push('{');
-                for (i, (k, v)) in entries.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    write_json_str(k, out);
-                    out.push(':');
-                    v.write_json(out);
-                }
-                out.push('}');
-            }
-        }
-    }
-}
-
-fn write_json_str(s: &str, out: &mut String) {
-    out.push('"');
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{0008}' => out.push_str("\\b"),
-            '\u{000C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let b = c as u8;
-                out.push_str(&format!("\\u00{b:02x}"));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-}
-
 const MAX_JSON_DEPTH: usize = 64;
-
-fn parse_json(bytes: &[u8]) -> Result<Json, ()> {
-    if bytes.is_empty() {
-        return Err(());
-    }
-    let mut parser = JsonParser { bytes, pos: 0 };
-    let val = parser.parse_value(0)?;
-    parser.skip_ws();
-    if parser.pos != bytes.len() {
-        return Err(());
-    }
-    Ok(val)
-}
-
-struct JsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl JsonParser<'_> {
-    fn skip_ws(&mut self) {
-        while self.pos < self.bytes.len()
-            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n')
-        {
-            self.pos += 1;
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn parse_value(&mut self, depth: usize) -> Result<Json, ()> {
-        if depth > MAX_JSON_DEPTH {
-            return Err(());
-        }
-        self.skip_ws();
-        match self.peek().ok_or(())? {
-            b'n' => self.eat_lit(b"null").map(|()| Json::Null),
-            b't' => self.eat_lit(b"true").map(|()| Json::Bool(true)),
-            b'f' => self.eat_lit(b"false").map(|()| Json::Bool(false)),
-            b'"' => self.parse_string().map(Json::Str),
-            b'[' => self.parse_array(depth + 1),
-            b'{' => self.parse_object(depth + 1),
-            b'-' | b'0'..=b'9' => self.parse_number(),
-            _ => Err(()),
-        }
-    }
-
-    fn eat_lit(&mut self, lit: &[u8]) -> Result<(), ()> {
-        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
-            self.pos += lit.len();
-            Ok(())
-        } else {
-            Err(())
-        }
-    }
-
-    fn parse_number(&mut self) -> Result<Json, ()> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        match self.peek() {
-            Some(b'0') => self.pos += 1,
-            Some(b'1'..=b'9') => {
-                self.pos += 1;
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
-            }
-            _ => return Err(()),
-        }
-        if self.peek() == Some(b'.') {
-            self.pos += 1;
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(());
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(());
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-        let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| ())?;
-        Ok(Json::Num(s.to_owned()))
-    }
-
-    fn parse_string(&mut self) -> Result<String, ()> {
-        if self.peek() != Some(b'"') {
-            return Err(());
-        }
-        self.pos += 1;
-        let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b == b'"' {
-                self.pos += 1;
-                return Ok(out);
-            }
-            if b < 0x20 {
-                return Err(());
-            }
-            if b == b'\\' {
-                self.pos += 1;
-                let esc = self.peek().ok_or(())?;
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{0008}'),
-                    b'f' => out.push('\u{000C}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let u1 = self.parse_hex4()?;
-                        if (0xD800..=0xDBFF).contains(&u1) {
-                            self.eat_lit(b"\\u")?;
-                            let u2 = self.parse_hex4()?;
-                            if !(0xDC00..=0xDFFF).contains(&u2) {
-                                return Err(());
-                            }
-                            let cp =
-                                0x10000 + (((u1 as u32 - 0xD800) << 10) | (u2 as u32 - 0xDC00));
-                            out.push(char::from_u32(cp).ok_or(())?);
-                        } else {
-                            out.push(char::from_u32(u1 as u32).ok_or(())?);
-                        }
-                    }
-                    _ => return Err(()),
-                }
-                continue;
-            }
-            let rest = std::str::from_utf8(&self.bytes[self.pos..]).map_err(|_| ())?;
-            let ch = rest.chars().next().ok_or(())?;
-            out.push(ch);
-            self.pos += ch.len_utf8();
-        }
-        Err(())
-    }
-
-    fn parse_hex4(&mut self) -> Result<u16, ()> {
-        let slice = self.bytes.get(self.pos..self.pos + 4).ok_or(())?;
-        let mut val = 0u16;
-        for &b in slice {
-            let d = match b {
-                b'0'..=b'9' => (b - b'0') as u16,
-                b'a'..=b'f' => (b - b'a' + 10) as u16,
-                b'A'..=b'F' => (b - b'A' + 10) as u16,
-                _ => return Err(()),
-            };
-            val = (val << 4) | d;
-        }
-        self.pos += 4;
-        Ok(val)
-    }
-
-    fn parse_array(&mut self, depth: usize) -> Result<Json, ()> {
-        self.pos += 1;
-        self.skip_ws();
-        let mut items = Vec::new();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            return Ok(Json::Arr(items));
-        }
-        loop {
-            items.push(self.parse_value(depth)?);
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                    self.skip_ws();
-                }
-                Some(b']') => {
-                    self.pos += 1;
-                    return Ok(Json::Arr(items));
-                }
-                _ => return Err(()),
-            }
-        }
-    }
-
-    fn parse_object(&mut self, depth: usize) -> Result<Json, ()> {
-        self.pos += 1;
-        self.skip_ws();
-        let mut entries = Vec::new();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(Json::Obj(entries));
-        }
-        loop {
-            self.skip_ws();
-            let key = self.parse_string()?;
-            self.skip_ws();
-            if self.peek() != Some(b':') {
-                return Err(());
-            }
-            self.pos += 1;
-            let val = self.parse_value(depth)?;
-            entries.push((key, val));
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                    self.skip_ws();
-                }
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(Json::Obj(entries));
-                }
-                _ => return Err(()),
-            }
-        }
-    }
-}

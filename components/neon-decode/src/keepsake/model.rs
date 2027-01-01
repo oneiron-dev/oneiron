@@ -1110,684 +1110,181 @@ fn value_as_f64(value: &MetaValue) -> Result<f64, String> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/support/gguf.rs"]
+mod gguf;
+
+#[cfg(test)]
 mod tests {
-    use super::*;
-    use std::collections::HashMap;
+    use super::{
+        gguf::{project, vocabulary, Gguf, Layer, Shape, Weights},
+        Model,
+    };
 
-    #[derive(Clone, Debug)]
-    struct TinyConfig {
-        d: usize,
-        f: usize,
-        h: usize,
-        kv: usize,
-        layers: usize,
-        context: usize,
-        rope_dim: Option<usize>,
-        alignment: Option<usize>,
-        version: u32,
-        architecture: String,
-        file_type: u32,
-        add_bos: bool,
-        omit_tensor: Option<String>,
-        override_type: Option<(String, u32)>,
-        override_dims: Option<(String, Vec<usize>)>,
-        drop_last_token: bool,
-        duplicate_architecture: bool,
+    const TINY: Shape = Shape { d: 8, f: 12, h: 4, kv: 2, layers: 2, context: 16 };
+    fn tokens() -> Vec<(String, u8)> {
+        vocabulary("▁abc<s>月".chars())
     }
 
-    impl TinyConfig {
-        fn tiny() -> Self {
-            Self {
-                d: 8,
-                f: 12,
-                h: 4,
-                kv: 2,
-                layers: 2,
-                context: 16,
-                rope_dim: None,
-                alignment: None,
-                version: 3,
-                architecture: "llama".to_string(),
-                file_type: 0,
-                add_bos: true,
-                omit_tensor: None,
-                override_type: None,
-                override_dims: None,
-                drop_last_token: false,
-                duplicate_architecture: false,
-            }
-        }
-    }
-
-    #[derive(Clone)]
-    struct LogicalLayer {
-        attn_norm: Vec<f32>,
-        attn_q: Vec<f32>,
-        attn_k: Vec<f32>,
-        attn_v: Vec<f32>,
-        attn_output: Vec<f32>,
-        ffn_norm: Vec<f32>,
-        ffn_gate: Vec<f32>,
-        ffn_up: Vec<f32>,
-        ffn_down: Vec<f32>,
-    }
-
-    struct LogicalModel {
-        d: usize,
-        f: usize,
-        h: usize,
-        kv: usize,
-        head_dim: usize,
-        rope_dim: usize,
-        freq_base: f64,
-        eps: f64,
-        vocab: Vec<(String, u8)>,
-        token_embd: Vec<f32>,
-        output_norm: Vec<f32>,
-        output: Vec<f32>,
-        layers: Vec<LogicalLayer>,
-    }
-
-    struct Built {
-        bytes: Vec<u8>,
-        logical: LogicalModel,
-        offsets: HashMap<String, usize>,
-    }
-
-    fn rand_vec(n: usize, seed: u32, scale: f32) -> Vec<f32> {
-        let mut state = seed | 1;
-        let mut out = Vec::with_capacity(n);
-        for _ in 0..n {
-            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            let unit = ((state >> 8) as f32) / 16_777_216.0;
-            out.push((unit * 2.0 - 1.0) * scale);
-        }
-        out
-    }
-
-    fn norm_vec(n: usize, seed: u32) -> Vec<f32> {
-        rand_vec(n, seed, 0.5).iter().map(|v| 1.0 + v).collect()
-    }
-
-    fn test_vocab() -> Vec<(String, u8)> {
-        let mut vocab: Vec<(String, u8)> = vec![
-            ("<unk>".to_string(), TOKEN_UNKNOWN),
-            ("<s>".to_string(), TOKEN_CONTROL),
-            ("</s>".to_string(), TOKEN_CONTROL),
-        ];
-        for byte in 0u16..=255 {
-            vocab.push((format!("<0x{byte:02X}>"), TOKEN_BYTE));
-        }
-        for ch in ['\u{2581}', 'a', 'b', 'c', '<', 's', '>', '月'] {
-            vocab.push((ch.to_string(), TOKEN_NORMAL));
-        }
-        vocab
-    }
-
-    fn logical_model(cfg: &TinyConfig) -> LogicalModel {
-        let vocab = test_vocab();
-        let v = vocab.len();
-        let head_dim = cfg.d / cfg.h;
-        let rope_dim = cfg.rope_dim.unwrap_or(head_dim);
-        let kv_dim = cfg.kv * head_dim;
-        let q_dim = cfg.h * head_dim;
-        let mut layers = Vec::new();
-        for i in 0..cfg.layers {
-            let s = 100 + (i as u32) * 17;
-            layers.push(LogicalLayer {
-                attn_norm: norm_vec(cfg.d, s),
-                attn_q: rand_vec(q_dim * cfg.d, s + 1, 0.3),
-                attn_k: rand_vec(kv_dim * cfg.d, s + 2, 0.3),
-                attn_v: rand_vec(kv_dim * cfg.d, s + 3, 0.3),
-                attn_output: rand_vec(cfg.d * q_dim, s + 4, 0.3),
-                ffn_norm: norm_vec(cfg.d, s + 5),
-                ffn_gate: rand_vec(cfg.f * cfg.d, s + 6, 0.3),
-                ffn_up: rand_vec(cfg.f * cfg.d, s + 7, 0.3),
-                ffn_down: rand_vec(cfg.d * cfg.f, s + 8, 0.3),
-            });
-        }
-        LogicalModel {
-            d: cfg.d,
-            f: cfg.f,
-            h: cfg.h,
-            kv: cfg.kv,
-            head_dim,
-            rope_dim,
-            freq_base: 10_000.0,
-            eps: 1e-5,
-            vocab,
-            token_embd: rand_vec(v * cfg.d, 11, 0.5),
-            output_norm: norm_vec(cfg.d, 12),
-            output: rand_vec(v * cfg.d, 13, 0.3),
-            layers,
-        }
-    }
-
-    fn put_u32(out: &mut Vec<u8>, v: u32) {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    fn put_u64(out: &mut Vec<u8>, v: u64) {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-    fn put_str(out: &mut Vec<u8>, s: &str) {
-        put_u64(out, s.len() as u64);
-        out.extend_from_slice(s.as_bytes());
-    }
-    fn kv_entry(key: &str, ty: u32, payload: &[u8]) -> Vec<u8> {
-        let mut out = Vec::new();
-        put_str(&mut out, key);
-        put_u32(&mut out, ty);
-        out.extend_from_slice(payload);
-        out
-    }
-    fn kv_u32(key: &str, v: u32) -> Vec<u8> {
-        kv_entry(key, META_UINT32, &v.to_le_bytes())
-    }
-    fn kv_u64(key: &str, v: u64) -> Vec<u8> {
-        kv_entry(key, META_UINT64, &v.to_le_bytes())
-    }
-    fn kv_f32(key: &str, v: f32) -> Vec<u8> {
-        kv_entry(key, META_FLOAT32, &v.to_le_bytes())
-    }
-    fn kv_bool(key: &str, v: bool) -> Vec<u8> {
-        kv_entry(key, META_BOOL, &[u8::from(v)])
-    }
-    fn kv_string(key: &str, v: &str) -> Vec<u8> {
-        let mut payload = Vec::new();
-        put_str(&mut payload, v);
-        kv_entry(key, META_STRING, &payload)
-    }
-    fn kv_string_array(key: &str, values: &[String]) -> Vec<u8> {
-        let mut payload = Vec::new();
-        put_u32(&mut payload, META_STRING);
-        put_u64(&mut payload, values.len() as u64);
-        for v in values {
-            put_str(&mut payload, v);
-        }
-        kv_entry(key, META_ARRAY, &payload)
-    }
-    fn kv_f32_array(key: &str, values: &[f32]) -> Vec<u8> {
-        let mut payload = Vec::new();
-        put_u32(&mut payload, META_FLOAT32);
-        put_u64(&mut payload, values.len() as u64);
-        for v in values {
-            payload.extend_from_slice(&v.to_le_bytes());
-        }
-        kv_entry(key, META_ARRAY, &payload)
-    }
-    fn kv_u32_array(key: &str, values: &[u32]) -> Vec<u8> {
-        let mut payload = Vec::new();
-        put_u32(&mut payload, META_UINT32);
-        put_u64(&mut payload, values.len() as u64);
-        for v in values {
-            put_u32(&mut payload, *v);
-        }
-        kv_entry(key, META_ARRAY, &payload)
-    }
-    fn align_up_usize(value: usize, alignment: usize) -> usize {
-        if alignment == 0 {
-            return value;
-        }
-        ((value + alignment - 1) / alignment) * alignment
-    }
-
-    struct TensorToWrite {
-        name: String,
-        dims: Vec<usize>,
-        data: Vec<f32>,
-    }
-
-    fn build(cfg: &TinyConfig) -> Built {
-        let logical = logical_model(cfg);
-        let v = logical.vocab.len();
-        let head_dim = logical.head_dim;
-        let q_dim = cfg.h * head_dim;
-        let kv_dim = cfg.kv * head_dim;
-
-        let written_vocab: &[(String, u8)] = if cfg.drop_last_token {
-            &logical.vocab[..logical.vocab.len() - 1]
-        } else {
-            &logical.vocab[..]
+    fn tiny(shape: Shape) -> Weights {
+        let Shape { d, f, h, kv, layers, .. } = shape;
+        let v = tokens().len();
+        let kv_dim = kv * (d / h);
+        let random = |n, seed: u32, scale| {
+            let mut state = seed | 1;
+            (0..n)
+                .map(|_| {
+                    state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    (((state >> 8) as f32 / 16_777_216.0) * 2.0 - 1.0) * scale
+                })
+                .collect::<Vec<f32>>()
         };
-        let pieces: Vec<String> = written_vocab.iter().map(|(p, _)| p.clone()).collect();
-        let types: Vec<u32> = written_vocab.iter().map(|(_, t)| u32::from(*t)).collect();
-        let scores: Vec<f32> = vec![0.0; pieces.len()];
-
-        let mut entries: Vec<Vec<u8>> = vec![
-            kv_string("general.architecture", &cfg.architecture),
-            kv_u32("general.file_type", cfg.file_type),
-        ];
-        if cfg.duplicate_architecture {
-            entries.push(kv_string("general.architecture", &cfg.architecture));
-        }
-        if let Some(alignment) = cfg.alignment {
-            entries.push(kv_u64("general.alignment", alignment as u64));
-        }
-        entries.extend([
-            kv_u32("llama.context_length", cfg.context as u32),
-            kv_u32("llama.embedding_length", cfg.d as u32),
-            kv_u32("llama.feed_forward_length", cfg.f as u32),
-            kv_u32("llama.block_count", cfg.layers as u32),
-            kv_u32("llama.attention.head_count", cfg.h as u32),
-            kv_u32("llama.attention.head_count_kv", cfg.kv as u32),
-            kv_u32("llama.rope.dimension_count", logical.rope_dim as u32),
-            kv_f32("llama.rope.freq_base", 10_000.0),
-            kv_f32("llama.attention.layer_norm_rms_epsilon", 1e-5),
-            kv_string("tokenizer.ggml.model", "llama"),
-            kv_string_array("tokenizer.ggml.tokens", &pieces),
-            kv_f32_array("tokenizer.ggml.scores", &scores),
-            kv_u32_array("tokenizer.ggml.token_type", &types),
-            kv_u32("tokenizer.ggml.unknown_token_id", 0),
-            kv_u32("tokenizer.ggml.bos_token_id", 1),
-            kv_u32("tokenizer.ggml.eos_token_id", 2),
-            kv_bool("tokenizer.ggml.add_bos_token", cfg.add_bos),
-            kv_bool("tokenizer.ggml.add_eos_token", false),
-            kv_bool("tokenizer.ggml.add_space_prefix", false),
-            kv_bool("tokenizer.ggml.remove_extra_whitespaces", false),
-        ]);
-
-        let mut tensors: Vec<TensorToWrite> = Vec::new();
-        let push = |name: String, dims: Vec<usize>, data: Vec<f32>, tensors: &mut Vec<TensorToWrite>| {
-            if cfg.omit_tensor.as_deref() == Some(name.as_str()) {
-                return;
-            }
-            let dims = match &cfg.override_dims {
-                Some((want, replacement)) if *want == name => replacement.clone(),
-                _ => dims,
-            };
-            tensors.push(TensorToWrite { name, dims, data });
-        };
-        push(
-            "token_embd.weight".to_string(),
-            vec![cfg.d, v],
-            logical.token_embd.clone(),
-            &mut tensors,
-        );
-        push(
-            "output_norm.weight".to_string(),
-            vec![cfg.d],
-            logical.output_norm.clone(),
-            &mut tensors,
-        );
-        push(
-            "output.weight".to_string(),
-            vec![cfg.d, v],
-            logical.output.clone(),
-            &mut tensors,
-        );
-        for (i, layer) in logical.layers.iter().enumerate() {
-            let p = format!("blk.{i}");
-            push(format!("{p}.attn_norm.weight"), vec![cfg.d], layer.attn_norm.clone(), &mut tensors);
-            push(format!("{p}.attn_q.weight"), vec![cfg.d, q_dim], layer.attn_q.clone(), &mut tensors);
-            push(format!("{p}.attn_k.weight"), vec![cfg.d, kv_dim], layer.attn_k.clone(), &mut tensors);
-            push(format!("{p}.attn_v.weight"), vec![cfg.d, kv_dim], layer.attn_v.clone(), &mut tensors);
-            push(format!("{p}.attn_output.weight"), vec![q_dim, cfg.d], layer.attn_output.clone(), &mut tensors);
-            push(format!("{p}.ffn_norm.weight"), vec![cfg.d], layer.ffn_norm.clone(), &mut tensors);
-            push(format!("{p}.ffn_gate.weight"), vec![cfg.d, cfg.f], layer.ffn_gate.clone(), &mut tensors);
-            push(format!("{p}.ffn_up.weight"), vec![cfg.d, cfg.f], layer.ffn_up.clone(), &mut tensors);
-            push(format!("{p}.ffn_down.weight"), vec![cfg.f, cfg.d], layer.ffn_down.clone(), &mut tensors);
-        }
-
-        let eff_align = cfg.alignment.unwrap_or(32).max(1);
-        let mut rel_offsets: Vec<u64> = Vec::new();
-        let mut cursor = 0usize;
-        for tensor in &tensors {
-            cursor = align_up_usize(cursor, eff_align);
-            rel_offsets.push(cursor as u64);
-            cursor += tensor.data.len() * 4;
-        }
-
-        let mut bytes: Vec<u8> = Vec::new();
-        bytes.extend_from_slice(b"GGUF");
-        put_u32(&mut bytes, cfg.version);
-        put_u64(&mut bytes, tensors.len() as u64);
-        put_u64(&mut bytes, entries.len() as u64);
-        for entry in &entries {
-            bytes.extend_from_slice(entry);
-        }
-        for (tensor, rel) in tensors.iter().zip(rel_offsets.iter()) {
-            put_str(&mut bytes, &tensor.name);
-            put_u32(&mut bytes, tensor.dims.len() as u32);
-            for &dim in &tensor.dims {
-                put_u64(&mut bytes, dim as u64);
-            }
-            let ty = match &cfg.override_type {
-                Some((want, ty)) if *want == tensor.name => *ty,
-                _ => GGML_F32,
-            };
-            put_u32(&mut bytes, ty);
-            put_u64(&mut bytes, *rel);
-        }
-        let data_start = align_up_usize(bytes.len(), eff_align);
-        bytes.resize(data_start, 0);
-        let mut offsets: HashMap<String, usize> = HashMap::new();
-        for (tensor, rel) in tensors.iter().zip(rel_offsets.iter()) {
-            let target = data_start + (*rel as usize);
-            bytes.resize(target, 0);
-            offsets.insert(tensor.name.clone(), bytes.len());
-            for value in &tensor.data {
-                bytes.extend_from_slice(&value.to_le_bytes());
-            }
-        }
-        Built {
-            bytes,
-            logical,
-            offsets,
-        }
-    }
-
-    fn find_piece(logical: &LogicalModel, piece: &str) -> u32 {
-        logical
-            .vocab
-            .iter()
-            .position(|(p, _)| p == piece)
-            .unwrap() as u32
-    }
-
-    fn find_byte(logical: &LogicalModel, byte: u8) -> u32 {
-        find_piece(logical, &format!("<0x{byte:02X}>"))
-    }
-
-    fn ref_rms(x: &[f64], w: &[f32], eps: f64) -> Vec<f64> {
-        let mean: f64 = x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64;
-        let inv = 1.0 / (mean + eps).sqrt();
-        x.iter()
-            .zip(w.iter())
-            .map(|(v, weight)| v * inv * f64::from(*weight))
-            .collect()
-    }
-
-    fn ref_matvec(w: &[f32], x: &[f64], out_dim: usize, in_dim: usize) -> Vec<f64> {
-        (0..out_dim)
-            .map(|row| {
-                (0..in_dim)
-                    .map(|i| f64::from(w[row * in_dim + i]) * x[i])
-                    .sum()
-            })
-            .collect()
-    }
-
-    fn ref_rope(vec: &mut [f64], heads: usize, head_dim: usize, rope_dim: usize, pos: usize, base: f64) {
-        for head in 0..heads {
-            for j in 0..rope_dim / 2 {
-                let angle = pos as f64 * base.powf(-((2 * j) as f64) / rope_dim as f64);
-                let (sin, cos) = angle.sin_cos();
-                let i = head * head_dim + 2 * j;
-                let a = vec[i];
-                let b = vec[i + 1];
-                vec[i] = a * cos - b * sin;
-                vec[i + 1] = a * sin + b * cos;
-            }
-        }
-    }
-
-    fn reference_logits(m: &LogicalModel, ids: &[u32], target: usize) -> Vec<f64> {
-        let d = m.d;
-        let kv_dim = m.kv * m.head_dim;
-        let q_dim = m.h * m.head_dim;
-        let mut states: Vec<Vec<f64>> = ids
-            .iter()
-            .map(|&id| {
-                m.token_embd[(id as usize) * d..(id as usize) * d + d]
-                    .iter()
-                    .map(|v| f64::from(*v))
-                    .collect()
+        let norm = |seed| random(d, seed, 0.5).into_iter().map(|x| x + 1.0).collect();
+        let layers = (0..layers)
+            .map(|i| {
+                let s = 100 + i as u32 * 17;
+                Layer {
+                    attn_norm: norm(s),
+                    attn_q: random(d * d, s + 1, 0.3),
+                    attn_k: random(kv_dim * d, s + 2, 0.3),
+                    attn_v: random(kv_dim * d, s + 3, 0.3),
+                    attn_output: random(d * d, s + 4, 0.3),
+                    ffn_norm: norm(s + 5),
+                    ffn_gate: random(f * d, s + 6, 0.3),
+                    ffn_up: random(f * d, s + 7, 0.3),
+                    ffn_down: random(d * f, s + 8, 0.3),
+                }
             })
             .collect();
-        for layer in &m.layers {
-            let mut qs: Vec<Vec<f64>> = Vec::new();
-            let mut ks: Vec<Vec<f64>> = Vec::new();
-            let mut vs: Vec<Vec<f64>> = Vec::new();
-            for (pos, state) in states.iter().enumerate() {
-                let normed = ref_rms(state, &layer.attn_norm, m.eps);
-                let mut q = ref_matvec(&layer.attn_q, &normed, q_dim, d);
-                ref_rope(&mut q, m.h, m.head_dim, m.rope_dim, pos, m.freq_base);
-                let mut k = ref_matvec(&layer.attn_k, &normed, kv_dim, d);
-                ref_rope(&mut k, m.kv, m.head_dim, m.rope_dim, pos, m.freq_base);
-                let v = ref_matvec(&layer.attn_v, &normed, kv_dim, d);
-                qs.push(q);
-                ks.push(k);
-                vs.push(v);
-            }
-            let group = m.h / m.kv;
-            let scale = 1.0 / (m.head_dim as f64).sqrt();
-            let mut next: Vec<Vec<f64>> = Vec::new();
-            for pos in 0..states.len() {
-                let mut attn = vec![0.0f64; q_dim];
-                for head in 0..m.h {
-                    let kv_head = head / group;
-                    let mut scores: Vec<f64> = (0..=pos)
-                        .map(|t| {
-                            (0..m.head_dim)
-                                .map(|i| {
-                                    qs[pos][head * m.head_dim + i]
-                                        * ks[t][kv_head * m.head_dim + i]
-                                })
-                                .sum::<f64>()
-                                * scale
-                        })
-                        .collect();
-                    let max = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                    let mut sum = 0.0f64;
-                    for s in scores.iter_mut() {
-                        *s = (*s - max).exp();
-                        sum += *s;
-                    }
-                    for s in scores.iter_mut() {
-                        *s /= sum;
-                    }
-                    for t in 0..=pos {
-                        for i in 0..m.head_dim {
-                            attn[head * m.head_dim + i] +=
-                                scores[t] * vs[t][kv_head * m.head_dim + i];
-                        }
-                    }
-                }
-                let proj = ref_matvec(&layer.attn_output, &attn, d, q_dim);
-                let hidden: Vec<f64> = states[pos]
-                    .iter()
-                    .zip(proj.iter())
-                    .map(|(a, b)| a + b)
-                    .collect();
-                let normed = ref_rms(&hidden, &layer.ffn_norm, m.eps);
-                let gate = ref_matvec(&layer.ffn_gate, &normed, m.f, d);
-                let up = ref_matvec(&layer.ffn_up, &normed, m.f, d);
-                let activated: Vec<f64> = gate
-                    .iter()
-                    .zip(up.iter())
-                    .map(|(g, u)| (g / (1.0 + (-g).exp())) * u)
-                    .collect();
-                let down = ref_matvec(&layer.ffn_down, &activated, d, m.f);
-                next.push(
-                    hidden
-                        .iter()
-                        .zip(down.iter())
-                        .map(|(a, b)| a + b)
-                        .collect(),
-                );
-            }
-            states = next;
+        Weights {
+            shape,
+            layers,
+            token_embd: random(v * d, 11, 0.5),
+            output_norm: norm(12),
+            output: random(v * d, 13, 0.3),
         }
-        let vocab = m.vocab.len();
-        let normed = ref_rms(&states[target], &m.output_norm, m.eps);
-        ref_matvec(&m.output, &normed, vocab, d)
     }
 
-    fn assert_close(actual: &[f32], expected: &[f64]) {
-        assert_eq!(actual.len(), expected.len());
-        for (pos, (a, e)) in actual.iter().zip(expected.iter()).enumerate() {
-            let diff = (f64::from(*a) - *e).abs();
-            assert!(
-                diff <= 1e-4 + 1e-4 * e.abs(),
-                "logit {pos}: got {a}, expected {e}"
-            );
-        }
+    fn parse(weights: &Weights, alignment: Option<usize>) -> Model {
+        let mut file = Gguf::new(weights, &tokens(), false);
+        file.alignment = alignment;
+        Model::parse(&file.encode().0).unwrap()
     }
 
     #[test]
     fn tokenizer_strict_round_trip() {
-        let built = build(&TinyConfig::tiny());
-        let logical = &built.logical;
-        let model = Model::parse(&built.bytes).unwrap();
+        let model = parse(&tiny(TINY), None);
         assert_eq!(model.context, 16);
-
-        let bos = find_piece(logical, "<s>");
-        let eos = find_piece(logical, "</s>");
-        let unk = find_piece(logical, "<unk>");
-        let a = find_piece(logical, "a");
-        let b = find_piece(logical, "b");
-        let space = find_piece(logical, "\u{2581}");
-        let lt = find_piece(logical, "<");
-        let s_piece = find_piece(logical, "s");
-        let gt = find_piece(logical, ">");
-        let moon_char = find_piece(logical, "月");
-
-        assert_eq!(model.encode("").unwrap(), vec![bos]);
-        assert_eq!(model.encode("ab a").unwrap(), vec![bos, a, b, space, a]);
-        assert_eq!(model.encode("\n").unwrap(), vec![bos, find_byte(logical, b'\n')]);
-        assert_eq!(model.encode("<s>").unwrap(), vec![bos, lt, s_piece, gt]);
-        assert_eq!(model.encode("月").unwrap(), vec![bos, moon_char]);
-
-        assert_eq!(model.encode("\u{2581}").unwrap_err(), "invalid_input");
-        assert_eq!(model.encode("Ω").unwrap_err(), "invalid_input");
-        assert_eq!(model.encode("aΩb").unwrap_err(), "invalid_input");
-
-        assert_eq!(
-            model.decode(&[bos, a, b, space, a, eos]).unwrap(),
-            vec!["".to_string(), "a".into(), "b".into(), " ".into(), "a".into(), "".into()]
-        );
-        assert_eq!(
-            model.decode(&[unk, eos]).unwrap(),
-            vec![String::new(), String::new()]
-        );
+        for (text, ids) in [
+            ("", vec![1]),
+            ("ab a", vec![1, 260, 261, 259, 260]),
+            ("\n", vec![1, 13]),
+            ("<s>", vec![1, 263, 264, 265]),
+            ("月", vec![1, 266]),
+        ] {
+            assert_eq!(model.encode(text).unwrap(), ids);
+            assert_eq!(model.decode(&ids).unwrap().concat(), text);
+        }
+        for invalid in ["▁", "Ω", "aΩb"] {
+            assert_eq!(model.encode(invalid).unwrap_err(), "invalid_input");
+        }
+        assert_eq!(model.decode(&[1, 260, 261, 259, 260, 2]).unwrap(), ["", "a", "b", " ", "a", ""]);
+        assert_eq!(model.decode(&[0, 2]).unwrap(), ["", ""]);
         assert!(model.decode(&[]).unwrap().is_empty());
-
-        let moon_bytes: Vec<u32> = "月"
-            .as_bytes()
-            .iter()
-            .map(|&byte| find_byte(logical, byte))
-            .collect();
-        assert_eq!(
-            model.decode(&moon_bytes).unwrap(),
-            vec![String::new(), String::new(), "月".to_string()]
-        );
-        assert_eq!(
-            model.decode(&[find_byte(logical, 0xFF)]).unwrap_err(),
-            "invalid_input"
-        );
-        assert_eq!(
-            model.decode(&[find_byte(logical, 0xE6), find_byte(logical, 0x9C)])
-                .unwrap_err(),
-            "invalid_input"
-        );
+        let moon = "月".as_bytes().iter().map(|&byte| u32::from(byte) + 3).collect::<Vec<_>>();
+        assert_eq!(model.decode(&moon).unwrap(), ["", "", "月"]);
+        for invalid in [&[258][..], &moon[..2]] {
+            assert_eq!(model.decode(invalid).unwrap_err(), "invalid_input");
+        }
         assert!(model.decode(&[u32::MAX]).is_err());
+    }
+
+    fn assert_close(actual: &[f32], expected: &[f64]) {
+        assert_eq!(actual.len(), expected.len());
+        for (pos, (&a, &e)) in actual.iter().zip(expected).enumerate() {
+            assert!((f64::from(a) - e).abs() <= 1e-4 + 1e-4 * e.abs(), "logit {pos}: got {a}, expected {e}");
+        }
     }
 
     #[test]
     fn gqa_and_mha_match_reference() {
-        for (h, kv) in [(4usize, 2usize), (4, 4), (4, 1), (2, 2)] {
-            let mut cfg = TinyConfig::tiny();
-            cfg.h = h;
-            cfg.kv = kv;
-            let built = build(&cfg);
-            let model = Model::parse(&built.bytes).unwrap();
-            let ids = model.encode("ab a月").unwrap();
-            let mut decoder = model.decoder();
-            for (pos, &id) in ids.iter().enumerate() {
-                let logits: Vec<f32> = decoder.step(id).unwrap().to_vec();
-                assert_close(&logits, &reference_logits(&built.logical, &ids, pos));
+        for (h, kv) in [(4, 2), (4, 4), (4, 1), (2, 2)] {
+            let weights = tiny(Shape { h, kv, ..TINY });
+            for alignment in [None, Some(16), Some(32)] {
+                let model = parse(&weights, alignment);
+                let mut decoder = model.decoder();
+                let mut ids = model.encode("ab a月").unwrap();
+                ids.push(261);
+                for (id, state) in ids.iter().zip(weights.hidden_states(&ids)) {
+                    assert_close(decoder.step(*id).unwrap(), &project(&weights.output, &state));
+                }
             }
-            let extra = ids.clone();
-            let mut extended = extra.clone();
-            extended.push(find_piece(&built.logical, "b"));
-            let logits: Vec<f32> = decoder.step(*extended.last().unwrap()).unwrap().to_vec();
-            assert_close(&logits, &reference_logits(&built.logical, &extended, extended.len() - 1));
         }
     }
 
     #[test]
     fn context_overflow_and_bad_step_do_not_advance() {
-        let mut cfg = TinyConfig::tiny();
-        cfg.context = 3;
-        let built = build(&cfg);
-        let model = Model::parse(&built.bytes).unwrap();
+        let weights = tiny(Shape { context: 3, ..TINY });
+        let model = parse(&weights, None);
         assert_eq!(model.context, 3);
-
         let mut decoder = model.decoder();
-        let vocab = built.logical.vocab.len() as u32;
-        assert!(decoder.step(vocab).is_err());
+        assert!(decoder.step(tokens().len() as u32).is_err());
         let ids = model.encode("ab").unwrap();
-        let first: Vec<f32> = decoder.step(ids[0]).unwrap().to_vec();
-        assert_close(&first, &reference_logits(&built.logical, &ids[..1], 0));
-        decoder.step(ids[1]).unwrap();
-        decoder.step(ids[2]).unwrap();
-        assert!(decoder.step(ids[1]).is_err());
-        assert!(decoder.step(ids[1]).is_err());
-    }
-
-    #[test]
-    fn alignment_variants_parse_identically() {
-        for alignment in [None, Some(16), Some(32)] {
-            let mut cfg = TinyConfig::tiny();
-            cfg.alignment = alignment;
-            let built = build(&cfg);
-            let model = Model::parse(&built.bytes).unwrap();
-            let ids = model.encode("ab").unwrap();
-            let mut decoder = model.decoder();
-            let mut last: Vec<f32> = Vec::new();
-            for &id in &ids {
-                last = decoder.step(id).unwrap().to_vec();
-            }
-            assert_close(&last, &reference_logits(&built.logical, &ids, ids.len() - 1));
+        for (id, state) in ids.iter().zip(weights.hidden_states(&ids)) {
+            assert_close(decoder.step(*id).unwrap(), &project(&weights.output, &state));
         }
+        assert!(decoder.step(ids[1]).is_err());
+        assert!(decoder.step(ids[1]).is_err());
     }
 
     #[test]
     fn rejects_malformed_files() {
-        let mut bad_magic = build(&TinyConfig::tiny()).bytes;
-        bad_magic[0] = 0;
-        assert!(Model::parse(&bad_magic).is_err());
-        assert!(Model::parse(b"GGU").is_err());
-        assert!(Model::parse(b"").is_err());
-
-        let mut extra = build(&TinyConfig::tiny()).bytes;
-        extra.push(0);
-        assert!(Model::parse(&extra).is_err());
-        let mut truncated = build(&TinyConfig::tiny()).bytes;
-        let cut = truncated.len() - 7;
-        truncated.truncate(cut);
-        assert!(Model::parse(&truncated).is_err());
-
-        for case in 0..14u32 {
-            let mut cfg = TinyConfig::tiny();
-            match case {
-                0 => cfg.version = 2,
-                1 => cfg.architecture = "mistral".to_string(),
-                2 => cfg.file_type = 1,
-                3 => cfg.add_bos = false,
-                4 => cfg.alignment = Some(3),
-                5 => cfg.alignment = Some(0),
-                6 => cfg.omit_tensor = Some("output.weight".to_string()),
-                7 => cfg.override_type = Some(("blk.0.attn_q.weight".to_string(), 8)),
-                8 => cfg.override_dims = Some(("blk.0.ffn_down.weight".to_string(), vec![8, 12])),
-                9 => cfg.drop_last_token = true,
-                10 => cfg.duplicate_architecture = true,
-                11 => cfg.kv = 3,
-                12 => cfg.rope_dim = Some(3),
-                _ => { cfg.d = 16; cfg.h = 2; cfg.rope_dim = Some(4); }
-            }
-            let built = build(&cfg);
-            assert!(Model::parse(&built.bytes).is_err(), "case {case} accepted");
+        let weights = tiny(TINY);
+        let file = || Gguf::new(&weights, &tokens(), false);
+        let (bytes, offsets) = file().encode();
+        let reject = |data: &[u8]| assert!(Model::parse(data).is_err());
+        for len in [0, 3, bytes.len() - 7] {
+            reject(&bytes[..len]);
         }
-
-        let mut nan_file = build(&TinyConfig::tiny());
-        let off = nan_file.offsets["token_embd.weight"];
-        nan_file.bytes[off..off + 4].copy_from_slice(&f32::NAN.to_bits().to_le_bytes());
-        assert!(Model::parse(&nan_file.bytes).is_err());
-
-        let mut inf_file = build(&TinyConfig::tiny());
-        let off = inf_file.offsets["output_norm.weight"];
-        inf_file.bytes[off..off + 4].copy_from_slice(&f32::INFINITY.to_bits().to_le_bytes());
-        assert!(Model::parse(&inf_file.bytes).is_err());
+        let mut extra = bytes.clone();
+        extra.push(0);
+        reject(&extra);
+        let mut bad_magic = bytes.clone();
+        bad_magic[0] = 0;
+        reject(&bad_magic);
+        for (name, bad) in [("token_embd.weight", f32::NAN), ("output_norm.weight", f32::INFINITY)] {
+            let mut corrupted = bytes.clone();
+            corrupted[offsets[name]..][..4].copy_from_slice(&bad.to_le_bytes());
+            reject(&corrupted);
+        }
+        let mutate = |edit: fn(&mut Gguf<'_>)| {
+            let mut bad = file();
+            edit(&mut bad);
+            reject(&bad.encode().0);
+        };
+        mutate(|f| f.version = 2);
+        mutate(|f| f.alignment = Some(3));
+        mutate(|f| f.alignment = Some(0));
+        mutate(|f| f.metadata.push(f.metadata[0].clone()));
+        mutate(|f| f.tensors.retain(|t| t.name != "output.weight"));
+        mutate(|f| f.tensors.iter_mut().find(|t| t.name == "blk.0.attn_q.weight").unwrap().kind = 8);
+        mutate(|f| {
+            f.tensors.iter_mut().find(|t| t.name == "blk.0.ffn_down.weight").unwrap().dims = vec![8, 12]
+        });
+        reject(&Gguf::new(&weights, &tokens()[..tokens().len() - 1], false).encode().0);
+        reject(&Gguf::new(&tiny(Shape { kv: 3, ..TINY }), &tokens(), false).encode().0);
+        let mut mistral = 7u64.to_le_bytes().to_vec();
+        mistral.extend(b"mistral");
+        for (shape, key, payload) in [
+            (TINY, "general.architecture", mistral),
+            (TINY, "general.file_type", 1u32.to_le_bytes().to_vec()),
+            (TINY, "tokenizer.ggml.add_bos_token", vec![0]),
+            (TINY, "llama.rope.dimension_count", 3u32.to_le_bytes().to_vec()),
+            (Shape { d: 16, h: 2, ..TINY }, "llama.rope.dimension_count", 4u32.to_le_bytes().to_vec()),
+        ] {
+            let weights = tiny(shape);
+            let mut file = Gguf::new(&weights, &tokens(), false);
+            file.metadata.iter_mut().find(|entry| entry.0 == key).unwrap().2 = payload;
+            reject(&file.encode().0);
+        }
     }
 }

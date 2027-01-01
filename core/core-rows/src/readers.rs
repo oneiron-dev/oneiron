@@ -44,36 +44,29 @@ pub enum Term {
 }
 
 impl Term {
-    fn number(&self) -> u32 {
-        match self {
-            Term::Named(_) => TERM_NAMED,
-            Term::Roster(_) => TERM_ROSTER,
-            Term::Level(_) => TERM_LEVEL,
-            Term::Later { number, .. } => *number,
-        }
-    }
-    fn bytes(&self) -> Vec<u8> {
-        match self {
-            Term::Named(ids) => ids.iter().flat_map(|id| id.to_stored()).collect(),
-            Term::Roster(id) => id.to_stored().to_vec(),
-            Term::Level(band) => vec![*band],
-            Term::Later { bytes, .. } => bytes.clone(),
-        }
-    }
     fn wire(&self) -> TermWire {
-        TermWire(self.number(), self.bytes())
+        match self {
+            Term::Named(ids) => TermWire(TERM_NAMED, ids.iter().flat_map(Id::to_stored).collect()),
+            Term::Roster(id) => TermWire(TERM_ROSTER, id.to_stored().to_vec()),
+            Term::Level(band) => TermWire(TERM_LEVEL, vec![*band]),
+            Term::Later { number, bytes } => TermWire(*number, bytes.clone()),
+        }
     }
+
     fn of_wire(TermWire(number, bytes): TermWire) -> Result<Term, String> {
         let ids = || -> Result<Vec<Id>, String> {
-            if bytes.len() % 33 != 0 {
+            let (whole, tail) = bytes.as_chunks::<{ crate::STORED_ID_BYTES }>();
+            if !tail.is_empty() {
                 return Err("a term's ids are not whole".into());
             }
-            bytes.chunks(33).map(|b| Id::from_stored(b).ok_or_else(|| "a term holds a byte run that is no id".to_string())).collect()
+            whole.iter()
+                .map(|b| Id::from_stored(b).ok_or_else(|| "a term holds a byte run that is no id".to_string()))
+                .collect()
         };
         match number {
             TERM_NAMED => {
                 let ids = ids()?;
-                if !ids.windows(2).all(|w| w[0].to_stored() < w[1].to_stored()) {
+                if !ids.is_sorted_by(|a, b| a < b) {
                     return Err("a named term's persons are not sorted once each".into());
                 }
                 Ok(Term::Named(ids))
@@ -104,20 +97,20 @@ pub struct Readers {
 impl Readers {
     /// The persons named, and nobody else but the Owner. `named(vec![])` is nobody but the Owner.
     pub fn named(persons: impl IntoIterator<Item = Id>) -> Readers {
-        Readers::of_terms(vec![Term::Named(persons.into_iter().collect())])
+        Readers::of_terms([Term::Named(persons.into_iter().collect())])
     }
     /// The members of one room's or thread's roster.
     pub fn roster(of: Id) -> Readers {
-        Readers::of_terms(vec![Term::Roster(of)])
+        Readers::of_terms([Term::Roster(of)])
     }
     /// The readers that pass both: every term of both, the named sets met into one (their common persons).
     /// Associative, commutative and idempotent.
     pub fn meet(&self, other: &Readers) -> Readers {
-        Readers::of_terms(self.terms.iter().chain(&other.terms).cloned().collect())
+        Readers::of_terms(self.terms.iter().chain(&other.terms).cloned())
     }
     /// A band: readers whose sight at the row's place reaches it.
     pub fn level(band: u8) -> Readers {
-        Readers::of_terms(vec![Term::Level(band)])
+        Readers::of_terms([Term::Level(band)])
     }
     /// The meet of two fields of rows: an absent field adds no term, so a row made from a held row and an
     /// unheld one is held as the held one is. Absent only when both are.
@@ -152,19 +145,20 @@ impl Readers {
         postcard::to_allocvec(self).expect("readers are plain data")
     }
 
-    fn of_terms(terms: Vec<Term>) -> Readers {
+    fn of_terms(terms: impl IntoIterator<Item = Term>) -> Readers {
         let mut named: Option<Vec<Id>> = None;
         let mut level: Option<u8> = None;
         let mut rest = Vec::new();
         for t in terms {
             match t {
                 Term::Named(mut ids) => {
-                    ids.sort_by_key(Id::to_stored);
+                    ids.sort_unstable();
                     ids.dedup();
-                    named = Some(match named {
-                        None => ids,
-                        Some(was) => was.into_iter().filter(|id| ids.contains(id)).collect(),
-                    });
+                    if let Some(previous) = &mut named {
+                        previous.retain(|id| ids.binary_search(id).is_ok());
+                    } else {
+                        named = Some(ids);
+                    }
                 }
                 Term::Level(band) => level = Some(level.map_or(band, |was| was.max(band))),
                 other => rest.push(other),
@@ -172,16 +166,16 @@ impl Readers {
         }
         rest.extend(named.map(Term::Named));
         rest.extend(level.map(Term::Level));
-        let mut wire: Vec<TermWire> = rest.iter().map(Term::wire).collect();
-        wire.sort();
-        wire.dedup();
-        Readers { terms: wire.into_iter().map(|w| Term::of_wire(w).expect("a term this build made reads back")).collect() }
+        // The wire tag, including an unknown future tag, determines the sort order.
+        rest.sort_by_cached_key(Term::wire);
+        rest.dedup();
+        Readers { terms: rest }
     }
 }
 
 impl Serialize for Readers {
     fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        self.terms.iter().map(Term::wire).collect::<Vec<_>>().serialize(to)
+        to.collect_seq(self.terms.iter().map(Term::wire))
     }
 }
 

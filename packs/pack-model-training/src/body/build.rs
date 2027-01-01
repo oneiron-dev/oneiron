@@ -72,7 +72,6 @@ fn is_variable(name: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
-/// `name` lies in the folder `folder`.
 fn under(name: &str, folder: &str) -> bool {
     name.strip_prefix(folder)
         .is_some_and(|rest| rest.starts_with('/'))
@@ -240,7 +239,6 @@ pub(super) fn keyed(
     Ok(Ok(pinned))
 }
 
-/// How the cache's answer of a lookup makes a step.
 fn served(step: &Step, found: LookupOutput) -> StepMade {
     let LookupOutput::Hit(seen) = found else {
         return StepMade::Built;

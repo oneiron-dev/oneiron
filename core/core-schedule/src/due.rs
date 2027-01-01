@@ -1,6 +1,5 @@
 // PORTED FROM crates/oneiron/src/schedule/arm/due_times.rs @ fc850abbb26
-//! What is due at a moment handed in, and the rule after downtime or a restore. All pure: the
-//! Schedule answers and writes nothing here (SC-6).
+//! Schedule queries never write rows (SC-6).
 
 use crate::civil::KnownZones;
 use crate::row::{ArmedBy, DueKey, DueRow, Retry, ThisCopy, parse_index_key};
@@ -87,23 +86,23 @@ impl DueItem {
     }
 }
 
-/// What is due at `now`, in due order (SC-3: "in due order"): a range of the due index from its
-/// start up to `now` (its key begins with the due time, so key order is due order). A row whose run is in flight is not
-/// due; on a copy that has not joined, a row that came with the image is not due (SC-5).
+// Stale entries must neither wake the vault nor start work. The index is rebuilt on restore.
+fn eligible(view: &dyn View, index_key: &[u8], copy: &ThisCopy) -> Option<(DueKey, Place, DueRow)> {
+    let (at, key) = parse_index_key(index_key)?;
+    let stored = view.get(&key.row_key())?;
+    let row = DueRow::from_row(&stored)?;
+    (row.due_at() == at && row.started_at.is_none() && row.may_start_on(copy))
+        .then_some((key, stored.place, row))
+}
+
+/// Due jobs in time order, excluding work in flight and image rows awaiting a join (SC-3, SC-5).
 pub fn due(view: &dyn View, now: Moment, copy: &ThisCopy) -> Vec<DueItem> {
-    let mut out = Vec::new();
     let after_now = now.0.checked_add(1).map(u64::to_be_bytes);
-    for (index_key, _) in view.scan_range(&TABLE_DUE_INDEX, &[], after_now.as_ref().map(|b| &b[..]), usize::MAX) {
-        let Some((at, key)) = parse_index_key(&index_key) else { continue };
-        let Some(stored) = view.get(&key.row_key()) else { continue };
-        let Some(row) = DueRow::from_row(&stored) else { continue };
-        // An entry that is not the row's own time is stale; `index_faults` names it.
-        if row.due_at() != at || row.started_at.is_some() || !row.may_start_on(copy) {
-            continue;
-        }
-        out.push(DueItem::of(key, stored.place, &row, now));
-    }
-    out
+    view.scan_range(&TABLE_DUE_INDEX, &[], after_now.as_ref().map(|b| &b[..]), usize::MAX)
+        .into_iter()
+        .filter_map(|(bytes, _)| eligible(view, &bytes, copy))
+        .map(|(key, place, row)| DueItem::of(key, place, &row, now))
+        .collect()
 }
 
 /// The rows whose start marker is written, with the moment of the start. `tick` asks Run about
@@ -122,12 +121,10 @@ pub fn started(view: &dyn View) -> Vec<(DueKey, Moment)> {
 /// stopped vault and that may start on this copy (the host's idle call, N104; ARCH-0086
 /// `next_due_at`). `None`: nothing needs it.
 pub fn next_wake(view: &dyn View, copy: &ThisCopy) -> Option<Moment> {
-    view.scan(&TABLE_DUE_INDEX, &[]).into_iter().find_map(|(index_key, _)| {
-        let (at, key) = parse_index_key(&index_key)?;
-        let row = DueRow::from_row(&view.get(&key.row_key())?)?;
-        (row.wakes_stopped_vault && row.started_at.is_none() && row.may_start_on(copy) && row.due_at() == at)
-            .then_some(at)
-    })
+    view.scan(&TABLE_DUE_INDEX, &[])
+        .into_iter()
+        .filter_map(|(bytes, _)| eligible(view, &bytes, copy))
+        .find_map(|(_, _, row)| row.wakes_stopped_vault.then(|| row.due_at()))
 }
 
 /// SC-1 as a check over a view: every due row has exactly one index entry, at its due time, and
@@ -189,10 +186,9 @@ pub fn after_absence(row: &DueRow, now: Moment, away: Away, copy: &ThisCopy, zon
     if !row.may_start_on(copy) {
         return Ok(AfterAbsence::WaitsForJoin);
     }
-    if away == Away::Restored
-        && let Some(rebased) = row.rebased(now, zones)?.or_else(|| (!row.trigger.is_once()).then(|| row.clone()))
-    {
-        return Ok(AfterAbsence::CountsOnFromNow { next_due: rebased.next_due });
+    if away == Away::Restored && !row.trigger.is_once() {
+        let next_due = row.rebased(now, zones)?.map_or(row.next_due, |new| new.next_due);
+        return Ok(AfterAbsence::CountsOnFromNow { next_due });
     }
     let due_at = row.due_at();
     if due_at > now {

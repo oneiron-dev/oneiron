@@ -27,13 +27,13 @@ pub(crate) fn prefix(artifact: &RowKey, collection: &str, field: &str) -> Vec<u8
     [artifact.key.as_slice(), b"/", scope.as_bytes(), b"/"].concat()
 }
 
-pub(crate) fn part(value: &str) -> Id {
-    Id::of_named(&KEY, &[value.as_bytes()])
+pub(crate) fn append_part(key: &mut Vec<u8>, value: &str) {
+    key.extend_from_slice(Id::of_named(&KEY, &[value.as_bytes()]).as_bytes());
 }
 
 pub fn row_key(artifact: &RowKey, collection: &str, row_id: &str) -> RowKey {
     let mut key = prefix(artifact, collection, "");
-    key.extend(part(row_id).as_bytes());
+    append_part(&mut key, row_id);
     RowKey::new(kinds::ROW, key)
 }
 
@@ -73,7 +73,8 @@ impl Act<'_> {
             .map(|s| s.key.len() + s.table.as_str().len())
             .sum();
         self.charge((draft.body.len() + key.key.len() + lineage_bytes) as u64)?;
-        let mut from = vec![self.artifact.clone()];
+        let mut from = Vec::with_capacity(sources.len() + 1);
+        from.push(self.artifact.clone());
         from.extend_from_slice(sources);
         self.pending.insert(key, (draft, from));
         Ok(())

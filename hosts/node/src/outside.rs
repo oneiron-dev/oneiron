@@ -6,6 +6,10 @@
 mod beside;
 pub mod cache;
 pub mod confine;
+#[cfg(any(target_os = "macos", test))]
+mod darwin_proc_info;
+#[cfg(target_os = "macos")]
+pub(crate) use darwin_proc_info::unix_listener;
 pub(crate) mod door_path;
 pub mod home_embedder;
 #[cfg(feature = "iroh")]
@@ -147,5 +151,27 @@ impl Port for SharedPath {
     }
     fn peer_bulk_bytes_in(&self, from: MachineId) -> u64 {
         self.port().peer_bulk_bytes_in(from)
+    }
+}
+
+#[cfg(test)]
+fn post(
+    act: core_base::Id,
+    destination: &str,
+    path: &str,
+    payload: Vec<u8>,
+) -> core_gate::effect::WireRequest {
+    core_gate::effect::WireRequest {
+        act,
+        number: 0,
+        destination: destination.into(),
+        method: "POST".into(),
+        path: path.into(),
+        query: vec![],
+        headers: vec![],
+        header: None,
+        payload,
+        is_look_up: false,
+        within_ms: None,
     }
 }

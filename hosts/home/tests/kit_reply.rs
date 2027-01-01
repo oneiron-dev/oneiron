@@ -5,7 +5,6 @@ use proofs_host::program::{Seat, note, plain, text, with, world};
 use serde_json::{Value, json};
 use std::fs;
 
-/// When the phone says an event of his happened, by its own clock.
 const SAID_AT: u64 = 1_797_900_000_000;
 
 struct Desk {
@@ -60,7 +59,6 @@ impl Desk {
         }
     }
 
-    /// A complete turn of the lead's in the room for the Owner: its id.
     fn turn(&self, words: &str) -> String {
         let to_him = json!([{"Person":self.kit.first_person()}]);
         let turn = self.kit.post(&self.room, words, to_him);
@@ -94,12 +92,10 @@ impl Desk {
         self.clock("tick", None, 0)
     }
 
-    /// Something he says or presses on the phone.
     fn event(&self, op: &str, event: &str, input: Value) -> Reply {
         self.run(op, json!({"note":event, "pin":SAID_AT}), input)
     }
 
-    /// The body of a request that matches its turn.
     fn body(&self, op: &str, turn: &str, words: &str) -> Value {
         json!({"op":op, "turn":turn, "binding":self.binding, "target":"phone-1", "digest":sha256(words.as_bytes())})
     }
@@ -112,7 +108,6 @@ impl Desk {
         self.run("send", request.clone(), json!({"delivery":delivery}))
     }
 
-    /// A request of the lead's about one turn, sent with no files.
     fn sends(&self, op: &str, turn: &str, words: &str, more: Value) -> Reply {
         let body = with(&self.body(op, turn, words), more);
         self.send(&self.asks(&self.seats[0], &body), &Value::Null)
@@ -140,7 +135,6 @@ impl Desk {
         self.upload(by, "outbox-delivery.json", manifest.to_string().as_bytes())
     }
 
-    /// A reply with these files: its request and its manifest.
     fn delivery(&self, words: &str, files: &Value) -> (Value, Value) {
         let body = self.body("answer", &self.turn(words), words);
         let request = self.asks(&self.seats[0], &body);
@@ -148,7 +142,6 @@ impl Desk {
         (request, manifest)
     }
 
-    /// One field of each line the last run gave the phone; a lookup shows as such.
     fn shown(&self, field: &str) -> Vec<String> {
         let word = |line: &Value| match line.get("lookup") {
             Some(_) => "lookup".into(),
@@ -157,7 +150,6 @@ impl Desk {
         self.phone.seen().iter().map(word).collect()
     }
 
-    /// What the vault keeps of one turn the relay carried in: its words, and the source they came by.
     fn carried(&self, turn: &Value) -> (String, Value) {
         let read = json!({"room":self.room, "turn":turn});
         let seen = self.kit.owner("talk.read.turn", read)["turn"].take();
@@ -192,7 +184,6 @@ fn kit_piece() {
     }
 }
 
-/// Ordinary turns, and what the lead asks for by a request, each once.
 fn replies_and_requests(desk: &Desk) {
     let [lead, peer, _] = &desk.seats;
     desk.turn("# Done\nThe **gate** is `shut` & <b>locked</b>.\n- /pin all");

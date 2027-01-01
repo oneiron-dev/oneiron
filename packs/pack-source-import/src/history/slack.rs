@@ -195,7 +195,6 @@ fn is_slack_id(id: &str) -> bool {
         && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
-/// The Slack id `value` holds under `key`, if it holds one.
 fn slack_id<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     str_field(value, key).filter(|id| is_slack_id(id))
 }
@@ -277,7 +276,7 @@ fn member_mapping(value: &Value) -> Option<SlackMemberMapping> {
     match value {
         Value::Null => Some(SlackMemberMapping::Contact),
         Value::String(text) if text == OWNER_MAPPING => Some(SlackMemberMapping::Owner),
-        Value::String(text) => entity_id_from_hex(text).map(SlackMemberMapping::Person),
+        Value::String(text) => crate::entity_id_from_hex(text).map(SlackMemberMapping::Person),
         _ => None,
     }
 }
@@ -744,7 +743,9 @@ impl SlackWorkspace {
             .map(|member| {
                 let person = match map.get(&member.id) {
                     Some(SlackMemberMapping::Owner) => Value::from(OWNER_MAPPING),
-                    Some(SlackMemberMapping::Person(person)) => Value::from(person_to_hex(person)),
+                    Some(SlackMemberMapping::Person(person)) => {
+                        Value::from(core_pack_api::base::hex::encode(person))
+                    }
                     Some(SlackMemberMapping::Contact) | None => Value::Null,
                 };
                 let mut entry = serde_json::Map::new();
@@ -776,16 +777,4 @@ impl SlackWorkspace {
             })
             .collect()
     }
-}
-
-/// An entity's 16-byte id (a PERSON's, a PROJECT's) from its 32 hex characters, either case, as the old
-/// `EntityId::from_hex` read it. The reserved ids the core's id type refuses are the spine's to refuse when it makes
-/// the id a row's.
-pub(crate) fn entity_id_from_hex(text: &str) -> Option<[u8; 16]> {
-    core_pack_api::base::hex::decode_any_case::<16>(text)
-}
-
-/// A PERSON's id as the 32 lowercase hex characters the member map document writes.
-fn person_to_hex(person: &[u8; 16]) -> String {
-    core_pack_api::base::hex::encode(person)
 }

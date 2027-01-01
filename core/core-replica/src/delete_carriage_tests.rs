@@ -4,10 +4,10 @@
 //! and the machine that carries the part sends nothing back that the deleter refuses.
 
 use crate::behind::units_for_peer;
-use crate::delete_order_tests::{act, delete, exchange, text};
+use crate::delete_order_tests::{act, delete, text};
 use crate::holding::Carriage;
 use crate::receive::Outcome;
-use crate::tests::{Copy, NOTE, Vault, id, mid, note_key, world};
+use crate::tests::{Copy, NOTE, Vault, exchange, id, mid, note_key, world};
 use core_rows::scope::{Axis, Place};
 use core_rows::store::{Batch, Draft};
 

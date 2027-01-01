@@ -107,12 +107,7 @@ impl SightRules for Sight {
 mod tests {
     use super::*;
     use crate::{Axis, Moment};
-    use core_base::fingerprint::{Id, Purpose};
-
-    const P: Purpose = Purpose::new("test.scope.stricter");
-    fn id(s: &str) -> Id {
-        Id::of(P, &[s.as_bytes()])
-    }
+    use crate::test_values::id;
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
     enum Mode {

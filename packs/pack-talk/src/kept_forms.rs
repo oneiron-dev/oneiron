@@ -150,34 +150,24 @@ pub fn own_id(key: &[u8]) -> Option<Id> {
 /// A stored turn read back as the pack's `Turn`, reusing precomputed `(room, conversation)` to
 /// avoid redundant BLAKE3 hashing in tight loops over one room.
 pub fn turn_of_in(row: &Row, room: Id, conversation: ConversationId) -> Option<(Turn, String, u8)> {
-    let body: TurnBody = row.read_in_form().ok()?;
-    let kept: TurnKept = decode(&body.kept).ok()?;
-    let turn = Turn {
-        room: kept.room,
-        session: body.session.0,
-        author: body.author,
-        at: body.at,
-        follows: body.follows.map(|t| t.0),
-        thread: body.thread.map(|t| t.0),
-        answers: kept.answers,
-        addressed_to: kept.addressed_to,
-        once_for: kept.once_for,
-        regenerates: kept.regenerates,
-        asks_again: kept.asks_again,
-        started_session: kept.started_session,
-        end: kept.end,
-        mark: kept.mark,
-    };
-    let matches = if turn.room == room {
-        conversation == body.conversation
-    } else {
-        conversation_of(turn.room) == body.conversation
-    };
-    matches.then_some((turn, body.text, body.level))
+    read_turn(row, |id| {
+        if id == room {
+            conversation
+        } else {
+            conversation_of(id)
+        }
+    })
 }
 
-/// A stored turn read back as the pack's `Turn`, with its text and band; `None` for a row that does not read.
+/// A stored turn read back as the pack's `Turn`, with its text and band.
 pub fn turn_of(row: &Row) -> Option<(Turn, String, u8)> {
+    read_turn(row, conversation_of)
+}
+
+fn read_turn(
+    row: &Row,
+    conversation: impl FnOnce(Id) -> ConversationId,
+) -> Option<(Turn, String, u8)> {
     let body: TurnBody = row.read_in_form().ok()?;
     let kept: TurnKept = decode(&body.kept).ok()?;
     let turn = Turn {
@@ -196,7 +186,7 @@ pub fn turn_of(row: &Row) -> Option<(Turn, String, u8)> {
         end: kept.end,
         mark: kept.mark,
     };
-    (conversation_of(turn.room) == body.conversation).then_some((turn, body.text, body.level))
+    (conversation(turn.room) == body.conversation).then_some((turn, body.text, body.level))
 }
 
 /// A stored message read back as the pack's `Message`, with its text and band.

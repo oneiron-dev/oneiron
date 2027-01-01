@@ -207,25 +207,19 @@ impl CallResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
-    // A held call must carry the door's held payload, or it is no held call.
     #[test]
     fn a_held_answer_with_no_held_payload_is_invalid() {
-        let bare = br#"{"jsonrpc":"2.0","id":1,"result":{"answer":"held","receipt":{}}}"#.to_vec();
-        assert!(reached(bare).is_err(), "a bare held answer is invalid");
-        let null_held =
-            br#"{"jsonrpc":"2.0","id":1,"result":{"answer":"held","receipt":{},"held":null}}"#
-                .to_vec();
-        assert!(
-            reached(null_held).is_err(),
-            "a held answer with a null held payload is invalid"
-        );
-        let held =
-            br#"{"jsonrpc":"2.0","id":1,"result":{"answer":"held","receipt":{},"held":"later"}}"#
-                .to_vec();
-        assert!(
-            matches!(reached(held), Ok(RawAnswer::Reached { output: None, .. })),
-            "a held answer carrying its held payload is reached"
-        );
+        let mut reply = json!({"jsonrpc":"2.0","id":1,"result":{"answer":"held","receipt":{}}});
+        let read = |reply: &Value| reached(serde_json::to_vec(reply).unwrap());
+        assert_eq!(read(&reply).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        reply["result"]["held"] = Value::Null;
+        assert_eq!(read(&reply).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        reply["result"]["held"] = json!("later");
+        assert!(matches!(
+            read(&reply),
+            Ok(RawAnswer::Reached { output: None, .. })
+        ));
     }
 }

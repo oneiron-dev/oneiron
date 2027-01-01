@@ -90,21 +90,26 @@ pub(crate) struct SendProof {
     read_bytes: bool,
 }
 
+fn shown_sources(
+    sources: &core_scope::reader::Sources,
+) -> Option<Vec<(Id, Place, core_rows::scope::Moment, u8)>> {
+    match sources {
+        core_scope::reader::Sources::Proved(all) => Some(
+            all.iter()
+                .map(|source| {
+                    let s = source.shown;
+                    (s.row, s.place, s.written, s.level)
+                })
+                .collect(),
+        ),
+        core_scope::reader::Sources::Unproved => None,
+    }
+}
+
 impl SendProof {
     pub(super) fn of(sources: core_scope::reader::Sources, read_bytes: bool) -> Self {
-        let sources = match sources {
-            core_scope::reader::Sources::Proved(all) => Some(
-                all.into_iter()
-                    .map(|source| {
-                        let s = source.shown;
-                        (s.row, s.place, s.written, s.level)
-                    })
-                    .collect(),
-            ),
-            core_scope::reader::Sources::Unproved => None,
-        };
         Self {
-            sources,
+            sources: shown_sources(&sources),
             read_bytes,
         }
     }
@@ -136,25 +141,10 @@ impl Handed {
         if let crate::types::Origin::Nested { read: above, .. } = origin {
             read.extend(above.iter().cloned());
         }
-        let sources = match sources {
-            core_scope::reader::Sources::Proved(all) => Some(
-                all.iter()
-                    .map(|source| {
-                        (
-                            source.shown.row,
-                            source.shown.place,
-                            source.shown.written,
-                            source.shown.level,
-                        )
-                    })
-                    .collect(),
-            ),
-            core_scope::reader::Sources::Unproved => None,
-        };
         Handed {
             answer,
             read: read.into_iter().collect(),
-            sources,
+            sources: shown_sources(sources),
             read_bytes,
         }
     }
@@ -214,7 +204,6 @@ pub(crate) fn waiting_program_key(inner: &HeldId) -> RowKey {
     )
 }
 
-/// Reads the carried program answer companion row for `inner`, if any.
 pub(crate) fn read_waiting_program(view: &dyn View, inner: &HeldId) -> Option<(CallId, Handed)> {
     view.get(&waiting_program_key(inner))?
         .read::<(CallId, Handed)>()
@@ -617,30 +606,16 @@ fn keep_under(
     }
     // GA-4, GA-9: the answer of an act resumed from its own ask is spent here, expecting the ask as
     // read, and its held row leaves: of two resumes one lands, and the act is admitted once.
-    let by_standing = gate
-        .quoted_call
-        .as_ref()
-        .is_some_and(|a| a.call == f.call && a.by_standing);
     let before = match &f.resumed {
         None => before,
         Some((held, version)) => {
-            let ask_close = if by_standing {
-                core_checkin::close_covered_by_standing(
-                    view,
-                    held.ask,
-                    held.id.0,
-                    held.effect,
-                    &super::here(gate, times),
-                )
-            } else {
-                core_checkin::spend(
-                    view,
-                    held.ask,
-                    held.id.0,
-                    held.effect,
-                    &super::here(gate, times),
-                )
-            };
+            let ask_close = core_checkin::spend(
+                view,
+                held.ask,
+                held.id.0,
+                held.effect,
+                &super::here(gate, times),
+            );
             match ask_close {
                 Ok(spent) => {
                     let own_row = super::held_key(&held.id);
@@ -784,35 +759,13 @@ fn keep_under(
     };
     // Need N4: as the receipt of a hold says it (`held::hold_act`).
     let made = super::made_with::kept(view, f);
-    let outer_read = match &f.origin {
-        crate::types::Origin::Nested { read: above, .. } => above
-            .iter()
-            .map(|(k, v)| (k.clone(), *v, view.get(k).map_or(row.at, |r| r.place)))
-            .collect(),
-        _ => Vec::new(),
-    };
     let wait_ctx = crate::commit::run_measure::CallContext {
-        request_digest: f.request,
-        output_digest: None,
         is_read: !judged.verb.is_write(),
-        is_plain_read: false,
-        is_money_hold: false,
         is_wait_call: true,
-        has_prior_stage: true,
-        producer: None,
-        agent_id: active_cut.as_ref().map(|a| a.record.agent).or_else(|| {
-            super::run_cut::agent_run_of(&read, f, active_cut.as_ref()).map(|r| r.agent)
-        }),
-        work_of_try: f
-            .work_of_try()
-            .or_else(|| active_cut.as_ref().map(|a| core_run::WorkId(a.record.work))),
-        served: Vec::new(),
-        inner_read: Vec::new(),
-        outer_read,
-        run_facts: Vec::new(),
+        outer_read: f.outer_reads(view, row.at),
         held_id: Some(judge::held_of(f.call)),
         ask_id: None,
-        outcome_of_call: None,
+        ..f.measurement(&read, active_cut.as_ref())
     };
     match crate::commit::commit_measured_at(
         gate,
@@ -842,7 +795,6 @@ fn waits_under(view: &dyn View, inner: &HeldId, outer: &CallId) -> bool {
         .any(|act| judge::held_of(act.call) == *inner && act.origin.outer() == Some(*outer))
 }
 
-/// True when any inner act started by `outer` is currently parked waiting in `gate.waiting`.
 pub(super) fn has_waiting_under(view: &dyn View, outer: CallId) -> bool {
     view.scan(&TABLE_WAITING, &[])
         .into_iter()

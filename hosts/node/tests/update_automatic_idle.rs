@@ -1,42 +1,29 @@
-//! A release that comes in `automatic` mode while the engine is at work. The trusted host keeps
-//! both listeners and hands copies of them to the offer; each engine is a separate program with
-//! the real `run` entry point and a pack that names it. Nobody presses `--now`, but where a test
-//! says so. Every wait is bounded.
-
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::View;
-use core_pack_api::{
-    ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
-    Pin, Version,
-};
-use host_node::door::{self, SILENT_AFTER, inherited};
-use host_node::program::{self, Linked};
+use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, Pin};
+use host_node::door::{self, SILENT_AFTER};
+use host_node::program::Linked;
+use proofs_host::program::said;
 use serde_json::{Value, json};
-use std::fs::{self, Permissions};
-use std::io::{BufRead, BufReader, Write};
+use std::fs;
+use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Output, Stdio};
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::process::Child;
 use std::thread;
 use std::time::{Duration, Instant};
 
-const NODE: &str = env!("CARGO_BIN_EXE_host-node");
+#[path = "update/running.rs"]
+mod running;
+use running::{Home, NODE, ask, finish, release, until};
+
 const WAIT: Duration = Duration::from_secs(60);
 /// Longer than the longest pause between two looks of a waiting offer at the engine.
 const SEVERAL_LOOKS: Duration = Duration::from_millis(2500);
 const CHANGE: &str = "B waits its turn";
 const IDLE: &str = "waiting for idle";
 
-fn until(note: &str, mut ready: impl FnMut() -> bool) {
-    let start = Instant::now();
-    while !ready() {
-        assert!(start.elapsed() < WAIT, "timed out: {note}");
-        thread::sleep(Duration::from_millis(10));
-    }
-}
-
-/// The program pack, with a read that stays in hand inside the engine while `hold-read` is there.
 struct Gated;
 
 impl CompiledBody for Gated {
@@ -76,16 +63,9 @@ fn linked() -> Linked {
     } else {
         "engine_b"
     };
-    let mut marker = Declaration::new(Name::new(name), Version::new(1, 0, 0));
-    marker.body = BodyForm::Compiled;
-    Linked::default().declaration(marker).pack(
-        pack_program::declaration(),
-        Gated,
-        pack_program::forms,
-    )
+    running::marker(name).pack(pack_program::declaration(), Gated, pack_program::forms)
 }
 
-/// Run by the installed launchers, with exactly the command's arguments.
 #[test]
 fn update_engine() {
     let Ok(role) = std::env::var("ENGINE") else {
@@ -110,37 +90,13 @@ fn update_engine() {
             fs::write("starting", "").unwrap();
             until("the waiting call is written", || Path::new("go").exists());
         }
-        _ => unreachable!(),
+        _ => panic!("unknown test engine {role}"),
     }
-    assert_eq!(
-        program::main_on("engine", linked, |_| {}, &words),
-        ExitCode::SUCCESS
-    );
-    fs::write(format!("closed-{}", std::process::id()), "").unwrap();
+    running::serve(&words);
 }
 
-fn release(role: &str) -> String {
-    let test = concat!(module_path!(), "::update_engine");
-    let test = test.split_once("::").unwrap().1;
-    format!(
-        r#"#!/bin/sh
-export ENGINE={role}
-export RUN_WORDS="$(printf '%s\n' "$@")"
-exec "$TEST_ENGINE" --exact {test} --nocapture
-"#
-    )
-}
-
-/// The part of a run's command that goes on until the file `end` is there. Bounded, so that a test
-/// that fails leaves nothing behind for long.
 fn waits(end: &str) -> String {
     format!("n=0; while [ ! -e {end} ] && [ $n -lt 2400 ]; do sleep 0.05; n=$((n+1)); done")
-}
-
-fn ask(path: &Path, method: &str, params: Value) -> Value {
-    let answer = door::ask_waiting(path, method, &params, SILENT_AFTER).unwrap();
-    assert!(answer.get("result").is_some(), "{answer}");
-    answer["result"].clone()
 }
 
 fn call(path: &Path, verb: &str, args: Value) -> Value {
@@ -149,122 +105,42 @@ fn call(path: &Path, verb: &str, args: Value) -> Value {
     answer["output"].clone()
 }
 
-fn finish(mut child: Child) -> Output {
-    until("process exit", || child.try_wait().unwrap().is_some());
-    child.wait_with_output().unwrap()
-}
-
-fn said(output: &Output) -> String {
-    assert!(output.status.success(), "{output:?}");
-    String::from_utf8(output.stdout.clone()).unwrap()
-}
-
-fn refused(output: &Output) -> String {
+fn refused(child: Child, why: &str) -> String {
+    let output = finish(child);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    String::from_utf8(output.stderr.clone()).unwrap()
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains(why), "{error}");
+    error
 }
 
-/// A home whose installed command A serves on the listeners that the trusted host keeps. Nothing
-/// waits, and no update mode was ever chosen: that is `automatic`.
-struct Home {
-    root: tempfile::TempDir,
-    owner: PathBuf,
-    seats: PathBuf,
-    listeners: Vec<UnixListener>,
-    a: Option<Child>,
+const PINNED: &str = "update is pinned to version";
+
+fn installed_notice() -> String {
+    format!("installed update: 2\nchanges:\n- {CHANGE}\n")
 }
+
+type Reply = thread::JoinHandle<std::io::Result<Value>>;
 
 impl Home {
     fn start() -> Self {
-        let root = tempfile::tempdir_in("/tmp").unwrap();
-        let path = root.path();
-        let (keys, data) = (path.join("keys"), path.join("data"));
-        let made = Command::new(NODE)
-            .arg("make")
-            .arg(&data)
-            .arg(&keys)
-            .args(["--first-person", "Ann", "--recovery-kit"])
-            .arg(path.join("kit"))
-            .env("HOME", path)
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
-        let owner = door::door_in(&keys);
-        let seats = path.join("seats");
-        let listeners = [&seats, &owner]
-            .map(|at| {
-                let listener = UnixListener::bind(at).unwrap();
-                fs::set_permissions(at, Permissions::from_mode(0o600)).unwrap();
-                listener
-            })
-            .into();
-        let mut home = Self {
-            root,
-            owner,
-            seats,
-            listeners,
-            a: None,
-        };
-        // The updater installs A: it writes a file of its own, closes it and renames it into place,
-        // and it has ended before A is run. If this process wrote the command, a child that another
-        // test's thread has just forked could still hold it open for writing, and A would not start.
-        said(&finish(home.offer("a")));
+        let mut home = Self::new();
+        // A concurrent fork must not inherit a writer to the executable (ETXTBSY).
+        said(finish(home.offer("a")));
         home.start_a();
         home.serves("engine_a");
         home
     }
 
-    /// The trusted host starts the installed command A.
-    fn start_a(&mut self) {
-        // Its log goes to a file: in this program's own output it cuts the lines of the results in two.
-        let log = fs::File::options()
-            .append(true)
-            .create(true)
-            .open(self.at("a.log"))
-            .unwrap();
-        let mut engine = self.command(&self.at(".oneiron/bin/oneiron"));
-        engine
-            .current_dir(self.root.path())
-            .arg("run")
-            .args([self.at("data"), self.at("keys")])
-            .arg("--seats")
-            .arg(&self.seats)
-            .args(["--code-fence", "none"])
-            .stdout(Stdio::null())
-            .stderr(log);
-        self.a = Some(inherited::spawn(engine, &self.listeners).unwrap());
-    }
-
-    /// The Owner stops A: a run it had in flight is cut.
     fn stop_a(&mut self) {
         self.stop();
-        assert!(finish(self.a.take().unwrap()).status.success());
+        self.reaped_a();
     }
 
-    fn command(&self, program: &Path) -> Command {
-        let mut cmd = Command::new(program);
-        cmd.env("TEST_ENGINE", std::env::current_exe().unwrap())
-            .env("HOME", self.root.path())
-            .env(door::DOOR_VAR, &self.owner);
-        cmd
-    }
-
-    fn at(&self, name: &str) -> PathBuf {
-        self.root.path().join(name)
-    }
-
-    /// `host update` with `words`, on copies of both listeners.
     fn update(&self, words: &[&str]) -> Child {
-        let mut cmd = self.command(Path::new(NODE));
-        cmd.args(["host", "update"])
-            .args(words)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        inherited::spawn(cmd, &self.listeners).unwrap()
+        self.update_on(words, &self.listeners)
     }
 
-    /// Offers the release `role` as version 2.
     fn offer(&self, role: &str) -> Child {
         let (program, record) = (self.at("release"), self.at("record.json"));
         let text = release(role);
@@ -280,21 +156,19 @@ impl Home {
         self.update(&["--offer", program, "--record", record])
     }
 
-    /// `host update` with `words` in an Owner's shell, which was handed no listeners.
-    fn shell(&self, words: &[&str]) -> Output {
+    fn shell(&self, words: &[&str]) -> String {
         let mut cmd = self.command(Path::new(NODE));
-        cmd.args(["host", "update"]).args(words).output().unwrap()
+        said(cmd.args(["host", "update"]).args(words).output().unwrap())
     }
 
     fn status(&self) -> String {
-        said(&self.shell(&["--status"]))
+        self.shell(&["--status"])
     }
 
     fn status_json(&self) -> Value {
-        serde_json::from_str(&said(&self.shell(&["--status", "--json"]))).unwrap()
+        serde_json::from_str(&self.shell(&["--status", "--json"])).unwrap()
     }
 
-    /// Both forms of `--status` name version 2 and say that it waits for idle.
     fn waits_for_idle(&self) {
         let text = self.status();
         let lines: Vec<_> = text.lines().collect();
@@ -308,7 +182,6 @@ impl Home {
         assert_eq!(json["waiting_for_idle"], true, "{json}");
     }
 
-    /// Neither form of `--status` says that anything waits for idle; what waits, if anything does.
     fn waits_for_no_idle(&self) -> Value {
         let text = self.status();
         assert!(!text.contains("idle"), "{text}");
@@ -322,15 +195,12 @@ impl Home {
         self.waits_for_idle();
     }
 
-    /// Who answers at both sides of the door.
-    fn serves(&self, name: &str) {
-        for path in [&self.owner, &self.seats] {
-            let linked = ask(path, "linked", json!({}));
-            assert_eq!(linked["packs"][0]["name"], name);
-        }
+    fn waiting_offer(&self, role: &str) -> Child {
+        let offer = self.offer(role);
+        self.until_waiting_for_idle();
+        offer
     }
 
-    /// A is the only engine that ever ran, it is alive, it answers, and it is the command.
     fn a_was_left_alone(&mut self) {
         assert!(self.a.as_mut().unwrap().try_wait().unwrap().is_none());
         self.serves("engine_a");
@@ -338,11 +208,29 @@ impl Home {
         assert_eq!(self.installed(), release("a"));
     }
 
+    fn still_waiting(&mut self, child: &mut Child, before: &Value, duration: Duration) {
+        let start = Instant::now();
+        while start.elapsed() < duration {
+            self.a_was_left_alone();
+            self.waits_for_idle();
+            assert!(child.try_wait().unwrap().is_none(), "update gave up");
+            thread::sleep(Duration::from_millis(100));
+        }
+        assert_eq!(&self.receipt(), before);
+    }
+
+    fn swapped(&mut self, engines: &[&str]) {
+        self.serves("engine_b");
+        self.reaped_a();
+        assert_eq!(self.engines(), engines);
+        assert_eq!(self.installed(), release("b"));
+        assert_eq!(self.waits_for_no_idle(), Value::Null);
+    }
+
     fn installed(&self) -> String {
         fs::read_to_string(self.at(".oneiron/bin/oneiron")).unwrap()
     }
 
-    /// The roles of the engines that were started, in their order.
     fn engines(&self) -> Vec<String> {
         let log = fs::read_to_string(self.at("engines")).unwrap();
         log.lines()
@@ -359,7 +247,6 @@ impl Home {
         assert!(install.status.success(), "{install:?}");
     }
 
-    /// Starts a run that goes on until [`Home::end_run`], and gives its receipt.
     fn run(&self) -> Value {
         self.install_program();
         let started = call(
@@ -379,35 +266,38 @@ impl Home {
         fs::write(self.at("end-run"), "").unwrap();
     }
 
-    /// The one receipt of the run.
+    fn ended(&self) {
+        self.end_run();
+        until("the run ended", || self.receipt()["state"] == "Ended");
+    }
+
+    fn beside(&self, method: &'static str, params: Value) -> Reply {
+        let path = self.owner.clone();
+        thread::spawn(move || door::ask(&path, method, &params))
+    }
+
+    fn hold_read(&self) -> Reply {
+        fs::write(self.at("hold-read"), "").unwrap();
+        let read = self.beside("call", json!({"verb":"program.receipts","args":"job"}));
+        until("A has the call in hand", || self.at("reading").exists());
+        read
+    }
+
+    fn release_read(&self) {
+        fs::remove_file(self.at("reading")).unwrap();
+        fs::remove_file(self.at("hold-read")).unwrap();
+    }
+
+    fn pinned_offer(&self) {
+        let offer = self.waiting_offer("b");
+        self.shell(&["--pin"]);
+        refused(offer, PINNED);
+    }
+
     fn receipt(&self) -> Value {
         let receipts = call(&self.owner, "program.receipts", json!("job"));
         assert_eq!(receipts.as_array().unwrap().len(), 1, "{receipts}");
         receipts[0].clone()
-    }
-
-    fn stop(&self) {
-        let pid = ask(&self.owner, "started_as", json!({}))["pid"].clone();
-        assert_eq!(ask(&self.owner, "stop", json!({}))["stopping"], true);
-        until("last engine closed", || {
-            self.at(&format!("closed-{pid}")).exists()
-        });
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = fs::write(self.at("end-run"), "");
-        if let Some(child) = &mut self.a {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        // On a test failure, don't leave a successor serving in its temporary home.
-        let _ = door::ask_waiting(&self.owner, "stop", &json!({}), Duration::from_millis(200));
-        if thread::panicking() {
-            let log = fs::read_to_string(self.at("a.log"));
-            eprintln!("A said:\n{}", log.unwrap_or_default());
-        }
     }
 }
 
@@ -415,44 +305,23 @@ impl Drop for Home {
 fn update_automatic_waits_for_the_run_and_then_serves_with_no_press() {
     let mut home = Home::start();
     let before = home.run();
-    assert_eq!(before["state"], "Running", "{before}");
-    let mut offer = home.offer("gated");
-    home.until_waiting_for_idle();
-    let start = Instant::now();
-    while start.elapsed() < SEVERAL_LOOKS {
-        home.a_was_left_alone();
-        home.waits_for_idle();
-        assert!(offer.try_wait().unwrap().is_none(), "the offer gave up");
-    }
-    assert_eq!(home.receipt(), before);
-
+    assert_eq!(before["state"], "Running");
+    let mut offer = home.waiting_offer("gated");
+    home.still_waiting(&mut offer, &before, SEVERAL_LOOKS);
     home.end_run();
-    let ended = finish(home.a.take().unwrap());
-    assert!(ended.status.success(), "{ended:?}");
-    until("B has started", || home.at("starting").exists());
-    // A has ended and B has not opened the vault yet: a line told now is answered, by B.
-    let mut stream = UnixStream::connect(&home.owner).unwrap();
-    stream.set_read_timeout(Some(SILENT_AFTER)).unwrap();
-    let line = json!({"jsonrpc":"2.0", "id":1, "method":"linked", "params":{}});
-    writeln!(stream, "{line}").unwrap();
-    fs::write(home.at("go"), "").unwrap();
-    let mut answer = String::new();
-    BufReader::new(stream).read_line(&mut answer).unwrap();
-    let answer: Value = serde_json::from_str(&answer).unwrap();
-    assert_eq!(answer["result"]["packs"][0]["name"], "engine_b");
+    home.drained();
+    home.between("engine_b");
 
-    let told = said(&finish(offer));
-    assert_eq!(told, format!("installed update: 2\nchanges:\n- {CHANGE}\n"));
+    assert_eq!(said(finish(offer)), installed_notice());
     home.serves("engine_b");
     assert_eq!(home.engines(), ["a", "gated"]);
     assert_eq!(home.installed(), release("gated"));
     assert_eq!(home.status(), "update mode: automatic\n");
     assert_eq!(home.waits_for_no_idle(), Value::Null);
-    // The run went to its own end in A: it was not cut, and it was not started again in B.
     let after = home.receipt();
     assert_eq!(after["receipt"], before["receipt"]);
-    assert_eq!(after["state"], "Ended", "{after}");
-    assert_eq!(after["reads"], "done command passed", "{after}");
+    assert_eq!(after["state"], "Ended");
+    assert_eq!(after["reads"], "done command passed");
     assert_eq!(fs::read_to_string(home.at("starts")).unwrap(), "began\n");
     home.stop();
 }
@@ -461,22 +330,12 @@ fn update_automatic_waits_for_the_run_and_then_serves_with_no_press() {
 fn update_automatic_forces_nothing_on_a_run_that_does_not_end() {
     let mut home = Home::start();
     let before = home.run();
-    let mut offer = home.offer("b");
-    home.until_waiting_for_idle();
-    let start = Instant::now();
-    while start.elapsed() < 2 * SEVERAL_LOOKS {
-        home.a_was_left_alone();
-        home.waits_for_idle();
-        assert!(offer.try_wait().unwrap().is_none(), "the offer gave up");
-        thread::sleep(Duration::from_millis(100));
-    }
-    assert_eq!(home.receipt(), before);
-    // An offer that is ended waits no longer, and `--status` does not say so. A goes on.
+    let mut offer = home.waiting_offer("b");
+    home.still_waiting(&mut offer, &before, 2 * SEVERAL_LOOKS);
     offer.kill().unwrap();
     offer.wait().unwrap();
     assert_eq!(home.waits_for_no_idle(), "2");
-    home.end_run();
-    until("the run ended", || home.receipt()["state"] == "Ended");
+    home.ended();
     thread::sleep(SEVERAL_LOOKS);
     home.a_was_left_alone();
     home.stop();
@@ -484,56 +343,54 @@ fn update_automatic_forces_nothing_on_a_run_that_does_not_end() {
 
 #[test]
 fn update_automatic_waits_for_the_call_in_hand() {
-    let mut home = Home::start();
-    let before = home.run();
-    home.end_run();
-    until("the run ended", || home.receipt()["state"] == "Ended");
-    fs::write(home.at("hold-read"), "").unwrap();
-    let path = home.owner.clone();
-    let read = json!({"verb":"program.receipts", "args":"job"});
-    let in_hand = thread::spawn(move || door::ask(&path, "call", &read).unwrap());
-    until("A has the call in hand", || home.at("reading").exists());
-    let mut offer = home.offer("b");
-    home.until_waiting_for_idle();
-    thread::sleep(SEVERAL_LOOKS);
-    home.waits_for_idle();
-    assert!(offer.try_wait().unwrap().is_none(), "the offer gave up");
-    assert!(home.a.as_mut().unwrap().try_wait().unwrap().is_none());
-    assert_eq!(home.engines(), ["a"]);
-    assert_eq!(home.installed(), release("a"));
-    assert!(!in_hand.is_finished());
+    for pin_in_shell in [false, true] {
+        let mut home = Home::start();
+        let before = home.run();
+        home.ended();
+        let read = home.hold_read();
+        let mut offer = home.waiting_offer("b");
+        if pin_in_shell {
+            // A shell without listeners must leave the waiting offer in charge of the swap.
+            home.shell(&["--pin"]);
+            assert_eq!(home.waits_for_no_idle(), "2");
+            assert_eq!(
+                home.shell(&["--unpin"]),
+                "update mode unpinned to automatic\n"
+            );
+        } else {
+            thread::sleep(SEVERAL_LOOKS);
+        }
+        home.waits_for_idle();
+        assert!(offer.try_wait().unwrap().is_none());
+        assert!(home.a.as_mut().unwrap().try_wait().unwrap().is_none());
+        assert_eq!(home.engines(), ["a"]);
+        assert_eq!(home.installed(), release("a"));
+        assert!(!read.is_finished());
 
-    fs::remove_file(home.at("hold-read")).unwrap();
-    let read = in_hand.join().unwrap();
-    let receipt = &read["result"]["output"][0]["receipt"];
-    assert_eq!(*receipt, before["receipt"], "{read}");
-    said(&finish(offer));
-    home.serves("engine_b");
-    assert!(finish(home.a.take().unwrap()).status.success());
-    home.stop();
+        home.release_read();
+        let answer = read.join().unwrap().unwrap();
+        assert_eq!(answer["result"]["output"][0]["receipt"], before["receipt"]);
+        assert_eq!(said(finish(offer)), installed_notice());
+        home.swapped(&["a", "b"]);
+        home.stop();
+    }
 }
 
 #[test]
 fn update_automatic_on_an_idle_engine_swaps_at_once() {
     let mut home = Home::start();
-    let told = said(&finish(home.offer("b")));
-    assert_eq!(told, format!("installed update: 2\nchanges:\n- {CHANGE}\n"));
-    home.serves("engine_b");
-    assert!(finish(home.a.take().unwrap()).status.success());
-    assert_eq!(home.engines(), ["a", "b"]);
-    assert_eq!(home.installed(), release("b"));
-    assert_eq!(home.waits_for_no_idle(), Value::Null);
+    assert_eq!(said(finish(home.offer("b"))), installed_notice());
+    home.swapped(&["a", "b"]);
     home.stop();
 }
 
 #[test]
 fn update_automatic_that_cannot_serve_brings_a_back() {
     let mut home = Home::start();
-    let error = refused(&finish(home.offer("exit")));
-    assert!(error.contains("exit status: 4"), "{error}");
+    let error = refused(home.offer("exit"), "exit status: 4");
     assert!(error.contains("previous engine was restored"), "{error}");
     home.serves("engine_a");
-    assert!(finish(home.a.take().unwrap()).status.success());
+    home.reaped_a();
     assert_eq!(home.engines(), ["a", "exit", "a"]);
     assert_eq!(home.installed(), release("a"));
     assert_eq!(home.waits_for_no_idle(), "2");
@@ -541,48 +398,53 @@ fn update_automatic_that_cannot_serve_brings_a_back() {
 }
 
 #[test]
-fn update_automatic_installs_at_once_where_no_engine_serves() {
-    let mut home = Home::start();
-    home.stop_a();
-    let told = said(&finish(home.offer("b")));
-    assert_eq!(told, format!("installed update: 2\nchanges:\n- {CHANGE}\n"));
-    assert_eq!(home.installed(), release("b"));
-    // The trusted host starts the engine; the offer only ran the release's `id`.
-    assert_eq!(home.engines(), ["a"]);
-    assert_eq!(home.waits_for_no_idle(), Value::Null);
+fn update_automatic_does_not_start_an_engine_the_owner_stopped() {
+    for pending in [false, true] {
+        let mut home = Home::start();
+        let offer = if pending {
+            home.run();
+            let offer = home.waiting_offer("b");
+            home.stop_a();
+            offer
+        } else {
+            home.stop_a();
+            home.offer("b")
+        };
+        assert_eq!(said(finish(offer)), installed_notice());
+        assert_eq!(home.installed(), release("b"));
+        assert_eq!(home.engines(), ["a"]);
+        assert_eq!(home.waits_for_no_idle(), Value::Null);
+    }
 }
 
 #[test]
 fn update_on_press_and_pinned_are_unchanged_on_a_serving_engine() {
     let mut home = Home::start();
     let waits = format!("waiting update: 2\nwaiting changes:\n- {CHANGE}\n");
-    said(&home.shell(&["--pin"]));
-    let error = refused(&finish(home.offer("b")));
-    assert!(error.contains("update is pinned to version"), "{error}");
+    home.shell(&["--pin"]);
+    refused(home.offer("b"), PINNED);
     assert_eq!(home.waits_for_no_idle(), Value::Null);
-    said(&home.shell(&["--unpin"]));
+    home.shell(&["--unpin"]);
 
-    said(&home.shell(&["--mode", "on-press"]));
+    home.shell(&["--mode", "on-press"]);
     let before = home.run();
-    assert_eq!(said(&finish(home.offer("b"))), waits);
-    assert_eq!(home.status(), format!("update mode: on-press\n{waits}"));
+    assert_eq!(said(finish(home.offer("b"))), waits);
+    let mode = format!("update mode: on-press\n{waits}");
+    assert_eq!(home.status(), mode);
     assert_eq!(home.waits_for_no_idle(), "2");
     assert_eq!(home.receipt(), before);
-    // The end of the run swaps nothing: only a press does.
-    home.end_run();
-    until("the run ended", || home.receipt()["state"] == "Ended");
+    home.ended();
     thread::sleep(SEVERAL_LOOKS);
     home.a_was_left_alone();
-    assert_eq!(home.status(), format!("update mode: on-press\n{waits}"));
-    said(&home.shell(&["--pin"]));
-    let error = refused(&finish(home.update(&["--now"])));
-    assert!(error.contains("update is pinned to version"), "{error}");
+    assert_eq!(home.status(), mode);
+
+    home.shell(&["--pin"]);
+    refused(home.update(&["--now"]), PINNED);
     home.a_was_left_alone();
-    said(&home.shell(&["--unpin"]));
-    let told = said(&finish(home.update(&["--now"])));
+    home.shell(&["--unpin"]);
+    let told = said(finish(home.update(&["--now"])));
     assert!(told.starts_with("installed waiting update: 2\n"), "{told}");
-    home.serves("engine_b");
-    assert!(finish(home.a.take().unwrap()).status.success());
+    home.swapped(&["a", "b"]);
     home.stop();
 }
 
@@ -590,225 +452,118 @@ fn update_on_press_and_pinned_are_unchanged_on_a_serving_engine() {
 fn update_automatic_that_waits_follows_a_mode_chosen_meanwhile() {
     let mut home = Home::start();
     home.run();
-    let offer = home.offer("b");
-    home.until_waiting_for_idle();
-    said(&home.shell(&["--mode", "on-press"]));
-    let told = said(&finish(offer));
+    let offer = home.waiting_offer("b");
+    home.shell(&["--mode", "on-press"]);
     assert_eq!(
-        told,
+        said(finish(offer)),
         format!("waiting update: 2\nwaiting changes:\n- {CHANGE}\n")
     );
     assert_eq!(home.waits_for_no_idle(), "2");
-    said(&home.shell(&["--mode", "automatic"]));
-    // Automatic again, but the offer that waited has ended.
+    home.shell(&["--mode", "automatic"]);
     assert_eq!(home.waits_for_no_idle(), "2");
-
-    let offer = home.offer("b");
-    home.until_waiting_for_idle();
-    said(&home.shell(&["--pin"]));
-    let error = refused(&finish(offer));
-    assert!(error.contains("update is pinned to version"), "{error}");
-    home.end_run();
-    until("the run ended", || home.receipt()["state"] == "Ended");
+    home.pinned_offer();
+    home.ended();
     thread::sleep(SEVERAL_LOOKS);
     home.a_was_left_alone();
     home.stop();
 }
 
-/// `--unpin` brings `automatic` back, and a release that waited through the pin goes by it: on the
-/// listeners of an engine at work it waits for idle too, with no `--now`. That is so for a release
-/// that was kept for the press before the pin, and for one whose offer the pin refused.
 #[test]
 fn update_unpin_to_automatic_waits_for_the_run_and_then_serves_with_no_press() {
-    for kept_for_the_press in [true, false] {
+    for kept_for_press in [true, false] {
         let mut home = Home::start();
         let before = home.run();
-        if kept_for_the_press {
-            said(&home.shell(&["--mode", "on-press"]));
-            said(&finish(home.offer("b")));
-            said(&home.shell(&["--mode", "automatic"]));
-            said(&home.shell(&["--pin"]));
+        if kept_for_press {
+            home.shell(&["--mode", "on-press"]);
+            said(finish(home.offer("b")));
+            home.shell(&["--mode", "automatic"]);
+            home.shell(&["--pin"]);
         } else {
-            let offer = home.offer("b");
-            home.until_waiting_for_idle();
-            said(&home.shell(&["--pin"]));
-            let error = refused(&finish(offer));
-            assert!(error.contains("update is pinned to version"), "{error}");
+            home.pinned_offer();
         }
         assert_eq!(home.waits_for_no_idle(), "2");
-
         let mut unpin = home.update(&["--unpin"]);
         home.until_waiting_for_idle();
-        let start = Instant::now();
-        while start.elapsed() < SEVERAL_LOOKS {
-            home.a_was_left_alone();
-            home.waits_for_idle();
-            assert!(unpin.try_wait().unwrap().is_none(), "the update gave up");
-        }
-        assert_eq!(home.receipt(), before);
-
+        home.still_waiting(&mut unpin, &before, SEVERAL_LOOKS);
         home.end_run();
-        let told = said(&finish(unpin));
         let installed = format!("installed waiting update: 2\nchanges:\n- {CHANGE}\n");
         assert_eq!(
-            told,
+            said(finish(unpin)),
             format!("update mode unpinned to automatic\n{installed}")
         );
-        home.serves("engine_b");
-        assert!(finish(home.a.take().unwrap()).status.success());
-        assert_eq!(home.engines(), ["a", "b"]);
-        assert_eq!(home.installed(), release("b"));
+        home.swapped(&["a", "b"]);
         let command = fs::metadata(home.at(".oneiron/bin/oneiron")).unwrap();
         assert_eq!(command.permissions().mode() & 0o777, 0o755);
-        assert_eq!(home.waits_for_no_idle(), Value::Null);
         assert_eq!(home.receipt()["state"], "Ended");
         home.stop();
     }
 }
 
-/// A pin that came and went while the offer's question waited behind a call in hand was not heard
-/// of by that offer, which goes on. An `--unpin` in a shell, which has no listeners to swap the
-/// engine on, does not take the release out of its hands.
-#[test]
-fn update_unpin_leaves_the_release_to_the_offer_that_waits_with_it() {
-    let mut home = Home::start();
-    let before = home.run();
-    home.end_run();
-    until("the run ended", || home.receipt()["state"] == "Ended");
-    fs::write(home.at("hold-read"), "").unwrap();
-    let path = home.owner.clone();
-    let read = json!({"verb":"program.receipts", "args":"job"});
-    let in_hand = thread::spawn(move || door::ask(&path, "call", &read).unwrap());
-    until("A has the call in hand", || home.at("reading").exists());
-    let offer = home.offer("b");
-    home.until_waiting_for_idle();
-    said(&home.shell(&["--pin"]));
-    assert_eq!(home.waits_for_no_idle(), "2");
-    let told = said(&home.shell(&["--unpin"]));
-    assert_eq!(told, "update mode unpinned to automatic\n");
-    home.waits_for_idle();
-    assert_eq!(home.installed(), release("a"));
-    assert!(!in_hand.is_finished());
-
-    fs::remove_file(home.at("hold-read")).unwrap();
-    let read = in_hand.join().unwrap();
-    let receipt = &read["result"]["output"][0]["receipt"];
-    assert_eq!(*receipt, before["receipt"], "{read}");
-    let told = said(&finish(offer));
-    assert_eq!(told, format!("installed update: 2\nchanges:\n- {CHANGE}\n"));
-    home.serves("engine_b");
-    assert!(finish(home.a.take().unwrap()).status.success());
-    assert_eq!(home.engines(), ["a", "b"]);
-    home.stop();
-}
-
-/// `--now` is the Owner's own word: it never waits for the run that an automatic offer waits for.
 #[test]
 fn update_now_goes_before_the_automatic_offer_that_waits() {
     let mut home = Home::start();
     home.run();
-    let offer = home.offer("b");
-    home.until_waiting_for_idle();
-    let pressed = said(&finish(home.update(&["--now"])));
+    let offer = home.waiting_offer("b");
+    let pressed = said(finish(home.update(&["--now"])));
     assert!(pressed.starts_with("installed waiting update: 2\n"));
-    let told = said(&finish(offer));
+    let told = said(finish(offer));
     assert!(told.starts_with("installed update: 2\n"), "{told}");
-    home.serves("engine_b");
-    assert!(finish(home.a.take().unwrap()).status.success());
-    assert_eq!(home.engines(), ["a", "b"]);
+    home.swapped(&["a", "b"]);
     assert_eq!(home.receipt()["state"], "Cut");
     home.stop();
 }
 
-/// A newer release takes the place of the one that waits: the newer is swapped in, once.
 #[test]
 fn update_automatic_offers_that_wait_give_way_to_the_newest() {
     let mut home = Home::start();
     home.run();
-    let older = home.offer("exit");
-    home.until_waiting_for_idle();
+    let older = home.waiting_offer("exit");
     let newer = home.offer("b");
-    let error = refused(&finish(older));
-    assert!(error.contains("another update took its place"), "{error}");
+    refused(older, "another update took its place");
     home.until_waiting_for_idle();
     home.end_run();
-    said(&finish(newer));
-    home.serves("engine_b");
-    assert!(finish(home.a.take().unwrap()).status.success());
-    assert_eq!(home.engines(), ["a", "b"]);
+    said(finish(newer));
+    home.swapped(&["a", "b"]);
     home.stop();
 }
 
-/// The Owner stops the engine that an offer waits for, and nobody starts it again. The release is
-/// installed then, as in any idle installation; the offer does not start what the Owner stopped.
-#[test]
-fn update_automatic_does_not_start_an_engine_the_owner_stopped() {
-    let mut home = Home::start();
-    home.run();
-    let offer = home.offer("b");
-    home.until_waiting_for_idle();
-    home.stop_a();
-    let told = said(&finish(offer));
-    assert_eq!(told, format!("installed update: 2\nchanges:\n- {CHANGE}\n"));
-    assert_eq!(home.installed(), release("b"));
-    assert_eq!(home.engines(), ["a"]);
-    assert_eq!(home.waits_for_no_idle(), Value::Null);
-}
-
-/// The engine is restarted while an offer waits for it: the offer goes on, and swaps the new one,
-/// which is idle from the start.
 #[test]
 fn update_automatic_outlasts_a_restart_of_the_engine() {
-    let mut home = Home::start();
-    home.run();
-    let offer = home.offer("b");
-    home.until_waiting_for_idle();
-    home.stop_a();
-    thread::sleep(SEVERAL_LOOKS);
-    home.start_a();
-    said(&finish(offer));
-    home.serves("engine_b");
-    assert!(finish(home.a.take().unwrap()).status.success());
-    assert_eq!(home.engines(), ["a", "a", "b"]);
-    home.stop();
-}
-
-/// The engine crashes with a call in hand, and the question of the offer that waits behind it is
-/// cut off. An engine that may be started again is no idle installation yet.
-#[test]
-fn update_automatic_outlasts_a_crash_of_the_engine() {
-    let mut home = Home::start();
-    home.install_program();
-    fs::write(home.at("hold-read"), "").unwrap();
-    let path = home.owner.clone();
-    let read = json!({"verb":"program.receipts", "args":"job"});
-    let in_hand = thread::spawn(move || door::ask(&path, "call", &read));
-    until("A has the call in hand", || home.at("reading").exists());
-    let offer = home.offer("b");
-    home.until_waiting_for_idle();
-    thread::sleep(Duration::from_millis(500));
-    let mut a = home.a.take().unwrap();
-    a.kill().unwrap();
-    a.wait().unwrap();
-    assert!(in_hand.join().unwrap().is_err());
-    fs::remove_file(home.at("hold-read")).unwrap();
-    thread::sleep(SEVERAL_LOOKS);
-    home.waits_for_idle();
-    assert_eq!(home.installed(), release("a"));
-    home.start_a();
-    said(&finish(offer));
-    home.serves("engine_b");
-    assert!(finish(home.a.take().unwrap()).status.success());
-    assert_eq!(home.engines(), ["a", "a", "b"]);
-    home.stop();
+    for crash in [false, true] {
+        let mut home = Home::start();
+        let offer = if crash {
+            home.install_program();
+            let read = home.hold_read();
+            let offer = home.waiting_offer("b");
+            thread::sleep(Duration::from_millis(500));
+            let mut a = home.a.take().unwrap();
+            a.kill().unwrap();
+            a.wait().unwrap();
+            assert!(read.join().unwrap().is_err());
+            home.release_read();
+            thread::sleep(SEVERAL_LOOKS);
+            home.waits_for_idle();
+            assert_eq!(home.installed(), release("a"));
+            offer
+        } else {
+            home.run();
+            let offer = home.waiting_offer("b");
+            home.stop_a();
+            thread::sleep(SEVERAL_LOOKS);
+            offer
+        };
+        home.start_a();
+        said(finish(offer));
+        home.swapped(&["a", "a", "b"]);
+        home.stop();
+    }
 }
 
 #[test]
 fn update_automatic_with_a_partial_listener_set_leaves_a_serving() {
     let mut home = Home::start();
     let seats = home.listeners.remove(0);
-    let error = refused(&finish(home.offer("b")));
-    assert!(error.contains("update 2 still waits: "), "{error}");
+    let error = refused(home.offer("b"), "update 2 still waits: ");
     assert!(error.contains("has no listener"), "{error}");
     home.a_was_left_alone();
     assert_eq!(home.waits_for_no_idle(), "2");
@@ -816,33 +571,23 @@ fn update_automatic_with_a_partial_listener_set_leaves_a_serving() {
     home.stop();
 }
 
-/// An engine that is being stopped tells an offer that it does not stop for it: the offer would
-/// start the successor that whoever stopped the engine did not ask for.
 #[test]
 fn update_stop_if_idle_takes_no_credit_for_the_stop_of_another() {
     let mut home = Home::start();
     home.run();
-    fs::write(home.at("hold-read"), "").unwrap();
-    let ask_beside = |method: &'static str, params: Value| {
-        let path = home.owner.clone();
-        thread::spawn(move || door::ask(&path, method, &params).unwrap())
-    };
-    let read = ask_beside("call", json!({"verb":"program.receipts", "args":"job"}));
-    until("A has the call in hand", || home.at("reading").exists());
-    // Both words wait behind that call. Were they taken the other way round, the run is in flight.
-    let stop = ask_beside("stop", json!({}));
+    let read = home.hold_read();
+    // Both words queue behind the read. In either order the run is still in flight.
+    let stop = home.beside("stop", json!({}));
     thread::sleep(Duration::from_millis(100));
-    let if_idle = ask_beside("stop_if_idle", json!({}));
+    let if_idle = home.beside("stop_if_idle", json!({}));
     thread::sleep(Duration::from_millis(100));
-    fs::remove_file(home.at("hold-read")).unwrap();
-    let answers = [read, if_idle, stop].map(|asked| asked.join().unwrap());
-    assert_eq!(answers[0]["result"]["answer"], "done", "{answers:?}");
-    assert_eq!(answers[1]["result"], json!({"stopping": false}));
-    assert_eq!(answers[2]["result"]["stopping"], true, "{answers:?}");
-    assert!(finish(home.a.take().unwrap()).status.success());
+    home.release_read();
+    let answers = [read, if_idle, stop].map(|asked| asked.join().unwrap().unwrap());
+    assert_eq!(answers[0]["result"]["answer"], "done");
+    assert_eq!(answers[1]["result"], json!({"stopping":false}));
+    assert_eq!(answers[2]["result"]["stopping"], true);
+    home.reaped_a();
 }
-
-/// An offer that gave up, or was ended, starts no successor: the word it left behind stops nothing.
 #[test]
 fn update_stop_if_idle_of_an_asker_that_left_stops_nothing() {
     let mut home = Home::start();
@@ -856,8 +601,6 @@ fn update_stop_if_idle_of_an_asker_that_left_stops_nothing() {
     home.stop();
 }
 
-/// The word the offer tells the engine: taken from the Owner alone, and refused for a run that the
-/// line just before it asked for, which the engine has not started yet.
 #[test]
 fn update_stop_if_idle_leaves_a_run_just_asked_for() {
     let mut home = Home::start();
@@ -865,8 +608,7 @@ fn update_stop_if_idle_leaves_a_run_just_asked_for() {
     let why = answer["error"]["message"].as_str().unwrap();
     assert!(why.contains("Owner's side"), "{answer}");
     home.run();
-    home.end_run();
-    until("the run ended", || home.receipt()["state"] == "Ended");
+    home.ended();
     for n in 0..5 {
         let (work, end) = (format!("next-{n}"), format!("end-{n}"));
         fs::write(home.at("hold-read"), "").unwrap();
@@ -878,18 +620,18 @@ fn update_stop_if_idle_leaves_a_run_just_asked_for() {
                 "env":[]
             }},
         ]});
-        let path = home.owner.clone();
-        let asked = thread::spawn(move || door::ask(&path, "calls", &line).unwrap());
+        let asked = home.beside("calls", line);
         until("A has the line in hand", || home.at("reading").exists());
-        let path = home.owner.clone();
-        let told = thread::spawn(move || door::ask(&path, "stop_if_idle", &json!({})).unwrap());
+        let told = home.beside("stop_if_idle", json!({}));
         thread::sleep(Duration::from_millis(100));
-        fs::remove_file(home.at("reading")).unwrap();
-        fs::remove_file(home.at("hold-read")).unwrap();
-        let asked = asked.join().unwrap();
+        home.release_read();
+        let asked = asked.join().unwrap().unwrap();
         let run = &asked["result"]["answers"][1]["result"]["output"];
         assert_eq!(run["state"], "Running", "{asked}");
-        assert_eq!(told.join().unwrap()["result"], json!({"stopping": false}));
+        assert_eq!(
+            told.join().unwrap().unwrap()["result"],
+            json!({"stopping": false})
+        );
         home.a_was_left_alone();
         fs::write(home.at(&end), "").unwrap();
         until("the run ended", || {
@@ -898,5 +640,5 @@ fn update_stop_if_idle_leaves_a_run_just_asked_for() {
     }
     let stopped = ask(&home.owner, "stop_if_idle", json!({}));
     assert_eq!(stopped["stopping"], true, "{stopped}");
-    assert!(finish(home.a.take().unwrap()).status.success());
+    home.reaped_a();
 }

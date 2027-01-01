@@ -260,18 +260,7 @@ fn offer(program: &str, record_file: &str) -> ExitCode {
         Err(message) => return notice::report(notice::Outcome::Failed(&message)),
     };
     match offer_release(&release) {
-        Ok(OfferOutcome::Installed {
-            version, changes, ..
-        }) => {
-            let meta = WaitingMetadata::new(version, changes, None);
-            notice::report(notice::Outcome::InstalledRelease(&meta))
-        }
-        Ok(OfferOutcome::Waiting {
-            version, changes, ..
-        }) => {
-            let meta = WaitingMetadata::new(version, changes, None);
-            notice::report(notice::Outcome::DeferredRelease(&meta))
-        }
+        Ok(offer) => notice::report(notice::Outcome::Offered(offer)),
         Err(error) => notice::report(notice::Outcome::Failed(&error.to_string())),
     }
 }
@@ -316,9 +305,9 @@ fn offer_inner(
         ));
     }
     let reader = place::open_source(source)?;
+    let meta = WaitingMetadata::new(version.to_owned(), changes.to_vec(), None);
     match selection {
         policy::Selection::Automatic => {
-            let meta = WaitingMetadata::new(version.to_string(), changes.to_vec(), None);
             match engine_to_swap(&engine)? {
                 Some(swap) => {
                     let waiting = leave_waiting(&engine, reader, &meta)?;
@@ -328,7 +317,7 @@ fn offer_inner(
                 }
                 None => stayed(&meta, place::install(&engine, reader)?)?,
             }
-            let notice = notice::render(notice::Outcome::InstalledRelease(&meta)).text;
+            let notice = notice::installed(&meta);
             Ok(OfferOutcome::Installed {
                 version: meta.version,
                 changes: meta.changes,
@@ -339,14 +328,13 @@ fn offer_inner(
             place::stage_waiting(&engine, reader, 0o700, |hash| {
                 waiting_metadata_json(version, changes, hash)
             })?;
-            let meta = WaitingMetadata::new(version.to_string(), changes.to_vec(), None);
             Ok(deferred(meta))
         }
     }
 }
 
 fn deferred(meta: WaitingMetadata) -> OfferOutcome {
-    let notice = notice::render(notice::Outcome::DeferredRelease(&meta)).text;
+    let notice = notice::deferred(&meta);
     OfferOutcome::Waiting {
         version: meta.version,
         changes: meta.changes,
@@ -517,26 +505,16 @@ fn hand_on_waiting(
 fn stayed(meta: &WaitingMetadata, placed: place::Placed) -> io::Result<()> {
     match placed {
         place::Placed::Installed => Ok(()),
-        place::Placed::RolledBack(why) => {
-            let outcome = notice::Outcome::RolledBack { meta, why: &why };
-            Err(io::Error::other(notice::render(outcome).text))
-        }
+        place::Placed::RolledBack(why) => Err(io::Error::other(notice::rolled_back(meta, &why))),
     }
 }
 
 fn waiting_metadata_json(version: &str, changes: &[String], executable_hash: &str) -> String {
-    let value = if changes.is_empty() {
-        json!({
-            "version": version,
-            "executable_hash": executable_hash,
-        })
-    } else {
-        json!({
-            "version": version,
-            "changes": changes,
-            "executable_hash": executable_hash,
-        })
-    };
+    let mut value = json!({ "version": version });
+    if !changes.is_empty() {
+        value["changes"] = json!(changes);
+    }
+    value["executable_hash"] = json!(executable_hash);
     format!("{value}\n")
 }
 
@@ -594,12 +572,9 @@ fn parse_waiting_metadata(bytes: &[u8]) -> Result<WaitingMetadata, String> {
 }
 
 fn parse_waiting_changes(object: &Map<String, Value>) -> Result<Vec<String>, String> {
-    let Some(raw) = object.get("changes") else {
+    let Some(raw) = object.get("changes").filter(|changes| !changes.is_null()) else {
         return Ok(Vec::new());
     };
-    if raw.is_null() {
-        return Ok(Vec::new());
-    }
     let items = raw
         .as_array()
         .ok_or_else(|| "changes is not a JSON array".to_string())?;
@@ -628,83 +603,79 @@ fn parse_waiting_hash(object: &Map<String, Value>) -> Result<Option<String>, Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
+    use std::fs;
 
     #[test]
-    fn notice_never_reports_installed_on_deferred_or_failed_outcomes() {
-        let meta = WaitingMetadata::new(
-            "2.0.0-b".to_string(),
-            vec!["fix staging".to_string(), "pair metadata".to_string()],
-            None,
-        );
+    fn a_release_keeps_the_verified_bytes_even_if_the_file_changes() {
+        // Independent b3sum and sha256sum of "abc".
+        const B3: &str = "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85";
+        const SHA: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let root = tempfile::tempdir().unwrap();
+        let program = root.path().join(COMMAND);
+        let record = root.path().join("release");
+        for mut hashes in [
+            json!({"executable_hash": B3}),
+            json!({"sha256": SHA}),
+            json!({"executable_hash": B3, "sha256": SHA}),
+        ] {
+            hashes["version"] = json!("1.2.0");
+            hashes["changes"] = json!(["one", "two"]);
+            fs::write(&record, hashes.to_string()).unwrap();
+            fs::write(&program, b"abc").unwrap();
+            let release = record::verified(&program, &record).unwrap();
+            fs::write(&program, b"replacement").unwrap();
+            assert_eq!(release.source(), &ReleaseSource::Bytes(b"abc".to_vec()));
+            assert_eq!(release.version(), "1.2.0");
+            assert_eq!(release.changes(), ["one", "two"]);
+            assert!(
+                record::verified(&program, &record)
+                    .unwrap_err()
+                    .contains("host.update_hash_mismatch")
+            );
+        }
+    }
 
-        let deferred = notice::render(notice::Outcome::DeferredRelease(&meta));
-        assert!(!deferred.is_error);
-        assert_eq!(deferred.exit, 0);
-        assert!(!deferred.text.contains("installed"), "{}", deferred.text);
-        assert!(deferred.text.contains("waiting update: 2.0.0-b"));
-        assert!(deferred.text.contains("- fix staging"));
-        assert!(deferred.text.contains("- pair metadata"));
-
-        let failed = notice::render(notice::Outcome::Failed("update is pinned to version 0.0.1"));
-        assert!(failed.is_error);
-        assert_eq!(failed.exit, 1);
-        assert!(!failed.text.contains("installed"), "{}", failed.text);
-        assert!(failed.text.contains("pinned"));
-
-        let installed = notice::render(notice::Outcome::InstalledWaiting(&meta));
-        assert!(!installed.is_error);
-        assert_eq!(installed.exit, 0);
-        assert!(installed.text.contains("installed waiting update: 2.0.0-b"));
-        assert!(installed.text.contains("- fix staging"));
-        assert!(installed.text.contains("- pair metadata"));
+    proptest! {
+        #[test]
+        fn waiting_metadata_binds_the_release_to_the_staged_bytes(
+            version: String,
+            changes in prop::collection::vec(any::<String>(), 0..8),
+            bytes in prop::collection::vec(any::<u8>(), 0..512),
+        ) {
+            let engine = tempfile::tempdir()?;
+            let dir = engine.path().join(WAITING_DIR);
+            place::stage_waiting(engine.path(), &bytes[..], 0o700, |hash| {
+                waiting_metadata_json(&version, &changes, hash)
+            })?;
+            let hash = core_base::hex::encode(&core_base::fingerprint::file_hash(&bytes));
+            let meta = WaitingMetadata::new(version, changes, Some(hash));
+            prop_assert_eq!(read_waiting(&dir)?, Some(meta));
+            fs::write(dir.join(COMMAND), [bytes, vec![0]].concat())?;
+            prop_assert_eq!(read_waiting(&dir).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
     }
 
     #[test]
-    fn waiting_metadata_round_trips_and_rejects_damaged_fields() {
-        let json_text = waiting_metadata_json(
-            "3.1.0",
-            &["first change".to_string(), "second change".to_string()],
-            "abcd",
-        );
-        let parsed = parse_waiting_metadata(json_text.as_bytes()).unwrap();
-        assert_eq!(parsed.version, "3.1.0");
-        assert_eq!(parsed.changes, vec!["first change", "second change"]);
-        assert_eq!(parsed.executable_hash.as_deref(), Some("abcd"));
-
-        let legacy = parse_waiting_metadata(br#"{"version":"1.0.0"}"#).unwrap();
-        assert_eq!(legacy.version, "1.0.0");
-        assert!(legacy.changes.is_empty());
-        assert_eq!(legacy.executable_hash, None);
-
-        assert!(parse_waiting_metadata(br#"{"version":"1.0.0","changes":"bad"}"#).is_err());
-        assert!(parse_waiting_metadata(br#"{"version":"1.0.0","changes":[123]}"#).is_err());
-        assert!(parse_waiting_metadata(br#"{"version":"1.0.0","executable_hash":""}"#).is_err());
-    }
-
-    #[test]
-    fn policy_select_distinguishes_absent_modes_pin_damaged_and_unreadable() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = dir.path().join(".oneiron");
-        assert_eq!(
-            policy::select(&engine).unwrap(),
-            policy::Selection::Automatic
-        );
-
-        std::fs::create_dir_all(&engine).unwrap();
-        let mode_file = engine.join(policy::MODE_FILE);
-        std::fs::write(&mode_file, b"{\"mode\":\"on-press\"}\n").unwrap();
-        assert_eq!(policy::select(&engine).unwrap(), policy::Selection::OnPress);
-
-        std::fs::write(
-            &mode_file,
-            b"{\"mode\":\"pinned\",\"pinned_version\":\"0.0.1\",\"before_pin\":\"on-press\"}\n",
-        )
-        .unwrap();
-        let err = policy::select(&engine).unwrap_err();
-        assert!(err.contains("pinned to version 0.0.1"), "{err}");
-
-        std::fs::write(&mode_file, b"{ bad json").unwrap();
-        let err = policy::select(&engine).unwrap_err();
-        assert!(err.contains("cannot parse"), "{err}");
+    fn older_slots_may_omit_changes_and_hash_but_malformed_fields_are_refused() {
+        let slot = tempfile::tempdir().unwrap();
+        fs::write(slot.path().join(COMMAND), b"old").unwrap();
+        let read = |text| {
+            fs::write(slot.path().join(WAITING_VERSION), text).unwrap();
+            read_waiting(slot.path())
+        };
+        for text in [r#"{"version":"1"}"#, r#"{"version":"1","changes":null}"#] {
+            assert_eq!(
+                read(text).unwrap(),
+                Some(WaitingMetadata::new("1".into(), vec![], None))
+            );
+        }
+        for text in [
+            r#"{"version":"1","changes":"bad"}"#,
+            r#"{"version":"1","changes":[123]}"#,
+            r#"{"version":"1","executable_hash":""}"#,
+        ] {
+            assert_eq!(read(text).unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
     }
 }

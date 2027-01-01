@@ -291,6 +291,54 @@ fn fallback_manifest(
     }
 }
 
+pub(super) fn fence_load_context(
+    gate: &Gate,
+    now: &dyn View,
+    place: core_rows::scope::Place,
+    start: &RunnerStart,
+) -> OwnedFenceLoadContext {
+    let mut ctx = OwnedFenceLoadContext {
+        origin: runner::guest_origin().unwrap_or(GuestOrigin::Foreign),
+        start: start.clone(),
+        foreign_fence: None,
+        unproven_fence: None,
+        unproven_fence_payment_keys: None,
+        network: None,
+        in_program_proved: runner::in_program_proved(),
+    };
+    let Some((_, policy)) = gate.tables.fence_policy.as_ref() else {
+        return ctx;
+    };
+    // The fence and payment keys are machine settings, but a project's network
+    // setting can be stricter than the vault's. Never skip an unreadable parent.
+    let chain = match place.project {
+        core_rows::scope::Axis::One(project) => {
+            let Ok(chain) = core_project::parent_chain(now, core_project::ProjectId(project))
+            else {
+                return ctx;
+            };
+            chain
+        }
+        core_rows::scope::Axis::Whole => core_scope::ParentChain::alone(place),
+    };
+    let at = core_setting::ReadAt {
+        chain,
+        machine: Some(gate.machine),
+        ..core_setting::ReadAt::vault()
+    };
+    let read_key = |key: &Name| {
+        gate.tables.keys.get(key)?;
+        core_setting::value_in_force(now, &gate.tables.keys, key, &at)
+            .ok()
+            .map(|in_force| in_force.value)
+    };
+    ctx.foreign_fence = read_key(&policy.foreign_fence);
+    ctx.unproven_fence = read_key(&policy.unproven_fence);
+    ctx.unproven_fence_payment_keys = read_key(&policy.unproven_fence_payment_keys);
+    ctx.network = read_key(&policy.network);
+    ctx
+}
+
 impl GateCalls<'_> {
     /// The binding of the act that calls: the same act (also when its body runs again), pack, pin, place, try and
     /// run give the same bytes, any other gives other bytes.
@@ -308,56 +356,6 @@ impl GateCalls<'_> {
         ))
         .expect("plain data: names, ids and a place");
         *Id::of(PURPOSE_RUNNER_ACT, &[&self.slot_base(&[]), &bound]).as_bytes()
-    }
-
-    /// Builds the [`OwnedFenceLoadContext`] for a START from the calling act's origin,
-    /// in-force fence-policy Settings (at this act's place and machine), and host readiness.
-    fn build_fence_load_context(
-        &self,
-        gate: &Gate,
-        now: &dyn View,
-        start: &RunnerStart,
-    ) -> OwnedFenceLoadContext {
-        let mut ctx = OwnedFenceLoadContext {
-            origin: runner::guest_origin().unwrap_or(GuestOrigin::Foreign),
-            start: start.clone(),
-            foreign_fence: None,
-            unproven_fence: None,
-            unproven_fence_payment_keys: None,
-            network: None,
-            in_program_proved: runner::in_program_proved(),
-        };
-        let Some((_, policy)) = gate.tables.fence_policy.as_ref() else {
-            return ctx;
-        };
-        // The fence and payment keys are machine settings, but a project's network
-        // setting can be stricter than the vault's. Never skip an unreadable parent.
-        let chain = match self.place.project {
-            core_rows::scope::Axis::One(project) => {
-                let Ok(chain) = core_project::parent_chain(now, core_project::ProjectId(project))
-                else {
-                    return ctx;
-                };
-                chain
-            }
-            core_rows::scope::Axis::Whole => core_scope::ParentChain::alone(self.place),
-        };
-        let at = core_setting::ReadAt {
-            chain,
-            machine: Some(gate.machine),
-            ..core_setting::ReadAt::vault()
-        };
-        let read_key = |key: &Name| {
-            gate.tables.keys.get(key)?;
-            core_setting::value_in_force(now, &gate.tables.keys, key, &at)
-                .ok()
-                .map(|in_force| in_force.value)
-        };
-        ctx.foreign_fence = read_key(&policy.foreign_fence);
-        ctx.unproven_fence = read_key(&policy.unproven_fence);
-        ctx.unproven_fence_payment_keys = read_key(&policy.unproven_fence_payment_keys);
-        ctx.network = read_key(&policy.network);
-        ctx
     }
 
     /// What the guest of a START is told of its run: what the calling body says of a run that it keeps, else the time
@@ -463,7 +461,7 @@ impl GateCalls<'_> {
                     ));
                 };
                 let now = gate.store.snapshot();
-                let mut load_ctx = self.build_fence_load_context(gate, &now, &start);
+                let mut load_ctx = fence_load_context(gate, &now, self.place, &start);
                 let Gate {
                     ports,
                     runner,

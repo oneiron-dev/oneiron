@@ -1,6 +1,4 @@
-//! One reply of a resident whose line says `program`, run as the one step it is inside a turn that a clock delivered:
-//! what the program calls, says, makes and hands back, what the journal and the receipts hold of it, and what the next
-//! ask is told of one that stopped. No model is asked: each reply is written here.
+//! Resident program replies under a delivered wake, with real grants and the clock journal.
 #![cfg(target_os = "linux")]
 
 #[allow(dead_code)]
@@ -48,12 +46,9 @@ use speech::Binding;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::thread;
-use std::time::Instant;
 
-/// The bound of one observation, as the native module has it for the modules under it.
 const OBSERVED: usize = 4_096;
 
-/// What the resident may do: what its proof reads, the programs it runs, and what those call.
 const POWERS: [&str; 10] = [
     "memory.read",
     "agentdef.seat_of",
@@ -67,7 +62,6 @@ const POWERS: [&str; 10] = [
     "talk.turn.post",
 ];
 
-/// What the resident asks at its door for one program: its own proof, the program, and its turn read again.
 const ASKED: [&str; 9] = [
     "vault.read",
     "people.read_own",
@@ -80,15 +74,11 @@ const ASKED: [&str; 9] = [
     "talk.read.room",
 ];
 
-/// What stands in a note that a program makes and reads.
 const SENTINEL: &str = "marsh-heron-4417";
 
-/// How the step of a program stands in the journal.
 const PROGRAM: (&str, &str) = ("program", "codemode.execute");
 
-/// P led by a resident whose wake is due: the house, its host under the step profile, and the profile of the clock that
-/// wakes it.
-fn woken(test: &str) -> Option<(House, PathBuf)> {
+fn house(test: &str) -> Option<(House, PathBuf)> {
     let mut house = in_a_house(module_path!(), test, &[(STEP_PROFILE_VAR, "1")])?;
     for pack in ["codemode", "tasks"] {
         house.vault.install(pack);
@@ -100,9 +90,7 @@ fn woken(test: &str) -> Option<(House, PathBuf)> {
     Some((house, profile))
 }
 
-/// The first program a host runs waits until its guest is built, and a permission does not outlive a long wait: a turn
-/// that runs programs is woken behind one of the Owner's. His run is given back, for a test that counts the resident's.
-/// It has to finish: one that waits for a review builds no guest.
+// A first load builds the guest and can outlast a resident's permission. Warm it as Owner.
 fn warmed(house: &House) -> Id {
     let first = json!({
         "code": "finish('ready')", "input": [], "imports": [], "source": "Vault", "framed": [],
@@ -113,7 +101,26 @@ fn warmed(house: &House) -> Id {
     read(&ran["run"])
 }
 
-/// Who a clock says the resident is.
+struct Wake {
+    profile: PathBuf,
+    ready: Id,
+}
+
+fn woken(test: &str) -> Option<(House, Wake)> {
+    let (house, profile) = house(test)?;
+    let ready = warmed(&house);
+    Some((house, Wake { profile, ready }))
+}
+
+impl Wake {
+    fn run(&self, house: &House, check: impl FnOnce(&mut Turn)) {
+        delivered(&self.profile, |delivery| {
+            check(&mut Turn::opened(house, &delivery));
+            (Outcome::Stopped, ())
+        });
+    }
+}
+
 fn reference(known: &Value) -> Reference {
     Reference {
         vault: read(&known["vault"]),
@@ -126,7 +133,6 @@ fn reference(known: &Value) -> Reference {
     }
 }
 
-/// A turn of the resident's as its host opens it, and what its asks run through.
 struct Turn {
     seats: Seats,
     known: Reference,
@@ -135,7 +141,7 @@ struct Turn {
     permission: Permission,
     line: Line,
     imports: Vec<Name>,
-    /// What the harness hands the program of each ask, but for the ask's number.
+
     input: Value,
     asks: u32,
 }
@@ -156,21 +162,7 @@ impl Turn {
         );
         let p = &house.p;
         let turn = house.post(Some(&p.lead), p, "talk.turn.post", &words, "Incomplete");
-        let about = NativeStep {
-            vault: named.vault.clone(),
-            resident: named.person.clone(),
-            session: wake.session.clone(),
-            turn: Some(turn.clone()),
-            order: None,
-            attempt: None,
-            ordinal: 0,
-            operation: String::new(),
-            tool: None,
-            input: [0; 32],
-            policy: [0; 32],
-            call: String::new(),
-            after: None,
-        };
+        let about = ports::about(wake, &turn, &Value::Null);
         Turn {
             binding: Binding {
                 writer: seats.builder,
@@ -190,7 +182,6 @@ impl Turn {
         }
     }
 
-    /// The next ask, answered with this reply.
     fn step(&mut self, reply: &str) -> Result<Ran, Refusal> {
         self.asks += 1;
         self.input["ask"] = json!(self.asks);
@@ -213,16 +204,14 @@ impl Turn {
         )
     }
 
-    /// The same, where the one thing it is told is of the program.
     fn told(&mut self, reply: &str) -> String {
-        let mut ran = self.step(reply).unwrap();
+        let ran = self.step(reply).unwrap();
         assert!(ran.open && ran.observed.len() == 1, "{ran:?}");
-        let told = ran.observed.remove(0);
+        let told = ran.observed.into_iter().next().unwrap();
         assert!(told.len() <= OBSERVED, "{}: {told}", told.len());
         told
     }
 
-    /// The verbs that the program of the `n`-th step called, by the receipts of the calls.
     fn called(&self, house: &House, n: u32) -> Vec<String> {
         let step = format!("native/{}/{n}", self.binding.session);
         let step = json!(CallId::of(&[step.as_bytes()]));
@@ -234,30 +223,32 @@ impl Turn {
         verbs
     }
 
-    /// What was said in the turn after it was opened, and how the turn ends.
     fn said(&self, house: &House) -> (Vec<String>, Value) {
         let turns: Vec<Value> = read(&house.room(&house.p)["turns"]);
-        let mut turns = turns.into_iter();
-        let turn = turns.find(|turn| turn["turn"] == json!(self.binding.turn));
-        let turn = turn.expect("the turn in the room");
-        let messages: Vec<Value> = read(&turn["messages"]);
+        let turn = turns
+            .iter()
+            .find(|turn| turn["turn"] == json!(self.binding.turn))
+            .unwrap();
+        let messages = turn["messages"].as_array().unwrap();
         let words = messages[1..].iter().map(|said| text(&said["text"]).into());
         (words.collect(), turn["end"].clone())
     }
 }
 
-/// What the resident asked at its door after the words that opened its turn, but for the looks that the clock takes at
-/// its wake with the same key, each one line of several calls. The host is stopped first: its log is whole then.
+// The clock checks its wake in batches. Count only the resident's single calls after the opening.
 fn asked(house: &mut House) -> Vec<String> {
     house.vault.stop();
-    let mut calls = house.vault.calls();
-    calls.retain(|call| call.alone && call.is_by(&house.p.lead.id));
-    let mut verbs: Vec<String> = calls.into_iter().map(|call| call.verb).collect();
+    let mut verbs: Vec<_> = house
+        .vault
+        .calls()
+        .into_iter()
+        .filter(|call| call.alone && call.is_by(&house.p.lead.id))
+        .map(|call| call.verb)
+        .collect();
     let opened = verbs.iter().rposition(|verb| verb == "talk.turn.post");
     verbs.split_off(opened.expect("the opening words") + 1)
 }
 
-/// The one run of the resident's in this house, by the row that keeps it. `ready` is the Owner's before it.
 fn run(house: &House, ready: Id) -> Id {
     let rows = wait_for("the rows", || house.vault.machine.rows_so_far());
     let runs = rows
@@ -270,22 +261,23 @@ fn run(house: &House, ready: Id) -> Id {
     run
 }
 
-/// A line of a program that keeps a note of this title.
 fn keeps(title: &str) -> String {
     let note = plan_note(title, "a program of the resident's kept it", &["tides"]);
     format!("await notes.create({note});\n")
 }
 
-/// The titles of the notes that programs kept.
 fn kept(house: &House) -> Vec<String> {
-    let notes: Vec<Value> = read(&house.vault.owner("notes.list", json!({"tag": "tides"})));
-    let titles = notes.iter().map(|note| text(&note["title"]).into());
-    let mut titles: Vec<String> = titles.collect();
+    let notes = house.vault.owner("notes.list", json!({"tag":"tides"}));
+    let mut titles: Vec<_> = notes
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| text(&n["title"]).to_owned())
+        .collect();
     titles.sort();
     titles
 }
 
-/// The steps in the clock's journal: the word and the tool of each, and whether it is ended.
 fn steps(house: &House) -> Vec<(String, String, bool)> {
     let rows = house.events("native");
     let ended = |step: &Value| rows.iter().any(|row| row["observed"] == step["call"]);
@@ -298,16 +290,13 @@ fn steps(house: &House) -> Vec<(String, String, bool)> {
         .collect()
 }
 
-/// This many programs, one step each.
 fn programs(n: usize) -> Vec<(String, String, bool)> {
     vec![(PROGRAM.0.into(), PROGRAM.1.into(), true); n]
 }
 
-/// The reply is run once: each of its calls has one receipt, its words are two messages of the open turn, and the
-/// journal holds one step for all of it.
 #[test]
 fn a_reply_reads_speaks_and_writes_as_one_program() {
-    let Some((mut house, profile)) = woken("a_reply_reads_speaks_and_writes_as_one_program") else {
+    let Some((mut house, wake)) = woken("a_reply_reads_speaks_and_writes_as_one_program") else {
         return;
     };
     let task = house
@@ -324,9 +313,7 @@ fn a_reply_reads_speaks_and_writes_as_one_program() {
         "finish('two words and a note');",
     ]
     .concat();
-    warmed(&house);
-    delivered(&profile, |wake| {
-        let mut turn = Turn::opened(&house, &wake);
+    wake.run(&house, |turn| {
         turn.input["task"] = task;
         assert_eq!(
             turn.told(&reply),
@@ -338,7 +325,6 @@ fn a_reply_reads_speaks_and_writes_as_one_program() {
         let called = "notes.brief.view notes.create pack.list_verbs talk.read.room talk.read.room \
             talk.turn.post talk.turn.post tasks.get";
         assert_eq!(turn.called(&house, 1).join(" "), called);
-        (Outcome::Stopped, ())
     });
     assert_eq!(steps(&house), programs(1));
     assert_eq!(kept(&house), ["Count the pools"]);
@@ -346,7 +332,6 @@ fn a_reply_reads_speaks_and_writes_as_one_program() {
     assert_eq!(asked(&mut house), ASKED);
 }
 
-/// A line of a program that posts into this room by the verb's name, which is there whether a Grant gives it or not.
 fn posts(room: &Value) -> String {
     let post = json!({
         "placing": {"room": room, "addressed": []}, "parts": [{"text": "hello"}],
@@ -355,20 +340,15 @@ fn posts(room: &Value) -> String {
     format!("await globalThis.__callVerb('talk.turn.post', {post});\n")
 }
 
-/// No call is made after the refused one, and the next ask is told the refusal and each call before it, which stands.
-/// What a call answered is neither in that nor in the read behind it, and no digest of it is.
 #[test]
 fn an_uncaught_refusal_ends_the_program_and_names_the_calls_that_stand() {
     let test = "an_uncaught_refusal_ends_the_program_and_names_the_calls_that_stand";
-    let Some((mut house, profile)) = woken(test) else {
+    let Some((mut house, wake)) = woken(test) else {
         return;
     };
-    let ready = warmed(&house);
-    delivered(&profile, |wake| {
-        let mut turn = Turn::opened(&house, &wake);
+    wake.run(&house, |turn| {
         let (vault, p) = (&house.vault, &house.p);
-        // From here on no Grant lets the resident post. The lesser one is given before the old one is taken back: the
-        // clock looks once a second, and a lead that it finds with no Grant has its turn ended.
+        // Grant the subset first. The clock ends a turn as soon as it sees no grant.
         let before = vault.owner("grant.show", Value::Null);
         let mut rest = POWERS.to_vec();
         rest.retain(|power| *power != "talk.turn.post");
@@ -405,8 +385,7 @@ fn an_uncaught_refusal_ends_the_program_and_names_the_calls_that_stand() {
         assert_eq!(called, made);
         assert_eq!(kept(&house), ["Low tide"]);
 
-        // The whole of the read behind it, as the Owner is given it.
-        let all = json!({"run": run(&house, ready), "from": 0, "count": 9});
+        let all = json!({"run": run(&house,wake.ready), "from": 0, "count": 9});
         let read = vault.owner_act(&p.place, CALLS_READ.as_str(), all);
         let read = hex::decode_vec(text(&read["output_raw"])).unwrap();
         assert_eq!(proofs_host::decode::<CallsSlice>(&read).entries.len(), 3);
@@ -419,23 +398,18 @@ fn an_uncaught_refusal_ends_the_program_and_names_the_calls_that_stand() {
             assert!(!told.contains(&never), "{told}");
             assert!(!holds(&read, never.as_bytes()), "{never}");
         }
-        (Outcome::Stopped, ())
     });
     let one_read_more = [&ASKED[..], &["codemode.calls.read"]].concat();
     assert_eq!(asked(&mut house), one_read_more);
 }
 
-/// Of more calls and more words of a program's own than one observation holds, the newest calls are told, and how many
-/// older ones there are. What the read behind that takes is told to whoever runs this test, and held to no bar.
 #[test]
 fn a_long_journal_is_told_by_its_newest_calls() {
-    let Some((mut house, profile)) = woken("a_long_journal_is_told_by_its_newest_calls") else {
+    let Some((mut house, wake)) = woken("a_long_journal_is_told_by_its_newest_calls") else {
         return;
     };
     let made = program::NAMED + 27;
-    let ready = warmed(&house);
-    delivered(&profile, |wake| {
-        let mut turn = Turn::opened(&house, &wake);
+    wake.run(&house, |turn| {
         let reply = format!(
             "const {{ room }} = JSON.parse(input);\n\
              for (const rows of Array({made}).fill(1)) await talk.read.room({{ room, rows }});\n\
@@ -456,31 +430,31 @@ fn a_long_journal_is_told_by_its_newest_calls() {
             "{told}"
         );
 
-        // The read that the step made, once more: by the resident, and by the Owner, whose calls alone are profiled.
+        // Only the Owner's calls appear in the step profile.
         let newest = CallsRead {
-            run: run(&house, ready),
+            run: run(&house, wake.ready),
             from: made - program::NAMED,
             count: program::NAMED,
         };
-        let began = Instant::now();
-        let read = turn.seats.read(turn.binding.place, &CALLS_READ, &newest);
-        let took = began.elapsed();
-        let read: CallsSlice = read.expect("the resident reads its calls");
-        let (total, read) = (read.total, read.entries.len());
-        println!("\ntold: {read} of a stopped run's {total} calls, read by the resident: {took:?}");
-        let (vault, place) = (&house.vault, &house.p.place);
-        vault.owner_at(place, CALLS_READ.as_str(), json!(newest));
-        (Outcome::Stopped, ())
+        let slice: CallsSlice = turn
+            .seats
+            .read(turn.binding.place, &CALLS_READ, &newest)
+            .expect("the resident reads its calls");
+        assert_eq!(slice.total, made);
+        assert_eq!(slice.entries.len() as u64, program::NAMED);
+        house
+            .vault
+            .owner_at(&house.p.place, CALLS_READ.as_str(), json!(newest));
     });
     house.vault.stop();
     let log = std::fs::read_to_string(house.file("host.log")).unwrap();
     let profiled = format!("host.steps: {CALLS_READ} ");
-    let profiled = log.lines().find(|line| line.starts_with(&profiled));
-    let profiled = profiled.expect("the step profile's line");
-    println!("\ntold: the same read by the Owner, in microseconds: {profiled}");
+    assert!(
+        log.lines().any(|line| line.starts_with(&profiled)),
+        "missing step profile for {CALLS_READ}"
+    );
 }
 
-/// Each way a run keeps an answer is told in plain words, and never with the answer.
 #[test]
 fn a_settled_call_is_told_in_plain_words() {
     let word = || "a.word".to_string();
@@ -511,10 +485,9 @@ fn a_settled_call_is_told_in_plain_words() {
     assert_eq!(listed.lines().skip(2).collect::<Vec<_>>(), lines);
 }
 
-/// A program that catches a refusal goes on, and says the Gate's word in its turn.
 #[test]
 fn a_caught_refusal_is_the_programs_to_tell() {
-    let Some((house, profile)) = woken("a_caught_refusal_is_the_programs_to_tell") else {
+    let Some((house, wake)) = woken("a_caught_refusal_is_the_programs_to_tell") else {
         return;
     };
     let tells = "} catch (refused) {\nawait say(refused.word);\n}\n";
@@ -527,25 +500,20 @@ fn a_caught_refusal_is_the_programs_to_tell() {
         "finish('told');",
     ]
     .concat();
-    warmed(&house);
-    delivered(&profile, |wake| {
-        let mut turn = Turn::opened(&house, &wake);
+    wake.run(&house, |turn| {
         // Handed to it, but no Grant of the resident's gives it.
         turn.imports.push(Name::new("notes.list"));
         let told = turn.told(&reply);
         assert!(told.ends_with(r#" and answers: "told""#), "{told}");
         let said = ["talk.not_in_room", "grant.missing_power"].map(String::from);
         assert_eq!(turn.said(&house), (said.into(), json!("Incomplete")));
-        (Outcome::Stopped, ())
     });
 }
 
-/// The host is lost between the first note and the second: the first stands once, the others are never made, and the
-/// step that has no end lets no other begin, in its own session or under a new clock.
 #[test]
 fn a_program_whose_host_was_lost_is_not_run_again() {
     let test = "a_program_whose_host_was_lost_is_not_run_again";
-    let Some((mut house, profile)) = woken(test) else {
+    let Some((mut house, profile)) = house(test) else {
         return;
     };
     // Fuel for the loops between the notes, which take far longer than the test needs to see the first note.
@@ -613,21 +581,17 @@ fn a_program_whose_host_was_lost_is_not_run_again() {
     );
 }
 
-/// Nothing is run of a reply that holds no program, of one that is not the block its line asks for, and of any while
-/// the Owner keeps outside code for a review.
 #[test]
 fn a_reply_that_is_no_program_starts_nothing() {
-    let Some((mut house, profile)) = woken("a_reply_that_is_no_program_starts_nothing") else {
+    let Some((mut house, wake)) = woken("a_reply_that_is_no_program_starts_nothing") else {
         return;
     };
-    let ready = warmed(&house);
     let review = |on: bool| {
         let key = "codemode.outside_code.review";
         house.vault.set(key, json!({ "Bool": on }));
     };
     review(true);
-    delivered(&profile, |wake| {
-        let mut turn = Turn::opened(&house, &wake);
+    wake.run(&house, |turn| {
         for blank in ["", " \n\t\n"] {
             let told = turn.told(blank);
             assert!(told.ends_with("nothing was run"), "{told}");
@@ -674,29 +638,24 @@ fn a_reply_that_is_no_program_starts_nothing() {
         };
         let told = turn.told("```js\nfinish('one block');\n```\n");
         assert!(told.ends_with(r#" and answers: "one block""#), "{told}");
-        (Outcome::Stopped, ())
     });
     assert_eq!(kept(&house), [""; 0]);
     house.vault.stop();
     let rows = house.vault.machine.stored_rows();
     let runs = rows
         .iter()
-        .filter(|(key, row)| row.kind == RUN && key.key != ready.to_stored())
+        .filter(|(key, row)| row.kind == RUN && key.key != wake.ready.to_stored())
         .count();
     assert_eq!(runs, 2, "the one that waits and the one block");
 }
 
-/// Each ask is one step under the same words, also where its text is the last one's and whether it is handed one verb
-/// or none. A verb that it was not handed ends the program at that call.
 #[test]
 fn each_ask_is_a_step_of_its_own_whatever_it_is_handed() {
     let test = "each_ask_is_a_step_of_its_own_whatever_it_is_handed";
-    let Some((house, profile)) = woken(test) else {
+    let Some((house, wake)) = woken(test) else {
         return;
     };
-    warmed(&house);
-    delivered(&profile, |wake| {
-        let mut turn = Turn::opened(&house, &wake);
+    wake.run(&house, |turn| {
         turn.imports = vec![Name::new("notes.create")];
         for _ in 0..2 {
             let told = turn.told(&keeps("Low tide"));
@@ -714,23 +673,18 @@ fn each_ask_is_a_step_of_its_own_whatever_it_is_handed() {
             told,
             r#"the program finished (calls: 0) and answers: "alone""#
         );
-        (Outcome::Stopped, ())
     });
     assert_eq!(steps(&house), programs(4));
     assert_eq!(kept(&house), ["High tide", "Low tide", "Low tide"]);
 }
 
-/// A finish text that is one JSON object, or an array of objects alone, is what the caller is to do, each as it was
-/// written; any other is shown and no more.
 #[test]
 fn a_program_hands_back_its_acts_or_an_answer() {
-    let Some((house, profile)) = woken("a_program_hands_back_its_acts_or_an_answer") else {
+    let Some((house, wake)) = woken("a_program_hands_back_its_acts_or_an_answer") else {
         return;
     };
-    warmed(&house);
     let (claim, plan) = (r#"{"op":"claim"}"#, r#"{ "op": "plan", "text": "[1]" }"#);
-    delivered(&profile, |wake| {
-        let mut turn = Turn::opened(&house, &wake);
+    wake.run(&house, |turn| {
         for (said, acts) in [
             (claim.to_string(), vec![claim]),
             (format!(" [{plan}, {claim}]\n"), vec![plan, claim]),
@@ -745,25 +699,20 @@ fn a_program_hands_back_its_acts_or_an_answer() {
                 "{ran:?}"
             );
         }
-        (Outcome::Stopped, ())
     });
 }
 
-/// A program whose time is over, one that waits for the Owner's yes and one that ends its own turn each say so.
 #[test]
 fn a_program_that_ends_early_or_ends_its_turn_says_so() {
     let test = "a_program_that_ends_early_or_ends_its_turn_says_so";
-    let Some((house, profile)) = woken(test) else {
+    let Some((house, wake)) = woken(test) else {
         return;
     };
-    warmed(&house);
-    delivered(&profile, |wake| {
-        let mut turn = Turn::opened(&house, &wake);
+    wake.run(&house, |turn| {
         let deadline = "codemode.run_deadline_ms";
         house.vault.set(deadline, json!({"Int": 1}));
         let told = turn.told("finish('late');");
         assert!(told.contains("ran out of its time"), "{told}");
-        // Its first call is done, and then it runs with no bound on its fuel until its time is over.
         house.vault.set(deadline, json!({"Int": 4_000}));
         let budget = "machine.code_guest.budget";
         house.vault.set_machine(budget, json!({"Int": 0}));
@@ -791,12 +740,9 @@ fn a_program_that_ends_early_or_ends_its_turn_says_so() {
             (vec!["that is all".into()], json!("Complete"))
         );
         assert!(held.ends_with("\ncall 0 notes.create: held"), "{held}");
-        (Outcome::Stopped, ())
     });
 }
 
-/// The line is three dials of two words each. A definition that turns one to anything else, or twice, is not proved and
-/// the error names the dial; one that is proved shows its line and every verb it names, granted or not.
 #[test]
 fn a_line_is_three_dials_of_two_words_each() {
     let usual = Line {
@@ -810,18 +756,10 @@ fn a_line_is_three_dials_of_two_words_each() {
     };
     let word = |key, word: &str| dial(key, json!({ "Text": word }));
     assert_eq!(Line::of(&[]), Ok(usual));
-    let steps = Line {
-        act: Act::OneActionAStep,
-        ..usual
-    };
-    let block = Line {
-        reply: Reply::OneFencedBlock,
-        ..usual
-    };
-    let javascript = Line {
-        language: Language::JavaScript,
-        ..usual
-    };
+    let (mut steps, mut block, mut javascript) = (usual, usual, usual);
+    steps.act = Act::OneActionAStep;
+    block.reply = Reply::OneFencedBlock;
+    javascript.language = Language::JavaScript;
     for (key, first, second, other) in [
         ("loop.act", "program", "one_action_a_step", steps),
         ("loop.act.reply", "bare", "one_fenced_block", block),
@@ -839,12 +777,18 @@ fn a_line_is_three_dials_of_two_words_each() {
         }
     }
 
-    let home = Home::with(&["notes", "agentdef"]);
+    let home = Home::with(&["notes", "agentdef", "codemode", "tasks", "model"]);
     let names = [
         "memory.read",
         "agentdef.seat_of",
         "agentdef.get",
         "notes.find",
+        "codemode.execute",
+        "codemode.resume",
+        "model.offers",
+        "notes.create",
+        "tasks.get",
+        "tasks.take",
     ];
     let prove = |name: &str, dials: Value| -> Result<Proved, String> {
         let fields = with(&definition(&names, dials), json!({ "name": name }));
@@ -858,21 +802,19 @@ fn a_line_is_three_dials_of_two_words_each() {
     let granted = [names[0], names[1], names[2]];
     assert_eq!(proved.powers, BTreeSet::from(granted.map(Name::new)));
     assert_eq!(proved.named, BTreeSet::from(names.map(Name::new)));
+    let handed = program::imports(&proved.named, &[Name::new("tasks.take")]);
+    assert_eq!(
+        handed,
+        [
+            "agentdef.get",
+            "agentdef.seat_of",
+            "memory.read",
+            "notes.create",
+            "notes.find",
+            "tasks.get"
+        ]
+        .map(Name::new)
+    );
     let why = prove("birch", turned("loop.act", "chat")).unwrap_err();
     assert!(why.contains("the dial loop.act "), "{why}");
-}
-
-/// The verbs of a definition go to its programs, but for what the harness does itself, the models and code mode.
-#[test]
-fn a_program_is_handed_what_its_definition_names() {
-    let named = [
-        "codemode.execute",
-        "codemode.resume",
-        "model.offers",
-        "notes.create",
-        "tasks.get",
-        "tasks.take",
-    ];
-    let handed = program::imports(&named.map(Name::new).into(), &[Name::new("tasks.take")]);
-    assert_eq!(handed, ["notes.create", "tasks.get"].map(Name::new));
 }

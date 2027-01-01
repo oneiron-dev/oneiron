@@ -123,7 +123,6 @@ pub(crate) fn by_file() -> EntityId {
     EntityId(Id::of(BY_FILE, &[]))
 }
 
-/// The next element of a form read as bytes.
 fn part<'de, A: SeqAccess<'de>, T: Deserialize<'de>>(parts: &mut A) -> Result<T, A::Error> {
     parts
         .next_element()?

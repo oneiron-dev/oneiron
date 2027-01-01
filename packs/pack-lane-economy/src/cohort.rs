@@ -57,4 +57,20 @@ mod tests {
         assert_eq!(cohort_rule(&rules, Some(&[1; 32]), Track::NewIdea, 0), None);
         assert_ne!(cohort_seed_commit(&[1; 32]), cohort_seed_commit(&[2; 32]));
     }
+
+    proptest::proptest! {
+        #[test]
+        fn each_track_receives_two_of_each_rule_per_block(
+            seed in proptest::arbitrary::any::<[u8; 32]>(),
+            block in 0..=u32::MAX / 4,
+        ) {
+            let rules = [RuleRef::current(ShareRule::Payoff), RuleRef::current(ShareRule::Even)];
+            for track in [Track::Interest, Track::Demand] {
+                let picks = [0, 1, 2, 3].map(|n| cohort_rule(&rules, Some(&seed), track, block * 4 + n));
+                for rule in rules {
+                    assert_eq!(picks.iter().filter(|&&pick| pick == Some(rule)).count(), 2);
+                }
+            }
+        }
+    }
 }

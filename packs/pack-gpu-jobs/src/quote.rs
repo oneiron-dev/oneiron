@@ -1,7 +1,5 @@
 // PORTED FROM crates/oneiron/src/gpu_job/offer.rs @ fc850abbb26
 //! The quote of a rented attempt: the rate times the maximum, plus startup, teardown and rounding.
-//!
-//! Ported from the old `crates/oneiron/src/gpu_job/offer.rs`: values in, values out.
 
 use crate::forms::RentTerms;
 use core_pack_api::rows::scope::Moment;
@@ -23,7 +21,6 @@ pub struct Quote {
 /// asked at `now`. `None` when a sum or a product leaves the range of the numbers (the old code refuses there),
 /// and for a maximum of 0 (the old `ZeroMaximum`). As the old quote, the rounding step is added whole to the
 /// overhead, so the amount covers any rounding of the provider's; the seconds billed are rounded up.
-/// Old: `GpuOffer::quote` with its `PriceShape` and rounding.
 pub fn quote(terms: &RentTerms, cutoff_ms: u64, keep_output_ms: u64, now: Moment) -> Option<Quote> {
     if cutoff_ms == 0 {
         return None;
@@ -39,7 +36,7 @@ pub fn quote(terms: &RentTerms, cutoff_ms: u64, keep_output_ms: u64, now: Moment
 }
 
 /// True when `terms` were read longer ago than `valid_ms` (`gpu.quote.valid_ms`, old `GPU_QUOTE_VALID_MS`): the
-/// provider is asked again before a box is rented on them. Old: `GpuJobQuote::check`'s `QuoteExpired`.
+/// provider is asked again before a box is rented on them.
 pub fn is_stale(terms: &RentTerms, now: Moment, valid_ms: u64) -> bool {
     now.0 > terms.quoted_at.0.saturating_add(valid_ms)
 }
@@ -48,9 +45,7 @@ pub fn is_stale(terms: &RentTerms, now: Moment, valid_ms: u64) -> bool {
 mod tests {
     use super::*;
 
-    fn terms() -> RentTerms {
-        RentTerms { class: "a-class".into(), region: "a-region".into(), rate: 3, startup_ms: 60_000, teardown_ms: 30_000, rounding_ms: 1_000, provider_ends_box: true, quoted_at: Moment(1_000), kept_disk_rate: None }
-    }
+    use crate::tests::terms;
 
     /// The old quote: the rate times the maximum plus startup, teardown and rounding; the end is that span away.
     #[test]
@@ -67,13 +62,34 @@ mod tests {
         assert_eq!(part.amount, 3 * 91, "a part of a second is billed whole");
     }
 
-    /// The old `ZeroMaximum` and `QuoteOverflow`: refused, never wrapped.
     #[test]
     fn a_zero_maximum_or_a_sum_out_of_range_is_refused() {
-        assert_eq!(quote(&terms(), 0, 0, Moment(0)), None);
-        assert_eq!(quote(&RentTerms { startup_ms: u64::MAX, ..terms() }, 1, 0, Moment(0)), None);
-        assert_eq!(quote(&terms(), u64::MAX - 1_000, 0, Moment(0)), None);
-        assert_eq!(quote(&RentTerms { rate: u64::MAX, ..terms() }, 1_000, 0, Moment(0)), None);
-        assert_eq!(quote(&terms(), 1_000, 0, Moment(u64::MAX)), None, "an end past the clock's range");
+        use proptest::prelude::*;
+
+        for (limit, now) in [(0, 0), (u64::MAX - 1_000, 0), (1_000, u64::MAX)] {
+            assert_eq!(quote(&terms(), limit, 0, Moment(now)), None);
+        }
+        let long = RentTerms { startup_ms: u64::MAX, ..terms() };
+        let dear = RentTerms { rate: u64::MAX, ..terms() };
+        assert_eq!(quote(&long, 1, 0, Moment(0)), None);
+        assert_eq!(quote(&dear, 1_000, 0, Moment(0)), None);
+
+        // Price occupied and retained seconds separately at the last representable start.
+        let rates = prop_oneof![1..1_000_000u64, any::<u64>()];
+        proptest!(|(run in 1..=u64::from(u32::MAX), keep in 0..=u64::from(u32::MAX),
+                    rate in rates.clone(), disk in rates)| {
+            let tariff = RentTerms { rate, kept_disk_rate: Some(disk), ..terms() };
+            let span = 91_000 + run + keep;
+            let latest = u64::MAX - span;
+            let retained = keep.div_ceil(1_000);
+            let active = span.div_ceil(1_000) - retained;
+            let charge = u128::from(active) * u128::from(rate)
+                + u128::from(retained) * u128::from(rate.max(disk));
+            let expected = u64::try_from(charge).ok().map(|amount| Quote {
+                amount, span_ms: span, ends_at: Moment(u64::MAX),
+            });
+            prop_assert_eq!(quote(&tariff, run, keep, Moment(latest)), expected);
+            prop_assert_eq!(quote(&tariff, run, keep, Moment(latest + 1)), None);
+        });
     }
 }

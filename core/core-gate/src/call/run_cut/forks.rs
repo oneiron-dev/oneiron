@@ -856,6 +856,28 @@ mod tests {
         assert_eq!(standing(None, Some(&dial), "reviewer"), None);
     }
 
+    impl Record {
+        pub(in crate::call::run_cut) fn with_versions(kind: &str, versions: &[(Id, u32)]) -> Self {
+            Self {
+                seal: ForkSeal {
+                    request: ContentHash::of(b"a request"),
+                    resolution: ContentHash::of(b"an answer"),
+                },
+                kind: kind.into(),
+                chain: versions
+                    .iter()
+                    .map(|&(definition, version)| VersionRef {
+                        definition,
+                        version,
+                    })
+                    .collect(),
+                inline: None,
+                digest: ContentHash::of(b"the fields"),
+                view: None,
+            }
+        }
+    }
+
     /// A start that changes no view is recorded in the bytes it always was, and a record from before is read as one.
     #[test]
     fn a_record_speaks_of_a_view_only_where_a_start_changed_it() {
@@ -867,24 +889,13 @@ mod tests {
             inline: Option<ContentHash>,
             digest: ContentHash,
         }
-        let said = |text: &str| ContentHash::of(text.as_bytes());
-        let record = Record {
-            seal: ForkSeal {
-                request: said("a request"),
-                resolution: said("an answer"),
-            },
-            kind: "solo".into(),
-            chain: Vec::new(),
-            inline: None,
-            digest: said("the fields"),
-            view: None,
-        };
+        let record = Record::with_versions("solo", &[]);
         let before = Before {
             seal: record.seal.clone(),
             kind: record.kind.clone(),
             chain: Vec::new(),
             inline: None,
-            digest: said("the fields"),
+            digest: ContentHash::of(b"the fields"),
         };
         let stored = core_rows::form::encode(&before).unwrap();
         assert_eq!(core_rows::form::encode(&record).unwrap(), stored);

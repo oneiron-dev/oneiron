@@ -1,6 +1,7 @@
 //! `host_door_client::keys::call_from_folder` reads the caller's key folder before it reaches a door.
 
 use host_door_client::keys::{OWN_KEY_FILE, OwnKey, RECOVERY_KIT_HEAD, call_from_folder};
+use std::collections::BTreeMap;
 use std::fs::{self, Permissions};
 use std::io::ErrorKind;
 use std::os::unix::fs::PermissionsExt;
@@ -20,33 +21,47 @@ fn bad_folders_fail_before_rpc_without_repair_or_leak() {
     const SECRET: &str = "SECRET_MACHINE_KEY_SENTINEL_1111";
     let quoted = format!("\"{SECRET}\"\n");
     let not_utf8 = [b"\xff\xfe", SECRET.as_bytes()].concat();
-    let cases: [(&str, Option<&[u8]>); 10] = [
-        (OWN_KEY_FILE, None),
-        ("machine.key", None),
-        ("keystore.sealed", None),
-        (OWN_KEY_FILE, Some(quoted.as_bytes())),
-        (OWN_KEY_FILE, Some(SECRET.as_bytes())),
-        (OWN_KEY_FILE, Some(&not_utf8)),
-        (OWN_KEY_FILE, Some(&others)),
-        ("machine.key", Some(b"SECRET")),
-        ("machine.key", Some(SECRET.as_bytes())),
-        ("keystore.sealed", Some(SECRET.as_bytes())),
-    ];
-    let unreadable = [OWN_KEY_FILE, "machine.key", "keystore.sealed"].map(|file| (file, None));
-    for (nth, (file, bytes)) in cases.into_iter().chain(unreadable).enumerate() {
+    enum Damage<'a> {
+        Missing,
+        Denied,
+        Bytes(&'a [u8]),
+    }
+    use Damage::*;
+    let files = [OWN_KEY_FILE, "machine.key", "keystore.sealed"];
+    let cases = files
+        .into_iter()
+        .flat_map(|file| {
+            [
+                (file, Missing),
+                (file, Denied),
+                (file, Bytes(SECRET.as_bytes())),
+            ]
+        })
+        .chain([
+            (OWN_KEY_FILE, Bytes(quoted.as_bytes())),
+            (OWN_KEY_FILE, Bytes(&not_utf8)),
+            (OWN_KEY_FILE, Bytes(&others)),
+            ("machine.key", Bytes(b"SECRET")),
+        ]);
+    for (nth, (name, damage)) in cases.enumerate() {
         let folder = dir.path().join(nth.to_string());
         OwnKey::make(&folder).unwrap();
-        let file = folder.join(file);
-        match bytes {
-            Some(bytes) => fs::write(&file, bytes).unwrap(),
-            None if nth < 3 => fs::remove_file(&file).unwrap(),
-            None => fs::set_permissions(&file, Permissions::from_mode(0)).unwrap(),
+        let file = folder.join(name);
+        match damage {
+            Bytes(bytes) => fs::write(&file, bytes).unwrap(),
+            Missing => fs::remove_file(&file).unwrap(),
+            Denied => fs::set_permissions(&file, Permissions::from_mode(0)).unwrap(),
         }
         let held = || {
             fs::read_dir(&folder)
                 .unwrap()
-                .map(|entry| fs::read(entry.unwrap().path()).ok())
-                .collect::<Vec<_>>()
+                .map(|entry| {
+                    let file = entry.unwrap();
+                    let mode = file.metadata().unwrap().permissions().mode();
+                    let contents = fs::read(file.path()).map_err(|err| err.kind());
+                    (file.file_name(), (mode, contents))
+                })
+                .collect::<BTreeMap<_, _>>()
         };
         let before = held();
         let error = call_from_folder(&door, &folder, "{}").unwrap_err();
@@ -58,7 +73,8 @@ fn bad_folders_fail_before_rpc_without_repair_or_leak() {
         assert!(!error.to_string().contains("SECRET"), "{error}");
     }
     let (missing, kit) = (dir.path().join("missing"), dir.path().join("kit"));
-    fs::write(&kit, format!("{RECOVERY_KIT_HEAD}\n{}\n", "5e".repeat(32))).unwrap();
+    let original = format!("{RECOVERY_KIT_HEAD}\n{}\n", "5e".repeat(32));
+    fs::write(&kit, &original).unwrap();
     for folder in [&missing, &kit] {
         let error = call_from_folder(&door, folder, "{}").unwrap_err();
         assert!(
@@ -67,5 +83,6 @@ fn bad_folders_fail_before_rpc_without_repair_or_leak() {
         );
     }
     assert!(!missing.exists());
+    assert_eq!(fs::read_to_string(&kit).unwrap(), original);
     assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }

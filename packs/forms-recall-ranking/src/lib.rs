@@ -993,8 +993,31 @@ impl Process {
 /// The weights of the blend a plan may say.
 const WEIGHTS: [&str; 5] = ["confidence", "gravity", "recency", "relevance", "salience"];
 
+impl Round {
+    fn check(&self) -> Result<(), String> {
+        legs_hold(&self.gather)?;
+        match &self.process {
+            Process::Fixed(decision) => {
+                if decision.next == Next::NoExactHit {
+                    return Err("a fixed process cannot know that no row holds what was asked for".into());
+                }
+                decision.check()?;
+            }
+            Process::ProgramShownMore { more, .. } => {
+                let mut named = BTreeSet::new();
+                if let Some(twice) = more.iter().find(|more| !named.insert(more.name)) {
+                    let name = format!("{:?}", twice.name).to_lowercase();
+                    return Err(format!("the program names {name} twice"));
+                }
+            }
+            Process::Program(_) | Process::ProgramShown { .. } | Process::Block(_) => {}
+        }
+        Ok(())
+    }
+}
+
 impl Plan {
-    /// What does not hold together, and where; it is said before anything is read.
+    /// Check the whole plan before reading any rows.
     pub fn check(&self) -> Result<(), String> {
         let Some(last) = self.rounds.last() else {
             return Err("a plan has at least one round".into());
@@ -1012,23 +1035,7 @@ impl Plan {
             ));
         }
         for (n, round) in (1..).zip(&self.rounds) {
-            legs_hold(&round.gather).map_err(|why| format!("round {n}: {why}"))?;
-            if let Process::Fixed(decision) = &round.process {
-                if decision.next == Next::NoExactHit {
-                    let why = "a fixed process cannot know that no row holds what was asked for";
-                    return Err(format!("round {n}: {why}"));
-                }
-                decision
-                    .check()
-                    .map_err(|why| format!("round {n}: {why}"))?;
-            }
-            if let Process::ProgramShownMore { more, .. } = &round.process {
-                let mut named = BTreeSet::new();
-                if let Some(twice) = more.iter().find(|more| !named.insert(more.name)) {
-                    let name = format!("{:?}", twice.name).to_lowercase();
-                    return Err(format!("round {n}: the program names {name} twice"));
-                }
-            }
+            round.check().map_err(|why| format!("round {n}: {why}"))?;
         }
         Ok(())
     }
@@ -1037,15 +1044,11 @@ impl Plan {
     /// block, which may end the plan itself, none is known.
     pub fn end(&self) -> Option<&Decision> {
         for round in &self.rounds {
-            match &round.process {
-                Process::Fixed(decision) if !matches!(decision.next, Next::Again { .. }) => {
-                    return Some(decision);
-                }
-                Process::Fixed(_) => {}
-                Process::Program(_)
-                | Process::ProgramShown { .. }
-                | Process::ProgramShownMore { .. }
-                | Process::Block(_) => return None,
+            let Process::Fixed(decision) = &round.process else {
+                return None;
+            };
+            if !matches!(decision.next, Next::Again { .. }) {
+                return Some(decision);
             }
         }
         None
@@ -1053,14 +1056,12 @@ impl Plan {
 
     /// How many rows the plan itself says to serve: the last [`Operation::Cut`] of the decision it ends by.
     pub fn rows(&self) -> Option<u32> {
-        let cuts = self.end()?.operations.iter().filter_map(|operation| {
-            if let Operation::Cut { rows } = operation {
-                Some(*rows)
-            } else {
-                None
+        for op in self.end()?.operations.iter().rev() {
+            if let Operation::Cut { rows } = op {
+                return *rows;
             }
-        });
-        cuts.last().flatten()
+        }
+        None
     }
 }
 

@@ -13,6 +13,7 @@ mod shipped_text;
 
 use super::{Flight, Stage, refuse};
 use crate::Gate;
+use crate::budget::required_answer;
 use crate::core_body::part_b::checkin::OwnHeldActSeen;
 use crate::judge::{self, Judged, ProvedActor};
 use crate::kinds::{KIND_HELD, TABLE_HELD};
@@ -20,9 +21,11 @@ use crate::life::{ActMove, ActState, GATE_LIFE};
 use crate::types::{CallAnswer, CallId, CommitPlan, HeldId, Origin, ReadState, ReceiptEnd, Times};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_checkin::{AskId, AskPlan, AskState, Asker, Here, Ladder, WithdrawReason};
+use core_checkin::{
+    AskId, AskPlan, AskState, AskTo, Asker, Here, Ladder, ProofKind, Rung, RungKind, WithdrawReason,
+};
 use core_decls::grant::Holder;
-use core_people::Proved;
+use core_people::{PersonId, Proved};
 use core_rows::scope::Place;
 use core_rows::store::{Batch, Draft, Expected, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -303,6 +306,38 @@ pub(crate) fn callee_of(
 }
 
 impl FrozenOrigin {
+    /// The wire format adds metadata by wrapping older origins. Visit the outermost
+    /// layer first so a newer binding takes precedence over the one it wraps.
+    fn layers(&self) -> impl Iterator<Item = &Self> {
+        std::iter::successors(Some(self), |layer| match layer {
+            Self::BoundFill { fill: act, .. }
+            | Self::ReadRows { act, .. }
+            | Self::NamedRows { act, .. }
+            | Self::CalledBy { act, .. }
+            | Self::CalleeRows { act, .. }
+            | Self::Scoped { act, .. }
+            | Self::Opening { act, .. }
+            | Self::ProgramOpening { act, .. }
+            | Self::PowerHold { act, .. }
+            | Self::RunBound { act, .. }
+            | Self::HeardRows { act, .. }
+            | Self::ActPower { act, .. }
+            | Self::CallOrdinal { act, .. } => Some(act.as_ref()),
+            Self::Host
+            | Self::Job { .. }
+            | Self::Nested { .. }
+            | Self::NestedCarrying { .. }
+            | Self::Fills { .. } => None,
+        })
+    }
+
+    // A call's naming metadata is outside its bound fills and read dependencies.
+    // Never borrow visibility from inside either of those boundaries.
+    fn naming_layers(&self) -> impl Iterator<Item = &Self> {
+        self.layers()
+            .take_while(|layer| !matches!(layer, Self::BoundFill { .. } | Self::ReadRows { .. }))
+    }
+
     opened! {
     pub fn freeze(origin: &Origin) -> FrozenOrigin {
         let act = match origin {
@@ -344,21 +379,36 @@ impl FrozenOrigin {
                 let fill = crate::types::Fill { line: core_pack_api::PortCall::new(port.clone(), operation.clone()), by_pack: by_pack.clone(), by_verb: by_verb.clone(), depth: *depth, on_the_way };
                 Origin::Nested { outer: *outer, chain: chain.clone(), fills: Some(fill), in_fill: 0, audience: audience.clone(), bound: Vec::new(), read: Vec::new(), carried: None, ordinal: 0 }
             }
-            FrozenOrigin::BoundFill { fill, row, revision } => match fill.thaw() {
-                Origin::Nested { outer, chain, fills, in_fill, audience, mut bound, read, carried, ordinal } => {
+            FrozenOrigin::BoundFill { fill, row, revision } => {
+                let mut origin = fill.thaw();
+                if let Origin::Nested { bound, .. } = &mut origin {
                     bound.push((row.clone(), *revision));
-                    Origin::Nested { outer, chain, fills, in_fill, audience, bound, read, carried, ordinal }
                 }
-                other => other,
-            },
-            FrozenOrigin::ReadRows { act, rows } => match act.thaw() {
-                Origin::Nested { outer, chain, fills, in_fill, audience, bound, carried, ordinal, .. } => Origin::Nested { outer, chain, fills, in_fill, audience, bound, read: rows.clone(), carried, ordinal },
-                other => other,
-            },
-            FrozenOrigin::CallOrdinal { act, ordinal } => match act.thaw() {
-                Origin::Nested { outer, chain, fills, in_fill, audience, bound, read, carried, .. } => Origin::Nested { outer, chain, fills, in_fill, audience, bound, read, carried, ordinal: *ordinal },
-                other => other,
-            },
+                origin
+            }
+            FrozenOrigin::ReadRows { act, rows } => {
+                let mut origin = act.thaw();
+                if let Origin::Nested { read, .. } = &mut origin {
+                    read.clone_from(rows);
+                }
+                origin
+            }
+            FrozenOrigin::CallOrdinal { act, ordinal } => {
+                let mut origin = act.thaw();
+                if let Origin::Nested { ordinal: n, .. } = &mut origin {
+                    *n = *ordinal;
+                }
+                origin
+            }
+            FrozenOrigin::RunBound { act, bound } => {
+                let mut origin = act.thaw();
+                if let Origin::Nested { carried, .. } = &mut origin
+                    && bound.carried.is_some()
+                {
+                    carried.clone_from(&bound.carried);
+                }
+                origin
+            }
             FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalledBy { act, .. } | FrozenOrigin::CalleeRows { act, .. } => act.thaw(),
             FrozenOrigin::Scoped { act, .. }
             | FrozenOrigin::Opening { act, .. }
@@ -366,35 +416,53 @@ impl FrozenOrigin {
             | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::HeardRows { act, .. }
             | FrozenOrigin::ActPower { act, .. } => act.thaw(),
-            FrozenOrigin::RunBound { act, bound } => match act.thaw() {
-                Origin::Nested {
-                    outer,
-                    chain,
-                    fills,
-                    in_fill,
-                    audience,
-                    bound: rows,
-                    read,
-                    carried,
-                    ordinal,
-                } => Origin::Nested {
-                    outer,
-                    chain,
-                    fills,
-                    in_fill,
-                    audience,
-                    bound: rows,
-                    read,
-                    carried: bound.carried.clone().or(carried),
-                    ordinal,
-                },
-                other => other,
-            },
         }
     }
     }
 
-    /// The held act's origin with the pack whose body made the call, when one did.
+    fn for_hold(
+        gate: &Gate,
+        read: &ReadState,
+        f: &Flight,
+        judged: &Judged,
+        proposal_cut: Option<&super::run_cut::ActiveCut>,
+    ) -> Result<Self, Refusal> {
+        let by_pack = f.from_outer.by_pack.as_ref();
+        let callees_view = super::run_cut::apply_sight(judged.view(read), proposal_cut);
+        let callers_view =
+            super::run_cut::apply_sight(judged.callers_view(read, by_pack), proposal_cut);
+        let callee =
+            callee_of(gate, &judged.owner, by_pack).map(|(pack, nameable, others_refused)| {
+                CalleeSight {
+                    pack,
+                    nameable,
+                    others_refused,
+                    view: &callees_view,
+                }
+            });
+        let act_power = judged.power.act_power_route.is_some()
+            || core_grant::verb_of_act_power(&judged.power.power).is_some();
+        let origin = Self::freeze(&f.origin)
+            .calling(by_pack)
+            .naming(
+                &f.input,
+                &callers_view,
+                judged.owner == core_pack::CORE && by_pack.is_none(),
+                callee,
+            )?
+            .scoped(super::session::kept(gate, f))
+            .with_heard_rows(f.from_outer.heard_rows.as_deref().map(Vec::as_slice))
+            .with_act_power(act_power.then(|| judged.power.power.clone()));
+        let Some(active) = proposal_cut else {
+            return Ok(origin);
+        };
+        let forced = super::run_proposal::is_forced_proposal(active, f, judged);
+        let subject = super::run_proposal::freeze_subject(active, f, judged, &callees_view)?;
+        Ok(super::run_proposal::wrap_origin(
+            origin, f, active, forced, subject,
+        ))
+    }
+
     pub(crate) fn calling(self, by_pack: Option<&Name>) -> FrozenOrigin {
         match by_pack {
             Some(pack) => FrozenOrigin::CalledBy {
@@ -407,21 +475,10 @@ impl FrozenOrigin {
 
     /// The pack whose body called the held act (`CoreFacts::called_by` at its resume).
     pub(crate) fn called_by(&self) -> Option<Name> {
-        match self {
-            FrozenOrigin::CalledBy { pack, .. } => Some(pack.clone()),
-            FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalleeRows { act, .. } => {
-                act.called_by()
-            }
-            FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::RunBound { act, .. }
-            | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. }
-            | FrozenOrigin::CallOrdinal { act, .. } => act.called_by(),
+        self.naming_layers().find_map(|layer| match layer {
+            Self::CalledBy { pack, .. } => Some(pack.clone()),
             _ => None,
-        }
+        })
     }
 
     /// The held act's origin with the rows its call `input` names (`ActInput::binds`), each as the caller's `view`
@@ -507,11 +564,8 @@ impl FrozenOrigin {
             .named_rows()
             .iter()
             .all(|(row, given)| caller.get(row).map(|stands| stands.version()) == *given);
-        let theirs = |(row, given): &(RowKey, Option<Id>)| match given {
-            Some(version) => callee
-                .get(row)
-                .is_some_and(|stands| stands.version() == *version),
-            None => callee.get(row).is_none(),
+        let theirs = |(row, given): &(RowKey, Option<Id>)| {
+            callee.get(row).map(|stands| stands.version()) == *given
         };
         let subject = self
             .run_bound()
@@ -526,20 +580,14 @@ impl FrozenOrigin {
 
     /// The rows the held act's call named that were read through the caller's view, each with the version that view
     /// gave at the ask (`None`: not there for the caller): what the ask shows the person asked (`checkin.open_asks`).
-    pub(crate) fn named_rows(&self) -> Vec<(RowKey, Option<Id>)> {
-        match self {
-            FrozenOrigin::NamedRows { rows, .. } => rows.clone(),
-            FrozenOrigin::CalleeRows { act, .. } => act.named_rows(),
-            FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::RunBound { act, .. }
-            | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. }
-            | FrozenOrigin::CallOrdinal { act, .. } => act.named_rows(),
-            _ => Vec::new(),
-        }
+    pub(crate) fn named_rows(&self) -> &[(RowKey, Option<Id>)] {
+        self.naming_layers()
+            .take_while(|layer| !matches!(layer, Self::CalledBy { .. }))
+            .find_map(|layer| match layer {
+                Self::NamedRows { rows, .. } => Some(rows.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_default()
     }
 
     /// The called pack and the rows of its nameable kinds the held act's call named, each with the version the called
@@ -547,18 +595,12 @@ impl FrozenOrigin {
     /// version is not the caller's to read.
     #[allow(clippy::type_complexity)]
     pub(crate) fn callee_rows(&self) -> Option<(&Name, &[(RowKey, Option<Id>)])> {
-        match self {
-            FrozenOrigin::CalleeRows { pack, rows, .. } => Some((pack, rows)),
-            FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::RunBound { act, .. }
-            | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. }
-            | FrozenOrigin::CallOrdinal { act, .. } => act.callee_rows(),
-            _ => None,
-        }
+        self.naming_layers()
+            .take_while(|layer| !matches!(layer, Self::CalledBy { .. } | Self::NamedRows { .. }))
+            .find_map(|layer| match layer {
+                Self::CalleeRows { pack, rows, .. } => Some((pack, rows.as_slice())),
+                _ => None,
+            })
     }
 
     /// The rows the held act's call named that the ask carried, by key: the rows an act below it bound to one goes
@@ -567,89 +609,48 @@ impl FrozenOrigin {
     /// also when it was absent at the ask (a row that view did not give was refused, so absent is all `None` says);
     /// the run the yes starts may put it, as the cover's limit says.
     fn named(&self) -> Vec<RowKey> {
-        let theirs: Vec<RowKey> = self
+        let theirs = self
             .callee_rows()
-            .map(|(_, rows)| rows.iter().map(|(row, _)| row.clone()).collect())
-            .unwrap_or_default();
-        self.named_rows()
             .into_iter()
-            .filter(|(_, shown)| shown.is_some())
-            .map(|(row, _)| row)
+            .flat_map(|(_, rows)| rows.iter().map(|(row, _)| row));
+        self.named_rows()
+            .iter()
+            .filter_map(|(row, shown)| shown.as_ref().map(|_| row))
             .chain(theirs)
+            .cloned()
             .collect()
     }
 
     /// The outer act of an act a body started, whatever else its origin carries.
     pub(crate) fn outer(&self) -> Option<CallId> {
-        match self {
-            FrozenOrigin::Nested { outer, .. }
-            | FrozenOrigin::Fills { outer, .. }
-            | FrozenOrigin::NestedCarrying { outer, .. } => Some(*outer),
-            FrozenOrigin::BoundFill { fill, .. } => fill.outer(),
-            FrozenOrigin::ReadRows { act, .. }
-            | FrozenOrigin::NamedRows { act, .. }
-            | FrozenOrigin::CalledBy { act, .. }
-            | FrozenOrigin::CalleeRows { act, .. } => act.outer(),
-            FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::RunBound { act, .. }
-            | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. }
-            | FrozenOrigin::CallOrdinal { act, .. } => act.outer(),
-            FrozenOrigin::ProgramOpening { act, outer, .. } => act.outer().or(Some(*outer)),
-            FrozenOrigin::Host | FrozenOrigin::Job { .. } => None,
-        }
+        // The nested act's own outer caller outranks any program opening around it.
+        self.layers()
+            .filter_map(|layer| match layer {
+                Self::Nested { outer, .. }
+                | Self::Fills { outer, .. }
+                | Self::NestedCarrying { outer, .. }
+                | Self::ProgramOpening { outer, .. } => Some(*outer),
+                _ => None,
+            })
+            .last()
     }
 
     /// The port and operation filled by a held port-fill act, unwrapping every origin wrapper.
     pub(crate) fn fills_port_operation(&self) -> Option<(&Name, &Name)> {
-        match self {
-            FrozenOrigin::Fills {
+        self.layers().find_map(|layer| match layer {
+            Self::Fills {
                 port, operation, ..
             } => Some((port, operation)),
-            FrozenOrigin::BoundFill { fill, .. } => fill.fills_port_operation(),
-            FrozenOrigin::ReadRows { act, .. }
-            | FrozenOrigin::NamedRows { act, .. }
-            | FrozenOrigin::CalledBy { act, .. }
-            | FrozenOrigin::CalleeRows { act, .. }
-            | FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::RunBound { act, .. }
-            | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. }
-            | FrozenOrigin::CallOrdinal { act, .. } => act.fills_port_operation(),
-            FrozenOrigin::Host
-            | FrozenOrigin::Job { .. }
-            | FrozenOrigin::Nested { .. }
-            | FrozenOrigin::NestedCarrying { .. } => None,
-        }
+            _ => None,
+        })
     }
 
     /// The reserved job work id of a held or waiting firing, unwrapping every origin wrapper.
     pub(crate) fn job_work(&self) -> Option<Id> {
-        match self {
-            FrozenOrigin::Job { work, .. } => Some(*work),
-            FrozenOrigin::BoundFill { fill, .. } => fill.job_work(),
-            FrozenOrigin::ReadRows { act, .. }
-            | FrozenOrigin::NamedRows { act, .. }
-            | FrozenOrigin::CalledBy { act, .. }
-            | FrozenOrigin::CalleeRows { act, .. }
-            | FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::RunBound { act, .. }
-            | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. }
-            | FrozenOrigin::CallOrdinal { act, .. } => act.job_work(),
-            FrozenOrigin::Host
-            | FrozenOrigin::Nested { .. }
-            | FrozenOrigin::Fills { .. }
-            | FrozenOrigin::NestedCarrying { .. } => None,
-        }
+        self.layers().find_map(|layer| match layer {
+            Self::Job { work, .. } => Some(*work),
+            _ => None,
+        })
     }
 
     /// False when the act is bound to a row that is gone, or that no longer stands at the version the act was
@@ -658,66 +659,36 @@ impl FrozenOrigin {
     /// (the packs' need TAG-N8). The rows its call named are not read here: the resume reads them through the
     /// caller's view ([`Self::named_rows_stand`], need MQ-N9). Such an act is not resumed, it ends refused.
     pub(crate) fn rows_stand(&self, view: &dyn View) -> bool {
-        match self {
-            FrozenOrigin::BoundFill {
-                fill,
-                row,
-                revision,
-            } => stands_at(view, row, revision) && fill.rows_stand(view),
-            FrozenOrigin::ReadRows { act, rows } => {
-                rows.iter()
-                    .all(|(row, revision)| read_stands(view, row, revision))
-                    && act.rows_stand(view)
-            }
-            FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalleeRows { act, .. } => {
-                act.rows_stand(view)
-            }
-            FrozenOrigin::CalledBy { act, .. } => act.rows_stand(view),
-            FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. }
-            | FrozenOrigin::CallOrdinal { act, .. } => act.rows_stand(view),
-            FrozenOrigin::RunBound { act, bound } => {
-                let subject_stands = match &bound.subject {
-                    Some((row, Some(revision))) => {
-                        stands_at(view, row, revision) && read_stands(view, row, revision)
-                    }
-                    _ => true,
-                };
-                subject_stands && act.rows_stand(view)
-            }
+        self.layers().all(|layer| match layer {
+            Self::BoundFill { row, revision, .. } => stands_at(view, row, revision),
+            Self::ReadRows { rows, .. } => rows
+                .iter()
+                .all(|(row, revision)| read_stands(view, row, revision)),
+            Self::RunBound { bound, .. } => match &bound.subject {
+                Some((row, Some(revision))) => {
+                    stands_at(view, row, revision) && read_stands(view, row, revision)
+                }
+                _ => true,
+            },
             _ => true,
-        }
+        })
     }
 
     /// True when the act is bound to `key` or may have been made from it.
     pub(crate) fn names_row(&self, key: &RowKey) -> bool {
-        match self {
-            FrozenOrigin::BoundFill { fill, row, .. } => row == key || fill.names_row(key),
-            FrozenOrigin::ReadRows { act, rows } => {
-                rows.iter().any(|(row, _)| row == key) || act.names_row(key)
+        self.layers().any(|layer| match layer {
+            Self::BoundFill { row, .. } => row == key,
+            Self::ReadRows { rows, .. } | Self::HeardRows { rows, .. } => {
+                rows.iter().any(|(row, _)| row == key)
             }
-            FrozenOrigin::NamedRows { act, rows } | FrozenOrigin::CalleeRows { act, rows, .. } => {
-                rows.iter().any(|(row, _)| row == key) || act.names_row(key)
+            Self::NamedRows { rows, .. } | Self::CalleeRows { rows, .. } => {
+                rows.iter().any(|(row, _)| row == key)
             }
-            FrozenOrigin::CalledBy { act, .. } => act.names_row(key),
-            FrozenOrigin::HeardRows { act, rows } => {
-                rows.iter().any(|(row, _)| row == key) || act.names_row(key)
-            }
-            FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::ActPower { act, .. }
-            | FrozenOrigin::CallOrdinal { act, .. } => act.names_row(key),
-            FrozenOrigin::RunBound { act, bound } => {
-                bound.subject.as_ref().is_some_and(|(row, _)| row == key) || act.names_row(key)
+            Self::RunBound { bound, .. } => {
+                bound.subject.as_ref().is_some_and(|(row, _)| row == key)
             }
             _ => false,
-        }
+        })
     }
 }
 
@@ -736,74 +707,33 @@ impl FrozenOrigin {
 
     /// The run the frozen act named ([`Self::scoped`]); `None` for a row written before.
     pub(crate) fn scope(&self) -> Option<super::RunScope> {
-        match self {
-            FrozenOrigin::Scoped { run, .. } => Some(*run),
-            FrozenOrigin::BoundFill { fill, .. } => fill.scope(),
-            FrozenOrigin::ReadRows { act, .. }
-            | FrozenOrigin::NamedRows { act, .. }
-            | FrozenOrigin::CalledBy { act, .. }
-            | FrozenOrigin::CalleeRows { act, .. }
-            | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::RunBound { act, .. }
-            | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. }
-            | FrozenOrigin::CallOrdinal { act, .. } => act.scope(),
+        self.layers().find_map(|layer| match layer {
+            Self::Scoped { run, .. } => Some(*run),
             _ => None,
-        }
+        })
     }
 
     /// The rows the act is BOUND to (a fill bound to a row keeps the request made from that row's version), at
     /// any depth of the act that carries it; not the rows it only read or named.
     pub(crate) fn bound_rows(&self, out: &mut BTreeSet<RowKey>) {
-        match self {
-            FrozenOrigin::BoundFill { fill, row, .. } => {
-                out.insert(row.clone());
-                fill.bound_rows(out);
-            }
-            FrozenOrigin::ReadRows { act, .. }
-            | FrozenOrigin::NamedRows { act, .. }
-            | FrozenOrigin::CalleeRows { act, .. }
-            | FrozenOrigin::CalledBy { act, .. } => act.bound_rows(out),
-            FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. }
-            | FrozenOrigin::CallOrdinal { act, .. } => act.bound_rows(out),
-            FrozenOrigin::RunBound { act, bound } => {
-                if let Some((row, Some(_))) = &bound.subject {
+        for layer in self.layers() {
+            match layer {
+                Self::BoundFill { row, .. } => {
                     out.insert(row.clone());
                 }
-                act.bound_rows(out);
+                Self::RunBound { bound, .. } => {
+                    if let Some((row, Some(_))) = &bound.subject {
+                        out.insert(row.clone());
+                    }
+                }
+                _ => {}
             }
-            _ => {}
-        }
-    }
-
-    #[allow(dead_code)]
-    pub(crate) fn with_opening(
-        self,
-        owner: Name,
-        decl_digest: Id,
-        independent_wait: bool,
-        program_outer: Option<CallId>,
-    ) -> FrozenOrigin {
-        FrozenOrigin::Opening {
-            act: Box::new(self),
-            owner,
-            decl_digest,
-            independent_wait,
-            program_outer,
-            reheld_ordinary: false,
         }
     }
 
     pub(crate) fn opening_meta(&self) -> Option<OpeningFrozenMeta> {
-        match self {
-            FrozenOrigin::Opening {
+        self.layers().find_map(|layer| match layer {
+            Self::Opening {
                 owner,
                 decl_digest,
                 independent_wait,
@@ -817,8 +747,7 @@ impl FrozenOrigin {
                 program_outer: *program_outer,
                 reheld_ordinary: *reheld_ordinary,
             }),
-            FrozenOrigin::BoundFill { fill, .. } => fill.opening_meta(),
-            FrozenOrigin::PowerHold { meta, .. } => Some(OpeningFrozenMeta {
+            Self::PowerHold { meta, .. } => Some(OpeningFrozenMeta {
                 owner: meta.owner.clone(),
                 decl_digest: meta.decl_digest,
                 independent_wait: meta.independent_wait,
@@ -828,18 +757,8 @@ impl FrozenOrigin {
                 },
                 reheld_ordinary: meta.reheld_ordinary,
             }),
-            FrozenOrigin::ReadRows { act, .. }
-            | FrozenOrigin::NamedRows { act, .. }
-            | FrozenOrigin::CalledBy { act, .. }
-            | FrozenOrigin::CalleeRows { act, .. }
-            | FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::RunBound { act, .. }
-            | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. }
-            | FrozenOrigin::CallOrdinal { act, .. } => act.opening_meta(),
             _ => None,
-        }
+        })
     }
 
     pub(crate) fn opening_source(&self) -> core_gate_read::opening::OpeningSource {
@@ -864,8 +783,8 @@ impl FrozenOrigin {
     }
 
     pub(crate) fn program_opening_meta(&self) -> Option<ProgramOpeningMeta> {
-        match self {
-            FrozenOrigin::ProgramOpening {
+        self.layers().find_map(|layer| match layer {
+            Self::ProgramOpening {
                 outer,
                 owner_key,
                 direct_only,
@@ -875,20 +794,8 @@ impl FrozenOrigin {
                 owner_key: *owner_key,
                 direct_only: *direct_only,
             }),
-            FrozenOrigin::BoundFill { fill, .. } => fill.program_opening_meta(),
-            FrozenOrigin::ReadRows { act, .. }
-            | FrozenOrigin::NamedRows { act, .. }
-            | FrozenOrigin::CalledBy { act, .. }
-            | FrozenOrigin::CalleeRows { act, .. }
-            | FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::RunBound { act, .. }
-            | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. }
-            | FrozenOrigin::CallOrdinal { act, .. } => act.program_opening_meta(),
             _ => None,
-        }
+        })
     }
 
     pub(crate) fn with_run_bound(self, bound: super::run_proposal::RunBoundMeta) -> FrozenOrigin {
@@ -899,22 +806,10 @@ impl FrozenOrigin {
     }
 
     pub(crate) fn run_bound(&self) -> Option<&super::run_proposal::RunBoundMeta> {
-        match self {
-            FrozenOrigin::RunBound { bound, .. } => Some(bound),
-            FrozenOrigin::BoundFill { fill, .. } => fill.run_bound(),
-            FrozenOrigin::ReadRows { act, .. }
-            | FrozenOrigin::NamedRows { act, .. }
-            | FrozenOrigin::CalledBy { act, .. }
-            | FrozenOrigin::CalleeRows { act, .. }
-            | FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. }
-            | FrozenOrigin::CallOrdinal { act, .. } => act.run_bound(),
+        self.layers().find_map(|layer| match layer {
+            Self::RunBound { bound, .. } => Some(bound),
             _ => None,
-        }
+        })
     }
 
     pub(crate) fn with_power_hold(self, meta: power::PowerHoldFrozen) -> FrozenOrigin {
@@ -925,22 +820,10 @@ impl FrozenOrigin {
     }
 
     pub(crate) fn power_hold_meta(&self) -> Option<&power::PowerHoldFrozen> {
-        match self {
-            FrozenOrigin::PowerHold { meta, .. } => Some(meta),
-            FrozenOrigin::BoundFill { fill, .. } => fill.power_hold_meta(),
-            FrozenOrigin::ReadRows { act, .. }
-            | FrozenOrigin::NamedRows { act, .. }
-            | FrozenOrigin::CalledBy { act, .. }
-            | FrozenOrigin::CalleeRows { act, .. }
-            | FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::RunBound { act, .. }
-            | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. }
-            | FrozenOrigin::CallOrdinal { act, .. } => act.power_hold_meta(),
+        self.layers().find_map(|layer| match layer {
+            Self::PowerHold { meta, .. } => Some(meta.as_ref()),
             _ => None,
-        }
+        })
     }
 
     pub(crate) fn with_heard_rows(
@@ -957,22 +840,10 @@ impl FrozenOrigin {
     }
 
     pub(crate) fn heard_rows(&self) -> Option<&[(RowKey, Id)]> {
-        match self {
-            FrozenOrigin::HeardRows { rows, .. } => Some(rows),
-            FrozenOrigin::BoundFill { fill, .. } => fill.heard_rows(),
-            FrozenOrigin::ReadRows { act, .. }
-            | FrozenOrigin::NamedRows { act, .. }
-            | FrozenOrigin::CalledBy { act, .. }
-            | FrozenOrigin::CalleeRows { act, .. }
-            | FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::RunBound { act, .. }
-            | FrozenOrigin::ActPower { act, .. }
-            | FrozenOrigin::CallOrdinal { act, .. } => act.heard_rows(),
+        self.layers().find_map(|layer| match layer {
+            Self::HeardRows { rows, .. } => Some(rows.as_slice()),
             _ => None,
-        }
+        })
     }
 
     pub(crate) fn with_act_power(self, power: Option<Name>) -> FrozenOrigin {
@@ -986,22 +857,10 @@ impl FrozenOrigin {
     }
 
     pub(crate) fn act_power(&self) -> Option<&Name> {
-        match self {
-            FrozenOrigin::ActPower { power, .. } => Some(power),
-            FrozenOrigin::BoundFill { fill, .. } => fill.act_power(),
-            FrozenOrigin::ReadRows { act, .. }
-            | FrozenOrigin::NamedRows { act, .. }
-            | FrozenOrigin::CalledBy { act, .. }
-            | FrozenOrigin::CalleeRows { act, .. }
-            | FrozenOrigin::Scoped { act, .. }
-            | FrozenOrigin::Opening { act, .. }
-            | FrozenOrigin::ProgramOpening { act, .. }
-            | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::RunBound { act, .. }
-            | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::CallOrdinal { act, .. } => act.act_power(),
+        self.layers().find_map(|layer| match layer {
+            Self::ActPower { power, .. } => Some(power),
             _ => None,
-        }
+        })
     }
 }
 
@@ -1341,6 +1200,67 @@ pub struct HeldAct {
     pub seq: u64,
 }
 
+impl HeldAct {
+    fn for_ask(
+        f: &Flight,
+        judged: &Judged,
+        facts: &judge::WaitFacts,
+        origin: FrozenOrigin,
+        ask: AskId,
+    ) -> Self {
+        Self {
+            id: facts.held,
+            call: f.call,
+            verb: judged.verb.name.clone(),
+            input: f.input.clone(),
+            place: f.place,
+            actor: FrozenActor::freeze(&f.actor),
+            for_whom: f.for_whom,
+            origin,
+            request: f.request,
+            effect: facts.act.effect,
+            ask,
+            under: judged.under(),
+            reaches: facts.act.reaches.iter().cloned().collect(),
+            seq: judged.seq,
+        }
+    }
+
+    fn commit(
+        &self,
+        gate: &mut Gate,
+        read: &ReadState,
+        f: &Flight,
+        plan: CommitPlan,
+        verb: &core_pack_api::VerbDecl,
+        times: Times,
+    ) -> CallAnswer {
+        let active = super::run_cut::cut_for(read, f).ok().flatten();
+        let ctx = crate::commit::run_measure::CallContext {
+            is_read: !verb.is_write(),
+            is_wait_call: true,
+            outer_read: f.outer_reads(&read.snapshot, plan.header.place),
+            held_id: Some(self.id),
+            ask_id: Some(self.ask),
+            ..f.measurement(read, active.as_ref())
+        };
+        match crate::commit::commit_measured_at(
+            gate,
+            plan,
+            times,
+            Some(f.request),
+            super::made_with::kept(&read.snapshot, f).into(),
+            ctx,
+        ) {
+            Ok(done) => CallAnswer::Held {
+                held: self.id,
+                receipt: done.receipt,
+            },
+            Err(r) => super::unstored(r),
+        }
+    }
+}
+
 pub fn held_key(id: &HeldId) -> RowKey {
     RowKey::by_id(TABLE_HELD, id.0)
 }
@@ -1454,6 +1374,51 @@ pub(crate) use power::{
     PowerHold, ResolvedPowerHold, hold_for_power, request_change, resolve_power_hold, target_power,
 };
 
+fn hand_or_key() -> BTreeSet<ProofKind> {
+    [ProofKind::ConfirmByHand, ProofKind::HolderKey].into()
+}
+
+fn owners_rung(people: Vec<PersonId>) -> Rung {
+    Rung {
+        kind: RungKind::Owners,
+        people,
+        waits_ms: None,
+    }
+}
+
+pub(super) fn own_proof_ask(owner: PersonId, proofs: BTreeSet<ProofKind>) -> (AskPlan, Ladder) {
+    let plan = required_answer(AskTo::OwnProof(owner), proofs, None, None);
+    let ladder = Ladder {
+        rungs: vec![owners_rung(vec![owner])],
+        skipped: Vec::new(),
+    };
+    (plan, ladder)
+}
+
+pub(super) fn ask_holders_and_owners(
+    holders: Vec<PersonId>,
+    owners: Vec<PersonId>,
+) -> (AskPlan, Ladder) {
+    let mut ladder = Ladder {
+        rungs: Vec::new(),
+        skipped: Vec::new(),
+    };
+    if !holders.is_empty() {
+        ladder.rungs.push(Rung {
+            kind: RungKind::Holders,
+            people: holders,
+            waits_ms: None,
+        });
+    }
+    if owners.is_empty() {
+        ladder.skipped.push(RungKind::Owners);
+    } else {
+        ladder.rungs.push(owners_rung(owners));
+    }
+    let plan = required_answer(AskTo::Ladder, hand_or_key(), None, None);
+    (plan, ladder)
+}
+
 /// Within cap, needing Owner consent: hold the exact quoted effect in Gate with ONE open Owner
 /// check-in carrying full quote facts and bindings, taking ZERO Line hold until resumed on exact
 /// authority.
@@ -1470,7 +1435,6 @@ pub(super) fn hold_quote_act(
     hook_asks: &[HookAskContext],
     times: Times,
 ) -> CallAnswer {
-    use core_checkin::{AskTo, Mode, ProofKind, ProofWanted, Rung, RungKind, Silence};
     if let Err(r) = GATE_LIFE.go(ActState::Called, ActMove::ProveAndJudge, ActState::Held) {
         return CallAnswer::Refused {
             refusal: r,
@@ -1481,7 +1445,7 @@ pub(super) fn hold_quote_act(
         Ok(facts) => facts,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
-    let owners = read.folded.owners().to_vec();
+    let mut owners = read.folded.owners().to_vec();
     if owners.is_empty() {
         return refuse(
             gate,
@@ -1512,38 +1476,22 @@ pub(super) fn hold_quote_act(
         Ok(id) => id,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
-    let (to, rungs) = if facts.actor.is_owner {
-        let mut list = vec![Rung {
-            kind: RungKind::Owners,
-            people: vec![facts.actor.person],
-            waits_ms: None,
-        }];
-        let others: Vec<_> = owners
-            .into_iter()
-            .filter(|p| *p != facts.actor.person)
-            .collect();
-        if !others.is_empty() {
-            list.push(Rung {
-                kind: RungKind::Owners,
-                people: others,
-                waits_ms: None,
-            });
-        }
-        (AskTo::OwnProof(facts.actor.person), list)
+    let mut rungs = Vec::new();
+    let to = if facts.actor.is_owner {
+        rungs.push(owners_rung(vec![facts.actor.person]));
+        owners.retain(|p| *p != facts.actor.person);
+        AskTo::OwnProof(facts.actor.person)
     } else {
-        (
-            AskTo::Ladder,
-            vec![Rung {
-                kind: RungKind::Owners,
-                people: owners,
-                waits_ms: None,
-            }],
-        )
+        AskTo::Ladder
     };
-    let mut window_ms = match &judged.wait {
-        judge::Waits::Ask { plan, .. } => plan.proof.window_ms,
+    if !owners.is_empty() {
+        rungs.push(owners_rung(owners));
+    }
+    let requested = match &judged.wait {
+        judge::Waits::Ask { plan, .. } => Some(&plan.proof),
         judge::Waits::Go(_) => None,
     };
+    let mut window_ms = requested.and_then(|proof| proof.window_ms);
     if window_ms.is_none() && read.folded.owners().len() >= 2 {
         let at = core_setting::ReadAt {
             chain: judged.power.chain.clone(),
@@ -1563,68 +1511,21 @@ pub(super) fn hold_quote_act(
             window_ms = Some(ms as u64);
         }
     }
-    let quorum = match &judged.wait {
-        judge::Waits::Ask { plan, .. } => plan.proof.quorum,
-        judge::Waits::Go(_) => None,
-    };
-    let allowed_proofs: BTreeSet<ProofKind> = [ProofKind::ConfirmByHand, ProofKind::HolderKey]
-        .into_iter()
-        .collect();
-    let answer_proofs = match &judged.wait {
-        judge::Waits::Ask { plan, .. } => match &plan.proof.answer {
-            Some(set) => {
-                let inter: BTreeSet<ProofKind> =
-                    set.intersection(&allowed_proofs).copied().collect();
-                if inter.is_empty() {
-                    Some(set.clone())
-                } else {
-                    Some(inter)
-                }
-            }
-            None => Some(allowed_proofs),
-        },
-        judge::Waits::Go(_) => Some(allowed_proofs),
-    };
-    let plan = AskPlan {
-        to,
-        proof: ProofWanted {
-            answer: answer_proofs,
-            quorum,
-            window_ms,
-        },
-        silence: Silence::Hold,
-        mode: Mode::AlwaysAsk,
-        bypassed_by: Vec::new(),
-    };
+    let quorum = requested.and_then(|proof| proof.quorum);
+    let mut proofs = hand_or_key();
+    if let Some(answer) = requested.and_then(|proof| proof.answer.as_ref()) {
+        proofs.retain(|kind| answer.contains(kind));
+        if proofs.is_empty() {
+            proofs = answer.clone();
+        }
+    }
+    let plan = required_answer(to, proofs, quorum, window_ms);
     let ladder = Ladder {
         rungs,
         skipped: Vec::new(),
     };
-    let by_pack = f.from_outer.by_pack.as_ref();
-    let core_verb_by_no_pack = judged.owner == core_pack::CORE && by_pack.is_none();
-    let callees_view = judged.view(read);
-    let callee = callee_of(gate, &judged.owner, by_pack).map(|(pack, nameable, others_refused)| {
-        CalleeSight {
-            pack,
-            nameable,
-            others_refused,
-            view: &callees_view,
-        }
-    });
-    let origin = match FrozenOrigin::freeze(&f.origin).calling(by_pack).naming(
-        &f.input,
-        &judged.callers_view(read, by_pack),
-        core_verb_by_no_pack,
-        callee,
-    ) {
-        Ok(origin) => origin
-            .scoped(super::session::kept(gate, f))
-            .with_heard_rows(f.from_outer.heard_rows.as_deref().map(Vec::as_slice))
-            .with_act_power(
-                (judged.power.act_power_route.is_some()
-                    || core_grant::verb_of_act_power(&judged.power.power).is_some())
-                .then(|| judged.power.power.clone()),
-            ),
+    let origin = match FrozenOrigin::for_hold(gate, read, f, judged, None) {
+        Ok(origin) => origin,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
     let pack = match &f.actor {
@@ -1660,22 +1561,7 @@ pub(super) fn hold_quote_act(
         Ok(b) => b,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
-    let row = HeldAct {
-        id: facts.held,
-        call: f.call,
-        verb: judged.verb.name.clone(),
-        input: f.input.clone(),
-        place: f.place,
-        actor: FrozenActor::freeze(&f.actor),
-        for_whom: f.for_whom,
-        origin,
-        request: f.request,
-        effect: facts.act.effect,
-        ask: ask.id,
-        under: judged.under(),
-        reaches: facts.act.reaches.iter().cloned().collect(),
-        seq: judged.seq,
-    };
+    let row = HeldAct::for_ask(f, judged, &facts, origin, ask.id);
     let key = held_key(&row.id);
     let hook_ask_batch = hook_asks_batch(read, f, judged, row.id, hook_asks);
     let batch = ask_batch
@@ -1694,57 +1580,7 @@ pub(super) fn hold_quote_act(
         clear: f.clear.clone(),
         keep_answer: None,
     };
-    let active_cut = super::run_cut::cut_for(read, f).ok().flatten();
-    let outer_read = match &f.origin {
-        Origin::Nested { read: above, .. } => above
-            .iter()
-            .map(|(k, v)| {
-                let p = read.snapshot.get(k).map_or(judged.input.place, |r| r.place);
-                (k.clone(), *v, p)
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-    let hold_ctx = crate::commit::run_measure::CallContext {
-        request_digest: f.request,
-        output_digest: None,
-        is_read: !judged.verb.is_write(),
-        is_plain_read: false,
-        is_money_hold: false,
-        is_wait_call: true,
-        has_prior_stage: true,
-        producer: None,
-        agent_id: active_cut.as_ref().map(|a| a.record.agent).or_else(|| {
-            super::run_cut::agent_run_of(read, f, active_cut.as_ref()).map(|r| r.agent)
-        }),
-        work_of_try: f
-            .work_of_try()
-            .or_else(|| active_cut.as_ref().map(|a| core_run::WorkId(a.record.work))),
-        served: Vec::new(),
-        inner_read: Vec::new(),
-        outer_read,
-        run_facts: Vec::new(),
-        held_id: Some(row.id),
-        ask_id: Some(ask.id),
-        outcome_of_call: None,
-    };
-    match crate::commit::commit_measured_at(
-        gate,
-        commit_plan,
-        times,
-        Some(f.request),
-        super::made_with::kept(&read.snapshot, f).into(),
-        hold_ctx,
-    ) {
-        Ok(done) => CallAnswer::Held {
-            held: row.id,
-            receipt: done.receipt,
-        },
-        Err(r) => CallAnswer::Refused {
-            refusal: r,
-            receipt: None,
-        },
-    }
+    row.commit(gate, read, f, commit_plan, &judged.verb, times)
 }
 
 /// Purpose for deriving a distinct ask effect id when a named-send policy hold opens for an act
@@ -2046,7 +1882,6 @@ pub(super) fn policy_hold_with_decision(
     decision: Option<crate::meter::EgressDecision>,
     times: Times,
 ) -> CallAnswer {
-    use core_checkin::{Mode, ProofKind, ProofWanted, Silence};
     let read = gate.read_state(times);
     if let Some((held, _)) = &f.resumed
         && is_policy_hold(&read.snapshot, held)
@@ -2109,17 +1944,7 @@ pub(super) fn policy_hold_with_decision(
         gate.machine,
         read.folded.owners().to_vec(),
     );
-    let plan = AskPlan {
-        to,
-        proof: ProofWanted {
-            answer: Some([ProofKind::ConfirmByHand].into_iter().collect()),
-            quorum: None,
-            window_ms: None,
-        },
-        silence: Silence::Hold,
-        mode: Mode::AlwaysAsk,
-        bypassed_by: Vec::new(),
-    };
+    let plan = crate::budget::confirm_by_hand(to);
     open_hold(
         gate,
         &read,
@@ -2210,46 +2035,9 @@ fn open_hold(
         Ok(active) => active,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
     };
-    let by_pack = f.from_outer.by_pack.as_ref();
-    let core_verb_by_no_pack = judged.owner == core_pack::CORE && by_pack.is_none();
-    let callees_view = super::run_cut::apply_sight(judged.view(read), active_cut.as_ref());
-    let callers_view =
-        super::run_cut::apply_sight(judged.callers_view(read, by_pack), active_cut.as_ref());
-    let callee = callee_of(gate, &judged.owner, by_pack).map(|(pack, nameable, others_refused)| {
-        CalleeSight {
-            pack,
-            nameable,
-            others_refused,
-            view: &callees_view,
-        }
-    });
-    let origin = match FrozenOrigin::freeze(&f.origin).calling(by_pack).naming(
-        &f.input,
-        &callers_view,
-        core_verb_by_no_pack,
-        callee,
-    ) {
-        Ok(origin) => origin
-            .scoped(super::session::kept(gate, f))
-            .with_heard_rows(f.from_outer.heard_rows.as_deref().map(Vec::as_slice))
-            .with_act_power(
-                (judged.power.act_power_route.is_some()
-                    || core_grant::verb_of_act_power(&judged.power.power).is_some())
-                .then(|| judged.power.power.clone()),
-            ),
+    let origin = match FrozenOrigin::for_hold(gate, read, f, judged, active_cut.as_ref()) {
+        Ok(origin) => origin,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
-    };
-    let origin = match active_cut.as_ref() {
-        Some(active) => {
-            let forced = super::run_proposal::is_forced_proposal(active, f, judged);
-            let subject =
-                match super::run_proposal::freeze_subject(active, f, judged, &callees_view) {
-                    Ok(subject) => subject,
-                    Err(r) => return refuse(gate, f, Some(judged), r, Stage::Judging, times),
-                };
-            super::run_proposal::wrap_origin(origin, f, active, forced, subject)
-        }
-        None => origin,
     };
     let pack = match &f.actor {
         ProvedActor::Pack(name) => Some(judge::pack_holder(name).id),
@@ -2312,22 +2100,7 @@ fn open_hold(
     if let Some(r) = super::refused_for_a_packs_input(read, f) {
         return refuse(gate, f, Some(judged), r, Stage::Judging, times);
     }
-    let row = HeldAct {
-        id: facts.held,
-        call: f.call,
-        verb: judged.verb.name.clone(),
-        input: f.input.clone(),
-        place: f.place,
-        actor: FrozenActor::freeze(&f.actor),
-        for_whom: f.for_whom,
-        origin,
-        request: f.request,
-        effect: facts.act.effect,
-        ask: ask.id,
-        under: judged.under(),
-        reaches: facts.act.reaches.iter().cloned().collect(),
-        seq: judged.seq,
-    };
+    let row = HeldAct::for_ask(f, judged, &facts, origin, ask.id);
     let key = held_key(&row.id);
     let (prior, held_expected) = match &f.resumed {
         Some((prev_held, prev_version)) if word.is_some() => {
@@ -2429,58 +2202,7 @@ fn open_hold(
         clear: f.clear.clone(),
         keep_answer: None,
     };
-    // Need N4: the receipt of the hold says what made the words the ask is about, as the try keeps it at the hold.
-    let active_cut = super::run_cut::cut_for(read, f).ok().flatten();
-    let outer_read = match &f.origin {
-        Origin::Nested { read: above, .. } => above
-            .iter()
-            .map(|(k, v)| {
-                let p = read.snapshot.get(k).map_or(judged.input.place, |r| r.place);
-                (k.clone(), *v, p)
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-    let hold_ctx = crate::commit::run_measure::CallContext {
-        request_digest: f.request,
-        output_digest: None,
-        is_read: !judged.verb.is_write(),
-        is_plain_read: false,
-        is_money_hold: false,
-        is_wait_call: true,
-        has_prior_stage: true,
-        producer: None,
-        agent_id: active_cut.as_ref().map(|a| a.record.agent).or_else(|| {
-            super::run_cut::agent_run_of(read, f, active_cut.as_ref()).map(|r| r.agent)
-        }),
-        work_of_try: f
-            .work_of_try()
-            .or_else(|| active_cut.as_ref().map(|a| core_run::WorkId(a.record.work))),
-        served: Vec::new(),
-        inner_read: Vec::new(),
-        outer_read,
-        run_facts: Vec::new(),
-        held_id: Some(row.id),
-        ask_id: Some(ask.id),
-        outcome_of_call: None,
-    };
-    match crate::commit::commit_measured_at(
-        gate,
-        plan,
-        times,
-        Some(f.request),
-        super::made_with::kept(&read.snapshot, f).into(),
-        hold_ctx,
-    ) {
-        Ok(done) => CallAnswer::Held {
-            held: row.id,
-            receipt: done.receipt,
-        },
-        Err(r) => CallAnswer::Refused {
-            refusal: r,
-            receipt: None,
-        },
-    }
+    row.commit(gate, read, f, plan, &judged.verb, times)
 }
 
 /// The rows that close the ask of a dropped act. An ask that already ended without a go (denied,
@@ -2512,19 +2234,17 @@ mod hold_b286501b_tests {
     use super::*;
     use crate::call::measurement::read_measurement;
     use crate::call::tests::{
-        NOTE, NOTES_WRITE, ann, approve, args_frame, at, bench_on, bob, done, give, held_of, id,
-        refused, req, text_frame, world,
+        NOTE, NOTES_WRITE, ann, approve, args_frame, at, before_hook, bench_on, bob, done, give,
+        held_of, id, refused, req, text_frame, world,
     };
     use crate::judge::pack_holder;
-    use crate::meter::{Mode, Quote, QuotedEffect};
+    use crate::meter::{Quote, QuotedEffect};
     use crate::tick::CoreCommit;
+    use crate::walk::verbs::verbs;
     use core_grant::fold::TakeBack;
-    use core_line::{HeldFor, HoldRequest, IssuerRequest, LineSpec, Unit, UnitClass};
+    use core_line::{LineSpec, Unit, UnitClass};
     use core_machine::{MachineClass, MachineId, MachineRecord, MachineStanding, Residence};
-    use core_pack_api::{
-        ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookAt, HookDecl,
-        HookOutcome, HookPoint, OutcomeKind, Pin, VerbPattern, VerbSelector, Version,
-    };
+    use core_pack_api::{Answer, BodyForm, Declaration, HookOutcome, OutcomeKind, Version};
     use core_rows::scope::Moment;
     use core_rows::store::RowKey;
     use core_store::Store;
@@ -2536,54 +2256,18 @@ mod hold_b286501b_tests {
         let mut decl = Declaration::new(pack.clone(), Version::new(1, 0, 0));
         decl.body = BodyForm::Compiled;
         decl.grant_asked.powers.insert(NOTES_WRITE);
-        decl.hooks = vec![HookDecl {
-            name: hook_name.clone(),
-            at: HookAt::Before(VerbSelector {
-                verbs: vec![VerbPattern::Exact(NOTES_WRITE)],
-                keys: Vec::new(),
-            }),
-            actors: Vec::new(),
-            priority: 0,
-            outcomes: vec![OutcomeKind::Continue, OutcomeKind::Ask],
-        }];
+        decl.hooks = vec![before_hook(
+            hook_name.clone(),
+            NOTES_WRITE,
+            vec![OutcomeKind::Continue, OutcomeKind::Ask],
+        )];
 
-        struct AskBeforeBody {
-            pin: Pin,
-            question: &'static str,
-        }
-
-        impl CompiledBody for AskBeforeBody {
-            fn pin(&self) -> Pin {
-                self.pin.clone()
-            }
-            fn call(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &[u8],
-                _: &dyn CoreCalls,
-            ) -> Result<Answer, Refusal> {
-                Ok(Answer::default())
-            }
-            fn hook(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &HookPoint,
-            ) -> Result<Vec<HookOutcome>, Refusal> {
-                Ok(vec![HookOutcome::Ask {
-                    question: self.question.to_string(),
-                }])
-            }
-        }
-
-        let body = Arc::new(AskBeforeBody {
-            pin: decl.pin(),
-            question,
+        let body = verbs(decl.pin(), |_| Ok(Answer::default())).with_hook(move |_, _, _, _| {
+            Ok(vec![HookOutcome::Ask {
+                question: question.into(),
+            }])
         });
-        let mut gate = bench_on(Store::open_in_memory(), Some((decl, body)));
+        let mut gate = bench_on(Store::open_in_memory(), Some((decl, Arc::new(body))));
         give(
             &mut gate,
             "give-ask-guard",
@@ -2598,7 +2282,6 @@ mod hold_b286501b_tests {
         let question = "confirm quoted write?";
         let (mut gate, hook_name) = ask_guard_gate(question);
 
-        // Admit this machine as the vault's home machine so it can issue a Line.
         let key = gate.keystore.generate();
         let machine_record = MachineRecord {
             id: MachineId(gate.machine),
@@ -2607,20 +2290,15 @@ mod hold_b286501b_tests {
             residence: Residence(6),
             standing: MachineStanding::In,
         };
-        Arc::make_mut(&mut gate.folded)
-            .machine
-            .admit(machine_record);
-        Arc::make_mut(&mut gate.folded)
-            .machine
-            .set_home(MachineId(gate.machine));
+        let machine = &mut Arc::make_mut(&mut gate.folded).machine;
+        machine.admit(machine_record);
+        machine.set_home(MachineId(gate.machine));
 
-        // Open a line with cap 100 owned by ann (live Owner, so is_standing_go == true for
-        // REVERSIBLE_WORK notes.write from Origin::Host).
-        let unit = Unit::new(UnitClass::Cash, Name::new("usd.cent"));
+        // Owner standing covers notes.write. Only the before-hook should require approval.
         let spec = LineSpec {
             payer: ann().0,
             issuer: Some(MachineId(gate.machine)),
-            unit: unit.clone(),
+            unit: Unit::new(UnitClass::Cash, Name::new("usd.cent")),
             place: world(),
         };
         let (line, open_batch) = core_line::open_line(
@@ -2650,28 +2328,12 @@ mod hold_b286501b_tests {
             None,
         );
         let call_id = call_req.call;
+        let row = core_line::read_line(&gate.store.snapshot(), &line).expect("line stands");
         let quoted = QuotedEffect {
             quote: Quote {
-                request: IssuerRequest {
-                    issuer: MachineId(gate.machine),
-                    generation: 1,
-                    hold: HoldRequest {
-                        line,
-                        amount: 10,
-                        unit,
-                        held_for: HeldFor::Act(call_id.0),
-                    },
-                },
-                effect: id("quoted-effect-1"),
-                client: MachineId(gate.machine),
-                person: ann().0,
                 provider: "acme".into(),
                 account: "prod".into(),
-                parents: Vec::new(),
-                mode: Mode::Measured,
-                quantum_ms: 1_000,
-                units: 1,
-                restrictions: Vec::new(),
+                ..Quote::for_call(row, call_id, ann().0, id("quoted-effect-1"), 10)
             },
             purpose: "write quoted note".into(),
             job: "job-quoted".into(),
@@ -2684,8 +2346,6 @@ mod hold_b286501b_tests {
             unit_divisor: 1,
         };
 
-        // 1. Even though standing permission covers the quoted act, Phase::Before HookOutcome::Ask
-        //    must hold it, persist hook_ask:<held_id>, and write the before-hook measurement note.
         let (held, _) = held_of(gate.call_quoted(call_req, &quoted, at(100)));
         let snap = gate.store.snapshot();
         let asks = read_hook_asks(&snap, &held);
@@ -2709,8 +2369,6 @@ mod hold_b286501b_tests {
         let note_key = RowKey::new(NOTE, b"quoted-note".to_vec());
         assert!(snap.get(&note_key).is_none(), "quoted act must not run yet");
 
-        // 2. resume_quote_by_standing must NEVER auto-close or resume a quote hold that has
-        //    attached Phase::Before hook asks, even when standing permission covers the verb.
         assert!(
             crate::call::resume_quote_by_standing(&mut gate, held, at(200)).is_none(),
             "standing permission must not resume or auto-close a before-hook asked quote hold"
@@ -2724,7 +2382,6 @@ mod hold_b286501b_tests {
         );
         assert!(snap_after.get(&note_key).is_none());
 
-        // 3. Explicit Owner approval still resumes the held quote act cleanly and clears hook_ask.
         approve(&mut gate, "approve-quoted-ask", &held);
         done(crate::call::resume_held(&mut gate, held, at(250)));
         let snap_done = gate.store.snapshot();
@@ -2742,7 +2399,6 @@ mod hold_b286501b_tests {
     fn hold_b286501b_hook_asks_cleared_on_refused_resume_and_policy_hold_replacement() {
         let (mut gate, hook_name) = ask_guard_gate("confirm before running?");
 
-        // Part A: end_awaited_inner clears hook_ask:<held_id> when a resumed act ends refused.
         let bob_grant = give(
             &mut gate,
             "give-bob-write",
@@ -2758,18 +2414,16 @@ mod hold_b286501b_tests {
             ),
             at(30),
         ));
+        let asks = read_hook_asks(&gate.store.snapshot(), &held_refused);
         assert_eq!(
-            read_hook_asks(&gate.store.snapshot(), &held_refused).len(),
-            1,
-            "hook_ask persisted at hold"
-        );
-        assert_eq!(
-            read_hook_asks(&gate.store.snapshot(), &held_refused)[0].hook,
-            hook_name
+            asks,
+            [HookAskContext {
+                hook: hook_name,
+                question: "confirm before running?".into()
+            }]
         );
 
-        // Approve the ask, then revoke bob's Grant so resuming refuses MISSING_POWER via
-        // end_awaited_inner (not a retryable stale conflict).
+        // Revocation after approval must end the hold, even though stale rows allow retry.
         approve(&mut gate, "approve-then-refuse", &held_refused);
         done(gate.call(
             req(
@@ -2792,8 +2446,6 @@ mod hold_b286501b_tests {
             "end_awaited_inner must delete hook_ask:<held_id>"
         );
 
-        // Part B: open_hold policy-hold replacement (word.is_some() over resumed prev_held)
-        // clears hook_ask:<prev_held.id>.
         let (held_policy, _) = held_of(gate.call(
             req(
                 "ask-then-policy",
@@ -2819,24 +2471,8 @@ mod hold_b286501b_tests {
             .cloned()
             .expect("verb stands");
         let from_outer = crate::call::FromOuter::of_row_in(&prev_held.origin, &read);
-        let resumed_flight = crate::call::Flight {
-            call: prev_held.call,
-            row: verb,
-            origin: prev_held.origin.thaw(),
-            actor: prev_held.actor.thaw(),
-            request: prev_held.request,
-            input: prev_held.input.clone(),
-            place: prev_held.place,
-            for_whom: prev_held.for_whom,
-            resumed: Some((prev_held, prev_version)),
-            hold: None,
-            clear: Vec::new(),
-            waited: None,
-            notes: Vec::new(),
-            from_outer,
-            heard: None,
-            hooks_floor: None,
-        };
+        let mut resumed_flight = crate::call::Flight::from_held(&prev_held, verb, from_outer);
+        resumed_flight.resumed = Some((prev_held, prev_version));
         let judged = crate::call::judge_flight(&gate, &read, &resumed_flight, false)
             .expect("resumed judged");
         let (replaced_id, _) = held_of(policy_hold(

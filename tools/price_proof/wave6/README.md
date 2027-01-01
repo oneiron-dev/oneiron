@@ -8,7 +8,8 @@ Use the pinned environment described in [price_proof](../README.md). From the re
 Point `WORK` at a private copy of the prepared verifier. The parent setup script runs if it
 is missing or stale. Use separate fresh output directories. `--only NAME` is repeatable.
 The first command checks twelve selected units. The second checks two independent changes
-per unit: each must fail in Lean's audit. A compiler or capture failure does not count.
+per unit and two more for live taint, allowing it and reporting it as stale. Each change must
+fail in Lean's audit. A compiler or capture failure does not count.
 This standalone suite uses the parent runner and verifier. It does not extend the parent
 runner's default set, timer or path filter. `paths` lists this suite's dependencies.
 
@@ -19,7 +20,7 @@ runner's default set, timer or path filter. `paths` lists this suite's dependenc
 | `semantic` | `is_semantic_read` | `packs/pack-recall-ranking/src/capability_budget.rs` | Words, Vector, both second-question reads and Media count as semantic; Sound does not. |
 | `seeded` | `Own::starts_from_rows` | `packs/pack-recall-ranking/src/body/arms.rs` | Only Walk and Sources start from rows. |
 | `writer` | `class_of_writer` | `packs/pack-document-editing/src/receipt_admission.rs` | A person gives Stated; any other writer gives Concluded. |
-| `stamp` | `publish_taint_stamp` | `packs/pack-artifacts/src/serve_check.rs` | Clean and live-tainted publish without a stamp. Stale gets a stamp only if allowed, otherwise an error. |
+| `stamp` | `publish_taint_stamp` | `packs/pack-artifacts/src/serve_check.rs` | Clean publishes without a stamp. Live taint always returns `TaintedLive`. Stale taint gets a stamp if allowed and returns `TaintedStale` otherwise. |
 | `hours` | `hours_named` | `packs/pack-model-routing/src/call_deadline.rs` | Distinct endpoints; start 0–23, end 0–24, including overnight spans. |
 | `sigma` | `resolve_sigma_secs` | `packs/pack-recall-ranking/src/time_score.rs` | Zero selects 86,400 seconds. Every positive value is preserved. |
 | `tokens` | `tokens_for_bytes` | `packs/pack-context-board/src/frame.rs` | The byte estimate rounds up once: (n + 3) / 4 in natural numbers, even for usize::MAX. |
@@ -45,5 +46,5 @@ parser or proof of source extraction. Check the isolated Rust kept by `--out` wh
 
 Trust the pinned rustc, MIR capture, Lean semantics and kernel checks as in the parent suite.
 These are selected-unit results for x86-64 (64-bit pointers, overflow checks off), not a
-proof of the rest of a pack, its callers, serialization or a deployed binary. No source
-constants, verifier pins or original proof modules change.
+proof of the rest of a pack, its callers, serialization or a deployed binary. Verifier pins
+and the parent suite remain unchanged.

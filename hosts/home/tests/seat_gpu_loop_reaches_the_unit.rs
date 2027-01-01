@@ -1,6 +1,6 @@
-//! A lead's order reaches the unit of this machine through the two loops alone, paid from the limits the Owner
-//! signed, and is measured, stopped and settled under one attempt key.
+//! Local placement and settlement through the company loop, including lost launch replies.
 use core_gate::meter::Stage;
+use core_pack_api::base::fingerprint::Id;
 use host_home::linked::linked;
 use host_job_unit::{Cause, Observation};
 use proofs_host::program::Seat;
@@ -8,7 +8,12 @@ use proofs_host::seats::{Company, Team, id, shows};
 use proofs_host::shows;
 use serde_json::{Value, json};
 
-/// The lead's own read of the order says that no room is left for it.
+fn accepted(c: &mut Company, attempt: Id, holder: Value) {
+    let held = c.metered(attempt).unwrap();
+    assert_eq!((held.stage, held.hold.amount), (Stage::Accepted, 6));
+    assert!(held.receipts.iter().any(|r| json!(r.for_whom) == holder));
+}
+
 fn full(c: &Company, team: &Team, order: &Value) -> bool {
     let bound = c.by(&team.lead, "gpu.order.bound", json!({"order": order}));
     let full = json!([{"word": "gpu.cap_full", "machine": c.status["machine"], "key": null, "clears_at": null}]);
@@ -20,8 +25,6 @@ fn cancel(c: &Company, by: &Seat, order: &Value) -> Value {
     c.call_as(by, &c.place, "gpu.order.cancel", args)
 }
 
-/// Nothing is launched or spent while execution is off; then one unit runs, held once for the lead who authorized it,
-/// said in no room, hidden from another lead, and stopped by the Owner's pause even when execution is off again.
 #[test]
 fn local_order_reaches_unit_through_normal_loop_passes() {
     let mut c = Company::open(linked);
@@ -48,15 +51,8 @@ fn local_order_reaches_unit_through_normal_loop_passes() {
     assert_eq!(read, "gpu.no_such_order");
     let cancelled = cancel(&c, rival, &order);
     shows!(cancelled, {"error": {"data": {"word": "gpu.no_such_order"}}});
-    let held = c.metered(attempt).unwrap();
-    assert_eq!((held.stage, held.hold.amount), (Stage::Accepted, 6));
-    let lead = c.team.lead.holder();
-    assert!(
-        held.receipts
-            .iter()
-            .any(|receipt| json!(receipt.for_whom) == lead)
-    );
-
+    let holder = c.team.lead.holder();
+    accepted(&mut c, attempt, holder);
     c.execution("off");
     c.wakes("paused");
     c.until("the stop", || (c.unit.stops(attempt) > 0).then_some(()));
@@ -65,8 +61,6 @@ fn local_order_reaches_unit_through_normal_loop_passes() {
     assert_eq!(c.line(), (0, 2));
 }
 
-/// An order placed before any limit is signed has no attempt; the limits launch that same placement, and a cancel
-/// goes through Stopping to Ended.
 #[test]
 fn placed_without_attempt_is_not_running_in_reads() {
     let c = Company::open(linked);
@@ -86,8 +80,6 @@ fn placed_without_attempt_is_not_running_in_reads() {
     c.reach(&order, "Ended");
 }
 
-/// The measured time is rounded up to whole seconds and settled once, and a reopened host neither launches nor
-/// charges again.
 #[test]
 fn measured_end_verified_with_same_attempt_key() {
     let mut c = Company::open(linked);
@@ -112,17 +104,15 @@ fn measured_end_verified_with_same_attempt_key() {
     assert_eq!((c.unit.launches().len(), c.line()), (1, (0, 3)));
 }
 
-/// Room for one of two orders, in seconds or in slots: one runs, the other says why it waits and holds nothing, and
-/// runs, for its own lead, once the first is settled.
 #[test]
 fn race_for_last_allowance_has_one_winner() {
     for (seconds, slots) in [(10, Value::Null), (100, json!(1))] {
         let mut c = Company::of_equals(linked);
         let mut whole = c.limit(None, seconds);
         whole["slots"] = slots;
-        let own = [&c.team, &c.rival].map(|team| c.limit(Some(&team.lead), 20));
-        c.sign("the last room", [vec![whole], own.to_vec()].concat());
         let teams = [&c.team, &c.rival];
+        let [lead, rival] = teams.map(|team| c.limit(Some(&team.lead), 20));
+        c.sign("the last room", vec![whole, lead, rival]);
         let orders = teams.map(|team| c.order(team, &team.grant, 6_000));
         let wins = |i: usize| Some((i, c.attempt(&orders[i], "Running")?));
         let (won, attempt) = c.until("a winner", || wins(0).or_else(|| wins(1)));
@@ -137,17 +127,10 @@ fn race_for_last_allowance_has_one_winner() {
         c.home.reopen();
         c.finish(attempt, 0, 2_000);
         let second = c.running(&orders[lost]);
-        let held = c.metered(second).unwrap();
-        assert!(
-            held.receipts
-                .iter()
-                .any(|receipt| json!(receipt.for_whom) == holder)
-        );
+        accepted(&mut c, second, holder);
     }
 }
 
-/// A person's own short cap keeps their order placed and unsent, whatever room the place has. A cancel then stands
-/// at once and is not covered by the old word.
 #[test]
 fn ample_home_short_person_room_suspends_visibly_without_send() {
     let c = Company::open(linked);
@@ -166,11 +149,6 @@ fn ample_home_short_person_room_suspends_visibly_without_send() {
     shows!(bound, {"order": {"state": {"state": "Cancelled"}}});
 }
 
-/// Only the limits of this line, place, person and moment count: past windows, pauses and ceilings elsewhere stop
-/// nobody, and a limit elsewhere pays for nobody. An order that waits until no moment, or whose list leaves this
-/// machine out, is never launched here; one for any machine, or whose list names this one, is launched once. A launch
-/// whose answer was lost is asked about and never sent twice, and a lost receipts file strands neither a stop nor a
-/// hold.
 #[test]
 fn seat_gpu_loop_hold_fixes() {
     let c = Company::open(linked);
@@ -239,15 +217,17 @@ fn seat_gpu_loop_hold_fixes() {
     let attempt = c.reach(&order, "Unconfirmed");
     c.unit.show(attempt, Observation::Live);
     assert_eq!(c.running(&order), attempt);
-    for (order, stopped_by) in [(Some(order), "the pause"), (None, "a cancel")] {
-        let order = order.unwrap_or_else(|| c.order(&c.team, "after the loss", 6_000));
+    for previous in [Some(order), None] {
+        let pause = previous.is_some();
+        let order = previous.unwrap_or_else(|| c.order(&c.team, "after the loss", 6_000));
         let attempt = c.running(&order);
         c.home.close();
         std::fs::remove_file(c.file("state/receipts.bin")).unwrap();
         c.home.open();
-        match stopped_by {
-            "the pause" => c.wakes("paused"),
-            _ => drop(cancel(&c, &c.team.lead, &order)),
+        if pause {
+            c.wakes("paused");
+        } else {
+            cancel(&c, &c.team.lead, &order);
         }
         c.reach(&order, "Stopping");
         assert!(c.unit.stops(attempt) > 0);

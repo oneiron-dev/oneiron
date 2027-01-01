@@ -1,8 +1,4 @@
-//! Row agent-saves-a-document-version: what one act writes from a row it puts itself. A laid-out document saved so lands
-//! with that row, on a document the move puts itself or on one that stands, and so does an entity put beside it; and an
-//! erase of that row takes the words written from it, and no others.
-
-use super::body_moves::{Vault, human, page, page_kind, word};
+use super::fixture::{Vault, human, page, page_kind, word};
 use super::text_ops::replace;
 use core_base::register::{Name, Refusal};
 use core_memory::layout_ops::{InBatch, edit_layout_in_batch, read_layout};
@@ -19,7 +15,6 @@ fn tree() -> KindDecl {
     page_kind().laid_out_as(DocumentLayout::Tree)
 }
 
-/// A row that stands for one save, as an act puts it: its key, and the batch it is in.
 fn mark(v: &Vault, moment: u64, origin: &str) -> (RowKey, Batch) {
     let cx = human(moment);
     let new = page(origin, None, vec![]);
@@ -28,7 +23,6 @@ fn mark(v: &Vault, moment: u64, origin: &str) -> (RowKey, Batch) {
     (entity_key(entity), batch)
 }
 
-/// One block more, which reads `words`, written from the row `from`; the caller is shown what `shown` says.
 fn save(
     v: &Vault,
     moment: u64,
@@ -118,7 +112,6 @@ fn a_document_saved_from_a_row_of_its_own_act_loses_those_words_with_that_row() 
     assert!(words_at(&v, line, None).is_empty());
 }
 
-/// An entity written from the row `from`, which the caller is not shown.
 fn beside(
     v: &Vault,
     moment: u64,

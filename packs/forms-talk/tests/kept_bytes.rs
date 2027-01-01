@@ -3,6 +3,7 @@
 
 #[path = "../../kept_bytes.rs"]
 mod kept_bytes;
+include!("../../test_form_pairs.rs");
 
 use forms_talk as forms;
 use pack_talk::forms::RoomFrom;
@@ -32,12 +33,9 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::MessageSeen, pack_talk::forms::MessageSeen>("MessageSeen");
     kept.holds::<forms::OnceFor, pack_talk::forms::OnceFor>("OnceFor");
     kept.holds::<Vec<forms::OnceScope>, Vec<pack_talk::forms::OnceScope>>("OnceScope, every case");
-    kept.holds::<forms::PartArgs, pack_talk::forms::PartArgs>("PartArgs");
-    kept.holds::<forms::PostArgs, pack_talk::forms::PostArgs>("PostArgs");
-    kept.holds::<forms::Posted, pack_talk::forms::Posted>("Posted");
-    kept.holds::<forms::QuoteArgs, pack_talk::forms::QuoteArgs>("QuoteArgs");
-    kept.holds::<forms::ReactionSeen, pack_talk::forms::ReactionSeen>("ReactionSeen");
-    kept.holds::<forms::ReactorSeen, pack_talk::forms::ReactorSeen>("ReactorSeen");
+    matching_forms! { kept, forms, pack_talk::forms;
+        PartArgs, PostArgs, Posted, QuoteArgs, ReactionSeen, ReactorSeen,
+    }
     // As text the publisher's `after` is a `RoomFrom` (below); every other field says the same in both types.
     let published = kept
         .holds_postcard_of_publisher::<forms::ReadRoomArgs, pack_talk::forms::ReadRoomArgs>(
@@ -58,10 +56,9 @@ fn kept_bytes_read_and_write_the_same() {
         .expect("plain data"),
         "each field is read as the same field, with the same value"
     );
-    kept.holds::<forms::ReadSpanArgs, pack_talk::forms::ReadSpanArgs>("ReadSpanArgs");
-    kept.holds::<forms::ReadTurnArgs, pack_talk::forms::ReadTurnArgs>("ReadTurnArgs");
-    kept.holds::<forms::RelaySource, pack_talk::forms::RelaySource>("RelaySource");
-    kept.holds::<forms::RoomAfter, pack_talk::forms::RoomAfter>("RoomAfter");
+    matching_forms! { kept, forms, pack_talk::forms;
+        ReadSpanArgs, ReadTurnArgs, RelaySource, RoomAfter,
+    }
     // The publisher's type is `RoomFrom`: it is this enum in its bytes alone, and as text the value or the id itself.
     let published = kept
         .holds_postcard_of_publisher::<Vec<forms::RoomFromBytes>, Vec<pack_talk::forms::RoomFrom>>(
@@ -83,10 +80,9 @@ fn kept_bytes_read_and_write_the_same() {
         "each case is read as the same case, with the same value"
     );
     kept.holds::<Vec<forms::RoomOrder>, Vec<pack_talk::forms::RoomOrder>>("RoomOrder, every case");
-    kept.holds::<forms::RoomPage, pack_talk::forms::RoomPage>("RoomPage");
-    kept.holds::<forms::SpanRead, pack_talk::forms::SpanRead>("SpanRead");
-    kept.holds::<forms::Turn, pack_talk::forms::Turn>("Turn");
-    kept.holds::<forms::TurnHeader, pack_talk::forms::TurnHeader>("TurnHeader");
+    matching_forms! { kept, forms, pack_talk::forms;
+        RoomPage, SpanRead, Turn, TurnHeader,
+    }
     kept.holds::<forms::TurnHeader, pack_talk::forms::TurnHeader>(
         "TurnHeader, with `thread`, `answers` and `addressed_to`",
     );

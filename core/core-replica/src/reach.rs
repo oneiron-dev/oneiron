@@ -59,7 +59,6 @@ pub(crate) fn delete_mark_of(row: &Row) -> DeleteMark {
     row.read_in_form::<DeleteMark>().unwrap_or(FOR_GOOD)
 }
 
-/// Replica's delete mark that stands on this machine for `key`, if one does.
 pub(crate) fn delete_mark_here(view: &dyn View, key: &RowKey) -> Option<DeleteMark> {
     view.get(&mark_key_in(TABLE_DELETE_MARK, key)).map(|row| delete_mark_of(&row))
 }
@@ -475,7 +474,6 @@ pub(crate) fn puts_of(batch: &Batch) -> impl Iterator<Item = (&RowKey, &[u8])> {
     batch.wants.iter().filter_map(|w| if let Want::Put(d) = w { Some((&d.key, d.body.as_slice())) } else { None })
 }
 
-/// True when `key` is a row of a mark's table.
 pub(crate) fn is_mark_table(key: &RowKey) -> bool {
     key.table == TABLE_MARK || key.table == TABLE_DELETE_MARK
 }

@@ -1,14 +1,12 @@
 //! `grant.pact_scoped` shows the Owner one pact: the signed ceiling, the shares in force and the offers that wait,
 //! each apart. To anybody else the pact is unknown, whatever Grant they hold.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_decls::grant::GuestPower::{Propose, Read};
 use core_decls::grant::{PactEndKind, PactEnding, PactId, PactState, PactView, powers};
 use core_gate::core_body::part_b::grant_pact_scoped::PACT_SCOPED;
 use core_grant::act_kinds;
 use core_grant::pact::{PactEndV2, PactNarrow};
-use laboratory::*;
 
 fn seen<'a>(lab: &mut Lab, who: impl Into<Option<&'a Device>>, pact: PactId) -> Option<PactView> {
     lab.read(who, PACT_SCOPED, &pact)

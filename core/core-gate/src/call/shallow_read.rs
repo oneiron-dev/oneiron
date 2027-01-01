@@ -16,7 +16,7 @@
 //!   forwarded to the home/peer when reachable (`partial: false`), and answered locally with
 //!   `partial: true` when the link is cut.
 
-use super::{BodyOut, Flight, FromOuter, Judged, Ran, hands, judge_flight, room_seat, run_cut};
+use super::{BodyOut, Flight, FromOuter, Judged, Ran, judge_flight, room_seat, run_cut};
 use crate::Gate;
 use crate::host::{
     PeerReadOutcome, PeerReadRequest, PeerReadResponse, PresentedWire, ServedWire, ShownWire,
@@ -171,60 +171,10 @@ fn fetch_from_peer(
     Ok((peer, resp))
 }
 
-fn remote_body_out(
-    output: Vec<u8>,
-    sources: core_scope::reader::Sources,
-    served: Vec<ServedWire>,
-    read_inside: Vec<RowKey>,
-    shown: Vec<core_scope::audience::Shown>,
-    floor: Option<core_rows::readers::Readers>,
-    partial: bool,
-) -> BodyOut {
-    // Objective 52: a row the peer does not say it handed whole is no use of it here.
-    let weighed = served
-        .iter()
-        .filter(|row| !row.handed)
-        .map(|row| row.key.clone())
-        .collect();
-    BodyOut {
-        output,
-        exact_grants: None,
-        batch: core_rows::store::Batch::new(),
-        acts: Vec::new(),
-        outside: Vec::new(),
-        bound: core_rows::store::Batch::new(),
-        gate_ops: Vec::new(),
-        shown,
-        sources,
-        served: served.into_iter().map(Into::into).collect(),
-        weighed,
-        read_inside,
-        asked: Vec::new(),
-        after: hands::After::Nothing,
-        staged: Default::default(),
-        read_bytes: false,
-        arms: Vec::new(),
-        work: Vec::new(),
-        work_about: Vec::new(),
-        logged_from: Vec::new(),
-        next: Default::default(),
-        made: Default::default(),
-        ends_in: None,
-        named: Default::default(),
-        paid: Default::default(),
-        floor,
-        held_from_helper: false,
-        run_facts: Vec::new(),
-        searched: false,
-        partial,
-    }
-}
-
 fn finish_remote(
     judged: &Judged,
     times: Times,
     outcome: PeerReadOutcome,
-    partial: bool,
 ) -> Result<BodyOut, Refusal> {
     match outcome {
         PeerReadOutcome::Done {
@@ -240,15 +190,20 @@ fn finish_remote(
             // or caching any Replica units.
             judged.audience.bind_sources(&sources, times.authority)?;
             let shown = shown.into_iter().map(Into::into).collect();
-            Ok(remote_body_out(
-                output,
-                sources,
-                served,
-                read_inside,
+            // Rows the peer did not hand over whole contribute weight but no usable contents.
+            let weighed = served
+                .iter()
+                .filter(|row| !row.handed)
+                .map(|row| row.key.clone())
+                .collect();
+            Ok(BodyOut {
                 shown,
+                served: served.into_iter().map(Into::into).collect(),
+                weighed,
+                read_inside,
                 floor,
-                partial,
-            ))
+                ..BodyOut::new(output, sources)
+            })
         }
         PeerReadOutcome::Refused { refusal } => Err(refusal),
     }
@@ -282,7 +237,7 @@ fn run_shallow_body_or_fetch(
     // Read verb whose pack body is not compiled on this shallow machine: forward to peer that has it.
     if matches!(f.row.body, VerbBody::NotHere) {
         return match fetch_from_peer(gate, f, judged, false) {
-            Ok((_, resp)) => finish_remote(judged, times, resp.outcome, false).map(Ran::Answered),
+            Ok((_, resp)) => finish_remote(judged, times, resp.outcome).map(Ran::Answered),
             Err(refusal) if refusal.word != core_replica::words::PEER_UNREACHABLE => Err(refusal),
             Err(_) => room_seat::run_body_guarded(gate, read, f, judged, times),
         };
@@ -294,7 +249,7 @@ fn run_shallow_body_or_fetch(
 
     if is_search {
         return match fetch_from_peer(gate, f, judged, false) {
-            Ok((_, resp)) => finish_remote(judged, times, resp.outcome, false).map(Ran::Answered),
+            Ok((_, resp)) => finish_remote(judged, times, resp.outcome).map(Ran::Answered),
             Err(refusal) if refusal.word != core_replica::words::PEER_UNREACHABLE => Err(refusal),
             Err(_) => match local {
                 Ok(Ran::Answered(mut out)) => {
@@ -333,7 +288,7 @@ fn run_shallow_body_or_fetch(
         Err(_) => return local,
     };
 
-    let body_out = finish_remote(judged, times, resp.outcome, false)?;
+    let body_out = finish_remote(judged, times, resp.outcome)?;
     if !resp.units.is_empty() {
         let _ = gate.receive(peer, resp.units, times);
     }
@@ -765,17 +720,22 @@ impl Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::call::tests::{
+        at, done, refused,
+        rooted::{Caller, Device, Vault, enrol_args, open_args},
+    };
     use crate::core_body::part_a::memory::{
         self as memory_verbs, DocumentAt, DocumentEditForm, DocumentEdited, PutEntityInput,
         SearchHit, SearchQuery,
     };
     use crate::core_body::part_a::scope::{self as scope_verbs, RoomAdd};
-    use crate::core_body::part_b::grant::RoleArgs;
+    use crate::core_body::part_b::checkin::{ANSWER, AnswerArgs, OPEN_ASKS, OpenAskSeen};
+    use crate::core_body::part_b::grant::{GIVE_ROLE, RoleArgs};
     use crate::core_body::part_b::machine::{REDEEM, SHOW_LINK, ShowLinkArgs};
-    use crate::core_body::part_b::people::{EnrolKeyArgs, InvitationArgs, InviteArgs, Invited};
+    use crate::core_body::part_b::people::ENROL_KEY;
     use crate::core_body::part_b::replica::{THIN_INDEX, ThinIndexArgs, ThinIndexSeen};
     use crate::host::{PeerFetchPort, Ports};
-    use crate::open::{OpenArgs, Start, StoreAt};
+    use crate::open::{OpenArgs, Start, vault_place};
     use crate::receive::exchange_until_quiet;
     use crate::types::CallAnswer;
     use core_base::fingerprint::Purpose;
@@ -785,106 +745,35 @@ mod tests {
     use core_machine::pairing::{ChallengeBoundPin, LinkAnswer};
     use core_memory::entity_key;
     use core_pack_api::{ActInput, Declaration, Version};
-    use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
-    use core_people::{PersonId, PersonKind, Presented};
+    use core_people::PersonKind;
     use core_rows::document::DocumentId;
     use core_rows::memory::{EntityId, Source};
-    use core_rows::scope::{Moment, Place};
+    use core_rows::scope::{Axis, Place};
     use core_rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape};
-    use core_secret::{KeyHandle, Keystore};
+    use core_secret::Keystore;
+    use proofs_host::openings::{at as frame_at, plain};
     use std::collections::BTreeMap;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    fn at(ms: u64) -> Times {
-        Times {
-            recording: Moment(ms),
-            authority: Moment(ms),
-        }
+    fn id(name: &[u8]) -> Id {
+        Id::of(Purpose::new("test.gate.shallow_read"), &[name])
     }
 
     fn world() -> Place {
-        Place::whole_world(Id::of(Purpose::new("test.gate.shallow_read"), &[b"world"]))
+        Place::whole_world(id(b"world"))
     }
 
-    fn frame<T: serde::Serialize>(args: &T, place: Option<Place>) -> Vec<u8> {
-        ActInput {
-            place,
-            args: postcard::to_allocvec(args).expect("args encode"),
-            ..Default::default()
-        }
-        .encode()
+    fn decode<T: serde::de::DeserializeOwned>(answer: CallAnswer) -> T {
+        postcard::from_bytes(&done(answer).0).expect("decoded gate response")
     }
 
-    fn call_with_key<T: serde::Serialize>(
-        gate: &mut Gate,
-        ks: &Keystore,
-        key: &KeyHandle,
-        name: &str,
-        verb: Name,
-        args: &T,
-        place: Place,
-        frame_place: Option<Place>,
-        t: Times,
-    ) -> CallAnswer {
-        let call = CallId::of(&[name.as_bytes()]);
-        let pubkey = ks.public(key).expect("pubkey");
-        let msg = gate.challenge_for(call, t).message();
-        let sig = ks
-            .sign(key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-            .expect("sign");
-        gate.call(
-            CallReq {
-                call,
-                verb,
-                input: frame(args, frame_place),
-                presented: Presented::Key {
-                    key: pubkey,
-                    signature: sig,
-                },
-                for_whom: None,
-                place,
-            },
-            t,
-        )
-    }
-
-    fn owner_call<T: serde::Serialize>(
-        gate: &mut Gate,
-        name: &str,
-        verb: Name,
-        args: &T,
-        place: Place,
-        frame_place: Option<Place>,
-        t: Times,
-    ) -> CallAnswer {
-        let call = CallId::of(&[name.as_bytes()]);
-        let presented = gate.present_signing_key(call, t).expect("owner key");
-        gate.call(
-            CallReq {
-                call,
-                verb,
-                input: frame(args, frame_place),
-                presented,
-                for_whom: None,
-                place,
-            },
-            t,
-        )
-    }
-
-    fn done_out<O: serde::de::DeserializeOwned>(
-        ans: CallAnswer,
-        what: &str,
-    ) -> (O, crate::Receipt) {
-        match ans {
-            CallAnswer::Done { output, receipt } => (
-                postcard::from_bytes(&output)
-                    .unwrap_or_else(|e| panic!("{what} decode failed: {e}")),
-                receipt,
-            ),
-            other => panic!("{what} expected Done, got {other:?}"),
-        }
+    fn call(gate: &mut Gate, dev: &Device, verb: Name, input: ActInput, ms: u64) -> CallAnswer {
+        let caller = Caller::Device(&dev.keys, &dev.key);
+        let call = CallId::of(&[verb.as_str().as_bytes(), &ms.to_le_bytes()]);
+        let mut req = caller.request(gate, call, verb, input.encode(), at(ms));
+        req.place = world();
+        gate.call(req, at(ms))
     }
 
     fn test_kinds_pack() -> Declaration {
@@ -914,10 +803,10 @@ mod tests {
     }
 
     struct InMemoryPeerFetch {
-        home: Arc<Mutex<Gate>>,
-        online: Arc<AtomicBool>,
-        fetches: Arc<AtomicUsize>,
-        clock_ms: Arc<std::sync::atomic::AtomicU64>,
+        home: Mutex<Vault>,
+        online: AtomicBool,
+        fetches: AtomicUsize,
+        clock_ms: AtomicU64,
     }
 
     impl PeerFetchPort for InMemoryPeerFetch {
@@ -935,686 +824,276 @@ mod tests {
             self.fetches.fetch_add(1, Ordering::SeqCst);
             let mut home = self.home.lock().unwrap();
             let now = at(self.clock_ms.load(Ordering::SeqCst));
-            home.serve_peer_read(request.from_machine, request.clone(), now)
+            home.gate
+                .serve_peer_read(request.from_machine, request.clone(), now)
         }
     }
 
-    fn enrol_member(
-        home: &mut Gate,
-        ks: &mut Keystore,
-        label: &str,
-        w: Place,
-        t_base: u64,
-    ) -> (PersonId, KeyHandle) {
-        let inv: Invited = done_out(
-            owner_call(
-                home,
-                &format!("invite-{label}"),
-                crate::core_body::part_b::people::INVITE,
-                &InviteArgs {
-                    kind: PersonKind::Human,
-                    label: label.into(),
-                    lasts: 86_400_000,
-                    by_link: false,
-                    asks_account: false,
-                },
-                core_vault::log::log_place(),
-                None,
-                at(t_base),
-            ),
-            "invite",
-        )
-        .0;
-        let _ = done_out::<()>(
-            owner_call(
-                home,
-                &format!("accept-{label}"),
-                crate::core_body::part_b::people::ACCEPT,
-                &InvitationArgs {
-                    invitation: inv.invitation,
-                },
-                core_vault::log::log_place(),
-                None,
-                at(t_base + 1),
-            ),
-            "accept",
-        );
-        let _ = done_out::<()>(
-            owner_call(
-                home,
-                &format!("role-{label}"),
-                crate::core_body::part_b::grant::GIVE_ROLE,
-                &RoleArgs {
-                    holder: Holder::person(inv.person),
-                    role: roles::MEMBER,
-                    reach: Reach::At(w),
-                },
-                core_vault::log::log_place(),
-                None,
-                at(t_base + 2),
-            ),
-            "give_role",
-        );
-        let handle = ks.generate();
-        let pubkey = ks.public(&handle).unwrap();
-        let vault = home.folded.vault.vault().unwrap();
-        let proof = ks
-            .sign(
-                &handle,
-                PURPOSE_KEY_POSSESSION,
-                &possession_message(Some(vault), inv.person, pubkey, KeyClass::Device),
-            )
-            .unwrap();
-        let ans = owner_call(
+    fn confirm(home: &mut Vault, answer: CallAnswer) {
+        let CallAnswer::Held { held, .. } = answer else {
+            done(answer);
+            return;
+        };
+        let asks: Vec<OpenAskSeen> = decode(home.call(OPEN_ASKS, &()));
+        let ask = asks
+            .into_iter()
+            .find(|a| {
+                a.ask == core_checkin::AskId::of(&[&held.0.to_stored(), &a.effect.to_stored()])
+            })
+            .expect("held ask");
+        let yes = AnswerArgs {
+            ask: ask.ask,
+            reply: core_checkin::Reply::ApproveOnce,
+            proof: core_checkin::ProofKind::ConfirmByHand,
+            effect: ask.effect,
+        };
+        decode::<()>(home.call(ANSWER, &yes));
+        home.tick();
+    }
+
+    fn enrol_member(home: &mut Vault, label: &str) -> Device {
+        let person = home.admit(PersonKind::Human, label);
+        let role = RoleArgs {
+            holder: Holder::person(person),
+            role: roles::MEMBER,
+            reach: Reach::At(world()),
+        };
+        decode::<()>(home.call(GIVE_ROLE, &role));
+        let mut keys = Keystore::in_memory();
+        let key = keys.generate();
+        let vault = home.gate.folded.vault.vault().expect("rooted vault");
+        let answer = home.call(ENROL_KEY, &enrol_args(Some(vault), person, &keys, &key));
+        confirm(home, answer);
+        Device { person, keys, key }
+    }
+
+    fn prepend(home: &mut Gate, who: &Device, item: EntityId, text: &str, ms: u64) {
+        let edit =
+            DocumentEditForm::splice(item, 0, 0, text.into(), Source::UserStated, Vec::new());
+        decode::<DocumentEdited>(call(
             home,
-            &format!("enrol-{label}"),
-            crate::core_body::part_b::people::ENROL_KEY,
-            &EnrolKeyArgs {
-                person: inv.person,
-                key: pubkey,
-                class: KeyClass::Device,
-                possession: Some(proof),
-            },
-            core_vault::log::log_place(),
-            None,
-            at(t_base + 3),
-        );
-        if let CallAnswer::Held { held, .. } = ans {
-            let asks: Vec<crate::core_body::part_b::checkin::OpenAskSeen> = done_out(
-                owner_call(
-                    home,
-                    &format!("asks-{label}"),
-                    crate::core_body::part_b::checkin::OPEN_ASKS,
-                    &(),
-                    core_vault::log::log_place(),
-                    None,
-                    at(t_base + 4),
-                ),
-                "open_asks",
-            )
-            .0;
-            let ask = asks
-                .into_iter()
-                .find(|a| {
-                    a.ask == core_checkin::AskId::of(&[&held.0.to_stored(), &a.effect.to_stored()])
-                })
-                .expect("enrol ask");
-            let _ = done_out::<()>(
-                owner_call(
-                    home,
-                    &format!("confirm-{label}"),
-                    crate::core_body::part_b::checkin::ANSWER,
-                    &crate::core_body::part_b::checkin::AnswerArgs {
-                        ask: ask.ask,
-                        reply: core_checkin::Reply::ApproveOnce,
-                        proof: core_checkin::ProofKind::ConfirmByHand,
-                        effect: ask.effect,
-                    },
-                    core_vault::log::log_place(),
-                    None,
-                    at(t_base + 5),
-                ),
-                "confirm enrol",
-            );
-            home.tick(at(t_base + 6), crate::tick::TickBudget::default());
-        }
-        (inv.person, handle)
+            who,
+            memory_verbs::EDIT_DOCUMENT,
+            frame_at(world(), &edit),
+            ms,
+        ));
     }
 
-    #[test]
-    fn shallow_gate_thin_index_on_demand_fetch_auth_follow_and_partial_search() {
-        let pack = test_kinds_pack();
-        let w = world();
-        let mut home = Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: Keystore::in_memory(),
-            compiled: vec![pack.clone()],
-            bodies: Vec::new(),
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Ann".into(),
-            times: at(1_000),
-        })
-        .expect("home opens");
-
-        // Install the test kinds pack on home.
-        let install_call = CallId::of(&[b"install-test-pack"]);
-        let install_presented = home.present_signing_key(install_call, at(1_010)).unwrap();
-        let install_ans = home.call(
-            CallReq {
-                call: install_call,
-                verb: core_pack::verbs::INSTALL,
-                input: ActInput {
-                    args: pack.encode(),
-                    ..ActInput::default()
-                }
-                .encode(),
-                presented: install_presented,
-                for_whom: None,
-                place: core_vault::log::log_place(),
-            },
-            at(1_010),
-        );
-        assert!(
-            matches!(
-                install_ans,
-                CallAnswer::Done { .. } | CallAnswer::Held { .. }
-            ),
-            "pack.install must succeed or hold: {install_ans:?}"
-        );
-        if let CallAnswer::Held { held, .. } = install_ans {
-            let asks: Vec<crate::core_body::part_b::checkin::OpenAskSeen> = done_out(
-                owner_call(
-                    &mut home,
-                    "asks-install",
-                    crate::core_body::part_b::checkin::OPEN_ASKS,
-                    &(),
-                    core_vault::log::log_place(),
-                    None,
-                    at(1_011),
-                ),
-                "asks",
-            )
-            .0;
-            let ask = asks
-                .into_iter()
-                .find(|a| {
-                    a.ask == core_checkin::AskId::of(&[&held.0.to_stored(), &a.effect.to_stored()])
-                })
-                .expect("install ask");
-            let _ = done_out::<()>(
-                owner_call(
-                    &mut home,
-                    "confirm-install",
-                    crate::core_body::part_b::checkin::ANSWER,
-                    &crate::core_body::part_b::checkin::AnswerArgs {
-                        ask: ask.ask,
-                        reply: core_checkin::Reply::ApproveOnce,
-                        proof: core_checkin::ProofKind::ConfirmByHand,
-                        effect: ask.effect,
-                    },
-                    core_vault::log::log_place(),
-                    None,
-                    at(1_012),
-                ),
-                "confirm install",
-            );
-            home.tick(at(1_013), crate::tick::TickBudget::default());
-        }
-        home.tick(at(1_015), crate::tick::TickBudget::default());
-
-        let mut ks = Keystore::in_memory();
-        let (alice, alice_key) = enrol_member(&mut home, &mut ks, "Alice", w, 1_100);
-        let (_bob, bob_key) = enrol_member(&mut home, &mut ks, "Bob", w, 1_200);
-
-        // Create a room with Alice (not Bob).
-        let room_place = Place {
-            relationship: core_rows::scope::Axis::One(Id::of(
-                Purpose::new("test.gate.shallow_read"),
-                &[b"room-1"],
-            )),
-            ..w
+    fn put_item(
+        home: &mut Gate,
+        who: &Device,
+        kind: Name,
+        label: &str,
+        text: &str,
+        tag: &str,
+        ms: u64,
+    ) -> EntityId {
+        let put = PutEntityInput {
+            kind,
+            label: label.into(),
+            fields: BTreeMap::new(),
+            level: 0,
+            origin: tag.as_bytes().to_vec(),
+            written_from: Vec::new(),
         };
-        let room_id: Id = done_out(
-            owner_call(
-                &mut home,
-                "make-room",
-                scope_verbs::MAKE_ROOM,
-                &(),
-                room_place,
-                Some(room_place),
-                at(1_300),
-            ),
-            "make_room",
-        )
-        .0;
-        let _ = done_out::<core_scope::Roster>(
-            owner_call(
-                &mut home,
-                "add-alice-room",
-                scope_verbs::ADD_TO_ROOM,
-                &RoomAdd {
-                    room: room_id,
-                    who: alice.0,
-                    history: scope_verbs::History::Full,
-                    role: None,
-                },
-                room_place,
-                Some(room_place),
-                at(1_305),
-            ),
-            "add alice to room",
-        );
+        let key: RowKey = decode(call(
+            home,
+            who,
+            memory_verbs::PUT_ENTITY,
+            frame_at(world(), &put),
+            ms,
+        ));
+        let item = EntityId(Id::from_stored(&key.key).expect("entity id"));
+        prepend(home, who, item, text, ms + 1);
+        item
+    }
 
-        // Create two open items (item1 and item2) + one private/held item by Alice.
-        let put_item = |gate: &mut Gate,
-                        ks: &Keystore,
-                        key: &KeyHandle,
-                        tag: &str,
-                        kind: &'static str,
-                        label: &str,
-                        doc_text: &str,
-                        ms: u64|
-         -> EntityId {
-            let (key_row, _): (RowKey, _) = done_out(
-                call_with_key(
-                    gate,
-                    ks,
-                    key,
-                    &format!("put-{tag}"),
-                    memory_verbs::PUT_ENTITY,
-                    &PutEntityInput {
-                        kind: Name::new(kind),
-                        label: label.into(),
-                        fields: BTreeMap::new(),
-                        level: 0,
-                        origin: tag.as_bytes().to_vec(),
-                        written_from: Vec::new(),
-                    },
-                    w,
-                    Some(w),
-                    at(ms),
-                ),
-                "put_entity",
-            );
-            let eid = EntityId(Id::from_stored(&key_row.key).expect("entity id"));
-            let _ = done_out::<DocumentEdited>(
-                call_with_key(
-                    gate,
-                    ks,
-                    key,
-                    &format!("edit-{tag}"),
-                    memory_verbs::EDIT_DOCUMENT,
-                    &DocumentEditForm::splice(
-                        eid,
-                        0,
-                        0,
-                        doc_text.into(),
-                        Source::UserStated,
-                        Vec::new(),
-                    ),
-                    w,
-                    Some(w),
-                    at(ms + 1),
-                ),
-                "edit_document",
-            );
-            eid
-        };
-
-        let item1 = put_item(
-            &mut home,
-            &ks,
-            &alice_key,
-            "item1",
-            "shallowtest.item",
-            "Alpha Guide",
-            "sapphire local body",
-            1_400,
-        );
-        let item2 = put_item(
-            &mut home,
-            &ks,
-            &alice_key,
-            "item2",
-            "shallowtest.item",
-            "Beta Almanac",
-            "quicksilver remote only",
-            1_410,
-        );
-        let secret = put_item(
-            &mut home,
-            &ks,
-            &alice_key,
-            "secret",
-            "shallowtest.secret",
-            "Alice Private Entry",
-            "obsidian secret words",
-            1_420,
-        );
-
-        // Pair shallow machine B at DEFAULT residence (Shallow — do NOT set FullCopy!).
-        let online = Arc::new(AtomicBool::new(true));
-        let fetches = Arc::new(AtomicUsize::new(0));
-        let clock_ms = Arc::new(std::sync::atomic::AtomicU64::new(1_500));
-        let home = Arc::new(Mutex::new(home));
-        let fetch_port = Arc::new(InMemoryPeerFetch {
-            home: home.clone(),
-            online: online.clone(),
-            fetches: fetches.clone(),
-            clock_ms: clock_ms.clone(),
+    fn pair(home: Vault, pack: Declaration) -> (Gate, Arc<InMemoryPeerFetch>) {
+        let peer = Arc::new(InMemoryPeerFetch {
+            home: Mutex::new(home),
+            online: AtomicBool::new(true),
+            fetches: AtomicUsize::new(0),
+            clock_ms: AtomicU64::new(1_500),
         });
         let mut shallow = Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: Keystore::in_memory(),
-            compiled: vec![pack],
-            bodies: Vec::new(),
             ports: Ports {
-                peer_fetch: Some(fetch_port),
+                peer_fetch: Some(peer.clone()),
                 ..Ports::default()
             },
             start: Start::Joining,
             first_person: String::new(),
             times: at(1_500),
+            ..open_args(vec![pack], vec![])
         })
-        .expect("shallow opens joining");
-
+        .expect("shallow joining");
         {
-            let mut h = home.lock().unwrap();
-            let owner_person = h.first_person().unwrap();
-            let offer: ChallengeBoundPin = done_out(
-                owner_call(
-                    &mut h,
-                    "show-link",
-                    SHOW_LINK,
-                    &ShowLinkArgs {
-                        reach: Reach::Vault,
-                        answer: Some(LinkAnswer {
-                            owner: owner_person,
-                            class: MachineClass::Yours,
-                        }),
-                        temporary: None,
-                    },
-                    core_vault::log::log_place(),
-                    None,
-                    at(1_510),
-                ),
-                "show_link",
-            )
-            .0;
+            let mut home = peer.home.lock().unwrap();
+            let link = ShowLinkArgs {
+                reach: Reach::Vault,
+                answer: Some(LinkAnswer {
+                    owner: home.owner,
+                    class: MachineClass::Yours,
+                }),
+                temporary: None,
+            };
+            home.seq = 1_500;
+            let offer: ChallengeBoundPin = decode(home.call(SHOW_LINK, &link));
             let answer = shallow.answer_pairing(&offer, at(1_511)).unwrap();
-            let _: MachineId = done_out(
-                owner_call(
-                    &mut h,
-                    "redeem",
-                    REDEEM,
-                    &answer,
-                    core_vault::log::log_place(),
-                    None,
-                    at(1_512),
-                ),
-                "redeem",
-            )
-            .0;
-            exchange_until_quiet(&mut h, &mut shallow, at(1_520), 16);
+            let _: MachineId = decode(home.call(REDEEM, &answer));
+            exchange_until_quiet(&mut home.gate, &mut shallow, at(1_520), 16);
         }
+        assert!(shallow.is_shallow_copy(at(1_530)));
+        (shallow, peer)
+    }
 
-        assert!(
-            shallow.is_shallow_copy(at(1_530)),
-            "B stays at default Shallow residence"
-        );
-        assert!(
-            shallow.store.snapshot().get(&entity_key(item1)).is_none()
-                && shallow.store.snapshot().get(&entity_key(item2)).is_none(),
-            "shallow copy holds no unopened entity bodies"
-        );
+    #[test]
+    fn shallow_gate_thin_index_on_demand_fetch_auth_follow_and_partial_search() {
+        let pack = test_kinds_pack();
+        let mut home = Vault::open(open_args(vec![pack.clone()], vec![]));
+        let install = ActInput {
+            args: pack.encode(),
+            ..ActInput::default()
+        };
+        let answer = home.call_at(core_pack::verbs::INSTALL, install, vault_place());
+        confirm(&mut home, answer);
+        home.tick();
+        let alice = enrol_member(&mut home, "Alice");
+        let bob = enrol_member(&mut home, "Bob");
+        let room = Place {
+            relationship: Axis::One(id(b"room-1")),
+            ..world()
+        };
+        let room_id: Id = decode(home.call_at(scope_verbs::MAKE_ROOM, frame_at(room, &()), room));
+        let add = RoomAdd {
+            room: room_id,
+            who: alice.person.0,
+            history: scope_verbs::History::Full,
+            role: None,
+        };
+        let _: core_scope::Roster =
+            decode(home.call_at(scope_verbs::ADD_TO_ROOM, frame_at(room, &add), room));
 
-        // 1. Cut link: thin index lists rooms + items for Alice, hides private item & room from Bob!
-        online.store(false, Ordering::SeqCst);
-        let (alice_idx, _): (ThinIndexSeen, _) = done_out(
-            call_with_key(
+        let item = Name::new("shallowtest.item");
+        let item1 = put_item(
+            &mut home.gate,
+            &alice,
+            item.clone(),
+            "Alpha Guide",
+            "sapphire local body",
+            "item1",
+            1_400,
+        );
+        let item2 = put_item(
+            &mut home.gate,
+            &alice,
+            item,
+            "Beta Almanac",
+            "quicksilver remote only",
+            "item2",
+            1_410,
+        );
+        let secret = put_item(
+            &mut home.gate,
+            &alice,
+            Name::new("shallowtest.secret"),
+            "Alice Private Entry",
+            "obsidian secret words",
+            "secret",
+            1_420,
+        );
+        let (mut shallow, peer) = pair(home, pack);
+        let cached = |gate: &Gate, item| gate.store.snapshot().get(&entity_key(item)).is_some();
+        assert!(!cached(&shallow, item1) && !cached(&shallow, item2));
+
+        peer.online.store(false, Ordering::SeqCst);
+        for (who, private, ms) in [(&alice, true, 1_600), (&bob, false, 1_601)] {
+            let index: ThinIndexSeen = decode(call(
                 &mut shallow,
-                &ks,
-                &alice_key,
-                "thin-alice",
+                who,
                 THIN_INDEX,
-                &ThinIndexArgs::default(),
-                w,
-                None,
-                at(1_600),
-            ),
-            "thin_index alice",
-        );
-        let alice_titles: Vec<&str> = alice_idx.items.iter().map(|i| i.title.as_str()).collect();
-        assert!(alice_titles.contains(&"Alpha Guide"));
-        assert!(alice_titles.contains(&"Beta Almanac"));
-        assert!(alice_titles.contains(&"Alice Private Entry"));
-        assert!(
-            alice_idx
-                .items
-                .iter()
-                .any(|i| i.kind == core_scope::TABLE_ROOM)
-        );
-
-        let (bob_idx, _): (ThinIndexSeen, _) = done_out(
-            call_with_key(
-                &mut shallow,
-                &ks,
-                &bob_key,
-                "thin-bob",
-                THIN_INDEX,
-                &ThinIndexArgs::default(),
-                w,
-                None,
-                at(1_601),
-            ),
-            "thin_index bob",
-        );
-        let bob_titles: Vec<&str> = bob_idx.items.iter().map(|i| i.title.as_str()).collect();
-        assert!(bob_titles.contains(&"Alpha Guide"));
-        assert!(bob_titles.contains(&"Beta Almanac"));
-        assert!(
-            !bob_titles.contains(&"Alice Private Entry"),
-            "Bob must NOT see Alice's held private item in thin index"
-        );
-        assert!(
-            bob_idx
-                .items
-                .iter()
-                .all(|i| i.kind != core_scope::TABLE_ROOM),
-            "Bob is not in room 1 and must NOT see it"
-        );
-
-        // 2. Reconnect: Alice fetches item1 on demand; Bob is blocked from fetching Alice's secret!
-        online.store(true, Ordering::SeqCst);
-        clock_ms.store(1_700, Ordering::SeqCst);
-        let (doc1, _): (Option<memory_verbs::DocumentSeen>, _) = done_out(
-            call_with_key(
-                &mut shallow,
-                &ks,
-                &alice_key,
-                "read-doc1-online",
-                memory_verbs::READ_DOCUMENT_AT,
-                &DocumentAt {
-                    document: DocumentId::head(item1),
-                    at: None,
-                },
-                w,
-                None,
-                at(1_700),
-            ),
-            "read_document_at online",
-        );
-        assert_eq!(doc1.expect("item1 doc").text, "sapphire local body");
-        assert!(fetches.load(Ordering::SeqCst) >= 1);
-
-        // Bob tries to read Alice's secret through remote fetch -> MUST be refused and cache nothing!
-        let bob_secret_ans = call_with_key(
-            &mut shallow,
-            &ks,
-            &bob_key,
-            "bob-read-secret",
-            memory_verbs::READ_DOCUMENT_AT,
-            &DocumentAt {
-                document: DocumentId::head(secret),
-                at: None,
-            },
-            w,
-            None,
-            at(1_705),
-        );
-        assert!(
-            matches!(bob_secret_ans, CallAnswer::Refused { ref refusal, .. } if refusal.word == core_memory::words::NOT_SHOWN),
-            "Bob must NOT read Alice's held document via remote fetch: {bob_secret_ans:?}"
-        );
-        assert!(
-            shallow.store.snapshot().get(&entity_key(secret)).is_none(),
-            "unauthorized fetch must NOT cache secret on shallow machine"
-        );
-
-        // 3. Cut link: item1 still answers offline from shallow's local store!
-        online.store(false, Ordering::SeqCst);
-        let (doc1_offline, _): (Option<memory_verbs::DocumentSeen>, _) = done_out(
-            call_with_key(
-                &mut shallow,
-                &ks,
-                &alice_key,
-                "read-doc1-offline",
-                memory_verbs::READ_DOCUMENT_AT,
-                &DocumentAt {
-                    document: DocumentId::head(item1),
-                    at: None,
-                },
-                w,
-                None,
-                at(1_800),
-            ),
-            "read_document_at offline",
-        );
-        assert_eq!(
-            doc1_offline.expect("item1 doc offline").text,
-            "sapphire local body"
-        );
-
-        // 4. Reconnect: edit item1 on home -> sync delivers updated edit automatically via `Follows::opened`!
-        online.store(true, Ordering::SeqCst);
-        {
-            let mut h = home.lock().unwrap();
-            let _ = done_out::<DocumentEdited>(
-                call_with_key(
-                    &mut h,
-                    &ks,
-                    &alice_key,
-                    "edit-item1-followup",
-                    memory_verbs::EDIT_DOCUMENT,
-                    &DocumentEditForm::splice(
-                        item1,
-                        0,
-                        0,
-                        "FOLLOWUP ".into(),
-                        Source::UserStated,
-                        Vec::new(),
-                    ),
-                    w,
-                    Some(w),
-                    at(1_900),
-                ),
-                "followup edit",
+                plain(&ThinIndexArgs::default()),
+                ms,
+            ));
+            let titles: Vec<_> = index.items.iter().map(|i| i.title.as_str()).collect();
+            assert!(titles.contains(&"Alpha Guide") && titles.contains(&"Beta Almanac"));
+            assert_eq!(titles.contains(&"Alice Private Entry"), private);
+            assert_eq!(
+                index.items.iter().any(|i| i.kind == core_scope::TABLE_ROOM),
+                private
             );
-            exchange_until_quiet(&mut h, &mut shallow, at(1_910), 16);
         }
-        // Cut link BEFORE reading to prove the update arrived by sync and NOT by re-fetch!
-        online.store(false, Ordering::SeqCst);
-        let (doc1_synced, _): (Option<memory_verbs::DocumentSeen>, _) = done_out(
-            call_with_key(
-                &mut shallow,
-                &ks,
-                &alice_key,
-                "read-doc1-synced",
-                memory_verbs::READ_DOCUMENT_AT,
-                &DocumentAt {
-                    document: DocumentId::head(item1),
-                    at: None,
-                },
-                w,
-                None,
-                at(1_920),
-            ),
-            "read_document_at synced",
-        );
-        assert!(
-            doc1_synced.expect("synced doc").text.contains("FOLLOWUP"),
-            "opened item automatically follows updates via sync"
-        );
-        assert!(
-            shallow.store.snapshot().get(&entity_key(item2)).is_none(),
-            "unopened item2 stays index-only"
-        );
 
-        // 5. Search online -> forwards to home, finds item2 (`partial == false`);
-        //    Search offline -> answers locally with `partial == true`!
-        online.store(true, Ordering::SeqCst);
-        clock_ms.store(2_000, Ordering::SeqCst);
-        let (online_hits, online_receipt): (Vec<SearchHit>, _) = done_out(
-            call_with_key(
-                &mut shallow,
-                &ks,
-                &alice_key,
-                "search-online",
-                memory_verbs::SEARCH,
-                &SearchQuery {
-                    words: Some("quicksilver".into()),
-                    vector: None,
-                    tables: vec![TABLE_ENTITY],
-                    limit: 10,
-                    inside: Vec::new(),
-                },
-                w,
-                None,
-                at(2_000),
-            ),
-            "search online",
-        );
-        assert!(
-            online_hits.iter().any(|h| h.key == entity_key(item2)),
-            "online search finds remote-only item2: {online_hits:?}"
-        );
-        assert!(
-            !online_receipt.partial,
-            "online forwarded search is complete, not partial"
-        );
+        let document = |gate: &mut Gate, who: &Device, item, ms| {
+            let args = DocumentAt {
+                document: DocumentId::head(item),
+                at: None,
+            };
+            call(gate, who, memory_verbs::READ_DOCUMENT_AT, plain(&args), ms)
+        };
+        let text = |gate: &mut Gate, ms| {
+            decode::<Option<memory_verbs::DocumentSeen>>(document(gate, &alice, item1, ms))
+                .expect("opened item")
+                .text
+        };
+        peer.online.store(true, Ordering::SeqCst);
+        peer.clock_ms.store(1_700, Ordering::SeqCst);
+        assert_eq!(text(&mut shallow, 1_700), "sapphire local body");
+        assert!(peer.fetches.load(Ordering::SeqCst) >= 1);
+        let denied = document(&mut shallow, &bob, secret, 1_705);
+        assert_eq!(refused(denied).0.word, core_memory::words::NOT_SHOWN);
+        assert!(!cached(&shallow, secret));
 
-        online.store(false, Ordering::SeqCst);
-        let (offline_hits, offline_receipt): (Vec<SearchHit>, _) = done_out(
-            call_with_key(
+        peer.online.store(false, Ordering::SeqCst);
+        assert_eq!(text(&mut shallow, 1_800), "sapphire local body");
+        peer.online.store(true, Ordering::SeqCst);
+        {
+            let mut home = peer.home.lock().unwrap();
+            prepend(&mut home.gate, &alice, item1, "FOLLOWUP ", 1_900);
+            exchange_until_quiet(&mut home.gate, &mut shallow, at(1_910), 16);
+        }
+        // Disconnect before reading to distinguish a followed edit from another fetch.
+        peer.online.store(false, Ordering::SeqCst);
+        assert!(text(&mut shallow, 1_920).contains("FOLLOWUP"));
+        assert!(!cached(&shallow, item2));
+
+        let query = SearchQuery {
+            words: Some("quicksilver".into()),
+            vector: None,
+            tables: vec![TABLE_ENTITY],
+            limit: 10,
+            inside: Vec::new(),
+        };
+        peer.clock_ms.store(2_000, Ordering::SeqCst);
+        for (online, ms) in [(true, 2_000), (false, 2_010)] {
+            peer.online.store(online, Ordering::SeqCst);
+            let (raw, receipt) = done(call(
                 &mut shallow,
-                &ks,
-                &alice_key,
-                "search-offline",
+                &alice,
                 memory_verbs::SEARCH,
-                &SearchQuery {
-                    words: Some("quicksilver".into()),
-                    vector: None,
-                    tables: vec![TABLE_ENTITY],
-                    limit: 10,
-                    inside: Vec::new(),
-                },
-                w,
-                None,
-                at(2_010),
-            ),
-            "search offline",
-        );
-        assert!(offline_hits.is_empty(), "remote-only item2 is not local");
-        assert!(
-            offline_receipt.partial,
-            "offline search on shallow copy MUST be marked partial"
-        );
+                plain(&query),
+                ms,
+            ));
+            let hits: Vec<SearchHit> = postcard::from_bytes(&raw).unwrap();
+            assert_eq!(receipt.partial, !online);
+            if online {
+                assert!(hits.iter().any(|h| h.key == entity_key(item2)), "{hits:?}");
+            } else {
+                assert!(hits.is_empty(), "{hits:?}");
+            }
+        }
     }
 
     #[test]
     fn shallow_read_carriage_blocks_log_place_content_and_cross_place_marks() {
-        let w = world().world;
-        let project_a = Place {
-            project: core_rows::scope::Axis::One(Id::of(
-                Purpose::new("test.gate.shallow_read"),
-                &[b"project-a"],
-            )),
-            ..Place::whole_world(w)
+        let project = |name: &[u8]| Place {
+            project: Axis::One(id(name)),
+            ..world()
         };
+        let project_a = project(b"project-a");
+        let project_b = project(b"project-b");
         let project_a_rel = Place {
-            relationship: core_rows::scope::Axis::One(Id::of(
-                Purpose::new("test.gate.shallow_read"),
-                &[b"rel-in-a"],
-            )),
+            relationship: Axis::One(id(b"rel-in-a")),
             ..project_a
-        };
-        let project_b = Place {
-            project: core_rows::scope::Axis::One(Id::of(
-                Purpose::new("test.gate.shallow_read"),
-                &[b"project-b"],
-            )),
-            ..Place::whole_world(w)
         };
         let carriage = core_replica::Carriage::at(&[project_a]);
         let log = core_vault::log::log_place();
@@ -1654,33 +1133,24 @@ mod tests {
             );
         }
 
-        // Marks at sibling project B or world-wide in the same world must be blocked.
         for table in [
             core_memory::shapes::TABLE_MARK,
             core_replica::TABLE_DELETE_MARK,
+            core_memory::shapes::TABLE_RECORD,
         ] {
             let key = RowKey::new(table.clone(), b"m".to_vec());
-            assert!(
-                !row_admitted_by_carriage(&carriage, &key, &project_b),
-                "mark table {table} at sibling project_b must be blocked"
-            );
-            assert!(
-                !row_admitted_by_carriage(&carriage, &key, &Place::whole_world(w)),
-                "mark table {table} at parent whole world must be blocked"
-            );
-            assert!(
-                row_admitted_by_carriage(&carriage, &key, &project_a),
-                "mark table {table} at admitted project_a must be allowed"
-            );
-            assert!(
-                row_admitted_by_carriage(&carriage, &key, &project_a_rel),
-                "mark table {table} inside project_a must be allowed"
-            );
+            for (at, admitted) in [
+                (project_b, false),
+                (world(), false),
+                (project_a, true),
+                (project_a_rel, true),
+            ] {
+                assert_eq!(
+                    row_admitted_by_carriage(&carriage, &key, &at),
+                    admitted,
+                    "{table} at {at:?}"
+                );
+            }
         }
-
-        // Content rows at admitted project_a pass; sibling project_b fails.
-        let rec = RowKey::new(core_memory::shapes::TABLE_RECORD, b"r".to_vec());
-        assert!(row_admitted_by_carriage(&carriage, &rec, &project_a));
-        assert!(!row_admitted_by_carriage(&carriage, &rec, &project_b));
     }
 }

@@ -1,14 +1,21 @@
 //! One handoff per open item, under the foreground clock's vault/world lock.
 //! Only consumer evidence can move a published intent out of unknown.
 mod answer;
+mod credentials;
 mod intent;
 mod job;
 mod peer;
 mod projection;
+mod wire;
+
+pub use wire::{
+    Acceptance, Binding, Fault, ItemKey, Outcome, Reply, Request, Status, source_revision,
+};
 
 use super::{ClockResult, Profile, Store, Wake, stopping};
+use crate::vault_ids::whole_id;
 use core_base::Id;
-use core_rows::scope::{Moment, Place};
+use core_rows::scope::Moment;
 use intent::{Destination, Intent};
 use projection::Candidate;
 use serde::{Deserialize, Serialize};
@@ -18,85 +25,6 @@ use std::path::PathBuf;
 pub struct Receiver {
     pub person: Id,
     pub socket: PathBuf,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ItemKey {
-    pub vault: Id,
-    pub place: Place,
-    pub room: Id,
-    pub kind: String,
-    pub item: Id,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Binding {
-    pub key: ItemKey,
-    pub asker: Id,
-    pub source: [u8; 32],
-    pub messages: Vec<Id>,
-    pub lead: Id,
-    pub carrier: Id,
-    pub handler: Id,
-    pub rule: Id,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Acceptance {
-    pub binding: Binding,
-    pub receipt: Id,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Status {
-    Done,
-    Failed,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Outcome {
-    pub accepted: Acceptance,
-    pub answer: Id,
-    pub status: Status,
-    pub text: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Request {
-    Lookup(ItemKey),
-    Accept { binding: Binding, text: String },
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Reply {
-    Missing,
-    Accepted(Acceptance),
-    Finished(Outcome),
-    Refused(Fault),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Fault {
-    Mismatch,
-    Denied,
-    Paused,
-    NoReceiver,
-    Unavailable,
-    Unknown,
-}
-
-/// Fingerprint the full A1 source, independently of the Owner rule.
-pub fn source_revision(
-    item: Id,
-    kind: &str,
-    at: Moment,
-    asker: Id,
-    text: &str,
-    messages: &[Id],
-) -> [u8; 32] {
-    let bytes = postcard::to_allocvec(&(item, kind, at, asker, text, messages))
-        .expect("source fields are plain postcard data");
-    core_base::fingerprint::file_hash(&bytes)
 }
 
 pub(super) fn validate(p: &Profile, raw: Option<&serde_json::Value>) -> ClockResult<()> {
@@ -121,7 +49,7 @@ fn destination(p: &Profile, c: &Candidate) -> Result<Destination, Fault> {
         let ticket = c
             .text
             .strip_prefix("ticket:")
-            .and_then(projection::parse)
+            .and_then(whole_id)
             .ok_or(Fault::Mismatch)?;
         return Ok(Destination::Ticket(ticket));
     }
@@ -188,10 +116,7 @@ pub(super) fn sweep(p: &Profile, store: &Store, wake: &Wake) -> ClockResult<()> 
     };
     // A read proves the carrier still has its own authority. Resolve all old
     // bindings before considering even a valid replacement route.
-    let Some(home) = open["receipt"]["machine"]
-        .as_str()
-        .and_then(projection::parse)
-    else {
+    let Some(home) = open["receipt"]["machine"].as_str().and_then(whole_id) else {
         return Ok(());
     };
     let keys = intent::recover(p, store, home, &control.stop_revision)?;
@@ -207,4 +132,37 @@ pub(super) fn sweep(p: &Profile, store: &Store, wake: &Wake) -> ClockResult<()> 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+impl Binding {
+    fn example(kind: &str) -> Self {
+        use proofs_host::seats::id;
+        Binding {
+            key: ItemKey {
+                vault: id("vault"),
+                place: core_rows::scope::Place::whole_world(id("world")),
+                room: id("room"),
+                kind: kind.into(),
+                item: id("request"),
+            },
+            asker: id("lead"),
+            source: [6; 32],
+            messages: vec![],
+            lead: id("lead"),
+            carrier: id("carrier"),
+            handler: id("handler"),
+            rule: id("route"),
+        }
+    }
+
+    fn profile(&self, dir: &std::path::Path) -> Profile {
+        serde_json::from_value(serde_json::json!({
+            "vault": self.key.vault, "place": self.key.place, "room": self.key.room,
+            "lead": self.lead, "carrier": self.carrier, "seats": dir.join("door"),
+            "carrier_key": dir.join("carrier-key"), "new": dir.join("new"),
+            "lead_key": dir.join("lead-key"),
+        }))
+        .unwrap()
+    }
 }

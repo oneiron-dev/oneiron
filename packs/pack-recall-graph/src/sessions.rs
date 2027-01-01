@@ -1,7 +1,8 @@
-use crate::temporal::{chronology, millis};
+use crate::temporal::{MONTHS, chronology, millis};
+use crate::terms::phrase_matcher;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Speaker role in conversational memory (standard Oneiron turn metadata).
+/// Speaker of a turn in a visible transcript.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SpeakerRole {
     Unknown = 0,
@@ -38,46 +39,30 @@ pub struct SessionExchangeIndex {
     explicit: Option<Vec<usize>>,
 }
 
-fn detect_currency_or_metric(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    if text.contains('$') || text.contains('%') || text.contains("€") || text.contains("£") {
-        return true;
+fn session_markers(text: &str) -> (bool, bool) {
+    let currency = text.contains(['$', '%', '€', '£']);
+    if !text.bytes().any(|b| b.is_ascii_digit()) {
+        return (currency, false);
     }
-    let tl = text.to_lowercase();
-    let has_digit = bytes.iter().any(|b| b.is_ascii_digit());
-    has_digit
-        && (tl.contains("/month")
-            || tl.contains("per month")
-            || tl.contains("per week")
-            || tl.contains("per year")
-            || tl.contains("annually")
-            || tl.contains("dollar")
-            || tl.contains("cost")
-            || tl.contains("price")
-            || tl.contains("words")
-            || tl.contains("hours")
-            || tl.contains("minutes")
-            || tl.contains("score"))
-}
-
-fn detect_date_anchor(text: &str) -> bool {
-    let tl = text.to_lowercase();
-    let has_digit = text.bytes().any(|b| b.is_ascii_digit());
-    has_digit
-        && (tl.contains("jan")
-            || tl.contains("feb")
-            || tl.contains("mar")
-            || tl.contains("apr")
-            || tl.contains("may")
-            || tl.contains("jun")
-            || tl.contains("jul")
-            || tl.contains("aug")
-            || tl.contains("sep")
-            || tl.contains("oct")
-            || tl.contains("nov")
-            || tl.contains("dec")
-            || tl.contains("202")
-            || tl.contains("201"))
+    let lower = text.to_lowercase();
+    let mentions = phrase_matcher(&lower);
+    let metric = currency
+        || mentions(&[
+            "/month",
+            "per month",
+            "per week",
+            "per year",
+            "annually",
+            "dollar",
+            "cost",
+            "price",
+            "words",
+            "hours",
+            "minutes",
+            "score",
+        ]);
+    let date = mentions(MONTHS) || mentions(&["202", "201"]);
+    (metric, date)
 }
 
 impl SessionExchangeIndex {
@@ -102,6 +87,8 @@ impl SessionExchangeIndex {
         explicit_sessions: Option<&[usize]>,
     ) -> Self {
         let n_docs = texts.len();
+        let (has_currency_metric, has_date_anchor) =
+            texts.iter().map(|t| session_markers(t)).unzip();
         let mut index = Self {
             n_docs,
             active: vec![true; n_docs],
@@ -119,8 +106,8 @@ impl SessionExchangeIndex {
             session_ids: vec![0; n_docs],
             n_sessions: 0,
             partner: vec![None; n_docs],
-            has_currency_metric: texts.iter().map(|t| detect_currency_or_metric(t)).collect(),
-            has_date_anchor: texts.iter().map(|t| detect_date_anchor(t)).collect(),
+            has_currency_metric,
+            has_date_anchor,
         };
         index.cluster();
         index
@@ -167,75 +154,73 @@ impl SessionExchangeIndex {
         }
     }
 
-    /// General English conversational query-intent cues (0 domain words!):
-    /// returns `[asks_user_voice, asks_assistant_voice, asks_quantity_cost, asks_progression_multi, asks_order, asks_summary]`.
+    /// The six scores indicate user voice, assistant voice, quantity or cost, progression across
+    /// sessions, order, and summary, respectively.
     pub fn query_conv_intent(query: &str) -> [f64; 6] {
-        let ql = query.to_lowercase();
-        let asks_assistant = ql.contains("did you recommend")
-            || ql.contains("did you suggest")
-            || ql.contains("you recommended")
-            || ql.contains("you suggested")
-            || ql.contains("you advise")
-            || ql.contains("your advice")
-            || ql.contains("what approach did you")
-            || ql.contains("how did you recommend")
-            || ql.contains("what tips did you")
-            || ql.contains("did you propose");
-        let asks_user = ql.contains("in which i ")
-            || ql.contains("did i say")
-            || ql.contains("did i mention")
-            || ql.contains("did i tell")
-            || ql.contains("i brought up")
-            || ql.contains("did i increase")
-            || ql.contains("did i start")
-            || ql.contains("did i decide")
-            || ql.contains("does my ")
-            || ql.contains("do i ");
-        let asks_qty = ql.contains("how much")
-            || ql.contains("how many")
-            || ql.contains("cost")
-            || ql.contains("price")
-            || ql.contains("salary")
-            || ql.contains("amount")
-            || ql.contains("increase")
-            || ql.contains("percent")
-            || ql.contains("total");
-        let asks_order = ql.contains("order in which")
-            || ql.contains("chronolog")
-            || ql.contains("sequence of")
-            || ql.contains("list the order")
-            || ql.contains("in order")
-            || ql.contains("timeline of");
-        let asks_summary = ql.contains("summarize")
-            || ql.contains("summary of")
-            || ql.contains("overview of")
-            || ql.contains("progressed over")
-            || ql.contains("developed through")
-            || ql.contains("over time")
-            || ql.contains("over the past");
-        let asks_multi = asks_order
-            || asks_summary
-            || ql.contains("across")
-            || ql.contains("throughout")
-            || ql.contains("considering my")
-            || ql.contains("considering the")
-            || ql.contains("from the start");
-        [
-            if asks_user { 1.0 } else { 0.0 },
-            if asks_assistant { 1.0 } else { 0.0 },
-            if asks_qty { 1.0 } else { 0.0 },
-            if asks_multi { 1.0 } else { 0.0 },
-            if asks_order { 1.0 } else { 0.0 },
-            if asks_summary { 1.0 } else { 0.0 },
-        ]
+        Self::intent_flags(query).map(f64::from)
     }
 
-    /// Runs `recall_graph.arm.exchange_session_ppr`:
-    ///   1. Combines base relevance `base_scores` with dialogue exchange-pair coherence `partner(d)`,
-    ///   2. Applies general speaker-voice & answer-slot alignment,
-    ///   3. When the query asks for progression/order/summary/multi-session synthesis, applies
-    ///      submodular diminishing-returns session coverage (`gain(d) = s(d) / (1 + lambda * cnt_s)`)
-    ///      so every relevant session across the timeline is represented
+    fn intent_flags(query: &str) -> [bool; 6] {
+        let q = query.to_lowercase();
+        let asks = phrase_matcher(&q);
+        let assistant = asks(&[
+            "did you recommend",
+            "did you suggest",
+            "you recommended",
+            "you suggested",
+            "you advise",
+            "your advice",
+            "what approach did you",
+            "what tips did you",
+            "did you propose",
+        ]);
+        let user = asks(&[
+            "in which i ",
+            "did i say",
+            "did i mention",
+            "did i tell",
+            "i brought up",
+            "did i increase",
+            "did i start",
+            "did i decide",
+            "does my ",
+            "do i ",
+        ]);
+        let quantity = asks(&[
+            "how much", "how many", "cost", "price", "salary", "amount", "increase", "percent",
+            "total",
+        ]);
+        let order = asks(&[
+            "order in which",
+            "chronolog",
+            "sequence of",
+            "list the order",
+            "in order",
+            "timeline of",
+        ]);
+        let summary = asks(&[
+            "summarize",
+            "summary of",
+            "overview of",
+            "progressed over",
+            "developed through",
+            "over time",
+            "over the past",
+        ]);
+        let multi = order
+            || summary
+            || asks(&[
+                "across",
+                "throughout",
+                "considering my",
+                "considering the",
+                "from the start",
+            ]);
+        [user, assistant, quantity, multi, order, summary]
+    }
+
+    /// Rerank with evidence from the other half of each exchange. For timeline and summary queries,
+    /// each selection reduces the gain of later turns from the same session.
     pub fn run_exchange_session_arm(
         &self,
         query: &str,
@@ -245,10 +230,7 @@ impl SessionExchangeIndex {
         if base_scores.is_empty() || self.n_docs == 0 {
             return (Vec::new(), BTreeMap::new());
         }
-        let intent = Self::query_conv_intent(query);
-        let (asks_user, asks_asst, asks_qty, asks_multi, asks_order, asks_summary) = (
-            intent[0], intent[1], intent[2], intent[3], intent[4], intent[5],
-        );
+        let [user, assistant, quantity, multi, order, summary] = Self::intent_flags(query);
 
         let visible = base_scores
             .iter()
@@ -278,42 +260,25 @@ impl SessionExchangeIndex {
                 .filter(|&p| self.active[p])
                 .and_then(|p| s_norm.get(&p).copied())
                 .unwrap_or(0.0);
-            let is_user = if self.roles[id] == SpeakerRole::User {
-                1.0
-            } else {
-                0.0
-            };
-            let is_asst = if self.roles[id] == SpeakerRole::Assistant {
-                1.0
-            } else {
-                0.0
-            };
-            let has_qty = if self.has_currency_metric[id] {
-                1.0
-            } else {
-                0.0
-            };
-            let has_dt = if self.has_date_anchor[id] { 1.0 } else { 0.0 };
+            let is_user = f64::from(self.roles[id] == SpeakerRole::User);
+            let is_asst = f64::from(self.roles[id] == SpeakerRole::Assistant);
+            let has_qty = f64::from(self.has_currency_metric[id]);
+            let has_dt = f64::from(self.has_date_anchor[id]);
             let sess_norm = (self.session_ids[id] as f64) / denom_sess;
 
-            // Exchange-pair coherence: own score + calibrated dialogue-partner bridge
             let mut sc = 0.72 * self_s + 0.34 * part_s;
 
-            // General speaker-voice alignment (when query explicitly addresses "did you recommend" vs "I brought up")
-            if asks_asst > 0.5 {
+            if assistant {
                 sc += 0.38 * is_asst - 0.14 * is_user;
-            }
-            if asks_user > 0.5 && asks_asst < 0.5 {
+            } else if user {
                 sc += 0.32 * is_user - 0.12 * is_asst;
             }
-            if asks_order > 0.5 {
-                // Event timelines live in concise event turns (usually user statements with dates/events)
+            if order {
                 sc += 0.36 * is_user + 0.14 * has_dt;
-            } else if asks_summary > 0.5 {
-                // Progress summaries live in rich strategy/synthesis turns (assistant explanations + partner exchanges)
+            } else if summary {
                 sc += 0.30 * is_asst + 0.12 * part_s;
             }
-            if asks_qty > 0.5 {
+            if quantity {
                 sc += 0.24 * has_qty;
             }
 
@@ -331,11 +296,10 @@ impl SessionExchangeIndex {
             raw_scores.push((id, sc.max(0.0)));
         }
 
-        // Submodular diminishing-returns session coverage when query spans multiple sessions/timeline
-        if asks_multi > 0.5 && self.n_sessions >= 2 {
-            let lambda = if asks_order > 0.5 {
+        if multi && self.n_sessions >= 2 {
+            let lambda = if order {
                 1.35
-            } else if asks_summary > 0.5 {
+            } else if summary {
                 0.70
             } else {
                 0.55

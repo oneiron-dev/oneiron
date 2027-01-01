@@ -186,308 +186,157 @@ mod tests {
         assert!(!matches_shape(&json!(1), &json!(1)));
     }
 
-    /// Any foreign ancestor makes the tier foreign, however deep; a cycle or a missing ancestor fails (FIX 10150).
-    #[test]
-    fn an_imported_ancestor_keeps_the_foreign_tier() {
-        let local = |parent: Option<u32>| Ancestor {
+    type Node = Ancestor<usize>;
+
+    fn local(parent: Option<usize>, also: Option<usize>) -> Node {
+        Ancestor {
             imported: false,
             parent,
-            also: None,
-        };
-        let chain = |n: u32| {
-            move |key: &u32| {
-                Some(if *key == n {
-                    Ancestor {
-                        imported: true,
-                        parent: None,
-                        also: None,
-                    }
-                } else {
-                    local(Some(key + 1))
-                })
-            }
-        };
-        assert_eq!(callable_tier(&0, local(Some(1)), chain(50_000)), Ok(GuestTier::Foreign));
-        assert_eq!(callable_tier(&0, local(None), chain(1)), Ok(GuestTier::FirstParty));
-        let imported_first = Ancestor {
+            also,
+        }
+    }
+
+    fn tier(graph: &[Node]) -> Result<GuestTier, TierFault> {
+        callable_tier(&0, graph[0].clone(), |id| graph.get(*id).cloned())
+    }
+
+    #[test]
+    fn an_imported_ancestor_keeps_the_foreign_tier() {
+        let chain = |id: &usize| local(Some(id + 1), None);
+        let foreign = Node {
             imported: true,
-            parent: Some(1),
-            also: None,
+            ..chain(&0)
         };
-        assert_eq!(callable_tier(&0, imported_first, |_| None), Ok(GuestTier::Foreign));
-        assert_eq!(callable_tier(&0, local(Some(1)), |key: &u32| Some(local(Some(key % 3)))), Err(TierFault::Cyclic));
-        assert_eq!(callable_tier(&0, local(Some(1)), |_: &u32| None), Err(TierFault::Missing));
-        assert_eq!(callable_tier(&0, local(Some(1)), |key: &u32| Some(local(Some(key + 1)))), Err(TierFault::PastCeiling));
+        assert_eq!(tier(&[foreign.clone()]), Ok(GuestTier::Foreign));
+        let deep = callable_tier(&0, chain(&0), |id| {
+            Some(if *id == 50_000 {
+                foreign.clone()
+            } else {
+                chain(id)
+            })
+        });
+        assert_eq!(deep, Ok(GuestTier::Foreign));
+        let endless = callable_tier(&0, chain(&0), |id| Some(chain(id)));
+        assert_eq!(endless, Err(TierFault::PastCeiling));
+
+        // Forty layers of shared parents represent a trillion paths.
+        let mut reads = 0;
+        let layers = callable_tier(&0, local(Some(1), Some(2)), |id| {
+            reads += 1;
+            let next = ((id - 1) / 2 + 1) * 2 + 1;
+            Some(if next > 80 {
+                local(None, None)
+            } else {
+                local(Some(next), Some(next + 1))
+            })
+        });
+        assert_eq!(layers, Ok(GuestTier::FirstParty));
+        assert_eq!(reads, 80);
     }
 
     #[test]
     fn up7_fix_hold_callable_tier_follows_also_diamond_and_faults() {
-        let node = |imported: bool, parent: Option<u32>, also: Option<u32>| Ancestor {
-            imported,
-            parent,
-            also,
+        use GuestTier::{FirstParty, Foreign};
+        use TierFault::{Cyclic, Missing};
+        let leaf = || local(None, None);
+        let parent = |id| local(Some(id), None);
+        let also = |id| local(None, Some(id));
+        let both = |a, b| local(Some(a), Some(b));
+        let import = |node: Node| Node {
+            imported: true,
+            ..node
         };
-        let lookup = |entries: &[(u32, Ancestor<u32>)]| {
-            let map: BTreeMap<u32, Ancestor<u32>> = entries.iter().cloned().collect();
-            move |key: &u32| map.get(key).cloned()
-        };
-
-        // parent: local, also: foreign -> Foreign (and stops immediately without reading missing grandparent 99).
-        assert_eq!(
-            callable_tier(
-                &0,
-                node(false, Some(1), Some(2)),
-                lookup(&[
-                    (1, node(false, None, None)),
-                    (2, node(true, Some(99), None)),
-                ]),
-            ),
-            Ok(GuestTier::Foreign)
-        );
-
-        // parent: foreign, also: local -> Foreign (and stops immediately without reading missing also 99).
-        assert_eq!(
-            callable_tier(
-                &0,
-                node(false, Some(2), Some(1)),
-                lookup(&[
-                    (1, node(false, None, None)),
-                    (2, node(true, None, Some(99))),
-                ]),
-            ),
-            Ok(GuestTier::Foreign)
-        );
-        assert_eq!(
-            callable_tier(
-                &0,
-                node(false, Some(2), Some(99)),
-                lookup(&[(2, node(true, None, None))]),
-            ),
-            Ok(GuestTier::Foreign)
-        );
-
-        // Multi-hop foreign ancestor reachable only via `also` -> Foreign.
-        assert_eq!(
-            callable_tier(
-                &0,
-                node(false, Some(1), Some(2)),
-                lookup(&[
-                    (1, node(false, None, None)),
-                    (2, node(false, Some(3), Some(4))),
-                    (3, node(false, None, None)),
-                    (4, node(false, Some(5), None)),
-                    (5, node(true, None, None)),
-                ]),
-            ),
-            Ok(GuestTier::Foreign)
-        );
-
-        // Diamond DAG: m -> (a, b), a -> root, b -> root, all local -> FirstParty (NOT Cyclic), root read once.
-        let mut root_reads = 0usize;
-        let diamond_local = BTreeMap::from([
-            (1u32, node(false, Some(3), None)),
-            (2u32, node(false, Some(3), None)),
-            (3u32, node(false, None, None)),
-        ]);
-        assert_eq!(
-            callable_tier(&0, node(false, Some(1), Some(2)), |key| {
-                if *key == 3 {
-                    root_reads += 1;
-                }
-                diamond_local.get(key).cloned()
-            }),
-            Ok(GuestTier::FirstParty)
-        );
-        assert_eq!(root_reads, 1);
-
-        // Deep chain of 40 reconverging local diamonds completes in linear time.
-        let layers = 40u32;
-        assert_eq!(
-            callable_tier(&0, node(false, Some(1), Some(2)), |key| {
-                let layer = (key - 1) / 2;
-                if layer + 1 >= layers {
-                    Some(node(false, None, None))
-                } else {
-                    let next = (layer + 1) * 2 + 1;
-                    Some(node(false, Some(next), Some(next + 1)))
-                }
-            }),
-            Ok(GuestTier::FirstParty)
-        );
-
-        // Duplicate edge to the same local parent is a DAG, not a cycle.
-        assert_eq!(
-            callable_tier(
-                &0,
-                node(false, Some(1), Some(1)),
-                lookup(&[(1, node(false, None, None))]),
-            ),
-            Ok(GuestTier::FirstParty)
-        );
-
-        // Diamond DAG with foreign root -> Foreign.
-        assert_eq!(
-            callable_tier(
-                &0,
-                node(false, Some(1), Some(2)),
-                lookup(&[
-                    (1, node(false, Some(3), None)),
-                    (2, node(false, Some(3), None)),
-                    (3, node(true, None, None)),
-                ]),
-            ),
-            Ok(GuestTier::Foreign)
-        );
-
-        // Missing `also` (directly or multi-hop) -> Missing.
-        assert_eq!(
-            callable_tier(
-                &0,
-                node(false, Some(1), Some(2)),
-                lookup(&[(1, node(false, None, None))]),
-            ),
-            Err(TierFault::Missing)
-        );
-        assert_eq!(
-            callable_tier(&0, node(false, None, Some(2)), |_| None),
-            Err(TierFault::Missing)
-        );
-
-        // Cycles via `also`: self-loop, back-edge to start, and deeper cycle -> Cyclic.
-        assert_eq!(
-            callable_tier(&0, node(false, None, Some(0)), |_| None),
-            Err(TierFault::Cyclic)
-        );
-        assert_eq!(
-            callable_tier(
-                &0,
-                node(false, Some(1), Some(2)),
-                lookup(&[
-                    (1, node(false, None, None)),
-                    (2, node(false, None, Some(0))),
-                ]),
-            ),
-            Err(TierFault::Cyclic)
-        );
-        assert_eq!(
-            callable_tier(
-                &0,
-                node(false, None, Some(1)),
-                lookup(&[
-                    (1, node(false, Some(2), None)),
-                    (2, node(false, None, Some(1))),
-                ]),
-            ),
-            Err(TierFault::Cyclic)
-        );
+        assert_eq!(tier(&[leaf()]), Ok(FirstParty));
+        assert_eq!(tier(&[both(1, 1), leaf()]), Ok(FirstParty));
+        assert_eq!(tier(&[both(1, 2), leaf(), import(parent(99))]), Ok(Foreign));
+        assert_eq!(tier(&[both(2, 1), leaf(), import(also(99))]), Ok(Foreign));
+        assert_eq!(tier(&[both(1, 99), import(leaf())]), Ok(Foreign));
+        let deep = [
+            both(1, 2),
+            leaf(),
+            both(3, 4),
+            leaf(),
+            parent(5),
+            import(leaf()),
+        ];
+        assert_eq!(tier(&deep), Ok(Foreign));
+        assert_eq!(tier(&[parent(1)]), Err(Missing));
+        assert_eq!(tier(&[also(2)]), Err(Missing));
+        assert_eq!(tier(&[both(1, 2), leaf()]), Err(Missing));
+        assert_eq!(tier(&[parent(1), parent(1)]), Err(Cyclic));
+        assert_eq!(tier(&[also(0)]), Err(Cyclic));
+        assert_eq!(tier(&[both(1, 2), leaf(), also(0)]), Err(Cyclic));
+        assert_eq!(tier(&[also(1), parent(2), also(1)]), Err(Cyclic));
+        let mut diamond = [both(1, 2), parent(3), parent(3), leaf()];
+        let mut reads = [0; 4];
+        let result = callable_tier(&0, diamond[0].clone(), |id| {
+            reads[*id] += 1;
+            Some(diamond[*id].clone())
+        });
+        assert_eq!(result, Ok(FirstParty));
+        assert_eq!(reads, [0, 1, 1, 1]);
+        diamond[3].imported = true;
+        assert_eq!(tier(&diamond), Ok(Foreign));
     }
 
-    proptest::proptest! {
-        #[test]
-        fn callable_tier_dag_law_is_order_independent_and_matches_reachability(
-            specs in proptest::collection::vec(
-                (
-                    proptest::prelude::any::<bool>(),
-                    proptest::prelude::any::<Option<u8>>(),
-                    proptest::prelude::any::<Option<u8>>(),
-                ),
-                1..=12
-            )
-        ) {
-            let n = specs.len();
-            let nodes: Vec<Ancestor<usize>> = specs
-                .iter()
-                .enumerate()
-                .map(|(i, &(imported, p, a))| {
-                    let forward = |opt: Option<u8>| {
-                        if i + 1 < n {
-                            opt.map(|v| i + 1 + (v as usize) % (n - 1 - i))
-                        } else {
-                            None
-                        }
-                    };
-                    Ancestor {
-                        imported,
-                        parent: forward(p),
-                        also: forward(a),
-                    }
-                })
-                .collect();
-            let mut reachable = vec![false; n];
-            reachable[0] = true;
+    // Transitive closure is independent of the tier walk's traversal order.
+    fn closure(nodes: &[Node]) -> Vec<Vec<bool>> {
+        let n = nodes.len();
+        let mut reach = vec![vec![false; n]; n];
+        for (i, node) in nodes.iter().enumerate() {
+            for next in [node.parent, node.also].into_iter().flatten() {
+                reach[i][next] = true;
+            }
+        }
+        for k in 0..n {
             for i in 0..n {
-                if reachable[i] {
-                    if let Some(p) = nodes[i].parent {
-                        reachable[p] = true;
-                    }
-                    if let Some(a) = nodes[i].also {
-                        reachable[a] = true;
+                if reach[i][k] {
+                    for j in 0..n {
+                        reach[i][j] |= reach[k][j];
                     }
                 }
             }
-            let expected = if (0..n).any(|i| reachable[i] && nodes[i].imported) {
-                GuestTier::Foreign
-            } else {
-                GuestTier::FirstParty
-            };
-            proptest::prop_assert_eq!(
-                callable_tier(&0, nodes[0].clone(), |k| Some(nodes[*k].clone())),
-                Ok(expected)
-            );
-            let swapped: Vec<Ancestor<usize>> = nodes
-                .iter()
-                .map(|one| Ancestor { imported: one.imported, parent: one.also, also: one.parent })
+        }
+        reach
+    }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn callable_tier_dag_law_is_order_independent_and_matches_reachability(
+            specs in prop::collection::vec(any::<(bool, Option<u8>, Option<u8>)>(), 1..=12)
+        ) {
+            let n = specs.len();
+            let mut nodes: Vec<_> = specs.into_iter().enumerate()
+                .map(|(i, (imported, p, a))| {
+                    let remaining = n - 1 - i;
+                    let forward = |v: u8| (remaining > 0).then(|| i + 1 + usize::from(v) % remaining);
+                    Node { imported, parent: p.and_then(forward), also: a.and_then(forward) }
+                })
                 .collect();
-            proptest::prop_assert_eq!(
-                callable_tier(&0, swapped[0].clone(), |k| Some(swapped[*k].clone())),
-                Ok(expected)
-            );
+            let reach = closure(&nodes);
+            let foreign = nodes.iter().enumerate()
+                .any(|(i, node)| node.imported && (i == 0 || reach[0][i]));
+            let expected = Ok(if foreign { GuestTier::Foreign } else { GuestTier::FirstParty });
+            prop_assert_eq!(tier(&nodes), expected);
+            for node in &mut nodes {
+                std::mem::swap(&mut node.parent, &mut node.also);
+            }
+            prop_assert_eq!(tier(&nodes), expected);
         }
 
         #[test]
         fn callable_tier_detects_every_reachable_cycle_on_local_graphs(
-            specs in proptest::collection::vec(
-                (proptest::prelude::any::<Option<u8>>(), proptest::prelude::any::<Option<u8>>()),
-                1..=10
-            )
+            specs in prop::collection::vec(any::<(Option<u8>, Option<u8>)>(), 1..=10)
         ) {
             let n = specs.len();
-            let nodes: Vec<Ancestor<usize>> = specs
-                .iter()
-                .map(|&(p, a)| Ancestor {
-                    imported: false,
-                    parent: p.map(|v| (v as usize) % n),
-                    also: a.map(|v| (v as usize) % n),
-                })
-                .collect();
-            let mut reach = vec![vec![false; n]; n];
-            for (i, node) in nodes.iter().enumerate() {
-                if let Some(p) = node.parent {
-                    reach[i][p] = true;
-                }
-                if let Some(a) = node.also {
-                    reach[i][a] = true;
-                }
-            }
-            for k in 0..n {
-                for i in 0..n {
-                    if reach[i][k] {
-                        for j in 0..n {
-                            reach[i][j] |= reach[k][j];
-                        }
-                    }
-                }
-            }
-            let has_cycle = (0..n).any(|u| (u == 0 || reach[0][u]) && reach[u][u]);
-            let expected = if has_cycle {
-                Err(TierFault::Cyclic)
-            } else {
-                Ok(GuestTier::FirstParty)
-            };
-            proptest::prop_assert_eq!(
-                callable_tier(&0, nodes[0].clone(), |k| Some(nodes[*k].clone())),
-                expected
-            );
+            let edge = |v: u8| usize::from(v) % n;
+            let nodes: Vec<_> = specs.into_iter().map(|(p, a)| local(p.map(edge), a.map(edge))).collect();
+            let reach = closure(&nodes);
+            let cyclic = (0..n).any(|u| (u == 0 || reach[0][u]) && reach[u][u]);
+            let expected = if cyclic { Err(TierFault::Cyclic) } else { Ok(GuestTier::FirstParty) };
+            prop_assert_eq!(tier(&nodes), expected);
         }
     }
 }

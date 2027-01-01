@@ -1,130 +1,58 @@
-//! Drive CompiledBody with a recording core. Compare the whole proposal
-//! before observing it, then apply it to the next call's view in the test.
+//! A task's run facts accompany its proposal and never change that proposal.
 
-use super::rows::task_key;
-use super::{Act, TasksBody};
+use super::Act;
 use crate::forms::*;
-use crate::{receipts, verbs, words};
-use core_pack_api::base::fingerprint::{Id, Purpose};
+use crate::{body, declaration, receipts, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::grant::Holder;
-use core_pack_api::rows::memory::{
-    EntityBody, EntityId, Filter, Found, MemoryCalls, NewEntity, NewRecord, Query, RecordId, Seen,
-    WriteContext, entity_id,
-};
-use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
-use core_pack_api::rows::store::{
-    Batch, BlobHash, ByteRange, Draft, KindDecl, Row, RowKey, Stamp, View, Want,
-};
+use core_pack_api::decls::grant::{Holder, Reach};
+use core_pack_api::rows::memory::MemoryCalls;
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
 use core_pack_api::run_evidence::{AttemptRef, ProducerFact, TaskFact};
-use core_pack_api::{
-    ActContext, ActInput, Answer, BoundEnvelope, CompiledBody, CoreCalls, InnerCall, PortAnswer,
-    PortCall,
-};
-use serde::Serialize;
-use std::cell::RefCell;
-use std::collections::BTreeMap;
+use core_pack_api::{BoundEnvelope, CompiledBody, CoreCalls, InnerCall, PortAnswer, PortCall};
+use proofs_host::{Build, LetIn, Vault, done, models::id, openings::overlaid, refused};
+use std::{cell::RefCell, sync::mpsc};
 
-fn id(label: &str) -> Id {
-    Id::of(Purpose::new("tasks.test"), &[label.as_bytes()])
+struct Recorder<'a> {
+    core: &'a dyn CoreCalls,
+    facts: RefCell<Vec<ProducerFact>>,
 }
 
-#[derive(Default)]
-struct Bench {
-    tick: u64,
-    rows: BTreeMap<RowKey, Row>,
-    docs: BTreeMap<Id, String>,
-    proposed_docs: RefCell<BTreeMap<Id, String>>,
-    notes: RefCell<Vec<ProducerFact>>,
-}
-
-impl View for Bench {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        self.rows.get(key).cloned()
-    }
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        self.rows
-            .iter()
-            .filter(|(key, _)| key.table == *table && key.key.starts_with(prefix))
-            .map(|(key, row)| (key.key.clone(), row.clone()))
-            .collect()
-    }
-    fn seq(&self) -> u64 {
-        self.tick
-    }
-}
-
-impl CoreCalls for Bench {
+impl CoreCalls for Recorder<'_> {
     fn note_run_fact(&self, fact: ProducerFact) {
-        self.notes.borrow_mut().push(fact);
+        self.facts.borrow_mut().push(fact);
+        self.core.note_run_fact(fact);
     }
+
     fn memory(&self) -> &dyn MemoryCalls {
-        self
+        self.core.memory()
     }
-    fn call_verb(&self, _: &Name, _: &[u8]) -> InnerCall {
-        unreachable!()
+    fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
+        self.core.call_verb(verb, input)
     }
-    fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
-        unreachable!()
+    fn call_port(
+        &self,
+        port: &PortCall,
+        input: &[u8],
+        bound: Option<&BoundEnvelope>,
+    ) -> PortAnswer {
+        self.core.call_port(port, input, bound)
     }
-    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-        unreachable!()
+    fn fill_outcome(&self, port: &PortCall) -> Option<PortAnswer> {
+        self.core.fill_outcome(port)
     }
-    fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
-        unreachable!()
+    fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
+        self.core.stage_blob(bytes)
     }
     fn read_blob(
         &self,
-        _: &dyn View,
-        _: &RowKey,
-        _: &BlobHash,
-        _: ByteRange,
+        view: &dyn View,
+        key: &RowKey,
+        hash: &BlobHash,
+        range: ByteRange,
     ) -> Result<Vec<u8>, Refusal> {
-        unreachable!()
-    }
-}
-
-impl MemoryCalls for Bench {
-    fn put_entity(
-        &self,
-        _: &dyn View,
-        kind: &KindDecl,
-        _: &WriteContext,
-        new: NewEntity,
-    ) -> Result<(EntityId, Batch), Refusal> {
-        let task = entity_id(&kind.name, &new.origin);
-        let mut body = EntityBody::new(kind.name.clone(), new.label);
-        body.fields = new.fields;
-        body.level = new.level;
-        if let Some(doc) = new.document {
-            self.proposed_docs.borrow_mut().insert(task.0, doc);
-        }
-        let draft = Draft::of(task_key(task.0), kind.name.clone(), new.place, &body);
-        Ok((task, Batch::new().put(draft)))
-    }
-    fn read_document(&self, _: &dyn View, entity: EntityId) -> Option<String> {
-        self.docs.get(&entity.0).cloned()
-    }
-    fn put_record(
-        &self,
-        _: &dyn View,
-        _: &KindDecl,
-        _: &WriteContext,
-        _: NewRecord,
-    ) -> Result<(RecordId, Batch), Refusal> {
-        unreachable!()
-    }
-    fn archive(&self, _: &dyn View, _: &WriteContext, _: &RowKey) -> Result<Batch, Refusal> {
-        unreachable!()
-    }
-    fn read_row(&self, _: &dyn View, _: &RowKey) -> Option<Row> {
-        unreachable!()
-    }
-    fn read_rows(&self, _: &dyn View, _: &Name, _: &Filter, _: usize) -> Vec<Seen> {
-        unreachable!()
-    }
-    fn plain_search(&self, _: &dyn View, _: &Query) -> Vec<Found> {
-        unreachable!()
+        self.core.read_blob(view, key, hash, range)
     }
 }
 
@@ -136,58 +64,57 @@ fn mark(task: Id, attempt: Option<AttemptRef>, result: Option<Id>) -> ProducerFa
     })
 }
 
+struct Bench {
+    v: Vault,
+    worker: LetIn,
+    place: Place,
+    notes: mpsc::Receiver<Vec<ProducerFact>>,
+}
+
 impl Bench {
-    fn call(&mut self, who: Id, name: Name, args: &impl Serialize) -> Result<Answer, Refusal> {
-        self.tick += 1;
-        let actor = Holder::person(who);
-        let at = Moment(self.tick);
-        let act = id(&format!("act {}", self.tick));
-        let cx = ActContext {
-            actor,
-            for_whom: actor,
-            at,
-            act,
-            place: Place::whole_world(id("world")),
-            settings: Default::default(),
-            scope: ScopeValue::nothing(who, at),
-        };
-        let input = ActInput {
-            args: postcard::to_allocvec(args).unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        let body = TasksBody::new();
-        let original = Act {
-            body: &body,
-            cx: &cx,
-            view: self,
-            core: self,
-            everywhere: false,
-        }
-        .proposal(&name, &input);
-        assert!(self.notes.borrow().is_empty());
-        self.proposed_docs.take();
-        let observed = body.call(&name, &cx, self, &input, self);
-        assert_eq!(
-            observed, original,
-            "{name}: observation changed the proposal"
+    fn new() -> Self {
+        let (send, notes) = mpsc::channel();
+        let observed = overlaid(
+            &declaration(),
+            body(),
+            move |body, verb, cx, view, input, core| {
+                let recorder = Recorder {
+                    core,
+                    facts: RefCell::default(),
+                };
+                let before = Act {
+                    body,
+                    cx,
+                    view,
+                    core: &recorder,
+                    everywhere: false,
+                }
+                .proposal(verb, input);
+                assert!(recorder.facts.borrow().is_empty());
+                let answer = body.call(verb, cx, view, input, &recorder);
+                assert_eq!(answer, before, "{verb}: observing changed the proposal");
+                send.send(recorder.facts.into_inner()).unwrap();
+                Some(answer)
+            },
         );
-        let answer = observed?;
-        let stamp = Stamp {
-            who,
-            when: at,
-            basis: act,
-            machine: id("machine"),
-        };
-        for want in &answer.batch.wants {
-            let Want::Put(draft) = want else {
-                panic!("expected task writes")
-            };
-            let (key, row) = draft.clone().stamped(&stamp);
-            self.rows.insert(key, row);
+        let mut v = Vault::open(Build::default().with_pack(declaration(), observed));
+        v.install(&declaration());
+        v.never_ask_for_reversible_work();
+        let place = Place::whole_world(id("world"));
+        let worker = v.let_in("Worker", Some(place));
+        Self {
+            v,
+            worker,
+            place,
+            notes,
         }
-        self.docs.extend(self.proposed_docs.take());
-        Ok(answer)
+    }
+
+    #[track_caller]
+    fn facts(&self) -> Vec<ProducerFact> {
+        let seen = self.notes.try_recv().expect("one proposal");
+        assert!(self.notes.try_recv().is_err());
+        seen
     }
 
     fn create(&mut self) -> Id {
@@ -195,113 +122,94 @@ impl Bench {
         args.open_to_take = Some(true);
         args.type_ref = Some(id("type"));
         args.brief.done_means = vec!["first check".into(), "expected output".into()];
-        let answer = self.call(id("owner"), verbs::CREATE, &args).unwrap();
-        let created: Created = postcard::from_bytes(&answer.output).unwrap();
-        assert_eq!(self.notes.take(), [mark(created.task, None, None)]);
-        created.task
+        let made: Created = self.v.owner(verbs::CREATE, &args, self.place);
+        assert_eq!(self.facts(), [mark(made.task, None, None)]);
+        made.task
     }
 
     fn begin(&mut self, task: Id, verb: Name, generation: u64) -> AttemptRef {
-        let answer = self.call(id("worker"), verb, &TaskRef { task }).unwrap();
-        let moved: Moved = postcard::from_bytes(&answer.output).unwrap();
+        let moved: Moved =
+            self.v
+                .done_by(Some(self.worker.key), verb, &TaskRef { task }, self.place);
         let attempt = AttemptRef {
             attempt: moved.attempt.unwrap(),
             generation,
             work: None,
         };
-        assert_eq!(self.notes.take(), [mark(task, Some(attempt), None)]);
+        assert_eq!(self.facts(), [mark(task, Some(attempt), None)]);
         attempt
     }
 
-    fn change(
-        &mut self,
-        who: Id,
-        verb: Name,
-        args: &impl Serialize,
-        expected: ProducerFact,
-    ) -> Answer {
-        let answer = self.call(who, verb, args).unwrap();
-        assert_eq!(self.notes.take(), [expected]);
-        answer
-    }
-
     fn tries(&mut self, task: Id) -> TriesSeen {
-        let answer = self
-            .call(id("owner"), verbs::TRIES, &TaskRef { task })
-            .unwrap();
-        assert!(self.notes.borrow().is_empty());
-        postcard::from_bytes(&answer.output).unwrap()
+        let seen = self.v.owner(verbs::TRIES, &TaskRef { task }, self.place);
+        assert!(self.facts().is_empty());
+        seen
     }
 }
 
 #[test]
 fn dispatch_marks_each_write_and_no_part_of_a_refusal() {
-    let mut b = Bench::default();
+    let mut b = Bench::new();
     let tasks = [b.create(), b.create(), b.create()];
     let gives = tasks.map(|task| AssignArgs {
         task,
-        to: id("worker"),
+        to: b.worker.person.into(),
     });
     let duplicate = DispatchArgs {
         gives: vec![gives[0].clone(), gives[0].clone()],
     };
-    let refused = b
-        .call(id("owner"), verbs::DISPATCH, &duplicate)
-        .unwrap_err();
-    assert_eq!(refused.word, words::INPUT_UNREADABLE);
-    assert!(b.notes.borrow().is_empty());
+    let bad = b.v.owner_answer(verbs::DISPATCH, &duplicate, b.place);
+    assert_eq!(refused(bad).word, words::INPUT_UNREADABLE);
+    assert!(b.facts().is_empty());
 
     let args = DispatchArgs {
         gives: gives.to_vec(),
     };
-    b.call(id("owner"), verbs::DISPATCH, &args).unwrap();
+    done(
+        b.v.owner_answer(verbs::DISPATCH, &args, b.place),
+        &verbs::DISPATCH,
+    );
     let mut expected = tasks.map(|t| mark(t, None, None));
+    let mut actual = b.facts();
     expected.sort();
-    let mut actual = b.notes.take();
     actual.sort();
     assert_eq!(actual, expected);
+
     let task = tasks[1];
     let first = b.begin(task, verbs::ACCEPT, 1);
     let back = NoteArgs {
         attempt: Some(first.attempt),
         ..NoteArgs::new(task, "release")
     };
-    b.change(
-        id("worker"),
-        verbs::GIVE_BACK,
-        &back,
-        mark(task, None, None),
-    );
+    let _: Moved =
+        b.v.done_by(Some(b.worker.key), verbs::GIVE_BACK, &back, b.place);
+    assert_eq!(b.facts(), [mark(task, None, None)]);
     let second = b.begin(task, verbs::ACCEPT, 2);
-    b.change(
-        id("owner"),
-        verbs::STEER,
-        &SteerArgs::DisposeTry {
+    for (attempt, kind, reason, live) in [
+        (
+            first,
+            TryDisposition::RowReceipt,
+            "older receipt",
+            Some(second),
+        ),
+        (second, TryDisposition::RefusedStart, "not started", None),
+    ] {
+        let dispose = SteerArgs::DisposeTry {
             task,
-            attempt: first.attempt,
-            kind: TryDisposition::RowReceipt,
-            reason: "older receipt".into(),
-        },
-        mark(task, Some(second), None),
-    );
-    b.change(
-        id("owner"),
-        verbs::STEER,
-        &SteerArgs::DisposeTry {
-            task,
-            attempt: second.attempt,
-            kind: TryDisposition::RefusedStart,
-            reason: "not started".into(),
-        },
-        mark(task, None, None),
-    );
+            attempt: attempt.attempt,
+            kind,
+            reason: reason.into(),
+        };
+        let _: Steered = b.v.owner(verbs::STEER, &dispose, b.place);
+        assert_eq!(b.facts(), [mark(task, live, None)]);
+    }
 }
 
 #[test]
 fn revision_keeps_the_judged_result_until_redo() {
-    let mut b = Bench::default();
+    let mut b = Bench::new();
     let task = b.create();
-    let worker = id("worker");
+    let worker = Some(b.worker.key);
     let first = b.begin(task, verbs::TAKE, 1);
     let live = mark(task, Some(first), None);
     let report = ReportArgs {
@@ -309,13 +217,16 @@ fn revision_keeps_the_judged_result_until_redo() {
         text: "private progress".into(),
         blocked_on: vec![],
     };
-    b.change(worker, verbs::REPORT, &report, live);
+    let _: Moved = b.v.done_by(worker, verbs::REPORT, &report, b.place);
+    assert_eq!(b.facts(), [live]);
     let wait = WaitArgs {
         task,
         on: vec![id("private dependency")],
     };
-    let blocked = b.change(worker, verbs::WAIT, &wait, live);
-    assert_eq!(blocked.ends_in, Some(receipts::BLOCKED));
+    let blocked = b.v.call_as(&b.worker.key, verbs::WAIT, &wait, b.place);
+    assert_eq!(done(blocked, &verbs::WAIT).1.word, Some(receipts::BLOCKED));
+    assert_eq!(b.facts(), [live]);
+
     let judged = Some(Judged {
         brief_revision: 1,
         by: id("judge"),
@@ -327,29 +238,31 @@ fn revision_keeps_the_judged_result_until_redo() {
         behind: Some(id("review")),
         judged,
     };
-    b.call(worker, verbs::FINISH, &finish).unwrap();
-    let observed = b.notes.take();
+    let _: Moved = b.v.done_by(worker, verbs::FINISH, &finish, b.place);
+    let observed = b.facts();
     let history = b.tries(task);
     assert_eq!(history.state, TaskState::Done);
     let result = history.results[0].result;
-    let done = mark(task, Some(first), Some(result));
-    assert_eq!(observed, [done]);
+    let closed = mark(task, Some(first), Some(result));
+    assert_eq!(observed, [closed]);
+
     let edit = ReviseArgs {
         done_means: Some(vec!["replacement".into()]),
         ..ReviseArgs::of(task)
     };
-    b.change(id("owner"), verbs::REVISE, &edit, done);
-    let seen = b.call(worker, verbs::GET, &TaskRef { task }).unwrap();
-    let seen: TaskSeen = postcard::from_bytes(&seen.output).unwrap();
+    done(
+        b.v.owner_answer(verbs::REVISE, &edit, b.place),
+        &verbs::REVISE,
+    );
+    assert_eq!(b.facts(), [closed]);
+    let seen: TaskSeen = b.v.done_by(worker, verbs::GET, &TaskRef { task }, b.place);
     assert_eq!(seen.type_ref, Some(id("type")));
     assert_eq!(seen.brief.unwrap().done_means, ["replacement"]);
-    assert!(b.notes.borrow().is_empty());
-    b.change(
-        id("owner"),
-        verbs::REDO,
-        &NoteArgs::new(task, "retry"),
-        mark(task, None, None),
-    );
+    assert!(b.facts().is_empty());
+
+    let _: Moved =
+        b.v.owner(verbs::REDO, &NoteArgs::new(task, "retry"), b.place);
+    assert_eq!(b.facts(), [mark(task, None, None)]);
     let history = b.tries(task);
     assert!(!history.results[0].closes);
     let check = history.prior_check.unwrap();
@@ -363,28 +276,95 @@ fn revision_keeps_the_judged_result_until_redo() {
 
 #[test]
 fn steering_replaces_a_close_without_making_a_try() {
-    let mut b = Bench::default();
+    let mut b = Bench::new();
     let task = b.create();
     b.begin(task, verbs::TAKE, 1);
-    let steer = id("steering");
+    let steer = b.v.let_in("Steering", Some(b.place));
+    b.v.give(
+        Holder::person(steer.person),
+        None,
+        &[verbs::STEER],
+        Reach::At(b.place),
+    );
+    let by = Some(steer.key);
     let close = SteerArgs::Close {
         task,
         reason: "resolved".into(),
     };
-    b.call(steer, verbs::STEER, &close).unwrap();
-    let first = b.notes.take();
-    let result = b.tries(task).results[0].result;
-    assert_eq!(first, [mark(task, None, Some(result))]);
+    let denied = b.v.call(
+        by,
+        verbs::STEER,
+        proofs_host::openings::plain(&close),
+        b.place,
+    );
+    assert_eq!(refused(denied).word, core_grant::words::MISSING_POWER);
+    assert!(b.notes.try_iter().flatten().next().is_none());
+    b.v.give(
+        Holder::person(steer.person),
+        None,
+        &[verbs::DISPATCH],
+        Reach::At(b.place),
+    );
     let reopen = SteerArgs::Reopen {
         task,
         left: "check again".into(),
     };
-    b.change(steer, verbs::STEER, &reopen, mark(task, None, None));
-    b.call(steer, verbs::STEER, &close).unwrap();
-    let second = b.notes.take();
-    let history = b.tries(task);
-    assert_eq!(history.tries.len(), 1);
-    assert!(!history.results[0].closes);
-    assert!(history.results[1].closes);
-    assert_eq!(second, [mark(task, None, Some(history.results[1].result))]);
+    for round in 0..2 {
+        if round > 0 {
+            let _: Steered = b.v.done_by(by, verbs::STEER, &reopen, b.place);
+            assert_eq!(b.facts(), [mark(task, None, None)]);
+        }
+        let _: Steered = b.v.done_by(by, verbs::STEER, &close, b.place);
+        let observed = b.facts();
+        let history = b.tries(task);
+        assert_eq!(history.tries.len(), 1);
+        assert_eq!(history.results.len(), round + 1);
+        assert!(history.results[round].closes);
+        if round > 0 {
+            assert!(!history.results[0].closes);
+        }
+        assert_eq!(
+            observed,
+            [mark(task, None, Some(history.results[round].result))]
+        );
+    }
+}
+
+#[test]
+fn tries_wire_preserves_legacy_bytes_without_handed_in_pauses() {
+    use core_pack_api::rows::scope::Moment;
+    use proofs_host::{decode, models::encode};
+
+    let mut b = Bench::new();
+    let task = b.create();
+    let base = b.tries(task);
+    let empty = TriesWire::with_handed_in(base.clone(), vec![]);
+    let wire = encode(&empty);
+    assert_eq!(wire, encode(&base));
+    assert_eq!(
+        postcard::take_from_bytes::<TriesSeen>(&wire).unwrap(),
+        (base.clone(), &[][..])
+    );
+
+    let record = HandedInPauseSeen {
+        id: id("pause-id"),
+        task: base.task,
+        by: id("adapter"),
+        holder: id("holder"),
+        attempt: id("attempt"),
+        hand_in: id("proof"),
+        hand_in_seq: 3,
+        at: Moment(42),
+        reason: "honest pause".into(),
+        head: "c".repeat(40),
+        session: "runner".into(),
+        session_id: "run-3".into(),
+        via: "honest-exit".into(),
+    };
+    let extended = encode(&TriesWire::with_handed_in(
+        base.clone(),
+        vec![record.clone()],
+    ));
+    assert_eq!(decode::<TriesWire>(&extended).handed_in_pauses, [record]);
+    assert_eq!(decode::<TriesSeen>(&extended), base);
 }

@@ -15,6 +15,7 @@ use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, NewEntity, Sourc
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{Batch, BlobHash, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -34,48 +35,50 @@ pub(super) fn slot_of(entity: &EntityBody) -> Option<Slot> {
     })
 }
 
-/// Groups standing `(slot, when, version)` rows by slot keeping each slot's newest standing
-/// version (newest `when`, tie-broken by smallest stored id, matching `lens.list`), orders the
-/// slots newest first by the same rule, and returns the page of at most `count` slots after `after`.
-pub(crate) fn page_slots(
+fn standing(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+) -> impl Iterator<Item = (EntityBody, u64, Id)> {
+    let filter = Filter { kinds: vec![kinds::LENS], inside: Some(cx.place), ..Filter::default() };
+    core.memory().read_rows(view, &TABLE_ENTITY, &filter, 0).into_iter().filter_map(|seen| {
+        Some((seen.row.read()?, seen.row.stamp.when.0, Id::from_stored(&seen.key.key)?))
+    })
+}
+
+// Both lists rank newer versions first. Id orders by rule and then digest, as stored.
+type Rank = (Reverse<u64>, Id);
+
+fn page<T>(
+    entries: impl Iterator<Item = (Rank, T)>,
+    after: Option<Id>,
+    count: usize,
+) -> (Vec<T>, bool) {
+    let mut rows: Vec<_> = entries.collect();
+    rows.sort_by_key(|(rank, _)| *rank);
+    let mut rows = rows.into_iter();
+    if let Some(cursor) = after {
+        let _ = rows.find(|((_, version), _)| *version == cursor);
+    }
+    let more = rows.len() > count;
+    (rows.take(count).map(|(_, item)| item).collect(), more)
+}
+
+fn page_slots(
     standing: impl IntoIterator<Item = (Slot, u64, Id)>,
     after: Option<Id>,
     count: usize,
 ) -> ListedSlots {
-    let mut by_slot: BTreeMap<Slot, (u64, Id)> = BTreeMap::new();
+    let mut newest = BTreeMap::<Slot, Rank>::new();
     for (slot, when, version) in standing {
-        by_slot
-            .entry(slot)
-            .and_modify(|cur| {
-                let newer = when > cur.0
-                    || (when == cur.0 && version.to_stored() < cur.1.to_stored());
-                if newer {
-                    *cur = (when, version);
-                }
-            })
-            .or_insert((when, version));
+        let rank = (Reverse(when), version);
+        newest.entry(slot).and_modify(|best| *best = rank.min(*best)).or_insert(rank);
     }
-    let mut slots: Vec<(u64, ListedSlot)> = by_slot
-        .into_iter()
-        .map(|(slot, (when, version))| {
-            (when, ListedSlot { pack: slot.pack, view: slot.view, version })
-        })
-        .collect();
-    // Newest standing version first; two of one moment by their version id.
-    slots.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then(a.1.version.to_stored().cmp(&b.1.version.to_stored()))
+    let entries = newest.into_iter().map(|(slot, rank)| {
+        (rank, ListedSlot { pack: slot.pack, view: slot.view, version: rank.1 })
     });
-    let from = match after {
-        Some(after) => slots
-            .iter()
-            .position(|(_, slot)| slot.version == after)
-            .map_or(slots.len(), |at| at + 1),
-        None => 0,
-    };
-    let more = slots.len() > from.saturating_add(count);
-    let page = slots.into_iter().skip(from).take(count).map(|(_, slot)| slot).collect();
-    ListedSlots { slots: page, more }
+    let (slots, more) = page(entries, after, count);
+    ListedSlots { slots, more }
 }
 
 /// The fingerprint a version's entity names, read back from the core's own hex text of an id (`Id::to_hex`).
@@ -110,11 +113,8 @@ impl LensBody {
         row.read::<EntityBody>()?;
         let doc = core.memory().read_document(view, EntityId(version))?;
         let hash = BlobHash::of(doc.as_bytes());
-        if let Some(cached) = self.cached_file(&hash) {
-            return Some((cached, hash));
-        }
-        let parsed: LensFile = serde_json::from_str(&doc).ok()?;
-        Some((self.cache_file(hash, parsed), hash))
+        let file = self.file_cache.get_or_try_insert(hash, || serde_json::from_str(&doc)).ok()?;
+        Some((file, hash))
     }
 
     pub(super) fn propose(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, file: LensFile) -> Result<Answer, Refusal> {
@@ -176,28 +176,23 @@ impl LensBody {
         done(&Withdrawn { version: args.version }, core.memory().archive(view, &writer(cx, core), &key)?).map(|answer| answer.ending_in(words::WITHDRAWN))
     }
 
-    pub(super) fn list(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ListArgs) -> Result<Answer, Refusal> {
-        let page = self.number(cx, &keys::LIST_PAGE_MAX);
-        let count = args.count.map_or(page, |asked| (asked as usize).min(page));
-        // What Memory shows of the kind at this place: a withdrawn version is archived and is not among them.
-        let filter = Filter { kinds: vec![kinds::LENS], inside: Some(cx.place), ..Filter::default() };
-        let mut versions: Vec<(u64, ListedVersion)> = core
-            .memory()
-            .read_rows(view, &TABLE_ENTITY, &filter, 0)
-            .into_iter()
-            .filter_map(|seen| {
-                let entity = seen.row.read::<EntityBody>().filter(|entity| of_slot(entity, &args.slot))?;
-                Some((seen.row.stamp.when.0, ListedVersion { version: Id::from_stored(&seen.key.key)?, fingerprint: fingerprint_of(&entity)? }))
-            })
-            .collect();
-        // Newest first; two of one moment by their id, so the same rows give the same page.
-        versions.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.version.to_stored().cmp(&b.1.version.to_stored())));
-        let from = match args.after {
-            Some(after) => versions.iter().position(|(_, v)| v.version == after).map_or(versions.len(), |at| at + 1),
-            None => 0,
-        };
-        let more = versions.len() > from.saturating_add(count);
-        done(&Listed { versions: versions.into_iter().skip(from).take(count).map(|(_, version)| version).collect(), more }, Batch::new())
+    pub(super) fn list(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        args: ListArgs,
+    ) -> Result<Answer, Refusal> {
+        let max = self.number(cx, &keys::LIST_PAGE_MAX);
+        let count = args.count.map_or(max, |n| max.min(n as usize));
+        let entries = standing(cx, view, core)
+            .filter(|(entity, _, _)| of_slot(entity, &args.slot))
+            .filter_map(|(entity, when, version)| {
+                let fingerprint = fingerprint_of(&entity)?;
+                Some(((Reverse(when), version), ListedVersion { version, fingerprint }))
+            });
+        let (versions, more) = page(entries, args.after, count);
+        done(&Listed { versions, more }, Batch::new())
     }
 
     pub(super) fn slots(
@@ -207,20 +202,11 @@ impl LensBody {
         core: &dyn CoreCalls,
         args: SlotsArgs,
     ) -> Result<Answer, Refusal> {
-        let page = self.number(cx, &keys::SLOTS_PAGE_MAX);
-        let count = args.count.map_or(page, |asked| (asked as usize).min(page));
-        // What Memory shows of the kind at this place: a withdrawn version is archived.
-        let filter = Filter {
-            kinds: vec![kinds::LENS],
-            inside: Some(cx.place),
-            ..Filter::default()
-        };
-        let rows = core.memory().read_rows(view, &TABLE_ENTITY, &filter, 0);
-        let standing = rows.into_iter().filter_map(|seen| {
-            let entity = seen.row.read::<EntityBody>()?;
-            Some((slot_of(&entity)?, seen.row.stamp.when.0, Id::from_stored(&seen.key.key)?))
-        });
-        done(&page_slots(standing, args.after, count), Batch::new())
+        let max = self.number(cx, &keys::SLOTS_PAGE_MAX);
+        let count = args.count.map_or(max, |n| max.min(n as usize));
+        let entries = standing(cx, view, core)
+            .filter_map(|(entity, when, version)| Some((slot_of(&entity)?, when, version)));
+        done(&page_slots(entries, args.after, count), Batch::new())
     }
 
     pub(super) fn export(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ExportArgs) -> Result<Answer, Refusal> {

@@ -34,7 +34,6 @@ fn gpu_decide_wires_rank_place_wait_and_after_with_facts() {
         ask.options.iter().map(|one| one.id.clone()).collect()
     };
 
-    // Home alone offers itself, and a wait is a choice beside it. It stands until its moment: nobody is asked before.
     let _: PassReport = rig.home.owner(jobs::LOOP_SERVE, &(), world());
     let waits = order(&mut rig.home, &pin("waits"), world(), |o| {
         o.retry_on = vec![words::EXITED];
@@ -60,7 +59,6 @@ fn gpu_decide_wires_rank_place_wait_and_after_with_facts() {
     assert_eq!((asked.len(), &asked[0].slot), (1, &slots::PLACE));
     assert_eq!(ids(&asked[0]), [home.to_hex(), "wait".into()]);
 
-    // It is asked again at that moment. The node offers nothing yet, so a pick of it leaves the rule's.
     rig.later(5_000);
     rig.scope.known().slot_picks.push_back(node.to_hex());
     assert_eq!(rig.place().placed, [(waits, 1, home)]);
@@ -69,7 +67,6 @@ fn gpu_decide_wires_rank_place_wait_and_after_with_facts() {
     assert_eq!(kept.by, DECIDED_BY_DEFAULT);
     assert!(kept.why.contains("picked none of the options"));
 
-    // The order lists the exit, so the rule would try again. The decider gives it up.
     rig.serve();
     let key = key_of(&placed, 1);
     rig.scope.end(home, key, words::EXITED, Some(1), 100);
@@ -77,13 +74,12 @@ fn gpu_decide_wires_rank_place_wait_and_after_with_facts() {
     rig.scope.known().slot_picks.push_back("give_up".into());
     assert_eq!(rig.place().closed, [waits]);
     let given_up = OrderState::GivenUp { why: words::EXITED };
-    assert_eq!(rig.seen(waits).state.state, given_up);
+    assert_eq!(rig.state(waits), given_up);
     let asked = asks(&rig);
     let after = asked.last().expect("a question");
     assert_eq!((&after.slot, &*after.default), (&slots::AFTER, "retry_at"));
     assert_eq!(ids(after), ["retry_at", "give_up"]);
 
-    // The third goes first and the others keep their order. It takes the node, though it wishes for home.
     let [first, second, third] = ["first", "second", "third"].map(|tag| {
         order(&mut rig.home, &pin(tag), world(), |o| {
             o.wishes.machine = Some(home);
@@ -167,7 +163,7 @@ fn a_rank_pick_tells_a_place_of_its_own_orders_alone_and_a_miss_keeps_the_lines_
 fn an_attempt_whose_arm_failed_ends_with_the_backends_words_and_is_never_left_unconfirmed() {
     let (mut vault, scope) = vault(false, None);
     serving(&mut vault);
-    scope.fails_to_arm(SAID);
+    scope.known().next_failure = Some(LaunchFailure::NeverStarted(SAID.into()));
     let order = order(&mut vault, &pin("fails to arm"), world(), |_| {});
     let mut phases = Vec::new();
     let mut first = None;
@@ -196,7 +192,6 @@ fn an_attempt_whose_arm_failed_ends_with_the_backends_words_and_is_never_left_un
     let told: OutputsSeen = vault.owner(verbs::OUTPUT_READ, &ask(1), world());
     assert_eq!(told.said.as_deref(), Some(SAID));
 
-    // The order goes on by its retry rule: attempt 2 starts, with no words of its own.
     passes(&mut vault, 3);
     let read = seen(&mut vault, order);
     assert_eq!(read.state.state, OrderState::Placed { n: 2 });
@@ -209,7 +204,7 @@ fn an_attempt_whose_arm_failed_ends_with_the_backends_words_and_is_never_left_un
 fn an_exec_the_manager_cannot_answer_is_decided_by_observe_under_a_bound_that_clears() {
     let (mut vault, scope) = vault(false, None);
     serving(&mut vault);
-    scope.cannot_tell_the_next_launch();
+    scope.known().next_failure = Some(LaunchFailure::CannotTell);
     let order = order(&mut vault, &pin("cannot tell"), world(), |_| {});
     passes(&mut vault, 4);
     let read = seen(&mut vault, order);

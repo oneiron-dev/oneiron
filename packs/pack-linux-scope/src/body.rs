@@ -33,30 +33,53 @@ fn bad_answer() -> Refusal {
     Refusal::new(BAD_ANSWER, "expected the host answer in the declared form")
 }
 
-fn input<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Result<T, Refusal> {
-    decode(bytes).ok_or_else(bad_input)
-}
-
-/// The core supplies just the arguments for a fill or outcome, never caller bindings.
-fn read_frame(bytes: &[u8]) -> Option<Vec<u8>> {
-    let frame: ActInput = postcard::from_bytes(bytes).ok()?;
+/// A fill or outcome receives only arguments, never caller bindings.
+fn bare_args(args: Vec<u8>, bytes: &[u8]) -> Option<Vec<u8>> {
     let bare = ActInput {
-        args: frame.args,
+        args,
         ..ActInput::default()
     };
     (bare.encode() == bytes).then_some(bare.args)
 }
 
+enum Action {
+    Read,
+    LookUp(Id),
+    Send { key: Id, operation: Name },
+}
+
 impl Op {
-    fn reads_args(self, args: &[u8]) -> bool {
-        match self {
-            Self::Describe => decode::<()>(args).is_some(),
-            Self::Launch => decode::<ScopeLaunch>(args).is_some(),
-            Self::LookUp | Self::Forget => decode::<ScopeKey>(args).is_some(),
-            Self::Stop => decode::<ScopeStop>(args).is_some(),
-            Self::Signal => decode::<ScopeSignal>(args).is_some(),
-            Self::Output => decode::<ScopeOutputAsk>(args).is_some(),
-        }
+    fn parse(verb: &Name, args: &[u8]) -> Option<(Self, Action)> {
+        let op = Self::ALL.into_iter().find(|op| &op.under(PACK) == verb)?;
+        let send = |key| Action::Send {
+            key,
+            operation: op.under(PORT),
+        };
+        let action = match op {
+            Self::Describe => {
+                decode::<()>(args)?;
+                Action::Read
+            }
+            Self::Output => {
+                decode::<ScopeOutputAsk>(args)?;
+                Action::Read
+            }
+            Self::LookUp => Action::LookUp(decode::<ScopeKey>(args)?.key),
+            Self::Launch => send(decode::<ScopeLaunch>(args)?.key),
+            Self::Forget => send(decode::<ScopeKey>(args)?.key),
+            Self::Signal => send(decode::<ScopeSignal>(args)?.key),
+            Self::Stop => {
+                let ScopeStop { key, kind } = decode(args)?;
+                match kind.unwrap_or_default() {
+                    StopKind::Graceful => send(key),
+                    StopKind::Force => Action::Send {
+                        key,
+                        operation: FORCED_STOP,
+                    },
+                }
+            }
+        };
+        Some((op, action))
     }
 
     fn receipt(self, key: Id, act: Id) -> LookUpFrame {
@@ -129,8 +152,12 @@ impl Op {
             state: observed, ..
         } = decode(&far.body).ok_or_else(bad_answer)?;
         let stored = view.get(&RowKey::by_id(JOURNAL, key));
-        let mut journal = match &stored {
-            Some(row) if row.place.is_inside(&cx.place) => read_journal(row, &key.to_stored())?,
+        let journal = match &stored {
+            Some(row) if row.place.is_inside(&cx.place) => {
+                let mut journal = read_journal(row, &key.to_stored())?;
+                journal.observe(observed);
+                journal
+            }
             Some(_) => {
                 return Ok(Answer {
                     output: far.body,
@@ -139,23 +166,18 @@ impl Op {
             }
             None => JournalRow {
                 key,
-                state: observed.clone(),
+                state: observed,
                 pending: None,
                 updated_at: cx.at,
             },
         };
-        if stored.is_some() {
-            journal.state = looked_up_state(&journal, observed);
-            journal.updated_at = cx.at;
-        }
         Ok(Answer {
             output: far.body,
-            batch: save(cx, stored.as_ref(), &journal)?,
+            batch: save(cx, stored.as_ref(), journal)?,
             ..Answer::default()
         })
     }
 
-    /// Sends the effect to the host once, and journals it as pending under `operation`.
     fn request(
         self,
         cx: &ActContext,
@@ -192,9 +214,8 @@ impl Op {
             request,
             at: cx.at,
         });
-        journal.updated_at = cx.at;
         Ok(Answer {
-            batch: save(cx, stored.as_ref(), &journal)?,
+            batch: save(cx, stored.as_ref(), journal)?,
             ..self.unconfirmed()
         })
     }
@@ -232,16 +253,16 @@ impl Op {
     }
 }
 
-fn looked_up_state(journal: &JournalRow, observed: ScopeState) -> ScopeState {
-    match (&journal.state, &observed) {
-        // Preserve confirmed end across cleanup.
-        (ScopeState::Ended { .. }, _) => journal.state.clone(),
-        // While an effect is pending, NotKnown is not a release.
-        (_, ScopeState::NotKnown) if journal.pending.is_some() => journal.state.clone(),
-        (ScopeState::NotKnown, ScopeState::NotKnown) => ScopeState::NotKnown,
-        // After a prior observation, NotKnown is unconfirmed rather than never-seen.
-        (_, ScopeState::NotKnown) => ScopeState::CannotTell,
-        _ => observed,
+impl JournalRow {
+    fn observe(&mut self, observed: ScopeState) {
+        match (&self.state, observed) {
+            // A confirmed end survives cleanup. Absence cannot release a pending effect.
+            (ScopeState::Ended { .. }, _) => {}
+            (_, ScopeState::NotKnown) if self.pending.is_some() => {}
+            (ScopeState::NotKnown, ScopeState::NotKnown) => {}
+            (_, ScopeState::NotKnown) => self.state = ScopeState::CannotTell,
+            (_, state) => self.state = state,
+        }
     }
 }
 
@@ -265,13 +286,14 @@ fn read_journal(row: &Row, stored_key: &[u8]) -> Result<JournalRow, Refusal> {
 }
 
 /// The expectation and Gate's intent commit together, including when two launches saw no row.
-fn save(cx: &ActContext, stored: Option<&Row>, journal: &JournalRow) -> Result<Batch, Refusal> {
+fn save(cx: &ActContext, stored: Option<&Row>, mut journal: JournalRow) -> Result<Batch, Refusal> {
+    journal.updated_at = cx.at;
     let key = RowKey::by_id(JOURNAL, journal.key);
     let (expected, place) = match stored {
         Some(row) => (Expected::Version(row.version()), row.place),
         None => (Expected::Absent, cx.place),
     };
-    let draft = Draft::in_form(key.clone(), JOURNAL, place, journal).map_err(|_| bad_row())?;
+    let draft = Draft::in_form(key.clone(), JOURNAL, place, &journal).map_err(|_| bad_row())?;
     Ok(Batch::new().expect(key, expected).put(draft))
 }
 
@@ -333,14 +355,10 @@ fn outcome(cx: &ActContext, view: &dyn View, told: OutcomeTold) -> Result<Answer
     if !settles(&journal, &observed) {
         return Ok(Answer::default());
     }
-    // A confirmed end stands across cleanup. Other concrete states are taken as reported.
-    if !matches!(journal.state, ScopeState::Ended { .. }) {
-        journal.state = observed;
-    }
+    journal.observe(observed);
     journal.pending = None;
-    journal.updated_at = cx.at;
     Ok(Answer {
-        batch: save(cx, Some(&row), &journal)?,
+        batch: save(cx, Some(&row), journal)?,
         ..Answer::default()
     })
 }
@@ -364,48 +382,16 @@ impl CompiledBody for LinuxScopeBody {
             .iter()
             .find(|v| &v.name == name)
             .ok_or_else(bad_input)?;
-        let _ = read_input(entry, &cx.place, bytes).map_err(|_| bad_input())?;
-        let args = read_frame(bytes).ok_or_else(bad_input)?;
+        let frame = read_input(entry, &cx.place, bytes).map_err(|_| bad_input())?;
+        let args = bare_args(frame.args, bytes).ok_or_else(bad_input)?;
         if name == &OUTCOME {
-            return outcome(cx, view, input(&args)?);
+            return outcome(cx, view, decode(&args).ok_or_else(bad_input)?);
         }
-        let op = Op::ALL
-            .into_iter()
-            .find(|op| &op.under(PACK) == name)
-            .ok_or_else(bad_input)?;
-        match op {
-            Op::Describe => {
-                input::<()>(&args)?;
-                op.read_plain(core, args)
-            }
-            Op::Output => {
-                input::<ScopeOutputAsk>(&args)?;
-                op.read_plain(core, args)
-            }
-            Op::LookUp => {
-                let ScopeKey { key } = input(&args)?;
-                op.look_up(cx, view, core, key, args)
-            }
-            Op::Launch => {
-                let key = input::<ScopeLaunch>(&args)?.key;
-                op.request(cx, view, core, op.under(PORT), key, args)
-            }
-            Op::Stop => {
-                let ScopeStop { key, kind } = input(&args)?;
-                let operation = match kind.unwrap_or_default() {
-                    StopKind::Graceful => op.under(PORT),
-                    StopKind::Force => FORCED_STOP,
-                };
-                op.request(cx, view, core, operation, key, args)
-            }
-            Op::Forget => {
-                let key = input::<ScopeKey>(&args)?.key;
-                op.request(cx, view, core, op.under(PORT), key, args)
-            }
-            Op::Signal => {
-                let key = input::<ScopeSignal>(&args)?.key;
-                op.request(cx, view, core, op.under(PORT), key, args)
-            }
+        let (op, action) = Op::parse(name, &args).ok_or_else(bad_input)?;
+        match action {
+            Action::Read => op.read_plain(core, args),
+            Action::LookUp(key) => op.look_up(cx, view, core, key, args),
+            Action::Send { key, operation } => op.request(cx, view, core, operation, key, args),
         }
     }
 
@@ -439,15 +425,15 @@ impl CompiledBody for LinuxScopeBody {
     }
 
     fn reads_input(&self, verb: &Name, bytes: &[u8]) -> bool {
-        let Some(args) = read_frame(bytes) else {
+        let Ok(frame) = postcard::from_bytes::<ActInput>(bytes) else {
+            return false;
+        };
+        let Some(args) = bare_args(frame.args, bytes) else {
             return false;
         };
         if verb == &OUTCOME {
             return decode::<OutcomeTold>(&args).is_some();
         }
-        Op::ALL
-            .into_iter()
-            .find(|op| &op.under(PACK) == verb)
-            .is_some_and(|op| op.reads_args(&args))
+        Op::parse(verb, &args).is_some()
     }
 }

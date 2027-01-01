@@ -1,9 +1,4 @@
-//! A live session imported again as it grows (TURN-AFTER-SUPERSEDE): a history whose turns only grew keeps ONE
-//! document, which gains a version at each import, so a reference to one of its turns reads the same words after
-//! the next import. A history rewritten inside (a turn changed or taken out) lands a new document, and says so. The
-//! undo of an import that grew the document cuts it back, and takes the tool calls found in the turns it cuts.
-
-use crate::fixtures::{attach, documents_of, home, installed, read, run, turns};
+use crate::fixtures::{attach, home, installed, only_document, read, run, turns};
 use crate::models::session_log;
 use core_gate::core_body::part_a::memory::{DocumentEditForm, EDIT_DOCUMENT};
 use core_pack_api::base::fingerprint::Id;
@@ -25,19 +20,16 @@ const LIVE: [(&str, &str, Option<&str>); 6] = [
     ("assistant", "The pilot boards from seven.", Some("stand-in-model-b")),
 ];
 
-/// One import of the first `turns` lines of the live session.
 fn import(vault: &mut Vault, source: Id, turns: usize) -> Ran {
     run(vault, source, session_log(&LIVE[..turns]).as_bytes(), Some("s-1"))
 }
 
-/// A reference to a turn of version 1 (its segment id) reads the same turn, byte for byte, at version 3: the same
-/// speaker, time, words and model, under the same segment id of the same document.
 #[test]
 fn a_reference_to_a_turn_of_version_1_reads_the_same_bytes_at_version_3() {
     let mut vault = installed();
     let source = attach(&mut vault, Adapter::Shipped(Format::ClaudeCodeLog), false);
     let first = import(&mut vault, source, 2);
-    let document = documents_of(&mut vault, first.batch)[0];
+    let document = only_document(&mut vault, first.batch);
     let at_first = turns(&mut vault, document).turns;
     let referenced = at_first[1].clone();
     import(&mut vault, source, 4);
@@ -48,7 +40,6 @@ fn a_reference_to_a_turn_of_version_1_reads_the_same_bytes_at_version_3() {
     assert_eq!(at_third[..2], at_first[..], "every turn of version 1 reads on");
 }
 
-/// A session whose first turn calls a tool and whose fourth calls another, one line of the log for each turn.
 const CALLING: [&str; 4] = [
     r#"{"type":"assistant","uuid":"t-0","timestamp":"2026-09-20T10:00:00Z","message":{"role":"assistant","content":[{"type":"text","text":"Reading the tide table."},{"type":"tool_use","id":"c-0","name":"tides.read","input":{}}]}}"#,
     r#"{"type":"user","uuid":"t-1","timestamp":"2026-09-20T10:01:00Z","message":{"role":"user","content":"Tell the pilot."}}"#,
@@ -56,7 +47,6 @@ const CALLING: [&str; 4] = [
     r#"{"type":"assistant","uuid":"t-3","timestamp":"2026-09-20T10:03:00Z","message":{"role":"assistant","content":[{"type":"text","text":"I am writing to him."},{"type":"tool_use","id":"c-3","name":"mail.message.send","input":{}}]}}"#,
 ];
 
-/// One import of the first `turns` turns of the session that calls tools.
 fn import_calling(vault: &mut Vault, source: Id, turns: usize) -> Ran {
     run(
         vault,
@@ -66,19 +56,15 @@ fn import_calling(vault: &mut Vault, source: Id, turns: usize) -> Ran {
     )
 }
 
-/// The tool calls found in the document: as a read gives them, and the rows of them that are stored.
 fn calls(vault: &mut Vault, document: Id) -> (Vec<FoundCall>, Vec<(RowKey, Row)>) {
     let ReadAnswer::Found(found) = read(vault, Read::Found { document }) else {
         panic!("the found calls were asked for")
     };
-    let mut rows = vault.stored_rows();
-    vault.reopen();
+    let mut rows = vault.rows_and_reopen();
     rows.retain(|(key, _)| key.table == kinds::FOUND_CALL);
     (found, rows)
 }
 
-/// The session landed at two turns and grown to four with `import.tools.land` on, so that the calls of turn 0 and
-/// turn 3 both stand: its source, its document and the batch that grew it.
 fn grown_while_calling(vault: &mut Vault) -> (Id, Id, Id) {
     done(
         vault.set(None, keys::TOOLS_LAND, Value::Bool(true)),
@@ -86,7 +72,7 @@ fn grown_while_calling(vault: &mut Vault) -> (Id, Id, Id) {
     );
     let source = attach(vault, Adapter::Shipped(Format::ClaudeCodeLog), false);
     let first = import_calling(vault, source, 2);
-    let document = documents_of(vault, first.batch)[0];
+    let document = only_document(vault, first.batch);
     let grew = import_calling(vault, source, 4);
     assert_eq!(grew.grown, 1, "the one document grew");
     let (found, rows) = calls(vault, document);
@@ -99,8 +85,6 @@ fn grown_while_calling(vault: &mut Vault) -> (Id, Id, Id) {
     (source, document, grew.batch)
 }
 
-/// The undo of a grow takes the calls found in the turns it cuts and no other: the call of a turn that stays keeps
-/// the very row it had, and the same import made again brings the cut turns back with their call.
 #[test]
 fn prune_cut_found_calls_undo_of_grow_deletes_only_found_calls_past_the_cut() {
     let mut vault = installed();
@@ -122,7 +106,6 @@ fn prune_cut_found_calls_undo_of_grow_deletes_only_found_calls_past_the_cut() {
     assert_eq!(calls(&mut vault, document).0, found, "both calls are back");
 }
 
-/// A document a person edited after the grow is left as he left it by the undo, and so is every call found in it.
 #[test]
 fn prune_cut_found_calls_edited_grown_document_keeps_its_found_calls_on_undo() {
     let mut vault = installed();

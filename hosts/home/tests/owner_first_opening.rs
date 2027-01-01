@@ -1,19 +1,16 @@
 //! The Owner's words come first in the opening a resident really sees: the linked program's `hook start`, in a room of
 //! a disposable vault, with a stand-in for whatever runs between a start and its end.
-#[path = "../src/native/lead_start.rs"]
-mod lead_start;
-
-use core_gate::core_body::part_a::scope::{ADD_TO_ROOM, History, MAKE_ROOM, Nothing, RoomAdd};
+use crate::lead_start::{
+    lead_input,
+    lead_start::{Input, open},
+};
 use core_gate::{CallId, CallReq};
-use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Place;
 use host_home::linked::linked;
 use host_node::{door, hook};
-use lead_start::{Input, open};
 use pack_talk::forms::{
-    CARRIED_WORDS, End, PartArgs, PostArgs, Posted, ReadRoomArgs, RoomOrder, RoomPageWithSources,
-    TurnPlacing,
+    CARRIED_WORDS, PostArgs, Posted, ReadRoomArgs, RoomOrder, RoomPageWithSources,
 };
 use pack_talk::kept_forms::message_row_key;
 use pack_talk::verbs;
@@ -29,21 +26,17 @@ const ANSWERS: &str = "the answers to your asks and requests (";
 const POST: &str = "talk.turn.post";
 const READ: &str = "talk.read.turn";
 
-/// The two views of a start: the one it has with nothing set, which shows the vault's short numbers, and full ids.
 const VIEWS: [Option<&str>; 2] = [None, Some("whole")];
 
-/// A test in a process of its own: the log its host writes stays off the test's line.
 fn apart(name: &str, test: impl FnOnce()) {
     in_a_home_of_its_own(module_path!(), name, |_| test());
 }
 
 struct Desk {
     home: Served,
-    /// The view its starts are asked for.
     view: Option<&'static str>,
     lead: Seat,
     other: Seat,
-    /// Carries what the Owner says on his phone.
     relay: Seat,
     room: Value,
 }
@@ -66,24 +59,28 @@ impl Desk {
         }
     }
 
-    /// The arguments of a finished turn after the room's newest, in one message for each of `parts`.
-    fn turn(&self, parts: &[&str], to: &[&Value], answers: &Value) -> Value {
-        let to: Vec<_> = to.iter().map(|who| json!({"Person": who})).collect();
-        let parts = parts
-            .iter()
-            .map(|part| json!({"text": part, "quote": null}));
-        let mut turn = self.home.post(&self.room, "", json!(to));
-        turn["parts"] = parts.collect();
-        turn["placing"]["answers"] = answers.clone();
-        turn
+    fn post(&self, words: &str) -> Value {
+        self.home.post(&self.room, words, json!([]))
     }
 
-    /// The Owner speaks to the room.
-    fn says(&self, parts: &[&str]) -> Value {
-        self.home.owner(POST, self.turn(parts, &[], &Value::Null))
+    fn says(&self, words: &str) -> Value {
+        self.home.owner(POST, self.post(words))
     }
 
-    /// The Owner speaks on his phone, and the relay he bound carries it into the room.
+    fn asks(&self, words: &str) -> Value {
+        let to = json!([{"Person":self.home.first_person()}]);
+        let post = self.home.post(&self.room, words, to);
+        self.home.by(&self.lead, POST, post)["messages"][0].take()
+    }
+
+    fn answers(&self, asked: &Value, words: &str) -> Value {
+        let mut post = self
+            .home
+            .post(&self.room, words, json!([{"Person":self.lead.id}]));
+        post["placing"]["answers"] = asked.clone();
+        self.home.owner(POST, post)
+    }
+
     fn carries(&self, words: &str) -> Value {
         let (home, say) = (&self.home, "talk.relay.say");
         let ends = json!({"Delegate": {"ends": home.machine.now() + 60_000}});
@@ -102,7 +99,6 @@ impl Desk {
         command
     }
 
-    /// A hook of a seat's harness: what it prints. It complains of nothing.
     fn hook(&self, seat: &Seat, args: &[&str], event: &Value) -> String {
         let ended = fed(&mut self.command(seat, args), event.to_string().as_bytes());
         assert!(ended.stderr.is_empty(), "{args:?}: {ended:?}");
@@ -120,13 +116,11 @@ impl Desk {
         assert!(kept.starts_with("kept turn "), "{kept}");
     }
 
-    /// A start at a door where the Owner says `words` once the start has read the room, just before it opens its turn
-    /// there.
     fn start_while(&self, session: &str, words: &str) -> (String, Value) {
         let mut raced = None;
         let between = |request: &Value| {
             if raced.is_none() && request.to_string().contains(POST) {
-                raced = Some(self.says(&[words]));
+                raced = Some(self.says(words));
             }
             Some(self.home.passes_on(request))
         };
@@ -137,14 +131,12 @@ impl Desk {
         (shown, raced.expect("the start opened a turn"))
     }
 
-    /// Turns of the room as the lead reads them.
     fn read(&self, rows: usize, order: &str) -> Vec<Value> {
         let read = json!({"room": self.room, "rows": rows, "order": order});
         let mut page = self.home.by(&self.lead, "talk.read.room", read);
         serde_json::from_value(page["turns"].take()).unwrap()
     }
 
-    /// What the newest opening in the room says. (A turn of the same moment can stand after it.)
     fn opening(&self) -> String {
         let turns = self.read(4, "NewestFirst");
         let mut texts = turns.iter().map(|t| text(&t["messages"][0]["text"]));
@@ -152,7 +144,6 @@ impl Desk {
         opening.unwrap().into()
     }
 
-    /// The call by which the start's own map reads the block again: on the part's line, or in the whole map it left.
     fn block_call(&self, start: &str) -> String {
         const AGAIN: &str = "; read it again: ";
         let part = |map: &str| {
@@ -165,14 +156,12 @@ impl Desk {
         call_after(&part.expect("a part of its own"), AGAIN)
     }
 
-    /// Runs a call as a start prints it, with the seat's own key.
     fn follow(&self, call: &str) -> Value {
         let (verb, args) = call.split_once(' ').unwrap();
         let args = serde_json::from_str(args).unwrap();
         self.home.by(&self.lead, verb, args)
     }
 
-    /// What the desk's starts show for `id`, which this read of the lead's gives: the id, or the vault's number for it.
     fn shown(&self, id: &Value, verb: &str, args: Value) -> String {
         match self.view {
             Some(_) => text(id).to_owned(),
@@ -184,7 +173,6 @@ impl Desk {
         self.shown(&self.room, "scope.read_rooms", Value::Null)
     }
 
-    /// The same for a turn, or for its author.
     fn shown_of(&self, turn: &str, id: &Value) -> String {
         self.shown(id, READ, json!({"room": self.room, "turn": turn}))
     }
@@ -193,8 +181,6 @@ impl Desk {
         self.shown_of(turn, &json!(turn))
     }
 
-    /// The turns the block names, in its order, each by its id: what a start shows for it reads it. None when the start
-    /// has no block.
     fn named(&self, start: &str) -> Vec<String> {
         let Some((_, block)) = start.split_once(&format!("{HEAD}\n")) else {
             return Vec::new();
@@ -210,7 +196,6 @@ impl Desk {
         turns.map(read).collect()
     }
 
-    /// Lets the vault's clock go on, or stand: a turn may be written in the moment of the one before it.
     fn later(&self, moves: bool) {
         self.home.machine.later(u64::from(moves));
     }
@@ -224,7 +209,6 @@ fn ids<'a>(turns: impl IntoIterator<Item = &'a Value>) -> Vec<&'a str> {
     turns.into_iter().map(id).collect()
 }
 
-/// The first call after `mark` in `text`, as it is run: its verb and the one JSON object after it.
 fn call_after(text: &str, mark: &str) -> String {
     let (_, call) = text.split_once(mark).expect(text);
     let (verb, args) = call.split_once(' ').unwrap();
@@ -245,34 +229,34 @@ fn words_until_a_turn_has_ended(d: &Desk, moves: bool) {
     let (home, owner) = (&d.home, d.home.first_person());
     let title = "ASK-FROM-THE-BINDERY-20261201.md, an ask to you from the bindery, \
                  dated 2026-12-01, carried in at the move:";
-    d.says(&[&format!("{title}\n\nMay we keep the old spine?")]);
+    d.says(&format!("{title}\n\nMay we keep the old spine?"));
     d.later(moves);
     home.note("observation", "the ferns", "ferns want shade", &[]);
-    let ask = d.turn(&["Which colour?"], &[owner], &Value::Null);
-    let ask = home.by(&d.lead, POST, ask);
-    let mut before = Vec::new();
-    let mut says = |parts: &[&str]| {
+    let ask = d.asks("Which colour?");
+    d.later(moves);
+    let mut post = d.post("Water the moss.\n\n  Twice.");
+    post["parts"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"text":"Then rest.","quote":null}));
+    let mut before = vec![home.owner(POST, post)];
+    for _ in 0..2 {
         d.later(moves);
-        before.push(d.says(parts));
-    };
-    says(&["Water the moss.\n\n  Twice.", "Then rest."]);
-    says(&["The same words"]);
-    says(&["The same words"]);
+        before.push(d.says("The same words"));
+    }
     d.later(moves);
     let carried = d.carries("From the garden.\nAll of it.");
     before.push(carried.clone());
     // To someone else, by the lead itself, and by another member: none of these is the Owner's word to the lead.
     d.later(moves);
-    let elsewhere = d.turn(&["Not for you"], &[&d.other.id], &Value::Null);
+    let elsewhere = home.post(&d.room, "Not for you", json!([{"Person":d.other.id}]));
     home.owner(POST, elsewhere);
-    let mine = d.turn(&["A plain turn of mine"], &[], &Value::Null);
+    let mine = d.post("A plain turn of mine");
     home.by(&d.lead, POST, mine);
-    let member = d.turn(&["A member's word"], &[], &Value::Null);
+    let member = d.post("A member's word");
     home.by(&d.other, POST, member);
     d.later(moves);
-    let words = ["Blue.\nKeep the border."];
-    let answer = d.turn(&words, &[&d.lead.id], &ask["messages"][0]);
-    before.push(home.owner(POST, answer));
+    before.push(d.answers(&ask, "Blue.\nKeep the border."));
     // The room's own order: by time, then id.
     let sorted = |turns: &[Value]| -> Vec<String> {
         let turns = ids(turns);
@@ -288,27 +272,28 @@ fn words_until_a_turn_has_ended(d: &Desk, moves: bool) {
         labels.find(|label| label[0] == *who).map(|l| text(&l[1]))
     };
 
-    // A start, and one more before the first has ended: the same words, first of all, and all else as ever.
+    // Parallel starts see identical history until a turn ends.
     d.later(moves);
+    let expected = sorted(&before);
     for session in ["one", "two"] {
         let start = d.start(session);
         assert!(start.starts_with(&format!("{HEAD}\n")), "{start}");
-        assert_eq!(d.named(&start), sorted(&before), "{start}");
+        assert_eq!(d.named(&start), expected, "{start}");
         let mut met = Vec::new();
-        for turn in sorted(&before) {
+        for turn in &expected {
             let (author, how) = if turn == id(&carried) {
                 (&d.relay.id, "relayed (not Owner-signed)")
             } else {
                 (owner, "direct")
             };
             // Beside a number stands the author's name, where the start first shows him.
-            let mut by = d.shown_of(&turn, author);
+            let mut by = d.shown_of(turn, author);
             if let Some(name) = label(author).filter(|_| d.view.is_none() && !met.contains(&author))
             {
                 by = format!("{name} ({by})");
             }
             met.push(author);
-            let (turn, room) = (d.shown_turn(&turn), d.shown_room());
+            let (turn, room) = (d.shown_turn(turn), d.shown_room());
             let line = format!("- turn {turn} in room {room}, by {by}, {how}, at ");
             assert_eq!(start.matches(&line).count(), 1, "{line} in {start}");
         }
@@ -322,7 +307,7 @@ fn words_until_a_turn_has_ended(d: &Desk, moves: bool) {
             ANSWERS,
             "the vault recalls",
         ];
-        let at: Vec<_> = parts.iter().map(|part| start.find(part).unwrap()).collect();
+        let at = parts.map(|part| start.find(part).unwrap());
         assert!(at.is_sorted(), "{at:?} in {start}");
         let answer = "  | Blue.\n  | Keep the border.\n";
         assert_eq!(start.matches(answer).count(), 2, "{start}");
@@ -335,7 +320,7 @@ fn words_until_a_turn_has_ended(d: &Desk, moves: bool) {
     }
     // While the turn runs the Owner says more, and the other lead starts and ends a turn of its own.
     d.later(moves);
-    let ran = d.says(&["While you worked"]);
+    let ran = d.says("While you worked");
     d.later(moves);
     let theirs = json!({"session_id": "theirs", "prompt": "ferns"});
     let start = d.hook(&d.other, &["start"], &theirs);
@@ -343,10 +328,8 @@ fn words_until_a_turn_has_ended(d: &Desk, moves: bool) {
     let theirs = json!({"session_id": "theirs", "asked": "ferns", "said": "done"});
     d.hook(&d.other, &["end"], &theirs);
     d.later(moves);
-    let all: Vec<Value> = before.iter().chain([&ran]).cloned().collect();
-    // Whatever a start is asked, and by whichever line: a harness's with a prompt or none, the kit's own, which names
-    // no session, and one with neither.
-    let of_all = sorted(&all);
+    before.push(ran.clone());
+    let of_all = sorted(&before);
     assert_eq!(d.named(&d.start("three")), of_all);
     for (args, event) in [
         (&["start"][..], json!({"session_id": "unasked"})),
@@ -370,14 +353,14 @@ fn words_until_a_turn_has_ended(d: &Desk, moves: bool) {
     let silent = d.start("five");
     assert!(!silent.contains(HEAD), "{silent}");
     d.later(moves);
-    let next = d.says(&["One more thing"]);
+    let next = d.says("One more thing");
     d.later(moves);
     d.end("five");
     let arrival = d.start("six");
     assert_eq!(d.named(&arrival), [id(&next)], "{arrival}");
     d.end("six");
     d.later(moves);
-    let last = d.says(&["And the kettle"]);
+    let last = d.says("And the kettle");
     d.later(moves);
     let arrival = d.hook(&d.lead, &["start", "--query", "ferns"], &Value::Null);
     assert_eq!(d.named(&arrival), [id(&last)], "{arrival}");
@@ -400,19 +383,17 @@ fn a_backlog_is_shown_from_its_first_word_and_read_on_by_its_call() {
 }
 
 fn a_backlog(d: &Desk) {
-    let ask = d.turn(&["Which of them?"], &[d.home.first_person()], &Value::Null);
-    let ask = d.home.by(&d.lead, POST, ask);
+    let ask = d.asks("Which of them?");
     let mut said: Vec<Value> = (0..90)
         .map(|n| {
             d.later(true);
-            d.says(&[&format!("word {n}:\n{}end {n}", "leaf ".repeat(60))])
+            d.says(&format!("word {n}:\n{}end {n}", "leaf ".repeat(60)))
         })
         .collect();
     // The last is an answer too, so long that no start is whole with it: the first one shows it in the answers' block.
     d.later(true);
     let long = format!("{}the long word's end", "root ".repeat(4_000));
-    let long = d.turn(&[&long], &[&d.lead.id], &ask["messages"][0]);
-    said.push(d.home.owner(POST, long));
+    said.push(d.answers(&ask, &long));
     let all = ids(&said);
     let ours = |page: &Value| -> Vec<String> {
         let turns = page["turns"].as_array().unwrap().iter().map(id);
@@ -492,7 +473,7 @@ fn a_word_between_the_read_and_a_retried_post_stays_owed() {
 }
 
 fn a_raced_word(d: &Desk, moves: bool, kept: bool) {
-    let read = d.says(&["Before the start"]);
+    let read = d.says("Before the start");
     d.later(moves);
     let (start, raced) = d.start_while("one", "Before its turn opens");
     assert_eq!(d.named(&start), [id(&read)], "{start}");
@@ -518,7 +499,7 @@ fn a_word_the_owner_had_not_ended_is_shown_once_it_has() {
 }
 
 fn a_word_ended_later(d: &Desk) {
-    let mut begun = d.turn(&["As I was saying"], &[], &Value::Null);
+    let mut begun = d.post("As I was saying");
     begun["end"] = json!("Incomplete");
     let begun = d.home.owner(POST, begun);
     d.later(true);
@@ -526,7 +507,7 @@ fn a_word_ended_later(d: &Desk) {
     d.later(true);
     d.end("one");
     d.later(true);
-    let mut more = d.turn(&["water the moss"], &[], &Value::Null);
+    let mut more = d.post("water the moss");
     more["placing"]["continues"] = begun["turn"].clone();
     d.home.owner(POST, more);
     let start = d.start("two");
@@ -552,23 +533,20 @@ fn a_small_cap(d: &Desk) {
     let set = |key: &str, n: u64| d.home.set(key, json!({ "Int": n }));
     // Ranking that takes too long on a busy machine is told in a line before all content.
     set("board.start.rank_ms", 5_000);
-    let ask = d.turn(&["And then?"], &[d.home.first_person()], &Value::Null);
-    let ask = d.home.by(&d.lead, POST, ask);
+    let ask = d.asks("And then?");
     d.later(true);
-    let short = d.says(&["Water the moss"]);
+    let short = d.says("Water the moss");
     d.later(true);
     // It answers the lead too, whose answers a start names on their own.
     let words = format!("Read this: {}to its end", "leaf ".repeat(600));
-    let long = d.turn(&[&words], &[&d.lead.id], &ask["messages"][0]);
-    let long = d.home.owner(POST, long);
+    let long = d.answers(&ask, &words);
     d.later(true);
-    let after = d.says(&["Short again"]);
+    let after = d.says("Short again");
     set("board.start.bytes", 1_500);
     d.later(true);
     let cut = d.start("one");
     assert!(cut.len() <= 1_500, "{cut}");
     assert!(cut.starts_with(&format!("{HEAD}\n")), "{cut}");
-    // In order: the word after the one that does not fit waits with it. Each is named by the call that reads it, once.
     assert_eq!(d.named(&cut), [id(&short)], "{cut}");
     let args = json!({"room": d.shown_room(), "turn": d.shown_turn(id(&long))});
     let read = format!("{READ} {args}\n");
@@ -598,12 +576,9 @@ fn a_small_cap(d: &Desk) {
     assert!(!d.start("three").contains(HEAD));
 }
 
-/// A native lead is given the same start. It is told what the start left, and it reads the words shown again before a
-/// step: one that is gone by then is not told on.
 #[test]
 fn a_native_lead_is_given_the_words_and_reads_them_again() {
     let name = "a_native_lead_is_given_the_words_and_reads_them_again";
-    // Its start is asked for full ids by itself.
     apart(name, || {
         a_native_lead(&Desk::of("notes talk board", Some("whole")))
     });
@@ -613,27 +588,15 @@ fn a_native_lead(d: &Desk) {
     let set = |key: &str, n: u64| d.home.set(key, json!({ "Int": n }));
     set("board.start.rank_ms", 5_000);
     set("board.start.bytes", 1_500);
-    let short = d.says(&["Water the moss"]);
+    let short = d.says("Water the moss");
     d.later(true);
-    let long = d.says(&[&format!("Read this: {}to its end", "leaf ".repeat(600))]);
+    let long = d.says(&format!("Read this: {}to its end", "leaf ".repeat(600)));
     let (program, place) = (program(), d.home.place.to_string());
     let input = Input {
-        program: &program,
-        door: &d.home.seats,
-        key: &d.lead.folder,
-        person: text(&d.lead.id),
-        place: &place,
-        room: text(&d.room),
         session: "native",
         wake: "ferns",
-        model: "paper",
-        system: "Use the evidence.",
-        steps: "",
-        prior: None,
-        compact: false,
-        window: usize::MAX,
         reserve: 0,
-        measure: |system, data| system.len() + data.len(),
+        ..lead_input(&d.home, &d.lead, &d.room, &place, &program)
     };
     let opened = open(&input).unwrap();
     let (_, data) = opened.input(&input).unwrap();
@@ -649,7 +612,6 @@ fn a_native_lead(d: &Desk) {
     assert!(opened.input(&input).is_err());
 }
 
-/// A start reads its room among other calls. That run of reads must tell of the Owner what one call alone tells.
 #[test]
 fn a_batched_read_names_the_same_word_sources_as_a_single_call() {
     let place = Place::whole_world(Id::of(Purpose::new("owner.first.test"), &[b"place"]));
@@ -657,47 +619,15 @@ fn a_batched_read_names_the_same_word_sources_as_a_single_call() {
     let mut v = Vault::open_hosted(talk);
     v.install(&pack_talk::declaration());
     v.never_ask_for_reversible_work();
-    let act = |args: Vec<u8>| ActInput {
-        place: Some(place),
-        args,
-        ..ActInput::default()
-    };
-    let made = act(postcard::to_allocvec(&Nothing).unwrap());
-    let room: Id = decode(&done(v.owner_frame(MAKE_ROOM, made, place), &MAKE_ROOM).0);
     let lead = v.let_in_by_account("Lead", Some(place));
-    let add = RoomAdd {
-        room,
-        who: lead.0,
-        history: History::Full,
-        role: None,
-    };
-    let add = act(postcard::to_allocvec(&add).unwrap());
-    let added = v.owner_frame(ADD_TO_ROOM, add, place);
-    v.done_or_confirmed(added, &ADD_TO_ROOM);
-    let mut head = None;
+    let room = v.make_room(place, &[lead]);
+    let mut head: Option<Id> = None;
     let said = ["Water the moss", "Then rest"].map(|text| {
-        let post = PostArgs {
-            placing: TurnPlacing {
-                room,
-                head,
-                thread: None,
-                answers: None,
-                addressed: Vec::new(),
-                once_for: None,
-                continues: None,
-                regenerates: None,
-                started_session: None,
-            },
-            parts: vec![PartArgs {
-                text: text.into(),
-                quote: None,
-            }],
-            end: End::Complete,
-            level: None,
-        };
-        let post = act(postcard::to_allocvec(&post).unwrap());
-        let answer = v.owner_frame(verbs::TURN_POST, post, place);
-        let posted: Posted = decode(&done(answer, &verbs::TURN_POST).0);
+        let post: PostArgs = read(&json!({
+            "placing":{"room":room,"head":head,"addressed":[]},
+            "parts":[{"text":text,"quote":null}], "end":"Complete"
+        }));
+        let posted: Posted = v.owner_at(verbs::TURN_POST, &post, place);
         head = posted.head;
         v.machine.later(1);
         posted.turn

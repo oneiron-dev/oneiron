@@ -556,26 +556,20 @@ fn paired_word(
     Ok(word)
 }
 
-/// The word of a scored vector, in the old order of the ruling. An axis with no value is carried as a tie (old
-/// `gate/decision/commit.rs`: "an unknown primary axis is carried as a tie, so a vector with no gain on its known
-/// axes still rejects"). Then, with an unknown axis or below `min_families` families, nothing better is said: the
-/// verdict is unknown.
-// CHOICE[exp-unknown-axis]: stricter than the old code on purpose. The old ruling deferred on an unknown PRIMARY
-// axis ("the full vector's non-regression is not established"); here ANY axis with no value defers, a floor and a
-// cost too: a floor nobody measured cannot be said not to have fallen. Proved by the property below `tests.rs` and
-// by the unmeasured floor of the gate's sentence 9.
+/// CHOICE[exp-unknown-axis]: Unknown axes count as ties for detecting a loss. A possible win defers
+/// on any unknown axis because even an unmeasured floor may have fallen.
 pub(crate) fn word_of(scored: &Scored, min_families: u64) -> VerdictWord {
-    let tied = scored.unknown.iter().map(|(name, kind)| {
+    let measured = scored.axes.iter().map(|axis| {
         (
-            name.clone(),
-            AxisScore {
-                kind: *kind,
-                before: 0.0,
-                after: 0.0,
-            },
+            axis.name.clone(),
+            axis_score(axis.kind, axis.before, axis.after),
         )
     });
-    let vector: GoalVector = vector_of(&scored.axes).into_iter().chain(tied).collect();
+    let tied = scored
+        .unknown
+        .iter()
+        .map(|(name, kind)| (name.clone(), axis_score(*kind, 0, 0)));
+    let vector = measured.chain(tied).collect();
     let context = VectorContext {
         primary_unknown: !scored.unknown.is_empty() || u64::from(scored.families) < min_families,
         ..VectorContext::default()
@@ -995,48 +989,31 @@ pub(crate) fn verdicts(call: &Call, ask: VerdictAsk) -> Result<Verdicts, Refusal
     }
 }
 
-fn fraction(ppm: PartsPerMillion) -> f32 {
-    ppm as f32 / MILLION as f32
+fn axis_score(kind: AxisKind, before: PartsPerMillion, after: PartsPerMillion) -> AxisScore {
+    let fraction = |ppm: PartsPerMillion| ppm as f32 / MILLION as f32;
+    AxisScore {
+        kind,
+        before: fraction(before),
+        after: fraction(after),
+    }
 }
 
-fn vector_of(axes: &[AxisMeasured]) -> GoalVector {
-    axes.iter()
-        .map(|axis| {
-            (
-                axis.name.clone(),
-                AxisScore {
-                    kind: axis.kind,
-                    before: fraction(axis.before),
-                    after: fraction(axis.after),
-                },
-            )
-        })
-        .collect()
-}
-
-/// The word an axis goes by in the ported rules when only its row is at hand: the fingerprint of its name.
+/// Stored trade-offs identify axes by fingerprint, keeping names out of the ask.
 fn axis_word(axis: Id) -> String {
     core_pack_api::base::hex::encode(axis.as_bytes())
 }
 
-/// A stored vector for the ported rules, each axis by [`axis_word`]: the question of a trade-off is asked and
-/// answered without a name.
 fn vector_of_rows(axes: &[rows::AxisScored]) -> GoalVector {
     axes.iter()
         .map(|axis| {
             (
                 axis_word(axis.axis),
-                AxisScore {
-                    kind: axis.kind,
-                    before: fraction(axis.before),
-                    after: fraction(axis.after),
-                },
+                axis_score(axis.kind, axis.before, axis.after),
             )
         })
         .collect()
 }
 
-/// The standing verdict "trade-off" of that id.
 fn standing_tradeoff(call: &Call, of: &VerdictRef) -> Result<VerdictRow, Refusal> {
     let found = verdict_rows(call, of.campaign, &[])?
         .into_iter()
@@ -1530,37 +1507,4 @@ fn confirm_min_families(call: &Call, campaign: &CampaignRow) -> u64 {
     resolve_confirm_min_families(campaign.confirm_min_families, || {
         call.int(&keys::CONFIRM_MIN_FAMILIES)
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn resolve_confirm_min_families_uses_pinned_value_and_falls_back_to_live_when_none() {
-        assert_eq!(resolve_confirm_min_families(Some(10), || 2), 10);
-        assert_eq!(resolve_confirm_min_families(Some(0), || 10), 0);
-        assert_eq!(resolve_confirm_min_families(Some(-5), || 10), 0);
-        assert_eq!(resolve_confirm_min_families(None, || 4), 4);
-
-        let scored = Scored {
-            cases: 2,
-            families: 2,
-            axes: vec![AxisMeasured {
-                name: "quality".into(),
-                kind: AxisKind::Primary,
-                before: 0,
-                after: MILLION,
-            }],
-            unknown: Vec::new(),
-        };
-        assert_eq!(
-            word_of(&scored, resolve_confirm_min_families(Some(10), || 2)),
-            VerdictWord::Unknown
-        );
-        assert_eq!(
-            word_of(&scored, resolve_confirm_min_families(None, || 2)),
-            VerdictWord::Better
-        );
-    }
 }

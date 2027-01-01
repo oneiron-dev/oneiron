@@ -7,12 +7,14 @@
 //! reads inside a pack body).
 
 use super::{
-    BoundKey, Flight, FromOuter, HoldStop, InnerRead, Judged, Ran, commit, hands, room_seat,
+    BodyOut, BoundKey, Flight, FromOuter, HoldStop, Judged, Ran, commit, hands, room_seat,
     session_evidence, to_the_hold_boxed, unstored,
 };
 use crate::Gate;
 use crate::judge::{self, Waits};
-use crate::types::{CallAnswer, CallId, CallReq, Origin, Receipt, ReceiptEnd, ReceiptId, Times};
+use crate::types::{
+    CallAnswer, CallId, CallReq, Origin, ReadState, Receipt, ReceiptEnd, ReceiptId, Times,
+};
 use core_base::register::{Name, Refusal};
 use core_pack_api::{Access, Callers, VerbDecl};
 use core_rows::scope::Place;
@@ -347,97 +349,108 @@ pub(super) fn run_nested_read_only(
         ));
     }
     let staged_before = gate.staged_parts.len();
-    let answer = run_nested_inner(gate, &read, &mut f, times, unread_before);
+    let answer = match ReadPath::Nested.run(gate, &read, &mut f) {
+        Err((refusal, _)) => unstored(refusal),
+        Ok((judged, mut out)) => {
+            match ReadPath::Nested.reply(gate, &read, &f, &judged, &mut out, unread_before) {
+                Ok(output) => CallAnswer::Done {
+                    output,
+                    receipt: unstored_nested_receipt(gate, &f, &judged, times, out.partial),
+                },
+                Err(refusal) => unstored(refusal),
+            }
+        }
+    };
     for part in gate.staged_parts.split_off(staged_before) {
         commit::unstage_blob(gate, &part);
     }
     answer
 }
 
-fn run_nested_inner(
-    gate: &mut Gate,
-    read: &crate::types::ReadState,
-    f: &mut Flight,
-    times: Times,
-    unread_before: u64,
-) -> CallAnswer {
-    let (judged, _notes) = match to_the_hold_boxed(gate, read, f) {
-        Ok(reached) => reached,
-        Err(HoldStop::Stopped((refusal, _, _))) => return unstored(refusal),
-        Err(HoldStop::Shortfall(_)) => {
-            return unstored(Refusal::new(
-                crate::words::READ_WROTE,
-                format!(
-                    "a subscription only reads: inner call {} would wait for an ask",
-                    f.row.entry.decl.name
-                ),
-            ));
+enum ReadPath<'a> {
+    Subscriber(&'a Name),
+    Nested,
+}
+
+impl ReadPath<'_> {
+    fn violation(&self, verb: &Name, why: &str) -> Refusal {
+        let message = match self {
+            Self::Subscriber(name) => format!("a subscription only reads: {name} {why}"),
+            Self::Nested => format!("a subscription only reads: inner call {verb} {why}"),
+        };
+        Refusal::new(crate::words::READ_WROTE, message)
+    }
+
+    // Refusals before a body answers still depend on the place resolved by judgement.
+    fn run(
+        &self,
+        gate: &mut Gate,
+        read: &ReadState,
+        f: &mut Flight,
+    ) -> Result<(Box<Judged>, BodyOut), (Refusal, Place)> {
+        let place = f.place;
+        let (judged, _notes) = match to_the_hold_boxed(gate, read, f) {
+            Ok(reached) => reached,
+            Err(HoldStop::Stopped((refusal, judged, _))) => {
+                return Err((refusal, judged.as_ref().map_or(place, |j| j.input.place)));
+            }
+            Err(HoldStop::Shortfall(_)) => {
+                return Err((
+                    self.violation(&f.row.entry.decl.name, "would wait for an ask"),
+                    place,
+                ));
+            }
+        };
+        let place = judged.input.place;
+        let blocked = |why| (self.violation(&judged.verb.name, why), place);
+        if matches!(judged.wait, Waits::Ask { .. }) {
+            return Err(blocked("would wait for an ask"));
         }
-    };
-    if matches!(judged.wait, Waits::Ask { .. }) {
-        return unstored(Refusal::new(
-            crate::words::READ_WROTE,
-            format!(
-                "a subscription only reads: inner call {} would wait for an ask",
-                judged.verb.name
-            ),
-        ));
-    }
-    let out = match room_seat::run_body_guarded(gate, read, f, &judged, times) {
-        Ok(Ran::Answered(out)) => out,
-        Ok(Ran::WaitsOn(..)) => {
-            return unstored(Refusal::new(
-                crate::words::READ_WROTE,
-                format!(
-                    "a subscription only reads: inner call {} waited on an inner act",
-                    judged.verb.name
-                ),
-            ));
+        match room_seat::run_body_guarded(gate, read, f, &judged, read.times) {
+            Ok(Ran::Answered(out)) => Ok((judged, out)),
+            Ok(Ran::WaitsOn(..)) => Err(blocked("waited on an inner act")),
+            Err(refusal) => Err((refusal, place)),
         }
-        Err(refusal) => return unstored(refusal),
-    };
-    if has_write_side_effects(&out) {
-        return unstored(Refusal::new(
-            crate::words::READ_WROTE,
-            format!(
-                "a subscription only reads: inner call {} attempted to write",
-                judged.verb.name
-            ),
-        ));
     }
-    if let Err(refusal) = judged.audience.bind_sources(&out.sources, times.authority) {
-        return unstored(refusal);
-    }
-    if let Some(refusal) = read
-        .snapshot
-        .fault()
-        .or_else(|| gate.store.unread_since(unread_before))
-    {
-        return unstored(refusal);
-    }
-    gate.read_inside = Some(InnerRead {
-        served: out
-            .served
-            .iter()
-            .map(|s| s.key.clone())
-            .chain(out.read_inside.iter().cloned())
-            .collect(),
-        sources: out.sources.clone(),
-        read_bytes: out.read_bytes,
-        floor: out.floor.clone(),
-        held_from_helper: out.held_from_helper,
-    });
-    let output = session_evidence::reconstruct_reply(gate, read, f, &judged, out.output);
-    if let Some(refusal) = read
-        .snapshot
-        .fault()
-        .or_else(|| gate.store.unread_since(unread_before))
-    {
-        return unstored(refusal);
-    }
-    CallAnswer::Done {
-        output,
-        receipt: unstored_nested_receipt(gate, f, &judged, times, out.partial),
+
+    fn reply(
+        &self,
+        gate: &mut Gate,
+        read: &ReadState,
+        f: &Flight,
+        judged: &Judged,
+        out: &mut BodyOut,
+        unread_before: u64,
+    ) -> Result<Vec<u8>, Refusal> {
+        if has_write_side_effects(out) {
+            return Err(self.violation(&judged.verb.name, "attempted to write"));
+        }
+        judged
+            .audience
+            .bind_sources(&out.sources, read.times.authority)?;
+        let fault = |gate: &Gate| {
+            read.snapshot
+                .fault()
+                .or_else(|| gate.store.unread_since(unread_before))
+        };
+        if let Some(refusal) = fault(gate) {
+            return Err(refusal);
+        }
+        if matches!(self, Self::Nested) {
+            gate.read_inside = Some(out.inner_read());
+        }
+        let output = session_evidence::reconstruct_reply(
+            gate,
+            read,
+            f,
+            judged,
+            std::mem::take(&mut out.output),
+        );
+        // Reconstructing a reply can itself need a page that was unavailable.
+        if let Some(refusal) = fault(gate) {
+            return Err(refusal);
+        }
+        Ok(output)
     }
 }
 
@@ -464,7 +477,7 @@ impl Gate {
         }
 
         let mut read = self.read_state(times);
-        let actor = match bound.resolve_for(self, &read) {
+        let actor = match bound.resolve_for(&read, self.boot) {
             Ok(actor) => actor,
             Err(refusal) => {
                 return SubscriptionEval::Refused {
@@ -506,7 +519,7 @@ impl Gate {
         let call_req = CallReq {
             call,
             verb: verb.clone(),
-            input: input.clone(),
+            input,
             presented: bound.handshake().1.clone(),
             for_whom: None,
             place,
@@ -518,7 +531,7 @@ impl Gate {
             origin: Origin::Host,
             actor,
             request,
-            input,
+            input: call_req.input,
             place,
             for_whom: None,
             resumed: None,
@@ -531,173 +544,42 @@ impl Gate {
             hooks_floor: None,
         };
 
-        let (judged, _notes) = match to_the_hold_boxed(guard.gate, &read, &mut flight) {
-            Ok(reached) => reached,
-            Err(HoldStop::Stopped((refusal, judged, _))) => {
-                let resolved_place = judged.as_ref().map(|j| j.input.place).or(Some(place));
-                let deps = ReadDeps::from_trace(&trace, resolved_place, &[], &[], true);
-                drop(guard);
-                debug_assert_eq!(self.seq(), seq_before);
-                return SubscriptionEval::Refused {
-                    refusal,
-                    disconnect: false,
-                    deps,
-                };
-            }
-            Err(HoldStop::Shortfall(_)) => {
-                let deps = ReadDeps::from_trace(&trace, Some(place), &[], &[], true);
-                drop(guard);
-                debug_assert_eq!(self.seq(), seq_before);
-                return SubscriptionEval::Refused {
-                    refusal: Refusal::new(
-                        crate::words::READ_WROTE,
-                        format!("a subscription only reads: {verb} would wait for an ask"),
-                    ),
-                    disconnect: false,
-                    deps,
-                };
+        let path = ReadPath::Subscriber(verb);
+        let (answer, deps) = match path.run(guard.gate, &read, &mut flight) {
+            Err((refusal, place)) => (
+                Err(refusal),
+                ReadDeps::from_trace(&trace, Some(place), &[], &[], true),
+            ),
+            Ok((judged, mut out)) => {
+                let answer =
+                    path.reply(guard.gate, &read, &flight, &judged, &mut out, unread_before);
+                let deps = ReadDeps::from_trace(
+                    &trace,
+                    Some(judged.input.place),
+                    &out.served,
+                    &out.read_inside,
+                    answer.is_err(),
+                );
+                (answer.map(|output| (output, out.partial)), deps)
             }
         };
-
-        if matches!(judged.wait, Waits::Ask { .. }) {
-            let deps = ReadDeps::from_trace(&trace, Some(judged.input.place), &[], &[], true);
-            drop(guard);
-            debug_assert_eq!(self.seq(), seq_before);
-            return SubscriptionEval::Refused {
-                refusal: Refusal::new(
-                    crate::words::READ_WROTE,
-                    format!("a subscription only reads: {verb} would wait for an ask"),
-                ),
-                disconnect: false,
-                deps,
-            };
-        }
-
-        let ran = room_seat::run_body_guarded(guard.gate, &read, &flight, &judged, times);
-        let out = match ran {
-            Ok(Ran::Answered(out)) => out,
-            Ok(Ran::WaitsOn(..)) => {
-                let deps = ReadDeps::from_trace(&trace, Some(judged.input.place), &[], &[], true);
-                drop(guard);
-                debug_assert_eq!(self.seq(), seq_before);
-                return SubscriptionEval::Refused {
-                    refusal: Refusal::new(
-                        crate::words::READ_WROTE,
-                        format!("a subscription only reads: {verb} waited on an inner act"),
-                    ),
-                    disconnect: false,
-                    deps,
-                };
-            }
-            Err(refusal) => {
-                let deps = ReadDeps::from_trace(&trace, Some(judged.input.place), &[], &[], true);
-                drop(guard);
-                debug_assert_eq!(self.seq(), seq_before);
-                return SubscriptionEval::Refused {
-                    refusal,
-                    disconnect: false,
-                    deps,
-                };
-            }
-        };
-
-        if has_write_side_effects(&out) {
-            let deps = ReadDeps::from_trace(
-                &trace,
-                Some(judged.input.place),
-                &out.served,
-                &out.read_inside,
-                true,
-            );
-            drop(guard);
-            debug_assert_eq!(self.seq(), seq_before);
-            return SubscriptionEval::Refused {
-                refusal: Refusal::new(
-                    crate::words::READ_WROTE,
-                    format!("a subscription only reads: {verb} attempted to write"),
-                ),
-                disconnect: false,
-                deps,
-            };
-        }
-
-        if let Err(refusal) = judged.audience.bind_sources(&out.sources, times.authority) {
-            let deps = ReadDeps::from_trace(
-                &trace,
-                Some(judged.input.place),
-                &out.served,
-                &out.read_inside,
-                true,
-            );
-            drop(guard);
-            debug_assert_eq!(self.seq(), seq_before);
-            return SubscriptionEval::Refused {
-                refusal,
-                disconnect: false,
-                deps,
-            };
-        }
-
-        if let Some(refusal) = read
-            .snapshot
-            .fault()
-            .or_else(|| guard.gate.store.unread_since(unread_before))
-        {
-            let deps = ReadDeps::from_trace(
-                &trace,
-                Some(judged.input.place),
-                &out.served,
-                &out.read_inside,
-                true,
-            );
-            drop(guard);
-            debug_assert_eq!(self.seq(), seq_before);
-            return SubscriptionEval::Refused {
-                refusal,
-                disconnect: false,
-                deps,
-            };
-        }
-
-        let output =
-            session_evidence::reconstruct_reply(guard.gate, &read, &flight, &judged, out.output);
-        if let Some(refusal) = read
-            .snapshot
-            .fault()
-            .or_else(|| guard.gate.store.unread_since(unread_before))
-        {
-            let deps = ReadDeps::from_trace(
-                &trace,
-                Some(judged.input.place),
-                &out.served,
-                &out.read_inside,
-                true,
-            );
-            drop(guard);
-            debug_assert_eq!(self.seq(), seq_before);
-            return SubscriptionEval::Refused {
-                refusal,
-                disconnect: false,
-                deps,
-            };
-        }
-        let deps = ReadDeps::from_trace(
-            &trace,
-            Some(judged.input.place),
-            &out.served,
-            &out.read_inside,
-            false,
-        );
         drop(guard);
         debug_assert_eq!(
             self.seq(),
             seq_before,
             "subscription evaluation must write nothing"
         );
-        SubscriptionEval::Done {
-            output,
-            partial: out.partial,
-            deps,
+        match answer {
+            Ok((output, partial)) => SubscriptionEval::Done {
+                output,
+                partial,
+                deps,
+            },
+            Err(refusal) => SubscriptionEval::Refused {
+                refusal,
+                disconnect: false,
+                deps,
+            },
         }
     }
 }
@@ -705,222 +587,122 @@ impl Gate {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core_body::part_a::memory::{
-        KindSelection, PUT_RECORD, PutRecordInput, READ_BY_KIND,
+    use crate::call::{
+        connection::tests::{bind, open_bench as open_gate},
+        tests::{
+            at, done, record,
+            rooted::{Caller, Vault, open_args},
+        },
     };
+    use crate::core_body::part_a::memory::{KindSelection, PUT_RECORD, READ_BY_KIND};
     use crate::core_body::part_b::vault as vault_verbs;
-    use crate::open::{OpenArgs, Start, StoreAt};
-    use crate::types::Ports;
+    use crate::open::{OpenArgs, StoreAt, vault_place};
+    use crate::walk::verbs::verbs;
     use core_base::fingerprint::{Id, Purpose};
     use core_pack_api::{
-        ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome,
-        HookPoint, Pin, PortDecl, PortOperation, Reach as PortReach, Version,
+        ActInput, Answer, BodyForm, Declaration, PortDecl, PortOperation, Reach as PortReach,
+        Version,
     };
     use core_rows::scope::Moment;
     use core_rows::store::View;
-    use core_secret::Keystore;
     use core_store::FeedEntry;
+    use proofs_host::openings::{at as frame_at, plain};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn at(ms: u64) -> Times {
-        Times {
-            recording: Moment(ms),
-            authority: Moment(ms),
-        }
+    fn evaluate(
+        gate: &mut Gate,
+        owner: &BoundKey,
+        verb: &Name,
+        input: Vec<u8>,
+        ms: u64,
+    ) -> SubscriptionEval {
+        let before = gate.seq();
+        let result = gate.eval_subscription_read(owner, verb, input, vault_place(), at(ms));
+        assert_eq!(
+            gate.seq(),
+            before,
+            "subscription to {verb} committed a write"
+        );
+        result
     }
 
-    fn open_gate() -> Gate {
-        Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: Keystore::in_memory(),
-            compiled: Vec::new(),
-            bodies: Vec::new(),
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Ann".into(),
-            times: at(1_000),
+    fn receipts() -> Vec<u8> {
+        plain(&vault_verbs::ReceiptsAsk {
+            from: Moment(0),
+            to: Moment(u64::MAX),
+            after: None,
         })
-        .expect("gate opens")
+        .encode()
     }
 
-    fn bind_owner(gate: &Gate, tag: &[u8], ms: u64) -> BoundKey {
-        let call = CallId::of(&[b"sub-bind", tag]);
-        let presented = gate
-            .present_signing_key(call, at(ms))
-            .expect("owner signing key");
-        gate.bind_key(call, &presented, at(ms))
-            .expect("owner key binds")
-    }
-
-    #[test]
-    fn subscription_identity_spans_fresh_handshakes_but_not_other_vaults() {
-        let gate = open_gate();
-        let first = bind_owner(&gate, b"first", 1_100);
-        let second = bind_owner(&gate, b"second", 1_200);
-        let other = bind_owner(&open_gate(), b"first", 1_100);
-        assert_ne!(first, second);
-        assert_eq!(first.eval_identity(), second.eval_identity());
-        assert_ne!(first.eval_identity(), other.eval_identity());
+    fn feed_item(table: &'static str, key: &[u8], place: Place, seq: u64) -> FeedItem {
+        let name = Name::new(table);
+        FeedItem {
+            entry: FeedEntry {
+                seq,
+                key: RowKey::new(name.clone(), key.to_vec()),
+                kind: name,
+                deleted: false,
+            },
+            place,
+            written: Moment(2_000),
+        }
     }
 
     #[test]
     fn oauth_list_tracks_even_the_first_issuer_commit_and_never_writes() {
         use crate::core_body::part_b::oauth::{APPROVE, LIST};
         let mut gate = open_gate();
-        let owner = bind_owner(&gate, b"oauth", 1_100);
-        let seq = gate.seq();
-        let place = core_vault::log::log_place();
-        let read = gate.eval_subscription_read(
-            &owner,
-            &LIST,
-            ActInput::default().encode(),
-            place,
-            at(1_200),
-        );
+        let owner = bind(&gate, 1_100);
+        let empty = ActInput::default().encode();
+        let read = evaluate(&mut gate, &owner, &LIST, empty.clone(), 1_200);
         let SubscriptionEval::Done { deps, .. } = read else {
-            panic!("Owner cannot subscribe to OAuth connections: {read:?}");
+            panic!("OAuth list: {read:?}")
         };
-        let table = Name::new("mcp.oauth.ledger");
-        let first = FeedItem {
-            entry: FeedEntry {
-                seq: seq + 1,
-                key: RowKey::new(table.clone(), b"issuer".to_vec()),
-                kind: table,
-                deleted: false,
-            },
-            place,
-            written: Moment(1_300),
-        };
+        let first = feed_item("mcp.oauth.ledger", b"issuer", vault_place(), gate.seq() + 1);
         assert!(
             deps.matches_item(&first),
             "missing ledger dependency: {deps:?}"
         );
-        let write = gate.eval_subscription_read(
-            &owner,
-            &APPROVE,
-            ActInput::default().encode(),
-            place,
-            at(1_400),
-        );
+        let write = evaluate(&mut gate, &owner, &APPROVE, empty, 1_400);
         assert!(matches!(write, SubscriptionEval::NotSubscribable(_)));
-        assert_eq!(gate.seq(), seq);
     }
 
     #[test]
     fn subscription_eval_writes_nothing_captures_receipt_deps_and_refuses_writes() {
+        use crate::kinds::TABLE_RECEIPT;
         let mut gate = open_gate();
-        let owner = bind_owner(&gate, b"owner", 1_100);
-        let seq_before = gate.seq();
-        let receipts_before = gate
-            .store_snapshot()
-            .scan(&crate::kinds::TABLE_RECEIPT, b"")
-            .len();
-
-        // 1. Evaluating `vault.receipts` writes zero receipts and captures `gate.receipt`.
-        let ask = vault_verbs::ReceiptsAsk {
-            from: Moment(0),
-            to: Moment(u64::MAX),
-            after: None,
-        };
-        let input = ActInput {
-            args: postcard::to_allocvec(&ask).unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        let eval = gate.eval_subscription_read(
-            &owner,
-            &vault_verbs::RECEIPTS,
-            input,
-            core_vault::log::log_place(),
-            at(1_200),
-        );
+        let owner = bind(&gate, 1_100);
+        let rows = |gate: &Gate| gate.store_snapshot().scan(&TABLE_RECEIPT, b"").len();
+        let before = rows(&gate);
+        let eval = evaluate(&mut gate, &owner, &vault_verbs::RECEIPTS, receipts(), 1_200);
         let SubscriptionEval::Done { output, deps, .. } = eval else {
-            panic!("expected Done for owner vault.receipts, got {eval:?}");
+            panic!("vault.receipts: {eval:?}")
         };
         assert!(!output.is_empty());
-        assert_eq!(gate.seq(), seq_before, "subscription read must not commit");
-        assert_eq!(
-            gate.store_snapshot()
-                .scan(&crate::kinds::TABLE_RECEIPT, b"")
-                .len(),
-            receipts_before,
-            "subscription read must write zero receipt rows"
-        );
-        assert!(
-            deps.tables.contains(&crate::kinds::TABLE_RECEIPT),
-            "vault.receipts must trace gate.receipt: {deps:?}"
-        );
-
-        // 2. Write verb is cleanly refused as NotSubscribable without writing anything.
-        let write_input = ActInput {
-            args: postcard::to_allocvec(&PutRecordInput {
-                kind: Name::new("memory.record"),
-                text: "nope".into(),
-                fields: Default::default(),
-                source: core_rows::memory::Source::UserStated,
-                level: 0,
-                written_from: Vec::new(),
-                origin: b"write-sub".to_vec(),
-                occurred: None,
-            })
-            .unwrap(),
-            ..ActInput::default()
+        assert_eq!(rows(&gate), before);
+        assert!(deps.tables.contains(&TABLE_RECEIPT));
+        for (verb, input, ms, word) in [
+            (
+                PUT_RECORD,
+                plain(&record("nope", b"write-sub")).encode(),
+                1_210,
+                crate::words::READ_WROTE,
+            ),
+            (
+                Name::new("nope.missing_verb"),
+                vec![],
+                1_220,
+                crate::words::NO_SUCH_VERB,
+            ),
+        ] {
+            let result = evaluate(&mut gate, &owner, &verb, input, ms);
+            let SubscriptionEval::NotSubscribable(r) = result else {
+                panic!("{verb}: {result:?}")
+            };
+            assert_eq!(r.word, word);
+            assert_eq!(rows(&gate), before);
         }
-        .encode();
-        let write_eval = gate.eval_subscription_read(
-            &owner,
-            &PUT_RECORD,
-            write_input,
-            core_vault::log::log_place(),
-            at(1_210),
-        );
-        assert!(
-            matches!(write_eval, SubscriptionEval::NotSubscribable(ref r) if r.word == crate::words::READ_WROTE),
-            "write verb must be refused as NotSubscribable: {write_eval:?}"
-        );
-        assert_eq!(gate.seq(), seq_before);
-
-        // 3. `ReadDeps` matches exact key, prefix, range, table+place, and structural tables only.
-        let w1 = Place::whole_world(Id::of(Purpose::new("test.sub.deps"), &[b"w1"]));
-        let w2 = Place::whole_world(Id::of(Purpose::new("test.sub.deps"), &[b"w2"]));
-        let mut deps = ReadDeps {
-            place: Some(w1),
-            ..ReadDeps::default()
-        };
-        deps.prefixes
-            .insert((Name::new("memory.turn"), b"roomA/".to_vec()));
-        deps.tables.insert(Name::new("memory.entity"));
-
-        let item = |table: &'static str, key: &[u8], place: Place| FeedItem {
-            entry: FeedEntry {
-                seq: 2,
-                key: RowKey::new(Name::new(table), key.to_vec()),
-                kind: Name::new(table),
-                deleted: false,
-            },
-            place,
-            written: Moment(2_000),
-        };
-        assert!(deps.matches_item(&item("memory.turn", b"roomA/t1", w1)));
-        assert!(!deps.matches_item(&item("memory.turn", b"roomB/t1", w1)));
-        assert!(deps.matches_item(&item("memory.entity", b"task1", w1)));
-        assert!(!deps.matches_item(&item("memory.entity", b"task2", w2)));
-        assert!(deps.matches_item(&item("grant.grant", b"g1", core_vault::log::log_place())));
-        assert!(!deps.matches_item(&item("grant.nonce", b"n1", core_vault::log::log_place())));
-
-        // 4. Unknown verb returns NotSubscribable(NO_SUCH_VERB) with zero writes.
-        let unknown = gate.eval_subscription_read(
-            &owner,
-            &Name::new("nope.missing_verb"),
-            Vec::new(),
-            core_vault::log::log_place(),
-            at(1_220),
-        );
-        assert!(
-            matches!(unknown, SubscriptionEval::NotSubscribable(ref r) if r.word == crate::words::NO_SUCH_VERB),
-            "unknown verb must be refused as NotSubscribable: {unknown:?}"
-        );
-        assert_eq!(gate.seq(), seq_before);
     }
 
     const PACK_SUBSEC: Name = Name::new("subsec");
@@ -928,42 +710,6 @@ mod tests {
     const SUBSEC_PORT_OP: Name = Name::new("subsec.port.op");
     const SUBSEC_FILL_READ: Name = Name::new("subsec.fill_read");
     const SUBSEC_CORE_ONLY_READ: Name = Name::new("subsec.core_only_read");
-
-    struct SubsecBody {
-        pin: Pin,
-        calls: Arc<AtomicUsize>,
-    }
-
-    impl CompiledBody for SubsecBody {
-        fn pin(&self) -> Pin {
-            self.pin.clone()
-        }
-
-        fn call(
-            &self,
-            _: &Name,
-            _: &ActContext,
-            _: &dyn View,
-            _: &[u8],
-            _: &dyn CoreCalls,
-        ) -> Result<Answer, Refusal> {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(Answer {
-                output: b"secret-body-ran".to_vec(),
-                ..Answer::default()
-            })
-        }
-
-        fn hook(
-            &self,
-            _: &Name,
-            _: &ActContext,
-            _: &dyn View,
-            _: &HookPoint,
-        ) -> Result<Vec<HookOutcome>, Refusal> {
-            Ok(Vec::new())
-        }
-    }
 
     fn open_gate_with_subsec_pack() -> (Gate, Arc<AtomicUsize>) {
         let mut decl = Declaration::new(PACK_SUBSEC, Version::new(1, 0, 0));
@@ -985,48 +731,15 @@ mod tests {
         decl.verbs = vec![fill_read, core_only_read];
 
         let calls = Arc::new(AtomicUsize::new(0));
-        let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(SubsecBody {
-            pin: decl.pin(),
-            calls: calls.clone(),
+        let counter = calls.clone();
+        let body = verbs(decl.pin(), move |_| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            Ok(Answer {
+                output: b"secret-body-ran".to_vec(),
+                ..Answer::default()
+            })
         });
-
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: Keystore::in_memory(),
-            compiled: vec![decl.clone()],
-            bodies: vec![body],
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Ann".into(),
-            times: at(1_000),
-        })
-        .expect("gate opens");
-
-        let install_call = CallId::of(&[b"subsec-install"]);
-        let presented = gate
-            .present_signing_key(install_call, at(1_010))
-            .expect("owner signing key");
-        let ans = gate.call(
-            CallReq {
-                call: install_call,
-                verb: core_pack::verbs::INSTALL,
-                input: ActInput {
-                    args: decl.encode(),
-                    ..ActInput::default()
-                }
-                .encode(),
-                presented,
-                for_whom: None,
-                place: core_vault::log::log_place(),
-            },
-            at(1_010),
-        );
-        assert!(
-            matches!(ans, CallAnswer::Done { .. }),
-            "pack.install must succeed: {ans:?}"
-        );
-        let report = gate.tick(at(1_020), crate::tick::TickBudget::default());
-        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        let gate = Vault::installed(open_args(vec![decl], vec![Arc::new(body)])).gate;
         assert!(
             gate.verbs.runs_here(&PACK_SUBSEC),
             "subsec pack must be active with compiled body"
@@ -1035,39 +748,33 @@ mod tests {
     }
 
     #[test]
-    fn subscription_refuses_port_filler_pure_read_with_no_such_verb() {
+    fn subscription_rejects_core_only_and_port_filler_reads_before_execution() {
         let (mut gate, calls) = open_gate_with_subsec_pack();
-        let owner = bind_owner(&gate, b"owner-fill", 1_100);
-        let seq_before = gate.seq();
-        let input = ActInput::default().encode();
+        let owner = bind(&gate, 1_100);
+        let check = |gate: &mut Gate, verb: &Name, fills: bool, ms: u64| {
+            let row = gate.verbs.get(verb).expect("registered read");
+            let decl = &row.entry.decl;
+            assert_eq!(decl.fills.is_some(), fills);
+            assert!(is_pure_read_decl(&gate.tables, decl));
+            assert!(!is_subscribable_read(&gate.tables, decl));
+            if !fills {
+                assert_eq!(decl.callers, Callers::CoreOnly);
+                let refusal =
+                    super::super::callers_admit_at(decl, &row.owner, &Origin::Host, false, false)
+                        .expect_err("core only");
+                assert_eq!(refusal.word, crate::words::NO_SUCH_VERB);
+            }
+            let result = evaluate(gate, &owner, verb, ActInput::default().encode(), ms);
+            let SubscriptionEval::NotSubscribable(r) = result else {
+                panic!("{verb}: {result:?}")
+            };
+            assert_eq!(r.word, crate::words::NO_SUCH_VERB);
+            assert_eq!(calls.load(Ordering::SeqCst), 0, "{verb} body ran");
+        };
+        check(&mut gate, &SUBSEC_CORE_ONLY_READ, false, 1_190);
+        check(&mut gate, &SUBSEC_FILL_READ, true, 1_200);
 
-        // 1. A declared pure-read port-filler verb is refused with NO_SUCH_VERB and never runs.
-        {
-            let row = gate
-                .verbs
-                .get(&SUBSEC_FILL_READ)
-                .expect("port-filler verb must be registered");
-            assert!(row.entry.decl.fills.is_some());
-            assert!(is_pure_read_decl(&gate.tables, &row.entry.decl));
-            assert!(!is_subscribable_read(&gate.tables, &row.entry.decl));
-        }
-        let eval = gate.eval_subscription_read(
-            &owner,
-            &SUBSEC_FILL_READ,
-            input.clone(),
-            core_vault::log::log_place(),
-            at(1_200),
-        );
-        assert!(
-            matches!(eval, SubscriptionEval::NotSubscribable(ref r) if r.word == crate::words::NO_SUCH_VERB),
-            "port-filler pure read must be refused with NO_SUCH_VERB: {eval:?}"
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 0, "body must never execute");
-        assert_eq!(gate.seq(), seq_before);
-
-        // 2. Even when `decl.fills.is_some()` with `decl.callers != Callers::CoreOnly`, both
-        //    `is_subscribable_read` and `eval_subscription_read` refuse it with NO_SUCH_VERB
-        //    and never execute its body.
+        // A filler remains unavailable even with regular callers.
         let mut tables = (*gate.tables).clone();
         let mut reg = core_base::register::RegisterBuilder::new(tables.verbs.list());
         for declared in tables.verbs.iter() {
@@ -1090,122 +797,55 @@ mod tests {
         gate.tables = tables;
         gate.verbs = Arc::new(verbs);
 
-        {
-            let row = gate
-                .verbs
+        assert_eq!(
+            gate.verbs
                 .get(&SUBSEC_FILL_READ)
-                .expect("port-filler verb must remain registered");
-            assert!(row.entry.decl.fills.is_some());
-            assert_ne!(row.entry.decl.callers, Callers::CoreOnly);
-            assert!(is_pure_read_decl(&gate.tables, &row.entry.decl));
-            assert!(!is_subscribable_read(&gate.tables, &row.entry.decl));
-        }
-        let eval_non_core = gate.eval_subscription_read(
-            &owner,
-            &SUBSEC_FILL_READ,
-            input,
-            core_vault::log::log_place(),
-            at(1_210),
+                .unwrap()
+                .entry
+                .decl
+                .callers,
+            Callers::HoldersOfPower
         );
-        assert!(
-            matches!(eval_non_core, SubscriptionEval::NotSubscribable(ref r) if r.word == crate::words::NO_SUCH_VERB),
-            "port-filler pure read with callers != CoreOnly must be refused with NO_SUCH_VERB: {eval_non_core:?}"
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 0, "body must never execute");
-        assert_eq!(gate.seq(), seq_before);
-    }
-
-    #[test]
-    fn subscription_refuses_core_only_read_with_no_such_verb() {
-        let (mut gate, calls) = open_gate_with_subsec_pack();
-        let owner = bind_owner(&gate, b"owner-core-only", 1_100);
-        let seq_before = gate.seq();
-
-        let expected_word = {
-            let row = gate
-                .verbs
-                .get(&SUBSEC_CORE_ONLY_READ)
-                .expect("core-only read verb must be registered");
-            assert_eq!(row.entry.decl.callers, Callers::CoreOnly);
-            assert!(row.entry.decl.fills.is_none());
-            assert!(is_pure_read_decl(&gate.tables, &row.entry.decl));
-            assert!(!is_subscribable_read(&gate.tables, &row.entry.decl));
-            super::super::callers_admit_at(&row.entry.decl, &row.owner, &Origin::Host, false, false)
-                .expect_err("Origin::Host must refuse CoreOnly verb")
-                .word
-        };
-        assert_eq!(expected_word, crate::words::NO_SUCH_VERB);
-
-        let eval = gate.eval_subscription_read(
-            &owner,
-            &SUBSEC_CORE_ONLY_READ,
-            ActInput::default().encode(),
-            core_vault::log::log_place(),
-            at(1_200),
-        );
-        assert!(
-            matches!(eval, SubscriptionEval::NotSubscribable(ref r) if r.word == expected_word && r.word != crate::words::READ_WROTE),
-            "CoreOnly read must be refused with NO_SUCH_VERB (not READ_WROTE): {eval:?}"
-        );
-        assert_eq!(calls.load(Ordering::SeqCst), 0, "body must never execute");
-        assert_eq!(gate.seq(), seq_before);
+        check(&mut gate, &SUBSEC_FILL_READ, true, 1_210);
     }
 
     #[test]
     fn structural_tables_cover_grant_last_use_scope_release_lineage_and_checkin() {
-        let added = [
+        let world =
+            |name: &[u8]| Place::whole_world(Id::of(Purpose::new("test.sub.deps"), &[name]));
+        let (w1, w2) = (world(b"w1"), world(b"w2"));
+        let mut deps = ReadDeps {
+            place: Some(w1),
+            ..ReadDeps::default()
+        };
+        deps.prefixes
+            .insert((Name::new("memory.turn"), b"roomA/".to_vec()));
+        deps.tables.insert(Name::new("memory.entity"));
+        deps.keys.insert(RowKey::new(
+            Name::new("memory.entity"),
+            b"unrelated".to_vec(),
+        ));
+        let matches =
+            |table, key: &[u8], place| deps.matches_item(&feed_item(table, key, place, 2));
+        assert!(matches("memory.turn", b"roomA/t1", w1));
+        assert!(!matches("memory.turn", b"roomB/t1", w1));
+        assert!(matches("memory.entity", b"task1", w1));
+        assert!(!matches("memory.entity", b"task2", w2));
+        assert!(!matches("memory.entity", b"other", w2));
+        assert!(matches("grant.grant", b"g1", vault_place()));
+        assert!(!matches("grant.nonce", b"n1", vault_place()));
+        for table in [
             "grant.last_use",
             "scope.release",
             "memory.lineage",
             "checkin.ask",
             "checkin.answer_given",
             "checkin.handover_request",
-        ];
-        let w1 = Place::whole_world(Id::of(Purpose::new("test.sub.structural"), &[b"w1"]));
-        let w2 = Place::whole_world(Id::of(Purpose::new("test.sub.structural"), &[b"w2"]));
-        let mut deps = ReadDeps {
-            place: Some(w1),
-            whole: false,
-            ..ReadDeps::default()
-        };
-        deps.tables.insert(Name::new("memory.entity"));
-        deps.keys.insert(RowKey::new(
-            Name::new("memory.entity"),
-            b"unrelated".to_vec(),
-        ));
-        assert!(!deps.whole);
-
-        let unrelated = FeedItem {
-            entry: FeedEntry {
-                seq: 1,
-                key: RowKey::new(Name::new("memory.entity"), b"other".to_vec()),
-                kind: Name::new("memory.entity"),
-                deleted: false,
-            },
-            place: w2,
-            written: Moment(2_000),
-        };
-        assert!(!deps.matches_item(&unrelated));
-
-        for table in added {
-            let name = Name::new(table);
+        ] {
+            assert!(is_structural_table(&Name::new(table)), "{table}");
             assert!(
-                is_structural_table(&name),
-                "is_structural_table must return true for {table}"
-            );
-            let item = FeedItem {
-                entry: FeedEntry {
-                    seq: 2,
-                    key: RowKey::new(name.clone(), b"row-1".to_vec()),
-                    kind: name,
-                    deleted: false,
-                },
-                place: w2,
-                written: Moment(2_100),
-            };
-            assert!(
-                deps.matches_item(&item),
-                "ReadDeps::matches_item must match structural table {table} even with whole == false and unrelated place/tables"
+                matches(table, b"row-1", w2),
+                "{table} must invalidate across worlds"
             );
         }
     }
@@ -1216,172 +856,57 @@ mod tests {
         let vault_dir = dir.path().join("vault");
         let mut gate = Gate::open(OpenArgs {
             store: StoreAt::Folder(vault_dir.clone()),
-            keystore: Keystore::in_memory(),
-            compiled: Vec::new(),
-            bodies: Vec::new(),
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Ann".into(),
-            times: at(1_000),
+            ..open_args(vec![], vec![])
         })
         .expect("disk-backed gate opens");
         gate.writer.handle.hold_pages_under(Some(0));
         gate.writer.handle.compact().expect("initial compact");
 
-        let owner = bind_owner(&gate, b"owner-fault", 1_100);
+        let owner = bind(&gate, 1_100);
         let home = Place::whole_world(Id::of(Purpose::new("test.sub.fault"), &[b"home"]));
-        let put_call = CallId::of(&[b"sub-fault-put"]);
-        let presented = gate
-            .present_signing_key(put_call, at(1_150))
-            .expect("owner signing key");
-        let put_input = ActInput {
-            place: Some(home),
-            args: postcard::to_allocvec(&PutRecordInput {
-                kind: Name::new("memory.record"),
-                text: "backed by flushed page".into(),
-                fields: Default::default(),
-                source: core_rows::memory::Source::UserStated,
-                level: 0,
-                written_from: Vec::new(),
-                origin: b"sub-fault-record".to_vec(),
-                occurred: None,
-            })
-            .unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        let put_ans = gate.call(
-            CallReq {
-                call: put_call,
-                verb: PUT_RECORD,
-                input: put_input,
-                presented,
-                for_whom: None,
-                place: home,
-            },
-            at(1_150),
-        );
-        assert!(
-            matches!(put_ans, CallAnswer::Done { .. }),
-            "put_record must succeed: {put_ans:?}"
-        );
+        let t = at(1_150);
+        let input = frame_at(home, &record("backed by flushed page", b"sub-fault-record")).encode();
+        let mut req =
+            Caller::Owner.request(&gate, CallId::of(&[b"sub-fault-put"]), PUT_RECORD, input, t);
+        req.place = home;
+        done(gate.call(req, t));
 
-        let page_files = |dir: &std::path::Path| -> BTreeSet<String> {
-            std::fs::read_dir(dir)
-                .unwrap()
-                .map(|e| e.unwrap().file_name().into_string().unwrap())
-                .filter(|name| name.starts_with("oneiron.pages."))
-                .collect()
+        let added_files = crate::walk::pages::compact_new_files(&vault_dir, &mut gate);
+        let selection = KindSelection {
+            kind: Name::new("memory.record"),
+            limit: 0,
         };
-        let before_files = page_files(&vault_dir);
-        gate.writer.handle.compact().expect("delta compact");
-        let after_files = page_files(&vault_dir);
-        let added_files: Vec<String> = after_files.difference(&before_files).cloned().collect();
-        assert!(
-            !added_files.is_empty(),
-            "compacting PUT_RECORD must write at least one new page file"
-        );
-
-        let receipts_input = ActInput {
-            args: postcard::to_allocvec(&vault_verbs::ReceiptsAsk {
-                from: Moment(0),
-                to: Moment(u64::MAX),
-                after: None,
-            })
-            .unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        let records_input = ActInput {
-            args: postcard::to_allocvec(&KindSelection {
-                kind: Name::new("memory.record"),
-                limit: 0,
-            })
-            .unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-
-        let healthy_receipts = gate.eval_subscription_read(
-            &owner,
-            &vault_verbs::RECEIPTS,
-            receipts_input.clone(),
-            core_vault::log::log_place(),
-            at(1_200),
-        );
-        assert!(
-            matches!(healthy_receipts, SubscriptionEval::Done { .. }),
-            "vault.receipts subscription must succeed before page damage: {healthy_receipts:?}"
-        );
-        let healthy_records = gate.eval_subscription_read(
-            &owner,
-            &READ_BY_KIND,
-            records_input.clone(),
-            core_vault::log::log_place(),
-            at(1_205),
-        );
-        assert!(
-            matches!(healthy_records, SubscriptionEval::Done { .. }),
-            "memory.read_by_kind subscription must succeed before page damage: {healthy_records:?}"
-        );
-
-        // Corrupt every page payload byte in the flushed delta page file(s) while leaving front,
-        // head, and index intact so the open file stays valid and reads fault with `store.damaged`.
-        for file in &added_files {
-            let path = vault_dir.join(file);
-            let mut bytes = std::fs::read(&path).unwrap();
-            let head_len = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
-            let index_at = u64::from_le_bytes(bytes[28..36].try_into().unwrap()) as usize;
-            let start = 44 + head_len;
+        let cases = [
+            (vault_verbs::RECEIPTS, receipts(), 1_200, 1_210),
+            (READ_BY_KIND, plain(&selection).encode(), 1_205, 1_220),
+        ];
+        for (verb, input, ms, _) in &cases {
+            let result = evaluate(&mut gate, &owner, verb, input.clone(), *ms);
             assert!(
-                index_at > start,
-                "page file must hold at least one page byte"
+                matches!(result, SubscriptionEval::Done { .. }),
+                "{verb}: {result:?}"
             );
-            for b in &mut bytes[start..index_at] {
-                *b ^= 0x55;
-            }
-            std::fs::write(&path, &bytes).unwrap();
         }
 
-        let seq_before = gate.seq();
-        for (label, verb, input, ms) in [
-            (
-                "vault.receipts",
-                &vault_verbs::RECEIPTS,
-                receipts_input,
-                1_210,
-            ),
-            ("memory.read_by_kind", &READ_BY_KIND, records_input, 1_220),
-        ] {
-            let eval = gate.eval_subscription_read(
-                &owner,
-                verb,
-                input,
-                core_vault::log::log_place(),
-                at(ms),
-            );
+        for file in added_files {
+            crate::walk::pages::corrupt_all_pages(&file);
+        }
+
+        for (verb, input, _, ms) in cases {
+            let result = evaluate(&mut gate, &owner, &verb, input, ms);
             let SubscriptionEval::Refused {
                 refusal,
                 disconnect,
                 deps,
-            } = eval
+            } = result
             else {
-                panic!("{label} must refuse on faulted snapshot, never return Done: {eval:?}");
+                panic!("{verb}: {result:?}")
             };
+            assert!(!disconnect, "{verb} disconnected a valid key");
+            assert_eq!(refusal.word, core_rows::store::words::DAMAGED);
             assert!(
-                !disconnect,
-                "{label} snapshot fault must not disconnect the bound key"
-            );
-            assert_eq!(
-                refusal.word,
-                core_rows::store::words::DAMAGED,
-                "{label} must surface store.damaged refusal: {refusal:?}"
-            );
-            assert!(deps.refused, "{label} refused eval must mark deps.refused");
-            assert_eq!(
-                gate.seq(),
-                seq_before,
-                "{label} faulted subscription read must write nothing"
+                deps.refused,
+                "{verb} omitted the refusal from its dependencies"
             );
         }
     }

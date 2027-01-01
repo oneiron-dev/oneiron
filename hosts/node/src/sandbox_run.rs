@@ -1100,29 +1100,37 @@ pub(crate) fn query_proc_macos(pid: i32) -> Option<ObservedProc> {
 }
 
 #[cfg(target_os = "macos")]
+fn macos_pids(
+    mut capacity: usize,
+    limit: usize,
+    list: impl Fn(&mut [libc::pid_t], libc::c_int) -> libc::c_int,
+) -> Option<Vec<i32>> {
+    loop {
+        let mut pids = vec![0; capacity];
+        // These three libproc wrappers take a byte capacity and return a PID count.
+        let bytes = libc::c_int::try_from(size_of_val(pids.as_slice())).ok()?;
+        let count = usize::try_from(list(&mut pids, bytes)).ok()?;
+        if count < capacity || capacity == limit {
+            pids.truncate(count);
+            pids.retain(|&pid| pid > 1);
+            return Some(pids);
+        }
+        capacity = (capacity * 2).min(limit);
+    }
+}
+
+#[cfg(target_os = "macos")]
 pub(crate) fn macos_list_child_pids(ppid: i32) -> Option<Vec<i32>> {
     if ppid <= 0 {
         return Some(Vec::new());
     }
-    let mut cap = 64usize;
-    loop {
-        let mut buf = vec![0 as libc::pid_t; cap];
-        let byte_len = (buf.len() * size_of::<libc::pid_t>()) as libc::c_int;
+    macos_pids(64, 16_384, |buf, bytes| {
         #[allow(unsafe_code)]
-        // SAFETY: `buf` is a live writable `pid_t` buffer of `byte_len` bytes.
-        let rc = unsafe {
-            libc::proc_listchildpids(ppid as libc::pid_t, buf.as_mut_ptr().cast(), byte_len)
-        };
-        if rc < 0 {
-            return None;
+        // SAFETY: macos_pids supplies a writable pid_t slice and its exact byte length.
+        unsafe {
+            libc::proc_listchildpids(ppid, buf.as_mut_ptr().cast(), bytes)
         }
-        let count = (rc as usize).min(buf.len());
-        if count >= buf.len() && cap < 16384 {
-            cap *= 2;
-            continue;
-        }
-        return Some(buf[..count].iter().copied().filter(|&p| p > 1).collect());
-    }
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -1130,52 +1138,31 @@ pub(crate) fn macos_list_pgrp_pids(pgid: i32) -> Option<Vec<i32>> {
     if pgid <= 1 {
         return Some(Vec::new());
     }
-    let mut cap = 64usize;
-    loop {
-        let mut buf = vec![0 as libc::pid_t; cap];
-        let byte_len = (buf.len() * size_of::<libc::pid_t>()) as libc::c_int;
+    macos_pids(64, 16_384, |buf, bytes| {
         #[allow(unsafe_code)]
-        // SAFETY: `buf` is a live writable `pid_t` buffer of `byte_len` bytes.
-        let rc = unsafe {
-            libc::proc_listpgrppids(pgid as libc::pid_t, buf.as_mut_ptr().cast(), byte_len)
-        };
-        if rc < 0 {
-            return None;
+        // SAFETY: macos_pids supplies a writable pid_t slice and its exact byte length.
+        unsafe {
+            libc::proc_listpgrppids(pgid, buf.as_mut_ptr().cast(), bytes)
         }
-        let count = (rc as usize).min(buf.len());
-        if count >= buf.len() && cap < 16384 {
-            cap *= 2;
-            continue;
-        }
-        return Some(buf[..count].iter().copied().filter(|&p| p > 1).collect());
-    }
+    })
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) fn macos_list_all_pids() -> Option<Vec<i32>> {
     #[allow(unsafe_code)]
-    // SAFETY: `proc_listallpids(NULL, 0)` queries the current process count without writing.
-    let est = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
-    if est < 0 {
-        return None;
-    }
-    let mut cap = (est as usize).saturating_add(128).clamp(128, 65536);
-    loop {
-        let mut buf = vec![0 as libc::pid_t; cap];
-        let byte_len = (buf.len() * size_of::<libc::pid_t>()) as libc::c_int;
+    // SAFETY: a null buffer and zero length request only the process count.
+    let estimate = unsafe { libc::proc_listallpids(std::ptr::null_mut(), 0) };
+    let capacity = usize::try_from(estimate)
+        .ok()?
+        .saturating_add(128)
+        .min(65_536);
+    macos_pids(capacity, 65_536, |buf, bytes| {
         #[allow(unsafe_code)]
-        // SAFETY: `buf` is a live writable `pid_t` buffer of `byte_len` bytes.
-        let rc = unsafe { libc::proc_listallpids(buf.as_mut_ptr().cast(), byte_len) };
-        if rc < 0 {
-            return None;
+        // SAFETY: macos_pids supplies a writable pid_t slice and its exact byte length.
+        unsafe {
+            libc::proc_listallpids(buf.as_mut_ptr().cast(), bytes)
         }
-        let count = (rc as usize).min(buf.len());
-        if count >= buf.len() && cap < 65536 {
-            cap = (cap * 2).min(65536);
-            continue;
-        }
-        return Some(buf[..count].iter().copied().filter(|&p| p > 1).collect());
-    }
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -3543,7 +3530,7 @@ fn graceful_teardown_on_parent_gone(watch: &GuestWatch) -> ! {
 }
 
 #[cfg(target_os = "macos")]
-fn attach_kqueue_proc(kq: libc::c_int, pid: i32, attached: &mut BTreeSet<i32>) {
+pub(crate) fn attach_kqueue_proc(kq: libc::c_int, pid: i32, attached: &mut BTreeSet<i32>) {
     if pid <= 1 || !attached.insert(pid) {
         return;
     }
@@ -4282,76 +4269,61 @@ mod tests {
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
 
-    static CLI_GUARD_TEST_LOCK: Mutex<()> = Mutex::new(());
-
     #[test]
-    fn cli_signal_guard_handles_signal_before_and_after_bind() {
-        let _lock = CLI_GUARD_TEST_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        // 1. Signal arriving before `bind` (e.g. during `supervisor.start`): watcher must NOT
-        // exit prematurely when `target` is still `None`, and subsequent `bind` must report it.
-        let guard = CliSignalGuard::install(None);
-        let supervisor = Arc::new(Supervisor::new(vec![], vec![]));
-        let grant = Id::of(Purpose::new("test.sandbox_run.signal_before_bind"), &[b"1"]);
-
-        handle_termination_signal(libc::SIGTERM);
-        std::thread::sleep(Duration::from_millis(20));
-        assert!(
-            guard.watcher.as_ref().is_some_and(|w| !w.is_finished()),
-            "signal watcher must not exit permanently when signal arrives before bind"
-        );
-        assert_eq!(guard.stopped(), Some(StopReason::Signaled(libc::SIGTERM)));
-        assert_eq!(
-            guard.bind(Arc::clone(&supervisor), grant, 0),
-            Some(StopReason::Signaled(libc::SIGTERM))
-        );
-        drop(guard);
-
-        // 2. Signal arriving after `bind`: watcher revokes `grant` on `supervisor` before `drop`
-        // finishes joining it.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let dummy = dir.path().join("prog");
-        std::fs::write(&dummy, b"test").expect("write dummy");
+    fn signal_and_host_eof_are_latched_before_bind_and_revoke_after_bind() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("prog");
+        fs::write(&program, b"test").unwrap();
         let runner = PinnedBuild {
             hash: ContentHash::of(b"test"),
-            program: dummy,
+            program,
             args: vec![],
         };
-        let supervisor = Arc::new(Supervisor::new(
-            vec![runner.clone()],
-            vec![Fence::process()],
-        ));
-        let grant = Id::of(Purpose::new("test.sandbox_run.signal_after_bind"), &[b"2"]);
-        let guard = CliSignalGuard::install(None);
-        assert_eq!(guard.bind(Arc::clone(&supervisor), grant, 0), None);
-        handle_termination_signal(libc::SIGTERM);
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        while guard
-            .target
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
-        {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "signal watcher did not consume bound target"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        drop(guard);
         let spec = ChildSpec {
             policy: ChildPolicy::Organ,
             build: runner.hash,
             fence: PROCESS_FENCE,
-            grant,
+            grant: Id::of(Purpose::new("test.sandbox_run.grant"), &[b"1"]),
             budget: budget(),
         };
-        let err = match supervisor.start(&spec) {
-            Ok(_) => panic!("grant must already be revoked after bound signal"),
-            Err(err) => err,
-        };
-        assert_eq!(err.word, crate::child::CHILD_REVOKED);
+        for reason in [StopReason::Signaled(libc::SIGTERM), StopReason::HostGone] {
+            for bound in [false, true] {
+                let supervisor = Arc::new(Supervisor::new(
+                    vec![runner.clone()],
+                    vec![Fence::process()],
+                ));
+                let (read, write) = make_host_death_pipe().unwrap();
+                let guard =
+                    CliSignalGuard::install((reason == StopReason::HostGone).then_some(read));
+                if bound {
+                    assert_eq!(guard.bind(Arc::clone(&supervisor), spec.grant, 0), None);
+                }
+                match reason {
+                    StopReason::HostGone => drop(write),
+                    StopReason::Signaled(sig) => handle_termination_signal(sig),
+                }
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while guard.stopped().is_none() || (bound && guard.target.lock().unwrap().is_some())
+                {
+                    assert!(
+                        Instant::now() < deadline,
+                        "watcher missed {reason:?}, bound={bound}"
+                    );
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(guard.stopped(), Some(reason));
+                if bound {
+                    drop(guard);
+                    let refusal = supervisor.start(&spec).err().expect("grant still live");
+                    assert_eq!(refusal.word, crate::child::CHILD_REVOKED);
+                } else {
+                    // Give the watcher a poll cycle to catch premature exit on an empty target.
+                    std::thread::sleep(Duration::from_millis(20));
+                    assert!(!guard.watcher.as_ref().unwrap().is_finished());
+                    assert_eq!(guard.bind(supervisor, spec.grant, 0), Some(reason));
+                }
+            }
+        }
     }
 
     // Guards against a guest request running a program outside the run folder.
@@ -4397,82 +4369,6 @@ mod tests {
                     .is_some_and(|last| last.contains(COMMAND_NOT_IN_RUN.as_str())),
             "{escaped}"
         );
-    }
-
-    #[test]
-    fn cli_signal_guard_revokes_on_host_fd_eof_before_and_after_bind() {
-        let _lock = CLI_GUARD_TEST_LOCK
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        // 1. Host pipe EOF before `bind`: watcher marks `HostGone` and keeps waiting until drop.
-        let (rd, wr) = make_host_death_pipe().expect("host death pipe");
-        let guard = CliSignalGuard::install(Some(rd));
-        let supervisor = Arc::new(Supervisor::new(vec![], vec![]));
-        let grant = Id::of(
-            Purpose::new("test.sandbox_run.host_fd_before_bind"),
-            &[b"1"],
-        );
-        drop(wr);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while guard.stopped().is_none() {
-            assert!(Instant::now() < deadline, "host_fd EOF not observed");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(guard.stopped(), Some(StopReason::HostGone));
-        assert!(
-            guard.watcher.as_ref().is_some_and(|w| !w.is_finished()),
-            "watcher must stay alive until guard drop even after host_fd EOF"
-        );
-        assert_eq!(
-            guard.bind(Arc::clone(&supervisor), grant, 0),
-            Some(StopReason::HostGone)
-        );
-        drop(guard);
-
-        // 2. Host pipe EOF after `bind`: watcher revokes the bound grant immediately.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let dummy = dir.path().join("prog");
-        std::fs::write(&dummy, b"test").expect("write dummy");
-        let runner = PinnedBuild {
-            hash: ContentHash::of(b"test"),
-            program: dummy,
-            args: vec![],
-        };
-        let supervisor = Arc::new(Supervisor::new(
-            vec![runner.clone()],
-            vec![Fence::process()],
-        ));
-        let grant = Id::of(Purpose::new("test.sandbox_run.host_fd_after_bind"), &[b"2"]);
-        let (rd, wr) = make_host_death_pipe().expect("host death pipe");
-        let guard = CliSignalGuard::install(Some(rd));
-        assert_eq!(guard.bind(Arc::clone(&supervisor), grant, 0), None);
-        drop(wr);
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while guard
-            .target
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .is_some()
-        {
-            assert!(
-                Instant::now() < deadline,
-                "watcher did not revoke target on host_fd EOF"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        drop(guard);
-        let spec = ChildSpec {
-            policy: ChildPolicy::Organ,
-            build: runner.hash,
-            fence: PROCESS_FENCE,
-            grant,
-            budget: budget(),
-        };
-        let err = match supervisor.start(&spec) {
-            Ok(_) => panic!("grant must already be revoked after host_fd EOF"),
-            Err(err) => err,
-        };
-        assert_eq!(err.word, crate::child::CHILD_REVOKED);
     }
 
     #[test]
@@ -4534,220 +4430,45 @@ except MemoryError:
     }
 
     #[test]
-    fn host_fd_flag_parsing_accepts_stdin_and_high_fds_and_rejects_invalid() {
-        assert_eq!(parse_host_fd_arg("0"), Some(0));
-        assert_eq!(parse_host_fd_arg("3"), Some(3));
-        assert_eq!(parse_host_fd_arg("42"), Some(42));
-        assert_eq!(parse_host_fd_arg("1"), None);
-        assert_eq!(parse_host_fd_arg("2"), None);
-        assert_eq!(parse_host_fd_arg("-1"), None);
-        assert_eq!(parse_host_fd_arg("abc"), None);
-
-        let parsed = shell_args(&["--host-fd", "5", "/tmp", "echo ok"], None).expect("valid");
-        assert_eq!(parsed.host_fd, Some(5));
-        assert!(shell_args(&["--host-fd", "1", "/tmp", "echo ok"], None).is_none());
-        assert!(
-            shell_args(&["--host-fd", "5", "/tmp", "echo ok"], Some(3)).is_none(),
-            "duplicate --host-fd must be rejected"
-        );
-    }
-
-    #[test]
-    fn descendant_filter_never_targets_protected_stale_or_reused_pids_or_kill_minus_one() {
-        let run_start = ProcStartTime {
-            sec: 1_700_000_000,
-            usec: 500_000,
-        };
-        let boundary = KillBoundary {
-            self_pid: 200,
-            self_pgid: 200,
-            host_pid: Some(100),
-            host_pgid: Some(100),
-            run_start,
-        };
-        let mut state = DescendantState::new(boundary);
-
-        let newer = ProcStartTime {
-            sec: 1_700_000_000,
-            usec: 600_000,
-        };
-        let older = ProcStartTime {
-            sec: 1_700_000_000,
-            usec: 400_000,
-        };
-
-        // Protected / invalid / stale entries must be rejected immediately on observe.
-        for bad in [
-            ObservedProc {
-                pid: -1,
-                ppid: 0,
-                pgid: -1,
-                start: newer,
-                zombie: false,
-            },
-            ObservedProc {
-                pid: 0,
-                ppid: 0,
-                pgid: 0,
-                start: newer,
-                zombie: false,
-            },
-            ObservedProc {
-                pid: 1,
-                ppid: 0,
-                pgid: 1,
-                start: newer,
-                zombie: false,
-            },
-            ObservedProc {
-                pid: 200,
-                ppid: 100,
-                pgid: 200,
-                start: newer,
-                zombie: false,
-            },
-            ObservedProc {
-                pid: 100,
-                ppid: 1,
-                pgid: 100,
-                start: newer,
-                zombie: false,
-            },
-            ObservedProc {
-                pid: 300,
-                ppid: 200,
-                pgid: 300,
-                start: older,
-                zombie: false,
-            },
-        ] {
-            assert!(!state.observe(bad), "must reject {bad:?}");
+    fn shell_flags_bind_host_fd_once_and_preserve_disclaim_on_either_side_of_sh() {
+        for n in [0, 3, 5, 42] {
+            let fd = n.to_string();
+            let args = ["--host-fd", fd.as_str(), "/tmp", "echo ok"];
+            assert_eq!(shell_args(&args, None).unwrap().host_fd, Some(n));
+            assert!(shell_args(&args, Some(3)).is_none());
         }
-        assert!(SafeKillTarget::pgid(&boundary, -1).is_none());
-        assert!(SafeKillTarget::pgid(&boundary, 0).is_none());
-        assert!(SafeKillTarget::pgid(&boundary, 1).is_none());
-        assert!(SafeKillTarget::pgid(&boundary, 100).is_none());
-        assert!(SafeKillTarget::pgid(&boundary, 200).is_none());
-
-        // Real setsid daemon (own PGID 401), job-control child (PGID 402), background child in
-        // self_pgid (PID 403, PGID 200), a PID that will be reused (PID 404), and a PGID that
-        // will later collide with a stale process (PID 405, PGID 405).
-        let mk = |pid, ppid, pgid, start| ObservedProc {
-            pid,
-            ppid,
-            pgid,
-            start,
-            zombie: false,
-        };
-        let setsid_proc = mk(401, 1, 401, newer);
-        let job_proc = mk(402, 200, 402, newer);
-        let same_grp_proc = mk(403, 200, 200, newer);
-        let reused_orig = mk(404, 200, 404, newer);
-        let stale_pgid_proc = mk(405, 200, 405, newer);
-        for p in [
-            setsid_proc,
-            job_proc,
-            same_grp_proc,
-            reused_orig,
-            stale_pgid_proc,
-        ] {
-            assert!(state.observe(p));
+        for bad in ["1", "2", "-1", "abc"] {
+            assert!(shell_args(&["--host-fd", bad, "/tmp", "echo ok"], None).is_none());
         }
-
-        // At teardown time:
-        // - 404 was recycled into a newer unrelated process incarnation (`usec: 999_999`) -> must NOT be killed!
-        // - PGID 405 now also contains an older/unrelated process (PID 999, `older`) -> `-405` must NOT be sent!
-        // - PGID 401 spawned grandchild 411 still in PGID 401.
-        let grandchild = mk(411, 401, 401, newer);
-        let recycled_404 = mk(
-            404,
-            1,
-            404,
-            ProcStartTime {
-                sec: 1_700_000_001,
-                usec: 999_999,
-            },
-        );
-        let unrelated_in_405 = mk(999, 1, 405, older);
-
-        let live_table: BTreeMap<i32, ObservedProc> = [
-            (401, setsid_proc),
-            (402, job_proc),
-            (403, same_grp_proc),
-            (404, recycled_404),
-            (405, stale_pgid_proc),
-            (411, grandchild),
-            (999, unrelated_in_405),
-        ]
-        .into_iter()
-        .collect();
-
-        let targets = state.plan_targets(
-            |pid| live_table.get(&pid).copied(),
-            |pgid| {
-                Some(
-                    live_table
-                        .values()
-                        .copied()
-                        .filter(|p| p.pgid == pgid)
-                        .collect(),
-                )
-            },
-        );
-        let raw_args: Vec<libc::pid_t> = targets.iter().map(|t| t.raw_kill_arg()).collect();
-
-        assert!(
-            raw_args.contains(&-401),
-            "must signal setsid PGID -401: {raw_args:?}"
-        );
-        assert!(
-            raw_args.contains(&-402),
-            "must signal job-control PGID -402: {raw_args:?}"
-        );
-        assert!(
-            raw_args.contains(&401) && raw_args.contains(&411),
-            "must signal setsid members: {raw_args:?}"
-        );
-        assert!(
-            raw_args.contains(&402),
-            "must signal job-control PID: {raw_args:?}"
-        );
-        assert!(
-            raw_args.contains(&403),
-            "must signal same-group child PID 403 without -200: {raw_args:?}"
-        );
-        assert!(
-            raw_args.contains(&405),
-            "must still signal verified PID 405 individually: {raw_args:?}"
-        );
-
-        for forbidden in [-1, 0, 1, -100, 100, -200, 200, 300, -404, 404, -405, 999] {
-            assert!(
-                !raw_args.contains(&forbidden),
-                "forbidden kill target {forbidden} emitted in {raw_args:?}"
+        let bare = &["/tmp/run", "echo hi"];
+        let after = &["--disclaim-responsibility", "/tmp/run", "echo hi"];
+        for (args, before, expected) in [
+            (bare.as_slice(), false, false),
+            (bare, true, true),
+            (after, false, true),
+        ] {
+            assert_eq!(
+                shell_args_with_disclaim(args, None, before)
+                    .unwrap()
+                    .disclaim_responsibility,
+                expected
             );
         }
     }
 
     #[test]
-    fn kern_procargs2_env_parser_matches_only_env_entries() {
-        let mut buf = Vec::new();
-        buf.extend_from_slice(&2i32.to_ne_bytes()); // argc = 2
-        buf.extend_from_slice(b"/bin/sh\0\0\0"); // exec_path + NUL padding
-        buf.extend_from_slice(b"sh\0"); // argv[0]
-        buf.extend_from_slice(b"ONEIRON_SANDBOX_RUN_TOKEN=decoy\0"); // argv[1]
-        buf.extend_from_slice(b"PATH=/usr/bin:/bin\0"); // env[0]
-        buf.extend_from_slice(b"ONEIRON_SANDBOX_RUN_TOKEN=real1234\0"); // env[1]
-        buf.push(0);
-
+    fn kern_procargs2_env_parser_matches_only_complete_env_entries() {
+        let mut buf = 2i32.to_ne_bytes().to_vec();
+        buf.extend_from_slice(b"/bin/sh\0\0\0sh\0ONEIRON_SANDBOX_RUN_TOKEN=decoy\0");
+        buf.extend_from_slice(b"PATH=/usr/bin:/bin\0ONEIRON_SANDBOX_RUN_TOKEN=real1234\0\0");
         assert!(kern_procargs2_has_env(
             &buf,
             b"ONEIRON_SANDBOX_RUN_TOKEN=real1234"
         ));
-        assert!(
-            !kern_procargs2_has_env(&buf, b"ONEIRON_SANDBOX_RUN_TOKEN=decoy"),
-            "argv entry must never match as an environment variable"
-        );
+        assert!(!kern_procargs2_has_env(
+            &buf,
+            b"ONEIRON_SANDBOX_RUN_TOKEN=decoy"
+        ));
         assert!(!kern_procargs2_has_env(
             &buf,
             b"ONEIRON_SANDBOX_RUN_TOKEN=real123"
@@ -4755,658 +4476,270 @@ except MemoryError:
         assert!(!kern_procargs2_has_env(&buf[..3], b"PATH=/usr/bin:/bin"));
     }
 
-    #[test]
-    fn walk_drops_reused_pid_and_stale_pgid_without_targeting_unrelated_processes() {
-        let t0 = ProcStartTime {
-            sec: 1_700_000_000,
+    const OLD: ProcStartTime = ProcStartTime {
+        sec: 1_700_000_000,
+        usec: 400_000,
+    };
+    const RUN: KillBoundary = KillBoundary {
+        self_pid: 200,
+        self_pgid: 200,
+        host_pid: Some(100),
+        host_pgid: Some(100),
+        run_start: ProcStartTime {
+            sec: OLD.sec,
             usec: 500_000,
-        };
-        let t1 = ProcStartTime {
-            sec: 1_700_000_000,
-            usec: 600_000,
-        };
-        let t2 = ProcStartTime {
-            sec: 1_700_000_001,
-            usec: 100_000,
-        };
-        let boundary = KillBoundary {
-            self_pid: 200,
-            self_pgid: 200,
-            host_pid: Some(100),
-            host_pgid: Some(100),
-            run_start: t0,
-        };
-        let mk = |pid, ppid, pgid, start| ObservedProc {
+        },
+    };
+    const T1: ProcStartTime = ProcStartTime {
+        sec: OLD.sec,
+        usec: 600_000,
+    };
+    const T2: ProcStartTime = ProcStartTime {
+        sec: OLD.sec + 1,
+        usec: 100_000,
+    };
+
+    fn process(pid: i32, ppid: i32, pgid: i32, start: ProcStartTime) -> ObservedProc {
+        ObservedProc {
             pid,
             ppid,
             pgid,
             start,
             zombie: false,
-        };
-
-        // 1. Exact `run4-reused-pid.log` sequence: track `(pid=404, start=T1, pgid=404)`, then
-        // simulate `404` exiting and an unrelated owner process reusing `(pid=404, start=T2 > T1,
-        // pgid=404, ppid=1)` (with its own child `409`).
-        {
-            let mut state = DescendantState::new(boundary);
-            assert!(state.observe(mk(404, 200, 404, t1)));
-
-            let stranger_404 = mk(404, 1, 404, t2);
-            let stranger_child = mk(409, 404, 404, t2);
-
-            // Unverified `observe` must NEVER silently overwrite an existing entry with a
-            // different start time.
-            assert!(
-                !state.observe(stranger_404),
-                "observe must refuse to overwrite tracked PID 404 with different start time"
-            );
-
-            let table: BTreeMap<i32, ObservedProc> = [(404, stranger_404), (409, stranger_child)]
-                .into_iter()
-                .collect();
-            let newly = walk_descendants_with(
-                &[200, 404],
-                &mut state,
-                |pid| table.get(&pid).copied(),
-                |ppid| {
-                    Some(
-                        table
-                            .values()
-                            .filter(|p| p.ppid == ppid)
-                            .map(|p| p.pid)
-                            .collect(),
-                    )
-                },
-                |pgid| {
-                    Some(
-                        table
-                            .values()
-                            .filter(|p| p.pgid == pgid)
-                            .map(|p| p.pid)
-                            .collect(),
-                    )
-                },
-            );
-            assert!(
-                newly.is_empty(),
-                "walk must not adopt reused PID or its child: {newly:?}"
-            );
-            assert!(
-                !state.contains_pid(404),
-                "reused PID 404 must be dropped from tracked"
-            );
-            assert!(
-                !state.contains_pid(409),
-                "child of reused PID 404 must never be walked"
-            );
-            assert!(
-                state.tracked_pgids().is_empty(),
-                "stale PGID 404 must be dropped: {:?}",
-                state.tracked_pgids()
-            );
-
-            let targets = state.plan_targets(
-                |pid| table.get(&pid).copied(),
-                |pgid| Some(table.values().copied().filter(|p| p.pgid == pgid).collect()),
-            );
-            assert!(
-                targets.is_empty(),
-                "plan_targets must return EMPTY after PID 404 reuse, never [-404, 404]: {targets:?}"
-            );
-
-            // A second walk passing stale root `404` again must still refuse to adopt it.
-            let newly_again = walk_descendants_with(
-                &[200, 404],
-                &mut state,
-                |pid| table.get(&pid).copied(),
-                |ppid| {
-                    Some(
-                        table
-                            .values()
-                            .filter(|p| p.ppid == ppid)
-                            .map(|p| p.pid)
-                            .collect(),
-                    )
-                },
-                |pgid| {
-                    Some(
-                        table
-                            .values()
-                            .filter(|p| p.pgid == pgid)
-                            .map(|p| p.pid)
-                            .collect(),
-                    )
-                },
-            );
-            assert!(newly_again.is_empty());
-            assert!(state.tracked_pids().is_empty());
-        }
-
-        // 2. Symmetric reused-PGID case: original tracked member `(pid=505, pgid=505)` exits,
-        // and an unrelated process `(pid=777, pgid=505, ppid=1)` starts in `pgid=505`.
-        {
-            let stranger_in_505 = mk(777, 1, 505, t2);
-            let table: BTreeMap<i32, ObservedProc> = [(777, stranger_in_505)].into_iter().collect();
-
-            // 2a. Through walk + plan_targets:
-            let mut state = DescendantState::new(boundary);
-            assert!(state.observe(mk(505, 200, 505, t1)));
-            let newly = walk_descendants_with(
-                &[200],
-                &mut state,
-                |pid| table.get(&pid).copied(),
-                |ppid| {
-                    Some(
-                        table
-                            .values()
-                            .filter(|p| p.ppid == ppid)
-                            .map(|p| p.pid)
-                            .collect(),
-                    )
-                },
-                |pgid| {
-                    Some(
-                        table
-                            .values()
-                            .filter(|p| p.pgid == pgid)
-                            .map(|p| p.pid)
-                            .collect(),
-                    )
-                },
-            );
-            assert!(
-                newly.is_empty(),
-                "walk must not adopt reused PGID 505: {newly:?}"
-            );
-            assert!(!state.contains_pid(505));
-            assert!(!state.contains_pid(777));
-            assert!(state.tracked_pgids().is_empty());
-            let targets = state.plan_targets(
-                |pid| table.get(&pid).copied(),
-                |pgid| Some(table.values().copied().filter(|p| p.pgid == pgid).collect()),
-            );
-            assert!(
-                targets.is_empty(),
-                "plan_targets must return EMPTY after PGID 505 reuse: {targets:?}"
-            );
-
-            // 2b. Direct plan_targets (without prior walk):
-            let mut direct_state = DescendantState::new(boundary);
-            assert!(direct_state.observe(mk(505, 200, 505, t1)));
-            let direct_targets = direct_state.plan_targets(
-                |pid| table.get(&pid).copied(),
-                |pgid| Some(table.values().copied().filter(|p| p.pgid == pgid).collect()),
-            );
-            assert!(
-                direct_targets.is_empty(),
-                "direct plan_targets must drop unbacked PGID 505 and return EMPTY: {direct_targets:?}"
-            );
-            assert!(!direct_state.contains_pid(777));
-
-            // 2c. TOCTOU race: tracked member 505 is live during the initial query_proc check,
-            // then vanishes and stranger 777 reuses PGID 505 before the PGID member query runs.
-            let orig_505 = mk(505, 200, 505, t1);
-            let mut race_walk_state = DescendantState::new(boundary);
-            assert!(race_walk_state.observe(orig_505));
-            let race_newly = walk_descendants_with(
-                &[200],
-                &mut race_walk_state,
-                |pid| match pid {
-                    505 => Some(orig_505),
-                    777 => Some(stranger_in_505),
-                    _ => None,
-                },
-                |_| Some(Vec::new()),
-                |pgid| (pgid == 505).then(|| vec![777]),
-            );
-            assert!(
-                race_newly.is_empty(),
-                "TOCTOU PGID reuse during walk must not adopt stranger 777: {race_newly:?}"
-            );
-            assert!(!race_walk_state.contains_pid(777));
-
-            let mut race_plan_state = DescendantState::new(boundary);
-            assert!(race_plan_state.observe(orig_505));
-            let race_targets = race_plan_state.plan_targets(
-                |pid| (pid == 505).then_some(orig_505),
-                |pgid| (pgid == 505).then(|| vec![stranger_in_505]),
-            );
-            let race_args: Vec<libc::pid_t> =
-                race_targets.iter().map(|t| t.raw_kill_arg()).collect();
-            assert!(
-                !race_args.contains(&-505) && !race_args.contains(&777),
-                "TOCTOU PGID reuse during plan_targets must never signal -505 or 777: {race_args:?}"
-            );
-            assert!(!race_plan_state.contains_pid(777));
-        }
-
-        // 3. Positive control: a PGID backed by a verified live tracked member (`601`) stays
-        // tracked even after leader `600` exits, discovers sibling `602`, and records a genuine
-        // new child of verified live parent `601` even when it reuses old dead PID `404`.
-        {
-            let mut state = DescendantState::new(boundary);
-            assert!(state.observe(mk(404, 200, 404, t1)));
-            assert!(state.observe(mk(600, 200, 600, t1)));
-            assert!(state.observe(mk(601, 600, 600, t1)));
-
-            let live_601 = mk(601, 1, 600, t1);
-            let sibling_602 = mk(602, 601, 600, t2);
-            let genuine_child_reusing_404 = mk(404, 601, 600, t2);
-            let table: BTreeMap<i32, ObservedProc> = [
-                (601, live_601),
-                (602, sibling_602),
-                (404, genuine_child_reusing_404),
-            ]
-            .into_iter()
-            .collect();
-
-            let newly = walk_descendants_with(
-                &[200],
-                &mut state,
-                |pid| table.get(&pid).copied(),
-                |ppid| {
-                    Some(
-                        table
-                            .values()
-                            .filter(|p| p.ppid == ppid)
-                            .map(|p| p.pid)
-                            .collect(),
-                    )
-                },
-                |pgid| {
-                    Some(
-                        table
-                            .values()
-                            .filter(|p| p.pgid == pgid)
-                            .map(|p| p.pid)
-                            .collect(),
-                    )
-                },
-            );
-            assert!(
-                newly.contains(&602) && newly.contains(&404),
-                "newly={newly:?}"
-            );
-            let raw_args: Vec<libc::pid_t> = state
-                .plan_targets(
-                    |pid| table.get(&pid).copied(),
-                    |pgid| Some(table.values().copied().filter(|p| p.pgid == pgid).collect()),
-                )
-                .into_iter()
-                .map(SafeKillTarget::raw_kill_arg)
-                .collect();
-            for expected in [-600, 404, 601, 602] {
-                assert!(
-                    raw_args.contains(&expected),
-                    "missing verified target {expected} in {raw_args:?}"
-                );
-            }
-            assert!(!raw_args.contains(&-404) && !raw_args.contains(&600));
         }
     }
 
-    #[test]
-    fn signal_zero_eperm_isolation_probe_and_same_sandbox_sweep() {
-        // 1. Exact EPERM isolation predicate: ONLY `ppid > 1 && kill_rc == -1 && errno == EPERM`.
-        assert!(is_signal_zero_eperm_isolated(100, -1, Some(libc::EPERM)));
-        assert!(
-            !is_signal_zero_eperm_isolated(100, -1, Some(libc::ESRCH)),
-            "ESRCH (parent exited) must NEVER be treated as sandbox isolation"
-        );
-        assert!(
-            !is_signal_zero_eperm_isolated(100, 0, None),
-            "kill(ppid, 0) == 0 means parent is signalable (not isolated)"
-        );
-        assert!(
-            !is_signal_zero_eperm_isolated(100, 0, Some(libc::EPERM)),
-            "stale EPERM errno with kill_rc == 0 must return false"
-        );
-        assert!(!is_signal_zero_eperm_isolated(100, -1, Some(libc::EINVAL)));
-        assert!(!is_signal_zero_eperm_isolated(100, -1, None));
-        assert!(
-            !is_signal_zero_eperm_isolated(1, -1, Some(libc::EPERM)),
-            "ppid == 1 (reparented to init/launchd) must return false"
-        );
-        assert!(!is_signal_zero_eperm_isolated(0, -1, Some(libc::EPERM)));
-        assert!(!is_signal_zero_eperm_isolated(-1, -1, Some(libc::EPERM)));
-
-        // 2. Same-sandbox sweep strictly requires `same_sandbox_isolated == true`,
-        // `uid == my_euid`, AND `kill(pid, 0) == 0` (NEVER `EPERM`/`ESRCH`).
-        let t0 = ProcStartTime {
-            sec: 1_700_000_000,
-            usec: 500_000,
-        };
-        let t1 = ProcStartTime {
-            sec: 1_700_000_000,
-            usec: 600_000,
-        };
-        let t2 = ProcStartTime {
-            sec: 1_700_000_001,
-            usec: 100_000,
-        };
-        let boundary = KillBoundary {
-            self_pid: 200,
-            self_pgid: 200,
-            host_pid: Some(100),
-            host_pgid: Some(100),
-            run_start: t0,
-        };
-        let my_euid = 501u32;
-        let entries: BTreeMap<i32, (ObservedProc, u32, bool)> = [
-            // Protected boundary PIDs:
-            (
-                100,
-                (
-                    ObservedProc {
-                        pid: 100,
-                        ppid: 1,
-                        pgid: 100,
-                        start: t2,
-                        zombie: false,
-                    },
-                    my_euid,
-                    false,
-                ),
-            ),
-            (
-                200,
-                (
-                    ObservedProc {
-                        pid: 200,
-                        ppid: 100,
-                        pgid: 200,
-                        start: t0,
-                        zombie: false,
-                    },
-                    my_euid,
-                    true,
-                ),
-            ),
-            // Outside process with same UID (`kill(pid, 0)` returns EPERM -> false):
-            (
-                801,
-                (
-                    ObservedProc {
-                        pid: 801,
-                        ppid: 1,
-                        pgid: 801,
-                        start: t2,
-                        zombie: false,
-                    },
-                    my_euid,
-                    false,
-                ),
-            ),
-            // Different UID:
-            (
-                802,
-                (
-                    ObservedProc {
-                        pid: 802,
-                        ppid: 1,
-                        pgid: 802,
-                        start: t2,
-                        zombie: false,
-                    },
-                    my_euid + 1,
-                    true,
-                ),
-            ),
-            // Zombie peer inside sandbox:
-            (
-                803,
-                (
-                    ObservedProc {
-                        pid: 803,
-                        ppid: 1,
-                        pgid: 803,
-                        start: t2,
-                        zombie: true,
-                    },
-                    my_euid,
-                    true,
-                ),
-            ),
-            // Double-fork cleared-env daemon inside sandbox (`ppid=1`, own `pgid`, `kill==0`):
-            (
-                804,
-                (
-                    ObservedProc {
-                        pid: 804,
-                        ppid: 1,
-                        pgid: 804,
-                        start: t2,
-                        zombie: false,
-                    },
-                    my_euid,
-                    true,
-                ),
-            ),
-            // Same-sandbox peer that reused a previously tracked dead PID 404:
-            (
-                404,
-                (
-                    ObservedProc {
-                        pid: 404,
-                        ppid: 1,
-                        pgid: 404,
-                        start: t2,
-                        zombie: false,
-                    },
-                    my_euid,
-                    true,
-                ),
-            ),
-        ]
-        .into_iter()
-        .collect();
-        let all_pids: Vec<i32> = entries.keys().copied().collect();
-
-        // When NOT isolated (`same_sandbox_isolated == false`), sweep MUST do nothing.
-        let mut unisolated = DescendantState::new(boundary);
-        let found_unisolated = scan_same_sandbox_with(
-            &mut unisolated,
-            false,
-            my_euid,
-            || Some(all_pids.clone()),
-            |pid| entries.get(&pid).map(|&(info, uid, _)| (info, uid)),
-            |pid| entries.get(&pid).is_some_and(|&(_, _, sig0)| sig0),
-        );
-        assert!(found_unisolated.is_empty());
-        assert!(unisolated.tracked_pids().is_empty());
-
-        // When isolated (`same_sandbox_isolated == true`), sweep catches ONLY live same-UID
-        // peers with `kill(pid, 0) == 0` (including double-fork daemon 804 and verified peer 404),
-        // never same-UID outside process 801, other-UID 802, zombie 803, or boundary PIDs.
-        let mut isolated = DescendantState::new(boundary);
-        assert!(isolated.observe(ObservedProc {
-            pid: 404,
-            ppid: 200,
-            pgid: 404,
-            start: t1,
-            zombie: false,
-        }));
-        let found = scan_same_sandbox_with(
-            &mut isolated,
-            true,
-            my_euid,
-            || Some(all_pids.clone()),
-            |pid| entries.get(&pid).map(|&(info, uid, _)| (info, uid)),
-            |pid| entries.get(&pid).is_some_and(|&(_, _, sig0)| sig0),
-        );
-        assert!(
-            found.contains(&804) && found.contains(&404),
-            "found={found:?}"
-        );
-        for forbidden in [100, 200, 801, 802, 803] {
-            assert!(
-                !found.contains(&forbidden),
-                "forbidden PID {forbidden} adopted"
-            );
-            assert!(
-                !isolated.contains_pid(forbidden),
-                "forbidden PID {forbidden} tracked"
-            );
+    fn tracked(original: &[ObservedProc]) -> DescendantState {
+        let mut state = DescendantState::new(RUN);
+        for &p in original {
+            assert!(state.observe(p), "{p:?}");
         }
-        let raw_args: Vec<libc::pid_t> = isolated
+        state
+    }
+
+    type Table = BTreeMap<i32, ObservedProc>;
+
+    fn snapshot(rows: impl IntoIterator<Item = ObservedProc>) -> Table {
+        rows.into_iter().map(|p| (p.pid, p)).collect()
+    }
+
+    fn walk(state: &mut DescendantState, roots: &[i32], live: &Table) -> Vec<i32> {
+        walk_descendants_with(
+            roots,
+            state,
+            |pid| live.get(&pid).copied(),
+            |parent| {
+                Some(
+                    live.values()
+                        .filter(|p| p.ppid == parent)
+                        .map(|p| p.pid)
+                        .collect(),
+                )
+            },
+            |group| {
+                Some(
+                    live.values()
+                        .filter(|p| p.pgid == group)
+                        .map(|p| p.pid)
+                        .collect(),
+                )
+            },
+        )
+    }
+
+    fn plan(state: &mut DescendantState, live: &Table) -> Vec<i32> {
+        state
             .plan_targets(
-                |pid| entries.get(&pid).map(|&(info, _, _)| info),
-                |pgid| {
-                    Some(
-                        entries
-                            .values()
-                            .filter(|(info, _, _)| info.pgid == pgid)
-                            .map(|&(info, _, _)| info)
-                            .collect(),
-                    )
-                },
+                |pid| live.get(&pid).copied(),
+                |group| Some(live.values().copied().filter(|p| p.pgid == group).collect()),
             )
             .into_iter()
             .map(SafeKillTarget::raw_kill_arg)
-            .collect();
-        for expected in [-804, 804, -404, 404] {
-            assert!(
-                raw_args.contains(&expected),
-                "missing {expected} in {raw_args:?}"
-            );
-        }
-        for forbidden in [-801, 801, -802, 802, -803, 803, -200, 200, -100, 100] {
-            assert!(
-                !raw_args.contains(&forbidden),
-                "forbidden {forbidden} in {raw_args:?}"
-            );
-        }
+            .collect()
     }
 
     #[test]
-    fn linux_reap_clears_matching_child_pid_and_drops_reaped_descendants() {
-        let t0 = ProcStartTime { sec: 0, usec: 100 };
-        let t1 = ProcStartTime { sec: 0, usec: 120 };
-        let boundary = KillBoundary {
-            self_pid: 200,
-            self_pgid: 200,
-            host_pid: Some(100),
-            host_pgid: Some(100),
-            run_start: t0,
+    fn protected_or_stale_members_veto_the_group_but_leave_live_individual_targets() {
+        let original = [
+            process(401, 1, 401, T1),
+            process(402, 200, 402, T1),
+            process(403, 200, 200, T1),
+            process(404, 200, 404, T1),
+            process(405, 200, 405, T1),
+        ];
+        let mut state = tracked(&original);
+        for (pid, parent) in [(-1, 0), (0, 0), (1, 0), (100, 1), (200, 100)] {
+            assert!(!state.observe(process(pid, parent, pid, T1)));
+            assert!(SafeKillTarget::pgid(&RUN, pid).is_none());
+        }
+        assert!(!state.observe(process(300, 200, 300, OLD)));
+        let mut live = snapshot(original);
+        live.insert(404, process(404, 1, 404, T2));
+        live.insert(411, process(411, 401, 401, T1));
+        live.insert(999, process(999, 1, 405, OLD));
+        assert_eq!(
+            plan(&mut state, &live),
+            [-401, -402, 401, 402, 403, 405, 411]
+        );
+    }
+
+    #[test]
+    fn vanished_owners_never_authorize_reused_pids_or_groups() {
+        let stranger = process(404, 1, 404, T2);
+        let mut state = tracked(&[process(404, 200, 404, T1)]);
+        assert!(!state.observe(stranger));
+        let live = snapshot([stranger, process(409, 404, 404, T2)]);
+        for _ in 0..2 {
+            assert!(walk(&mut state, &[200, 404], &live).is_empty());
+            assert!(state.tracked_pids().is_empty());
+            assert!(state.tracked_pgids().is_empty());
+            assert!(plan(&mut state, &live).is_empty());
+        }
+
+        let owner = process(505, 200, 505, T1);
+        let newcomer = process(777, 1, 505, T2);
+        let live = snapshot([newcomer]);
+        for scan in [false, true] {
+            let mut state = tracked(&[owner]);
+            if scan {
+                assert!(walk(&mut state, &[200], &live).is_empty());
+                assert!(state.tracked_pgids().is_empty());
+                assert!(state.tracked_pids().is_empty());
+            }
+            assert!(plan(&mut state, &live).is_empty());
+            assert!(!state.contains_pid(777));
+        }
+
+        // The last member may also exit between PID lookup and group enumeration.
+        let mut state = tracked(&[owner]);
+        let earlier = snapshot([owner, newcomer]);
+        let found = walk_descendants_with(
+            &[200],
+            &mut state,
+            |pid| earlier.get(&pid).copied(),
+            |_| Some(vec![]),
+            |group| (group == 505).then(|| vec![777]),
+        );
+        assert!(found.is_empty());
+        assert!(!state.contains_pid(777));
+
+        let mut state = tracked(&[owner]);
+        let targets = state.plan_targets(
+            |pid| (pid == 505).then_some(owner),
+            |group| (group == 505).then(|| vec![newcomer]),
+        );
+        assert!(
+            targets
+                .iter()
+                .all(|t| !matches!(t.raw_kill_arg(), -505 | 777))
+        );
+        assert!(!state.contains_pid(777));
+    }
+
+    #[test]
+    fn a_verified_parent_can_vouch_for_a_child_after_pid_reuse() {
+        let mut state = tracked(&[
+            process(404, 200, 404, T1),
+            process(600, 200, 600, T1),
+            process(601, 600, 600, T1),
+        ]);
+        let live = snapshot([
+            process(601, 1, 600, T1),
+            process(602, 601, 600, T2),
+            process(404, 601, 600, T2),
+        ]);
+        let mut found = walk(&mut state, &[200], &live);
+        found.sort_unstable();
+        assert_eq!(found, [404, 602]);
+        assert_eq!(plan(&mut state, &live), [-600, 404, 601, 602]);
+    }
+
+    #[test]
+    fn only_a_live_parent_permission_error_allows_the_same_sandbox_sweep() {
+        for parent in [-1, 0, 1, 100] {
+            for rc in [-1, 0] {
+                for errno in [
+                    None,
+                    Some(libc::EPERM),
+                    Some(libc::ESRCH),
+                    Some(libc::EINVAL),
+                ] {
+                    assert_eq!(
+                        is_signal_zero_eperm_isolated(parent, rc, errno),
+                        (parent, rc, errno) == (100, -1, Some(libc::EPERM))
+                    );
+                }
+            }
+        }
+
+        let live = snapshot([
+            process(100, 1, 100, T2),
+            process(200, 100, 200, RUN.run_start),
+            process(404, 1, 404, T2),
+            process(801, 1, 801, T2),
+            process(802, 1, 802, T2),
+            ObservedProc {
+                zombie: true,
+                ..process(803, 1, 803, T2)
+            },
+            process(804, 1, 804, T2),
+        ]);
+        let scan = |state: &mut DescendantState, isolated| {
+            scan_same_sandbox_with(
+                state,
+                isolated,
+                501,
+                || Some(live.keys().copied().collect()),
+                |pid| Some((live[&pid], if pid == 802 { 502 } else { 501 })),
+                |pid| !matches!(pid, 100 | 801),
+            )
         };
-        let watch = GuestWatch::for_test(boundary);
-        let direct_child = ObservedProc {
-            pid: 410,
-            ppid: 200,
-            pgid: 200,
-            start: t1,
-            zombie: false,
-        };
-        let descendant = ObservedProc {
-            pid: 420,
-            ppid: 410,
-            pgid: 420,
-            start: t1,
-            zombie: false,
-        };
+        let mut state = tracked(&[]);
+        assert!(scan(&mut state, false).is_empty());
+        assert!(state.tracked_pids().is_empty());
+        assert!(state.observe(process(404, 200, 404, T1)));
+        assert_eq!(scan(&mut state, true), [404, 804]);
+        assert_eq!(state.tracked_pids(), [404, 804]);
+        assert_eq!(plan(&mut state, &live), [-404, -804, 404, 804]);
+    }
+
+    #[test]
+    fn only_reaping_the_direct_child_disarms_the_watch() {
+        let watch = GuestWatch::for_test(RUN);
         {
             let mut state = watch.descendants.lock().unwrap();
-            assert!(state.observe_verified(direct_child, VerifiedDiscovery::DirectChildOfSelf));
-            assert!(state.observe_verified(descendant, VerifiedDiscovery::ChildOfVerifiedParent));
+            assert!(state.observe_verified(
+                process(410, 200, 200, T1),
+                VerifiedDiscovery::DirectChildOfSelf
+            ));
+            assert!(state.observe_verified(
+                process(420, 410, 420, T1),
+                VerifiedDiscovery::ChildOfVerifiedParent
+            ));
         }
         watch.child_pid.store(410, Ordering::SeqCst);
-
-        // Reaping an unrelated descendant clears it from `descendants` without disarming `child_pid`.
-        let mut first_batch = [420 as libc::pid_t, 0].into_iter();
-        watch.reap_children_with(|| first_batch.next().unwrap_or(0));
-        assert_eq!(watch.child_pid.load(Ordering::SeqCst), 410);
-        {
-            let state = watch.descendants.lock().unwrap();
-            assert!(state.contains_pid(410));
-            assert!(!state.contains_pid(420));
-        }
-
-        // Reaping the direct child immediately zeroes `watch.child_pid` and drops its tracked entry.
-        let mut second_batch = [410 as libc::pid_t, 0].into_iter();
-        watch.reap_children_with(|| second_batch.next().unwrap_or(0));
-        assert_eq!(watch.child_pid.load(Ordering::SeqCst), 0);
-        {
-            let state = watch.descendants.lock().unwrap();
-            assert!(!state.contains_pid(410));
+        for (reaped, expected, tracked) in [(420, 410, vec![410]), (410, 0, vec![])] {
+            let mut batch = [reaped, 0].into_iter();
+            watch.reap_children_with(|| batch.next().unwrap_or(0));
+            assert_eq!(watch.child_pid.load(Ordering::SeqCst), expected);
+            assert_eq!(watch.descendants.lock().unwrap().tracked_pids(), tracked);
         }
     }
 
     #[test]
-    fn reaped_and_reused_direct_child_pid_is_never_targeted_before_child_pid_clears() {
-        let t0 = ProcStartTime { sec: 0, usec: 100 };
-        let t1 = ProcStartTime { sec: 0, usec: 120 };
-        let t2 = ProcStartTime { sec: 0, usec: 125 };
-        let boundary = KillBoundary {
-            self_pid: 200,
-            self_pgid: 200,
-            host_pid: Some(100),
-            host_pgid: Some(100),
-            run_start: t0,
-        };
-        let direct_child = ObservedProc {
-            pid: 410,
-            ppid: 200,
-            pgid: 200,
-            start: t1,
-            zombie: false,
-        };
-
-        // Simulate `child.wait_with_output()` reaping `410` and an unrelated process reusing PID 410
-        // BEFORE `watch.child_pid` is zeroed — both at a later tick (`t2`) and even within the
-        // same Linux 10ms clock tick (`t1`).
-        for reused_start in [t2, t1] {
-            let mut state = DescendantState::new(boundary);
-            assert!(state.observe_verified(direct_child, VerifiedDiscovery::DirectChildOfSelf));
-
-            let stranger = ObservedProc {
-                pid: 410,
-                ppid: 1,
-                pgid: 999,
-                start: reused_start,
-                zombie: false,
-            };
-            let table: BTreeMap<i32, ObservedProc> = [(410, stranger)].into_iter().collect();
-
-            let _ = walk_descendants_with(
-                &[200, 410],
-                &mut state,
-                |pid| table.get(&pid).copied(),
-                |ppid| {
-                    Some(
-                        table
-                            .values()
-                            .filter(|p| p.ppid == ppid)
-                            .map(|p| p.pid)
-                            .collect(),
-                    )
-                },
-                |pgid| {
-                    Some(
-                        table
-                            .values()
-                            .filter(|p| p.pgid == pgid)
-                            .map(|p| p.pid)
-                            .collect(),
-                    )
-                },
-            );
-            assert!(
-                !state.contains_pid(410),
-                "reused PID 410 (start={reused_start:?}) must be dropped"
-            );
-
-            let targets = state.plan_targets(
-                |pid| table.get(&pid).copied(),
-                |pgid| Some(table.values().copied().filter(|p| p.pgid == pgid).collect()),
-            );
-            assert!(
-                targets.is_empty(),
-                "reused direct-child PID must never produce kill targets, got {targets:?}"
-            );
+    fn even_same_tick_pid_reuse_cannot_target_a_reaped_child() {
+        for start in [T1, T2] {
+            let mut state = tracked(&[]);
+            assert!(state.observe_verified(
+                process(410, 200, 200, T1),
+                VerifiedDiscovery::DirectChildOfSelf
+            ));
+            let live = snapshot([process(410, 1, 999, start)]);
+            assert!(walk(&mut state, &[200, 410], &live).is_empty());
+            assert!(!state.contains_pid(410));
+            assert!(plan(&mut state, &live).is_empty());
         }
-
-        // `waitid(P_PID, non_child, ...)` returns ECHILD; `child_exited_unreaped` must treat a
-        // live non-child PID (such as a reused PID after `spawn_watched` reaped our child) as exited.
+        // waitid reports ECHILD for a live non-child.
         assert!(child_exited_unreaped(std::process::id()));
     }
 
@@ -5414,99 +4747,39 @@ except MemoryError:
         #[test]
         fn walk_and_plan_never_adopt_unrelated_reused_pid_or_pgid(
             orig_specs in prop::collection::vec((300i32..600, 300i32..600, any::<bool>()), 1..12),
-            reused_pgid_stranger_pid in 700i32..900,
+            stranger_base in 700i32..900,
         ) {
-            let t0 = ProcStartTime { sec: 1_700_000_000, usec: 100_000 };
-            let t1 = ProcStartTime { sec: 1_700_000_000, usec: 200_000 };
-            let t2 = ProcStartTime { sec: 1_700_000_001, usec: 300_000 };
-            let boundary = KillBoundary {
-                self_pid: 200,
-                self_pgid: 200,
-                host_pid: Some(100),
-                host_pgid: Some(100),
-                run_start: t0,
-            };
-            let mut state = DescendantState::new(boundary);
-            let mut table: BTreeMap<i32, ObservedProc> = BTreeMap::new();
-            let mut reused_strangers: BTreeSet<i32> = BTreeSet::new();
-            let mut live_pgids: BTreeSet<i32> = BTreeSet::new();
-            let mut tracked_orig_pgids: BTreeSet<i32> = BTreeSet::new();
-
-            for (pid, pgid, exits_and_reused) in orig_specs {
-                if table.contains_key(&pid) || state.contains_pid(pid) {
+            let mut state = tracked(&[]);
+            let mut live = Table::new();
+            let mut groups = BTreeSet::new();
+            let mut surviving = BTreeSet::new();
+            for (pid, group, reused) in orig_specs {
+                if live.contains_key(&pid) {
                     continue;
                 }
-                let orig = ObservedProc { pid, ppid: 200, pgid, start: t1, zombie: false };
-                let _ = state.observe(orig);
-                tracked_orig_pgids.insert(pgid);
-                if exits_and_reused {
-                    // Simulate PID exiting and an unrelated process (`ppid=1, start=T2`) reusing it.
-                    let stranger = ObservedProc { pid, ppid: 1, pgid, start: t2, zombie: false };
-                    table.insert(pid, stranger);
-                    reused_strangers.insert(pid);
+                let original = process(pid, 200, group, T1);
+                prop_assert!(state.observe(original));
+                groups.insert(group);
+                if reused {
+                    live.insert(pid, process(pid, 1, group, T2));
                 } else {
-                    table.insert(pid, orig);
-                    live_pgids.insert(pgid);
+                    live.insert(pid, original);
+                    surviving.insert(group);
                 }
             }
-
-            // For every tracked PGID whose original members ALL exited, spawn an unrelated
-            // stranger in that reused PGID.
-            let mut next_stranger_pid = reused_pgid_stranger_pid;
-            for pgid in tracked_orig_pgids {
-                if !live_pgids.contains(&pgid) {
-                    while table.contains_key(&next_stranger_pid) {
-                        next_stranger_pid += 1;
-                    }
-                    let stranger = ObservedProc {
-                        pid: next_stranger_pid,
-                        ppid: 1,
-                        pgid,
-                        start: t2,
-                        zombie: false,
-                    };
-                    table.insert(next_stranger_pid, stranger);
-                    reused_strangers.insert(next_stranger_pid);
-                    next_stranger_pid += 1;
-                }
+            for (pid, &group) in (stranger_base..).zip(groups.difference(&surviving)) {
+                live.insert(pid, process(pid, 1, group, T2));
             }
-
-            let _ = walk_descendants_with(
-                &[200],
-                &mut state,
-                |pid| table.get(&pid).copied(),
-                |ppid| Some(table.values().filter(|p| p.ppid == ppid).map(|p| p.pid).collect()),
-                |pgid| Some(table.values().filter(|p| p.pgid == pgid).map(|p| p.pid).collect()),
-            );
-
-            for &stranger_pid in &reused_strangers {
-                let stranger_pgid = table[&stranger_pid].pgid;
-                if !live_pgids.contains(&stranger_pgid) {
-                    prop_assert!(!state.contains_pid(stranger_pid));
-                }
+            walk(&mut state, &[200], &live);
+            for pid in state.tracked_pids() {
+                prop_assert!(surviving.contains(&live[&pid].pgid));
             }
-
-            let targets = state.plan_targets(
-                |pid| table.get(&pid).copied(),
-                |pgid| Some(table.values().copied().filter(|p| p.pgid == pgid).collect()),
-            );
-            for target in targets {
-                let arg = target.raw_kill_arg();
-                if arg > 1 {
-                    if let Some(info) = table.get(&arg) {
-                        if !live_pgids.contains(&info.pgid) {
-                            prop_assert!(!reused_strangers.contains(&arg));
-                        }
-                    }
-                } else {
-                    let pgid = -arg;
-                    prop_assert!(live_pgids.contains(&pgid));
-                }
+            for arg in plan(&mut state, &live) {
+                let group = if arg > 1 { live[&arg].pgid } else { -arg };
+                prop_assert!(surviving.contains(&group));
             }
         }
-    }
 
-    proptest! {
         #[test]
         fn descendant_plan_never_targets_boundary_stale_reused_or_minus_one(
             self_pid in 2i32..5000,
@@ -5520,7 +4793,10 @@ except MemoryError:
                 0..24
             ),
         ) {
-            let run_start = ProcStartTime { sec: run_sec, usec: run_usec };
+            let run_start = ProcStartTime {
+                sec: run_sec,
+                usec: run_usec,
+            };
             let boundary = KillBoundary {
                 self_pid,
                 self_pgid,
@@ -5529,31 +4805,40 @@ except MemoryError:
                 run_start,
             };
             let mut state = DescendantState::new(boundary);
-            let mut live: BTreeMap<i32, ObservedProc> = BTreeMap::new();
+            let mut live = Table::new();
             let mut reused_pids = BTreeSet::new();
             for (pid, pgid, sec, usec, zombie, reused) in candidates {
                 let start = ProcStartTime { sec, usec };
-                let observed = ObservedProc { pid, ppid: self_pid, pgid, start, zombie };
+                let observed = ObservedProc {
+                    pid,
+                    ppid: self_pid,
+                    pgid,
+                    start,
+                    zombie,
+                };
                 let _ = state.observe(observed);
                 let live_start = if reused {
                     if boundary.is_pid_allowed(pid) && start >= run_start {
                         reused_pids.insert(pid);
                     }
-                    ProcStartTime { sec: sec.saturating_add(1), usec }
+                    ProcStartTime {
+                        sec: sec.saturating_add(1),
+                        usec,
+                    }
                 } else {
                     reused_pids.remove(&pid);
                     start
                 };
-                live.insert(pid, ObservedProc { start: live_start, ..observed });
+                live.insert(
+                    pid,
+                    ObservedProc {
+                        start: live_start,
+                        ..observed
+                    },
+                );
             }
 
-            let targets = state.plan_targets(
-                |pid| live.get(&pid).copied(),
-                |pgid| Some(live.values().copied().filter(|p| p.pgid == pgid).collect()),
-            );
-
-            for target in targets {
-                let arg = target.raw_kill_arg();
+            for arg in plan(&mut state, &live) {
                 prop_assert_ne!(arg, -1);
                 prop_assert_ne!(arg, 0);
                 prop_assert_ne!(arg, 1);
@@ -5590,9 +4875,8 @@ except MemoryError:
     }
 
     #[test]
-    fn sandbox_run_receipt_json_fenced_byte_for_byte_unchanged_and_unfenced_tracks_all_three_means()
-    {
-        let fence = Name::new("host.fence.macos_seatbelt_run");
+    fn receipts_keep_proved_bytes_and_label_each_unproved_tracking_mode() {
+        let fence = crate::child::SEATBELT_RUN_FENCE;
         let proved = FenceRecord::proved(fence.clone());
         let proved_shell = ShellReceipt {
             fence: fence.clone(),
@@ -5605,330 +4889,296 @@ except MemoryError:
             carried: String::new(),
             fence_record: proved.clone(),
         };
-        let fenced_shell_bytes = shell_receipt_json(&proved_shell, "echo done").to_string();
-        let expected_shell_bytes = json!({
-            "fence": "host.fence.macos_seatbelt_run",
-            "fence_proved": true,
-            "admitted": "",
-            "carried": "",
-            "command": "echo done",
-            "exit": 0,
-            "last": "done",
-            "out": ["done"],
-            "err": [],
-        })
-        .to_string();
-        assert_eq!(fenced_shell_bytes, expected_shell_bytes);
 
-        let prog_inner = json!({"exit": 0, "last": "done"});
-        let fenced_prog_bytes =
-            program_receipt_json(&fence, &proved, "tool", &prog_inner).to_string();
-        let expected_prog_bytes = json!({
-            "fence": "host.fence.macos_seatbelt_run",
-            "fence_proved": true,
-            "command": "tool",
-            "exit": 0,
-            "last": "done",
-        })
-        .to_string();
-        assert_eq!(fenced_prog_bytes, expected_prog_bytes);
-
+        let prog_inner = json!({"exit":0,"last":"done"});
+        let receipts = |shell: &ShellReceipt| {
+            [
+                shell_receipt_json(shell, "echo done"),
+                program_receipt_json(&fence, &shell.fence_record, "tool", &prog_inner),
+            ]
+        };
+        let [shell, program] = receipts(&proved_shell);
+        let expected = json!({"fence":"host.fence.macos_seatbelt_run","fence_proved":true,
+            "command":"tool","exit":0,"last":"done"});
+        assert_eq!(program.to_string(), expected.to_string());
+        let expected = json!({"fence":"host.fence.macos_seatbelt_run","fence_proved":true,
+            "command":"echo done","exit":0,"last":"done","out":["done"],"err":[],"admitted":"","carried":""});
+        assert_eq!(shell.to_string(), expected.to_string());
+        use UnfencedTracking::*;
         for (tracking, label) in [
-            (UnfencedTracking::Public, "public"),
-            (
-                UnfencedTracking::PublicAndResponsible,
-                "public_and_responsible",
-            ),
-            (
-                UnfencedTracking::PublicFallbackUnavailable,
-                "public_fallback_unavailable",
-            ),
+            (Public, "public"),
+            (PublicAndResponsible, "public_and_responsible"),
+            (PublicFallbackUnavailable, "public_fallback_unavailable"),
         ] {
-            let rec =
-                FenceRecord::unproven_with_tracking(fence.clone(), "seatbelt unproved", tracking);
             let shell = ShellReceipt {
-                fence_record: rec.clone(),
+                fence_record: FenceRecord::unproven_with_tracking(
+                    fence.clone(),
+                    "seatbelt unproved",
+                    tracking,
+                ),
                 ..proved_shell.clone()
             };
-            let s = shell_receipt_json(&shell, "echo done");
-            assert_eq!(s["fence_proved"], false);
-            assert_eq!(
-                s["fence_badge"],
-                crate::child::FENCE_UNPROVEN_BADGE.as_str()
-            );
-            assert_eq!(s["tracking"], label);
-
-            let p = program_receipt_json(&fence, &rec, "tool", &prog_inner);
-            assert_eq!(p["fence_proved"], false);
-            assert_eq!(
-                p["fence_badge"],
-                crate::child::FENCE_UNPROVEN_BADGE.as_str()
-            );
-            assert_eq!(p["tracking"], label);
+            for receipt in receipts(&shell) {
+                assert_eq!(receipt["fence_proved"], false);
+                assert_eq!(
+                    receipt["fence_badge"],
+                    crate::child::FENCE_UNPROVEN_BADGE.as_str()
+                );
+                assert_eq!(receipt["tracking"], label);
+            }
         }
     }
 
     #[test]
-    fn scan_responsible_enforces_disclaim_active_uid_start_time_and_boundary() {
-        let run_start = ProcStartTime { sec: 1000, usec: 0 };
-        let boundary = KillBoundary {
-            self_pid: 500,
-            self_pgid: 500,
-            host_pid: Some(400),
-            host_pgid: Some(400),
-            run_start,
-        };
-        let proc_at = |pid: i32, pgid: i32, sec: u64, zombie: bool| ObservedProc {
-            pid,
-            ppid: 1,
-            pgid,
-            start: ProcStartTime { sec, usec: 0 },
-            zombie,
-        };
-
-        // 1. Disclaim inactive (`None`): must never query or observe any PID.
-        let mut inactive = DescendantState::new(boundary);
-        let found = scan_responsible_with(
+    fn responsible_scan_checks_disclaim_uid_birth_and_identity_before_adopting() {
+        let mut state = tracked(&[]);
+        let inactive = scan_responsible_with(
             None,
-            &mut inactive,
+            &mut state,
             501,
-            || panic!("list_all_pids must not run when disclaim is inactive"),
-            |_| panic!("query_proc must not run when disclaim is inactive"),
-            |_| panic!("get_responsible_pid must not run when disclaim is inactive"),
+            || panic!("listed PIDs"),
+            |_| panic!("read process"),
+            |_| panic!("read responsible PID"),
         );
-        assert!(found.is_empty());
+        assert!(inactive.is_empty());
 
-        // 2. Disclaim active (`Some(600)`): rejects self, host, root, wrong UID, pre-run start,
-        // zombie, wrong responsible PID, and TOCTOU-reused PID; accepts genuine daemon through
-        // SafeKillTarget and drops it if reused before plan_targets.
-        let daemon = proc_at(701, 701, 1005, false);
-        let wrong_uid = proc_at(702, 702, 1005, false);
-        let pre_run = proc_at(703, 703, 999, false);
-        let zombie = proc_at(704, 704, 1005, true);
-        let other_resp = proc_at(705, 705, 1005, false);
-        let toctou_before = proc_at(706, 706, 1005, false);
-        let toctou_after = proc_at(706, 706, 1009, false);
-        let toctou_calls = std::cell::Cell::new(0u32);
-
-        let mut active = DescendantState::new(boundary);
+        let queried = std::cell::Cell::new(false);
         let found = scan_responsible_with(
             Some(600),
-            &mut active,
+            &mut state,
             501,
-            || Some(vec![1, 400, 500, 600, 701, 702, 703, 704, 705, 706]),
-            |pid| match pid {
-                701 => Some((daemon, 501)),
-                702 => Some((wrong_uid, 502)),
-                703 => Some((pre_run, 501)),
-                704 => Some((zombie, 501)),
-                705 => Some((other_resp, 501)),
-                706 => {
-                    let n = toctou_calls.get();
-                    toctou_calls.set(n + 1);
-                    Some((if n == 0 { toctou_before } else { toctou_after }, 501))
-                }
-                _ => None,
+            || Some(vec![1, 100, 200, 600, 701, 702, 703, 704, 705, 706]),
+            |pid| {
+                let start = match pid {
+                    703 => OLD,
+                    706 if queried.replace(true) => T2,
+                    _ => T1,
+                };
+                let mut p = process(pid, 1, pid, start);
+                p.zombie = pid == 704;
+                Some((p, if pid == 702 { 502 } else { 501 }))
             },
-            |pid| match pid {
-                701 | 702 | 703 | 704 | 706 => Some(600),
-                705 => Some(705),
-                _ => None,
-            },
+            |pid| Some(if pid == 705 { 705 } else { 600 }),
         );
-        assert_eq!(found, vec![701]);
+        assert_eq!(found, [701]);
+        assert_eq!(
+            plan(&mut state, &snapshot([process(701, 1, 701, T1)])),
+            [-701, 701]
+        );
+        assert!(plan(&mut state, &snapshot([process(701, 1, 701, T2)])).is_empty());
+    }
 
-        let targets = active.plan_targets(
-            |pid| (pid == 701).then_some(daemon),
-            |pgid| (pgid == 701).then_some(vec![daemon]),
-        );
-        let raw: Vec<libc::pid_t> = targets
-            .into_iter()
-            .map(SafeKillTarget::raw_kill_arg)
-            .collect();
-        assert_eq!(raw, vec![-701, 701]);
+    use core_gate::types::LocalRunner;
+    use core_pack_api::decls::setting::Value as Setting;
+    use core_pack_api::runner::{
+        self, FENCE_IN_PROGRAM, FenceLoadContext, GuestOrigin, GuestStep, ImportAnswer,
+        InProgramFence, InProgramGuest, OwnedFenceLoadContext, RunnerInstance, RunnerManifest,
+        RunnerStart, RunnerStep, with_fence_load_context, with_guest_origin, with_manifest,
+    };
+    use pack_sandbox_runner::fence_choice::FencesHere;
+    use pack_sandbox_runner::forms::{GuestProgram, Op};
+    use pack_sandbox_runner::{HostFenceProbe, InProgram, keys, values, words};
 
-        // If PID 701 is reused by an unrelated process with a different start time before
-        // plan_targets, ZERO kill targets are emitted.
-        let reused_701 = proc_at(701, 701, 1020, false);
-        let after_reuse = active.plan_targets(
-            |pid| (pid == 701).then_some(reused_701),
-            |pgid| (pgid == 701).then_some(vec![reused_701]),
-        );
-        assert!(
-            after_reuse.is_empty(),
-            "reused PID must yield 0 kill targets"
-        );
+    fn fuel(amount: u64) -> crate::runner::RunnerBudget {
+        crate::runner::RunnerBudget {
+            fuel: amount,
+            step: Duration::from_secs(5),
+            setting: Name::new("test.fuel"),
+        }
     }
 
     #[test]
-    fn shell_args_parses_disclaim_responsibility_flag_off_by_default() {
-        let off =
-            shell_args_with_disclaim(&["/tmp/run", "echo hi"], None, false).expect("parse default");
-        assert!(!off.disclaim_responsibility);
-        let on_after = shell_args_with_disclaim(
-            &["--disclaim-responsibility", "/tmp/run", "echo hi"],
-            None,
-            false,
-        )
-        .expect("parse flag after --sh");
-        assert!(on_after.disclaim_responsibility);
-        let on_before = shell_args_with_disclaim(&["/tmp/run", "echo hi"], None, true)
-            .expect("parse flag before --sh");
-        assert!(on_before.disclaim_responsibility);
+    fn host_fences_require_character_devices_and_effective_exec_permission() {
+        use std::os::unix::fs::MetadataExt;
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let dirs = [dir.to_owned()];
+        let probe = |path: &Path| probe_host_fences_with(path, &dirs, &InProgram::default());
+        let missing = dir.join("missing");
+        let device = Path::new("/dev/null");
+        assert_eq!(probe(&missing).fences_here(), FencesHere::default());
+        assert!(!probe(dir).fences_here().kvm_device);
+        assert!(probe(device).fences_here().kvm_device);
+        assert!(
+            !probe_host_fences_with(&missing, &dirs, &InProgram::with_memory_bytes(4))
+                .in_program_proved()
+        );
+
+        let fake = dir.join("kvm");
+        fs::write(&fake, b"").unwrap();
+        fs::set_permissions(&fake, fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(!probe(&fake).fences_here().kvm_device);
+        fs::create_dir(dir.join("runc")).unwrap();
+        let bins = [dir.join("firecracker"), dir.join("podman")];
+        for file in &bins {
+            fs::write(file, b"#!/bin/sh\n").unwrap();
+        }
+        let root = fs::metadata(&bins[0]).unwrap().uid() == 0;
+        for mode in [0o644, 0o001, 0o755] {
+            if mode == 0o001 && root {
+                continue;
+            }
+            for file in &bins {
+                fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+            }
+            let executable = mode == 0o755;
+            for (path, kvm_device) in [(fake.as_path(), false), (device, true)] {
+                let host = probe(path);
+                assert_eq!(
+                    host.fences_here(),
+                    FencesHere {
+                        kvm_device,
+                        microvm_installed: executable,
+                        container: executable
+                    }
+                );
+                assert!(host.in_program_proved());
+            }
+        }
+        let cached = probe_host_fences();
+        assert!(cached.in_program_proved());
+        assert_eq!(sandbox_body_with_host_probe().probe(), cached);
+    }
+
+    #[test]
+    fn a_proved_interpreter_accepts_own_work_but_cannot_supply_a_foreign_fence() {
+        let healthy = Arc::new(InProgram::default());
+        let bare = probe_host_fences_with(Path::new("/dev/null/missing"), &[], &healthy);
+        assert_eq!(bare.fences_here(), FencesHere::default());
+        let mut explicit = SandboxLocalRunner::new(healthy.clone(), fuel(10_000), bare).unwrap();
+        explicit.read_bounds(&|key| {
+            let setting = if *key == keys::FOREIGN_FENCE {
+                values::MICROVM_ELSE_CONTAINER
+            } else if *key == keys::UNPROVEN_FENCE {
+                values::REFUSE
+            } else if *key == keys::NETWORK {
+                values::RELAY
+            } else {
+                return None;
+            };
+            Some(Setting::Name(Name::new(setting)))
+        });
+        let mut probed = SandboxLocalRunner::with_host_probe(healthy, fuel(10_000)).unwrap();
+        probed.read_bounds(&|key| {
+            (*key == keys::UNPROVEN_FENCE).then(|| Setting::Name(Name::new(values::REFUSE)))
+        });
+        let code = GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode();
+        let hash = ContentHash::of(&code);
+        let start = RunnerStart::new(hash, b"hello".to_vec(), FENCE_IN_PROGRAM, vec![]);
+        let run = |runner: &mut SandboxLocalRunner, origin, id| {
+            with_manifest(|| {
+                with_guest_origin(origin, || {
+                    runner.start([1; 32], RunnerInstance::new([id; 32]), &start, &code)
+                })
+            })
+        };
+        for runner in [&mut explicit, &mut probed] {
+            assert_eq!(runner.host_in_program_proved(), Some(true));
+            let (step, record) = run(runner, GuestOrigin::Own, 2);
+            assert_eq!(
+                step,
+                RunnerStep::Done {
+                    output: b"hello".to_vec()
+                }
+            );
+            let manifest = record.unwrap();
+            assert!(manifest.proved && manifest.labels.is_empty());
+            assert_eq!(manifest.guest, hash);
+        }
+        let (step, manifest) = run(&mut explicit, GuestOrigin::Foreign, 3);
+        assert_eq!(
+            step,
+            RunnerStep::Trapped {
+                word: words::FENCE_NOT_ADMITTED_HERE
+            }
+        );
+        assert!(manifest.is_none());
+    }
+
+    struct Echo(Vec<u8>);
+    impl InProgramGuest for Echo {
+        fn step(&mut self, _: Option<ImportAnswer>, _: &mut u64) -> GuestStep {
+            GuestStep::Done {
+                output: std::mem::take(&mut self.0),
+            }
+        }
     }
 
     #[test]
     fn a_start_cannot_override_a_failed_host_probe() {
-        use core_gate::types::LocalRunner;
-        use core_pack_api::decls::setting::Value;
-        use core_pack_api::runner::{
-            FENCE_IN_PROGRAM, GuestOrigin, OwnedFenceLoadContext, RunnerInstance, RunnerStart,
-            RunnerStep, with_fence_load_context, with_manifest,
-        };
-        use pack_sandbox_runner::forms::{GuestProgram, Op};
-        use pack_sandbox_runner::{HostFenceProbe, InProgram, values, words};
-
-        let budget = crate::runner::RunnerBudget {
-            fuel: 10_000,
-            step: Duration::from_secs(5),
-            setting: Name::new("test.fuel"),
-        };
-        let mut runner = SandboxLocalRunner::new(
+        struct Custom(Mutex<Option<bool>>);
+        impl InProgramFence for Custom {
+            fn load(
+                &self,
+                _: &[u8],
+                _: &[u8],
+                _: &mut u64,
+            ) -> Result<Box<dyn InProgramGuest>, Name> {
+                Err(words::FENCE_NOT_ADMITTED_HERE)
+            }
+            fn load_with_context(
+                &self,
+                ctx: &FenceLoadContext<'_>,
+                _: &[u8],
+                _: &[u8],
+                _: &mut u64,
+            ) -> Result<Box<dyn InProgramGuest>, Name> {
+                *self.0.lock().unwrap() = Some(ctx.in_program_proved);
+                Ok(Box::new(Echo(b"custom".to_vec())))
+            }
+        }
+        assert!(probe_host_fences().in_program_proved());
+        let mut failed = SandboxLocalRunner::new(
             Arc::new(InProgram::default()),
-            budget,
+            fuel(10_000),
             HostFenceProbe::default(),
         )
-        .expect("register interpreter without a host proof");
-        let code = GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode();
-        let start = RunnerStart::new(ContentHash::of(&code), vec![], FENCE_IN_PROGRAM, vec![]);
-        let ctx = OwnedFenceLoadContext {
-            origin: GuestOrigin::Own,
-            start: start.clone(),
-            foreign_fence: None,
-            unproven_fence: Some(Value::Name(Name::new(values::REFUSE))),
-            unproven_fence_payment_keys: None,
-            network: None,
-            in_program_proved: true,
-        };
-        let (step, record) = with_manifest(|| {
-            with_fence_load_context(ctx, || {
-                runner.start([1; 32], RunnerInstance::new([2; 32]), &start, &code)
+        .unwrap();
+        let tiny = Arc::new(InProgram::with_memory_bytes(4));
+        let tiny = SandboxLocalRunner::with_host_probe(tiny, fuel(10_000)).unwrap();
+        assert_eq!(tiny.host_in_program_proved(), Some(false));
+        let custom = Arc::new(Custom(Mutex::new(None)));
+        let mut supplied =
+            SandboxLocalRunner::with_host_probe(custom.clone(), fuel(10_000)).unwrap();
+        let spoof = |runner: &mut SandboxLocalRunner, code: &[u8], unproven_fence| {
+            assert_eq!(runner.host_in_program_proved(), Some(false));
+            let start = RunnerStart::new(ContentHash::of(code), vec![], FENCE_IN_PROGRAM, vec![]);
+            let ctx = OwnedFenceLoadContext {
+                origin: GuestOrigin::Own,
+                start: start.clone(),
+                foreign_fence: None,
+                unproven_fence,
+                unproven_fence_payment_keys: None,
+                network: None,
+                in_program_proved: true,
+            };
+            with_manifest(|| {
+                with_fence_load_context(ctx, || {
+                    runner.start([1; 32], RunnerInstance::new([2; 32]), &start, code)
+                })
             })
-        });
+        };
+        let code = GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode();
+        let (step, manifest) = spoof(
+            &mut failed,
+            &code,
+            Some(Setting::Name(Name::new(values::REFUSE))),
+        );
         assert_eq!(
             step,
             RunnerStep::Trapped {
                 word: words::UNPROVEN_FENCE_REFUSED
             }
         );
-        assert!(record.is_none());
-    }
-
-    #[test]
-    fn host_fence_probe_reflects_device_binaries_readiness_and_wires_local_runner() {
-        use core_gate::types::LocalRunner;
-        use core_pack_api::decls::setting::Value;
-        use core_pack_api::runner::{
-            FENCE_IN_PROGRAM, GuestOrigin, RunnerInstance, RunnerStart, RunnerStep,
-            with_guest_origin, with_manifest,
-        };
-        use pack_sandbox_runner::forms::{GuestProgram, Op};
-        use pack_sandbox_runner::{InProgram, keys, values, words};
-
-        let dir = std::env::temp_dir().join(format!(
-            "oneiron-host-fence-probe-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create probe temp dir");
-        let missing_kvm = dir.join("no-kvm");
-
-        // No strong fences, healthy interpreter: proved in-program only.
-        let bare = probe_host_fences_with(&missing_kvm, &[dir.clone()], &InProgram::default());
-        assert!(!bare.fences_here().kvm_device);
-        assert!(!bare.fences_here().microvm_installed);
-        assert!(!bare.fences_here().container);
-        assert!(bare.in_program_proved());
-
-        // Broken interpreter fails readiness probe closed.
-        let unproved =
-            probe_host_fences_with(&missing_kvm, &[dir.clone()], &InProgram::with_memory_bytes(4));
-        assert!(!unproved.in_program_proved());
-
-        // Regular file at KVM path is rejected; openable char device + executable binaries pass.
-        let fake_kvm = dir.join("kvm");
-        fs::write(&fake_kvm, b"").expect("write fake kvm");
-        for bin in ["firecracker", "podman"] {
-            let p = dir.join(bin);
-            fs::write(&p, b"#!/bin/sh\n").expect("write fake bin");
-            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).expect("chmod +x");
-        }
-        let rejected = probe_host_fences_with(&fake_kvm, &[dir.clone()], &InProgram::default());
-        assert!(!rejected.fences_here().kvm_device);
-        let full =
-            probe_host_fences_with(Path::new("/dev/null"), &[dir.clone()], &InProgram::default());
-        assert!(full.fences_here().kvm_device);
-        assert!(full.fences_here().microvm_installed);
-        assert!(full.fences_here().container);
-        assert!(full.in_program_proved());
-
-        // Cached host probe proves InProgram and feeds SandboxBody.
-        let cached = probe_host_fences();
-        assert!(cached.in_program_proved());
-        assert_eq!(sandbox_body_with_host_probe().probe(), cached);
-
-        // SandboxLocalRunner propagates sandbox settings + readiness into load_with_context.
-        let budget = crate::runner::RunnerBudget {
-            fuel: 10_000,
-            step: Duration::from_secs(5),
-            setting: Name::new("test.fuel"),
-        };
-        let mut runner = SandboxLocalRunner::new(Arc::new(InProgram::default()), budget, bare)
-            .expect("construct SandboxLocalRunner");
-        runner.read_bounds(&|key| {
-            if *key == keys::FOREIGN_FENCE {
-                Some(Value::Name(Name::new(values::MICROVM_ELSE_CONTAINER)))
-            } else if *key == keys::UNPROVEN_FENCE {
-                Some(Value::Name(Name::new(values::REFUSE)))
-            } else if *key == keys::NETWORK {
-                Some(Value::Name(Name::new(values::RELAY)))
-            } else {
-                None
-            }
-        });
-        let code = GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode();
-        let start = RunnerStart::new(
-            ContentHash::of(&code),
-            b"hello".to_vec(),
-            FENCE_IN_PROGRAM,
-            vec![],
-        );
-        let (own_step, own_manifest) = with_manifest(|| {
-            with_guest_origin(GuestOrigin::Own, || {
-                runner.start([1; 32], RunnerInstance::new([2; 32]), &start, &code)
-            })
-        });
-        assert_eq!(own_step, RunnerStep::Done { output: b"hello".to_vec() });
-        let own_manifest = own_manifest.expect("admitted own start records manifest");
-        assert!(own_manifest.proved);
-        assert!(own_manifest.labels.is_empty());
-        assert_eq!(own_manifest.guest, ContentHash::of(&code));
-
-        // Foreign guest under default microvm_else_container floor fails closed with no manifest.
-        let (foreign_step, foreign_manifest) = with_manifest(|| {
-            with_guest_origin(GuestOrigin::Foreign, || {
-                runner.start([1; 32], RunnerInstance::new([3; 32]), &start, &code)
-            })
-        });
+        assert!(manifest.is_none());
+        let (step, _) = spoof(&mut supplied, b"c", None);
         assert_eq!(
-            foreign_step,
-            RunnerStep::Trapped {
-                word: words::FENCE_NOT_ADMITTED_HERE
+            step,
+            RunnerStep::Done {
+                output: b"custom".to_vec()
             }
         );
-        assert!(foreign_manifest.is_none());
-
-        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(*custom.0.lock().unwrap(), Some(false));
     }
 
     #[test]
@@ -5936,19 +5186,13 @@ except MemoryError:
         use core_pack_api::decls::checkin::classes;
         use core_pack_api::rows::scope::Place;
         use core_pack_api::rows::store::View;
-        use core_pack_api::runner::{
-            self, FENCE_IN_PROGRAM, GuestOrigin, GuestStep, ImportAnswer, InProgramFence,
-            InProgramGuest, RunnerManifest, RunnerStart, RunnerStep,
-        };
         use core_pack_api::{
-            ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
-            EffectDecl, HookOutcome, HookPoint, Pin, PortCall, Undo, VerbDecl, Version,
+            ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
+            HookOutcome, HookPoint, Pin, PortCall, Undo, VerbDecl, Version,
         };
-        use pack_sandbox_runner::fence_choice::FencesHere;
         use pack_sandbox_runner::interpreter_pin::probe_in_program_readiness;
-        use pack_sandbox_runner::{HostFenceProbe, InProgram, labels};
+        use pack_sandbox_runner::labels;
         use proofs_host::{Build, Vault};
-        use serde::{Deserialize, Serialize};
 
         const PACK: Name = Name::new("legacy_caller");
         const RUN: Name = Name::new("legacy_caller.run");
@@ -5957,17 +5201,7 @@ except MemoryError:
         const UNREADABLE: Name = Name::new("legacy_caller.unreadable");
 
         struct LegacyEchoFence;
-        struct LegacyEchoGuest(Vec<u8>);
-
-        impl InProgramGuest for LegacyEchoGuest {
-            fn step(&mut self, _answer: Option<ImportAnswer>, _fuel: &mut u64) -> GuestStep {
-                GuestStep::Done {
-                    output: std::mem::take(&mut self.0),
-                }
-            }
-        }
-
-        // Legacy fence: implements only `load` and never calls `runner::record_manifest`.
+        // A legacy fence leaves manifest recording to the host.
         impl InProgramFence for LegacyEchoFence {
             fn load(
                 &self,
@@ -5975,21 +5209,8 @@ except MemoryError:
                 input: &[u8],
                 _fuel: &mut u64,
             ) -> Result<Box<dyn InProgramGuest>, Name> {
-                Ok(Box::new(LegacyEchoGuest(input.to_vec())))
+                Ok(Box::new(Echo(input.to_vec())))
             }
-        }
-
-        #[derive(Serialize, Deserialize)]
-        struct Req {
-            program: Vec<u8>,
-            input: Vec<u8>,
-            spoof_proved: Option<bool>,
-        }
-
-        #[derive(Serialize, Deserialize)]
-        struct Resp {
-            step: RunnerStep,
-            manifest: Option<RunnerManifest>,
         }
 
         fn caller_decl() -> Declaration {
@@ -6016,43 +5237,41 @@ except MemoryError:
             d
         }
 
-        struct CallerBody(Declaration);
+        struct CallerBody {
+            declaration: Declaration,
+            spoof: Option<bool>,
+            input: Vec<u8>,
+        }
 
         impl CompiledBody for CallerBody {
             fn pin(&self) -> Pin {
-                self.0.pin()
+                self.declaration.pin()
             }
 
             fn call(
                 &self,
-                name: &Name,
+                _name: &Name,
                 _cx: &ActContext,
                 _view: &dyn View,
-                input: &[u8],
+                _input: &[u8],
                 core: &dyn CoreCalls,
             ) -> Result<Answer, Refusal> {
-                let unreadable =
-                    || Refusal::new(UNREADABLE, format!("request of {name} unreadable"));
-                let args = postcard::from_bytes::<ActInput>(input)
-                    .map_err(|_| unreadable())?
-                    .args;
-                let req: Req = postcard::from_bytes(&args).map_err(|_| unreadable())?;
-                let guest = ContentHash(core.stage_blob(&req.program)?.0);
-                let start = RunnerStart::new(guest, req.input, FENCE_IN_PROGRAM, vec![]);
+                let guest = ContentHash(core.stage_blob(b"legacy-guest")?.0);
+                let start = RunnerStart::new(guest, self.input.clone(), FENCE_IN_PROGRAM, vec![]);
                 let bytes = start.encode();
                 let start_call = || {
                     core.call_port(&PortCall::new(runner::PORT, runner::START), &bytes, None)
                         .answered()
                 };
                 let (answered, manifest) = runner::with_manifest(|| {
-                    runner::with_guest_origin(GuestOrigin::Own, || match req.spoof_proved {
+                    runner::with_guest_origin(GuestOrigin::Own, || match self.spoof {
                         Some(flag) => runner::with_in_program_proved(flag, start_call),
                         None => start_call(),
                     })
                 });
-                let step = RunnerStep::read(&answered?).ok_or_else(unreadable)?;
-                let output =
-                    postcard::to_allocvec(&Resp { step, manifest }).expect("plain response");
+
+                let step = RunnerStep::read(&answered?).expect("runner answer");
+                let output = postcard::to_allocvec(&(step, manifest)).unwrap();
                 Ok(Answer {
                     output,
                     ..Answer::default()
@@ -6070,22 +5289,38 @@ except MemoryError:
             }
         }
 
-        let run_case = |probe: HostFenceProbe, spoof_proved: Option<bool>, input: &[u8]| -> Resp {
+        let healthy = probe_in_program_readiness(&InProgram::default()).unwrap();
+        for (probe, spoof, input, proved) in [
+            (
+                HostFenceProbe::default(),
+                Some(true),
+                b"spoof".as_slice(),
+                false,
+            ),
+            (
+                HostFenceProbe::new(FencesHere::default(), Some(healthy)),
+                None,
+                b"proved",
+                true,
+            ),
+        ] {
             let decl = caller_decl();
             let build = Build::default()
                 .with_pack(
                     pack_sandbox_runner::declaration(),
                     pack_sandbox_runner::body_with_probe(probe),
                 )
-                .with_pack(decl.clone(), CallerBody(decl.clone()))
+                .with_pack(
+                    decl.clone(),
+                    CallerBody {
+                        declaration: decl.clone(),
+                        spoof,
+                        input: input.to_vec(),
+                    },
+                )
                 .opening_with(move |opening| {
-                    let budget = crate::runner::RunnerBudget {
-                        fuel: 100_000,
-                        step: Duration::from_secs(5),
-                        setting: Name::new("test.fuel"),
-                    };
                     opening.ports.runner = Some(Box::new(
-                        SandboxLocalRunner::new(Arc::new(LegacyEchoFence), budget, probe)
+                        SandboxLocalRunner::new(Arc::new(LegacyEchoFence), fuel(100_000), probe)
                             .expect("construct SandboxLocalRunner"),
                     ));
                 });
@@ -6096,254 +5331,24 @@ except MemoryError:
                 Purpose::new("host.sandbox_run.legacy_runner_call"),
                 &[b"home"],
             ));
-            vault.owner(
-                RUN,
-                &Req {
-                    program: b"legacy-guest".to_vec(),
-                    input: input.to_vec(),
-                    spoof_proved,
-                },
-                place,
-            )
-        };
 
-        // (a) Unproved host probe: caller TLS `with_in_program_proved(true)` cannot spoof `proved`.
-        let unproved_resp = run_case(HostFenceProbe::default(), Some(true), b"spoof");
-        assert_eq!(
-            unproved_resp.step,
-            RunnerStep::Done {
-                output: b"spoof".to_vec()
-            }
-        );
-        let unproved_manifest = unproved_resp
-            .manifest
-            .expect("legacy start records fallback manifest");
-        assert_eq!(unproved_manifest.fence, FENCE_IN_PROGRAM);
-        assert!(!unproved_manifest.proved);
-        assert_eq!(unproved_manifest.labels, vec![labels::FENCE_UNPROVEN]);
-        assert_eq!(unproved_manifest.guest, ContentHash::of(b"legacy-guest"));
-
-        // (b) Passing host probe: caller sets no TLS, yet fallback manifest records `proved: true`.
-        let proof = probe_in_program_readiness(&InProgram::default())
-            .expect("healthy InProgram passes readiness probe");
-        let proved_resp = run_case(
-            HostFenceProbe::new(FencesHere::default(), Some(proof)),
-            None,
-            b"proved",
-        );
-        assert_eq!(
-            proved_resp.step,
-            RunnerStep::Done {
-                output: b"proved".to_vec()
-            }
-        );
-        let proved_manifest = proved_resp
-            .manifest
-            .expect("legacy start records fallback manifest");
-        assert_eq!(proved_manifest.fence, FENCE_IN_PROGRAM);
-        assert!(proved_manifest.proved);
-        assert!(proved_manifest.labels.is_empty());
-        assert_eq!(proved_manifest.guest, ContentHash::of(b"legacy-guest"));
-    }
-
-    #[test]
-    fn with_host_probe_probes_supplied_interpreter_and_rejects_unprobed_custom_fence() {
-        use core_gate::types::LocalRunner;
-        use core_pack_api::decls::setting::Value;
-        use core_pack_api::runner::{
-            FENCE_IN_PROGRAM, FenceLoadContext, GuestOrigin, GuestStep, ImportAnswer,
-            InProgramFence, InProgramGuest, OwnedFenceLoadContext, RunnerInstance, RunnerStart,
-            RunnerStep, with_fence_load_context, with_guest_origin, with_manifest,
-        };
-        use pack_sandbox_runner::forms::{GuestProgram, Op};
-        use pack_sandbox_runner::{InProgram, keys, values, words};
-
-        // Ensure cached default host probe is proved=true, so inheriting it would be a bug.
-        assert!(probe_host_fences().in_program_proved());
-
-        struct CustomDoneGuest;
-        impl InProgramGuest for CustomDoneGuest {
-            fn step(&mut self, _answer: Option<ImportAnswer>, _fuel: &mut u64) -> GuestStep {
-                GuestStep::Done {
-                    output: b"custom".to_vec(),
+            let (step, record): (RunnerStep, Option<RunnerManifest>) = vault.owner(RUN, &(), place);
+            assert_eq!(
+                step,
+                RunnerStep::Done {
+                    output: input.to_vec()
                 }
-            }
-        }
-
-        // Custom fence that refuses bare `load` like InProgram, but cannot pass the canary probe.
-        struct UnprobedCustomFence {
-            seen_proved: Arc<Mutex<Option<bool>>>,
-        }
-
-        impl InProgramFence for UnprobedCustomFence {
-            fn load(
-                &self,
-                _code: &[u8],
-                _input: &[u8],
-                _fuel: &mut u64,
-            ) -> Result<Box<dyn InProgramGuest>, Name> {
-                Err(words::FENCE_NOT_ADMITTED_HERE)
-            }
-
-            fn load_with_context(
-                &self,
-                ctx: &FenceLoadContext<'_>,
-                _code: &[u8],
-                _input: &[u8],
-                _fuel: &mut u64,
-            ) -> Result<Box<dyn InProgramGuest>, Name> {
-                *self.seen_proved.lock().unwrap() = Some(ctx.in_program_proved);
-                Ok(Box::new(CustomDoneGuest))
-            }
-        }
-
-        let budget = crate::runner::RunnerBudget {
-            fuel: 10_000,
-            step: Duration::from_secs(5),
-            setting: Name::new("test.fuel"),
-        };
-
-        let seen_proved = Arc::new(Mutex::new(None));
-        let mut custom_runner = SandboxLocalRunner::with_host_probe(
-            Arc::new(UnprobedCustomFence {
-                seen_proved: seen_proved.clone(),
-            }),
-            budget.clone(),
-        )
-        .expect("construct SandboxLocalRunner for custom fence");
-        assert!(!custom_runner.probe.in_program_proved());
-        assert_eq!(custom_runner.host_in_program_proved(), Some(false));
-
-        // Even if a caller injects `in_program_proved: true`, custom runner enforces `false`.
-        let start = RunnerStart::new(
-            ContentHash::of(b"c"),
-            b"i".to_vec(),
-            FENCE_IN_PROGRAM,
-            vec![],
-        );
-        let spoof_ctx = OwnedFenceLoadContext {
-            origin: GuestOrigin::Own,
-            start: start.clone(),
-            foreign_fence: None,
-            unproven_fence: None,
-            unproven_fence_payment_keys: None,
-            network: None,
-            in_program_proved: true,
-        };
-        let step = with_fence_load_context(spoof_ctx, || {
-            custom_runner.start([1; 32], RunnerInstance::new([2; 32]), &start, b"c")
-        });
-        assert_eq!(
-            step,
-            RunnerStep::Done {
-                output: b"custom".to_vec()
-            }
-        );
-        assert_eq!(*seen_proved.lock().unwrap(), Some(false));
-
-        // A broken InProgram (memory_bytes=4) also fails the direct probe.
-        let tiny_runner = SandboxLocalRunner::with_host_probe(
-            Arc::new(InProgram::with_memory_bytes(4)),
-            budget.clone(),
-        )
-        .expect("construct SandboxLocalRunner for tiny InProgram");
-        assert!(!tiny_runner.probe.in_program_proved());
-        assert_eq!(tiny_runner.host_in_program_proved(), Some(false));
-
-        // The healthy InProgram::default() passes its direct readiness probe.
-        let mut default_runner =
-            SandboxLocalRunner::with_host_probe(Arc::new(InProgram::default()), budget)
-                .expect("construct SandboxLocalRunner for default InProgram");
-        assert!(default_runner.probe.in_program_proved());
-        assert_eq!(default_runner.host_in_program_proved(), Some(true));
-        default_runner.read_bounds(&|key| {
-            if *key == keys::UNPROVEN_FENCE {
-                Some(Value::Name(Name::new(values::REFUSE)))
+            );
+            let manifest = record.unwrap();
+            assert_eq!(manifest.fence, FENCE_IN_PROGRAM);
+            assert_eq!(manifest.proved, proved);
+            let expected = if proved {
+                vec![]
             } else {
-                None
-            }
-        });
-        let code = GuestProgram::new(vec![], vec![Op::Input, Op::Done]).encode();
-        let own_start = RunnerStart::new(
-            ContentHash::of(&code),
-            b"ok".to_vec(),
-            FENCE_IN_PROGRAM,
-            vec![],
-        );
-        let (own_step, own_manifest) = with_manifest(|| {
-            with_guest_origin(GuestOrigin::Own, || {
-                default_runner.start([3; 32], RunnerInstance::new([4; 32]), &own_start, &code)
-            })
-        });
-        assert_eq!(
-            own_step,
-            RunnerStep::Done {
-                output: b"ok".to_vec()
-            }
-        );
-        let manifest = own_manifest.expect("proved default interpreter records manifest");
-        assert!(manifest.proved);
-        assert!(manifest.labels.is_empty());
-    }
-
-    #[test]
-    fn probe_host_fences_requires_openable_kvm_char_device_and_exec_ok() {
-        use pack_sandbox_runner::InProgram;
-        use std::os::unix::fs::MetadataExt;
-
-        let tmp = tempfile::tempdir().expect("create probe tempdir");
-        let dir = tmp.path().to_path_buf();
-
-        // A regular file at kvm_device_path (even 0o666) must NOT count as a KVM device.
-        let regular_kvm = dir.join("kvm-regular");
-        fs::write(&regular_kvm, b"").expect("write regular file");
-        fs::set_permissions(&regular_kvm, fs::Permissions::from_mode(0o666))
-            .expect("chmod regular file");
-        let probe_regular =
-            probe_host_fences_with(&regular_kvm, &[dir.clone()], &InProgram::default());
-        assert!(!probe_regular.fences_here().kvm_device);
-
-        // A directory at kvm_device_path must NOT count as a KVM device.
-        let dir_kvm = dir.join("kvm-dir");
-        fs::create_dir(&dir_kvm).expect("mkdir kvm-dir");
-        let probe_dir = probe_host_fences_with(&dir_kvm, &[dir.clone()], &InProgram::default());
-        assert!(!probe_dir.fences_here().kvm_device);
-
-        // An openable character device (/dev/null) is accepted as a usable char device.
-        let probe_char =
-            probe_host_fences_with(Path::new("/dev/null"), &[dir.clone()], &InProgram::default());
-        assert!(probe_char.fences_here().kvm_device);
-
-        // Non-executable files (0o644) and directories do NOT satisfy binary_is_executable.
-        let fc = dir.join("firecracker");
-        let podman = dir.join("podman");
-        fs::write(&fc, b"#!/bin/sh\n").expect("write firecracker");
-        fs::write(&podman, b"#!/bin/sh\n").expect("write podman");
-        fs::set_permissions(&fc, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
-        fs::set_permissions(&podman, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
-        fs::create_dir(dir.join("runc")).expect("mkdir runc");
-        let probe_no_exec =
-            probe_host_fences_with(&regular_kvm, &[dir.clone()], &InProgram::default());
-        assert!(!probe_no_exec.fences_here().microvm_installed);
-        assert!(!probe_no_exec.fences_here().container);
-
-        // Mode 0o001 has `mode & 0o111 != 0` but lacks effective EXEC_OK for non-root owners.
-        fs::set_permissions(&fc, fs::Permissions::from_mode(0o001)).expect("chmod 0001");
-        fs::set_permissions(&podman, fs::Permissions::from_mode(0o001)).expect("chmod 0001");
-        if fs::metadata(&fc).expect("stat fc").uid() != 0 {
-            let probe_other_only =
-                probe_host_fences_with(&regular_kvm, &[dir.clone()], &InProgram::default());
-            assert!(!probe_other_only.fences_here().microvm_installed);
-            assert!(!probe_other_only.fences_here().container);
+                vec![labels::FENCE_UNPROVEN]
+            };
+            assert_eq!(manifest.labels, expected);
+            assert_eq!(manifest.guest, ContentHash::of(b"legacy-guest"));
         }
-
-        // Truly executable binaries (0o755) pass EXEC_OK.
-        fs::set_permissions(&fc, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
-        fs::set_permissions(&podman, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
-        let probe_exec =
-            probe_host_fences_with(&regular_kvm, &[dir.clone()], &InProgram::default());
-        assert!(!probe_exec.fences_here().kvm_device);
-        assert!(probe_exec.fences_here().microvm_installed);
-        assert!(probe_exec.fences_here().container);
     }
 }

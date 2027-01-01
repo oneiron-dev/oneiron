@@ -5,20 +5,22 @@
 //! target act whose ancestors include that once-yes.
 
 use super::{
-    KIND_NOT_OWNED, act_at, ancestors_of_act, in_the_rooting, owner_at, owner_grade_at,
-    project_chain_at, sign_in_changes_risky_settings, signer_machine, signer_proves,
-    sudo_mark_stands_in,
+    KIND_NOT_OWNED, PowerOf, act_at, ancestors_of_act, direct_signer, historical_act_power,
+    in_the_rooting, owner_at, owner_grade_at, project_chain_at, sign_in_changes_risky_settings,
+    signer_proves, sudo_mark_stands_in,
 };
 use crate::folded::{FoldContext, Folded};
 use crate::opening::{OnceTarget, normalize_reach};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
+use core_checkin::CountedOnceYes;
 use core_decls::grant::{PactEndKind, act_power_name, owner_open_key};
 use core_decls::setting::SetBy;
 use core_grant::fold::act_kinds as grant_kinds;
 use core_grant::{Reach, ReachRule};
 use core_people::PersonId;
 use core_rows::store::View;
+use core_scope::ParentChain;
 use core_vault::{ActId, SignedAct};
 use std::collections::BTreeSet;
 
@@ -73,100 +75,79 @@ pub(super) fn fold_checkin(
             || sign_in_changes_risky_settings(&f.setting, &cx.tables.keys)
             || sudo_mark_stands_in(f, cx, act, approver)
             || core_people::asks_more_than_a_sign_in(&f.rooting(), proves.how()).is_ok());
-    match &once.opening_key {
-        Some(key) => {
-            check_opening_once_yes(
-                f,
-                cx,
-                act,
-                &proves,
-                &once,
-                key,
-                is_owner_grade,
-                approver_step_up,
-            )?;
+    // A joining peer can fold the log before its pack catalogue arrives.
+    // Until the verb is known only the shape of its power can be checked.
+    let desc = f.act_power_descriptor(cx.tables, &once.verb);
+    let matches_branch = desc
+        .as_ref()
+        .is_some_and(|d| *d.branch_power() == once.power);
+    if once.opening_key.is_some()
+        || act_power_name(once.verb.as_str()).as_ref() == Some(&once.power)
+        || matches_branch
+    {
+        if !is_owner_grade {
+            let message = if once.opening_key.is_some() {
+                "an opening once-yes requires a live Owner proved at owner grade"
+            } else {
+                "an act-power once-yes requires a live Owner proved at owner grade"
+            };
+            return Err(Refusal::new(core_people::words::NOT_OWNER_GRADE, message));
         }
-        None if act_power_name(once.verb.as_str()).as_ref() == Some(&once.power)
-            || f.act_power_descriptor(cx.tables, &once.verb)
-                .is_some_and(|d| *d.branch_power() == once.power) =>
-        {
-            check_act_power_once_yes(f, cx, act, &proves, &once, is_owner_grade, approver_step_up)?;
+        if !approver_step_up {
+            core_people::asks_more_than_a_sign_in(&f.rooting(), proves.how())?;
         }
-        None => {
-            check_ordinary_once_yes(f, view, cx, act, approver, &once, is_owner_grade)?;
+        check_opening_approver_identity(f, act, &proves, &once)?;
+        if let Some(key) = &once.opening_key {
+            let ancestors = ancestors_of_act(&f.values.ancestry, act);
+            if !valid_opening_key_for_once_yes(f, &cx.tables.keys, &once.verb, key, &ancestors)
+                || core_grant::judge::setting_key_power(key).as_ref() != Some(&once.power)
+            {
+                return Err(Refusal::new(
+                    core_checkin::words::OTHER_EFFECT,
+                    "the once-yes opening key does not pair with a risky owner_open key",
+                ));
+            }
+        } else if cx.tables.verbs.get(&once.verb).is_some() && !matches_branch {
+            return Err(Refusal::new(
+                core_checkin::words::OTHER_EFFECT,
+                "the once-yes power does not match an active declared act power for this verb",
+            ));
+        }
+    } else {
+        if once.program || approver == once.requester {
+            return Err(Refusal::new(
+                core_checkin::words::OWN_ASK,
+                "nobody signs an ordinary once-yes for themself",
+            ));
+        }
+        if !is_owner_grade {
+            let chain = project_chain_at(view, f, Some(once.reach));
+            if !holder_may_approve_ordinary(f, act, approver, &once.power, &once.reach, &chain)
+                && !approver_has_power(f, act, desc.as_ref(), approver, &once.reach, &chain)
+            {
+                return Err(Refusal::new(
+                    core_checkin::words::ANSWERER_WOULD_ASK,
+                    "the signer of this once-yes does not hold authority for the approved power",
+                ));
+            }
         }
     }
     f.once_yes
         .record(act.id().0, approver, is_owner_grade, approver_step_up, once)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn check_opening_once_yes(
-    f: &Folded,
-    cx: &FoldContext<'_>,
+fn approver_has_power(
+    authority: &Folded,
     act: &SignedAct,
-    proves: &core_people::SignerProves,
-    once: &core_checkin::OnceYes,
-    key: &Name,
-    is_owner_grade: bool,
-    approver_step_up: bool,
-) -> Result<(), Refusal> {
-    if !is_owner_grade {
-        return Err(Refusal::new(
-            core_people::words::NOT_OWNER_GRADE,
-            "an opening once-yes requires a live Owner proved at owner grade",
-        ));
-    }
-    if !approver_step_up {
-        core_people::asks_more_than_a_sign_in(&f.rooting(), proves.how())?;
-    }
-    check_opening_approver_identity(f, act, proves, once)?;
-    let ancestors = ancestors_of_act(&f.values.ancestry, act);
-    if !valid_opening_key_for_once_yes(f, &cx.tables.keys, &once.verb, key, &ancestors)
-        || core_grant::judge::setting_key_power(key).as_ref() != Some(&once.power)
-    {
-        return Err(Refusal::new(
-            core_checkin::words::OTHER_EFFECT,
-            "the once-yes opening key does not pair with a risky owner_open key",
-        ));
-    }
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-fn check_act_power_once_yes(
-    f: &Folded,
-    cx: &FoldContext<'_>,
-    act: &SignedAct,
-    proves: &core_people::SignerProves,
-    once: &core_checkin::OnceYes,
-    is_owner_grade: bool,
-    approver_step_up: bool,
-) -> Result<(), Refusal> {
-    if !is_owner_grade {
-        return Err(Refusal::new(
-            core_people::words::NOT_OWNER_GRADE,
-            "an act-power once-yes requires a live Owner proved at owner grade",
-        ));
-    }
-    if !approver_step_up {
-        core_people::asks_more_than_a_sign_in(&f.rooting(), proves.how())?;
-    }
-    check_opening_approver_identity(f, act, proves, once)?;
-    // When the verb is already loaded in the active tables, require that it declares this exact
-    // registered act power; joining peers before pack catalogues arrive rely on structural
-    // `x.power.y` pairing just as historical `owner_open` keys did.
-    if cx.tables.verbs.get(&once.verb).is_some()
-        && !f
-            .act_power_descriptor(cx.tables, &once.verb)
-            .is_some_and(|d| *d.branch_power() == once.power)
-    {
-        return Err(Refusal::new(
-            core_checkin::words::OTHER_EFFECT,
-            "the once-yes power does not match an active declared act power for this verb",
-        ));
-    }
-    Ok(())
+    desc: Option<&core_grant::ActPowerDescriptor>,
+    person: PersonId,
+    reach: &Reach,
+    chain: &ParentChain,
+) -> bool {
+    desc.and_then(|d| {
+        historical_act_power(authority, act, d, PowerOf::Approver(person), reach, chain)
+    })
+    .is_some_and(|allowed| !allowed.proposal_only)
 }
 
 fn check_opening_approver_identity(
@@ -210,50 +191,6 @@ fn check_opening_approver_identity(
     Ok(())
 }
 
-fn check_ordinary_once_yes(
-    f: &Folded,
-    view: &dyn View,
-    cx: &FoldContext<'_>,
-    act: &SignedAct,
-    approver: PersonId,
-    once: &core_checkin::OnceYes,
-    is_owner_grade: bool,
-) -> Result<(), Refusal> {
-    if once.program || approver == once.requester {
-        return Err(Refusal::new(
-            core_checkin::words::OWN_ASK,
-            "nobody signs an ordinary once-yes for themself",
-        ));
-    }
-    if !is_owner_grade
-        && !holder_may_approve_ordinary(f, view, act, approver, &once.power, &once.reach)
-        && !super::person_holds_act_power_non_proposal_at(
-            f,
-            view,
-            cx,
-            act,
-            approver,
-            &once.verb,
-            &once.reach,
-        )
-    {
-        return Err(Refusal::new(
-            core_checkin::words::ANSWERER_WOULD_ASK,
-            "the signer of this once-yes does not hold authority for the approved power",
-        ));
-    }
-    Ok(())
-}
-
-/// Finds an unspent, verified opening `checkin.once_yes` in `once_state` that cryptographically
-/// authorizes `act` (exact requester, verb, power, reach, and canonical `target_digest`),
-/// is an ancestor of `act`, and whose approving signer still held authority at `act`'s parents.
-///
-/// An explicit opening once-yes (`opening_key == Some(key)`) is the ONLY `checkin.once_yes` that
-/// may open a closed `owner_open` gate. An ordinary once-yes (`opening_key == None`) may ONLY
-/// authorize missing ordinary execution power when the `owner_open` gate is ALREADY open for the
-/// requester at `act`'s ancestors (vault `owner_open` setting open or requester's own standing
-/// `Named` opening for `verb`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn matching_opening_once_yes(
     once_state: &core_checkin::OnceYesPart,
@@ -265,28 +202,19 @@ pub(super) fn matching_opening_once_yes(
     reach: &Reach,
     target_digest: Id,
 ) -> Option<Id> {
-    matching_opening_once_yes_inner(
-        once_state,
+    once_state.find_unspent(opening_approval(
         authority,
         view,
         cx,
         act,
         verb,
-        reach,
+        *reach,
         target_digest,
-        true,
-        |_| false,
-    )
+    )?)
 }
 
-/// Verifies the exact unspent `pack.accept_non_widening_upgrades` once-yes identified by
-/// `once_id` (direct lookup, never scanning `find_unspent`) whose canonical batch digest matches
-/// `batch_digest` and whose `pack_name` slot has not yet been consumed in `batch_spent`.
-///
-/// When `require_non_owner` is `true`, full non-Owner opening/proposal authorization rules are
-/// enforced. When `false` (signer already has live Owner or standing `pack.power.accept_upgrade`
-/// authority), the exact entry still matches only for its own unspent requester so the batch
-/// approval is still atomically consumed instead of left open.
+/// Each pack spends one slot of the named batch. A signer with independent
+/// authority must still consume the matching approval.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn matching_batch_pack_once_yes(
     once_state: &core_checkin::OnceYesPart,
@@ -310,18 +238,9 @@ pub(super) fn matching_batch_pack_once_yes(
     }
     let verb = &core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES;
     if require_non_owner {
-        matching_opening_once_yes_entry(
-            entry,
-            authority,
-            view,
-            cx,
-            act,
-            verb,
-            &Reach::Vault,
-            batch_digest,
-            true,
-        )
-        .then_some(entry.act)
+        let approves =
+            opening_approval(authority, view, cx, act, verb, Reach::Vault, batch_digest)?;
+        approves(entry).then_some(entry.act)
     } else {
         matching_batch_pack_once_yes_close(once_state, authority, view, act, once_id, batch_digest)
     }
@@ -337,10 +256,7 @@ pub(super) fn matching_batch_pack_once_yes_close(
     once_id: Id,
     batch_digest: Id,
 ) -> Option<Id> {
-    if act.body.actor.is_some() || signer_machine(authority, act).is_some() {
-        return None;
-    }
-    let proves = signer_proves(authority, act)?;
+    let proves = direct_signer(authority, act)?;
     if !proves.how().more_than_a_sign_in() {
         return None;
     }
@@ -367,191 +283,20 @@ pub(super) fn matching_batch_pack_once_yes_close(
     Some(entry.act)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn matching_opening_once_yes_entry(
-    entry: &core_checkin::CountedOnceYes,
-    authority: &Folded,
+/// Both the ordinary scan and the exact batch lookup bind a once-yes to
+/// the same requester, target and authority at the consuming act's parents.
+fn opening_approval<'a>(
+    authority: &'a Folded,
     view: &dyn View,
-    cx: &FoldContext<'_>,
-    act: &SignedAct,
-    verb: &Name,
-    reach: &Reach,
+    cx: &'a FoldContext<'_>,
+    act: &'a SignedAct,
+    verb: &'a Name,
+    reach: Reach,
     target_digest: Id,
-    allow_opening_key: bool,
-) -> bool {
-    if entry.spent_by.is_some()
-        || act.body.actor.is_some()
-        || signer_machine(authority, act).is_some()
-    {
-        return false;
-    }
-    let Some(proves) = signer_proves(authority, act) else {
-        return false;
-    };
-    // Direct Owners stay on `owner_grade_at` so owner-grade rules remain intact.
-    if owner_at(authority, act, proves.person) || !proves.how().more_than_a_sign_in() {
-        return false;
-    }
-    let desc = authority.act_power_descriptor(cx.tables, verb);
-    let legacy_key = desc
-        .as_ref()
-        .and_then(|d| d.legacy_key().cloned())
-        .or_else(|| owner_open_key(verb.as_str()));
-    let expected_legacy_power = legacy_key
-        .as_ref()
-        .and_then(core_grant::judge::setting_key_power);
-    let base_power = cx
-        .tables
-        .verbs
-        .get(verb)
-        .map_or(verb, |entry| &entry.decl.power);
-    let ancestors = ancestors_of_act(&authority.values.ancestry, act);
-    if desc.is_none()
-        && !legacy_key.as_ref().is_some_and(|k| {
-            valid_opening_key_strict(authority, &cx.tables.keys, verb, k, &ancestors)
-        })
-    {
-        return false;
-    }
-    let target_reach = normalize_reach(*reach);
-    let chain = project_chain_at(view, authority, Some(target_reach));
-    let gate_already_open =
-        super::signer_act_power_opened_at(authority, view, cx, act, verb, &target_reach)
-            .is_granted();
-    let gate_proposal_open = !gate_already_open
-        && super::signer_act_power_proposal_at(authority, view, cx, act, verb, &target_reach);
-    let act_id = act.id();
-    opening_once_yes_entry_authorized(
-        entry,
-        authority,
-        view,
-        cx,
-        act,
-        act_id,
-        proves.person,
-        verb,
-        &target_reach,
-        &chain,
-        target_digest,
-        allow_opening_key,
-        desc.as_ref(),
-        legacy_key.as_ref(),
-        expected_legacy_power.as_ref(),
-        base_power,
-        gate_already_open,
-        gate_proposal_open,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn opening_once_yes_entry_authorized(
-    entry: &core_checkin::CountedOnceYes,
-    authority: &Folded,
-    view: &dyn View,
-    cx: &FoldContext<'_>,
-    act: &SignedAct,
-    act_id: ActId,
-    signer_person: PersonId,
-    verb: &Name,
-    target_reach: &Reach,
-    chain: &core_scope::ParentChain,
-    target_digest: Id,
-    allow_opening_key: bool,
-    desc: Option<&core_grant::ActPowerDescriptor>,
-    legacy_key: Option<&Name>,
-    expected_legacy_power: Option<&Name>,
-    base_power: &Name,
-    gate_already_open: bool,
-    gate_proposal_open: bool,
-) -> bool {
-    if entry.yes.program
-        || entry.approver == signer_person
-        || entry.yes.requester != signer_person
-        || entry.yes.verb != *verb
-        || entry.yes.target_digest != target_digest
-        || !entry.yes.reach.reaches(target_reach, chain)
-        || !authority
-            .values
-            .ancestry
-            .is_ancestor(&ActId(entry.act), &act_id)
-    {
-        return false;
-    }
-    match &entry.yes.opening_key {
-        Some(entry_key) => {
-            allow_opening_key
-                && legacy_key == Some(entry_key)
-                && expected_legacy_power == Some(&entry.yes.power)
-                && entry.approver_is_owner
-                && entry.approver_step_up
-                && owner_at(authority, act, entry.approver)
-        }
-        None if desc.is_some_and(|d| *d.branch_power() == entry.yes.power) => {
-            allow_opening_key
-                && entry.approver_is_owner
-                && entry.approver_step_up
-                && owner_at(authority, act, entry.approver)
-        }
-        None => {
-            if !gate_already_open && !gate_proposal_open {
-                return false;
-            }
-            let power_matches = entry.yes.power == *verb || entry.yes.power == *base_power;
-            if !power_matches {
-                return false;
-            }
-            let owner_authorizes = entry.approver_is_owner
-                && entry.approver_step_up
-                && owner_at(authority, act, entry.approver);
-            let approver_holds_act_power = super::person_holds_act_power_non_proposal_at(
-                authority,
-                view,
-                cx,
-                act,
-                entry.approver,
-                verb,
-                target_reach,
-            );
-            if gate_proposal_open {
-                owner_authorizes || approver_holds_act_power
-            } else {
-                owner_authorizes
-                    || approver_holds_act_power
-                    || holder_may_approve_ordinary(
-                        authority,
-                        view,
-                        act,
-                        entry.approver,
-                        &entry.yes.power,
-                        target_reach,
-                    )
-            }
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn matching_opening_once_yes_inner(
-    once_state: &core_checkin::OnceYesPart,
-    authority: &Folded,
-    view: &dyn View,
-    cx: &FoldContext<'_>,
-    act: &SignedAct,
-    verb: &Name,
-    reach: &Reach,
-    target_digest: Id,
-    allow_opening_key: bool,
-    already_spent_for_slot: impl Fn(&Id) -> bool,
-) -> Option<Id> {
-    if act.body.actor.is_some() || signer_machine(authority, act).is_some() {
-        return None;
-    }
-    let proves = signer_proves(authority, act)?;
-    // Direct Owners stay on `owner_grade_at` so owner-grade rules remain intact.
-    if owner_at(authority, act, proves.person) {
-        return None;
-    }
-    if !proves.how().more_than_a_sign_in() {
+) -> Option<impl Fn(&CountedOnceYes) -> bool + 'a> {
+    let signer = direct_signer(authority, act)?;
+    // Direct owners must pass the owner-grade check instead.
+    if owner_at(authority, act, signer.person) || !signer.how().more_than_a_sign_in() {
         return None;
     }
     let desc = authority.act_power_descriptor(cx.tables, verb);
@@ -559,7 +304,16 @@ fn matching_opening_once_yes_inner(
         .as_ref()
         .and_then(|d| d.legacy_key().cloned())
         .or_else(|| owner_open_key(verb.as_str()));
-    let expected_legacy_power = legacy_key
+    if desc.is_none() {
+        let key = legacy_key.as_ref()?;
+        let ancestors = ancestors_of_act(&authority.values.ancestry, act);
+        if cx.tables.keys.get(key).is_none()
+            || !valid_opening_key_for_once_yes(authority, &cx.tables.keys, verb, key, &ancestors)
+        {
+            return None;
+        }
+    }
+    let legacy_power = legacy_key
         .as_ref()
         .and_then(core_grant::judge::setting_key_power);
     let base_power = cx
@@ -567,52 +321,77 @@ fn matching_opening_once_yes_inner(
         .verbs
         .get(verb)
         .map_or(verb, |entry| &entry.decl.power);
-    let ancestors = ancestors_of_act(&authority.values.ancestry, act);
-    if desc.is_none()
-        && !legacy_key.as_ref().is_some_and(|k| {
-            valid_opening_key_strict(authority, &cx.tables.keys, verb, k, &ancestors)
-        })
-    {
-        return None;
-    }
-    let target_reach = normalize_reach(*reach);
-    let chain = project_chain_at(view, authority, Some(target_reach));
-    let gate_already_open =
-        super::signer_act_power_opened_at(authority, view, cx, act, verb, &target_reach)
-            .is_granted();
-    let gate_proposal_open = !gate_already_open
-        && super::signer_act_power_proposal_at(authority, view, cx, act, verb, &target_reach);
+    let reach = normalize_reach(reach);
+    let chain = project_chain_at(view, authority, Some(reach));
+    let power = desc.as_ref().and_then(|d| {
+        historical_act_power(authority, act, d, PowerOf::Signer(&signer), &reach, &chain)
+    });
     let act_id = act.id();
-    once_state.find_unspent(|entry| {
-        !already_spent_for_slot(&entry.act)
-            && opening_once_yes_entry_authorized(
-                entry,
+
+    Some(move |entry: &CountedOnceYes| {
+        if entry.yes.program
+            || entry.approver == signer.person
+            || entry.yes.requester != signer.person
+            || entry.yes.verb != *verb
+            || entry.yes.target_digest != target_digest
+            || !entry.yes.reach.reaches(&reach, &chain)
+            || !authority
+                .values
+                .ancestry
+                .is_ancestor(&ActId(entry.act), &act_id)
+        {
+            return false;
+        }
+        let owner_authorizes = || {
+            entry.approver_is_owner
+                && entry.approver_step_up
+                && owner_at(authority, act, entry.approver)
+        };
+
+        if let Some(key) = &entry.yes.opening_key {
+            return legacy_key.as_ref() == Some(key)
+                && legacy_power.as_ref() == Some(&entry.yes.power)
+                && owner_authorizes();
+        }
+        if desc
+            .as_ref()
+            .is_some_and(|d| *d.branch_power() == entry.yes.power)
+        {
+            return owner_authorizes();
+        }
+
+        // An ordinary approval cannot grant the requester a missing opening.
+        let Some(allowed) = &power else {
+            return false;
+        };
+        if (!allowed.proposal_only && allowed.primary().is_none())
+            || (entry.yes.power != *verb && entry.yes.power != *base_power)
+        {
+            return false;
+        }
+        owner_authorizes()
+            || approver_has_power(
                 authority,
-                view,
-                cx,
                 act,
-                act_id,
-                proves.person,
-                verb,
-                &target_reach,
-                &chain,
-                target_digest,
-                allow_opening_key,
                 desc.as_ref(),
-                legacy_key.as_ref(),
-                expected_legacy_power.as_ref(),
-                base_power,
-                gate_already_open,
-                gate_proposal_open,
+                entry.approver,
+                &reach,
+                &chain,
             )
+            || (!allowed.proposal_only
+                && holder_may_approve_ordinary(
+                    authority,
+                    act,
+                    entry.approver,
+                    &entry.yes.power,
+                    &reach,
+                    &chain,
+                ))
     })
 }
 
-/// Finds an unspent, verified direct-power `checkin.once_yes` (`opening_key == None`,
-/// `program == false`) in `once_state` that cryptographically authorizes `act` (exact requester,
-/// verb, power, reach, and canonical `target_digest`), is an ancestor of `act`, and whose
-/// approving signer still held live authority for `required_fold_power` (and `expected_once_power`)
-/// or live Owner standing at `act`'s parents.
+/// A direct approval must still cover the exact target and both powers at
+/// the consuming act's parents.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn matching_direct_power_once_yes(
     once_state: &core_checkin::OnceYesPart,
@@ -625,10 +404,7 @@ pub(super) fn matching_direct_power_once_yes(
     reach: &Reach,
     target_digest: Id,
 ) -> Option<Id> {
-    if act.body.actor.is_some() || signer_machine(authority, act).is_some() {
-        return None;
-    }
-    let proves = signer_proves(authority, act)?;
+    let proves = direct_signer(authority, act)?;
     if !proves.how().more_than_a_sign_in() {
         return None;
     }
@@ -654,23 +430,19 @@ pub(super) fn matching_direct_power_once_yes(
         let owner_authorizes = entry.approver_is_owner
             && entry.approver_step_up
             && owner_at(authority, act, entry.approver);
-        owner_authorizes
-            || (holder_may_approve_ordinary(
+        let holds = |power| {
+            holder_may_approve_ordinary(
                 authority,
-                view,
                 act,
                 entry.approver,
-                required_fold_power,
+                power,
                 &target_reach,
-            ) && (expected_once_power == required_fold_power
-                || holder_may_approve_ordinary(
-                    authority,
-                    view,
-                    act,
-                    entry.approver,
-                    expected_once_power,
-                    &target_reach,
-                )))
+                &chain,
+            )
+        };
+        owner_authorizes
+            || (holds(required_fold_power)
+                && (expected_once_power == required_fold_power || holds(expected_once_power)))
     })
 }
 
@@ -694,23 +466,6 @@ pub(super) fn pact_once_target(act: &SignedAct) -> Option<OnceTarget> {
         });
     }
     None
-}
-
-fn valid_opening_key_strict(
-    f: &Folded,
-    keys: &core_setting::KeyTable,
-    verb: &Name,
-    key: &Name,
-    ancestors: &BTreeSet<Id>,
-) -> bool {
-    if owner_open_key(verb.as_str()).as_ref() != Some(key) {
-        return false;
-    }
-    let Some(decl) = keys.get(key) else {
-        return false;
-    };
-    super::old_powers::is_valid_legacy_owner_open_decl(decl)
-        && f.setting.mark_among(key, ancestors).unwrap_or(decl.set_by) == SetBy::Risky
 }
 
 /// Validates an opening key when folding `checkin.once_yes` itself.
@@ -740,20 +495,19 @@ fn valid_opening_key_for_once_yes(
 
 fn holder_may_approve_ordinary(
     f: &Folded,
-    view: &dyn View,
     act: &SignedAct,
     approver: PersonId,
     power: &Name,
     reach: &Reach,
+    chain: &ParentChain,
 ) -> bool {
-    let chain = project_chain_at(view, f, Some(*reach));
     let at = act_at(f, act.id(), act);
     crate::judge::ordinary_answer_power(
         f,
         approver,
         power,
         reach,
-        &chain,
+        chain,
         act.body.at,
         Some(&at),
         false,

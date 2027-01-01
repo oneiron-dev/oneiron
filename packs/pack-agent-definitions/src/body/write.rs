@@ -1,11 +1,6 @@
-//! The writes: save in each of its forms, fork, set_off, set_on, retire, and the take of a fetched definition. A save
-//! makes a new version: an entity that stands for it, its changes in the definition's document and what it calls its
-//! models, both written from that entity, and the row of the cut it leaves (`super::document`). None changes a version
-//! (ADEF-I4). Each is called at the definition's own place and writes there.
-//!
-//! WHO MAY. The power to save is the Gate's to judge, of a person and of an agent alike; one who has none and may ask is
-//! asked for by the Gate, and the save is made here when a holder has settled it. What a save lends is judged here: a
-//! new definition that names more than its author can lend is off until somebody who may switch it on does.
+//! A save adds a version at the definition's own place (ADEF-I4). The Gate
+//! checks the power to save. The definition stays off when the author asks
+//! to lend more than the caller can enable.
 
 use super::document::{
     BLOCKS, Base, Exact, Sheet, VersionRow, blocks_of, document_key, document_origin, labels_id,
@@ -188,7 +183,6 @@ impl AgentDefinitionsBody {
         self.put_next(call, over, sheet, content, &[], true)
     }
 
-    /// A save of every field.
     fn save_whole(
         &self,
         call: Call<'_>,
@@ -206,9 +200,6 @@ impl AgentDefinitionsBody {
         }
         let content = written(&Content::default())?;
         check_version(&content.answered())?;
-        // Old `agent_def/doors.rs` (the agent-authored create, FIX 4472 "a grant lends no model choice"): a new
-        // definition that names more than its author can lend is a proposal no dispatch runs, off until the
-        // `agentdef.set_on` of somebody who holds that power. One who holds it needs no second act.
         let lends = lends_more(call.reads.cx, &content.fields, &Definition::default());
         let on = !lends || call.may_switch_on();
         let new = New {
@@ -234,17 +225,7 @@ impl AgentDefinitionsBody {
         change: Patch,
     ) -> Result<Answer, Refusal> {
         let reads = call.reads;
-        let exact = match change.base {
-            Some(base) => reads.stands(&base.definition)?.exact(base.version),
-            None => reads.own_version()?,
-        };
-        let named = reads.version(&exact)?;
-        let leaf = if change.pin {
-            named
-        } else {
-            reads.latest(&reads.stands(&exact.version.definition)?)?
-        };
-        let chain = reads.chain(leaf, Fit::Whole)?;
+        let (base, chain) = reads.template(&change)?;
         let itself = |link: &Link| Some(link.exact.version.definition) == definition;
         if chain.iter().any(|link| link.followed && itself(link)) {
             return Err(malformed("the definition would follow itself".into()));
@@ -253,8 +234,7 @@ impl AgentDefinitionsBody {
         let mut content = under.clone().changed(&change)?;
         content.fields.name = name.clone();
         check_version(&content.answered())?;
-        let pin = change.pin;
-        let given = Sheet::partial(name, Base { exact, pin }, change);
+        let given = Sheet::partial(name, base, change);
         let base_on = reads.all_on(&chain)?;
         if let Some(definition) = definition {
             let over = self.over(call, &definition, after)?;
@@ -424,7 +404,9 @@ impl AgentDefinitionsBody {
         };
         let key = state_key(&definition);
         let row = drafted(key.clone(), kinds::STATE, reads.cx.place, &next)?;
-        let batch = batch.expect(key, stands.as_read).put(row);
+        let batch = batch
+            .expect(key, Expected::Version(stands.revision))
+            .put(row);
         let out = Switched {
             definition,
             on: next.on,
@@ -581,8 +563,7 @@ impl AgentDefinitionsBody {
                 "the definition is retired: it is not saved again",
             ));
         }
-        // An act that was asked about was written on what was the newest version then. Its yes can come after another
-        // save, and it is joined to that one; a call nobody was asked about is told to read again.
+        // A settled act may predate a concurrent save. Join it instead of asking twice.
         let newest = stands.newest();
         let asked_on = |after: &u32| call.core.settled() && (1..newest).contains(after);
         let named = after.filter(|after| *after == newest || asked_on(after));
@@ -604,8 +585,7 @@ impl AgentDefinitionsBody {
             read: None,
             or_now: named.version.version == newest,
         };
-        if reads.newest_shown(&over.stands).is_some() {
-            let leaf = reads.latest(&over.stands)?;
+        if let Some(leaf) = reads.latest_shown(&over.stands)? {
             let exact = leaf.exact.clone();
             over.before = Some(exact.clone());
             let mut chain = reads.chain(leaf, Fit::Rest)?;
@@ -690,9 +670,11 @@ impl AgentDefinitionsBody {
             still_to_narrow,
             on: was_on && kept_on,
         };
-        // The state row is expected as it was read and not written: a set_off or a retire that came first refuses this
-        // save, and one made meanwhile on a machine that has not seen it is not undone by it.
-        let batch = batch.expect(state_key(&definition), over.stands.as_read);
+        // An intervening set_off or retirement must win over this save.
+        let batch = batch.expect(
+            state_key(&definition),
+            Expected::Version(over.stands.revision),
+        );
         let batch = expect_as_read(reads, batch, chain)?;
         Ok(answering(&saved, batch).ending_in(saved_word(may_lend)))
     }
@@ -787,6 +769,61 @@ impl AgentDefinitionsBody {
 }
 
 impl Reads<'_> {
+    // Both power selection and the eventual save must validate the named base
+    // even when the patch follows the newest version at launch.
+    fn template(&self, change: &Patch) -> Result<(Base, Vec<Link>), Refusal> {
+        let exact = match change.base {
+            Some(base) => self.stands(&base.definition)?.exact(base.version),
+            None => self.own_version()?,
+        };
+        let named = self.version(&exact)?;
+        let pin = change.pin;
+        let leaf = if pin {
+            named
+        } else {
+            self.latest(&self.stands(&exact.version.definition)?)?
+        };
+        Ok((Base { exact, pin }, self.chain(leaf, Fit::Whole)?))
+    }
+
+    pub(super) fn widens_models(
+        &self,
+        stands: &Stands,
+        after: Option<u32>,
+        save: &SaveInput,
+    ) -> Result<bool, Refusal> {
+        let newest = stands.newest();
+        if !stands.on()
+            || stands.state.retired
+            || !after.is_some_and(|v| v == newest || (1..newest).contains(&v))
+        {
+            return Ok(false);
+        }
+        // An erased latest version cannot establish that the new choices are narrower.
+        let Some(leaf) = self.latest_shown(stands)? else {
+            return Ok(true);
+        };
+        let prior = leaf.exact.version.version;
+        let content = content_of(&self.chain(leaf, Fit::Rest)?, Fit::Rest)?;
+        if prior != newest {
+            return Ok(true);
+        }
+        match save {
+            SaveInput::Fields(SaveArgs { fields, .. })
+            | SaveInput::Entries { fields, .. }
+            | SaveInput::Blocks { fields, .. } => Ok(!models_within(&content.fields, fields)),
+            SaveInput::Partial { template, .. } => {
+                let (_, chain) = self.template(template)?;
+                if !self.all_on(&chain)? {
+                    return Ok(false);
+                }
+                let next = content_of(&chain, Fit::Whole)?.changed(template)?;
+                Ok(!models_within(&content.fields, &next.fields))
+            }
+            SaveInput::Context { .. } | SaveInput::Promote { .. } => Ok(false),
+        }
+    }
+
     /// Whether every definition that `chain` is made of is on and not retired.
     pub(super) fn all_on(&self, chain: &[Link]) -> Result<bool, Refusal> {
         for link in chain {
@@ -808,7 +845,7 @@ fn expect_as_read(reads: Reads<'_>, batch: Batch, chain: &[Link]) -> Result<Batc
     chain.iter().try_fold(batch, |batch, link| {
         let definition = link.exact.version.definition;
         let stands = reads.stands(&definition)?;
-        Ok(batch.expect(state_key(&definition), stands.as_read))
+        Ok(batch.expect(state_key(&definition), Expected::Version(stands.revision)))
     })
 }
 

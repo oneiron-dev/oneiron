@@ -19,8 +19,10 @@ use crate::{Build, LetIn, Vault, decode, done, refused};
 use core_checkin::Reply;
 use core_gate::core_body::part_a::setting;
 use core_gate::core_body::part_b::act_switch::{
-    DesiredPower, SET_POWER, SetPowerArgs, SwitchTarget, WHO_MAY, WhoMayAnswer, WhoMayArgs,
+    DesiredPower, RolePowerMembership, SET_POWER, SetPowerArgs, SwitchTarget, WHO_MAY,
+    WhoMayAnswer, WhoMayArgs,
 };
+use core_gate::core_body::part_b::checkin::{ANSWER, AnswerArgs, AnswerWithGrantArgs, OpenAskSeen};
 use core_gate::core_body::part_b::grant;
 use core_gate::kinds::TABLE_ACT_SEED;
 use core_gate::types::{CallAnswer, Receipt, ReceiptEnd};
@@ -64,8 +66,6 @@ struct Opened {
     nested_word: Option<Name>,
     /// The word an agent of the vault is refused with, open or not.
     not_agents: Option<Name>,
-    /// Legacy signal flag retained as a no-op builder method for test compatibility.
-    signals: bool,
 }
 
 /// What [`Openings::hold`] leaves to go on with: the vault, every opening closed, and the person who holds the
@@ -101,10 +101,7 @@ pub fn at<T: Serialize>(place: Place, args: &T) -> ActInput {
 
 /// The frame of a call around a verb's arguments, with no place of its own.
 pub fn plain<T: Serialize>(args: &T) -> ActInput {
-    ActInput {
-        args: postcard::to_allocvec(args).expect("plain data"),
-        ..ActInput::default()
-    }
+    crate::frame_of(args)
 }
 
 /// The registered privileged act power (`x.power.y`) for `verb`.
@@ -355,51 +352,48 @@ impl Openings {
             past: None,
             nested_word: None,
             not_agents: None,
-            signals: false,
         });
         self
     }
 
+    fn last_verb(&mut self) -> &mut Opened {
+        self.verbs.last_mut().expect("a verb comes first")
+    }
+
     /// What the last named verb's answer and effect are when it is open, to the Owner and to a person alike.
     pub fn open(mut self, look: impl Fn(&mut Vault, &ActInput, &[u8]) + 'static) -> Openings {
-        self.verbs.last_mut().expect("a verb comes first").open = Some(Box::new(look));
+        self.last_verb().open = Some(Box::new(look));
         self
     }
 
     /// The last named verb cannot be called by another pack at all: its call through one is not proved here.
     pub fn never_nested(mut self) -> Openings {
-        self.verbs.last_mut().expect("a verb comes first").nested = false;
+        self.last_verb().nested = false;
         self
     }
 
     /// The last named verb, open, comes to another rule that refuses this call to all but whose thing it is, the Owner
     /// too, with `word`: the opening shows by that word alone.
     pub fn refused_past_it(mut self, word: Name) -> Openings {
-        self.verbs.last_mut().expect("a verb comes first").past = Some(word);
+        self.last_verb().past = Some(word);
         self
     }
 
     /// The last named verb refuses the call of another pack with a word of its own, for it cannot be opened there.
     pub fn nested_word(mut self, word: Name) -> Openings {
-        self.verbs
-            .last_mut()
-            .expect("a verb comes first")
-            .nested_word = Some(word);
+        self.last_verb().nested_word = Some(word);
         self
     }
 
     /// The last named verb is a human's alone: an agent that holds its act power is refused with `word`.
     pub fn people_only(mut self, word: Name) -> Openings {
-        self.verbs
-            .last_mut()
-            .expect("a verb comes first")
-            .not_agents = Some(word);
+        self.last_verb().not_agents = Some(word);
         self
     }
 
-    /// Retained builder method (direct calls now enter Check-in directly rather than returning `gate.opening_required`).
+    /// Compatibility for callers written before direct calls entered Check-in.
     pub fn signals(mut self) -> Openings {
-        self.verbs.last_mut().expect("a verb comes first").signals = true;
+        self.last_verb();
         self
     }
 
@@ -418,47 +412,34 @@ impl Openings {
             .chain(self.ordinary.iter().cloned())
             .chain(relay.then_some(calling_pack::CALL))
             .collect();
-        let base = v.grant(
-            Holder::person(person.person),
-            self.role.clone(),
-            &own,
-            Reach::Vault,
-        );
-        let giver = v.let_in("Nori", None);
-        let outsider = v.let_in("Sora", None);
-        v.grant(
-            Holder::person(outsider.person),
-            self.role.clone(),
-            &own,
-            Reach::Vault,
-        );
-        let agent = self.verbs.iter().any(|o| o.not_agents.is_some()).then(|| {
-            let agent = v.agent("Robin");
+        let grant_base = |v: &mut Vault, who: LetIn| {
             v.grant(
-                Holder::person(agent.person),
+                Holder::person(who.person),
                 self.role.clone(),
                 &own,
                 Reach::Vault,
-            );
+            )
+        };
+        let base = grant_base(&mut v, person);
+        let giver = v.let_in("Nori", None);
+        let outsider = v.let_in("Sora", None);
+        grant_base(&mut v, outsider);
+        let agent = self.verbs.iter().any(|o| o.not_agents.is_some()).then(|| {
+            let agent = v.agent("Robin");
+            grant_base(&mut v, agent);
             agent
         });
         let shown = v.owner_answer(grant::SHOW, &(), log_place());
         let root = done(shown, &grant::SHOW).1.under;
         assert_eq!(root.len(), 1);
 
-        // Turn off every tested verb's shipped role power on `self.role` upfront only after verifying
-        // any shipped role default, so sibling isolation checks run with clean closed defaults!
-        let mut role_shipped = Vec::new();
-        if let Some(ref role) = self.role {
+        // Check the shipped role grants before closing all siblings for the isolation checks.
+        if let Some(role) = &self.role {
             for one in &self.verbs {
-                let power = declared(&self.declaration, &one.verb);
                 if v.role_holds_act_power(&one.verb, role, Reach::Vault) {
-                    // Shipped role default works out of the box!
                     self.opened_with_grant(&mut v, one, Some(person), base.0, &mut n);
                     v.set_role_power(&one.verb, role.clone(), Reach::Vault, false);
-                    role_shipped.push(one.verb.clone());
                 }
-                let _ = power;
             }
         }
 
@@ -468,19 +449,18 @@ impl Openings {
             let mut others = self.verbs[i + 1..].iter().chain(&self.verbs[..i]);
             let sibling = others.find(|o| o.verb != one.verb);
 
-            // 1. Owner acts under root Grant alone.
             self.opened_with_grant(&mut v, one, None, root[0], &mut n);
-
-            // 2. Without the act power: masked fallback succeeds, or uncovered call holds/refuses cleanly.
             self.closed_check(&mut v, one, person, &power, &mut n);
 
-            // 3. Owner's explicit Grant of `x.power.y` opens THIS verb (suffices for entry) and NO sibling.
-            let opening = v.grant(
-                Holder::person(person.person),
-                None,
-                std::slice::from_ref(&power),
-                Reach::Vault,
-            );
+            let grant_power = |v: &mut Vault, who: LetIn| {
+                v.grant(
+                    Holder::person(who.person),
+                    None,
+                    std::slice::from_ref(&power),
+                    Reach::Vault,
+                )
+            };
+            let opening = grant_power(&mut v, person);
             self.opened_with_grant(&mut v, one, Some(person), opening.0, &mut n);
             if let Some(other) = sibling {
                 let other_power = opening_of(&other.verb);
@@ -490,12 +470,7 @@ impl Openings {
                 self.refused_through_a_pack(&mut v, one, person, &mut n);
             }
             if let (Some(word), Some(agent)) = (&one.not_agents, agent) {
-                let named = v.grant(
-                    Holder::person(agent.person),
-                    None,
-                    std::slice::from_ref(&power),
-                    Reach::Vault,
-                );
+                let named = grant_power(&mut v, agent);
                 let (_, answer) = self.call_settled(&mut v, one, Some(agent), &mut n);
                 let (refusal, _) = answer.expect_err("an agent is refused");
                 assert_eq!(&refusal.word, word, "{} of an agent", one.verb);
@@ -504,7 +479,7 @@ impl Openings {
             v.take_back(opening);
             self.closed_check(&mut v, one, person, &power, &mut n);
 
-            // 4. A non-Owner who does NOT hold `x.power.y` cannot give it to outsider.
+            // The giver holds GIVE alone, so a refusal must leave the outsider closed.
             let gives = v.grant(
                 Holder::person(giver.person),
                 Some(roles::MEMBER),
@@ -518,17 +493,14 @@ impl Openings {
                 Reach::Vault,
                 GrantKind::Ordinary,
             );
-            let _ = refused(v.call_signed(&giver.key, grant::GIVE, &passed, log_place()));
+            refused(v.call_signed(&giver.key, grant::GIVE, &passed, log_place()));
             self.closed_check(&mut v, one, outsider, &power, &mut n);
             v.take_back(gives);
 
-            // 5. Retired `owner_open` Setting key cannot be set live via `setting.set`.
             let retired_set = v.set(None, retired_key, Value::Bool(true));
-            let _ = refused(retired_set);
+            refused(retired_set);
         }
 
-        // Leave all tested verbs closed on `person` (as Proved documents: "every opening closed").
-        let _ = role_shipped;
         Proved {
             vault: v,
             person,
@@ -636,11 +608,7 @@ impl Openings {
         }
     }
 
-    /// Checks a call without the act power:
-    /// - For masked reads (`Closed::Answers`): succeeds with masked answer (no ask!).
-    /// - For required act powers (`Closed::Refused`): enters Check-in (`CallAnswer::Held` with a
-    ///   missing-power ask for `expected_power`, then denied cleanly so no wait lingers), OR
-    ///   refuses with the expected word (for provider-dependent optional checks), writing no rows.
+    /// A hold can write its reservation and bookkeeping, never a domain row.
     fn closed_check(
         &self,
         v: &mut Vault,
@@ -685,8 +653,7 @@ impl Openings {
                     "{}: a held call writes no domain row",
                     one.verb
                 );
-                // Clean up by denying the ask and ticking to release the reservation.
-                v.answer_power_ask(held_row.ask, Reply::Deny);
+                v.deny_power_ask(held_row.ask);
                 v.tick_after(10);
                 v.ticks(4);
             }
@@ -855,45 +822,40 @@ impl Vault {
         self.done_or_confirmed(answer, &setting::SET);
     }
 
-    /// True when `role` currently holds the declared act power of `verb` at `reach` via `grant.who_may`.
-    pub fn role_holds_act_power(&mut self, verb: &Name, role: &Name, reach: Reach) -> bool {
+    fn role_power(
+        &mut self,
+        verb: &Name,
+        role: &Name,
+        reach: &Reach,
+    ) -> (Place, Option<RolePowerMembership>) {
         let place = match reach {
             Reach::Vault => log_place(),
-            Reach::At(p) => p,
+            Reach::At(p) => *p,
         };
-        let who: WhoMayAnswer = self.owner(
-            WHO_MAY,
-            &WhoMayArgs {
-                verb: Some(verb.clone()),
-            },
-            place,
-        );
-        who.acts
-            .iter()
+        let args = WhoMayArgs {
+            verb: Some(verb.clone()),
+        };
+        let who: WhoMayAnswer = self.owner(WHO_MAY, &args, place);
+        let membership = who
+            .acts
+            .into_iter()
             .find(|a| &a.verb == verb)
-            .is_some_and(|a| a.roles.iter().any(|r| &r.role == role))
+            .and_then(|a| a.roles.into_iter().find(|r| &r.role == role));
+        (place, membership)
     }
 
-    /// Turns `verb`'s declared act power on or off for `role` at `reach` through `grant.set_power`.
+    /// Current role membership at this reach, as reported by `grant.who_may`.
+    pub fn role_holds_act_power(&mut self, verb: &Name, role: &Name, reach: Reach) -> bool {
+        self.role_power(verb, role, &reach).1.is_some()
+    }
+
+    /// Bind `grant.set_power` to the source just observed at the same place.
     pub fn set_role_power(&mut self, verb: &Name, role: Name, reach: Reach, on: bool) {
-        let place = match reach {
-            Reach::Vault => log_place(),
-            Reach::At(p) => p,
-        };
-        let who: WhoMayAnswer = self.owner(
-            WHO_MAY,
-            &WhoMayArgs {
-                verb: Some(verb.clone()),
-            },
-            place,
-        );
-        let observed = who
-            .acts
-            .iter()
-            .find(|a| &a.verb == verb)
-            .and_then(|a| a.roles.iter().find(|r| r.role == role))
-            .map(|r| vec![r.switch.source_ref.clone()])
-            .unwrap_or_default();
+        let (place, membership) = self.role_power(verb, &role, &reach);
+        let observed = membership
+            .into_iter()
+            .map(|r| r.switch.source_ref)
+            .collect();
         let args = SetPowerArgs {
             verb: verb.clone(),
             target: SwitchTarget::Role(role),
@@ -941,43 +903,28 @@ impl Vault {
             .find(|a| a.ask == ask_id)
             .expect("open power ask present");
         let preview = seen.opening.as_ref().expect("opening preview");
-        let preferred = if self.hosted {
-            core_checkin::ProofKind::ConfirmByHand
-        } else {
-            core_checkin::ProofKind::HolderKey
-        };
-        let choice = preview
-            .choices
-            .iter()
-            .find(|c| c.choice == reply && c.proof == preferred)
-            .or_else(|| preview.choices.iter().find(|c| c.choice == reply))
+        let choice = self
+            .offered(preview, reply)
             .unwrap_or_else(|| panic!("expected offered choice {reply:?} on {preview:?}"));
-        let args = core_gate::core_body::part_b::checkin::AnswerArgs {
+        let args = AnswerArgs {
             ask: seen.ask,
             effect: seen.effect,
             reply,
             proof: choice.proof,
         };
-        let ans = self.call_with_id(
-            None,
-            choice.call_id,
-            core_gate::core_body::part_b::checkin::ANSWER,
-            plain(&args),
-            preview.place,
-        );
-        self.done_or_confirmed(ans, &core_gate::core_body::part_b::checkin::ANSWER);
+        let ans = self.call_with_id(None, choice.call_id, ANSWER, plain(&args), preview.place);
+        self.done_or_confirmed(ans, &ANSWER);
     }
 
     /// Answers an open missing-power ask as Owner with an optional explicit `GrantChangeTarget`,
     /// binding the exact `CallId` for that target when provided.
     pub fn answer_power_ask_with_target(
         &mut self,
-        ask: &core_gate::core_body::part_b::checkin::OpenAskSeen,
+        ask: &OpenAskSeen,
         reply: Reply,
         proof: core_checkin::ProofKind,
         grant_target: Option<core_gate::core_body::part_b::opening_request::GrantChangeTarget>,
     ) -> CallAnswer {
-        use core_gate::core_body::part_b::checkin::{ANSWER, AnswerWithGrantArgs};
         let call_id = if let Some(ref target) = grant_target {
             let preview = ask.opening.as_ref().expect("opening preview");
             let gate = self.host().gate();

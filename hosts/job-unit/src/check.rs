@@ -8,33 +8,29 @@ use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
-/// The path below `/dev` of a named device that [`window`] admitted.
+fn device_name(name: &str) -> &Path {
+    let path = Path::new(name);
+    path.strip_prefix("/dev").unwrap_or(path)
+}
+
 pub(crate) fn device_path(name: &str) -> PathBuf {
-    Path::new("/dev").join(
-        Path::new(name)
-            .strip_prefix("/dev")
-            .unwrap_or(Path::new(name)),
-    )
+    Path::new("/dev").join(device_name(name))
 }
 
 /// The term and the deadline of `bounds` from `now`: every bound positive, the grace strictly
 /// below the maximum, the moments without overflow, a named device below `/dev`.
 pub(crate) fn window(bounds: &Bounds, now: Moment) -> Result<(Moment, Moment), Error> {
     let sizes = bounds.memory_bytes > 0 && bounds.tasks > 0 && bounds.disk_bytes > 0;
-    let device = bounds.device.as_deref().is_none_or(is_device);
+    let device = bounds
+        .device
+        .as_deref()
+        .is_none_or(|name| is_plain(device_name(name)));
     if !sizes || !device || bounds.grace_ms == 0 || bounds.grace_ms >= bounds.maximum_ms {
         return Err(Error::Bounds);
     }
     let deadline = now.0.checked_add(bounds.maximum_ms).ok_or(Error::Bounds)?;
     let term = deadline.checked_sub(bounds.grace_ms).ok_or(Error::Bounds)?;
     Ok((Moment(term), Moment(deadline)))
-}
-
-/// A device by its plain name below `/dev` (`card-1`) or by its absolute path there.
-fn is_device(name: &str) -> bool {
-    let path = Path::new(name);
-    path.strip_prefix("/dev")
-        .map_or_else(|_| is_plain(path), is_plain)
 }
 
 /// One or more plain names: no root, no `.` first, no `..`.
@@ -65,8 +61,11 @@ pub(crate) fn paths(req: &Request, journal: &Path) -> Result<(), Error> {
     if fine { Ok(()) } else { Err(Error::Path) }
 }
 
+pub(crate) fn apart(a: &Path, b: &Path) -> bool {
+    !a.starts_with(b) && !b.starts_with(a)
+}
+
 fn disjoint(roots: &[&Path; 3]) -> bool {
-    let apart = |a: &Path, b: &Path| !a.starts_with(b) && !b.starts_with(a);
     apart(roots[0], roots[1]) && apart(roots[0], roots[2]) && apart(roots[1], roots[2])
 }
 

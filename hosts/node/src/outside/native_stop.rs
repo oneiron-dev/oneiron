@@ -2647,20 +2647,9 @@ mod tests {
     use core_base::fingerprint::Purpose;
 
     fn wire(act: Id, within_ms: Option<u64>) -> Vec<u8> {
-        let wire = WireRequest {
-            act,
-            number: 0,
-            destination: "@this-machine".into(),
-            method: "POST".into(),
-            path: "/program/run".into(),
-            query: Vec::new(),
-            headers: Vec::new(),
-            header: None,
-            payload: br#"{"worktree":"/tmp","command":"true","env":[],"keep":4,"fenced":true}"#
-                .to_vec(),
-            is_look_up: false,
-            within_ms,
-        };
+        let run = br#"{"worktree":"/tmp","command":"true","env":[],"keep":4,"fenced":true}"#;
+        let mut wire = crate::outside::post(act, "@this-machine", "/program/run", run.to_vec());
+        wire.within_ms = within_ms;
         postcard::to_allocvec(&wire).unwrap()
     }
 
@@ -2846,348 +2835,91 @@ mod tests {
         }
     }
 
-    #[derive(Debug, PartialEq, Eq)]
-    enum Tok {
-        Ident(String),
-        Str(String),
-        Punct(char),
+    use proc_macro2::{Delimiter, TokenStream, TokenTree as Token};
+
+    fn requires_linux(pred: &[Token]) -> bool {
+        match pred {
+            [Token::Ident(key), Token::Punct(eq), Token::Literal(value)] => {
+                key == "target_os" && eq.as_char() == '=' && value.to_string() == r#""linux""#
+            }
+            [Token::Ident(all), Token::Group(terms)] if all == "all" => {
+                let terms: Vec<_> = terms.stream().into_iter().collect();
+                terms
+                    .split(|t| matches!(t, Token::Punct(p) if p.as_char() == ','))
+                    .any(requires_linux)
+            }
+            _ => false,
+        }
     }
 
-    fn lex_raw_str(bytes: &[u8], start: usize, line: &mut usize) -> Option<(usize, String)> {
-        let mut j = start;
-        let mut hashes = 0usize;
-        while bytes.get(j) == Some(&b'#') {
-            hashes += 1;
-            j += 1;
-        }
-        if bytes.get(j) != Some(&b'"') {
-            return None;
-        }
-        j += 1;
-        let content = j;
-        while j < bytes.len() {
-            if bytes[j] == b'\n' {
-                *line += 1;
-            }
-            if bytes[j] == b'"' && (0..hashes).all(|k| bytes.get(j + 1 + k) == Some(&b'#')) {
-                let text = String::from_utf8_lossy(&bytes[content..j]).into_owned();
-                return Some((j + 1 + hashes, text));
-            }
-            j += 1;
-        }
-        Some((j, String::from_utf8_lossy(&bytes[content..j]).into_owned()))
+    #[derive(Default, Debug)]
+    struct Syscalls {
+        gated: usize,
+        ungated: Vec<String>,
     }
 
-    fn lex_quoted_str(bytes: &[u8], mut j: usize, line: &mut usize) -> (usize, String) {
-        let mut text = String::new();
-        while j < bytes.len() {
-            let c = bytes[j];
-            if c == b'\n' {
-                *line += 1;
-            }
-            if c == b'\\' && j + 1 < bytes.len() {
-                if bytes[j + 1] == b'\n' {
-                    *line += 1;
-                }
-                text.push(bytes[j + 1] as char);
-                j += 2;
-                continue;
-            }
-            if c == b'"' {
-                return (j + 1, text);
-            }
-            text.push(c as char);
-            j += 1;
+    impl Syscalls {
+        fn scan(source: &str) -> Self {
+            let mut found = Self::default();
+            found.visit(source.parse().unwrap(), false);
+            found
         }
-        (j, text)
-    }
 
-    fn skip_char_lit(src: &str, bytes: &[u8], start: usize) -> Option<usize> {
-        if bytes.get(start + 1) == Some(&b'\\') {
-            let mut j = start + 2;
-            if j < bytes.len() {
-                j += 1;
-            }
-            while j < bytes.len() && bytes[j] != b'\'' && bytes[j] != b'\n' {
-                j += 1;
-            }
-            return (bytes.get(j) == Some(&b'\'')).then_some(j + 1);
-        }
-        let ch = src.get(start + 1..)?.chars().next()?;
-        if ch == '\'' || ch == '\n' {
-            return None;
-        }
-        let after = start + 1 + ch.len_utf8();
-        (bytes.get(after) == Some(&b'\'')).then_some(after + 1)
-    }
-
-    fn lex_rust(src: &str) -> Vec<(usize, Tok)> {
-        let bytes = src.as_bytes();
-        let mut out = Vec::new();
-        let mut i = 0usize;
-        let mut line = 1usize;
-        while i < bytes.len() {
-            let b = bytes[i];
-            if b == b'\n' {
-                line += 1;
-                i += 1;
-                continue;
-            }
-            if b.is_ascii_whitespace() {
-                i += 1;
-                continue;
-            }
-            if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-                i += 2;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                let mut depth = 1usize;
-                i += 2;
-                while i < bytes.len() && depth > 0 {
-                    if bytes[i] == b'\n' {
-                        line += 1;
-                        i += 1;
-                    } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                        depth += 1;
-                        i += 2;
-                    } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                        depth -= 1;
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
-                continue;
-            }
-            let raw_start = if b == b'r' {
-                Some(i + 1)
-            } else if (b == b'b' || b == b'c') && bytes.get(i + 1) == Some(&b'r') {
-                Some(i + 2)
-            } else {
-                None
-            };
-            if let Some(start) = raw_start {
-                let tok_line = line;
-                if let Some((next, text)) = lex_raw_str(bytes, start, &mut line) {
-                    out.push((tok_line, Tok::Str(text)));
-                    i = next;
-                    continue;
-                }
-            }
-            let str_start = if b == b'"' {
-                Some(i + 1)
-            } else if (b == b'b' || b == b'c') && bytes.get(i + 1) == Some(&b'"') {
-                Some(i + 2)
-            } else {
-                None
-            };
-            if let Some(start) = str_start {
-                let tok_line = line;
-                let (next, text) = lex_quoted_str(bytes, start, &mut line);
-                out.push((tok_line, Tok::Str(text)));
-                i = next;
-                continue;
-            }
-            if b == b'b'
-                && bytes.get(i + 1) == Some(&b'\'')
-                && let Some(next) = skip_char_lit(src, bytes, i + 1)
-            {
-                i = next;
-                continue;
-            }
-            if b == b'\'' {
-                if let Some(next) = skip_char_lit(src, bytes, i) {
-                    i = next;
-                    continue;
-                }
-                out.push((line, Tok::Punct('\'')));
-                i += 1;
-                continue;
-            }
-            if b.is_ascii_alphabetic() || b == b'_' {
-                let start = i;
-                i += 1;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
-                out.push((line, Tok::Ident(src[start..i].to_string())));
-                continue;
-            }
-            if b.is_ascii_digit() {
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
-                continue;
-            }
-            let ch = src[i..].chars().next().unwrap();
-            out.push((line, Tok::Punct(ch)));
-            i += ch.len_utf8();
-        }
-        out
-    }
-
-    fn paren_wraps_all(tokens: &[(usize, Tok)]) -> bool {
-        if !matches!(tokens.first(), Some((_, Tok::Punct('('))))
-            || !matches!(tokens.last(), Some((_, Tok::Punct(')'))))
-        {
-            return false;
-        }
-        let mut depth = 0usize;
-        for (idx, (_, tok)) in tokens.iter().enumerate() {
-            match tok {
-                Tok::Punct('(') => depth += 1,
-                Tok::Punct(')') => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 && idx + 1 != tokens.len() {
-                        return false;
-                    }
-                }
-                _ => {}
-            }
-        }
-        depth == 0
-    }
-
-    fn cfg_pred_is_linux(tokens: &[(usize, Tok)]) -> bool {
-        if matches!(
-            tokens,
-            [(_, Tok::Ident(k)), (_, Tok::Punct('=')), (_, Tok::Str(v))]
-                if k == "target_os" && v == "linux"
-        ) {
-            return true;
-        }
-        if matches!(tokens.first(), Some((_, Tok::Ident(k))) if k == "all")
-            && paren_wraps_all(&tokens[1..])
-        {
-            let inner = &tokens[2..tokens.len() - 1];
-            let mut depth = 0usize;
-            let mut start = 0usize;
-            for (idx, (_, tok)) in inner.iter().enumerate() {
-                match tok {
-                    Tok::Punct('(') => depth += 1,
-                    Tok::Punct(')') => depth = depth.saturating_sub(1),
-                    Tok::Punct(',') if depth == 0 => {
-                        if cfg_pred_is_linux(&inner[start..idx]) {
-                            return true;
+        fn visit(&mut self, stream: TokenStream, enclosing: bool) {
+            let mut tokens = stream.into_iter().peekable();
+            let mut linux = enclosing;
+            while let Some(token) = tokens.next() {
+                match token {
+                    Token::Punct(p) if p.as_char() == '#' => {
+                        if let Some(Token::Group(attr)) = tokens.peek()
+                            && attr.delimiter() == Delimiter::Bracket
+                        {
+                            let attr: Vec<_> = attr.stream().into_iter().collect();
+                            tokens.next();
+                            if let [Token::Ident(cfg), Token::Group(pred)] = attr.as_slice()
+                                && cfg == "cfg"
+                            {
+                                linux |=
+                                    requires_linux(&pred.stream().into_iter().collect::<Vec<_>>());
+                            }
                         }
-                        start = idx + 1;
                     }
-                    _ => {}
-                }
-            }
-            return start < inner.len() && cfg_pred_is_linux(&inner[start..]);
-        }
-        false
-    }
-
-    fn cfg_attr_is_linux(tokens: &[(usize, Tok)]) -> bool {
-        matches!(tokens.first(), Some((_, Tok::Ident(k))) if k == "cfg")
-            && paren_wraps_all(&tokens[1..])
-            && cfg_pred_is_linux(&tokens[2..tokens.len() - 1])
-    }
-
-    fn find_matching_bracket(tokens: &[(usize, Tok)], open: usize) -> Option<usize> {
-        let mut depth = 0usize;
-        for (idx, (_, tok)) in tokens.iter().enumerate().skip(open) {
-            match tok {
-                Tok::Punct('[') => depth += 1,
-                Tok::Punct(']') => {
-                    depth -= 1;
-                    if depth == 0 {
-                        return Some(idx);
+                    Token::Group(group) => {
+                        self.visit(group.stream(), linux);
+                        if group.delimiter() == Delimiter::Brace {
+                            linux = enclosing;
+                        }
                     }
-                }
-                _ => {}
-            }
-        }
-        None
-    }
-
-    fn scan_linux_syscalls(src: &str) -> (usize, Vec<(usize, String)>) {
-        let tokens = lex_rust(src);
-        let mut brace_stack: Vec<bool> = Vec::new();
-        let mut pending_linux_cfg = false;
-        let mut paren_depth = 0usize;
-        let mut bracket_depth = 0usize;
-        let mut gated = 0usize;
-        let mut ungated = Vec::new();
-        let mut i = 0usize;
-        while i < tokens.len() {
-            if matches!(tokens[i].1, Tok::Punct('#'))
-                && matches!(tokens.get(i + 1), Some((_, Tok::Punct('['))))
-                && let Some(close) = find_matching_bracket(&tokens, i + 1)
-            {
-                if cfg_attr_is_linux(&tokens[i + 2..close]) {
-                    pending_linux_cfg = true;
-                }
-                i = close + 1;
-                continue;
-            }
-            if matches!(tokens[i].1, Tok::Punct('#'))
-                && matches!(tokens.get(i + 1), Some((_, Tok::Punct('!'))))
-                && matches!(tokens.get(i + 2), Some((_, Tok::Punct('['))))
-                && let Some(close) = find_matching_bracket(&tokens, i + 2)
-            {
-                i = close + 1;
-                continue;
-            }
-            let in_linux = brace_stack.last().copied().unwrap_or(false) || pending_linux_cfg;
-            match &tokens[i] {
-                (_, Tok::Punct('(')) => paren_depth += 1,
-                (_, Tok::Punct(')')) => paren_depth = paren_depth.saturating_sub(1),
-                (_, Tok::Punct('[')) => bracket_depth += 1,
-                (_, Tok::Punct(']')) => bracket_depth = bracket_depth.saturating_sub(1),
-                (_, Tok::Punct('{')) => {
-                    let enclosing = brace_stack.last().copied().unwrap_or(false);
-                    brace_stack.push(enclosing || pending_linux_cfg);
-                    pending_linux_cfg = false;
-                }
-                (_, Tok::Punct('}')) => {
-                    brace_stack.pop();
-                    pending_linux_cfg = false;
-                }
-                (_, Tok::Punct(';' | ',')) if paren_depth == 0 && bracket_depth == 0 => {
-                    pending_linux_cfg = false;
-                }
-                (line, Tok::Ident(name)) => {
-                    let forbidden = matches!(
-                        name.as_str(),
-                        "SYS_PIDFD_OPEN"
+                    Token::Punct(p) if matches!(p.as_char(), ';' | ',') => linux = enclosing,
+                    Token::Ident(name) => {
+                        let name = name.to_string();
+                        let specific = match name.as_str() {
+                            "SYS_PIDFD_OPEN"
                             | "SYS_PIDFD_SEND_SIGNAL"
                             | "SYS_CLOSE_RANGE"
                             | "CLOSE_RANGE_CLOEXEC"
                             | "P_PIDFD"
                             | "WEXITED"
-                            | "SigInfo"
-                    );
-                    let forbidden_call = matches!(name.as_str(), "syscall" | "waitid")
-                        && matches!(tokens.get(i + 1), Some((_, Tok::Punct('('))));
-                    if forbidden || forbidden_call {
-                        if in_linux {
-                            gated += 1;
-                        } else {
-                            let label = if forbidden_call {
-                                format!("{name}(")
+                            | "SigInfo" => true,
+                            "syscall" | "waitid" => {
+                                matches!(tokens.peek(), Some(Token::Group(g)) if g.delimiter() == Delimiter::Parenthesis)
+                            }
+                            _ => false,
+                        };
+                        if specific {
+                            if linux {
+                                self.gated += 1;
                             } else {
-                                name.clone()
-                            };
-                            ungated.push((*line, label));
+                                self.ungated.push(name);
+                            }
                         }
                     }
+                    _ => {}
                 }
-                _ => {}
             }
-            i += 1;
         }
-        (gated, ungated)
     }
 
-    /// Linux-only syscalls and constants stay strictly under `#[cfg(target_os = "linux")]`,
-    /// signal numbers match the host OS, and non-Linux process-group stop runs without raw syscalls.
     #[test]
     fn native_stop_gates_linux_syscalls_and_uses_platform_signals() {
         #[cfg(target_os = "linux")]
@@ -3217,53 +2949,38 @@ mod tests {
         assert_eq!(EINTR, libc::EINTR);
         assert_eq!(WNOHANG, libc::WNOHANG);
 
-        let (gated, ungated) = scan_linux_syscalls(include_str!("native_stop.rs"));
-        assert!(
-            ungated.is_empty(),
-            "ungated Linux syscall symbols in native_stop.rs: {ungated:?}"
-        );
-        assert!(
-            gated >= 20,
-            "expected structural scan to verify all gated Linux syscall sites, saw {gated}"
-        );
-
-        // Prove the structural scanner catches ungated sites and ignores comments/strings.
-        assert!(
-            !scan_linux_syscalls("fn f() { syscall(SYS_PIDFD_OPEN); }")
-                .1
-                .is_empty()
-        );
-        assert!(
-            !scan_linux_syscalls(
+        let found = Syscalls::scan(include_str!("native_stop.rs"));
+        assert!(found.ungated.is_empty() && found.gated >= 20, "{found:?}");
+        for (example, count) in [
+            ("fn f() { syscall(SYS_PIDFD_OPEN); }", 2),
+            (
                 r#"#[cfg(not(target_os = "linux"))] fn f() { waitid(P_PIDFD); }"#,
-            )
-            .1
-            .is_empty()
-        );
-        assert!(
-            !scan_linux_syscalls(
-                r#"#[cfg(any(target_os = "linux", target_os = "macos"))] const SYS_CLOSE_RANGE: i64 = 436;"#,
-            )
-            .1
-            .is_empty()
-        );
-        assert!(
-            !scan_linux_syscalls(
-                r#"#[cfg(target_os = "linux")] const SYS_PIDFD_OPEN: i64 = 434;
-fn after() { let _ = SYS_PIDFD_SEND_SIGNAL; }"#,
-            )
-            .1
-            .is_empty()
-        );
-        assert!(
-            scan_linux_syscalls(
+                2,
+            ),
+            (
+                r#"#[cfg(any(target_os = "linux", unix))] const SYS_CLOSE_RANGE:i64=436;"#,
+                1,
+            ),
+            (
+                r#"#[cfg(target_os = "linux")] const SYS_PIDFD_OPEN:i64=434;
+                fn after() { let _ = SYS_PIDFD_SEND_SIGNAL; }"#,
+                1,
+            ),
+            (
+                r#"#[cfg(all(unix, target_os="linux"))] fn f() { if true { waitid(P_PIDFD); } }
+                fn after() { syscall(0); }"#,
+                1,
+            ),
+            (
                 r#"// syscall(SYS_PIDFD_OPEN)
-/* waitid(P_PIDFD) */
-const S: &str = "SYS_CLOSE_RANGE syscall(";"#,
-            )
-            .1
-            .is_empty()
-        );
+                /* waitid(P_PIDFD) */
+                const S:&str="SYS_CLOSE_RANGE syscall(";"#,
+                0,
+            ),
+        ] {
+            let calls = Syscalls::scan(example);
+            assert_eq!(calls.ungated.len(), count, "{example}: {calls:?}");
+        }
 
         #[cfg(not(target_os = "linux"))]
         {
@@ -3316,28 +3033,13 @@ const S: &str = "SYS_CLOSE_RANGE syscall(";"#,
         )
         .expect("fenced build_command");
         let args: Vec<&OsStr> = command.get_args().collect();
-        #[cfg(target_os = "linux")]
-        {
-            assert!(
-                !args.contains(&OsStr::new("--host-fd")),
-                "Linux native_stop must not pass --host-fd to sandbox-run: {args:?}"
-            );
-            assert!(
-                host_death_wr.is_none(),
-                "Linux native_stop must not hold a host_death_wr pipe"
-            );
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            assert!(
-                args.windows(2)
-                    .any(|pair| pair == [OsStr::new("--host-fd"), OsStr::new("0")]),
-                "non-Linux native_stop must keep --host-fd 0: {args:?}"
-            );
-            assert!(
-                host_death_wr.is_some(),
-                "non-Linux native_stop must keep host_death_wr"
-            );
+
+        let host_fd = args.iter().position(|arg| *arg == OsStr::new("--host-fd"));
+        let expected = !cfg!(target_os = "linux");
+        assert_eq!(host_death_wr.is_some(), expected);
+        assert_eq!(host_fd.is_some(), expected, "{args:?}");
+        if let Some(index) = host_fd {
+            assert_eq!(args[index + 1], OsStr::new("0"));
         }
     }
 }

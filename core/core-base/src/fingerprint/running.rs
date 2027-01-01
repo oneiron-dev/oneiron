@@ -13,8 +13,6 @@ use super::{CanonicalBytesError, Id, Purpose, canonical_bytes};
 ///
 /// The parts are kept until `finish`, because the rule hashes their count before them: a body of
 /// many bytes goes in as its [`file_hash`](super::file_hash), not as itself.
-// CHOICE[running-keeps-parts]: the old running hasher fed BLAKE3 as it went; rule 1 needs the count
-// first, so this one keeps the parts and calls `Id::of`. The rule stays written in one place.
 #[derive(Clone)]
 pub struct Fingerprinter {
     purpose: Purpose,
@@ -53,16 +51,13 @@ impl Fingerprinter {
     }
 
     pub fn finish(&self) -> Id {
-        let parts: Vec<&[u8]> = self.parts.iter().map(Vec::as_slice).collect();
-        Id::of(self.purpose, &parts)
+        Id::framed(self.purpose.as_str(), &self.parts)
     }
 }
 
 /// A running [`file_hash`](super::file_hash), for a body that arrives in pieces. Equals
 /// `file_hash` over the concatenated pieces: plain BLAKE3 with no purpose, so an outside tool
 /// (`b3sum`) can check it. It gives 32 bytes, never an [`Id`]: the type keeps the two apart.
-// CHOICE[file-hasher-name]: the old names were `ContentHash` and `ContentHasher`; the trial's seam is
-// `file_hash`, so the running form carries the same word and gives the same 32 bytes.
 #[derive(Clone, Default)]
 pub struct FileHasher(blake3::Hasher);
 

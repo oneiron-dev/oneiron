@@ -308,36 +308,20 @@ pub fn ended_threads<T: Ord + Clone>(
 mod tests {
     use super::*;
 
-    fn turn(
-        id: u8,
-        thread_of: Option<u8>,
-        reply_to: Option<u8>,
-        at: u64,
-    ) -> RoomTurnLinks<u8, u16> {
+    fn turn(turn: u32, thread_of: Option<u32>, reply_to: Option<u32>, at: u64) -> RoomTurnLinks<u32, u16> {
         RoomTurnLinks {
-            turn: id,
+            turn,
             thread_of,
             reply_to,
             at,
             held: false,
             audience_change: false,
             converted: false,
-            tasks: Vec::new(),
+            tasks: vec![],
         }
     }
 
-    fn task(id: u16, thread: u8, open: bool) -> ThreadTask<u16, u8> {
-        ThreadTask {
-            task: id,
-            thread,
-            open,
-            wait_since: None,
-            completed_at: None,
-        }
-    }
-
-    /// Trunk 1; thread 2 hangs from it; 3 replies to 2, 4 to 3.
-    fn room() -> Vec<RoomTurnLinks<u8, u16>> {
+    fn room() -> Vec<RoomTurnLinks<u32, u16>> {
         vec![
             turn(1, None, None, 100),
             turn(2, Some(1), None, 110),
@@ -346,94 +330,45 @@ mod tests {
         ]
     }
 
-    fn state(
-        turns: &[RoomTurnLinks<u8, u16>],
-        tasks: &[ThreadTask<u16, u8>],
-        now: u64,
-    ) -> ThreadState {
-        thread_liveness(turns, tasks, now, 60).expect("one room's turns")[&2].state
-    }
-
     #[test]
     fn lists_that_cannot_be_one_rooms_are_refused() {
-        let mut twice = room();
-        twice.push(turn(4, None, None, 1));
-        assert_eq!(thread_roots(&twice), Err(LivenessRefusal::DuplicateTurn));
-        assert_eq!(
-            thread_roots(&[turn(5, Some(5), None, 1)]),
-            Err(LivenessRefusal::RootAnchor)
-        );
-        assert_eq!(
-            thread_roots(&[turn(5, None, Some(6), 1)]),
-            Err(LivenessRefusal::MissingParent)
-        );
-        assert_eq!(
-            thread_roots(&[turn(5, None, Some(6), 1), turn(6, None, Some(5), 1)]),
-            Err(LivenessRefusal::ReplyCycle)
-        );
-        let mut orphan = room();
-        orphan.remove(0);
-        assert_eq!(
-            thread_liveness(&orphan, &[], 0, 60),
-            Err(LivenessRefusal::RootAnchor),
-            "the anchor is not held"
-        );
+        use LivenessRefusal::*;
+        let mut duplicate = room();
+        duplicate.push(turn(4, None, None, 1));
+        let orphan = turn(5, None, Some(6), 1);
+        for (turns, error) in [
+            (duplicate, DuplicateTurn),
+            (vec![turn(5, Some(5), None, 1)], RootAnchor),
+            (vec![orphan.clone()], MissingParent),
+            (vec![orphan, turn(6, None, Some(5), 1)], ReplyCycle),
+        ] {
+            assert_eq!(thread_roots(&turns), Err(error));
+        }
+        assert_eq!(thread_liveness(&room()[1..], &[], 0, 60), Err(RootAnchor));
         let mut bound = room();
-        bound[1].tasks.push(7);
         bound.push(turn(5, Some(1), None, 140));
-        bound[4].tasks.push(7);
-        let roots = thread_roots(&bound).expect("one room's turns");
-        assert_eq!(
-            task_threads(&bound, &roots),
-            Err(LivenessRefusal::TaskInTwoThreads)
-        );
-        assert_eq!(
-            thread_liveness(&room(), &[task(7, 2, true), task(7, 2, true)], 0, 60),
-            Err(LivenessRefusal::DuplicateTaskFact)
-        );
-        assert_eq!(
-            thread_liveness(&room(), &[task(7, 9, true)], 0, 60),
-            Err(LivenessRefusal::UnknownThread)
-        );
-        let closed_waiting = ThreadTask {
-            wait_since: Some(1),
-            ..task(7, 2, false)
-        };
-        assert_eq!(
-            thread_liveness(&room(), &[closed_waiting], 0, 60),
-            Err(LivenessRefusal::TaskStateConflict)
-        );
-        let open_completed = ThreadTask {
-            completed_at: Some(1),
-            ..task(7, 2, true)
-        };
-        assert_eq!(
-            thread_liveness(&room(), &[open_completed], 0, 60),
-            Err(LivenessRefusal::TaskStateConflict)
-        );
+        for i in [1, 4] {
+            bound[i].tasks.push(7);
+        }
+        assert_eq!(task_threads(&bound, &thread_roots(&bound).unwrap()), Err(TaskInTwoThreads));
+
+        let task = ThreadTask { task: 7, thread: 2, open: true, wait_since: None, completed_at: None };
+        for (facts, error) in [
+            (vec![task.clone(); 2], DuplicateTaskFact),
+            (vec![ThreadTask { thread: 9, ..task }], UnknownThread),
+            (vec![ThreadTask { open: false, wait_since: Some(1), ..task }], TaskStateConflict),
+            (vec![ThreadTask { completed_at: Some(1), ..task }], TaskStateConflict),
+        ] {
+            assert_eq!(thread_liveness(&room(), &facts, 0, 60), Err(error));
+        }
     }
 
     #[test]
     fn a_long_reply_chain_resolves_in_one_pass_under_the_ceiling() {
-        let trunk = RoomTurnLinks {
-            turn: 0u32,
-            thread_of: None,
-            reply_to: None,
-            at: 0,
-            held: false,
-            audience_change: false,
-            converted: false,
-            tasks: Vec::<u16>::new(),
-        };
-        let chain = (1..=20_000u32).map(|id| RoomTurnLinks {
-            turn: id,
-            thread_of: Some(0),
-            reply_to: (id > 1).then(|| id - 1),
-            at: u64::from(id),
-            ..trunk.clone()
-        });
+        let trunk = turn(0, None, None, 0);
+        let chain = (1..=20_000).map(|id| turn(id, Some(0), (id > 1).then_some(id - 1), u64::from(id)));
         let turns: Vec<_> = std::iter::once(trunk.clone()).chain(chain).collect();
-        let roots = thread_roots(&turns).expect("under the ceiling");
+        let roots = thread_roots(&turns).unwrap();
         assert_eq!(roots.len(), 20_000);
         assert!(roots.values().all(|root| *root == 1));
         let over = vec![trunk; LIVENESS_FOLD_CEILING + 1];
@@ -442,40 +377,24 @@ mod tests {
 
     #[test]
     fn a_held_turn_gives_no_activity_and_a_held_root_still_lists() {
-        // FIX 5658.
         let mut held = room();
         for turn in &mut held[1..] {
             turn.held = true;
         }
-        let reading = thread_liveness(&held, &[], 10, 60).expect("one room's turns");
-        assert_eq!(reading[&2].last_message_at, 0);
-        assert_eq!(
-            reading[&2].state,
-            ThreadState::Active,
-            "0 + 60 >= 10: its zero time still reads fresh early on"
-        );
-        assert_eq!(
-            thread_liveness(&held, &[], 61, 60).expect("one room's turns")[&2].state,
-            ThreadState::Quiet
-        );
+        for (now, state) in [(10, ThreadState::Active), (60, ThreadState::Active), (61, ThreadState::Quiet)] {
+            let live = thread_liveness(&held, &[], now, 60).unwrap();
+            assert_eq!((live[&2].last_message_at, live[&2].state), (0, state));
+        }
     }
 
     #[test]
     fn a_change_of_the_audience_is_no_reply_and_no_message() {
-        // FIX 6544.
         let mut changed = room();
         changed[3].audience_change = true;
-        let reading = thread_liveness(&changed, &[], 0, 60).expect("one room's turns");
-        assert_eq!(reading[&2].last_message_at, 120);
-        let done = ThreadTask {
-            completed_at: Some(125),
-            ..task(7, 2, false)
-        };
-        let reading = thread_liveness(&changed, &[done], 126, 60).expect("one room's turns");
-        assert_eq!(
-            reading[&2].state,
-            ThreadState::Quiet,
-            "the change at 130 relists nothing"
-        );
+        let live = thread_liveness(&changed, &[], 0, 60).unwrap();
+        assert_eq!(live[&2].last_message_at, 120);
+        let done = ThreadTask { task: 7, thread: 2, open: false, wait_since: None, completed_at: Some(125) };
+        let live = thread_liveness(&changed, &[done], 126, 60).unwrap();
+        assert_eq!(live[&2].state, ThreadState::Quiet);
     }
 }

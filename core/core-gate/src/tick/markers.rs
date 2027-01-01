@@ -9,6 +9,7 @@
 //! (Memory's notes: one `Upkeep` per batch). Vector fills instead share a single graph update
 //! and retry separately on conflict.
 
+use super::upkeep::cleanup::Cleanup;
 use super::{CoreCommit, Pass, land, words};
 use crate::Gate;
 use crate::types::{CallAnswer, CallId, CallReq, HeldId, Origin, Times};
@@ -24,142 +25,35 @@ use core_memory::index::Embedder;
 use core_rows::store::{Batch, Expected, Marker, RowKey};
 use std::sync::atomic::Ordering;
 
-/// One family of markers and the function that drains it.
-// The work names and the lines are read by the tests (every marker of the workspace is named once) and the notes.
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) struct MarkerDrain {
-    pub work: Name,
-    /// Who writes it, and what draining it means.
-    pub what: &'static str,
-    pub drain: fn(&mut Gate, &mut Pass<'_>),
-}
-
-/// The marker families of step 2, in the order the tick drains them. The order is this module's:
-/// the tables first (every later step judges under them), then the fold (an act held aside whose
-/// parent arrived may be the Grant a resumed act or a firing needs), then the held acts, then the
-/// copy's own index work, then what leaves for people and the far side.
-pub(crate) const MARKERS: &[MarkerDrain] = &[
-    MarkerDrain {
-        work: core_pack::catalogue::WORK_TEST_RUN,
-        what: "Pack: a candidate's test run is owed; the body's test entry is run where the body is and its verdict recorded (pack.record_verdict), before the tables are built again",
-        drain: super::test_runs::test_runs_owed,
-    },
-    MarkerDrain {
-        work: core_pack::catalogue::WORK_REBUILD_VERB_TABLE,
-        what: "Pack: the catalogue changed; the tables and the table of verbs are built again (open::rebuild_tables), once",
-        drain: rebuild_verb_table,
-    },
-    MarkerDrain {
-        work: core_vault::log::WORK_RETRY_HELD,
-        what: "Vault: an act held aside may now fold; fold::retry_held, the steps' batches joined into one commit",
-        drain: retry_held,
-    },
-    MarkerDrain {
-        work: core_checkin::WORK_SETTLED,
-        what: "Check-in: an ask settled or ended; call::resume_held on a go, call::drop_held otherwise",
-        drain: settled_asks,
-    },
-    MarkerDrain {
-        work: crate::kinds::WORK_INNER_DECIDED,
-        what: "Gate: a held inner act is decided and an outer act waits on it; call::run_again runs the outer act's body again, cleared in that act's commit",
-        drain: inner_acts_decided,
-    },
-    MarkerDrain {
-        work: crate::kinds::WORK_REDACTION_SWEEP,
-        what: "Gate: a redaction landed on a row a held, waiting or measured act names; call::drop_acts_of_rows_gone ends those acts, call::drop_kept_of_rows_read takes the kept answers and notes of the acts that read it, the log is compacted, cleared",
-        drain: super::erase::sweep_after_redactions,
-    },
-    MarkerDrain {
-        work: core_memory::index::WORK_VECTOR,
-        what: "Memory: vectors owed; index::vector_fill_batch through the embedder port",
-        drain: vectors,
-    },
-    MarkerDrain {
-        work: core_memory::index::WORK_INDEX_OWED,
-        what: "Memory: index entries owed for a stored row (a restore); index_arrived",
-        drain: index_entries,
-    },
-    MarkerDrain {
-        work: core_replica::WORK_INDEX_ARRIVAL,
-        what: "Replica: a row arrived; index_arrived",
-        drain: index_entries_of_arrival,
-    },
-    MarkerDrain {
-        work: core_replica::copies::WORK_INDEX_OWED,
-        what: "Replica: a row came back from an archive; index_arrived",
-        drain: index_entries_of_archive,
-    },
-    MarkerDrain {
-        work: core_memory::words::WORK_ERASE_PURGE,
-        what: "Memory: an erase whose purge has not landed; core_memory::purge (ME-12)",
-        drain: erase_purges,
-    },
-    MarkerDrain {
-        work: core_memory::words::WORK_ERASE_CARRY,
-        what: "Memory: a purged erase to carry on; Replica's carry_erase, the marks sent to every machine that must confirm, then Memory's case folded one confirmation per commit; cleared when complete in the vault",
-        drain: super::erase::carry_erases,
-    },
-    MarkerDrain {
-        work: core_memory::words::WORK_ERASE_SWEEP,
-        what: "Memory: the old carriers to sweep; a due row of memory.erase_sweep armed, run as a Run by the due step, which clears the marker",
-        drain: |g, p| super::erase::arm_sweeps(g, p, &core_memory::words::WORK_ERASE_SWEEP),
-    },
-    MarkerDrain {
-        work: core_memory::words::WORK_ERASE_SWEEP_ARRIVED,
-        what: "Memory: an arriving erase took bytes here; scrub before this machine confirms",
-        drain: |g, p| super::erase::arm_sweeps(g, p, &core_memory::words::WORK_ERASE_SWEEP_ARRIVED),
-    },
-    MarkerDrain {
-        work: core_secret::custody::WORK_RETIRE_KEYS,
-        what: "Secret: the keys a committed erase, take-back or rotation no longer needs; resume_retires retires them and the marker is cleared",
-        drain: super::owed::keys_to_retire,
-    },
-    MarkerDrain {
-        work: core_secret::custody::WORK_LEND_CLEANUP,
-        what: "Secret: an ended lend's clean-up; cleared when the lend needs none (no row, not ended, seen done); a clean-up owed stays: no port sees it done",
-        drain: super::owed::lend_cleanups,
-    },
-    MarkerDrain {
-        work: core_run::WORK_ASK_STOP,
-        what: "Run: a stop asked of a running try's holder; the tick stands for every holder of this process (nothing runs between two entries): stop_confirmed for a stopping try, cleared",
-        drain: super::owed::stops_asked,
-    },
-    MarkerDrain {
-        work: core_schedule::WORK_NOTICE_FIRING_REFUSED,
-        what: "Schedule: the armer and the lead to be told that a firing was refused; one line in the tick's report, cleared",
-        drain: super::owed::refused_firings,
-    },
-    MarkerDrain {
-        work: core_checkin::WORK_NOTICE,
-        what: "Check-in: people to be told of an ask; notice() to the notifier port",
-        drain: notices,
-    },
-    MarkerDrain {
-        work: crate::kinds::WORK_OUTCOME_OWED,
-        what: "Gate: the outcome of an effect outside is owed to the pack that sent it; told once at the entry its verb declared",
-        drain: outcomes_owed,
-    },
-    MarkerDrain {
-        work: crate::kinds::WORK_INTENT_OPEN,
-        what: "Gate: an intent whose outcome is not recorded; effect::work, called once",
-        drain: open_intents,
-    },
-    MarkerDrain {
-        work: crate::kinds::WORK_STANDING_ACCESS,
-        what: "Gate: the access records of the Owner's reads that stood when this Gate opened, and the receipt lines that name one, leave a page a tick; cleared by the Store's upkeep, once the log is compacted behind the last",
-        drain: super::standing_access::take_a_page_out,
-    },
-    // Right behind the access records: a tick takes a page out for one of the two (`peer_receipt_lines`).
-    MarkerDrain {
-        work: crate::kinds::WORK_PEER_RECEIPT_LINES,
-        what: "Gate: the receipt lines that stayed here, name a row of the Gate's own receipts and stood when this Gate opened, leave a page a tick; cleared by the Store's upkeep, once the log is compacted behind the last",
-        drain: super::peer_receipt_lines::take_a_page_out,
-    },
-    MarkerDrain {
-        work: crate::kinds::WORK_MODEL_IDS,
-        what: "Gate: a stored row names something with no short number; model_ids::give gives it in the tick's upkeep, one commit each, after what is due; on a machine that handed the numbers on, cleared here",
-        drain: super::model_ids::drop_owed,
-    },
+// Pack verdicts precede the rebuild. The held-act fold may restore the grant a
+// resumed act or firing needs, so it must run before either.
+pub(crate) const MARKERS: &[fn(&mut Gate, &mut Pass<'_>)] = &[
+    super::test_runs::test_runs_owed,
+    rebuild_verb_table,
+    retry_held,
+    settled_asks,
+    inner_acts_decided,
+    super::erase::sweep_after_redactions,
+    vectors,
+    index_entries,
+    index_entries_of_arrival,
+    index_entries_of_archive,
+    erase_purges,
+    super::erase::carry_erases,
+    // Arrivals must be scrubbed before this machine confirms the erase.
+    |g, p| super::erase::arm_sweeps(g, p, &core_memory::words::WORK_ERASE_SWEEP),
+    |g, p| super::erase::arm_sweeps(g, p, &core_memory::words::WORK_ERASE_SWEEP_ARRIVED),
+    super::owed::keys_to_retire,
+    super::owed::lend_cleanups,
+    super::owed::stops_asked,
+    super::owed::refused_firings,
+    notices,
+    outcomes_owed,
+    open_intents,
+    // Owner and peer cleanup share a single page budget, in that order.
+    |g, p| Cleanup::OwnerAccess.take_page(g, p),
+    |g, p| Cleanup::PeerLines.take_page(g, p),
+    super::model_ids::drop_owed,
 ];
 
 /// Step 2: every family of [`MARKERS`], in order.
@@ -174,8 +68,8 @@ pub(super) fn drain_all(gate: &mut Gate, pass: &mut Pass<'_>) {
             Err(r) => pass.refuse(r),
         }
     }
-    for family in MARKERS {
-        (family.drain)(gate, pass);
+    for drain in MARKERS {
+        drain(gate, pass);
     }
     drain_budget(gate, pass);
 }
@@ -265,7 +159,7 @@ fn rebuild_verb_table(gate: &mut Gate, pass: &mut Pass<'_>) {
         return;
     }
     // Need G2: a pack the catalogue no longer holds in any state but "removed" keeps no told mark and no place in the feed.
-    if let Err(r) = crate::open::rebuild_tables(gate, pass.times)
+    if let Err(r) = crate::open::rebuild_tables(gate)
         .and_then(|()| super::hear::drop_removed(gate, pass))
     {
         pass.refuse(r);
@@ -1297,8 +1191,6 @@ pub(crate) const OUTCOME_PACK_REMOVED: Name = Name::new("gate.outcome_pack_remov
     )
 )]
 pub(crate) const OUTCOME_LET_GO: Name = Name::new("gate.outcome_let_go");
-/// The verb on the receipts of the tries of an owed outcome's delivery.
-const OUTCOME_TOLD: Name = Name::new("gate.outcome_told");
 
 /// `run.outcome_owed` (card T12): each recorded outcome is owed to the pack that sent as work in
 /// Run, with one executor, behind the fence. This machine, when it is that executor, tells it once:
@@ -1353,6 +1245,7 @@ fn tell_outcome(
     request_key: &[u8],
     work: core_run::WorkId,
 ) -> Result<bool, Refusal> {
+    use super::pack_work::{Delivery, Start};
     use core_run::TryState;
     let view = gate.store.snapshot();
     let intent = core_rows::store::View::scan(&view, &crate::kinds::TABLE_INTENT, request_key)
@@ -1388,80 +1281,19 @@ fn tell_outcome(
     if gate.verbs.get(&told.entry).is_none() {
         return Ok(true);
     }
-    // The try of this delivery: Run's ready try claimed and started by this process's worker, each
-    // in its commit; after a try that closed, Run's next try where Run's rule gives the core one
-    // (RN-5: after a lapse). A try another process holds is left to Run's recovery (the tick's
-    // step "lapsed"), and the next tick goes on.
     let here = super::due::run_here(gate, pass.now());
-    let holder = super::due::worker(gate);
     let lease_ms = super::lease_ms(gate)?;
-    let subject = |step: &[u8]| [request_key, step].concat();
-    let mut latest = core_run::read_work(&view, work).and_then(|w| w.latest().map(|t| t.id));
+    let delivery = Delivery::Outcome(work, request_key);
+    let latest = core_run::read_work(&view, work).and_then(|w| w.latest().map(|t| t.id));
     let closed = latest
         .and_then(|id| core_run::read_try(&view, id))
         .is_some_and(|tr| tr.state() == TryState::Closed);
-    let next = match closed.then(|| core_run::next_try(&view, &here, work, core_run::Asker::Core)) {
-        // A telling that the entry refused ended its try failed, and Run gives the core no next
-        // try of it: the outcome stays owed, with no step spent, until a person asks again, its
-        // pack is removed or a holder lets it go. The Gate invents no back-off and no retry.
-        Some(Err(r)) if r.word == core_run::words::NEEDS_A_PERSON => return Ok(true),
-        Some(Err(r)) => return Err(r),
-        Some(Ok(next)) => Some(next),
-        None => None,
+    let start = delivery.begin(gate, pass, view, lease_ms, latest, closed)?;
+    let (at, holder) = match start {
+        Start::NoBudget => return Ok(false),
+        Start::Waiting => return Ok(true),
+        Start::Running { at, holder, .. } => (at, holder),
     };
-    drop(view);
-    if !pass.take() {
-        return Ok(false);
-    }
-    if let Some((next, batch)) = next {
-        pass.landed(land(
-            gate,
-            CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"next try")).batch(batch),
-            pass.times,
-        )?);
-        latest = Some(next);
-    }
-    let Some(try_id) = latest else {
-        return Ok(true);
-    };
-    let state = |gate: &Gate| {
-        core_run::read_try(&gate.store.snapshot(), try_id)
-            .map(|t| (t.state(), t.holder(), t.reference()))
-    };
-    if matches!(state(gate), Some((TryState::Ready, ..))) {
-        let batch = core_run::claim_under_grant(
-            &gate.store.snapshot(),
-            &here,
-            try_id,
-            holder,
-            lease_ms,
-            true,
-            None,
-        )?;
-        pass.landed(land(
-            gate,
-            CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"claim")).batch(batch),
-            pass.times,
-        )?);
-    }
-    if let Some((TryState::Claimed, Some(by), at)) = state(gate)
-        && by == holder
-    {
-        let batch = match core_run::start(&gate.store.snapshot(), &here, at, &holder, true, None)? {
-            core_run::Started::Running(batch) | core_run::Started::Revoked(batch) => batch,
-        };
-        pass.landed(land(
-            gate,
-            CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"start")).batch(batch),
-            pass.times,
-        )?);
-    }
-    let Some((TryState::Running, Some(by), at)) = state(gate) else {
-        return Ok(true);
-    };
-    if by != holder {
-        return Ok(true);
-    }
     // RN-13, before the entry runs: this machine is the executor at the try's fence and its lease
     // is live. The Gate is the one writer of this Store and the clock is handed in, so what the
     // check says holds through the entry's commit.
@@ -1525,7 +1357,7 @@ fn tell_outcome(
             drop(view);
             pass.landed(land(
                 gate,
-                CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"delivered")).batch(batch),
+                delivery.commit(gate, b"delivered").batch(batch),
                 pass.times,
             )?);
             pass.drained(1);
@@ -1542,7 +1374,7 @@ fn tell_outcome(
             )?;
             pass.landed(land(
                 gate,
-                CoreCommit::new(gate, OUTCOME_TOLD, &subject(b"refused")).batch(batch),
+                delivery.commit(gate, b"refused").batch(batch),
                 pass.times,
             )?);
         }

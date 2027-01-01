@@ -158,10 +158,6 @@ pub(crate) fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
 }
 
-fn args<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
-    postcard::from_bytes(bytes).map_err(|_| unreadable(what))
-}
-
 pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
     Ok(Answer {
         output: encode(output),
@@ -170,12 +166,10 @@ pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Ref
     })
 }
 
-/// A stored row of the pack's, read in its form by name.
 pub(crate) fn stored<T: Serialize + DeserializeOwned>(row: &Row, what: &str) -> Result<T, Refusal> {
     row.read_in_form().map_err(|_| unreadable(what))
 }
 
-/// A row of the pack's in the stored form by name.
 pub(crate) fn draft<T: Serialize>(
     key: RowKey,
     kind: Name,
@@ -185,88 +179,93 @@ pub(crate) fn draft<T: Serialize>(
     Draft::in_form(key, kind, place, row).map_err(|_| unreadable("a row of the pack's own"))
 }
 
-/// The arguments of one verb, read in its declared input form.
-enum Args {
-    Open(crate::forms::OpenArgs),
-    Campaign(crate::forms::CampaignRef),
-    BudgetSet(crate::forms::BudgetSetArgs),
-    ArchiveConfigure(crate::forms::ArchiveConfigureArgs),
-    ArchiveRecord(crate::forms::ArchiveRecordArgs),
-    PreviewPut(crate::forms::PreviewPutArgs),
-    MergePropose(crate::forms::MergeProposeArgs),
-    MergeDecide(crate::forms::MergeDecideArgs),
-    MergeRead(crate::forms::MergeProposalRef),
-    Fork(crate::forms::ForkArgs),
-    Weave(crate::forms::WeaveArgs),
-    Candidate(crate::forms::CandidateRef),
-    Mark(crate::forms::CandidateMark),
-    Author(crate::forms::AuthorArgs),
-    Cohort(crate::forms::CohortRef),
-    Score(crate::forms::ScoreArgs),
-    Verdict(crate::forms::VerdictRef),
-    VerdictAsk(crate::forms::VerdictAsk),
-    Output(RowKey),
-    RunKeep(rows::RunKeepArgs),
-    Pick(crate::forms::PickArgs),
+/// The Gate checks the same input form that the handler consumes. In the
+/// check before a hold there is no call, so no handler can touch the vault.
+struct Input<'a> {
+    bytes: &'a [u8],
+    call: Option<&'a Call<'a>>,
 }
 
-/// The ONE reader of every verb's input form: the Gate's question before it holds an act
-/// ([`CompiledBody::reads_input`]) and the body's own entry both go through it, so no frame the body cannot read
-/// is ever held. Pure: bytes in, a value out.
-fn decode(name: &Name, bytes: &[u8]) -> Result<Args, Refusal> {
-    use verbs::*;
-    Ok(if name == &OPEN {
-        Args::Open(args(bytes, "the campaign to open")?)
-    } else if name == &CLOSE || name == &SELECT || name == &BUDGET_GET || name == &ARCHIVE_READ {
-        Args::Campaign(args(bytes, "the campaign")?)
-    } else if name == &BUDGET_SET {
-        Args::BudgetSet(args(bytes, "the campaign's budget")?)
-    } else if name == &ARCHIVE_CONFIGURE {
-        Args::ArchiveConfigure(args(bytes, "the campaign's archive descriptor")?)
-    } else if name == &ARCHIVE_RECORD {
-        Args::ArchiveRecord(args(bytes, "the output's placement and score")?)
-    } else if name == &PREVIEW_PUT {
-        Args::PreviewPut(args(bytes, "the preview pair")?)
-    } else if name == &MERGE_PROPOSE {
-        Args::MergePropose(args(bytes, "the merge proposal")?)
-    } else if name == &MERGE_DECIDE {
-        Args::MergeDecide(args(bytes, "the merge decision")?)
-    } else if name == &MERGE_READ {
-        Args::MergeRead(args(bytes, "the proposal")?)
-    } else if name == &FORK {
-        Args::Fork(args(bytes, "the fork")?)
-    } else if name == &WEAVE {
-        Args::Weave(args(bytes, "the weave")?)
-    } else if name == &READY || name == &PREVIEW_READ {
-        Args::Candidate(args(bytes, "the candidate")?)
-    } else if name == &PRUNE || name == &MARK_INVALID {
-        Args::Mark(args(bytes, "the candidate to mark")?)
-    } else if name == &CASES_AUTHOR {
-        Args::Author(args(bytes, "the cases to cut")?)
-    } else if name == &CASES_SEAL
-        || name == &CASES_RETIRE
-        || name == &CASES_GET
-        || name == &CASES_AUDIT
-    {
-        Args::Cohort(args(bytes, "the cohort")?)
-    } else if name == &MEASURE || name == &EXPOSE || name == &CONFIRM {
-        Args::Score(args(bytes, "the candidate and the cohort")?)
-    } else if name == &VERDICT_VOID || name == &TRADEOFF {
-        Args::Verdict(args(bytes, "the verdict")?)
-    } else if name == &VERDICT_GET {
-        Args::VerdictAsk(args(bytes, "the verdicts asked for")?)
-    } else if name == &OUTPUT_DIGEST {
-        Args::Output(args(bytes, "the output's row")?)
-    } else if name == &RUN_KEEP {
-        Args::RunKeep(args(bytes, "the run to keep")?)
-    } else if name == &PICK_RECORD {
-        Args::Pick(args(bytes, "the pick")?)
-    } else {
-        return Err(Refusal::new(
-            words::NO_SUCH_ENTRY,
-            format!("the experiment loop has no body for {name}"),
-        ));
-    })
+impl Input<'_> {
+    fn run<A: DeserializeOwned>(
+        &self,
+        what: &str,
+        handle: impl FnOnce(&Call, A) -> Result<Answer, Refusal>,
+    ) -> Result<Answer, Refusal> {
+        let args = postcard::from_bytes(self.bytes).map_err(|_| unreadable(what))?;
+        match self.call {
+            Some(call) => handle(call, args),
+            None => Ok(Answer::default()),
+        }
+    }
+
+    fn read<A: DeserializeOwned, T: Serialize>(
+        &self,
+        what: &str,
+        handle: impl FnOnce(&Call, A) -> Result<T, Refusal>,
+    ) -> Result<Answer, Refusal> {
+        self.run(what, |call, args| done(&handle(call, args)?, Batch::new()))
+    }
+
+    fn dispatch(self, name: &Name) -> Result<Answer, Refusal> {
+        use crate::forms::{CandidateStateWord, ForkArgs, WeaveArgs};
+        use verbs::*;
+        let score = "the candidate and the cohort";
+        match name {
+            v if v == &OPEN => self.run("the campaign to open", campaign::open),
+            v if v == &CLOSE => self.run("the campaign", campaign::close),
+            v if v == &SELECT => self.read("the campaign", campaign::select),
+            v if v == &BUDGET_GET => self.run("the campaign", campaign::budget_get),
+            v if v == &BUDGET_SET => self.run("the campaign's budget", campaign::budget_set),
+            v if v == &ARCHIVE_READ => self.run("the campaign", archive::read),
+            v if v == &ARCHIVE_CONFIGURE => {
+                self.run("the campaign's archive descriptor", archive::configure)
+            }
+            v if v == &ARCHIVE_RECORD => {
+                self.run("the output's placement and score", archive::record)
+            }
+            v if v == &PREVIEW_PUT => self.run("the preview pair", preview_merge::put),
+            v if v == &PREVIEW_READ => self.read("the candidate", preview_merge::preview),
+            v if v == &MERGE_PROPOSE => self.run("the merge proposal", preview_merge::propose),
+            v if v == &MERGE_DECIDE => self.run("the merge decision", preview_merge::decide),
+            v if v == &MERGE_READ => self.read("the proposal", preview_merge::read),
+            v if v == &FORK => self.run("the fork", |call, fork: ForkArgs| {
+                campaign::make(call, fork.campaign, vec![fork.parent], fork.change)
+            }),
+            v if v == &WEAVE => self.run("the weave", |call, weave: WeaveArgs| {
+                campaign::make(call, weave.campaign, weave.parents.to_vec(), weave.change)
+            }),
+            v if v == &READY => self.run("the candidate", campaign::ready),
+            v if v == &PRUNE || v == &MARK_INVALID => {
+                let state = if v == &PRUNE {
+                    CandidateStateWord::Pruned
+                } else {
+                    CandidateStateWord::Invalid
+                };
+                self.run("the candidate to mark", |call, mark| {
+                    campaign::mark(call, mark, state)
+                })
+            }
+            v if v == &CASES_AUTHOR => self.run("the cases to cut", cases::author),
+            v if v == &CASES_SEAL => self.run("the cohort", cases::seal),
+            v if v == &CASES_RETIRE => self.run("the cohort", cases::retire),
+            v if v == &CASES_GET => self.read("the cohort", cases::get),
+            v if v == &CASES_AUDIT => self.read("the cohort", cases::audit),
+            v if v == &MEASURE => self.run(score, scoring::measure),
+            v if v == &EXPOSE => self.run(score, scoring::expose),
+            v if v == &CONFIRM => self.run(score, scoring::confirm),
+            v if v == &VERDICT_VOID => self.run("the verdict", scoring::void),
+            v if v == &TRADEOFF => self.run("the verdict", scoring::tradeoff),
+            v if v == &VERDICT_GET => self.read("the verdicts asked for", scoring::verdicts),
+            v if v == &OUTPUT_DIGEST => self.run("the output's row", scoring::output_digest),
+            v if v == &RUN_KEEP => self.run("the run to keep", scoring::run_keep),
+            v if v == &PICK_RECORD => self.run("the pick", scoring::pick),
+            _ => Err(Refusal::new(
+                words::NO_SUCH_ENTRY,
+                format!("the experiment loop has no body for {name}"),
+            )),
+        }
+    }
 }
 
 impl CompiledBody for ExperimentBody {
@@ -306,8 +305,14 @@ impl CompiledBody for ExperimentBody {
         if verb == &verbs::ADVANCE {
             return true;
         }
-        postcard::from_bytes::<core_pack_api::ActInput>(input)
-            .is_ok_and(|frame| decode(verb, &frame.args).is_ok())
+        postcard::from_bytes::<core_pack_api::ActInput>(input).is_ok_and(|frame| {
+            Input {
+                bytes: &frame.args,
+                call: None,
+            }
+            .dispatch(verb)
+            .is_ok()
+        })
     }
 
     fn call(
@@ -351,57 +356,12 @@ impl CompiledBody for ExperimentBody {
         if name == &verbs::HEARD {
             return advance::heard(&call, input);
         }
-        let bytes = read_input(verb, &cx.place, input)?.args;
-        let is = |verb: &Name| name == verb;
-        match decode(name, &bytes)? {
-            Args::Open(open) => campaign::open(&call, open),
-            Args::Campaign(of) if is(&verbs::CLOSE) => campaign::close(&call, of),
-            Args::Campaign(of) if is(&verbs::BUDGET_GET) => campaign::budget_get(&call, of),
-            Args::Campaign(of) if is(&verbs::ARCHIVE_READ) => archive::read(&call, of),
-            Args::BudgetSet(lease) => campaign::budget_set(&call, lease),
-            Args::ArchiveConfigure(spec) => archive::configure(&call, spec),
-            Args::ArchiveRecord(entry) => archive::record(&call, entry),
-            Args::PreviewPut(pair) => preview_merge::put(&call, pair),
-            Args::Candidate(of) if is(&verbs::PREVIEW_READ) => {
-                done(&preview_merge::preview(&call, of)?, Batch::new())
-            }
-            Args::MergePropose(terms) => preview_merge::propose(&call, terms),
-            Args::MergeDecide(choice) => preview_merge::decide(&call, choice),
-            Args::MergeRead(of) => done(&preview_merge::read(&call, of)?, Batch::new()),
-            Args::Campaign(of) => done(&campaign::select(&call, of)?, Batch::new()),
-            Args::Fork(fork) => {
-                campaign::make(&call, fork.campaign, vec![fork.parent], fork.change)
-            }
-            Args::Weave(weave) => {
-                campaign::make(&call, weave.campaign, weave.parents.to_vec(), weave.change)
-            }
-            Args::Candidate(of) => campaign::ready(&call, of),
-            Args::Mark(mark) => campaign::mark(
-                &call,
-                mark,
-                if is(&verbs::PRUNE) {
-                    crate::forms::CandidateStateWord::Pruned
-                } else {
-                    crate::forms::CandidateStateWord::Invalid
-                },
-            ),
-            Args::Author(cut) => cases::author(&call, cut),
-            Args::Cohort(of) if is(&verbs::CASES_SEAL) => cases::seal(&call, of),
-            Args::Cohort(of) if is(&verbs::CASES_RETIRE) => cases::retire(&call, of),
-            Args::Cohort(of) if is(&verbs::CASES_GET) => {
-                done(&cases::get(&call, of)?, Batch::new())
-            }
-            Args::Cohort(of) => done(&cases::audit(&call, of)?, Batch::new()),
-            Args::Score(score) if is(&verbs::MEASURE) => scoring::measure(&call, score),
-            Args::Score(score) if is(&verbs::EXPOSE) => scoring::expose(&call, score),
-            Args::Score(score) => scoring::confirm(&call, score),
-            Args::Verdict(of) if is(&verbs::VERDICT_VOID) => scoring::void(&call, of),
-            Args::Verdict(of) => scoring::tradeoff(&call, of),
-            Args::VerdictAsk(ask) => done(&scoring::verdicts(&call, ask)?, Batch::new()),
-            Args::Output(output) => scoring::output_digest(&call, output),
-            Args::RunKeep(run) => scoring::run_keep(&call, run),
-            Args::Pick(pick) => scoring::pick(&call, pick),
+        let frame = read_input(verb, &cx.place, input)?;
+        Input {
+            bytes: &frame.args,
+            call: Some(&call),
         }
+        .dispatch(name)
     }
 
     fn hook(

@@ -1,6 +1,4 @@
-//! The state of a task as a READ: worked out from its standing (the fold of its facts), its results and its
-//! reports, and stored nowhere. "Ready" is worked out here too. Pure: values in, values out.
-// PORTED FROM crates/oneiron/src/task_verb/terminal_state.rs and crates/oneiron/src/task_verb/scheduling.rs @ fc850abbb26
+//! A task's state follows from its facts, reports and results. It has no separate stored row.
 
 use crate::facts::Standing;
 use crate::tree::Role;
@@ -59,12 +57,20 @@ pub struct ReportSeen {
 
 /// The tries that are closed: each one a result names, and each one a give-back or a refusal that gives back names.
 pub fn closed_tries(results: &[ResultSeen], reports: &[ReportSeen]) -> BTreeSet<Id> {
-    results.iter().filter_map(|result| result.attempt).chain(given_back_tries(reports)).collect()
+    results.iter().filter_map(|result| result.attempt)
+        .chain(reports.iter().filter_map(ReportSeen::released))
+        .collect()
 }
 
 /// The tries a give-back or a refusal that gives back closed: a take all of whose tries were given back is spent.
 pub fn given_back_tries(reports: &[ReportSeen]) -> BTreeSet<Id> {
-    reports.iter().filter(|report| matches!(report.kind, ReportKind::GivenBack | ReportKind::Refused)).filter_map(|report| report.attempt).collect()
+    reports.iter().filter_map(ReportSeen::released).collect()
+}
+
+impl ReportSeen {
+    pub(crate) fn released(&self) -> Option<Id> {
+        self.attempt.filter(|_| matches!(self.kind, ReportKind::GivenBack | ReportKind::Refused))
+    }
 }
 
 /// Of the results of one task, the one that closes it: "done" from a try whose Accepted counts, written by that
@@ -73,12 +79,19 @@ pub fn given_back_tries(reports: &[ReportSeen]) -> BTreeSet<Id> {
 /// The newest eligible result stands. A task's first cancellation cuts off later results. An ask's
 /// closing answer is written with its settlement, which stands even if an earlier withdrawal arrives.
 pub fn closing_result<'a>(standing: &Standing, results: &'a [ResultSeen], set_aside: &BTreeSet<Id>) -> Option<&'a ResultSeen> {
+    closing_among(standing, results.iter(), set_aside)
+}
+
+pub(crate) fn closing_among<'a>(
+    standing: &Standing,
+    results: impl Iterator<Item = &'a ResultSeen>,
+    set_aside: &BTreeSet<Id>,
+) -> Option<&'a ResultSeen> {
     let closes = |result: &&ResultSeen| match result.attempt {
         Some(attempt) => result.outcome == Outcome::Done && standing.tries.iter().any(|holder| holder.attempt == attempt && holder.by == result.by),
         None => Some(result.by) == standing.owner || standing.closed_by_steering.contains(&(result.id, result.by)),
     };
     results
-        .iter()
         .filter(|result| standing.is_ask || standing.cancelled_at.is_none_or(|at| result.at <= at))
         .filter(|result| !set_aside.contains(&result.id))
         .filter(closes)
@@ -88,12 +101,22 @@ pub fn closing_result<'a>(standing: &Standing, results: &'a [ResultSeen], set_as
 /// The state of one task. `settled`: an ask's settlement exists. A cancel wins over an assign or an accept that
 /// did not see it, and over a fork; it does not undo a result that landed before it.
 pub fn state_of(role: Role, standing: &Standing, results: &[ResultSeen], reports: &[ReportSeen], set_aside: &BTreeSet<Id>, settled: bool) -> TaskState {
+    let closing = closing_result(standing, results, set_aside);
+    state_with(role, standing, closing, reports.iter(), settled)
+}
+
+pub(crate) fn state_with<'a>(
+    role: Role,
+    standing: &Standing,
+    result: Option<&ResultSeen>,
+    reports: impl Iterator<Item = &'a ReportSeen>,
+    settled: bool,
+) -> TaskState {
     if role == Role::Ask {
         // An ask settles once; a withdrawal cannot undo its settlement.
         return if settled { TaskState::Settled } else if standing.cancelled { TaskState::Withdrawn } else { TaskState::Asked };
     }
     let ended = |result: &ResultSeen| if result.outcome == Outcome::Done { TaskState::Done } else { TaskState::Failed };
-    let result = closing_result(standing, results, set_aside);
     // The cancel is tested BEFORE the fork: a fork its owner cancelled reads as cancelled (or as the result that
     // landed before the cancel), so that no read offers an assign on it and the cancel is not made again.
     if standing.cancelled {
@@ -105,25 +128,35 @@ pub fn state_of(role: Role, standing: &Standing, results: &[ResultSeen], reports
     if let Some(result) = result {
         return ended(result);
     }
-    match standing.holder {
-        // Blocked: the newest word of the open try's holder on its progress is a block, or its result waits for a
-        // reviewer (one that was sent back closed its try, so it is never the open one's).
-        Some(holder) => {
-            let newest = reports.iter().filter(|report| report.attempt == Some(holder.attempt) && matches!(report.kind, ReportKind::Progress | ReportKind::Blocked)).max_by_key(|report| (report.at, report.id));
-            let in_review = reports.iter().any(|report| {
-                report.attempt == Some(holder.attempt) && report.kind == ReportKind::InReview
-            });
-            if in_review || newest.is_some_and(|report| report.kind == ReportKind::Blocked) { TaskState::Blocked } else { TaskState::Taken }
+    let Some(holder) = standing.holder else {
+        return if standing.assignee.is_some() { TaskState::Assigned } else { TaskState::Open };
+    };
+    let mut newest: Option<&ReportSeen> = None;
+    for report in reports.filter(|r| r.attempt == Some(holder.attempt)) {
+        if report.kind == ReportKind::InReview {
+            return TaskState::Blocked;
         }
-        None if standing.assignee.is_some() => TaskState::Assigned,
-        None => TaskState::Open,
+        if matches!(report.kind, ReportKind::Progress | ReportKind::Blocked)
+            && newest.is_none_or(|last| (report.at, report.id) >= (last.at, last.id))
+        {
+            newest = Some(report);
+        }
+    }
+    if newest.is_some_and(|report| report.kind == ReportKind::Blocked) {
+        TaskState::Blocked
+    } else {
+        TaskState::Taken
     }
 }
 
 /// Ready: everything the task waits on has a result (a task done, an ask settled). `None` is a dependency the
 /// reader cannot see, which counts as not done. A task that waits on nothing is ready.
 pub fn ready(waits_on: &[Option<TaskState>]) -> bool {
-    waits_on.iter().all(|state| matches!(state, Some(TaskState::Done | TaskState::Settled)))
+    waits_on.iter().copied().all(satisfied)
+}
+
+pub(crate) fn satisfied(state: Option<TaskState>) -> bool {
+    matches!(state, Some(TaskState::Done | TaskState::Settled))
 }
 
 #[cfg(test)]

@@ -162,48 +162,24 @@ impl Settings<'_> {
     }
 }
 
-macro_rules! slot_setting_at_row {
+macro_rules! overrides {
     () => {
-        // Need G80: the calling pack's own key at a row of its own kind, read through the act's own view and snapshot.
-        fn setting_at_row(
-            &self,
-            key: &Name,
-            kind: &Name,
-            row: &RowKey,
-            person: Option<core_base::fingerprint::Id>,
-        ) -> Result<core_decls::setting::Value, Refusal> {
-            self.settings()?.at_row(key, kind, row, person)
-        }
-    };
-}
-pub(super) use slot_setting_at_row;
-
-macro_rules! slot_setting_at {
-    () => {
-        // Need TAG-N4 of the fan-out: the calling pack's own key at a place inside the place this act was judged at.
         fn setting_at(
             &self,
             key: &Name,
             place: &Place,
         ) -> Result<core_decls::setting::Value, Refusal> {
             if !self.header.memory.act_view().run_sight_admits_place(place) {
-                return Err(super::run_cut::run_narrowed());
+                return Err(run_cut::run_narrowed());
             }
             self.settings()?.at(key, place)
         }
-    };
-}
-pub(super) use slot_setting_at;
 
-macro_rules! slot_setting_of_person {
-    () => {
-        // Need SHARE-PERSON-KEY of the fan-out: one person's value of the calling pack's own key. The pack's own act is
-        // the one whose first caller is the pack itself and that no body called: a body of another pack that calls back
-        // into this pack's verb inside the pack's own job reads as an act by hand of that job's first caller.
+        // A callback into the original pack still acts for the job's first caller.
         fn setting_of_person(
             &self,
             key: &Name,
-            person: core_base::fingerprint::Id,
+            person: Id,
         ) -> Result<core_decls::setting::Value, Refusal> {
             if !self
                 .header
@@ -211,20 +187,22 @@ macro_rules! slot_setting_of_person {
                 .act_view()
                 .run_sight_admits_place(&self.place)
             {
-                return Err(super::run_cut::run_narrowed());
+                return Err(run_cut::run_narrowed());
             }
             self.settings()?
                 .of_person(key, person, self.called_by_a_body())
         }
-    };
-}
-pub(super) use slot_setting_of_person;
 
-macro_rules! slot_setting_origin {
-    () => {
-        // Needs AV-3, C-4 and OPS-MARK-READ of the fan-out: the value with the signed acts that set it, each named from
-        // the vault's log of acts (its moment, and the person its frame names, else the person its key speaks for, or
-        // the machine its key stood for), and the key's mark. An act whose signer the vault cannot name is left out.
+        fn setting_at_row(
+            &self,
+            key: &Name,
+            kind: &Name,
+            row: &RowKey,
+            person: Option<Id>,
+        ) -> Result<core_decls::setting::Value, Refusal> {
+            self.settings()?.at_row(key, kind, row, person)
+        }
+
         fn setting_origin(&self, key: &Name) -> Result<core_pack_api::SettingOrigin, Refusal> {
             self.setting_origin_read(key, None)
         }
@@ -232,65 +210,17 @@ macro_rules! slot_setting_origin {
         fn setting_origin_for_machine(
             &self,
             key: &Name,
-            machine: core_base::fingerprint::Id,
+            machine: Id,
         ) -> Result<core_pack_api::SettingOrigin, Refusal> {
             self.setting_origin_read(key, Some(machine))
         }
-    };
-}
-pub(super) use slot_setting_origin;
 
-macro_rules! slot_setting_decided {
-    () => {
-        // The value with every place that decided it and the signed acts at each ([`bound_place`]).
         fn setting_decided(&self, key: &Name) -> Result<core_pack_api::SettingDecided, Refusal> {
             let (view, at) = self.setting_reader(&self.place)?;
-            let gate = self.gate.try_borrow().map_err(|_| {
-                Refusal::new(
-                    super::words::NESTED_TOO_DEEP,
-                    "the Gate is already lent to a call of this body",
-                )
-            })?;
+            let gate = self.try_gate()?;
             let (whole, keys) = (view.whole(), &view.tables().keys);
             bound_place::decided(&whole, &gate.folded, keys, &self.pack, key, &at)
         }
     };
 }
-pub(super) use slot_setting_decided;
-
-macro_rules! gate_open_point_setting_helpers {
-    () => {
-        /// Reads area-filtered effective Settings (`scope.wake_stranger_mode`,
-        /// `scope.disclosure_profile`, `scope.contributor_basis`) for an open point at `area`,
-        /// respecting run-sight bounds and without consulting any role switch.
-        pub(crate) fn area_settings_for_open_point(
-            &self,
-            area: &Place,
-        ) -> Result<std::collections::BTreeMap<Name, String>, Refusal> {
-            if !self.header.memory.act_view().run_sight_admits_place(area) {
-                return Err(super::run_cut::run_narrowed());
-            }
-            let (view, at) = self.setting_reader(area)?;
-            let whole = view.whole();
-            let keys = &view.tables().keys;
-            let mut out = std::collections::BTreeMap::new();
-            let stranger = crate::tables::wake_stranger_mode_in_force(&whole, keys, &at);
-            out.insert(
-                crate::tables::keys::WAKE_STRANGER_MODE,
-                stranger.as_str().to_string(),
-            );
-            let profile = crate::tables::disclosure_profile_in_force(&whole, keys);
-            out.insert(
-                crate::tables::keys::DISCLOSURE_PROFILE,
-                profile.as_str().to_string(),
-            );
-            let basis = crate::tables::contributor_basis_in_force(&whole, keys);
-            out.insert(
-                crate::tables::keys::CONTRIBUTOR_BASIS,
-                basis.as_str().to_string(),
-            );
-            Ok(out)
-        }
-    };
-}
-pub(super) use gate_open_point_setting_helpers;
+pub(super) use overrides;

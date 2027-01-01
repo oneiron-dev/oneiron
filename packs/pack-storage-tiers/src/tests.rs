@@ -10,53 +10,35 @@ fn declaration_pin() {
     );
 }
 
-/// A pin's rule over every pair of base and named tier of the shipped tiers: `At` names its tier, `AtLeast` the
-/// readier of the two, and `Never` the base unless it is the named tier, which steps to the tier beside it
-/// (the readier one, or the next where there is none readier). A tier the Setting does not hold stands for warm.
 #[test]
 fn a_rule_applies_over_every_pair_of_the_shipped_tiers() {
-    use crate::forms::Rule;
+    use crate::forms::Rule::{At, AtLeast, Never};
     use crate::pins::apply;
     use crate::tiers::{COLD, COOL, HOT, Tiers, WARM};
 
     let tiers = Tiers::shipped();
     let order = [HOT, WARM, COOL, COLD];
-    let rank = |name: &str| {
-        order
-            .iter()
-            .position(|tier| *tier == name)
-            .expect("a shipped tier")
-    };
-    for base in order {
-        for tier in order {
+    let beside = [WARM, HOT, WARM, COOL];
+    for (i, base) in order.into_iter().enumerate() {
+        for (j, tier) in order.into_iter().enumerate() {
+            let rules = [At(tier.into()), AtLeast(tier.into()), Never(tier.into())];
+            let expected = [tier, order[i.min(j)], if i == j { beside[i] } else { base }];
             assert_eq!(
-                apply(&Rule::At(tier.into()), base, &tiers),
-                tier,
-                "at {tier} on {base}"
-            );
-            assert_eq!(
-                apply(&Rule::AtLeast(tier.into()), base, &tiers),
-                order[rank(tier).min(rank(base))],
-                "at least {tier} on {base}"
-            );
-            let beside = rank(base);
-            let never = if tier == base {
-                order[if beside == 0 { 1 } else { beside - 1 }]
-            } else {
-                base
-            };
-            assert_eq!(
-                apply(&Rule::Never(tier.into()), base, &tiers),
-                never,
-                "never {tier} on {base}"
+                rules.map(|rule| apply(&rule, base, &tiers)),
+                expected,
+                "{base}, {tier}"
             );
         }
     }
-    assert_eq!(apply(&Rule::At("elsewhere".into()), HOT, &tiers), WARM);
-    assert_eq!(apply(&Rule::AtLeast("elsewhere".into()), COLD, &tiers), WARM);
-    assert_eq!(apply(&Rule::AtLeast(COLD.into()), "elsewhere", &tiers), WARM);
-    assert_eq!(apply(&Rule::Never("elsewhere".into()), HOT, &tiers), HOT);
-    assert_eq!(apply(&Rule::Never(WARM.into()), "elsewhere", &tiers), HOT);
+    for (rule, base, expected) in [
+        (At("elsewhere".into()), HOT, WARM),
+        (AtLeast("elsewhere".into()), COLD, WARM),
+        (AtLeast(COLD.into()), "elsewhere", WARM),
+        (Never("elsewhere".into()), HOT, HOT),
+        (Never(WARM.into()), "elsewhere", HOT),
+    ] {
+        assert_eq!(apply(&rule, base, &tiers), expected);
+    }
 }
 
 #[path = "../../declaration_pin.rs"]

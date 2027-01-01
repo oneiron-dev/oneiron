@@ -718,7 +718,6 @@ impl Journal {
         }
     }
 
-    /// The number the next step takes.
     pub(crate) fn next(&self) -> u64 {
         self.ordinal + 1
     }

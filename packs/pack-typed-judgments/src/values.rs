@@ -1,8 +1,4 @@
-//! The value types of a typed question and its answer (COPY of the old engine's
-//! `crates/oneiron-store/src/model_decision/types.rs`, imports changed). What the core already has is used and not
-//! copied: the question Check-in puts to the port `checkin.sure_model` and its answer are the core's (need G1/G9: not
-//! reachable from `core-pack-api` yet, see `CORE-CHANGE-REQUESTS.md`). Dropped with their rows: the rung of people
-//! (`Human`), the owner's dial (bands are Settings), the person's changed answer and the host's rule references.
+//! Contracts and wire values for typed questions, answers and receipts.
 
 pub use forms_typed_judgments::Rung;
 use serde::{Deserialize, Serialize};
@@ -32,7 +28,7 @@ pub enum AnswerContract {
     Point,
 }
 
-/// The most bytes of one option of a choice (old `AnswerContract::validate`).
+/// The most bytes of one option of a choice.
 pub const OPTION_MAX_BYTES: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -144,7 +140,6 @@ pub struct DecisionQuestion {
 }
 
 impl DecisionQuestion {
-    /// As the old `validate`, with the text bound read from its Setting.
     pub fn validate(&self, text_max_bytes: usize) -> Result<(), Invalid> {
         if self.version == 0 || self.text.trim().is_empty() || self.text.len() > text_max_bytes {
             return Err(Invalid::Question);
@@ -164,6 +159,10 @@ pub struct ProviderPin {
     pub version: String,
 }
 
+pub(crate) fn chance(p: f64) -> u16 {
+    (p.clamp(0.0, 1.0) * 1000.0).round() as u16
+}
+
 /// The band inside which a first answer steps up once, in thousandths (Settings hold no fraction).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecisionBand {
@@ -178,7 +177,6 @@ impl Default for DecisionBand {
 }
 
 impl DecisionBand {
-    /// As the old `validate`: inside 0..=1000 and low below high.
     pub fn is_valid(self) -> bool {
         self.high_permille <= 1000 && self.low_permille < self.high_permille
     }
@@ -188,7 +186,7 @@ impl DecisionBand {
     }
 }
 
-/// How a caller cut a call's state to fit `judge.state.max_bytes` (FIX 1326).
+/// How a caller cut a call's state to fit `judge.state.max_bytes`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StateCut {
     pub kept: u64,

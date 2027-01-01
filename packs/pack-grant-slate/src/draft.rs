@@ -1,10 +1,6 @@
 // PORTED FROM crates/oneiron/src/connector_key/slate_draft.rs @ fc850abbb26
-//! The drafter by rule. PORT of the old `connector_key/slate_draft.rs` (its rule rung; the model rungs wait for
-//! `model-routing`): one row for each thing of the resolved description and one for elicitation, from the
-//! description and from what the Owner answered before, counted by trait from the newest accepted slate of each
-//! actor. A stricter mode is proposed when he chose it on at least `slate.rulings.min_actors` actors and in more
-//! than half of his answers for that trait; "always allow" only with `slate.offer_never_ask` on and every trait of
-//! the thing agreeing. Pure: no view, no clock.
+//! Drafts one row per thing, plus elicitation if requested. A strict majority can tighten a
+//! trait's mode. Proposing "always allow" needs the setting and a majority on every trait.
 
 use crate::forms::{DataClass, Description, Mode, RowAsk, SlateRow, Subject, Thing, Trait};
 use std::collections::{BTreeMap, BTreeSet};
@@ -91,36 +87,45 @@ fn named(m: Mode) -> &'static str {
     }
 }
 
+struct Proposal {
+    mode: Mode,
+    basis: Trait,
+    actors: u32,
+    total: u32,
+}
+
 impl Rulings {
     /// Counts the rows of accepted slates: each slate is the newest accepted one of its actor, and counts once per
     /// trait and mode.
     pub fn count<'a>(accepted: impl IntoIterator<Item = (&'a Description, &'a [SlateRow])>) -> Rulings {
         let mut r = Rulings::default();
         for (description, rows) in accepted {
-            let things: BTreeMap<&str, &Thing> = description.things.iter().map(|t| (t.name.as_str(), t)).collect();
-            let mut seen = BTreeSet::new();
-            for row in rows {
-                let traits = match &row.subject {
-                    Subject::Elicitation => BTreeSet::from([Trait::Elicitation]),
-                    Subject::Thing(name) => match things.get(name.as_str()) {
-                        Some(thing) => traits_of(thing),
-                        None => continue,
-                    },
-                };
-                for t in traits {
-                    seen.insert((t, row.mode));
-                }
-            }
-            for (t, mode) in seen {
-                *r.by_trait.entry(t).or_default().entry(mode).or_default() += 1;
-            }
+            r.include(description, rows);
         }
         r
     }
 
-    /// The strictest mode the answers show he wants for these traits, with the line that says why.
-    fn stricter(&self, traits: &BTreeSet<Trait>, min_actors: u32) -> Option<(Mode, String)> {
-        let mut best: Option<(Mode, String)> = None;
+    pub(crate) fn include(&mut self, description: &Description, rows: &[SlateRow]) {
+        let things: BTreeMap<&str, &Thing> = description.things.iter().map(|t| (t.name.as_str(), t)).collect();
+        let mut seen = BTreeSet::new();
+        for row in rows {
+            let traits = match &row.subject {
+                Subject::Elicitation => BTreeSet::from([Trait::Elicitation]),
+                Subject::Thing(name) => match things.get(name.as_str()) {
+                    Some(thing) => traits_of(thing),
+                    None => continue,
+                },
+            };
+            seen.extend(traits.into_iter().map(|t| (t, row.mode)));
+        }
+        for (t, mode) in seen {
+            *self.by_trait.entry(t).or_default().entry(mode).or_default() += 1;
+        }
+    }
+
+    // Ties keep the first trait in the set, so the explanation is deterministic.
+    fn stricter(&self, traits: &BTreeSet<Trait>, min_actors: u32) -> Option<Proposal> {
+        let mut best: Option<Proposal> = None;
         for &t in traits {
             let Some(counts) = self.by_trait.get(&t) else { continue };
             let count = |m: Option<Mode>| counts.get(&m).copied().unwrap_or(0);
@@ -132,8 +137,8 @@ impl Rulings {
                 continue;
             }
             let (mode, n) = if never > ask { (Mode::NeverAllow, never) } else { (Mode::AlwaysAsk, ask) };
-            if best.as_ref().is_none_or(|(held, _)| mode > *held) {
-                best = Some((mode, format!("you chose {} for {} on {n} of {total} actors", named(mode), label(t))));
+            if best.as_ref().is_none_or(|held| mode > held.mode) {
+                best = Some(Proposal { mode, basis: t, actors: n, total });
             }
         }
         best
@@ -141,7 +146,7 @@ impl Rulings {
 
     /// "Always allow" when he chose it for every trait of the thing, on `min_actors` actors or more and in more than
     /// half of his answers for that trait. A trait he never answered keeps the rule's row.
-    fn always_allow(&self, traits: &BTreeSet<Trait>, min_actors: u32) -> Option<(Mode, String)> {
+    fn always_allow(&self, traits: &BTreeSet<Trait>, min_actors: u32) -> Option<Proposal> {
         let mut weakest: Option<(u32, u32, Trait)> = None;
         for &t in traits {
             let counts = self.by_trait.get(&t)?;
@@ -154,12 +159,12 @@ impl Rulings {
                 weakest = Some((allow, total, t));
             }
         }
-        let (allow, total, t) = weakest?;
-        Some((Mode::AlwaysAllow, format!("you chose always allow for {} on {allow} of {total} actors", label(t))))
+        let (actors, total, basis) = weakest?;
+        Some(Proposal { mode: Mode::AlwaysAllow, basis, actors, total })
     }
 
     /// The proposal for one row's traits: his stricter choice, else (with the key on) his "always allow".
-    fn proposal(&self, traits: &BTreeSet<Trait>, keys: &DraftKeys) -> Option<(Mode, String)> {
+    fn proposal(&self, traits: &BTreeSet<Trait>, keys: &DraftKeys) -> Option<Proposal> {
         self.stricter(traits, keys.min_actors)
             .or_else(|| if keys.offer_never_ask { self.always_allow(traits, keys.min_actors) } else { None })
     }
@@ -184,13 +189,14 @@ pub fn why_now(description: &Description, subject: &Subject, rulings: &Rulings, 
         Subject::Elicitation => BTreeSet::from([Trait::Elicitation]),
         Subject::Thing(name) => traits_of(description.things.iter().find(|t| &t.name == name)?),
     };
-    rulings.proposal(&traits, keys).map(|(_, why)| why)
+    let Proposal { mode, basis, actors, total } = rulings.proposal(&traits, keys)?;
+    Some(format!("you chose {} for {} on {actors} of {total} actors", named(mode), label(basis)))
 }
 
 /// The row of one thing by rule.
 pub fn thing_row(thing: &Thing, rulings: &Rulings, keys: &DraftKeys) -> SlateRow {
     let (mode, reason) = match rulings.proposal(&traits_of(thing), keys) {
-        Some((m, _)) => (Some(m), BY_EARLIER_ANSWERS.into()),
+        Some(p) => (Some(p.mode), BY_EARLIER_ANSWERS.into()),
         None if keeps_class_mode(thing) => (None, "the mode of its class: an irreversible or header-bearing call keeps its ask".into()),
         None => (Some(keys.fallback()), format!("{}: a scoped read", named(keys.fallback()))),
     };
@@ -207,8 +213,8 @@ pub fn thing_row(thing: &Thing, rulings: &Rulings, keys: &DraftKeys) -> SlateRow
 pub fn elicitation_row(rulings: &Rulings, keys: &DraftKeys) -> SlateRow {
     let (mode, reason) = rulings
         .proposal(&BTreeSet::from([Trait::Elicitation]), keys)
-        .map(|(m, _)| (Some(m), BY_EARLIER_ANSWERS.into()))
-        .unwrap_or((Some(keys.fallback()), format!("{}: each answer meets the verdict of its call", named(keys.fallback()))));
+        .map(|p| (Some(p.mode), BY_EARLIER_ANSWERS.into()))
+        .unwrap_or_else(|| (Some(keys.fallback()), format!("{}: each answer meets the verdict of its call", named(keys.fallback()))));
     SlateRow { subject: Subject::Elicitation, mode, shown: DataClass::Personal.min(keys.private_ceiling), reason, changed_by_owner: false, admitted_shape: None, ask: RowAsk::New }
 }
 

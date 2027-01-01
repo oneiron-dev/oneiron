@@ -6,8 +6,9 @@
                                                              committed, uncommitted and new files). A change of the
                                                              root `Cargo.toml`, of `Cargo.lock` or of
                                                              `rust-toolchain.toml` rebuilds every member: it counts
-                                                             as a change of every member that is no pack. Any other
-                                                             file outside every member reaches no test and is printed
+                                                             as a change of every member that is no pack. A shared
+                                                             Rust source changes each member that includes it.
+                                                             Files reaching no test are printed
     python3 -I tools/test_change.py --after-merge            every pack's tests (also --all-packs); it reports and
                                                              never blocks
     python3 -I tools/test_change.py --self-test              the rule, the files --since counts, the verdict of
@@ -73,6 +74,10 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from rust_workspace import SKIPPED_FOLDER_NAMES, mask_rust
 
 
 def stop(message):
@@ -175,20 +180,61 @@ def members_run(lines):
     return ran
 
 
+def rust_inclusions(ws):
+    """Index file-to-file links, including shared sources that do not belong to a crate."""
+    reference = re.compile(r'(?:#\s*\[\s*path\s*=\s*|\binclude\s*!\s*[({\[]\s*)(?:r#*)?"([^"]+)"')
+    users = {}
+    for directory, dirs, names in os.walk(ws):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d not in SKIPPED_FOLDER_NAMES]
+        for name in names:
+            if not name.endswith(".rs"):
+                continue
+            source = Path(directory, name)
+            text = source.read_text(encoding="utf-8", errors="replace")
+            if "path" not in text and "include" not in text:
+                continue
+            code = None
+            for match in reference.finditer(text):
+                if code is None:
+                    code = mask_rust(text)
+                if not code[match.start()].isspace():
+                    target = os.path.normpath(os.path.join(directory, match[1]))
+                    users.setdefault(target, set()).add(str(source))
+    return users
+
+
+def rust_consumers(path, users):
+    seen, pending = set(), [path]
+    while pending:
+        current = pending.pop()
+        if current not in seen:
+            seen.add(current)
+            pending.extend(users.get(current, ()))
+    return seen
+
+
 def members_changed(files, ws, folders, layers):
     """(members the changed `files` change, the root files among them, the files left out: they reach no test).
 
     A file belongs to the member whose folder holds it. A root file of ROOT_FILES changes every member that is no
-    pack (the canaries follow by the rule). Any other file outside every member is left out.
+    pack (the canaries follow by the rule). A Rust source also belongs to members that include it, even through another file.
     """
+    ws = os.path.realpath(ws)
+    files = list(filter(None, files))
+    users = rust_inclusions(ws) if any(f.endswith(".rs") for f in files) else {}
     members, root, left_out = set(), [], []
-    for f in filter(None, files):
-        owners = [n for n, d in folders.items() if os.path.join(ws, f).startswith(d + os.sep)]
+    for f in files:
         if f in ROOT_FILES:
             root.append(f)
             members |= {n for n in layers if layers[n] != "pack"}
-        elif owners:
-            members.add(max(owners, key=lambda n: len(folders[n])))
+            continue
+        reached = set()
+        for path in rust_consumers(os.path.join(ws, f), users):
+            owners = [n for n, d in folders.items() if path.startswith(d + os.sep)]
+            if owners:
+                reached.add(max(owners, key=lambda n: len(folders[n])))
+        if reached:
+            members.update(reached)
         else:
             left_out.append(f)
     return members, root, left_out
@@ -535,6 +581,35 @@ def self_test():
     case("a member's own manifest and a file of its folder change that member alone", "host/Cargo.toml host/src/lib.rs",
          members_changed([os.path.join("host", "Cargo.toml"), os.path.join("host", "src", "lib.rs")], os.path.join(os.sep, "w"), folders, layers),
          ({"host"}, [], []))
+
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory() as temp:
+        shared_folders = {}
+        for name, source in [
+            ("pack-small", '#[path = "../../shared.rs"] mod shared;'),
+            ("pack-wire", 'include!("../../shared.rs"); include!("../../pack-small/src/forms.rs");'),
+            ("pack-third", '// #[path = "../../shared.rs"]\nconst SAMPLE: &str = r#"include!("../../shared.rs");"#;'),
+        ]:
+            member = Path(temp, name)
+            (member / "src").mkdir(parents=True)
+            (member / "src/lib.rs").write_text(source)
+            shared_folders[name] = str(member.resolve())
+        case("a deleted shared source changes all its users, excluding comments and strings", "shared.rs",
+             members_changed(["shared.rs", "other.rs"], temp, shared_folders, layers),
+             ({"pack-small", "pack-wire"}, [], ["other.rs"]))
+        case("a form included from a sibling changes both crates", "pack-small/src/forms.rs",
+             members_changed(["pack-small/src/forms.rs"], temp, shared_folders, layers),
+             ({"pack-small", "pack-wire"}, [], []))
+
+        Path(temp, "pack-small/src/forms.rs").write_text('#[path = "order.rs"] mod order;')
+        Path(temp, "pack-small/src/order.rs").write_text('include!("forms.rs");')
+        case("a nested helper reaches every consumer even when source references form a cycle", "order.rs",
+             members_changed(["pack-small/src/order.rs"], temp, shared_folders, layers),
+             ({"pack-small", "pack-wire"}, [], []))
+        Path(temp, "shared.rs").write_text('include!("common.rs");')
+        case("a shared file outside any member can include another shared file", "common.rs",
+             members_changed(["common.rs"], temp, shared_folders, layers),
+             ({"pack-small", "pack-wire"}, [], []))
 
     # --after-merge: the verdict over fixed lines of cargo's output (exit code, failed tests, no build, no pack)
     packs = ["pack-small", "pack-third", "pack-wire"]

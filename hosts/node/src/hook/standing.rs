@@ -82,7 +82,6 @@ pub(super) struct Stamp {
 }
 
 impl Stamp {
-    /// Whether this same value is noted already.
     pub(super) fn noted(&self) -> bool {
         fs::read_to_string(&self.path).is_ok_and(|v| v == self.value)
     }

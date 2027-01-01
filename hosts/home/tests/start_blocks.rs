@@ -1,29 +1,29 @@
-//! What a session start shows of the open asks and of the charter, and how much it carries, is the board's start view
-//! (`packs/pack-context-board/presets/start.json`): its reader edits it by the ids of its blocks, and the Owner by the
-//! names its values had as Settings (row start-reads-asks-and-charter-as-blocks).
-//!
-//! Every start here is the real program's. The first test runs them at a stand-in door of recorded replies and holds
-//! them to the recorded calls and outputs, updated for conduct. The others run at a real vault, at a
-//! seat of the Owner's own: the asks are put to him.
-#[path = "../src/native/lead_start.rs"]
-mod lead_start;
+//! Compare the real hook with the pre-block protocol and with a live owner seat.
+//! The recording predates board.frame.peek. On fallback it needs the five
+//! board settings by name. An unfinished turn now also requires talk.read.turn.
+use crate::lead_start::{
+    lead_input,
+    lead_start::{Input, open},
+};
 
+use crate::seat_window_support::{
+    start::{BOARD, Desk, receipt},
+    verified_forms,
+};
 use core_pack_api::rows::scope::Moment;
 use host_node::door::OwnKey;
-use host_node::forms::Forms;
 use host_node::hook::OPENED;
 use host_node::hook::start_blocks::{self, BlockUsed, Values, ViewUsed};
 use host_node::hook::stream::StartReceipt;
-use lead_start::{Input, open};
 use pack_context_board::forms::BlockState;
 use pack_notes::forms::ListArgs;
 use proofs_host::native::{StandInDoor, any_challenge};
 use proofs_host::output_of;
-use proofs_host::program::{Home, Seat, fed, note, now_ms, program, read, said, shown, text, with};
+use proofs_host::program::{Home, Seat, note, now_ms, program, read, said, shown, text, with};
 use serde_json::{Value, json};
-use std::path::Path;
-use std::process::Command;
+use std::{collections::BTreeMap, path::Path, sync::LazyLock};
 
+const VALUES: [&str; 5] = ["count", "bytes", "fit", "ranking", "labels_min"];
 const EMPTY: &str = "Rules of conduct in force here: none.";
 const PERSONAL: &str = "Your own note (yours to change; not a rule)";
 const FRAMING: &str = concat!(
@@ -38,27 +38,11 @@ const FRAMING: &str = concat!(
     "as if there were none.",
 );
 
-/// The packs of a vault whose starts are made by a board.
-const BOARD: [&str; 4] = ["notes", "talk", "tasks", "board"];
-
-/// The values of the start view; as a Setting each was `board.start.<value>`.
-const VALUES: [&str; 5] = ["count", "bytes", "fit", "ranking", "labels_min"];
-
-/// A seat of the Owner's own, in a room of his.
-struct Desk {
-    home: Home,
-    seat: Seat,
-    room: Value,
-}
-
 impl Desk {
-    /// Its starts are asked for full ids, which are held against the vault's own; one that names a view has that.
-    fn new(packs: &[&str]) -> Desk {
+    fn owner(packs: &[&str]) -> Desk {
         let home = Home::with_env(packs, &[("ONEIRON_REPLY_VIEW", "whole")]);
         home.never_ask();
         home.plans();
-        // No start here is to lose its ranking, however loaded the machine of the test is. A vault without a board is
-        // given no row of one.
         if packs.contains(&"board") {
             home.set("board.start.rank_ms", json!({"Int": 60_000}));
         }
@@ -72,7 +56,6 @@ impl Desk {
         text(&made["note"]).to_owned()
     }
 
-    /// Acts of an agent that wait for the Owner, each with an ask of its own.
     fn asks(&self, count: usize) {
         let agent = self.home.seat("helper");
         self.home.member(&agent);
@@ -87,7 +70,6 @@ impl Desk {
         }
     }
 
-    /// The reader's own edits of its start view.
     fn edit(&self, edits: Value) {
         let edits = json!({"edits": [], "view": {"select": "Start", "edits": edits}});
         self.home.by(&self.seat, "board.layout.set", edits);
@@ -97,94 +79,51 @@ impl Desk {
         self.edit(json!([{"Set": {"block": block, "value": value}}]));
     }
 
-    /// The start view as the board gives it to this seat now, its questions put.
     fn view(&self) -> Value {
         let now = start_blocks::asked(Moment(now_ms() + 1));
         self.home.by(&self.seat, "board.frame.peek", json!(now))
     }
-
-    fn hook(&self, args: &[&str]) -> Command {
-        self.home.hook(&self.seat, &self.room, args)
-    }
-
-    /// The end of a session's turn: the turn it kept.
-    fn end(&self, session: &str, asked: &str) -> String {
-        let end = json!({"session_id": session, "asked": asked, "said": "done"});
-        let kept = self.home.hooked(&self.seat, &self.room, &["end"], end);
-        let turn = kept.strip_prefix("kept turn ").expect("a kept turn");
-        turn.split(' ').next().unwrap().to_owned()
-    }
-
-    /// One turn of a session from its start to its end: what the start printed, and the receipt it left.
-    fn turn(&self, start: &mut Command, session: &str, asked: &str) -> (String, Value) {
-        let event = json!({"session_id": session, "prompt": asked}).to_string();
-        let ran = fed(start, event.as_bytes());
-        assert!(ran.stderr.is_empty(), "{ran:?}");
-        let turn = self.end(session, asked);
-        (said(ran), receipt(&self.seat.folder, &turn))
-    }
-
-    /// The same at a vault with a board.
-    fn start(&self, session: &str, asked: &str) -> (String, StartReceipt) {
-        let (shown, receipt) = self.turn(&mut self.hook(&["start"]), session, asked);
-        (shown, read(&receipt))
-    }
 }
 
-/// The receipt a start left of the turn it opened; `null`: none.
-fn receipt(folder: &Path, turn: &str) -> Value {
-    let file = folder.join("start-receipts").join(format!("{turn}.json"));
-    let kept = std::fs::read(file);
-    kept.map_or(Value::Null, |kept| serde_json::from_slice(&kept).unwrap())
-}
-
-/// What a receipt keeps of one block of the view.
 fn used<'r>(receipt: &'r StartReceipt, block: &str) -> &'r BlockUsed {
     let view = receipt.view.as_ref().expect("the start was made by a view");
-    let mut blocks = view.blocks.iter();
-    blocks.find(|used| used.block.0 == block).unwrap()
+    view.blocks
+        .iter()
+        .find(|used| used.block.0 == block)
+        .unwrap()
 }
 
 fn asks_in(shown: &str) -> Vec<&str> {
-    let lines = shown.lines();
-    lines
+    shown
+        .lines()
         .filter(|line| line.starts_with("- open ask "))
         .collect()
 }
 
-/// The lines of `one` that `other` has not.
 fn without<'l>(one: &'l str, other: &str) -> Vec<&'l str> {
     let there: Vec<&str> = other.lines().collect();
     one.lines().filter(|line| !there.contains(line)).collect()
 }
 
-// ---------------------------------------------------------------------------------------------
-// The starts of before, at a door of recorded replies
-// ---------------------------------------------------------------------------------------------
-
-/// The ids of the record: the name each stands by, which is also what a door calls it to a model, and the id.
-fn ids() -> impl Iterator<Item = (String, String)> {
+static IDS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+    let mut ids = BTreeMap::new();
     let kinds = ["pr", "ro", "no", "tu", "as", "ta", "ve", "wo", "ef"];
-    (0..kinds.len() * 9).map(move |at| {
-        let (kind, number) = (at / 9, at % 9 + 1);
-        let id = format!("{:02x}{number:0>64}", kind + 1);
-        (format!("{}{number}", kinds[kind]), id)
-    })
-}
+    for (i, kind) in kinds.iter().enumerate() {
+        for n in 1..=9 {
+            ids.insert(format!("{kind}{n}"), format!("{:02x}{n:0>64}", i + 1));
+        }
+    }
+    ids
+});
 
-fn id(name: &str) -> String {
-    ids().find(|(of, _)| of == name).unwrap().1
-}
-
-fn record() -> Value {
-    let record = include_str!("fixtures/start_before_blocks.json").to_owned();
-    let record = ids().fold(record, |record, (name, id)| {
-        record.replace(&format!("<{name}>"), &id)
-    });
+static RECORDING: LazyLock<Value> = LazyLock::new(|| {
+    let mut record = include_str!("fixtures/start_before_blocks.json").to_owned();
+    for (name, id) in &*IDS {
+        record = record.replace(&format!("<{name}>"), id);
+    }
     serde_json::from_str(&record).unwrap()
-}
+});
 
-/// A call as the record names it.
 fn name(verb: &Value, args: &Value) -> String {
     let verb = text(verb);
     let of = match verb {
@@ -196,9 +135,8 @@ fn name(verb: &Value, args: &Value) -> String {
     format!("{verb} {}", text(of))
 }
 
-/// A door that gives these replies (verb, arguments, output) and refuses every other call. A reply that names no
-/// arguments is given whatever they are.
-fn door_of(replies: Vec<Value>, place: Value) -> StandInDoor {
+fn door_of(replies: Vec<Value>, place: &Value) -> StandInDoor {
+    let place = place.to_string();
     let answer = move |call: &Value| -> Value {
         let mut args = call["args"].clone();
         if let Some(args) = args.as_object_mut() {
@@ -211,11 +149,13 @@ fn door_of(replies: Vec<Value>, place: Value) -> StandInDoor {
             let word = json!({"word": "gate.no_such_verb"});
             return json!({"error": {"code": 1, "message": why, "data": word}});
         };
-        let actor = json!({"actor": {"id": id("pr1")}});
+        let actor = json!({"actor": {"id": IDS["pr1"]}});
         let mut done = json!({"answer": "done", "output": reply[2], "receipt": actor});
         if call["id_view"] == "model" {
-            let output = reply[2].to_string().replace(&place.to_string(), "\"sp1\"");
-            let output = ids().fold(output, |output, (name, id)| output.replace(&id, &name));
+            let output = reply[2].to_string().replace(&place, "\"sp1\"");
+            let output = IDS
+                .iter()
+                .fold(output, |output, (name, id)| output.replace(id, name));
             done["model_output"] = serde_json::from_str(&output).unwrap();
         }
         json!({ "result": done })
@@ -236,8 +176,6 @@ fn door_of(replies: Vec<Value>, place: Value) -> StandInDoor {
     )
 }
 
-/// `view` with the answers and the values these replies give, as a board beside them would have given it. An ask that
-/// waits for a price is not among its answers: a door shows it to the person alone.
 fn filled(mut view: Value, replies: &[Value], written_out: bool) -> Value {
     let reply = |of: &str| {
         let is = |reply: &&Value| name(&reply[0], &reply[1]) == of;
@@ -265,14 +203,16 @@ fn filled(mut view: Value, replies: &[Value], written_out: bool) -> Value {
     view
 }
 
-/// What starts keep in a seat's folder beside their receipts, by file.
 fn marks(folder: &Path) -> Value {
     let mut marks = json!({});
     for kept in [
         "charters", "conduct", "cursors", "epochs", "guides", "pending",
     ] {
-        let files = std::fs::read_dir(folder.join(format!("start-{kept}")));
-        for file in files.into_iter().flatten() {
+        let files = match std::fs::read_dir(folder.join(format!("start-{kept}"))) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            result => result.unwrap(),
+        };
+        for file in files {
             let file = file.unwrap();
             let name = format!("start-{kept}/{}", file.file_name().to_str().unwrap());
             marks[name] = json!(std::fs::read_to_string(file.path()).unwrap());
@@ -281,8 +221,6 @@ fn marks(folder: &Path) -> Value {
     marks
 }
 
-/// What a start did at a stand-in door: what it printed, what it said aside, the calls of each of its requests, and what
-/// its turn opens with.
 struct Did {
     printed: String,
     aside: String,
@@ -290,7 +228,6 @@ struct Did {
     opening: Value,
 }
 
-/// The start of one step of the record, made again by the program as it is now.
 fn again(home: &Home, seat: &Seat, place: &Value, step: &Value, door: &StandInDoor) -> Did {
     let mut args = vec!["start", "--query", "lay the stones"];
     let session = step["session"].as_str();
@@ -299,7 +236,7 @@ fn again(home: &Home, seat: &Seat, place: &Value, step: &Value, door: &StandInDo
             .into_iter()
             .flat_map(|session| ["--session", session]),
     );
-    let mut start = home.hook_at(seat, place, &json!(id("ro1")), &args);
+    let mut start = home.hook_at(seat, place, &json!(IDS["ro1"]), &args);
     start.env("ONEIRON_DOOR", &door.door);
     start.envs(step["view"].as_str().map(|of| ("ONEIRON_REPLY_VIEW", of)));
     let ran = output_of(&mut start);
@@ -316,7 +253,6 @@ fn again(home: &Home, seat: &Seat, place: &Value, step: &Value, door: &StandInDo
             opening = post["args"]["parts"][0]["text"].clone();
         }
         let names = calls.iter().map(|call| name(&call["verb"], &call["args"]));
-        // A start reads the judge's own threshold too since the record was made.
         let names = names.filter(|name| !name.contains("judge.side.ask_up_permille"));
         requests.push(names.collect());
     }
@@ -328,10 +264,6 @@ fn again(home: &Home, seat: &Seat, place: &Value, step: &Value, door: &StandInDo
     }
 }
 
-/// The requests of the record as a start makes them now: the view is asked for with the first reads, after all of
-/// them, in place of the five Settings it holds. Where a board gives none, those are asked together after it. A start
-/// whose session `left_open` a turn reads that turn before all of them, for the next ask of a session closes it (row
-/// a-turn-with-no-words-cut-or-whose-harness-died-is-kept).
 fn requests_now(step: &Value, by_name: bool, left_open: bool) -> Vec<Vec<String>> {
     let settings = VALUES.map(|value| format!("setting.read board.start.{value}"));
     let mut requests: Vec<Vec<String>> = Vec::new();
@@ -351,18 +283,13 @@ fn requests_now(step: &Value, by_name: bool, left_open: bool) -> Vec<Vec<String>
     requests
 }
 
-/// On the same replies a start by its view is the start it was: its bytes, its marks, its receipt and its opening are
-/// the same, and so are its requests but for the view in place of the five Settings it holds and, where its session
-/// left a turn open, the read of that turn. This is so with the block of the asks moved alone, where the start is the
-/// one of a vault without a charter, and with the charter's after it; at a door that does not write out what a board's
-/// read answered; at one whose board gives no view, where the five are asked by name; and at a vault without a board.
 #[test]
 fn a_start_by_its_view_is_the_start_it_was() {
-    let desk = Desk::new(&BOARD);
+    let desk = Desk::owner(&BOARD);
     let both = desk.view();
     desk.edit(json!([{"Remove": {"block": "charter"}}]));
     let asks_alone = desk.view();
-    let record = record();
+    let record = &*RECORDING;
     for given in ["a view", "a view left as bytes", "no view"] {
         for step in record["steps"].as_array().unwrap() {
             let what = format!("{} at a door of {given}", step["step"]);
@@ -373,24 +300,21 @@ fn a_start_by_its_view_is_the_start_it_was() {
             if view.is_some() && !board {
                 continue;
             }
-            // Where the asks are moved alone the vault has the charter, and the view has no block for it.
             let own = step["replies"].as_array().filter(|_| !alone);
             let replies = own.into_iter().chain(record["replies"].as_array());
             let mut replies: Vec<Value> = replies.flatten().cloned().collect();
             let view = view.map(|view| filled(view.clone(), &replies, given == "a view"));
             let peek = |view: &Value| json!(["board.frame.peek", null, view]);
             replies.extend(view.as_ref().map(peek));
-            // The room of the record holds no turn that a start of it opened.
-            let opened = json!({"room": id("ro1"), "turn": id("tu9")});
+            let opened = json!({"room": IDS["ro1"], "turn": IDS["tu9"]});
             replies.push(json!(["talk.read.turn", opened, {"turn": null}]));
 
             let place = &record["place"];
-            let door = door_of(replies, place.clone());
+            let door = door_of(replies, place);
             let seat = Seat {
                 id: Value::Null,
                 folder: desk.home.file(&format!("{given} {}", text(&step["seat"]))),
             };
-            // No step is ended: the one before at the same seat left its turn open.
             let left_open = seat.folder.exists();
             if !left_open {
                 OwnKey::make(&seat.folder).unwrap();
@@ -411,7 +335,7 @@ fn a_start_by_its_view_is_the_start_it_was() {
             );
             assert_eq!(did.aside.lines().count(), usize::from(by_name), "{what}");
 
-            let mut left = receipt(&seat.folder, &id("tu9"));
+            let mut left = receipt(&seat.folder, &IDS["tu9"]);
             let mut was = step["receipt"].clone();
             if board {
                 let used = left.as_object_mut().unwrap().remove("view");
@@ -419,10 +343,8 @@ fn a_start_by_its_view_is_the_start_it_was() {
                 assert_eq!(used.is_some(), view.is_some(), "{what}");
                 assert!(used.iter().zip(&view).all(|(used, view)| used.stands(view)));
                 for hit in left["recall"].as_array_mut().unwrap() {
-                    // It counts the days since.
                     hit.as_object_mut().unwrap().remove("blend");
                 }
-                // Who said a value of the view is said by the view.
                 let of_a_view = VALUES.map(|value| format!("board.start.{value}"));
                 for receipt in [&mut left, &mut was] {
                     let sources = receipt["sources"].as_object_mut().unwrap();
@@ -434,16 +356,9 @@ fn a_start_by_its_view_is_the_start_it_was() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// The view at a real vault
-// ---------------------------------------------------------------------------------------------
-
-/// An edit of one block changes what that block shows at the next start, and nothing else. An ask it leaves out is
-/// neither delivered nor said to be gone: a session that saw it hears nothing of it, and one that did not is shown it
-/// once the block does.
 #[test]
 fn an_edit_of_one_block_changes_what_that_block_shows_and_nothing_else() {
-    let desk = Desk::new(&BOARD);
+    let desk = Desk::owner(&BOARD);
     let charter = desk.charter("Mind the tide.\nKeep the ledger dry.");
     desk.asks(3);
     let (whole, _) = desk.start("saw all", "quay");
@@ -469,7 +384,6 @@ fn an_edit_of_one_block_changes_what_that_block_shows_and_nothing_else() {
     let (rest, _) = desk.start("saw one", "quay");
     assert_eq!(asks_in(&rest), left_out);
 
-    // Folded, the charter is its reference. That is no delivery: unfolded, the same session is shown it whole.
     desk.set("charter", json!({"Folded": true}));
     let (folded, _) = desk.start("saw its name", "quay");
     let (page, reference) = (without(&whole, &folded), without(&folded, &whole));
@@ -483,11 +397,9 @@ fn an_edit_of_one_block_changes_what_that_block_shows_and_nothing_else() {
     assert!(unfolded.contains("  | Mind the tide.\n"), "{unfolded}");
 }
 
-/// The first start of an epoch shows the charter whole and the next names it, until the context is compacted. What was
-/// printed of each block, by its keys, its lines and its bytes, is what the receipt says and what the turn opens with.
 #[test]
 fn the_charter_is_whole_once_an_epoch_and_the_receipt_and_the_opening_say_what_was_printed() {
-    let desk = Desk::new(&BOARD);
+    let desk = Desk::owner(&BOARD);
     let charter = desk.charter("Mind the tide.\nKeep the ledger dry.");
     desk.asks(1);
     let compacted = ["start", "--cause", "compact"];
@@ -531,19 +443,15 @@ fn the_charter_is_whole_once_an_epoch_and_the_receipt_and_the_opening_say_what_w
             assert!(shown.contains("Conduct version ") && !shown.contains(FRAMING));
         }
 
-        let turn = json!({"room": desk.room, "turn": receipt.turn});
-        let turn = desk.home.by(&desk.seat, "talk.read.turn", turn);
-        let opening = text(&turn["turn"]["messages"][0]["text"]);
+        let opening = desk.opening(&receipt);
         let says = format!("{OPENED}: {lines} lines (note {charter})\n");
         assert!(opening.starts_with(&says), "{opening}");
     }
 }
 
-/// A vault that has no board keeps its useful start, made by the view the program carries as data. It is given no board
-/// by that, and no row of one.
 #[test]
 fn a_vault_without_a_board_keeps_its_useful_start_and_is_given_no_board() {
-    let mut desk = Desk::new(&["notes", "talk"]);
+    let mut desk = Desk::owner(&["notes", "talk"]);
     let charter = desk.charter("Mind the tide.");
     desk.asks(1);
     for whole in [true, false] {
@@ -568,16 +476,12 @@ fn a_vault_without_a_board_keeps_its_useful_start_and_is_given_no_board() {
     }
 }
 
-/// A start carries what its view says: as many memories, zero too; as many bytes, and not characters; ranked by the
-/// whole map; and of one block no more than that block's own size. A charter that found no room is not taken for
-/// delivered. The Owner still says a value by the name it had, and the receipt says that it was he.
 #[test]
 fn a_start_carries_what_its_view_says() {
-    let desk = Desk::new(&BOARD);
-    let setting = |key: &str, value: u64| desk.home.set(key, json!({"Int": value}));
-    setting("board.recall.push_floor", 1);
-    setting("board.start.rank_ms", 5000);
-    setting("board.start.count", 2);
+    let desk = Desk::owner(&BOARD);
+    desk.number("board.recall.push_floor", 1);
+    desk.number("board.start.rank_ms", 5000);
+    desk.number("board.start.count", 2);
     let charter = desk.charter(&"木".repeat(400));
     let words = "an amber light";
     let lamp = desk.home.note("observation", "mooring lamp", words, &[]);
@@ -599,7 +503,6 @@ fn a_start_carries_what_its_view_says() {
     assert!(!shown.contains(lamp) && shown.contains('木'), "{shown}");
     assert_eq!(receipt.count, 0);
 
-    // A word with a letter twice in a row is one this map does not rank.
     let mut ranking = json!(Values::shipped().ranking);
     ranking["Map"]["anomalous_repeat_run"] = json!({"Int": 2});
     let fit = json!({"Map": {"a scope's pin": {"Text": "the map fitted to it"}}});
@@ -638,11 +541,9 @@ fn a_start_carries_what_its_view_says() {
     cut(&receipt);
 }
 
-/// A question its reader wrote is answered by the board, as that reader, in both ways a door writes an answer. Words
-/// stand quoted, and a block whose read a start has no lines for is said to be not shown.
 #[test]
 fn a_block_its_reader_wrote_is_shown_as_the_board_answers_it() {
-    let desk = Desk::new(&BOARD);
+    let desk = Desk::owner(&BOARD);
     desk.charter("Mind the tide.");
     let rules = "Ring before dawn.";
     desk.home
@@ -677,30 +578,14 @@ fn a_block_its_reader_wrote_is_shown_as_the_board_answers_it() {
     }
 }
 
-/// A lead's opening holds while the plan its start was made by stands. An edit its reader made since is for the next
-/// start; a value of the view that the Owner changed, and his bar for what is recalled, refuse the opening.
 #[test]
 fn a_leads_opening_holds_while_the_plan_of_its_start_stands() {
-    let desk = Desk::new(&BOARD);
+    let desk = Desk::owner(&BOARD);
     desk.charter("Mind the tide.");
     let (program, place) = (program(), desk.home.place.to_string());
     let input = Input {
-        program: &program,
-        door: &desk.home.seats,
-        key: &desk.seat.folder,
-        person: text(&desk.seat.id),
-        place: &place,
-        room: text(&desk.room),
-        session: "sail",
-        wake: "lighthouse",
-        model: "paper",
-        system: "Use the evidence.",
-        steps: "",
-        prior: None,
-        compact: false,
-        window: usize::MAX,
         reserve: 0,
-        measure: |system, data| system.len() + data.len(),
+        ..lead_input(&desk.home, &desk.seat, &desk.room, &place, &program)
     };
     for (bytes, key) in [
         (327_680, "board.start.count"),
@@ -714,27 +599,14 @@ fn a_leads_opening_holds_while_the_plan_of_its_start_stands() {
         desk.home.set(key, json!({"Int": 5}));
         let refused = opened.input(&input).unwrap_err();
         assert_eq!(refused, "start policy changed", "{key}");
-        desk.end(input.session, input.wake);
+        desk.end(Some(input.session), input.wake);
     }
 }
 
-/// The declaration that ships the view stands, and the forms of the call a start asks it by are walked. A call and a
-/// receipt of before there was a view keep the bytes they had.
 #[test]
 fn the_views_forms_are_walked_and_what_was_before_it_keeps_its_bytes() {
-    let linked = host_home::linked::linked();
-    let core = core_gate::tables::core_decl().unwrap();
-    let forms = Forms::of(&core, &linked.compiled, &linked.forms);
-    let mut packs = linked.compiled.iter();
-    let board = packs.find(|pack| pack.name == pack_context_board::PACK);
-    let board = board.expect("the board is linked");
-    assert_eq!(core_pack::validate(board), Ok(()));
+    let forms = verified_forms(&[pack_context_board::PACK]);
     let peek = pack_context_board::verbs::FRAME_PEEK;
-    let declared = board.verbs.iter().find(|verb| verb.name == peek).unwrap();
-    for form in [&declared.input, &declared.output] {
-        assert!(forms.schema(form).is_some(), "{form}");
-    }
-
     let written = |args: Value| {
         let read = forms.args(&peek, &args.to_string(), None);
         let read = read.expect("the door reads it");
@@ -749,7 +621,7 @@ fn the_views_forms_are_walked_and_what_was_before_it_keeps_its_bytes() {
     assert_eq!(written(json!(asked.plain)), plain);
     assert!(written(json!(asked)).starts_with(&plain));
 
-    let record = record();
+    let record = &*RECORDING;
     let mut steps = record["steps"].as_array().unwrap().iter();
     let before = steps.find(|step| step["step"] == "tiny").unwrap();
     let receipt: StartReceipt = read(&before["receipt"]);
@@ -819,7 +691,7 @@ fn approved_conduct_follows_only_this_rooms_ancestry_widest_first() {
 
 #[test]
 fn conduct_changes_only_with_approval_and_tracks_archive_and_restore() {
-    let desk = Desk::new(&BOARD);
+    let desk = Desk::owner(&BOARD);
     let home = &desk.home;
     let writer = home.person("writer");
     home.member(&writer);
@@ -885,32 +757,23 @@ fn conduct_changes_only_with_approval_and_tracks_archive_and_restore() {
         "quay",
     );
     assert!(compact.contains("Light at dawn.") && compact.contains(FRAMING));
-}
 
-#[test]
-fn the_reader_can_change_or_blank_the_framing_without_changing_the_rules() {
-    let desk = Desk::new(&BOARD);
-    let note = desk.home.note("conduct", "Lamp", "Light at noon.", &[]);
-    desk.home
-        .owner("notes.approve", json!({"note": note["note"]}));
-    let start = || desk.start("lamp", "quay").0;
-    assert!(start().contains(FRAMING));
     let custom = "Preferences are personal.";
     for words in [custom, ""] {
         desk.set("conduct_framing", json!({"Value":{"Text":words}}));
         let shown = start();
         assert!(
-            shown.contains("Light at noon.") && !shown.contains(FRAMING),
+            shown.contains("Light at dawn.") && !shown.contains(FRAMING),
             "{shown}"
         );
         assert_eq!(shown.contains(custom), !words.is_empty());
-        assert!(!start().contains("Light at noon."));
+        assert!(!start().contains("Light at dawn."));
     }
 }
 
 #[test]
 fn conduct_delivery_changes_only_under_a_grant() {
-    let desk = Desk::new(&BOARD);
+    let desk = Desk::owner(&BOARD);
     let key = "notes.start.conduct";
     let home = &desk.home;
     let editor = home.person("editor");
@@ -936,7 +799,7 @@ fn conduct_delivery_changes_only_under_a_grant() {
 
 #[test]
 fn neither_a_cut_block_nor_a_failed_stdout_acknowledges_conduct() {
-    let desk = Desk::new(&BOARD);
+    let desk = Desk::owner(&BOARD);
     desk.set("conduct", json!({"Size":{"Tokens":1}}));
     let (cut, receipt) = desk.start("retry", "quay");
     assert!(!cut.contains(FRAMING));
@@ -954,18 +817,18 @@ fn neither_a_cut_block_nor_a_failed_stdout_acknowledges_conduct() {
         String::from_utf8_lossy(&failed.stderr).contains("the start was not written"),
         "{failed:?}"
     );
-    desk.end("broken", "quay");
+    desk.end(Some("broken"), "quay");
     assert!(desk.start("broken", "quay").0.contains(FRAMING));
 }
 
 #[test]
 fn a_door_that_refuses_conduct_is_not_a_vault_without_rules() {
-    let desk = Desk::new(&BOARD);
-    let record = record();
+    let desk = Desk::owner(&BOARD);
+    let record = &*RECORDING;
     let mut replies: Vec<Value> = read(&record["replies"]);
     replies.retain(|reply| name(&reply[0], &reply[1]) != "notes.list conduct");
     let place = &record["place"];
-    let door = door_of(replies, place.clone());
+    let door = door_of(replies, place);
     let did = again(&desk.home, &desk.seat, place, &record["steps"][0], &door);
     assert!(
         !did.printed.contains(EMPTY)

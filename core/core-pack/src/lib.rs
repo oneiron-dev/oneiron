@@ -1,31 +1,8 @@
-//! Notion 18: **Pack (the contract)** (DESIGN.md 3.9, 3.17 and part 4; step 2, 4.2, 4.5, 5.1 row 18
-//! and 5.2; step 3, 1.16).
+//! Pack declarations, compiled tables and the installed catalogue.
 //!
-//! The one decision it hides: what a pack must declare for the core to carry it without knowing
-//! it: the declaration and its versions. How a body is found and fenced on a machine is the host's
-//! part; that a pack is installed in a vault is a record the vault keeps (the catalogue).
-//!
-//! Under step 2 Pack sits below the Gate. Each notion defines the declaration of its own handle
-//! (Store: `KindDecl`; Setting: `KeyDecl`; Schedule: `JobDecl`; Secret: the request table of D10).
-//! Pack defines the form of a verb's declaration, the bundle of all of them ([`Declaration`]), the
-//! putting together of a build ([`put_together`], giving ONE value, [`Tables`], with a part for each
-//! notion), and the catalogue of installed bundles ([`CatalogueRow`], [`PACK_LIFE`]). The Gate reads
-//! the catalogue when the vault opens and hands each notion its part; nobody below the Gate reads it.
-//!
-//! What is here:
-//! - [`declaration`]: the declaration, its canonical encoding ([`Declaration::encode`]) and its
-//!   content hash, pinned by name, version and hash ([`Pin`]);
-//! - [`validate`]: the checks of one declaration alone;
-//! - [`build`]: one closed `Register` per sort; a name declared twice is refused, naming both packs;
-//! - [`catalogue`]: step 3's table 1.16 and its moves as functions that give a `Batch`; the
-//!   comparison an upgrade asks by ([`widening`]); the rule for two installs that did not see each
-//!   other ([`meet`]); whether a pack is active on THIS machine ([`here`]);
-//! - [`body`]: the context a body is called with, the trait a compiled body implements, the narrow
-//!   trait the Gate implements for it, the frame the core reads an input by, and hook outcomes.
-//!
-//! FIXED SURFACE: none yet; this crate's builder proposes [`Declaration`], [`VerbDecl`],
-//! [`Tables`], [`put_together`], [`CatalogueRow`], [`PACK_LIFE`], [`here`], [`CompiledBody`],
-//! [`CoreCalls`], [`ActContext`]. The lead fixes at the merge what the Gate builds against.
+//! [`validate`] checks one [`Declaration`] in isolation. [`put_together`] resolves references
+//! across packs into [`Tables`]. The Gate reads each vault's [`CatalogueRow`] and supplies
+//! the tables to the core. The host decides how to locate and fence the compiled body.
 
 pub mod build;
 pub mod catalogue;
@@ -53,8 +30,6 @@ mod sealed_format_tests;
 mod hook_on_another_pack_tests;
 #[cfg(test)]
 mod agent_widening_tests;
-#[cfg(test)]
-mod absent_power_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

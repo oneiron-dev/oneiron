@@ -363,7 +363,7 @@ mod tests {
         // Every case of the official file named in the module docs. The
         // expected strings are the first 32 bytes of each case's `hash`
         // field (the default-length output).
-        const CASES: &[(usize, &str)] = &[
+        const CASES: &[(usize, &str); 35] = &[
             (0, "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"),
             (1, "2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213"),
             (2, "7b7015bb92cf0b318037702a6cdd81dee41224f734684c2c122cd6359cb1ee63"),
@@ -411,36 +411,14 @@ mod tests {
     }
 
     #[test]
-    fn required_lengths_are_covered() {
-        // Restate the lengths the stage-1 brief calls out explicitly, so a
-        // dropped table row above cannot silently lose one of them. The
-        // 65536-byte expectation is extended (see module docs); the rest
-        // here duplicate official vectors on purpose.
-        let cases: &[(usize, &str)] = &[
-            (0, "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262"),
-            (1, "2d3adedff11b61f14c886e35afa036736dcd87a74d27b5c1510225d0f592e213"),
-            (63, "e9bc37a594daad83be9470df7f7b3798297c3d834ce80ba85d6e207627b7db7b"),
-            (64, "4eed7141ea4a5cd4b788606bd23f46e212af9cacebacdc7d1f4c6dc7f2511b98"),
-            (65, "de1e5fa0be70df6d2be8fffd0e99ceaa8eb6e8c93a63f2d8d1c30ecb6b263dee"),
-            (1024, "42214739f095a406f3fc83deb889744ac00df831c10daa55189b5d121c855af7"),
-            (1025, "d00278ae47eb27b34faecf67b4fe263f82d5412916c1ffd97c8cb7fb814b8444"),
-            (2048, "e776b6028c7cd22a4d0ba182a8bf62205d2ef576467e838ed6f2529b85fba24a"),
-            (65536, "68d647e619a930e7b1082f74f334b0c65a315725569bdc123f0ee11881717bfe"),
-            (102400, "bc3e3d41a1146b069abffad3c0d44860cf664390afce4d9661f7902e7943e085"),
-        ];
-        for &(len, expected) in cases {
-            assert_eq!(to_hex(&hash(&pattern_input(len))), expected, "input_len={}", len);
-        }
-    }
-
-    #[test]
     fn extended_large_pattern_vectors() {
         // Extended vectors (module docs): same repeating pattern, generated
         // with the independent Python `blake3` 1.0.12 reference package.
         // These cross chunk-tree depths the official file does not reach at
         // a single length: 65536 bytes is 64 chunks, 1 MiB is 1024 chunks,
         // and the last two are multi-megabyte buffers.
-        let cases: &[(usize, &str)] = &[
+        let cases: &[(usize, &str); 5] = &[
+            (65536, "68d647e619a930e7b1082f74f334b0c65a315725569bdc123f0ee11881717bfe"),
             (102401, "cd6e6909a2c0672dc92e3b29f057547558147345290589966fdd79341d76cd98"),
             (1048576, "74cb441fd087764ca9c3694da742ebe30cbeb3060a17009ca81825c7a8d10343"),
             (3145729, "fd984eaa20053d346cc7c79a175338f91556e68b871d877b23568a4587d9875b"),

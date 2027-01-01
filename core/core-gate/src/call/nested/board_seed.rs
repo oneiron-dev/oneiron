@@ -17,15 +17,8 @@ impl GateCalls<'_> {
         let Some(cut_ref) = self.run_cut else {
             return Ok(None);
         };
-        if let Some(refusal) = self.stopped.borrow().clone() {
-            return Err(refusal);
-        }
-        let gate = self.gate.try_borrow().map_err(|_| {
-            Refusal::new(
-                super::super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )
-        })?;
+        self.ensure_running()?;
+        let gate = self.try_gate()?;
         let read = gate.read_state(self.times);
         let cut = run_cut::verify_ref(&read, &cut_ref)?;
         Ok(layout::told(&read.snapshot, &cut, &self.place))

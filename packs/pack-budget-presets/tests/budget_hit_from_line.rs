@@ -8,27 +8,26 @@ use core_pack_api::rows::{
     store::{Row, RowKey, View},
 };
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, MoneyOut, PayerLine, Phase, Pin, Undo, VerbDecl, Version,
+    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome,
+    HookPoint, MoneyOut, PayerLine, Phase, Pin, Undo, VerbDecl, Version,
 };
 use pack_budget_presets::{
     self as preset,
     forms::{BudgetHit, TellRow, told_key},
 };
-use proofs_host::{Build, LineId, Unit, UnitClass, Vault, done};
+use proofs_host::{Build, LineId, Unit, UnitClass, Vault, decode, done, refused};
 use std::sync::{Arc, Mutex};
+
 const BUY: Name = Name::new("charge.buy");
 const PACK: Name = Name::new("charge");
 const FORM: Name = Name::new("charge.payload");
 const UNIT: Name = Name::new("charge.cents");
 const EFFECT: Name = Name::new("charge.consume");
+
 fn declaration() -> Declaration {
     let mut pack = Declaration::new(PACK, Version::new(1, 0, 0));
     pack.body = BodyForm::Compiled;
-    pack.effects = vec![EffectDecl {
-        name: EFFECT,
-        guarded: false,
-    }];
+    pack.effects = vec![EffectDecl { name: EFFECT, guarded: false }];
     let mut buy = VerbDecl::write(
         BUY,
         FORM,
@@ -38,45 +37,29 @@ fn declaration() -> Declaration {
         &[EFFECT],
     );
     buy.losses = vec![core_pack_api::decls::setting::Loss::MoneyLeaving];
-    buy.money = Some(MoneyOut {
-        quote: core_pack_api::Quote::Input { unit: UNIT },
-        payer: PayerLine::Input,
-    });
+    buy.money = Some(MoneyOut { quote: core_pack_api::Quote::Input { unit: UNIT }, payer: PayerLine::Input });
     pack.verbs = vec![buy];
     pack
 }
 
-struct Buyer;
-impl CompiledBody for Buyer {
-    fn pin(&self) -> Pin {
-        declaration().pin()
-    }
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(vec![])
-    }
-    fn call(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &[u8],
-        _: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        Ok(Answer::default())
-    }
-}
 type Points = Arc<Mutex<Vec<(Place, HookPoint)>>>;
-struct Recorder(Points);
-impl CompiledBody for Recorder {
+type Log = Arc<Mutex<Vec<(Name, Place, u64, u64)>>>;
+
+enum Pack {
+    Buyer,
+    Presets(Points),
+    Observer { pin: Pin, log: Log, fail: bool },
+}
+
+impl CompiledBody for Pack {
     fn pin(&self) -> Pin {
-        preset::body().pin()
+        match self {
+            Self::Buyer => declaration().pin(),
+            Self::Presets(_) => preset::body().pin(),
+            Self::Observer { pin, .. } => pin.clone(),
+        }
     }
+
     fn hook(
         &self,
         name: &Name,
@@ -84,9 +67,23 @@ impl CompiledBody for Recorder {
         view: &dyn View,
         point: &HookPoint,
     ) -> Result<Vec<HookOutcome>, Refusal> {
-        self.0.lock().unwrap().push((cx.place, point.clone()));
-        preset::body().hook(name, cx, view, point)
+        match self {
+            Self::Buyer => Ok(vec![]),
+            Self::Presets(points) => {
+                points.lock().unwrap().push((cx.place, point.clone()));
+                preset::body().hook(name, cx, view, point)
+            }
+            Self::Observer { log, fail, .. } => {
+                let hit: BudgetHit = decode(&point.args);
+                log.lock().unwrap().push((name.clone(), cx.place, hit.spent + hit.held, hit.cap));
+                if *fail {
+                    return Err(Refusal::new(Name::new("observer.boom"), "observer failure"));
+                }
+                Ok(vec![HookOutcome::AddNote(format!("observed:{name}"))])
+            }
+        }
     }
+
     fn budget_progress(
         &self,
         name: &Name,
@@ -94,8 +91,12 @@ impl CompiledBody for Recorder {
         view: &dyn View,
         point: &HookPoint,
     ) -> Result<Vec<HookOutcome>, Refusal> {
-        preset::body().budget_progress(name, cx, view, point)
+        match self {
+            Self::Presets(_) => preset::body().budget_progress(name, cx, view, point),
+            _ => Ok(vec![]),
+        }
     }
+
     fn call(
         &self,
         name: &Name,
@@ -104,36 +105,43 @@ impl CompiledBody for Recorder {
         input: &[u8],
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        preset::body().call(name, cx, view, input, core)
+        match self {
+            Self::Presets(_) => preset::body().call(name, cx, view, input, core),
+            _ => Ok(Answer::default()),
+        }
     }
 }
+
 fn home() -> Place {
     Place::whole_world(Id::of(Purpose::new("test.budget"), &[b"project"]))
 }
-fn setup() -> (Vault, Points, LineId) {
+
+fn setup(extend: impl FnOnce(Build) -> Build) -> (Vault, Points, LineId) {
     let d = preset::declaration();
     let decoded = Declaration::decode_pinned(&d.encode(), &d.pin().hash).unwrap();
     assert_eq!(decoded.encode(), d.encode());
     assert_eq!(decoded.pin(), d.pin());
     let points = Points::default();
-    let build = Build::default()
-        .with_pack(d.clone(), Recorder(points.clone()))
-        .with_pack(declaration(), Buyer);
+    let build = Build::default().with_pack(d, Pack::Presets(points.clone())).with_pack(declaration(), Pack::Buyer);
+    let build = extend(build);
+    let packs = build.compiled.clone();
     let mut v = Vault::open(build);
-    v.install(&d);
-    v.install(&declaration());
-    let ann = v.owner_person();
-    let l = v.open_line_with_cap(ann, Unit::new(UnitClass::Cash, UNIT), home(), 100);
-    (v, points, l)
+    for pack in packs {
+        v.install(&pack);
+    }
+    let owner = v.owner_person();
+    let line = v.open_line_with_cap(owner, Unit::new(UnitClass::Cash, UNIT), home(), 100);
+    (v, points, line)
 }
-fn buy(v: &mut Vault, line: LineId, n: u64) {
-    let frame = ActInput {
-        payer: Some(line.0),
-        amount: Some(n),
-        ..Default::default()
-    };
-    done(v.owner_frame(BUY, frame, home()), &BUY);
+
+fn purchase(line: LineId, n: u64) -> ActInput {
+    ActInput { payer: Some(line.0), amount: Some(n), ..Default::default() }
 }
+
+fn buy(v: &mut Vault, place: Place, line: LineId, n: u64) {
+    done(v.owner_frame(BUY, purchase(line, n), place), &BUY);
+}
+
 fn notes(rows: &[(RowKey, Row)], text: &str) -> usize {
     rows.iter()
         .filter(|(key, row)| {
@@ -143,303 +151,131 @@ fn notes(rows: &[(RowKey, Row)], text: &str) -> usize {
         })
         .count()
 }
-fn mark(rows: &[(RowKey, Row)], l: LineId, share: u8) -> TellRow {
-    let k = told_key(&l.0.to_stored(), 0, 100, share);
-    let (_, r) = rows.iter().find(|(key, _)| *key == k).unwrap();
-    assert_eq!(r.place, home());
-    r.read_in_form().unwrap()
+
+fn mark(rows: &[(RowKey, Row)], line: LineId, cap: u64, share: u8) -> TellRow {
+    let key = told_key(&line.0.to_stored(), 0, cap, share);
+    let (_, row) = rows.iter().find(|(k, _)| *k == key).unwrap();
+    assert_eq!(row.place, home());
+    row.read_in_form().unwrap()
 }
+
+fn ladder(rows: &[(RowKey, Row)], line: LineId) {
+    for text in [preset::texts::PLAN, preset::texts::LAND] {
+        assert_eq!(notes(rows, text), 1);
+    }
+    assert!(mark(rows, line, 100, 80).agent_told);
+    assert!(mark(rows, line, 100, 95).payer_owed);
+}
+
 #[test]
 fn installed_ladder_and_cap() {
-    let (mut v, points, l) = setup();
-    buy(&mut v, l, 80);
-    buy(&mut v, l, 1); // repeat before any tell has landed
-    buy(&mut v, l, 14);
+    let (mut v, points, line) = setup(std::convert::identity);
+    // Several charges arrive before the first tell can land.
+    for n in [80, 1, 14] {
+        buy(&mut v, home(), line, n);
+    }
     v.reopen();
     let mut receipts = v.ticks(8);
     assert!(v.open_asks().is_empty());
     assert!(points.lock().unwrap().is_empty());
-    let below_cap = v.stored_rows();
-    assert_eq!(notes(&below_cap, preset::texts::PLAN), 1);
-    assert_eq!(notes(&below_cap, preset::texts::LAND), 1);
-    assert!(mark(&below_cap, l, 80).agent_told);
-    assert!(mark(&below_cap, l, 95).payer_owed);
-    v.reopen();
-    buy(&mut v, l, 5);
+    ladder(&v.rows_and_reopen(), line);
+    buy(&mut v, home(), line, 5);
     assert_eq!(v.open_asks().len(), 1);
     assert!(points.lock().unwrap().is_empty());
-    v.close();
     v.reopen();
     receipts.extend(v.ticks(12));
-    assert!(
-        receipts.iter().any(|r| r
-            .changed
-            .iter()
-            .any(|k| k.table.as_str() == "run.pack_work")),
-        "{:?}",
-        receipts.iter().map(|r| &r.verb).collect::<Vec<_>>()
-    );
-    assert_eq!(
-        receipts
-            .iter()
-            .filter(|r| r.verb == preset::verbs::TELL)
-            .count(),
-        2
-    );
-    let points = points.lock().unwrap();
-    assert_eq!(points.len(), 1);
-    let (place, p) = &points[0];
+    assert!(receipts.iter().flat_map(|r| &r.changed).any(|k| k.table.as_str() == "run.pack_work"));
+    assert_eq!(receipts.iter().filter(|r| r.verb == preset::verbs::TELL).count(), 2);
+    let seen = points.lock().unwrap();
+    let [(place, p)] = seen.as_slice() else { panic!("expected one BudgetHit") };
     assert_eq!(*place, home());
     assert_eq!(p.verb.as_str(), "host.budget.hit");
     assert_eq!(p.phase, Phase::After);
     assert!(p.result.is_none());
-    let hit: BudgetHit = postcard::from_bytes(&p.args).unwrap();
-    assert_eq!(
-        hit,
-        BudgetHit {
-            line: l.0.to_stored().to_vec(),
-            period: 0,
-            cap: 100,
-            spent: 95,
-            held: 5
-        }
-    );
+    let hit: BudgetHit = decode(&p.args);
+    assert_eq!(hit, BudgetHit { line: line.0.to_stored().to_vec(), period: 0, cap: 100, spent: 95, held: 5 });
     assert_eq!(v.open_asks().len(), 1);
     let rows = v.stored_rows();
-    assert_eq!(notes(&rows, preset::texts::PLAN), 1);
-    assert_eq!(notes(&rows, preset::texts::LAND), 1);
-    assert!(!mark(&rows, l, 50).agent_told);
-    assert!(mark(&rows, l, 80).agent_told);
-    assert!(mark(&rows, l, 95).payer_owed);
+    ladder(&rows, line);
+    assert!(!mark(&rows, line, 100, 50).agent_told);
 }
 
 #[test]
 fn a_refusal_does_not_spend_or_suppress_later_progress() {
-    let (mut v, points, l) = setup();
-    let frame = ActInput {
-        payer: Some(l.0),
-        amount: Some(101),
-        ..Default::default()
-    };
-    let refusal = proofs_host::refused(v.owner_frame(BUY, frame, home()));
+    let (mut v, points, line) = setup(std::convert::identity);
+    let refusal = refused(v.owner_frame(BUY, purchase(line, 101), home()));
     assert_eq!(refusal.word.as_str(), "line.over_cap");
     v.ticks(3);
-    let args = points.lock().unwrap()[0].1.args.clone();
-    let hit: BudgetHit = postcard::from_bytes(&args).unwrap();
+    let hit: BudgetHit = decode(&points.lock().unwrap()[0].1.args);
     assert_eq!((hit.held, hit.spent, hit.cap), (0, 0, 100));
-    assert!(
-        !v.stored_rows()
-            .iter()
-            .any(|(k, _)| k.table == preset::kinds::TABLE_TOLD)
-    );
-    v.reopen();
-    buy(&mut v, l, 80);
-    buy(&mut v, l, 20);
+    assert!(!v.rows_and_reopen().iter().any(|(k, _)| k.table == preset::kinds::TABLE_TOLD));
+    buy(&mut v, home(), line, 80);
+    buy(&mut v, home(), line, 20);
     v.ticks(8);
     assert_eq!(v.open_asks().len(), 1);
     let rows = v.stored_rows();
-    assert_eq!(notes(&rows, preset::texts::PLAN), 1);
-    assert_eq!(notes(&rows, preset::texts::LAND), 1);
-    assert!(mark(&rows, l, 95).payer_owed);
+    ladder(&rows, line);
     assert_eq!(points.lock().unwrap().len(), 1);
 }
 
-fn observer_decl(
-    pack: &str,
-    hook: &str,
-    priority: i32,
-    actors: Vec<core_pack_api::ActorClass>,
-    billing: bool,
-) -> Declaration {
+fn observer_decl(pack: &str, priority: i32, actors: Vec<core_pack_api::ActorClass>, billing: bool) -> Declaration {
     let mut d = Declaration::new(Name::parse(pack).unwrap(), Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.hooks = vec![core_pack_api::HookDecl {
-        name: Name::parse(hook).unwrap(),
-        at: core_pack_api::HookAt::Host {
-            moment: core_pack_api::HostMoment::BudgetHit,
-            phase: Phase::After,
-        },
+        name: Name::parse(&format!("{pack}.budget")).unwrap(),
+        at: core_pack_api::HookAt::Host { moment: core_pack_api::HostMoment::BudgetHit, phase: Phase::After },
         actors,
         priority,
         outcomes: vec![core_pack_api::OutcomeKind::AddNote],
     }];
     if billing {
-        d.grant_asked
-            .powers
-            .insert(core_pack_api::decls::grant::powers::BILLING);
+        d.grant_asked.powers.insert(core_pack_api::decls::grant::powers::BILLING);
     }
     d
 }
 
-struct ObserverBody {
-    decl: Declaration,
-    log: Arc<Mutex<Vec<String>>>,
-    fail: bool,
-}
-impl CompiledBody for ObserverBody {
-    fn pin(&self) -> Pin {
-        self.decl.pin()
-    }
-    fn hook(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        _: &dyn View,
-        point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        let hit: BudgetHit = postcard::from_bytes(&point.args).unwrap();
-        self.log.lock().unwrap().push(format!(
-            "{}:{}:{}/{}",
-            name,
-            cx.place == home(),
-            hit.held + hit.spent,
-            hit.cap
-        ));
-        if self.fail {
-            return Err(Refusal::new(
-                Name::new("observer.boom"),
-                "observer failure cannot alter cap enforcement",
-            ));
-        }
-        Ok(vec![HookOutcome::AddNote(format!("observed:{name}"))])
-    }
-    fn call(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &[u8],
-        _: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        Ok(Answer::default())
-    }
-}
-
 #[test]
 fn foreign_failing_ordered_observers_and_cap_raise() {
-    let preset_d = preset::declaration();
-    let spy_d = observer_decl("spy", "spy.budget", 30, vec![], false);
-    let fail_d = observer_decl("failobs", "failobs.budget", 20, vec![], true);
-    let auth_d = observer_decl("authobs", "authobs.budget", 10, vec![], true);
-    let agent_d = observer_decl(
-        "agentobs",
-        "agentobs.budget",
-        15,
-        vec![core_pack_api::ActorClass::Agent],
-        true,
-    );
-    let log = Arc::new(Mutex::new(Vec::new()));
-    let points = Points::default();
-    let build = Build::default()
-        .with_pack(preset_d.clone(), Recorder(points.clone()))
-        .with_pack(declaration(), Buyer)
-        .with_pack(
-            spy_d.clone(),
-            ObserverBody {
-                decl: spy_d.clone(),
-                log: log.clone(),
-                fail: false,
-            },
-        )
-        .with_pack(
-            fail_d.clone(),
-            ObserverBody {
-                decl: fail_d.clone(),
-                log: log.clone(),
-                fail: true,
-            },
-        )
-        .with_pack(
-            auth_d.clone(),
-            ObserverBody {
-                decl: auth_d.clone(),
-                log: log.clone(),
-                fail: false,
-            },
-        )
-        .with_pack(
-            agent_d.clone(),
-            ObserverBody {
-                decl: agent_d.clone(),
-                log: log.clone(),
-                fail: false,
-            },
-        );
-    let mut v = Vault::open(build);
-    for d in [
-        &preset_d,
-        &declaration(),
-        &spy_d,
-        &fail_d,
-        &auth_d,
-        &agent_d,
-    ] {
-        v.install(d);
-    }
-    let ann = v.owner_person();
-    let l = v.open_line_with_cap(ann, Unit::new(UnitClass::Cash, UNIT), home(), 100);
+    let log = Log::default();
+    let (mut v, points, line) = setup(|mut build| {
+        let agents = vec![core_pack_api::ActorClass::Agent];
+        for (decl, fail) in [
+            (observer_decl("spy", 30, vec![], false), false),
+            (observer_decl("failobs", 20, vec![], true), true),
+            (observer_decl("authobs", 10, vec![], true), false),
+            (observer_decl("agentobs", 15, agents, true), false),
+        ] {
+            let observer = Pack::Observer { pin: decl.pin(), log: log.clone(), fail };
+            build = build.with_pack(decl, observer);
+        }
+        build
+    });
     let elsewhere = Place::whole_world(Id::of(Purpose::new("test.budget"), &[b"other"]));
-    // Draw from a different place sharing the Line: cap hit still runs at home().
-    done(
-        v.owner_frame(
-            BUY,
-            ActInput {
-                payer: Some(l.0),
-                amount: Some(90),
-                ..Default::default()
-            },
-            elsewhere.clone(),
-        ),
-        &BUY,
-    );
+    buy(&mut v, elsewhere, line, 90);
     v.ticks(4);
     assert!(log.lock().unwrap().is_empty());
     assert!(points.lock().unwrap().is_empty());
-    assert!(mark(&v.stored_rows(), l, 80).agent_told);
-    v.reopen();
-    // Exact fill triggers real BudgetHit in priority order:
-    // failobs (20) -> authobs (10) -> budget (0).
-    // spy (no billing authority) and agentobs (ActorClass::Agent only) never receive line data.
-    done(
-        v.owner_frame(
-            BUY,
-            ActInput {
-                payer: Some(l.0),
-                amount: Some(10),
-                ..Default::default()
-            },
-            elsewhere,
-        ),
-        &BUY,
-    );
+    assert!(mark(&v.rows_and_reopen(), line, 100, 80).agent_told);
+
+    buy(&mut v, elsewhere, line, 10);
     v.ticks(6);
     assert_eq!(v.open_asks().len(), 1);
     assert_eq!(points.lock().unwrap().len(), 1);
     assert_eq!(points.lock().unwrap()[0].0, home());
-    assert_eq!(
-        log.lock().unwrap().as_slice(),
-        &["failobs.budget:true:100/100", "authobs.budget:true:100/100"]
-    );
-    assert!(mark(&v.stored_rows(), l, 95).payer_owed);
-    v.reopen();
-    // Raise cap 100 -> 200 and spend 70 (total 170 = 85%): PLAN fires anew under cap 200
-    // without dispatching a second BudgetHit or second Owner ask.
-    let raise = core_pack_api::decls::setting::SlotValue {
-        key: Name::new("line.cap"),
-        place: core_pack_api::decls::setting::SettingPlace::Item(l.0),
-        value: core_pack_api::decls::setting::Value::Int(200),
-    };
-    let set_verb = Name::new("setting.set");
-    let ans = v.owner_answer(set_verb.clone(), &raise, home());
-    v.done_or_confirmed(ans, &set_verb);
-    buy(&mut v, l, 70);
+    let expected = [Name::new("failobs.budget"), Name::new("authobs.budget")].map(|name| (name, home(), 100, 100));
+    assert_eq!(log.lock().unwrap().as_slice(), expected);
+    assert!(mark(&v.rows_and_reopen(), line, 100, 95).payer_owed);
+
+    use core_pack_api::decls::setting::{SettingPlace, SlotValue, Value};
+    let raise =
+        SlotValue { key: Name::new("line.cap"), place: SettingPlace::Item(line.0), value: Value::Int(200) };
+    let set = Name::new("setting.set");
+    let answer = v.owner_answer(set.clone(), &raise, home());
+    v.done_or_confirmed(answer, &set);
+    buy(&mut v, home(), line, 70);
     v.ticks(6);
     assert_eq!(v.open_asks().len(), 1);
     assert_eq!(points.lock().unwrap().len(), 1);
-    assert_eq!(log.lock().unwrap().len(), 2);
-    let rows = v.stored_rows();
-    let k200 = told_key(&l.0.to_stored(), 0, 200, 80);
-    let (_, r200) = rows.iter().find(|(k, _)| *k == k200).unwrap();
-    let row200: TellRow = r200.read_in_form().unwrap();
-    assert!(row200.agent_told);
+    assert_eq!(log.lock().unwrap().as_slice(), expected);
+    assert!(mark(&v.stored_rows(), line, 200, 80).agent_told);
 }

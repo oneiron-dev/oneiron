@@ -1,81 +1,50 @@
 use core_gate::core_body::part_a::setting::SET;
+use crate::laboratory::{Build, Id, LetIn, Moment, Place, Row, Vault, decode, done, id, placing, world};
 use core_gate::types::CallAnswer;
-use core_pack_api::ActInput;
-use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::grant::{Holder, HolderKind, Reach};
-use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Row, RowKey};
-use pack_talk::forms::{AskAgain, AskAgainArgs, AskHow, StreamAppendArgs, StreamBeginArgs, StreamEndArgs, StreamSeen, TurnPlacing};
 use core_pack_api::decls::setting::{SettingPlace, Value};
+use pack_talk::forms::{AskAgain, AskAgainArgs, AskHow, StreamAppendArgs, StreamBeginArgs, StreamSeen};
 use pack_talk::stream_text::stream_key;
 use pack_talk::{body, declaration, keys, kinds, verbs, words};
-use proofs_host::{Build, Vault, decode, done, holds, refused};
-use serde::Serialize;
+use proofs_host::{holds, refused};
 
-const TEST: Purpose = Purpose::new("talk.real_vault_test");
 const IDLE_MS: u64 = 30_000;
-const PARTS: [&str; 3] = ["The first part of a slow answer, ", "then the middle of it, ", "and its last words so far"];
+const FIRST: &str = "The first part of a slow answer, ";
+const NEXT: &str = "then the middle of it, ";
 
-/// A world of the vault where the room sits, and a second world.
 fn home() -> Place {
-    Place::whole_world(Id::of(TEST, &[b"home world"]))
-}
-fn elsewhere() -> Place {
-    Place::whole_world(Id::of(TEST, &[b"another world"]))
+    world("home world")
 }
 
-/// A rooted vault with the pack, installed with the core's verb and one tick.
+// No roster. At idle, a stream with text must wait for its writer to be admitted.
 fn vault() -> Vault {
     let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
     vault.install(&declaration());
     vault
 }
 
-fn placing() -> TurnPlacing {
-    TurnPlacing { room: Id::of(TEST, &[b"room"]), thread: None, head: None, answers: None, addressed: Vec::new(), once_for: None, continues: None, regenerates: None, started_session: None }
+fn begun(vault: &mut Vault, who: Option<LetIn>) -> StreamSeen {
+    let args = StreamBeginArgs { placing: placing(id("room"), None), quote: None };
+    let begin = vault.call_at(who, verbs::STREAM_BEGIN, &args, home());
+    decode(&done(begin, &verbs::STREAM_BEGIN).0)
 }
 
-/// The frame of a verb whose place is read from its input.
-fn at_the_room<T: Serialize>(args: &T, place: Place) -> ActInput {
-    ActInput { place: Some(place), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }
-}
-fn frame<T: Serialize>(args: &T) -> ActInput {
-    ActInput { args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() }
+fn append(vault: &mut Vault, who: Option<LetIn>, stream: Id, text: &str) -> CallAnswer {
+    let args = StreamAppendArgs { stream, text: text.into() };
+    vault.call_at(who, verbs::STREAM_APPEND, &args, home())
 }
 
-type Who = Option<core_secret::KeyHandle>;
-
-fn begin(vault: &mut Vault, who: Who, place: Place) -> CallAnswer {
-    vault.call(who, verbs::STREAM_BEGIN, at_the_room(&StreamBeginArgs { placing: placing(), quote: None }, place), place)
-}
-fn begun(vault: &mut Vault, who: Who) -> StreamSeen {
-    decode(&done(begin(vault, who, home()), &verbs::STREAM_BEGIN).0)
-}
-fn append(vault: &mut Vault, who: Who, stream: Id, text: &str, place: Place) -> CallAnswer {
-    vault.call(who, verbs::STREAM_APPEND, at_the_room(&StreamAppendArgs { stream, text: text.to_string() }, place), place)
-}
-/// `talk.stream.finish` or `talk.stream.cancel`, at the room's place its frame names.
-fn end(vault: &mut Vault, who: Who, verb: core_pack_api::base::register::Name, stream: Id, place: Place) -> CallAnswer {
-    vault.call(who, verb, at_the_room(&StreamEndArgs { stream }, place), place)
-}
-fn appended(vault: &mut Vault, who: Who, stream: Id, text: &str) -> StreamSeen {
-    decode(&done(append(vault, who, stream, text, home()), &verbs::STREAM_APPEND).0)
+fn appended(vault: &mut Vault, who: Option<LetIn>, stream: Id, text: &str) -> StreamSeen {
+    decode(&done(append(vault, who, stream, text), &verbs::STREAM_APPEND).0)
 }
 
-/// Every stored row of the pack's tables, in key order (a scan after a close; the vault is opened again).
-fn rows_of_the_pack(vault: &mut Vault) -> Vec<(RowKey, Row)> {
-    let mut rows: Vec<_> = vault.stored_rows().into_iter().filter(|(key, row)| key.table.as_str().starts_with("talk.") && !row.body.is_empty()).collect();
-    vault.reopen();
-    rows.sort_by(|a, b| a.0.cmp(&b.0));
-    rows
-}
-fn in_table<'a>(rows: &'a [(RowKey, Row)], table: &core_pack_api::base::register::Name) -> Vec<&'a (RowKey, Row)> {
-    rows.iter().filter(|(key, _)| &key.table == table).collect()
+fn saved_parts(vault: &mut Vault) -> Vec<Row> {
+    vault.rows_and_reopen().into_iter()
+        .filter(|(key, row)| key.table == kinds::STREAM_PART && !row.body.is_empty())
+        .map(|(_, row)| row)
+        .collect()
 }
 
-/// A tick half a second BEFORE the deadline, which may refuse nothing (so nothing fired early), then ticks a second
-/// apart: how often the stream's deadline fired. At a place with no room's roster the firing finds its writer of no
-/// room and arms the same deadline again (`turn_plan::plan_hand_over`), so it refuses nothing.
 fn idle_ends_at(vault: &mut Vault, deadline: Moment) -> usize {
     let wait = deadline.0 - 500 - vault.now();
     let early = vault.tick_after(wait);
@@ -85,38 +54,28 @@ fn idle_ends_at(vault: &mut Vault, deadline: Moment) -> usize {
     receipts.iter().filter(|receipt| receipt.verb == verbs::STREAM_END_IDLE && receipt.actor.kind == HolderKind::Pack).count()
 }
 
-// Sentence 8 as far as the turn's write (need G50): the deadline, not the write.
 #[test]
 fn an_open_streams_one_deadline_is_armed_at_the_begin_moved_by_each_append_and_fires_idle_after_the_last_part() {
     let mut vault = vault();
-    let set = vault.set(
-        None,
-        keys::STREAM_IDLE_AFTER,
-        Value::Int(IDLE_MS as i64 / 1_000),
-    );
-    done(
-        set,
-        &core_pack_api::base::register::Name::new("setting.set"),
-    );
+    let seconds = Value::Int(IDLE_MS as i64 / 1_000);
+    done(vault.set(None, keys::STREAM_IDLE_AFTER, seconds), &SET);
     let started = vault.now();
     let stream = begun(&mut vault, None);
     assert!(stream.idle_at.0 >= started + IDLE_MS && stream.idle_at.0 <= vault.now() + IDLE_MS, "armed talk.stream.idle_after after the begin");
     vault.tick_after(20_000);
-    let moved = appended(&mut vault, None, stream.stream, PARTS[0]);
+    let moved = appended(&mut vault, None, stream.stream, FIRST);
     assert!(moved.idle_at.0 >= stream.idle_at.0 + 20_000, "the append moves the one deadline");
     vault.tick_after(20_000);
     assert!(vault.now() > stream.idle_at.0 && vault.now() < moved.idle_at.0, "past the first deadline, and nothing fired (a tick that refuses fails `tick_after`)");
     assert_eq!(idle_ends_at(&mut vault, moved.idle_at), 1, "the deadline fires once, idle_after after the last part");
-    let rows = rows_of_the_pack(&mut vault);
-    assert!(in_table(&rows, &kinds::STREAM_PART).iter().any(|(_, row)| holds(&row.body, PARTS[0].as_bytes())), "the saved text stands until its turn is written");
+    assert!(saved_parts(&mut vault).iter().any(|row| holds(&row.body, FIRST.as_bytes())));
 }
 
-// `talk.stream.idle_after` is not set by default: no deadline is armed and a quiet stream is not ended.
 #[test]
 fn a_quiet_stream_is_not_ended_while_no_idle_time_is_set() {
     let mut vault = vault();
     let stream = begun(&mut vault, None);
-    let moved = appended(&mut vault, None, stream.stream, PARTS[0]);
+    let moved = appended(&mut vault, None, stream.stream, FIRST);
     assert_eq!(
         [stream.idle_at, moved.idle_at],
         [Moment(u64::MAX); 2],
@@ -129,7 +88,7 @@ fn a_quiet_stream_is_not_ended_while_no_idle_time_is_set() {
         .any(|receipt| receipt.verb == verbs::STREAM_END_IDLE);
     assert!(!ended, "a day of quiet ends nothing");
     assert_eq!(
-        appended(&mut vault, None, stream.stream, PARTS[1]).parts,
+        appended(&mut vault, None, stream.stream, NEXT).parts,
         2,
         "and it goes on"
     );
@@ -144,10 +103,10 @@ fn end_idle_and_look_again(
     next_ms: u64,
 ) {
     assert_eq!(idle_ends_at(vault, waiting.idle_at), 2, "both fire");
-    let rows = rows_of_the_pack(vault);
+    let rows = vault.rows_and_reopen();
     let stands = |stream: &StreamSeen| {
         let key = stream_key(writer, stream.stream);
-        rows.iter().any(|(stored, _)| *stored == key)
+        rows.iter().any(|(stored, row)| *stored == key && !row.body.is_empty())
     };
     assert!(!stands(empty), "a stream with no text is dropped");
     assert!(stands(waiting), "a saved text is not");
@@ -156,8 +115,6 @@ fn end_idle_and_look_again(
     assert_eq!(idle_ends_at(vault, again), 1, "the text is looked at again");
 }
 
-// The firing is the pack's own act, whose values hold no person's: the moment stored in the stream's row ends it, and
-// a text that waits is looked at again at the value its writer has by then.
 #[test]
 fn an_idle_time_a_person_set_for_themself_alone_ends_their_streams_and_paces_the_next_look() {
     let mut vault = vault();
@@ -173,22 +130,20 @@ fn an_idle_time_a_person_set_for_themself_alone_ends_their_streams_and_paces_the
     set(&mut vault, 30);
     let owners = begun(&mut vault, None);
     assert_eq!(owners.idle_at, Moment(u64::MAX), "the vault's is not set");
-    let empty = begun(&mut vault, Some(mia.key));
-    let waiting = begun(&mut vault, Some(mia.key));
-    let waiting = appended(&mut vault, Some(mia.key), waiting.stream, PARTS[0]);
+    let empty = begun(&mut vault, Some(mia));
+    let waiting = begun(&mut vault, Some(mia));
+    let waiting = appended(&mut vault, Some(mia), waiting.stream, FIRST);
     set(&mut vault, 20);
     end_idle_and_look_again(&mut vault, mia.person.0, [&empty, &waiting], 20_000);
 }
 
-// The stream's row decides also once the key is cleared: its writer was told that moment. A text that waits is looked
-// at again after the idle time its row was stored with.
 #[test]
 fn a_deadline_armed_before_the_idle_time_was_cleared_still_ends_its_stream() {
     let mut vault = vault();
     vault.put_setting(keys::STREAM_IDLE_AFTER, Value::Int(30));
     let empty = begun(&mut vault, None);
     let waiting = begun(&mut vault, None);
-    let waiting = appended(&mut vault, None, waiting.stream, PARTS[0]);
+    let waiting = appended(&mut vault, None, waiting.stream, FIRST);
     vault.clear_setting(keys::STREAM_IDLE_AFTER);
     let after = begun(&mut vault, None);
     assert_eq!(after.idle_at, Moment(u64::MAX), "the key is cleared");
@@ -196,39 +151,35 @@ fn a_deadline_armed_before_the_idle_time_was_cleared_still_ends_its_stream() {
     end_idle_and_look_again(&mut vault, owner, [&empty, &waiting], IDLE_MS);
 }
 
-// Sentence 7, the half that stands today: the scan meets a part before it is stored.
 #[test]
 fn a_part_whose_text_holds_a_planted_secret_meets_the_cores_scan_before_it_is_stored() {
     let mut vault = vault();
     let stream = begun(&mut vault, None);
-    appended(&mut vault, None, stream.stream, PARTS[0]);
+    appended(&mut vault, None, stream.stream, FIRST);
     // A value of the scan's pattern for an access key id, put together here so that no file holds one.
     let planted = format!("AKIA{}", "STANDIN0".repeat(2));
-    let refusal = refused(append(&mut vault, None, stream.stream, &format!("my key is {planted} and more"), home()));
+    let refusal = refused(append(&mut vault, None, stream.stream, &format!("my key is {planted} and more")));
     assert!(refusal.word.as_str().starts_with("secret."), "the core's scan refuses the put: {refusal:?}");
     let holding = vault.tables_holding(planted.as_bytes());
     vault.reopen();
     assert!(holding.is_empty(), "no stored row holds the planted value: {holding:?}");
-    let rows = rows_of_the_pack(&mut vault);
-    let parts = in_table(&rows, &kinds::STREAM_PART);
-    assert!(parts.len() == 1 && holds(&parts[0].1.body, PARTS[0].as_bytes()), "the part saved before it stands, alone");
-    assert_eq!(appended(&mut vault, None, stream.stream, PARTS[1]).parts, 2, "and the stream goes on");
+    let parts = saved_parts(&mut vault);
+    assert_eq!(parts.len(), 1);
+    assert!(holds(&parts[0].body, FIRST.as_bytes()));
+    assert_eq!(appended(&mut vault, None, stream.stream, NEXT).parts, 2, "and the stream goes on");
 }
 
-// A ceiling is smaller-is-stricter: a value of 0 or below reads as 1 at the door, never as the loosest value.
 #[test]
 fn a_ceiling_set_below_one_lets_a_stream_save_one_part_and_refuses_the_second_by_the_keys_name() {
     let mut vault = vault();
     let set = vault.set(None, keys::STREAM_PARTS_MAX, Value::Int(-5));
-    done(set, &core_pack_api::base::register::Name::new("setting.set"));
+    done(set, &SET);
     let stream = begun(&mut vault, None);
     appended(&mut vault, None, stream.stream, "the one part");
-    let second = refused(append(&mut vault, None, stream.stream, "a second part", home()));
+    let second = refused(append(&mut vault, None, stream.stream, "a second part"));
     assert!(second.word == words::TOO_MANY && second.why.contains("talk.stream.parts_max") && second.why.contains("at most 1"), "{second:?}");
 }
 
-// Sentence 9, its declaration half: no verb names money, a port, a loss or a guarded effect; a request turn about a
-// turn that is not there is refused and leaves no row. The request turn that IS written takes no hold: keeper.rs.
 #[test]
 fn no_verb_declares_money_a_port_a_loss_or_a_guarded_effect_and_ask_again_about_no_turn_leaves_no_row() {
     let d = declaration();
@@ -267,15 +218,19 @@ fn no_verb_declares_money_a_port_a_loss_or_a_guarded_effect_and_ask_again_about_
     assert_eq!(d.grant_asked.powers.iter().filter(|power| !own(power.as_str())).map(|power| power.as_str()).collect::<Vec<_>>(), ["gpu.result.delivery", "memory.read"], "it asks for its own entries, bound delivery read, and the core's read");
 
     let mut vault = vault();
-    let before = vault.stored_rows();
-    vault.reopen();
-    let ask = AskAgainArgs { room: placing().room, ask: AskAgain { turn: Id::of(TEST, &[b"an old turn"]), how: AskHow::MakeAgain } };
-    let answer = vault.call(None, verbs::TURN_ASK_AGAIN, at_the_room(&ask, home()), home());
+    let owed = |vault: &mut Vault| {
+        let rows = vault.rows_and_reopen();
+        ["line.hold", "gate.held", "run.journal", "run.pack_work"].map(|table| {
+            rows.iter().filter(|(key, _)| key.table.as_str() == table).count()
+        })
+    };
+    let before = owed(&mut vault);
+    let ask = AskAgainArgs {
+        room: id("room"),
+        ask: AskAgain { turn: id("an old turn"), how: AskHow::MakeAgain },
+    };
+    let answer = vault.call_at(None, verbs::TURN_ASK_AGAIN, &ask, home());
     assert_eq!(refused(answer).word, words::LINK_REFUSED);
-    let after = vault.stored_rows();
-    vault.reopen();
-    // The refused act left no row in these tables.
-    let owed = |rows: &[(RowKey, Row)]| ["line.hold", "gate.held", "run.journal", "run.pack_work"].map(|table| rows.iter().filter(|(key, _)| key.table.as_str() == table).count());
-    assert_eq!(owed(&before), owed(&after), "a refused act leaves no row in these tables");
+    assert_eq!(before, owed(&mut vault), "a refused act leaves no row in these tables");
     assert!(vault.ticks(3).iter().all(|receipt| receipt.actor.kind != HolderKind::Pack), "and no work of the pack's follows the refusal");
 }

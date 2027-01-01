@@ -2,8 +2,6 @@
 //! The place slot's default rule: among the machines that fit now, the first under five steps (role, warm inputs,
 //! least waste, headroom, the wished machine, then the id), each breaking only the ties of the one before, so
 //! "why here" is one phrase. The rule never picks "wait" while a machine fits.
-//!
-//! Ported from the old `crates/oneiron/src/work_order/place.rs`: values in, values out.
 use crate::fit;
 use std::collections::BTreeSet;
 use crate::forms::{DECIDED_BY_DEFAULT, Decision, OfferRow, OrderRow, Request};
@@ -12,7 +10,7 @@ use core_pack_api::base::fingerprint::Id;
 /// The rule's name in a decision's reason.
 pub const PLACE_RULE: &str = "role_warm_waste_headroom@1";
 
-/// The work role an order is of when it names none: by what it claims. Old: `order_role`.
+/// The work role an order is of when it names none: by what it claims.
 pub fn order_role(request: &Request) -> &'static str {
     if request.devices.iter().any(|claim| claim.count > 0) { "experiments" } else { "builds" }
 }
@@ -20,7 +18,7 @@ pub fn order_role(request: &Request) -> &'static str {
 /// The role a machine takes whatever it is: overflow, ranked after a machine of the order's role.
 const SPILL: &str = "spill";
 
-/// The five steps, each breaking only the ties of the one before. Old: `Score`.
+/// The five steps, each breaking only the ties of the one before.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct Score {
     role: u8,
@@ -31,7 +29,6 @@ struct Score {
     unwished: u8,
 }
 
-/// Old: `score`. The order's role is the one it names, else the one its claims make.
 fn score(order: &OrderRow, machine: Id, offer: &OfferRow) -> Score {
     let role_name = if order.wishes.role.is_empty() { order_role(&order.request) } else { order.wishes.role.as_str() };
     let roles = &offer.roles;
@@ -53,7 +50,7 @@ fn score(order: &OrderRow, machine: Id, offer: &OfferRow) -> Score {
     Score { role, warm, waste_devices, waste_memory_mib, headroom, unwished }
 }
 
-/// "Why here" in one phrase: the first step that tells the first two apart. Old: `reason`.
+/// "Why here" in one phrase: the first step that tells the first two apart.
 fn reason(first: &Score, second: Option<&Score>, order: &OrderRow) -> String {
     let Some(second) = second else { return "the only machine that fits".to_string() };
     if first.role != second.role {
@@ -74,7 +71,6 @@ fn reason(first: &Score, second: Option<&Score>, order: &OrderRow) -> String {
 
 /// The rule's ranking of `candidates` (each fits now) for `order`, and its decision: the first as the pick, the
 /// top `options_max` (`gpu.place.options_max`) as options. `None` with no candidate.
-/// Old: `place`, `score`, `reason`.
 pub fn place(order: &OrderRow, candidates: &[(Id, &OfferRow)], options_max: usize) -> Option<(Id, Decision)> {
     let (whole, decision) = ranked(order, candidates, options_max)?;
     whole.first().map(|first| (*first, decision))
@@ -103,9 +99,8 @@ pub fn ranked(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fit::fixtures::{gpu, id, offer, order};
-    use crate::forms::{DeviceClaim, Sharing, WarmInput};
-    use core_pack_api::base::register::Name;
+    use crate::fit::fixtures::{exclusive_gpu, gpu, id, offer, order};
+    use crate::forms::WarmInput;
 
     /// The role first: a machine of the order's role, then any other, then a machine that only spills.
     #[test]
@@ -127,14 +122,7 @@ mod tests {
         warm.wishes.warm = vec![WarmInput { name: "weights".into(), is_cache: true }];
         let holds = OfferRow { facts: crate::forms::ScopeFacts { warm: vec!["weights".into()], ..offer(a, Vec::new()).facts }, ..offer(a, Vec::new()) };
         assert_eq!(place(&warm, &[(a, &offer(a, Vec::new())), (b, &holds)], 6).map(|(m, d)| (m, d.why)), Some((b, format!("{PLACE_RULE}: already holds weights"))));
-        let one_gpu = DeviceClaim {
-            kind: Name::new("gpu"),
-            count: 1,
-            memory_mib: 0,
-            features: Vec::new(),
-            sharing: Sharing::Exclusive,
-        };
-        let claim = order(Request { devices: vec![one_gpu], ..Request::default() });
+        let claim = order(Request { devices: vec![exclusive_gpu(0)], ..Request::default() });
         let (two, one) = (offer(a, vec![gpu("x", 16), gpu("y", 16)]), offer(b, vec![gpu("z", 16)]));
         assert_eq!(place(&claim, &[(a, &two), (b, &one)], 6).map(|(m, _)| m), Some(b), "keeps devices free");
         let mut wished = order(Request::default());

@@ -1,6 +1,7 @@
 //! Outstanding return holds are a projection of admission and completion, not a
 //! second budget. A journal rename publishes both the decision and its effect.
 use super::{Profile, current_euid, protected_home, record};
+use crate::vault_ids::whole_id;
 use core_base::Id;
 use core_rows::scope::Place;
 use serde::{Deserialize, Serialize};
@@ -39,16 +40,12 @@ pub(super) struct Scope {
 
 impl Scope {
     pub(super) fn of(p: &Profile) -> Option<Self> {
-        let parse = |s: &str| {
-            let id = Id::from_stored(&core_base::hex::decode_vec(s)?)?;
-            (id.to_hex() == s).then_some(id)
-        };
         Some(Self {
-            vault: parse(&p.vault)?,
+            vault: whole_id(&p.vault)?,
             place: p.place,
-            room: parse(&p.room)?,
-            lead: parse(&p.lead)?,
-            carrier: parse(&p.carrier)?,
+            room: whole_id(&p.room)?,
+            lead: whole_id(&p.lead)?,
+            carrier: whole_id(&p.carrier)?,
         })
     }
 
@@ -134,45 +131,67 @@ pub fn read_holds(profile: &Profile) -> Result<Vec<CarryHold>, ReturnError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_base::Purpose;
+
+    use proofs_host::seats::id;
     use proptest::prelude::*;
     use serde_json::json;
 
-    fn return_scope() -> Scope {
-        let id = |n| Id::of(Purpose::new("clock.returns.test"), &[&[n]]);
+    fn scope() -> Scope {
         Scope {
-            vault: id(1),
-            place: Place::whole_world(id(2)),
-            room: id(3),
-            lead: id(4),
-            carrier: id(5),
+            vault: id("vault"),
+            place: Place::whole_world(id("world")),
+            room: id("room"),
+            lead: id("lead"),
+            carrier: id("carrier"),
         }
     }
 
+    const OWNER: &str = "the Owner's words in the room";
+
     proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+        /// Each counted start and each local intent permits one new suspension. Changing a token,
+        /// another room's turn or an end without a completed turn never settles the journal.
         #[test]
-        fn only_local_intents_reopen_a_hold_until_completion(
-            wall in any::<u64>(),
+        fn one_hold_per_suspension_until_a_local_turn_completes(
+            first in any::<u64>(),
+            repeats in prop::collection::vec(1..8usize, 1..8),
             local in prop::collection::vec(any::<bool>(), 1..12),
         ) {
-            let scope = return_scope();
-            let mut events = vec![json!({"kind":"start", "wall_ms":wall})];
+            let scope = scope();
+            let (room, lead) = (scope.room, scope.lead);
+            let refused = |token: String, reason: &str| {
+                json!({"kind":"refused","rule":"cap",
+            "room":room,"lead":lead,"reason":reason,"due_token":token})
+            };
+            let mut events = Vec::new();
             let mut expected = Vec::new();
-            for (i, same_lead) in std::iter::once(true).chain(local).enumerate() {
-                let lead = if same_lead { scope.lead } else { scope.carrier };
-                events.push(json!({"kind":"intent", "room":scope.room, "lead":lead}));
-                events.push(json!({"kind":"refused", "rule":"cap", "room":scope.room,
-                    "lead":scope.lead, "reason":"a job's end in the room",
-                    "due_token":format!("due{i}")}));
-                if same_lead {
-                    expected.push(format!("due{i}/{wall}"));
+            for (i, n) in repeats.into_iter().enumerate() {
+                let wall = first.wrapping_add(i as u64);
+                events.push(json!({"kind":"start","wall_ms":wall}));
+                events.push(json!({"kind":"end","room":room,"lead":lead,"outcome":"failed"}));
+                for j in 0..n {
+                    events.push(refused(format!("due{j}"), "an answer in the room"));
+                }
+                expected.push(format!("due0/{wall}"));
+                events.push(json!({"kind":"end","room":id("other"),"lead":lead,"outcome":"complete","turn":id("turn")}));
+            }
+            events.push(json!({"kind":"start","wall_ms":first}));
+            for (i, ours) in std::iter::once(true).chain(local).enumerate() {
+                let actor = if ours { lead } else { scope.carrier };
+                events.push(json!({"kind":"intent","room":room,"lead":actor}));
+                events.push(refused(format!("job{i}"), "a job's end in the room"));
+                if ours {
+                    expected.push(format!("job{i}/{first}"));
                 }
             }
-            let mut end = json!({"kind":"end", "room":scope.room, "lead":scope.lead,
-                "outcome":"complete"});
+            let mut end = json!({"kind":"end","room":room,"lead":lead,"outcome":"complete"});
             events.push(end.clone());
             let holds = scope.outstanding(&events).unwrap();
-            let actual: Vec<_> = holds.into_iter().map(|hold| hold.suspension).collect();
+            let actual = holds
+                .into_iter()
+                .map(|hold| hold.suspension)
+                .collect::<Vec<_>>();
             prop_assert_eq!(actual, expected);
             end["turn"] = json!("finished");
             events.push(end);
@@ -181,70 +200,31 @@ mod tests {
     }
 
     #[test]
-    fn a_hold_needs_both_a_counted_start_and_a_text_token() {
-        let scope = return_scope();
-        let mut refusal = json!({"kind":"refused", "rule":"cap", "room":scope.room,
-            "lead":scope.lead, "reason":"an answer in the room", "due_token":"due"});
-        assert_eq!(scope.outstanding(&[refusal.clone()]), Err(Unavailable));
-        for wall in [json!(-1), json!("1"), Value::Null] {
-            let start = json!({"kind":"start", "wall_ms":wall});
-            assert_eq!(scope.outstanding(&[start, refusal.clone()]), Err(Unavailable));
+    fn owner_holds_require_a_counted_start_and_text_token() {
+        let p = scope();
+        let mut event = json!({"kind":"refused","rule":"cap","room":p.room,
+            "lead":p.lead,"reason":OWNER,"due_token":"due"});
+        assert_eq!(
+            p.outstanding(std::slice::from_ref(&event)),
+            Err(Unavailable)
+        );
+        let read = |wall: Value, event: &Value| {
+            p.outstanding(&[json!({"kind":"start","wall_ms":wall}), event.clone()])
+        };
+        for bad in [json!(-1), json!("1"), Value::Null] {
+            assert_eq!(read(bad, &event), Err(Unavailable));
         }
-        let start = json!({"kind":"start", "wall_ms":0});
+        let holds = read(json!(7), &event).unwrap();
+        let [hold] = holds.as_slice() else {
+            panic!("expected one hold, found {holds:?}")
+        };
+        assert_eq!(hold.suspension, "due/7");
+        event["reason"] = json!(format!("the wake the lead set: {OWNER}"));
+        assert!(read(json!(7), &event).unwrap().is_empty());
+        event["reason"] = json!("an answer in the room");
         for token in [json!(42), json!(false), Value::Null] {
-            refusal["due_token"] = token;
-            assert_eq!(scope.outstanding(&[start.clone(), refusal.clone()]), Err(Unavailable));
+            event["due_token"] = token;
+            assert_eq!(read(json!(7), &event), Err(Unavailable));
         }
-    }
-
-    proptest! {
-        // Vary the number of polling ticks, other-room observations and failed
-        // openings. Only a counted start separates these suspensions.
-        #[test]
-        fn cap_is_per_suspension_not_per_token(repeats in prop::collection::vec(1..8usize, 1..8)) {
-            let id = |n| Id::of(Purpose::new("clock.returns.test"), &[&[n]]);
-            let scope = Scope {vault:id(1),place: Place::whole_world(id(2)),room:id(3),lead:id(4),carrier:id(5)};
-            let mut events = Vec::new();
-            let mut expected = Vec::new();
-            for (wall,count) in repeats.into_iter().enumerate() {
-                events.push(json!({"kind":"start","wall_ms":wall}));
-                events.push(json!({"kind":"end","room":scope.room,"lead":scope.lead,"outcome":"failed"}));
-                for i in 0..count {
-                    events.push(json!({"kind":"refused", "rule":"cap", "room":scope.room,
-                        "lead":scope.lead, "reason":"an answer in the room", "due_token":format!("due{i}")}));
-                }
-                events.push(json!({"kind":"end","room":id(6),"lead":scope.lead,"outcome":"complete","turn":id(7)}));
-                expected.push(format!("due0/{wall}"));
-            }
-            let got = scope.outstanding(&events).unwrap().into_iter().map(|h|h.suspension).collect::<Vec<_>>();
-            prop_assert_eq!(got, expected);
-            events.push(json!({"kind":"end","room":scope.room,"lead":scope.lead,"outcome":"complete","turn":id(8)}));
-            prop_assert!(scope.outstanding(&events).unwrap().is_empty());
-        }
-    }
-
-    // The Owner's words lead a batch that also carries other turns: those are held at the
-    // cap as before. A timer alone still carries nothing.
-    #[test]
-    fn a_batch_led_by_the_owner_is_held_at_the_cap() {
-        let id = |n| Id::of(Purpose::new("clock.returns.test"), &[&[n]]);
-        let scope = Scope {
-            vault: id(1),
-            place: Place::whole_world(id(2)),
-            room: id(3),
-            lead: id(4),
-            carrier: id(5),
-        };
-        let refused = |reason: &str| {
-            let events = [
-                json!({"kind":"start","wall_ms":7}),
-                json!({"kind":"refused","rule":"cap","room":scope.room,"lead":scope.lead,
-                    "reason":reason,"due_token":"due"}),
-            ];
-            let holds = scope.outstanding(&events).unwrap();
-            holds.into_iter().map(|h| h.suspension).collect::<Vec<_>>()
-        };
-        assert_eq!(refused("the Owner's words in the room"), ["due/7"]);
-        assert!(refused("the wake the lead set: the Owner's words in the room").is_empty());
     }
 }

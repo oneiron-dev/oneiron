@@ -1,8 +1,10 @@
-//! A card (`talk.turn.choice`) is an ask with options: one press of the Owner's relay (`talk.relay.press`), or his own
-//! answer in the room, settles it once.
+//! A relay can press only its bound Owner's open card.
 
 mod laboratory;
+#[path = "laboratory/relay.rs"]
+mod relay;
 
+use crate::relay::{denied, relay_seats};
 use laboratory::*;
 use pack_talk::forms::*;
 use pack_talk::{effects, kinds, powers, verbs, words};
@@ -20,8 +22,7 @@ struct Cards {
 }
 
 fn cards() -> Cards {
-    let mut lab = Lab::open();
-    let (lead, relay) = (lab.lead("lead"), lab.agent("relay", &[]));
+    let (mut lab, lead, relay) = relay_seats();
     let grant = lab.delegate(relay, PHONE);
     let seat = (lab.bind(grant, lead, ROUTE), ROUTE);
     Cards {
@@ -45,16 +46,10 @@ impl Cards {
         decode::<RelayTurn>(&answer.0).turn
     }
     fn open(&mut self) -> Vec<String> {
-        let page = self.lab.mail(self.relay, self.seat.0, None);
-        said(&page)
-            .iter()
-            .map(|(_, what)| what.to_string())
-            .collect()
+        self.lab.mail_texts(self.relay, self.seat.0)
     }
 }
 
-/// A card out of its bounds is refused; one in them reads back as it was written, and words that look like a card are an
-/// ask nobody can press.
 #[test]
 fn choice_rejects_bad_options_and_bad_recommendation() {
     let mut c = cards();
@@ -112,8 +107,6 @@ fn choice_rejects_bad_options_and_bad_recommendation() {
     denied(c.press("e", &words, "blue"));
 }
 
-/// A press writes one answer to the lead, by the relay and marked as carried, with the evidence of the press; it wakes
-/// the lead once and closes the card everywhere. What the seat may not press tells it nothing.
 #[test]
 fn relay_press_posts_one_carried_answer_to_lead() {
     let mut c = cards();
@@ -194,8 +187,6 @@ fn relay_press_posts_one_carried_answer_to_lead() {
     assert!(!c.lab.take(by, lead).taken);
 }
 
-/// The same event again gives the first answer, after a restart too; another use of its id is a conflict; a taken back
-/// Grant presses nothing.
 #[test]
 fn relay_press_replay_returns_first_answer_only() {
     let mut c = cards();
@@ -217,13 +208,12 @@ fn relay_press_replay_returns_first_answer_only() {
     assert_eq!(asks.asks[0].turn, open.turn);
 }
 
-/// Of two presses read at once one wins; the other is refused, and a later one is told that the card is closed.
 #[test]
 fn two_presses_one_winner_one_closed_refusal() {
     let mut c = cards();
     let card = c.card("Ship it?");
     let kept = c.lab.steps.keep_aside(verbs::RELAY_PRESS);
-    c.press("a", &card, "blue");
+    assert_eq!(word(c.press("a", &card, "blue")), proofs_host::KEPT_ASIDE);
     let won = c.won("b", &card, "r-2");
     kept.commit();
     proofs_host::refused(c.press("a", &card, "blue"));
@@ -234,7 +224,6 @@ fn two_presses_one_winner_one_closed_refusal() {
     assert_eq!(answers.map(|t| t.turn).collect::<Vec<_>>(), [won]);
 }
 
-/// The ask of a held act is no card, whatever id a press names: it stays the Owner's own.
 #[test]
 fn phone_press_cannot_answer_tasks_or_held_act() {
     let mut c = cards();
@@ -250,7 +239,6 @@ fn phone_press_cannot_answer_tasks_or_held_act() {
     assert_eq!(c.lab.vault.open_asks(), held);
 }
 
-/// A card for one Owner is closed to the other and to his relay. An Owner's own answer settles his card for good.
 #[test]
 fn press_on_other_owners_card_leaves_it_open() {
     let mut c = cards();

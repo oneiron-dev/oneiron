@@ -81,16 +81,24 @@ impl Note {
         self.kind() == PAD_KIND
     }
 
-    fn lines(&self, name: &str) -> Vec<String> {
-        self.body.fields.get(name).map(|text| text.lines().map(str::to_owned).collect()).unwrap_or_default()
+    pub(super) fn tag_names(&self) -> impl Iterator<Item = &str> {
+        self.body.fields.get(field::TAGS).into_iter().flat_map(|s| s.lines())
     }
 
     pub fn tags(&self) -> Vec<String> {
-        self.lines(field::TAGS)
+        self.tag_names().map(str::to_owned).collect()
+    }
+
+    pub(super) fn targets(&self) -> impl Iterator<Item = Id> {
+        self.body.fields.get(field::ABOUT).into_iter().flat_map(|s| s.lines()).filter_map(id_of_hex)
     }
 
     pub fn about(&self) -> Vec<Id> {
-        self.lines(field::ABOUT).iter().filter_map(|hex| id_of_hex(hex)).collect()
+        self.targets().collect()
+    }
+
+    pub(super) fn copied_fields(&self, run: Option<Id>) -> BTreeMap<String, String> {
+        fields_of(self.kind(), &self.tags(), &self.about(), &self.overrides(), run)
     }
 
     pub fn fork_of(&self) -> Option<Id> {
@@ -109,7 +117,6 @@ impl Note {
     }
 
     pub fn seen(&self, status: Status, approval: Option<(Id, Moment)>, writer_only: bool) -> NoteSeen {
-        // The newest version and its pin are a read's to fill (`Act::edited_and_version`): here the row alone.
         let (approved_by, approved_at) = approval.unzip();
         NoteSeen {
             note: self.id,
@@ -151,19 +158,6 @@ pub fn fields_of(kind: &str, tags: &[String], about: &[Id], overrides: &NoteOver
     put(field::LEVEL, overrides.level.map(|l| word_of(&LEVELS, l).to_owned()).unwrap_or_default());
     put(field::RETENTION, overrides.retention.map(|r| word_of(&RETENTIONS, r).to_owned()).unwrap_or_default());
     put(field::ARCHIVE_AFTER_DAYS, overrides.archive_after_days.map(|days| days.to_string()).unwrap_or_default());
-    fields
-}
-
-/// The fields of a forked draft note: the same fields as [`fields_of`], plus `fork_of`.
-pub fn fields_of_fork(
-    kind: &str,
-    tags: &[String],
-    about: &[Id],
-    overrides: &NoteOverrides,
-    fork_of: Id,
-) -> BTreeMap<String, String> {
-    let mut fields = fields_of(kind, tags, about, overrides, None);
-    fields.insert(field::FORK_OF.to_owned(), fork_of.to_hex());
     fields
 }
 
@@ -298,11 +292,7 @@ impl Act<'_> {
 
     /// If `note` currently holds an unsuperseded approval (`notes.approve`), returns `(who, when)`.
     pub fn approval(&self, note: Id) -> Option<(Id, Moment)> {
-        let seal = self.seal_row(note)?;
-        if seal.superseded_by.is_some() {
-            return None;
-        }
-        Some((seal.approved_by?, seal.at))
+        self.seal_info(note).1
     }
 
     /// Status and approval of `note` in one store lookup.

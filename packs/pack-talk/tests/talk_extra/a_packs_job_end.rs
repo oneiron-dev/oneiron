@@ -1,30 +1,17 @@
-//! A pack tells a room that a job of its own is over (`talk.turn.job_end`). It is in no room and is shown no roster: the
-//! core says of the one person the end is for whether it is in the room, and an end for another, or for two, is refused.
+//! A pack cannot read the roster. The Gate checks its single job-end recipient.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
-use core_pack_api::ActInput;
+use crate::laboratory::*;
 use core_pack_api::decls::grant::powers::READ;
-use laboratory::*;
 use pack_talk::forms::*;
 use pack_talk::{powers, verbs, words};
 use proofs_host::calling_pack::{self, Called, TABLE_CALLED};
 
-/// The word the pack's own job end for `people` was refused with, if it was.
 fn told(lab: &mut Lab, people: &[Id]) -> Option<String> {
     let placing = TurnPlacing {
         addressed: people.iter().copied().map(Addressed::Person).collect(),
         ..placing(lab.room.id, None)
     };
-    let frame = ActInput {
-        place: Some(lab.room.place),
-        args: raw(&turn(placing, "the job is over")),
-        ..ActInput::default()
-    };
-    let asked = calling_pack::args_for(&verbs::TURN_JOB_END, &frame);
-    let kept = lab.call_raw(lab.room.place, None, calling_pack::CALL, asked);
-    done(kept, &calling_pack::CALL);
+    lab.through_pack(verbs::TURN_JOB_END, &turn(placing, "the job is over"));
     lab.vault.ticks(4);
     let (_, called) = lab.rows(&TABLE_CALLED).pop_last().expect("the pack called");
     called.read::<Called>().expect("in its form").refused

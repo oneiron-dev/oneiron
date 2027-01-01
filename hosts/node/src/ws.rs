@@ -54,6 +54,14 @@ pub struct Limits {
     pub chunk: NonZeroUsize,
 }
 
+impl Limits {
+    fn socket_config(&self) -> WebSocketConfig {
+        WebSocketConfig::default()
+            .max_frame_size(self.decoded)
+            .max_message_size(self.decoded)
+    }
+}
+
 impl Default for Limits {
     fn default() -> Self {
         Self {
@@ -120,9 +128,7 @@ impl<S: Read + Write> Wire<S> {
     /// Extracts the underlying stream, any pipelined post-upgrade plaintext bytes, and the
     /// WebSocket config for a freshly upgraded server peer link.
     pub(crate) fn into_peer_parts(self) -> (S, Vec<u8>, WebSocketConfig) {
-        let config = WebSocketConfig::default()
-            .max_frame_size(self.limits.decoded)
-            .max_message_size(self.limits.decoded);
+        let config = self.limits.socket_config();
         let buffered = self.rx.into_buffered();
         let stream = self.tx.socket.into_inner();
         (stream, buffered, config)
@@ -199,7 +205,7 @@ fn closed() -> io::Error {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use host_door_client::ws::Frame as ClientFrame;
     use rmpv::Value;
@@ -207,16 +213,82 @@ mod tests {
     use std::thread;
     use std::time::Duration;
     use tungstenite::Message;
-    use tungstenite::protocol::{Role, WebSocketConfig};
 
-    fn pair_with(limits: Limits, peer: &[&str]) -> (WebSocket<UnixStream>, Wire<UnixStream>) {
+    pub(crate) type Peer = WebSocket<UnixStream>;
+
+    /// The compressed bytes when `message` is one map of exactly `codec`, naming zstd, and a binary
+    /// `payload`, read with rmpv alone. `None`: another map, so no codec wraps it.
+    pub(super) fn wrapped(message: &[u8]) -> Option<Vec<u8>> {
+        let mut rest = message;
+        let Value::Map(entries) = rmpv::decode::read_value(&mut rest).unwrap() else {
+            panic!("expected one MessagePack map");
+        };
+        assert!(rest.is_empty());
+        let [(codec, name), (payload, Value::Binary(bytes))] = &entries[..] else {
+            return None;
+        };
+        assert_eq!(codec.as_str(), Some("codec"));
+        assert_eq!(name.as_str(), Some("zstd"));
+        assert_eq!(payload.as_str(), Some("payload"));
+        Some(bytes.clone())
+    }
+
+    pub(crate) fn theirs(frame: &Frame) -> ClientFrame {
+        ClientFrame {
+            kind: frame.kind.clone(),
+            id: frame.id,
+            seq: frame.seq,
+            last: frame.last,
+            payload: frame.payload.clone(),
+        }
+    }
+
+    pub(crate) fn envelope(kind: &str, id: u64, bytes: &[u8]) -> Vec<u8> {
+        theirs(&frame(kind, id, 0, None, bytes)).encode().unwrap()
+    }
+
+    pub(crate) fn send<S: Read + Write>(
+        peer: &mut WebSocket<S>,
+        kind: &str,
+        id: u64,
+        bytes: &[u8],
+    ) {
+        peer.send(Message::binary(envelope(kind, id, bytes)))
+            .unwrap();
+    }
+
+    pub(crate) fn receive<S: Read + Write>(peer: &mut WebSocket<S>) -> ClientFrame {
+        let Message::Binary(bytes) = peer.read().unwrap() else {
+            panic!("expected binary frame")
+        };
+        ClientFrame::decode(&bytes).unwrap()
+    }
+
+    pub(crate) fn read_whole<S: Read + Write>(peer: &mut WebSocket<S>) -> ClientFrame {
+        let mut answer = receive(peer);
+        assert_eq!(answer.seq, 0);
+        let mut seq = 1;
+        while answer.last == Some(false) {
+            let part = receive(peer);
+            assert_eq!(part.seq, seq);
+            assert_eq!(part.kind, answer.kind);
+            assert_eq!(part.id, answer.id);
+            answer.payload.extend(part.payload);
+            answer.last = part.last;
+            seq += 1;
+        }
+        assert_eq!(answer.last, Some(true));
+        answer
+    }
+
+    pub(crate) fn pair_with(limits: Limits, peer: &[&str]) -> (Peer, Wire<UnixStream>) {
         let (client, server) = UnixStream::pair().unwrap();
         for end in [&client, &server] {
             end.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            end.set_write_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
         }
-        let config = WebSocketConfig::default()
-            .max_frame_size(limits.decoded)
-            .max_message_size(limits.decoded);
+        let config = limits.socket_config();
         let server = WebSocket::from_raw_socket(server, Role::Server, Some(config));
         let peer = peer.iter().map(|name| name.to_string()).collect();
         (
@@ -225,13 +297,7 @@ mod tests {
         )
     }
 
-    /// Both ends of a socket pair: the client's, and the wire of this end, which reads envelopes of at most `decoded` bytes
-    /// and answers in parts of `chunk`.
-    fn pair(
-        decoded: usize,
-        chunk: usize,
-        peer: &[&str],
-    ) -> (WebSocket<UnixStream>, Wire<UnixStream>) {
+    pub(crate) fn pair(decoded: usize, chunk: usize, peer: &[&str]) -> (Peer, Wire<UnixStream>) {
         let limits = Limits {
             decoded: Some(decoded),
             threshold: 1024,
@@ -240,7 +306,13 @@ mod tests {
         pair_with(limits, peer)
     }
 
-    fn frame(kind: &str, id: u64, seq: u64, last: Option<bool>, payload: &[u8]) -> Frame {
+    pub(super) fn frame(
+        kind: &str,
+        id: u64,
+        seq: u64,
+        last: Option<bool>,
+        payload: &[u8],
+    ) -> Frame {
         Frame {
             kind: kind.into(),
             id,
@@ -248,6 +320,20 @@ mod tests {
             last,
             payload: payload.to_vec(),
         }
+    }
+
+    pub(super) fn map(fields: Vec<(&str, Value)>) -> Vec<u8> {
+        let fields = fields.into_iter().map(|(name, value)| (name.into(), value));
+        let mut bytes = Vec::new();
+        rmpv::encode::write_value(&mut bytes, &Value::Map(fields.collect())).unwrap();
+        bytes
+    }
+
+    pub(super) fn wrapper(frame: &[u8]) -> Vec<u8> {
+        map(vec![
+            ("codec", "zstd".into()),
+            ("payload", Value::Binary(frame.to_vec())),
+        ])
     }
 
     /// An envelope written with rmpv's own values, in another field order than the encoder's.
@@ -259,42 +345,9 @@ mod tests {
             ("id", frame.id.into()),
         ];
         fields.extend(frame.last.map(|last| ("last", last.into())));
-        let fields = fields
-            .into_iter()
-            .map(|(name, value)| (Value::from(name), value));
-        let mut bytes = Vec::new();
-        rmpv::encode::write_value(&mut bytes, &Value::Map(fields.collect())).unwrap();
-        bytes
+        map(fields)
     }
 
-    /// The next message the client reads, read with rmpv alone: every field once, and no other.
-    fn returned(client: &mut WebSocket<UnixStream>) -> Frame {
-        let Message::Binary(bytes) = client.read().unwrap() else {
-            panic!("a binary message")
-        };
-        let Value::Map(fields) = rmpv::decode::read_value(&mut &bytes[..]).unwrap() else {
-            panic!("one map")
-        };
-        let of = |name: &str| {
-            fields
-                .iter()
-                .find(|(field, _)| field.as_str() == Some(name))
-                .map(|(_, value)| value)
-        };
-        let last = of("last").map(|last| last.as_bool().unwrap());
-        assert_eq!(fields.len(), 4 + usize::from(last.is_some()));
-        let number = |name| of(name).unwrap().as_u64().unwrap();
-        frame(
-            of("type").unwrap().as_str().unwrap(),
-            number("id"),
-            number("seq"),
-            last,
-            of("payload").unwrap().as_slice().unwrap(),
-        )
-    }
-
-    /// Every field crosses as it is, an absent `last` too, between this end, the format as another library writes it, and
-    /// the door client. A peer's decoders are kept, and to a peer that named none every envelope goes plain.
     #[test]
     fn ws_server_carry_binary_app_envelopes_public() {
         let (mut client, mut wire) = pair(1 << 16, 64, &[]);
@@ -303,20 +356,13 @@ mod tests {
             frame("event", u64::MAX, 258, None, &[0xfe, 0x00, 0x7f]),
             frame("\u{e9}", 1, u64::MAX, Some(false), &[0; 4096]),
         ] {
-            client.send(Message::binary(written(&frame))).unwrap();
-            assert_eq!(wire.receive().unwrap(), frame);
-            wire.send(&frame).unwrap();
-            assert_eq!(returned(&mut client), frame);
-            let theirs = ClientFrame {
-                kind: frame.kind.clone(),
-                id: frame.id,
-                seq: frame.seq,
-                last: frame.last,
-                payload: frame.payload.clone(),
-            };
-            let ours = wire.prepare(&frame).unwrap().into_bytes();
-            assert_eq!(ClientFrame::decode(&ours).unwrap(), theirs);
-            assert_eq!(wire.decode(&theirs.encode().unwrap()).unwrap(), frame);
+            let other = theirs(&frame);
+            for bytes in [written(&frame), other.encode().unwrap()] {
+                client.send(Message::binary(bytes)).unwrap();
+                assert_eq!(wire.receive().unwrap(), frame);
+                wire.send(&frame).unwrap();
+                assert_eq!(receive(&mut client), other);
+            }
         }
         client.close(None).unwrap();
         assert_eq!(
@@ -325,35 +371,6 @@ mod tests {
         );
     }
 
-    /// To a peer that reads zstd an envelope from the threshold on goes wrapped, and shorter; one below it goes plain.
-    #[test]
-    fn a_long_envelope_goes_as_zstd_to_a_peer_that_reads_it() {
-        let (mut client, mut wire) = pair(1 << 16, 64, &["zstd"]);
-        assert_eq!(decoders(), ["zstd"]);
-        assert_eq!(wire.peer(), ["zstd"]);
-        let below = frame("rpc.chunk", 7, 0, None, &[0; 512]);
-        wire.send(&below).unwrap();
-        assert_eq!(returned(&mut client), below);
-        let long = frame("rpc.chunk", 7, 1, Some(true), &[0; 4096]);
-        wire.send(&long).unwrap();
-        let Message::Binary(sent) = client.read().unwrap() else {
-            panic!("a binary message")
-        };
-        let Value::Map(wrapper) = rmpv::decode::read_value(&mut &sent[..]).unwrap() else {
-            panic!("one map")
-        };
-        let [(codec, name), (payload, Value::Binary(packed))] = &wrapper[..] else {
-            panic!("a codec and a payload: {wrapper:?}")
-        };
-        let words = [codec, name, payload].map(|word| word.as_str().unwrap());
-        assert_eq!(words, ["codec", "zstd", "payload"]);
-        let plain = zstd::decode_all(&packed[..]).unwrap();
-        assert!(sent.len() < plain.len());
-        let theirs = ClientFrame::decode(&plain).unwrap();
-        assert_eq!((theirs.seq, theirs.payload), (long.seq, long.payload));
-    }
-
-    /// A call is answered in parts under its id, in the order of the calls; nothing that is no call reaches the route.
     #[test]
     fn a_call_is_answered_in_parts_under_its_id_and_nothing_else_reaches_the_route() {
         let (mut client, mut wire) = pair(1024, 3, &[]);
@@ -383,8 +400,8 @@ mod tests {
             (42, 0, "", true),
         ] {
             assert_eq!(
-                returned(&mut client),
-                frame("rpc.response", id, seq, Some(last), part.as_bytes())
+                receive(&mut client),
+                theirs(&frame("rpc.response", id, seq, Some(last), part.as_bytes()))
             );
         }
         client.close(None).unwrap();
@@ -392,8 +409,6 @@ mod tests {
         assert_eq!(server.join().unwrap(), [41, 42]);
     }
 
-    /// A text, an envelope over the limit, and one that can be read in two ways or lacks a field, are refused before any
-    /// route.
     #[test]
     fn text_and_ambiguous_envelopes_are_refused_before_any_route() {
         let good = written(&frame("rpc.request", 4, 0, None, b""));
@@ -431,7 +446,6 @@ mod tests {
         let default = Limits::default();
         assert_eq!(default.decoded, None);
 
-        // 1. Over 4 MiB travels cleanly with no decoded bound set.
         let large_payload = vec![0x5au8; (4 << 20) + 1024];
         let large_bytes = written(&frame("rpc.request", 17, 0, None, &large_payload));
         let (mut client, mut wire) = pair_with(default, &[]);
@@ -441,62 +455,28 @@ mod tests {
         assert_eq!(received.id, 17);
         assert_eq!(received.payload, large_payload);
 
-        // 2. A raw RFC 6455 binary header naming 1 PiB followed by EOF never reserves memory for
-        // the peer-named length and returns UnexpectedEof cleanly.
-        {
-            let (mut raw_client, server) = UnixStream::pair().unwrap();
-            server
-                .set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
-            let config = WebSocketConfig::default()
-                .max_frame_size(default.decoded)
-                .max_message_size(default.decoded);
-            let mut wire = Wire::new(
-                WebSocket::from_raw_socket(server, Role::Server, Some(config)),
+        // RFC 6455 lengths use 63 bits. Exercise both input paths without allocating the declared length.
+        for (len, why) in [
+            (1u64 << 50, io::ErrorKind::UnexpectedEof),
+            (u64::MAX, io::ErrorKind::InvalidData),
+        ] {
+            let mut header = vec![0x82, 0xff];
+            header.extend_from_slice(&len.to_be_bytes());
+            header.extend_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+            let (client, mut wire) = pair_with(default, &[]);
+            let mut raw = client.into_inner();
+            raw.write_all(&header).unwrap();
+            drop(raw);
+            assert_eq!(wire.receive().unwrap_err().kind(), why);
+            let mut buffered = Wire::from_buffered(
+                io::Cursor::new(Vec::new()),
+                default.socket_config(),
+                header,
                 default,
-                Vec::new(),
+                vec![],
             );
-            let mut header = [0u8; 14];
-            header[0] = 0x82; // FIN + Binary
-            header[1] = 0xff; // MASK + 64-bit length
-            header[2..10].copy_from_slice(&(1u64 << 50).to_be_bytes());
-            header[10..14].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
-            raw_client.write_all(&header).unwrap();
-            drop(raw_client);
-            assert_eq!(
-                wire.receive().unwrap_err().kind(),
-                io::ErrorKind::UnexpectedEof
-            );
+            assert_eq!(buffered.receive().unwrap_err().kind(), why);
         }
-
-        // 3. A 64-bit frame length with MSB set is rejected at header parse as InvalidData.
-        {
-            let (mut raw_client, server) = UnixStream::pair().unwrap();
-            server
-                .set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
-            let config = WebSocketConfig::default()
-                .max_frame_size(default.decoded)
-                .max_message_size(default.decoded);
-            let mut wire = Wire::new(
-                WebSocket::from_raw_socket(server, Role::Server, Some(config)),
-                default,
-                Vec::new(),
-            );
-            let mut header = [0u8; 14];
-            header[0] = 0x82;
-            header[1] = 0xff;
-            header[2..10].copy_from_slice(&u64::MAX.to_be_bytes());
-            raw_client.write_all(&header).unwrap();
-            drop(raw_client);
-            assert_eq!(
-                wire.receive().unwrap_err().kind(),
-                io::ErrorKind::InvalidData
-            );
-        }
-
-        // 4. A MessagePack header claiming 4 GiB of map entries or binary bytes does not reserve
-        // memory and is refused as InvalidData.
         for bogus in [
             vec![0xdf, 0xff, 0xff, 0xff, 0xff], // map32 of u32::MAX entries
             vec![0xc6, 0xff, 0xff, 0xff, 0xff], // bin32 of u32::MAX bytes
@@ -522,16 +502,11 @@ mod tests {
             .unwrap();
         wire.handshake_hello().unwrap();
         assert_eq!(wire.peer(), ["zstd"]);
-        let reply = returned(&mut client);
-        let mut expected_ours = Vec::new();
-        rmpv::encode::write_value(
-            &mut expected_ours,
-            &Value::Array(decoders().iter().map(|&name| name.into()).collect()),
-        )
-        .unwrap();
-        assert_eq!(reply, frame("hello", 0, 0, None, &expected_ours));
+        assert_eq!(
+            receive(&mut client),
+            theirs(&frame("hello", 0, 0, None, &offer))
+        );
 
-        // Non-hello frames and malformed payloads are refused as InvalidData.
         for bad in [
             frame("rpc.request", 0, 0, None, &offer),
             frame("hello", 1, 0, None, &offer),
@@ -547,21 +522,21 @@ mod tests {
         }
     }
 
+    pub(super) fn masked(message: Vec<u8>) -> Vec<u8> {
+        let mut client =
+            WebSocket::from_raw_socket(io::Cursor::new(Vec::new()), Role::Client, None);
+        client.send(Message::binary(message)).unwrap();
+        client.into_inner().into_inner()
+    }
+
     #[test]
     fn from_buffered_drains_pre_buffered_frames_then_reads_stream() {
         let first = frame("rpc.request", 21, 0, None, b"from-pre-buffered");
         let second = frame("rpc.request", 22, 0, Some(true), b"split-across-boundary");
         let third = frame("rpc.request", 23, 1, Some(false), b"from-underlying-stream");
 
-        let encode_masked = |envelope: &Frame| {
-            let mut client =
-                WebSocket::from_raw_socket(io::Cursor::new(Vec::new()), Role::Client, None);
-            client.send(Message::binary(written(envelope))).unwrap();
-            client.into_inner().into_inner()
-        };
-
-        let first_raw = encode_masked(&first);
-        let second_raw = encode_masked(&second);
+        let first_raw = masked(written(&first));
+        let second_raw = masked(written(&second));
         let split = 5;
         let mut pre_buffered = first_raw;
         pre_buffered.extend_from_slice(&second_raw[..split]);
@@ -571,15 +546,12 @@ mod tests {
             end.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         }
         let limits = Limits::default();
-        let config = WebSocketConfig::default()
-            .max_frame_size(limits.decoded)
-            .max_message_size(limits.decoded);
+        let config = limits.socket_config();
         let mut wire = Wire::from_buffered(server, config, pre_buffered, limits, Vec::new());
 
         // First frame is read directly from `pre_buffered` before anything is written to the stream.
         assert_eq!(wire.receive().unwrap(), first);
 
-        // Remaining bytes of `second` followed by `third` come from the underlying stream.
         raw_client.write_all(&second_raw[split..]).unwrap();
         let mut client = WebSocket::from_raw_socket(raw_client, Role::Client, None);
         client.send(Message::binary(written(&third))).unwrap();
@@ -605,19 +577,5 @@ mod tests {
             );
             assert_eq!(split_wire.receive().unwrap(), second);
         }
-
-        // A pre-buffered 1 PiB header followed by EOF never reserves memory and returns UnexpectedEof.
-        let (raw_client, server) = UnixStream::pair().unwrap();
-        drop(raw_client);
-        let mut header = vec![0u8; 14];
-        header[0] = 0x82;
-        header[1] = 0xff;
-        header[2..10].copy_from_slice(&(1u64 << 50).to_be_bytes());
-        header[10..14].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
-        let mut wire = Wire::from_buffered(server, config, header, limits, Vec::new());
-        assert_eq!(
-            wire.receive().unwrap_err().kind(),
-            io::ErrorKind::UnexpectedEof
-        );
     }
 }

@@ -2,7 +2,7 @@
 //! earlier try, set aside, with its check and the reason it was set aside for; the starter's word chooses that, none
 //! of it, or the whole history, and the native opening passes on only a word the hook knows.
 #[path = "../src/native/opening.rs"]
-mod opening;
+pub(super) mod opening;
 
 use host_node::hook::HANDOFF_VAR;
 use opening::{Input, open};
@@ -32,7 +32,7 @@ fn open_in_this_process(scene: &Value) {
         table: field("table"),
         session: field("session"),
         instructions: "approved instructions",
-        contract: "fixed contract",
+        contract: opening::PROGRAM_EDITS,
         entries: "entry descriptions",
         notice: None,
         reason: "go on with the rows given to me",
@@ -42,7 +42,17 @@ fn open_in_this_process(scene: &Value) {
         reserve: 4096,
         measure: |system, data| system.len() + data.len(),
     };
-    println!("{}", open(&input).unwrap().data);
+    let opened = open(&input).unwrap();
+    assert!(!opened.system.contains("program.builder."));
+    for operation in [
+        r#"{before:"", after:JSON.stringify(change)}"#,
+        "delete_file",
+        "edit_batch",
+        "create_file",
+    ] {
+        assert!(opened.system.contains(operation), "missing {operation}");
+    }
+    println!("{}", opened.data);
 }
 
 #[test]

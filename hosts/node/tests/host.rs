@@ -4,8 +4,11 @@ use core_gate::tick::TickBudget;
 use core_secret::{KeyHandle, Keystore};
 use host_node::{Host, Opening};
 use proofs_host::{Machine, output_of, owner_call};
+use std::fs;
 use std::process::Command;
 
+#[path = "door/backup.rs"]
+mod backup;
 mod carriage;
 /// The supervisor where it starts children; elsewhere, its refusal.
 #[cfg(all(
@@ -66,7 +69,10 @@ fn the_recovery_kit_goes_where_the_owner_said_and_its_keys_are_not_in_the_keysto
         std::fs::read_to_string(elsewhere.path().join("kit")).unwrap(),
         kit
     );
-    assert!(std::fs::read_dir(other.data()).map_or(true, |mut entries| entries.next().is_none()));
+    match fs::read_dir(other.data()) {
+        Ok(mut entries) => assert!(entries.next().is_none()),
+        Err(err) => assert_eq!(err.kind(), std::io::ErrorKind::NotFound),
+    }
 }
 
 /// One writer on one folder: a second process is refused whichever keystore it brings, and opens it after the close. The
@@ -80,10 +86,7 @@ fn a_second_process_cannot_open_the_same_folder_as_a_writer() {
     let who = |host: &mut Host, name: &str| owner_call(host, name, "people.read", &()).0;
     let before = who(&mut host, "before");
     let copied = m.folder().join("keys copied");
-    std::fs::create_dir(&copied).unwrap();
-    for file in std::fs::read_dir(m.keys()).unwrap().flatten() {
-        std::fs::copy(file.path(), copied.join(file.file_name())).unwrap();
-    }
+    backup::copy_keys(&m.keys(), &copied);
     let program = |keys: &std::path::Path, turns: &str| {
         let mut second = Command::new(env!("CARGO_BIN_EXE_host-node"));
         let output = output_of(second.arg(m.data()).arg(keys).arg(turns));
@@ -126,120 +129,12 @@ fn a_second_process_cannot_open_the_same_folder_as_a_writer() {
 
 #[test]
 fn sealed_image_cli_oneiron_binary_backup_and_restore_end_to_end() {
-    use proofs_host::program::{Home, said};
-    use serde_json::{Value, json};
-
-    let (mut home, made) = Home::of_a_making(&[]);
-    assert!(made.contains("made vault ") && home.status["rooted"] == true);
-    home.stop();
-    let (data, keys, image) = (
-        home.machine.data(),
-        home.machine.keys(),
-        home.file("backup"),
-    );
-    let command = |verb: &str| -> Value {
-        let mut cmd = home.program();
-        let output = output_of(cmd.args(["host", verb]).arg(&data).arg(&keys).arg(&image));
-        serde_json::from_str(&said(output)).unwrap()
-    };
-    let backup = command("backup");
-    assert_eq!(backup["form"], "Backup");
-    assert_eq!(backup["image"], json!(image));
-    assert_eq!(backup["bytes"], std::fs::metadata(&image).unwrap().len());
-    assert!(backup["seq"].as_u64().unwrap() > 0);
-    std::fs::rename(&data, home.file("original")).unwrap();
-    std::fs::create_dir(&data).unwrap();
-    let restored = command("restore");
-    assert_eq!(restored["mode"], "empty");
-    for id in [
-        &backup["storage"],
-        &backup["content"],
-        &restored["storage"],
-        &restored["brought_back"],
-    ] {
-        assert!(core_base::hex::decode::<33>(id.as_str().unwrap()).is_some());
-    }
-    for count in ["seq", "taken", "acts_added"] {
-        assert!(restored[count].as_u64().unwrap() > 0);
-    }
-    assert_eq!(restored["kept_live"], 0);
-    home.open();
-    let status = home.ask("status", json!({}));
-    assert_eq!(status["result"]["rooted"], true);
-    assert_eq!(status["result"]["vault"], home.status["vault"]);
-    home.stop();
+    proofs_host::program::program_is(env!("CARGO_BIN_EXE_host-node"));
+    backup::round_trip(false);
 }
 
 #[test]
 fn sealed_image_fix_hold_oneiron_binary_live_backup_and_copied_keys_restore() {
-    use proofs_host::program::{Home, said};
-    use serde_json::{Value, json};
-
-    let (mut home, made) = Home::of_a_making(&[]);
-    assert!(made.contains("made vault ") && home.status["rooted"] == true);
-    let (data, keys, image) = (
-        home.machine.data(),
-        home.machine.keys(),
-        home.file("live-backup"),
-    );
-    let copied_keys = home.file("copied-keys");
-    std::fs::create_dir(&copied_keys).unwrap();
-    for entry in std::fs::read_dir(&keys).unwrap().flatten() {
-        if entry.file_type().unwrap().is_file() {
-            std::fs::copy(entry.path(), copied_keys.join(entry.file_name())).unwrap();
-        }
-    }
-
-    let backup: Value = {
-        let mut cmd = home.program();
-        let output = output_of(
-            cmd.args(["host", "backup"])
-                .arg(&data)
-                .arg(&keys)
-                .arg(&image),
-        );
-        serde_json::from_str(&said(output)).unwrap()
-    };
-    assert_eq!(backup["form"], "Backup");
-    assert_eq!(backup["image"], json!(image));
-    assert_eq!(backup["bytes"], std::fs::metadata(&image).unwrap().len());
-    assert!(backup["seq"].as_u64().unwrap() > 0);
-    for entry in std::fs::read_dir(&keys).unwrap().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        assert!(
-            !(name.starts_with("backup-") && name.ends_with(".key-name")),
-            "unexpected backup side file in keys: {name}"
-        );
-    }
-
-    let live_status = home.ask("status", json!({}));
-    assert_eq!(live_status["result"]["vault"], home.status["vault"]);
-
-    home.stop();
-    std::fs::rename(&data, home.file("original-data")).unwrap();
-    std::fs::create_dir(&data).unwrap();
-    std::fs::rename(&keys, home.file("original-keys")).unwrap();
-
-    let restored: Value = {
-        let mut cmd = home.program();
-        let output = output_of(
-            cmd.args(["host", "restore"])
-                .arg(&data)
-                .arg(&copied_keys)
-                .arg(&image),
-        );
-        serde_json::from_str(&said(output)).unwrap()
-    };
-    assert_eq!(restored["mode"], "empty");
-    for count in ["seq", "taken", "acts_added"] {
-        assert!(restored[count].as_u64().unwrap() > 0);
-    }
-    assert_eq!(restored["kept_live"], 0);
-
-    std::fs::rename(&copied_keys, &keys).unwrap();
-    home.open();
-    let status = home.ask("status", json!({}));
-    assert_eq!(status["result"]["rooted"], true);
-    assert_eq!(status["result"]["vault"], home.status["vault"]);
-    home.stop();
+    proofs_host::program::program_is(env!("CARGO_BIN_EXE_host-node"));
+    backup::round_trip(true);
 }

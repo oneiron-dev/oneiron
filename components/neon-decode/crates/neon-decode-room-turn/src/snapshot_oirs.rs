@@ -124,14 +124,12 @@ impl Pool {
             gdn: std::array::from_fn(|_| word()),
         };
         let (kv, tokens) = data[Hybrid::BYTES..].split_at(n * width);
-        let mut ids = Vec::with_capacity(n);
         for (&want, t) in expected.iter().zip(tokens.chunks_exact(8)) {
             let got = i64::from_le_bytes(t.try_into().unwrap());
             if i64::from(want) != got {
                 return Err("snapshot frontier");
             }
-            ids.push(got as u32);
         }
-        self.load(id, &ids, kv, state)
+        self.load(id, expected, kv, state)
     }
 }

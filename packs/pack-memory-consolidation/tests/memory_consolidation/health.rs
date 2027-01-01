@@ -79,25 +79,17 @@ fn consolidate_health_write_invalidates_kept_count_and_recomputes() {
     let mut vault = vault();
     let a = home();
     let ana = entity(&mut vault, "ana", a);
-    claim(&mut vault, ana, "tea", Source::UserStated, &[], "one", a);
-    let before: Health = vault.owner(verbs::HEALTH, &(), a);
-    assert_eq!(
-        before,
-        Health {
-            believed: 1,
-            ..Health::default()
-        }
-    );
-
-    claim(&mut vault, ana, "water", Source::UserStated, &[], "two", a);
-    let after: Health = vault.owner(verbs::HEALTH, &(), a);
-    assert_eq!(
-        after,
-        Health {
-            believed: 2,
-            ..before
-        }
-    );
+    for (value, believed) in [("tea", 1), ("water", 2)] {
+        claim(&mut vault, ana, value, Source::UserStated, &[], value, a);
+        let seen: Health = vault.owner(verbs::HEALTH, &(), a);
+        assert_eq!(
+            seen,
+            Health {
+                believed,
+                ..Health::default()
+            }
+        );
+    }
 }
 
 #[test]
@@ -221,36 +213,25 @@ fn consolidate_health_50k_store_runs_under_20ms() {
         ..Health::default()
     };
     for who in [Some(agent.key), None] {
-        let mut last: Health = vault.done_by(who, verbs::HEALTH, &(), a);
-        assert_eq!(last, expected);
-        let timed_health = |vault: &mut Vault, sample: &mut f64| {
-            let start = Instant::now();
-            let health: Health = vault.done_by(who, verbs::HEALTH, &(), a);
-            *sample = start.elapsed().as_secs_f64() * 1000.0;
-            health
-        };
-
-        // Invalidate the kept count outside the timer. Each new claim is
-        // believed but neither quiet nor scored by upkeep yet.
-        let mut uncached = [0.0; 5];
-        for sample in &mut uncached {
-            let origin = format!("sample-{}", expected.believed);
-            claim(&mut vault, sam, "tea", Source::UserStated, &[], &origin, a);
-            expected.believed += 1;
-            last = timed_health(&mut vault, sample);
-            assert_eq!(last, expected);
+        let first: Health = vault.done_by(who, verbs::HEALTH, &(), a);
+        assert_eq!(first, expected);
+        for run in ["uncached", "replay"] {
+            let mut samples = [0.0; 5];
+            for ms in &mut samples {
+                if run == "uncached" {
+                    let origin = format!("sample-{}", expected.believed);
+                    claim(&mut vault, sam, "tea", Source::UserStated, &[], &origin, a);
+                    expected.believed += 1;
+                }
+                let start = Instant::now();
+                let actual: Health = vault.done_by(who, verbs::HEALTH, &(), a);
+                *ms = start.elapsed().as_secs_f64() * 1000.0;
+                assert_eq!(actual, expected);
+            }
+            samples.sort_by(f64::total_cmp);
+            println!("consolidate_health_50k_{run}_p50_ms={}", samples[2]);
+            assert!(samples[2] < LIMIT_MS, "{run}: {samples:?}");
         }
-        let mut replay = [0.0; 5];
-        for sample in &mut replay {
-            assert_eq!(timed_health(&mut vault, sample), last);
-        }
-
-        uncached.sort_by(f64::total_cmp);
-        replay.sort_by(f64::total_cmp);
-        println!("consolidate_health_50k_uncached_p50_ms={}", uncached[2]);
-        println!("consolidate_health_50k_replay_p50_ms={}", replay[2]);
-        assert!(uncached[2] < LIMIT_MS, "uncached: {uncached:?}");
-        assert!(replay[2] < LIMIT_MS, "replay: {replay:?}");
     }
     for (key, written) in expected_use {
         assert_eq!(vault.last_use_of(&key), Some(written), "{key:?}");
@@ -333,7 +314,7 @@ fn consolidate_health_matches_archived_sealed_and_cross_place_visibility_after_o
     };
     assert_eq!(vault.owner::<_, Health>(verbs::HEALTH, &(), a), expected);
     for key in [&later_archived, &claims[4]] {
-        let _: RowKey = core_verb(&mut vault, powers::ARCHIVE, key, a);
+        let _: RowKey = vault.owner_at(powers::ARCHIVE, key, a);
     }
     // The archived claim is gone. The live claim whose source was archived is
     // still believed but no longer supports a count of its strength.

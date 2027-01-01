@@ -12,7 +12,7 @@
 //! `::core_base::register`, which holds the trait and re-exports this derive; an enum in a crate that
 //! reaches `core-base` through another crate gives the path: `#[words(crate = "core_pack_api::base")]`.
 
-use proc_macro2::{Span, TokenStream as TokenStream2, TokenTree};
+use proc_macro2::{TokenStream as TokenStream2, TokenTree};
 use quote::quote;
 use syn::ext::IdentExt;
 use syn::meta::ParseNestedMeta;
@@ -28,11 +28,14 @@ struct RegisterAttr {
     rename_all: Option<CaseRule>,
 }
 
-/// One row: a unit variant and its name.
-struct Row {
-    ident: Ident,
+struct Row<'a> {
+    ident: &'a Ident,
     name: String,
-    span: Span,
+}
+
+enum Spelling {
+    Register(CaseRule),
+    Serde(CaseRule),
 }
 
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
@@ -51,16 +54,19 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let core_base = words_crate(input)?;
     let register = register_attr(input)?;
     check_register_name(&register.name)?;
-    let rule = match register.rename_all {
-        Some(rule) => Some(rule),
-        None => serde_rename_all(&input.attrs)?,
+    let spelling = match register.rename_all {
+        Some(rule) => Spelling::Register(rule),
+        None => Spelling::Serde(
+            serde_attribute(&input.attrs, "rename_all", CaseRule::parse)?
+                .unwrap_or(CaseRule::Pascal),
+        ),
     };
     let mut rows: Vec<Row> = Vec::with_capacity(data.variants.len());
     for variant in &data.variants {
-        let row = parse_row(variant, rule, register.rename_all.is_some())?;
+        let row = parse_row(variant, &spelling)?;
         if let Some(first) = rows.iter().find(|earlier| earlier.name == row.name) {
             return Err(syn::Error::new(
-                row.span,
+                row.ident.span(),
                 format!(
                     "two rows of Register `{}` have the name `{}`: `{}` and `{}`",
                     register.name.value(),
@@ -76,7 +82,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let ident = &input.ident;
     let vis = &input.vis;
     let register_name = &register.name;
-    let variants: Vec<&Ident> = rows.iter().map(|row| &row.ident).collect();
+    let variants: Vec<&Ident> = rows.iter().map(|row| row.ident).collect();
     let names: Vec<&str> = rows.iter().map(|row| row.name.as_str()).collect();
     Ok(quote! {
         impl #ident {
@@ -89,9 +95,7 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
             /// The row as a `Name`: the same token, in the one alphabet of names.
             #vis const fn as_name(self) -> #core_base::register::Name {
-                match self {
-                    #( Self::#variants => #core_base::register::Name::new(#names), )*
-                }
+                #core_base::register::Name::new(self.as_str())
             }
         }
 
@@ -203,44 +207,34 @@ fn check_register_name(name: &LitStr) -> syn::Result<()> {
     }
 }
 
-/// One variant as one row, with its name.
-fn parse_row(variant: &Variant, rule: Option<CaseRule>, register_rule: bool) -> syn::Result<Row> {
+fn parse_row<'a>(variant: &'a Variant, spelling: &Spelling) -> syn::Result<Row<'a>> {
     if !matches!(variant.fields, Fields::Unit) {
         return Err(syn::Error::new(
             variant.span(),
             "a Register row is a bare name: this variant carries data",
         ));
     }
-    let span = variant.ident.span();
     let ident = variant.ident.unraw().to_string();
-    let name = match variant_register_name(&variant.attrs)? {
-        Some(name) => name,
-        // A register-level rule replaces serde's spelling whole, so a serde rename is not read.
-        None => {
-            let serde_name = if register_rule {
-                None
-            } else {
-                serde_rename(&variant.attrs)?
-            };
-            match serde_name {
-                Some(name) => name,
-                None => match rule {
-                    Some(rule) => rule.apply(&ident),
-                    None => ident,
-                },
+    let name = if let Some(explicit) = variant_register_name(&variant.attrs)? {
+        explicit
+    } else {
+        match spelling {
+            Spelling::Register(rule) => rule.apply(&ident),
+            Spelling::Serde(rule) => {
+                let renamed = serde_attribute(&variant.attrs, "rename", |s| Ok(s.value()))?;
+                renamed.unwrap_or_else(|| rule.apply(&ident))
             }
         }
     };
     if name.is_empty() || name.chars().any(char::is_whitespace) {
         return Err(syn::Error::new(
-            span,
+            variant.ident.span(),
             format!("the row name `{name}` is empty or holds white space"),
         ));
     }
     Ok(Row {
-        ident: variant.ident.clone(),
+        ident: &variant.ident,
         name,
-        span,
     })
 }
 
@@ -262,37 +256,23 @@ fn variant_register_name(attrs: &[Attribute]) -> syn::Result<Option<String>> {
     Ok(name)
 }
 
-/// The enum's `#[serde(rename_all = "..")]`, the case rule serde applies to every variant.
-fn serde_rename_all(attrs: &[Attribute]) -> syn::Result<Option<CaseRule>> {
-    let mut rule = None;
+fn serde_attribute<T>(
+    attrs: &[Attribute],
+    key: &str,
+    parse: impl Fn(&LitStr) -> syn::Result<T>,
+) -> syn::Result<Option<T>> {
+    let mut found = None;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
         attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("rename_all") {
-                let value = one_spelling(&meta, "rename_all")?;
-                rule = Some(CaseRule::parse(&value)?);
+            if meta.path.is_ident(key) {
+                found = Some(parse(&one_spelling(&meta, key)?)?);
             } else {
                 skip_serde_item(&meta)?;
             }
             Ok(())
         })?;
     }
-    Ok(rule)
-}
-
-/// A variant's `#[serde(rename = "..")]`.
-fn serde_rename(attrs: &[Attribute]) -> syn::Result<Option<String>> {
-    let mut name = None;
-    for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
-        attr.parse_nested_meta(|meta| {
-            if meta.path.is_ident("rename") {
-                name = Some(one_spelling(&meta, "rename")?.value());
-            } else {
-                skip_serde_item(&meta)?;
-            }
-            Ok(())
-        })?;
-    }
-    Ok(name)
+    Ok(found)
 }
 
 /// The `key = ".."` form. serde's `key(serialize = .., deserialize = ..)` form writes and reads

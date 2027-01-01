@@ -355,6 +355,11 @@ pub const RESIDENCE_LEVELS: &[ResidenceLevelRow] = &[
     },
 ];
 
+fn machine_setting(key: Name, default: Value) -> KeyDecl {
+    KeyDecl::new(key, default.clone(), default, CompareRule::NotComparable)
+        .at(&[PlaceKind::Machine])
+}
+
 /// Machine's keys: the level and the home pick at the place "a machine", and the vault's switch
 /// for the removal of the last full copy. The two that guard a loss that cannot be undone are
 /// declared risky (changed only by the Owner, or under a Grant of his that names the key): handing
@@ -378,8 +383,7 @@ pub fn setting_keys() -> Vec<KeyDecl> {
         // Risky: the home is the machine that keeps everything, and a pick of a copy that is not
         // full (RP-8 is a default) leaves rows behind on a machine that may never come back. The
         // level above is normal: a lower level drops copies of rows that the home still holds.
-        KeyDecl::new(KEY_HOME_PICK, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable)
-            .at(&[PlaceKind::Machine])
+        machine_setting(KEY_HOME_PICK, Value::Bool(false))
             .sync(Sync::Install)
             .risky(),
         // Risky: with it on, a removal may leave the vault with no machine that keeps everything.
@@ -402,98 +406,26 @@ pub fn setting_keys() -> Vec<KeyDecl> {
         KeyDecl::new(KEY_DOOR_STOP_WAIT_MS, Value::Absent, Value::Int(0), CompareRule::SmallerIsStricter)
             .absent(AbsentEnd::Loosest, ValueType::Int)
             .at(&[PlaceKind::Machine]),
-        // First-answer wait for the GPU card tool: knob starting at 4,000 ms (unordered so the machine row may raise or lower it, or set 0 for no deadline).
-        KeyDecl::new(
-            KEY_CARD_TOOL_WAIT_MS,
-            Value::Int(CARD_TOOL_WAIT_DEFAULT_MS),
-            Value::Int(CARD_TOOL_WAIT_DEFAULT_MS),
-            CompareRule::NotComparable,
-        )
-        .at(&[PlaceKind::Machine]),
-        // Inline preview length of a start: knob starting at 2,000 chars (unordered so the machine row may raise or lower it, or set 0 for the whole start).
-        KeyDecl::new(
-            KEY_START_SHOWN_CHARS,
-            Value::Int(START_SHOWN_DEFAULT_CHARS),
-            Value::Int(START_SHOWN_DEFAULT_CHARS),
-            CompareRule::NotComparable,
-        )
-        .at(&[PlaceKind::Machine]),
-        // Fuel of one step of a guest's program: knob starting at 2,000,000,000 units (unordered so the machine row may raise or lower it, or set 0 for no cap).
-        KeyDecl::new(
-            KEY_CODE_GUEST_BUDGET,
-            Value::Int(CODE_GUEST_BUDGET_DEFAULT),
-            Value::Int(CODE_GUEST_BUDGET_DEFAULT),
-            CompareRule::NotComparable,
-        )
-        .at(&[PlaceKind::Machine]),
-        // Risky: setting a network address exposes plain-TCP frames on that network, so only the
-        // Owner (or a Grant of the Owner's that names the key) may change it. Install-local: a
-        // machine's bind address or local Unix socket path is about this machine alone.
-        KeyDecl::new(
-            KEY_WS_LISTEN,
-            Value::Text(DEFAULT_WS_LISTEN.into()),
-            Value::Text(DEFAULT_WS_LISTEN.into()),
-            CompareRule::NotComparable,
-        )
-        .at(&[PlaceKind::Machine])
-        .sync(Sync::Install)
-        .risky(),
-        // Risky: naming the reachable outside-door address carried in invitation lines directs
-        // invitees where to send their invitation secret, so only the Owner (or a Grant of the
-        // Owner's that names the key) may change it. Install-local: a machine's reachable address
-        // belongs to this machine alone. Empty (`""`) by default (none known).
-        KeyDecl::new(
-            KEY_WS_ADDRESS,
-            Value::Text(String::new()),
-            Value::Text(String::new()),
-            CompareRule::NotComparable,
-        )
-        .at(&[PlaceKind::Machine])
-        .sync(Sync::Install)
-        .risky(),
-        // Risky: allowing plain (unsealed) TCP connections beyond loopback exposes calls and
-        // invitation secrets on that route, so only the Owner (or a Grant of the Owner's that
-        // names the key) may enable it (for a route that seals by itself). Install-local: belongs
-        // to this machine alone. False by default (sealed only beyond loopback).
-        KeyDecl::new(
-            KEY_WS_PLAIN_BEYOND_LOOPBACK,
-            Value::Bool(false),
-            Value::Bool(false),
-            CompareRule::NotComparable,
-        )
-        .at(&[PlaceKind::Machine])
-        .sync(Sync::Install)
-        .risky(),
-        // Install-local redial pace for network peer links: unordered so the machine row may raise
-        // or lower it freely with no fixed cap; defaults to 500 ms.
-        KeyDecl::new(
-            KEY_PEER_REDIAL_MS,
-            Value::Int(PEER_REDIAL_DEFAULT_MS),
-            Value::Int(PEER_REDIAL_DEFAULT_MS),
-            CompareRule::NotComparable,
-        )
-        .at(&[PlaceKind::Machine])
-        .sync(Sync::Install),
-        // Risky: naming a loopback address starts this machine's HTTP MCP door. Unset (`""`) by
-        // default (not served). Non-loopback addresses are refused before commit and before bind.
-        KeyDecl::new(
-            KEY_MCP_HTTP_LISTEN,
-            Value::Text(String::new()),
-            Value::Text(String::new()),
-            CompareRule::NotComparable,
-        )
-        .at(&[PlaceKind::Machine])
-        .sync(Sync::Install)
-        .risky(),
-        // The step profile: about this machine's own host alone, and it refuses nothing.
-        KeyDecl::new(
-            KEY_STEP_PROFILE,
-            Value::Text(STEP_PROFILE_OFF.into()),
-            Value::Text(STEP_PROFILE_OFF.into()),
-            CompareRule::NotComparable,
-        )
-        .at(&[PlaceKind::Machine])
-        .sync(Sync::Install),
+        machine_setting(KEY_CARD_TOOL_WAIT_MS, Value::Int(CARD_TOOL_WAIT_DEFAULT_MS)),
+        machine_setting(KEY_START_SHOWN_CHARS, Value::Int(START_SHOWN_DEFAULT_CHARS)),
+        machine_setting(KEY_CODE_GUEST_BUDGET, Value::Int(CODE_GUEST_BUDGET_DEFAULT)),
+        // Network addresses direct both vault traffic and invitation secrets.
+        machine_setting(KEY_WS_LISTEN, Value::Text(DEFAULT_WS_LISTEN.into()))
+            .sync(Sync::Install)
+            .risky(),
+        machine_setting(KEY_WS_ADDRESS, Value::Text(String::new()))
+            .sync(Sync::Install)
+            .risky(),
+        machine_setting(KEY_WS_PLAIN_BEYOND_LOOPBACK, Value::Bool(false))
+            .sync(Sync::Install)
+            .risky(),
+        machine_setting(KEY_PEER_REDIAL_MS, Value::Int(PEER_REDIAL_DEFAULT_MS))
+            .sync(Sync::Install),
+        machine_setting(KEY_MCP_HTTP_LISTEN, Value::Text(String::new()))
+            .sync(Sync::Install)
+            .risky(),
+        machine_setting(KEY_STEP_PROFILE, Value::Text(STEP_PROFILE_OFF.into()))
+            .sync(Sync::Install),
         // Risky: switches which compiled-in ML-DSA-87 provider serves on this machine. Defaults to
         // the second provider (`fastpq`); an unreadable or conflicted row reads as the first
         // provider (`ml-dsa`).
@@ -511,15 +443,9 @@ pub fn setting_keys() -> Vec<KeyDecl> {
         // may change it. Install-local: host paths belong to this machine alone. Unordered
         // (`NotComparable`) because a risky ordered key at Machine alone would meet against the
         // empty default and always read empty; default and strictest are both empty (nothing more).
-        KeyDecl::new(
-            KEY_UNIT_READABLE_PATHS,
-            Value::List(Vec::new()),
-            Value::List(Vec::new()),
-            CompareRule::NotComparable,
-        )
-        .at(&[PlaceKind::Machine])
-        .sync(Sync::Install)
-        .risky(),
+        machine_setting(KEY_UNIT_READABLE_PATHS, Value::List(Vec::new()))
+            .sync(Sync::Install)
+            .risky(),
     ]
 }
 

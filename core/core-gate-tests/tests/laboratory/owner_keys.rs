@@ -12,7 +12,8 @@ use core_people::acts::{
     possession_message,
 };
 use core_people::keys::{binding_draft, enrol_key, set_recovery_root_keys};
-use core_secret::Signature;
+use core_secret::{PublicKey, Signature};
+use core_vault::Verdict;
 
 impl Device {
     /// The proof that this device keeps its key, over the binding of the key to `who` in this vault.
@@ -93,27 +94,36 @@ impl Lab {
 
     /// This person becomes an Owner too, with a kit and a device whose key may act as an Owner's.
     pub fn owner_device(&mut self, joined: &Device) -> Device {
+        let device = Device::new(joined.person);
+        let proof = device.possession(&self.gate, joined.person, KeyClass::Device);
+        self.enroll_owner_key(joined, device.public(), proof);
+        assert_eq!(self.key_stands(&device), Some(true));
+        device
+    }
+
+    pub(crate) fn enroll_owner_key(
+        &mut self,
+        joined: &Device,
+        public: PublicKey,
+        proof: Signature,
+    ) {
         self.make_owner(joined);
         let who = joined.person;
-        let [device, root, anchor] = [(); 3].map(|_| Device::new(who));
+        let [root, anchor] = [(); 2].map(|_| Device::new(who));
         let of_root = root.possession(&self.gate, who, KeyClass::RecoveryRoot);
         let people = &self.gate.folded.people;
         let (key, second) = (root.public(), Some(anchor.public()));
         let kit = set_recovery_root_keys(people, who, key, second, Some(of_root)).unwrap();
         let act = self.sign(joined, kit.kind, kit.payload, None);
-        self.receive(act);
-        let of_device = device.possession(&self.gate, who, KeyClass::Device);
+        assert_eq!(self.receive(act), Verdict::Counted);
         let people = &self.gate.folded.people;
-        let (key, class) = (device.public(), KeyClass::Device);
-        let enrol = enrol_key(people, who, key, class, Some(of_device)).unwrap();
+        let enrol = enrol_key(people, who, public, KeyClass::Device, Some(proof)).unwrap();
         let mut body = self.sign(&root, enrol.kind, enrol.payload, None).body;
         let message = kit_message(&body, &body.payload);
         let beside = anchor.keys.sign(&anchor.key, PURPOSE_KIT_SECOND, &message);
         kit_add_second(&mut body, &beside.unwrap());
         let act = core_vault::SignedAct::sign(body, &root.keys, &root.key).unwrap();
-        self.receive(act);
-        assert_eq!(self.key_stands(&device), Some(true));
-        device
+        assert_eq!(self.receive(act), Verdict::Counted);
     }
 
     /// One telling of a call whose acts are not signed yet: the acts the Gate asks this device to sign, signed.

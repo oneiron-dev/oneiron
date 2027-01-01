@@ -1,17 +1,9 @@
-//! A start may change blocks of the view its child is given, field by field, and one read says what the child was shown
-//! and who said each field of it (row `spawn-with-one-context-block-changed`).
-//!
-//! One agent works in one Project of a real, rooted vault: the real Gate, the real packs of the home, and children that
-//! the real `dispatch.spawn` opens and the real `dispatch.step` drives. Two things stand in. The filler of `model.slot`
-//! keeps each request it is handed and answers a text of its own, so no model and no network is reached. And the seat
-//! of a run is the loop with its order changed ([`Seat`]). By itself the loop writes a step down before it sends one,
-//! and the Gate takes no row from the seat of a run that a start opened (`gate.carry_answer_not_kept`), so it asks no
-//! model for such a run yet (`docs/ops/fork-templates.md`). Here a run's first try sends the window that the loop
-//! builds, and no step is kept. What its program would call from then on, the test hands to the run, which calls it as
-//! its agent.
-
-mod seat_window_support;
-
+//! A child can change one block of its parent's view. Derivations must survive
+//! later edits and explain which layer set each field and which ceiling applied.
+use crate::seat_window_support::{
+    CapturedSlotRequest, ScriptedSlot, scripted_catalogue, scripted_slot_declaration, test_id,
+    text_joined, verified_forms,
+};
 use core_gate::core_body::part_a::setting;
 use core_gate::kinds::TABLE_RECEIPT;
 use core_gate::types::{Receipt, ReceiptEnd};
@@ -22,78 +14,60 @@ use core_pack_api::decls::people::PersonId;
 use core_pack_api::decls::schedule::Trigger;
 use core_pack_api::decls::setting::{SettingPlace, Slot, Value as Said};
 use core_pack_api::definition::{
-    Basis, BlockId, ContextPatch, Cut, Field, Layer, Origin, SaidAt, Size,
+    Basis, BlockId, ContextPatch, Cut, Field, Layer, Origin, PlannedValue, SaidAt, Size,
 };
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::{Axis, Location, Place};
-use core_pack_api::rows::store::{Row, RowKey, View};
+use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{
-    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
-    InnerCall, MadeOn, Pin, PowerRequirement, PowerSelect,
+    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, InnerCall,
 };
-use host_node::forms::Forms;
 use pack_agent_definitions::definition_forms::{ResolveAnswer, ResolveInput, SaveInput};
 use pack_agent_definitions::forms::{
     AdmitArgs, Bound, Definition, DefinitionListed, ForkArgs as CopyArgs, ListArgs, MadeFromArgs,
     MadeSeen, SaveArgs, Saved, SwitchArgs, VersionRef,
 };
 use pack_agent_definitions::verbs as agentdef;
+use pack_agent_dispatch::child_id;
 use pack_agent_dispatch::fork_forms::{ForkArgs, SpawnInput};
 use pack_agent_dispatch::forms::{SpawnArgs, Spawned};
 use pack_agent_dispatch::verbs::SPAWN;
-use pack_agent_dispatch::{child_id, kinds as dispatched};
 use pack_agent_loop::body::carry::{CarriedCall, LocalStepInput, LocalStepPlan};
 use pack_agent_loop::body::{body_with_local_steps, window};
 use pack_agent_loop::forms::{SeatEnd, SeatEnded, SeatRun};
-use pack_agent_loop::{AgentLoop, outside};
+use pack_agent_loop::outside;
 use pack_context_board::forms::{
     BlockSeen, BuildArgs, BuildCall, Derivation, Explain, FrameAnswer, FrameReadCall, FrameRef,
-    LayoutCall, LayoutEdits, LayoutStaged, Part, Select, ViewAsked, ViewEdits, Window,
+    LayoutCall, LayoutEdits, LayoutStaged, Part, RoomSeen, Select, ViewAsked, ViewEdits, Window,
 };
 use pack_context_board::{keys, verbs as board};
 use pack_model_routing::forms::Role;
 use pack_model_routing::verbs as routing;
-use pack_tasks::forms::{Brief, CreateArgs, Created};
+use pack_tasks::forms::{CreateArgs, Created};
 use pack_tasks::verbs as tasks;
+use proofs_host::openings::{overlaid, plain};
 use proofs_host::{Build, Vault, decode};
-use seat_window_support::{
-    CapturedSlotRequest, ScriptedSlot, ScriptedSlotBody, linked, scripted_catalogue,
-    scripted_slot_declaration, test_id,
-};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
-
 const NEED: Name = Name::new("home.a_look_at_the_orchard");
 const HOUR: u64 = 3_600_000;
 const DAY: u64 = 24 * HOUR;
 
-/// The Gate's table of the work that is queued, or was.
-const WORK: Name = Name::new("run.work");
-
-/// The tasks of the Project beside the one that every run is asked about.
 const TASKS: usize = 5;
 
-/// What every run is asked: one row for all of them.
 const SAID: &str = "Say what stands open here.";
 
-/// The words of the block that the starts change, as the parent has them, and as two starts have them.
 const OLDEST: &str = "Weigh the oldest task first.";
 const NEWEST: &str = "Weigh the newest task first.";
 const URGENT: &str = "Weigh the urgent task first.";
 
-/// The copy of its own definition that the parent saves.
 const COPY: &str = "newest first";
 
-/// The kind of every start here but one.
 const SOLO: &str = "solo";
 
-// ---------------------------------------------------------------------------------------------
-// The seats
-// ---------------------------------------------------------------------------------------------
-
-/// The calls a run was handed, one for each of its tries but the first.
+// Once the script runs out, park children long enough for the parent to take another step.
 #[derive(Clone, Default)]
 struct Handed(Arc<Mutex<BTreeMap<Id, VecDeque<LocalStepPlan>>>>);
 
@@ -102,13 +76,10 @@ impl Handed {
         self.0.lock().unwrap().entry(run).or_default().extend(steps);
     }
 
-    /// How many of them `run` has not made.
     fn left(&self, run: &Id) -> usize {
         self.0.lock().unwrap().get(run).map_or(0, VecDeque::len)
     }
 
-    /// The next call of `run`. With none left it waits: the parent for an hour, and a child of its for a day, so that
-    /// what the parent does wakes no child.
     fn next(&self, run: &SeatRun) -> LocalStepPlan {
         let mut handed = self.0.lock().unwrap();
         let next = handed.get_mut(&run.id).and_then(VecDeque::pop_front);
@@ -127,137 +98,64 @@ fn parked(after_ms: u64) -> SeatEnd {
     SeatEnd::Parked { after_ms, left }
 }
 
-/// The home's own loop. A run's first try sends the window that the loop builds, in the loop's own call of the model.
-/// Each later one makes the next call the run was handed.
-struct Seat(AgentLoop);
-
-impl CompiledBody for Seat {
-    fn pin(&self) -> Pin {
-        self.0.pin()
+// A spawned run may send the window but gate.carry_answer_not_kept forbids
+// writing a step. On the first try ask the model directly with the loop's window.
+fn ask_first(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    first: &SeatRun,
+) -> Result<Answer, Refusal> {
+    let built = window::build(cx, view, core, None, first, &[], Some(cx.at))
+        .map_err(|word| Refusal::new(word, "the loop builds no window"))?;
+    let asked = plain(&built.call);
+    match core.call_verb(&outside::MODEL_GENERATE_UNKEPT, &asked.encode()) {
+        InnerCall::Done(_) => {}
+        InnerCall::Refused(refusal) => return Err(refusal),
+        other => panic!("the model is not asked: {other:?}"),
     }
+    let ended = SeatEnded {
+        end: parked(0),
+        undone: Vec::new(),
+        streams: Vec::new(),
+    };
+    Ok(Answer {
+        output: bytes(&ended),
+        ..Answer::default()
+    })
+}
 
-    fn call(
-        &self,
-        verb: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let runs = *verb == pack_agent_loop::verbs::SEAT_RUN;
-        let run = runs.then(|| decode::<SeatRun>(&decode::<ActInput>(input).args));
-        let Some(first) = run.filter(|run| run.left.is_none()) else {
-            return self.0.call(verb, cx, view, input, core);
-        };
-        let built = window::build(cx, view, core, None, &first, &[], Some(cx.at));
-        let built = built.map_err(|word| Refusal::new(word, "the loop builds no window"))?;
-        let asked = ActInput {
-            args: bytes(&built.call),
-            ..ActInput::default()
-        };
-        match core.call_verb(&outside::MODEL_GENERATE_UNKEPT, &asked.encode()) {
-            InnerCall::Done(_) => {}
-            InnerCall::Refused(refusal) => return Err(refusal),
-            other => panic!("the model is not asked: {other:?}"),
+#[derive(Default)]
+struct Calls {
+    resolved: usize,
+    frames: BTreeMap<(Id, Name), Result<Vec<u8>, Refusal>>,
+}
+type Hearing = Arc<Mutex<Calls>>;
+
+// Calls carried for a run return no bytes to the calling seat.
+fn observe<B: CompiledBody + Send + Sync + 'static>(
+    decl: &Declaration,
+    body: B,
+    heard: &Hearing,
+) -> impl CompiledBody + Send + Sync + 'static + use<B> {
+    let heard = heard.clone();
+    overlaid(decl, body, move |body, verb, cx, view, input, core| {
+        let result = body.call(verb, cx, view, input, core);
+        let mut calls = heard.lock().unwrap();
+        if *verb == agentdef::RESOLVE {
+            calls.resolved += 1;
         }
-        let ended = SeatEnded {
-            end: parked(0),
-            undone: Vec::new(),
-            streams: Vec::new(),
-        };
-        Ok(Answer {
-            output: bytes(&ended),
-            ..Answer::default()
-        })
-    }
-
-    fn hook(
-        &self,
-        hook: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        self.0.hook(hook, cx, view, point)
-    }
+        if let Some(run) = core.agent_run() {
+            let answer = result
+                .as_ref()
+                .map(|answer| answer.output.clone())
+                .map_err(Refusal::clone);
+            calls.frames.insert((run.id, verb.clone()), answer);
+        }
+        Some(result)
+    })
 }
 
-/// What a pack was asked in which run, and what it answered.
-struct Heard {
-    verb: Name,
-    run: Option<Id>,
-    answered: Result<Vec<u8>, Refusal>,
-}
-
-type Hearing = Arc<Mutex<Vec<Heard>>>;
-
-/// A pack of the home, heard. A call that a run makes as its agent is answered to no seat, so its answer is read here.
-/// All else that the Gate asks of a body the pack answers itself, the power that an act needs too: where a body does
-/// not say, the Gate asks for the act's own power, which no agent here is given.
-struct Overheard<B>(B, Hearing);
-
-impl<B: CompiledBody> CompiledBody for Overheard<B> {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-
-    fn call(
-        &self,
-        verb: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let answer = self.0.call(verb, cx, view, input, core);
-        let answered = answer.as_ref().map(|answer| answer.output.clone());
-        self.1.lock().unwrap().push(Heard {
-            verb: verb.clone(),
-            run: core.agent_run().map(|run| run.id),
-            answered: answered.map_err(Refusal::clone),
-        });
-        answer
-    }
-
-    fn select_power(
-        &self,
-        verb: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        pick: &dyn PowerSelect,
-    ) -> Result<PowerRequirement, Refusal> {
-        self.0.select_power(verb, cx, view, input, pick)
-    }
-
-    fn hook(
-        &self,
-        hook: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        self.0.hook(hook, cx, view, point)
-    }
-
-    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
-        self.0.reads_input(verb, input)
-    }
-
-    fn made_on(&self, verb: &Name, args: &[u8]) -> Option<MadeOn> {
-        self.0.made_on(verb, args)
-    }
-
-    fn words_of(&self, view: &dyn View, kept: Id) -> Vec<RowKey> {
-        self.0.words_of(view, kept)
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// The orchard
-// ---------------------------------------------------------------------------------------------
-
-/// An agent at work in a Project: the run that starts the others, once its own request was sent.
 struct Orchard {
     vault: Vault,
     slot: ScriptedSlot,
@@ -265,15 +163,12 @@ struct Orchard {
     heard: Hearing,
     place: Place,
     prompt: RowKey,
-    /// The definition the parent runs from, and the resident made of it.
     clerk: VersionRef,
     agent: Id,
     parent: Id,
-    /// The parent's own request: what it was shown at the split.
     sent: Vec<(Role, String)>,
 }
 
-/// A run the parent started, by which call, and the one request it sent.
 struct Child {
     id: Id,
     start: LocalStepPlan,
@@ -284,19 +179,10 @@ fn bytes(value: &impl Serialize) -> Vec<u8> {
     postcard::to_allocvec(value).expect("plain data")
 }
 
-/// A request as the model reads it: who says what, in order.
-fn read(sent: &CapturedSlotRequest) -> Vec<(Role, String)> {
-    let messages = sent.messages.iter();
-    messages
-        .map(|message| (message.role, message.text_joined()))
-        .collect()
-}
-
 fn change(context: Value) -> ContextPatch {
     serde_json::from_value(context).expect("a change of a view")
 }
 
-/// The change that says these fields of one block.
 fn saying(block: &str, fields: Value) -> Value {
     json!({"said": {block: fields}})
 }
@@ -305,7 +191,6 @@ fn line(number: usize) -> String {
     format!("orchard-{number:02}")
 }
 
-/// The tasks of the orchard a request shows, in its order.
 fn listed(sent: &[(Role, String)]) -> Vec<String> {
     let lines = sent
         .iter()
@@ -315,8 +200,6 @@ fn listed(sent: &[(Role, String)]) -> Vec<String> {
     named.map(str::to_owned).collect()
 }
 
-/// The view the Owner gives the parent: words that stay before the talk, the words that starts change, words for a
-/// first turn alone, the tasks in a room of their own, and one line that counts them.
 fn view() -> Value {
     let put = |id: &str, kind: &str, after: Option<&str>, fields: Value| {
         let block = json!({"id": id, "kind": kind, "zone": "", "fields": fields});
@@ -336,7 +219,6 @@ fn view() -> Value {
     ])
 }
 
-/// A board that is kept, of the step `name` of `run`.
 fn a_board(run: Id, name: &str, turn: Option<RowKey>) -> BuildArgs {
     BuildArgs {
         run,
@@ -350,7 +232,6 @@ fn a_board(run: Id, name: &str, turn: Option<RowKey>) -> BuildArgs {
     }
 }
 
-/// The two calls that make `edits` part of the view their caller is shown: the edits, and a build of the next turn.
 fn shown(edits: Value, run: Id, name: &str) -> (LayoutCall, BuildCall) {
     let view = ViewEdits {
         select: Select::Turn,
@@ -363,9 +244,8 @@ fn shown(edits: Value, run: Id, name: &str) -> (LayoutCall, BuildCall) {
     (edits, a_board(run, name, None).into())
 }
 
-/// The definition the parent runs from: what a run at the model needs, and what this one calls.
 fn clerk() -> Definition {
-    let asks = [
+    let verbs = [
         powers::READ,
         tasks::LIST,
         outside::MODEL_OFFERS,
@@ -373,23 +253,24 @@ fn clerk() -> Definition {
         board::FRAME_PEEK,
         agentdef::GET,
         agentdef::SEAT_OF,
-    ];
-    let calls = [
         SPAWN,
         agentdef::FORK,
         agentdef::SAVE,
         board::LAYOUT_SET,
         board::FRAME_BUILD,
         board::FRAME_READ,
-    ];
-    let verbs = asks.into_iter().chain(outside::MODEL_CALL_POWERS);
+    ]
+    .into_iter()
+    .chain(outside::MODEL_CALL_POWERS)
+    .collect();
     Definition {
         name: "clerk".into(),
         description: "weighs what stands open".into(),
         instructions: "Answer only from the tasks you are shown.".into(),
         seat: Some(pack_agent_loop::PACK),
+
         bound: Bound {
-            verbs: verbs.chain(calls).collect(),
+            verbs,
             ..Bound::default()
         },
         ..Definition::default()
@@ -408,29 +289,36 @@ fn launch(kind: &str, prompt: &RowKey, key: &str, template: Option<&str>) -> For
     }
 }
 
-/// The packs of the home that a run at the model needs, and the stand-in at the end of the way.
 fn opened(slot: &ScriptedSlot, handed: &Handed, heard: &Hearing) -> Vault {
     let steps = handed.clone();
     let steps = body_with_local_steps(move |step: &LocalStepInput| steps.next(&step.run));
-    let definitions = Overheard(pack_agent_definitions::body(), heard.clone());
-    let boards = Overheard(pack_context_board::body(), heard.clone());
+
+    let agent_loop = pack_agent_loop::declaration();
+    let steps = overlaid(&agent_loop, steps, |_, verb, cx, view, input, core| {
+        if *verb != pack_agent_loop::verbs::SEAT_RUN {
+            return None;
+        }
+        let run: SeatRun = decode(&decode::<ActInput>(input).args);
+        run.left.is_none().then(|| ask_first(cx, view, core, &run))
+    });
+    let definitions = pack_agent_definitions::declaration();
+    let definitions_body = observe(&definitions, pack_agent_definitions::body(), heard);
+    let board = pack_context_board::declaration();
+    let board_body = observe(&board, pack_context_board::body(), heard);
     let build = Build::default()
         .with_pack(pack_tasks::declaration(), pack_tasks::body())
         .with_pack(
             pack_model_routing::declaration(),
             pack_model_routing::body(),
         )
-        .with_pack(pack_agent_definitions::declaration(), definitions)
-        .with_pack(pack_context_board::declaration(), boards)
-        .with_pack(pack_agent_loop::declaration(), Seat(steps))
+        .with_pack(definitions, definitions_body)
+        .with_pack(board, board_body)
+        .with_pack(agent_loop, steps)
         .with_pack(
             pack_agent_dispatch::declaration(),
             pack_agent_dispatch::body(),
         )
-        .with_pack(
-            scripted_slot_declaration(),
-            ScriptedSlotBody::new(slot.clone()),
-        );
+        .with_pack(scripted_slot_declaration(), slot.clone());
     let packs = build.compiled.clone();
     let mut vault = Vault::open(build);
     for pack in &packs {
@@ -442,11 +330,9 @@ fn opened(slot: &ScriptedSlot, handed: &Handed, heard: &Hearing) -> Vault {
 
 impl Orchard {
     fn open() -> Orchard {
-        let (slot, handed) = (ScriptedSlot::new(), Handed::default());
+        let (slot, handed) = (ScriptedSlot::default(), Handed::default());
         let heard = Hearing::default();
         let mut vault = opened(&slot, &handed, &heard);
-        // The machine reports what it serves here every 15 minutes as the pack ships it (good defaults B12); each count
-        // of the work queued below holds the day it was written for.
         let daily = Trigger::Every {
             period_ms: DAY,
             first: None,
@@ -455,22 +341,17 @@ impl Orchard {
         vault.put_setting(pack_model_routing::keys::HERE_EVERY, daily);
         let place = vault.start_project("orchard", test_id("the orchard's world"));
         let (provider, model, offer, season) = scripted_catalogue();
-        let catalogue = [
-            (routing::PROVIDER_PUT, bytes(&provider)),
-            (routing::MODEL_PUT, bytes(&model)),
-            (routing::OFFER_PUT, bytes(&offer)),
-            (routing::SEASON_PUT, bytes(&season)),
-            (routing::HERE_REPORT, Vec::new()),
-        ];
-        for (verb, args) in catalogue {
-            let frame = ActInput {
-                args,
-                ..ActInput::default()
-            };
+
+        for (verb, frame) in [
+            (routing::PROVIDER_PUT, plain(&provider)),
+            (routing::MODEL_PUT, plain(&model)),
+            (routing::OFFER_PUT, plain(&offer)),
+            (routing::SEASON_PUT, plain(&season)),
+            (routing::HERE_REPORT, plain(&())),
+        ] {
             let answer = vault.owner_frame(verb.clone(), frame, place);
             vault.done_or_confirmed(answer, &verb);
         }
-        // The board reads for the agent, and who stands between them may read no more than the Owner lets them.
         for pack in [pack_agent_dispatch::PACK, pack_agent_loop::PACK] {
             let read = [tasks::LIST, outside::MODEL_OFFERS];
             let reach = Reach::At(Place::whole_world(place.world));
@@ -480,14 +361,9 @@ impl Orchard {
             let task = CreateArgs::line(&line(number));
             let _: Created = vault.owner(tasks::CREATE, &task, place);
         }
-        let brief = Brief {
-            objective: SAID.into(),
-            ..Brief::default()
-        };
-        let asked = CreateArgs {
-            brief,
-            ..CreateArgs::line("weigh the orchard")
-        };
+
+        let mut asked = CreateArgs::line("weigh the orchard");
+        asked.brief.objective = SAID.into();
         let asked: Created = vault.owner(tasks::CREATE, &asked, place);
         let prompt = RowKey::by_id(TABLE_ENTITY, asked.task);
 
@@ -529,7 +405,6 @@ impl Orchard {
         orchard
     }
 
-    /// The Owner starts the parent, which sends its request. From then on it makes the calls it is handed.
     fn start_the_parent(&mut self) {
         let clerk = (self.clerk.definition, Some(self.clerk.version));
         let start = SpawnInput::Fork {
@@ -543,14 +418,12 @@ impl Orchard {
         self.rode(self.parent, &self.sent);
     }
 
-    /// The Owner makes `edits` of his own view here, and is shown it.
     fn owner_is_shown(&mut self, edits: Value, name: &str) {
         let (edits, build) = shown(edits, test_id("the owner's looks"), name);
         let _: LayoutStaged = self.vault.owner(board::LAYOUT_SET, &edits, self.place);
         let _: FrameAnswer = self.vault.owner(board::FRAME_BUILD, &build, self.place);
     }
 
-    /// The Owner's call of a Setting or a switch of this Project.
     fn sets(&mut self, verb: Name, args: &impl Serialize) {
         let answer = self.vault.owner_answer(verb.clone(), args, self.place);
         self.vault.done_or_confirmed(answer, &verb);
@@ -569,7 +442,6 @@ impl Orchard {
         }
     }
 
-    /// `run` makes these calls, one a try, and every run it starts meanwhile makes its own; the requests they sent.
     fn does(&mut self, run: Id, steps: Vec<LocalStepPlan>) -> Vec<CapturedSlotRequest> {
         let before = self.slot.call_count();
         self.handed.hand(run, steps);
@@ -577,11 +449,9 @@ impl Orchard {
         self.vault.machine.later(it_waits);
         self.vault.tick_reports(60);
         assert_eq!(self.handed.left(&run), 0, "it made every call");
-        self.slot.captured().split_off(before)
+        self.slot.captured_since(before)
     }
 
-    /// The call by which `run` keeps the board that its request showed: of the same turn, and of the room of the same
-    /// model. The loop's own look at it keeps nothing.
     fn keeps_its_board(&self, run: Id) -> LocalStepPlan {
         let (_, model, offer, _) = scripted_catalogue();
         let window = Window {
@@ -598,17 +468,11 @@ impl Orchard {
         self.step(board::FRAME_BUILD, &build)
     }
 
-    /// What the board answered `run` last, asked `verb`.
     fn answered(&self, run: Id, verb: Name) -> FrameAnswer {
-        let heard = self.heard.lock().unwrap();
-        let mut of_the_run = heard.iter().filter(|heard| heard.run == Some(run));
-        let last = of_the_run.rfind(|heard| heard.verb == verb);
-        let last = last.unwrap_or_else(|| panic!("{verb} is not asked"));
-        let answered = last.answered.as_ref();
-        decode(answered.unwrap_or_else(|refusal| panic!("{verb}: {refusal:?}")))
+        let calls = self.heard.lock().unwrap();
+        let answer = &calls.frames[&(run, verb)];
+        decode(answer.as_ref().unwrap_or_else(|why| panic!("{why:?}")))
     }
-
-    /// The board that `run` kept is the one its request carried, before the talk and after it.
     fn rode(&self, run: Id, sent: &[(Role, String)]) {
         let kept = self.answered(run, board::FRAME_BUILD);
         let before = kept.view.expect("asked of a view").prefix_text;
@@ -617,7 +481,6 @@ impl Orchard {
         }
     }
 
-    /// The parent copies its own definition as [`COPY`] and saves `context` with the copy; the version that has it.
     fn keeps_a_copy(&mut self, context: Value) -> VersionRef {
         let copy = CopyArgs {
             from: self.clerk.definition,
@@ -628,7 +491,6 @@ impl Orchard {
         self.keeps(context)
     }
 
-    /// The parent saves `context` with its copy, in place of what that kept; the version that has it.
     fn keeps(&mut self, context: Value) -> VersionRef {
         let VersionRef {
             definition,
@@ -645,7 +507,6 @@ impl Orchard {
         kept
     }
 
-    /// The newest version of the copy, which is on: anybody's start may pick it.
     fn copy(&mut self) -> VersionRef {
         let all = ListArgs::default();
         let listed: Vec<DefinitionListed> = self.vault.owner(agentdef::LIST, &all, self.place);
@@ -655,14 +516,11 @@ impl Orchard {
         copy.newest
     }
 
-    /// The copy as it was saved, with the change of the view that it keeps.
     fn saved(&mut self, version: VersionRef) -> ResolveAnswer {
         let asked = ResolveInput::Inspect { version };
         self.vault.owner(agentdef::RESOLVE, &asked, self.place)
     }
 
-    /// The parent starts a child under the repeat key `key`, with the definition called `template` and with `context`
-    /// in the call, where they are given. The child keeps the board its request shows.
     fn starts(&mut self, key: &str, template: Option<&str>, context: Option<Value>) -> Child {
         let child = child_id(&self.agent, &test_id(key));
         self.handed.hand(child, vec![self.keeps_its_board(child)]);
@@ -671,7 +529,6 @@ impl Orchard {
         child
     }
 
-    /// The parent starts a child of the kind `kind` so, which keeps nothing.
     fn starts_a(
         &mut self,
         kind: &str,
@@ -697,8 +554,6 @@ impl Orchard {
         }
     }
 
-    /// Why the board that `run` was shown is as it is, by the board's one read of a frame. The loop's own look at that
-    /// board, from which the request was made, was answered the same.
     fn why(&mut self, run: Id) -> Derivation {
         let kept = self.answered(run, board::FRAME_BUILD).plain.frame;
         let frame = kept.expect("a frame that is kept has an id");
@@ -717,35 +572,27 @@ impl Orchard {
         read
     }
 
-    /// Every row whose key names the run `child`, and how many children there are and how much work was ever queued; the
-    /// vault is opened again.
-    fn recorded(&mut self, child: Id) -> (Vec<(RowKey, Row)>, usize, usize) {
-        let mut rows = self.vault.rows_and_reopen();
-        let count = |table: Name| rows.iter().filter(|(key, _)| key.table == table).count();
-        let (children, work) = (count(dispatched::CHILD), count(WORK));
-        assert!(work >= children, "a child is a piece of work");
-        let named = child.to_stored();
-        rows.retain(|(key, _)| key.key.windows(named.len()).any(|part| part == named));
-        (rows, children, work)
-    }
-
-    /// How each start by an agent ended.
-    fn starts_ended(&mut self) -> Vec<ReceiptEnd> {
-        let rows = self.vault.rows_and_reopen().into_iter();
-        let receipts = rows.filter(|(key, _)| key.table == TABLE_RECEIPT);
-        let receipts = receipts.filter_map(|(_, row)| row.read_in_form::<Receipt>().ok());
-        let starts = receipts.filter(|receipt| receipt.verb == SPAWN);
-        let by_the_agent = starts.filter(|start| start.actor.id == self.agent);
-        by_the_agent.map(|start| start.end).collect()
+    fn start_receipts(&mut self) -> Vec<ReceiptEnd> {
+        self.vault
+            .rows_and_reopen()
+            .into_iter()
+            .filter(|(key, _)| key.table == TABLE_RECEIPT)
+            .map(|(_, row)| row.read_in_form::<Receipt>().expect("a receipt reads"))
+            .filter(|r| r.verb == SPAWN && r.actor.id == self.agent)
+            .map(|r| r.end)
+            .collect()
     }
 }
 
-/// The one request of these, which `who` sent.
 fn the_one(sent: &[CapturedSlotRequest], who: &str) -> Vec<(Role, String)> {
     let [sent] = sent else {
         panic!("{who} sends one request: {}", sent.len())
     };
-    read(sent)
+
+    sent.messages
+        .iter()
+        .map(|message| (message.role, text_joined(message)))
+        .collect()
 }
 
 fn block<'a>(why: &'a Derivation, id: &str) -> &'a BlockSeen {
@@ -754,7 +601,6 @@ fn block<'a>(why: &'a Derivation, id: &str) -> &'a BlockSeen {
     here.unwrap_or_else(|| panic!("no block {id}: {why:?}"))
 }
 
-/// Who said `field` of the block, and where; `None`: nobody did.
 fn said(block: &BlockSeen, field: Field) -> Option<&SaidAt> {
     match &block.planned.reasons.get(&field)?.from {
         Origin::Said(said) => Some(said),
@@ -766,18 +612,15 @@ fn layer(block: &BlockSeen, field: Field) -> Option<Layer> {
     said(block, field).map(|said| said.layer)
 }
 
-/// All a record says of a view but of the block `id`: each other block with its source, its amounts, its rows and who
-/// said what of it, the typed values, and the room.
-fn beside<'a>(id: &str, why: &'a Derivation) -> (Vec<&'a BlockSeen>, String) {
+fn beside<'a>(
+    id: &str,
+    why: &'a Derivation,
+) -> (Vec<&'a BlockSeen>, &'a [PlannedValue], &'a RoomSeen) {
     let blocks = why.blocks.iter();
     let others = blocks.filter(|block| block.planned.path != [BlockId::from(id)]);
-    (others.collect(), format!("{:?} {:?}", why.values, why.room))
+    (others.collect(), &why.values, &why.room)
 }
 
-/// A parent saves a copy of its definition that changes one block of the view, and starts a child with it: the whole
-/// request the child sends is the parent's own at the split, but for that block. So is that of a child whose change
-/// stands in the call. Neither the saved copy nor the child that was started with it has any of that, and a function,
-/// which is given no view, has none of either.
 #[test]
 fn a_child_is_sent_its_parents_request_but_for_the_block_its_start_changed() {
     let mut orchard = Orchard::open();
@@ -826,7 +669,6 @@ fn a_child_is_sent_its_parents_request_but_for_the_block_its_start_changed() {
     let sibling = orchard.starts("by the copy again", Some(COPY), None);
     assert_eq!(sibling.sent, by_the_copy.sent);
 
-    // A function is given what it is asked and no view, so there is nothing its start could change of one.
     let context = saying("aim", json!([{"Text": URGENT}]));
     let function = orchard.starts_a("function", "a function", None, Some(context));
     let text: String = function
@@ -839,12 +681,6 @@ fn a_child_is_sent_its_parents_request_but_for_the_block_its_start_changed() {
     assert_eq!(listed(&function.sent), Vec::<String>::new());
 }
 
-/// Of one block the view the parent was given says the read and the room, the saved copy the order, the call the rows
-/// and the preset where it stands; the Project's ceiling cuts the room. One read names them all, with what was asked,
-/// what was left and who set the ceiling, and it still does after the Owner's view, the parent's own, the copy and the
-/// ceiling have moved on. A start made then is given the copy and the ceiling as they are now, and of the view what its
-/// parent was given. The first start again, on a vault that was opened again and with the copy off, is the same child:
-/// nothing is chosen for it, nothing is queued and nothing is sent.
 #[test]
 fn one_read_says_who_said_each_field_and_what_the_ceiling_left_whatever_moved_since() {
     let mut orchard = Orchard::open();
@@ -869,25 +705,16 @@ fn one_read_says_who_said_each_field_and_what_the_ceiling_left_whatever_moved_si
 
     let why = orchard.why(child.id);
     let open = block(&why, "open");
-    let fields = [
-        Field::Read,
-        Field::Size,
-        Field::Sort,
-        Field::Rows,
-        Field::Placement,
-    ];
-    let layers = [
-        Layer::Agent,
-        Layer::Agent,
-        Layer::Template,
-        Layer::Call,
-        Layer::Preset,
-    ];
-    assert_eq!(
-        fields.map(|field| layer(open, field)),
-        layers.map(Some),
-        "{open:?}"
-    );
+
+    for (field, expected) in [
+        (Field::Read, Layer::Agent),
+        (Field::Size, Layer::Agent),
+        (Field::Sort, Layer::Template),
+        (Field::Rows, Layer::Call),
+        (Field::Placement, Layer::Preset),
+    ] {
+        assert_eq!(layer(open, field), Some(expected), "{open:?}");
+    }
     let ResolveAnswer::InContext(says) = orchard.saved(kept) else {
         panic!("the copy keeps a change")
     };
@@ -914,7 +741,6 @@ fn one_read_says_who_said_each_field_and_what_the_ceiling_left_whatever_moved_si
     let by: Vec<_> = held.by.iter().map(|by| (by.place, by.acts.len())).collect();
     assert_eq!((held.after, by), (300, vec![(at, 1)]));
 
-    // Whoever said any of it says something else.
     let one = json!([{"Set": {"block": "open", "value": {"Rows": 1}}}]);
     orchard.owner_is_shown(one, "the view he gives next");
     let own = json!([{"Set": {"block": "aim", "value": {"Text": URGENT}}}]);
@@ -944,43 +770,25 @@ fn one_read_says_who_said_each_field_and_what_the_ceiling_left_whatever_moved_si
         definition: kept.definition,
     };
     orchard.sets(agentdef::SET_OFF, &copy);
-    let mut ended = orchard.starts_ended();
-    let chosen = |orchard: &Orchard| {
-        let heard = orchard.heard.lock().unwrap();
-        let asked = heard.iter().filter(|heard| heard.verb == agentdef::RESOLVE);
-        asked.count()
-    };
-    let (before, chosen_before) = (orchard.recorded(child.id), chosen(&orchard));
+    let chosen = |orchard: &Orchard| orchard.heard.lock().unwrap().resolved;
+    // Replay after disabling the template must acknowledge the same spawn
+    // without resolving the template or sending another model request.
+    let mut expected = orchard.start_receipts();
+    expected.push(ReceiptEnd::Applied);
+    let chosen_before = chosen(&orchard);
     let sent = orchard.does(orchard.parent, vec![child.start.clone()]);
     assert_eq!((sent.len(), chosen(&orchard)), (0, chosen_before));
-    assert_eq!(orchard.recorded(child.id), before);
-    ended.push(ReceiptEnd::Applied);
-    assert_eq!(orchard.starts_ended(), ended);
+    assert_eq!(orchard.start_receipts(), expected);
     assert_eq!(orchard.why(child.id), why);
 }
 
-/// The declarations of the saved definitions and of the starts are sound, each form they name is walked, a change of
-/// the view is one more field of a start and a save of its own, and what a caller said before is the same bytes.
 #[test]
 fn the_declared_forms_are_walked_and_an_old_call_keeps_its_bytes() {
-    let linked = linked::linked();
-    let packs = [pack_agent_definitions::PACK, pack_agent_dispatch::PACK];
-    let core = core_gate::tables::core_decl().expect("the core's declaration");
-    let forms = Forms::of(&core, &linked.compiled, &linked.forms);
-    let declared = linked.compiled.iter();
-    let mine: Vec<&Declaration> = declared.filter(|pack| packs.contains(&pack.name)).collect();
-    assert_eq!(mine.len(), 2);
-    for pack in mine {
-        assert_eq!(core_pack::validate(pack), Ok(()));
-        for verb in &pack.verbs {
-            for form in [&verb.input, &verb.output] {
-                assert!(forms.schema(form).is_some(), "{form} of {}", verb.name);
-            }
-        }
-    }
+    let forms = verified_forms(&[pack_agent_definitions::PACK, pack_agent_dispatch::PACK]);
     let at_the_door = |verb: &Name, args: &Value| {
-        let read = forms.args(verb, &args.to_string(), None);
-        let read = read.expect("the door reads it");
+        let read = forms
+            .args(verb, &args.to_string(), None)
+            .expect("the door reads it");
         read.unwrap_or_else(|why| panic!("{verb}: {why}"))
     };
 

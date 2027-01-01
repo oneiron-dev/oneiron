@@ -56,24 +56,17 @@ impl CompileBudget {
     /// Atomically reserves one compile slot if `count() < cap`, returning the new count.
     /// Returns [`ErrorCode::CompileLimitReached`] without incrementing if the cap is reached.
     pub fn try_acquire(&self, cap: usize) -> Result<usize, Error> {
-        let mut current = self.used.load(Ordering::Acquire);
-        loop {
-            if current >= cap {
-                return Err(Error::new(
+        self.used
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                (current < cap).then(|| current + 1)
+            })
+            .map(|previous| previous + 1)
+            .map_err(|current| {
+                Error::new(
                     ErrorCode::CompileLimitReached,
                     format!("process ANE compile limit reached ({current}/{cap})"),
-                ));
-            }
-            match self.used.compare_exchange_weak(
-                current,
-                current + 1,
-                Ordering::AcqRel,
-                Ordering::Acquire,
-            ) {
-                Ok(_) => return Ok(current + 1),
-                Err(observed) => current = observed,
-            }
-        }
+                )
+            })
     }
 }
 
@@ -91,10 +84,7 @@ pub fn process_compile_count() -> usize {
 }
 
 /// Reserves one slot in the process-wide compile budget.
-#[cfg_attr(
-    not(all(feature = "ane-direct", target_os = "macos", target_arch = "aarch64")),
-    allow(dead_code)
-)]
+#[cfg(all(feature = "ane-direct", target_os = "macos", target_arch = "aarch64"))]
 pub(crate) fn acquire_process_compile_slot(cap: usize) -> Result<usize, Error> {
     PROCESS_COMPILE_BUDGET.try_acquire(cap)
 }

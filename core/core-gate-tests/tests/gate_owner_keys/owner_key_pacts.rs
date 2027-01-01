@@ -1,8 +1,7 @@
 //! The four verbs about pacts are the Owner's, each opened by its own key; and a pact's signed act by another person
 //! counts only for what the key opens: the end from this side and the re-signing of a pact its signer knew.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_decls::grant::GuestPower::{Propose, Read};
 use core_decls::grant::{PactEndKind, PactEnding, PactId, PactState, PactTerms, powers};
@@ -15,7 +14,6 @@ use core_grant::fold::{GuestTakeBack, PactEnd, act_kinds};
 use core_grant::pact::{PactEndV2, PactSignedTerms};
 use core_grant::words::*;
 use core_vault::{Verdict, log};
-use laboratory::*;
 
 const PACT_RESIGN: Name = Name::new("grant.pact_resign");
 
@@ -39,7 +37,7 @@ fn pact(home: &mut Lab, peer: &Lab) -> (PactId, PactSignedTerms) {
 
 #[test]
 fn owner_key_pacts() {
-    let (mut home, peer) = (Lab::rooted(), Lab::rooted());
+    let (mut home, peer) = (Lab::with_packs(vec![probe()]), Lab::rooted());
     let (standing, _) = pact(&mut home, &peer);
     let reads = Closed::Says(vec![0]);
     home.opens_by_its_key(

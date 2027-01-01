@@ -1,6 +1,3 @@
-//! The reads a body asks of the core beside the values handed with its act (needs TAG-N4, SHARE-PERSON-KEY, AV-3,
-//! C-4 and OPS-MARK-READ of the fan-out): what each gives, and what stays refused.
-
 use super::*;
 use core_base::register::Refusal;
 
@@ -14,10 +11,7 @@ fn refused<T: std::fmt::Debug>(read: Result<T, Refusal>) -> Name {
     read.expect_err("the read is refused").word
 }
 
-/// The door: `CoreCalls::setting_at`. The promise (TAG-N4): an act judged at the vault's level reads the value in
-/// force at a project it names, and an act judged at a project reads a project that descends from it. Refused: a
-/// key of another pack; a place outside the judged place (a project apart, the place above, another world, a chain
-/// of another project).
+// CoreCalls::setting_at (TAG-N4)
 #[test]
 fn a_body_reads_its_packs_key_at_a_named_place_inside_the_judged_place_and_at_no_other() {
     let (store, mut w, keys) = opened();
@@ -43,9 +37,7 @@ fn a_body_reads_its_packs_key_at_a_named_place_inside_the_judged_place_and_at_no
     assert_eq!(refused(ask(&CAP, &whole(), &elsewhere, &[(0, "p")])), words::OUTSIDE_THE_JUDGED_PLACE, "another world");
 }
 
-/// The door: `CoreCalls::setting_of_person`. The promise (SHARE-PERSON-KEY): the pack's own job reads each person's
-/// value of a key of its own kept at a person's place. Refused: a key of another pack; a key that keeps no value at
-/// a person's place; and, for an act by hand, the value of a person who is neither its actor nor the one it is for.
+// CoreCalls::setting_of_person (SHARE-PERSON-KEY)
 #[test]
 fn a_packs_own_job_reads_one_persons_value_and_an_act_by_hand_only_its_own() {
     let (store, mut w, keys) = opened();
@@ -63,9 +55,7 @@ fn a_packs_own_job_reads_one_persons_value_and_an_act_by_hand_only_its_own() {
     assert_eq!(refused(ask(&MODEL, "ana", PersonReader::PacksOwnAct)), words::PLACE_NOT_ADMITTED, "a key kept at no person's place");
 }
 
-/// The door: `CoreCalls::setting_origin`. The promise (AV-3, C-4, OPS-MARK-READ): beside the value in force a body
-/// reads the signed acts that set it, by the row that decided, and the key's mark in force. No act is named where
-/// none decided (the accepted default); two acts made apart are both named. Refused: a key of another pack.
+// CoreCalls::setting_origin (AV-3, C-4 and OPS-MARK-READ)
 #[test]
 fn a_body_reads_the_signed_acts_that_set_a_value_in_force_and_the_keys_mark() {
     let (store, mut w, keys) = marked();

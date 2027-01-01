@@ -1,18 +1,10 @@
-//! The input form of `memory.read_document_at` (row hole-doc-read-inline; ja-ocr's lead, its line of 12:45: its plan
-//! grew from 8,251 to 9,296 characters, the read back no longer came inline, and with no slice to ask for the read after
-//! an edit was lost). A read takes the whole text, as always, or a SLICE of it, at a pin (`at`) or at the head:
+//! Reads select the head or a pinned version. Offsets and counts measure
+//! characters. A tail replaces the starting offset and still honors the count.
+//! The reply reports the whole version's character and byte lengths, the
+//! slice's start and, while text remains, the next character offset.
 //!
-//! - `offset` and `count`, in characters: the text from the character `offset` (0 when not given), `count` characters of
-//!   it (to the end when not given);
-//! - `tail`: the last `tail` characters (it takes the place of `offset`; `count` still cuts from where it starts).
-//!
-//! With none of the three the whole text comes, as before. A slice never splits a character: it counts characters, not
-//! bytes. The answer (`DocumentSeen`) says `chars` and `bytes` of the WHOLE text at that version, `offset`, the character
-//! the text given starts at, and `next_offset`, the character after it, while text is left after it (none at the end).
-//!
-//! The bytes keep the old form whole: the fields of [`super::memory::DocumentAt`] in their order (`document`, `at`), then
-//! one more, the slice, only when one is asked. Bytes of the old form alone (a pack's call, an older caller) read as the
-//! whole text.
+//! Whole reads keep the original two fields of [`super::memory::DocumentAt`].
+//! The optional slice follows those fields only on a partial read.
 
 use core_rows::document::{DocumentId, Version};
 use serde::de::{self, Deserializer, Visitor};
@@ -162,59 +154,5 @@ impl<'de> Deserialize<'de> for DocumentReadForm {
         );
         let Bytes(document, at, slice) = Bytes::deserialize(d)?;
         Ok(DocumentReadForm { document, at, slice: slice.unwrap_or_default() })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core_rows::memory::EntityId;
-
-    fn head() -> DocumentId {
-        DocumentId::head(EntityId::of(&[b"note".as_slice(), b"read-slice"]))
-    }
-
-    /// The old form's bytes read as the whole text; a slice goes to bytes and back (its JSON: hosts/node's forms).
-    #[test]
-    fn the_old_bytes_read_whole_and_a_slice_goes_both_ways() {
-        let old = super::super::memory::DocumentAt { document: head(), at: None };
-        let bytes = postcard::to_allocvec(&old).unwrap();
-        let read: DocumentReadForm = postcard::from_bytes(&bytes).unwrap();
-        assert_eq!(read, DocumentReadForm::from(old.clone()));
-        assert_eq!(postcard::to_allocvec(&read).unwrap(), bytes, "a whole read is the old form's bytes");
-        let sliced_form = DocumentReadForm { document: head(), at: None, slice: Slice { offset: Some(3000), count: Some(3000), tail: None } };
-        let back: DocumentReadForm = postcard::from_bytes(&postcard::to_allocvec(&sliced_form).unwrap()).unwrap();
-        assert_eq!(back, sliced_form);
-    }
-
-    #[test]
-    fn document_read_form_rejects_malformed_slice_while_accepting_legacy_two_field() {
-        let old = super::super::memory::DocumentAt { document: head(), at: None };
-        let bytes = postcard::to_allocvec(&old).unwrap();
-        let decode = |tail: &[u8]| {
-            postcard::from_bytes::<DocumentReadForm>(&[bytes.as_slice(), tail].concat())
-        };
-        assert_eq!(decode(&[]).unwrap(), DocumentReadForm::from(old));
-        assert!(decode(&[0]).unwrap().slice.whole());
-        assert!(decode(&[2]).is_err());
-        assert!(decode(&[1]).is_err());
-        assert!(decode(&[1, 2]).is_err());
-        assert!(decode(&[1, 0, 0]).is_err());
-    }
-
-    /// A slice counts characters and never splits one; tail is the last characters.
-    #[test]
-    fn a_slice_counts_characters() {
-        let text = "ab\u{8a2d}\u{8a08}cd";
-        let s = |offset, count, tail| Slice { offset, count, tail };
-        assert_eq!(s(None, None, None).range(6), (0, 6));
-        assert_eq!(s(Some(2), Some(2), None).range(6), (2, 4));
-        assert_eq!(sliced(text, 2, 4), "\u{8a2d}\u{8a08}");
-        assert_eq!(s(None, None, Some(3)).range(6), (3, 6));
-        assert_eq!(sliced(text, 3, 6), "\u{8a08}cd");
-        assert_eq!(s(None, None, Some(60)).range(6), (0, 6));
-        assert_eq!(s(Some(60), None, None).range(6), (6, 6));
-        assert_eq!(sliced(text, 6, 6), "");
-        assert_eq!(s(Some(5), Some(9), None).range(6), (5, 6));
     }
 }

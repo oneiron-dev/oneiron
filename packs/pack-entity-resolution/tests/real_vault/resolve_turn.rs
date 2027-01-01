@@ -2,8 +2,6 @@
 
 use super::tag_stand_in as tag;
 use super::*;
-use core_pack_api::Answer;
-use core_pack_api::base::register::Name;
 use core_pack_api::rows::conversation::{
     ConversationId, SessionId, TABLE_TURN, TurnBody, TurnId, turn_key,
 };
@@ -16,21 +14,8 @@ use pack_entity_resolution::forms::LinkState;
 use pack_entity_resolution::tag_forms::{
     ContextLink, Freshness, ReadOutput as Tags, SpeakerLink, SpeakerTarget, TurnObserved,
 };
+use proofs_host::decode;
 use proofs_host::models::{Rows, encode, id, stamp};
-use proofs_host::{Steered, Steps, decode};
-
-fn steered(steps: &Steps) -> Vault {
-    let build = Build::default()
-        .with_pack(tag::declaration(), Steered::new(tag::body(), steps.clone()))
-        .with_pack(
-            declaration(),
-            Steered::new(pack_entity_resolution::body(), steps.clone()),
-        );
-    let mut vault = Vault::open(build);
-    vault.install(&tag::declaration());
-    vault.install(&declaration());
-    vault
-}
 
 /// Read the keeper's form rather than the stand-in tagger's older turn entities. Steps
 /// supplies exactly the rows visible to the resolver, and the tagger's reading of them.
@@ -44,7 +29,9 @@ fn keeper_read(
     let turn = turn_key(body.conversation, TurnId(id("turn")));
     let draft = Draft::in_form(turn.clone(), TABLE_TURN, home(), &body).unwrap();
     shown.0.extend([draft.stamped(&stamp("turn"))]);
-    observation.messages = vec![turn.clone()];
+    if observation.messages.is_empty() {
+        observation.messages.push(turn.clone());
+    }
     let tags = Tags {
         turns: vec![TurnObserved {
             turn: turn.clone(),
@@ -85,6 +72,73 @@ fn visible_people(people: &[EntityId]) -> Rows {
     let body = EntityBody::new(tag::PERSON, "Sam");
     let row = |who: &EntityId| entity_draft(*who, home(), &body).stamped(&stamp("person"));
     Rows(people.iter().map(row).collect())
+}
+
+#[test]
+fn keeper_offsets_skip_unreadable_messages_without_reading_the_conversation_as_a_document() {
+    use core_pack_api::rows::conversation::{MessageBody, MessageId, TABLE_MESSAGE, message_key};
+
+    let steps = Steps::default();
+    let mut vault = steered(&steps);
+    let old = person(&mut vault, "Legacy");
+    let zoe = person(&mut vault, "Zoë Li");
+    let (_, document): (Id, Id) = vault.owner(tag::PUT_TURN, &"Legacy", home());
+
+    // Deliberate prefix collision: only the entity key may resolve to "Legacy".
+    let conversation = ConversationId(document);
+    let turn = TurnId(id("turn"));
+    let message = message_key(conversation, turn, MessageId(id("message")));
+    let bad = message_key(conversation, turn, MessageId(id("bad")));
+    let text = "  Café: Zoë Li!\n";
+    let body = MessageBody {
+        conversation,
+        turn,
+        order: 0,
+        text: text.into(),
+        level: level::PRIVATE,
+        kept: vec![],
+    };
+    let mut rows = Rows(vault.rows_and_reopen().into_iter().collect());
+    let draft = Draft::in_form(message.clone(), TABLE_MESSAGE, home(), &body).unwrap();
+    rows.0.extend([
+        Draft::new(bad.clone(), TABLE_MESSAGE, home(), vec![]).stamped(&stamp("bad")),
+        draft.stamped(&stamp("good")),
+    ]);
+    let start = text.find("Zoë Li").unwrap() as u32;
+    let mut tags = observation(
+        &[(0, 6), (start, start + "Zoë Li".len() as u32), (0, 6)],
+        Moment(0),
+    );
+    tags.messages = vec![bad, message.clone(), RowKey::by_id(TABLE_ENTITY, document)];
+    for (i, m) in tags.mentions.iter_mut().enumerate() {
+        m.message = i as u32;
+    }
+    let mut turn_body = said(old, "");
+    turn_body.conversation = conversation;
+    for visible in [true, false] {
+        if !visible {
+            rows.0.remove(&message);
+            // A shorter, valid span in the entity text must still find nothing.
+            tags.mentions[1].start = 0;
+            tags.mentions[1].end = 6;
+        }
+        let found = keeper_read(
+            &mut vault,
+            &steps,
+            turn_body.clone(),
+            tags.clone(),
+            rows.clone(),
+        );
+        let got: Vec<_> = found
+            .into_iter()
+            .map(|l| (l.mention.message, l.binding, l.rung))
+            .collect();
+        let mut expected = vec![(2, Binding::Known(old), Rung::ExactKey)];
+        if visible {
+            expected.insert(0, (1, Binding::Known(zoe), Rung::ExactKey));
+        }
+        assert_eq!(got, expected);
+    }
 }
 
 #[test]
@@ -197,7 +251,7 @@ fn resolve_turn_ranks_multi_candidate_matches_via_rank_by_vector() {
     let mut vault = steered(&steps);
     let mut put = |v| {
         with_vector(&steps, tag::PUT_PERSON, v);
-        person(&mut vault, "Sam", home())
+        person(&mut vault, "Sam")
     };
     let a = put([1.0, 0.0, 0.0]);
     let b = put([0.0, 1.0, 0.0]);
@@ -228,31 +282,6 @@ fn resolve_turn_ranks_multi_candidate_matches_via_rank_by_vector() {
     }
 }
 
-#[test]
-fn a_saved_confirmation_breaks_a_name_tie_until_taken_back() {
-    let mut vault = vault();
-    let samuel = person(&mut vault, "Samuel", home());
-    let first = turn(&mut vault, "Sam");
-    let mention = observe(&mut vault, &first, &[(0, 3)]).remove(0);
-    vault.tick_after(1_000);
-    let confirm = SettleArgs {
-        mention: mention.clone(),
-        choice: Choice::Entity(samuel),
-    };
-    let _: SettleOutput = vault.owner(verbs::SETTLE, &confirm, home());
-    person(&mut vault, "Sam", home());
-    let second = turn(&mut vault, "Sam called");
-    let later = observe(&mut vault, &second, &[(0, 3)]).remove(0);
-    vault.tick_after(1_000);
-    let link = links(&mut vault, &second).remove(0);
-    assert_eq!(
-        (link.binding, link.rung),
-        (Binding::Known(samuel), Rung::Hint)
-    );
-    let _: UnsettleOutput = vault.owner(verbs::UNSETTLE, &UnsettleArgs { mention }, home());
-    assert_ne!(need_of(&mut vault, &later), Need::Settled(samuel));
-}
-
 fn named(vault: &mut Vault, name: &str) -> MentionAt {
     let said = turn(vault, name);
     let mention = observe(vault, &said, &[(0, name.len() as u32)]).remove(0);
@@ -273,35 +302,9 @@ fn in_context(vault: &mut Vault, word: &str, label: &str, back: &MentionAt) -> M
         end: back.end,
         confidence: 0.9,
     });
-    let said = Observe {
-        turn: turn.clone(),
-        observation,
-    };
-    let _: Id = vault.owner(tag::OBSERVE, &said, home());
+    let at = publish(vault, &turn, observation).remove(0);
     vault.tick_after(1_000);
-    MentionAt {
-        turn,
-        message: 0,
-        start: 0,
-        end,
-    }
-}
-
-fn confirm(vault: &mut Vault, mention: &MentionAt, who: EntityId) {
-    let args = SettleArgs {
-        mention: mention.clone(),
-        choice: Choice::Entity(who),
-    };
-    let settled: SettleOutput = vault.owner(verbs::SETTLE, &args, home());
-    assert_eq!(settled.binding, Binding::Known(who));
-}
-
-fn take_back(vault: &mut Vault, mention: &MentionAt) {
-    let args = UnsettleArgs {
-        mention: mention.clone(),
-    };
-    let undone: UnsettleOutput = vault.owner(verbs::UNSETTLE, &args, home());
-    assert!(undone.restored);
+    at
 }
 
 fn stored<'a>(links: &'a [Link], mention: &MentionAt) -> &'a Link {
@@ -314,8 +317,8 @@ fn stored<'a>(links: &'a [Link], mention: &MentionAt) -> &'a Link {
 #[test]
 fn antecedent_hint_tie_break_is_taken_back_across_different_names() {
     let mut vault = vault();
-    let sam = person(&mut vault, "Sam", home());
-    person(&mut vault, "Sam", home());
+    let sam = person(&mut vault, "Sam");
+    person(&mut vault, "Sam");
     let sammy = named(&mut vault, "Sammy");
     confirm(&mut vault, &sammy, sam);
     let tied = in_context(&mut vault, "Sam", "person", &sammy);
@@ -323,8 +326,10 @@ fn antecedent_hint_tie_break_is_taken_back_across_different_names() {
     // A different provisional row also names Sam, but this tie has no antecedent.
     let first = named(&mut vault, "Samantha");
     confirm(&mut vault, &first, sam);
-    let samantha = person(&mut vault, "Samantha", home());
+    let samantha = person(&mut vault, "Samantha");
     let independent = named(&mut vault, "Samantha");
+    let live = links(&mut vault, &independent.turn).remove(0);
+    assert_eq!((live.binding, live.rung), (Binding::Known(sam), Rung::Hint));
     let before = stored_links(&mut vault);
     for mention in [&tied, &independent] {
         let link = stored(&before, mention);
@@ -342,13 +347,16 @@ fn antecedent_hint_tie_break_is_taken_back_across_different_names() {
     let again = stored_links(&mut vault);
     assert_eq!(stored(&again, &tied).binding, Binding::Candidates(vec![]));
     assert!(matches!(need_of(&mut vault, &tied), Need::Asked { .. }));
+
+    take_back(&mut vault, &first);
+    assert_ne!(need_of(&mut vault, &independent), Need::Settled(sam));
 }
 
 #[test]
 fn transitive_context_to_hint_tie_break_is_taken_back_on_unsettle() {
     let mut vault = vault();
-    let sam = person(&mut vault, "Sam", home());
-    person(&mut vault, "Sam", home());
+    let sam = person(&mut vault, "Sam");
+    person(&mut vault, "Sam");
     let sammy = named(&mut vault, "Sammy");
     confirm(&mut vault, &sammy, sam);
     let he = in_context(&mut vault, "he", "pronoun", &sammy);

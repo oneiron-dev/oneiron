@@ -14,6 +14,22 @@ impl<'a> Reader<'a> {
         Self { bytes, pos: 0 }
     }
 
+    pub(crate) fn expect_format(
+        &mut self,
+        magic: &[u8; 4],
+        version: u16,
+        expected: &'static str,
+    ) -> Result<()> {
+        if self.take(magic.len(), "magic")? != magic {
+            return Err(Error::BadMagic { expected });
+        }
+        let found = self.u16("version")?;
+        if found != version {
+            return Err(Error::UnsupportedVersion(found));
+        }
+        Ok(())
+    }
+
     pub(crate) fn position(&self) -> usize {
         self.pos
     }
@@ -62,9 +78,7 @@ impl<'a> Reader<'a> {
         self.take(len, field)
     }
 
-    /// Refuses unless exactly `len` bytes are left, reading none of them: fewer is
-    /// [`Error::Truncated`] and more is [`Error::TrailingBytes`], the words that
-    /// [`Self::take`] and then [`Self::finish`] give.
+    /// Check the exact payload size before copying any part of the header.
     pub(crate) fn require_rest(&self, len: usize, field: &'static str) -> Result<()> {
         match (self.bytes.len() - self.pos).checked_sub(len) {
             None => Err(Error::Truncated { field }),

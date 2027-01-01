@@ -311,9 +311,7 @@ pub(crate) fn narrowings_for(part: &GrantPart, grant: &GrantId, at: &ActAt<'_>) 
         if !removes.is_empty() {
             out.push(Narrowing { at: *reach, removes: removes.clone() });
         }
-        for (line, most) in lower_maxima {
-            lower.entry(*line).and_modify(|m: &mut u64| *m = (*m).min(*most)).or_insert(*most);
-        }
+        fold::merge_min(&mut lower, lower_maxima);
     }
     Some((out, lower))
 }

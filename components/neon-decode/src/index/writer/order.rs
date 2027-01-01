@@ -201,16 +201,10 @@ mod tests {
 
     #[test]
     fn radix_order_equals_the_definition() {
-        let mut state = 0x9E37_79B9_7F4A_7C15u64;
-        let mut next = move |n: u64| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state % n
-        };
+        let mut rng = crate::xorshift::Rng(0x9E37_79B9_7F4A_7C15);
         // Few distinct bytes, 0x00 included, and many repeats, so equal keys, prefixes and every depth occur.
-        for (len, alphabet, depth) in [(300usize, 3u64, 12u32), (5000, 2, 32), (20000, 4, 32), (3000, 2, 255)] {
-            let mut text: Vec<u8> = (0..len).map(|_| [0x00u8, b'a', b'b', 0xFF][next(alphabet) as usize]).collect();
+        for (len, alphabet, depth) in [(300usize, 3, 12u32), (5000, 2, 32), (20000, 4, 32), (3000, 2, 255)] {
+            let mut text: Vec<u8> = (0..len).map(|_| [0x00u8, b'a', b'b', 0xFF][rng.below(alphabet)]).collect();
             for i in (0..len).step_by(700) {
                 text[i..(i + 64).min(len)].fill(b'a');
             }

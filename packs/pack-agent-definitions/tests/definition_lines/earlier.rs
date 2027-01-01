@@ -2,19 +2,19 @@
 //! holds its words, a row of its references beside it, and one state.
 
 use crate::calls;
+use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{NewEntity, Source, WriteContext};
 use core_pack_api::rows::scope::{Moment, level};
 use core_pack_api::rows::store::Draft;
-use core_pack_api::{Answer, Declaration};
 use pack_agent_definitions::forms::{
     Bound, DefinitionWithEntries, DialValue, Saved, SkillRef, VersionRef, version_origin,
 };
 use pack_agent_definitions::{
-    body, declaration, form_key, kinds, purposes, state_key, verbs, version_key,
+    declaration, form_key, kinds, purposes, state_key, verbs, version_key,
 };
-use proofs_host::{Build, Steered, SteeredCall, Steps, Vault};
+use proofs_host::{SteeredCall, Steps, Vault};
 use serde::{Deserialize, Serialize};
 
 #[derive(Serialize, Deserialize)]
@@ -49,10 +49,8 @@ pub struct Earlier(Steps);
 
 impl Earlier {
     pub fn vault() -> (Earlier, Vault) {
-        let steps = Steps::default();
-        let steered = Steered::new(body(), steps.clone());
-        let build = Build::default().with_pack(declaration(), steered);
-        (Earlier(steps), calls::installed(build, &[declaration()]))
+        let (steps, v) = calls::steered();
+        (Earlier(steps), v)
     }
 
     /// The Owner's save of the version after `before`, as the earlier build made it.
@@ -86,7 +84,7 @@ fn saved(
         writer: memory.writer().expect("the Owner's own call"),
         at: call.cx.at,
     };
-    let pack: Declaration = declaration();
+    let pack = declaration();
     let kind = |name: Name| {
         let kind = pack.kinds.iter().find(|kind| kind.name == name);
         kind.expect("a kind of the pack")

@@ -1,14 +1,9 @@
-//! The compiled body of storage tiers. A body does not write: a write answers a batch the Gate applies.
-//!
-//! Each pin row is keyed by its keeping place and subject, and reaches only things inside its keeping place (the
-//! vault's place contains every place). The shipped pins ([`crate::pins::shipped`]) stand at the vault's place: a row
-//! at the vault's place replaces or takes out (`rule: None`) a shipped pin, and a drop at a narrower place never takes
-//! out a wider place's pin. `storage.pins` and `storage.preview` (with `pins: None`) read the pins that really hold at
-//! the call's place, the vault place's among them: the same set `storage.tier_for_the_core` uses for things there.
+//! Pin rows override shipped rules only at their own place. A missing rule masks
+//! a shipped pin until another put. Narrower drops leave enclosing pins intact.
 
 use crate::declaration::declaration;
 use crate::forms::{
-    Pin, PinDropped, PinOn, PinPut, PinShown, Pins, PinsAsked, Preview, PreviewAsked, Rule,
+    Move, Pin, PinDropped, PinOn, PinPut, PinShown, Pins, PinsAsked, Preview, PreviewAsked, Rule,
 };
 use crate::pins::{self, PlacedPin};
 use crate::policy::{self, Failed, Knobs, PolicyProgram};
@@ -30,21 +25,17 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The row of one pin: its subject, and its rule. `None`: the shipped pin on that subject is taken out (at the vault's
-/// place only).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct PinRow {
     on: PinOn,
     rule: Option<Rule>,
 }
 
-/// One standing pin in force: its keeping place, its pin, and whether the pack shipped it.
 struct Standing {
     placed: PlacedPin,
     shipped: bool,
 }
 
-/// The compiled body; it holds its own declaration.
 #[derive(Clone, Debug)]
 pub struct TiersBody {
     declaration: Declaration,
@@ -83,199 +74,169 @@ impl TiersBody {
             ))
         })
     }
+}
 
-    /// `storage.pin.put`: one pin on its subject at the call's place, in place of the one kept there.
-    fn put(&self, cx: &ActContext, view: &dyn View, pin: Pin) -> Result<Answer, Refusal> {
-        let tiers = tiers_of(cx);
-        let tier = match &pin.rule {
-            Rule::At(tier) | Rule::AtLeast(tier) | Rule::Never(tier) => tier,
-        };
-        if tiers.get(tier).is_none() {
-            return Err(Refusal::new(
-                words::NO_SUCH_TIER,
-                format!(
-                    "the tier {tier:?} is not one of storage.tiers ({})",
-                    tiers.names().join(", ")
-                ),
-            ));
+fn put(cx: &ActContext, view: &dyn View, pin: Pin) -> Result<Answer, Refusal> {
+    let tiers = tiers_of(cx);
+    let tier = match &pin.rule {
+        Rule::At(tier) | Rule::AtLeast(tier) | Rule::Never(tier) => tier,
+    };
+    if tiers.get(tier).is_none() {
+        return Err(Refusal::new(
+            words::NO_SUCH_TIER,
+            format!(
+                "the tier {tier:?} is not one of storage.tiers ({})",
+                tiers.names().join(", ")
+            ),
+        ));
+    }
+    let (key, prior) = current_pin(view, &cx.place, &pin.on);
+    let replaced = prior.map(|pin| pin.was);
+    let row = PinRow {
+        on: pin.on,
+        rule: Some(pin.rule),
+    };
+    let batch = Batch::new().put(draft(key, cx, &row)?);
+    Ok(Answer {
+        output: encoded(&PinPut { replaced }),
+        batch,
+        ..Answer::default()
+    })
+}
+
+fn take_out(cx: &ActContext, view: &dyn View, on: PinOn) -> Result<Answer, Refusal> {
+    let (key, prior) = current_pin(view, &cx.place, &on);
+    let dropped =
+        prior.ok_or_else(|| Refusal::new(words::NO_PIN, "no pin stands on that subject"))?;
+    let batch = if cx.place == pins::vault_place() && pins::is_shipped(&on) {
+        Batch::new().put(draft(key, cx, &PinRow { on, rule: None })?)
+    } else {
+        Batch::new().delete(key)
+    };
+    Ok(Answer {
+        output: encoded(&dropped),
+        batch,
+        ..Answer::default()
+    })
+}
+
+fn current_pin(view: &dyn View, place: &Place, on: &PinOn) -> (RowKey, Option<PinDropped>) {
+    let key = row_key(place, on);
+    let prior = match view
+        .get(&key)
+        .and_then(|row| row.read_in_form::<PinRow>().ok())
+    {
+        Some(row) => row.rule.map(|was| PinDropped {
+            was,
+            shipped: false,
+        }),
+        None if *place == pins::vault_place() => {
+            pins::shipped_rule(on).map(|was| PinDropped { was, shipped: true })
         }
-        let key = row_key(&cx.place, &pin.on);
-        let replaced = match view
-            .get(&key)
-            .and_then(|row| row.read_in_form::<PinRow>().ok())
-        {
-            Some(row) => row.rule,
-            None if cx.place == pins::vault_place() => pins::shipped()
-                .into_iter()
-                .find(|shipped| shipped.on == pin.on)
-                .map(|shipped| shipped.rule),
-            None => None,
-        };
-        let row = PinRow {
-            on: pin.on,
-            rule: Some(pin.rule),
-        };
-        let batch = Batch::new().put(draft(key, cx, &row)?);
-        Ok(Answer {
-            output: encoded(&PinPut { replaced }),
-            batch,
-            ..Answer::default()
-        })
-    }
+        None => None,
+    };
+    (key, prior)
+}
 
-    /// `storage.pin.drop`: the pin on a subject kept at the call's place taken out (a shipped one at the vault's
-    /// place only). A drop at a narrower place never takes out a wider place's pin.
-    fn take_out(&self, cx: &ActContext, view: &dyn View, on: PinOn) -> Result<Answer, Refusal> {
-        let at_vault = cx.place == pins::vault_place();
-        let key = row_key(&cx.place, &on);
-        let row = view
-            .get(&key)
-            .and_then(|row| row.read_in_form::<PinRow>().ok());
-        let shipped = at_vault
-            .then(|| pins::shipped().into_iter().find(|shipped| shipped.on == on))
-            .flatten();
-        let (was, from_the_pack) = match (row.map(|row| row.rule), shipped) {
-            (Some(Some(rule)), _) => (rule, false),
-            (None, Some(shipped)) => (shipped.rule, true),
-            (Some(None), _) | (None, None) => {
-                return Err(Refusal::new(words::NO_PIN, "no pin stands on that subject"));
-            }
-        };
-        let batch = if at_vault && pins::is_shipped(&on) {
-            Batch::new().put(draft(key, cx, &PinRow { on, rule: None })?)
-        } else {
-            Batch::new().delete(key)
-        };
-        Ok(Answer {
-            output: encoded(&PinDropped {
-                was,
-                shipped: from_the_pack,
-            }),
-            batch,
-            ..Answer::default()
+fn show_pins(cx: &ActContext, view: &dyn View) -> Answer {
+    let pins = standing_at(view, &cx.place)
+        .into_iter()
+        .map(|s| PinShown {
+            pin: s.placed.pin,
+            shipped: s.shipped,
         })
+        .collect();
+    Answer {
+        output: encoded(&Pins { pins }),
+        ..Answer::default()
     }
+}
 
-    /// `storage.pins`: the pins that hold at the call's place, the vault place's and the shipped ones among them.
-    fn pins(&self, cx: &ActContext, view: &dyn View) -> Answer {
-        let mut standing = standing_at(&all_rows(view), &cx.place);
-        standing.sort_by(|a, b| {
-            a.placed
-                .pin
-                .on
-                .cmp(&b.placed.pin.on)
-                .then(a.placed.place.cmp(&b.placed.place))
-        });
-        let shown: Vec<PinShown> = standing
+// Preview reports a policy failure in its output; the mover must instead be refused.
+fn plan(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    page: &Asked,
+    policy: Option<String>,
+    pins: &[PlacedPin],
+) -> Result<Vec<Move>, Failed> {
+    let tiers = tiers_of(cx);
+    let knobs = knobs_of(cx);
+    let program = match policy {
+        Some(text) => PolicyProgram::Inline(text),
+        None => policy_of(cx, view, core)?,
+    };
+    let input = policy::input(page, &tiers, knobs);
+    let named = policy::run(core, &program, &input, page.things.len())?;
+    let smallest = u64::try_from(knobs.smallest_bytes).unwrap_or(0);
+    Ok(naming::moves(page, &tiers, pins, &named, smallest))
+}
+
+fn named_for(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    page: Asked,
+) -> Result<Answer, Refusal> {
+    fits(&page)?;
+    let pins: Vec<_> = standing_all(view).map(|s| s.placed).collect();
+    let moves = plan(cx, view, core, &page, None, &pins).map_err(|failed| failed.refusal())?;
+    Ok(Answer {
+        output: encoded(&naming::told(&moves)),
+        ..Answer::default()
+    })
+}
+
+fn preview(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    asked: PreviewAsked,
+) -> Result<Answer, Refusal> {
+    let PreviewAsked {
+        page,
+        policy: asked_policy,
+        pins: asked_pins,
+    } = asked;
+    fits(&page)?;
+    let standing: Vec<PlacedPin> = match asked_pins {
+        Some(pins) => pins
             .into_iter()
-            .map(|s| PinShown {
-                pin: s.placed.pin,
-                shipped: s.shipped,
+            .map(|pin| PlacedPin {
+                place: cx.place,
+                pin,
             })
-            .collect();
-        Answer {
-            output: encoded(&Pins { pins: shown }),
-            ..Answer::default()
-        }
-    }
-
-    /// `storage.tier_for_the_core`: the entry of the core's port. The policy in force names a tier for the things it
-    /// wants moved, the pins stand over it, and the core is told the pairs of each thing that is to be kept at others.
-    /// A policy that fails or never ends names nothing, and the core is refused: nothing moves.
-    fn named_for(
-        &self,
-        cx: &ActContext,
-        view: &dyn View,
-        core: &dyn CoreCalls,
-        page: Asked,
-    ) -> Result<Answer, Refusal> {
-        fits(&page)?;
-        let tiers = tiers_of(cx);
-        let standing: Vec<PlacedPin> = standing_all(&all_rows(view))
+            .collect(),
+        None => standing_at(view, &cx.place)
             .into_iter()
             .map(|s| s.placed)
-            .collect();
-        let program = policy_of(cx, view, core).map_err(|failed| failed.refusal())?;
-        let named = policy::run(
-            core,
-            &program,
-            &policy::input(&page, &tiers, knobs_of(cx)),
-            page.things.len(),
-        )
-        .map_err(|failed| failed.refusal())?;
-        let moves = naming::moves(&page, &tiers, &standing, &named, smallest_of(cx));
-        Ok(Answer {
-            output: encoded(&naming::told(&moves)),
-            ..Answer::default()
-        })
-    }
-
-    /// `storage.preview`: a page run dry, with the policy and the pins asked or those in force at the call's place.
-    /// Nothing moves.
-    fn preview(
-        &self,
-        cx: &ActContext,
-        view: &dyn View,
-        core: &dyn CoreCalls,
-        asked: PreviewAsked,
-    ) -> Result<Answer, Refusal> {
-        let PreviewAsked {
-            page,
-            policy: asked_policy,
-            pins: asked_pins,
-        } = asked;
-        fits(&page)?;
-        let tiers = tiers_of(cx);
-        let standing: Vec<PlacedPin> = match asked_pins {
-            Some(pins) => pins
-                .into_iter()
-                .map(|pin| PlacedPin {
-                    place: cx.place,
-                    pin,
-                })
-                .collect(),
-            None => standing_at(&all_rows(view), &cx.place)
-                .into_iter()
-                .map(|s| s.placed)
-                .collect(),
-        };
-        let program = match asked_policy {
-            Some(code) => Ok(PolicyProgram::Inline(code)),
-            None => policy_of(cx, view, core),
-        };
-        let preview = match program.and_then(|program| {
-            policy::run(
-                core,
-                &program,
-                &policy::input(&page, &tiers, knobs_of(cx)),
-                page.things.len(),
-            )
-        }) {
-            Ok(named) => {
-                let moves = naming::moves(&page, &tiers, &standing, &named, smallest_of(cx));
-                let frees = naming::frees(&page, &moves).map_err(|spot| {
-                    unreadable(&format!(
-                        "departing bytes at {} exceed the preview's u64 limit",
-                        spot_word(spot)
-                    ))
-                })?;
-                Preview {
-                    moves,
-                    frees,
-                    failed: None,
-                }
+            .collect(),
+    };
+    let preview = match plan(cx, view, core, &page, asked_policy, &standing) {
+        Ok(moves) => {
+            let frees = naming::frees(&page, &moves).map_err(|spot| {
+                unreadable(&format!(
+                    "departing bytes at {} exceed the preview's u64 limit",
+                    spot_word(spot)
+                ))
+            })?;
+            Preview {
+                moves,
+                frees,
+                failed: None,
             }
-            Err(failed) => Preview {
-                moves: Vec::new(),
-                frees: Vec::new(),
-                failed: Some(failed.0),
-            },
-        };
-        Ok(Answer {
-            output: encoded(&preview),
-            ..Answer::default()
-        })
-    }
+        }
+        Err(failed) => Preview {
+            moves: Vec::new(),
+            frees: Vec::new(),
+            failed: Some(failed.0),
+        },
+    };
+    Ok(Answer {
+        output: encoded(&preview),
+        ..Answer::default()
+    })
 }
 
 impl CompiledBody for TiersBody {
@@ -292,22 +253,21 @@ impl CompiledBody for TiersBody {
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
         if name == &verbs::PIN_PUT {
-            self.put(cx, view, self.args_of(name, cx, input)?)
+            put(cx, view, self.args_of(name, cx, input)?)
         } else if name == &verbs::PIN_DROP {
-            self.take_out(cx, view, self.args_of(name, cx, input)?)
+            take_out(cx, view, self.args_of(name, cx, input)?)
         } else if name == &verbs::PINS {
             let PinsAsked {} = self.args_of(name, cx, input)?;
-            Ok(self.pins(cx, view))
+            Ok(show_pins(cx, view))
         } else if name == &verbs::TIER_FOR_THE_CORE {
-            self.named_for(cx, view, core, self.args_of(name, cx, input)?)
+            named_for(cx, view, core, self.args_of(name, cx, input)?)
         } else if name == &verbs::PREVIEW {
-            self.preview(cx, view, core, self.args_of(name, cx, input)?)
+            preview(cx, view, core, self.args_of(name, cx, input)?)
         } else {
             Err(no_such_entry(name))
         }
     }
 
-    /// The pack declares no hook.
     fn hook(
         &self,
         hook: &Name,
@@ -319,85 +279,60 @@ impl CompiledBody for TiersBody {
     }
 }
 
-/// Every pin row in the pack's table, keyed by its keeping place and subject.
-fn all_rows(view: &dyn View) -> BTreeMap<(Place, PinOn), Option<Rule>> {
-    view.scan(&kinds::TABLE_PIN, &[])
-        .into_iter()
-        .map(|(_, row)| row)
-        .filter(|row| row.kind == kinds::PIN)
-        .filter_map(|row| {
-            let place = row.place;
-            let pin = row.read_in_form::<PinRow>().ok()?;
-            Some(((place, pin.on), pin.rule))
-        })
-        .collect()
-}
-
-/// Every pin in force across the whole vault: shipped pins (at the vault's place) unless replaced or dropped at the
-/// vault's place, plus every active pin row with its keeping place.
-fn standing_all(rows: &BTreeMap<(Place, PinOn), Option<Rule>>) -> Vec<Standing> {
+// Public listing order is subject, then keeping place. Only a row at the
+// vault place can replace a shipped pin.
+fn standing_all(view: &dyn View) -> impl Iterator<Item = Standing> {
     let vault = pins::vault_place();
-    let mut out: Vec<Standing> = pins::shipped()
+    let mut rules: BTreeMap<_, _> = pins::shipped()
         .into_iter()
-        .filter(|pin| !rows.contains_key(&(vault, pin.on.clone())))
-        .map(|pin| Standing {
-            placed: PlacedPin { place: vault, pin },
-            shipped: true,
-        })
+        .map(|pin| ((pin.on, vault), (pin.rule, true)))
         .collect();
-    for ((place, on), rule) in rows {
-        if let Some(rule) = rule {
-            out.push(Standing {
-                placed: PlacedPin {
-                    place: *place,
-                    pin: Pin {
-                        on: on.clone(),
-                        rule: rule.clone(),
-                    },
-                },
-                shipped: false,
-            });
+    for (_, row) in view.scan(&kinds::TABLE_PIN, &[]) {
+        if row.kind != kinds::PIN {
+            continue;
+        }
+        let Ok(pin) = row.read_in_form::<PinRow>() else {
+            continue;
+        };
+        let key = (pin.on, row.place);
+        if let Some(rule) = pin.rule {
+            rules.insert(key, (rule, false));
+        } else {
+            rules.remove(&key);
         }
     }
-    out
+    rules
+        .into_iter()
+        .map(|((on, place), (rule, shipped))| Standing {
+            placed: PlacedPin {
+                place,
+                pin: Pin { on, rule },
+            },
+            shipped,
+        })
 }
 
-/// The pins in force that reach `at` (those enclosing `at` — vault and shipped included — plus any kept inside `at`),
-/// omitting pins that can match nothing inside `at` and wider enclosing pins shadowed on the same subject by a
-/// narrower enclosing pin.
-fn standing_at(rows: &BTreeMap<(Place, PinOn), Option<Rule>>, at: &Place) -> Vec<Standing> {
-    let reaching: Vec<Standing> = standing_all(rows)
-        .into_iter()
+// Of enclosing pins on the same subject only the narrowest can win. A pin
+// covering just part of the requested place must stay visible alongside it.
+fn standing_at(view: &dyn View, at: &Place) -> Vec<Standing> {
+    let mut reaching: Vec<_> = standing_all(view)
         .filter(|s| pins::reaches(&s.placed, at))
         .collect();
-    let mut narrowest_enclosing: BTreeMap<PinOn, (u8, Place)> = BTreeMap::new();
+    let mut enclosing = BTreeMap::new();
     for s in &reaching {
         if pins::within(at, &s.placed.place) {
-            let rank = (pins::place_narrowness(&s.placed.place), s.placed.place);
-            narrowest_enclosing
-                .entry(s.placed.pin.on.clone())
-                .and_modify(|best| {
-                    if rank > *best {
-                        *best = rank;
-                    }
-                })
-                .or_insert(rank);
+            let rank = s.placed.place_rank();
+            let best = enclosing.entry(s.placed.pin.on.clone()).or_insert(rank);
+            *best = rank.max(*best);
         }
     }
+    reaching.retain(|s| {
+        !pins::within(at, &s.placed.place)
+            || enclosing.get(&s.placed.pin.on) == Some(&s.placed.place_rank())
+    });
     reaching
-        .into_iter()
-        .filter(|s| {
-            if pins::within(at, &s.placed.place) {
-                let rank = (pins::place_narrowness(&s.placed.place), s.placed.place);
-                narrowest_enclosing.get(&s.placed.pin.on) == Some(&rank)
-            } else {
-                true
-            }
-        })
-        .collect()
 }
 
-/// The key of the pin on `on` at `place`: one pin a subject at a place.
 fn row_key(place: &Place, on: &PinOn) -> RowKey {
     let place = encoded(place);
     let subject = encoded(on);
@@ -443,26 +378,19 @@ fn knobs_of(cx: &ActContext) -> Knobs {
     }
 }
 
-fn smallest_of(cx: &ActContext) -> u64 {
-    u64::try_from(knobs_of(cx).smallest_bytes).unwrap_or(0)
-}
-
-/// The policy in force: the shipped one where `storage.policy` is empty, otherwise the kept `memory.record` whose hex
-/// id `storage.policy` names. A name that is no id, reads no record, sits outside the call's place (other than at the
-/// vault's place), does not read as a record, or holds empty text gives [`Failed`] (`storage.policy_failed`).
 fn policy_of(
     cx: &ActContext,
     view: &dyn View,
     core: &dyn CoreCalls,
 ) -> Result<PolicyProgram, Failed> {
     let raw = match cx.settings.get(&keys::POLICY) {
-        None => return Ok(PolicyProgram::Inline(SHIPPED_POLICY.to_owned())),
-        Some(Value::Text(text)) if text.trim().is_empty() => {
-            return Ok(PolicyProgram::Inline(SHIPPED_POLICY.to_owned()));
-        }
+        None => "",
         Some(Value::Text(text)) => text.trim(),
         Some(_) => return Err(Failed(words::POLICY_FAILED)),
     };
+    if raw.is_empty() {
+        return Ok(PolicyProgram::Inline(SHIPPED_POLICY.to_owned()));
+    }
     let id = hex::decode::<33>(raw)
         .and_then(|bytes| Id::from_stored(&bytes))
         .ok_or(Failed(words::POLICY_FAILED))?;
@@ -477,9 +405,8 @@ fn policy_of(
     if body.text.trim().is_empty() {
         return Err(Failed(words::POLICY_FAILED));
     }
-    // Hand Code Mode the record id directly whenever its place sits inside `cx.place` (as the board does); when a
-    // vault-place record is previewed from a narrower World, or a World's record is read by the core's vault-place
-    // ask, this body has already read the record through `view` and hands its text on.
+    // Code Mode can resolve ids only inside the call's place. For an enclosing
+    // record, pass the text that was already authorized by the view.
     if row.place.is_inside(&cx.place) {
         Ok(PolicyProgram::Record(id))
     } else {

@@ -240,43 +240,6 @@ mod tests {
         JournalEntry::record(number, verb, 10, 20, answer).unwrap()
     }
 
-    fn journal() -> Vec<JournalEntry> {
-        vec![
-            entry(0, "notes.read", CallAnswer::Inline(b"first".to_vec())),
-            entry(1, "notes.write", CallAnswer::Kept { handle: "r0".into(), len: 900_000 }),
-            entry(2, "notes.read", CallAnswer::VerbRefused { word: "notes.not_found".into() }),
-        ]
-    }
-
-    #[test]
-    fn a_journal_is_numbered_from_zero_with_no_gap() {
-        let mut entries = journal();
-        assert_eq!(check_journal(&entries), Ok(()));
-        entries.remove(1);
-        assert_eq!(check_journal(&entries), Err(JournalFault::NumbersNotContiguous));
-    }
-
-    #[test]
-    fn a_replay_answers_each_call_from_its_entry_and_hands_back_a_verbs_refusal() {
-        let entries = journal();
-        let mut cursor = JournalCursor::new(&entries);
-        assert_eq!(cursor.replay_next("notes.read"), Ok(&CallAnswer::Inline(b"first".to_vec())));
-        assert!(matches!(cursor.replay_next("notes.write"), Ok(CallAnswer::Kept { .. })));
-        assert!(matches!(cursor.replay_next("notes.read"), Ok(CallAnswer::VerbRefused { .. })));
-        assert!(cursor.is_complete());
-        assert_eq!(cursor.replay_next("notes.read"), Err(ReplayStop::JournalEnded { number: 3 }));
-    }
-
-    #[test]
-    fn a_changed_second_call_stops_with_diverged_and_does_not_move_the_cursor() {
-        let entries = journal();
-        let mut cursor = JournalCursor::new(&entries);
-        cursor.replay_next("notes.read").unwrap();
-        let verb = cursor.replay_next("notes.read");
-        assert_eq!(verb, Err(ReplayStop::Diverged { number: 1, why: Divergence::OtherVerb }));
-        assert_eq!(cursor.consumed(), 1);
-    }
-
     #[test]
     fn a_gate_refusal_replays_as_a_stop_and_a_failure_only_where_failures_are_answered() {
         let entries = vec![
@@ -287,38 +250,50 @@ mod tests {
         let mut plain = JournalCursor::new(&entries);
         assert!(matches!(plain.replay_next("mail.send"), Err(ReplayStop::GateRefused { number: 0, .. })));
         assert!(matches!(plain.replay_next("notes.read"), Err(ReplayStop::Failed { number: 1, .. })));
-        // FIX ACTION-REPLAY-FAILED-ANSWERS-TRAP: answered as the failure; an erased answer still stops.
         let mut again = JournalCursor::from_position(&entries, 1).unwrap().answering_failed_calls();
         assert!(matches!(again.replay_next("notes.read"), Ok(CallAnswer::Failed { .. })));
         assert_eq!(again.replay_next("notes.read"), Err(ReplayStop::Erased { number: 2 }));
     }
 
-    #[test]
-    fn positions_are_absolute_and_a_skip_never_goes_back_fix_3608() {
-        let entries = journal();
-        assert_eq!(JournalCursor::from_position(&entries, 4).err(), Some(JournalFault::PositionPastTheJournal));
-        let mut cursor = JournalCursor::from_position(&entries, 3).unwrap();
-        assert!(cursor.is_complete());
-        let mut cursor2 = JournalCursor::from_position(&entries, 1).unwrap();
-        assert_eq!(cursor2.skip_to(0), Err(JournalFault::SkipOutsideTheJournal));
-        assert_eq!(cursor2.skip_to(4), Err(JournalFault::SkipOutsideTheJournal));
-        cursor2.skip_to(2).unwrap();
-        assert!(matches!(cursor2.replay_next("notes.read"), Ok(CallAnswer::VerbRefused { .. })));
-        assert_eq!(cursor.skip_to(3), Ok(()));
-    }
-
     proptest! {
-        // CMODE-I3: a replay of the same calls answers every call from the journal, in order, and completes.
         #[test]
-        fn the_same_calls_replay_whole(args in proptest::collection::vec(proptest::collection::vec(any::<u8>(), 0..6), 0..12)) {
-            let entries: Vec<_> = args.iter().enumerate()
-                .map(|(n, a)| entry(n as u64, "v.read", CallAnswer::Inline(a.clone()))).collect();
-            prop_assert_eq!(check_journal(&entries), Ok(()));
-            let mut cursor = JournalCursor::new(&entries);
-            for a in &args {
-                prop_assert_eq!(cursor.replay_next("v.read"), Ok(&CallAnswer::Inline(a.clone())));
+        fn replay_and_forward_seek_agree_at_every_position(
+            bytes in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..6), 0..12),
+        ) {
+            let mut calls = vec![
+                ("notes.read", CallAnswer::Inline(b"first".to_vec())),
+                ("notes.write", CallAnswer::Kept { handle: "r0".into(), len: 900_000 }),
+                ("notes.read", CallAnswer::VerbRefused { word: "notes.not_found".into() }),
+            ];
+            calls.extend(bytes.into_iter().map(|b| ("v.read", CallAnswer::Inline(b))));
+            let mut entries: Vec<_> = calls.iter().enumerate()
+                .map(|(n, (verb, answer))| entry(n as u64, verb, answer.clone())).collect();
+            for n in 0..=entries.len() {
+                let journal = &entries[..n];
+                prop_assert_eq!(check_journal(journal), Ok(()));
+                let end = n as u64;
+                let past = JournalCursor::from_position(journal, end + 1);
+                prop_assert_eq!(past.err(), Some(JournalFault::PositionPastTheJournal));
+                let mut cursor = JournalCursor::new(journal);
+                for (i, (verb, answer)) in calls[..n].iter().enumerate() {
+                    let number = i as u64;
+                    let diverged = ReplayStop::Diverged { number, why: Divergence::OtherVerb };
+                    prop_assert_eq!(cursor.replay_next("other"), Err(diverged));
+                    prop_assert_eq!(cursor.consumed(), number);
+                    prop_assert_eq!(cursor.replay_next(verb), Ok(answer));
+                    prop_assert_eq!(cursor.skip_to(number), Err(JournalFault::SkipOutsideTheJournal));
+                    let mut resumed = JournalCursor::from_position(journal, number / 2).unwrap();
+                    resumed.skip_to(number).unwrap();
+                    prop_assert_eq!(resumed.replay_next(verb), Ok(answer));
+                }
+                prop_assert_eq!(cursor.skip_to(end + 1), Err(JournalFault::SkipOutsideTheJournal));
+                prop_assert_eq!(cursor.skip_to(end), Ok(()));
+                prop_assert!(cursor.is_complete());
+                prop_assert!(JournalCursor::from_position(journal, end).unwrap().is_complete());
+                prop_assert_eq!(cursor.replay_next("v.read"), Err(ReplayStop::JournalEnded { number: end }));
             }
-            prop_assert!(cursor.is_complete());
+            entries.remove(1);
+            prop_assert_eq!(check_journal(&entries), Err(JournalFault::NumbersNotContiguous));
         }
     }
 }

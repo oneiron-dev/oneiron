@@ -2,12 +2,11 @@
 //! The ask waits for an Owner alone, his answer is one of the calls the ask offers, and the act then runs once, as the
 //! person who asked.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::keys::OPENING_REASK_MS;
 use core_checkin::words::*;
-use core_checkin::{AskState, Mode, Subject, Whom, WithdrawReason, read_ask};
+use core_checkin::{AskState, Mode, Subject, Whom, WithdrawReason};
 use core_decls::grant::{Reach, powers};
 use core_decls::setting::Value;
 use core_gate::call::read_held;
@@ -25,14 +24,6 @@ use core_pack_api::ActInput;
 use core_people::words::NOT_OWNER_GRADE;
 use core_rows::memory::TABLE_ENTITY;
 use core_rows::store::RowKey;
-use laboratory::*;
-
-/// A vault and an agent who may do the door's writes but for the Owner's opening.
-fn vault_and_agent(start: Rooting) -> (Lab, Device) {
-    let mut lab = Lab::with_door(start);
-    let agent = lab.let_in_agent("Eve", &[WRITE, SECOND, GUARDED]);
-    (lab, agent)
-}
 
 #[track_caller]
 fn word(answer: core_gate::CallAnswer) -> Name {
@@ -42,11 +33,10 @@ fn word(answer: core_gate::CallAnswer) -> Name {
 /// A refused write becomes one ask that every Owner sees, and nobody else.
 #[test]
 fn opening_request_and_hold() {
-    let (mut lab, agent) = vault_and_agent(Rooting::Rooted);
+    let (mut lab, agent) = Lab::door_agent(&[WRITE, SECOND, GUARDED]);
     let outsider = lab.let_in("Dan", &[powers::READ, ANSWER]);
     let second = lab.second_owner("Bea");
-    let direct = lab.call(&agent, WRITE, &"direct");
-    lab.assert_held_for_power(direct, &WRITE);
+    lab.assert_needs_power(&agent, WRITE, &"direct");
     assert_eq!(lab.asks(OWNER).len(), 0);
 
     let (request, waits) = lab.asks_opening(&agent, &WRITE, Some("one"));
@@ -57,7 +47,7 @@ fn opening_request_and_hold() {
         assert_eq!(asked.warning, engine_warning(true));
         assert!(asked.risky);
         assert_eq!(asked.target.unwrap().verb, WRITE);
-        let row = read_ask(&lab.rows(), asked.ask).unwrap().0;
+        let row = lab.ask_row(asked.ask);
         assert!(row.is_power_ask() && row.is_risky());
         assert!(!row.act.reaches.contains(&Name::new("checkin.opening")));
         for choice in [ApproveOnce, ApproveAlways, Deny] {
@@ -74,8 +64,6 @@ fn opening_request_and_hold() {
     let another = lab.opening_request(&WRITE, Some("two"), vault_place());
     assert_eq!(word(lab.tell(&agent, &another)), OPENING_REQUEST_WAITS);
 
-    // Not taken: for somebody else, for a key that is none, for a read, for another verb than the key's, and for an
-    // act the person has no power for.
     let mut for_another = lab.opening_request(&SECOND, None, vault_place());
     for_another.for_whom = Some(outsider.holder());
     refused(lab.tell(&agent, &for_another));
@@ -89,7 +77,7 @@ fn opening_request_and_hold() {
     };
     let crossed = lab.opening_request_of(&SECOND, Some(target), vault_place());
     assert_eq!(word(lab.tell(&agent, &crossed)), OPENING_INVALID_TARGET);
-    // Holding `door.power.second` suffices for entry without ordinary `SECOND`, so requesting it holds.
+    // The act power alone suffices, so a requester without SECOND can still ask.
     let no_power = lab.opening_request(&SECOND, Some("x"), vault_place());
     held(lab.tell(&outsider, &no_power));
     assert_eq!(lab.openings_asked(OWNER).len(), 2);
@@ -109,8 +97,8 @@ fn a_key_alone_is_opened_for_good_or_not_at_all() {
         refused(lab.answer_by(OWNER, &asked, &once, asked.choices[0].call_id));
 
         done(lab.choose(OWNER, &asked, ApproveAlways));
-        assert!(lab.tick().refused.is_empty());
-        let outcome: OpeningOutcome = decode(&done(lab.tell(&gus, &request)).0);
+        lab.tick_ok();
+        let outcome: OpeningOutcome = done_as(lab.tell(&gus, &request));
         let OpeningOutcome::KeyOpened { key, reach, grant } = outcome else {
             panic!("{outcome:?}")
         };
@@ -122,8 +110,7 @@ fn a_key_alone_is_opened_for_good_or_not_at_all() {
         // The declared act power suffices for entry to WRITE without an extra ordinary Grant,
         // and grants no access to sibling verb SECOND.
         done(lab.call(&gus, WRITE, &"x"));
-        let sib = lab.call(&gus, SECOND, &"x");
-        lab.assert_held_for_power(sib, &SECOND);
+        lab.assert_needs_power(&gus, SECOND, &"x");
 
         // What is open already is not asked for: by a Grant, for the Owner himself, by a role switch.
         lab.give_role(hal.holder(), core_decls::grant::roles::MEMBER);
@@ -137,7 +124,7 @@ fn a_key_alone_is_opened_for_good_or_not_at_all() {
 
 #[test]
 fn nobody_but_an_owner_answers_and_only_as_the_ask_offers() {
-    let (mut lab, agent) = vault_and_agent(Rooting::Rooted);
+    let (mut lab, agent) = Lab::door_agent(&[WRITE, SECOND, GUARDED]);
     let bea = lab.second_owner("Bea");
     lab.give(agent.holder(), &[ANSWER]);
     lab.asks_opening(&agent, &WRITE, Some("one"));
@@ -148,8 +135,7 @@ fn nobody_but_an_owner_answers_and_only_as_the_ask_offers() {
     assert_eq!(word(by), OWN_ASK);
     // An Owner no more, though she may answer asks still.
     let [hers] = lab.openings_asked(&bea).try_into().unwrap();
-    let owns = lab.gate.folded.grant.standing_of(&bea.holder())[0].id;
-    lab.take_back(owns);
+    lab.take_back(lab.owner_grant_of(bea.holder()));
     lab.give(bea.holder(), &[ANSWER]);
     let by = lab.choose(&bea, &hers, Deny);
     assert_eq!(word(by), NOT_OWNER_GRADE);
@@ -161,107 +147,80 @@ fn nobody_but_an_owner_answers_and_only_as_the_ask_offers() {
     let by = lab.answer_by(OWNER, &asked, &other, call);
     assert_eq!(word(by), OTHER_EFFECT);
     // An opening for good is an act the Owner signs: without his key here there is none.
-    let key = lab.gate.signing_key.take();
     let always = lab.answer_to(&asked, ApproveAlways);
-    let frame = lab.frame(&ANSWER, encode(&always), vault_place());
-    let mut req = lab.request(ANSWER, frame, vault_place());
+    let mut req = lab.request_at(ANSWER, &always, vault_place());
     req.call = lab.offered(&asked, ApproveAlways, always.proof);
     let t = lab.next();
-    lab.gate.signing_key = key;
     req.presented = lab.proof(OWNER, req.call, t);
-    lab.gate.signing_key = None;
+    let key = lab.gate.signing_key.take().expect("rooted owner key");
     assert_eq!(word(lab.gate.call(req, t)), NO_KEY_HERE);
-    lab.gate.signing_key = key;
+    lab.gate.signing_key = Some(key);
 
-    let row = read_ask(&lab.rows(), asked.ask).unwrap().0;
+    let row = lab.ask_row(asked.ask);
     assert!(row.state.is_waiting() && row.settlement.is_none());
     done(lab.choose(OWNER, &asked, ApproveOnce));
 }
 
-/// On two machines a yes for once is offered and signed into the authority log, runs the act once,
-/// and leaves no standing grant on either machine.
 #[test]
-fn a_vault_on_two_machines_offers_once_runs_the_act_once_and_spends_it_on_both() {
-    let (mut lab, agent) = vault_and_agent(Rooting::Rooted);
-    let mut peer = lab.pair_in_full();
-    lab.exchange(&mut peer);
-    let (_, waits) = lab.asks_opening(&agent, &WRITE, Some("one"));
-    let asked = lab.asked(&WRITE);
-    assert_eq!(asked.choices[0].choice, ApproveOnce);
-    for choice in [ApproveOnce, ApproveAlways, Deny] {
-        assert!(asked.choices.iter().any(|c| c.choice == choice));
+fn a_one_time_opening_runs_as_the_requester_and_is_spent_on_every_machine() {
+    for paired in [false, true] {
+        let (mut lab, agent) = Lab::door_agent(&[WRITE, SECOND, GUARDED]);
+        let peer = paired.then(|| lab.joined_peer());
+        let (request, waits) = lab.asks_opening(&agent, &WRITE, Some("one"));
+        let asked = lab.asked(&WRITE);
+        assert_eq!(asked.choices[0].choice, ApproveOnce);
+        for choice in [ApproveOnce, ApproveAlways, Deny] {
+            assert!(asked.choices.iter().any(|c| c.choice == choice));
+        }
+        done(lab.choose(OWNER, &asked, ApproveOnce));
+        let (output, receipt) = done(lab.resume(waits));
+        let actor = agent.holder();
+        assert_eq!((receipt.actor, receipt.for_whom), (actor, actor));
+        let ran = OpeningOutcome::TargetDone {
+            verb: WRITE,
+            output_form: DOOR,
+            output: encode(&"one"),
+            grant: None,
+        };
+        assert_eq!(decode::<OpeningOutcome>(&output), ran);
+        assert_eq!(lab.marked("one"), Some(actor));
+        refused(lab.resume(waits));
+        lab.tick();
+        assert_eq!(lab.ask_row(asked.ask).state, AskState::Spent);
+        assert!(!lab.keeps_the_reason());
+
+        if let Some(mut peer) = peer {
+            lab.exchange(&mut peer);
+            for gate in [&lab.gate, &peer] {
+                assert!(gate.folded.once_yes.for_ask(&asked.ask).is_some());
+                let grants = gate.folded.grant.standing_of(&actor);
+                assert_eq!(grants.len(), 1);
+                assert!(!grants[0].powers.contains(&opening_of(&WRITE).1));
+            }
+            let row = core_rows::store::View::get(&peer.store.snapshot(), &marker("one")).unwrap();
+            assert_eq!(row.read(), Some(actor));
+        }
+
+        let mut lab = lab.reopen();
+        let (output, again) = done(lab.tell(&agent, &request));
+        assert_eq!((output.len(), again.id), (0, receipt.id));
+        lab.assert_needs_power(&agent, WRITE, &"two");
+        lab.asks_opening(&agent, &WRITE, Some("two"));
     }
-    done(lab.choose(OWNER, &asked, ApproveOnce));
-    done(lab.resume(waits));
-    assert_eq!(lab.marked("one"), Some(agent.holder()));
-    refused(lab.resume(waits));
-    lab.tick();
-    assert_eq!(
-        read_ask(&lab.rows(), asked.ask).unwrap().0.state,
-        AskState::Spent
-    );
-
-    lab.exchange(&mut peer);
-    assert!(lab.gate.folded.once_yes.for_ask(&asked.ask).is_some());
-    assert!(peer.folded.once_yes.for_ask(&asked.ask).is_some());
-    assert_eq!(
-        core_rows::store::View::get(&peer.store.snapshot(), &marker("one"))
-            .and_then(|row| row.read::<core_decls::grant::Holder>()),
-        Some(agent.holder())
-    );
-    let two = lab.call(&agent, WRITE, &"two");
-    lab.assert_held_for_power(two, &WRITE);
-    assert_eq!(
-        peer.folded.grant.standing_of(&agent.holder()).len(),
-        lab.gate.folded.grant.standing_of(&agent.holder()).len()
-    );
-}
-
-#[test]
-fn a_yes_for_once_runs_the_act_once_as_who_asked() {
-    let (mut lab, agent) = vault_and_agent(Rooting::Rooted);
-    let (request, waits) = lab.asks_opening(&agent, &WRITE, Some("one"));
-    let asked = lab.asked(&WRITE);
-    done(lab.choose(OWNER, &asked, ApproveOnce));
-    let (output, receipt) = done(lab.resume(waits));
-    assert_eq!(
-        (receipt.actor, receipt.for_whom),
-        (agent.holder(), agent.holder())
-    );
-    let ran = OpeningOutcome::TargetDone {
-        verb: WRITE,
-        output_form: DOOR,
-        output: encode(&"one"),
-        grant: None,
-    };
-    assert_eq!(decode::<OpeningOutcome>(&output), ran);
-    assert_eq!(lab.marked("one"), Some(agent.holder()));
-    refused(lab.resume(waits));
-    lab.tick();
-    let spent = read_ask(&lab.rows(), asked.ask).unwrap().0;
-    assert_eq!(spent.state, AskState::Spent);
-    assert!(!lab.keeps_the_reason());
-    // Told again after a restart it says only that it ended; the next act is closed again and may be asked for.
-    let mut lab = lab.reopen();
-    let (output, again) = done(lab.tell(&agent, &request));
-    assert_eq!((output.len(), again.id), (0, receipt.id));
-    let two = lab.call(&agent, WRITE, &"two");
-    lab.assert_held_for_power(two, &WRITE);
-    lab.asks_opening(&agent, &WRITE, Some("two"));
 }
 
 /// The Owner's yes to the opening is his yes to an ordinary wait of the same act where that wait asks him first, and
 /// it is none where it asks somebody else.
 #[test]
 fn an_ordinary_wait_of_the_act_is_settled_only_where_it_reaches_the_owner() {
-    let (mut lab, agent) = vault_and_agent(Rooting::Rooted);
+    let (mut lab, agent) = Lab::door_agent(&[WRITE, SECOND, GUARDED]);
     let about = Subject::Effect(GUARDED_EFFECT);
     lab.mode(Whom::Person(agent.person), about, Mode::AlwaysAsk);
     let (_, waits) = lab.asks_opening(&agent, &GUARDED, Some("reached"));
     let asked = lab.asked(&GUARDED);
     done(lab.choose(OWNER, &asked, ApproveOnce));
     done(lab.resume(waits));
-    assert!(lab.marked("reached").is_some());
+    assert_eq!(lab.marked("reached"), Some(agent.holder()));
 
     let helper = lab.let_in("Helper", &[opening_of(&GUARDED).1]);
     lab.asks_first(helper.person, false);
@@ -274,13 +233,12 @@ fn an_ordinary_wait_of_the_act_is_settled_only_where_it_reaches_the_owner() {
 
 #[test]
 fn a_yes_for_good_is_one_grant_until_it_is_taken_back() {
-    let mut lab = Lab::with_door(Rooting::Rooted);
-    let agent = lab.let_in_agent("Eve", &[]);
+    let (mut lab, agent) = Lab::door_agent(&[]);
     let ordinary = lab.give(agent.holder(), &[WRITE]);
     let (request, _) = lab.asks_opening(&agent, &WRITE, Some("one"));
     let asked = lab.asked(&WRITE);
     done(lab.choose(OWNER, &asked, ApproveAlways));
-    assert!(lab.tick().refused.is_empty());
+    lab.tick_ok();
     let (output, receipt) = done(lab.tell(&agent, &request));
     let OpeningOutcome::TargetDone { grant, .. } = decode(&output) else {
         panic!("the act ran")
@@ -297,26 +255,25 @@ fn a_yes_for_good_is_one_grant_until_it_is_taken_back() {
     assert!(kept(&mut lab));
     lab.take_back(grant);
     assert!(!kept(&mut lab));
-    let three = lab.call(&agent, WRITE, &"three");
-    lab.assert_held_for_power(three, &WRITE);
+    lab.assert_needs_power(&agent, WRITE, &"three");
 }
 
 #[test]
 fn a_no_ends_the_act_and_the_next_ask_waits_its_time() {
     const WAIT: u64 = 60_000;
-    let (mut lab, agent) = vault_and_agent(Rooting::Rooted);
+    let (mut lab, agent) = Lab::door_agent(&[WRITE, SECOND, GUARDED]);
     let other = lab.let_in_agent("Bo", &[WRITE]);
     lab.set(OPENING_REASK_MS, Value::Int(WAIT as i64));
     let (request, _) = lab.asks_opening(&agent, &WRITE, Some("one"));
     let asked = lab.asked(&WRITE);
     done(lab.choose(OWNER, &asked, Deny));
     let denied = lab.clock;
-    assert!(lab.tick().refused.is_empty());
+    lab.tick_ok();
     assert!(!lab.keeps_the_reason());
     let mut lab = lab.reopen();
     assert_eq!(word(lab.tell(&agent, &request)), ASK_DENIED);
 
-    let mut again = |lab: &mut Lab, who: &Device, verb: &Name, place| {
+    let again = |lab: &mut Lab, who: &Device, verb: &Name, place| {
         let request = lab.opening_request(verb, None, place);
         lab.tell(who, &request)
     };
@@ -330,8 +287,7 @@ fn a_no_ends_the_act_and_the_next_ask_waits_its_time() {
     held(again(&mut lab, &agent, &WRITE, world("elsewhere")));
     lab.later(WAIT);
     lab.tick();
-    let two = lab.call(&agent, WRITE, &"two");
-    lab.assert_held_for_power(two, &WRITE);
+    lab.assert_needs_power(&agent, WRITE, &"two");
     assert_eq!(word(lab.tell(&agent, &request)), ASK_DENIED);
     held(again(&mut lab, &agent, &WRITE, vault_place()));
 }
@@ -339,7 +295,7 @@ fn a_no_ends_the_act_and_the_next_ask_waits_its_time() {
 /// What becomes of the held act when something it stood on is gone before it runs.
 #[test]
 fn an_approved_act_runs_only_while_what_it_stands_on_stands() {
-    let (mut lab, agent) = vault_and_agent(Rooting::Rooted);
+    let (mut lab, agent) = Lab::door_agent(&[WRITE, SECOND, GUARDED]);
     lab.give(agent.holder(), &[powers::READ]);
     // The Grant of a yes for good, taken back: it does not count as a yes for once.
     let (_, waits) = lab.asks_opening(&agent, &WRITE, Some("one"));
@@ -354,9 +310,8 @@ fn an_approved_act_runs_only_while_what_it_stands_on_stands() {
     // A row the act was bound to, changed.
     done(lab.call(OWNER, WRITE, &"bound"));
     let input = ActInput {
-        args: encode(&"two"),
         binds: vec![marker("bound")],
-        ..ActInput::default()
+        ..plain_input(&"two")
     };
     let target = OpeningTarget {
         verb: WRITE,
@@ -373,8 +328,7 @@ fn an_approved_act_runs_only_while_what_it_stands_on_stands() {
     let (_, waits) = lab.asks_opening(&agent, &SECOND, Some("three"));
     let [asked] = lab.openings_asked(&bea).try_into().unwrap();
     done(lab.choose(&bea, &asked, ApproveOnce));
-    let grants = lab.gate.folded.grant.standing_of(&bea.holder());
-    lab.take_back(grants[0].id);
+    lab.take_back(lab.owner_grant_of(bea.holder()));
     assert_eq!(word(lab.resume(waits)), OWNER_ACCESS_CHANGED);
 
     assert_eq!(
@@ -386,19 +340,18 @@ fn an_approved_act_runs_only_while_what_it_stands_on_stands() {
 
 #[test]
 fn silence_opens_nothing_and_a_withdrawn_or_erased_ask_leaves_no_reason() {
-    let (mut lab, agent) = vault_and_agent(Rooting::Rooted);
+    let (mut lab, agent) = Lab::door_agent(&[WRITE, SECOND, GUARDED]);
     let (_, waits) = lab.asks_opening(&agent, &WRITE, Some("one"));
     let ask = lab.asked(&WRITE).ask;
     lab.later(30 * 24 * 3_600_000);
     lab.tick();
     lab.tick();
-    let state = |lab: &Lab, ask| read_ask(&lab.rows(), ask).unwrap().0.state;
-    assert!(state(&lab, ask).is_waiting());
+    assert!(lab.ask_row(ask).state.is_waiting());
     assert!(lab.keeps_the_reason());
     let why = WithdrawReason::RunCancelled;
     lab.owner(WITHDRAW, &WithdrawArgs { ask, why });
     lab.tick();
-    assert_eq!(state(&lab, ask), AskState::Withdrawn);
+    assert_eq!(lab.ask_row(ask).state, AskState::Withdrawn);
     assert!(read_held(&lab.rows(), &waits).is_none());
     assert!(!lab.keeps_the_reason());
     assert!(lab.marked("one").is_none());
@@ -412,8 +365,7 @@ fn silence_opens_nothing_and_a_withdrawn_or_erased_ask_leaves_no_reason() {
 /// A read of the Owner's that is closed answers the same whatever is kept there, and opens no ask by itself.
 #[test]
 fn a_closed_read_says_nothing_of_what_it_keeps() {
-    let mut lab = Lab::with_door(Rooting::Rooted);
-    let agent = lab.let_in_agent("Eve", &[COUNT]);
+    let (mut lab, agent) = Lab::door_agent(&[COUNT]);
     let empty = done(lab.call(&agent, COUNT, &())).0;
     done(lab.call(OWNER, WRITE, &"secret"));
     assert_eq!(done(lab.call(&agent, COUNT, &())).0, empty);

@@ -1,8 +1,6 @@
-//! The holders of a held row (`ReaderRule::Holders`; the row only named holders read, NOTE-N9 and its family): the
-//! side row that names them, written by Memory's move at the row's birth (it names its writer), read beside the row
-//! by the one judge of a read ([`crate::read`]), taken out with the row, and left by an erased person. A held row is
-//! read by its holders and by the vault's Owner, whose access is logged (`core_rows::memory::TABLE_OWNER_ACCESS`,
-//! the owner's ruling PERSONBAND-OWNER-READ): the log's keys and steps are here too.
+//! A held row starts with its writer as a named holder. The holder list
+//! leaves with its row, and erasing a person removes them from every list.
+//! Owner access is logged in `core_rows::memory::TABLE_OWNER_ACCESS`.
 
 use crate::lineage::{Held, band_and_sources, shown};
 use crate::stored::Body;

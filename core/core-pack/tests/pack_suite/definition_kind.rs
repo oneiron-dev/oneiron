@@ -1,8 +1,4 @@
-//! Definitions: the kinds of them a pack declares, and what a call, an agent and a preset make of
-//! one together (row `definition-kinds-and-block-fields`).
-//!
-//! Every vault here is one test's own, in memory: written through the real Store, and read and
-//! changed by Memory's own moves, handed to the shared operations as the core hands them to a body.
+//! Definition kinds and block fields in an in-memory vault.
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -35,10 +31,6 @@ const EVERY_KIND: [BlockKind; 4] = [
     BlockKind::Reference,
 ];
 
-// ---------------------------------------------------------------------------------------------
-// The pack, the vault and the definitions of the tests
-// ---------------------------------------------------------------------------------------------
-
 fn tree(name: Name) -> KindDecl {
     let shape = Shape::Entity {
         document: Some(DocumentForm::Text),
@@ -46,7 +38,6 @@ fn tree(name: Name) -> KindDecl {
     KindDecl::new(name, TABLE_ENTITY, shape).laid_out_as(DocumentLayout::Tree)
 }
 
-/// A pack that understands two kinds of definition, one of them with every kind of block.
 fn desk() -> Declaration {
     let mut desk = Declaration::new(Name::new("desk"), declaration_part().version);
     desk.kinds = vec![tree(START), tree(BOARD)];
@@ -65,7 +56,6 @@ fn room() -> Place {
     Place::whole_world(ann())
 }
 
-/// Ann, as a reader who sees up to `floor`.
 fn reader(floor: u8) -> ReaderScope {
     let sights = vec![Sight {
         place: room(),
@@ -79,7 +69,6 @@ fn reader(floor: u8) -> ReaderScope {
     })
 }
 
-/// Memory as a body of a reader who sees up to `floor` is handed it.
 fn memory(floor: u8) -> ScopedMemory<'static> {
     ScopedMemory::for_reader(reader(floor))
 }
@@ -87,7 +76,6 @@ fn memory(floor: u8) -> ScopedMemory<'static> {
 struct Vault {
     store: Store,
     hand: WriteHandle,
-    /// The recording clock: every write is one later than the one before.
     now: u64,
 }
 
@@ -113,20 +101,22 @@ impl Vault {
     }
 
     fn apply(&mut self, batch: Batch) {
-        let (who, when) = (ann(), Moment(self.now));
+        let who = ann();
         let stamp = Stamp {
             who,
-            when,
+            when: Moment(self.now),
             basis: who,
             machine: who,
         };
-        self.hand
-            .apply(Commit::from_batch(batch, &stamp))
-            .expect("the batch lands");
+        self.hand.apply(Commit::from_batch(batch, &stamp)).unwrap();
         self.now += 1;
     }
 
-    /// The line of a new, empty definition of the band `level`, with `text` as its text document.
+    fn preset(&mut self, name: &str, blocks: &[Block]) -> Definition {
+        let line = self.line(name, level::PRIVATE, "");
+        self.save(line, blocks)
+    }
+
     fn line(&mut self, name: &str, level: u8, text: &str) -> DocumentId {
         let new = NewEntity {
             origin: format!("act-1/{name}").into_bytes(),
@@ -146,46 +136,38 @@ impl Vault {
     }
 
     fn read(&self, line: DocumentId, at: Option<&Frontiers>) -> Definition {
-        let (memory, view) = (memory(level::SEALED), self.store.snapshot());
-        let reader = DefinitionReader {
-            memory: &memory,
-            view: &view,
-        };
-        reader.read(&START, line, at).expect("the definition reads")
+        DefinitionReader {
+            memory: &memory(level::SEALED),
+            view: &self.store.snapshot(),
+        }
+        .read(&START, line, at)
+        .unwrap()
     }
 
-    /// Writes what `plan` answers of a writer on the vault as it stands, and counts the operations
-    /// on a layout in it.
     fn write<T>(
         &mut self,
         plan: impl FnOnce(&DefinitionWriter<'_>) -> Result<(T, Batch), DefinitionError>,
     ) -> Result<(T, usize), DefinitionError> {
-        let (made, batch) = {
-            let (memory, view) = (memory(level::SEALED), self.store.snapshot());
-            let (kind, cx) = (tree(START), self.cx());
-            let writer = DefinitionWriter {
-                memory: &memory,
-                view: &view,
-                kind: &kind,
-                blocks: &EVERY_KIND,
-                cx: &cx,
-                source: Source::UserStated,
-                written_from: &[],
-            };
-            plan(&writer)?
-        };
-        let puts = batch.wants.iter().filter(|want| match want {
-            Want::Put(draft) => draft.kind == KIND_LAYOUT_OP,
-            _ => false,
-        });
-        let operations = puts.count();
+        let (made, batch) = plan(&DefinitionWriter {
+            memory: &memory(level::SEALED),
+            view: &self.store.snapshot(),
+            kind: &tree(START),
+            blocks: &EVERY_KIND,
+            cx: &self.cx(),
+            source: Source::UserStated,
+            written_from: &[],
+        })?;
+        let operations = batch
+            .wants
+            .iter()
+            .filter(|want| matches!(want, Want::Put(d) if d.kind == KIND_LAYOUT_OP))
+            .count();
         if !batch.is_empty() {
             self.apply(batch);
         }
         Ok((made, operations))
     }
 
-    /// The definition on `line` made into `blocks`, read back as it stands.
     fn save(&mut self, line: DocumentId, blocks: &[Block]) -> Definition {
         let on = self.read(line, None);
         let (cut, _) = self
@@ -199,24 +181,20 @@ impl Vault {
         saved
     }
 
-    /// `edits` made on `on`, read at the cut they answer, and how many operations they took.
     fn edit(&mut self, on: &Definition, edits: &[Edit]) -> (Definition, usize) {
         let edited = self.write(|writer| writer.edit(on, edits));
         let (cut, operations) = edited.expect("the edits hold");
         (self.read(cut.line, Some(&cut.at)), operations)
     }
 
-    /// The plan of `layers` for a reader who sees up to `floor`.
     fn plan(&self, layers: &Layers<'_>, room: &Room, floor: u8) -> ViewPlan {
-        let (memory, view) = (memory(floor), self.store.snapshot());
         let reader = DefinitionReader {
-            memory: &memory,
-            view: &view,
+            memory: &memory(floor),
+            view: &self.store.snapshot(),
         };
-        resolve(layers, room, &|to| reader.follow(to)).expect("the plan is made")
+        resolve(layers, room, &|to| reader.follow(to)).unwrap()
     }
 
-    /// The plan of `child`, an agent's, over the preset it was made from.
     fn child_over(&self, parent: &Definition, child: &Definition) -> ViewPlan {
         let parent = Made::alone(parent);
         let agent = Some(Made {
@@ -236,7 +214,6 @@ fn text(id: &str, words: &str) -> Block {
     Block::new(id, BlockKind::Text).with(FieldValue::Text(words.to_string()))
 }
 
-/// What a pack ships: a zone with a query, a text and a zone of its own in it, and a text after it.
 fn morning() -> Vec<Block> {
     vec![
         Block::whole().with(FieldValue::Total(Size::Tokens(60_000))),
@@ -255,11 +232,41 @@ fn morning() -> Vec<Block> {
 }
 
 fn block<'p>(plan: &'p ViewPlan, id: &str) -> &'p PlannedBlock {
-    let ids = |block: &&PlannedBlock| block.path.last() == Some(&BlockId::from(id));
+    let id = BlockId::from(id);
     plan.blocks
         .iter()
-        .find(ids)
-        .expect("the plan holds the block")
+        .find(|b| b.path.last() == Some(&id))
+        .unwrap()
+}
+
+fn set(block: &str, value: FieldValue) -> Edit {
+    Edit::Set {
+        block: block.into(),
+        value,
+    }
+}
+
+fn put(block: Block, after: Option<&str>) -> Edit {
+    Edit::Put {
+        block,
+        after: after.map(BlockId::from),
+    }
+}
+
+fn move_to(block: &str, zone: &str) -> Edit {
+    Edit::Move {
+        block: block.into(),
+        zone: zone.into(),
+        after: None,
+    }
+}
+
+fn refer(id: &str, line: DocumentId, basis: Basis) -> Block {
+    Block::new(id, BlockKind::Reference).with(FieldValue::Reference(Reference {
+        kind: START,
+        line,
+        basis,
+    }))
 }
 
 fn path(ids: &[&str]) -> Vec<BlockId> {
@@ -275,6 +282,13 @@ fn said(layer: Layer, by: Option<&Definition>, at: &[&str]) -> Origin {
     })
 }
 
+fn one_change(before: &Definition, after: &Definition, id: &str, what: Changed) {
+    let diff = compare(before, after);
+    assert_eq!((&diff.from, &diff.to), (&before.cut, &after.cut));
+    let change = Change { block: id.into(), what };
+    assert_eq!(diff.changes, [change]);
+}
+
 fn rows_of(block: &PlannedBlock) -> Option<u64> {
     match &block.source {
         BlockSource::Query(query) => query.rows,
@@ -282,15 +296,9 @@ fn rows_of(block: &PlannedBlock) -> Option<u64> {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// What a pack declares
-// ---------------------------------------------------------------------------------------------
-
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// One declaration has one pin, in whatever order its kinds, its definitions and their block
-    /// kinds were written, and the pinned bytes and the JSON of it read back as the same.
     #[test]
     fn a_pin_does_not_hang_on_the_order_a_definition_was_declared_in(
         kinds in Just(desk().kinds).prop_shuffle(),
@@ -316,14 +324,14 @@ proptest! {
 #[test]
 fn an_installed_pack_says_which_definitions_it_understands() {
     let mut vault = Vault::new();
-    vault.apply(first_commit(&declaration_part(), room()).expect("the first commit"));
-    let (_, batch) = install(&vault.store.snapshot(), &desk(), room()).expect("the pack installs");
-    vault.apply(batch);
-    let row = read_row(&vault.store.snapshot(), &Name::new("desk")).expect("the row reads");
-    let (_, row) = row.expect("the pack has a row");
-    let pin = row.pin_in_force().expect("one declaration is in force");
-    let in_force = row.declaration(&pin.hash).expect("its bytes are held");
-    let start = in_force.definition(&START).expect("it understands a start");
+    vault.apply(first_commit(&declaration_part(), room()).unwrap());
+    vault.apply(install(&vault.store.snapshot(), &desk(), room()).unwrap().1);
+    let (_, row) = read_row(&vault.store.snapshot(), &Name::new("desk"))
+        .unwrap()
+        .unwrap();
+    let pin = row.pin_in_force().unwrap();
+    let in_force = row.declaration(&pin.hash).unwrap();
+    let start = in_force.definition(&START).unwrap();
     let by_name = [
         BlockKind::Program,
         BlockKind::Query,
@@ -348,14 +356,12 @@ fn a_declaration_without_definitions_keeps_its_bytes_and_its_forms() {
         definitions: Vec::new(),
         ..with.clone()
     };
-    let key = b"definitions";
-    assert!(
-        !without
-            .encode()
-            .windows(key.len())
-            .any(|bytes| bytes == key)
-    );
-    assert!(with.encode().windows(key.len()).any(|bytes| bytes == key));
+    let mentions_definitions = |d: &Declaration| {
+        let field = b"definitions";
+        d.encode().windows(field.len()).any(|bytes| bytes == field)
+    };
+    assert!(!mentions_definitions(&without));
+    assert!(mentions_definitions(&with));
 
     let positional = postcard::to_allocvec(&with).expect("a declaration has positional bytes");
     let before = postcard::to_allocvec(&without).expect("and so has one without");
@@ -388,139 +394,86 @@ fn a_definition_is_kept_as_a_tree_of_its_packs_own_and_names_declared_files() {
     }];
     validate(&whole).expect("a preset and an Owner-only list hold together");
 
-    type Fault = (&'static str, fn(&mut Declaration), Name);
-    let faults: [Fault; 13] = [
-        (
-            "a kind of another pack",
-            |d| d.definitions[0].kind = Name::new("mail.start"),
-            words::NOT_UNDER_OWN_NAME,
-        ),
-        (
-            "a kind nobody declares",
-            |d| d.definitions[0].kind = Name::new("desk.note"),
-            words::UNKNOWN_REFERENCE,
-        ),
-        (
-            "no layout",
-            |d| d.kinds[0].document_layout = None,
-            words::DOCUMENT_LAYOUT_UNFIT,
-        ),
-        (
-            "another layout",
-            |d| d.kinds[0].document_layout = Some(DocumentLayout::Map),
-            words::DOCUMENT_LAYOUT_UNFIT,
-        ),
-        (
-            "a plain table",
-            |d| d.kinds[0] = KindDecl::new(START, START, Shape::Table),
-            words::DOCUMENT_LAYOUT_UNFIT,
-        ),
-        (
-            "one kind in two records",
-            |d| d.definitions[1].kind = START,
-            words::DECLARED_TWICE,
-        ),
-        (
-            "a block kind twice",
-            |d| d.definitions[0].blocks.push(BlockKind::Text),
-            words::DECLARED_TWICE,
-        ),
-        (
-            "a preset twice",
-            |d| {
-                d.definitions[0]
-                    .presets
-                    .push("presets/day.json".to_string())
-            },
-            words::DECLARED_TWICE,
-        ),
-        (
-            "a preset that is no declared file",
-            |d| d.definitions[0].presets = vec!["presets/night.json".to_string()],
-            words::FILE_NOT_DECLARED,
-        ),
-        (
-            "a policy twice",
-            |d| d.definitions[1].policy = d.definitions[0].policy.clone(),
-            words::DECLARED_TWICE,
-        ),
-        (
-            "a policy of another pack",
-            |d| d.definitions[0].policy[0].name = Name::new("mail.words"),
-            words::NOT_UNDER_OWN_NAME,
-        ),
-        (
-            "a policy that is no declared file",
-            |d| d.definitions[0].policy[0].file = "policy/none.txt".to_string(),
-            words::FILE_NOT_DECLARED,
-        ),
-        (
-            "a file taken away",
-            |d| d.files.clear(),
-            words::FILE_NOT_DECLARED,
-        ),
-    ];
-    for (what, break_it, word) in faults {
-        let mut broken = whole.clone();
-        break_it(&mut broken);
-        let refused = validate(&broken).expect_err(what);
-        assert_eq!(refused.word, word, "{what}: {}", refused.why);
+    use words::{
+        DECLARED_TWICE, DOCUMENT_LAYOUT_UNFIT, FILE_NOT_DECLARED, NOT_UNDER_OWN_NAME,
+        UNKNOWN_REFERENCE,
+    };
+    let rejects = |pack: Declaration, word| {
+        let error = validate(&pack).unwrap_err();
+        assert_eq!(error.word, word, "{}", error.why);
+    };
+    let change = |word, edit: fn(&mut DefinitionDecl)| {
+        let mut pack = whole.clone();
+        edit(&mut pack.definitions[0]);
+        rejects(pack, word);
+    };
+    change(NOT_UNDER_OWN_NAME, |d| d.kind = Name::new("mail.start"));
+    change(UNKNOWN_REFERENCE, |d| d.kind = Name::new("desk.note"));
+    change(DECLARED_TWICE, |d| d.blocks.push(BlockKind::Text));
+    change(DECLARED_TWICE, |d| d.presets.push("presets/day.json".into()));
+    change(FILE_NOT_DECLARED, |d| d.presets[0] = "presets/night.json".into());
+    change(NOT_UNDER_OWN_NAME, |d| d.policy[0].name = Name::new("mail.words"));
+    change(FILE_NOT_DECLARED, |d| d.policy[0].file = "policy/none.txt".into());
+
+    let mut broken = whole.clone();
+    for layout in [None, Some(DocumentLayout::Map)] {
+        broken.kinds[0].document_layout = layout;
+        rejects(broken.clone(), DOCUMENT_LAYOUT_UNFIT);
     }
+    broken.kinds[0] = KindDecl::new(START, START, Shape::Table);
+    rejects(broken, DOCUMENT_LAYOUT_UNFIT);
+
+    let mut repeated = whole.clone();
+    repeated.definitions[1].kind = START;
+    rejects(repeated, DECLARED_TWICE);
+    let mut repeated = whole.clone();
+    repeated.definitions[1].policy = whole.definitions[0].policy.clone();
+    rejects(repeated, DECLARED_TWICE);
+    whole.files.clear();
+    rejects(whole, FILE_NOT_DECLARED);
+
     let unknown = json!({ "kind": "desk.start", "blocks": ["video"] });
-    let unknown = serde_json::from_value::<DefinitionDecl>(unknown);
-    assert!(
-        unknown.is_err(),
-        "a block kind this build does not know does not read"
-    );
+    assert!(serde_json::from_value::<DefinitionDecl>(unknown).is_err());
 }
 
-// ---------------------------------------------------------------------------------------------
-// A child, its parent and the exact versions of both
-// ---------------------------------------------------------------------------------------------
+#[test]
+fn one_edit_sets_whole_document_fields_and_inserts_a_block_at_the_same_cut() {
+    let mut vault = Vault::new();
+    let line = vault.line("empty", level::PRIVATE, "");
+    let empty = vault.read(line, None);
+    let note = text("note", "a note");
+    let folded = FieldValue::Folded(true);
+    let edits = [
+        Edit::Set { block: BlockId::WHOLE, value: folded.clone() },
+        put(note.clone(), None),
+    ];
+    let (written, _) = vault.edit(&empty, &edits);
+    assert_eq!(written.blocks, [Block::whole().with(folded), note]);
+    assert_eq!(vault.read(line, None), written);
+    assert_eq!(vault.read(line, Some(&empty.cut.at)), empty);
+}
 
-/// The row's first proof: one field changed by its block's id is one operation; the two exact cuts
-/// compare as that change alone; and the child over its pinned parent says where each field comes
-/// from, with a digest that the same moves in another vault make again.
 #[test]
 fn a_child_changes_one_field_and_every_field_says_where_it_comes_from() {
     let made = || {
         let mut vault = Vault::new();
-        let line = vault.line("morning", level::PRIVATE, "");
-        let parent = vault.save(line, &morning());
-        let fewer = Edit::Set {
-            block: "notes".into(),
-            value: FieldValue::Rows(3),
-        };
-        let (child, operations) = vault.edit(&parent, &[fewer]);
-        assert_eq!(
-            operations, 1,
-            "one field is one operation, and no default is copied"
-        );
+        let parent = vault.preset("morning", &morning());
+        let (child, operations) = vault.edit(&parent, &[set("notes", FieldValue::Rows(3))]);
+        assert_eq!(operations, 1, "only the changed field is written");
         (vault, parent, child)
     };
     let (vault, parent, child) = made();
-    let (before, after) = (Some(FieldValue::Rows(20)), Some(FieldValue::Rows(3)));
     let what = Changed::Field {
         field: Field::Rows,
-        before,
-        after,
+        before: Some(FieldValue::Rows(20)),
+        after: Some(FieldValue::Rows(3)),
     };
-    let told = compare(&parent, &child);
-    assert_eq!((&told.from, &told.to), (&parent.cut, &child.cut));
-    assert_eq!(
-        told.changes,
-        [Change {
-            block: "notes".into(),
-            what
-        }]
-    );
-    let pinned = vault.read(parent.cut.line, Some(&parent.cut.at));
-    assert_eq!(pinned, parent, "the pinned parent reads as it did");
-    assert_eq!(pinned.blocks, morning());
+    one_change(&parent, &child, "notes", what);
+    assert_eq!(vault.read(parent.cut.line, Some(&parent.cut.at)), parent);
+    assert_eq!(parent.blocks, morning());
 
     let plan = vault.child_over(&parent, &child);
     let notes = block(&plan, "notes");
-    assert_eq!(notes.path, path(&["day", "notes"]));
     assert_eq!(rows_of(notes), Some(3));
     let at = ["day", "notes"];
     let from = |field| &notes.reasons[&field].from;
@@ -535,39 +488,22 @@ fn a_child_changes_one_field_and_every_field_says_where_it_comes_from() {
     let prefix_then_tail = [path(&["rules"]), path(&at), path(&["day", "welcome"])];
     assert_eq!(order, prefix_then_tail);
 
-    let (elsewhere, its_parent, its_child) = made();
-    assert_eq!(
-        elsewhere.child_over(&its_parent, &its_child).digest,
-        plan.digest
-    );
-    let unchanged = vault.child_over(&parent, &parent);
-    assert_ne!(unchanged.digest, plan.digest, "another cut, another digest");
+    let (other, root, edited) = made();
+    assert_eq!(other.child_over(&root, &edited).digest, plan.digest);
+    assert_ne!(vault.child_over(&parent, &parent).digest, plan.digest);
     let walked = postcard::to_allocvec(&plan).expect("a plan has a positional form");
     assert_eq!(postcard::from_bytes::<ViewPlan>(&walked), Ok(plan));
 }
 
-/// Two changes made on one version stand side by side: the cut names both heads, and two layers
-/// made from that version each say only their own change, so neither hides the other's.
 #[test]
 fn two_children_of_one_version_hide_nothing_of_each_other() {
     let mut vault = Vault::new();
-    let line = vault.line("morning", level::PRIVATE, "");
-    let parent = vault.save(line, &morning());
-    let fewer = Edit::Set {
-        block: "notes".into(),
-        value: FieldValue::Rows(3),
-    };
-    let open = Edit::Set {
-        block: "notes".into(),
-        value: FieldValue::Folded(false),
-    };
-    let shorter = FieldValue::Size(Size::Tokens(50));
-    let shorter = Edit::Set {
-        block: "rules".into(),
-        value: shorter,
-    };
+    let parent = vault.preset("morning", &morning());
+    let line = parent.cut.line;
+    let fewer = set("notes", FieldValue::Rows(3));
+    let shorter = set("rules", FieldValue::Size(Size::Tokens(50)));
     let (agents, _) = vault.edit(&parent, &[fewer, shorter]);
-    let (templates, _) = vault.edit(&parent, &[open]);
+    let (templates, _) = vault.edit(&parent, &[set("notes", FieldValue::Folded(false))]);
 
     let both = vault.read(line, None);
     let layout = &both.cut.at.layout;
@@ -615,33 +551,17 @@ fn two_children_of_one_version_hide_nothing_of_each_other() {
         from: said(Layer::Agent, Some(&agents), &["rules"]),
         why: WhyLeftOut::NoSuchBlock,
     };
-    assert_eq!(
-        plan.left_out,
-        [gone],
-        "a change of a block the preset took out is named"
-    );
+    assert_eq!(plan.left_out, [gone]);
 }
 
-/// What a comparison tells, in the order of the ids and then of the fields' names.
 #[test]
 fn a_comparison_names_each_block_by_its_id_and_then_each_field_by_its_name() {
     let mut vault = Vault::new();
-    let line = vault.line("morning", level::PRIVATE, "");
-    let before = vault.save(line, &morning());
+    let before = vault.preset("morning", &morning());
     let edits = [
-        Edit::Move {
-            block: "welcome".into(),
-            zone: "later".into(),
-            after: None,
-        },
-        Edit::Set {
-            block: "notes".into(),
-            value: FieldValue::Size(Size::Tokens(1)),
-        },
-        Edit::Set {
-            block: "notes".into(),
-            value: FieldValue::Args(Vec::new()),
-        },
+        move_to("welcome", "later"),
+        set("notes", FieldValue::Size(Size::Tokens(1))),
+        set("notes", FieldValue::Args(Vec::new())),
         Edit::Clear {
             block: "notes".into(),
             field: Field::Folded,
@@ -649,25 +569,19 @@ fn a_comparison_names_each_block_by_its_id_and_then_each_field_by_its_name() {
         Edit::Remove {
             block: "rules".into(),
         },
-        Edit::Put {
-            block: text("all", "Hello."),
-            after: Some("day".into()),
-        },
+        put(text("all", "Hello."), Some("day")),
     ];
     let (after, _) = vault.edit(&before, &edits);
-    assert_eq!(
-        after.node(&"welcome".into()),
-        before.node(&"welcome".into()),
-        "a move keeps it"
-    );
+    let welcome = BlockId::from("welcome");
+    assert_eq!(after.node(&welcome), before.node(&welcome));
     let field = |field, before, after| Changed::Field {
         field,
         before,
         after,
     };
     let size = |tokens| Some(FieldValue::Size(Size::Tokens(tokens)));
-    let (args, none) = (vec![ArgSource::Place], Vec::new());
-    let (args, none) = (Some(FieldValue::Args(args)), Some(FieldValue::Args(none)));
+    let args = Some(FieldValue::Args(vec![ArgSource::Place]));
+    let none = Some(FieldValue::Args(vec![]));
     let from = Spot {
         zone: "day".into(),
         after: Some("notes".into()),
@@ -676,7 +590,8 @@ fn a_comparison_names_each_block_by_its_id_and_then_each_field_by_its_name() {
         zone: "later".into(),
         after: None,
     };
-    let told: Vec<(&str, Changed)> = vec![
+    let changes = compare(&before, &after).changes;
+    let expected = [
         ("all", Changed::Added(text("all", "Hello."))),
         ("notes", field(Field::Args, args, none)),
         (
@@ -686,26 +601,21 @@ fn a_comparison_names_each_block_by_its_id_and_then_each_field_by_its_name() {
         ("notes", field(Field::Size, size(900), size(1))),
         (
             "rules",
-            Changed::Removed(before.block(&"rules".into()).expect("it stood").clone()),
+            Changed::Removed(before.block(&"rules".into()).unwrap().clone()),
         ),
         ("welcome", Changed::Moved { from, to }),
-    ];
-    let told = told.into_iter().map(|(block, what)| Change {
-        block: block.into(),
+    ]
+    .map(|(id, what)| Change {
+        block: id.into(),
         what,
     });
-    assert_eq!(
-        compare(&before, &after).changes,
-        told.collect::<Vec<Change>>()
-    );
+    assert_eq!(changes, expected);
     assert!(
         Field::ALL.map(Field::name).is_sorted(),
         "fields stand in the order of their names"
     );
 }
 
-/// The words of a block that follows a run of the definition's text change with that text, and a
-/// line opened at a cut starts with the words of the cut.
 #[test]
 fn a_block_follows_its_run_of_the_text_and_a_fork_starts_at_the_cut() {
     let mut vault = Vault::new();
@@ -717,20 +627,13 @@ fn a_block_follows_its_run_of_the_text_and_a_fork_starts_at_the_cut() {
         from: head.cursor(0),
         to: head.cursor(8),
     };
-    let tone = Block::new("tone", BlockKind::Text);
-    let put = Edit::Put {
-        block: tone,
-        after: None,
+    let held = Edit::Hold {
+        block: "tone".into(),
+        run,
     };
     let (before, _) = vault.edit(
         &empty,
-        &[
-            put,
-            Edit::Hold {
-                block: "tone".into(),
-                run,
-            },
-        ],
+        &[put(Block::new("tone", BlockKind::Text), None), held],
     );
 
     let (from, to) = (head.cursor(3), head.cursor(7));
@@ -760,22 +663,9 @@ fn a_block_follows_its_run_of_the_text_and_a_fork_starts_at_the_cut() {
         before: kind,
         after: gentle,
     };
-    assert_eq!(
-        compare(&before, &after).changes,
-        [Change {
-            block: "tone".into(),
-            what
-        }]
-    );
-    assert_eq!(
-        after.cut.at.layout, before.cut.at.layout,
-        "the tree itself did not change"
-    );
-    assert_eq!(
-        vault.read(line, Some(&before.cut.at)),
-        before,
-        "the cut keeps its words"
-    );
+    one_change(&before, &after, "tone", what);
+    assert_eq!(after.cut.at.layout, before.cut.at.layout);
+    assert_eq!(vault.read(line, Some(&before.cut.at)), before);
 
     let (fork, _) = vault
         .write(|writer| writer.fork_at(&before.cut))
@@ -791,67 +681,29 @@ fn a_block_follows_its_run_of_the_text_and_a_fork_starts_at_the_cut() {
 #[test]
 fn an_edit_that_does_not_hold_is_refused_before_anything_is_written() {
     let mut vault = Vault::new();
-    let line = vault.line("morning", level::PRIVATE, "");
-    let on = vault.save(line, &morning());
+    use DefinitionError::*;
+    let on = vault.preset("morning", &morning());
     let new = || Block::new("new", BlockKind::Text);
-    let (block, field) = (BlockId::from("rules"), Field::Rows);
+    let missing = NoSuchField {
+        block: "rules".into(),
+        field: Field::Rows,
+    };
     let faults = [
+        (set("gone", FieldValue::Rows(1)), NoSuchBlock("gone".into())),
         (
-            Edit::Set {
-                block: "gone".into(),
-                value: FieldValue::Rows(1),
-            },
-            DefinitionError::NoSuchBlock("gone".into()),
+            put(Block::new("rules", BlockKind::Text), None),
+            IdTwice("rules".into()),
         ),
-        (
-            Edit::Put {
-                block: Block::new("rules", BlockKind::Text),
-                after: None,
-            },
-            DefinitionError::IdTwice("rules".into()),
-        ),
-        (
-            Edit::Put {
-                block: new().within("rules"),
-                after: None,
-            },
-            DefinitionError::NoPlace("new".into()),
-        ),
-        (
-            Edit::Put {
-                block: new(),
-                after: Some("notes".into()),
-            },
-            DefinitionError::NoPlace("new".into()),
-        ),
-        (
-            Edit::Move {
-                block: "day".into(),
-                zone: "later".into(),
-                after: None,
-            },
-            DefinitionError::NoPlace("day".into()),
-        ),
-        (
-            Edit::Set {
-                block: "rules".into(),
-                value: FieldValue::Rows(1),
-            },
-            DefinitionError::NoSuchField { block, field },
-        ),
+        (put(new().within("rules"), None), NoPlace("new".into())),
+        (put(new(), Some("notes")), NoPlace("new".into())),
+        (move_to("day", "later"), NoPlace("day".into())),
+        (set("rules", FieldValue::Rows(1)), missing),
     ];
     for (edit, why) in faults {
         let refused = vault.write(|writer| writer.edit(&on, std::slice::from_ref(&edit)));
-        assert_eq!(
-            refused.expect_err("the edit does not hold"),
-            why,
-            "{edit:?}"
-        );
+        assert_eq!(refused.unwrap_err(), why, "{edit:?}");
     }
-    let query = Edit::Put {
-        block: Block::new("new", BlockKind::Query),
-        after: None,
-    };
+    let query = put(Block::new("new", BlockKind::Query), None);
     let refused = vault.write(|writer| {
         let of_text = DefinitionWriter {
             blocks: &[BlockKind::Text],
@@ -864,12 +716,8 @@ fn an_edit_that_does_not_hold_is_refused_before_anything_is_written() {
         refused.expect_err("not read"),
         DefinitionError::KindNotRead { block, kind }
     );
-    assert_eq!(vault.read(line, None), on);
+    assert_eq!(vault.read(on.cut.line, None), on);
 }
-
-// ---------------------------------------------------------------------------------------------
-// A save from a row of its own act, and two made at one moment
-// ---------------------------------------------------------------------------------------------
 
 impl Vault {
     /// `blocks`, and what the pack keeps of them, saved from a row that the same act puts: made on `on`, or (`None`) as
@@ -915,7 +763,7 @@ impl Vault {
                 None => save.first(new("desk/line".to_string()), blocks, kept),
             };
             let (cut, saved) = made.expect("it is saved");
-            (cut, batch.clone().and(saved))
+            (cut, batch.and(saved))
         };
         self.apply(all.clone());
         (cut, all)
@@ -987,18 +835,10 @@ fn a_block_two_machines_made_at_one_moment_is_made_one_again() {
     assert_eq!(same, both.cut, "nothing changed, nothing is written");
 }
 
-// ---------------------------------------------------------------------------------------------
-// The one plan
-// ---------------------------------------------------------------------------------------------
-
-/// The row's second proof: a share of the window, a zero, a false, an empty text and a deletion
-/// each stand over a fuller default; a smaller ceiling, set at a place, cuts what is over it alone,
-/// and says what it cut from and to.
 #[test]
 fn a_share_a_zero_and_a_false_stand_and_a_placed_ceiling_shows_what_it_cut() {
     let mut vault = Vault::new();
-    let line = vault.line("morning", level::PRIVATE, "");
-    let preset = vault.save(line, &morning());
+    let preset = vault.preset("morning", &morning());
     let eighth = Size::Window {
         num: 1,
         den: NonZeroU64::new(8).expect("eight"),
@@ -1013,142 +853,81 @@ fn a_share_a_zero_and_a_false_stand_and_a_placed_ceiling_shows_what_it_cut() {
             .deleting("rules", Field::Size),
         ..Layers::default()
     };
-    let at = ["day", "notes"];
-    let called = said(Layer::Call, None, &at);
+    let called = said(Layer::Call, None, &["day", "notes"]);
+    let share = |tokens| Allotment { asked: Some(eighth), tokens };
+    let mut has = Room::default();
+    let unmeasured = vault.plan(&layers, &has, level::SEALED);
+    assert_eq!(block(&unmeasured, "notes").size, share(None));
 
-    let unmeasured = vault.plan(&layers, &Room::default(), level::SEALED);
-    let share = Allotment {
-        asked: Some(eighth),
-        tokens: None,
-    };
-    assert_eq!(
-        block(&unmeasured, "notes").size,
-        share,
-        "a share of no known window stays a share"
-    );
-
-    let mut has = Room {
-        window: Some(200_001),
-        ..Room::default()
-    };
+    has.window = Some(200_001);
     let free = vault.plan(&layers, &has, level::SEALED);
-    let notes = block(&free, "notes");
-    let floored = Allotment {
-        asked: Some(eighth),
-        tokens: Some(25_000),
-    };
-    assert_eq!(notes.size, floored, "an eighth of the window, floored once");
-    assert_eq!((rows_of(notes), notes.folded), (Some(0), false));
-    for field in [Field::Size, Field::Rows, Field::Folded] {
-        assert_eq!(
-            notes.reasons[&field],
-            Reason {
-                from: called.clone(),
-                bound: None
-            }
-        );
-    }
-    assert_eq!(
-        block(&free, "welcome").source,
-        BlockSource::Text(String::new())
-    );
-    let rules = block(&free, "rules");
-    let deleted = SaidAt {
-        layer: Layer::Call,
-        cut: None,
-        path: path(&["rules"]),
-    };
-    assert_eq!(
-        rules.size,
-        Allotment::default(),
-        "the preset's own size does not come back"
-    );
-    assert_eq!(rules.reasons[&Field::Size].from, Origin::Deleted(deleted));
-
-    let key = Name::new("desk.most");
-    let ceiling = |place, on, most| Bound {
-        key: key.clone(),
-        place,
-        on,
-        most,
-    };
+    let ceiling = |place, on, most| Bound { key: Name::new("desk.most"), place, on, most };
+    let local = ceiling(Location::At(room()), Bounded::Size, 4_000);
+    let total = ceiling(Location::Vault, Bounded::Total, 50_000);
     has.bounds = vec![
         ceiling(Location::Vault, Bounded::Size, 9_000),
-        ceiling(Location::At(room()), Bounded::Size, 4_000),
+        local.clone(),
         ceiling(Location::Vault, Bounded::Rows, 5),
-        ceiling(Location::Vault, Bounded::Total, 50_000),
+        total.clone(),
     ];
     let bounded = vault.plan(&layers, &has, level::SEALED);
-    let notes = block(&bounded, "notes");
-    assert_eq!(
-        notes.size,
-        Allotment {
-            asked: Some(eighth),
-            tokens: Some(4_000)
-        }
-    );
-    let place = Location::At(room());
-    let cut = BoundCut {
-        key: key.clone(),
-        place,
-        before: Some(25_000),
-        after: 4_000,
+    let cut = |limit: &Bound, before| BoundCut {
+        key: limit.key.clone(),
+        place: limit.place,
+        before: Some(before),
+        after: limit.most,
     };
-    assert_eq!(
-        notes.reasons[&Field::Size],
-        Reason {
-            from: called.clone(),
-            bound: Some(cut)
+    for (plan, tokens, bound, limit) in [
+        (&free, 25_000, None, None),
+        (&bounded, local.most, Some(cut(&local, 25_000)), Some(local.most)),
+    ] {
+        let notes = block(plan, "notes");
+        assert_eq!(notes.size, share(Some(tokens)));
+        assert_eq!((rows_of(notes), notes.folded), (Some(0), false));
+        for field in [Field::Size, Field::Rows, Field::Folded] {
+            let reason = &notes.reasons[&field];
+            assert_eq!(reason.from, called);
+            let expected = if field == Field::Size { bound.as_ref() } else { None };
+            assert_eq!(reason.bound.as_ref(), expected);
         }
-    );
-    assert_eq!(rows_of(notes), Some(0));
-    assert_eq!(
-        notes.reasons[&Field::Rows].bound,
-        None,
-        "a zero is under every ceiling"
-    );
-    let place = Location::Vault;
-    let cut = BoundCut {
-        key,
-        place,
-        before: Some(60_000),
-        after: 50_000,
-    };
+        let welcome = block(plan, "welcome");
+        assert_eq!(welcome.source, BlockSource::Text(String::new()));
+        let rules = block(plan, "rules");
+        let deleted = SaidAt { layer: Layer::Call, cut: None, path: path(&["rules"]) };
+        assert_eq!(rules.size, Allotment { asked: None, tokens: limit });
+        assert_eq!(rules.reasons[&Field::Size].from, Origin::Deleted(deleted));
+    }
     let whole = PlannedZone {
         path: Vec::new(),
         total: Allotment {
             asked: Some(Size::Tokens(60_000)),
-            tokens: Some(50_000),
+            tokens: Some(total.most),
         },
         reason: Reason {
             from: said(Layer::Preset, Some(&preset), &[]),
-            bound: Some(cut),
+            bound: Some(cut(&total, 60_000)),
         },
     };
     assert_eq!(bounded.zones, [whole]);
     assert_ne!(bounded.digest, free.digest);
 }
 
-/// A reference stands for the definition it names, at the version it says, as far as the reader is
-/// shown it. One that leads back into a definition around it is left out and named.
 #[test]
 fn a_reference_is_expanded_in_place_and_one_that_leads_back_is_named() {
     let mut vault = Vault::new();
     let outer = vault.line("morning", level::PRIVATE, "");
     let guide = vault.line("guide", level::PRIVATE, "");
     let sealed = vault.line("sealed", level::RESTRICTED, "");
-    let refer = |id: &str, line, basis| {
-        let to = Reference {
-            kind: START,
-            line,
-            basis,
-        };
-        Block::new(id, BlockKind::Reference).with(FieldValue::Reference(to))
-    };
     let old = vault.save(guide, &[text("tone", "Be kind.")]);
     let back = refer("back", outer, Basis::Following);
     vault.save(guide, &[text("tone", "Be brief."), back]);
-    vault.save(sealed, &[text("word", "heron")]);
+    let mut nested = vault.preset("0", &[text("word", "heron")]);
+    const DEPTH: usize = 40;
+    for depth in 1..DEPTH {
+        let next = refer("next", nested.cut.line, Basis::Following);
+        nested = vault.preset(&depth.to_string(), &[next]);
+    }
+    vault.save(sealed, &[refer("next", nested.cut.line, Basis::Following)]);
     let pinned = Basis::Pinned(old.cut.at.clone());
     let own = vault.save(
         outer,
@@ -1179,12 +958,8 @@ fn a_reference_is_expanded_in_place_and_one_that_leads_back_is_named() {
     ];
     let plan = vault.plan(&layers, &Room::default(), level::SENSITIVE);
     assert_eq!(shown(&plan), told);
-    let folded = (plan.blocks[1].folded, plan.blocks[2].folded);
-    assert_eq!(
-        folded,
-        (true, false),
-        "a reference is a zone of what it shows"
-    );
+    assert!(plan.blocks[1].folded);
+    assert!(!plan.blocks[2].folded);
     assert_eq!(plan.references[0].cut, old.cut);
     let why: Vec<_> = plan
         .left_out
@@ -1195,35 +970,13 @@ fn a_reference_is_expanded_in_place_and_one_that_leads_back_is_named() {
     assert_eq!(why, [back, (path(&["shut"]), WhyLeftOut::NotShown)]);
 
     let plan = vault.plan(&layers, &Room::default(), level::RESTRICTED);
-    told.insert(3, says(&["shut", "word"], "heron"));
-    assert_eq!(shown(&plan), told, "a reader who is shown it reads it");
-}
-
-#[test]
-fn references_are_followed_however_deep_they_lead() {
-    let mut vault = Vault::new();
-    let mut inner = vault.line("0", level::PRIVATE, "");
-    vault.save(inner, &[text("end", "Here.")]);
-    for depth in 1..=40 {
-        let line = vault.line(&depth.to_string(), level::PRIVATE, "");
-        let to = Reference {
-            kind: START,
-            line: inner,
-            basis: Basis::Following,
-        };
-        let next = Block::new("next", BlockKind::Reference).with(FieldValue::Reference(to));
-        vault.save(line, &[next]);
-        inner = line;
-    }
-    let own = vault.read(inner, None);
-    let layers = Layers {
-        preset: Some(Made::alone(&own)),
-        ..Layers::default()
-    };
-    let plan = vault.plan(&layers, &Room::default(), level::SEALED);
-    assert_eq!(plan.blocks.len(), 1);
-    assert_eq!(plan.blocks[0].path.len(), 41);
-    assert!(plan.left_out.is_empty());
+    let mut nested_path = vec!["shut"];
+    nested_path.extend(["next"; DEPTH]);
+    nested_path.push("word");
+    told.insert(3, says(&nested_path, "heron"));
+    assert_eq!(shown(&plan), told);
+    assert_eq!(plan.left_out.len(), 1);
+    assert_eq!(plan.left_out[0].why, WhyLeftOut::Cycle);
 }
 
 #[test]
@@ -1250,7 +1003,6 @@ fn a_block_is_shown_in_the_turns_and_the_part_it_names() {
 proptest! {
     #![proptest_config(ProptestConfig { failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// A share is the whole of `window * num / den`, multiplied wide and floored once.
     #[test]
     fn a_share_of_a_window_is_floored_once(
         window in prop_oneof![0..2_000_000u64, any::<u64>()],
@@ -1289,31 +1041,24 @@ fn any_definition() -> impl Strategy<Value = Vec<Block>> {
     let ids = vec!["a", "b", "c", "d", "e", "f", "g", "h"];
     let ids = prop::sample::subsequence(ids, 0..=8).prop_shuffle();
     let size = prop::option::of((0..3u64).prop_map(Size::Tokens));
-    let tail = prop::option::of(any::<bool>());
+    let placement = prop::option::of(prop_oneof![Just(Placement::Tail), Just(Placement::Prefix)]);
     let one = (
         0..3u8,
         any::<prop::sample::Index>(),
         size,
         any::<Option<bool>>(),
-        tail,
+        placement,
     );
     (ids, prop::collection::vec(one, 8)).prop_map(|(ids, made)| {
         let mut zones = vec![BlockId::WHOLE];
         let mut blocks: Vec<Block> = Vec::new();
-        for (id, (kind, zone, size, folded, tail)) in ids.into_iter().zip(made) {
+        for (id, (kind, zone, size, folded, placement)) in ids.into_iter().zip(made) {
             let mut block = match kind {
                 0 => Block::new_zone(id),
                 1 => text(id, id),
                 _ => Block::new(id, BlockKind::Query).with(FieldValue::Read(START)),
             };
             block.zone = zone.get(&zones).clone();
-            let placement = tail.map(|tail| {
-                if tail {
-                    Placement::Tail
-                } else {
-                    Placement::Prefix
-                }
-            });
             let said = [
                 size.map(FieldValue::Size),
                 folded.map(FieldValue::Folded),
@@ -1338,19 +1083,15 @@ proptest! {
         ..ProptestConfig::default()
     })]
 
-    /// Whatever is saved over whatever stood reads back as it was saved, in its order; a block that
-    /// stays keeps its node; and what the child changed of its parent, laid over that parent, plans
-    /// as the child does alone.
     #[test]
     fn what_is_saved_is_read_and_a_child_over_its_parent_is_the_child(
         first in any_definition(),
         second in any_definition(),
     ) {
         let mut vault = Vault::new();
-        let line = vault.line("any", level::PRIVATE, "");
-        let parent = vault.save(line, &first);
+        let parent = vault.preset("any", &first);
         prop_assert_eq!(&parent.blocks, &first);
-        let child = vault.save(line, &second);
+        let child = vault.save(parent.cut.line, &second);
         prop_assert_eq!(&child.blocks, &second);
         for block in &second {
             if parent.block(&block.id).is_some_and(|stood| stood.kind == block.kind) {
@@ -1387,9 +1128,6 @@ proptest! {
         ..ProptestConfig::default()
     })]
 
-    /// Changes that are laid over a view, one after the other, make of it the view they were made for, in a plan as in
-    /// the blocks a reader goes on from; and a definition of another kind that keeps such changes gives them back as
-    /// they were.
     #[test]
     fn changes_laid_over_a_view_make_the_view_they_were_made_for(
         first in any_definition(),

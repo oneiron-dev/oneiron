@@ -487,132 +487,107 @@ pub fn decide_experiment(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use PriorRung::*;
+    use SelectionDecision::*;
+    use proptest::prelude::*;
 
-    fn node(parents: &[u8], reward: Option<f64>) -> TreeNode {
+    const ROOT: [u8; 16] = [0; 16];
+
+    fn node(parent: Option<u8>, search_reward: Option<f64>, invalid: bool) -> TreeNode {
         TreeNode {
-            parents: parents.iter().map(|n| [*n; 16]).collect(),
-            search_reward: reward,
+            parents: parent.into_iter().map(|id| [id; 16]).collect(),
+            search_reward,
             knob_reliability: None,
-            invalid: false,
+            invalid,
         }
     }
 
     #[test]
     fn a_buggy_node_is_a_failure_for_itself_and_each_ancestor() {
-        let mut nodes = BTreeMap::from([
-            ([0; 16], node(&[], Some(0.5))),
-            ([1; 16], node(&[0], Some(0.9))),
-            ([2; 16], node(&[1], None)),
+        let nodes = BTreeMap::from([
+            (ROOT, node(None, Some(0.5), false)),
+            ([1; 16], node(Some(0), Some(0.9), false)),
+            ([2; 16], node(Some(1), None, true)),
         ]);
-        nodes.get_mut(&[2; 16]).unwrap().invalid = true;
-        let beliefs = branch_beliefs(&nodes, [0; 16], [0; 16], &[])
-            .unwrap()
-            .unwrap();
-        let root = beliefs[&[0; 16]];
-        assert_eq!(
-            (root.alpha, root.beta),
-            (2.0, 2.0),
-            "one win and one failure over the uniform prior"
-        );
+        let beliefs = branch_beliefs(&nodes, ROOT, ROOT, &[]).unwrap().unwrap();
+        let root = beliefs[&ROOT];
+        assert_eq!((root.alpha, root.beta), (2.0, 2.0));
         assert!(beliefs[&[2; 16]].p_beat < beliefs[&[1; 16]].p_beat);
-        assert!(
-            branch_beliefs(&nodes, [0; 16], [2; 16], &[])
-                .unwrap()
-                .is_none(),
-            "an unmeasured incumbent gives no belief"
-        );
+        assert_eq!(branch_beliefs(&nodes, ROOT, [2; 16], &[]), Ok(None));
     }
 
     #[test]
     fn the_first_rung_of_the_ladder_seeds_the_root_and_a_repeated_rung_is_refused() {
-        let seed = |rung, alpha| PriorSeed {
-            rung,
-            alpha,
-            beta: 1.0,
-            source_ref: "receipt-1".into(),
-        };
-        let nodes = BTreeMap::from([([0; 16], node(&[], Some(0.5)))]);
-        let beliefs = branch_beliefs(
-            &nodes,
-            [0; 16],
-            [0; 16],
-            &[seed(PriorRung::Global, 9.0), seed(PriorRung::User, 3.0)],
-        );
-        assert_eq!(beliefs.unwrap().unwrap()[&[0; 16]].alpha, 3.0);
+        let seed = |rung, alpha| PriorSeed { rung, alpha, beta: 1.0, source_ref: "receipt-1".into() };
+        let nodes = BTreeMap::from([(ROOT, node(None, Some(0.5), false))]);
+        let mut ladder = [seed(Global, 9.0), seed(User, 3.0), seed(Persona, 5.0)];
+        for _ in 0..ladder.len() {
+            let beliefs = branch_beliefs(&nodes, ROOT, ROOT, &ladder).unwrap().unwrap();
+            assert_eq!(beliefs[&ROOT].alpha, 3.0);
+            ladder.rotate_left(1);
+        }
         assert_eq!(
-            validate_ladder(&[seed(PriorRung::User, 3.0), seed(PriorRung::User, 2.0)]),
+            validate_ladder(&[seed(User, 3.0), seed(User, 2.0)]),
             Err(SelectionRefusal::LadderInvalid)
         );
     }
 
-    #[test]
-    fn information_gain_shrinks_as_evidence_grows() {
-        assert!(information_gain(1.0, 1.0) > information_gain(10.0, 10.0));
-        assert!(information_gain(10.0, 10.0) > information_gain(100.0, 100.0));
-        assert!(information_gain(1.0, 1.0) >= 0.0);
-        assert!(
-            benchmark_won(30, MIN_SELECTION_BENCHMARK_CASES, 0.5, 0.51)
-                && !benchmark_won(29, MIN_SELECTION_BENCHMARK_CASES, 0.5, 0.9)
-                && !benchmark_won(30, MIN_SELECTION_BENCHMARK_CASES, 0.5, 0.5)
-        );
-    }
-
-    fn policy() -> SelectionPolicy {
-        SelectionPolicy {
-            expected_gain_floor: 0.1,
-            plateau_rounds: 2,
-            stagnation_rounds: 2,
-            stagnation_action: StagnationAction::Diversify,
-            escalate_plateau: false,
+    proptest! {
+        #[test]
+        fn information_gain_shrinks_as_evidence_grows(n in 1u16..=1_000) {
+            let symmetric=|x|information_gain(x,x);
+            let n=f64::from(n);
+            prop_assert!(symmetric(n)>symmetric(n*10.0));
+            prop_assert!(symmetric(n*10.0)>=0.0);
         }
     }
 
-    fn branch(id: &str, quality: f64, expected_gain: f64) -> MeasuredBranch {
-        MeasuredBranch {
-            attempt_id: id.into(),
-            quality,
-            expected_gain,
+    #[test]
+    fn a_benchmark_win_needs_enough_cases_and_a_strict_gain() {
+        for (count, estimate, won) in [(30, 0.51, true), (29, 0.9, false), (30, 0.5, false)] {
+            assert_eq!(benchmark_won(count, MIN_SELECTION_BENCHMARK_CASES, 0.5, estimate), won);
         }
     }
 
     #[test]
     fn a_plateau_stops_or_escalates_and_a_stagnant_top_forks_elsewhere() {
-        let counts = BTreeMap::from([("a".to_owned(), 0), ("b".to_owned(), 0)]);
-        let low = [branch("a", 0.9, 0.01), branch("b", 0.1, 0.01)];
+        let policy = SelectionPolicy {
+            expected_gain_floor: 0.1,
+            plateau_rounds: 2,
+            stagnation_rounds: 2,
+            stagnation_action: StagnationAction::Diversify,
+            escalate_plateau: false,
+        };
+        let branches = |expected_gain| {
+            [("a", 0.9), ("b", 0.1)].map(|(id, quality)| MeasuredBranch {
+                attempt_id: id.into(),
+                quality,
+                expected_gain,
+            })
+        };
+        let counts = BTreeMap::from([("a".into(), 0), ("b".into(), 0)]);
         let round = SelectionRound {
             child_counts: &counts,
-            branches: &low,
+            branches: &branches(0.01),
             prior_best_qualities: &[],
             prior_best_gains: &[0.05],
             budget_available: true,
             oracle: OracleSignal::NoSignal,
             ranking: &ParentRanking::Formula,
         };
-        assert_eq!(
-            decide_experiment(policy(), round),
-            Ok(SelectionDecision::StoppedPlateau)
-        );
-        let escalate = SelectionPolicy {
-            escalate_plateau: true,
-            ..policy()
-        };
-        assert_eq!(
-            decide_experiment(escalate, round),
-            Ok(SelectionDecision::EscalatePlateau)
-        );
-        let busy = [branch("a", 0.9, 0.5), branch("b", 0.1, 0.5)];
+        assert_eq!(decide_experiment(policy, round), Ok(StoppedPlateau));
+        let escalate = SelectionPolicy { escalate_plateau: true, ..policy };
+        assert_eq!(decide_experiment(escalate, round), Ok(EscalatePlateau));
+        let paused = SelectionRound { budget_available: false, ..round };
+        assert_eq!(decide_experiment(policy, paused), Ok(PausedBudget));
+        let met = SelectionRound { oracle: OracleSignal::GoalMet, ..paused };
+        assert_eq!(decide_experiment(policy, met), Ok(StoppedOracle));
         let stagnant = SelectionRound {
-            branches: &busy,
+            branches: &branches(0.5),
             prior_best_qualities: &[0.9, 0.9],
             prior_best_gains: &[],
             ..round
         };
-        assert_eq!(
-            decide_experiment(policy(), stagnant),
-            Ok(SelectionDecision::Fork {
-                parent_id: "b".into(),
-                stagnation: true
-            })
-        );
+        assert_eq!(decide_experiment(policy, stagnant), Ok(Fork { parent_id: "b".into(), stagnation: true }));
     }
 }

@@ -1,31 +1,13 @@
 //! Notion 10: **Grant** (DESIGN.md 3.6; step 2, 5.1 row 10, seams 1 and 3, 4.1 to 4.5; step 3, 1.8).
 //!
-//! The one decision it hides: what a yes means and how it is judged. A Grant is a written yes:
-//! this holder (a person, a machine or an installed pack) may use these powers here, given by
-//! someone, until it is taken back. A power is a verb's name; a role is a ready-made set of powers,
-//! a row of one Setting (`grant.role_scope`). The core fixes one role by structure, the Owner,
-//! where every chain ends.
+//! A Grant gives a holder (person, machine or installed pack) powers at a reach
+//! until the grant ends. Roles name sets of powers in `grant.role_scope`. Every
+//! chain ends at an Owner.
 //!
-//! What Grant keeps (step 2, seam 3): the rules of its own kinds of signed act (Grants, one-time
-//! passes, pacts with another vault) as [`fold_act`] over [`GrantPart`], and the ONE judgement
-//! over the folded state ([`judge`]; with People, [`is_owner`]). It does not hold the log (Vault
-//! frames it, the Gate folds it), reads no clock (time comes in as a `Moment`), reads no other
-//! notion's rows, and writes nothing itself: a move answers with a `core_rows::store::Batch`.
-//!
-//! FIXED SURFACE (proposed by this crate's builder; the lead fixes it at the merge): [`Holder`],
-//! [`HolderKind`], [`Reach`], [`Grant`], [`GrantId`], [`GrantKind`], [`Giver`], [`GrantPart`],
-//! [`ACT_KINDS`], [`fold_act`], [`place_of_act`], [`judge`], [`judge_with`], [`judge_all`],
-//! [`judge_own_data`], [`is_owner`], [`owners`], [`Verdict`], [`Allowed`], [`Basis`],
-//! [`KEY_ROLE_TABLE`], [`RoleTable`], [`default_role_table`], [`Pass`], [`PassId`], the row moves of
-//! [`pass`], [`rows::rewrite_rows`], [`rows::part_from_rows`], [`rows::first_commit`], [`kinds`],
-//! [`words`], [`INVARIANTS`], [`GRANT_LIFE`], [`PASS_LIFE`].
-//!
-//! Second pass, added beside it (nothing above changed its name or signature; `NOTES.md`,
-//! "Second pass"): [`Handed`], [`fold_act_handed`] and [`person_signing`] (our host's stand-in for
-//! the first Owner), [`grants_of_holder`], [`take_back_drafts`], [`pack_give`],
-//! [`pack_give_draft`], [`rows::rewrite_rows_with_deletes`], [`powers()`], [`GrantPart::stood_at`],
-//! [`GrantPart::standing_acts`], [`judge_at`], [`judge_on_machine`] with [`AgentReach`],
-//! [`pass::pass_of_ask`], [`fold::PassMakeForAsk`].
+//! The Gate supplies time and folds signed acts with [`fold_act`]. [`judge`]
+//! checks a power against the resulting [`GrantPart`]. [`judge_at`] checks
+//! authority at an act's parents. Row moves return a [`core_rows::store::Batch`]
+//! for the Gate to commit.
 
 pub mod access;
 pub mod act_power;

@@ -3,18 +3,15 @@
 mod reply;
 
 use pack_model_routing::forms::SlotAnswer;
+use proofs_host::program::{read, with};
 use serde_json::{Value, json};
 
 const TEXT: &str = " \t{\"action\":\"reply\"}\r\n";
 
-/// What a served answer of these parts gives to the caller of `chat-a`.
 fn whole(parts: Value, terminal: Value) -> Option<String> {
-    let mut end = json!({"finish": "Stop", "usage": null, "model_answered": null, "partial": null});
-    end.as_object_mut()
-        .unwrap()
-        .extend(terminal.as_object().unwrap().clone());
+    let end = json!({"finish":"Stop","usage":null,"model_answered":null,"partial":null});
     let answer: SlotAnswer =
-        serde_json::from_value(json!({"Served": {"parts": parts, "terminal": end}})).unwrap();
+        read(&json!({"Served":{"parts":parts,"terminal":with(&end,terminal)}}));
     assert_eq!(reply::whole(&answer, " "), None, "no name of a model");
     reply::whole(&answer, "chat-a").map(str::to_string)
 }

@@ -3,7 +3,7 @@
 //! KEY). The highest band a row ever read a source at is kept beside an unknown reading, so a later write that reads
 //! the source in one known state at one place opens the row again, at that band or the later one, whichever is higher.
 
-use super::body_moves::{card_kind, id, whole};
+use super::fixture::{card_kind, id, whole};
 use core_memory::*;
 use core_rows::scope::{Moment, Place, Window, level};
 use core_memory::stored::Body;

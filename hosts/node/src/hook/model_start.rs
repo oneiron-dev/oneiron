@@ -98,7 +98,6 @@ fn write<T>(to: impl FnOnce(&mut Book) -> T) -> Option<T> {
     BOOK.with_borrow_mut(|book| book.as_mut().map(to))
 }
 
-/// Opens the view a start is asked for.
 pub(super) fn open(view: Option<&str>) {
     let book = (view == Some("model")).then(|| Book::new(door::fresh_name()));
     BOOK.with_borrow_mut(|open| *open = book);

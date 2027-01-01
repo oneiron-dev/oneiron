@@ -1,30 +1,16 @@
-//! The compiled body of the documents pack. Every entry is called by the Gate after it judged the call; a body
-//! answers output bytes and a batch, and judges no permission.
-//!
-//! - [`edit`]: `edit` and `write_whole` (PORT of the old `entity_doc/verbs.rs`): anchors resolved through the
-//!   core's cursors, ONE operation of the core's per call.
-//! - [`forks`]: `fork`, `rewrite`, `accept`, `undo_accept`, `reject`, `withdraw`, `reopen` (PORT of the old
-//!   `entity_doc/forks.rs`): the fork's row and its life; a merge is the core's import.
-//! - [`read`]: `read` and `anchor` (PORT of the old `entity_doc/pins.rs`).
-//! - [`layout`]: the layout half of `edit` and `read`, for an entity whose kind declares one.
-//! - [`preset`]: a text a pack ships, named by its pack and path, and its forks.
-//!
-//! No text is kept, spliced or merged here: every text is a read of the core's (`MemoryCalls::read_at`), every
-//! change one call of `edit`, `fork_at` or `import`, and where the document has a layout too, one call of the core's
-//! move for both bodies. A refusal of those calls passes through with the core's word.
+//! The Gate judges access. Memory owns document versions, cursors, edits and imports.
+//! The pack maps each call to one batch, including both text and layout where present.
 
 mod bundle;
 #[cfg(test)]
-mod bundle_tests;
+#[path = "../../tests/documents/fixture.rs"]
+mod fixture;
 mod edit;
 mod forks;
 mod generation;
 mod layout;
 mod preset;
 mod read;
-
-#[cfg(test)]
-pub(crate) use edit::{changed_runs, smallest_change};
 
 use crate::declaration::{PACK_TEXT, declaration};
 use crate::forms::{AcceptArgs, AcceptHow, ForkRow, ForkState, HeadMoveRow, ProposalRow};
@@ -70,13 +56,6 @@ impl DocumentsBody {
         self.declaration.kinds.iter().find(|k| &k.name == name).expect("the declaration holds the pack's three kinds")
     }
 
-    /// The arguments of a verb, read strictly: a byte past the form refuses the call.
-    fn args<T: DeserializeOwned>(&self, name: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
-        let verb = self.declaration.verbs.iter().find(|v| &v.name == name).ok_or_else(|| no_such_entry(name))?;
-        let frame = read_input(verb, &cx.place, input)?;
-        strict_decode(&frame.args)
-    }
-
     /// A Setting from the values in force; a key not handed in reads as its default.
     fn setting(&self, cx: &ActContext, key: &Name) -> core_pack_api::decls::setting::Value {
         let decl = self.declaration.keys.iter().find(|k| &k.name == key)
@@ -97,33 +76,23 @@ impl CompiledBody for DocumentsBody {
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let verb = self.declaration.verbs.iter().find(|v| &v.name == name).ok_or_else(|| no_such_entry(name))?;
+        let frame = read_input(verb, &cx.place, input)?;
         let act = Act { body: self, cx, view, memory: core.memory(), core };
-        if name == &verbs::EDIT {
-            edit::edit(&act, self.args(name, cx, input)?)
-        } else if name == &verbs::WRITE_WHOLE {
-            edit::write_whole(&act, self.args(name, cx, input)?)
-        } else if name == &verbs::FORK {
-            forks::fork(&act, self.args(name, cx, input)?)
-        } else if name == &verbs::REWRITE {
-            forks::rewrite(&act, self.args(name, cx, input)?)
-        } else if name == &verbs::STAGE_BUNDLE {
-            bundle::stage(&act, self.args(name, cx, input)?)
-        } else if name == &verbs::ACCEPT {
-            forks::accept(&act, self.args(name, cx, input)?)
-        } else if name == &verbs::UNDO_ACCEPT {
-            forks::undo_accept(&act, self.args(name, cx, input)?)
-        } else if name == &verbs::REJECT {
-            forks::archive(&act, self.args(name, cx, input)?, forks::Archive::Reject)
-        } else if name == &verbs::WITHDRAW {
-            forks::archive(&act, self.args(name, cx, input)?, forks::Archive::Withdraw)
-        } else if name == &verbs::REOPEN {
-            forks::reopen(&act, self.args(name, cx, input)?)
-        } else if name == &verbs::READ {
-            read::read(&act, self.args(name, cx, input)?)
-        } else if name == &verbs::ANCHOR {
-            read::anchor(&act, self.args(name, cx, input)?)
-        } else {
-            Err(no_such_entry(name))
+        match name {
+            n if n == &verbs::EDIT => edit::edit(&act, strict_decode(&frame.args)?),
+            n if n == &verbs::WRITE_WHOLE => edit::write_whole(&act, strict_decode(&frame.args)?),
+            n if n == &verbs::FORK => forks::fork(&act, strict_decode(&frame.args)?),
+            n if n == &verbs::REWRITE => forks::rewrite(&act, strict_decode(&frame.args)?),
+            n if n == &verbs::STAGE_BUNDLE => bundle::stage(&act, strict_decode(&frame.args)?),
+            n if n == &verbs::ACCEPT => forks::accept(&act, strict_decode(&frame.args)?),
+            n if n == &verbs::UNDO_ACCEPT => forks::undo_accept(&act, strict_decode(&frame.args)?),
+            n if n == &verbs::REJECT => forks::archive(&act, strict_decode(&frame.args)?, forks::Archive::Reject),
+            n if n == &verbs::WITHDRAW => forks::archive(&act, strict_decode(&frame.args)?, forks::Archive::Withdraw),
+            n if n == &verbs::REOPEN => forks::reopen(&act, strict_decode(&frame.args)?),
+            n if n == &verbs::READ => read::read(&act, strict_decode(&frame.args)?),
+            n if n == &verbs::ANCHOR => read::anchor(&act, strict_decode(&frame.args)?),
+            _ => Err(no_such_entry(name)),
         }
     }
 
@@ -142,7 +111,6 @@ impl CompiledBody for DocumentsBody {
     }
 }
 
-/// What every entry is handed, in one value.
 pub(crate) struct Act<'a> {
     pub body: &'a DocumentsBody,
     pub cx: &'a ActContext,
@@ -196,49 +164,38 @@ impl Act<'_> {
         self.memory.read_at(self.view, document, at).ok_or_else(|| Refusal::new(words::NOT_SHOWN, "the core's text layer gives this act no read of that document at that version"))
     }
 
-    /// The core's read folds every head it is handed for the entity (need DOCED-VERSION-OF-LINE): a fork's version
-    /// named as a version of the head would read the fork's text there, an archived fork's too, and a version of the
-    /// head named on a fork would read the head's. So a version is read on a line only when it names no operation of
-    /// another line that was not brought into this one (old `entity_doc/verbs.rs` lines 438 to 474: an origin the
-    /// line does not know fails closed):
-    /// - a version every head of which the line holds (its live read; for a fork also its opening and its base) names
-    ///   none: no other line is read;
-    /// - on a fork, a head that stands live on the head and is not of the fork's line was written on the head after
-    ///   the fork opened: not shown;
-    /// - else an operation of a fork that is not merged or switched (its opening, its heads and the operations of its
-    ///   characters, less those of its base) is not shown. That last scan reads each such fork whole; it ends with the
-    ///   core's line check.
-    ///
-    /// What the pack cannot see (an operation whose characters were all taken out on its line since) is the core's.
+    /// A named version must belong to the line being read. Memory can resolve heads
+    /// across the whole entity, even those of an archived fork. Operations in the
+    /// fork's base predate the branch and must stay visible to both lines.
     pub fn version_is_of_line(&self, document: DocumentId, at: &Version) -> Result<(), Refusal> {
-        let ops = |read: Option<DocumentRead>| -> BTreeSet<OpId> { read.map(|read| read.version.heads.into_iter().chain(read.places.into_iter().map(|place| place.op)).collect()).unwrap_or_default() };
+        let ops = |read: Option<DocumentRead>| {
+            read.into_iter().flat_map(|r| r.version.heads.into_iter().chain(r.places.into_iter().map(|p| p.op)))
+        };
         let head = DocumentId::head(document.entity);
-        let mut line = ops(self.memory.read_at(self.view, document, None));
+        let mut line: BTreeSet<OpId> = ops(self.memory.read_at(self.view, document, None)).collect();
         if let Some(opened) = document.fork {
             let row = self.fork_row(document)?;
             line.insert(opened);
             line.extend(ops(self.memory.read_at(self.view, head, Some(&row.base))));
         }
-        let unknown: Vec<&OpId> = at.heads.iter().filter(|op| !line.contains(op)).collect();
+        let unknown: BTreeSet<_> = at.heads.iter().copied().filter(|op| !line.contains(op)).collect();
         if unknown.is_empty() {
             return Ok(());
         }
-        if document.fork.is_some() {
-            let live_on_head = ops(self.memory.read_at(self.view, head, None));
-            if unknown.iter().any(|op| live_on_head.contains(op)) {
-                return Err(Refusal::new(words::NOT_SHOWN, "the version is the head's, written after the fork opened: make the anchor on the fork with documents.anchor"));
-            }
+        if document.fork.is_some() && ops(self.memory.read_at(self.view, head, None)).any(|op| unknown.contains(&op)) {
+            return Err(Refusal::new(words::NOT_SHOWN, "the version is the head's, written after the fork opened: make the anchor on the fork with documents.anchor"));
         }
-        let mut foreign: BTreeSet<OpId> = BTreeSet::new();
         for row in self.forks_of(document.entity)? {
             if row.fork == document || matches!(row.state, ForkState::Merged | ForkState::Switched) {
                 continue;
             }
-            let base = ops(self.memory.read_at(self.view, head, Some(&row.base)));
-            let of_fork = ops(self.memory.read_at(self.view, row.fork, None));
-            foreign.extend(row.fork.fork.into_iter().chain(of_fork).filter(|op| !base.contains(op)));
+            let base: BTreeSet<_> = ops(self.memory.read_at(self.view, head, Some(&row.base))).collect();
+            let fork = ops(self.memory.read_at(self.view, row.fork, None));
+            if row.fork.fork.into_iter().chain(fork).any(|op| unknown.contains(&op) && !base.contains(&op)) {
+                return Err(not_shown());
+            }
         }
-        if unknown.iter().any(|op| foreign.contains(op)) { Err(not_shown()) } else { Ok(()) }
+        Ok(())
     }
 
     /// The fork's row, for a line that is a fork and whose row this act is shown.
@@ -294,7 +251,7 @@ impl Act<'_> {
 
 /// The offsets of the cursors one call names, found in ONE walk of the read's places (`DocumentRead::offset` walks
 /// them for each cursor): its size is the number of cursors named, never the text's. It answers as that offset does.
-pub(crate) struct OffsetsOfARead(std::collections::BTreeMap<CharId, usize>);
+pub(crate) struct OffsetsOfARead(std::collections::BTreeMap<CharId, Option<usize>>);
 
 impl OffsetsOfARead {
     pub fn of<'c>(read: &DocumentRead, cursors: impl IntoIterator<Item = &'c TextCursor>) -> OffsetsOfARead {
@@ -310,21 +267,21 @@ impl OffsetsOfARead {
                 left -= 1;
             }
         }
-        OffsetsOfARead(wanted.into_iter().filter_map(|(place, offset)| Some((place, offset?))).collect())
+        OffsetsOfARead(wanted)
     }
 
     /// The offset of `cursor`, one of those named; `None` when its character is not one of the read's.
     pub fn of_cursor(&self, cursor: &TextCursor) -> Option<usize> {
         match cursor.after {
             None => Some(0),
-            Some(at) => self.0.get(&at).copied(),
+            Some(at) => self.0.get(&at).copied().flatten(),
         }
     }
 }
 
 /// One row of the pack's in its stored form.
 fn draft<T: Serialize>(kind: &Name, key: RowKey, place: &Place, row: &T) -> Result<Draft, Refusal> {
-    Draft::in_form(key, kind.clone(), place.clone(), row).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the row does not encode in its stored form"))
+    Draft::in_form(key, kind.clone(), *place, row).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the row does not encode in its stored form"))
 }
 
 /// The key of an entity's row in Memory's table.

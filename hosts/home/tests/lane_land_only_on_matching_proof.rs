@@ -1,25 +1,25 @@
-//! A landing joins the shared branch only on a matching proof: the real host, the real `program.land` and the
-//! installed client over a local bare remote. The walls, gitleaks, the compiler and the outside checks are stand-ins.
-//! A landing names every step that is not met, so one landing shows many faults.
-
+//! The installed day_check client judges real commits and real review filings.
+//! Only the external checks, wall commands and compiler use recorded responses.
+use core_pack_api::base::hex;
 use pack_program::forms::{LandState, LandingSeen};
 use pack_program::{REQUIRED_UNMET, SCAN_HIT};
 use proofs_host::Machine;
-use proofs_host::between::Between;
-use proofs_host::program::{Home, Seat, read, said, script, wait_for};
+use proofs_host::between::{Between, Silence};
+use proofs_host::kit::sha256;
+use proofs_host::program::{Home, Seat, fed, read, said, script, text, wait_for, word, world};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs::{self, Permissions};
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::process::Command;
 
 const REQUIRED: &str = "program.land.required";
 const SCAN: &str = "program.land.scan";
 const GUARD: &str = "program.land.guard";
 const REVIEW: &str = "program.review";
-/// Every outside check the whole list declares, a member as a check of its own.
+
 const OUTSIDE: [&str; 6] = [
     "build",
     "done",
@@ -30,8 +30,7 @@ const OUTSIDE: [&str; 6] = [
 ];
 const GREEN_GUARD: &str = "guard/layout green\nguard/links green\nguard green\n";
 
-/// What the walls do: each says what its file in say/ holds, as a verdict on the candidate, a line or an exit. The
-/// scan also does what say/during holds, in the landing's turn and between the client's two judgements.
+// The scan can mutate inputs between preflight and push.
 const WALL: &str = r#"wall=$1; candidate=$4
 [ "$wall" != guard ] || [ -z "${BUILDER_SAYS:-}" ] || exit 9
 if [ "$wall" = scan ] && [ -e "$root/say/during" ]; then
@@ -54,7 +53,6 @@ done
 echo '[]' > "$report"
 "#;
 
-/// One row of work, the builder's try of it, and the branch that try handed in.
 struct Work {
     task: Value,
     attempt: Value,
@@ -68,11 +66,11 @@ struct Lane {
     issuer: Seat,
     referee: Seat,
     reader: Seat,
-    /// A question asked outside, and the last filing on it.
+
     asked: RefCell<BTreeMap<String, (Value, Value)>>,
-    /// The machine's own names list a landing is given, beside the one the place declares.
-    given: RefCell<String>,
-    /// The host's PATH: the stand-ins, and this machine's tools without a gitleaks or a compiler.
+
+    given: String,
+
     tools: String,
     folder: Machine,
     count: Cell<u32>,
@@ -84,34 +82,42 @@ fn sh(line: &str) -> String {
         .into()
 }
 
-/// `told` names the steps of `steps` and no other ("step: cause; step: cause"), each for a cause that begins so.
 #[track_caller]
 fn named(told: &str, steps: &str) {
-    let (told, steps): (Vec<_>, Vec<_>) = (told.split("; ").collect(), steps.split("; ").collect());
-    let same = told.len() == steps.len()
-        && told
-            .iter()
-            .zip(&steps)
-            .all(|(told, step)| told.starts_with(step));
-    assert!(same, "{steps:#?}: {told:#?}");
+    let mut causes = told.split("; ");
+    for step in steps.split("; ") {
+        assert!(
+            causes.next().is_some_and(|cause| cause.starts_with(step)),
+            "{steps}: {told}"
+        );
+    }
+    assert_eq!(causes.next(), None, "{steps}: {told}");
 }
 
 impl Lane {
-    /// A machine with the walls' stand-ins and no other gitleaks or compiler, a builder's repository with its shared
-    /// remote, and four seats. No list is declared yet.
     fn with(more: &[(&str, &str)]) -> Lane {
-        // The machine's tools stand in a folder of their own, before the home they are given to.
         let machine = Machine::new();
         let tools = machine.folder();
         let root = tools.display().to_string();
-        fs::create_dir_all(tools.join("sys")).unwrap();
-        for folder in std::env::split_paths(&std::env::var_os("PATH").unwrap()) {
-            for tool in fs::read_dir(folder).into_iter().flatten().flatten() {
-                let name = tool.file_name();
-                if name != "gitleaks" && name != "cargo" {
-                    let _ = symlink(tool.path(), tools.join("sys").join(name));
-                }
-            }
+        // land.sh uses GNU find -perm /222 and realpath -m. Isolate its tools
+        // so removing a stand-in cannot reveal a developer's Cargo or gitleaks.
+        let sys = tools.join("sys");
+        fs::create_dir(&sys).unwrap();
+        let path = std::env::var_os("PATH").unwrap();
+        let find = |name: &str| {
+            std::env::split_paths(&path)
+                .map(|p| p.join(name))
+                .find(|p| p.is_file())
+        };
+        let commands = "awk bash cat cut date env find flock git grep head ls mkdir mktemp mv od \
+            paste python3 realpath rm rmdir sed sh sha256sum sleep sort tail timeout touch tr";
+        for name in commands.split_ascii_whitespace() {
+            let gnu = cfg!(target_os = "macos") && matches!(name, "find" | "realpath" | "timeout");
+            let tool = if gnu { find(&format!("g{name}")) } else { None };
+            let tool = tool
+                .or_else(|| find(name))
+                .unwrap_or_else(|| panic!("land.sh requires {name}"));
+            symlink(tool, sys.join(name)).unwrap();
         }
         let path = format!("{root}/bin:{root}/sys");
         let cargo = format!("{root}/bin/cargo");
@@ -139,8 +145,8 @@ impl Lane {
             referee: seat("referee", &[REVIEW]),
             reader: seat("reader", &["program.review_read", "program.landing"]),
             asked: RefCell::default(),
-            given: RefCell::default(),
-            tools: path.clone(),
+            given: String::new(),
+            tools: path,
             folder: machine,
             count: Cell::new(0),
             home,
@@ -150,21 +156,22 @@ impl Lane {
         lane
     }
 
-    /// The programs the host starts find this door from now on: the Owner's, unless a test puts another in its place.
     fn door(&self, at: &Path) {
         let door = self.folder.folder().join("door");
-        let _ = fs::remove_file(&door);
+        if door.is_symlink() {
+            fs::remove_file(&door).unwrap();
+        }
         symlink(at, door).unwrap();
     }
 
     fn stand_ins(&self) {
-        let root = self.path("");
+        let root = self.home.machine.folder().display().to_string();
         let bin = self.folder.folder().join("bin");
         fs::create_dir_all(&bin).unwrap();
-        symlink(bin, self.at("bin")).unwrap();
+        symlink(bin, self.home.file("bin")).unwrap();
         let run = |name: &str, body: &str| {
             script(
-                &self.at("bin"),
+                &self.home.file("bin"),
                 name,
                 &format!("#!/bin/sh\nroot='{root}'\n{body}"),
             );
@@ -190,7 +197,7 @@ impl Lane {
         self.write("kit/day_check.py", &fs::read_to_string(client).unwrap());
         self.mode("kit/day_check.py", 0o444);
         self.mode("kit", 0o755);
-        fs::create_dir(self.at("stamps")).unwrap();
+        fs::create_dir(self.home.file("stamps")).unwrap();
         self.write("repo/README", "the base\n");
         self.write("repo/Cargo.toml", "[workspace]\nmembers = []\n");
         sh(&format!(
@@ -200,35 +207,34 @@ impl Lane {
             git clone -q shared.git elsewhere"
         ));
         let hook = format!("#!/bin/sh\necho push >> '{root}/pushes'\n");
-        script(&self.at("shared.git/hooks"), "post-receive", &hook);
-    }
-
-    fn at(&self, path: &str) -> PathBuf {
-        self.home.file(path)
+        script(&self.home.file("shared.git/hooks"), "post-receive", &hook);
     }
 
     fn path(&self, path: &str) -> String {
-        self.at(path).to_str().unwrap().trim_end_matches('/').into()
+        self.home.file(path).display().to_string()
     }
 
     fn write(&self, path: &str, text: &str) {
-        fs::create_dir_all(self.at(path).parent().unwrap()).unwrap();
-        fs::write(self.at(path), text).unwrap();
+        fs::create_dir_all(self.home.file(path).parent().unwrap()).unwrap();
+        fs::write(self.home.file(path), text).unwrap();
     }
 
     fn mode(&self, path: &str, mode: u32) {
-        fs::set_permissions(self.at(path), Permissions::from_mode(mode)).unwrap();
+        fs::set_permissions(self.home.file(path), Permissions::from_mode(mode)).unwrap();
     }
 
     fn lines(&self, path: &str) -> usize {
-        fs::read_to_string(self.at(path)).map_or(0, |text| text.lines().count())
+        match fs::read_to_string(self.home.file(path)) {
+            Ok(text) => text.lines().count(),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+            Err(err) => panic!("{path} {err}"),
+        }
     }
 
     fn git(&self, folder: &str, args: &str) -> String {
         sh(&format!("git -C '{}' {args}", self.path(folder)))
     }
 
-    /// What the shared branch holds, and how often it was pushed to.
     fn shared(&self) -> (String, usize) {
         (
             self.git("shared.git", "rev-parse main"),
@@ -244,21 +250,20 @@ impl Lane {
         self.home.setting(key).as_str().unwrap_or_default().into()
     }
 
-    /// The place's list: each step by its name, the files it reads, and its members.
-    fn declare(&self, steps: &[(&str, &[&str], &[&str])]) {
+    fn declare(&self, steps: &[Step]) {
         let steps = steps.iter().map(|(name, inputs, members)| {
-            let inputs: Vec<_> = inputs.iter().map(|path| self.at(path)).collect();
+            let inputs: Vec<_> = inputs.iter().map(|path| self.home.file(path)).collect();
             json!({"name": name, "inputs": inputs, "members": members})
         });
-        let sum = sh(&format!("sha256sum '{}'", self.path("kit/day_check.py")));
-        let client = json!({"path": self.at("kit/day_check.py"), "sha256": sum[..64],
+        let path = self.home.file("kit/day_check.py");
+        let sum = sha256(&fs::read(&path).unwrap());
+        let client = json!({"path": path, "sha256": sum,
             "door": self.home.seats, "reader": self.reader.folder});
         let steps: Vec<_> = steps.collect();
         let rule = json!({"place": self.home.place, "client": client, "steps": steps});
         self.set(REQUIRED, &json!([rule]).to_string());
     }
 
-    /// The Owner's command for a wall; a guard no list declares is run as the builder's environment stands.
     fn wall(&self, key: &str, wall: &str) {
         let wall = format!("'{}' {wall} \"$1\" \"$2\" \"$3\"", self.path("bin/wall"));
         self.set(key, &wall);
@@ -273,7 +278,6 @@ impl Lane {
         json!(format!("01{:064x}", self.next()))
     }
 
-    /// The done command: it leaves a line each time it is run.
     fn done(&self) -> String {
         format!(
             "echo ran >> '{}'; test -f README && echo ready",
@@ -281,23 +285,14 @@ impl Lane {
         )
     }
 
-    /// A row the builder took: a branch off the shared branch that adds one file, passed at its head, handed in.
     fn work(&self, file: &str, text: &str) -> Work {
-        let task = self.task();
-        let taken = self
-            .home
-            .by(&self.builder, "tasks.take", json!({ "task": task }));
-        self.branch(task, taken["attempt"].clone(), file, text)
-    }
-
-    fn task(&self) -> Value {
         let line = format!("row {}", self.next());
-        let brief = json!({"objective": line, "intent": "", "limits": [], "read_first": [],
-            "done_means": [self.done(), "ready"], "ask_when": []});
-        let task = json!({"line": line, "role": "Task", "brief": brief, "parent": null, "waits_on": [],
-            "due": null, "type_ref": null, "assignee": null, "open_to_take": true, "watch": false,
-            "origin": null, "written_from": [], "caller_key": null});
-        self.home.owner("tasks.create", task)["task"].take()
+        let brief = json!({"objective":line,"intent":"","limits":[],"read_first":[],
+            "done_means":[self.done(),"ready"],"ask_when":[]});
+        let args = json!({"brief":brief,"open_to_take":true,"caller_key":null});
+        let task = self.home.task(&self.home.place, &line, None, args);
+        let attempt = self.home.takes(&self.builder, &task);
+        self.branch(task, attempt, file, text)
     }
 
     fn branch(&self, task: Value, attempt: Value, file: &str, text: &str) -> Work {
@@ -308,12 +303,11 @@ impl Lane {
             "repo",
             &format!("worktree add -q -b {branch} '{tree}' FETCH_HEAD"),
         );
-        let head = String::new();
         let mut work = Work {
             task,
             attempt,
             branch,
-            head,
+            head: String::new(),
         };
         self.changes(&mut work, file, text);
         work
@@ -331,7 +325,7 @@ impl Lane {
     }
 
     fn run(&self, work: &Work, env: Value) {
-        let run = json!({"work": work.task, "worktree": self.at(&work.branch), "command": self.done(),
+        let run = json!({"work": work.task, "worktree": self.home.file(&work.branch), "command": self.done(),
             "expect": "ready", "env": env});
         self.home.owner("program.run", run);
         wait_for("the builder's run", || {
@@ -341,49 +335,47 @@ impl Lane {
     }
 
     fn hand_in(&self, work: &Work) -> Value {
-        json!({"work": work.task, "repo": self.at("repo"), "branch": work.branch, "head": work.head})
+        json!({"work": work.task, "repo": self.home.file("repo"), "branch": work.branch, "head": work.head})
     }
 
-    /// The stamp kept outside for a hand-in: a patch on its squash, or an empty one.
     fn stamp(&self, work: &Work, patch: &str) {
         self.write(&format!("stamps/{}.diff", work.head), patch);
     }
 
-    /// What the landing will ask the client, on the shared branch as it stands.
     fn question(&self, work: &Work) -> Value {
         let settings = [("policy", REQUIRED), ("scan", SCAN), ("guard", GUARD)];
         let settings = settings.map(|(step, key)| (step, json!([key, self.setting(key).trim()])));
         let rules: Value = serde_json::from_str(&self.setting(REQUIRED)).unwrap();
         json!({"work": work.task, "branch": work.branch, "head": work.head, "target": "main",
-            "remote": self.at("shared.git"), "place": self.home.place, "task": work.task,
+            "remote": self.home.file("shared.git"), "place": self.home.place, "task": work.task,
             "attempt": work.attempt, "kept": work.attempt, "builders": [self.builder.id],
-            "private": self.given.borrow().clone(), "done": [self.done(), "ready"],
+            "private": self.given, "done": [self.done(), "ready"],
             "env": [["BUILDER_SAYS", "green"]], "fence": null, "admitted": null,
             "build": "build --workspace --all-targets --manifest-path",
             "settings": BTreeMap::from(settings), "rule": rules[0]})
     }
 
-    /// The outside preflight: what the client says is to be judged of this work now.
-    fn day(&self, question: &Value) -> Value {
+    fn day(&self, work: &Work) -> Value {
+        self.subjects(&self.question(work))
+    }
+
+    fn subjects(&self, question: &Value) -> Value {
         self.git(
             "repo",
             &format!("fetch -q '{}' main", self.path("shared.git")),
         );
-        self.write("question", &question.to_string());
         let mut client = Command::new("python3");
         client
             .args(["-I", "-B"])
-            .arg(self.at("kit/day_check.py"))
-            .arg("subjects");
-        client.arg(self.at("repo/.git")).arg(self.shared().0);
-        client.env("PATH", &self.tools);
-        client
-            .stdin(fs::File::open(self.at("question")).unwrap())
-            .stderr(Stdio::inherit());
-        serde_json::from_str(&said(client.output().unwrap())).unwrap()
+            .arg(self.home.file("kit/day_check.py"))
+            .arg("subjects")
+            .arg(self.home.file("repo/.git"))
+            .arg(self.shared().0)
+            .env("PATH", &self.tools);
+        let reply = fed(&mut client, question.to_string().as_bytes());
+        serde_json::from_str(&said(reply)).unwrap()
     }
 
-    /// The Owner names who judges ahead of a landing, for one policy: the declared list as it reads now.
     fn empower(&self, day: &Value, referees: &[&Seat]) {
         let rule = |who: &&Seat| json!({"place": self.home.place, "phase": "Ahead", "policy": day["policy"], "referee": who.id});
         let rules: Value = referees.iter().map(rule).collect();
@@ -391,16 +383,15 @@ impl Lane {
     }
 
     fn ask(&self, subject: &Value) -> (Value, Value) {
-        if let Some(known) = self.asked.borrow().get(&subject.to_string()) {
-            return known.clone();
-        }
-        let request = json!({"Request": {"key": self.fresh(), "subject": subject}});
-        let request = self.home.by(&self.issuer, REVIEW, request)["id"].take();
-        let asked = (request, Value::Null);
         self.asked
             .borrow_mut()
-            .insert(subject.to_string(), asked.clone());
-        asked
+            .entry(subject.to_string())
+            .or_insert_with(|| {
+                let ask = json!({"Request":{"key":self.fresh(),"subject":subject}});
+                let request = self.home.by(&self.issuer, REVIEW, ask)["id"].take();
+                (request, Value::Null)
+            })
+            .clone()
     }
 
     fn filing(&self, subject: &Value, decision: &str) -> Value {
@@ -410,9 +401,11 @@ impl Lane {
     }
 
     fn filed(&self, subject: &Value, filing: &Value) {
-        let request = self.ask(subject).0;
-        let filed = (request, filing["id"].clone());
-        self.asked.borrow_mut().insert(subject.to_string(), filed);
+        let mut asked = self.asked.borrow_mut();
+        let (_, last) = asked
+            .get_mut(&subject.to_string())
+            .expect("requested review");
+        *last = filing["id"].clone();
     }
 
     fn judged(&self, who: &Seat, subject: &Value, decision: &str) {
@@ -420,9 +413,8 @@ impl Lane {
         self.filed(subject, &filing);
     }
 
-    /// Every outside check approved for exactly what would land now.
     fn prove(&self, work: &Work) -> Value {
-        let day = self.day(&self.question(work));
+        let day = self.day(work);
         self.empower(&day, &[&self.referee]);
         for subject in day["subjects"].as_object().unwrap().values() {
             self.judged(&self.referee, subject, "Approve");
@@ -430,7 +422,6 @@ impl Lane {
         day
     }
 
-    /// What a seat types to call a verb here, as a line of a shell.
     fn typed(&self, who: &Seat, verb: &str, args: &Value) -> String {
         let program = proofs_host::program::program();
         let (door, key) = (self.home.seats.display(), who.folder.display());
@@ -440,7 +431,6 @@ impl Lane {
         )
     }
 
-    /// Another lane pushes to the shared branch.
     fn elsewhere(&self) -> String {
         format!(
             "cd '{}'; git fetch -q origin; git reset -q --hard origin/main; echo more >> other.txt
@@ -450,15 +440,29 @@ impl Lane {
         )
     }
 
-    /// What happens in the landing's turn: the scan does it, and keeps the answer.
     fn during(&self, line: &str) {
-        let _ = fs::remove_file(self.at("say/did"));
+        let last = self.home.file("say/did");
+        if last.exists() {
+            fs::remove_file(last).unwrap();
+        }
         self.write("say/during", line);
     }
 
+    fn suspend(&self, work: &Work, file: &str) {
+        self.start(work);
+        wait_for("the landing reached its hook", || {
+            self.home.file(file).exists().then_some(())
+        });
+    }
+
+    fn suspend_in_scan(&self, work: &Work) {
+        self.during(&format!("touch '{}'; exec sleep 300\n", self.path("held")));
+        self.suspend(work, "held");
+    }
+
     fn start(&self, work: &Work) {
-        let onto = json!({"work": work.task, "target": "main", "remote": self.at("shared.git"),
-            "private": self.given.borrow().clone()});
+        let onto = json!({"work": work.task, "target": "main", "remote": self.home.file("shared.git"),
+            "private": self.given});
         self.home.owner("program.land", onto);
     }
 
@@ -474,7 +478,6 @@ impl Lane {
         self.ended(work)
     }
 
-    /// The landing that was started on `stood` joined the shared branch: one commit on it, pushed once.
     #[track_caller]
     fn landed(&self, work: &Work, commit: &Value, stood: &(String, usize)) -> LandingSeen {
         let seen = self.ended(work);
@@ -495,14 +498,12 @@ impl Lane {
         self.landed(work, commit, &stood)
     }
 
-    /// The steps the landing names as not met, whatever else moved the shared branch.
     #[track_caller]
     fn faults(&self, work: &Work) -> String {
         self.start(work);
         self.unmet(work)
     }
 
-    /// The same of the landing that is in flight.
     #[track_caller]
     fn unmet(&self, work: &Work) -> String {
         let seen = self.ended(work);
@@ -511,13 +512,12 @@ impl Lane {
             (&LandState::HandedIn, &None),
             "{seen:?}"
         );
-        let why = seen.why.unwrap_or_default();
+        let why = seen.why.expect("a reason for the held hand-in");
         let told = why.strip_prefix(&format!("{REQUIRED_UNMET}: "));
         let told = told.and_then(|told| told.strip_suffix("; nothing was pushed"));
         told.unwrap_or_else(|| panic!("{why}")).into()
     }
 
-    /// The same, and nothing was pushed.
     #[track_caller]
     fn held(&self, work: &Work, steps: &str) {
         let stood = self.shared();
@@ -525,45 +525,44 @@ impl Lane {
         assert_eq!(self.shared(), stood);
     }
 
-    /// The landing ended so on a wall's hit, and nothing was pushed.
     #[track_caller]
     fn stopped(&self, work: &Work, state: LandState, hit: &str) {
         let stood = self.shared();
         let seen = self.land(work);
-        let told = format!(
-            "{} {}",
-            seen.why.clone().unwrap_or_default(),
-            seen.hits.join(", ")
+        assert_eq!(seen.state, state, "{seen:?}");
+        assert!(
+            seen.why
+                .iter()
+                .chain(&seen.hits)
+                .any(|cause| cause.contains(hit)),
+            "{hit}: {seen:?}"
         );
-        assert!(seen.state == state && told.contains(hit), "{hit}: {seen:?}");
         assert_eq!(self.shared(), stood);
     }
 }
 
-/// The place's whole list: every public wall, and four outside checks, two of the steps compound.
-fn whole_list(lane: &Lane) {
-    lane.declare(&[
-        ("scan", &["bin/wall"], &[]),
-        ("guard", &["bin/wall"], &["layout", "links"]),
-        ("gitleaks", &["place/gitleaks"], &[]),
-        ("names", &["place/names"], &[]),
-        ("filenames", &["place/filenames"], &[]),
-        ("stamp", &["stamps"], &[]),
-        ("done", &[], &[]),
-        ("build", &[], &[]),
-        ("verifier", &["place/verifier"], &[]),
-        ("hidden", &["place/hidden"], &["unit", "seams"]),
-    ]);
-    lane.wall(SCAN, "scan");
-    lane.wall(GUARD, "guard");
-}
+type Step<'a> = (&'a str, &'a [&'a str], &'a [&'a str]);
+const WALLS: &[Step] = &[
+    ("scan", &["bin/wall"], &[]),
+    ("guard", &["bin/wall"], &["layout", "links"]),
+    ("gitleaks", &["place/gitleaks"], &[]),
+    ("names", &["place/names"], &[]),
+    ("filenames", &["place/filenames"], &[]),
+    ("stamp", &["stamps"], &[]),
+];
+const REVIEWS: &[Step] = &[
+    ("done", &[], &[]),
+    ("build", &[], &[]),
+    ("verifier", &["place/verifier"], &[]),
+    ("hidden", &["place/hidden"], &["unit", "seams"]),
+];
 
-/// Every outside check is asked, answered and approved for this very candidate, or the landing names it; then it
-/// lands once as the commit that was judged, stamp and all, and nothing is compiled or run a second time.
 #[test]
 fn lane_piece() {
     let lane = Lane::with(&[]);
-    whole_list(&lane);
+    lane.declare(&[WALLS, REVIEWS].concat());
+    lane.wall(SCAN, "scan");
+    lane.wall(GUARD, "guard");
     let work = lane.work("one.txt", "PRIVATE is only a word here\n");
     let stamp = "diff --git a/STAMP b/STAMP\nnew file mode 100644\n--- /dev/null\n+++ b/STAMP\n@@ -0,0 +1 @@\n+stamped\n";
     lane.stamp(&work, stamp);
@@ -577,7 +576,7 @@ fn lane_piece() {
     ];
     let every = checks.map(|check| format!("{check}: missing: no outside review of it is asked"));
     lane.held(&work, &every.join("; "));
-    let day = lane.day(&lane.question(&work));
+    let day = lane.day(&work);
     let subjects = day["subjects"].as_object().unwrap();
     assert_eq!(subjects.keys().collect::<Vec<_>>(), OUTSIDE);
     lane.empower(&day, &[&lane.referee]);
@@ -601,10 +600,10 @@ fn lane_piece() {
         json!({"work": work.task}),
     );
     assert_eq!(cut["current"]["head"], json!(work.head), "{cut}");
-    let onto = json!({"work": work.task, "target": "main", "remote": lane.at("shared.git"), "private": ""});
-    let away = json!({"verb": "program.land", "args": onto, "place": proofs_host::program::world(), "call": "away"});
+    let onto = json!({"work": work.task, "target": "main", "remote": lane.home.file("shared.git"), "private": ""});
+    let away = json!({"verb": "program.land", "args": onto, "place": world(), "call": "away"});
     let away = lane.home.ask("call", away);
-    assert_eq!(proofs_host::program::word(&away), "program.claim_unread");
+    assert_eq!(word(&away), "program.claim_unread");
 
     // A filing that takes the place of the first clears a check. After the push the builder's own step closes the try.
     lane.prove(&work);
@@ -613,13 +612,7 @@ fn lane_piece() {
     let finish = finish
         .replace("@attempt", "'$LAND_ATTEMPT'")
         .replace("@commit", "'$LAND_COMMIT'");
-    let name: String = work
-        .task
-        .as_str()
-        .unwrap()
-        .bytes()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let name = hex::encode(text(&work.task).as_bytes());
     let answer = lane.path("finished");
     lane.write(
         &format!("repo/.git/oneiron-land/after/{name}"),
@@ -638,10 +631,8 @@ fn lane_piece() {
         assert!(record.contains(told), "{told}: {record}");
     }
     let moved: Value = serde_json::from_slice(&fs::read(answer).unwrap()).unwrap();
-    assert_eq!(
-        (&moved["output"]["state"], &moved["output"]["attempt"]),
-        (&json!("Done"), &work.attempt)
-    );
+    assert_eq!(moved["output"]["state"], "Done");
+    assert_eq!(moved["output"]["attempt"], work.attempt);
     let stood = lane.shared();
     assert_eq!(
         (lane.land(&work).commit, lane.shared()),
@@ -649,44 +640,30 @@ fn lane_piece() {
     );
 }
 
-/// Every public wall declared and none set.
-fn public_walls(lane: &Lane) {
-    lane.declare(&[
-        ("scan", &["bin/wall"], &[]),
-        ("guard", &["bin/wall"], &["layout", "links"]),
-        ("gitleaks", &["place/gitleaks"], &[]),
-        ("names", &["place/names"], &[]),
-        ("filenames", &["place/filenames"], &[]),
-        ("stamp", &["stamps"], &[]),
-    ]);
-}
-
-/// The public walls where the place lacks a file, a command or a tool, and where one meets a name; and the client
-/// itself, which nobody may write.
 #[test]
 fn walls_that_are_not_there_or_meet_a_name() {
-    let lane = Lane::with(&[]);
-    public_walls(&lane);
+    let mut lane = Lane::with(&[]);
+    lane.declare(WALLS);
     let work = lane.work("two.txt", "PRIVATE is only a word here\n");
-    let names = fs::read_to_string(lane.at("place/names")).unwrap();
-    let filenames = fs::read_to_string(lane.at("place/filenames")).unwrap();
-    fs::rename(lane.at("bin/gitleaks"), lane.at("bin/away")).unwrap();
+    let names = fs::read_to_string(lane.home.file("place/names")).unwrap();
+    let filenames = fs::read_to_string(lane.home.file("place/filenames")).unwrap();
+    fs::rename(lane.home.file("bin/gitleaks"), lane.home.file("bin/away")).unwrap();
     lane.held(
         &work,
         "scan: not configured; guard: not configured; gitleaks: not installed",
     );
-    fs::rename(lane.at("bin/away"), lane.at("bin/gitleaks")).unwrap();
+    fs::rename(lane.home.file("bin/away"), lane.home.file("bin/gitleaks")).unwrap();
     lane.wall(SCAN, "scan");
     lane.wall(GUARD, "guard");
-    fs::remove_file(lane.at("place/names")).unwrap();
+    fs::remove_file(lane.home.file("place/names")).unwrap();
     lane.write("place/filenames", "# no line\n\n");
     lane.held(&work, "names: not configured; filenames: not configured");
     lane.write("place/names", &names);
     lane.write("place/filenames", &filenames);
-    lane.given.replace(lane.path("place/none"));
+    lane.given = lane.path("place/none");
     lane.held(&work, "names: not configured");
-    lane.given.replace(String::new());
-    fs::remove_file(lane.at(&format!("stamps/{}.diff", work.head))).unwrap();
+    lane.given.clear();
+    fs::remove_file(lane.home.file(&format!("stamps/{}.diff", work.head))).unwrap();
     lane.held(&work, "stamp: missing");
     lane.stamp(
         &work,
@@ -706,17 +683,16 @@ fn walls_that_are_not_there_or_meet_a_name() {
     lane.write("place/filenames", &filenames);
     lane.mode("kit/day_check.py", 0o644);
     lane.held(&work, "day_check: not installed");
-    let client = fs::read_to_string(lane.at("kit/day_check.py")).unwrap();
+    let client = fs::read_to_string(lane.home.file("kit/day_check.py")).unwrap();
     lane.write("kit/day_check.py", &format!("{client}\n"));
     lane.mode("kit/day_check.py", 0o444);
     lane.held(&work, "day_check: not installed");
 }
 
-/// A wall that says nothing of this candidate, or less than all of it, or refuses it, or hits.
 #[test]
 fn a_wall_is_heard_on_this_candidate_alone() {
     let lane = Lane::with(&[]);
-    public_walls(&lane);
+    lane.declare(WALLS);
     lane.wall(SCAN, "scan");
     lane.wall(GUARD, "guard");
     let work = lane.work("two.txt", "PRIVATE is only a word here\n");
@@ -748,11 +724,8 @@ fn a_wall_is_heard_on_this_candidate_alone() {
         LandState::HandedBack,
         "land.guard_red: the guard the Owner set exited 3",
     );
-    lane.write("say/guard", GREEN_GUARD);
 }
 
-/// A verdict is about one base, one hand-in, one policy, and is read again right before the push: what moves, before
-/// the landing or in its turn, is judged again. No builder's own verdict clears a hand-in.
 #[test]
 fn what_moves_is_judged_again() {
     let lane = Lane::with(&[]);
@@ -813,28 +786,26 @@ fn what_moves_is_judged_again() {
     let reject = lane.filing(subject, "Reject");
     lane.during(&lane.typed(&lane.referee, REVIEW, &reject));
     lane.held(&work, "verifier: rejecting");
-    let filed: Value = serde_json::from_slice(&fs::read(lane.at("say/did")).unwrap()).unwrap();
+    let filed: Value =
+        serde_json::from_slice(&fs::read(lane.home.file("say/did")).unwrap()).unwrap();
     lane.filed(subject, &filed["output"]);
     lane.judged(&lane.referee, subject, "Approve");
     let stood = lane.shared();
     let again = lane.typed(&lane.builder, "program.hand_in", &lane.hand_in(&work));
     lane.during(&again);
-    lane.start(&work);
-    wait_for("the hand-in in the turn", || {
-        lane.at("say/did").exists().then_some(())
-    });
+    lane.suspend(&work, "say/did");
     assert_eq!(lane.ended(&work).state, LandState::HandedIn);
-    let turn = lane.at("repo/.git/oneiron-land/6d61696e");
+    let turn = lane.home.file("repo/.git/oneiron-land/6d61696e");
     let numbered = |name: String| name.bytes().all(|byte| byte.is_ascii_digit());
     wait_for("the end of the turn", || {
-        let mut held = fs::read_dir(&turn).unwrap().flatten();
+        let mut held = fs::read_dir(&turn).unwrap().map(Result::unwrap);
         (!held.any(|file| numbered(file.file_name().into_string().unwrap()))).then_some(())
     });
     assert_eq!(lane.shared(), stood);
 
     lane.changes(&mut work, "three.txt", "a harmless line in its place\n");
     lane.held(&work, &drifted("hand_in, tree, commit, range, stack"));
-    let day = lane.day(&lane.question(&work));
+    let day = lane.day(&work);
     let subject = &day["subjects"]["verifier"];
     lane.empower(&day, &[&lane.referee, &lane.builder]);
     lane.judged(&lane.builder, subject, "Approve");
@@ -846,15 +817,13 @@ fn what_moves_is_judged_again() {
     lane.lands(&work, &day["commit"]);
 }
 
-/// The Owner's scan that hits leaves the record it leaves where nothing is declared; a landing its host's stop cuts,
-/// in its checks or after its push, ends landed once.
 #[test]
 fn a_landing_cut_by_its_hosts_stop_ends_landed_once() {
     let mut lane = Lane::with(&[]);
     lane.declare(&[("scan", &["bin/wall"], &[])]);
     lane.wall(SCAN, "scan");
     let work = lane.work("four.txt", "a fourth harmless line\n");
-    let day = lane.day(&lane.question(&work));
+    let day = lane.day(&work);
     lane.write("say/scan", "print four.txt:1: what it matched\nexit 3\n");
     lane.stopped(&work, LandState::HandedIn, "four.txt:1");
     let hit = lane.land(&work);
@@ -865,12 +834,8 @@ fn a_landing_cut_by_its_hosts_stop_ends_landed_once() {
     lane.set(REQUIRED, &declared);
     lane.write("say/scan", "scan green\n");
 
-    lane.during(&format!("touch '{}'; exec sleep 300\n", lane.path("held")));
     let stood = lane.shared();
-    lane.start(&work);
-    wait_for("the landing in its scan", || {
-        lane.at("held").exists().then_some(())
-    });
+    lane.suspend_in_scan(&work);
     lane.home.restart();
     let seen = lane.landed(&work, &day["commit"], &stood);
     assert!(
@@ -880,16 +845,13 @@ fn a_landing_cut_by_its_hosts_stop_ends_landed_once() {
     );
 
     let work = lane.work("five.txt", "a fifth harmless line\n");
-    let day = lane.day(&lane.question(&work));
+    let day = lane.day(&work);
     let first = lane.path("published");
     let after =
         format!("if [ ! -e '{first}' ]; then : > '{first}'; exec sleep 300; fi; echo \"after $1\"");
     lane.set("program.land.after", &after);
     let stood = lane.shared();
-    lane.start(&work);
-    wait_for("the landing after its push", || {
-        lane.at("published").exists().then_some(())
-    });
+    lane.suspend(&work, "published");
     lane.home.restart();
     let seen = lane.landed(&work, &day["commit"], &stood);
     assert!(
@@ -903,12 +865,10 @@ fn a_landing_cut_by_its_hosts_stop_ends_landed_once() {
     );
 }
 
-/// Where nothing is declared a landing asks for no evidence, says what was not set, and compiles as before. A list
-/// declared while a landing waits for its turn holds that landing.
 #[test]
 fn rule_introduced_before_the_turn() {
     let lane = Lane::with(&[]);
-    fs::remove_file(lane.at("bin/gitleaks")).unwrap();
+    fs::remove_file(lane.home.file("bin/gitleaks")).unwrap();
     let work = lane.work("PRIVATE.pem", "a harmless line under any name\n");
     let runs = lane.lines("done.log");
     let stood = lane.shared();
@@ -933,7 +893,7 @@ fn rule_introduced_before_the_turn() {
     );
 
     let work = lane.work("queued", "plain\n");
-    let draw = lane.at("repo/.git/oneiron-land/6d61696e/draw");
+    let draw = lane.home.file("repo/.git/oneiron-land/6d61696e/draw");
     let lock = fs::File::options()
         .create(true)
         .append(true)
@@ -948,81 +908,67 @@ fn rule_introduced_before_the_turn() {
     lane.held(&work, "verifier: missing");
 }
 
-/// A landing in its scan where no list is declared, its host given these variables too.
 fn in_its_scan(env: &[(&str, &str)]) -> (Lane, Work) {
     let lane = Lane::with(env);
     lane.wall(SCAN, "scan");
     let work = lane.work("early", "plain\n");
-    lane.during(&format!("touch '{}'; exec sleep 300\n", lane.path("held")));
-    lane.start(&work);
-    wait_for("the landing in its scan", || {
-        lane.at("held").exists().then_some(())
-    });
+    lane.suspend_in_scan(&work);
     (lane, work)
 }
 
-/// The host stops and starts again, and the landing is sent again before its door is there: it has asked three times,
-/// heard no answer, and is still in flight.
-fn restart_before_the_door(lane: &mut Lane) {
-    lane.home.stop();
-    let early = Between::new(&lane.at("nowhere"), |_| None);
-    lane.door(&early.door);
-    lane.home.open();
-    wait_for("the landing at its door", || {
-        (early.asked().len() > 2).then_some(())
-    });
-}
-
-/// Sent again before the door is there, a landing waits for it, and lands once.
 #[test]
-fn restarted_with_no_rule_waits_for_the_door_and_lands() {
-    let (mut lane, work) = in_its_scan(&[]);
-    let stood = lane.shared();
-    restart_before_the_door(&mut lane);
-    lane.door(&lane.home.door);
-    let commit = json!(lane.ended(&work).commit);
-    let record = lane.landed(&work, &commit, &stood).scan.unwrap();
-    assert!(
-        record.contains("sent again after its host's stop"),
-        "{record}"
-    );
+fn the_restarted_landing_waits_for_the_door_and_reads_the_current_rule() {
+    for changed in [false, true] {
+        let (mut lane, work) = in_its_scan(&[]);
+        let stood = lane.shared();
+        lane.home.stop();
+        let early = Between::new(&lane.home.file("nowhere"), |_| None);
+        lane.door(&early.door);
+        lane.home.open();
+        wait_for("the landing at its door", || {
+            (early.asked().len() > 2).then_some(())
+        });
+        if changed {
+            lane.declare(&[("verifier", &[], &[])]);
+        }
+        lane.door(&lane.home.door);
+        if changed {
+            named(&lane.unmet(&work), "policy: drifted");
+            assert_eq!(lane.shared(), stood);
+        } else {
+            let commit = json!(lane.ended(&work).commit);
+            let record = lane.landed(&work, &commit, &stood).scan.unwrap();
+            assert!(
+                record.contains("sent again after its host's stop"),
+                "{record}"
+            );
+        }
+    }
 }
 
-/// The wait forgives no change: a list declared before the door is there holds the landing by its own cause.
-#[test]
-fn restarted_with_no_rule_is_held_by_a_rule_declared_since() {
-    let (mut lane, work) = in_its_scan(&[]);
-    let stood = lane.shared();
-    restart_before_the_door(&mut lane);
-    lane.declare(&[("verifier", &[], &[])]);
-    lane.door(&lane.home.door);
-    named(&lane.unmet(&work), "policy: drifted");
-    assert_eq!(lane.shared(), stood);
-}
-
-/// The wait ends: no answer in all of it holds the landing, where no door is there and where one hears its call and
-/// never answers.
 #[test]
 fn restarted_with_no_rule_is_held_when_no_door_answers() {
     let (mut lane, work) = in_its_scan(&[("LAND_POLICY_WAIT_SECS", "3")]);
     let stood = lane.shared();
     lane.home.stop();
-    lane.door(&lane.at("nowhere"));
+    lane.door(&lane.home.file("nowhere"));
     lane.home.open();
     named(&lane.unmet(&work), "policy: unanswered");
-    let mute = Between::new(&lane.home.door, |_| {
-        loop {
-            std::thread::park();
-        }
+    let silence = Silence::default();
+    silence.holds();
+    let hold = silence.clone();
+    let mute = Between::new(&lane.home.door, move |_| {
+        hold.waits();
+        None
     });
     lane.door(&mute.door);
-    lane.start(&work);
-    named(&lane.unmet(&work), "policy: unanswered");
+    let reason = lane.faults(&work);
+    silence.lets_go();
+    named(&reason, "policy: unanswered");
     assert!(mute.asked().iter().any(|asked| asked["method"] == "call"));
     assert_eq!(lane.shared(), stood);
 }
 
-/// A second request on the same subject that is rejected in the turn holds the landing the first one cleared.
 #[test]
 fn second_request_rejected_during_scan() {
     let lane = Lane::with(&[]);
@@ -1048,11 +994,9 @@ fn second_request_rejected_during_scan() {
     lane.held(&work, "verifier: rejecting");
 }
 
-/// The two names lists, the place's files and the machine's own, are read whole and again in the turn; so is the
-/// scanner itself. A declared list leaves the walls their two arguments.
 #[test]
 fn private_list_revised_during_scan() {
-    let lane = Lane::with(&[]);
+    let mut lane = Lane::with(&[]);
     let lists: &[&str] = &["place/names", "place/second list"];
     lane.declare(&[
         ("names", lists, &[]),
@@ -1073,7 +1017,7 @@ fn private_list_revised_during_scan() {
     let work = lane.work("machine", "new-host\n");
     let private = lane.path("place/private");
     lane.write("place/private", "old-host\n");
-    lane.given.replace(private.clone());
+    lane.given = private.clone();
     let tool = lane.path("bin/gitleaks");
     for (line, fault) in [
         (
@@ -1092,11 +1036,11 @@ fn private_list_revised_during_scan() {
     lane.during(&format!("echo new-host >> '{private}'\n"));
     lane.held(&work, "day_check: drifted");
     lane.stopped(&work, LandState::Stopped, "machine (a name or path");
-    lane.given.replace(String::new());
+    lane.given.clear();
     for key in [SCAN, GUARD] {
         lane.set(key, r#"test "$#" = 2 && echo two"#);
     }
-    let day = lane.day(&lane.question(&work));
+    let day = lane.day(&work);
     let told = lane.lands(&work, &day["commit"]).scan.unwrap();
     assert!(
         told.contains("scan: two") && told.contains("guard: two"),
@@ -1104,8 +1048,6 @@ fn private_list_revised_during_scan() {
     );
 }
 
-/// A verdict on the done command and the build is about how they would run: another environment, fence, tool or
-/// build line is another question.
 #[test]
 fn changed_execution_inputs_need_new_done_and_build_verdicts() {
     let lane = Lane::with(&[]);
@@ -1123,7 +1065,7 @@ fn changed_execution_inputs_need_new_done_and_build_verdicts() {
     ] {
         let mut changed = question.clone();
         changed[field] = json!(value);
-        let other = lane.day(&changed);
+        let other = lane.subjects(&changed);
         for check in ["done", "build"] {
             assert_ne!(
                 other["subjects"][check], day["subjects"][check],

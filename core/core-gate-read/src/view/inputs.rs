@@ -6,7 +6,8 @@
 //! table is that pack's working state, not Memory's content: it is not asked here.
 
 use super::MEMORY;
-use core_rows::store::{Row, RowKey};
+use core_rows::store::{Row, RowKey, View};
+use core_store::Snapshot;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -38,13 +39,13 @@ impl InputsOnly {
 
     /// True when the row at `key` may be served: it is no row of Memory's, or every such run was given the row it is
     /// about. A side row, a part of a document and an index entry are about the row they name.
-    pub(crate) fn admits(&self, key: &RowKey, row: &Row) -> bool {
+    /// A row newly staged by this act could not have appeared in its launch inputs.
+    pub(super) fn admits(&self, key: &RowKey, row: &Row, staged_over: Option<&Snapshot>) -> bool {
         if self.is_empty() || !key.table.is_under(&MEMORY) {
             return true;
         }
         let named = core_memory::index::entry_of(key, row).map(|of| of.row);
-        self.names(&core_memory::holders::row_named_by(
-            named.as_ref().unwrap_or(key),
-        ))
+        let about = core_memory::holders::row_named_by(named.as_ref().unwrap_or(key));
+        staged_over.is_some_and(|base| base.get(&about).is_none()) || self.names(&about)
     }
 }

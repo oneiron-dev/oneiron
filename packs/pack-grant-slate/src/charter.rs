@@ -72,9 +72,8 @@ fn directive(line: &str) -> Result<CharterRow, &'static str> {
     match t[0].to_ascii_lowercase().as_str() {
         "never" => match t.len() {
             // `never key` alone is the capability form with its operand missing, never the verb "key".
-            2 if is(1, "key") => Err("never key names one thing of one actor: a mode row, not a charter line"),
+            2 | 3 if is(1, "key") => Err("never key names one thing of one actor: a mode row, not a charter line"),
             2 => Ok(CharterRow::Never { channel: "*".into(), verb: verb(t[1])? }),
-            3 if is(1, "key") => Err("never key names one thing of one actor: a mode row, not a charter line"),
             // The channel keeps its bytes whole: a never line is matched by the whole string.
             4 if is(2, "on") => Ok(CharterRow::Never { channel: t[3].to_owned(), verb: verb(t[1])? }),
             _ => Err(UNRECOGNIZED),

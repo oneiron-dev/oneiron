@@ -71,9 +71,9 @@ R02-8 | CONTRACT-GAP | light | `Op::UseBlob` and `Op::DropBlob` (a use that name
 
 ## Trial points audited for Wave 0 strict marks gate
 
-- **TRIAL[cw-c-personband-1]** `core/core-rows/src/memory.rs:141`: a `Power` holder reads nothing until the run that judges powers.
-- **TRIAL[cw2-m1-memory-2]** `core/core-rows/src/store/kinds.rs:343`: `SubjectAndOwner` fits a plain table again once subject id mapping in the Gate is settled.
-- **TRIAL[fo-c-memory-3]** `core/core-rows/src/store/kinds.rs:163`: core prefix list kept here so crates below Pack can query it (`core_pack::CORE_PREFIXES` checked equal by test).
+- **TRIAL[cw-c-personband-1]** `core/core-rows/src/memory.rs:163`: a `Power` holder reads nothing until the run that judges powers.
+- **TRIAL[cw2-m1-memory-2]** `core/core-rows/src/store/kinds.rs:355`: `SubjectAndOwner` fits a plain table again once subject id mapping in the Gate is settled.
+- **TRIAL[fo-c-memory-3]** `core/core-rows/src/store/kinds.rs:163`: lower layers can check reserved names through `core_rows::store::CORE_PREFIXES`. Pack re-exports the same constant as `core_pack::CORE_PREFIXES`.
 
 ## Five-Loss Guard List
 

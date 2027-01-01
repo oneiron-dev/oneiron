@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::core_body::part_b::secret::{PutArgs, PutDone};
-use crate::effect::{reads_left_of};
+use crate::effect::reads_left_of;
 use crate::types::ReceiptEnd;
 use core_pack_api::FarAnswer;
 use core_secret::broker::{Binding, Destination, Placement};
@@ -14,16 +14,6 @@ const NO_LOGIN: Option<(Id, Id)> = None;
 
 fn call_id(name: &str) -> CallId {
     CallId::of(&[name.as_bytes()])
-}
-
-/// A far side that answers in the contract's form.
-fn far() -> Arc<Wire> {
-    Arc::new(Wire { far_answer: true, ..Wire::default() })
-}
-
-/// The one address the test pack's envelope names.
-fn bob() -> core_pack_api::Recipient {
-    core_pack_api::Recipient { role: core_pack_api::RecipientRole::To, address: "bob@far.example".into() }
 }
 
 fn ends_of(gate: &Gate, call: CallId) -> Vec<ReceiptEnd> {
@@ -38,16 +28,15 @@ fn t12_a_stop_of_the_machine_after_a_read_left_sends_nothing_at_open() {
     let dir = tempfile::tempdir().expect("a temporary folder");
     let wire = Arc::new(Wire { stops: true, ..Wire::default() });
     let mut gate = installed_with(&dir, ports_with(&wire));
-    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(&mut gate, "fetch", FETCH.as_str(), &(NO_LOGIN, false), home(), at(2_000))));
-    assert!(stopped.is_err(), "the machine stopped while the read was out");
+    let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| call(&mut gate, "fetch", FETCH.as_str(), &NO_LOGIN, home(), at(2_000))));
+    assert!(stopped.expect_err("the read never returned").is::<StoppedAtSend>());
     assert_eq!(wire.sends(), 1, "the request had left");
     drop(gate);
 
-    let after = far();
+    let after = Arc::new(Wire::default());
     let mut gate = open(&dir, at(3_000), ports_with(&after));
     for t in [3_100, 3_200, 3_300] {
-        let report = gate.tick(at(t), TickBudget::default());
-        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        quiet_tick(&mut gate, t);
     }
     assert_eq!(after.sends(), 0, "`open` and the ticks send nothing from the record");
     let view = gate.store.snapshot();
@@ -64,14 +53,14 @@ fn t12_the_answer_of_a_request_that_used_a_login_holds_no_byte_of_the_login() {
     const TOKEN: &[u8] = b"stand-in-token-0001";
     let holds = |bytes: &[u8]| bytes.windows(TOKEN.len()).any(|w| w == TOKEN);
     let dir = tempfile::tempdir().expect("a temporary folder");
-    let wire = far();
+    let wire = Arc::new(Wire::default());
     let mut gate = installed_with(&dir, ports_with(&wire));
     let account = Id::of(Purpose::new("test.gate.g1"), &[b"an account at the far side"]);
     // The purpose of the use is the name of the verb that asks.
     let binding = Binding { account, destination: Destination { host: FAR_HOST.into(), subdomains: false }, purpose: FETCH };
     let put = PutArgs { bindings: vec![binding], placement: Placement::BearerHeader, paid: false, value: TOKEN.to_vec() };
     let kept: PutDone = done_as(call(&mut gate, "put", "secret.put", &put, crate::open::vault_place(), at(2_000)));
-    let (output, _) = done(call(&mut gate, "fetch", FETCH.as_str(), &(Some((kept.secret.0, account)), false), home(), at(2_100)));
+    let (output, _) = done(call(&mut gate, "fetch", FETCH.as_str(), &Some((kept.secret.0, account)), home(), at(2_100)));
     assert!(wire.sends.lock().expect("the far side's list").iter().any(|request| holds(request)), "the broker placed the login at the send");
     let answer = FarAnswer::read(&output).expect("the stripped answer still reads in the contract's form");
     assert_eq!(answer.status, 200);

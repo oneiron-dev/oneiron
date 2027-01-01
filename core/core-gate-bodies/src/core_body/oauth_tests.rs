@@ -1,10 +1,6 @@
 use super::*;
-use crate::core_body::part_a::{
-    project,
-    testing::{Bench, id, output as decode, world},
-};
+use crate::core_body::part_a::testing::{Bench, id, output as decode, world};
 use core_people::PersonKind;
-use core_project::{Slice, moves::NewCard};
 use proofs_host::{Build, Vault};
 
 struct Fixture {
@@ -18,38 +14,12 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
+        let (mut b, owner, root) = Bench::with_project_root();
         let user = b.person("resident", PersonKind::Agent);
-        b.owner(owner);
         let key =
             core_secret::PublicKey::from_stored(&[core_secret::SIGNATURE_FORMAT; 33]).unwrap();
         b.folded.people.bind_key(PersonId(user.id), key);
-        let lead = PersonId(owner.id);
-        let (root, batch) =
-            core_project::moves::first_commit(&b.view(), lead, PersonKind::Human, world(), b.now())
-                .unwrap();
-        b.apply(owner.id, batch).unwrap();
-        let proposal = project::CardProposal {
-            shown_to: lead,
-            card: NewCard {
-                name: "garden".into(),
-                goal: None,
-                lead: Some(lead),
-                board: vec![lead],
-                members: vec![lead, PersonId(user.id)],
-                parents: vec![root],
-                world: world().world,
-                slice: Slice::whole(),
-            },
-        };
-        let card = decode(
-            &b.call(&project::PROPOSE, owner, world(), &proposal)
-                .unwrap(),
-        );
-        let start = project::StartInput { card, signed: None };
-        let started: project::Started =
-            decode(&b.call(&project::START, owner, world(), &start).unwrap());
+        let garden = b.start_project(owner, root, "garden", &[PersonId(user.id)]);
         Self {
             bench: b,
             owner,
@@ -60,7 +30,7 @@ impl Fixture {
                 place: world(),
             },
             root: root.0,
-            project: started.project.0,
+            project: garden.0,
         }
     }
     fn call<A: Serialize>(&mut self, name: Name, args: A) -> Result<CoreAnswer, Refusal> {
@@ -70,19 +40,8 @@ impl Fixture {
         decode(&self.call(LIST, ()).unwrap())
     }
     fn begin(&mut self, ticket: &str) -> Request {
-        let a = Incoming {
-            registration: Registration {
-                endpoint: "https://example.test/mcp".into(),
-                seats: vec![self.seat.clone()],
-            },
-            ticket: ticket.into(),
-            client: "unverified label".into(),
-            client_id: "client".into(),
-            redirect_uri: "https://example.test/cb?x=1".into(),
-            redirect_host: "example.test".into(),
-            scope: "mcp".into(),
-        };
-        self.call(BRIDGE, Change::Begin(a)).unwrap();
+        self.call(BRIDGE, begin(ticket, std::slice::from_ref(&self.seat)))
+            .unwrap();
         let listing = self.list();
         assert_eq!(
             listing.endpoint.as_deref(),
@@ -103,26 +62,35 @@ impl Fixture {
         request
     }
     fn finish(&mut self, ticket: &str, consent: Option<Browser>) -> Result<Reply, Refusal> {
-        self.call(
-            BRIDGE,
-            Change::Finish {
-                ticket: ticket.into(),
-                deny: false,
-                consent,
-            },
-        )
-        .map(|a| decode(&a))
+        self.call(BRIDGE, finish(ticket, consent))
+            .map(|answer| decode(&answer))
     }
+
+    fn version(&self) -> Id {
+        let rows = self.bench.view().scan(&kind().table, b"");
+        assert_eq!(rows.len(), 1);
+        rows[0].1.version()
+    }
+
+    fn closed(&mut self, request: Request) {
+        let (ask, _) = ck::read_ask(&self.bench.view(), ck::AskId(request.ask.unwrap())).unwrap();
+        assert!(!ask.state.is_waiting());
+        assert!(self.list().requests.is_empty());
+        let deny = Deny {
+            request: request.request,
+        };
+        assert!(self.call(DENY, deny).is_err());
+    }
+
+    fn approve(&mut self, request: &Request, person: Id, project: Id) -> Result<Link, Refusal> {
+        let mut approval = approval(request, person, vec![project]);
+        approval.length = Length::Week;
+        self.call(APPROVE, approval).map(|a| decode(&a))
+    }
+
     fn event(&mut self, connection: &str, event: Event) -> Result<Reply, Refusal> {
-        self.call(
-            BRIDGE,
-            Change::Token {
-                connection: connection.into(),
-                seat: self.seat.clone(),
-                event,
-            },
-        )
-        .map(|a| decode(&a))
+        self.call(BRIDGE, token(connection, &self.seat, event))
+            .map(|a| decode(&a))
     }
 }
 
@@ -130,56 +98,18 @@ impl Fixture {
 fn owner_actions_change_the_subscribed_row_and_close_the_ask_once() {
     let mut f = Fixture::new();
     let request = f.begin("first");
-    let before = f.bench.view().get(&key()).unwrap().version();
+    let before = f.version();
     for (person, project) in [
         (f.owner.id, f.project),
         (f.user.id, f.root),
         (f.user.id, id("unknown")),
     ] {
-        assert!(
-            f.call(
-                APPROVE,
-                Approve {
-                    request: request.request.clone(),
-                    person,
-                    projects: vec![project],
-                    length: Length::Week
-                }
-            )
-            .is_err()
-        );
+        assert!(f.approve(&request, person, project).is_err());
     }
-    assert_eq!(before, f.bench.view().get(&key()).unwrap().version());
-    let link: Link = decode(
-        &f.call(
-            APPROVE,
-            Approve {
-                request: request.request.clone(),
-                person: f.user.id,
-                projects: vec![f.project],
-                length: Length::Week,
-            },
-        )
-        .unwrap(),
-    );
-    assert_ne!(before, f.bench.view().get(&key()).unwrap().version());
-    assert!(f.list().requests.is_empty());
-    assert!(
-        !ck::read_ask(&f.bench.view(), ck::AskId(request.ask.unwrap()))
-            .unwrap()
-            .0
-            .state
-            .is_waiting()
-    );
-    assert!(
-        f.call(
-            DENY,
-            Deny {
-                request: request.request
-            }
-        )
-        .is_err()
-    );
+    assert_eq!(before, f.version());
+    let link = f.approve(&request, f.user.id, f.project).unwrap();
+    assert_ne!(before, f.version());
+    f.closed(request);
     assert!(f.finish("different", None).is_err());
     assert_eq!(
         f.finish("first", None).unwrap().connection.as_ref(),
@@ -195,33 +125,20 @@ fn owner_actions_change_the_subscribed_row_and_close_the_ask_once() {
     assert!(row.refreshed_at.is_some() && row.last_used_at.is_some());
     assert!(row.expires_at > previous);
     assert!(
-        f.call(
-            UPDATE,
-            Edit {
-                connection: link.connection.clone(),
-                projects: vec![f.root],
-                length: Length::Week
-            }
-        )
-        .is_err()
+        f.call(UPDATE, edit(&link.connection, f.root, Length::Week))
+            .is_err()
     );
-    f.call(
-        UPDATE,
-        Edit {
-            connection: link.connection.clone(),
-            projects: vec![f.project],
-            length: Length::Unlimited,
-        },
-    )
-    .unwrap();
+    f.call(UPDATE, edit(&link.connection, f.project, Length::Unlimited))
+        .unwrap();
     assert_eq!(f.list().connections[0].expires_at, None);
     f.call(ROTATE, &link).unwrap();
     let signed_out = &f.list().connections[0];
     assert_eq!(signed_out.state, State::SignedOut);
     assert_eq!(signed_out.length, Length::Unlimited);
     assert_eq!(signed_out.projects, vec![f.project]);
-    assert!(f.event(&link.connection, Event::Use).is_err());
-    assert!(f.event(&link.connection, Event::Refresh).is_err());
+    for event in [Event::Use, Event::Refresh] {
+        assert!(f.event(&link.connection, event).is_err());
+    }
     let denied = f.begin("second");
     f.call(
         DENY,
@@ -248,10 +165,8 @@ fn code_is_single_use_selection_bound_and_revocation_blocks_all_resource_workers
     assert_eq!(issued.ends_at, f.bench.now().0 + WAIT_MS);
     let browser = |length| {
         Some(Browser {
-            subject: "seat".into(),
-            projects: selection.projects.clone(),
             length,
-            digest: Some(digest.clone()),
+            ..voucher("seat", selection.projects.clone(), Some(&digest))
         })
     };
     assert!(f.finish("browser", browser(Length::Unlimited)).is_err());
@@ -285,16 +200,7 @@ fn every_form_is_owner_only_and_the_four_axes_fail_closed() {
     }
 
     let request = f.begin("approved");
-    f.call(
-        APPROVE,
-        Approve {
-            request: request.request,
-            person: f.user.id,
-            projects: vec![f.project],
-            length: Length::Week,
-        },
-    )
-    .unwrap();
+    f.approve(&request, f.user.id, f.project).unwrap();
     f.begin("pending");
     assert_eq!(f.list().connections[0].state, State::Active);
     let probe = Probe {
@@ -304,14 +210,18 @@ fn every_form_is_owner_only_and_the_four_axes_fail_closed() {
     assert!(reply.ready);
 
     let listing = f.bench.call(&LIST, f.user, world(), &()).unwrap();
-    assert_eq!(listing.output, output(&Listing::default()));
+    assert_eq!(
+        listing.output,
+        postcard::to_allocvec(&Listing::default()).unwrap()
+    );
     let status = f.bench.call(&STATUS, f.user, world(), &probe).unwrap();
-    assert_eq!(status.output, output(&Reply::default()));
+    assert_eq!(
+        status.output,
+        postcard::to_allocvec(&Reply::default()).unwrap()
+    );
     let malformed = f.bench.call(&STATUS, f.user, world(), &()).unwrap_err();
     assert_eq!(malformed.word, words::INPUT_UNREADABLE);
 
-    let view = f.bench.view();
-    let facts = f.bench.facts();
     for place in [
         Place {
             world: id("different"),
@@ -334,9 +244,13 @@ fn every_form_is_owner_only_and_the_four_axes_fail_closed() {
             place,
             ..f.seat.clone()
         };
-        assert!(permitted(&view, &facts, &seat, f.user.id, f.project).is_none());
+        f.call(BRIDGE, register(&[seat])).unwrap();
+        assert!(f.list().locked.contains(&f.project));
     }
-    let (row, mut body) = read_entity(&view, &EntityId(f.project)).unwrap();
+    f.call(BRIDGE, register(std::slice::from_ref(&f.seat)))
+        .unwrap();
+    assert!(!f.list().locked.contains(&f.project));
+    let (row, mut body) = read_entity(&f.bench.view(), &EntityId(f.project)).unwrap();
     body.level = level::PRIVATE;
     body.label = "renamed".into();
     let entity = RowKey::by_id(core_rows::memory::TABLE_ENTITY, f.project);
@@ -346,43 +260,19 @@ fn every_form_is_owner_only_and_the_four_axes_fail_closed() {
             Batch::new().put(Draft::of(entity, row.kind, row.place, &body)),
         )
         .unwrap();
-    assert!(public_place(&f.bench.view(), f.project).is_none());
+    assert!(f.list().locked.contains(&f.project));
 }
 
 #[test]
 fn abandoned_browser_expires_by_a_vault_commit_and_cannot_be_answered_late() {
     let mut f = Fixture::new();
     let request = f.begin("abandoned");
-    let snapshot = f.bench.view();
-    let before = snapshot.get(&key()).unwrap().version();
-    let sweep = verbs().into_iter().find(|v| v.decl.name == BRIDGE).unwrap();
-    let (input, mut cx) = f
-        .bench
-        .framed(&sweep, f.owner, world(), output(&Change::Sweep));
-    cx.at = Moment(request.ends_at);
-    let batch = (sweep.run)(&cx, &snapshot, &input, &f.bench.facts())
-        .unwrap()
-        .batch;
-    f.bench.apply(f.owner.id, batch).unwrap();
-    let after = f.bench.view();
-    assert_ne!(before, after.get(&key()).unwrap().version());
-    assert!(
-        !ck::read_ask(&after, ck::AskId(request.ask.unwrap()))
-            .unwrap()
-            .0
-            .state
-            .is_waiting()
-    );
-    assert!(f.list().requests.is_empty());
-    assert!(
-        f.call(
-            DENY,
-            Deny {
-                request: request.request
-            }
-        )
-        .is_err()
-    );
+    let before = f.version();
+    f.bench.n = request.ends_at - 1;
+    f.call(BRIDGE, Change::Sweep).unwrap();
+    assert_eq!(f.bench.now().0, request.ends_at);
+    assert_ne!(before, f.version());
+    f.closed(request);
     assert!(f.finish("abandoned", None).is_err());
 }
 
@@ -416,33 +306,62 @@ fn begin(ticket: &str, seats: &[Seat]) -> Change {
     Change::Begin(Incoming {
         registration: registration(seats),
         ticket: ticket.into(),
-        client: "client".into(),
+        client: "unverified label".into(),
         client_id: "client".into(),
-        redirect_uri: "https://example.test/cb".into(),
+        redirect_uri: "https://example.test/cb?x=1".into(),
         redirect_host: "example.test".into(),
         scope: "mcp".into(),
     })
 }
 
-fn poll(ticket: &str) -> Change {
+fn approval(request: &Request, person: Id, projects: Vec<Id>) -> Approve {
+    Approve {
+        request: request.request.clone(),
+        person,
+        projects,
+        length: Length::default(),
+    }
+}
+
+fn finish(ticket: &str, consent: Option<Browser>) -> Change {
     Change::Finish {
         ticket: ticket.into(),
         deny: false,
-        consent: None,
+        consent,
+    }
+}
+
+fn voucher(subject: &str, projects: Vec<Id>, digest: Option<&str>) -> Browser {
+    Browser {
+        subject: subject.into(),
+        projects,
+        length: Length::default(),
+        digest: digest.map(str::to_owned),
     }
 }
 
 fn consent(ticket: &str, subject: &str, projects: Vec<Id>, digest: Option<&str>) -> Change {
-    Change::Finish {
-        ticket: ticket.into(),
-        deny: false,
-        consent: Some(Browser {
-            subject: subject.into(),
-            projects,
-            length: Length::default(),
-            digest: digest.map(str::to_owned),
-        }),
+    finish(ticket, Some(voucher(subject, projects, digest)))
+}
+
+fn edit(connection: &str, project: Id, length: Length) -> Edit {
+    Edit {
+        connection: connection.into(),
+        projects: vec![project],
+        length,
     }
+}
+
+fn token(connection: &str, seat: &Seat, event: Event) -> Change {
+    Change::Token {
+        connection: connection.into(),
+        seat: seat.clone(),
+        event,
+    }
+}
+
+fn register(seats: &[Seat]) -> Change {
+    Change::Register(registration(seats))
 }
 
 fn bridge(vault: &mut Vault, change: Change) -> Reply {
@@ -472,17 +391,15 @@ fn begin_offers_each_seat_but_approval_selects_one_by_project() {
         };
         assert_eq!(request.residents, [person]);
         assert_eq!(request.person, Some(person));
-        let approval = |projects| Approve {
-            request: request.request.clone(),
-            person,
-            projects,
-            length: Length::default(),
-        };
+        let approval = |projects| approval(request, person, projects);
         for invalid in [vec![], vec![project, project], vec![a, b]] {
             assert_refused(&mut vault, APPROVE, approval(invalid));
         }
         let _: Link = vault.owner(APPROVE, &approval(vec![project]), vault_place());
-        assert_eq!(bridge(&mut vault, poll(ticket)).seat.as_ref(), Some(seat));
+        assert_eq!(
+            bridge(&mut vault, finish(ticket, None)).seat.as_ref(),
+            Some(seat)
+        );
     }
 }
 
@@ -517,17 +434,8 @@ fn sessions_follow_the_exact_live_binding_not_other_seats_of_the_person() {
     bridge(&mut vault, begin("first", std::slice::from_ref(&seat_a)));
     let approved = bridge(&mut vault, consent("first", "seat-a", vec![a], None));
     let connection = approved.connection.unwrap();
-    let token = |event| Change::Token {
-        connection: connection.clone(),
-        seat: seat_a.clone(),
-        event,
-    };
-    let edit = |project| Edit {
-        connection: connection.clone(),
-        projects: vec![project],
-        length: Length::Week,
-    };
-    let register = |seats: &[Seat]| Change::Register(registration(seats));
+    let token = |event| token(&connection, &seat_a, event);
+    let edit = |project| edit(&connection, project, Length::Week);
     bridge(&mut vault, register(&[seat_a.clone(), seat_b.clone()]));
     for event in [Event::Use, Event::Refresh] {
         assert_eq!(bridge(&mut vault, token(event)).places, [seat_a.place]);
@@ -566,12 +474,7 @@ fn overlapping_seats_require_explicit_consent_but_do_not_block_a_bound_session()
     let seats = [seat_a.clone(), all.clone()];
     bridge(&mut vault, begin("overlap", &seats));
     let listing: Listing = vault.owner(LIST, &(), vault_place());
-    let approval = Approve {
-        request: listing.requests[0].request.clone(),
-        person,
-        projects: vec![a],
-        length: Length::default(),
-    };
+    let approval = approval(&listing.requests[0], person, vec![a]);
     assert_refused(&mut vault, APPROVE, approval);
     let mut choice = Selection {
         person,
@@ -588,17 +491,8 @@ fn overlapping_seats_require_explicit_consent_but_do_not_block_a_bound_session()
     let reply = bridge(&mut vault, consent("overlap", "seat-a", vec![a], None));
     assert_eq!(reply.seat.as_ref(), Some(&seat_a));
     let connection = reply.connection.unwrap();
-    let edit = Edit {
-        connection: connection.clone(),
-        projects: vec![a],
-        length: Length::Week,
-    };
-    vault.owner::<_, ()>(UPDATE, &edit, vault_place());
-    let token = Change::Token {
-        connection,
-        seat: seat_a,
-        event: Event::Refresh,
-    };
+    vault.owner::<_, ()>(UPDATE, &edit(&connection, a, Length::Week), vault_place());
+    let token = token(&connection, &seat_a, Event::Refresh);
     assert_eq!(bridge(&mut vault, token).length, Some(Length::Week));
 
     // Only the whole-world seat covers both. The browser may order them differently.
@@ -616,37 +510,26 @@ fn duplicate_subjects_disable_both_seats_even_when_their_projects_differ() {
     second.subject = "dup".into();
     bridge(&mut vault, begin("live", std::slice::from_ref(&first)));
     let listing: Listing = vault.owner(LIST, &(), vault_place());
-    let approval = Approve {
-        request: listing.requests[0].request.clone(),
-        person,
-        projects: vec![a],
-        length: Length::default(),
-    };
-    let live: Link = vault.owner(APPROVE, &approval, vault_place());
+    let first_approval = approval(&listing.requests[0], person, vec![a]);
+    let live: Link = vault.owner(APPROVE, &first_approval, vault_place());
     bridge(&mut vault, begin("pending", std::slice::from_ref(&first)));
     let seats = [first.clone(), second];
-    bridge(&mut vault, Change::Register(registration(&seats)));
+    bridge(&mut vault, register(&seats));
     let listing: Listing = vault.owner(LIST, &(), vault_place());
     let request = &listing.requests[0];
     assert!(request.residents.is_empty());
     assert!(listing.locked.contains(&a) && listing.locked.contains(&b));
     assert_refused(&mut vault, BRIDGE, begin("new", &seats));
     for project in [a, b] {
-        let approval = Approve {
-            request: request.request.clone(),
-            person,
-            projects: vec![project],
-            length: Length::default(),
-        };
-        assert_refused(&mut vault, APPROVE, approval);
+        assert_refused(
+            &mut vault,
+            APPROVE,
+            approval(request, person, vec![project]),
+        );
         let legacy = consent("pending", "dup", vec![project], None);
         assert_refused(&mut vault, BRIDGE, legacy);
     }
-    assert!(bridge(&mut vault, poll("live")).seat.is_none());
-    let token = Change::Token {
-        connection: live.connection,
-        seat: first,
-        event: Event::Use,
-    };
+    assert!(bridge(&mut vault, finish("live", None)).seat.is_none());
+    let token = token(&live.connection, &first, Event::Use);
     assert_refused(&mut vault, BRIDGE, token);
 }

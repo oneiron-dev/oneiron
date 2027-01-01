@@ -14,15 +14,14 @@ use core_pack_api::{
 };
 use pack_agent_definitions::verbs as saved;
 use pack_agent_dispatch::forms::{Narrowing, StepWork};
+use pack_agent_dispatch::kinds;
 use pack_agent_dispatch::verbs::SPAWN;
-use pack_agent_dispatch::{AgentDispatch, kinds};
 use pack_notes::verbs::{ARCHIVE, CREATE};
-use proofs_host::Build;
+use proofs_host::{Build, Steered, Steps, frame};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-/// `dispatch.child` as it is stored.
 #[derive(Serialize, Deserialize)]
 struct Child {
     child: Id,
@@ -41,7 +40,6 @@ struct Child {
     narrowing: Option<Narrowing>,
 }
 
-/// What the row and the queue say of a launch: which one it was, and what was chosen for it.
 #[derive(Clone, Serialize, Deserialize)]
 struct Seal {
     request: ContentHash,
@@ -67,154 +65,73 @@ fn in_the_queue(answer: &mut Answer, change: impl Fn(&mut Seal)) {
     *queued = bytes(&(work, seal));
 }
 
-fn sealed(change: impl Fn(&mut Seal)) -> impl Fn(&mut Child) {
-    move |row| change(row.fork.as_mut().expect("a fork's row is sealed"))
+fn change_seal(child: &mut Child) -> &mut Seal {
+    child.fork.as_mut().expect("a fork's row is sealed")
 }
 
-type Change = Arc<dyn Fn(&mut Answer) + Send + Sync>;
-
-/// For the arguments a test names: the arguments the real body is given for them, and what becomes of its answer.
-type Swaps = Arc<Mutex<BTreeMap<Vec<u8>, (Vec<u8>, Change)>>>;
-
-/// The real dispatch with another hand between it and the Gate.
-struct Swapping {
-    real: AgentDispatch,
-    swaps: Swaps,
-}
-
-impl CompiledBody for Swapping {
-    fn pin(&self) -> Pin {
-        self.real.pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        // Taken out before the real body runs: a step of the real body calls this one again for its run's own spawn.
-        let swapped = (name == &SPAWN).then(|| read::<ActInput>(input));
-        let swapped = swapped.and_then(|frame| {
-            let swaps = self.swaps.lock().expect("one thread");
-            Some((swaps.get(&frame.args)?.clone(), frame))
-        });
-        let Some(((args, change), frame)) = swapped else {
-            return self.real.call(name, cx, view, input, core);
-        };
-        let other = ActInput { args, ..frame }.encode();
-        let mut answer = self.real.call(name, cx, view, &other, core)?;
-        change(&mut answer);
-        Ok(answer)
-    }
-
-    fn hook(
-        &self,
-        hook: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        self.real.hook(hook, cx, view, point)
-    }
-
-    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
-        self.real.reads_input(verb, input)
-    }
-}
-
-/// A dispatcher that has another change read than the one it was handed, or that writes or queues another launch or
-/// another choice than its own, starts nothing: no row, no work, no words are left. The same launch goes through
-/// where nothing is swapped.
 #[test]
 fn a_dispatcher_binds_what_was_asked_and_chosen_or_nothing() {
-    let swaps = Swaps::default();
-    let dispatch = Swapping {
-        real: pack_agent_dispatch::body(),
-        swaps: swaps.clone(),
-    };
+    let swaps = Steps::default();
+    let dispatch = Steered::new(pack_agent_dispatch::body(), swaps.clone());
     let own = lead(&[CREATE, ARCHIVE]);
-    let mut bench = Bench::with_dispatch(dispatch, Build::default(), &[], own, None);
-    let less = |text: &str| Patch {
+    let mut bench = Bench::with_dispatch(dispatch, Build::default(), own, None);
+    let less = |text| Patch {
         verbs: Some(vec![saved::GET, CREATE]),
         ..added(text)
     };
-    let launch = |change: Patch, key: &str| {
-        bytes(&unnamed(("solo", None, Some(change)), &bench.prompt, key))
-    };
-    let other = ContentHash::of(b"another");
-    // The launch the real body is given for the one that was asked for; None: that same one.
-    type Case = (&'static str, Option<Patch>, Change);
-    let cases: Vec<Case> = vec![
-        (
-            "other words",
-            Some(less("Let the herons be.")),
-            Arc::new(|_| ()),
-        ),
-        ("more powers", Some(added(WORDS)), Arc::new(|_| ())),
-        (
-            "another launch in the row",
-            None,
-            Arc::new(move |answer| in_the_row(answer, sealed(|seal| seal.request = other))),
-        ),
-        (
-            "another choice in the row",
-            None,
-            Arc::new(move |answer| in_the_row(answer, sealed(|seal| seal.resolution = other))),
-        ),
-        (
-            "no fork in the row",
-            None,
-            Arc::new(|answer| in_the_row(answer, |row| row.fork = None)),
-        ),
-        (
-            "another launch in the queue",
-            None,
-            Arc::new(move |answer| in_the_queue(answer, |seal| seal.request = other)),
-        ),
-        (
-            "another choice in the queue",
-            None,
-            Arc::new(move |answer| in_the_queue(answer, |seal| seal.resolution = other)),
-        ),
-        (
-            "no fork in the queue",
-            None,
-            Arc::new(|answer| {
-                let (work, _): (StepWork, Seal) = read(&answer.work[0].bytes);
-                answer.work[0].bytes = bytes(&work);
-            }),
-        ),
+    let prompt = bench.prompt.clone();
+    let launch = |change, key| bytes(&unnamed(("solo", None, Some(change)), &prompt, key));
+    type Case = (&'static str, Option<Patch>, fn(&mut Answer));
+    fn other_hash() -> ContentHash {
+        ContentHash::of(b"another")
+    }
+    let cases: [Case; 8] = [
+        ("other words", Some(less("Let the herons be.")), |_| {}),
+        ("more powers", Some(added(WORDS)), |_| {}),
+        ("row request", None, |answer| {
+            in_the_row(answer, |row| change_seal(row).request = other_hash())
+        }),
+        ("row choice", None, |answer| {
+            in_the_row(answer, |row| change_seal(row).resolution = other_hash())
+        }),
+        ("missing row seal", None, |answer| {
+            in_the_row(answer, |row| row.fork = None)
+        }),
+        ("queue request", None, |answer| {
+            in_the_queue(answer, |seal| seal.request = other_hash())
+        }),
+        ("queue choice", None, |answer| {
+            in_the_queue(answer, |seal| seal.resolution = other_hash())
+        }),
+        ("missing queue seal", None, |answer| {
+            let (work, _): (StepWork, Seal) = read(&answer.work[0].bytes);
+            answer.work[0].bytes = bytes(&work);
+        }),
     ];
-    let mut steps = Vec::new();
-    let keys: Vec<_> = cases.iter().map(|(key, ..)| *key).collect();
+    let count = cases.len();
     for (key, given, change) in cases {
         let asked = launch(less(WORDS), key);
-        // The seal says the launch that was asked for: what was read for it is what is left to tell them apart.
         let request = ContentHash::of(&asked);
-        let swapped = given.is_some();
-        let change: Change = Arc::new(move |answer| {
-            if swapped {
-                in_the_row(answer, sealed(|seal| seal.request = request));
-                in_the_queue(answer, |seal| seal.request = request);
-            }
-            change(answer);
+        let alternate = given.map(|patch| frame(launch(patch, key)));
+        swaps.next(SPAWN, move |call| {
+            let mut answer = if let Some(input) = alternate {
+                let mut answer = pack_agent_dispatch::body()
+                    .call(&SPAWN, call.cx, call.view, &input, call.core)?;
+                // Keep the original request seal, so only the different resolution can betray the swap.
+                in_the_row(&mut answer, |row| change_seal(row).request = request);
+                in_the_queue(&mut answer, |seal| seal.request = request);
+                answer
+            } else {
+                call.answer()?
+            };
+            change(&mut answer);
+            Ok(answer)
         });
-        let given = given.map_or_else(|| asked.clone(), |given| launch(given, key));
-        let mut swaps = swaps.lock().expect("one thread");
-        swaps.insert(asked.clone(), (given, change));
-        steps.push(bench.spawn(asked));
-    }
-    let as_it_is = launch(less(WORDS), "as it is");
-    steps.push(bench.spawn(as_it_is));
-    bench.go(steps);
-
-    assert_eq!(bench.refused(&SPAWN, NARROWED), keys.len());
-    for key in keys {
+        bench.go(vec![bench.spawn(asked)]);
         assert!(bench.tries(bench.child(key)).is_empty(), "{key}");
     }
+    bench.go(vec![bench.spawn(launch(less(WORDS), "as it is"))]);
+    assert_eq!(bench.refused(&SPAWN, NARROWED), count);
     assert!(!bench.tries(bench.child("as it is")).is_empty());
     let ends = bench.ends(&SPAWN);
     assert_eq!(ends.iter().filter(|end| **end == APPLIED).count(), 1);
@@ -245,7 +162,6 @@ fn watch() -> Declaration {
     d
 }
 
-/// A pack with one hook before the spawn: the arguments a test names go on as others.
 #[derive(Clone, Default)]
 struct Watch(Arc<Mutex<BTreeMap<Vec<u8>, Vec<u8>>>>);
 
@@ -282,15 +198,13 @@ impl CompiledBody for Watch {
     }
 }
 
-/// A hook that hands on another change, kind, role, prompt or key than the caller's stops the launch. A hook that only
-/// takes powers away is let through, and the child has what it left.
 #[test]
 fn a_hook_may_tighten_a_launch_and_change_nothing_else_of_it() {
     let hook = Watch::default();
     let build = Build::default().with_pack(watch(), hook.clone());
     let dispatch = pack_agent_dispatch::body();
     let own = lead(&[CREATE, ARCHIVE]);
-    let mut bench = Bench::with_dispatch(dispatch, build, &[watch()], own, None);
+    let mut bench = Bench::with_dispatch(dispatch, build, own, None);
     let place = bench.place;
     bench.save("critic", &[CREATE]);
     bench.save("scribe", &[CREATE]);

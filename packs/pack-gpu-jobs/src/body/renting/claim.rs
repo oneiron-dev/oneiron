@@ -510,7 +510,7 @@ fn unused(call: &Call, row: &BoxRow) -> bool {
 /// The machine of the attempt's box offers itself no more, and nobody could tell of the attempt for as long as the Owner
 /// waits before he writes one off (`gpu.write_off.wait_ms`).
 fn out_of_reach(call: &Call, attempt: &AttemptRow) -> bool {
-    let wait_ms = call.setting_int(&keys::WRITE_OFF_WAIT_MS, defaults::WRITE_OFF_WAIT_MS);
+    let wait_ms = call.write_off_wait_ms();
     let now = call.cx.at;
     let since = attempt
         .unconfirmed_since
@@ -920,7 +920,7 @@ pub(super) fn rent(
         restrictions: lease.restrictions,
         stopped: false,
     };
-    let mut batch = put(
+    let batch = put(
         call,
         Batch::new(),
         args.order,
@@ -930,15 +930,13 @@ pub(super) fn rent(
             ..row
         },
     )?;
-    for key in [
+    let batch = call.expect_all(batch, [
         RowKey::by_id(kinds::ORDER, args.order),
         RowKey::by_id(kinds::WORKLOAD, order.workload),
         orders::binding_key(args.order),
         part(kinds::OPEN, args.order, &[]),
         part(kinds::CANCEL, args.order, &[]),
-    ] {
-        batch = call.expect_as_read(batch, key);
-    }
+    ]);
     let key = RowKey::by_id(kinds::BOX, box_id);
     let batch = batch
         .expect(key.clone(), Expected::Absent)

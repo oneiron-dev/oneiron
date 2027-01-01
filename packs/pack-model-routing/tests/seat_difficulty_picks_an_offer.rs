@@ -1,17 +1,19 @@
 //! A rooted vault on disk. Only the account and capacity observations are fixtures;
 //! both reads go through the Gate with the same person's proof. No filler is installed.
 
+#[path = "../../test_model.rs"]
+pub mod model;
+
 use core_gate::core_body::part_a::setting::{READ, SET};
 use core_gate::types::{CallAnswer, Receipt};
 use core_grant::Reach;
-use core_pack_api::ActInput;
-use core_pack_api::base::{Id, Purpose, register::Name};
+use core_pack_api::base::{Id, register::Name};
 use core_pack_api::decls::grant::{Holder, powers};
 use core_pack_api::decls::setting::{SettingPlace, SlotStanding, Source, Value, ValueInForce};
 use core_pack_api::rows::scope::Place;
 use pack_model_routing::forms::{
-    CallKind, Locality, Model, Offer, OfferAble, OfferRoute, OfferRow, OffersAsked,
-    OffersShownOnRoutes, OffersWithContexts, PaidBy, PassedOver, Provider, RowsChanged, Unable,
+    CallKind, Locality, OfferAble, OfferRoute, OfferRow, OffersAsked, OffersShownOnRoutes, OffersWithContexts, PaidBy,
+    PassedOver, Unable,
 };
 use pack_model_routing::job_offer::*;
 use pack_model_routing::{body, declaration, keys, kinds, verbs};
@@ -31,7 +33,7 @@ const MODELS: [(&str, &str, u32); 6] = [
 ];
 
 fn home() -> Place {
-    Place::whole_world(Id::of(Purpose::new("model-routing.tests"), &[b"house"]))
+    Place::whole_world(proofs_host::models::id("house"))
 }
 
 fn list(names: &[&str]) -> Value {
@@ -55,61 +57,25 @@ fn rules() -> BTreeMap<String, Value> {
     ])
 }
 
-fn put(vault: &mut Vault, verb: Name, row: &impl Serialize) {
-    let changed: RowsChanged = vault.owner(verb, row, home());
-    assert_eq!(changed, RowsChanged { put: 1, removed: 0 });
-}
-
-fn populate(vault: &mut Vault) {
-    let provider = Provider {
-        name: "house".into(),
-        filler: Name::new("offline"),
-        locality: Locality::ThirdParty,
-        host: Some("house.invalid".into()),
-        base_path: "/v1".into(),
-        login: None,
-        codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".into())]),
-        requests_a_minute: 0,
-        cache: Default::default(),
-        prepaid: false,
-        sends_output_cap: false,
-        max_output_tokens: 0,
-    };
-    put(vault, verbs::PROVIDER_PUT, &provider);
-    for (name, model, _) in MODELS {
-        let row = Model {
-            id: model.into(),
-            kinds: vec![CallKind::Generate],
-            takes_images: false,
-            takes_audio: false,
-            context_tokens: 4096,
-            max_output_tokens: 512,
-            prices: Default::default(),
-            descriptions: [model.into(), String::new(), String::new(), String::new()],
-            scores: vec![],
-            retires_at: None,
-            abilities: vec![],
-        };
-        put(vault, verbs::MODEL_PUT, &row);
-        let offer = Offer {
-            name: name.into(),
-            model: row.id,
-            provider: provider.name.clone(),
-            wire_model: name.into(),
-            kinds: row.kinds,
-            paid: if name == "astra" {
-                PaidBy::Plan
-            } else {
-                PaidBy::Free
-            },
-        };
-        put(vault, verbs::OFFER_PUT, &offer);
+fn populate(vault: &mut Vault) -> BTreeMap<String, OfferFacts> {
+    let mut provider = model::provider("offline", Some("house.invalid"));
+    provider.name = "house".into();
+    model::put(vault, home(), verbs::PROVIDER_PUT, &provider);
+    for (name, id, _) in MODELS {
+        let mut row = model::model(id, CallKind::Generate);
+        row.context_tokens = 4096;
+        row.max_output_tokens = 512;
+        row.descriptions[0] = id.into();
+        model::put(vault, home(), verbs::MODEL_PUT, &row);
+        let mut offer = model::offer(name, &provider.name, &row, name);
+        if name == "astra" {
+            offer.paid = PaidBy::Plan;
+        }
+        model::put(vault, home(), verbs::OFFER_PUT, &offer);
     }
-}
 
-fn observations(vault: &mut Vault) -> BTreeMap<String, OfferFacts> {
     let mut offers = BTreeMap::new();
-    for (key, row) in vault.stored_rows() {
+    for (key, row) in vault.rows_and_reopen() {
         if key.table != kinds::OFFER {
             continue;
         }
@@ -135,12 +101,11 @@ fn observations(vault: &mut Vault) -> BTreeMap<String, OfferFacts> {
             },
         );
     }
-    vault.reopen();
     assert_eq!(offers.len(), MODELS.len());
     offers
 }
 
-// One writer of one vault slot. Its signed act, not the id of a later read, is the revision.
+// The signed setting act supplies the revision used to revalidate a plan.
 fn set_rules(vault: &mut Vault, roles: BTreeMap<String, Value>) -> Id {
     let (_, receipt) = done(vault.set(None, keys::ROLES, Value::Map(roles)), &SET);
     let [revision] = receipt.acts.as_slice() else {
@@ -154,57 +119,32 @@ struct House {
     member: LetIn,
     revision: Id,
     offers: BTreeMap<String, OfferFacts>,
-    total_room: u32,
 }
 
 impl House {
     fn new() -> Self {
         let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
         vault.install(&declaration());
-        populate(&mut vault);
-        let offers = observations(&mut vault);
+        let offers = populate(&mut vault);
         let revision = set_rules(&mut vault, rules());
         let member = vault.let_in("builder", None);
         vault.give(
             Holder::person(member.person),
             None,
-            &[
-                powers::READ,
-                verbs::OFFERS,
-                SET,
-                setting_key_power(&keys::AGENT_MODELS).unwrap(),
-            ],
+            &[powers::READ, verbs::OFFERS, SET, setting_key_power(&keys::AGENT_MODELS).unwrap()],
             Reach::Vault,
         );
-        Self {
-            vault: RefCell::new(vault),
-            member,
-            revision,
-            offers,
-            total_room: 20,
-        }
+        Self { vault: RefCell::new(vault), member, revision, offers }
     }
 
-    fn read<T: DeserializeOwned>(
-        &self,
-        verb: Name,
-        args: &impl Serialize,
-    ) -> Result<(T, Receipt), PlanRefusal> {
-        let input = ActInput {
-            args: postcard::to_allocvec(args).unwrap(),
-            ..ActInput::default()
-        };
-        let answer =
-            self.vault
-                .borrow_mut()
-                .call(Some(self.member.key.clone()), verb, input, home());
+    fn read<T: DeserializeOwned>(&self, verb: Name, args: &impl Serialize) -> Result<(T, Receipt), PlanRefusal> {
+        let answer = self.vault.borrow_mut().call_as(&self.member.key, verb, args, home());
         let CallAnswer::Done { output, receipt } = answer else {
             return Err(PlanRefusal::NoAnswer);
         };
         assert_eq!(receipt.for_whom, Holder::person(self.member.person));
         assert_eq!(receipt.place, home());
-        let (value, []) = postcard::take_from_bytes(&output).map_err(|_| PlanRefusal::NoAnswer)?
-        else {
+        let (value, []) = postcard::take_from_bytes(&output).map_err(|_| PlanRefusal::NoAnswer)? else {
             return Err(PlanRefusal::NoAnswer);
         };
         Ok((value, receipt))
@@ -225,7 +165,7 @@ impl Catalogue for House {
             person: receipt.for_whom.id,
             roles: setting.value,
             rule_revision: self.revision,
-            total_room: self.total_room,
+            total_room: 20,
             reviewers: BTreeMap::from([("review".into(), 8)]),
             offers: self.offers.clone(),
         })
@@ -374,14 +314,6 @@ fn planned_and_reported() {
     assert!(new.skips.is_empty());
     assert_eq!(old.selected.offer.offer, "wonder");
 
-    // Reopen the same copy. The change stuck and planning didn't start a walk or spend room.
-    let vault = house.vault.get_mut();
-    assert!(
-        !vault
-            .stored_rows()
-            .iter()
-            .any(|(key, _)| key.table == kinds::FILL)
-    );
-    vault.reopen();
+    assert!(!house.vault.get_mut().rows_and_reopen().iter().any(|(key, _)| key.table == kinds::FILL));
     assert_eq!(plan(&job, &house).unwrap().selected, new.selected);
 }

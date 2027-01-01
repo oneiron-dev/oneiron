@@ -82,7 +82,6 @@ const fn row(id: SuiteId, name: &'static str, kind: SuiteKind, status: SuiteStat
 
 const ED25519_SIG_LEN: usize = 64;
 const SLHDSA_SHA2_256S_SIG_LEN: usize = 29_792;
-const MLDSA87_SIG_LEN: usize = 4_627;
 
 static SUITES: [Suite; 14] = {
     use SuiteKind::{Aead, DualSignature, Kem, Signature};
@@ -155,7 +154,7 @@ static SUITES: [Suite; 14] = {
             )
         },
         Suite {
-            signature_len: MLDSA87_SIG_LEN,
+            signature_len: crate::MLDSA87_SIGNATURE_LEN,
             ..row(SuiteId::SIG_MLDSA87_V1, "sig-mldsa87-v1", Signature, Allowed)
         },
         Suite {
@@ -176,12 +175,13 @@ pub fn suite_table() -> &'static [Suite] {
 }
 
 impl Suite {
+    fn lookup(id: SuiteId) -> Option<&'static Suite> {
+        SUITES.iter().find(|s| s.id == id)
+    }
+
     /// Looks a suite up and refuses unknown, forbidden and reserved ids.
     pub fn allowed(id: SuiteId) -> Result<&'static Suite> {
-        let suite = SUITES
-            .iter()
-            .find(|s| s.id == id)
-            .ok_or(Error::UnknownSuite(id.0))?;
+        let suite = Self::lookup(id).ok_or(Error::UnknownSuite(id.0))?;
         match suite.status {
             SuiteStatus::Allowed => Ok(suite),
             SuiteStatus::Forbidden => Err(Error::ForbiddenSuite(suite.name)),
@@ -189,8 +189,8 @@ impl Suite {
         }
     }
 
-    /// [`Suite::allowed`], plus the slot's kind and the suite's minimum epoch.
-    pub(crate) fn require(id: SuiteId, kinds: &[SuiteKind], epoch: u64) -> Result<&'static Suite> {
+    /// On the wire the suite precedes the epoch. Refuse a bad id before reading on.
+    pub(crate) fn of_kind(id: SuiteId, kinds: &[SuiteKind]) -> Result<&'static Suite> {
         let suite = Self::allowed(id)?;
         if !kinds.contains(&suite.kind) {
             return Err(Error::WrongSuiteKind {
@@ -199,13 +199,23 @@ impl Suite {
                 actual: suite.kind,
             });
         }
-        if epoch < suite.min_epoch {
+        Ok(suite)
+    }
+
+    pub(crate) fn check_epoch(&self, epoch: u64) -> Result<()> {
+        if epoch < self.min_epoch {
             return Err(Error::EpochBelowSuiteMinimum {
-                suite: suite.name,
+                suite: self.name,
                 epoch,
-                min: suite.min_epoch,
+                min: self.min_epoch,
             });
         }
+        Ok(())
+    }
+
+    pub(crate) fn require(id: SuiteId, kinds: &[SuiteKind], epoch: u64) -> Result<&'static Suite> {
+        let suite = Self::of_kind(id, kinds)?;
+        suite.check_epoch(epoch)?;
         Ok(suite)
     }
 
@@ -221,8 +231,5 @@ impl Suite {
 
 /// The name of a suite id for messages; unknown ids read as `"unknown"`.
 pub(crate) fn name_of(id: SuiteId) -> &'static str {
-    SUITES
-        .iter()
-        .find(|s| s.id == id)
-        .map_or("unknown", |s| s.name)
+    Suite::lookup(id).map_or("unknown", |s| s.name)
 }

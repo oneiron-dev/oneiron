@@ -98,11 +98,6 @@ mod tests {
     use super::*;
     use std::process::Stdio;
 
-    fn run(confine: &Confine, line: &str, folder: &Path) -> (i32, String) {
-        let out = confine.command("sh", &["-c", line], Some(folder)).stdin(Stdio::null()).output().expect("bwrap runs");
-        (out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
-    }
-
     // A confined program must not stop or start the user's units through its bus.
     #[test]
     fn a_confined_program_cannot_reach_the_service_manager_bus() {
@@ -171,8 +166,32 @@ mod tests {
             data = data.display(),
             seat = seat.display(),
         );
-        let (code, said) = run(&confine, &line, &work);
-        assert_eq!(code, 0, "{said}");
+        let mut command = confine.command("sh", &["-c", &line], Some(&work));
+        let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
+        let path = |p: &Path| std::fs::canonicalize(p).unwrap().into_os_string().into_string().unwrap();
+        let data_path = path(&data);
+        let seat_path = path(&seat);
+        assert_eq!(command.get_program(), "bwrap");
+        let prefix = [
+            "--dev-bind", "/", "/", "--unshare-pid", "--proc", "/proc",
+            "--tmpfs", &data_path, "--bind", &seat_path, &seat_path,
+            "--remount-ro", &data_path,
+        ];
+        assert!(args.starts_with(&prefix), "{args:?}");
+        assert!(args.ends_with(&[
+            "--chdir", work.to_str().unwrap(), "--", "sh", "-c", &line,
+        ]));
+        let output = command.stdin(Stdio::null()).output();
+        #[cfg(not(target_os = "linux"))]
+        if let Err(error) = &output {
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+            assert!(!work.join("out").exists() && !data.join("new").exists());
+            return;
+        }
+        let out = output.expect("bwrap runs");
+        let said = String::from_utf8_lossy(&out.stdout).into_owned()
+            + &String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{said}");
         for word in ["READ", "WROTE", "SIGNALLED", "SEEN", "the vault's"] {
             assert!(!said.contains(word), "{word} in {said}");
         }

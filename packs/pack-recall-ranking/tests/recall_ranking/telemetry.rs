@@ -1,8 +1,7 @@
 //! The local run lifecycle through real Gate calls. Only the future erase hook's
 //! seal and a missing parent are seeded in the closed store.
 
-use crate::set_up::{ask, capture_runs, elsewhere, home, light, opened, record};
-use core_gate::core_body::part_a::setting::SET;
+use crate::set_up::{ask, capture_runs, elsewhere, home, light, opened, record, set};
 use core_gate::kinds as gate;
 use core_pack_api::base::Id;
 use core_pack_api::decls::schedule::DAY_MS;
@@ -11,13 +10,12 @@ use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Change, Draft, Row, RowKey, View};
 use pack_recall_ranking::effort_plan::Effort;
 use pack_recall_ranking::forms::{
-    ExplainArgs, ExplainReply, OutcomeKind, OutcomePutArgs, OutcomePutDone, PlanSaveArgs,
-    PlanSaved, PruneArgs, PruneDone, QuestionKept, QuestionPutArgs, RunDropArgs, RunDropDone,
-    RunExplained, RunRow,
+    ExplainArgs, ExplainReply, OutcomeKind, OutcomePutArgs, OutcomePutDone, PruneArgs, PruneDone,
+    QuestionKept, QuestionPutArgs, RunDropArgs, RunDropDone, RunExplained, RunRow,
 };
 use pack_recall_ranking::kinds::{TABLE_OUTCOME, TABLE_RUN};
 use pack_recall_ranking::{declaration, keys, kinds, plan, run_of, verbs, words};
-use proofs_host::{Vault, done, refused};
+use proofs_host::{Vault, refused};
 use std::collections::BTreeMap;
 
 fn captured(vault: &mut Vault, question: &str) -> Id {
@@ -143,12 +141,9 @@ fn b11_s9_run_drop_retract_and_prune_change_only_run_and_outcome_tables() {
         rows: vec![key.clone()],
     };
     let _: QuestionKept = vault.owner_at(verbs::QUESTION_PUT, &question, home());
-    let plan = PlanSaveArgs {
-        id: None,
-        plan: plan::of_effort(Effort::Light).clone(),
-    };
-    let _: PlanSaved = vault.owner_at(verbs::PLAN_SAVE, &plan, home());
-    done(vault.set(None, keys::RUNS_KEEP_FOR, Value::Int(0)), &SET);
+    let plan = plan::of_effort(Effort::Light).clone();
+    crate::set_up::save_plan(&mut vault, None, None, plan, home());
+    set(&mut vault, keys::RUNS_KEEP_FOR, Value::Int(0));
     let run = captured(&mut vault, "kingfisher");
     let other = captured(&mut vault, "weir");
     let before = other_rows(&mut vault);
@@ -268,39 +263,30 @@ fn b11_outcome_put_rejects_oversized_or_duplicate_or_overlapping_keys() {
     let single = vec![key];
     let args = report(run, OutcomeKind::Used);
     let before = telemetry(&mut vault);
-    for bad in [
-        OutcomePutArgs {
-            used: keys.clone(),
-            ..args.clone()
-        },
-        OutcomePutArgs {
-            ignored: keys.clone(),
-            ..args.clone()
-        },
-        OutcomePutArgs {
-            used: duplicate.clone(),
-            ..args.clone()
-        },
-        OutcomePutArgs {
-            ignored: duplicate,
-            ..args.clone()
-        },
-        OutcomePutArgs {
-            used: single.clone(),
-            ignored: single,
-            ..args.clone()
-        },
-        OutcomePutArgs {
-            target_outcome: Some(wrong_run),
-            ..report(run, OutcomeKind::Retracted)
-        },
-        OutcomePutArgs {
-            target_outcome: Some(run),
-            ..report(run, OutcomeKind::Retracted)
-        },
-    ] {
+    let mut reject = |bad: OutcomePutArgs| {
         let refusal = refused(vault.call_at(None, verbs::OUTCOME_PUT, &bad, home()));
         assert_eq!(refusal.word, words::INPUT_REFUSED);
+    };
+    for invalid in [keys.clone(), duplicate] {
+        reject(OutcomePutArgs {
+            used: invalid.clone(),
+            ..args.clone()
+        });
+        reject(OutcomePutArgs {
+            ignored: invalid,
+            ..args.clone()
+        });
+    }
+    reject(OutcomePutArgs {
+        used: single.clone(),
+        ignored: single,
+        ..args.clone()
+    });
+    for target in [wrong_run, run] {
+        reject(OutcomePutArgs {
+            target_outcome: Some(target),
+            ..report(run, OutcomeKind::Retracted)
+        });
     }
     assert_eq!(telemetry(&mut vault), before);
     let valid = OutcomePutArgs {
@@ -331,11 +317,14 @@ fn b11_capture_runs_default_off_and_opt_in_controls_run_capture() {
 
     let mut vault = opened();
     record(&mut vault, "river", "kingfisher by the weir");
-    let reply = ask(&mut vault, &light("kingfisher"));
-    assert!(!reply.rows.is_empty());
-    assert_eq!(reply.run, None);
-    vault.ticks(4);
-    assert!(telemetry(&mut vault).is_empty());
+    let uncaptured = |v: &mut Vault| {
+        let reply = ask(v, &light("kingfisher"));
+        assert!(!reply.rows.is_empty());
+        assert_eq!(reply.run, None);
+        v.ticks(4);
+        telemetry(v)
+    };
+    assert!(uncaptured(&mut vault).is_empty());
 
     capture_runs(&mut vault);
     let first = captured(&mut vault, "kingfisher");
@@ -347,15 +336,8 @@ fn b11_capture_runs_default_off_and_opt_in_controls_run_capture() {
         assert!(runs.contains_key(&RowKey::by_id(TABLE_RUN, run)));
     }
 
-    done(
-        vault.set(None, keys::CAPTURE_RUNS, Value::Bool(false)),
-        &SET,
-    );
-    let reply = ask(&mut vault, &light("kingfisher"));
-    assert!(!reply.rows.is_empty());
-    assert_eq!(reply.run, None);
-    vault.ticks(4);
-    assert_eq!(telemetry(&mut vault), runs);
+    set(&mut vault, keys::CAPTURE_RUNS, Value::Bool(false));
+    assert_eq!(uncaptured(&mut vault), runs);
 }
 
 #[test]
@@ -368,13 +350,15 @@ fn b11_prune_removes_orphans_and_keeps_the_exact_boundary() {
     let run = captured(&mut vault, "weir");
     let kept = explain(&mut vault, run, home()).unwrap();
     seed(&mut vault, &[], Some(orphan));
-    done(vault.set(None, keys::PRUNE_EVERY, Value::Int(0)), &SET);
-    let invalid = vault.call_at(None, verbs::PRUNE, &PruneArgs::default(), home());
-    assert_eq!(refused(invalid).word, words::INPUT_REFUSED);
-    done(vault.set(None, keys::PRUNE_EVERY, Value::Int(1)), &SET);
-    done(vault.set(None, keys::RUNS_KEEP_FOR, Value::Int(-1)), &SET);
-    let invalid = vault.call_at(None, verbs::PRUNE, &PruneArgs::default(), home());
-    assert_eq!(refused(invalid).word, words::INPUT_REFUSED);
+    set(&mut vault, keys::PRUNE_EVERY, Value::Int(0));
+    let refuse_prune = |v: &mut Vault| {
+        let invalid = v.call_at(None, verbs::PRUNE, &PruneArgs::default(), home());
+        assert_eq!(refused(invalid).word, words::INPUT_REFUSED);
+    };
+    refuse_prune(&mut vault);
+    set(&mut vault, keys::PRUNE_EVERY, Value::Int(1));
+    set(&mut vault, keys::RUNS_KEEP_FOR, Value::Int(-1));
+    refuse_prune(&mut vault);
     // The shared vault moves its clock forward 10 ms at the start of each call.
     vault.machine.at(kept.at.0 + DAY_MS - 10);
     let done = prune(&mut vault, Some(1), home());

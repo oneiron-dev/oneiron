@@ -1,317 +1,126 @@
-//! The stand-in packs. `talk` keeps turns outside rooms, including turns with no text and turns in different
-//! places. `tagger` is the OUTSIDE tagger: a filler of the port `model.slot` of the
-//! real pack `model-routing`, which serves `model.tag` and `model.offers` in these tests. `listener` hears.
-
-use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use crate::test_model;
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::checkin::classes::STANDING_GRANT_WORK;
+use core_pack_api::decls::grant::powers;
+use core_pack_api::decls::schedule::JobDecl;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
-use core_pack_api::rows::scope::level;
-use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
-use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version, read_input};
-use serde::{Deserialize, Serialize};
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape};
+use core_pack_api::{
+    Answer, BodyForm, Callers, CompiledBody, Declaration, EffectDecl, HeardChanges, HeardHow,
+    InnerCall, Undo, VerbDecl, Version,
+};
+use pack_model_routing::forms::{CallKind, Part};
+use pack_model_routing::verbs;
+use pack_tagging::forms::{ReadArgs, ReadOutput};
+use proofs_host::{
+    Vault, calling_pack, decode,
+    openings::{at, overlaid},
+};
 
-fn unreadable(pack: &'static str) -> Refusal {
-    let word = if pack == "talk" { Name::new("talk.unreadable") } else { Name::new("tagger.unreadable") };
-    Refusal::new(word, format!("the input of the stand-in {pack} does not read"))
-}
+pub const ANSWER: Name = Name::new("tagger.answer");
+pub const CALLS: Name = Name::new("tagger.calls");
+const MODEL: &str = "stand-in/tagger-v1";
 
-fn done<T: Serialize>(value: &T, batch: Batch) -> Result<Answer, Refusal> {
-    Ok(Answer { output: postcard::to_allocvec(value).expect("plain data"), batch, ..Answer::default() })
-}
-
-pub struct Standin(pub Declaration);
-
-pub mod talk {
-    use super::*;
-    use core_pack_api::rows::conversation::{
-        ConversationBody, ConversationId, MessageBody, MessageId, PORT_CONVERSATION_KEEPER,
-        SessionBody, SessionId, TABLE_CONVERSATION, TABLE_MESSAGE, TABLE_SESSION, TABLE_TURN,
-        TurnBody, TurnId, conversation_key, message_key, session_key, turn_key,
-    };
-    use core_pack_api::rows::store::Expected;
-
-    pub const PACK: Name = Name::new("talk");
-    pub const POST_TURN: Name = Name::new("talk.turn.post");
-    const ROWS: Name = Name::new("talk.rows");
-    const FORM: Name = Name::new("talk.form.any");
-
-    #[derive(Serialize, Deserialize)]
-    pub struct PostTurn {
-        pub origin: String,
-        pub author: Option<Id>,
-        pub follows: Option<TurnId>,
-        pub text: String,
-        pub message: Option<String>,
-    }
-
-    pub fn declaration() -> Declaration {
-        let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
-        d.body = BodyForm::Compiled;
-        d.ports_filled = vec![PORT_CONVERSATION_KEEPER];
-        d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
-        d.verbs = vec![VerbDecl::write(
-            POST_TURN, FORM, FORM, REVERSIBLE_WORK, Undo::Unstated, &[ROWS],
-        )];
-        d.words.error_words = vec![Name::new("talk.unreadable")];
-        d
-    }
-
-    pub fn body() -> Standin {
-        Standin(declaration())
-    }
-
-    fn born(batch: Batch, row: Draft) -> Batch {
-        batch.expect(row.key.clone(), Expected::Absent).put(row)
-    }
-
-    pub(super) fn call(
-        decl: &Declaration,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-    ) -> Result<Answer, Refusal> {
-        let frame = read_input(&decl.verbs[0], &cx.place, input)?;
-        let args: PostTurn = postcard::from_bytes(&frame.args).map_err(|_| unreadable("talk"))?;
-        let conversation = ConversationId::of(&[b"talk"]);
-        let session = SessionId::of(&[b"talk"]);
-        let turn = TurnId::of(&[args.origin.as_bytes()]);
-        let mut batch = Batch::new();
-        let level = level::PRIVATE;
-        let at = cx.at;
-        let key = conversation_key(conversation);
-        if view.get(&key).is_none() {
-            let roomless = ConversationBody {
-                person: cx.actor.id,
-                at,
-                level,
-                within: None,
-                kept: Vec::new(),
+pub fn tagger() -> test_model::Slot {
+    let mut slot = test_model::slot(
+        "tagger",
+        CallKind::Tag,
+        &[MODEL],
+        false,
+        |cx, _, request| {
+            let [Part::Text { text, .. }] = request.messages[0].parts.as_slice() else {
+                panic!("expected tag input")
             };
-            let opened = SessionBody {
-                conversation,
-                at,
-                anchor: None,
-                seated: None,
-                level,
-                kept: Vec::new(),
-            };
-            let row = Draft::in_form(key, TABLE_CONVERSATION, cx.place, &roomless).unwrap();
-            batch = born(batch, row);
-            let key = session_key(conversation, session);
-            batch = born(batch, Draft::in_form(key, TABLE_SESSION, cx.place, &opened).unwrap());
-        }
-        let body = TurnBody {
-            conversation,
-            session,
-            author: args.author.unwrap_or(cx.actor.id),
-            at,
-            follows: args.follows,
-            thread: None,
-            text: args.text,
-            level,
-            kept: Vec::new(),
-        };
-        let key = turn_key(conversation, turn);
-        batch = born(batch, Draft::in_form(key.clone(), TABLE_TURN, cx.place, &body).unwrap());
-        let message = args.message.map(|text| {
-            let body = MessageBody {
-                conversation,
-                turn,
-                order: 0,
-                text,
-                level,
-                kept: Vec::new(),
-            };
-            let key = message_key(conversation, turn, MessageId::of(&[args.origin.as_bytes()]));
-            Draft::in_form(key, TABLE_MESSAGE, cx.place, &body).unwrap()
-        });
-        let keys = (key, message.as_ref().map(|row| row.key.clone()));
-        if let Some(row) = message {
-            batch = born(batch, row);
-        }
-        done(&keys, batch)
-    }
+            let key = RowKey::new(CALLS, cx.act.to_stored());
+            let batch = Batch::new().put(Draft::of(key, CALLS, cx.place, text));
+            let answer = cx.settings.get(&ANSWER).and_then(Value::as_text).unwrap();
+            (test_model::served(answer, None), batch)
+        },
+    );
+    slot.declaration
+        .kinds
+        .push(KindDecl::new(CALLS, CALLS, Shape::Table));
+    let empty = Value::Text(String::new());
+    slot.declaration.keys.push(KeyDecl::new(
+        ANSWER,
+        empty.clone(),
+        empty,
+        CompareRule::NotComparable,
+    ));
+    slot
 }
 
-/// The OUTSIDE tagger behind the real pack `model-routing`: a filler of its port `model.slot`, as the fillers of
-/// that pack's own tests are. It answers a request with the JSON a Setting of its own holds, or with the failure
-/// that Setting names, and keeps one row for each request it was handed.
-pub mod tagger {
-    use super::*;
-    use core_pack_api::ActInput;
-    use core_pack_api::rows::scope::Place;
-    use pack_model_routing::forms::names as form;
-    use pack_model_routing::forms::{CacheWindows, CallKind, Failure, FailureClass, Finish, Locality, Model, ModelHere, Offer, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest, Terminal};
-    use pack_model_routing::{port, verbs};
-    use proofs_host::Vault;
-    use std::collections::BTreeMap;
-    pub const PACK: Name = Name::new("tagger");
-    const DESCRIBE: Name = Name::new("tagger.describe");
-    const SERVE: Name = Name::new("tagger.serve");
-    /// The JSON the tagger answers; `cut_after_send` and `rate_limited`: the failure it answers with.
-    pub const ANSWER: Name = Name::new("tagger.answer");
-    /// One row for each request the tagger was handed: its fingerprint and the JSON sent.
-    pub const CALLS: Name = Name::new("tagger.calls");
-    const ROWS: Name = Name::new("tagger.request_rows");
-    /// The two models of the catalogue; the season binds the tag slot's role to the first.
-    pub const MODEL: &str = "stand-in/tagger-v1";
-    pub const OTHER_MODEL: &str = "stand-in/tagger-v2";
-    /// The offer of the first model that is paid by use.
-    pub const PAID_OFFER: &str = "offer-paid-by-use";
-    /// The role the serving pack binds the purpose `tag` to.
-    const ROLE: &str = "extraction_encoder";
-
-    pub fn declaration() -> Declaration {
-        let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
-        d.body = BodyForm::Compiled;
-        d.kinds = vec![KindDecl::new(CALLS, CALLS, Shape::Table)];
-        d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
-        let mut serve = VerbDecl::write(SERVE, form::SLOT_REQUEST, form::SLOT_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[ROWS]).filling(port::SLOT, port::SERVE);
-        serve.answer_not_kept = true;
-        d.verbs = vec![VerbDecl::read(DESCRIBE, form::NOTHING, form::SLOT_DESCRIBED).filling(port::SLOT, port::DESCRIBE), serve];
-        d.ports_filled = vec![port::SLOT];
-        d.grant_asked.powers = [DESCRIBE, SERVE].into_iter().collect();
-        d.keys = vec![KeyDecl::new(ANSWER, Value::Text(String::new()), Value::Text(String::new()), CompareRule::NotComparable)];
-        d.words.error_words = vec![Name::new("tagger.unreadable")];
-        d
-    }
-
-    pub fn body() -> Standin {
-        Standin(declaration())
-    }
-
-    fn offer_of(model: &str) -> String {
-        format!("offer-{}", model.replace('/', "-"))
-    }
-
-    /// The catalogue of the serving pack, put by the Owner at `place` through that pack's own verbs: one
-    /// provider (this filler), the two models with one offer each, and the season that binds the tag slot's role.
-    pub fn catalogue_at(vault: &mut Vault, place: Place) {
-        let put = |vault: &mut Vault, verb: Name, bytes: Vec<u8>| {
-            let changed: RowsChanged = proofs_host::decode(&proofs_host::done(vault.call(None, verb.clone(), ActInput { args: bytes, ..ActInput::default() }, place), &verb).0);
-            assert_eq!(changed, RowsChanged { put: 1, removed: 0 });
-        };
-        let bytes = |row: &dyn erased::Row| row.bytes();
-        let provider = Provider {
-            name: "tagger".into(),
-            filler: PACK,
-            // A provider with a host: an offer of a provider with none waits for its filler's report of this machine.
-            locality: Locality::ThirdParty,
-            host: Some("tagger.example.com".into()),
-            base_path: "/v1".into(),
-            login: None,
-            codecs: BTreeMap::from([(CallKind::Tag, "stand-in.tag".to_string())]),
-            requests_a_minute: 0,
-            cache: CacheWindows::default(),
-            prepaid: false,
-            sends_output_cap: false,
-            max_output_tokens: 0,
-        };
-        put(vault, verbs::PROVIDER_PUT, bytes(&provider));
-        for name in [MODEL, OTHER_MODEL] {
-            let model = Model { id: name.into(), kinds: vec![CallKind::Tag], takes_images: false, takes_audio: false, context_tokens: 100_000, max_output_tokens: 1_000, prices: Prices::default(), descriptions: ["a tagger".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
-            put(vault, verbs::MODEL_PUT, bytes(&model));
-            put(vault, verbs::OFFER_PUT, bytes(&Offer { name: offer_of(name), model: name.into(), provider: "tagger".into(), wire_model: name.into(), kinds: vec![CallKind::Tag], paid: PaidBy::Free }));
-        }
-        // One more offer of the first model, paid by use: bound by a test of the money half only.
-        put(vault, verbs::OFFER_PUT, bytes(&Offer { name: PAID_OFFER.into(), model: MODEL.into(), provider: "tagger".into(), wire_model: MODEL.into(), kinds: vec![CallKind::Tag], paid: PaidBy::Use }));
-        put(vault, verbs::SEASON_PUT, bytes(&Season { name: "latest".into(), roles: BTreeMap::from([(ROLE.to_string(), vec![offer_of(MODEL)])]), replaced: None }));
-    }
-
-    mod erased {
-        pub trait Row {
-            fn bytes(&self) -> Vec<u8>;
-        }
-        impl<T: serde::Serialize> Row for T {
-            fn bytes(&self) -> Vec<u8> {
-                postcard::to_allocvec(self).expect("plain data")
-            }
-        }
-    }
-
-    pub(super) fn call(name: &Name, cx: &ActContext, input: &[u8]) -> Result<Answer, Refusal> {
-        let request = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable("tagger"))?.args;
-        if *name == DESCRIBE {
-            let models = [MODEL, OTHER_MODEL].map(|model| ModelHere { model: model.to_string(), ready: true, kinds: vec![CallKind::Tag] }).to_vec();
-            return done(&SlotDescribed { models, serve_keeps_no_answer: true }, Batch::new());
-        }
-        let request: SlotRequest = postcard::from_bytes(&request).map_err(|_| unreadable("tagger"))?;
-        let Some(Part::Text { text: sent, .. }) = request.messages.first().and_then(|message| message.parts.first()) else { return Err(unreadable("tagger")) };
-        let served = (Id::of(pack_tagging::input::INPUT, &[sent.as_bytes()]), sent);
-        let answer = cx.settings.get(&ANSWER).and_then(Value::as_text).unwrap_or_default().to_string();
-        let answered = match answer.as_str() {
-            "cut_after_send" => SlotAnswer::Failed(Failure::of(FailureClass::CutAfterSend)),
-            "rate_limited" => SlotAnswer::Failed(Failure::of(FailureClass::RateLimited)),
-            _ => SlotAnswer::Served { parts: vec![Part::Text { text: answer, signature: None }], terminal: Terminal { finish: Finish::Stop, usage: None, model_answered: None, partial: None } },
-        };
-        done(&answered, Batch::new().put(Draft::of(RowKey::new(CALLS, cx.act.to_stored().to_vec()), CALLS, cx.place, &served)))
-    }
+pub fn bind(vault: &mut Vault, place: Place) {
+    let mut provider = test_model::provider("tagger", Some("tagger.example.com"));
+    provider.codecs = [(CallKind::Tag, "stand-in.tag".into())].into();
+    let model = test_model::model(MODEL, CallKind::Tag);
+    let offer = test_model::offer("offer-stand-in-tagger-v1", "tagger", &model, MODEL);
+    test_model::put(vault, place, verbs::PROVIDER_PUT, &provider);
+    test_model::put(vault, place, verbs::MODEL_PUT, &model);
+    test_model::put(vault, place, verbs::OFFER_PUT, &offer);
+    test_model::bind(vault, place, "extraction_encoder", vec![offer.name]);
 }
 
-/// A pack that HEARS `tag.observation`, as the three packs that lean on it do: for each observation it is told
-/// of as written, it reads the row's place through its own view, asks `tag.read` with the heard key, and keeps
-/// one row of its own with the number of mentions it was answered.
-pub mod listener {
-    use super::*;
-    use core_pack_api::decls::checkin::classes::STANDING_GRANT_WORK;
-    use core_pack_api::decls::grant::powers;
-    use core_pack_api::decls::schedule::JobDecl;
-    use core_pack_api::{ActInput, Callers, HeardChanges, HeardHow, InnerCall};
-    use pack_tagging::forms::{ReadArgs, ReadOutput};
-    pub const PACK: Name = Name::new("listener");
-    pub const HEARD: Name = Name::new("listener.heard");
-    /// One row for each observation it was told of and could read: the mentions it was answered.
-    pub const TOLD: Name = Name::new("listener.told");
-    const ROWS: Name = Name::new("listener.rows");
+pub const TOLD: Name = Name::new("listener.told");
+
+pub fn listener() -> (Declaration, impl CompiledBody) {
+    const HEARD: Name = Name::new("listener.heard");
     const FORM: Name = Name::new("listener.form.any");
-
-    pub fn declaration() -> Declaration {
-        let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
-        d.body = BodyForm::Compiled;
-        d.kinds = vec![KindDecl::new(TOLD, TOLD, Shape::Table)];
-        d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
-        d.hears = vec![pack_tagging::kinds::OBSERVATION];
-        d.jobs = vec![JobDecl::hearing(HEARD).under_power(powers::WORK)];
-        d.verbs = vec![VerbDecl { callers: Callers::CoreOnly, ..VerbDecl::write(HEARD, FORM, FORM, STANDING_GRANT_WORK, Undo::Unstated, &[ROWS]) }];
-        d.grant_asked.powers = [powers::WORK, powers::READ, pack_tagging::verbs::READ].into_iter().collect();
-        d
-    }
-
-    pub fn body() -> Standin {
-        Standin(declaration())
-    }
-
-    pub(super) fn call(view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    const ROWS: Name = Name::new("listener.rows");
+    let mut d = Declaration::new(Name::new("listener"), Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds.push(KindDecl::new(TOLD, TOLD, Shape::Table));
+    d.effects.push(EffectDecl {
+        name: ROWS,
+        guarded: false,
+    });
+    d.hears.push(pack_tagging::kinds::OBSERVATION);
+    d.jobs
+        .push(JobDecl::hearing(HEARD).under_power(powers::WORK));
+    let mut heard = VerbDecl::write(
+        HEARD,
+        FORM,
+        FORM,
+        STANDING_GRANT_WORK,
+        Undo::Unstated,
+        &[ROWS],
+    );
+    heard.callers = Callers::CoreOnly;
+    d.verbs.push(heard);
+    d.grant_asked
+        .powers
+        .extend([powers::WORK, powers::READ, pack_tagging::verbs::READ]);
+    let (_, body) = calling_pack::calling_any([]);
+    let listener = overlaid(&d, body, |_, _, _, view, input, core| {
         let mut batch = Batch::new();
-        for change in HeardChanges::read(input)?.changes.into_iter().filter(|change| change.how == HeardHow::Written) {
-            let Some(row) = view.get(&change.key) else { continue };
-            // `tag.read` acts at the place its frame names: the place of the row this pack was told of.
-            let asked = ActInput { place: Some(row.place), args: postcard::to_allocvec(&ReadArgs { turns: vec![change.key.clone()] }).expect("plain data"), ..ActInput::default() };
-            let InnerCall::Done(bytes) = core.call_verb(&pack_tagging::verbs::READ, &asked.encode()) else { continue };
-            let answered: ReadOutput = postcard::from_bytes(&bytes).expect("the published form of tag.read's answer");
+        for change in HeardChanges::read(input).unwrap().changes {
+            if change.how != HeardHow::Written {
+                continue;
+            }
+            let place = view.get(&change.key).expect("heard row").place;
+            let asked = at(
+                place,
+                &ReadArgs {
+                    turns: vec![change.key],
+                },
+            );
+            let InnerCall::Done(bytes) =
+                core.call_verb(&pack_tagging::verbs::READ, &asked.encode())
+            else {
+                panic!("listener could not read observation")
+            };
+            let answered: ReadOutput = decode(&bytes);
             for observed in answered.turns {
-                batch = batch.put(Draft::of(RowKey::new(TOLD, observed.turn.key.clone()), TOLD, row.place, &(observed.observation.mentions.len() as u32)));
+                let key = RowKey::new(TOLD, observed.turn.key);
+                let count = observed.observation.mentions.len() as u32;
+                batch = batch.put(Draft::of(key, TOLD, place, &count));
             }
         }
-        done(&(), batch)
-    }
-}
-
-impl CompiledBody for Standin {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-
-    fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        match self.0.name.as_str() {
-            "talk" => talk::call(&self.0, cx, view, input),
-            "listener" => listener::call(view, input, core),
-            _ => tagger::call(name, cx, input),
-        }
-    }
-
-    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
+        Some(Ok(Answer {
+            batch,
+            ..Answer::default()
+        }))
+    });
+    (d, listener)
 }

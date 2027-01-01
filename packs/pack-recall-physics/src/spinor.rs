@@ -5,9 +5,9 @@ mod lemma;
 pub(crate) mod ridge;
 use crate::arms;
 use crate::corpus::{Check, Hits, Work, option};
-use crate::math::{axpy_f64, ordered_scores, splitmix64};
+use crate::math::{axpy_f64, ordered_scores};
 use core_pack_api::base::register::Name;
-use encode::{encode_raw_spinor, tokenize_words};
+use encode::{encode_raw_spinor, tokenize_words, top_eigenmodes, whiten};
 use forms_recall_ranking::ArmAsked;
 use lemma::{LemmaSpanIndex, PhysMaxSimIndex, run_phys_prf_round2};
 use std::collections::{BTreeMap, BTreeSet};
@@ -225,8 +225,7 @@ impl PhysicsEmbedder {
         }
         Ok(a)
     }
-    /// Applies per-scope `soft_zca_bg` whitening `(C + tau I)^{-1/2}` onto `S^{D-1}`.
-    /// Returns `(whitened_unit_vec, bg_suppress_ratio)`.
+
     fn apply_soft_zca(&self, raw: &[f64]) -> (Vec<f64>, f64) {
         let d = self.dim;
         let raw_norm = raw.iter().map(|x| x * x).sum::<f64>().sqrt();
@@ -239,31 +238,16 @@ impl PhysicsEmbedder {
             v[i] = raw[i] - alpha_mu * self.mean_x[i];
         }
         let pre_norm = v.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-12);
-        let eff_tau = 0.035_f64.max(2.5 / (self.n_active.max(1) as f64));
-        for (lam, u) in &self.bg_modes {
-            let gain = (1.0 - 1.0 / (1.0 + (*lam / eff_tau).max(0.0)).sqrt()).min(0.72);
-            let proj: f64 = v.iter().zip(u.iter()).map(|(a, b)| a * b).sum();
-            let coeff = gain * proj;
-            for (vi, &ui) in v.iter_mut().zip(u.iter()) {
-                *vi -= coeff * ui;
-            }
-        }
-        let post_norm = v.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let post_norm = whiten(&mut v, &self.bg_modes, self.n_active);
         let ratio = (post_norm / pre_norm).clamp(0.0, 1.0);
-        if post_norm > 1e-12 {
-            for x in &mut v {
-                *x /= post_norm;
-            }
-        }
         (v, ratio)
     }
 
-    /// Public `soft_zca_bg` whitening projection for arbitrary pre-encoded spinor vectors (e.g. `PhysMaxSim` windows).
     pub fn whiten_raw_vector(&self, raw: &[f64]) -> Vec<f64> {
         self.apply_soft_zca(raw).0
     }
 
-    /// Embeds a query and produces both its whitened vector and calibrated `h_pgate_norm` OOD gauge.
+    /// Project the query into the same whitened coordinates as the documents.
     pub fn embed_query(&self, question: &str, idf_map: &BTreeMap<String, f64>) -> EmbedQueryOutput {
         let raw = encode_raw_spinor(question, idf_map, self.dim);
         let (whitened, bg_ratio) = self.apply_soft_zca(&raw);
@@ -272,8 +256,8 @@ impl PhysicsEmbedder {
             bg_suppress_ratio: bg_ratio,
         }
     }
-    /// ARM: `recall_physics.arm.phys_embed` — Whitened Hyperspherical Cosine Retrieval + calibrated `h_pgate_norm`.
-    /// Returns `(ranked_pairs, h_pgate_norm_calibrated)`.
+    /// Return hits in descending whitened cosine order and a confidence estimate from the peak
+    /// score and its separation from the bulk.
     pub fn search_phys_embed(
         &self,
         question: &str,
@@ -316,7 +300,6 @@ impl PhysicsEmbedder {
             order.then_with(|| by_id(ids, a.0, b.0))
         });
 
-        // Calibrated `h_pgate_norm`: combines whitened peak cone height + peak-to-bulk sharpness!
         let h_pgate_norm = if scores.len() >= 10 {
             let top1 = scores[0].1;
             let bulk = scores[5..10.min(scores.len())]
@@ -337,8 +320,7 @@ impl PhysicsEmbedder {
         Ok((out, h_pgate_norm))
     }
 
-    /// ARM: `recall_physics.arm.phys_embed_slater` — Slater-Pauli Orthogonalized Selection in `S^{D-1}`!
-    /// Penalizes redundant candidates that lie in the span of already-selected hits (recovers multi-facet recall!).
+    /// Downweight candidates already represented by the span of previously selected vectors.
     pub fn search_phys_embed_slater(
         &self,
         question: &str,
@@ -390,77 +372,4 @@ impl PhysicsEmbedder {
         }
         ordered_scores(chosen_raw)
     }
-}
-/// Deflated power iteration for top-`r` eigenpairs `(lambda, u)` of symmetric `d x d` covariance `C`.
-fn top_eigenmodes(
-    mut c_work: Vec<f64>,
-    d: usize,
-    r: usize,
-    check: Check<'_>,
-) -> Work<Vec<(f64, Vec<f64>)>> {
-    let mut modes: Vec<(f64, Vec<f64>)> = Vec::with_capacity(r);
-
-    for m in 0..r.min(d) {
-        check()?;
-        // Deterministic seed vector per mode
-        let mut v = vec![0.0_f64; d];
-        let mut s = splitmix64(0x91a2_b3c4_u64.wrapping_add((m as u64 + 1) * 0x9e37_79b9));
-        for val in &mut v {
-            s = splitmix64(s);
-            *val = ((s as f64) / (u64::MAX as f64)) - 0.5;
-        }
-        // Orthogonalize against found modes
-        for (_, u) in &modes {
-            let dot: f64 = v.iter().zip(u.iter()).map(|(a, b)| a * b).sum();
-            for (vi, &ui) in v.iter_mut().zip(u.iter()) {
-                *vi -= dot * ui;
-            }
-        }
-        let n0 = v.iter().map(|x| x * x).sum::<f64>().sqrt();
-        if n0 <= 1e-12 {
-            break;
-        }
-        for x in &mut v {
-            *x /= n0;
-        }
-        let mut lam = 0.0;
-        let mut w = vec![0.0_f64; d];
-        for _ in 0..18 {
-            for i in 0..d {
-                let row = &c_work[i * d..(i + 1) * d];
-                let mut acc = 0.0;
-                for j in 0..d {
-                    acc += row[j] * v[j];
-                }
-                w[i] = acc;
-            }
-            for (_, u) in &modes {
-                let dot: f64 = w.iter().zip(u.iter()).map(|(a, b)| a * b).sum();
-                for (wi, &ui) in w.iter_mut().zip(u.iter()) {
-                    *wi -= dot * ui;
-                }
-            }
-            lam = w.iter().zip(v.iter()).map(|(a, b)| a * b).sum();
-            let nw = w.iter().map(|x| x * x).sum::<f64>().sqrt();
-            if nw <= 1e-12 {
-                break;
-            }
-            for i in 0..d {
-                v[i] = w[i] / nw;
-            }
-        }
-        if lam <= 1e-10 {
-            break;
-        }
-        // Exact Hotelling deflation: C <- C - lam * v v^T
-        for i in 0..d {
-            let lv = lam * v[i];
-            let row = &mut c_work[i * d..(i + 1) * d];
-            for j in 0..d {
-                row[j] -= lv * v[j];
-            }
-        }
-        modes.push((lam, v));
-    }
-    Ok(modes)
 }

@@ -1,13 +1,11 @@
-// Machine's rows. A machine profile row is a VIEW of the part (step 2, 4.3: "machine profiles, as
-// a view of its part"): what proves a machine's standing is the signed acts, so the Gate rewrites
-// these rows from the part in the commit that folds an act (VA-10). With no root there is no
-// profile: the vault is one machine and its storage id names it (step 2, 4.5 start C), so no part
-// is ever made from these rows.
-//
-// The pairing link's waiting row is the one row Machine's moves write directly; it stays on the
-// machine that showed it (MA-5).
-
-pub(super) mod acts;
+//! Machine's rows. A machine profile row is a VIEW of the part (step 2, 4.3: "machine profiles, as
+//! a view of its part"): what proves a machine's standing is the signed acts, so the Gate rewrites
+//! these rows from the part in the commit that folds an act (VA-10). With no root there is no
+//! profile: the vault is one machine and its storage id names it (step 2, 4.5 start C), so no part
+//! is ever made from these rows.
+//!
+//! The pairing link's waiting row is the one row Machine's moves write directly; it stays on the
+//! machine that showed it (MA-5).
 
 use crate::{DeviceClass, MachineClass, MachineId, MachinePart, MachineRecord, MachineState};
 use core_people::PersonId;
@@ -81,10 +79,11 @@ pub(crate) fn link_kind() -> KindDecl {
 /// The row a machine should have, from the part.
 pub fn machine_row(part: &MachinePart, machine: &MachineId) -> Option<MachineRow> {
     let record = part.record(machine)?.clone();
+    let (state, answer) = part.profile(machine);
     Some(MachineRow {
-        state: part.state(machine),
-        class_in_force: part.class_in_force(machine),
-        owner: part.owner_of(machine),
+        state,
+        class_in_force: answer.map(|a| a.class),
+        owner: answer.map(|a| a.owner),
         home_pick: part.home_pick().is_some_and(|(h, _)| h == *machine),
         device: part.device_class(machine).unwrap_or_default(),
         record,

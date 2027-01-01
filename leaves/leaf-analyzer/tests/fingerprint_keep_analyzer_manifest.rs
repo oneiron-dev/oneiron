@@ -1,186 +1,134 @@
-// COPIED FROM crates/oneiron-retrieval/tests/fingerprint_keep_analyzer_manifest.rs @ fc850abbb26
-//! K-proof (oracle) for PLAN-UC-04 stage 1.4: the analyzer manifest hash keeps its bytes.
-//!
-//! `canonical_hash` moved onto the fingerprint crate's K door
-//! (`purposes::retrieval::ANALYZER_MANIFEST`). The hash is stored beside the manifest JSON
-//! in every text index, so it must give main's bytes for every manifest. `base` below is a
-//! copy of main's body (`crates/oneiron-retrieval/src/analyzer/manifest.rs:204-213` at
-//! ea1e495a6605); it differs from those lines only in its indentation.
-//!
-//! The manifest holds no float, so the fixture table has no NaN row.
-
-use std::collections::BTreeMap;
+//! Stored manifest and dictionary hashes must survive an analyzer upgrade.
 
 use leaf_analyzer::analyzer::{
-    AnalyzerAssetManifest, AnalyzerManifest, AnalyzerMode, LangPolicy, MultilingualAnalyzer,
-    NormalizationPolicy, canonical_hash, canonical_hash_hex, canonical_json,
+    AnalyzerAssetManifest as Asset, AnalyzerManifest, AnalyzerMode, LangPolicy,
+    MultilingualAnalyzer, NormalizationPolicy, canonical_hash, canonical_hash_hex, canonical_json,
 };
+use sha2::{Digest, Sha256};
 
-// main's copied lines keep their `pub`, which this private module cannot reach.
-#[allow(unreachable_pub)]
-mod base {
-    use serde::Serialize;
-    use sha2::{Digest, Sha256};
-
-    pub fn canonical_json<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
-        serde_json::to_string(value)
-    }
-
-    pub fn canonical_hash<T: Serialize>(value: &T) -> Result<[u8; 32], serde_json::Error> {
-        let json = canonical_json(value)?;
-        let mut hasher = Sha256::new();
-        hasher.update(json.as_bytes());
-        Ok(hasher.finalize().into())
-    }
-}
-
-fn asset(size_bytes: u64, source: Option<&str>) -> AnalyzerAssetManifest {
-    AnalyzerAssetManifest {
-        name: "ipadic".to_owned(),
-        version: "2.7.0".to_owned(),
+fn asset(size_bytes: u64, source: Option<&str>) -> Option<Asset> {
+    Some(Asset {
+        name: "ipadic".into(),
+        version: "2.7.0".into(),
         sha256: "00".repeat(32),
         size_bytes,
-        license: "Apache-2.0".to_owned(),
+        license: "Apache-2.0".into(),
         source: source.map(str::to_owned),
-    }
+    })
 }
 
-fn manifest(
-    analyzer_version: &str,
+fn fixture(
+    version: &str,
     normalization: NormalizationPolicy,
-    langs: &[(&str, AnalyzerMode, Option<AnalyzerAssetManifest>)],
+    langs: impl IntoIterator<Item = (&'static str, Option<Asset>)>,
     channels: &[&str],
-    stemmer_langs: &[&str],
+    stems: &[&str],
 ) -> AnalyzerManifest {
-    // Inserted in the order given: the BTreeMap sorts, and a fixture row lists its
-    // languages out of order on purpose.
-    let mut map = BTreeMap::new();
-    for (lang, mode, dict) in langs {
-        map.insert(
-            (*lang).to_owned(),
-            LangPolicy {
-                mode: *mode,
-                dict: dict.clone(),
-            },
-        );
-    }
+    let langs = langs
+        .into_iter()
+        .map(|(name, dict)| {
+            let mode = if dict.is_some() {
+                AnalyzerMode::Morphological
+            } else {
+                AnalyzerMode::Portable
+            };
+            (name.into(), LangPolicy { mode, dict })
+        })
+        .collect();
     AnalyzerManifest {
-        analyzer_version: analyzer_version.to_owned(),
+        analyzer_version: version.into(),
         normalization,
-        langs: map,
-        channels: channels.iter().map(|text| (*text).to_owned()).collect(),
-        stemmer_langs: stemmer_langs
-            .iter()
-            .map(|text| (*text).to_owned())
-            .collect(),
+        langs,
+        channels: channels.iter().copied().map(String::from).collect(),
+        stemmer_langs: stems.iter().copied().map(String::from).collect(),
     }
 }
 
-fn fixtures() -> Vec<(&'static str, AnalyzerManifest)> {
-    let all_off = NormalizationPolicy {
+#[test]
+fn the_manifest_hash_keeps_main_bytes() {
+    // SHA-256 of the compact UTF-8 JSON for each original compatibility fixture.
+    let check = |manifest: AnalyzerManifest, expected: &str| {
+        let json = serde_json::to_string(&manifest).unwrap();
+        assert_eq!(canonical_json(&manifest).unwrap(), json);
+        assert_eq!(manifest.canonical_json().unwrap(), json);
+        let digest: [u8; 32] = Sha256::digest(&json).into();
+        assert_eq!(canonical_hash(&manifest).unwrap(), digest);
+        assert_eq!(manifest.canonical_hash().unwrap(), digest);
+        assert_eq!(canonical_hash_hex(&manifest).unwrap(), expected, "{json}");
+        assert_eq!(manifest.canonical_hash_hex().unwrap(), expected);
+    };
+    let off = NormalizationPolicy {
         nfkc: false,
         casefold: false,
         kana_fold: false,
         khmer_coeng: false,
         myanmar_zawgyi: false,
     };
-    vec![
-        (
-            "portable analyzer",
-            MultilingualAnalyzer::portable().manifest(),
+    check(
+        MultilingualAnalyzer::portable().manifest(),
+        "1079fd5c993f5d18f88edc2b66a29a1bffeb0975eaacdf17e06cc6245f0fb79c",
+    );
+    check(
+        fixture("", off.clone(), [], &[], &[]),
+        "924195351557f8141e73c82294bb6e52585022db315a23bbd6b7ca32f351df69",
+    );
+    check(
+        fixture("v4", Default::default(), [("", None)], &[""], &[""]),
+        "cabd0bca003bc67d7849537cd6e33a9d98ae638e93284c8c1c92a4b2c03d1394",
+    );
+    check(
+        fixture(
+            "v4",
+            Default::default(),
+            [
+                ("zh", asset(1, None)),
+                ("*", None),
+                ("ja", asset(2, Some(""))),
+                ("ko", None),
+            ],
+            &["surface", "stem"],
+            &["en", "de"],
         ),
-        (
-            "empty strings and lists",
-            manifest("", all_off.clone(), &[], &[], &[]),
+        "f404d869f81b93d40eda1e7e8a566f0b17736e3245fa36e227482252952b07fe",
+    );
+    check(
+        fixture(
+            "v4-🇺🇦",
+            off,
+            [
+                ("日本", asset(u64::MAX, Some("https://example.invalid/é"))),
+                ("😀", None),
+            ],
+            &["\0", "\"quoted\"", "back\\slash"],
+            &["\u{fffd}"],
         ),
-        (
-            "empty language key, empty channel",
-            manifest(
-                "v4",
-                NormalizationPolicy::default(),
-                &[("", AnalyzerMode::Portable, None)],
-                &[""],
-                &[""],
-            ),
+        "6b788e0bf43dc1a8ec9f381cb5521a295b2c7a2ed6761cecf564f79cb09bff36",
+    );
+    check(
+        fixture(
+            "v3",
+            Default::default(),
+            [("ja", asset(0, None))],
+            &["surface"],
+            &[],
         ),
-        (
-            "languages inserted out of order",
-            manifest(
-                "v4",
-                NormalizationPolicy::default(),
-                &[
-                    ("zh", AnalyzerMode::Morphological, Some(asset(1, None))),
-                    ("*", AnalyzerMode::Portable, None),
-                    ("ja", AnalyzerMode::Morphological, Some(asset(2, Some("")))),
-                    ("ko", AnalyzerMode::Portable, None),
-                ],
-                &["surface", "stem"],
-                &["en", "de"],
-            ),
-        ),
-        (
-            "u64::MAX dict size, unicode keys and text",
-            manifest(
-                "v4-\u{1f1fa}\u{1f1e6}",
-                all_off,
-                &[
-                    (
-                        "\u{65e5}\u{672c}",
-                        AnalyzerMode::Morphological,
-                        Some(asset(u64::MAX, Some("https://example.invalid/\u{e9}"))),
-                    ),
-                    ("\u{1f600}", AnalyzerMode::Portable, None),
-                ],
-                &["\u{0}", "\"quoted\"", "back\\slash"],
-                &["\u{fffd}"],
-            ),
-        ),
-        (
-            "dict with a zero size and no source",
-            manifest(
-                "v3",
-                NormalizationPolicy::default(),
-                &[("ja", AnalyzerMode::Morphological, Some(asset(0, None)))],
-                &["surface"],
-                &[],
-            ),
-        ),
-    ]
+        "7ae19b518578d4bb507ff80c97380d0753ea4b295cfc256a77d215dda4ec545c",
+    );
 }
 
 #[test]
-fn the_manifest_hash_keeps_main_bytes() {
-    for (name, manifest) in fixtures() {
-        let expected = base::canonical_hash(&manifest).expect("base hash");
-        assert_eq!(
-            canonical_hash(&manifest).expect("hash"),
-            expected,
-            "free fn, fixture {name}"
-        );
-        assert_eq!(
-            manifest.canonical_hash().expect("hash"),
-            expected,
-            "method, fixture {name}"
-        );
-        let expected_hex: String = expected.iter().map(|byte| format!("{byte:02x}")).collect();
-        assert_eq!(
-            canonical_hash_hex(&manifest).expect("hex"),
-            expected_hex,
-            "hex, fixture {name}"
-        );
-        assert_eq!(
-            canonical_json(&manifest).expect("json"),
-            base::canonical_json(&manifest).expect("base json"),
-            "json, fixture {name}"
-        );
-    }
-}
-
-#[test]
-fn distinct_fixtures_give_distinct_hashes() {
-    let hashes: std::collections::BTreeSet<[u8; 32]> = fixtures()
-        .iter()
-        .map(|(_, manifest)| canonical_hash(manifest).expect("hash"))
-        .collect();
-    assert_eq!(hashes.len(), fixtures().len());
+fn directory_fingerprint_includes_names_and_contents_in_filename_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let probe = || Asset::probe_directory("d", "v", "Apache-2.0", None, dir.path()).unwrap();
+    let a = dir.path().join("a.bin");
+    std::fs::write(dir.path().join("b.bin"), b"second").unwrap();
+    std::fs::write(&a, b"first").unwrap();
+    let original = probe();
+    assert_eq!(original.size_bytes, 11);
+    assert_eq!(
+        original.sha256,
+        "2a209c4cd9a44cbc75677175c5163839eedf45ac53fb0cc3671c1f2921a27c52"
+    );
+    std::fs::write(a, b"FIRST").unwrap();
+    assert_ne!(probe().sha256, original.sha256);
 }

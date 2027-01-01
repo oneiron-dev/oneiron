@@ -1,9 +1,7 @@
 //! `machine.set_name` is the Owner's: beside the openings themselves (proved in proofs-host's `openings_of_the_core`),
 //! the fold judges each signed name again on what its signer knew.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_gate::core_body::part_b::machine::{MachineArgs, NameArgs, REMOVE, SET_NAME};
 use core_gate::core_body::part_b::words;
 use core_gate::open::vault_place;
@@ -12,7 +10,6 @@ use core_machine::MachineId;
 use core_machine::acts::KIND_NAME_SET;
 use core_machine::words::NOT_AN_OWNER;
 use core_vault::{Verdict, log};
-use laboratory::*;
 
 fn name(machine: MachineId, name: &str) -> NameArgs {
     NameArgs {

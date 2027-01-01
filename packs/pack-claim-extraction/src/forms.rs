@@ -220,56 +220,7 @@ pub struct HintsChanged {
     pub made: Vec<RowKey>,
 }
 
-// `consolidate.settle`: mirror pack-memory-consolidation/src/forms.rs in postcard order.
-// Candidate itself is shared by both packs through forms-claim-extraction.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct SettleAsked {
-    pub candidates: Vec<Candidate>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Settled {
-    pub round: Option<RowKey>,
-    pub items: Vec<ItemSettled>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ItemSettled {
-    pub candidate: u32,
-    pub outcome: ItemOutcome,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ItemOutcome {
-    NewClaim { claim: RowKey },
-    Supported { head: RowKey },
-    CountedBefore { head: RowKey },
-    Replaced { head: RowKey, by: RowKey },
-    Proposed { head: RowKey, proposed: RowKey },
-    ConflictOpen { marker: RowKey },
-    Held { why: HeldWhy },
-    Refused { why: RefusedWhy },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum HeldWhy {
-    BelowMinSources,
-    Soaking,
-    ObservedBelowBar,
-    TaintedEvidence,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RefusedWhy {
-    SourceNotShown,
-    SourceMoved,
-    QuoteNotFound,
-    SubjectNotAnEntity,
-    Unstated,
-    TaintedEvidence,
-    DependsOnRefused,
-    NotOnePlace,
-}
+include!("../../settlement_forms.rs");
 
 /// The sweep's answer: rows scored, and rows it left as they were.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

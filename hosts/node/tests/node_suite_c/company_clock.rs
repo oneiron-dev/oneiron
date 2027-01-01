@@ -1,25 +1,27 @@
-//! The house clock runs a company's boxed turn on a fresh pair of machines. The pair, the company's lead and carrier, its
-//! kit, the clock, the box, the hooks and the lead's tools are the shipped ones. The test's own are the harness, which
-//! stands in for the boxed print, and the observer through which every host-side call of a turn passes.
+//! The shipped pair, kit and hooks run a print stub in the actual box. OBSERVE logs
+//! every host call and can pause between opening a turn and spawning its harness.
+
+#[path = "../support/processes.rs"]
+mod processes;
+
 use host_node::door::{self, OwnKey};
 use host_node::hook;
-use proofs_host::program::program;
+use proofs_host::native::protected;
+use proofs_host::program::{now_ms, program, script, text, wait_within};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::Duration;
 use tempfile::TempDir;
 
 /// The clock starts a turn only when the vault proves the lead's seat within a second (clock/mod.rs, `tick_with`). A busy
 /// host can miss that for minutes; the clock asks again at each tick, and so long the test waits.
 const LIMIT: Duration = Duration::from_secs(600);
-const POLL: Duration = Duration::from_millis(50);
-/// Two ticks of the clock, and a little more.
 const TWO_TICKS: Duration = Duration::from_millis(8500);
 /// The watcher's one tick and the lease of its last good read (clock/mod.rs), then the guard's grace (clock/guard.rs).
 const ONE_TICK_STOP_MS: u64 = 4000;
@@ -72,7 +74,6 @@ printf '%s\n' "$A_VAULT"
 read -r line
 "#;
 
-/// The link to the program in the lab's folder: `OBSERVE` passes every call on to it.
 const LINK: &str = "oneiron";
 
 /// Every host-side call of a turn, kept as it was made and passed on. While `hold` stands, a start that has opened its
@@ -136,25 +137,18 @@ P('DECISION.md').write_text(plan['decision'])
 print(json.dumps(dict(status='SUCCESS')))
 "#;
 
-fn write(path: &Path, text: &str, mode: u32) {
-    fs::write(path, text).unwrap();
-    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
-}
-
-fn millis() -> u64 {
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-    now.unwrap().as_millis() as u64
-}
-
-fn text(value: &Value) -> &str {
-    value.as_str().unwrap()
-}
-
-/// The whole lines of a file that another process may be writing.
+// Another process can still be writing the final line, even in the middle of a character.
 fn lines(file: &Path) -> Vec<Value> {
-    let text = fs::read_to_string(file).unwrap_or_default();
-    let whole = text.split_inclusive('\n').filter(|l| l.ends_with('\n'));
-    whole.map(|l| serde_json::from_str(l).unwrap()).collect()
+    let bytes = match fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Vec::new(),
+        Err(err) => panic!("reading {}: {err}", file.display()),
+    };
+    bytes
+        .split_inclusive(|c| *c == b'\n')
+        .filter(|line| line.ends_with(b"\n"))
+        .map(|line| serde_json::from_slice(line).unwrap())
+        .collect()
 }
 
 fn kinds(attempt: &[Value]) -> Vec<&str> {
@@ -191,6 +185,10 @@ struct Lab {
     pair: Child,
     clock: Option<Child>,
     vault: String,
+    room: String,
+    lead: String,
+    carrier: String,
+    place_wire: String,
     place: Value,
     conversation: String,
     ended: usize,
@@ -210,7 +208,6 @@ impl Drop for Lab {
     }
 }
 
-/// The pair, the company on it and the clock's profile.
 impl Lab {
     fn new() -> Self {
         // Every socket's path must fit sockaddr_un, whatever TMPDIR the test runner has.
@@ -226,8 +223,8 @@ impl Lab {
         }
         let program = program();
         std::os::unix::fs::symlink(&program, dir.join(LINK)).unwrap();
-        write(&dir.join("observe"), OBSERVE, 0o700);
-        write(&dir.join("print"), PRINT, 0o700);
+        script(dir, "observe", OBSERVE);
+        script(dir, "print", PRINT);
         let mut pair = Command::new("/bin/bash")
             .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
             .args(["-c", PAIR])
@@ -245,17 +242,31 @@ impl Lab {
         BufReader::new(pair.stdout.take().unwrap())
             .read_line(&mut vault)
             .unwrap();
-        let mut lab = Self {
+        let vault = vault.trim().to_owned();
+        assert!(!vault.is_empty(), "the pair did not start");
+        let made = |role: &str, field: &str| {
+            let record = fs::read_to_string(dir.join(format!("{role}-P.made"))).unwrap();
+            let prefix = format!("{field}=");
+            record
+                .lines()
+                .find_map(|line| line.strip_prefix(&prefix))
+                .unwrap()
+                .to_owned()
+        };
+        let place_wire = made("lead", "place");
+        let lab = Self {
+            vault,
+            room: made("lead", "room"),
+            lead: made("lead", "person"),
+            carrier: made("carrier", "person"),
+            place: serde_json::from_str(&place_wire).unwrap(),
+            place_wire,
             root,
             pair,
             clock: None,
-            vault: vault.trim().into(),
-            place: Value::Null,
             conversation: format!("conversation-{}", door::fresh_name()),
             ended: 0,
         };
-        assert!(!lab.vault.is_empty(), "the pair did not start");
-        lab.place = serde_json::from_str(&lab.made("lead", "place")).unwrap();
         lab.profile();
         fs::write(lab.path("new/go"), "").unwrap();
         lab.limits(50);
@@ -266,36 +277,18 @@ impl Lab {
         self.root.path().join(name)
     }
 
-    /// What the tools' record of P's lead or carrier says.
-    fn made(&self, role: &str, field: &str) -> String {
-        let record = fs::read_to_string(self.path(&format!("{role}-P.made"))).unwrap();
-        let field = format!("{field}=");
-        let mut lines = record.lines();
-        lines
-            .find_map(|line| line.strip_prefix(&field))
-            .unwrap()
-            .into()
-    }
-
-    fn room(&self) -> String {
-        self.made("lead", "room")
-    }
-
     fn profile(&self) {
         let entries = json!([
             {"name":"usual", "when":"ordinary work", "args":["--model", "local-one"]},
             {"name":"plan", "when":"planning", "args":["--model", "local-two"]}]);
-        let profile = json!({"vault":self.vault, "place":self.place, "room":self.room(),
-            "lead":self.made("lead", "person"), "carrier":self.made("carrier", "person"),
+        let profile = json!({"vault":self.vault, "place":self.place, "room":self.room,
+            "lead":self.lead, "carrier":self.carrier,
             "seats":self.path("a.seat"), "lead_key":self.path("lead-P"), "carrier_key":self.path("carrier-P"),
             "new":self.path("new"), "program":self.path("observe"), "harness":self.path("print"),
             "harness_protocol":"antigravity", "resume":self.conversation, "entries":entries});
-        write(&self.path("profile"), &profile.to_string(), 0o600);
+        protected(&self.path("profile"), &profile.to_string());
     }
-}
 
-/// What the people do.
-impl Lab {
     fn told(&self, verb: &str, args: Value, seat: Option<&str>) -> Value {
         let params = json!({"verb":verb, "place":self.place, "args":args});
         let mut reply = match seat {
@@ -329,7 +322,7 @@ impl Lab {
     }
 
     fn post(&self, seat: Option<&str>, verb: &str, head: Value, to: Value, words: &str) {
-        let placing = json!({"room":self.room(), "thread":null, "head":head, "answers":null, "addressed":to,
+        let placing = json!({"room":self.room, "thread":null, "head":head, "answers":null, "addressed":to,
             "once_for":null, "continues":null, "regenerates":null, "started_session":null});
         let parts = json!([{"text":words, "quote":null}]);
         self.told(
@@ -347,33 +340,32 @@ impl Lab {
             text(&work["notes"][0])
         );
         let head = self.owner("talk.read.room", self.page())["head"].take();
-        let lead = json!([{"Person":self.made("lead", "person")}]);
+        let lead = json!([{"Person":self.lead}]);
         self.post(None, "talk.turn.post", head, lead, &words);
     }
 
     fn page(&self) -> Value {
-        json!({"room":self.room(), "after":null, "rows":64})
+        json!({"room":self.room, "after":null, "rows":64})
     }
 
-    /// What the harness does at its next run.
     fn plan(&self, name: &str, notes: &[Value]) {
-        let plan = json!({"name":name, "room":self.room(), "notes":notes, "decision":said(name)});
+        let plan = json!({"name":name, "room":self.room, "notes":notes, "decision":said(name)});
         fs::write(self.path("new/plan"), plan.to_string()).unwrap();
     }
 
     fn go(&self, name: &str) {
-        let go = self.path("new/go");
-        let names = fs::read_to_string(&go).unwrap();
-        fs::write(go, format!("{names}{name}\n")).unwrap();
+        let file = fs::OpenOptions::new()
+            .append(true)
+            .open(self.path("new/go"))
+            .unwrap();
+        writeln!(&file, "{name}").unwrap();
     }
 }
 
-/// The decision of the turn of that name.
 fn said(name: &str) -> String {
     format!("The {name} turn is done.")
 }
 
-/// What can be seen from outside the clock.
 impl Lab {
     fn command(&self) -> Command {
         let mut clock = Command::new(self.path(LINK));
@@ -404,23 +396,28 @@ impl Lab {
     }
 
     fn until(&mut self, what: &str, ready: impl Fn(&Self) -> bool) {
-        let start = Instant::now();
-        while !ready(self) {
-            let clock = self.clock.as_mut().map(|clock| clock.try_wait().unwrap());
-            let late = clock.flatten().is_some() || start.elapsed() > LIMIT;
-            let error = fs::read_to_string(self.path("new/error")).unwrap_or_default();
-            assert!(
-                !late && error.is_empty(),
-                "{what}: {error} {:#?}",
-                self.events().last()
-            );
-            thread::sleep(POLL);
-        }
+        wait_within(LIMIT, what, || {
+            if ready(self) {
+                return Some(());
+            }
+            if let Some(clock) = &mut self.clock {
+                assert_eq!(
+                    clock.try_wait().unwrap(),
+                    None,
+                    "clock exited during {what}"
+                );
+            }
+            let error = self.path("new/error");
+            if error.try_exists().unwrap() {
+                panic!("{what}: {}", fs::read_to_string(error).unwrap());
+            }
+            None
+        });
     }
 
     fn journal(&self) -> PathBuf {
         let clock = self.path("home/.oneiron/clock").join(&self.vault);
-        let world = self.place["world"].as_str().unwrap_or_default();
+        let world = text(&self.place["world"]);
         clock.join(world).join("events.jsonl")
     }
 
@@ -429,9 +426,10 @@ impl Lab {
     }
 
     fn of_kind(&self, kind: &str) -> Vec<Value> {
-        let mut events = self.events();
-        events.retain(|e| e["kind"] == kind);
-        events
+        self.events()
+            .into_iter()
+            .filter(|e| e["kind"] == kind)
+            .collect()
     }
 
     fn refused(&self, rule: &str) -> bool {
@@ -443,7 +441,7 @@ impl Lab {
     }
 
     fn takes(&self) -> Value {
-        let args = json!({"room":self.room(), "lead":self.made("lead", "person"), "page":64});
+        let args = json!({"room":self.room, "lead":self.lead, "page":64});
         self.owner("talk.wake.read", args)["takes"].take()
     }
 
@@ -455,13 +453,7 @@ impl Lab {
 
     /// The host's processes with all of these words in their command line. The host sees every namespace of a turn.
     fn alive(&self, words: &[&str]) -> usize {
-        let ours = |process: fs::DirEntry| {
-            let line = fs::read(process.path().join("cmdline")).unwrap_or_default();
-            let line = String::from_utf8_lossy(&line);
-            words.iter().all(|word| line.contains(word))
-        };
-        let processes = fs::read_dir("/proc").unwrap().flatten();
-        processes.map(ours).filter(|ours| *ours).count()
+        processes::matching(words).len()
     }
 
     fn brokers(&self) -> usize {
@@ -475,7 +467,6 @@ impl Lab {
         assert_eq!(self.alive(&[self.path("profile").to_str().unwrap()]), 1);
     }
 
-    /// The harness of that name has done its work and waits, its broker still open.
     fn working(&mut self, name: &str) -> Value {
         let work = |lab: &Self| lines(&lab.path("new/work")).pop();
         self.until(name, |lab| work(lab).is_some_and(|w| w["name"] == name));
@@ -506,7 +497,6 @@ impl Lab {
         ends
     }
 
-    /// The next attempt to end, as the journal has it, with nothing of it remaining.
     fn ended(&mut self, outcome: &str) -> Vec<Value> {
         let n = self.ended;
         self.until(outcome, |lab| lab.ends().len() > n);
@@ -519,13 +509,12 @@ impl Lab {
         attempt
     }
 
-    /// The one turn an attempt has in the room: the lead's own, opened under its session with the literal order.
     fn turn(&self, attempt: &[Value]) -> Value {
         let named = format!("\n{}{}\n", hook::SESSION, text(&attempt[0]["session"]));
         let mut turns = self.turns();
         turns.retain(|turn| text(&turn["messages"][0]["text"]).contains(&named));
         assert_eq!(turns.len(), 1, "one opening a turn: {turns:?}");
-        assert_eq!(turns[0]["row"]["author"], self.made("lead", "person"));
+        assert_eq!(turns[0]["row"]["author"], self.lead);
         let opening = text(&turns[0]["messages"][0]["text"]);
         let asked = format!("\nasked: {}", text(&attempt[2]["reason"]));
         assert!(
@@ -535,7 +524,6 @@ impl Lab {
         turns.remove(0)
     }
 
-    /// The opening stands as it was, and nobody ended it in the lead's name.
     fn unanswered(&self, attempt: &[Value]) {
         let turn = self.turn(attempt);
         assert_eq!(turn["end"], "Incomplete");
@@ -543,8 +531,6 @@ impl Lab {
         assert_eq!(attempt[3]["turn"], Value::Null);
     }
 
-    /// The newest run is this start's: the entry's model, the lead's own conversation, and at the end of what the
-    /// harness reads the choices and the literal order.
     fn run_of(&self, start: &Value, entry: &str, model: &str, end: &str) -> String {
         assert_eq!(
             (&start["entry"], &start["model"]),
@@ -561,7 +547,6 @@ impl Lab {
         brief.into()
     }
 
-    /// The attempt's calls on the host, in order, each of them the lead's, at its own door, place, room and model.
     fn called(&self, attempt: &[Value], calls: &[&[&str]]) {
         let start = &attempt[2];
         let mut made = lines(&self.path("calls"));
@@ -572,8 +557,8 @@ impl Lab {
             json!([
                 argv,
                 self.path("a.seat"),
-                self.made("lead", "place"),
-                self.room(),
+                self.place_wire,
+                self.room,
                 start["session"],
                 "antigravity",
                 start["model"]
@@ -614,11 +599,7 @@ fn shown(brief: &str, words: &[&str]) {
             assert_eq!(block.matches(&quoted(said)).count(), 1, "{brief}");
         }
     }
-}
 
-/// The parts of the demonstration, in the order one journal has them.
-impl Lab {
-    /// A pair on both machines: the opening that the attempt's own end completed, with the order and the decision.
     fn answered(&self, attempt: &[Value], name: &str, note: &Value) {
         let end = &attempt[3];
         assert_eq!((&end["code"], &end["signal"]), (&json!(0), &Value::Null));
@@ -633,25 +614,34 @@ impl Lab {
             let seats = self.path("b/b.seat");
             door::call_as(&seats, &key, &params).unwrap().0["result"]["output"].take()
         };
-        let start = Instant::now();
-        loop {
+        wait_within(LIMIT, "the complete turn and its note on B", || {
             let kept = peer(
                 "talk.read.turn",
-                json!({"room":self.room(), "turn":end["turn"]}),
+                json!({"room":self.room, "turn":end["turn"]}),
             );
             let view = peer("notes.brief.view", json!({"note":note}));
-            if kept["turn"]["end"] == "Complete" && view["text"].is_string() {
+            (kept["turn"]["end"] == "Complete" && view["text"].is_string()).then(|| {
                 assert_eq!(kept["exchange"], pair);
-                assert_eq!(kept["turn"]["row"]["author"], self.made("lead", "person"));
-                assert_eq!(view["note"]["writer"], self.made("lead", "person"));
-                return;
-            }
-            assert!(start.elapsed() < LIMIT, "the peer: {kept}, {view}");
-            thread::sleep(POLL);
-        }
+                assert_eq!(kept["turn"]["row"]["author"], self.lead);
+                assert_eq!(view["note"]["writer"], self.lead);
+            })
+        });
     }
 
-    /// A fresh clock has nothing to do: for two ticks it takes, runs, writes and says nothing.
+    fn usual(&mut self, name: &str, order: &str, words: &[&str]) -> Value {
+        let work = self.working(name);
+        let start = self.of_kind("start").pop().unwrap();
+        let expected = format!("{MENU}\n{order}");
+        shown(&self.run_of(&start, "usual", "local-one", &expected), words);
+        work
+    }
+
+    fn finish(&mut self, name: &str, note: &Value) {
+        self.go(name);
+        let attempt = self.ended("complete");
+        self.answered(&attempt, name, note);
+    }
+
     fn a_quiet_restart(&mut self) {
         let seen = |lab: &Self| (lab.takes(), lab.runs(), lab.events(), lab.turns());
         let before = seen(self);
@@ -663,7 +653,7 @@ impl Lab {
 
     fn a_timed_wake_and_words_during_it(&mut self) {
         self.control("resumed");
-        let at = millis() / 1000 + 10;
+        let at = now_ms() / 1000 + 10;
         self.told("notes.create", wake(at, "plan", ORDER), Some("lead-P"));
         self.plan("first", &[request()]);
         self.start();
@@ -678,23 +668,15 @@ impl Lab {
         let brief = self.run_of(&self.of_kind("start")[0], "plan", "local-two", &order);
         shown(&brief, &[]);
         self.plan("second", &[request()]);
-        self.go("first");
-        let first = self.ended("complete");
-        self.answered(&first, "first", &work["notes"][0]);
+        self.finish("first", &work["notes"][0]);
     }
 
     fn a_stop_with_a_live_broker(&mut self) {
-        self.working("second");
-        let answer = format!("{MENU}\n{ANSWER}");
-        let start = self.of_kind("start").pop().unwrap();
-        shown(
-            &self.run_of(&start, "usual", "local-one", &answer),
-            &WORDS[..1],
-        );
+        self.usual("second", ANSWER, &WORDS[..1]);
         self.say(WORDS[1]);
         assert_eq!(self.brokers(), 1);
         self.control("paused");
-        let paused = millis();
+        let paused = now_ms();
         let stopped = self.ended("stopped");
         self.nothing_left();
         let gone =
@@ -707,32 +689,21 @@ impl Lab {
         // Neither turn's words were answered, so the next opening has both. The lead sets its own next wake there.
         self.plan("third", &[request(), wake(1, "retired", NEXT)]);
         self.control("resumed");
-        let work = self.working("third");
-        let start = self.of_kind("start").pop().unwrap();
-        shown(
-            &self.run_of(&start, "usual", "local-one", &answer),
-            &WORDS[..2],
-        );
+        let work = self.usual("third", ANSWER, &WORDS[..2]);
         self.plan("fourth", &[request()]);
-        self.go("third");
-        let third = self.ended("complete");
-        self.answered(&third, "third", &work["notes"][1]);
+        self.finish("third", &work["notes"][1]);
     }
 
     fn the_leads_own_next_wake(&mut self) {
-        let work = self.working("fourth");
+        let order = format!("{NOTICE}\nthe wake the lead set: {NEXT}");
+        let work = self.usual("fourth", &order, &[]);
         let start = self.of_kind("start").pop().unwrap();
         assert_eq!(start["requested"], "retired");
         assert_eq!(start["default_reason"], "entry-not-listed");
-        let order = format!("{MENU}\n{NOTICE}\nthe wake the lead set: {NEXT}");
-        shown(&self.run_of(&start, "usual", "local-one", &order), &[]);
-        self.go("fourth");
-        let fourth = self.ended("complete");
+        self.finish("fourth", &work["notes"][0]);
         self.nothing_left();
-        self.answered(&fourth, "fourth", &work["notes"][0]);
     }
 
-    /// The stop comes when the turn is open and its harness is still to start. The gate then refuses the start.
     fn a_stop_before_the_harness(&mut self) {
         let runs = self.runs().len();
         fs::write(self.path("hold"), "").unwrap();
@@ -748,18 +719,16 @@ impl Lab {
         self.a_quiet_restart();
     }
 
-    /// The hour is full, so C's news waits, untaken, until the Owner makes room. The lead is told what held it.
     fn a_full_hour_and_a_jobs_end(&mut self) {
         let (takes, runs) = (self.takes(), self.runs().len());
         self.limits(self.of_kind("start").len());
         self.plan("fifth", &[request()]);
         self.control("resumed");
-        let nobody = json!([]);
         self.post(
             Some("carrier-P"),
             "talk.turn.job_end",
             Value::Null,
-            nobody,
+            json!([]),
             NEWS,
         );
         self.until("the full hour", |lab| lab.refused("cap"));
@@ -768,20 +737,12 @@ impl Lab {
         let last = self.of_kind("start").pop().unwrap()["wall_ms"].take();
         let held = format!("Carrying held: cap ({}/{last})", text(&due));
         self.limits(50);
-        let work = self.working("fifth");
+        let order = format!("{held}\na job's end in the room");
+        let work = self.usual("fifth", &order, &WORDS[2..]);
         assert_eq!(work["room"][1], NEWS);
-        let order = format!("{MENU}\n{held}\na job's end in the room");
-        let start = self.of_kind("start").pop().unwrap();
-        shown(
-            &self.run_of(&start, "usual", "local-one", &order),
-            &WORDS[2..],
-        );
-        self.go("fifth");
-        let fifth = self.ended("complete");
-        self.answered(&fifth, "fifth", &work["notes"][0]);
+        self.finish("fifth", &work["notes"][0]);
     }
 
-    /// The clock itself is killed in a turn. The next one says that it does not know, and runs nothing again.
     fn a_killed_clock(&mut self) {
         self.plan("sixth", &[request()]);
         self.say("One more thing.");
@@ -804,19 +765,16 @@ impl Lab {
         self.stop();
     }
 
-    /// One journal of C's, one lead at a time in it, and one take of C's in the vault for each win. C speaks in the room
-    /// by its job's end alone.
     fn records(&self) {
-        let (lead, carrier) = (self.made("lead", "person"), self.made("carrier", "person"));
         let mut live = None;
         let mut sessions = BTreeSet::from([self.conversation.clone()]);
         for event in self.events() {
             assert_eq!(event["vault"], self.vault);
             assert_eq!(event["world"], self.place["world"]);
-            assert_eq!(event["room"], self.room());
+            assert_eq!(event["room"], self.room);
             assert_eq!(
                 (&event["lead"], &event["carrier"]),
-                (&json!(lead), &json!(carrier))
+                (&json!(self.lead), &json!(self.carrier))
             );
             match text(&event["kind"]) {
                 "start" => {
@@ -832,7 +790,7 @@ impl Lab {
             }
         }
         assert_eq!(live, None);
-        let acts = json!({"from":0, "to":u64::MAX, "actor":{"kind":"Person", "id":carrier}, "acts_only":true,
+        let acts = json!({"from":0, "to":u64::MAX, "actor":{"kind":"Person", "id":self.carrier}, "acts_only":true,
             "order":"oldest", "size":64});
         let acts = self.owner("vault.receipts", acts);
         assert!(acts["next"].is_null());
@@ -847,7 +805,7 @@ impl Lab {
         assert_eq!(named(&takes), named(&wins));
         assert_eq!(self.takes(), wins.len());
         let mut turns = self.turns();
-        turns.retain(|turn| turn["row"]["author"] == carrier);
+        turns.retain(|turn| turn["row"]["author"] == self.carrier);
         assert_eq!(turns.len(), 1);
         assert_eq!(turns[0]["row"]["mark"], "JobEnd");
     }

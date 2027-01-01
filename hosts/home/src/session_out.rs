@@ -1,11 +1,7 @@
-//! `oneiron session-messages SESSION`: one stored session on stdout as a Messages history, for the
-//! Owner's own reading on this machine.
-//!
-//! The session is read through the local door, every page of it and every payload the door keeps
-//! apart. The secrets are taken out of that copy ([`host_node::session_redaction`]) before the
-//! Messages codec shapes it, and looked for again in what the codec made. Nothing is sent to a
-//! provider, run or written back: the stored session stays as it is.
+//! `oneiron session-messages SESSION` is a read-only, local export. Redact before
+//! the Messages codec sees the stored content, then check the wire form again.
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use host_node::door;
 use host_node::session_redaction::{Clean, Redactor, distinct};
 use pack_model_wire::forms::{
@@ -14,12 +10,11 @@ use pack_model_wire::forms::{
 };
 use pack_model_wire::messages::build_request;
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-/// Runs `args` when they are this command's; `None` leaves them to the next one.
 pub fn command(args: &[String]) -> Option<ExitCode> {
     let done = match args {
         [name, session] if name == "session-messages" => export(session),
@@ -38,11 +33,10 @@ pub fn command(args: &[String]) -> Option<ExitCode> {
     })
 }
 
-/// Why no history came out, in words fixed here: nothing the session holds can stand in them.
+/// Diagnostics may only contain fixed text and a redacted refusal word.
 struct Failure {
     code: u8,
     says: &'static str,
-    /// The door's own word for its refusal, checked as the history is.
     word: Option<Clean>,
 }
 
@@ -87,7 +81,6 @@ fn export(session: &str) -> Result<(), Failure> {
         .map_err(|_| Failure::of("the history could not be written out"))
 }
 
-/// One session behind the local door.
 struct Stored<'a> {
     door: PathBuf,
     session: &'a str,
@@ -95,28 +88,30 @@ struct Stored<'a> {
     unbound: usize,
 }
 
-/// A payload the door keeps apart: what it is bound by, and how many bytes it has.
-struct Apart {
-    binding: Value,
+struct Apart<'a> {
+    binding: &'a Value,
     length: u64,
 }
 
-impl Apart {
-    /// Reads `value` as such a reference. `exact`: it has no field besides, for a tool's payload
-    /// may hold a value of its own with these two names.
-    fn of(value: &Value, exact: bool) -> Option<Self> {
+impl<'a> Apart<'a> {
+    fn of(value: &'a Value, exact: bool) -> Option<Self> {
         let fields = value.as_object()?;
+        let binding = fields.get("binding")?;
+        let length = fields.get("length")?.as_u64()?;
         let known = |name: &String| matches!(name.as_str(), "binding" | "length" | "preview");
-        let (binding, length) = (
-            fields.get("binding")?.clone(),
-            fields.get("length")?.as_u64()?,
-        );
         (!exact || fields.keys().all(known)).then_some(Self { binding, length })
     }
 }
 
+#[derive(Clone, Copy)]
+enum Field {
+    Text,
+    Input,
+    Output,
+    NestedToolValue,
+}
+
 impl Stored<'_> {
-    /// One read of the session: the verb's output.
     fn read(&self, mut args: Value) -> Result<Value, Failure> {
         args["session"] = json!(self.session);
         let call = json!({"verb": "talk.read.session", "args": args});
@@ -142,7 +137,8 @@ impl Stored<'_> {
 
     /// Every message in the order it is stored, each payload back in its field.
     fn messages(&mut self) -> Result<Vec<Value>, Failure> {
-        let (mut messages, mut seen) = (Vec::new(), Vec::new());
+        let mut messages = Vec::new();
+        let mut seen = HashSet::new();
         let mut page = self.read(json!({}))?;
         loop {
             let Some(Value::Array(read)) = page.get_mut("messages").map(Value::take) else {
@@ -156,16 +152,15 @@ impl Stored<'_> {
             if next.is_null() {
                 return Ok(messages);
             }
-            if seen.contains(&next) {
+            let args = json!({"after": next});
+            if !seen.insert(next) {
                 return Err(Failure::of("the door gave one page of the session twice"));
             }
-            page = self.read(json!({"after": next}))?;
-            seen.push(next);
+            page = self.read(args)?;
         }
     }
 
-    /// The whole payload, every byte of it.
-    fn payload(&self, apart: &Apart) -> Result<Vec<u8>, Failure> {
+    fn payload(&self, apart: Apart<'_>) -> Result<Vec<u8>, Failure> {
         const BROKEN: Failure = Failure::of("a payload of the session did not come whole");
         let mut bytes: Vec<u8> = Vec::new();
         loop {
@@ -188,7 +183,6 @@ impl Stored<'_> {
         Ok(bytes)
     }
 
-    /// Puts the payloads the door keeps apart back in the fields of `message` that are read.
     fn complete(&mut self, message: &mut Value) -> Result<(), Failure> {
         self.whole(message, false)?;
         if !message.is_object() {
@@ -197,7 +191,7 @@ impl Stored<'_> {
             ));
         }
         if let Some(content) = message.get_mut("content") {
-            self.fill(content, false)?;
+            self.fill(content, Field::Text)?;
         }
         let Some(parts) = message.get_mut("parts") else {
             return Ok(());
@@ -206,80 +200,68 @@ impl Stored<'_> {
         for part in parts.as_array_mut().into_iter().flatten() {
             self.whole(part, true)?;
             for (name, field) in part.as_object_mut().into_iter().flatten() {
-                let tool = matches!(name.as_str(), "input" | "output");
-                match Apart::of(field, tool) {
-                    // An input is JSON whatever its size; an output keeps the text it was kept in.
-                    Some(apart) if name == "input" => {
-                        let bytes = self.payload(&apart)?;
-                        *field = serde_json::from_slice(&bytes)
-                            .unwrap_or_else(|_| Value::String(text_of_bytes(bytes)));
-                    }
-                    Some(apart) => {
-                        *field = Value::String(text_of_bytes(self.payload(&apart)?));
-                    }
-                    None => self.fill(field, tool)?,
-                }
+                let kind = match name.as_str() {
+                    "input" => Field::Input,
+                    "output" => Field::Output,
+                    _ => Field::Text,
+                };
+                self.fill(field, kind)?;
             }
         }
         Ok(())
     }
 
-    /// Puts back the JSON that a payload kept in place of `value` spells.
     fn whole(&self, value: &mut Value, exact: bool) -> Result<(), Failure> {
         if let Some(apart) = Apart::of(value, exact) {
-            *value = serde_json::from_slice(&self.payload(&apart)?)
+            *value = serde_json::from_slice(&self.payload(apart)?)
                 .map_err(|_| Failure::of("a kept payload is not the JSON it stands for"))?;
         }
         Ok(())
     }
 
-    /// The same for the payloads inside `value`. In a `tool`'s own payload a value of that shape
-    /// that the door refuses is the tool's, and stays.
-    fn fill(&mut self, value: &mut Value, tool: bool) -> Result<(), Failure> {
+    /// Only an exact reference inside tool data may be a lookalike. If the door
+    /// refuses it, keep the tool's value. A refusal at the field root is fatal.
+    fn fill(&mut self, value: &mut Value, kind: Field) -> Result<(), Failure> {
+        let tool = !matches!(kind, Field::Text);
         if let Some(apart) = Apart::of(value, tool) {
-            match self.payload(&apart) {
-                Ok(bytes) => *value = Value::String(text_of_bytes(bytes)),
-                Err(failure) if tool && failure.word.is_some() => self.unbound += 1,
-                Err(failure) => return Err(failure),
-            }
+            let bytes = match self.payload(apart) {
+                Err(failure)
+                    if matches!(kind, Field::NestedToolValue) && failure.word.is_some() =>
+                {
+                    self.unbound += 1;
+                    return Ok(());
+                }
+                result => result?,
+            };
+            *value = match kind {
+                Field::Input => serde_json::from_slice(&bytes)
+                    .unwrap_or_else(|_| Value::String(text_of_bytes(bytes))),
+                _ => Value::String(text_of_bytes(bytes)),
+            };
             return Ok(());
         }
+        let child = if tool {
+            Field::NestedToolValue
+        } else {
+            Field::Text
+        };
         match value {
-            Value::Array(items) => items.iter_mut().try_for_each(|item| self.fill(item, tool)),
+            Value::Array(items) => items.iter_mut().try_for_each(|item| self.fill(item, child)),
             Value::Object(fields) => fields
                 .values_mut()
-                .try_for_each(|field| self.fill(field, tool)),
+                .try_for_each(|field| self.fill(field, child)),
             _ => Ok(()),
         }
     }
 }
 
-/// The text that `bytes` spell. A text kept as a JSON string is that string, and bytes that are no
-/// text are spelled in base64, so that none is lost.
 fn text_of_bytes(bytes: Vec<u8>) -> String {
     match String::from_utf8(bytes) {
         Ok(text) => serde_json::from_str(&text).unwrap_or(text),
-        Err(error) => base64(error.as_bytes()),
+        Err(error) => STANDARD.encode(error.as_bytes()),
     }
 }
 
-fn base64(bytes: &[u8]) -> String {
-    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let four = |three: &[u8]| {
-        let byte = |at: usize| usize::from(three.get(at).copied().unwrap_or(0));
-        let bits = byte(0) << 16 | byte(1) << 8 | byte(2);
-        let shown = three.len() + 1;
-        [18, 12, 6, 0]
-            .map(|at| char::from(LETTERS[bits >> at & 63]))
-            .into_iter()
-            .take(shown)
-            .chain(std::iter::repeat_n('=', 4 - shown))
-            .collect::<String>()
-    };
-    bytes.chunks(3).map(four).collect()
-}
-
-/// The session as one JSON object of the Messages wire, its secrets replaced.
 fn history(messages: Vec<Value>) -> Result<Clean, Failure> {
     let mut redactor = Redactor::default();
     let parts = placed(messages);
@@ -293,8 +275,7 @@ fn history(messages: Vec<Value>) -> Result<Clean, Failure> {
 
     let request = request(&parts);
     let unshaped = || Failure::of("the session does not fit the Messages form");
-    // The cap on a reply's length, like the model and the stream switch, is a request's: only the
-    // history is taken from what the codec makes.
+    // Only the history is exported. The codec requires a reply cap even for a local copy.
     let wire = build_request(&request, &request.limits, 1, false).map_err(|_| unshaped())?;
     let mut wire: Map<String, Value> =
         serde_json::from_slice(&wire.body).map_err(|_| unshaped())?;
@@ -316,8 +297,7 @@ fn history(messages: Vec<Value>) -> Result<Clean, Failure> {
     Ok(redactor.finish(history))
 }
 
-/// The parts of all messages in one list, each with the `message` it stands in and the `role` it
-/// has on the wire. A part of no known kind is told as text, whole.
+/// Preserve unrecognized parts as text, including malformed images.
 fn placed(messages: Vec<Value>) -> Vec<Value> {
     let mut placed = Vec::new();
     for (index, mut message) in messages.into_iter().enumerate() {
@@ -331,7 +311,7 @@ fn placed(messages: Vec<Value>) -> Vec<Value> {
         for part in parts {
             let known = match part["kind"].as_str() {
                 Some("text" | "reasoning" | "tool_call" | "tool_result") => true,
-                Some("image") => image(&part).is_some(),
+                Some("image") => image_source(&part).is_some(),
                 _ => false,
             };
             let mut part = if known {
@@ -354,7 +334,6 @@ fn placed(messages: Vec<Value>) -> Vec<Value> {
     placed
 }
 
-/// The id by which a call and its result name each other, when `part` is one of them and has one.
 fn call_id(part: &Value) -> Option<String> {
     if !matches!(part["kind"].as_str(), Some("tool_call" | "tool_result")) {
         return None;
@@ -366,9 +345,8 @@ fn call_id(part: &Value) -> Option<String> {
     }
 }
 
-/// Gives each call and result the id it has on the wire. One stored id is shown one way at both
-/// its ends and no two are shown the same, though a secret was taken out of both. A missing id
-/// gets a name of its own, which links it to nothing.
+/// Link calls to results by their original IDs. Redaction may collapse distinct IDs
+/// onto the same text. Reserve unchanged IDs before assigning unique replacements.
 fn link(parts: &mut [Value], stored: Vec<Option<String>>) {
     let left = parts.iter().map(call_id).zip(&stored);
     let whole = left
@@ -393,7 +371,6 @@ fn link(parts: &mut [Value], stored: Vec<Option<String>>) {
     }
 }
 
-/// The parts as the slot's request, whose shape the Messages codec reads.
 fn request(parts: &[Value]) -> SlotRequest {
     let mut messages: Vec<Message> = Vec::new();
     let mut last = None;
@@ -403,23 +380,22 @@ fn request(parts: &[Value]) -> SlotRequest {
             continue;
         }
         let place = Some((&part["message"], &part["role"]));
-        if place != last {
-            let role = match part["role"].as_str() {
-                Some("assistant") => Role::Assistant,
-                Some("system") => Role::System,
-                _ => Role::User,
-            };
-            messages.push(Message {
-                role,
-                parts: Vec::new(),
-            });
-            last = place;
+        if place == last
+            && let Some(message) = messages.last_mut()
+        {
+            message.parts.extend(shapes);
+            continue;
         }
-        messages
-            .last_mut()
-            .expect("one was just placed")
-            .parts
-            .extend(shapes);
+        let role = match part["role"].as_str() {
+            Some("assistant") => Role::Assistant,
+            Some("system") => Role::System,
+            _ => Role::User,
+        };
+        messages.push(Message {
+            role,
+            parts: shapes,
+        });
+        last = place;
     }
     SlotRequest {
         kind: CallKind::Generate,
@@ -472,15 +448,14 @@ fn shapes(part: &Value) -> Vec<Part> {
         Some("tool_call") => {
             // The wire takes an object: anything else stands whole under one name.
             let input = match part.get("input") {
-                None => json!({}),
-                Some(input @ Value::Object(_)) => input.clone(),
-                Some(other) => json!({ "input": other }),
+                None => "{}".to_owned(),
+                Some(input @ Value::Object(_)) => input.to_string(),
+                Some(other) => json!({ "input": other }).to_string(),
             };
-            let (call_id, name) = (words("id"), words("name"));
             vec![Part::ToolCall {
-                call_id,
-                name,
-                input: input.to_string(),
+                call_id: words("id"),
+                name: words("name"),
+                input,
                 signature: None,
             }]
         }
@@ -501,42 +476,43 @@ fn shapes(part: &Value) -> Vec<Part> {
     }
 }
 
-/// The picture of an image part, by the names the wires of this tree give its data, its address
-/// and its type.
+enum Image<'a> {
+    Base64(&'a str),
+    Url(&'a str),
+}
+
+fn image_source(part: &Value) -> Option<Image<'_>> {
+    under(part, &["data"])
+        .map(Image::Base64)
+        .or_else(|| under(part, &["url", "image_url"]).map(Image::Url))
+}
+
 fn image(part: &Value) -> Option<Part> {
-    let media_type = under(part, &["media_type", "mime_type", "mimeType"]);
-    let shape = |media_type: Option<&str>, image| Part::Image {
-        media_type: media_type.unwrap_or("application/octet-stream").to_owned(),
-        image,
-    };
-    if let Some(data) = under(part, &["data"]) {
-        return Some(shape(
-            media_type,
-            ImageContent::Base64 {
-                data: data.to_owned(),
-            },
-        ));
-    }
-    let url = under(part, &["url", "image_url"])?;
-    Some(
-        match url
+    let mut media_type =
+        under(part, &["media_type", "mime_type", "mimeType"]).unwrap_or("application/octet-stream");
+    let image = match image_source(part)? {
+        Image::Base64(data) => ImageContent::Base64 {
+            data: data.to_owned(),
+        },
+        Image::Url(url) => match url
             .strip_prefix("data:")
-            .and_then(|data| data.split_once(";base64,"))
+            .and_then(|v| v.split_once(";base64,"))
         {
-            Some((own, data)) => shape(
-                Some(own),
+            Some((mime, data)) => {
+                media_type = mime;
                 ImageContent::Base64 {
                     data: data.to_owned(),
-                },
-            ),
-            None => shape(
-                media_type,
-                ImageContent::Url {
-                    url: url.to_owned(),
-                },
-            ),
+                }
+            }
+            None => ImageContent::Url {
+                url: url.to_owned(),
+            },
         },
-    )
+    };
+    Some(Part::Image {
+        media_type: media_type.to_owned(),
+        image,
+    })
 }
 
 /// The first string in `value` that stands under one of `names`, the nearest first.

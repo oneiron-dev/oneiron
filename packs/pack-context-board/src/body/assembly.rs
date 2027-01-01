@@ -50,7 +50,6 @@ pub fn count_tokens(text: &str) -> usize {
     frame::tokens_for_bytes(text.len())
 }
 
-/// The short handle a line shows for a row.
 fn handle(row: &RowKey) -> String {
     Id::of(PURPOSE_HANDLE, &[row.table.as_str().as_bytes(), &row.key]).short()
 }
@@ -84,8 +83,8 @@ struct Drafted {
 struct OfBlock {
     /// The block's number in the plan.
     block: usize,
-    /// The block's own size, in tokens.
     size: Option<usize>,
+    whole_tokens: usize,
     folded: bool,
     prefix: bool,
     /// The block is none of the shipped reads: it stands in a frame with no row of its own.
@@ -105,24 +104,28 @@ impl Drafted {
 
     /// The section to lay out, kept to its block's own size or folded as its block says, and the tokens it counts
     /// shown whole.
-    fn section(&self, rules: &RenderRules<'_>, attention_rows: usize) -> Option<(Section, usize)> {
+    fn section(&mut self, rules: &RenderRules<'_>, attention_rows: usize) -> Option<Section> {
         let section = self.whole(rules)?;
-        let whole = section.full_view_tokens(rules);
+        self.of.whole_tokens = section.full_view_tokens(rules);
         if self.of.folded {
             let counted = FoldSummary::total(self.lines.len());
             let summary = self.summary.as_ref().unwrap_or(&counted);
             let fold = SectionFold::default();
             let line = layout::fold_line(&self.key, summary, &fold, None, attention_rows);
-            return Some((section.folded(line, &[]), whole));
+            return Some(section.folded(line, &[]));
         }
         let fitted = self.of.size.map(|size| section.fitted(size, rules));
-        Some((fitted.unwrap_or(section), whole))
+        Some(fitted.unwrap_or(section))
     }
 
     fn whole(&self, rules: &RenderRules<'_>) -> Option<Section> {
         let rows = |pinned: bool| self.lines.iter().filter(move |line| line.pinned == pinned);
         // A section with a row over the ceiling is not refused: it renders its count rows (the old frame, FIX 9757).
-        let (detail, keys) = if self.undrawn.is_empty() { (rows(false).map(|line| line.text.clone()).collect(), rows(false).map(|line| line.row.clone()).collect()) } else { (self.count_rows.clone(), vec![None; self.count_rows.len()]) };
+        let (detail, keys) = if self.undrawn.is_empty() {
+            rows(false).map(|line| (line.text.clone(), line.row.clone())).unzip()
+        } else {
+            (self.count_rows.clone(), vec![None; self.count_rows.len()])
+        };
         let section = Section::new(self.heading.clone(), rows(true).map(|line| line.text.clone()).collect(), detail, self.count_rows.clone(), self.policy, rules).ok()?.with_row_keys(keys);
         Some(match &self.summary {
             Some(summary) => section.with_fold_summary(summary.clone()),
@@ -378,7 +381,6 @@ fn cut_line(settled: &frame::Decision, drafted: &[Drafted], shares_scaled: bool)
     if said.is_empty() { Vec::new() } else { vec![format!("cut: {}", said.join(" · "))] }
 }
 
-/// What the layout asks of one section's filler.
 fn layout_state(layout: &Layout, section: &str) -> SectionLayoutState {
     let (fold, filter) = (layout.fold(section), layout.filter(section));
     SectionLayoutState { folded: fold.is_some(), keep: fold.map(|fold| fold.keep.clone()).unwrap_or_default(), who: filter.and_then(|filter| filter.who.clone()), status: filter.map(|filter| filter.status.clone()).unwrap_or_default() }
@@ -756,35 +758,43 @@ fn shown_section(draft: &Drafted, settled: &SettledSection, laid: &Section, fenc
         .map(|line| (line.text.as_str(), line))
         .collect();
     let shown = |text: &String| if fenced { frame::escape_text(text) } else { text.clone() };
+    let mut drawn = 0;
     let lines = settled.rows.iter().map(|text| match by_text.get(text.as_str()) {
-        Some(line) => FrameLine { row: line.row.clone(), version: line.version, text: shown(text), verbs: line.verbs.clone(), pinned: line.pinned },
+        Some(line) => {
+            drawn += 1;
+            FrameLine {
+                row: line.row.clone(),
+                version: line.version,
+                text: shown(text),
+                verbs: line.verbs.clone(),
+                pinned: line.pinned,
+            }
+        }
         None => FrameLine { row: None, version: None, text: shown(text), verbs: Vec::new(), pinned: false },
-    });
+    }).collect();
     let view = match settled.view {
         _ if laid.is_folded() => SectionView::Folded,
         _ if !draft.undrawn.is_empty() => SectionView::Counts,
         SettledView::Full => SectionView::Full,
         SettledView::Counts => SectionView::Counts,
     };
-    let drawn = settled.rows.iter().filter(|text| by_text.contains_key(text.as_str())).count();
-    (FrameSection { key: draft.key.clone(), heading: laid.header_line(), part: draft.part, view, lines: lines.collect(), total: draft.total }, drawn)
+    (FrameSection { key: draft.key.clone(), heading: laid.header_line(), part: draft.part, view, lines, total: draft.total }, drawn)
 }
 
-/// The rows a drafted section was made from.
 fn rows_of(draft: &Drafted) -> impl Iterator<Item = &RowKey> {
     let lines = draft.lines.iter().filter_map(|line| line.row.as_ref());
     lines.chain(&draft.undrawn).chain(&draft.of.behind)
 }
 
 /// Adds to what is recorded of a block one section it was shown as.
-fn see(seen: &mut BlockSeen, draft: &Drafted, section: &FrameSection, drawn: usize, whole: usize, tokens: usize) {
+fn see(seen: &mut BlockSeen, draft: &Drafted, section: &FrameSection, drawn: usize, tokens: usize) {
     let count = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
     let sources: BTreeSet<&RowKey> = seen.sources.iter().chain(rows_of(draft)).collect();
     seen.sources = sources.into_iter().cloned().collect();
     seen.total += draft.total;
     seen.read += count(draft.lines.len() + draft.undrawn.len());
     seen.lines += count(section.lines.len());
-    seen.whole_tokens += count(whole);
+    seen.whole_tokens += count(draft.of.whole_tokens);
     seen.tokens += count(tokens);
     let cut = draft.lines.len().saturating_sub(drawn) + draft.undrawn.len();
     seen.state = match (&seen.state, section.view) {
@@ -829,48 +839,33 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
             answered(before.frame, view.unwrap_or_default(), Batch::new())
         };
     }
-    // The reader's own layout and views (with the waiting edits when this build applies them, or the peek is the one
-    // its turn is made with; a dispatch child has them from its opening on), or the Owner's default for a reader who
-    // has set no layout; the Owner's override is laid over it for the render and is never stored with it.
     let layout_row = layout_rows::for_frame(call);
     let now = layout_rows::in_force(layout_row.as_ref(), keeps, &args.turn, asked.opened);
-    let mut view = view::of(call, &kinds::TURN_VIEW, &now.views, &asked)?;
+    let mut view = view::of(call, &kinds::TURN_VIEW, now.views, &asked)?;
     let settings = Settings::read(call, &view);
     let rules = RenderRules {
         order: &settings.order,
         fenced_as_data: settings.fenced,
         count_tokens: &count_tokens,
     };
-    let own_layout = now
-        .layout
-        .clone()
-        .unwrap_or_else(|| layout_rows::of_setting(view.value("layout.default")));
-    let rendered_under = layout_rows::rendered_under(
-        own_layout,
-        &layout_rows::of_setting(view.value("layout.override")),
-    );
-    // The blocks to show now, and the room those among them ask for themselves.
+    let mut layout = now.rendered_under(&view);
     let part = match args.part {
         Part::State => definition::Part::State,
         Part::Query => definition::Part::Query,
     };
     let turn = asked.turn.unwrap_or(1);
-    let blocks = std::mem::take(&mut view.plan.blocks);
-    let shows: Vec<bool> = blocks
-        .iter()
-        .map(|block| sources::holds(call, &block.when, turn, part))
-        .collect();
-    let sized = |block: &PlannedBlock| match view.sized_by(block) {
-        SizedBy::Own { .. } => block.size.tokens,
-        SizedBy::View | SizedBy::WindowUnknown => None,
+    let mut seen: Vec<_> = std::mem::take(&mut view.plan.blocks).into_iter().map(|block| {
+        let mut record = explain::unseen(&view, block, &Read::default());
+        if !sources::holds(call, &record.planned.when, turn, part) {
+            record.state = BlockState::Omitted(WhyOmitted::NotNow);
+        }
+        record
+    }).collect();
+    let size = |block: &BlockSeen| match (&block.state, &block.sized_by) {
+        (BlockState::Included, SizedBy::Own { .. }) => block.planned.size.tokens,
+        _ => None,
     };
-    let sizes: Vec<Option<u64>> = blocks
-        .iter()
-        .zip(&shows)
-        .map(|(block, shows)| sized(block).filter(|_| *shows))
-        .collect();
-    let beside = sizes.iter().flatten().fold(0_u64, |all, size| all.saturating_add(*size));
-    // Both caps are at most what the answer's 32-bit counts hold.
+    let beside = seen.iter().filter_map(size).fold(0_u64, u64::saturating_add);
     let request = BudgetRequest {
         default_tokens: view.keep_to(beside, args.budget_tokens),
         caller_limit_tokens: args.budget_tokens.map(|tokens| tokens as usize),
@@ -881,34 +876,33 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
 
     // The shares of the view stand where the reader's own layout names none; past the cap they are scaled.
     let mut shares = settings.shares.clone();
-    shares.extend(rendered_under.sections.iter().filter_map(|(key, section)| Some((key.clone(), u32::from(section.share_pct?)))));
+    shares.extend(layout.sections.iter().filter_map(|(key, section)| Some((key.clone(), u32::from(section.share_pct?)))));
     let (scaled, shares_scaled) = layout::scaled_shares(&shares);
-    let mut layout = rendered_under;
     for (key, share) in scaled {
         layout.sections.entry(key).or_default().share_pct = Some(share);
     }
 
     let mut cut = Cut { shares_scaled, ..Cut::default() };
     let mut drafted: Vec<Drafted> = Vec::new();
-    let mut seen: Vec<BlockSeen> = Vec::new();
     let with = Asked { args: &args, settings: &settings, layout: &layout, cap };
-    for (number, block) in blocks.into_iter().enumerate() {
-        let drawn = if shows[number] {
-            draft(call, &block, &with, &mut cut)
-        } else {
-            Err(WhyOmitted::NotNow)
-        };
-        let mut record = explain::unseen(&view, block, &Read::default());
-        match drawn {
-            Ok(sections) => drafted.extend(sections.into_iter().map(|section| {
-                let size = sizes[number].map(|size| usize::try_from(size).unwrap_or(usize::MAX));
-                let prefix = record.planned.placement == Placement::Prefix;
-                let folded = record.planned.folded;
-                Drafted { of: OfBlock { block: number, size, folded, prefix, ..section.of }, ..section }
-            })),
-            Err(why) => omitted(&mut record, why, &mut cut),
+    for (number, record) in seen.iter_mut().enumerate() {
+        if !matches!(record.state, BlockState::Included) {
+            continue;
         }
-        seen.push(record);
+        let block = &record.planned;
+        match draft(call, block, &with, &mut cut) {
+            Ok(sections) => {
+                let size = size(record).map(|size| usize::try_from(size).unwrap_or(usize::MAX));
+                for mut section in sections {
+                    section.of.block = number;
+                    section.of.size = size;
+                    section.of.folded = block.folded;
+                    section.of.prefix = block.placement == Placement::Prefix;
+                    drafted.push(section);
+                }
+            }
+            Err(why) => omitted(record, why, &mut cut),
+        }
     }
     if let (Part::Query, Some(question)) = (args.part, args.message.as_deref())
         && !question.trim().is_empty()
@@ -924,11 +918,10 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
         seen.push(record);
     }
     // A section a rule of the frame refuses (a row over the ceiling) is left out, and the frame says so.
-    let (mut sections, mut whole) = (Vec::new(), Vec::new());
-    drafted.retain(|draft| match draft.section(&rules, settings.attention_rows) {
-        Some((section, tokens)) => {
+    let mut sections = Vec::with_capacity(drafted.len());
+    drafted.retain_mut(|draft| match draft.section(&rules, settings.attention_rows) {
+        Some(section) => {
             sections.push(section);
-            whole.push(tokens);
             true
         }
         None => {
@@ -952,7 +945,7 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
     cut.floor_exceeds_cap = texts.settled().any(|settled| settled.floor_exceeds_cap);
     let settled = texts.settled().flat_map(|settled| &settled.sections);
     let mut frame_sections = Vec::new();
-    for (((draft, settled), laid), whole) in drafted.iter().zip(settled).zip(&laid.sections).zip(&whole) {
+    for ((draft, settled), laid) in drafted.iter().zip(settled).zip(&laid.sections) {
         // Rows cut below a pinned floor, rows read whose line is over the row ceiling, and pins that were shortened.
         let rows = settled.rows_cut + draft.undrawn.len() + draft.shortened();
         if rows > 0 {
@@ -962,25 +955,24 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
         // Block sizes count the original rows, before fencing, with a newline per row.
         let rows = settled.rows.iter().map(|row| 1 + row.len()).sum::<usize>();
         let tokens = frame::tokens_for_bytes(section.heading.len() + rows);
-        see(&mut seen[draft.of.block], draft, &section, drawn, *whole, tokens);
+        see(&mut seen[draft.of.block], draft, &section, drawn, tokens);
         frame_sections.push(section);
     }
 
     let rendered_tokens = texts.tokens() as u32;
     let Texts { head, tail: split } = texts;
     let renders = 1 + u32::from(head.is_some());
-    let prefix_text = head.as_ref().map(|head| head.state.clone()).unwrap_or_default();
-    let texts: Vec<&[u8]> = head
-        .is_some()
-        .then_some(prefix_text.as_bytes())
-        .into_iter()
-        .chain([split.render.text.as_bytes()])
-        .collect();
+    let tail_bytes = split.render.text.as_bytes();
+    let text_hash = match &head {
+        Some(head) => Id::of(PURPOSE_TEXT, &[head.state.as_bytes(), tail_bytes]),
+        None => Id::of(PURPOSE_TEXT, &[tail_bytes]),
+    };
+    let prefix_text = head.map(|head| head.state).unwrap_or_default();
     let mut built = Frame {
         frame: keeps.then_some(id),
         none: false,
         sections: frame_sections,
-        text_hash: Id::of(PURPOSE_TEXT, &texts),
+        text_hash,
         state_text: split.state,
         query_text: split.query,
         delta: None,
@@ -995,7 +987,7 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
         let cut = Cut { sections_left_out: built.cut.sections_left_out, ..Cut::default() };
         let text_hash = Id::of(PURPOSE_TEXT, &[b""]);
         let render = RenderSeen { renders, text_hash, tokens: 0, cut: cut.clone() };
-        let sources = view.made_from.clone();
+        let sources = std::mem::take(&mut view.made_from);
         let derivation = Some(explain::derivation(call, &args, view, seen, render));
         let none = Frame {
             frame: None,
@@ -1022,23 +1014,19 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
     }
     // A view of the reader's own, a template and what a reference names are its sources too: an erase of one takes the
     // frame.
-    served.extend(view.made_from.iter().cloned());
+    served.extend(std::mem::take(&mut view.made_from));
     let render = RenderSeen {
         renders,
         text_hash: built.text_hash,
         tokens: built.rendered_tokens,
         cut: built.cut.clone(),
     };
-    let served: Vec<RowKey> = served.into_iter().collect();
     let derivation = Some(explain::derivation(call, &args, view, seen, render));
-    let more = FrameMore { prefix_text, start: None, sources: served.clone(), derivation };
+    let more = FrameMore { prefix_text, start: None, sources: served.into_iter().collect(), derivation };
     let mut batch = Batch::new();
     if keeps {
-        let layout_before = if now.applies { layout_row.clone() } else { None };
-        let applied = now
-            .applies
-            .then(|| layout_rows::applied(call, now, &laid.fold_counts, id))
-            .transpose()?;
+        let applied = now.applies.then(|| layout_rows::applied(call, now, &laid.fold_counts, id)).transpose()?;
+        let layout_before = applied.as_ref().and(layout_row);
         batch = kept::put(
             call,
             args.run,
@@ -1046,11 +1034,11 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
             kept::KeptFrame {
                 turn: args.turn.clone(),
                 folded: false,
-                served,
-                frame: built.clone(),
+                served: more.sources.clone(),
+                frame: &built,
                 layout_before,
             },
-            more.clone(),
+            &more,
         )?;
         batch = applied.into_iter().fold(batch, Batch::and);
     }

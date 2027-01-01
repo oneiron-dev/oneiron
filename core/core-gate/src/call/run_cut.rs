@@ -2441,41 +2441,38 @@ fn reach_overlaps_place(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Gate;
-    use crate::call::held::read_held;
-    use crate::call::invitee::accept_on_own_proof;
-    use crate::call::{FromOuter, HandedValue};
-    use crate::core_body::part_b::checkin::{ANSWER, AnswerArgs};
-    use crate::core_body::part_b::grant::{
-        GIVE, GIVE_ROLE, Give, MAKE_OWNER, RoleArgs, TAKE_BACK, TakeBack,
+    use crate::call::FromOuter;
+    use crate::call::tests::{
+        at, done, nested_as, refused,
+        rooted::{Vault, open_args},
     };
-    use crate::core_body::part_b::machine::NAME_AGENT;
-    use crate::core_body::part_b::people::{ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited};
-    use crate::open::{OpenArgs, Start, StoreAt, vault_place};
-    use crate::tick::TickBudget;
-    use crate::types::{CallAnswer, CarriedBy, Fill, OnTheWay, Ports, Times};
-    use core_checkin::{GoBasis, ProofKind as CheckinProofKind, Reply};
+    use crate::core_body::part_b::grant::{GIVE, GIVE_ROLE, Give, MAKE_OWNER, RoleArgs};
+    use crate::open::vault_place;
+    use crate::tick::{CoreCommit, land};
+    use crate::types::{CarriedBy, Fill, OnTheWay};
+    use crate::walk::verbs::{Call, verbs};
+    use core_checkin::{GoBasis, Mode, Whom, classes};
     use core_decls::grant::{GrantBasis, GrantKind, act_power_name, roles};
     use core_grant::Allowed;
     use core_grant::judge::is_owner_grant;
     use core_machine::MachineId;
-    use core_machine::acts::AgentNamed;
     use core_pack_api::{
         ActContext, ActInput, ActPowerDecl, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
-        EffectDecl, HookOutcome, HookPoint, PlaceFrom, RolePreset, SettingsInForce, Undo, VerbDecl,
-        Version, Words,
+        EffectDecl, HookOutcome, HookPoint, RolePreset, SettingsInForce, Undo, VerbDecl, Version,
+        Words,
     };
     use core_people::{
         PersonId, PersonKind, Presented, ProofKind as PeopleProofKind, Proved, Strength,
     };
     use core_rows::store::View;
+    use core_rows::store::{Change, Stamp};
     use core_scope::Roster;
-    use core_secret::{KeyHandle, Keystore};
     use serde::Serialize;
 
     const P: Purpose = Purpose::new("test.gate.run_cut.owner_act_power");
-    const PACK: Name = Name::new("runcutact");
-    const VERB_SHIPPED: Name = Name::new("runcutact.shipped");
+    pub(super) const PACK: Name = Name::new("runcutact");
+    pub(super) const VERB_SHIPPED: Name = Name::new("runcutact.shipped");
+    pub(super) const VERB_SHUT: Name = Name::new("runcutact.shut");
     const VERB_RUNNER: Name = Name::new("runcutact.runner");
     const EFFECT_ROWS: Name = Name::new("runcutact.rows");
 
@@ -2483,42 +2480,8 @@ mod tests {
         Id::of(P, &[label.as_bytes()])
     }
 
-    fn at(ms: u64) -> Times {
-        Times {
-            recording: Moment(ms),
-            authority: Moment(ms),
-        }
-    }
-
-    struct RunCutActBody {
-        pin: Pin,
-    }
-
-    impl CompiledBody for RunCutActBody {
-        fn pin(&self) -> Pin {
-            self.pin.clone()
-        }
-
-        fn call(
-            &self,
-            _name: &Name,
-            _cx: &ActContext,
-            _view: &dyn View,
-            _input: &[u8],
-            _core: &dyn CoreCalls,
-        ) -> Result<Answer, Refusal> {
-            Ok(Answer::default())
-        }
-
-        fn hook(
-            &self,
-            _: &Name,
-            _: &ActContext,
-            _: &dyn View,
-            _: &HookPoint,
-        ) -> Result<Vec<HookOutcome>, Refusal> {
-            Ok(Vec::new())
-        }
+    fn write(verb: Name, form: Name, class: Name, effect: Name) -> VerbDecl {
+        VerbDecl::write(verb, form.clone(), form, class, Undo::Unstated, &[effect])
     }
 
     fn pack_decl() -> Declaration {
@@ -2528,15 +2491,20 @@ mod tests {
             name: EFFECT_ROWS,
             guarded: false,
         }];
-        d.verbs = vec![VerbDecl::write(
-            VERB_SHIPPED,
-            Name::new("runcutact.none"),
-            Name::new("runcutact.none"),
-            core_checkin::classes::REVERSIBLE_WORK,
-            Undo::Unstated,
-            &[EFFECT_ROWS],
-        )];
-        d.act_powers = vec![ActPowerDecl::open(VERB_SHIPPED)];
+        d.verbs = [VERB_SHIPPED, VERB_SHUT]
+            .map(|verb| {
+                write(
+                    verb,
+                    Name::new("runcutact.none"),
+                    classes::REVERSIBLE_WORK,
+                    EFFECT_ROWS,
+                )
+            })
+            .into();
+        d.act_powers = vec![
+            ActPowerDecl::open(VERB_SHIPPED),
+            ActPowerDecl::shut(VERB_SHUT, core_decls::setting::Loss::SecretLeaving),
+        ];
         d.words = Words {
             role_presets: vec![RolePreset {
                 role: roles::MEMBER,
@@ -2552,251 +2520,56 @@ mod tests {
         d
     }
 
-    fn call_owner<T: Serialize>(
-        gate: &mut Gate,
-        owner: KeyHandle,
-        seq: &mut u64,
-        verb: Name,
-        args: &T,
-        place: Place,
-    ) -> CallAnswer {
-        *seq += 10;
-        let t = at(*seq);
-        let call = CallId::of(&[verb.as_str().as_bytes(), &seq.to_le_bytes()]);
-        let msg = gate.challenge_for(call, t).message();
-        let presented = Presented::Key {
-            key: gate.keystore.public(&owner).expect("pub"),
-            signature: gate
-                .keystore
-                .sign(&owner, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-                .expect("sig"),
+    pub(super) fn fixture() -> Vault {
+        let decl = pack_decl();
+        let body = Arc::new(verbs(decl.pin(), |_| Ok(Answer::default())));
+        Vault::installed(open_args(vec![decl], vec![body]))
+    }
+
+    #[track_caller]
+    fn assert_ask(wait: &judge::Waits) {
+        let judge::Waits::Ask { plan, .. } = wait else {
+            panic!("expected hold, got {wait:?}")
         };
-        let from_input = gate
-            .tables
-            .verbs
-            .get(&verb)
-            .is_some_and(|e| e.decl.place == PlaceFrom::Input);
-        let input = ActInput {
-            place: from_input.then_some(place),
-            args: postcard::to_allocvec(args).expect("args"),
-            ..ActInput::default()
-        }
-        .encode();
-        let req = CallReq {
-            call,
-            verb,
-            input,
-            presented,
-            for_whom: None,
-            place,
-        };
-        gate.call(req, t)
+        assert_eq!(plan.mode, core_checkin::Mode::AlwaysAsk);
+        assert_eq!(plan.silence, core_checkin::Silence::Hold);
     }
 
-    fn call_owner_settled<T: Serialize>(
-        gate: &mut Gate,
-        owner: KeyHandle,
-        seq: &mut u64,
-        verb: Name,
-        args: &T,
-        place: Place,
-    ) -> Vec<u8> {
-        match call_owner(gate, owner, seq, verb, args, place) {
-            CallAnswer::Done { output, .. } => output,
-            CallAnswer::Held { held, .. } => {
-                let (act, _) = read_held(&gate.store.snapshot(), &held).expect("held act");
-                let ans = call_owner(
-                    gate,
-                    owner,
-                    seq,
-                    ANSWER,
-                    &AnswerArgs {
-                        ask: act.ask,
-                        reply: Reply::ApproveOnce,
-                        proof: CheckinProofKind::HolderKey,
-                        effect: act.effect,
-                    },
-                    act.place,
-                );
-                assert!(
-                    matches!(ans, CallAnswer::Done { .. }),
-                    "answer failed: {ans:?}"
-                );
-                *seq += 10;
-                let report = gate.tick(at(*seq), TickBudget::default());
-                assert!(
-                    report.refused.is_empty(),
-                    "tick refused: {:?}",
-                    report.refused
-                );
-                Vec::new()
-            }
-            other => panic!("unexpected call answer: {other:?}"),
-        }
-    }
-
-    struct Fixture {
-        _folder: tempfile::TempDir,
-        gate: Gate,
-        decl: Declaration,
-        owner_key: KeyHandle,
-        owner_person: PersonId,
-        seq: u64,
-    }
-
-    impl Fixture {
-        fn open() -> Self {
-            let decl = pack_decl();
-            let body: Arc<dyn CompiledBody + Send + Sync> =
-                Arc::new(RunCutActBody { pin: decl.pin() });
-            let folder = tempfile::tempdir().expect("tempdir");
-            let mut gate = Gate::open(OpenArgs {
-                store: StoreAt::Folder(folder.path().join("vault")),
-                keystore: Keystore::open(&folder.path().join("keys")).expect("keystore"),
-                compiled: vec![decl.clone()],
-                bodies: vec![body],
-                ports: Ports::default(),
-                start: Start::OwnersKey,
-                first_person: "Owner".into(),
-                times: at(1_000),
-            })
-            .expect("gate opens");
-            let owner_key = gate.signing_key.expect("owner key");
-            let mut seq = 2_000u64;
-
-            seq += 10;
-            let t = at(seq);
-            let install_call = CallId::of(&[b"install"]);
-            let msg = gate.challenge_for(install_call, t).message();
-            let install_req = CallReq {
-                call: install_call,
-                verb: core_pack::verbs::INSTALL,
-                input: ActInput {
-                    place: None,
-                    args: decl.encode(),
-                    ..ActInput::default()
-                }
-                .encode(),
-                presented: Presented::Key {
-                    key: gate.keystore.public(&owner_key).expect("pub"),
-                    signature: gate
-                        .keystore
-                        .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-                        .expect("sig"),
-                },
-                for_whom: None,
-                place: vault_place(),
+    impl Vault {
+        fn apply_as(&mut self, caller: PersonId, batch: Batch) {
+            let stamp = Stamp {
+                who: caller.0,
+                when: self.next_time().recording,
+                basis: tid(&format!("apply-{}", self.seq)),
+                machine: self.gate.machine,
             };
-            assert!(matches!(gate.call(install_req, t), CallAnswer::Done { .. }));
-            seq += 10;
-            let _ = gate.tick(at(seq), TickBudget::default());
-            let owner_person = gate.folded.owners()[0];
-            Self {
-                _folder: folder,
-                gate,
-                decl,
-                owner_key,
-                owner_person,
-                seq,
-            }
+            let committed = self
+                .gate
+                .writer
+                .handle
+                .apply(Change::from_batch(batch, &stamp))
+                .expect("apply batch");
+            Arc::make_mut(&mut self.gate.folded).store_seq = committed.seq;
         }
 
-        fn admit(&mut self, kind: PersonKind, label: &str) -> PersonId {
-            let out = call_owner_settled(
-                &mut self.gate,
-                self.owner_key,
-                &mut self.seq,
-                INVITE,
-                &InviteArgs {
-                    kind,
-                    label: label.into(),
-                    lasts: 60_000,
-                    by_link: false,
-                    asks_account: false,
-                },
-                vault_place(),
-            );
-            let invited: Invited = postcard::from_bytes(&out).expect("invited");
-            call_owner_settled(
-                &mut self.gate,
-                self.owner_key,
-                &mut self.seq,
-                ACCEPT,
-                &InvitationArgs {
-                    invitation: invited.invitation,
-                },
-                vault_place(),
-            );
+        fn additional_owner(&mut self, kind: PersonKind, label: &str) -> PersonId {
+            let person = self.device(kind, label).person;
             if kind == PersonKind::Agent {
-                let machine = MachineId(self.gate.machine());
-                call_owner_settled(
-                    &mut self.gate,
-                    self.owner_key,
-                    &mut self.seq,
-                    NAME_AGENT,
-                    &AgentNamed {
-                        agent: invited.person,
-                        machine,
-                        moved_from: None,
-                    },
-                    vault_place(),
-                );
+                self.name_agent(person);
             }
-            invited.person
+            self.settle(MAKE_OWNER, &Holder::person(person));
+            person
         }
 
-        fn admit_human_with_key(&mut self, label: &str) -> PersonId {
-            let out = call_owner_settled(
-                &mut self.gate,
-                self.owner_key,
-                &mut self.seq,
-                INVITE,
-                &InviteArgs {
-                    kind: PersonKind::Human,
-                    label: label.into(),
-                    lasts: 60_000,
-                    by_link: true,
-                    asks_account: false,
-                },
-                vault_place(),
-            );
-            let handed: HandedValue = postcard::from_bytes(&out).expect("handed invite");
-            let invited: Invited = postcard::from_bytes(&handed.answer).expect("invited");
-            let secret: [u8; 32] = handed.value.as_slice().try_into().expect("invite secret");
-            let mut keys = Keystore::in_memory();
-            let key = keys.generate();
-            self.seq += 10;
-            let ans = accept_on_own_proof(
-                &mut self.gate,
-                &keys,
-                &key,
-                invited.invitation,
-                secret,
-                label,
-                vault_place(),
-                at(self.seq),
-            )
-            .expect("accept_on_own_proof");
-            assert!(
-                matches!(ans, CallAnswer::Done { .. }),
-                "join failed: {ans:?}"
-            );
-            invited.person
-        }
-
-        fn give_member(&mut self, person: PersonId) -> core_grant::GrantId {
+        pub(super) fn give_member(&mut self, person: PersonId) -> core_grant::GrantId {
             let holder = Holder::person(person);
-            call_owner_settled(
-                &mut self.gate,
-                self.owner_key,
-                &mut self.seq,
+            self.settle(
                 GIVE_ROLE,
                 &RoleArgs {
                     holder,
                     role: roles::MEMBER,
                     reach: Reach::Vault,
                 },
-                vault_place(),
             );
             self.gate
                 .folded
@@ -2809,38 +2582,11 @@ mod tests {
         }
 
         fn give_explicit(&mut self, person: PersonId, power: Name) -> core_grant::GrantId {
-            let holder = Holder::person(person);
-            call_owner_settled(
-                &mut self.gate,
-                self.owner_key,
-                &mut self.seq,
-                GIVE,
-                &Give::new(
-                    holder,
-                    None,
-                    [power.clone()].into_iter().collect(),
-                    Reach::Vault,
-                    GrantKind::Ordinary,
-                ),
-                vault_place(),
-            );
-            self.gate
-                .folded
-                .grant
-                .standing_of(&holder)
-                .into_iter()
-                .find(|g| g.role.is_none() && g.powers.contains(&power))
-                .expect("explicit grant")
-                .id
-        }
-
-        fn read_state(&mut self) -> ReadState {
-            self.seq += 10;
-            self.gate.read_state(at(self.seq))
+            self.grant(Holder::person(person), &[power])
         }
     }
 
-    fn make_power(
+    pub(super) fn make_power(
         read: &ReadState,
         power_name: Name,
         asked: Vec<Holder>,
@@ -2940,6 +2686,53 @@ mod tests {
         }
     }
 
+    impl RunCutRef {
+        fn for_work(work: WorkId, opening_act: Id) -> Self {
+            Self {
+                work: work.0,
+                opening_act,
+                binding: binding_id(work, opening_act),
+            }
+        }
+
+        fn scope(label: &str) -> Self {
+            Self::for_work(
+                WorkId(tid(&format!("{label}-work"))),
+                tid(&format!("{label}-act")),
+            )
+        }
+
+        fn opening<'a>(
+            self,
+            pack: &'a Name,
+            kind: &'a Name,
+            place: Place,
+            starter: PersonId,
+            agent: PersonId,
+        ) -> OpenCutArgs<'a> {
+            OpenCutArgs {
+                work: WorkId(self.work),
+                opening_act: self.opening_act,
+                opening_request: self.binding,
+                pack,
+                work_kind: kind,
+                launch_place: place,
+                starter: Holder::person(starter),
+                agent: agent.0,
+                session: None,
+                cut: RunCut::default(),
+                powers: None,
+                seat: None,
+                run_id_override: None,
+                spawn: None,
+                preserve_child_agent: false,
+                parent: None,
+                prior: None,
+                hold_ceiling: None,
+            }
+        }
+    }
+
     fn make_active_cut(
         read: &ReadState,
         decl: &Declaration,
@@ -3009,879 +2802,405 @@ mod tests {
         }
     }
 
-    #[test]
-    fn owner_launched_run_admits_agent_act_power_on_non_direct_routes() {
-        let mut fx = Fixture::open();
-        let owner_holder = Holder::person(fx.owner_person);
-        let agent = fx.admit(PersonKind::Agent, "Agent");
-        let agent_holder = Holder::person(agent);
-        let member_grant = fx.give_member(agent);
-        let shipped_power = act_power_name(VERB_SHIPPED.as_str()).expect("shipped power");
-        let explicit_grant = fx.give_explicit(agent, shipped_power.clone());
-        let place = Place::whole_world(tid("world"));
+    use core_grant::{Basis, GrantId, Under};
+    use judge::ActPowerJudgedRoute::{self as Route, *};
 
-        let read = fx.read_state();
-        let ceiling =
-            LaunchCeiling::freeze(&read, owner_holder, agent_holder, None).expect("freeze");
-        // Owner's only frozen cell is their structural Owner grant.
-        let owner_cells = &ceiling
+    fn owner_grant(read: &ReadState, owner: Holder) -> GrantId {
+        read.folded
+            .grant
+            .standing_of(&owner)
+            .into_iter()
+            .find(|g| is_owner_grant(g))
+            .expect("owner grant")
+            .id
+    }
+
+    fn freeze_owner(read: &ReadState, owner: Holder, agent: Holder) -> LaunchCeiling {
+        let ceiling = LaunchCeiling::freeze(read, owner, agent, None).expect("freeze owner");
+        let cells = &ceiling
             .holders
             .iter()
-            .find(|hc| hc.holder == owner_holder)
+            .find(|c| c.holder == owner)
             .expect("owner in ceiling")
             .cells;
-        assert_eq!(owner_cells.len(), 1);
-        assert!(owner_cells[0].is_owner);
+        assert_eq!(cells.len(), 1);
+        assert!(cells[0].is_owner);
+        ceiling
+    }
 
-        let active = make_active_cut(
-            &read,
-            &fx.decl,
-            vec![ceiling.clone()],
-            owner_holder,
-            agent,
-            place,
-        );
+    fn shipped_power() -> Name {
+        act_power_name(VERB_SHIPPED.as_str()).expect("shipped power")
+    }
 
-        let cases = [
-            (
-                "Forwarded",
-                forwarded_origin(&fx.decl, agent_holder),
-                member_grant,
-                GrantBasis::Role {
-                    role: roles::MEMBER,
-                    membership_grant: member_grant,
-                    giver: None,
-                    from_default: true,
-                },
-                judge::ActPowerJudgedRoute::Forwarded,
-            ),
-            (
-                "NestedNonForwarded(for_self=true)",
-                Origin::Nested {
-                    outer: CallId::of(&[b"outer-nested-self"]),
-                    chain: vec![agent_holder],
-                    fills: None,
-                    in_fill: 0,
-                    audience: Vec::new(),
-                    bound: Vec::new(),
-                    read: Vec::new(),
-                    carried: None,
-                    ordinal: 0,
-                },
-                member_grant,
-                GrantBasis::Role {
-                    role: roles::MEMBER,
-                    membership_grant: member_grant,
-                    giver: None,
-                    from_default: true,
-                },
-                judge::ActPowerJudgedRoute::NestedNonForwarded { for_self: true },
-            ),
-            (
-                "NestedNonForwarded(for_self=false)",
-                Origin::Nested {
-                    outer: CallId::of(&[b"outer-nested-other"]),
-                    chain: vec![agent_holder],
-                    fills: None,
-                    in_fill: 0,
-                    audience: Vec::new(),
-                    bound: Vec::new(),
-                    read: Vec::new(),
-                    carried: None,
-                    ordinal: 0,
-                },
-                member_grant,
-                GrantBasis::Role {
-                    role: roles::MEMBER,
-                    membership_grant: member_grant,
-                    giver: None,
-                    from_default: true,
-                },
-                judge::ActPowerJudgedRoute::NestedNonForwarded { for_self: false },
-            ),
-            (
-                "CarriedOrForAnother(Origin::Work)",
-                Origin::Work {
+    impl Admission {
+        fn shipped(
+            read: &ReadState,
+            actor: ProvedActor,
+            origin: Origin,
+            holder: Holder,
+            place: Place,
+            power: judge::Power,
+        ) -> Self {
+            let flight = make_flight(read, &VERB_SHIPPED, origin, actor.clone(), place);
+            let judged = make_judged(read, &VERB_SHIPPED, actor, holder, place, power);
+            Self { flight, judged }
+        }
+
+        fn member(
+            read: &ReadState,
+            agent: Holder,
+            place: Place,
+            grant: GrantId,
+            route: Route,
+            owner: PersonId,
+        ) -> Self {
+            let origin = match route {
+                Forwarded => forwarded_origin(&pack_decl(), agent),
+                NestedNonForwarded { .. } => nested_as(CallId::of(&[b"nested"]), agent, 0),
+                CarriedOrForAnother => Origin::Work {
                     pack: PACK,
                     work: tid("descendant-work"),
                 },
-                explicit_grant,
+                Direct { .. } => panic!("expected a carried route"),
+            };
+            let basis = if route == CarriedOrForAnother {
                 GrantBasis::Explicit {
-                    grant: explicit_grant,
-                    giver: Some(fx.owner_person),
-                },
-                judge::ActPowerJudgedRoute::CarriedOrForAnother,
-            ),
-        ];
-
-        for (label, origin, cited_grant, basis, route) in cases {
+                    grant,
+                    giver: Some(owner),
+                }
+            } else {
+                GrantBasis::Role {
+                    role: roles::MEMBER,
+                    membership_grant: grant,
+                    giver: None,
+                    from_default: true,
+                }
+            };
             let allowed = Allowed {
-                under: vec![core_grant::Under {
-                    holder: agent_holder,
-                    basis: core_grant::Basis::Grant(cited_grant),
+                under: vec![Under {
+                    holder: agent,
+                    basis: Basis::Grant(grant),
                 }],
                 line_maxima: BTreeMap::new(),
             };
             let power = make_power(
-                &read,
-                shipped_power.clone(),
-                vec![agent_holder],
+                read,
+                shipped_power(),
+                vec![agent],
                 place,
-                allowed.clone(),
+                allowed,
                 basis,
                 route,
             );
-            let actor = carried_actor(agent_holder);
-            let flight = make_flight(&read, &VERB_SHIPPED, origin, actor.clone(), place);
-            let judged = make_judged(&read, &VERB_SHIPPED, actor, agent_holder, place, power);
+            Self::shipped(read, carried_actor(agent), origin, agent, place, power)
+        }
 
-            admit_ceiling_layer(&read, &ceiling, &flight, &judged, &allowed)
-                .unwrap_or_else(|e| panic!("admit_ceiling_layer refused {label}: {e:?}"));
-            admit_cut_after_power(&read, &active, &flight, &judged)
-                .unwrap_or_else(|e| panic!("admit_cut_after_power refused {label}: {e:?}"));
-            admit_cut_pre_commit(&read, &active, &flight, &judged, &allowed, &Batch::new())
-                .unwrap_or_else(|e| panic!("admit_cut_pre_commit refused {label}: {e:?}"));
+        #[track_caller]
+        fn check_layer(&self, read: &ReadState, cut: &ActiveCut, expected: Result<(), Name>) {
+            let Self { flight, judged } = self;
+            let layer = &cut.record.ceilings[0];
+            let admitted = admit_ceiling_layer(read, layer, flight, judged, &judged.power.allowed);
+            assert_eq!(admitted.map_err(|e| e.word), expected);
+            self.check(read, cut, expected);
+        }
+    }
+
+    #[test]
+    fn owner_launched_run_admits_agent_act_power_on_non_direct_routes() {
+        let mut fx = fixture();
+        let owner = Holder::person(fx.owner);
+        let agent = fx.agent("Agent");
+        let holder = Holder::person(agent);
+        let role = fx.give_member(agent);
+        let explicit = fx.give_explicit(agent, shipped_power());
+        let place = Place::whole_world(tid("world"));
+        let read = fx.read_state();
+        let ceiling = freeze_owner(&read, owner, holder);
+        let active = make_active_cut(&read, &pack_decl(), vec![ceiling], owner, agent, place);
+        for (route, grant) in [
+            (Forwarded, role),
+            (NestedNonForwarded { for_self: true }, role),
+            (NestedNonForwarded { for_self: false }, role),
+            (CarriedOrForAnother, explicit),
+        ] {
+            Admission::member(&read, holder, place, grant, route, fx.owner).check_layer(
+                &read,
+                &active,
+                Ok(()),
+            );
         }
     }
 
     #[test]
     fn descendant_run_admits_via_ancestor_owner_until_owner_grant_revoked() {
-        let mut fx = Fixture::open();
-        let agent_a = fx.admit(PersonKind::Agent, "AgentA");
-        let agent_a_holder = Holder::person(agent_a);
-        let _grant_a = fx.give_member(agent_a);
-
-        let agent_b = fx.admit(PersonKind::Agent, "AgentB");
-        let agent_b_holder = Holder::person(agent_b);
-        let grant_b = fx.give_member(agent_b);
-
-        // Admit a second Owner with a device key as the run's launching Owner so their structural
-        // Owner grant can be taken back later while the vault's original Owner (holding the
-        // recovery root) remains standing.
-        let launching_owner = fx.admit_human_with_key("LaunchingOwner");
-        let launching_owner_holder = Holder::person(launching_owner);
-        call_owner_settled(
-            &mut fx.gate,
-            fx.owner_key,
-            &mut fx.seq,
-            MAKE_OWNER,
-            &launching_owner_holder,
-            vault_place(),
-        );
-
-        let shipped_power = act_power_name(VERB_SHIPPED.as_str()).expect("shipped power");
+        let mut fx = fixture();
+        let parent = fx.agent("Parent");
+        let child = fx.agent("Child");
+        let parent_grant = fx.give_member(parent);
+        let child_grant = fx.give_member(child);
+        let launching = fx.additional_owner(PersonKind::Human, "LaunchingOwner");
+        let [owner, a, b] = [launching, parent, child].map(Holder::person);
         let place = Place::whole_world(tid("descendant-world"));
+        let live = fx.read_state();
+        let ancestor = freeze_owner(&live, owner, a);
+        let inner = LaunchCeiling::freeze(&live, a, b, None).expect("freeze child");
+        let cut = make_active_cut(&live, &pack_decl(), vec![ancestor, inner], a, child, place);
+        let call = |read| Admission::member(read, b, place, child_grant, Forwarded, launching);
+        let before = call(&live);
+        assert!(!layer_holds_all_persons(
+            &cut.record.ceilings[0],
+            &before.flight.origin,
+            &before.judged.power
+        ));
+        before.check_layer(&live, &cut, Ok(()));
 
-        let read_live = fx.read_state();
-        let ancestor_ceiling =
-            LaunchCeiling::freeze(&read_live, launching_owner_holder, agent_a_holder, None)
-                .expect("freeze ancestor");
-        let owner_cells = &ancestor_ceiling
-            .holders
-            .iter()
-            .find(|hc| hc.holder == launching_owner_holder)
-            .expect("launching owner in ancestor ceiling")
-            .cells;
-        assert_eq!(owner_cells.len(), 1);
-        assert!(owner_cells[0].is_owner);
-
-        let child_ceiling = LaunchCeiling::freeze(&read_live, agent_a_holder, agent_b_holder, None)
-            .expect("freeze child");
-        let active = make_active_cut(
-            &read_live,
-            &fx.decl,
-            vec![ancestor_ceiling.clone(), child_ceiling],
-            agent_a_holder,
-            agent_b,
-            place,
-        );
-
-        let decl = fx.decl.clone();
-        let build_call = |read: &ReadState| {
-            let allowed = Allowed {
-                under: vec![core_grant::Under {
-                    holder: agent_b_holder,
-                    basis: core_grant::Basis::Grant(grant_b),
-                }],
-                line_maxima: BTreeMap::new(),
-            };
-            let power = make_power(
-                read,
-                shipped_power.clone(),
-                vec![agent_b_holder],
-                place,
-                allowed.clone(),
-                GrantBasis::Role {
-                    role: roles::MEMBER,
-                    membership_grant: grant_b,
-                    giver: None,
-                    from_default: true,
-                },
-                judge::ActPowerJudgedRoute::Forwarded,
-            );
-            let actor = carried_actor(agent_b_holder);
-            let flight = make_flight(
-                read,
-                &VERB_SHIPPED,
-                forwarded_origin(&decl, agent_b_holder),
-                actor.clone(),
-                place,
-            );
-            let judged = make_judged(read, &VERB_SHIPPED, actor, agent_b_holder, place, power);
-            (flight, judged, allowed)
-        };
-
-        // While Owner still stands as Owner, ancestor ceiling layer admits Agent B's act-power call.
-        let (flight_live, judged_live, allowed_live) = build_call(&read_live);
-        assert!(
-            !layer_holds_all_persons(&ancestor_ceiling, &flight_live.origin, &judged_live.power),
-            "ancestor layer must route through admit_ancestor_layer"
-        );
-        admit_ceiling_layer(
-            &read_live,
-            &ancestor_ceiling,
-            &flight_live,
-            &judged_live,
-            &allowed_live,
-        )
-        .expect("admit_ancestor_layer must admit while Owner still stands");
-        admit_cut_after_power(&read_live, &active, &flight_live, &judged_live)
-            .expect("admit_cut_after_power must admit while Owner still stands");
-        admit_cut_pre_commit(
-            &read_live,
-            &active,
-            &flight_live,
-            &judged_live,
-            &allowed_live,
-            &Batch::new(),
-        )
-        .expect("admit_cut_pre_commit must admit while Owner still stands");
-
-        // Revoke the launching Owner's structural Owner grant after launch.
-        let owner_grant_id = fx
-            .gate
-            .folded
-            .grant
-            .standing_of(&launching_owner_holder)
-            .into_iter()
-            .find(|g| is_owner_grant(g))
-            .expect("launching owner grant")
-            .id;
-        call_owner_settled(
-            &mut fx.gate,
-            fx.owner_key,
-            &mut fx.seq,
-            TAKE_BACK,
-            &TakeBack {
-                grant: owner_grant_id,
-            },
-            vault_place(),
-        );
-        assert!(!fx.gate.folded.owners().contains(&launching_owner));
-
-        let read_revoked = fx.read_state();
-        assert!(
-            !read_revoked
-                .folded
-                .grant
-                .standing_of(&agent_a_holder)
-                .is_empty()
-                && !read_revoked
+        fx.take_back(owner_grant(&live, owner));
+        assert!(!fx.gate.folded.owners().contains(&launching));
+        let after = fx.read_state();
+        for (holder, grant) in [(a, parent_grant), (b, child_grant)] {
+            assert!(
+                after
                     .folded
                     .grant
-                    .standing_of(&agent_b_holder)
-                    .is_empty(),
-            "agents' grants must remain standing so refusal is strictly due to revoked Owner"
-        );
-        let (flight_rev, judged_rev, allowed_rev) = build_call(&read_revoked);
-
-        let err_layer = admit_ceiling_layer(
-            &read_revoked,
-            &ancestor_ceiling,
-            &flight_rev,
-            &judged_rev,
-            &allowed_rev,
-        )
-        .expect_err("revoked Owner must be refused by admit_ancestor_layer");
-        assert_eq!(err_layer.word, RUN_NARROWED);
-
-        let err_after = admit_cut_after_power(&read_revoked, &active, &flight_rev, &judged_rev)
-            .expect_err("revoked Owner must be refused by admit_cut_after_power");
-        assert_eq!(err_after.word, RUN_NARROWED);
-
-        let err_pre = admit_cut_pre_commit(
-            &read_revoked,
-            &active,
-            &flight_rev,
-            &judged_rev,
-            &allowed_rev,
-            &Batch::new(),
-        )
-        .expect_err("revoked Owner must be refused by admit_cut_pre_commit");
-        assert_eq!(err_pre.word, RUN_NARROWED);
+                    .standing_of(&holder)
+                    .iter()
+                    .any(|g| g.id == grant)
+            );
+        }
+        call(&after).check_layer(&after, &cut, Err(RUN_NARROWED));
     }
 
     #[test]
     fn non_owner_grade_owner_in_asked_still_refused_in_ancestor_layer() {
-        let mut fx = Fixture::open();
-        let owner_holder = Holder::person(fx.owner_person);
-        let agent_a = fx.admit(PersonKind::Agent, "AgentA");
-        let agent_a_holder = Holder::person(agent_a);
-        let _grant_a = fx.give_member(agent_a);
-
-        let agent_b = fx.admit(PersonKind::Agent, "AgentB");
-        let agent_b_holder = Holder::person(agent_b);
-        let grant_b = fx.give_member(agent_b);
-
-        let owner_grant_id = fx
-            .gate
-            .folded
-            .grant
-            .standing_of(&owner_holder)
-            .into_iter()
-            .find(|g| is_owner_grant(g))
-            .expect("owner grant")
-            .id;
-
-        let shipped_power = act_power_name(VERB_SHIPPED.as_str()).expect("shipped power");
+        let mut fx = fixture();
+        let agent = fx.agent("Agent");
+        let other = fx.agent("Other");
+        fx.give_member(agent);
+        let grant = fx.give_member(other);
+        let [owner, a, b] = [fx.owner, agent, other].map(Holder::person);
         let place = Place::whole_world(tid("owner-grade-world"));
-
         let read = fx.read_state();
-        let ancestor_ceiling = LaunchCeiling::freeze(&read, owner_holder, agent_a_holder, None)
-            .expect("freeze ancestor");
-        let active = make_active_cut(
-            &read,
-            &fx.decl,
-            vec![ancestor_ceiling.clone()],
-            owner_holder,
-            agent_a,
-            place,
-        );
+        let owner_id = owner_grant(&read, owner);
+        let ceiling = freeze_owner(&read, owner, a);
+        let cut = make_active_cut(&read, &pack_decl(), vec![ceiling], owner, agent, place);
+        let basis = GrantBasis::Owner { grant: owner_id };
+        let mut allowed = Allowed {
+            under: vec![
+                Under {
+                    holder: owner,
+                    basis: Basis::Owner(owner_id),
+                },
+                Under {
+                    holder: b,
+                    basis: Basis::Grant(grant),
+                },
+            ],
+            line_maxima: BTreeMap::new(),
+        };
+        let low = Direct {
+            direct_owner_eligible: false,
+        };
+        for (origin, route, owner_grade, expected) in [
+            (Origin::Host, low.clone(), false, Err(RUN_NARROWED)),
+            (
+                forwarded_origin(&pack_decl(), owner),
+                Forwarded,
+                false,
+                Err(RUN_NARROWED),
+            ),
+            (
+                Origin::Host,
+                Direct {
+                    direct_owner_eligible: true,
+                },
+                true,
+                Ok(()),
+            ),
+        ] {
+            let power = make_power(
+                &read,
+                shipped_power(),
+                vec![owner, b],
+                place,
+                allowed.clone(),
+                basis.clone(),
+                route,
+            );
+            assert!(!layer_holds_all_persons(
+                &cut.record.ceilings[0],
+                &origin,
+                &power
+            ));
+            let actor = ProvedActor::Person(Proved {
+                person: fx.owner,
+                kind: PeopleProofKind::SignIn,
+                strength: Strength::HostWord,
+                owner_grade,
+            });
+            Admission::shipped(&read, actor, origin, owner, place, power)
+                .check_layer(&read, &cut, expected);
+        }
 
-        let make_non_owner_grade_call =
-            |origin: Origin, route: judge::ActPowerJudgedRoute, owner_grade: bool| {
-                let allowed = Allowed {
-                    under: vec![
-                        core_grant::Under {
-                            holder: owner_holder,
-                            basis: core_grant::Basis::Owner(owner_grant_id),
-                        },
-                        core_grant::Under {
-                            holder: agent_b_holder,
-                            basis: core_grant::Basis::Grant(grant_b),
-                        },
-                    ],
-                    line_maxima: BTreeMap::new(),
-                };
-                // `asked` includes both `owner_holder` (in `ancestor_ceiling`) and `agent_b_holder`
-                // (NOT in `ancestor_ceiling`), forcing `admit_ancestor_layer` with
-                // `is_asked_holder == true` for `owner_holder`.
-                let power = make_power(
-                    &read,
-                    shipped_power.clone(),
-                    vec![owner_holder, agent_b_holder],
-                    place,
-                    allowed.clone(),
-                    GrantBasis::Owner {
-                        grant: owner_grant_id,
-                    },
-                    route,
-                );
-                let actor = ProvedActor::Person(Proved {
-                    person: fx.owner_person,
-                    kind: PeopleProofKind::SignIn,
-                    strength: Strength::HostWord,
-                    owner_grade,
-                });
-                let flight = make_flight(&read, &VERB_SHIPPED, origin, actor.clone(), place);
-                let judged = make_judged(&read, &VERB_SHIPPED, actor, owner_holder, place, power);
-                (flight, judged, allowed)
-            };
-
-        // 1. Direct non-Owner-grade Owner in `asked` -> refused `RUN_NARROWED` across all entry points.
-        let (flight_low, judged_low, allowed_low) = make_non_owner_grade_call(
-            Origin::Host,
-            judge::ActPowerJudgedRoute::Direct {
-                direct_owner_eligible: false,
+        let pack = core_decls::grant::pack_holder(&PACK);
+        allowed.under.insert(
+            0,
+            Under {
+                holder: pack,
+                basis: Basis::Itself,
             },
-            false,
         );
-        assert!(
-            !layer_holds_all_persons(&ancestor_ceiling, &flight_low.origin, &judged_low.power),
-            "must exercise admit_ancestor_layer"
+        let mut power = make_power(
+            &read,
+            shipped_power(),
+            vec![pack],
+            place,
+            allowed,
+            basis,
+            low,
         );
-        let err_layer = admit_ceiling_layer(
-            &read,
-            &ancestor_ceiling,
-            &flight_low,
-            &judged_low,
-            &allowed_low,
-        )
-        .expect_err("non-Owner-grade Owner in asked must be refused in admit_ancestor_layer");
-        assert_eq!(err_layer.word, RUN_NARROWED);
-
-        let err_after = admit_cut_after_power(&read, &active, &flight_low, &judged_low)
-            .expect_err("non-Owner-grade Owner in asked must be refused in admit_cut_after_power");
-        assert_eq!(err_after.word, RUN_NARROWED);
-
-        let err_pre = admit_cut_pre_commit(
-            &read,
-            &active,
-            &flight_low,
-            &judged_low,
-            &allowed_low,
-            &Batch::new(),
-        )
-        .expect_err("non-Owner-grade Owner in asked must be refused in admit_cut_pre_commit");
-        assert_eq!(err_pre.word, RUN_NARROWED);
-
-        // 2. Non-Direct route (Forwarded) with Owner in `asked` -> also refused `RUN_NARROWED`.
-        let (flight_fwd, judged_fwd, allowed_fwd) = make_non_owner_grade_call(
-            forwarded_origin(&fx.decl, owner_holder),
-            judge::ActPowerJudgedRoute::Forwarded,
-            false,
-        );
-        let err_fwd = admit_ceiling_layer(
-            &read,
-            &ancestor_ceiling,
-            &flight_fwd,
-            &judged_fwd,
-            &allowed_fwd,
-        )
-        .expect_err("Forwarded route with Owner in asked must not use G_owner in ancestor layer");
-        assert_eq!(err_fwd.word, RUN_NARROWED);
-
-        // 3. Nested fill with Owner in `on_the_way.asked` and non-Owner-grade route -> refused.
-        let fill_origin = Origin::Nested {
+        let way = OnTheWay {
+            asked: vec![owner, b],
+            power: shipped_power(),
+            reach: Reach::At(place),
+        };
+        power.on_the_way = Some(way.clone());
+        let origin = Origin::Nested {
             outer: CallId::of(&[b"outer-fill"]),
-            chain: vec![owner_holder, agent_b_holder],
+            chain: vec![owner, b],
+            in_fill: 1,
             fills: Some(Fill {
                 line: PortCall::new(Name::new("runcutact.port"), Name::new("op")),
                 by_pack: PACK,
                 by_verb: VERB_SHIPPED,
                 depth: 1,
-                on_the_way: OnTheWay {
-                    asked: vec![owner_holder, agent_b_holder],
-                    power: shipped_power.clone(),
-                    reach: Reach::At(place),
-                },
+                on_the_way: way,
             }),
-            in_fill: 1,
             audience: Vec::new(),
             bound: Vec::new(),
             read: Vec::new(),
             carried: None,
             ordinal: 0,
         };
-        let pack_holder = core_decls::grant::pack_holder(&PACK);
-        let allowed_fill = Allowed {
-            under: vec![
-                core_grant::Under {
-                    holder: pack_holder,
-                    basis: core_grant::Basis::Itself,
-                },
-                core_grant::Under {
-                    holder: owner_holder,
-                    basis: core_grant::Basis::Owner(owner_grant_id),
-                },
-                core_grant::Under {
-                    holder: agent_b_holder,
-                    basis: core_grant::Basis::Grant(grant_b),
-                },
-            ],
-            line_maxima: BTreeMap::new(),
-        };
-        let mut power_fill = make_power(
+        Admission::shipped(&read, carried_actor(owner), origin, owner, place, power).check_layer(
             &read,
-            shipped_power.clone(),
-            vec![pack_holder],
-            place,
-            allowed_fill.clone(),
-            GrantBasis::Owner {
-                grant: owner_grant_id,
-            },
-            judge::ActPowerJudgedRoute::Direct {
-                direct_owner_eligible: false,
-            },
+            &cut,
+            Err(RUN_NARROWED),
         );
-        power_fill.on_the_way = Some(OnTheWay {
-            asked: vec![owner_holder, agent_b_holder],
-            power: shipped_power.clone(),
-            reach: Reach::At(place),
-        });
-        let fill_actor = carried_actor(owner_holder);
-        let flight_fill = make_flight(&read, &VERB_SHIPPED, fill_origin, fill_actor.clone(), place);
-        let judged_fill = make_judged(
-            &read,
-            &VERB_SHIPPED,
-            fill_actor,
-            owner_holder,
-            place,
-            power_fill,
-        );
-        let err_fill = admit_ceiling_layer(
-            &read,
-            &ancestor_ceiling,
-            &flight_fill,
-            &judged_fill,
-            &allowed_fill,
-        )
-        .expect_err("non-Owner-grade Owner in fill on_the_way.asked must be refused");
-        assert_eq!(err_fill.word, RUN_NARROWED);
-
-        // 4. Control: Owner-grade Direct route admits under the exact same ancestor ceiling.
-        let (flight_ok, judged_ok, allowed_ok) = make_non_owner_grade_call(
-            Origin::Host,
-            judge::ActPowerJudgedRoute::Direct {
-                direct_owner_eligible: true,
-            },
-            true,
-        );
-        admit_ceiling_layer(
-            &read,
-            &ancestor_ceiling,
-            &flight_ok,
-            &judged_ok,
-            &allowed_ok,
-        )
-        .expect("Owner-grade Direct call in asked must still be admitted in ancestor layer");
     }
 
     #[test]
     fn p10_contributors_propagate_through_nested_calls_and_reset_only_on_clean_rehydrate() {
-        use crate::call::nested::{GateCalls, PortFacts};
+        use crate::call::nested::tests::with_nested_call;
         use crate::core_body::part_a::scope::RELEASE;
-        use crate::judge::{self, FirstProof, Waits};
-        use crate::types::{ActHeader, HeldId};
-        use core_checkin::port::Sureness;
+        use crate::judge::{self, Waits};
         use core_checkin::{
-            Act, Actor, AskTo, Author, ContributorBasis, ContributorKind, ContributorSubject,
-            DecideIn, Decision, GoBasis, Guards, Mode, ModeInForce, ModeRow, Silence, Start,
-            Subject, Undo, Whom, act_classes, classes, decide_with_contributors, mode_row_id,
-            mode_row_key,
+            ContributorBasis, ContributorKind, ContributorSubject, GoBasis, Mode, Whom, classes,
         };
         use core_decls::grant::powers;
         use core_decls::setting::Value;
-        use core_grant::{Allowed, Verdict};
-        use core_rows::store::{Change, Stamp};
         use core_setting::SettingPlace;
 
-        let mut fixture = Fixture::open();
+        let mut fixture = fixture();
         let world = vault_place();
-        let owner_p = fixture.owner_person;
-        let runner_p = fixture.admit(PersonKind::Agent, "trusted-runner");
+        let owner_p = fixture.owner;
+        let runner = fixture.device(PersonKind::Agent, "trusted-runner");
+        let runner_p = runner.person;
+        fixture.name_agent(runner_p);
+        fixture.give_explicit(runner_p, VERB_SHIPPED);
+        fixture.give_explicit(runner_p, shipped_power());
         let guest_p = fixture.admit(PersonKind::Human, "guest-author");
         let ctx_p = fixture.admit(PersonKind::Human, "context-author");
         let tool_p = fixture.admit(PersonKind::Human, "tool-author");
         let inadmissible_p = PersonId(tid("inadmissible-spam"));
 
-        // Grant trusted runner explicit SHARE_OWN + WORK powers and write a real Owner ModeRow
-        // setting runner's own mode on OUTBOUND_SEND to NeverAsk so base Check-in says Go.
         fixture.give_explicit(runner_p, powers::SHARE_OWN);
         fixture.give_explicit(runner_p, powers::WORK);
-
-        let runner_never_row = ModeRow {
-            id: mode_row_id(
-                &Subject::Class(classes::OUTBOUND_SEND),
-                &Reach::Vault,
-                &Whom::Person(runner_p),
-                &Author::PolicyHolder(owner_p),
-            ),
-            about: Subject::Class(classes::OUTBOUND_SEND),
-            at: Reach::Vault,
-            whom: Whom::Person(runner_p),
-            mode: Mode::NeverAsk,
-            author: Author::PolicyHolder(owner_p),
-        };
-        let apply_as = |fixture: &mut Fixture, who: Id, batch: Batch| {
-            fixture.seq += 10;
-            let stamp = Stamp {
-                who,
-                when: Moment(fixture.seq),
-                basis: tid(&format!("p10-apply-{}", fixture.seq)),
-                machine: fixture.gate.machine,
-            };
-            fixture
-                .gate
-                .writer
-                .handle
-                .apply(Change::from_batch(batch, &stamp))
-                .expect("apply batch");
-        };
-        apply_as(
-            &mut fixture,
-            owner_p.0,
-            Batch::new().put(Draft::of(
-                mode_row_key(runner_never_row.id),
-                core_checkin::KIND_MODE_ROW,
-                world,
-                &runner_never_row,
-            )),
+        fixture.set_mode(
+            classes::OUTBOUND_SEND,
+            Whom::Person(runner_p),
+            Mode::NeverAsk,
         );
-
-        // 1. Open a REAL root RunCutRecord through `open_cut`, persist it, and verify it records
-        //    admissible starter + agent.
-        let read_root = fixture.read_state();
-        let root_work = WorkId(tid("p10-root-work"));
-        let root_act = tid("p10-root-act");
-        let root_batch = open_cut(
-            &read_root,
-            OpenCutArgs {
-                work: root_work,
-                opening_act: root_act,
-                opening_request: tid("p10-root-req"),
-                pack: &PACK,
-                work_kind: &VERB_SHIPPED,
-                launch_place: world,
-                starter: Holder::person(owner_p),
-                agent: runner_p.0,
-                session: None,
-                cut: RunCut::default(),
-                powers: None,
-                seat: None,
-                run_id_override: None,
-                spawn: None,
-                preserve_child_agent: false,
-                parent: None,
-                prior: None,
-                hold_ceiling: None,
-            },
-        )
-        .expect("real open_cut succeeds for root");
-        apply_as(&mut fixture, owner_p.0, root_batch);
-
-        let root_ref = RunCutRef {
-            work: root_work.0,
-            opening_act: root_act,
-            binding: binding_id(root_work, root_act),
+        let open = |read: &ReadState, scope: RunCutRef, parent: Option<&ActiveCut>, starter| {
+            open_cut(
+                read,
+                OpenCutArgs {
+                    parent,
+                    ..scope.opening(&PACK, &VERB_SHIPPED, world, starter, runner_p)
+                },
+            )
+            .expect("open cut")
         };
+        let read_root = fixture.read_state();
+        let root_ref = RunCutRef::scope("root");
+        let root_act = root_ref.opening_act;
+        fixture.apply_as(owner_p, open(&read_root, root_ref, None, owner_p));
         let root_rec = read_verified_record(&fixture.gate.store.snapshot(), &root_ref)
             .expect("root RunCutRecord verifies");
         assert!(root_rec.contributor_ids().contains(&owner_p.0));
         assert!(root_rec.contributor_ids().contains(&runner_p.0));
 
-        // 2. Drive a REAL `GateCalls` attached to `root_ref`:
-        //    - `record_contributor` records admissible turn, context, and tool authors (ignoring inadmissible).
-        //    - `contributor_ledger()` returns the complete accumulated ledger.
-        //    - Calling real `open_cut` for a nested child while `GateCalls` is active inherits all
-        //      accumulated contributors automatically; `propagate_contributors_to` also propagates into `leaf`.
-        let active_root = ActiveCut {
-            record: Arc::new(root_rec.clone()),
-            replica_complete: true,
-            model_slot_owner: None,
-        };
-        let read_for_child = fixture.read_state();
-        let child_work = WorkId(tid("p10-child-work"));
-        let child_act = tid("p10-child-act");
-        let holders = [Holder::person(runner_p)];
-        let dummy_view = NarrowedView::new(
-            &read_for_child,
-            crate::view::BodyOf::Pack(PACK),
-            crate::view::Reader::Everything {
-                reader: owner_p.0,
-                at: Moment(fixture.seq),
-            },
-            Vec::new(),
+        let read = fixture.read_state();
+        let active_root = active_cut(&read, root_rec);
+        let child_ref = RunCutRef::scope("child");
+        let req = runner.request(
+            &fixture,
+            CallId(root_act),
+            VERB_SHIPPED,
+            ActInput::default(),
+            world,
+            read.times,
         );
-        let port_facts = Box::new(PortFacts {
-            act: ActHeader {
-                call: CallId(root_act),
-                verb: VERB_SHIPPED,
-                actor: Holder::person(runner_p),
-                for_whom: Holder::person(runner_p),
-                origin: Origin::Host,
-                place: world,
-                under: Vec::new(),
-                proved: None,
-            },
-            clock_enrolled: false,
-            declared: Vec::new(),
-            route: None,
-            shown: Box::new(Vec::new),
-            read: Box::new(Vec::new),
-            gives: Box::new(|_| false),
-            own_work: false,
-            in_outcome: false,
-            on_the_way: OnTheWay {
-                asked: holders.to_vec(),
-                power: powers::WORK,
-                reach: Reach::Vault,
-            },
-            audience: Vec::new(),
-            proved_destination_places: Vec::new(),
-            memory: dummy_view.memory_admitting(crate::memory_door::ImportFacts {
-                machine: fixture.gate.machine,
-                owners: vec![owner_p.0],
-                judged: powers::WORK,
-                by_a_body: false,
-                decides_owners_texts: false,
-            }),
-            owners: Box::new(move || vec![owner_p.0]),
-            cover: None,
-            hold: None,
-            pricing: None,
-            pack_holds_people_read: Box::new(|| false),
-            artifact_file_place: Box::new(|_, _| None),
-            readers_cover_place: Box::new(move |place| {
-                judge::effective_readers_cover_place(
-                    &[crate::view::Reader::Everything {
-                        reader: owner_p.0,
-                        at: Moment(fixture.seq),
-                    }],
-                    &[],
-                    place,
+        let (child_batch, ledger) =
+            with_nested_call(&mut fixture.gate, req, read.times, None, |calls, _| {
+                calls.with_run_cut(Some(root_ref), None, None);
+                for (person, kind, source, admitted) in [
+                    (guest_p, ContributorKind::TurnAuthor, "turn", true),
+                    (ctx_p, ContributorKind::ContextAuthor, "context", true),
+                    (tool_p, ContributorKind::ToolAuthor, "tool", true),
+                    (inadmissible_p, ContributorKind::TurnAuthor, "spam", false),
+                ] {
+                    calls.record_contributor(person.0, kind, Some(tid(source)), admitted);
+                }
+                (
+                    open(&read, child_ref, Some(&active_root), runner_p),
+                    calls.contributor_ledger(),
                 )
-            }),
-        });
-        let mut leaf = root_rec.clone();
-        let (child_batch, calls_ledger) = {
-            let mut calls = GateCalls::new(
-                &mut fixture.gate,
-                PACK,
-                CallId(root_act),
-                tid("p10-outer-req"),
-                &holders,
-                false,
-                FirstProof {
-                    owner_grade: false,
-                    sign_in_alone: false,
-                },
-                None,
-                world,
-                at(fixture.seq),
-                None::<(HeldId, Refusal)>,
-                None,
-                port_facts,
-            );
-            calls.with_run_cut(Some(root_ref), None, None);
-            calls.record_contributor(
-                guest_p.0,
-                ContributorKind::TurnAuthor,
-                Some(tid("turn-1")),
-                true,
-            );
-            calls.record_contributor(
-                ctx_p.0,
-                ContributorKind::ContextAuthor,
-                Some(tid("ctx-1")),
-                true,
-            );
-            calls.record_contributor(
-                tool_p.0,
-                ContributorKind::ToolAuthor,
-                Some(tid("tool-1")),
-                true,
-            );
-            calls.record_contributor(
-                inadmissible_p.0,
-                ContributorKind::TurnAuthor,
-                Some(tid("spam-1")),
-                false,
-            );
-            let ledger = calls.contributor_ledger();
-            calls.propagate_contributors_to(&mut leaf);
-
-            // Real child `open_cut` invoked while `GateCalls` is live inherits all contributors!
-            let child_batch = open_cut(
-                &read_for_child,
-                OpenCutArgs {
-                    work: child_work,
-                    opening_act: child_act,
-                    opening_request: tid("p10-child-req"),
-                    pack: &PACK,
-                    work_kind: &VERB_SHIPPED,
-                    launch_place: world,
-                    starter: Holder::person(runner_p),
-                    agent: runner_p.0,
-                    session: None,
-                    cut: RunCut::default(),
-                    powers: None,
-                    seat: None,
-                    run_id_override: None,
-                    spawn: None,
-                    preserve_child_agent: false,
-                    parent: Some(&active_root),
-                    prior: None,
-                    hold_ceiling: None,
-                },
-            )
-            .expect("real nested child open_cut succeeds");
-            (child_batch, ledger)
-        };
-        apply_as(&mut fixture, runner_p.0, child_batch);
-
-        let child_ref = RunCutRef {
-            work: child_work.0,
-            opening_act: child_act,
-            binding: binding_id(child_work, child_act),
-        };
+            });
+        fixture.apply_as(runner_p, child_batch);
         let mut child_rec = read_verified_record(&fixture.gate.store.snapshot(), &child_ref)
             .expect("child RunCutRecord verifies");
 
-        for id_check in [owner_p.0, runner_p.0, guest_p.0, ctx_p.0, tool_p.0] {
-            assert!(
-                calls_ledger.person_ids().contains(&id_check),
-                "GateCalls::contributor_ledger must include {id_check}"
-            );
-            assert!(
-                child_rec.contributor_ids().contains(&id_check),
-                "real child open_cut must inherit {id_check} from parent + live GateCalls"
-            );
-            assert!(
-                leaf.contributor_ids().contains(&id_check),
-                "GateCalls::propagate_contributors_to must copy {id_check}"
-            );
-        }
-        assert!(
-            !child_rec.contributor_ids().contains(&inadmissible_p.0),
-            "inadmissible authors must never enter RunCutRecord contributors"
-        );
-        let propagated_ids = child_rec.contributor_ids();
-
-        // 3. Fork rename and dirty rehydrate MUST NOT clear accumulated contributors.
-        child_rec.rename_fork("renamed-clean-looking-fork");
-        assert_eq!(
-            child_rec.contributors.fork_label.as_deref(),
-            Some("renamed-clean-looking-fork")
-        );
-        assert_eq!(
-            child_rec.contributor_ids(),
-            propagated_ids,
-            "fork rename must never clear accumulated contributors"
-        );
-        assert_eq!(child_rec.contributors.checkpoint_epoch, 0);
-
-        for dirty in [
-            CleanCheckpoint {
-                checkpoint_id: tid("dirty-turn"),
-                carried_turns: 1,
-                carried_context: 0,
-                carried_tool_outputs: 0,
-            },
-            CleanCheckpoint {
-                checkpoint_id: tid("dirty-ctx"),
-                carried_turns: 0,
-                carried_context: 1,
-                carried_tool_outputs: 0,
-            },
-            CleanCheckpoint {
-                checkpoint_id: tid("dirty-tool"),
-                carried_turns: 0,
-                carried_context: 0,
-                carried_tool_outputs: 1,
-            },
+        let expected = BTreeSet::from([owner_p.0, runner_p.0, guest_p.0, ctx_p.0, tool_p.0]);
+        assert_eq!(ledger.person_ids(), expected);
+        assert_eq!(child_rec.contributor_ids(), expected);
+        child_rec.rename_fork("fork");
+        let mut leaf = (*active_root.record).clone();
+        let local = tid("leaf author");
+        leaf.record_contributor(local, ContributorKind::ContextAuthor, None, true);
+        child_rec.propagate_contributors_to(&mut leaf);
+        let mut inherited = expected.clone();
+        inherited.insert(local);
+        assert_eq!(leaf.contributor_ids(), inherited);
+        assert_eq!(leaf.contributors.fork_label.as_deref(), Some("fork"));
+        assert_eq!(child_rec.contributors.fork_label.as_deref(), Some("fork"));
+        for (carried_turns, carried_context, carried_tool_outputs) in [
+            (1, 0, 0),
+            (0, 1, 0),
+            (0, 0, 1),
+            (1, 1, 1),
+            (usize::MAX, 0, 1),
         ] {
-            assert!(
-                !child_rec.rehydrate_if_clean(&dirty),
-                "dirty rehydrate must refuse to reset contributors"
-            );
-            assert_eq!(child_rec.contributor_ids(), propagated_ids);
+            let dirty = CleanCheckpoint {
+                checkpoint_id: tid("dirty"),
+                carried_turns,
+                carried_context,
+                carried_tool_outputs,
+            };
+            assert!(!child_rec.rehydrate_if_clean(&dirty));
+            assert_eq!(child_rec.contributor_ids(), expected);
             assert_eq!(child_rec.contributors.checkpoint_epoch, 0);
         }
 
-        // 4. Derive ContributorSubjects LIVE from `child_rec.contributors` (NO hardcoded
-        //    `guest_ask_subjects`!) and drive REAL `judge::does_it_wait_with_contributors` &
-        //    `judge::judge_call_with_contributors` against `scope.release` (`OUTBOUND_SEND`).
         let release_verb = fixture
             .gate
             .verbs
@@ -3904,18 +3223,7 @@ mod tests {
             for_whom: None,
             place: world,
         };
-        let nested_origin = Origin::Nested {
-            outer: CallId(root_act),
-            chain: vec![Holder::person(runner_p)],
-            fills: None,
-            in_fill: 0,
-            audience: Vec::new(),
-            bound: Vec::new(),
-            read: Vec::new(),
-            carried: None,
-            ordinal: 1,
-        };
-
+        let nested_origin = nested_as(CallId(root_act), Holder::person(runner_p), 1);
         let read_seed = fixture.read_state();
         let challenge = fixture.gate.challenge_for(runner_req.call, read_seed.times);
         let proved_runner = judge::prove_actor(&read_seed, &runner_req, &nested_origin, &challenge)
@@ -3941,29 +3249,24 @@ mod tests {
             None,
         );
 
-        let live_pairs: Vec<(PersonId, ContributorKind)> = child_rec
-            .contributors
-            .contributors
-            .iter()
-            .map(|c| (PersonId(c.person), c.kind))
-            .collect();
-        let live_subjects =
-            judge::contributor_subjects_for(&read_seed, &runner_facts, &runner_power, &live_pairs);
-        assert!(
-            live_subjects
+        let subjects = |read: &ReadState, record: &RunCutRecord| {
+            let pairs = record
+                .contributors
+                .contributors
                 .iter()
-                .any(|s| s.person == guest_p && s.mode == Mode::AlwaysAsk),
-            "live contributor_subjects_for must derive AlwaysAsk for guest on OUTBOUND_SEND"
-        );
-        assert!(
-            live_subjects
-                .iter()
-                .any(|s| s.person == owner_p && s.mode == Mode::NeverAsk),
-            "live contributor_subjects_for must derive NeverAsk for Owner on OUTBOUND_SEND"
-        );
+                .map(|c| (PersonId(c.person), c.kind))
+                .collect::<Vec<_>>();
+            judge::contributor_subjects_for(read, &runner_facts, &runner_power, &pairs)
+        };
+        let live_subjects = subjects(&read_seed, &child_rec);
+        for (person, mode) in [(guest_p, Mode::AlwaysAsk), (owner_p, Mode::NeverAsk)] {
+            assert!(
+                live_subjects
+                    .iter()
+                    .any(|s| s.person == person && s.mode == mode)
+            );
+        }
 
-        // (a) Seed default (`contributors`): guest contributor steering trusted runner triggers Ask
-        //     through REAL `judge_call_with_contributors`!
         let (judged_seed, ev_seed) = judge::judge_call_with_contributors(
             &read_seed,
             &runner_req,
@@ -3975,343 +3278,86 @@ mod tests {
             &live_subjects,
         )
         .expect("judge_call_with_contributors succeeds");
-        match &judged_seed.wait {
-            Waits::Ask { plan, .. } => {
-                assert_eq!(plan.mode, Mode::AlwaysAsk);
-                assert_eq!(plan.silence, Silence::Hold);
-            }
-            other => {
-                panic!("guest-steered seed default must trigger contributor Ask, got {other:?}")
-            }
-        }
+        assert_ask(&judged_seed.wait);
         assert_eq!(ev_seed.effective_basis, ContributorBasis::Contributors);
         assert!(!ev_seed.basis_override_authorized);
         assert!(ev_seed.triggered_by_ask);
         assert!(ev_seed.triggering_contributors.contains(&guest_p));
         assert!(ev_seed.evaluated_subjects.contains(&guest_p));
 
-        // (b) Unauthorized `scope.contributor_basis = "acting_only"` stamped by non-Owner `guest_p`
-        //     MUST fail closed to `Contributors` inside `does_it_wait_with_contributors` (derived
-        //     strictly from `ReadState`, never a caller boolean!).
-        let unauth_basis_batch = core_setting::set(
-            &fixture.gate.store.snapshot(),
-            &fixture.gate.tables.keys,
-            &core_scope::KEY_CONTRIBUTOR_BASIS,
-            SettingPlace::Vault,
-            Value::Text("acting_only".into()),
-        )
-        .expect("build acting_only setting row");
-        apply_as(&mut fixture, guest_p.0, unauth_basis_batch);
-        let read_unauth = fixture.read_state();
-        let (wait_unauth, ev_unauth) = judge::does_it_wait_with_contributors(
-            &read_unauth,
-            &runner_facts,
-            &runner_power,
-            None,
-            None,
-            &live_subjects,
-        )
-        .expect("does_it_wait_with_contributors succeeds");
-        assert!(
-            matches!(wait_unauth, Waits::Ask { .. }),
-            "unauthorized non-Owner acting_only must fail closed to Contributors and still Ask"
-        );
-        assert_eq!(ev_unauth.requested_basis, ContributorBasis::ActingOnly);
-        assert_eq!(ev_unauth.effective_basis, ContributorBasis::Contributors);
-        assert!(!ev_unauth.basis_override_authorized);
+        let mut set_basis = |person: PersonId, basis: &str| {
+            let batch = core_setting::set(
+                &fixture.gate.store.snapshot(),
+                &fixture.gate.tables.keys,
+                &core_scope::KEY_CONTRIBUTOR_BASIS,
+                SettingPlace::Vault,
+                Value::Text(basis.into()),
+            )
+            .expect("setting");
+            fixture.apply_as(person, batch);
+            fixture.read_state()
+        };
+        let wait = |read: &ReadState, subjects: &[ContributorSubject]| {
+            judge::does_it_wait_with_contributors(
+                read,
+                &runner_facts,
+                &runner_power,
+                None,
+                None,
+                subjects,
+            )
+            .expect("contributor judgment")
+        };
+        let unauthorized = set_basis(guest_p, "acting_only");
+        let (guest_wait, guest) = wait(&unauthorized, &live_subjects);
+        assert!(matches!(guest_wait, Waits::Ask { .. }));
+        assert_eq!(guest.requested_basis, ContributorBasis::ActingOnly);
+        assert_eq!(guest.effective_basis, ContributorBasis::Contributors);
+        assert!(!guest.basis_override_authorized);
 
-        // (c) Authorized Owner-stamped `scope.contributor_basis = "acting_only"` succeeds with
-        //     truthful evidence, while STILL enforcing `rate_exceeded` and `spend_exceeded` on
-        //     the acting caller (`runner_p`)!
-        let auth_basis_batch = core_setting::set(
-            &fixture.gate.store.snapshot(),
-            &fixture.gate.tables.keys,
-            &core_scope::KEY_CONTRIBUTOR_BASIS,
-            SettingPlace::Vault,
-            Value::Text("acting_only".into()),
-        )
-        .expect("build Owner acting_only setting row");
-        apply_as(&mut fixture, owner_p.0, auth_basis_batch);
-        let read_auth = fixture.read_state();
-        let (wait_auth, ev_override) = judge::does_it_wait_with_contributors(
-            &read_auth,
-            &runner_facts,
-            &runner_power,
-            None,
-            None,
-            &live_subjects,
-        )
-        .expect("authorized Owner acting_only succeeds");
-        assert!(
-            matches!(wait_auth, Waits::Go(GoBasis::NeverAskByRow(_))),
-            "authorized Owner acting_only lets trusted runner Go, got {wait_auth:?}"
-        );
+        let authorized = set_basis(owner_p, "acting_only");
+        let (owner_wait, ev_override) = wait(&authorized, &live_subjects);
+        assert!(matches!(owner_wait, Waits::Go(GoBasis::NeverAskByRow(_))));
         assert_eq!(ev_override.effective_basis, ContributorBasis::ActingOnly);
         assert!(ev_override.basis_override_authorized);
         assert!(ev_override.recorded_contributors.contains(&guest_p));
         assert_eq!(ev_override.evaluated_subjects, vec![runner_p]);
         assert!(ev_override.triggering_contributors.is_empty());
-
-        // Under authorized `ActingOnly`: non-acting guest rate/spend is ignored, while acting caller
-        // (`runner_p`) `rate_exceeded` and `spend_exceeded` STILL promote to AlwaysAsk / Hold!
-        let mut guest_rate_only = live_subjects.clone();
-        for s in &mut guest_rate_only {
-            if s.person == guest_p {
-                s.rate_exceeded = true;
-                s.spend_exceeded = true;
-            }
-        }
-        let (wait_guest_rs, ev_guest_rs) = judge::does_it_wait_with_contributors(
-            &read_auth,
-            &runner_facts,
-            &runner_power,
-            None,
-            None,
-            &guest_rate_only,
-        )
-        .expect("ActingOnly ignores non-acting contributor rate/spend");
-        assert!(matches!(wait_guest_rs, Waits::Go(_)));
-        assert!(ev_guest_rs.triggering_contributors.is_empty());
-
-        let mut actor_rate_subjects = live_subjects.clone();
-        for s in &mut actor_rate_subjects {
-            if s.person == runner_p {
-                s.rate_exceeded = true;
-            }
-        }
-        let (wait_actor_rate, ev_actor_rate) = judge::does_it_wait_with_contributors(
-            &read_auth,
-            &runner_facts,
-            &runner_power,
-            None,
-            None,
-            &actor_rate_subjects,
-        )
-        .expect("ActingOnly still checks acting caller rate_exceeded");
-        match wait_actor_rate {
-            Waits::Ask { plan, .. } => {
-                assert_eq!(plan.mode, Mode::AlwaysAsk);
-                assert_eq!(plan.silence, Silence::Hold);
-            }
-            other => {
-                panic!("ActingOnly must promote acting caller rate_exceeded to Ask, got {other:?}")
-            }
-        }
-        assert!(ev_actor_rate.triggered_by_rate);
-        assert!(ev_actor_rate.basis_override_authorized);
-        assert_eq!(ev_actor_rate.triggering_contributors, vec![runner_p]);
-
-        let mut actor_spend_subjects = live_subjects.clone();
-        for s in &mut actor_spend_subjects {
-            if s.person == runner_p {
-                s.spend_exceeded = true;
-            }
-        }
-        let (wait_actor_spend, ev_actor_spend) = judge::does_it_wait_with_contributors(
-            &read_auth,
-            &runner_facts,
-            &runner_power,
-            None,
-            None,
-            &actor_spend_subjects,
-        )
-        .expect("ActingOnly still checks acting caller spend_exceeded");
-        match wait_actor_spend {
-            Waits::Ask { plan, .. } => {
-                assert_eq!(plan.mode, Mode::AlwaysAsk);
-                assert_eq!(plan.silence, Silence::Hold);
-            }
-            other => {
-                panic!("ActingOnly must promote acting caller spend_exceeded to Ask, got {other:?}")
-            }
-        }
-        assert!(ev_actor_spend.triggered_by_spend);
-        assert_eq!(ev_actor_spend.triggering_contributors, vec![runner_p]);
-
-        // 5. Check-in decision semantics directly verified:
-        //    (a) `ModelUse::Never` (`WIDEN_OTHERS_GRANT`) and `ModelUse::SampledAuditAfter`
-        //        (`REVERSIBLE_WORK`) prevent `Some(Sureness::Sure)` from suppressing a
-        //        contributor's `Mode::AskWhenUnsure`, while `ModelUse::UnsureTest` (`OUTBOUND_SEND`) allows it.
-        let all_classes = act_classes();
-        let power_yes = Verdict::Yes(Allowed {
-            under: Vec::new(),
-            line_maxima: BTreeMap::new(),
-        });
-        let trusted_runner_actor = Actor {
-            person: runner_p,
-            kind: PersonKind::Agent,
-            role: None,
-            is_owner: false,
-        };
-        let never_mode = ModeInForce {
-            mode: Mode::NeverAsk,
-            start: Start::NoDefault,
-            narrowed_by: Vec::new(),
-            bypassed_by: Vec::new(),
-            floor: false,
-            unreadable: false,
-            without_widening: None,
-        };
-        let guest_unsure_subject = vec![ContributorSubject {
-            person: guest_p,
-            kind: ContributorKind::TurnAuthor,
-            mode: Mode::AskWhenUnsure,
-            rate_exceeded: false,
-            spend_exceeded: false,
-        }];
-        let guards = Guards::default();
-
-        for (cls_name, expect_ask) in [
-            (classes::WIDEN_OTHERS_GRANT, true), // ModelUse::Never
-            (classes::REVERSIBLE_WORK, true),    // ModelUse::SampledAuditAfter
-            (classes::OUTBOUND_SEND, false),     // ModelUse::UnsureTest
+        for (person, rate, spend) in [
+            (guest_p, true, true),
+            (runner_p, true, false),
+            (runner_p, false, true),
         ] {
-            let class = all_classes.iter().find(|c| c.class == cls_name);
-            let act = Act {
-                held_act: tid(cls_name.as_str()),
-                effect: tid(&format!("eff-{}", cls_name.as_str())),
-                class: cls_name.clone(),
-                reaches: BTreeSet::new(),
-                undo: Undo::Undoable,
-                reach: Reach::Vault,
-                place: world,
-                reads_only: false,
-                own_data: None,
-                owner_own: None,
-                statutory_request: false,
-            };
-            let din = DecideIn {
-                act: &act,
-                actor: &trusted_runner_actor,
-                power: &power_yes,
-                mode: &never_mode,
-                class,
-                standing: None,
-                model: Some(Sureness::Sure),
-                live_owners: 1,
-                veto_window_ms: 0,
-                quorum_holders: None,
-            };
-            let (dec, ev) = decide_with_contributors(
-                &din,
-                &guards,
-                ContributorBasis::Contributors,
-                false,
-                &guest_unsure_subject,
-            );
-            if expect_ask {
-                assert!(
-                    matches!(dec, Decision::Ask(ref p) if p.mode == Mode::AskWhenUnsure),
-                    "{cls_name}: Sure model MUST NOT suppress contributor AskWhenUnsure, got {dec:?}"
-                );
-                assert!(ev.triggered_by_ask);
+            let mut varied = live_subjects.clone();
+            let subject = varied
+                .iter_mut()
+                .find(|s| s.person == person)
+                .expect("subject");
+            subject.rate_exceeded = rate;
+            subject.spend_exceeded = spend;
+            let (decision, evidence) = wait(&authorized, &varied);
+            assert!(evidence.basis_override_authorized);
+            if person == guest_p {
+                assert!(matches!(decision, Waits::Go(_)));
+                assert!(evidence.triggering_contributors.is_empty());
             } else {
-                assert!(
-                    matches!(dec, Decision::Go(_)),
-                    "{cls_name}: ModelUse::UnsureTest allows Sure model, got {dec:?}"
-                );
-                assert!(!ev.triggered_by_ask);
+                assert_ask(&decision);
+                assert_eq!(evidence.triggered_by_rate, rate);
+                assert_eq!(evidence.triggered_by_spend, spend);
+                assert_eq!(evidence.triggering_contributors, [runner_p]);
             }
         }
 
-        //    (b) Window-only `Decision::Ask` (`plan.mode == Mode::NeverAsk`, `plan.proof.answer == None`)
-        //        upgrades to `plan.mode == Mode::AskWhenUnsure`, `plan.to == AskTo::Ladder`,
-        //        `plan.proof.answer.is_some()`, and `Silence::Hold` when triggered by a contributor!
-        let erase_class = all_classes.iter().find(|c| c.class == classes::ERASE);
-        let erase_act = Act {
-            held_act: tid("held-erase"),
-            effect: tid("eff-erase"),
-            class: classes::ERASE,
-            reaches: BTreeSet::new(),
-            undo: Undo::OneWay,
-            reach: Reach::Vault,
-            place: world,
-            reads_only: false,
-            own_data: None,
-            owner_own: None,
-            statutory_request: false,
-        };
-        let window_only_in = DecideIn {
-            act: &erase_act,
-            actor: &trusted_runner_actor,
-            power: &power_yes,
-            mode: &never_mode,
-            class: erase_class,
-            standing: None,
-            model: None,
-            live_owners: 2,
-            veto_window_ms: 5_000,
-            quorum_holders: None,
-        };
-        // Verify base alone produces a window-only Ask with Mode::NeverAsk and proof.answer == None.
-        let base_window = core_checkin::decide_with_guards(&window_only_in, &guards);
-        assert!(matches!(
-            base_window,
-            Decision::Ask(ref p) if p.mode == Mode::NeverAsk && p.proof.answer.is_none()
-        ));
-        let (dec_upgraded, ev_upgraded) = decide_with_contributors(
-            &window_only_in,
-            &guards,
-            ContributorBasis::Contributors,
-            false,
-            &guest_unsure_subject,
-        );
-        match dec_upgraded {
-            Decision::Ask(plan) => {
-                assert_eq!(plan.mode, Mode::AskWhenUnsure);
-                assert_eq!(plan.to, AskTo::Ladder);
-                assert!(plan.proof.answer.is_some());
-                assert_eq!(plan.proof.window_ms, Some(5_000));
-                assert_eq!(plan.silence, Silence::Hold);
-            }
-            other => panic!("window-only Ask must upgrade to AskWhenUnsure, got {other:?}"),
-        }
-        assert!(ev_upgraded.triggered_by_ask);
-
-        // 6. Genuinely clean rehydrate DOES reset contributors and produces a clean thread
-        //    even back under `scope.contributor_basis = "contributors"`.
-        let reset_basis_batch = core_setting::set(
-            &fixture.gate.store.snapshot(),
-            &fixture.gate.tables.keys,
-            &core_scope::KEY_CONTRIBUTOR_BASIS,
-            SettingPlace::Vault,
-            Value::Text("contributors".into()),
-        )
-        .expect("restore contributors basis");
-        apply_as(&mut fixture, owner_p.0, reset_basis_batch);
-
-        assert!(child_rec.rehydrate_if_clean(&CleanCheckpoint::genuinely_clean(tid("clean-cp-1"))));
+        let read_clean = set_basis(owner_p, "contributors");
+        assert!(child_rec.rehydrate_if_clean(&CleanCheckpoint::genuinely_clean(tid("clean"))));
         assert!(child_rec.contributor_ids().is_empty());
         assert_eq!(child_rec.contributors.checkpoint_epoch, 1);
-
-        let read_clean = fixture.read_state();
-        let clean_pairs: Vec<(PersonId, ContributorKind)> = child_rec
-            .contributors
-            .contributors
-            .iter()
-            .map(|c| (PersonId(c.person), c.kind))
-            .collect();
-        let clean_subjects = judge::contributor_subjects_for(
-            &read_clean,
-            &runner_facts,
-            &runner_power,
-            &clean_pairs,
-        );
-        let (wait_clean, ev_clean) = judge::does_it_wait_with_contributors(
-            &read_clean,
-            &runner_facts,
-            &runner_power,
-            None,
-            None,
-            &clean_subjects,
-        )
-        .expect("clean thread succeeds under contributors basis");
+        let (wait_clean, ev_clean) = wait(&read_clean, &subjects(&read_clean, &child_rec));
         assert!(matches!(wait_clean, Waits::Go(GoBasis::NeverAskByRow(_))));
         assert_eq!(ev_clean.effective_basis, ContributorBasis::Contributors);
         assert!(!ev_clean.basis_override_authorized);
         assert!(ev_clean.recorded_contributors.is_empty());
         assert!(ev_clean.triggering_contributors.is_empty());
-        // Truthful evidence clearly distinguishes clean thread vs authorized `acting_only` override.
         assert_ne!(ev_clean, ev_override);
     }
 
@@ -4319,13 +3365,11 @@ mod tests {
     fn p10_outcome_standing_grant_bookkeeping_not_held_while_outbound_still_asks() {
         use crate::call::{judge_flight, run_clearing};
         use crate::judge::{self, Waits};
-        use core_checkin::{
-            Author, Mode, ModeRow, Silence, Subject, Whom, classes, mode_row_id, mode_row_key,
-        };
+
         use core_pack_api::{
             Callers, PortAnswer, PortCall, PortDecl, PortOperation, Reach as PortReach,
         };
-        use core_rows::store::{Change, KindDecl, Shape, Stamp};
+        use core_rows::store::{KindDecl, Shape};
 
         const OPACK: Name = Name::new("outcomebook");
         const BOOK_TABLE: Name = Name::new("outcomebook.book");
@@ -4341,27 +3385,59 @@ mod tests {
 
         let book_key = RowKey::by_id(BOOK_TABLE, tid("outcome-book-row"));
 
-        struct OutcomeBookBody {
-            pin: Pin,
-            book_key: RowKey,
-        }
-
-        impl CompiledBody for OutcomeBookBody {
-            fn pin(&self) -> Pin {
-                self.pin.clone()
+        let mut d = Declaration::new(OPACK, Version::new(0, 1, 0));
+        d.body = BodyForm::Compiled;
+        d.kinds = vec![KindDecl::new(BOOK_TABLE, BOOK_TABLE, Shape::Table)];
+        d.effects = vec![EffectDecl {
+            name: O_EFFECT,
+            guarded: false,
+        }];
+        d.ports_offered = vec![
+            PortDecl::new(O_PORT, O_FORM, O_FORM)
+                .with(PortOperation::new(
+                    OP_BOOKKEEP,
+                    PortReach::Inside,
+                    O_FORM,
+                    O_FORM,
+                ))
+                .with(PortOperation::new(
+                    OP_OUTBOUND,
+                    PortReach::Inside,
+                    O_FORM,
+                    O_FORM,
+                )),
+        ];
+        d.ports_filled = vec![O_PORT];
+        let verb = |name, class| write(name, O_FORM, class, O_EFFECT);
+        let work = |name| verb(name, classes::REVERSIBLE_WORK);
+        d.verbs = vec![
+            VerbDecl {
+                callers: Callers::CoreOnly,
+                ..work(V_ON_OUTCOME)
             }
+            .calling(O_PORT, OP_BOOKKEEP)
+            .calling(O_PORT, OP_OUTBOUND),
+            work(V_BOOKKEEP).filling(O_PORT, OP_BOOKKEEP),
+            verb(V_OUTBOUND, classes::OUTBOUND_SEND).filling(O_PORT, OP_OUTBOUND),
+            work(V_PLAIN),
+        ];
+        d.grant_asked
+            .powers
+            .extend([V_ON_OUTCOME, V_BOOKKEEP, V_OUTBOUND, V_PLAIN]);
 
-            fn call(
-                &self,
-                name: &Name,
-                _cx: &ActContext,
-                view: &dyn View,
-                input: &[u8],
-                core: &dyn CoreCalls,
-            ) -> Result<Answer, Refusal> {
+        let key = book_key.clone();
+        let body = Arc::new(verbs(
+            d.pin(),
+            move |Call {
+                      verb: name,
+                      view,
+                      input,
+                      core,
+                      ..
+                  }| {
                 if *name == V_ON_OUTCOME {
                     assert!(
-                        view.get(&self.book_key).is_some(),
+                        view.get(&key).is_some(),
                         "outcome callback reads bookkeeping row"
                     );
                     let frame: ActInput = postcard::from_bytes(input).expect("decode ActInput");
@@ -4387,488 +3463,73 @@ mod tests {
                     };
                 }
                 Ok(Answer::default())
-            }
-
-            fn hook(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &HookPoint,
-            ) -> Result<Vec<HookOutcome>, Refusal> {
-                Ok(Vec::new())
-            }
-        }
-
-        let mut d = Declaration::new(OPACK, Version::new(0, 1, 0));
-        d.body = BodyForm::Compiled;
-        d.kinds = vec![KindDecl::new(BOOK_TABLE, BOOK_TABLE, Shape::Table)];
-        d.effects = vec![EffectDecl {
-            name: O_EFFECT,
-            guarded: false,
-        }];
-        d.ports_offered = vec![
-            PortDecl::new(O_PORT, O_FORM, O_FORM)
-                .with(PortOperation::new(
-                    OP_BOOKKEEP,
-                    PortReach::Inside,
-                    O_FORM,
-                    O_FORM,
-                ))
-                .with(PortOperation::new(
-                    OP_OUTBOUND,
-                    PortReach::Inside,
-                    O_FORM,
-                    O_FORM,
-                )),
-        ];
-        d.ports_filled = vec![O_PORT];
-        let v_on_outcome = VerbDecl {
-            callers: Callers::CoreOnly,
-            ..VerbDecl::write(
-                V_ON_OUTCOME,
-                O_FORM,
-                O_FORM,
-                classes::REVERSIBLE_WORK,
-                Undo::Unstated,
-                &[O_EFFECT],
-            )
-        }
-        .calling(O_PORT, OP_BOOKKEEP)
-        .calling(O_PORT, OP_OUTBOUND);
-        let v_bookkeep = VerbDecl::write(
-            V_BOOKKEEP,
-            O_FORM,
-            O_FORM,
-            classes::REVERSIBLE_WORK,
-            Undo::Unstated,
-            &[O_EFFECT],
-        )
-        .filling(O_PORT, OP_BOOKKEEP);
-        let v_outbound = VerbDecl::write(
-            V_OUTBOUND,
-            O_FORM,
-            O_FORM,
-            classes::OUTBOUND_SEND,
-            Undo::Unstated,
-            &[O_EFFECT],
-        )
-        .filling(O_PORT, OP_OUTBOUND);
-        let v_plain = VerbDecl::write(
-            V_PLAIN,
-            O_FORM,
-            O_FORM,
-            classes::REVERSIBLE_WORK,
-            Undo::Unstated,
-            &[O_EFFECT],
-        );
-        d.verbs = vec![v_on_outcome, v_bookkeep, v_outbound, v_plain];
-        d.grant_asked
-            .powers
-            .extend([V_ON_OUTCOME, V_BOOKKEEP, V_OUTBOUND, V_PLAIN]);
-
-        let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(OutcomeBookBody {
-            pin: d.pin(),
-            book_key: book_key.clone(),
-        });
-        let folder = tempfile::tempdir().expect("tempdir");
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::Folder(folder.path().join("vault")),
-            keystore: Keystore::open(&folder.path().join("keys")).expect("keystore"),
-            compiled: vec![d.clone()],
-            bodies: vec![body],
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Owner".into(),
-            times: at(1_000),
-        })
-        .expect("gate opens");
-        let owner_key = gate.signing_key.expect("owner key");
-        let mut seq = 2_000u64;
+            },
+        ));
+        let mut vault = Vault::installed(open_args(vec![d], vec![body]));
         let world = vault_place();
-
-        seq += 10;
-        let t = at(seq);
-        let install_call = CallId::of(&[b"install-outcomebook"]);
-        let msg = gate.challenge_for(install_call, t).message();
-        let install_req = CallReq {
-            call: install_call,
-            verb: core_pack::verbs::INSTALL,
-            input: ActInput {
-                place: None,
-                args: d.encode(),
-                ..ActInput::default()
-            }
-            .encode(),
-            presented: Presented::Key {
-                key: gate.keystore.public(&owner_key).expect("pub"),
-                signature: gate
-                    .keystore
-                    .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-                    .expect("sig"),
-            },
-            for_whom: None,
-            place: world,
-        };
-        assert!(matches!(gate.call(install_req, t), CallAnswer::Done { .. }));
-        seq += 10;
-        let _ = gate.tick(at(seq), TickBudget::default());
-        let owner_p = gate.folded.owners()[0];
-
-        let admit = |gate: &mut Gate, seq: &mut u64, kind: PersonKind, label: &str| -> PersonId {
-            let out = call_owner_settled(
-                gate,
-                owner_key,
-                seq,
-                INVITE,
-                &InviteArgs {
-                    kind,
-                    label: label.into(),
-                    lasts: 60_000,
-                    by_link: false,
-                    asks_account: false,
+        let carrier_p = vault.admit(PersonKind::Human, "carrier");
+        let runner_p = vault.agent("agent-runner");
+        let ai_owner_p = vault.additional_owner(PersonKind::Agent, "ai-owner");
+        vault.give_explicit(runner_p, V_PLAIN);
+        for class in [classes::REVERSIBLE_WORK, classes::OUTBOUND_SEND] {
+            vault.set_mode(class, Whom::Person(carrier_p), Mode::AlwaysAsk);
+        }
+        vault.set_mode(classes::OUTBOUND_SEND, Whom::Everyone, Mode::NeverAsk);
+        vault.set_mode(
+            classes::REVERSIBLE_WORK,
+            Whom::Person(runner_p),
+            Mode::NeverAsk,
+        );
+        let owner_p = vault.owner;
+        let outcome = |vault: &mut Vault, tag: &[u8], args: &[u8]| {
+            let time = vault.next_time();
+            run_clearing(
+                &mut vault.gate,
+                CallReq {
+                    call: CallId::of(&[tag]),
+                    verb: V_ON_OUTCOME,
+                    input: ActInput {
+                        args: args.to_vec(),
+                        ..ActInput::default()
+                    }
+                    .encode(),
+                    presented: Presented::OneMachine,
+                    for_whom: None,
+                    place: world,
                 },
-                world,
-            );
-            let invited: Invited = postcard::from_bytes(&out).expect("invited");
-            call_owner_settled(
-                gate,
-                owner_key,
-                seq,
-                ACCEPT,
-                &InvitationArgs {
-                    invitation: invited.invitation,
-                },
-                world,
-            );
-            if kind == PersonKind::Agent {
-                let machine = MachineId(gate.machine());
-                call_owner_settled(
-                    gate,
-                    owner_key,
-                    seq,
-                    NAME_AGENT,
-                    &AgentNamed {
-                        agent: invited.person,
-                        machine,
-                        moved_from: None,
-                    },
-                    world,
-                );
-            }
-            invited.person
-        };
-
-        let carrier_p = admit(&mut gate, &mut seq, PersonKind::Human, "carrier");
-        let runner_p = admit(&mut gate, &mut seq, PersonKind::Agent, "agent-runner");
-        // Admit AI Owner with its own enrolled key so MAKE_OWNER succeeds.
-        let ai_owner_p = {
-            let out = call_owner_settled(
-                &mut gate,
-                owner_key,
-                &mut seq,
-                INVITE,
-                &InviteArgs {
-                    kind: PersonKind::Agent,
-                    label: "ai-owner".into(),
-                    lasts: 60_000,
-                    by_link: true,
-                    asks_account: false,
-                },
-                world,
-            );
-            let handed: HandedValue = postcard::from_bytes(&out).expect("handed invite");
-            let invited: Invited = postcard::from_bytes(&handed.answer).expect("invited");
-            let secret: [u8; 32] = handed.value.as_slice().try_into().expect("invite secret");
-            let mut keys = Keystore::in_memory();
-            let key = keys.generate();
-            seq += 10;
-            let ans = accept_on_own_proof(
-                &mut gate,
-                &keys,
-                &key,
-                invited.invitation,
-                secret,
-                "ai-owner",
-                world,
-                at(seq),
+                Origin::Outcome { pack: OPACK },
+                Vec::new(),
+                time,
             )
-            .expect("accept_on_own_proof");
-            assert!(
-                matches!(ans, CallAnswer::Done { .. }),
-                "join failed: {ans:?}"
-            );
-            let machine = MachineId(gate.machine());
-            call_owner_settled(
-                &mut gate,
-                owner_key,
-                &mut seq,
-                NAME_AGENT,
-                &AgentNamed {
-                    agent: invited.person,
-                    machine,
-                    moved_from: None,
-                },
-                world,
-            );
-            invited.person
         };
-        call_owner_settled(
-            &mut gate,
-            owner_key,
-            &mut seq,
-            MAKE_OWNER,
-            &Holder::person(ai_owner_p),
-            world,
+        let book =
+            |value: u64| Batch::new().put(Draft::of(book_key.clone(), BOOK_TABLE, world, &value));
+        vault.apply_as(owner_p, book(41));
+        assert_eq!(
+            done(outcome(&mut vault, b"control", b"outbound")).0,
+            b"answered"
         );
-        call_owner_settled(
-            &mut gate,
-            owner_key,
-            &mut seq,
-            GIVE,
-            &Give::new(
-                Holder::person(runner_p),
-                None,
-                [V_PLAIN].into_iter().collect(),
-                Reach::Vault,
-                GrantKind::Ordinary,
-            ),
-            world,
-        );
-
-        let apply_as = |gate: &mut Gate, seq: &mut u64, who: Id, batch: Batch| {
-            *seq += 10;
-            let stamp = Stamp {
-                who,
-                when: Moment(*seq),
-                basis: tid(&format!("ob-apply-{}", *seq)),
-                machine: gate.machine,
-            };
-            let committed = gate
-                .writer
-                .handle
-                .apply(Change::from_batch(batch, &stamp))
-                .expect("apply batch");
-            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
-        };
-
-        // Everyone has NeverAsk on OUTBOUND_SEND so `V_OUTBOUND`'s own base decision is Go
-        // without `carrier_p`; `carrier_p` keeps AlwaysAsk for REVERSIBLE_WORK and OUTBOUND_SEND
-        // under strictest-wins composition; `runner_p` has NeverAsk on REVERSIBLE_WORK.
-        let mut mode_batch = Batch::new();
-        for (class_name, whom, mode) in [
-            (
-                classes::REVERSIBLE_WORK,
-                Whom::Person(carrier_p),
-                Mode::AlwaysAsk,
-            ),
-            (
-                classes::OUTBOUND_SEND,
-                Whom::Person(carrier_p),
-                Mode::AlwaysAsk,
-            ),
-            (classes::OUTBOUND_SEND, Whom::Everyone, Mode::NeverAsk),
-            (
-                classes::REVERSIBLE_WORK,
-                Whom::Person(runner_p),
-                Mode::NeverAsk,
-            ),
-        ] {
-            let row = ModeRow {
-                id: mode_row_id(
-                    &Subject::Class(class_name.clone()),
-                    &Reach::Vault,
-                    &whom,
-                    &Author::PolicyHolder(owner_p),
-                ),
-                about: Subject::Class(class_name),
-                at: Reach::Vault,
-                whom,
-                mode,
-                author: Author::PolicyHolder(owner_p),
-            };
-            mode_batch = mode_batch.put(Draft::of(
-                mode_row_key(row.id),
-                core_checkin::KIND_MODE_ROW,
-                world,
-                &row,
-            ));
-        }
-        apply_as(&mut gate, &mut seq, owner_p.0, mode_batch);
-
-        // Control: stamp the bookkeeping row as `owner_p` (not AlwaysAsk on OUTBOUND_SEND) and
-        // prove `V_OUTBOUND`'s own base decision inside `Origin::Outcome` is Go without `carrier_p`.
-        apply_as(
-            &mut gate,
-            &mut seq,
-            owner_p.0,
-            Batch::new().put(Draft::of(book_key.clone(), BOOK_TABLE, world, &41u64)),
-        );
-        seq += 10;
-        let outcome_outbound_control = run_clearing(
-            &mut gate,
-            CallReq {
-                call: CallId::of(&[b"outcome-outbound-control"]),
-                verb: V_ON_OUTCOME,
-                input: ActInput {
-                    args: b"outbound".to_vec(),
-                    ..ActInput::default()
-                }
-                .encode(),
-                presented: Presented::OneMachine,
-                for_whom: None,
-                place: world,
-            },
-            Origin::Outcome { pack: OPACK },
-            Vec::new(),
-            at(seq),
-        );
-        match outcome_outbound_control {
-            CallAnswer::Done { output, .. } => assert_eq!(output, b"answered"),
-            other => panic!(
-                "OUTBOUND_SEND inside Origin::Outcome must go without carrier_p, got {other:?}"
-            ),
-        }
-
-        // Overwrite the bookkeeping row stamped as `carrier_p` (just like `rec-rent.book`).
-        apply_as(
-            &mut gate,
-            &mut seq,
-            carrier_p.0,
-            Batch::new().put(Draft::of(book_key.clone(), BOOK_TABLE, world, &42u64)),
-        );
-        let book_ver = gate
+        vault.apply_as(carrier_p, book(42));
+        let book_ver = vault
+            .gate
             .store
             .snapshot()
             .get(&book_key)
-            .expect("book row stored")
+            .expect("book row")
             .version();
-
-        // 1. REAL Origin::Outcome -> reversible StandingGrant port fill succeeds without holding.
-        seq += 10;
-        let outcome_ok = run_clearing(
-            &mut gate,
-            CallReq {
-                call: CallId::of(&[b"outcome-bookkeep"]),
-                verb: V_ON_OUTCOME,
-                input: ActInput {
-                    args: b"bookkeep".to_vec(),
-                    ..ActInput::default()
-                }
-                .encode(),
-                presented: Presented::OneMachine,
-                for_whom: None,
-                place: world,
-            },
-            Origin::Outcome { pack: OPACK },
-            Vec::new(),
-            at(seq),
+        assert_eq!(
+            done(outcome(&mut vault, b"book", b"bookkeep")).0,
+            b"answered"
         );
-        match outcome_ok {
-            CallAnswer::Done { output, .. } => assert_eq!(output, b"answered"),
-            other => {
-                panic!("Origin::Outcome standing-grant bookkeeping must succeed, got {other:?}")
-            }
-        }
-
-        // 2. REAL Origin::Outcome -> OUTBOUND_SEND port fill (facts.standing_grant == false)
-        //    with the same carrier-stamped row MUST STILL hold.
-        seq += 10;
-        let outcome_outbound = run_clearing(
-            &mut gate,
-            CallReq {
-                call: CallId::of(&[b"outcome-outbound"]),
-                verb: V_ON_OUTCOME,
-                input: ActInput {
-                    args: b"outbound".to_vec(),
-                    ..ActInput::default()
-                }
-                .encode(),
-                presented: Presented::OneMachine,
-                for_whom: None,
-                place: world,
-            },
-            Origin::Outcome { pack: OPACK },
-            Vec::new(),
-            at(seq),
-        );
-        match outcome_outbound {
-            CallAnswer::Refused { refusal, .. } => {
-                assert_eq!(refusal.word, Name::new("outcomebook.port_held"));
-            }
-            other => panic!("OUTBOUND_SEND inside Origin::Outcome must hold, got {other:?}"),
-        }
-
-        // 3. Non-outcome pack own work (`in_outcome: false`, `inside_own_work: true`,
-        //    `facts.standing_grant == true`) with the same carrier-stamped row MUST STILL hold.
-        seq += 10;
-        let read = gate.read_state(at(seq));
+        let (held, _) = refused(outcome(&mut vault, b"send", b"outbound"));
+        assert_eq!(held.word, Name::new("outcomebook.port_held"));
+        let read = vault.read_state();
+        let gate = &vault.gate;
         let pack_h = judge::pack_holder(&OPACK);
-        let nested_pack_origin = Origin::Nested {
-            outer: CallId::of(&[b"outer-pack-work"]),
-            chain: vec![pack_h],
-            fills: None,
-            in_fill: 0,
-            audience: Vec::new(),
-            bound: Vec::new(),
-            read: vec![(book_key.clone(), book_ver)],
-            carried: None,
-            ordinal: 0,
-        };
-        let pack_actor = ProvedActor::Carried {
-            outer: CallId::of(&[b"outer-pack-work"]),
-            first: pack_h,
-            chain: vec![pack_h],
-            owner_grade: false,
-            sign_in_alone: false,
-        };
-
-        let mut non_outcome_flight = make_flight(
-            &read,
-            &V_PLAIN,
-            nested_pack_origin.clone(),
-            pack_actor.clone(),
-            world,
-        );
-        non_outcome_flight.from_outer = FromOuter {
-            inside_own_work: true,
-            in_outcome: false,
-            ..FromOuter::default()
-        };
-        let non_outcome_judged =
-            judge_flight(&gate, &read, &non_outcome_flight, true).expect("judge non-outcome");
-        match non_outcome_judged.wait {
-            Waits::Ask { plan, .. } => {
-                assert_eq!(plan.mode, Mode::AlwaysAsk);
-                assert_eq!(plan.silence, Silence::Hold);
-            }
-            other => panic!("non-outcome pack work must still hold on carrier, got {other:?}"),
-        }
-
-        // 4. Hearing-attached rows (`heard_rows: Some(...)`) MUST STILL hold even if `in_outcome`
-        //    and `inside_own_work` are true.
-        let mut heard_flight = make_flight(&read, &V_PLAIN, nested_pack_origin, pack_actor, world);
-        heard_flight.from_outer = FromOuter {
-            inside_own_work: true,
-            in_outcome: true,
-            heard_rows: Some(Arc::new(Vec::new())),
-            ..FromOuter::default()
-        };
-        let heard_judged = judge_flight(&gate, &read, &heard_flight, true).expect("judge heard");
-        match heard_judged.wait {
-            Waits::Ask { plan, .. } => {
-                assert_eq!(plan.mode, Mode::AlwaysAsk);
-                assert_eq!(plan.silence, Silence::Hold);
-            }
-            other => panic!("heard_rows.is_some() must still hold on carrier, got {other:?}"),
-        }
-
-        // 5. Direct nested pack call by a human Owner (`owner_grade: true`, `carried: None`) goes,
-        //    while AI Owner (`PersonKind::Agent`) and non-Owner agent runner still hold on carrier.
-        let nested_for = |person: PersonId, owner_grade: bool| -> Flight {
-            let chain = vec![Holder::person(person), pack_h];
+        let nested_book = |tag: &[u8], chain: Vec<Holder>, owner_grade| {
+            let outer = CallId::of(&[tag]);
             let origin = Origin::Nested {
-                outer: CallId::of(&[b"outer-person"]),
+                outer,
                 chain: chain.clone(),
                 fills: None,
                 in_fill: 0,
@@ -4879,8 +3540,8 @@ mod tests {
                 ordinal: 0,
             };
             let actor = ProvedActor::Carried {
-                outer: CallId::of(&[b"outer-person"]),
-                first: Holder::person(person),
+                outer,
+                first: chain[0],
                 chain,
                 owner_grade,
                 sign_in_alone: false,
@@ -4888,26 +3549,31 @@ mod tests {
             make_flight(&read, &V_PLAIN, origin, actor, world)
         };
 
-        let owner_nested = nested_for(owner_p, true);
-        let owner_judged = judge_flight(&gate, &read, &owner_nested, true).expect("judge owner");
-        assert!(
-            matches!(owner_judged.wait, Waits::Go(_)),
-            "human Owner direct nested call must not be held by carrier, got {:?}",
-            owner_judged.wait
-        );
-
-        for (label, person, grade) in [
-            ("ai-owner", ai_owner_p, true),
-            ("agent-runner", runner_p, false),
+        for (in_outcome, heard_rows) in [(false, None), (true, Some(Arc::new(Vec::new())))] {
+            let mut call = nested_book(b"outer-pack-work", vec![pack_h], false);
+            call.from_outer = FromOuter {
+                inside_own_work: true,
+                in_outcome,
+                heard_rows,
+                ..FromOuter::default()
+            };
+            assert_ask(
+                &judge_flight(gate, &read, &call, true)
+                    .expect("pack check-in")
+                    .wait,
+            );
+        }
+        for (person, grade, can_go) in [
+            (owner_p, true, true),
+            (ai_owner_p, true, false),
+            (runner_p, false, false),
         ] {
-            let f = nested_for(person, grade);
-            let j = judge_flight(&gate, &read, &f, true).expect("judge agent");
-            match j.wait {
-                Waits::Ask { plan, .. } => {
-                    assert_eq!(plan.mode, Mode::AlwaysAsk, "{label}");
-                    assert_eq!(plan.silence, Silence::Hold, "{label}");
-                }
-                other => panic!("{label} nested call must still hold on carrier, got {other:?}"),
+            let call = nested_book(b"outer-person", vec![Holder::person(person), pack_h], grade);
+            let judged = judge_flight(gate, &read, &call, true).expect("person check-in");
+            if can_go {
+                assert!(matches!(judged.wait, Waits::Go(_)));
+            } else {
+                assert_ask(&judged.wait);
             }
         }
     }
@@ -4915,14 +3581,11 @@ mod tests {
     #[test]
     fn p10_hearing_spawned_job_preserves_heard_rows_contributors_in_checkin_and_nested_calls() {
         use crate::call::held::FrozenOrigin;
-        use crate::call::{Flight, judge_flight_or_shortfall, run_body_with_input};
-        use crate::core_body::part_a::scope::{ADD_TO_ROOM, MAKE_ROOM, Nothing, RoomAdd};
-        use crate::core_body::part_b::checkin::{ModeChange, WRITE_MODE_ROW};
+        use crate::call::{judge_flight_or_shortfall, run_body_with_input};
+
         use crate::judge::{ProvedActor, Waits};
-        use crate::tick::{CoreCommit, land};
-        use core_checkin::{
-            Author, ContributorKind, Mode, ModeRow, Silence, Subject, Whom, classes, mode_row_id,
-        };
+
+        use core_checkin::ContributorKind;
         use core_decls::grant::powers;
         use core_decls::schedule::{JobDecl, When};
         use core_pack_api::{Callers, HeardChanges, InnerCall};
@@ -4933,7 +3596,7 @@ mod tests {
         };
         use core_rows::scope::{Axis, level};
         use core_rows::store::{Batch, Draft, Expected, RowKey};
-        use core_scope::log::History;
+
         use std::sync::{Arc, Mutex};
 
         const HPACK: Name = Name::new("p10hearjob");
@@ -4950,28 +3613,46 @@ mod tests {
             child_cut_batch: Option<Batch>,
         }
 
-        struct HearJobBody {
-            pin: Pin,
-            obs: Arc<Mutex<HearObs>>,
-            child_cut_req: Arc<Mutex<Option<(ReadState, WorkId, Id, PersonId, PersonId)>>>,
-        }
+        let mut decl = Declaration::new(HPACK, Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        decl.hears = vec![TABLE_TURN];
+        decl.effects = vec![EffectDecl {
+            name: H_EFF,
+            guarded: false,
+        }];
+        decl.verbs = vec![
+            VerbDecl {
+                callers: Callers::CoreOnly,
+                ..write(H_HEAR, H_FORM, classes::STANDING_GRANT_WORK, H_EFF)
+            },
+            write(H_JOB, H_FORM, classes::REVERSIBLE_WORK, H_EFF),
+            write(H_INNER, H_FORM, classes::REVERSIBLE_WORK, H_EFF),
+        ];
+        decl.jobs = vec![
+            JobDecl::hearing(H_HEAR).under_power(H_HEAR),
+            JobDecl::new(H_JOB, When::PerArming).under_power(H_JOB),
+        ];
+        decl.grant_asked
+            .powers
+            .extend([H_HEAR, H_JOB, H_INNER, powers::READ]);
 
-        impl CompiledBody for HearJobBody {
-            fn pin(&self) -> Pin {
-                self.pin.clone()
-            }
-
-            fn call(
-                &self,
-                name: &Name,
-                cx: &ActContext,
-                view: &dyn View,
-                input: &[u8],
-                core: &dyn CoreCalls,
-            ) -> Result<Answer, Refusal> {
+        let obs = Arc::new(Mutex::new(HearObs::default()));
+        let child_cut_req = Arc::new(Mutex::new(None::<(ReadState, PersonId, PersonId)>));
+        let requested = child_cut_req.clone();
+        let observed = obs.clone();
+        let child_ref = RunCutRef::scope("p10-hear-child");
+        let body = Arc::new(verbs(
+            decl.pin(),
+            move |Call {
+                      verb: name,
+                      context: cx,
+                      view,
+                      input,
+                      core,
+                  }| {
                 if *name == H_HEAR {
                     let heard = HeardChanges::read(input)?;
-                    let mut obs = self.obs.lock().unwrap();
+                    let mut obs = observed.lock().unwrap();
                     for ch in heard.changes {
                         if view.get(&ch.key).is_some() {
                             obs.heard_keys.push(ch.key);
@@ -4986,38 +3667,17 @@ mod tests {
                         InnerCall::Done(_) => false,
                         other => panic!("unexpected H_INNER result: {other:?}"),
                     };
-                    self.obs.lock().unwrap().nested_held.push(was_held);
-
-                    // Invoke real `open_cut` while `GateCalls` is active so its child `RunCutRecord`
-                    // inherits contributors accumulated on this hearing-spawned job!
-                    if let Some((read_snap, child_work, child_act, owner_p, runner_p)) =
-                        self.child_cut_req.lock().unwrap().take()
-                    {
+                    observed.lock().unwrap().nested_held.push(was_held);
+                    if let Some((read, owner, runner)) = requested.lock().unwrap().take() {
                         let batch = open_cut(
-                            &read_snap,
+                            &read,
                             OpenCutArgs {
-                                work: child_work,
-                                opening_act: child_act,
                                 opening_request: tid("p10-hear-child-req"),
-                                pack: &HPACK,
-                                work_kind: &H_JOB,
-                                launch_place: cx.place,
-                                starter: Holder::person(owner_p),
-                                agent: runner_p.0,
-                                session: None,
-                                cut: RunCut::default(),
-                                powers: None,
-                                seat: None,
-                                run_id_override: None,
-                                spawn: None,
-                                preserve_child_agent: false,
-                                parent: None,
-                                prior: None,
-                                hold_ceiling: None,
+                                ..child_ref.opening(&HPACK, &H_JOB, cx.place, owner, runner)
                             },
                         )
-                        .expect("real child open_cut inside hearing-spawned job succeeds");
-                        self.obs.lock().unwrap().child_cut_batch = Some(batch);
+                        .expect("open child cut inside hearing job");
+                        observed.lock().unwrap().child_cut_batch = Some(batch);
                     }
                     return Ok(Answer::default());
                 }
@@ -5028,253 +3688,28 @@ mod tests {
                     Name::new("p10hearjob.unknown"),
                     "unknown verb",
                 ))
-            }
+            },
+        ));
+        let mut vault = Vault::installed(open_args(vec![decl], vec![body]));
+        vault.tick();
+        let owner_p = vault.owner;
+        let guest_p = vault.admit(PersonKind::Human, "hear-guest");
+        let runner_p = vault.admit(PersonKind::Agent, "hear-runner");
 
-            fn hook(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &HookPoint,
-            ) -> Result<Vec<HookOutcome>, Refusal> {
-                Ok(Vec::new())
-            }
+        for (whom, mode) in [
+            (Whom::Everyone, Mode::NeverAsk),
+            (Whom::Person(guest_p), Mode::AlwaysAsk),
+        ] {
+            vault.set_mode(classes::REVERSIBLE_WORK, whom, mode);
         }
 
-        let mut decl = Declaration::new(HPACK, Version::new(1, 0, 0));
-        decl.body = BodyForm::Compiled;
-        decl.hears = vec![TABLE_TURN];
-        decl.effects = vec![EffectDecl {
-            name: H_EFF,
-            guarded: false,
-        }];
-        decl.verbs = vec![
-            VerbDecl {
-                callers: Callers::CoreOnly,
-                ..VerbDecl::write(
-                    H_HEAR,
-                    H_FORM,
-                    H_FORM,
-                    classes::STANDING_GRANT_WORK,
-                    Undo::Unstated,
-                    &[H_EFF],
-                )
-            },
-            VerbDecl::write(
-                H_JOB,
-                H_FORM,
-                H_FORM,
-                classes::REVERSIBLE_WORK,
-                Undo::Unstated,
-                &[H_EFF],
-            ),
-            VerbDecl::write(
-                H_INNER,
-                H_FORM,
-                H_FORM,
-                classes::REVERSIBLE_WORK,
-                Undo::Unstated,
-                &[H_EFF],
-            ),
-        ];
-        decl.jobs = vec![
-            JobDecl::hearing(H_HEAR).under_power(H_HEAR),
-            JobDecl::new(H_JOB, When::PerArming).under_power(H_JOB),
-        ];
-        decl.grant_asked
-            .powers
-            .extend([H_HEAR, H_JOB, H_INNER, powers::READ]);
-
-        let obs = Arc::new(Mutex::new(HearObs::default()));
-        let child_cut_req = Arc::new(Mutex::new(None));
-        let body = Arc::new(HearJobBody {
-            pin: decl.pin(),
-            obs: obs.clone(),
-            child_cut_req: child_cut_req.clone(),
-        });
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::Folder(dir.path().join("vault")),
-            keystore: Keystore::open(&dir.path().join("keys")).expect("keystore"),
-            compiled: vec![decl.clone()],
-            bodies: vec![body],
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Owner".into(),
-            times: at(1_000),
-        })
-        .expect("gate opens");
-        let owner_key = gate.signing_key.expect("owner key");
-        let owner_p = gate.folded.owners()[0];
-        let mut seq = 1_100u64;
-
-        let owner_call = |gate: &mut Gate,
-                          seq: &mut u64,
-                          verb: Name,
-                          place: Place,
-                          input: ActInput|
-         -> CallAnswer {
-            *seq += 10;
-            let t = at(*seq);
-            let cid = CallId::of(&[verb.as_str().as_bytes(), &seq.to_le_bytes()]);
-            let msg = gate.challenge_for(cid, t).message();
-            let req = CallReq {
-                call: cid,
-                verb,
-                input: input.encode(),
-                presented: Presented::Key {
-                    key: gate.keystore.public(&owner_key).expect("pub"),
-                    signature: gate
-                        .keystore
-                        .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-                        .expect("sig"),
-                },
-                for_whom: None,
-                place,
-            };
-            gate.call(req, t)
-        };
-
-        // Install pack and initialize hearing cursor.
-        let inst = owner_call(
-            &mut gate,
-            &mut seq,
-            core_pack::verbs::INSTALL,
-            vault_place(),
-            ActInput {
-                args: decl.encode(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(inst, CallAnswer::Done { .. }), "install: {inst:?}");
-        for _ in 0..2 {
-            seq += 10;
-            gate.tick(at(seq), TickBudget::default());
-        }
-
-        // Admit `guest_p` (Human) and `runner_p` (Agent).
-        let admit = |gate: &mut Gate, seq: &mut u64, kind: PersonKind, label: &str| -> PersonId {
-            let out = match owner_call(
-                gate,
-                seq,
-                INVITE,
-                vault_place(),
-                ActInput {
-                    args: postcard::to_allocvec(&InviteArgs {
-                        kind,
-                        label: label.into(),
-                        lasts: 60_000,
-                        by_link: false,
-                        asks_account: false,
-                    })
-                    .unwrap(),
-                    ..ActInput::default()
-                },
-            ) {
-                CallAnswer::Done { output, .. } => output,
-                other => panic!("invite {label}: {other:?}"),
-            };
-            let inv: Invited = postcard::from_bytes(&out).expect("invited");
-            let acc = owner_call(
-                gate,
-                seq,
-                ACCEPT,
-                vault_place(),
-                ActInput {
-                    args: postcard::to_allocvec(&InvitationArgs {
-                        invitation: inv.invitation,
-                    })
-                    .unwrap(),
-                    ..ActInput::default()
-                },
-            );
-            assert!(
-                matches!(acc, CallAnswer::Done { .. }),
-                "accept {label}: {acc:?}"
-            );
-            inv.person
-        };
-        let guest_p = admit(&mut gate, &mut seq, PersonKind::Human, "hear-guest");
-        let runner_p = admit(&mut gate, &mut seq, PersonKind::Agent, "hear-runner");
-
-        // Configure Check-in on `REVERSIBLE_WORK`: NeverAsk for Everyone, AlwaysAsk for `guest_p`.
-        // Thus pack jobs / nested calls go without asking when NO guest contributor is present,
-        // and MUST ask/hold under `scope.contributor_basis = "contributors"` whenever `guest_p`
-        // is recorded as a contributor!
-        let put_mode = |gate: &mut Gate, seq: &mut u64, whom: Whom, mode: Mode| {
-            let author = Author::PolicyHolder(owner_p);
-            let about = Subject::Class(classes::REVERSIBLE_WORK);
-            let row = ModeRow {
-                id: mode_row_id(&about, &Reach::Vault, &whom, &author),
-                about,
-                at: Reach::Vault,
-                whom,
-                mode,
-                author,
-            };
-            let ans = owner_call(
-                gate,
-                seq,
-                WRITE_MODE_ROW,
-                vault_place(),
-                ActInput {
-                    args: postcard::to_allocvec(&ModeChange::Put(row)).unwrap(),
-                    ..ActInput::default()
-                },
-            );
-            assert!(
-                matches!(ans, CallAnswer::Done { .. }),
-                "write_mode_row: {ans:?}"
-            );
-        };
-        put_mode(&mut gate, &mut seq, Whom::Everyone, Mode::NeverAsk);
-        put_mode(&mut gate, &mut seq, Whom::Person(guest_p), Mode::AlwaysAsk);
-
-        // Create room with `[owner_p, guest_p]` and commit a guest-authored `TABLE_TURN` row.
         let whole = vault_place();
         let room_place = Place {
             relationship: Axis::One(tid("p10-hear-room-place")),
             ..whole
         };
-        let mk_out = match owner_call(
-            &mut gate,
-            &mut seq,
-            MAKE_ROOM,
-            whole,
-            ActInput {
-                place: Some(room_place),
-                args: postcard::to_allocvec(&Nothing).unwrap(),
-                ..ActInput::default()
-            },
-        ) {
-            CallAnswer::Done { output, .. } => output,
-            other => panic!("make_room: {other:?}"),
-        };
-        let room_id: Id = postcard::from_bytes(&mk_out).expect("room id");
-        let add_guest = owner_call(
-            &mut gate,
-            &mut seq,
-            ADD_TO_ROOM,
-            whole,
-            ActInput {
-                place: Some(room_place),
-                args: postcard::to_allocvec(&RoomAdd {
-                    room: room_id,
-                    who: guest_p.0,
-                    history: History::Full,
-                    role: None,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(
-            matches!(add_guest, CallAnswer::Done { .. }),
-            "add guest: {add_guest:?}"
-        );
-
-        seq += 10;
+        let (room_id, _) = vault.room_at(room_place, Some(guest_p));
+        let turn_time = vault.next_time();
         let conv_id = ConversationId::of(&[b"p10-hear-conv", &room_id.to_stored()]);
         let conv_key = conversation_key(conv_id);
         let sess_id = SessionId::of(&[b"p10-hear-sess"]);
@@ -5290,7 +3725,7 @@ mod tests {
                     room_place,
                     &ConversationBody {
                         person: guest_p.0,
-                        at: Moment(seq),
+                        at: turn_time.recording,
                         level: level::PUBLIC,
                         within: Some(Within::Room(room_id)),
                         kept: Vec::new(),
@@ -5306,7 +3741,7 @@ mod tests {
                     room_place,
                     &SessionBody {
                         conversation: conv_id,
-                        at: Moment(seq),
+                        at: turn_time.recording,
                         anchor: None,
                         seated: None,
                         level: level::PRIVATE,
@@ -5325,7 +3760,7 @@ mod tests {
                         conversation: conv_id,
                         session: sess_id,
                         author: guest_p.0,
-                        at: Moment(seq),
+                        at: turn_time.recording,
                         follows: None,
                         thread: None,
                         text: "guest steering prompt".into(),
@@ -5336,26 +3771,21 @@ mod tests {
                 .unwrap(),
             );
         let mut turn_commit =
-            CoreCommit::new(&gate, Name::new("test.p10_turn"), b"guest-turn").batch(turn_batch);
+            CoreCommit::new(&vault.gate, Name::new("test.p10_turn"), b"guest-turn")
+                .batch(turn_batch);
         turn_commit.actor = Holder::person(guest_p);
         turn_commit.place = room_place;
-        land(&mut gate, turn_commit, at(seq)).expect("guest turn lands");
+        land(&mut vault.gate, turn_commit, turn_time).expect("guest turn lands");
 
-        // Fire the REAL hearing via `gate.tick` and confirm `H_HEAR` heard the guest-authored turn!
         for _ in 0..3 {
-            seq += 10;
-            gate.tick(at(seq), TickBudget::default());
+            vault.tick();
         }
         assert!(
             obs.lock().unwrap().heard_keys.contains(&t_key),
             "real hearing must fire on guest-authored turn row"
         );
 
-        // Build deferred `Origin::Job` carrying `heard_rows` in `FrozenOrigin` and restore it via
-        // `FromOuter::of_row_in(&frozen, &read)` so `f.heard == None` while
-        // `f.from_outer.heard_rows == Some([guest_heard_row])`.
-        seq += 10;
-        let read = gate.read_state(at(seq));
+        let read = vault.read_state();
         let turn_row = read.snapshot.get(&t_key).expect("guest turn in snapshot");
         let heard_row = core_gate_read::types::HeardRow::of_kept(&read, &t_key, &turn_row)
             .expect("guest turn builds real HeardRow");
@@ -5376,124 +3806,58 @@ mod tests {
             "FromOuter::of_row_in must restore guest HeardRow from FrozenOrigin"
         );
 
-        let job_verb_row = read.verbs.get(&H_JOB).expect("H_JOB verb row").clone();
-        let make_job_flight = |call_tag: &str, from_outer: FromOuter| Flight {
-            call: CallId(tid(call_tag)),
-            row: job_verb_row.clone(),
-            origin: frozen.thaw(),
-            actor: ProvedActor::Pack(HPACK),
-            request: tid(call_tag),
-            input: ActInput::default().encode(),
-            place: whole,
-            for_whom: None,
-            resumed: None,
-            hold: None,
-            clear: Vec::new(),
-            waited: None,
-            notes: Vec::new(),
-            from_outer,
-            heard: None,
-            hooks_floor: None,
-        };
-
-        // (a) Control job WITHOUT `from_outer.heard_rows` gets `Waits::Go`.
-        let ctrl_flight = make_job_flight("p10-hear-ctrl-job", FromOuter::default());
-        let ctrl_judged = judge_flight_or_shortfall(&gate, &read, &ctrl_flight, true)
-            .ok()
-            .expect("control job judges cleanly");
-        assert!(
-            matches!(ctrl_judged.wait, Waits::Go(_)),
-            "control job without heard_rows must Go, got {:?}",
-            ctrl_judged.wait
-        );
-
-        // (a) Hearing-spawned `Origin::Job` with `f.heard == None` and `f.from_outer.heard_rows`
-        //     populated MUST include guest `TurnAuthor` contributor and ASK/HOLD under
-        //     `scope.contributor_basis = "contributors"`!
-        let job_flight = make_job_flight("p10-hear-spawned-job", restored_outer);
-        assert!(job_flight.heard.is_none());
-        let job_judged_wait = judge_flight_or_shortfall(&gate, &read, &job_flight, true)
-            .ok()
-            .expect("hearing-spawned job judges cleanly");
-        match &job_judged_wait.wait {
-            Waits::Ask { plan, .. } => {
-                assert_eq!(plan.mode, Mode::AlwaysAsk);
-                assert_eq!(plan.silence, Silence::Hold);
+        for (tag, from_outer, held) in [
+            ("control", FromOuter::default(), false),
+            ("deferred", restored_outer, true),
+        ] {
+            let read = vault.read_state();
+            let mut flight = make_flight(
+                &read,
+                &H_JOB,
+                frozen.thaw(),
+                ProvedActor::Pack(HPACK),
+                whole,
+            );
+            flight.call = CallId(tid(tag));
+            flight.request = tid(tag);
+            flight.from_outer = from_outer;
+            assert!(flight.heard.is_none());
+            let checked = judge_flight_or_shortfall(&vault.gate, &read, &flight, true)
+                .ok()
+                .expect("job check-in");
+            if held {
+                assert_ask(&checked.wait);
+                *child_cut_req.lock().unwrap() =
+                    Some((vault.gate.read_state(read.times), owner_p, runner_p));
+            } else {
+                assert!(matches!(checked.wait, Waits::Go(_)));
             }
-            other => panic!(
-                "hearing-spawned Origin::Job carrying from_outer.heard_rows must Ask/Hold on guest TurnAuthor contributor, got {other:?}"
-            ),
+
+            // Run the same body under both contributor histories, independently of its outer hold.
+            let judged = judge_flight_or_shortfall(&vault.gate, &read, &flight, false)
+                .ok()
+                .expect("job execution");
+            run_body_with_input(&mut vault.gate, &flight, &judged, read.times, &flight.input)
+                .expect("job body");
+            assert_eq!(obs.lock().unwrap().nested_held.last(), Some(&held), "{tag}");
         }
-
-        // (b) Control execution: nested `H_INNER` returns `InnerCall::Done` when no `heard_rows`.
-        let ctrl_exec_judged = judge_flight_or_shortfall(&gate, &read, &ctrl_flight, false)
-            .ok()
-            .expect("control exec judged");
-        run_body_with_input(
-            &mut gate,
-            &ctrl_flight,
-            &ctrl_exec_judged,
-            at(seq),
-            &ctrl_flight.input,
-        )
-        .expect("control job body runs");
-        assert_eq!(
-            obs.lock().unwrap().nested_held,
-            vec![false],
-            "control job without guest contributor must let nested H_INNER finish Done"
-        );
-
-        // (b) Hearing-spawned job execution (`f.heard == None`, `f.from_outer.heard_rows` set):
-        //     - `GateCalls` records guest `TurnAuthor` from `f.effective_heard_rows()`,
-        //     - `prepare_inner_act` propagates `contributors` into nested `H_INNER` -> `InnerCall::Held`!
-        //     - real child `open_cut` invoked while `GateCalls` is active inherits guest `TurnAuthor`!
-        seq += 10;
-        let read_exec = gate.read_state(at(seq));
-        let child_work = WorkId(tid("p10-hear-child-work"));
-        let child_act = tid("p10-hear-child-act");
-        *child_cut_req.lock().unwrap() = Some((
-            gate.read_state(at(seq)),
-            child_work,
-            child_act,
-            owner_p,
-            runner_p,
-        ));
-        let job_exec_judged = judge_flight_or_shortfall(&gate, &read_exec, &job_flight, false)
-            .ok()
-            .expect("hearing-spawned job exec judged");
-        run_body_with_input(
-            &mut gate,
-            &job_flight,
-            &job_exec_judged,
-            at(seq),
-            &job_flight.input,
-        )
-        .expect("hearing-spawned job body runs");
-
-        assert_eq!(
-            obs.lock().unwrap().nested_held,
-            vec![false, true],
-            "hearing-spawned job must propagate guest TurnAuthor contributor into nested H_INNER Check-in (InnerCall::Held)"
-        );
-
+        assert_eq!(obs.lock().unwrap().nested_held, [false, true]);
         let child_batch = obs
             .lock()
             .unwrap()
             .child_cut_batch
             .take()
             .expect("child open_cut batch must be produced inside executing job");
-        let mut child_commit =
-            CoreCommit::new(&gate, Name::new("test.p10_hear_child_cut"), b"child-cut")
-                .batch(child_batch);
+        let mut child_commit = CoreCommit::new(
+            &vault.gate,
+            Name::new("test.p10_hear_child_cut"),
+            b"child-cut",
+        )
+        .batch(child_batch);
         child_commit.actor = Holder::person(owner_p);
-        land(&mut gate, child_commit, at(seq + 5)).expect("child open_cut batch lands");
+        land(&mut vault.gate, child_commit, at(vault.seq + 5)).expect("child open_cut batch lands");
 
-        let child_ref = RunCutRef {
-            work: child_work.0,
-            opening_act: child_act,
-            binding: binding_id(child_work, child_act),
-        };
-        let child_rec = read_verified_record(&gate.store.snapshot(), &child_ref)
+        let child_rec = read_verified_record(&vault.gate.store.snapshot(), &child_ref)
             .expect("child RunCutRecord verifies");
         assert!(
             child_rec
@@ -5508,8 +3872,8 @@ mod tests {
 
     #[test]
     fn run_cut_requires_read_sight_and_readers_cover_place_enforce_cut_places_and_frozen_readers() {
-        use crate::call::{Flight, judge_flight_or_shortfall, required_power, run_body_with_input};
-        use crate::tick::{CoreCommit, land};
+        use crate::call::{judge_flight_or_shortfall, required_power, run_body_with_input};
+
         use core_decls::grant::powers;
         use core_pack_api::{PowerRequirement, PowerSelect, VerbMark};
         use core_rows::scope::Axis;
@@ -5534,15 +3898,13 @@ mod tests {
 
         #[derive(Default)]
         struct SightObs {
-            port_cover: Vec<(bool, bool)>,
-            selector_fact_plain: Vec<Option<(bool, bool)>>,
-            selector_fact_sight: Vec<bool>,
+            port: Vec<[bool; 2]>,
+            facts: Vec<([bool; 2], bool)>,
         }
 
         struct SightBody {
             pin: Pin,
-            alpha: Place,
-            beta: Place,
+            places: [Place; 2],
             obs: Arc<Mutex<SightObs>>,
         }
 
@@ -5559,37 +3921,26 @@ mod tests {
                 _input: &[u8],
                 core: &dyn CoreCalls,
             ) -> Result<Answer, Refusal> {
-                if *name == V_SIGHT {
-                    let cov = (
-                        core.readers_cover_place(&self.alpha),
-                        core.readers_cover_place(&self.beta),
-                    );
-                    self.obs.lock().unwrap().port_cover.push(cov);
-                    return Ok(Answer::default());
-                }
-                if *name == V_FACT_PLAIN {
-                    let cov = [
-                        u8::from(core.readers_cover_place(&self.alpha)),
-                        u8::from(core.readers_cover_place(&self.beta)),
-                    ];
-                    return Ok(Answer {
-                        output: cov.to_vec(),
-                        ..Answer::default()
-                    });
-                }
-                if *name == V_FACT_SIGHT {
-                    return Ok(Answer {
-                        output: vec![1],
-                        ..Answer::default()
-                    });
-                }
-                if *name == V_SELECT {
-                    return Ok(Answer::default());
-                }
-                Err(Refusal::new(
-                    Name::new("runcutsight.unknown"),
-                    "unknown verb",
-                ))
+                let coverage = || self.places.map(|place| core.readers_cover_place(&place));
+                let output = if *name == V_SIGHT {
+                    self.obs.lock().unwrap().port.push(coverage());
+                    vec![]
+                } else if *name == V_FACT_PLAIN {
+                    coverage().map(u8::from).to_vec()
+                } else if *name == V_FACT_SIGHT {
+                    vec![1]
+                } else if *name == V_SELECT {
+                    vec![]
+                } else {
+                    return Err(Refusal::new(
+                        Name::new("runcutsight.unknown"),
+                        "unknown verb",
+                    ));
+                };
+                Ok(Answer {
+                    output,
+                    ..Answer::default()
+                })
             }
 
             fn select_power(
@@ -5601,14 +3952,22 @@ mod tests {
                 pick: &dyn PowerSelect,
             ) -> Result<PowerRequirement, Refusal> {
                 if *name == V_SELECT {
-                    let plain = pick.read_declared_fact(&V_FACT_PLAIN, &[]).map(|res| {
-                        let (bytes, _) = res.expect("fact_plain read succeeds");
-                        (bytes[0] != 0, bytes[1] != 0)
-                    });
-                    let sight_ok = pick.read_declared_fact(&V_FACT_SIGHT, &[]).is_some();
-                    let mut obs = self.obs.lock().unwrap();
-                    obs.selector_fact_plain.push(plain);
-                    obs.selector_fact_sight.push(sight_ok);
+                    let (bytes, _) = pick
+                        .read_declared_fact(&V_FACT_PLAIN, &[])
+                        .expect("plain fact available")?;
+                    let plain: [u8; 2] = bytes.try_into().expect("two places");
+                    let sight = match pick.read_declared_fact(&V_FACT_SIGHT, &[]) {
+                        Some(result) => {
+                            assert_eq!(result?.0, [1]);
+                            true
+                        }
+                        None => false,
+                    };
+                    self.obs
+                        .lock()
+                        .unwrap()
+                        .facts
+                        .push((plain.map(|b| b != 0), sight));
                 }
                 Ok(PowerRequirement::act_power())
             }
@@ -5626,12 +3985,9 @@ mod tests {
 
         let mut decl = Declaration::new(SPACK, Version::new(1, 0, 0));
         decl.body = BodyForm::Compiled;
-        decl.verbs = vec![
-            VerbDecl::read(V_SIGHT, S_FORM, S_FORM),
-            VerbDecl::read(V_FACT_PLAIN, S_FORM, S_FORM),
-            VerbDecl::read(V_FACT_SIGHT, S_FORM, S_FORM),
-            VerbDecl::read(V_SELECT, S_FORM, S_FORM),
-        ];
+        decl.verbs = [V_SIGHT, V_FACT_PLAIN, V_FACT_SIGHT, V_SELECT]
+            .map(|v| VerbDecl::read(v, S_FORM, S_FORM))
+            .into();
         decl.verb_marks = vec![
             (V_SIGHT, VerbMark::RequiresReadSight),
             (V_FACT_SIGHT, VerbMark::RequiresReadSight),
@@ -5641,119 +3997,13 @@ mod tests {
         let obs = Arc::new(Mutex::new(SightObs::default()));
         let body = Arc::new(SightBody {
             pin: decl.pin(),
-            alpha,
-            beta,
+            places: [alpha, beta],
             obs: obs.clone(),
         });
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::Folder(dir.path().join("vault")),
-            keystore: Keystore::open(&dir.path().join("keys")).expect("keystore"),
-            compiled: vec![decl.clone()],
-            bodies: vec![body],
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Owner".into(),
-            times: at(1_000),
-        })
-        .expect("gate opens");
-        let owner_key = gate.signing_key.expect("owner key");
-        let owner_p = gate.folded.owners()[0];
-        let mut seq = 1_100u64;
-
-        // Install pack.
-        seq += 10;
-        let t = at(seq);
-        let install_cid = CallId::of(&[b"runcutsight-install"]);
-        let msg = gate.challenge_for(install_cid, t).message();
-        let inst = gate.call(
-            CallReq {
-                call: install_cid,
-                verb: core_pack::verbs::INSTALL,
-                input: ActInput {
-                    args: decl.encode(),
-                    ..ActInput::default()
-                }
-                .encode(),
-                presented: Presented::Key {
-                    key: gate.keystore.public(&owner_key).expect("pub"),
-                    signature: gate
-                        .keystore
-                        .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-                        .expect("sig"),
-                },
-                for_whom: None,
-                place: vault_place(),
-            },
-            t,
-        );
-        assert!(matches!(inst, CallAnswer::Done { .. }), "install: {inst:?}");
-        for _ in 0..2 {
-            seq += 10;
-            gate.tick(at(seq), TickBudget::default());
-        }
-
-        let admit_agent = |gate: &mut Gate, seq: &mut u64, label: &str| -> PersonId {
-            let out = call_owner_settled(
-                gate,
-                owner_key,
-                seq,
-                INVITE,
-                &InviteArgs {
-                    kind: PersonKind::Agent,
-                    label: label.into(),
-                    lasts: 60_000,
-                    by_link: false,
-                    asks_account: false,
-                },
-                vault_place(),
-            );
-            let invited: Invited = postcard::from_bytes(&out).expect("invited");
-            call_owner_settled(
-                gate,
-                owner_key,
-                seq,
-                ACCEPT,
-                &InvitationArgs {
-                    invitation: invited.invitation,
-                },
-                vault_place(),
-            );
-            let machine = MachineId(gate.machine());
-            call_owner_settled(
-                gate,
-                owner_key,
-                seq,
-                NAME_AGENT,
-                &AgentNamed {
-                    agent: invited.person,
-                    machine,
-                    moved_from: None,
-                },
-                vault_place(),
-            );
-            invited.person
-        };
-
-        let give_powers =
-            |gate: &mut Gate, seq: &mut u64, person: PersonId, granted: &[Name], reach: Reach| {
-                call_owner_settled(
-                    gate,
-                    owner_key,
-                    seq,
-                    GIVE,
-                    &Give::new(
-                        Holder::person(person),
-                        None,
-                        granted.iter().cloned().collect(),
-                        reach,
-                        GrantKind::Ordinary,
-                    ),
-                    vault_place(),
-                );
-            };
-
+        let mut vault = Vault::installed(open_args(vec![decl], vec![body]));
+        vault.tick();
+        let owner_p = vault.owner;
         let select_act_power = act_power_name(V_SELECT.as_str()).expect("select act power");
         let verb_powers = [
             V_SIGHT,
@@ -5763,387 +4013,168 @@ mod tests {
             select_act_power,
         ];
 
-        let nested_flight = |read: &ReadState,
-                             tag: &str,
-                             verb: &Name,
-                             agent: PersonId,
-                             place: Place,
-                             cut_ref: Option<RunCutRef>|
-         -> Flight {
-            let agent_h = Holder::person(agent);
-            let origin = Origin::Nested {
-                outer: CallId(tid(tag)),
-                chain: vec![agent_h],
-                fills: None,
-                in_fill: 0,
-                audience: Vec::new(),
-                bound: Vec::new(),
-                read: Vec::new(),
-                carried: None,
-                ordinal: 0,
-            };
-            let mut f = make_flight(read, verb, origin, carried_actor(agent_h), place);
-            f.call = CallId(tid(tag));
-            f.request = tid(tag);
-            f.from_outer.run_cut = cut_ref;
-            f
-        };
-
-        let open_running_cut = |gate: &mut Gate,
-                                seq: &mut u64,
-                                label: &str,
-                                agent: PersonId,
-                                launch_place: Place,
-                                cut: RunCut|
-         -> RunCutRef {
-            *seq += 10;
-            let t = at(*seq);
-            let read = gate.read_state(t);
-            let opening_act = tid(&format!("act-{label}"));
-            let work = core_run::pack_work_id(&SPACK, &V_SIGHT, label.as_bytes());
-            let binding = binding_id(work, opening_act);
-            let here = crate::open::run_here(gate, t);
-            let cut_batch = open_cut(
-                &read,
-                OpenCutArgs {
-                    work,
-                    opening_act,
-                    opening_request: tid(&format!("req-{label}")),
+        let open_running_cut =
+            |vault: &mut Vault, label: &str, agent: PersonId, launch_place: Place, cut: RunCut| {
+                let read = vault.read_state();
+                let here = crate::open::run_here(&vault.gate, read.times);
+                let opening_act = tid(&format!("act-{label}"));
+                let work = core_run::pack_work_id(&SPACK, &V_SIGHT, label.as_bytes());
+                let scope = RunCutRef::for_work(work, opening_act);
+                let cut_batch = open_cut(
+                    &read,
+                    OpenCutArgs {
+                        opening_request: tid(&format!("req-{label}")),
+                        cut,
+                        ..scope.opening(&SPACK, &V_SIGHT, launch_place, owner_p, agent)
+                    },
+                )
+                .expect("open sight cut");
+                let enq_batch = core_run::NewPackWork {
                     pack: &SPACK,
-                    work_kind: &V_SIGHT,
-                    launch_place,
-                    starter: Holder::person(owner_p),
-                    agent: agent.0,
-                    session: None,
-                    cut,
-                    powers: None,
-                    seat: None,
-                    run_id_override: None,
-                    spawn: None,
-                    preserve_child_agent: false,
-                    parent: None,
-                    prior: None,
-                    hold_ceiling: None,
-                },
-            )
-            .expect("open_cut");
-            let enq_batch = core_run::NewPackWork {
-                pack: &SPACK,
-                kind: &V_SIGHT,
-                may_be_taken_again: false,
-                tried_again_on: &[],
-                key: label.as_bytes(),
-                bytes: &[],
-                place: launch_place,
-                started_under: core_run::StartedUnder {
-                    act: opening_act,
-                    grant: None,
-                },
-                asker: None,
-                started_by: Some(Holder::person(owner_p)),
-            }
-            .enqueue_about_with_cut(&read.snapshot, &here, &[], Some(binding), 60_000)
-            .expect("enqueue_about_with_cut");
-            let mut commit_enq = CoreCommit::new(
-                gate,
-                Name::new("test.sight_cut_enq"),
-                format!("enq-{label}").as_bytes(),
-            )
-            .batch(cut_batch.and(enq_batch));
-            commit_enq.actor = Holder::person(owner_p);
-            commit_enq.place = launch_place;
-            land(gate, commit_enq, at(*seq + 2)).expect("land cut enqueue");
-
-            *seq += 10;
-            let t2 = at(*seq);
-            let snap_after = gate.store.snapshot();
-            let try_id = core_run::open_try_of(&snap_after, work)
-                .expect("ready try")
-                .id();
-            let claim_batch = core_run::claim_and_start(
-                &snap_after,
-                &crate::open::run_here(gate, t2),
-                try_id,
-                core_run::Holder::worker(MachineId(gate.machine), agent.0, gate.boot),
-                60_000,
-                true,
-                None,
-            )
-            .expect("claim_and_start");
-            let mut commit_start = CoreCommit::new(
-                gate,
-                Name::new("test.sight_cut_start"),
-                format!("start-{label}").as_bytes(),
-            )
-            .batch(claim_batch);
-            commit_start.actor = Holder::person(owner_p);
-            commit_start.place = launch_place;
-            land(gate, commit_start, at(*seq + 2)).expect("land cut start");
-
-            RunCutRef {
-                work: work.0,
-                opening_act,
-                binding,
-            }
-        };
-
-        // --- Part 1: Active RunCut with `cut.places = Some({alpha})` where live readers hold
-        // `memory.read` at both `alpha` and `beta` (via `world`). ---
-        let agent_places = admit_agent(&mut gate, &mut seq, "agent-places");
-        give_powers(
-            &mut gate,
-            &mut seq,
-            agent_places,
-            &verb_powers,
-            Reach::At(world),
-        );
-        give_powers(
-            &mut gate,
-            &mut seq,
-            agent_places,
-            &[powers::READ],
-            Reach::At(world),
-        );
-
-        let cut_ref_places = open_running_cut(
-            &mut gate,
-            &mut seq,
-            "places",
-            agent_places,
-            alpha,
-            RunCut {
-                places: Some(BTreeSet::from([alpha])),
-                ..RunCut::default()
-            },
-        );
-
-        seq += 10;
-        let read_a = gate.read_state(at(seq));
-        let f_sight_a = nested_flight(
-            &read_a,
-            "sight-places-alpha",
-            &V_SIGHT,
-            agent_places,
-            alpha,
-            Some(cut_ref_places),
-        );
-        let j_sight_a = judge_flight_or_shortfall(&gate, &read_a, &f_sight_a, false)
-            .ok()
-            .expect("V_SIGHT at alpha under cut.places={alpha} succeeds");
-        run_body_with_input(&mut gate, &f_sight_a, &j_sight_a, at(seq), &f_sight_a.input)
-            .expect("V_SIGHT body runs under cut.places={alpha}");
-        assert_eq!(
-            obs.lock().unwrap().port_cover.pop(),
-            Some((true, false)),
-            "PortFacts::readers_cover_place must return true at alpha and false at beta under cut.places={{alpha}}"
-        );
-
-        // Selector path (`PurePowerSelect::read_declared_fact` & `ReadOnlyFactCore::readers_cover_place`)
-        // under `cut.places = Some({alpha})`: at `alpha`, fact_sight is admitted and fact_plain sees (true, false).
-        let f_sel_a = nested_flight(
-            &read_a,
-            "sel-places-alpha",
-            &V_SELECT,
-            agent_places,
-            alpha,
-            Some(cut_ref_places),
-        );
-        assert!(
-            judge_flight_or_shortfall(&gate, &read_a, &f_sel_a, false).is_ok(),
-            "V_SELECT at alpha under cut.places={{alpha}} succeeds"
-        );
-        assert_eq!(
-            obs.lock().unwrap().selector_fact_plain.pop(),
-            Some(Some((true, false)))
-        );
-        assert_eq!(obs.lock().unwrap().selector_fact_sight.pop(), Some(true));
-
-        // Selector path framed at `beta` under `cut.places = Some({alpha})`:
-        // `PurePowerSelect::read_declared_fact` refuses `RequiresReadSight` V_FACT_SIGHT (`None`),
-        // while `ReadOnlyFactCore::readers_cover_place` still returns (true, false).
-        let active_places = resolve_ref(&read_a, &cut_ref_places).expect("resolve cut_ref_places");
-        let f_sel_beta_places = nested_flight(
-            &read_a,
-            "sel-places-beta",
-            &V_SELECT,
-            agent_places,
-            beta,
-            Some(cut_ref_places),
-        );
-        let v_select_decl = f_sel_beta_places.row.entry.decl.clone();
-        let input_beta = judge::read_input(&v_select_decl, &f_sel_beta_places.as_request())
-            .expect("read input beta");
-        let _ = required_power::judge_power_for_flight(
-            &gate,
-            &read_a,
-            &f_sel_beta_places,
-            &v_select_decl,
-            &input_beta,
-            Some(&active_places),
-        );
-        assert_eq!(
-            obs.lock().unwrap().selector_fact_plain.pop(),
-            Some(Some((true, false)))
-        );
-        assert_eq!(
-            obs.lock().unwrap().selector_fact_sight.pop(),
-            Some(false),
-            "PurePowerSelect::read_declared_fact must reject RequiresReadSight at beta under cut.places={{alpha}}"
-        );
-
-        // --- Part 2: Active RunCut with `cut.places = None` and launch-time `frozen_readers`
-        // covering ONLY `alpha`; AFTER launch, live readers gain `memory.read` at `beta`! ---
-        let agent_frozen = admit_agent(&mut gate, &mut seq, "agent-frozen");
-        give_powers(
-            &mut gate,
-            &mut seq,
-            agent_frozen,
-            &verb_powers,
-            Reach::At(world),
-        );
-        give_powers(
-            &mut gate,
-            &mut seq,
-            agent_frozen,
-            &[powers::READ],
-            Reach::At(alpha),
-        );
-
-        let cut_ref_frozen = open_running_cut(
-            &mut gate,
-            &mut seq,
-            "frozen",
-            agent_frozen,
-            world,
-            RunCut::default(),
-        );
-
-        // Grant post-launch live `memory.read` at `beta`!
-        give_powers(
-            &mut gate,
-            &mut seq,
-            agent_frozen,
-            &[powers::READ],
-            Reach::At(beta),
-        );
-
-        seq += 10;
-        let read_b = gate.read_state(at(seq));
-
-        // Control: WITHOUT `run_cut`, post-launch live `memory.read` at `beta` lets V_SIGHT succeed
-        // and `PortFacts::readers_cover_place` sees (true, true).
-        let f_beta_plain = nested_flight(
-            &read_b,
-            "sight-frozen-ctrl-beta",
-            &V_SIGHT,
-            agent_frozen,
-            beta,
-            None,
-        );
-        let j_beta_plain = judge_flight_or_shortfall(&gate, &read_b, &f_beta_plain, false)
-            .ok()
-            .expect("control V_SIGHT at beta without run_cut succeeds");
-        run_body_with_input(
-            &mut gate,
-            &f_beta_plain,
-            &j_beta_plain,
-            at(seq),
-            &f_beta_plain.input,
-        )
-        .expect("control V_SIGHT body runs");
-        assert_eq!(obs.lock().unwrap().port_cover.pop(), Some((true, true)));
-
-        // WITH `cut_ref_frozen` (`cut.places = None`, launch-time `frozen_readers` only cover `alpha`):
-        // V_SIGHT (`RequiresReadSight`) framed at `beta` MUST refuse with `grant.missing_power`!
-        let f_beta_frozen = nested_flight(
-            &read_b,
-            "sight-frozen-beta",
-            &V_SIGHT,
-            agent_frozen,
-            beta,
-            Some(cut_ref_frozen),
-        );
-        match judge_flight_or_shortfall(&gate, &read_b, &f_beta_frozen, false) {
-            Err(required_power::JudgePowerOutcome::Refused(r)) => {
-                assert_eq!(r.word, core_grant::words::MISSING_POWER);
-                assert_eq!(
-                    r.why,
-                    "the readers of this act lack read sight at its place"
+                    kind: &V_SIGHT,
+                    may_be_taken_again: false,
+                    tried_again_on: &[],
+                    key: label.as_bytes(),
+                    bytes: &[],
+                    place: launch_place,
+                    started_under: core_run::StartedUnder {
+                        act: opening_act,
+                        grant: None,
+                    },
+                    asker: None,
+                    started_by: Some(Holder::person(owner_p)),
+                }
+                .enqueue_about_with_cut(&read.snapshot, &here, &[], Some(scope.binding), 60_000)
+                .expect("enqueue_about_with_cut");
+                let commit = |vault: &mut Vault, verb: Name, phase: &str, batch| {
+                    let key = format!("{phase}-{label}");
+                    let mut plan = CoreCommit::new(&vault.gate, verb, key.as_bytes()).batch(batch);
+                    plan.actor = Holder::person(owner_p);
+                    plan.place = launch_place;
+                    land(&mut vault.gate, plan, at(vault.seq + 2)).expect("commit sight cut");
+                };
+                commit(
+                    vault,
+                    Name::new("test.sight_cut_enq"),
+                    "enq",
+                    cut_batch.and(enq_batch),
                 );
-            }
-            Ok(_) => panic!(
-                "RequiresReadSight at beta under launch-time frozen_readers(alpha) must refuse even after post-launch memory.read grant at beta"
+                let t2 = vault.next_time();
+                let gate = &vault.gate;
+                let snap_after = gate.store.snapshot();
+                let try_id = core_run::open_try_of(&snap_after, work)
+                    .expect("ready try")
+                    .id();
+                let claim_batch = core_run::claim_and_start(
+                    &snap_after,
+                    &crate::open::run_here(gate, t2),
+                    try_id,
+                    core_run::Holder::worker(MachineId(gate.machine), agent.0, gate.boot),
+                    60_000,
+                    true,
+                    None,
+                )
+                .expect("claim_and_start");
+                commit(
+                    vault,
+                    Name::new("test.sight_cut_start"),
+                    "start",
+                    claim_batch,
+                );
+                scope
+            };
+
+        for (label, launch, initial_read, cut) in [
+            (
+                "places",
+                alpha,
+                world,
+                RunCut {
+                    places: Some([alpha].into()),
+                    ..RunCut::default()
+                },
             ),
-            Err(required_power::JudgePowerOutcome::Shortfall(s)) => {
-                panic!(
-                    "expected Refused(grant.missing_power), got Shortfall({:?})",
-                    s.refusal
-                );
+            ("frozen", world, alpha, RunCut::default()),
+        ] {
+            let agent = vault.agent(label);
+            let holder = Holder::person(agent);
+            vault.grant_at(holder, &verb_powers, world);
+            vault.grant_at(holder, &[powers::READ], initial_read);
+            let run = open_running_cut(&mut vault, label, agent, launch, cut);
+            if initial_read == alpha {
+                vault.grant_at(holder, &[powers::READ], beta);
             }
-            Err(required_power::JudgePowerOutcome::Power(_)) => unreachable!(),
+
+            let read = vault.read_state();
+            let gate = &mut vault.gate;
+            let before = gate.seq();
+            for (place, scope, coverage, sight) in [
+                (beta, None, [true, true], true),
+                (alpha, Some(run), [true, false], true),
+                (beta, Some(run), [true, false], false),
+            ] {
+                let nested = |tag: &str, verb: &Name| {
+                    let origin = nested_as(CallId(tid(tag)), holder, 0);
+                    let mut f = make_flight(&read, verb, origin, carried_actor(holder), place);
+                    f.call = CallId(tid(tag));
+                    f.request = tid(tag);
+                    f.from_outer.run_cut = scope;
+                    f
+                };
+                let body = nested("sight", &V_SIGHT);
+                let select = nested("select", &V_SELECT);
+                if sight {
+                    let judged = judge_flight_or_shortfall(gate, &read, &body, false)
+                        .ok()
+                        .expect("read allowed");
+                    run_body_with_input(gate, &body, &judged, read.times, &body.input)
+                        .expect("sight body");
+                } else {
+                    let Err(required_power::JudgePowerOutcome::Refused(r)) =
+                        judge_flight_or_shortfall(gate, &read, &body, false)
+                    else {
+                        panic!("{label} read must be refused")
+                    };
+                    if initial_read == alpha {
+                        assert_eq!(r.word, core_grant::words::MISSING_POWER);
+                        assert_eq!(
+                            r.why,
+                            "the readers of this act lack read sight at its place"
+                        );
+                    } else {
+                        assert_eq!(r.word, RUN_NARROWED);
+                    }
+                }
+
+                if !sight && launch == alpha {
+                    // A denied place short-circuits before selection. Exercise the selector
+                    // with this same active cut to check the nested facts it can observe.
+                    let active = resolve_ref(&read, &run).expect("running cut");
+                    let decl = &select.row.entry.decl;
+                    let input = judge::read_input(decl, &select.as_request()).expect("read input");
+                    required_power::judge_power_for_flight(
+                        gate,
+                        &read,
+                        &select,
+                        decl,
+                        &input,
+                        Some(&active),
+                    );
+                } else {
+                    assert!(judge_flight_or_shortfall(gate, &read, &select, false).is_ok());
+                }
+                let observed = std::mem::take(&mut *obs.lock().unwrap());
+                assert_eq!(
+                    observed.port,
+                    sight.then_some(coverage).as_slice(),
+                    "{label}"
+                );
+                assert_eq!(observed.facts, [(coverage, sight)], "{label}");
+                assert_eq!(gate.seq(), before, "{label} checks must not commit");
+            }
         }
-
-        // Framed at `alpha` WITH `cut_ref_frozen`, V_SIGHT succeeds and `PortFacts::readers_cover_place`
-        // still enforces launch-time `frozen_readers`: alpha=true, beta=false.
-        let f_alpha_frozen = nested_flight(
-            &read_b,
-            "sight-frozen-alpha",
-            &V_SIGHT,
-            agent_frozen,
-            alpha,
-            Some(cut_ref_frozen),
-        );
-        let j_alpha_frozen = judge_flight_or_shortfall(&gate, &read_b, &f_alpha_frozen, false)
-            .ok()
-            .expect("V_SIGHT at alpha under frozen_readers(alpha) succeeds");
-        run_body_with_input(
-            &mut gate,
-            &f_alpha_frozen,
-            &j_alpha_frozen,
-            at(seq),
-            &f_alpha_frozen.input,
-        )
-        .expect("V_SIGHT at alpha body runs");
-        assert_eq!(obs.lock().unwrap().port_cover.pop(), Some((true, false)));
-
-        // Selector path (`PurePowerSelect::read_declared_fact` & `ReadOnlyFactCore::readers_cover_place`)
-        // at `beta`: WITHOUT `run_cut` fact_sight=true & fact_plain=(true, true);
-        // WITH `cut_ref_frozen` fact_sight=false & fact_plain=(true, false).
-        let f_sel_ctrl = nested_flight(
-            &read_b,
-            "sel-frozen-ctrl-beta",
-            &V_SELECT,
-            agent_frozen,
-            beta,
-            None,
-        );
-        assert!(judge_flight_or_shortfall(&gate, &read_b, &f_sel_ctrl, false).is_ok());
-        assert_eq!(
-            obs.lock().unwrap().selector_fact_plain.pop(),
-            Some(Some((true, true)))
-        );
-        assert_eq!(obs.lock().unwrap().selector_fact_sight.pop(), Some(true));
-
-        let f_sel_frozen = nested_flight(
-            &read_b,
-            "sel-frozen-beta",
-            &V_SELECT,
-            agent_frozen,
-            beta,
-            Some(cut_ref_frozen),
-        );
-        assert!(judge_flight_or_shortfall(&gate, &read_b, &f_sel_frozen, false).is_ok());
-        assert_eq!(
-            obs.lock().unwrap().selector_fact_plain.pop(),
-            Some(Some((true, false))),
-            "ReadOnlyFactCore::readers_cover_place must enforce launch-time frozen_readers"
-        );
-        assert_eq!(
-            obs.lock().unwrap().selector_fact_sight.pop(),
-            Some(false),
-            "PurePowerSelect::read_declared_fact must reject RequiresReadSight at beta under launch-time frozen_readers(alpha)"
-        );
     }
+
     const SEAT_PACK: Name = Name::new("seat");
     const SEAT_READ: Name = Name::new("seat.read");
     const MODEL_PACK: Name = Name::new("model");
@@ -6155,304 +4186,135 @@ mod tests {
     const WIREFILL_SERVE: Name = Name::new("wirefill.serve");
     const WIREFILL_FX_ROWS: Name = Name::new("wirefill.rows");
 
-    struct SeatInnerFixture {
-        _folder: tempfile::TempDir,
-        gate: Gate,
-        dispatch_decl: Declaration,
-        seat_decl: Declaration,
-        owner_key: KeyHandle,
-        seq: u64,
+    fn seat_fixture() -> Vault {
+        use crate::tables::ports::MODEL_SLOT;
+        use core_pack_api::{PortDecl, PortOperation, Reach::Inside, body::EFFECT_A_MODEL_ANSWERS};
+        const REQUEST: Name = Name::new("model.req");
+        const ANSWER: Name = Name::new("model.ans");
+        let compiled = |pack| {
+            let mut d = Declaration::new(pack, Version::new(0, 1, 0));
+            d.body = BodyForm::Compiled;
+            d
+        };
+        let reader = |pack: Name, verb| {
+            let req = Name::parse(&format!("{pack}.req")).unwrap();
+            let ans = Name::parse(&format!("{pack}.ans")).unwrap();
+            let mut d = compiled(pack);
+            d.verbs.push(VerbDecl::read(verb, req, ans));
+            d
+        };
+        let writer = |name, effects: &[Name]| {
+            VerbDecl::write(
+                name,
+                REQUEST,
+                ANSWER,
+                classes::REVERSIBLE_WORK,
+                Undo::Unstated,
+                effects,
+            )
+        };
+        let mut model = compiled(MODEL_PACK);
+        model.effects.push(EffectDecl {
+            name: MODEL_FX_ROWS,
+            guarded: false,
+        });
+        let serve = PortOperation::new(MODEL_SLOT_SERVE, Inside, REQUEST, ANSWER);
+        model
+            .ports_offered
+            .push(PortDecl::new(MODEL_SLOT, REQUEST, ANSWER).with(serve));
+        model.verbs = vec![
+            VerbDecl::read(MODEL_OFFERS, REQUEST, ANSWER),
+            writer(MODEL_GENERATE, &[MODEL_FX_ROWS, EFFECT_A_MODEL_ANSWERS])
+                .calling(MODEL_SLOT, MODEL_SLOT_SERVE),
+        ];
+
+        let mut filler = compiled(WIREFILL_PACK);
+        filler.effects.push(EffectDecl {
+            name: WIREFILL_FX_ROWS,
+            guarded: false,
+        });
+        filler.ports_filled.push(MODEL_SLOT);
+        filler.verbs.push(
+            writer(WIREFILL_SERVE, &[WIREFILL_FX_ROWS]).filling(MODEL_SLOT, MODEL_SLOT_SERVE),
+        );
+        let decls = vec![
+            reader(spawn::DISPATCH_PACK, spawn::DISPATCH_STEP),
+            reader(SEAT_PACK, SEAT_READ),
+            model,
+            filler,
+            reader(spawn::AGENTDEF_PACK, spawn::AGENTDEF_GET),
+        ];
+        let bodies = decls
+            .iter()
+            .map(|d| {
+                Arc::new(verbs(d.pin(), |_| Ok(Answer::default())))
+                    as Arc<dyn CompiledBody + Send + Sync>
+            })
+            .collect();
+        Vault::installed(open_args(decls, bodies))
     }
 
-    impl SeatInnerFixture {
-        fn open() -> Self {
-            let mut dispatch_decl = Declaration::new(spawn::DISPATCH_PACK, Version::new(0, 1, 0));
-            dispatch_decl.body = BodyForm::Compiled;
-            dispatch_decl.verbs = vec![VerbDecl::read(
-                spawn::DISPATCH_STEP,
-                Name::new("dispatch.req"),
-                Name::new("dispatch.ans"),
-            )];
+    struct SeatRun {
+        vault: Vault,
+        starter: PersonId,
+        agent: PersonId,
+        home: Place,
+    }
 
-            let mut seat_decl = Declaration::new(SEAT_PACK, Version::new(0, 1, 0));
-            seat_decl.body = BodyForm::Compiled;
-            seat_decl.verbs = vec![VerbDecl::read(
-                SEAT_READ,
-                Name::new("seat.req"),
-                Name::new("seat.ans"),
-            )];
-
-            let mut model_decl = Declaration::new(MODEL_PACK, Version::new(0, 1, 0));
-            model_decl.body = BodyForm::Compiled;
-            model_decl.effects = vec![EffectDecl {
-                name: MODEL_FX_ROWS,
-                guarded: false,
-            }];
-            model_decl.ports_offered = vec![
-                core_pack_api::PortDecl::new(
-                    crate::tables::ports::MODEL_SLOT,
-                    Name::new("model.req"),
-                    Name::new("model.ans"),
-                )
-                .with(core_pack_api::PortOperation::new(
-                    MODEL_SLOT_SERVE,
-                    core_pack_api::Reach::Inside,
-                    Name::new("model.req"),
-                    Name::new("model.ans"),
-                )),
-            ];
-            model_decl.verbs = vec![
-                VerbDecl::read(MODEL_OFFERS, Name::new("model.req"), Name::new("model.ans")),
-                VerbDecl::write(
-                    MODEL_GENERATE,
-                    Name::new("model.req"),
-                    Name::new("model.ans"),
-                    core_checkin::classes::REVERSIBLE_WORK,
-                    Undo::Unstated,
-                    &[MODEL_FX_ROWS, core_pack_api::body::EFFECT_A_MODEL_ANSWERS],
-                )
-                .calling(crate::tables::ports::MODEL_SLOT, MODEL_SLOT_SERVE),
-            ];
-
-            let mut wirefill_decl = Declaration::new(WIREFILL_PACK, Version::new(0, 1, 0));
-            wirefill_decl.body = BodyForm::Compiled;
-            wirefill_decl.effects = vec![EffectDecl {
-                name: WIREFILL_FX_ROWS,
-                guarded: false,
-            }];
-            wirefill_decl.ports_filled = vec![crate::tables::ports::MODEL_SLOT];
-            wirefill_decl.verbs = vec![
-                VerbDecl::write(
-                    WIREFILL_SERVE,
-                    Name::new("model.req"),
-                    Name::new("model.ans"),
-                    core_checkin::classes::REVERSIBLE_WORK,
-                    Undo::Unstated,
-                    &[WIREFILL_FX_ROWS],
-                )
-                .filling(crate::tables::ports::MODEL_SLOT, MODEL_SLOT_SERVE),
-            ];
-
-            let mut agentdef_decl = Declaration::new(spawn::AGENTDEF_PACK, Version::new(0, 1, 0));
-            agentdef_decl.body = BodyForm::Compiled;
-            agentdef_decl.verbs = vec![VerbDecl::read(
-                spawn::AGENTDEF_GET,
-                Name::new("agentdef.req"),
-                Name::new("agentdef.ans"),
-            )];
-
-            let decls = vec![
-                dispatch_decl.clone(),
-                seat_decl.clone(),
-                model_decl,
-                wirefill_decl,
-                agentdef_decl,
-            ];
-            let bodies: Vec<Arc<dyn CompiledBody + Send + Sync>> = decls
-                .iter()
-                .map(|d| -> Arc<dyn CompiledBody + Send + Sync> {
-                    Arc::new(RunCutActBody { pin: d.pin() })
-                })
-                .collect();
-
-            let folder = tempfile::tempdir().expect("tempdir");
-            let mut gate = Gate::open(OpenArgs {
-                store: StoreAt::Folder(folder.path().join("vault")),
-                keystore: Keystore::open(&folder.path().join("keys")).expect("keystore"),
-                compiled: decls.clone(),
-                bodies,
-                ports: Ports::default(),
-                start: Start::OwnersKey,
-                first_person: "Owner".into(),
-                times: at(1_000),
-            })
-            .expect("gate opens");
-            let owner_key = gate.signing_key.expect("owner key");
-            let mut seq = 2_000u64;
-
-            for decl in &decls {
-                seq += 10;
-                let t = at(seq);
-                let install_call =
-                    CallId::of(&[b"seat-inner-install", decl.name.as_str().as_bytes()]);
-                let msg = gate.challenge_for(install_call, t).message();
-                let req = CallReq {
-                    call: install_call,
-                    verb: core_pack::verbs::INSTALL,
-                    input: ActInput {
-                        place: None,
-                        args: decl.encode(),
-                        ..ActInput::default()
-                    }
-                    .encode(),
-                    presented: Presented::Key {
-                        key: gate.keystore.public(&owner_key).expect("pub"),
-                        signature: gate
-                            .keystore
-                            .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-                            .expect("sig"),
-                    },
-                    for_whom: None,
-                    place: vault_place(),
-                };
-                assert!(
-                    matches!(gate.call(req, t), CallAnswer::Done { .. }),
-                    "install {} failed",
-                    decl.name
-                );
-                seq += 10;
-                let _ = gate.tick(at(seq), TickBudget::default());
-            }
-
+    impl SeatRun {
+        fn new() -> Self {
+            let mut vault = seat_fixture();
+            let starter = vault.admit(PersonKind::Human, "starter");
+            let agent = vault.agent("agent");
+            let home = Place {
+                facet: Axis::One(tid("seat-home")),
+                ..vault_place()
+            };
             Self {
-                _folder: folder,
-                gate,
-                dispatch_decl,
-                seat_decl,
-                owner_key,
-                seq,
+                vault,
+                starter,
+                agent,
+                home,
             }
         }
 
-        fn admit(&mut self, kind: PersonKind, label: &str) -> PersonId {
-            let out = call_owner_settled(
-                &mut self.gate,
-                self.owner_key,
-                &mut self.seq,
-                INVITE,
-                &InviteArgs {
-                    kind,
-                    label: label.into(),
-                    lasts: 60_000,
-                    by_link: false,
-                    asks_account: false,
-                },
-                vault_place(),
-            );
-            let invited: Invited = postcard::from_bytes(&out).expect("invited");
-            call_owner_settled(
-                &mut self.gate,
-                self.owner_key,
-                &mut self.seq,
-                ACCEPT,
-                &InvitationArgs {
-                    invitation: invited.invitation,
-                },
-                vault_place(),
-            );
-            if kind == PersonKind::Agent {
-                let machine = MachineId(self.gate.machine());
-                call_owner_settled(
-                    &mut self.gate,
-                    self.owner_key,
-                    &mut self.seq,
-                    NAME_AGENT,
-                    &AgentNamed {
-                        agent: invited.person,
-                        machine,
-                        moved_from: None,
-                    },
-                    vault_place(),
-                );
+        fn grant(&mut self, pack: Name, powers: &[Name]) -> core_grant::GrantId {
+            self.vault.grant(judge::pack_holder(&pack), powers)
+        }
+
+        fn freeze(&self, read: &ReadState) -> LaunchCeiling {
+            LaunchCeiling::freeze(
+                read,
+                Holder::person(self.starter),
+                Holder::person(self.agent),
+                None,
+            )
+            .expect("launch")
+        }
+
+        fn cut(&self) -> RunCut {
+            RunCut {
+                verbs: Some(BTreeSet::new()),
+                places: Some([self.home].into()),
+                ..RunCut::default()
             }
-            invited.person
         }
 
-        fn give_holder(
-            &mut self,
-            holder: Holder,
-            powers: &[Name],
-            reach: Reach,
-            line_maxima: BTreeMap<Id, u64>,
-        ) -> core_grant::GrantId {
-            let before: BTreeSet<core_grant::GrantId> = self
-                .gate
-                .folded
-                .grant
-                .standing_of(&holder)
-                .into_iter()
-                .map(|g| g.id)
-                .collect();
-            call_owner_settled(
-                &mut self.gate,
-                self.owner_key,
-                &mut self.seq,
-                GIVE,
-                &Give {
-                    holder,
-                    role: None,
-                    powers: powers.iter().cloned().collect(),
-                    reach,
-                    kind: GrantKind::Ordinary,
-                    line_maxima,
-                    widens: None,
-                },
-                vault_place(),
-            );
-            self.gate
-                .folded
-                .grant
-                .standing_of(&holder)
-                .into_iter()
-                .map(|g| g.id)
-                .find(|id| !before.contains(id))
-                .expect("new grant for holder")
-        }
-
-        fn widen_grant(
-            &mut self,
-            grant: core_grant::GrantId,
-            holder: Holder,
-            powers: &[Name],
-            reach: Reach,
-            line_maxima: BTreeMap<Id, u64>,
-        ) {
-            call_owner_settled(
-                &mut self.gate,
-                self.owner_key,
-                &mut self.seq,
-                GIVE,
-                &Give {
-                    holder,
-                    role: None,
-                    powers: powers.iter().cloned().collect(),
-                    reach,
-                    kind: GrantKind::Ordinary,
-                    line_maxima,
-                    widens: Some(grant),
-                },
-                vault_place(),
-            );
-        }
-
-        fn take_back(&mut self, grant: core_grant::GrantId) {
-            call_owner_settled(
-                &mut self.gate,
-                self.owner_key,
-                &mut self.seq,
-                TAKE_BACK,
-                &TakeBack { grant },
-                vault_place(),
-            );
-        }
-
-        fn read_state(&mut self) -> ReadState {
-            self.seq += 10;
-            self.gate.read_state(at(self.seq))
-        }
-
-        #[allow(clippy::too_many_arguments)]
-        fn bound_seat_cut(
+        fn active(
             &self,
             read: &ReadState,
             ceilings: Vec<LaunchCeiling>,
-            starter: Holder,
-            agent: PersonId,
-            launch_place: Place,
-            cut: RunCut,
-            powers: Option<BTreeSet<Name>>,
             spawn: Option<spawn::SpawnBinding>,
         ) -> ActiveCut {
+            let pin = |name: Name| {
+                self.vault
+                    .gate
+                    .compiled
+                    .iter()
+                    .find(|d| d.name == name)
+                    .expect("compiled pack")
+                    .pin()
+            };
             active_cut(
                 read,
                 RunCutRecord {
@@ -6461,16 +4323,16 @@ mod tests {
                     opening_act: tid("seat-inner-opening"),
                     run_id: tid("seat-inner-run"),
                     parent: None,
-                    agent: agent.0,
-                    starter,
+                    agent: self.agent.0,
+                    starter: Holder::person(self.starter),
                     pack: spawn::DISPATCH_PACK,
-                    pin: self.dispatch_decl.pin(),
+                    pin: pin(spawn::DISPATCH_PACK),
                     work_kind: spawn::DISPATCH_STEP,
                     session: None,
-                    launch_place,
-                    cut,
-                    powers,
-                    seat: Some(self.seat_decl.pin()),
+                    launch_place: self.home,
+                    cut: self.cut(),
+                    powers: Some(BTreeSet::new()),
+                    seat: Some(pin(SEAT_PACK)),
                     spawn,
                     inputs: InputsOnly::default(),
                     ceilings,
@@ -6484,22 +4346,29 @@ mod tests {
             )
         }
 
-        fn seat_flight(
-            read: &ReadState,
-            verb: &Name,
-            chain: Vec<Holder>,
-            fills: Option<Fill>,
-            for_whom: Option<Holder>,
-            place: Place,
-            input: Vec<u8>,
-        ) -> Flight {
+        fn call(&self, read: &ReadState, verb: Name, for_whom: Option<Holder>) -> Admission {
             let outer = CallId::of(&[b"seat-inner-outer"]);
-            let in_fill = u8::from(fills.is_some());
+            let dispatch = judge::pack_holder(&spawn::DISPATCH_PACK);
+            let mut chain = vec![dispatch, judge::pack_holder(&SEAT_PACK)];
+            let fills = (verb == WIREFILL_SERVE).then(|| {
+                chain.push(judge::pack_holder(&MODEL_PACK));
+                Fill {
+                    line: PortCall::new(crate::tables::ports::MODEL_SLOT, MODEL_SLOT_SERVE),
+                    by_pack: MODEL_PACK,
+                    by_verb: MODEL_GENERATE,
+                    depth: 1,
+                    on_the_way: OnTheWay {
+                        asked: chain.clone(),
+                        power: MODEL_GENERATE,
+                        reach: Reach::At(self.home),
+                    },
+                }
+            });
             let origin = Origin::Nested {
                 outer,
                 chain: chain.clone(),
+                in_fill: u8::from(fills.is_some()),
                 fills,
-                in_fill,
                 audience: Vec::new(),
                 bound: Vec::new(),
                 read: Vec::new(),
@@ -6508,1151 +4377,300 @@ mod tests {
             };
             let actor = ProvedActor::Carried {
                 outer,
-                first: chain[0],
+                first: dispatch,
                 chain,
                 owner_grade: false,
                 sign_in_alone: false,
             };
-            let mut f = make_flight(read, verb, origin, actor, place);
-            f.call = CallId::of(&[b"seat-inner-call", verb.as_str().as_bytes()]);
-            f.for_whom = for_whom;
-            f.input = input;
-            f.from_outer.work_of_try = Some(WorkId(tid("seat-inner-work")));
-            f
+            let mut flight = make_flight(read, &verb, origin, actor, self.home);
+            flight.call = CallId::of(&[b"seat-inner-call", verb.as_str().as_bytes()]);
+            flight.for_whom = for_whom;
+            if verb == spawn::AGENTDEF_GET {
+                flight.input = agentdef_get(tid("seat-fork-def"), Some(1));
+            }
+            flight.from_outer.work_of_try = Some(WorkId(tid("seat-inner-work")));
+            let decl = &flight.row.entry.decl;
+            let power = match &flight.origin {
+                Origin::Nested {
+                    fills: Some(fill), ..
+                } => judge::judge_fill_power(
+                    read,
+                    decl,
+                    judge::pack_holder(&WIREFILL_PACK),
+                    &fill.on_the_way,
+                    &flight.actor,
+                    for_whom,
+                    &self.home,
+                ),
+                _ => judge::judge_power(read, decl, &flight.actor, for_whom, &self.home),
+            }
+            .expect("live grants cover this call");
+            if let Some(holder) = for_whom {
+                assert!(power.asked.contains(&holder));
+            }
+            let judged = make_judged(
+                read,
+                &verb,
+                flight.actor.clone(),
+                for_whom.unwrap_or(dispatch),
+                self.home,
+                power,
+            );
+            Admission { flight, judged }
         }
     }
 
-    fn make_fork_record(def: Id, version: u32) -> spawn::forks::Record {
-        #[derive(Serialize)]
-        struct MirrorForkSeal {
-            request: core_pack_api::ContentHash,
-            resolution: core_pack_api::ContentHash,
-        }
-        #[derive(Serialize)]
-        struct MirrorVersionRef {
-            definition: Id,
-            version: u32,
-        }
-        #[derive(Serialize)]
-        struct MirrorForkRecord {
-            seal: MirrorForkSeal,
-            kind: String,
-            chain: Vec<MirrorVersionRef>,
-            inline: Option<core_pack_api::ContentHash>,
-            digest: core_pack_api::ContentHash,
-            view: Option<()>,
-        }
-        let mirror = MirrorForkRecord {
-            seal: MirrorForkSeal {
-                request: core_pack_api::ContentHash::of(b"fork-req"),
-                resolution: core_pack_api::ContentHash::of(b"fork-res"),
-            },
-            kind: "fork".into(),
-            chain: vec![MirrorVersionRef {
-                definition: def,
-                version,
-            }],
-            inline: None,
-            digest: core_pack_api::ContentHash::of(b"fork-digest"),
-            view: None,
-        };
-        let bytes = postcard::to_allocvec(&mirror).expect("encode mirror fork record");
-        postcard::from_bytes(&bytes).expect("decode spawn::forks::Record")
+    struct Admission {
+        flight: Flight,
+        judged: Judged,
     }
 
-    fn encode_agentdef_get_input(definition: Id, version: u32) -> Vec<u8> {
+    impl Admission {
+        #[track_caller]
+        fn check(&self, read: &ReadState, cut: &ActiveCut, expected: Result<(), Name>) {
+            let Self { flight, judged } = self;
+            let allowed = &judged.power.allowed;
+            let admission = admit_cut_after_power(read, cut, flight, judged);
+            let commit = admit_cut_pre_commit(read, cut, flight, judged, allowed, &Batch::new());
+            assert_eq!(
+                admission.map_err(|e| e.word),
+                expected,
+                "admission: {:?}",
+                judged.verb.name
+            );
+            assert_eq!(
+                commit.map_err(|e| e.word),
+                expected,
+                "pre-commit: {:?}",
+                judged.verb.name
+            );
+        }
+
+        #[track_caller]
+        fn seat(&self, read: &ReadState, cut: &ActiveCut, expected: Result<(), Name>) {
+            let Self { flight, judged } = self;
+            assert!(cut.is_seat_inner_read_or_model_call(flight, &judged.owner, &judged.verb));
+            admit_cut(cut, flight, &judged.input, None).expect("inner call");
+            assert_eq!(
+                allows_power_at(
+                    read,
+                    cut,
+                    flight,
+                    judged,
+                    &flight.row,
+                    &judged.power,
+                    flight.place
+                ),
+                expected.is_ok(),
+                "auxiliary power: {:?}",
+                judged.verb.name
+            );
+            self.check(read, cut, expected);
+        }
+    }
+
+    fn agentdef_get(definition: Id, version: Option<u32>) -> Vec<u8> {
         #[derive(Serialize)]
-        struct MirrorGetArgs {
+        struct GetArgs {
             definition: Id,
             version: Option<u32>,
         }
-        ActInput {
-            place: None,
-            args: postcard::to_allocvec(&MirrorGetArgs {
-                definition,
-                version: Some(version),
-            })
-            .expect("encode GetArgs"),
-            ..ActInput::default()
-        }
+        proofs_host::openings::plain(&GetArgs {
+            definition,
+            version,
+        })
         .encode()
     }
 
     #[test]
     fn seat_inner_ceiling_blocks_post_launch_pack_grant_widening_and_regrant() {
-        let mut fx = SeatInnerFixture::open();
-        let starter = fx.admit(PersonKind::Human, "SeatStarter");
-        let agent = fx.admit(PersonKind::Agent, "SeatAgent");
-        let starter_h = Holder::person(starter);
-        let agent_h = Holder::person(agent);
-        let dispatch_h = judge::pack_holder(&spawn::DISPATCH_PACK);
-        let seat_h = judge::pack_holder(&SEAT_PACK);
-        let model_h = judge::pack_holder(&MODEL_PACK);
-        let wirefill_h = judge::pack_holder(&WIREFILL_PACK);
-
-        let home_place = Place {
-            facet: Axis::One(tid("seat-home")),
-            ..vault_place()
-        };
-        let other_place = Place {
+        let mut run = SeatRun::new();
+        let other = Place {
             facet: Axis::One(tid("seat-other")),
             ..vault_place()
         };
-        let narrow_cut = RunCut {
-            verbs: Some(BTreeSet::new()),
-            places: Some(BTreeSet::from([home_place])),
-            ..RunCut::default()
-        };
+        let wire = judge::pack_holder(&WIREFILL_PACK);
+        for pack in [spawn::DISPATCH_PACK, MODEL_PACK] {
+            run.grant(pack, &[MODEL_OFFERS, MODEL_GENERATE]);
+        }
+        let generate = run.grant(SEAT_PACK, &[MODEL_GENERATE]);
+        run.vault.grant_at(wire, &[WIREFILL_SERVE], other);
+        let launch = run.vault.read_state();
+        let parent = run.freeze(&launch);
+        let initial = run.active(&launch, vec![parent.clone()], None);
 
-        // At launch:
-        // - `dispatch` and `model` have `model.offers` + `model.generate` at Vault.
-        // - `seat` has ONLY `model.generate` (missing `model.offers`).
-        // - `wirefill` has `wirefill.serve` ONLY at `other_place` (narrower place).
-        fx.give_holder(
-            dispatch_h,
-            &[MODEL_OFFERS, MODEL_GENERATE],
-            Reach::Vault,
-            BTreeMap::new(),
-        );
-        fx.give_holder(
-            model_h,
-            &[MODEL_OFFERS, MODEL_GENERATE],
-            Reach::Vault,
-            BTreeMap::new(),
-        );
-        let seat_gen_grant =
-            fx.give_holder(seat_h, &[MODEL_GENERATE], Reach::Vault, BTreeMap::new());
-        fx.give_holder(
-            wirefill_h,
-            &[WIREFILL_SERVE],
-            Reach::At(other_place),
-            BTreeMap::new(),
-        );
+        let offers = run.grant(SEAT_PACK, &[MODEL_OFFERS]);
+        run.vault.grant_at(wire, &[WIREFILL_SERVE], run.home);
+        let live = run.vault.read_state();
+        let child = run.freeze(&live);
+        let both = run.active(&live, vec![parent, child.clone()], None);
+        let current = run.active(&live, vec![child], None);
+        for verb in [MODEL_OFFERS, WIREFILL_SERVE] {
+            let call = run.call(&live, verb, None);
+            call.seat(&live, &initial, Err(RUN_NARROWED));
+            call.seat(&live, &both, Err(RUN_NARROWED));
+            call.seat(&live, &current, Ok(()));
+        }
 
-        let read_launch = fx.read_state();
-        let ceiling_launch =
-            LaunchCeiling::freeze(&read_launch, starter_h, agent_h, None).expect("freeze launch");
-        let active_launch = fx.bound_seat_cut(
-            &read_launch,
-            vec![ceiling_launch.clone()],
-            starter_h,
-            agent,
-            home_place,
-            narrow_cut.clone(),
-            Some(BTreeSet::new()),
-            None,
-        );
-
-        // Post-launch widening while child run is in flight:
-        // 1) Grant missing `model.offers` to `seat`.
-        // 2) Widen `wirefill.serve` to `home_place`.
-        let seat_offers_grant =
-            fx.give_holder(seat_h, &[MODEL_OFFERS], Reach::Vault, BTreeMap::new());
-        fx.give_holder(
-            wirefill_h,
-            &[WIREFILL_SERVE],
-            Reach::At(home_place),
-            BTreeMap::new(),
-        );
-        let read_widened = fx.read_state();
-
-        // 1a. Seat inner read (`model.offers`) widened after launch -> refused at all 3 sites.
-        let offers_row = read_widened
-            .verbs
-            .get(&MODEL_OFFERS)
-            .expect("offers row")
-            .clone();
-        let offers_flight = SeatInnerFixture::seat_flight(
-            &read_widened,
-            &MODEL_OFFERS,
-            vec![dispatch_h, seat_h],
-            None,
-            None,
-            home_place,
-            ActInput::default().encode(),
-        );
-        let offers_power = judge::judge_power(
-            &read_widened,
-            &offers_row.entry.decl,
-            &offers_flight.actor,
-            None,
-            &home_place,
-        )
-        .expect("live judge_power succeeds after post-launch grant");
-        let offers_judged = make_judged(
-            &read_widened,
-            &MODEL_OFFERS,
-            offers_flight.actor.clone(),
-            dispatch_h,
-            home_place,
-            offers_power.clone(),
-        );
-        assert!(active_launch.is_seat_inner_read_or_model_call(
-            &offers_flight,
-            &offers_judged.owner,
-            &offers_judged.verb,
-        ));
-        assert_eq!(
-            admit_cut_after_power(
-                &read_widened,
-                &active_launch,
-                &offers_flight,
-                &offers_judged
-            )
-            .expect_err("post-launch pack read grant widening must be refused")
-            .word,
-            RUN_NARROWED
-        );
-        assert!(
-            !allows_power_at(
-                &read_widened,
-                &active_launch,
-                &offers_flight,
-                &offers_judged,
-                &offers_row,
-                &offers_power,
-                home_place,
-            ),
-            "allows_power_at must refuse post-launch pack read grant widening"
-        );
-        assert_eq!(
-            admit_cut_pre_commit(
-                &read_widened,
-                &active_launch,
-                &offers_flight,
-                &offers_judged,
-                &offers_power.allowed,
-                &Batch::new(),
-            )
-            .expect_err("admit_cut_pre_commit must refuse post-launch pack read grant widening")
-            .word,
-            RUN_NARROWED
-        );
-
-        // 1b. `MODEL_SLOT` fill (`wirefill.serve`) widened from narrower place -> refused at all 3 sites.
-        let serve_row = read_widened
-            .verbs
-            .get(&WIREFILL_SERVE)
-            .expect("wirefill.serve row")
-            .clone();
-        let on_the_way = OnTheWay {
-            asked: vec![dispatch_h, seat_h, model_h],
-            power: MODEL_GENERATE,
-            reach: Reach::At(home_place),
-        };
-        let fill = Fill {
-            line: PortCall::new(crate::tables::ports::MODEL_SLOT, MODEL_SLOT_SERVE),
-            by_pack: MODEL_PACK,
-            by_verb: MODEL_GENERATE,
-            depth: 1,
-            on_the_way: on_the_way.clone(),
-        };
-        let fill_flight = SeatInnerFixture::seat_flight(
-            &read_widened,
-            &WIREFILL_SERVE,
-            vec![dispatch_h, seat_h, model_h],
-            Some(fill),
-            None,
-            home_place,
-            ActInput::default().encode(),
-        );
-        let fill_power = judge::judge_fill_power(
-            &read_widened,
-            &serve_row.entry.decl,
-            wirefill_h,
-            &on_the_way,
-            &fill_flight.actor,
-            None,
-            &home_place,
-        )
-        .expect("live judge_fill_power succeeds after post-launch place widening");
-        let fill_judged = make_judged(
-            &read_widened,
-            &WIREFILL_SERVE,
-            fill_flight.actor.clone(),
-            dispatch_h,
-            home_place,
-            fill_power.clone(),
-        );
-        assert!(active_launch.is_seat_inner_read_or_model_call(
-            &fill_flight,
-            &fill_judged.owner,
-            &fill_judged.verb,
-        ));
-        assert_eq!(
-            admit_cut_after_power(&read_widened, &active_launch, &fill_flight, &fill_judged)
-                .expect_err("post-launch narrower-place fill grant widening must be refused")
-                .word,
-            RUN_NARROWED
-        );
-        assert!(
-            !allows_power_at(
-                &read_widened,
-                &active_launch,
-                &fill_flight,
-                &fill_judged,
-                &serve_row,
-                &fill_power,
-                home_place,
-            ),
-            "allows_power_at must refuse post-launch narrower-place fill grant widening"
-        );
-        assert_eq!(
-            admit_cut_pre_commit(
-                &read_widened,
-                &active_launch,
-                &fill_flight,
-                &fill_judged,
-                &fill_power.allowed,
-                &Batch::new(),
-            )
-            .expect_err("admit_cut_pre_commit must refuse post-launch narrower-place fill widening")
-            .word,
-            RUN_NARROWED
-        );
-
-        // 1c. Multi-hop ancestor ceiling: child ceiling has post-launch grants, ancestor does not.
-        let ceiling_child =
-            LaunchCeiling::freeze(&read_widened, starter_h, agent_h, None).expect("freeze child");
-        let active_multi = fx.bound_seat_cut(
-            &read_widened,
-            vec![ceiling_launch, ceiling_child.clone()],
-            starter_h,
-            agent,
-            home_place,
-            narrow_cut.clone(),
-            Some(BTreeSet::new()),
-            None,
-        );
-        assert_eq!(
-            admit_cut_after_power(&read_widened, &active_multi, &offers_flight, &offers_judged)
-                .expect_err("ancestor ceiling must refuse post-ancestor-launch pack grant widening")
-                .word,
-            RUN_NARROWED
-        );
-        assert!(
-            !allows_power_at(
-                &read_widened,
-                &active_multi,
-                &offers_flight,
-                &offers_judged,
-                &offers_row,
-                &offers_power,
-                home_place,
-            ),
-            "allows_power_at must enforce ancestor ceiling pack cells"
-        );
-        assert_eq!(
-            admit_cut_pre_commit(
-                &read_widened,
-                &active_multi,
-                &offers_flight,
-                &offers_judged,
-                &offers_power.allowed,
-                &Batch::new(),
-            )
-            .expect_err("admit_cut_pre_commit must enforce ancestor ceiling pack cells")
-            .word,
-            RUN_NARROWED
-        );
-
-        // 2. Revoke launch-time Grants of `seat` and issue brand-new Grants while run is in flight:
-        //    pinned `live_grant_covers` MUST refuse both read (`model.offers`) and fill (`wirefill.serve`).
-        let active_standing = fx.bound_seat_cut(
-            &read_widened,
-            vec![ceiling_child],
-            starter_h,
-            agent,
-            home_place,
-            narrow_cut,
-            Some(BTreeSet::new()),
-            None,
-        );
-        admit_cut_after_power(
-            &read_widened,
-            &active_standing,
-            &offers_flight,
-            &offers_judged,
-        )
-        .expect("baseline read passes while launch-time grant stands");
-        admit_cut_after_power(&read_widened, &active_standing, &fill_flight, &fill_judged)
-            .expect("baseline fill passes while launch-time grants stand");
-
-        fx.take_back(seat_offers_grant);
-        fx.take_back(seat_gen_grant);
-        fx.give_holder(
-            seat_h,
-            &[MODEL_OFFERS, MODEL_GENERATE],
-            Reach::Vault,
-            BTreeMap::new(),
-        );
-        let read_regranted = fx.read_state();
-
-        let offers_power_re = judge::judge_power(
-            &read_regranted,
-            &offers_row.entry.decl,
-            &offers_flight.actor,
-            None,
-            &home_place,
-        )
-        .expect("live judge_power succeeds under re-granted pack grant");
-        let offers_judged_re = make_judged(
-            &read_regranted,
-            &MODEL_OFFERS,
-            offers_flight.actor.clone(),
-            dispatch_h,
-            home_place,
-            offers_power_re.clone(),
-        );
-        assert_eq!(
-            admit_cut_after_power(
-                &read_regranted,
-                &active_standing,
-                &offers_flight,
-                &offers_judged_re,
-            )
-            .expect_err("revoked-and-regranted pack read must be refused")
-            .word,
-            RUN_NARROWED
-        );
-        assert!(
-            !allows_power_at(
-                &read_regranted,
-                &active_standing,
-                &offers_flight,
-                &offers_judged_re,
-                &offers_row,
-                &offers_power_re,
-                home_place,
-            ),
-            "allows_power_at must refuse revoked-and-regranted pack grant"
-        );
-        assert_eq!(
-            admit_cut_pre_commit(
-                &read_regranted,
-                &active_standing,
-                &offers_flight,
-                &offers_judged_re,
-                &offers_power_re.allowed,
-                &Batch::new(),
-            )
-            .expect_err("admit_cut_pre_commit must refuse revoked-and-regranted pack grant")
-            .word,
-            RUN_NARROWED
-        );
-
-        let fill_power_re = judge::judge_fill_power(
-            &read_regranted,
-            &serve_row.entry.decl,
-            wirefill_h,
-            &on_the_way,
-            &fill_flight.actor,
-            None,
-            &home_place,
-        )
-        .expect("live judge_fill_power succeeds under re-granted on_the_way pack grant");
-        let fill_judged_re = make_judged(
-            &read_regranted,
-            &WIREFILL_SERVE,
-            fill_flight.actor.clone(),
-            dispatch_h,
-            home_place,
-            fill_power_re.clone(),
-        );
-        assert_eq!(
-            admit_cut_after_power(
-                &read_regranted,
-                &active_standing,
-                &fill_flight,
-                &fill_judged_re,
-            )
-            .expect_err("revoked-and-regranted on_the_way pack grant must refuse fill")
-            .word,
-            RUN_NARROWED
-        );
-        assert_eq!(
-            admit_cut_pre_commit(
-                &read_regranted,
-                &active_standing,
-                &fill_flight,
-                &fill_judged_re,
-                &fill_power_re.allowed,
-                &Batch::new(),
-            )
-            .expect_err("admit_cut_pre_commit must refuse revoked-and-regranted fill way grant")
-            .word,
-            RUN_NARROWED
-        );
+        run.vault.take_back(offers);
+        run.vault.take_back(generate);
+        let replacement = run.grant(SEAT_PACK, &[MODEL_OFFERS, MODEL_GENERATE]);
+        assert!(![offers, generate].contains(&replacement));
+        let regranted = run.vault.read_state();
+        for verb in [MODEL_OFFERS, WIREFILL_SERVE] {
+            run.call(&regranted, verb, None)
+                .seat(&regranted, &current, Err(RUN_NARROWED));
+        }
     }
 
     #[test]
     fn seat_inner_ceiling_blocks_post_launch_budget_line_maxima_raise() {
-        let mut fx = SeatInnerFixture::open();
-        let starter = fx.admit(PersonKind::Human, "BudgetStarter");
-        let agent = fx.admit(PersonKind::Agent, "BudgetAgent");
-        let starter_h = Holder::person(starter);
-        let agent_h = Holder::person(agent);
-        let dispatch_h = judge::pack_holder(&spawn::DISPATCH_PACK);
-        let seat_h = judge::pack_holder(&SEAT_PACK);
-        let machine_h = Holder::machine(fx.gate.machine());
-
-        let home_place = Place {
-            facet: Axis::One(tid("seat-budget-home")),
-            ..vault_place()
-        };
+        let mut run = SeatRun::new();
+        let machine = Holder::machine(run.vault.gate.machine());
+        let seat = judge::pack_holder(&SEAT_PACK);
         let line_id = core_line::LineId(tid("seat-budget-line"));
-        let line_row = core_line::LineRow {
+        let line = core_line::LineRow {
             line: line_id,
-            payer: starter.0,
+            payer: run.starter.0,
             unit: core_line::Unit::new(core_line::UnitClass::Cash, Name::new("usd")),
-            place: home_place,
-            issuer: MachineId(fx.gate.machine()),
+            place: run.home,
+            issuer: MachineId(run.vault.gate.machine()),
             generation: 0,
         };
-        let hold_money = |amount: u64| judge::Money::Hold {
-            line: line_row.clone(),
-            amount,
-            unit: Name::new("usd"),
-            cap: core_line::Cap::AtMost(1_000),
-            person: starter.0,
+        let powers = [MODEL_OFFERS, MODEL_GENERATE];
+        run.grant(spawn::DISPATCH_PACK, &powers);
+        let bounded = |holder, verbs: &[Name], max| {
+            let mut grant = Give::new(
+                holder,
+                None,
+                verbs.iter().cloned().collect(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            );
+            grant.line_maxima.insert(line_id.0, max);
+            grant
         };
-        let narrow_cut = RunCut {
-            verbs: Some(BTreeSet::new()),
-            places: Some(BTreeSet::from([home_place])),
-            ..RunCut::default()
-        };
+        let seat_grant = run.vault.issue_grant(bounded(seat, &powers, 100));
+        let machine_grant = run
+            .vault
+            .issue_grant(bounded(machine, &[MODEL_GENERATE], 50));
+        let launch = run.vault.read_state();
+        let active = run.active(&launch, vec![run.freeze(&launch)], None);
 
-        // At launch:
-        // - `dispatch` has uncapped `model.offers` + `model.generate`.
-        // - `seat` has `model.offers` + `model.generate` capped at `line_maxima = 100`.
-        // - `machine` has `model.generate` capped at `line_maxima = 50`.
-        fx.give_holder(
-            dispatch_h,
-            &[MODEL_OFFERS, MODEL_GENERATE],
-            Reach::Vault,
-            BTreeMap::new(),
-        );
-        let seat_grant = fx.give_holder(
-            seat_h,
-            &[MODEL_OFFERS, MODEL_GENERATE],
-            Reach::Vault,
-            BTreeMap::from([(line_id.0, 100)]),
-        );
-        let machine_grant = fx.give_holder(
-            machine_h,
-            &[MODEL_GENERATE],
-            Reach::Vault,
-            BTreeMap::from([(line_id.0, 50)]),
-        );
-
-        let read_launch = fx.read_state();
-        let ceiling =
-            LaunchCeiling::freeze(&read_launch, starter_h, agent_h, None).expect("freeze launch");
-        let active = fx.bound_seat_cut(
-            &read_launch,
-            vec![ceiling],
-            starter_h,
-            agent,
-            home_place,
-            narrow_cut,
-            Some(BTreeSet::new()),
-            None,
-        );
-
-        // Raise BOTH pack and machine `line_maxima` after launch (in-place widening keeping GrantId
-        // live, AND granting `model.offers` to machine after launch).
-        fx.widen_grant(
-            seat_grant,
-            seat_h,
-            &[MODEL_OFFERS, MODEL_GENERATE],
-            Reach::Vault,
-            BTreeMap::from([(line_id.0, 500)]),
-        );
-        fx.widen_grant(
-            machine_grant,
-            machine_h,
-            &[MODEL_GENERATE, MODEL_OFFERS],
-            Reach::Vault,
-            BTreeMap::from([(line_id.0, 500)]),
-        );
-        let read_raised = fx.read_state();
-
-        // 1. Paid `MODEL_SLOT` write (`model.generate`) and paid seat inner read (`model.offers`)
-        //    under frozen pack `line_maxima = 100`: amount <= 100 passes, amount > 100 refused.
-        for verb in [MODEL_GENERATE, MODEL_OFFERS] {
-            let row = read_raised.verbs.get(&verb).expect("verb row").clone();
-            let flight = SeatInnerFixture::seat_flight(
-                &read_raised,
-                &verb,
-                vec![dispatch_h, seat_h],
-                None,
-                None,
-                home_place,
-                ActInput::default().encode(),
-            );
-            let power = judge::judge_power(
-                &read_raised,
-                &row.entry.decl,
-                &flight.actor,
-                None,
-                &home_place,
-            )
-            .expect("live judge_power succeeds");
-            assert!(active.is_seat_inner_read_or_model_call(&flight, &row.owner, &row.entry.decl,));
-
-            let mut judged_ok = make_judged(
-                &read_raised,
-                &verb,
-                flight.actor.clone(),
-                dispatch_h,
-                home_place,
-                power.clone(),
-            );
-            judged_ok.money = hold_money(100);
-            admit_cut_after_power(&read_raised, &active, &flight, &judged_ok)
-                .expect("amount within launch-time pack line_maxima must succeed");
-            admit_cut_pre_commit(
-                &read_raised,
-                &active,
-                &flight,
-                &judged_ok,
-                &power.allowed,
-                &Batch::new(),
-            )
-            .expect("pre-commit within launch-time pack line_maxima must succeed");
-
-            let mut judged_over = judged_ok.clone();
-            judged_over.money = hold_money(101);
-            assert_eq!(
-                admit_cut_after_power(&read_raised, &active, &flight, &judged_over)
-                    .expect_err("amount exceeding launch-time pack line_maxima must be refused")
-                    .word,
-                RUN_NARROWED
-            );
-            assert_eq!(
-                admit_cut_pre_commit(
-                    &read_raised,
-                    &active,
-                    &flight,
-                    &judged_over,
-                    &power.allowed,
-                    &Batch::new(),
-                )
-                .expect_err("pre-commit exceeding launch-time pack line_maxima must be refused")
-                .word,
-                RUN_NARROWED
-            );
+        for (grant, holder) in [(seat_grant, seat), (machine_grant, machine)] {
+            run.vault
+                .settle(GIVE, &bounded(holder, &powers, 500).widening(grant));
         }
-
-        // 2. Frozen `c.machine_cells`: machine `line_maxima = 50` enforced even after raise to 500,
-        //    and post-launch machine widening to `model.offers` is refused.
-        let gen_row = read_raised
-            .verbs
-            .get(&MODEL_GENERATE)
-            .expect("gen row")
-            .clone();
-        let machine_flight = SeatInnerFixture::seat_flight(
-            &read_raised,
-            &MODEL_GENERATE,
-            vec![dispatch_h, seat_h],
-            None,
-            Some(machine_h),
-            home_place,
-            ActInput::default().encode(),
-        );
-        let machine_power = judge::judge_power(
-            &read_raised,
-            &gen_row.entry.decl,
-            &machine_flight.actor,
-            Some(machine_h),
-            &home_place,
-        )
-        .expect("live judge_power with machine holder succeeds");
-        assert!(machine_power.asked.contains(&machine_h));
-
-        let mut machine_ok = make_judged(
-            &read_raised,
-            &MODEL_GENERATE,
-            machine_flight.actor.clone(),
-            machine_h,
-            home_place,
-            machine_power.clone(),
-        );
-        machine_ok.money = hold_money(50);
-        admit_cut_after_power(&read_raised, &active, &machine_flight, &machine_ok)
-            .expect("amount within launch-time machine line_maxima must succeed");
-        admit_cut_pre_commit(
-            &read_raised,
-            &active,
-            &machine_flight,
-            &machine_ok,
-            &machine_power.allowed,
-            &Batch::new(),
-        )
-        .expect("pre-commit within launch-time machine line_maxima must succeed");
-
-        let mut machine_over = machine_ok.clone();
-        machine_over.money = hold_money(51);
-        assert_eq!(
-            admit_cut_after_power(&read_raised, &active, &machine_flight, &machine_over)
-                .expect_err("amount exceeding launch-time machine line_maxima must be refused")
-                .word,
-            RUN_NARROWED
-        );
-        assert_eq!(
-            admit_cut_pre_commit(
-                &read_raised,
-                &active,
-                &machine_flight,
-                &machine_over,
-                &machine_power.allowed,
-                &Batch::new(),
-            )
-            .expect_err("pre-commit exceeding launch-time machine line_maxima must be refused")
-            .word,
-            RUN_NARROWED
-        );
-
-        let offers_row = read_raised
-            .verbs
-            .get(&MODEL_OFFERS)
-            .expect("offers row")
-            .clone();
-        let machine_offers_flight = SeatInnerFixture::seat_flight(
-            &read_raised,
-            &MODEL_OFFERS,
-            vec![dispatch_h, seat_h],
-            None,
-            Some(machine_h),
-            home_place,
-            ActInput::default().encode(),
-        );
-        let machine_offers_power = judge::judge_power(
-            &read_raised,
-            &offers_row.entry.decl,
-            &machine_offers_flight.actor,
-            Some(machine_h),
-            &home_place,
-        )
-        .expect("live judge_power succeeds after post-launch machine widening");
-        let machine_offers_judged = make_judged(
-            &read_raised,
-            &MODEL_OFFERS,
-            machine_offers_flight.actor.clone(),
-            machine_h,
-            home_place,
-            machine_offers_power.clone(),
-        );
-        assert_eq!(
-            admit_cut_after_power(
-                &read_raised,
-                &active,
-                &machine_offers_flight,
-                &machine_offers_judged,
-            )
-            .expect_err("post-launch machine grant widening must be refused")
-            .word,
-            RUN_NARROWED
-        );
-        assert!(
-            !allows_power_at(
-                &read_raised,
-                &active,
-                &machine_offers_flight,
-                &machine_offers_judged,
-                &offers_row,
-                &machine_offers_power,
-                home_place,
-            ),
-            "allows_power_at must refuse post-launch machine grant widening"
-        );
+        let raised = run.vault.read_state();
+        for (verb, holder, max) in [
+            (MODEL_GENERATE, None, 100),
+            (MODEL_OFFERS, None, 100),
+            (MODEL_GENERATE, Some(machine), 50),
+        ] {
+            let mut call = run.call(&raised, verb, holder);
+            call.seat(&raised, &active, Ok(()));
+            for amount in [1, max - 1, max, max + 1, 500] {
+                call.judged.money = judge::Money::Hold {
+                    line: line.clone(),
+                    amount,
+                    unit: Name::new("usd"),
+                    cap: core_line::Cap::AtMost(1000),
+                    person: run.starter.0,
+                };
+                call.check(
+                    &raised,
+                    &active,
+                    if amount <= max {
+                        Ok(())
+                    } else {
+                        Err(RUN_NARROWED)
+                    },
+                );
+            }
+        }
+        run.call(&raised, MODEL_OFFERS, Some(machine))
+            .seat(&raised, &active, Err(RUN_NARROWED));
     }
 
     #[test]
     fn seat_inner_ceiling_preserves_launch_time_pack_grants_and_read_of_own_start() {
-        let mut fx = SeatInnerFixture::open();
-        let starter = fx.admit(PersonKind::Human, "LegitStarter");
-        let agent = fx.admit(PersonKind::Agent, "LegitAgent");
-        let starter_h = Holder::person(starter);
-        let agent_h = Holder::person(agent);
-        let dispatch_h = judge::pack_holder(&spawn::DISPATCH_PACK);
-        let seat_h = judge::pack_holder(&SEAT_PACK);
-        let model_h = judge::pack_holder(&MODEL_PACK);
-        let wirefill_h = judge::pack_holder(&WIREFILL_PACK);
-
-        let home_place = Place {
-            facet: Axis::One(tid("seat-legit-home")),
-            ..vault_place()
-        };
-        let def_id = tid("seat-fork-def");
-        let empty_cut = RunCut {
-            verbs: Some(BTreeSet::new()),
-            places: Some(BTreeSet::from([home_place])),
-            ..RunCut::default()
-        };
-
-        // Starter and agent hold ZERO `model.*`, `wirefill.*`, or `agentdef.*` powers.
-        // Only the packs hold their launch-time Grants at Vault.
-        fx.give_holder(
-            dispatch_h,
-            &[MODEL_OFFERS, MODEL_GENERATE, spawn::AGENTDEF_GET],
-            Reach::Vault,
-            BTreeMap::new(),
-        );
-        let seat_grant = fx.give_holder(
-            seat_h,
-            &[MODEL_OFFERS, MODEL_GENERATE, spawn::AGENTDEF_GET],
-            Reach::Vault,
-            BTreeMap::new(),
-        );
-        fx.give_holder(
-            model_h,
-            &[MODEL_OFFERS, MODEL_GENERATE],
-            Reach::Vault,
-            BTreeMap::new(),
-        );
-        fx.give_holder(wirefill_h, &[WIREFILL_SERVE], Reach::Vault, BTreeMap::new());
-
-        let read_launch = fx.read_state();
-        let ceiling =
-            LaunchCeiling::freeze(&read_launch, starter_h, agent_h, None).expect("freeze launch");
-        let spawn_binding = spawn::SpawnBinding {
+        let mut run = SeatRun::new();
+        let powers = [MODEL_OFFERS, MODEL_GENERATE, spawn::AGENTDEF_GET];
+        run.grant(spawn::DISPATCH_PACK, &powers);
+        let grant = run.grant(SEAT_PACK, &powers);
+        run.grant(MODEL_PACK, &[MODEL_OFFERS, MODEL_GENERATE]);
+        run.grant(WIREFILL_PACK, &[WIREFILL_SERVE]);
+        let launch = run.vault.read_state();
+        let starter = Holder::person(run.starter);
+        let def = tid("seat-fork-def");
+        let parent = tid("seat-fork-parent");
+        let spawn = spawn::SpawnBinding {
             child: tid("seat-fork-child"),
-            asker: starter_h,
+            asker: starter,
             parent_binding: None,
-            launch_place: home_place,
-            definition: def_id,
+            launch_place: run.home,
+            definition: def,
             requested_version: Some(1),
             resolved_version: 1,
-            agent: agent.0,
+            agent: run.agent.0,
             seat: SEAT_PACK,
             need: Name::new("seat.need"),
             prompt: RowKey::by_id(Name::new("notes.note"), tid("seat-prompt")),
             narrowing: None,
-            launch_cut: empty_cut.clone(),
-            fork: Some(make_fork_record(def_id, 1)),
+            launch_cut: run.cut(),
+            fork: Some(spawn::forks::Record::with_versions("fork", &[(parent, 2)])),
         };
-        let active = fx.bound_seat_cut(
-            &read_launch,
-            vec![ceiling],
-            starter_h,
-            agent,
-            home_place,
-            empty_cut,
-            Some(BTreeSet::new()),
-            Some(spawn_binding),
-        );
-
-        // 1. Legitimate bound seat inner read (`model.offers`), `MODEL_SLOT` call (`model.generate`),
-        //    and `MODEL_SLOT` fill (`wirefill.serve`) succeed cleanly despite starter/agent lacking
-        //    those powers and despite the empty verb/power cut.
-        for verb in [MODEL_OFFERS, MODEL_GENERATE] {
-            let row = read_launch.verbs.get(&verb).expect("verb row").clone();
-            let flight = SeatInnerFixture::seat_flight(
-                &read_launch,
-                &verb,
-                vec![dispatch_h, seat_h],
-                None,
-                None,
-                home_place,
-                ActInput::default().encode(),
-            );
-            let power = judge::judge_power(
-                &read_launch,
-                &row.entry.decl,
-                &flight.actor,
-                None,
-                &home_place,
-            )
-            .expect("launch-time pack grants cover seat inner call");
-            let judged = make_judged(
-                &read_launch,
-                &verb,
-                flight.actor.clone(),
-                dispatch_h,
-                home_place,
-                power.clone(),
-            );
-            admit_cut(&active, &flight, &judged.input, None)
-                .expect("admit_cut allows legitimate seat inner call");
-            admit_cut_after_power(&read_launch, &active, &flight, &judged)
-                .expect("admit_cut_after_power allows legitimate seat inner call");
-            assert!(
-                allows_power_at(
-                    &read_launch,
-                    &active,
-                    &flight,
-                    &judged,
-                    &row,
-                    &power,
-                    home_place,
-                ),
-                "allows_power_at allows legitimate seat inner call"
-            );
-            admit_cut_pre_commit(
-                &read_launch,
-                &active,
-                &flight,
-                &judged,
-                &power.allowed,
-                &Batch::new(),
-            )
-            .expect("admit_cut_pre_commit allows legitimate seat inner call");
+        let active = run.active(&launch, vec![run.freeze(&launch)], Some(spawn));
+        for verb in [MODEL_OFFERS, MODEL_GENERATE, WIREFILL_SERVE] {
+            run.call(&launch, verb, None).seat(&launch, &active, Ok(()));
         }
 
-        let serve_row = read_launch
-            .verbs
-            .get(&WIREFILL_SERVE)
-            .expect("wirefill.serve row")
-            .clone();
-        let on_the_way = OnTheWay {
-            asked: vec![dispatch_h, seat_h, model_h],
-            power: MODEL_GENERATE,
-            reach: Reach::At(home_place),
-        };
-        let fill_flight = SeatInnerFixture::seat_flight(
-            &read_launch,
-            &WIREFILL_SERVE,
-            vec![dispatch_h, seat_h, model_h],
-            Some(Fill {
-                line: PortCall::new(crate::tables::ports::MODEL_SLOT, MODEL_SLOT_SERVE),
-                by_pack: MODEL_PACK,
-                by_verb: MODEL_GENERATE,
-                depth: 1,
-                on_the_way: on_the_way.clone(),
-            }),
-            None,
-            home_place,
-            ActInput::default().encode(),
-        );
-        let fill_power = judge::judge_fill_power(
-            &read_launch,
-            &serve_row.entry.decl,
-            wirefill_h,
-            &on_the_way,
-            &fill_flight.actor,
-            None,
-            &home_place,
-        )
-        .expect("launch-time pack grants cover MODEL_SLOT fill");
-        let fill_judged = make_judged(
-            &read_launch,
-            &WIREFILL_SERVE,
-            fill_flight.actor.clone(),
-            dispatch_h,
-            home_place,
-            fill_power.clone(),
-        );
-        admit_cut(&active, &fill_flight, &fill_judged.input, None)
-            .expect("admit_cut allows legitimate MODEL_SLOT fill");
-        admit_cut_after_power(&read_launch, &active, &fill_flight, &fill_judged)
-            .expect("admit_cut_after_power allows legitimate MODEL_SLOT fill");
-        admit_cut_pre_commit(
-            &read_launch,
+        // Reading the run's own start bypasses the verb cut for the read alone.
+        let own = run.call(&launch, spawn::AGENTDEF_GET, None);
+        assert!(active.is_read_of_own_start(&own.flight));
+        assert!(!active.is_seat_inner_read_or_model_call(
+            &own.flight,
+            &own.judged.owner,
+            &own.judged.verb
+        ));
+        admit_cut(&active, &own.flight, &own.judged.input, None).expect("own start");
+        own.check(&launch, &active, Ok(()));
+        let aux = run.call(&launch, MODEL_OFFERS, None);
+        assert!(!allows_power_at(
+            &launch,
             &active,
-            &fill_flight,
-            &fill_judged,
-            &fill_power.allowed,
-            &Batch::new(),
-        )
-        .expect("admit_cut_pre_commit allows legitimate MODEL_SLOT fill");
+            &own.flight,
+            &own.judged,
+            &aux.flight.row,
+            &aux.judged.power,
+            run.home
+        ));
 
-        // 2. `is_read_of_own_start` keeps exact pre-66e2c211cd semantics:
-        //    - excluded from `is_seat_inner_read_or_model_call`
-        //    - still skips verb/power cut in `admit_cut`
-        //    - still enforces verb/power cut in `allows_power_at` (no seat-inner shortcut)
-        //    - runs full `admit_ceiling_layer` at `admit_cut_after_power` and `admit_cut_pre_commit`.
-        let get_row = read_launch
-            .verbs
-            .get(&spawn::AGENTDEF_GET)
-            .expect("agentdef.get row")
-            .clone();
-        let own_start_flight = SeatInnerFixture::seat_flight(
-            &read_launch,
-            &spawn::AGENTDEF_GET,
-            vec![dispatch_h, seat_h],
-            None,
-            None,
-            home_place,
-            encode_agentdef_get_input(def_id, 1),
-        );
-        assert!(active.is_read_of_own_start(&own_start_flight));
-        assert!(
-            !active.is_seat_inner_read_or_model_call(
-                &own_start_flight,
-                &get_row.owner,
-                &get_row.entry.decl,
-            ),
-            "is_seat_inner_read_or_model_call must not short-circuit is_read_of_own_start"
-        );
-        let own_start_power = judge::judge_power(
-            &read_launch,
-            &get_row.entry.decl,
-            &own_start_flight.actor,
-            None,
-            &home_place,
-        )
-        .expect("launch-time pack grants cover agentdef.get");
-        let own_start_judged = make_judged(
-            &read_launch,
-            &spawn::AGENTDEF_GET,
-            own_start_flight.actor.clone(),
-            dispatch_h,
-            home_place,
-            own_start_power.clone(),
-        );
-        admit_cut(&active, &own_start_flight, &own_start_judged.input, None)
-            .expect("admit_cut still admits is_read_of_own_start via skip_verb_cut");
-        admit_cut_after_power(&read_launch, &active, &own_start_flight, &own_start_judged)
-            .expect("is_read_of_own_start succeeds under full admit_ceiling_layer at launch");
-        admit_cut_pre_commit(
-            &read_launch,
-            &active,
-            &own_start_flight,
-            &own_start_judged,
-            &own_start_power.allowed,
-            &Batch::new(),
-        )
-        .expect("pre-commit is_read_of_own_start succeeds under full admit_ceiling_layer");
+        run.vault.grant(starter, &[spawn::AGENTDEF_GET]);
+        let widened = run.vault.read_state();
+        let mut other = run.call(&widened, spawn::AGENTDEF_GET, Some(starter));
+        assert!(active.is_read_of_own_start(&other.flight));
+        other.check(&widened, &active, Err(RUN_NARROWED));
+        // A person in the request excludes the seat's general pack-only read exemption.
+        for (definition, version, expected) in [
+            (parent, Some(2), Ok(())),
+            (parent, Some(1), Err(RUN_NARROWED)),
+            (def, Some(2), Err(RUN_NARROWED)),
+            (def, None, Err(RUN_NARROWED)),
+        ] {
+            other.flight.input = agentdef_get(definition, version);
+            let input = judge::read_input(&other.flight.row.entry.decl, &other.flight.as_request())
+                .unwrap();
+            assert_eq!(
+                admit_cut(&active, &other.flight, &input, None).map_err(|r| r.word),
+                expected
+            );
+        }
 
-        // In `allows_power_at`, pre-66e2c211cd `is_read_of_own_start` did NOT bypass `cut.allows_verb`:
-        let offers_row = read_launch
-            .verbs
-            .get(&MODEL_OFFERS)
-            .expect("offers row")
-            .clone();
-        let aux_power = judge::judge_power(
-            &read_launch,
-            &offers_row.entry.decl,
-            &own_start_flight.actor,
-            None,
-            &home_place,
-        )
-        .expect("aux power");
-        assert!(
-            !allows_power_at(
-                &read_launch,
-                &active,
-                &own_start_flight,
-                &own_start_judged,
-                &offers_row,
-                &aux_power,
-                home_place,
-            ),
-            "allows_power_at on is_read_of_own_start must NOT bypass cut.allows_verb"
-        );
-
-        // Prove full `admit_ceiling_layer` (including person `c.holders` checks AND pack grant pin)
-        // runs for `is_read_of_own_start`:
-        // (a) Give `starter` `agentdef.get` AFTER launch; an `is_read_of_own_start` flight carrying
-        //     `for_whom = Some(starter_h)` MUST be refused by `admit_ceiling_layer` on `c.holders`.
-        fx.give_holder(
-            starter_h,
-            &[spawn::AGENTDEF_GET],
-            Reach::Vault,
-            BTreeMap::new(),
-        );
-        let read_starter_widened = fx.read_state();
-        let own_start_for_starter = SeatInnerFixture::seat_flight(
-            &read_starter_widened,
-            &spawn::AGENTDEF_GET,
-            vec![dispatch_h, seat_h],
-            None,
-            Some(starter_h),
-            home_place,
-            encode_agentdef_get_input(def_id, 1),
-        );
-        assert!(active.is_read_of_own_start(&own_start_for_starter));
-        let own_start_starter_power = judge::judge_power(
-            &read_starter_widened,
-            &get_row.entry.decl,
-            &own_start_for_starter.actor,
-            Some(starter_h),
-            &home_place,
-        )
-        .expect("live judge_power succeeds after post-launch starter grant");
-        let own_start_starter_judged = make_judged(
-            &read_starter_widened,
-            &spawn::AGENTDEF_GET,
-            own_start_for_starter.actor.clone(),
-            starter_h,
-            home_place,
-            own_start_starter_power.clone(),
-        );
-        assert_eq!(
-            admit_cut_after_power(
-                &read_starter_widened,
-                &active,
-                &own_start_for_starter,
-                &own_start_starter_judged,
-            )
-            .expect_err("is_read_of_own_start must enforce person ceiling in admit_ceiling_layer")
-            .word,
-            RUN_NARROWED
-        );
-        assert_eq!(
-            admit_cut_pre_commit(
-                &read_starter_widened,
-                &active,
-                &own_start_for_starter,
-                &own_start_starter_judged,
-                &own_start_starter_power.allowed,
-                &Batch::new(),
-            )
-            .expect_err("pre-commit is_read_of_own_start must enforce person ceiling")
-            .word,
-            RUN_NARROWED
-        );
-
-        // (b) Revoke `seat`'s launch-time `agentdef.get` Grant and re-grant after launch:
-        //     `is_read_of_own_start` is refused by `admit_ceiling_layer`.
-        fx.take_back(seat_grant);
-        fx.give_holder(
-            seat_h,
-            &[spawn::AGENTDEF_GET],
-            Reach::Vault,
-            BTreeMap::new(),
-        );
-        let read_seat_regranted = fx.read_state();
-        let own_start_re_power = judge::judge_power(
-            &read_seat_regranted,
-            &get_row.entry.decl,
-            &own_start_flight.actor,
-            None,
-            &home_place,
-        )
-        .expect("live judge_power succeeds under re-granted seat grant");
-        let own_start_re_judged = make_judged(
-            &read_seat_regranted,
-            &spawn::AGENTDEF_GET,
-            own_start_flight.actor.clone(),
-            dispatch_h,
-            home_place,
-            own_start_re_power.clone(),
-        );
-        assert_eq!(
-            admit_cut_after_power(
-                &read_seat_regranted,
-                &active,
-                &own_start_flight,
-                &own_start_re_judged,
-            )
-            .expect_err("is_read_of_own_start must refuse revoked-and-regranted pack grant")
-            .word,
-            RUN_NARROWED
-        );
-        assert_eq!(
-            admit_cut_pre_commit(
-                &read_seat_regranted,
-                &active,
-                &own_start_flight,
-                &own_start_re_judged,
-                &own_start_re_power.allowed,
-                &Batch::new(),
-            )
-            .expect_err("pre-commit is_read_of_own_start must refuse re-granted pack grant")
-            .word,
-            RUN_NARROWED
-        );
+        run.vault.take_back(grant);
+        assert_ne!(grant, run.grant(SEAT_PACK, &powers));
+        let replaced = run.vault.read_state();
+        run.call(&replaced, spawn::AGENTDEF_GET, None)
+            .check(&replaced, &active, Err(RUN_NARROWED));
     }
 }

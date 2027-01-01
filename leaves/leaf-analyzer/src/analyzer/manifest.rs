@@ -1,16 +1,7 @@
 // COPIED FROM crates/oneiron-retrieval/src/analyzer/manifest.rs @ fc850abbb26
-//! Analyzer + asset manifest types, plus the canonical-JSON hasher that
-//! gates LMDB text-index compatibility.
-//!
-//! Canonical JSON here is `serde_json` output over struct-typed values with
-//! `BTreeMap` for every map field. Struct fields serialize in declaration
-//! order; `BTreeMap` iterates in lexicographic key order; no floats appear
-//! in the payload. That gives a stable byte representation suitable for
-//! sha256 hashing without pulling in a dedicated canonical-JSON crate.
-//!
-//! The manifest hash is stored beside the manifest JSON, so it keeps its
-//! SHA-256 bytes through the fingerprint crate's K door
-//! (`purposes::retrieval::ANALYZER_MANIFEST`; PLAN-UC-04 stage 1.4).
+//! The text index stores the SHA-256 of the manifest's compact JSON. Struct
+//! fields follow declaration order, maps use lexicographic key order, and no
+//! floats occur in the payload. Changing any of these requires a reindex.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -111,6 +102,14 @@ pub enum AnalyzerMode {
 }
 
 impl AnalyzerMode {
+    pub(super) fn for_asset(asset: Option<&AnalyzerAssetManifest>) -> Self {
+        if asset.is_some() {
+            Self::Morphological
+        } else {
+            Self::Portable
+        }
+    }
+
     /// Stable machine identifier. Matches the serde-serialized form so
     /// round-tripping the manifest never changes mode strings.
     pub fn as_str(self) -> &'static str {
@@ -227,54 +226,10 @@ pub fn canonical_hash<T: Serialize>(value: &T) -> Result<[u8; 32], serde_json::E
     // CHOICE[analyzer-manifest-hash]: the old body went through the old fingerprint crate's K door
     // (`LegacyDigest`, purpose `oneiron.retrieval.analyzer_manifest.v1`: SHA-256, tag not hashed).
     // NEW has no such door; these are the same bytes, held by tests/fingerprint_keep_analyzer_manifest.rs.
-    let mut hasher = Sha256::new();
-    hasher.update(json.as_bytes());
-    Ok(hasher.finalize().into())
+    Ok(Sha256::digest(json.as_bytes()).into())
 }
 
 pub fn canonical_hash_hex<T: Serialize>(value: &T) -> Result<String, serde_json::Error> {
     let bytes = canonical_hash(value)?;
     Ok(bytes_to_hex_lower(&bytes))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn probe_directory_matches_reference_hash_and_detects_swaps() {
-        use std::fs::{File, write};
-        use std::io::Write;
-        let dir = tempfile::tempdir().unwrap();
-        // Write in reverse-alphabetical creation order so the test
-        // exercises the sort step rather than raw read_dir iteration.
-        write(dir.path().join("b.bin"), b"second").unwrap();
-        write(dir.path().join("a.bin"), b"first").unwrap();
-        let probed =
-            AnalyzerAssetManifest::probe_directory("d", "v", "Apache-2.0", None, dir.path())
-                .unwrap();
-        assert_eq!(probed.size_bytes, (b"first".len() + b"second".len()) as u64);
-
-        // Reference digest: sorted order is a.bin, b.bin; frame each as
-        // `name_len | name | content | content_len`. If the sort step were
-        // dropped or the framing changed, this assertion would fail.
-        let mut reference = Sha256::new();
-        for (name, content) in [("a.bin", &b"first"[..]), ("b.bin", &b"second"[..])] {
-            reference.update((name.len() as u64).to_le_bytes());
-            reference.update(name.as_bytes());
-            reference.update(content);
-            reference.update((content.len() as u64).to_le_bytes());
-        }
-        let expected: [u8; 32] = reference.finalize().into();
-        assert_eq!(probed.sha256, bytes_to_hex_lower(&expected));
-
-        // Swapping file *contents* (same filenames) must change the hash.
-        let mut f = File::create(dir.path().join("a.bin")).unwrap();
-        f.write_all(b"FIRST").unwrap();
-        drop(f);
-        let mutated =
-            AnalyzerAssetManifest::probe_directory("d", "v", "Apache-2.0", None, dir.path())
-                .unwrap();
-        assert_ne!(probed.sha256, mutated.sha256);
-    }
 }

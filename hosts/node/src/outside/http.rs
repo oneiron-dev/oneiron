@@ -51,7 +51,6 @@
 //! address of a row [`Address::Fixed`] too, and the read connects to those addresses and asks nobody again. One
 //! that the floor holds refuses the read with the floor's word: nobody was connected to.
 
-#[cfg(not(target_os = "linux"))]
 mod connect;
 mod duplex;
 mod named;
@@ -1024,6 +1023,9 @@ fn number(digits: &[u8]) -> Option<usize> {
 }
 
 #[cfg(test)]
+mod read_floor_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use core_base::fingerprint::Purpose;
@@ -1032,6 +1034,23 @@ mod tests {
 
     const MAIL: &str = "mail.example";
     const NOWHERE: &str = "127.0.0.1:9";
+
+
+    pub(super) fn endpoint(url: &str) -> Endpoint {
+        use core_pack_api::decls::setting::Value;
+        let entry = [("url", url), ("transport", "sse")];
+        let entry = entry.map(|(key, text)| (key.to_string(), Value::Text(text.to_string())));
+        Endpoint::parse(&Value::Map(entry.into())).unwrap()
+    }
+
+    pub(super) fn isolated() -> HttpPort {
+        HttpPort::new(Network {
+            deadline: Duration::from_secs(5),
+            largest_answer: 1_024,
+            resolver: Resolver::Fixed(Default::default()),
+            ..Network::reaching_nothing()
+        })
+    }
 
     fn act() -> Id {
         Id::of(Purpose::new("test.host.act"), &[b"one act"])
@@ -1054,10 +1073,10 @@ mod tests {
     }
 
     fn failed(port: &HttpPort, own: &[(&str, &str)], placed: bool, payload: &[u8]) -> String {
-        let headers = own.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
-        let header = placed.then(|| ("authorization".to_string(), b"Bearer stand-in".to_vec()));
-        let (destination, method, path) = (MAIL.into(), "POST".into(), "/send".into());
-        let wire = WireRequest { act: act(), number: 0, destination, method, path, query: Vec::new(), headers, header, payload: payload.to_vec(), is_look_up: false, within_ms: None };
+
+        let mut wire = crate::outside::post(act(), MAIL, "/send", payload.to_vec());
+        wire.headers = own.iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
+        wire.header = placed.then(|| ("authorization".to_string(), b"Bearer stand-in".to_vec()));
         let wire = postcard::to_allocvec(&wire).unwrap();
         assert!(matches!(port.look_up(act(), &wire), LookUp::CannotTell));
         match port.send(act(), &wire) {
@@ -1071,14 +1090,9 @@ mod tests {
     fn an_own_header_naming_a_written_header_in_any_case_is_not_sent() {
         let port = port(NOWHERE.parse().unwrap(), false);
         for name in ["AUTHORIZATION", "HOST"] {
-            let headers = vec![(name.to_string(), "two".to_string())];
-            let header = Some(("authorization".to_string(), b"Bearer stand-in".to_vec()));
-            let wire = WireRequest { act: act(), number: 0, destination: MAIL.into(), method: "POST".into(), path: "/send".into(), query: Vec::new(), headers, header, payload: Vec::new(), is_look_up: false, within_ms: None };
-            let wire = postcard::to_allocvec(&wire).unwrap();
-            match port.send(act(), &wire) {
-                SendOutcome::Failed { why } => assert!(why.contains(&format!("{name:?}")), "{name}: {why}"),
-                other => panic!("{name}: the send ends as failed, before any byte: {other:?}"),
-            }
+
+            let why = failed(&port, &[(name, "two")], true, b"");
+            assert!(why.contains(&format!("{name:?}")), "{name}: {why}");
         }
     }
 
@@ -1129,26 +1143,15 @@ mod tests {
     #[test]
     fn a_send_with_no_kept_intent_leaves_neither_by_a_request_nor_over_a_connection() {
         use core_gate::host::named::{End, Event};
-        use core_pack_api::decls::setting::Value;
-        let nowhere = std::path::PathBuf::new;
-        let scope = crate::outside::local_scope::LocalScope {
-            machine: act(),
-            place: core_rows::scope::Place::whole_world(act()),
-            room: act(),
-            lead: act(),
-            mirror: nowhere(),
-            state: nowhere(),
-            scratch: nowhere(),
-            account: String::new(),
-            line: act(),
-            unit: core_base::register::Name::new("second"),
-        };
+
+        let machine = proofs_host::Machine::new();
+        let place = core_rows::scope::Place::whole_world(act());
+        let scope = crate::outside::local_scope::tests::descriptor(machine.folder(), act(), place);
         let quote: crate::native_serving::QuoteFn = |_, _, _, _, _| unreachable!();
         let native = crate::native_serving::NativeServing::new(scope, quote);
         let port = HttpPort::new(Network::reaching_nothing()).with_native(Some(native));
-        let endpoint = [("url", "http://127.0.0.1:9/infer"), ("transport", "sse")];
-        let endpoint = endpoint.map(|(key, text)| (key.to_string(), Value::Text(text.to_string())));
-        let endpoint = Endpoint::parse(&Value::Map(endpoint.into())).unwrap();
+
+        let endpoint = endpoint("http://127.0.0.1:9/infer");
         let told = port.start_named(&endpoint, act(), &[]).unwrap().drain();
         let why = "the send has no kept intent".to_string();
         assert_eq!(told, [Event::End(End::BeforeBytes { why })]);

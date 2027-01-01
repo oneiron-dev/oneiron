@@ -1,7 +1,4 @@
-//! The commit of a read beside whose receipt a row stands (rows read-receipts-reach-disk-as-one-group and
-//! plain-reads-leave-no-signed-receipt): a hook's note lets it wait for the disk, where it goes with the next record
-//! that must be durable; a read that is recorded (`VerbDecl::logged_in`) is on the disk before its answer. The bench
-//! of `bench`, on the journal in a folder: its last durable commit tells which wait.
+//! Hook notes can wait for the next durable commit. A logged read cannot.
 
 use super::*;
 
@@ -20,48 +17,12 @@ fn ledger() -> Declaration {
         VerbDecl::read(LOOK, FORM, FORM).logged_in(READ_LOG),
         VerbDecl::read(GLANCE, FORM, FORM),
     ];
-    d.hooks = vec![core_pack_api::HookDecl {
-        name: Name::new("ledger.noted"),
-        at: core_pack_api::HookAt::Before(core_pack_api::VerbSelector {
-            verbs: vec![core_pack_api::VerbPattern::Exact(GLANCE)],
-            keys: Vec::new(),
-        }),
-        actors: Vec::new(),
-        priority: 0,
-        outcomes: vec![core_pack_api::OutcomeKind::AddNote],
-    }];
+    d.hooks = vec![before_hook(
+        Name::new("ledger.noted"),
+        GLANCE,
+        vec![OutcomeKind::AddNote],
+    )];
     d
-}
-
-/// The compiled body of `ledger`: its reads answer and write nothing, its hook leaves a note.
-struct LedgerBody;
-
-impl CompiledBody for LedgerBody {
-    fn pin(&self) -> Pin {
-        ledger().pin()
-    }
-    fn call(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &[u8],
-        _: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        Ok(Answer {
-            output: b"looked".to_vec(),
-            ..Answer::default()
-        })
-    }
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(vec![HookOutcome::AddNote("glanced at".into())])
-    }
 }
 
 #[test]
@@ -69,9 +30,17 @@ fn a_read_with_a_row_beside_its_receipt_keeps_it_and_waits_for_the_disk_only_wit
     let dir = tempfile::tempdir().expect("a folder");
     let key = core_secret::FileKey::generate();
     let store = Store::open(dir.path(), key, "read group bench").expect("the journal opens");
-    let mut gate = bench_on(store, Some((ledger(), Arc::new(LedgerBody))));
+    let decl = ledger();
+    let body = verbs(decl.pin(), |_| {
+        Ok(Answer {
+            output: b"looked".to_vec(),
+            ..Answer::default()
+        })
+    })
+    .with_hook(|_, _, _, _| Ok(vec![HookOutcome::AddNote("glanced at".into())]));
+    let mut gate = bench_on(store, Some((decl, Arc::new(body))));
     let before = gate.seq();
-    let what = || args_frame(&"what".to_string());
+    let what = || args_frame(&"what");
 
     let (_, first) = done(gate.call(req("glance one", GLANCE, what(), None), at(30)));
     let (_, second) = done(gate.call(req("glance two", GLANCE, what(), None), at(31)));

@@ -1,37 +1,16 @@
-//! The index kernels of Memory: the word index, the vector index, the graph walk, their upkeep,
-//! their erase, and one plain search over them (DESIGN.md 3.5, "The indexes stay with Memory;
-//! ranking is a pack"; his question S1-Q2, answer A built).
+//! Word postings and graph edges commit with their source row. Vectors fill
+//! later from a marker committed with the text. Each row owns a list of its
+//! index keys in [`TABLE_ROW`] so that erasure needs only its original key.
 //!
-//! Index entries are rows of the Store, in tables under `memory.index`, written in the same
-//! commit as the row they index (the word index, the graph) or filled after it from a marker
-//! committed with the write (vectors). So an erase reaches every index entry on a machine that
-//! has no body of any pack (DESIGN.md 4.1; ME-8).
+//! [`Upkeep`] collects all changes in one batch (TRIAL[memory-index-1]).
+//! [`vector_fill`] distinguishes a completed marker from a missing embedding
+//! that should stay pending (TRIAL[memory-index-6]).
 //!
-//! FIXED INTERFACE between the builder of Memory's rows and the builder of this module
-//! (keep the names and the signatures): [`IndexDoc`], [`entries_for`], [`remove_entries`],
-//! [`Query`], [`Hit`], [`search`], [`graph_walk`], [`Embedder`], [`WORK_VECTOR`], [`fill_vector`].
-//!
-//! Beside it, since the second pass the documented ways (see `crates/memory/NOTES.md`, "Second pass"):
-//! - [`Upkeep`], the one builder of index changes that the fixed functions are made from. Every
-//!   move of Memory builds one `Upkeep` per batch, for every row the batch indexes or removes (the
-//!   shared word counts are read once and carried through; TRIAL[memory-index-1]).
-//! - [`vector_fill`], which says whether the Gate clears the marker (`Filled`, `NothingOwed`) or
-//!   keeps it (`NoAnswer`); [`fill_vector`] stays as it was (TRIAL[memory-index-6]).
-//! - [`IndexDoc::sources`]: the marks of a derived row's sources. Every entry carries them in
-//!   [`IndexedRow`], so [`search`] and [`graph_walk`] drop an entry by the same rule as the scoped
-//!   read (Scope's reader rule, through `crate::lineage`) before any count, score or cut.
-//!
-//! How the entries are laid out (every key starts so that a prefix scan reaches what a step needs):
-//! - [`TABLE_ROW`], keyed by the indexed row's key: the per-row list of what was indexed for it.
-//!   An erase starts here, from the row key alone.
-//! - [`TABLE_POSTING`]: one posting per (term, row), keyed by the term's fingerprint, then the row.
-//! - [`TABLE_DOCUMENT`]: one word document per row, keyed by its count partition, then the row.
-//! - [`TABLE_COUNT`]: declared, and empty since the fourth pass: a partition's counts (a table of
-//!   indexed rows, a place, a level and the marks of the rows' sources, [`partition_key_of`]) are
-//!   summed at read time from its word documents ([`counts_in`]), one per row (gate-j7c-1).
-//! - [`TABLE_EDGE`]: two entries per edge of a row (outward and inward), keyed by the node first.
-//! - [`TABLE_TEXT`] and [`TABLE_VECTOR`], keyed by the row's key: the text a vector is made from,
-//!   and its primary vector. A second key per space files the vector under its place.
+//! Every entry carries a row's scope and source marks. Narrowing must precede
+//! counting, scoring and limiting. Word documents contribute to the corpus
+//! individually. The old shared [`TABLE_COUNT`] stays empty. Each edge has
+//! both outward and inward entries. Vectors have one primary owner and a
+//! place-indexed search copy per space.
 
 pub mod graph;
 mod doc_head;

@@ -382,7 +382,7 @@ pub(super) fn revision(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::body::bundle_tests::{entry, id, place, request, vault};
+    use crate::body::fixture::{entry, home as place, id, request, vault};
     use crate::verbs;
     use core_pack_api::rows::store::{Change, View};
     use proofs_host::models::{Rows, stamp};

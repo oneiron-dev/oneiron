@@ -29,8 +29,9 @@ shipped pin holds it hot. `storage.where` stays undeclared (row B). PACK.md is a
 the declaration, pinned under 0.3.0, and this piece changes no word of the declaration; what it would say of a body
 AT the smallest bytes, of a long text and of the word index is said here until the pack's next version. The bodies
 the walk is told to move wait until the round's last page (or 8 MiB, or 4096 of them) and move together, so one
-file of bodies holds those of one packing; files of bodies are not merged with each other. Tests: the eight named in
-`tests/a_program_names_the_tier.rs` after the line "Piece A2".
+file of bodies holds those of one packing; files of bodies are not merged with each other. See
+`cooled_text_uses_less_disk_and_preserves_hits_and_scores` and
+`text_packing_and_small_body_threshold_survive_reopen` in `tests/a_program_names_the_tier.rs`.
 
 Its fix-hold (row `a-long-text-leaves-its-page-fix-hold`), the pack unchanged. (1) An ask that needs the word index
 while it is away, over more documents than an ask reads one by one, ends `store.word_index_being_made`: the mover's
@@ -49,15 +50,16 @@ postings; `index::vector`, the exact path); `read::narrow_hits` (the core's sear
 search by words over its act's own view, whole or hit by hit); and the Gate's view itself (`NarrowedView::given`),
 which judges each index row it gives a pack's body by the row it is of, in a scan, an index read or a range. One
 judgement is not asked ahead: the beam over the graph of vectors (`index::vector::score_by_graph`) judges each node as
-it reaches it, and whether it judges the next depends on what it judged before. Tests: the three after the line "The
-fix-hold of piece A2".
+it reaches it, and whether it judges the next depends on what it judged before. See `word_search_without_an_index_respects_the_scan_bound`,
+`search_batches_bodies_eight_at_a_time_across_the_sixty_four_hit_boundary` and
+`core_and_pack_readers_prefetch_the_same_eighty_hits`.
 
 Its second fix (row `a-turn-of-hits-is-read-while-the-act-has-time`), the pack unchanged. Each caller of `read_back` says
 which of two it is (`core_memory::read::HowFar`). The five that hand on hits (the walk's own giving, `narrow_hits`,
 `plain_search`, `search_each`, `find_each`) read while the act has time: the turn reader looks at the time before each
 hit, and once it is over reads and hands on none past the first 20, and the receipt says `partial`. The four that judge
-entries say whole, as they did (the count of the corpus keeps a look of its own). Tests: the two after the line "The
-second fix of piece A2".
+entries say whole, as they did (the count of the corpus keeps a look of its own). See
+`a_deadline_on_the_last_hit_leaves_the_result_whole` for the cutoff before, at and after the last hit.
 
 ## Piece A3: copies and the cold unit of a moved thing
 
@@ -65,7 +67,7 @@ Row `copies-and-the-cold-unit-of-a-moved-thing`. The pack itself is as it was (n
 the pin as `rebuild` has them): a tier was a list of pairs already and cold said one unit already. What was built lies
 in the Store (`core/core-store`), the Gate's mover (`core/core-gate/src/tick/tiers.rs`, `tiers/texts.rs`), the
 laboratory (`proofs/proofs-host/src/copies.rs`) and the Store's pilot; this pack holds the proofs
-(`tests/a_program_names_the_tier.rs`, the eleven tests after the line "piece A3").
+in `tests/a_program_names_the_tier.rs`. The table lists each case.
 
 | What the row asks | Where it holds | Test |
 | --- | --- | --- |
@@ -138,8 +140,9 @@ asked, and it holds when no pack fills the port. The port is asked at the round'
 here, and may let it go again; only that answer lets it go, so a round sees at most one letting go and one making by
 need (`Gate::word_index_moves` counts both). At or below the bound nothing changes: no mark, no making. A mark lost
 with the Gate's memory leaves the next open to make the index, as before. Nothing is written and no format changes:
-an older program opens the folder as before. Tests: the six after the line "The word index is made again when an ask
-needs it".
+an older program opens the folder as before. See
+`a_refused_query_rebuilds_in_memory_on_the_next_tick_even_without_the_filler` and
+`a_policy_that_drops_the_word_index_rebuilds_at_most_once_per_round`.
 
 ## Choices, each said once
 - CHOICE[STORAGE-1] `storage.early_share` defaults to 80 (percent): a place is near its end once its fill reaches

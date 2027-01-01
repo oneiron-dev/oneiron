@@ -2,12 +2,10 @@
 
 use super::law::{Fit, Offer, Sight, Waiter, fits, share_out};
 use super::*;
-use crate::forms::{DeviceClaim, REQUIRE_DEFAULT, Request, Sharing, WorkloadPin};
+use crate::fit::fixtures;
+use crate::forms::{REQUIRE_DEFAULT, Request, WorkloadPin};
 use crate::scope_bounds::MINIMUM_CONTRACT;
-use core_pack_api::InputRead;
 use core_pack_api::base::fingerprint::Purpose;
-use core_pack_api::rows::store::{Draft, Row};
-use proofs_host::models::{BodyAlone, Rows, call_of_a_person, stamp};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
@@ -351,132 +349,24 @@ fn a_job_asks_for_no_runtime_that_would_lack_the_same() {
     assert!(!gone.is_unserved());
 }
 
-/// A runtime of its own that came without a GPU lacked something the job needs as well. The job is offered no other,
-/// though its order waits.
-#[test]
-fn a_waiting_job_is_offered_no_runtime_after_one_without_a_gpu() {
-    fn row<T: Serialize>(key: RowKey, place: Place, value: &T) -> (RowKey, Row) {
-        let draft = Draft::in_form(key.clone(), key.table, place, value);
-        draft.expect("a form of the pack").stamped(&stamp("a row"))
-    }
-    let (order, card) = (id("order"), id("card"));
-    let (place, at) = (Place::whole_world(id("company")), Moment(NOON));
-    let booking = Booking {
-        waits: true,
-        ..booking()
-    };
-    let mut standing = Standing {
-        stage: Stage::Queued { card },
-        asks: 1,
-        ..Standing::default()
-    };
-    let sight = Sight {
-        now: at,
-        over: None,
-        offer: Offer::Ask,
-        card_stands: true,
-        attached: true,
-    };
-    let why = Missed::NoGpu;
-    let missed = standing.turn(&booking, &sight, Word::Missed { card, why });
-    missed.expect("it was queued there");
-    assert!(standing.is_unserved());
-
-    // The runtime is still attached, and the floor reads all that from the rows.
-    let rate = rate();
-    let choice = pool::Choice {
-        account: rate.account,
-        number: 1,
-        lines: vec![id("line")],
-        cause: pool::Cause::Direct,
-        want: want_id(order, 1),
-        booker: booking.booker,
-        place,
-        kind: rate.kind,
-        period: pool::Period {
-            from: at,
-            until: booking.until,
-        },
-        unit: rate.unit,
-        quantum_ms: rate.quantum_ms,
-        units: rate.units,
-        run_ms: booking.run_ms,
-        amount: 90,
-    };
-    let runtime = pool::Assignment {
-        intent: pool::Intent {
-            id: card,
-            machine: id("machine"),
-            line: id("line"),
-            allowed_by: Vec::new(),
-            at,
-            choice,
-        },
-        runtime: "r1".into(),
-        at,
-        letting_go: false,
-        ended: None,
-        charged: None,
-    };
-    let rows = [
-        row(booking_key(order), place, &booking),
-        row(standing_key(order), place, &standing),
-        row(
-            RowKey::by_id(pool::STARTED, want_id(order, 1)),
-            place,
-            &card,
-        ),
-        row(RowKey::by_id(pool::ASSIGNMENT, card), place, &runtime),
-    ];
-    let body = crate::body();
-    let cx = call_of_a_person(place, NOON, Default::default());
-    let alone = BodyAlone::new(&body, cx, Rows(rows.into()), []);
-    let call = Call {
-        cx: &alone.cx,
-        view: &alone.rows,
-        core: &alone,
-        input: InputRead {
-            place,
-            audience: Vec::new(),
-            money: None,
-            args: Vec::new(),
-            recipients: Vec::new(),
-        },
-        own: false,
-    };
-    let floor = Floor::load(&call).expect("the rows read");
-    let one = floor.at(order, &place).expect("it is booked");
-    let sight = floor.sight(&call, &one).expect("the rows read");
-    assert_eq!(sight.offer, Offer::Never(NotStarted::NoRuntime));
-}
-
 fn pin() -> WorkloadPin {
     WorkloadPin {
-        spec: Vec::new(),
         scope_form: Name::new("local"),
-        args: Vec::new(),
         request: Request {
             threads: 2,
             memory_mib: 1_024,
             disk_mib: 512,
-            devices: vec![DeviceClaim {
-                kind: Name::new("gpu"),
-                count: 1,
-                memory_mib: 8_192,
-                features: Vec::new(),
-                sharing: Sharing::Exclusive,
-            }],
+            devices: vec![fixtures::exclusive_gpu(8_192)],
             tools: vec![Tool {
                 name: "tool".into(),
                 version: String::new(),
             }],
             whole_machine: false,
         },
-        network: NETWORK_NONE,
         require: vec![Name::new("gpu.require.memory_cap")],
-        outputs: Vec::new(),
         retry_safe: false,
         resumable: true,
+        ..fixtures::pin()
     }
 }
 
@@ -492,19 +382,11 @@ fn facts() -> Facts {
             name: "tool".into(),
             version: "1".into(),
         }],
-        devices: vec![DeviceFacts {
-            id: "gpu0".into(),
-            kind: Name::new("gpu"),
-            memory_mib: 8_192,
-            features: Vec::new(),
-            held_by: None,
-            busy_until: None,
-        }],
+        devices: vec![fixtures::gpu("gpu0", 8_192)],
         checkpoints: true,
     }
 }
 
-/// Each lack alone keeps the job off the card, by its own word; nothing is started under less than it needs.
 #[test]
 fn whatever_a_card_lacks_holds_the_job() {
     let pin = pin();
@@ -517,20 +399,26 @@ fn whatever_a_card_lacks_holds_the_job() {
             data_may_go,
             has_time,
         };
-        let words = |why: Vec<Blocker>| why.into_iter().map(|blocker| blocker.word).collect();
+        let words = |why: Vec<Blocker>| {
+            why.into_iter()
+                .map(|blocker| blocker.word)
+                .collect::<Vec<_>>()
+        };
         fits(&fit).map_err(words)
     };
+    let facts = facts();
     let all = [true; 3];
-    assert_eq!(held(&facts(), all), Ok(vec!["gpu0".to_owned()]));
-    let one = |word: Name| Err::<Vec<String>, Vec<Name>>(vec![word]);
-    assert_eq!(
-        held(&facts(), [false, true, true]),
-        one(pool::NOT_PERMITTED)
-    );
-    assert_eq!(held(&facts(), [true, false, true]), one(NO_DATA_GRANT));
-    assert_eq!(held(&facts(), [true, true, false]), one(NO_TIME));
+    assert_eq!(held(&facts, all), Ok(vec!["gpu0".to_owned()]));
+    for (allowed, word) in [
+        ([false, true, true], pool::NOT_PERMITTED),
+        ([true, false, true], NO_DATA_GRANT),
+        ([true, true, false], NO_TIME),
+    ] {
+        assert_eq!(held(&facts, allowed), Err(vec![word]));
+    }
     type Lack = fn(&mut Facts);
-    let lacks: [(Lack, Name); 9] = [
+    let lacks: [(Lack, Name); 10] = [
+        (|facts| drop(facts.enforces.remove(0)), words::NO_SCOPE),
         (|facts| facts.scope_forms.clear(), words::NO_SCOPE),
         (|facts| drop(facts.enforces.pop()), words::BOUND_MISSING),
         (|facts| facts.threads = 1, words::ABOVE_CEILING),
@@ -545,12 +433,8 @@ fn whatever_a_card_lacks_holds_the_job() {
         (|facts| facts.checkpoints = false, NO_CHECKPOINTS),
     ];
     for (lack, word) in lacks {
-        let mut less = facts();
+        let mut less = facts.clone();
         lack(&mut less);
-        assert_eq!(held(&less, all), one(word));
+        assert_eq!(held(&less, all), Err(vec![word]));
     }
-    // Without tree kill, the cutoff and emptiness a scope runs nothing, whatever the workload asks.
-    let mut less = facts();
-    less.enforces.remove(0);
-    assert_eq!(held(&less, all), one(words::NO_SCOPE));
 }

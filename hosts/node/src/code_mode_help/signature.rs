@@ -118,7 +118,6 @@ impl Kind<'_> {
 }
 
 impl Field<'_> {
-    /// The field's name and what stands between it and its type.
     fn key(&self) -> String {
         key(self.name) + if self.needed { ": " } else { "?: " }
     }
@@ -341,7 +340,6 @@ fn is_null(schema: &Value) -> bool {
     matches!(kind(schema), Kind::Null)
 }
 
-/// Adds the texts that are not there yet.
 fn add(texts: &mut Vec<String>, more: impl IntoIterator<Item = String>) {
     for text in more {
         if !texts.contains(&text) {

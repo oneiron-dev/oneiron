@@ -1,12 +1,8 @@
 // REWRITE (brief section 6, sentence 2; model-routing's names part 1, "for a filler that ports an old transport");
 // the DROP's invariant of crates/oneiron-driver/src/supervisor/inference_worker.rs ("a call during a start waits or
 // is answered not ready")
-//! THE FAILOVER LINE. When this machine cannot serve a call, the entry ANSWERS a failure of the closed list, never
-//! refuses: a word of this pack as a refusal would end the call `model.not_confirmed` and no next offer would be
-//! tried. Every reason that leaves nothing done (not ready, no memory, a hash that does not match, a route that is
-//! not this machine, a model not present) hands on to the next offer: `NotSent`, or `RouteRefused` for a route that
-//! is not this machine's. A kind of call the model cannot take ends the call: `Unsupported`. The detail is the
-//! pack's word, never a part of the request.
+//! Local failures are slot answers. A pack-level refusal would end the walk
+//! as `model.not_confirmed` and prevent the next eligible offer being tried.
 
 use crate::forms::slot::{CallKind, Failure, FailureClass, ModelHere, SlotAnswer, SlotRequest};
 use crate::this_machine::serves_route;
@@ -53,35 +49,29 @@ pub const DONE_WITHOUT_MESSAGE: &str = "local.done_without_message";
 pub const WORKER_FAILED: &str = "local.worker_failed";
 pub const DEADLINE: &str = "local.deadline";
 
-/// The answer for a call not served: one failure of the closed list.
+fn failed(class: FailureClass, detail: impl Into<String>) -> SlotAnswer {
+    SlotAnswer::Failed(Failure { detail: detail.into(), ..Failure::of(class) })
+}
+
+pub(crate) fn wrong_request(detail: &str) -> SlotAnswer {
+    failed(FailureClass::InvalidRequest, detail)
+}
+
 pub fn unserved_answer(why: Unserved) -> SlotAnswer {
-    let (class, detail) = match why {
-        Unserved::NotReady | Unserved::NotHere => {
-            (FailureClass::NotSent, words::NOT_READY.as_str().to_string())
-        }
-        Unserved::NoMemory => (FailureClass::NotSent, words::NO_MEMORY.as_str().to_string()),
-        Unserved::HashMismatch => (
-            FailureClass::NotSent,
-            words::HASH_MISMATCH.as_str().to_string(),
-        ),
-        Unserved::NotThisMachine => (FailureClass::RouteRefused, NOT_THIS_MACHINE.to_string()),
-        Unserved::KindNotTaken => (FailureClass::Unsupported, KIND_NOT_TAKEN.to_string()),
-        Unserved::SeqBroken => (FailureClass::ServerError, STREAM_SEQ.to_string()),
-        Unserved::OpOutOfPlace => (FailureClass::ServerError, STREAM_OP.to_string()),
-        Unserved::FrameNotRead => (FailureClass::ServerError, STREAM_FRAME.to_string()),
-        Unserved::DoneWithoutMessage => {
-            (FailureClass::ServerError, DONE_WITHOUT_MESSAGE.to_string())
-        }
-        Unserved::WorkerFailed => (FailureClass::ServerError, WORKER_FAILED.to_string()),
-        Unserved::TimeSpent => (FailureClass::Timeout, DEADLINE.to_string()),
-    };
-    SlotAnswer::Failed(Failure {
-        class,
-        retry_after_secs: None,
-        resets_at: Vec::new(),
-        spent: None,
-        detail,
-    })
+    use FailureClass::{NotSent, RouteRefused, ServerError, Timeout, Unsupported};
+    match why {
+        Unserved::NotReady | Unserved::NotHere => failed(NotSent, words::NOT_READY),
+        Unserved::NoMemory => failed(NotSent, words::NO_MEMORY),
+        Unserved::HashMismatch => failed(NotSent, words::HASH_MISMATCH),
+        Unserved::NotThisMachine => failed(RouteRefused, NOT_THIS_MACHINE),
+        Unserved::KindNotTaken => failed(Unsupported, KIND_NOT_TAKEN),
+        Unserved::SeqBroken => failed(ServerError, STREAM_SEQ),
+        Unserved::OpOutOfPlace => failed(ServerError, STREAM_OP),
+        Unserved::FrameNotRead => failed(ServerError, STREAM_FRAME),
+        Unserved::DoneWithoutMessage => failed(ServerError, DONE_WITHOUT_MESSAGE),
+        Unserved::WorkerFailed => failed(ServerError, WORKER_FAILED),
+        Unserved::TimeSpent => failed(Timeout, DEADLINE),
+    }
 }
 
 /// Whether this machine may serve the request now: the route is this machine's, the model is described here,
@@ -114,82 +104,61 @@ pub const KINDS_SERVED_LOCALLY: [CallKind; 7] = [
 ];
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
-    use crate::forms::slot::{ModelLimits, Route};
-    use crate::leans_on::CODEC_LOCAL;
-    use proptest::prelude::*;
+    use crate::forms::slot::SlotRequestOnRoute;
+    use crate::organ_entry::{hash_mismatch_answer, missing_model_answer, not_ready_answer, serve_admits};
+    use crate::test_slot::request;
+    use crate::tests::failed;
+    use FailureClass::{InvalidRequest, NotSent, RouteRefused, Unsupported};
 
-    pub(crate) fn request(kind: CallKind, model: &str, host: Option<&str>) -> SlotRequest {
-        SlotRequest {
-            kind,
-            model: model.into(),
-            route: Route {
-                provider: "this-machine".into(),
-                codec: CODEC_LOCAL.into(),
-                host: host.map(str::to_string),
-                base_path: String::new(),
-                login: None,
-            },
-            messages: Vec::new(),
-            tools: Vec::new(),
-            params: Default::default(),
-            provider_options: Default::default(),
-            schema: None,
-            deadline: None,
-            limits: ModelLimits::default(),
-            voice: None,
-            raw_controls: Vec::new(),
+    #[test]
+    fn admission_decides_both_ordinary_and_routed_calls_before_sending() {
+        let embed = CallKind::Embed;
+        let mut here = [ModelHere { model: "m".into(), ready: true, kinds: vec![embed] }];
+        let ok = request(embed, "m", "this-machine", "local");
+        let mut remote = ok.clone();
+        remote.route.host = Some("127.0.0.1".into());
+
+        for (req, ready, reason, expected) in [
+            (remote, true, Unserved::NotThisMachine, failed(RouteRefused, "local.not_this_machine")),
+            (
+                SlotRequest { model: "other".into(), ..ok.clone() },
+                true,
+                Unserved::NotHere,
+                failed(NotSent, "local.not_ready"),
+            ),
+            (ok.clone(), false, Unserved::NotReady, failed(NotSent, "local.not_ready")),
+            (
+                SlotRequest { kind: CallKind::Generate, ..ok.clone() },
+                true,
+                Unserved::KindNotTaken,
+                failed(Unsupported, "local.kind_not_taken"),
+            ),
+        ] {
+            here[0].ready = ready;
+            assert_eq!(may_serve(&req, &here), Err(reason));
+            let plain = postcard::to_allocvec(&req).unwrap();
+            let named = SlotRequestOnRoute { request: req, route_name: "model.route.x".into() };
+            for bytes in [plain, postcard::to_allocvec(&named).unwrap()] {
+                assert_eq!(serve_admits(&bytes, &here).unwrap_err(), expected);
+            }
         }
-    }
-
-    fn here(ready: bool) -> Vec<ModelHere> {
-        vec![ModelHere {
-            model: "example-embed".into(),
-            ready,
-            kinds: vec![CallKind::Embed],
-        }]
+        assert_eq!(serve_admits(&postcard::to_allocvec(&ok).unwrap(), &here), Ok(ok));
+        assert_eq!(serve_admits(b"\xff\xff", &here), Err(failed(InvalidRequest, "local.request_unreadable")));
     }
 
     #[test]
-    fn each_reason_in_its_order() {
-        assert_eq!(
-            may_serve(
-                &request(CallKind::Embed, "example-embed", Some("127.0.0.1")),
-                &here(true)
-            ),
-            Err(Unserved::NotThisMachine)
-        );
-        assert_eq!(
-            may_serve(&request(CallKind::Embed, "other", None), &here(true)),
-            Err(Unserved::NotHere)
-        );
-        assert_eq!(
-            may_serve(
-                &request(CallKind::Generate, "example-embed", None),
-                &here(true)
-            ),
-            Err(Unserved::KindNotTaken)
-        );
-        assert_eq!(
-            may_serve(
-                &request(CallKind::Embed, "example-embed", None),
-                &here(true)
-            ),
-            Ok(())
-        );
-    }
-
-    proptest! {
-        /// Every reason that leaves nothing done hands on to the next offer; only a kind the model cannot take ends
-        /// the call; none is `CutAfterSend` (nothing was sent). The detail is one of the pack's words.
-        #[test]
-        fn nothing_done_hands_on(index in 0usize..6) {
-            let reasons = [Unserved::NotReady, Unserved::NoMemory, Unserved::HashMismatch, Unserved::NotThisMachine, Unserved::NotHere, Unserved::KindNotTaken];
-            let SlotAnswer::Failed(failure) = unserved_answer(reasons[index]) else { panic!("a failure") };
-            let hands_on = matches!(failure.class, FailureClass::NotSent | FailureClass::RouteRefused);
-            prop_assert_eq!(hands_on, reasons[index] != Unserved::KindNotTaken);
-            prop_assert!(failure.detail.starts_with("local.") && failure.detail.len() <= 200);
+    fn a_local_failure_hands_on_with_a_declared_word() {
+        let declared = crate::declaration().words.error_words;
+        for (answer, detail) in [
+            (not_ready_answer(), "local.not_ready"),
+            (missing_model_answer(), "local.not_ready"),
+            (hash_mismatch_answer(), "local.hash_mismatch"),
+            (unserved_answer(Unserved::NoMemory), "local.no_memory"),
+        ] {
+            assert_eq!(answer, failed(NotSent, detail));
+            assert!(declared.iter().any(|word| word.as_str() == detail));
         }
     }
 }

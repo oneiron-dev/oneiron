@@ -1,13 +1,8 @@
-//! Lineage: a derived row names its sources, and from that alone follow who may read it and what an
-//! erase, a redaction and a retention drop must reach (DESIGN.md 3.5; step 2, seams 7 and 8, R5;
-//! ARCH-0099 and ARCH-0100).
-//!
-//! A derived row's [`Lineage`] is written once, in the write that gives the row its words, and it
-//! only grows (ARCH-0099 C2). It holds every source the row's words came from, its direct sources
-//! and theirs, each as the writer read it: where it sat, when it was written, its level. So the
-//! read needs no walk and no other notion: a reader is admitted only where the row itself and
-//! every source admit it, by the reader's [`ScopeValue`] alone (step 2, 4.1: "the one value it is
-//! handed is the reader's scope value").
+//! A derived row records the place, timestamp and level of every source as
+//! read by the writer, including transitive sources. Lineage can only grow
+//! (ARCH-0099 C2). Visibility requires the row and all these readings to
+//! admit the reader. The same relationship determines the reach of erasure,
+//! redaction and retention even after a source disappears.
 
 use crate::life::ApprovalState;
 use crate::marks::{Mark, mark_of};
@@ -59,7 +54,8 @@ pub struct Lineage {
     pub written_from: BTreeSet<RowKey>,
     /// Every source its words came from, each as it was read. Only grows.
     pub sources: BTreeMap<RowKey, SourceMark>,
-    /// Set when a source was erased, redacted or dropped: nobody reads the row, the Owner included.
+    /// Only the Owner can read a derivative sealed by redaction. Erasure
+    /// or retention leaves no source to prove, including for the Owner.
     pub sealed: Option<SealCause>,
     /// For each source whose reading is [`SourceMark::Unknown`] now: the highest level a known reading of it had on
     /// this row. The row's words may still hold what was read at that level, so a later known reading opens the row
@@ -68,17 +64,9 @@ pub struct Lineage {
     #[serde(
         default,
         skip_serializing_if = "BTreeMap::is_empty",
-        deserialize_with = "levels_if_kept"
+        deserialize_with = "crate::stored::legacy_tail"
     )]
     pub kept_levels: BTreeMap<RowKey, u8>,
-}
-
-/// The reader of the last field of a lineage: the kept levels where they were written, else none.
-// TRIAL[seam-T16]: a body of Memory is positional, so a lineage with no kept level ENDS where the field would begin; this reads that end as "none kept" (as `crate::marks` reads a mark's kind). When Memory's bodies are stored forms with names, `default` alone does it and this function goes.
-fn levels_if_kept<'de, D: serde::Deserializer<'de>>(
-    reader: D,
-) -> Result<BTreeMap<RowKey, u8>, D::Error> {
-    Ok(BTreeMap::<RowKey, u8>::deserialize(reader).unwrap_or_default())
 }
 
 impl Lineage {
@@ -246,7 +234,6 @@ pub fn lineage_held(view: &dyn View, row: &RowKey) -> Held {
     let mut held = stored_lineage(view, row);
     if let Held::Lineage(lineage) = &mut held
         && lineage.sealed.is_none()
-        && lineage.sources.values().any(|m| *m == SourceMark::Unknown)
     {
         resolve_waiting(view, row, lineage);
     }
@@ -261,24 +248,27 @@ fn stored_lineage(view: &dyn View, row: &RowKey) -> Held {
     }
 }
 
-/// Prove late sources at this snapshot, including their own sources, without
-/// depending on key sort order. Do not recurse through an arriving graph: a
-/// cycle must leave an unknown reading. A genuinely pre-existing kept level
-/// means there was a prior reading (possibly two incompatible states), not just
-/// a missing row; only a rewrite can settle that case.
+// A kept level means an earlier reading may conflict. Such a source
+// needs a new write, even when the missing bytes have arrived.
+fn missing_sources(lineage: &Lineage) -> impl Iterator<Item = &RowKey> {
+    lineage.sources.iter().filter_map(|(key, mark)| {
+        (*mark == SourceMark::Unknown && !lineage.kept_levels.contains_key(key)).then_some(key)
+    })
+}
+
+type Arrivals = BTreeMap<RowKey, (SourceMark, Option<Lineage>)>;
+
+/// Gather late sources before merging any readings. A source can itself
+/// depend on another late arrival whose key sorts after its own.
 fn resolve_waiting(view: &dyn View, row: &RowKey, lineage: &mut Lineage) {
-    let initially_kept: BTreeSet<RowKey> = lineage.kept_levels.keys().cloned().collect();
-    let mut waiting: Vec<RowKey> = lineage
-        .sources
-        .iter()
-        .filter_map(|(key, mark)| {
-            (*mark == SourceMark::Unknown && !initially_kept.contains(key)).then(|| key.clone())
-        })
-        .collect();
+    let mut waiting: Vec<_> = missing_sources(lineage).cloned().collect();
+    if waiting.is_empty() {
+        return;
+    }
     let mut tried = BTreeSet::from([row.clone()]);
-    let mut arrived: BTreeMap<RowKey, (SourceMark, Option<Lineage>)> = BTreeMap::new();
+    let mut arrived = Arrivals::new();
     while let Some(key) = waiting.pop() {
-        if !tried.insert(key.clone()) || initially_kept.contains(&key) {
+        if lineage.kept_levels.contains_key(&key) || !tried.insert(key.clone()) {
             continue;
         }
         let Some(mark) = arrived_source(view, &key) else {
@@ -294,84 +284,73 @@ fn resolve_waiting(view: &dyn View, row: &RowKey, lineage: &mut Lineage) {
                 {
                     continue;
                 }
-                for (source, reading) in &own.sources {
-                    if *reading == SourceMark::Unknown
-                        && !own.kept_levels.contains_key(source)
-                        && !initially_kept.contains(source)
-                    {
-                        waiting.push(source.clone());
-                    }
-                }
+                waiting.extend(missing_sources(&own).cloned());
                 Some(own)
             }
         };
         arrived.insert(key, (mark, own));
     }
-    if arrived.is_empty() {
-        return;
-    }
-    let acyclic = acyclic_arrived(&arrived);
-    if acyclic.is_empty() {
-        return;
-    }
-    // Remove only unblocked Unknown placeholders that arrived cleanly and acyclically;
-    // unresolved keys and pre-existing kept_levels conflicts stay Unknown so no peer reading
-    // can falsely rescue them.
-    for key in &acyclic {
-        if lineage.sources.get(key) == Some(&SourceMark::Unknown) && !initially_kept.contains(key) {
+    let clean = acyclic_arrived(&arrived);
+    // Remove only placeholders that can be proved at this snapshot. Keep
+    // known readings for Lineage::add to compare against the new ones.
+    for key in &clean {
+        if lineage.sources.get(key) == Some(&SourceMark::Unknown) {
             lineage.sources.remove(key);
         }
     }
-    for key in &acyclic {
-        let Some((mark, own)) = arrived.remove(key) else {
+    for (key, (mark, own)) in arrived {
+        if !clean.contains(&key) {
+            continue;
+        }
+        lineage.add(key, mark, None);
+        let Some(own) = own else {
             continue;
         };
-        lineage.add(key.clone(), mark, None);
-        if let Some(own) = own {
-            for (source, reading) in own.sources {
-                let kept = own.kept_levels.get(&source).copied();
-                if reading == SourceMark::Unknown && kept.is_none() && acyclic.contains(&source) {
-                    continue;
-                }
-                lineage.add(source, reading, kept);
+        for (source, reading) in own.sources {
+            let kept = own.kept_levels.get(&source).copied();
+            if reading == SourceMark::Unknown && kept.is_none() && clean.contains(&source) {
+                continue;
             }
+            lineage.add(source, reading, kept);
         }
     }
 }
 
-/// Keep only arrived keys whose dependency subgraph inside `arrived` is acyclic,
-/// so multi-node cycles (e.g. A <-> B) fail closed as Unknown.
-fn acyclic_arrived(arrived: &BTreeMap<RowKey, (SourceMark, Option<Lineage>)>) -> BTreeSet<RowKey> {
-    let mut deps_left: BTreeMap<RowKey, usize> = BTreeMap::new();
-    let mut dependents: BTreeMap<RowKey, Vec<RowKey>> = BTreeMap::new();
+/// A cycle leaves its participants and every dependent unresolved.
+/// Count only edges between arrivals. External readings, including any
+/// still unknown, travel with their source when its lineage is merged.
+fn acyclic_arrived(arrived: &Arrivals) -> BTreeSet<RowKey> {
+    let mut dependents: BTreeMap<&RowKey, Vec<&RowKey>> = BTreeMap::new();
+    let mut remaining = BTreeMap::new();
+    let mut ready = Vec::new();
     for (key, (_, own)) in arrived {
         let mut count = 0usize;
-        for src in own.iter().flat_map(|own| own.sources.keys()) {
-            if arrived.contains_key(src) {
+        for source in own.iter().flat_map(|l| l.sources.keys()) {
+            if arrived.contains_key(source) {
+                dependents.entry(source).or_default().push(key);
                 count += 1;
-                dependents.entry(src.clone()).or_default().push(key.clone());
             }
         }
-        deps_left.insert(key.clone(), count);
+        if count == 0 {
+            ready.push(key);
+        } else {
+            remaining.insert(key, count);
+        }
     }
-    let mut ready: Vec<RowKey> = deps_left
-        .iter()
-        .filter_map(|(k, &c)| (c == 0).then(|| k.clone()))
-        .collect();
-    let mut acyclic: BTreeSet<RowKey> = BTreeSet::new();
+    let mut clean = BTreeSet::new();
     while let Some(key) = ready.pop() {
-        if !acyclic.insert(key.clone()) {
-            continue;
-        }
-        for parent in dependents.get(&key).into_iter().flatten() {
-            let count = deps_left.get_mut(parent).expect("parent in deps_left");
-            *count -= 1;
-            if *count == 0 {
-                ready.push(parent.clone());
+        clean.insert(key.clone());
+        for parent in dependents.remove(key).unwrap_or_default() {
+            let left = remaining
+                .get_mut(parent)
+                .expect("edge counted at its parent");
+            *left -= 1;
+            if *left == 0 {
+                ready.push(parent);
             }
         }
     }
-    acyclic
+    clean
 }
 
 fn arrived_source(view: &dyn View, key: &RowKey) -> Option<SourceMark> {
@@ -828,31 +807,19 @@ impl ReverseLineage {
     }
 }
 
-/// The rows whose lineage names any source, in lineage key order. A seen
-/// reading already includes its ancestors. Follow waiting edges as well:
-/// their source could have arrived later with sources of its own.
+/// Descendants in lineage key order. A seen reading already includes
+/// its ancestors. Only waiting edges can gain ancestors after the write.
 pub fn derived_from(view: &dyn View, sources: &BTreeSet<RowKey>) -> Vec<RowKey> {
-    let index = ReverseLineage::default();
-    let mut todo: Vec<_> = sources.iter().map(key_bytes).collect();
-    let mut found = BTreeMap::new();
-    while let Some(key) = todo.pop() {
-        for derived in index.under(view, &key) {
-            if let std::collections::btree_map::Entry::Vacant(entry) =
-                found.entry(key_bytes(&derived))
-            {
-                todo.push(waiting_key(&derived));
-                entry.insert(derived);
-            }
-        }
-    }
-    found.into_values().collect()
+    descendants(view, sources.iter().map(key_bytes).collect())
 }
 
-/// Every row whose stored lineage holds any key in `sources` as `SourceMark::Unknown`
-/// (waiting edges), walked transitively so chained waiting rows `S -> B -> D` all refresh.
+/// Refresh unresolved dependents and any waiting on them.
 pub(crate) fn waiting_dependents(view: &dyn View, sources: &[RowKey]) -> Vec<RowKey> {
+    descendants(view, sources.iter().map(waiting_key).collect())
+}
+
+fn descendants(view: &dyn View, mut todo: Vec<Vec<u8>>) -> Vec<RowKey> {
     let index = ReverseLineage::default();
-    let mut todo: Vec<Vec<u8>> = sources.iter().map(waiting_key).collect();
     let mut found = BTreeMap::new();
     while let Some(key) = todo.pop() {
         for derived in index.under(view, &key) {
@@ -1369,6 +1336,3 @@ pub fn seal_arrival(view: &dyn View, carried: &Lineage) -> Lineage {
     }
     out
 }
-
-#[cfg(test)]
-mod tests;

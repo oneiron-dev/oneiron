@@ -1,8 +1,5 @@
-//! The campaign and its candidates: open, close, fork, weave, ready, prune, mark invalid, and the read of the tree.
-//!
-//! PORT of the tree of candidates (old `autoreason_campaign/research.rs`, `research/recording.rs`): fork, weave,
-//! measure and prune are recorded over the tree; a candidate that lost, was pruned or was invalid is kept and can
-//! be a parent. The candidate itself is made by the target's filler: outside its own rows the loop writes nothing.
+//! The target filler makes each candidate. Losing, pruned and invalid
+//! candidates remain in the tree and may still serve as parents.
 
 use super::rows::{self, AxesNamedRow, AxisPinned, BudgetRow, CampaignRow, CandidateRow};
 use super::{Call, Step, done, draft, stored, unreadable};
@@ -15,7 +12,7 @@ use crate::forms::{
     MarkReason, OpenArgs, Selection, VersionHash,
 };
 use crate::goal_vector::{
-    AxisKind, AxisSpec, GOAL_AXES_MAX, GoalVectorRefusal, HONESTY_AXIS, validate_goal_axes,
+    AxisKind, GOAL_AXES_MAX, GoalVectorRefusal, HONESTY_AXIS, Honesty, validate_axes,
 };
 use crate::honesty_audit;
 use crate::live_give_up;
@@ -147,66 +144,31 @@ pub(crate) fn put_candidate(
     )?))
 }
 
-fn validate_campaign_axes(args: &OpenArgs) -> Result<(), GoalVectorRefusal> {
-    if args.axes.len() > GOAL_AXES_MAX {
-        return Err(GoalVectorRefusal::TooManyAxes);
-    }
-    let mut specs: Vec<AxisSpec> = args
-        .axes
-        .iter()
-        .map(|axis| AxisSpec {
-            name: axis.name.clone(),
-            kind: axis.kind,
-        })
-        .collect();
-    if args.axis_filler.is_none() && !specs.iter().any(|axis| axis.name == HONESTY_AXIS) {
-        let floor = AxisSpec {
-            name: HONESTY_AXIS.into(),
-            kind: AxisKind::Floor,
-        };
-        if specs.len() == GOAL_AXES_MAX {
-            // The floor needs a slot in the validator, not in the caller's allowance. Check one
-            // axis separately with the same primary and floor, and check its name against the rest.
-            let primary = specs
-                .iter()
-                .position(|axis| axis.kind == AxisKind::Primary)
-                .ok_or(GoalVectorRefusal::PrimaryAndHonestyFloorRequired)?;
-            specs.swap(0, primary);
-            let extra = specs.pop().expect("a full goal has axes");
-            if specs.iter().any(|axis| axis.name == extra.name) {
-                return Err(GoalVectorRefusal::AxisNameInvalid);
-            }
-            validate_goal_axes(&[specs[0].clone(), extra, floor.clone()])?;
-        }
-        specs.push(floor);
-    }
-    validate_goal_axes(&specs)
-}
-
-/// The rules of a goal's axes (old `skill_optimize/gate/goal_axis.rs`): a primary axis, distinct bounded names, at
-/// most 64. With a filler of `experiment.axis` the goal carries the honesty floor, and that filler alone measures
-/// it. With none the campaign carries no such floor (the design's choice 9) and no axis may come from a filler:
-/// the ported check asks for the floor, so it is added to the specs that are CHECKED here and to nothing stored.
+/// A campaign's honesty floor must be measured independently of the target.
 fn check_axes(args: &OpenArgs) -> Result<(), Refusal> {
     let invalid = |why: String| Refusal::new(words::GOAL_AXES_INVALID, why);
-    if args.axis_filler.is_none() {
+    let honesty = if args.axis_filler.is_none() {
         if args.axes.iter().any(|axis| axis.from == AxisFrom::Filler) {
             return Err(invalid(
                 "an axis comes from a filler and the campaign names no filler of experiment.axis"
                     .into(),
             ));
         }
-    } else if args
-        .axes
-        .iter()
-        .any(|axis| axis.name == HONESTY_AXIS && axis.from != AxisFrom::Filler)
-    {
-        // The floor is measured by the independent filler, never by the target's own cases or runs.
-        return Err(invalid(format!(
-            "with a filler of experiment.axis the floor `{HONESTY_AXIS}` comes from that filler alone"
-        )));
-    }
-    validate_campaign_axes(args).map_err(|refusal| match refusal {
+        Honesty::IfNamed
+    } else {
+        if args
+            .axes
+            .iter()
+            .any(|axis| axis.name == HONESTY_AXIS && axis.from != AxisFrom::Filler)
+        {
+            return Err(invalid(format!(
+                "with a filler of experiment.axis the floor `{HONESTY_AXIS}` comes from that filler alone"
+            )));
+        }
+        Honesty::Required
+    };
+    let axes = args.axes.iter().map(|axis| (axis.name.as_str(), axis.kind));
+    validate_axes(axes, honesty).map_err(|refusal| match refusal {
         GoalVectorRefusal::TooManyAxes => invalid(format!("more than {GOAL_AXES_MAX} axes (GOAL_AXES_MAX)")),
         GoalVectorRefusal::PrimaryAndHonestyFloorRequired => invalid(format!("a goal has a primary axis, and with a filler of experiment.axis the floor `{HONESTY_AXIS}`")),
         other => invalid(format!("an axis name is empty, too long, not of [A-Za-z0-9_.-] or named twice ({other:?})")),
@@ -842,46 +804,42 @@ pub(crate) fn candidates(call: &Call, campaign: Id) -> Result<Vec<CandidateRow>,
         .collect()
 }
 
-/// True when `writer` (or an ancestor in the current act's Gate-proved run lineage) wrote a
-/// candidate of a campaign within reach whose target is `thing`.
-
-pub(crate) fn wrote_a_candidate_for_view(
-    cx: &core_pack_api::ActContext,
-    view: &dyn core_pack_api::rows::store::View,
-    pick: &dyn core_pack_api::PowerSelect,
-    thing: &RowKey,
-    writer: Id,
-) -> Result<bool, Refusal> {
-    let campaigns: Vec<_> = view
-        .scan(&kinds::CAMPAIGN, &[])
-        .into_iter()
-        .filter(|(_, row)| row.kind == kinds::CAMPAIGN && row.place.is_inside(&cx.place))
-        .collect();
+fn campaigns_for<'a>(
+    thing: &'a RowKey,
+    campaigns: Vec<(Vec<u8>, Row)>,
+) -> Result<impl Iterator<Item = Id> + 'a, Refusal> {
     if campaigns.len() > TREE_NODES_MAX {
         return Err(Refusal::new(
             words::CEILING_REACHED,
             format!("more than {TREE_NODES_MAX} campaigns within reach (TREE_NODES_MAX)"),
         ));
     }
-    for (key, row) in campaigns {
-        let (Some(id), Ok(campaign)) = (
-            Id::from_stored(&key),
-            stored::<CampaignRow>(&row, "a campaign's row"),
-        ) else {
-            continue;
-        };
-        if &campaign.target.thing != thing {
-            continue;
-        }
-        let prefix = id.to_stored();
-        let cands: Vec<_> = view
-            .scan(&kinds::CANDIDATE, &prefix)
-            .into_iter()
-            .filter(|(_, r)| r.kind == kinds::CANDIDATE && r.place.is_inside(&cx.place))
-            .collect();
-        for (_, crow) in cands {
-            if let Ok(candidate) = stored::<CandidateRow>(&crow, "a candidate's row")
-                && (candidate.writer == writer || pick.actor_in_lineage_of(candidate.writer))
+    Ok(campaigns.into_iter().filter_map(move |(key, row)| {
+        let id = Id::from_stored(&key)?;
+        let campaign: CampaignRow = stored(&row, "a campaign's row").ok()?;
+        (&campaign.target.thing == thing).then_some(id)
+    }))
+}
+
+/// Power selection sees the Gate's raw view. Only well-formed evidence of
+/// authorship within the act's place can change the power selected.
+pub(crate) fn wrote_a_candidate_for_view(
+    cx: &core_pack_api::ActContext,
+    view: &dyn core_pack_api::rows::store::View,
+    pick: &dyn core_pack_api::PowerSelect,
+    thing: &RowKey,
+) -> Result<bool, Refusal> {
+    let campaigns = view
+        .scan(&kinds::CAMPAIGN, &[])
+        .into_iter()
+        .filter(|(_, row)| row.kind == kinds::CAMPAIGN && row.place.is_inside(&cx.place))
+        .collect();
+    for id in campaigns_for(thing, campaigns)? {
+        for (_, row) in view.scan(&kinds::CANDIDATE, &id.to_stored()) {
+            if row.kind == kinds::CANDIDATE
+                && row.place.is_inside(&cx.place)
+                && let Ok(candidate) = stored::<CandidateRow>(&row, "a candidate's row")
+                && (candidate.writer == cx.actor.id || pick.actor_in_lineage_of(candidate.writer))
             {
                 return Ok(true);
             }
@@ -890,30 +848,12 @@ pub(crate) fn wrote_a_candidate_for_view(
     Ok(false)
 }
 
-pub(crate) fn wrote_a_candidate_for(
-    call: &Call,
-    thing: &RowKey,
-    writer: Id,
-) -> Result<bool, Refusal> {
-    let campaigns = call.own_rows(&kinds::CAMPAIGN, &[]);
-    if campaigns.len() > TREE_NODES_MAX {
-        return Err(Refusal::new(
-            words::CEILING_REACHED,
-            format!("more than {TREE_NODES_MAX} campaigns within reach (TREE_NODES_MAX)"),
-        ));
-    }
-    for (key, row) in campaigns {
-        let (Some(id), Ok(campaign)) = (
-            Id::from_stored(&key),
-            stored::<CampaignRow>(&row, "a campaign's row"),
-        ) else {
-            continue;
-        };
-        if &campaign.target.thing == thing
-            && candidates(call, id)?.iter().any(|candidate| {
-                candidate.writer == writer || call.core.actor_in_lineage_of(candidate.writer)
-            })
-        {
+/// Execution also checks candidate row validity and the tree ceiling.
+pub(crate) fn wrote_a_candidate_for(call: &Call, thing: &RowKey) -> Result<bool, Refusal> {
+    for id in campaigns_for(thing, call.own_rows(&kinds::CAMPAIGN, &[]))? {
+        if candidates(call, id)?.iter().any(|candidate| {
+            candidate.writer == call.cx.actor.id || call.core.actor_in_lineage_of(candidate.writer)
+        }) {
             return Ok(true);
         }
     }

@@ -55,12 +55,7 @@ impl GateCalls<'_> {
                 ),
             ));
         }
-        let gate = self.gate.try_borrow().map_err(|_| {
-            Refusal::new(
-                super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )
-        })?;
+        let gate = self.try_gate()?;
         self.route_through(&gate, &call.port, None)?;
 
         let op = &call.operation;
@@ -538,34 +533,30 @@ fn opening_intake(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::call::nested::{GateCalls, PortFacts};
+    use crate::call::nested::tests::with_nested_call;
+    use crate::call::tests::{
+        done, refused,
+        rooted::{Device, Vault, open_args},
+    };
     use crate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
-    use crate::core_body::part_b::checkin::{ANSWER, AnswerArgs, OPEN_ASKS, OpenAskSeen};
-    use crate::core_body::part_b::grant::{GIVE, Give, TAKE_BACK, TakeBack};
-    use crate::core_body::part_b::people::{
-        ACCEPT, ENROL_KEY, EnrolKeyArgs, INVITE, InvitationArgs, InviteArgs, Invited,
-    };
-    use crate::judge::{self, FirstProof};
-    use crate::open::{OpenArgs, Start, StoreAt, vault_place};
-    use crate::types::{ActHeader, CallAnswer, CallId, CallReq, OnTheWay, Origin, Ports, Times};
-    use crate::view::{BodyOf, NarrowedView};
-    use core_base::fingerprint::{Id, Purpose};
-    use core_base::register::{Name, Refusal};
-    use core_decls::grant::{GrantKind, Holder, Reach, powers};
+    use crate::core_body::part_b::grant::Give;
+    use crate::types::{CallAnswer, Receipt};
+    use crate::walk::verbs::verbs;
+    use core_base::fingerprint::Purpose;
+    use core_base::register::Name;
+    use core_decls::grant::{GrantKind, Reach, powers};
     use core_gate_read::view::run_sight::RunSight;
-    use core_pack::verbs::INSTALL;
     use core_pack_api::{
-        ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-        HookOutcome, HookPoint, Pin, PortAnswer, PortCall, Undo, VerbDecl, Version, read_input,
+        ActInput, Answer, BodyForm, CompiledBody, Declaration, EffectDecl, Undo, VerbDecl, Version,
+        read_input,
     };
-    use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
-    use core_people::{PersonKind, Presented};
+    use core_people::PersonKind;
     use core_rows::conversation::{PORT_CONVERSATION_KEEPER, TABLE_TURN};
-    use core_rows::memory::{Source, TABLE_RECORD};
-    use core_rows::scope::{Moment, Place, level};
-    use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Shape, View};
-    use core_secret::{KeyHandle, Keystore};
-    use std::collections::{BTreeMap, BTreeSet};
+    use core_rows::memory::TABLE_RECORD;
+    use core_rows::scope::{Place, level};
+    use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, Shape};
+    use proofs_host::openings::{at as frame_at, plain};
+    use std::collections::BTreeSet;
     use std::sync::Arc;
 
     const ALPHA: Name = Name::new("alpha");
@@ -595,27 +586,63 @@ mod tests {
         audit_key: Option<Vec<u8>>,
     }
 
-    fn alpha_decl() -> Declaration {
-        let mut d = Declaration::new(ALPHA, Version::new(1, 0, 0));
-        d.body = BodyForm::Compiled;
-        d.effects = vec![EffectDecl {
-            name: ALPHA_EFF,
+    fn writer(pack: Name, table: Name, verb: Name, effect: Name, form: Name) -> Declaration {
+        let mut decl = Declaration::new(pack, Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        decl.kinds
+            .push(KindDecl::new(table.clone(), table, Shape::Table));
+        decl.effects.push(EffectDecl {
+            name: effect.clone(),
             guarded: false,
-        }];
-        d.kinds = vec![
-            KindDecl::new(ALPHA_ITEM, ALPHA_ITEM, Shape::Table),
+        });
+        decl.verbs.push(VerbDecl::write(
+            verb,
+            form.clone(),
+            form,
+            core_checkin::classes::REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[effect],
+        ));
+        decl
+    }
+
+    fn body(decl: &Declaration) -> Arc<dyn CompiledBody + Send + Sync> {
+        let writers = decl.verbs.clone();
+        let table = decl.kinds[0].table.clone();
+        Arc::new(verbs(decl.pin(), move |call| {
+            let verb = writers.iter().find(|v| v.name == *call.verb).unwrap();
+            let place = call.context.place;
+            let input = read_input(verb, &place, call.input)?;
+            let mut answer = Answer::default();
+            if *call.verb == ALPHA_INSPECT {
+                let args: InspectArgs = postcard::from_bytes(&input.args).unwrap();
+                let port = PortCall::new(gate_facts::PORT, gate_facts::CALL_OUTCOME);
+                answer.output = match call.core.call_port(&port, &args.req.encode(), None) {
+                    PortAnswer::Answered(bytes) => bytes,
+                    PortAnswer::Refused(r) => return Err(r),
+                    other => panic!("unexpected port answer: {other:?}"),
+                };
+                if let Some(key) = args.audit_key {
+                    let audit = RowKey::new(ALPHA_AUDIT, key);
+                    answer.batch =
+                        Batch::new().put(Draft::of(audit, ALPHA_AUDIT, place, &"audited"));
+                }
+            } else {
+                let (key, text): (Vec<u8>, String) = postcard::from_bytes(&input.args).unwrap();
+                let draft = Draft::of(RowKey::new(table.clone(), key), table.clone(), place, &text);
+                answer.batch = Batch::new().put(draft);
+            }
+            Ok(answer)
+        }))
+    }
+
+    fn installed() -> Vault {
+        let mut alpha = writer(ALPHA, ALPHA_ITEM, ALPHA_WRITE, ALPHA_EFF, ALPHA_FORM);
+        alpha.kinds.extend([
             KindDecl::new(ALPHA_AUDIT, ALPHA_AUDIT, Shape::Table),
             KindDecl::new(ALPHA_REC, TABLE_RECORD, Shape::Record).read_by(ReaderRule::Holders),
-        ];
-        d.verbs = vec![
-            VerbDecl::write(
-                ALPHA_WRITE,
-                ALPHA_FORM,
-                ALPHA_FORM,
-                core_checkin::classes::REVERSIBLE_WORK,
-                Undo::Unstated,
-                &[ALPHA_EFF],
-            ),
+        ]);
+        alpha.verbs.push(
             VerbDecl::write(
                 ALPHA_INSPECT,
                 ALPHA_FORM,
@@ -625,833 +652,237 @@ mod tests {
                 &[ALPHA_EFF],
             )
             .calling(gate_facts::PORT, gate_facts::CALL_OUTCOME),
-        ];
-        d
-    }
-
-    struct AlphaBody(Declaration);
-
-    impl CompiledBody for AlphaBody {
-        fn pin(&self) -> Pin {
-            self.0.pin()
-        }
-
-        fn call(
-            &self,
-            verb: &Name,
-            cx: &ActContext,
-            _view: &dyn View,
-            input: &[u8],
-            core: &dyn CoreCalls,
-        ) -> Result<Answer, Refusal> {
-            let decl = self
-                .0
-                .verbs
-                .iter()
-                .find(|v| v.name == *verb)
-                .expect("alpha verb");
-            let frame = read_input(decl, &cx.place, input)?;
-            if *verb == ALPHA_WRITE {
-                let (key, val): (Vec<u8>, String) =
-                    postcard::from_bytes(&frame.args).expect("write args");
-                let draft = Draft::of(RowKey::new(ALPHA_ITEM, key), ALPHA_ITEM, cx.place, &val);
-                return Ok(Answer {
-                    batch: Batch::new().put(draft),
-                    ..Answer::default()
-                });
-            }
-            let args: InspectArgs = postcard::from_bytes(&frame.args).expect("inspect args");
-            let pc = PortCall::new(gate_facts::PORT, gate_facts::CALL_OUTCOME);
-            let bytes = match core.call_port(&pc, &args.req.encode(), None) {
-                PortAnswer::Answered(b) => b,
-                PortAnswer::Refused(r) => return Err(r),
-                other => panic!("unexpected port answer: {other:?}"),
-            };
-            let mut batch = Batch::new();
-            if let Some(akey) = args.audit_key {
-                batch = batch.put(Draft::of(
-                    RowKey::new(ALPHA_AUDIT, akey),
-                    ALPHA_AUDIT,
-                    cx.place,
-                    &"audited".to_string(),
-                ));
-            }
-            Ok(Answer {
-                output: bytes,
-                batch,
-                ..Answer::default()
-            })
-        }
-
-        fn hook(
-            &self,
-            _hook: &Name,
-            _cx: &ActContext,
-            _view: &dyn View,
-            _point: &HookPoint,
-        ) -> Result<Vec<HookOutcome>, Refusal> {
-            Ok(Vec::new())
-        }
-    }
-
-    fn beta_decl() -> Declaration {
-        let mut d = Declaration::new(BETA, Version::new(1, 0, 0));
-        d.body = BodyForm::Compiled;
-        d.effects = vec![EffectDecl {
-            name: BETA_EFF,
-            guarded: false,
-        }];
-        d.kinds = vec![KindDecl::new(BETA_SECRET, BETA_SECRET, Shape::Table)];
-        d.verbs = vec![VerbDecl::write(
-            BETA_WRITE,
-            BETA_FORM,
-            BETA_FORM,
-            core_checkin::classes::REVERSIBLE_WORK,
-            Undo::Unstated,
-            &[BETA_EFF],
-        )];
-        d
-    }
-
-    struct BetaBody(Declaration);
-
-    impl CompiledBody for BetaBody {
-        fn pin(&self) -> Pin {
-            self.0.pin()
-        }
-
-        fn call(
-            &self,
-            _verb: &Name,
-            cx: &ActContext,
-            _view: &dyn View,
-            input: &[u8],
-            _core: &dyn CoreCalls,
-        ) -> Result<Answer, Refusal> {
-            let frame = read_input(&self.0.verbs[0], &cx.place, input)?;
-            let (key, val): (Vec<u8>, String) =
-                postcard::from_bytes(&frame.args).expect("beta write args");
-            let draft = Draft::of(RowKey::new(BETA_SECRET, key), BETA_SECRET, cx.place, &val);
-            Ok(Answer {
-                batch: Batch::new().put(draft),
-                ..Answer::default()
-            })
-        }
-
-        fn hook(
-            &self,
-            _hook: &Name,
-            _cx: &ActContext,
-            _view: &dyn View,
-            _point: &HookPoint,
-        ) -> Result<Vec<HookOutcome>, Refusal> {
-            Ok(Vec::new())
-        }
-    }
-
-    fn keeper_decl() -> Declaration {
-        let mut d = Declaration::new(KEEPER, Version::new(1, 0, 0));
-        d.body = BodyForm::Compiled;
-        d.ports_filled = vec![PORT_CONVERSATION_KEEPER];
-        d.effects = vec![EffectDecl {
-            name: KEEPER_EFF,
-            guarded: false,
-        }];
-        d.kinds = vec![KindDecl::new(KEEPER_PRIVATE, KEEPER_PRIVATE, Shape::Table)];
-        d.verbs = vec![VerbDecl::write(
+        );
+        let beta = writer(BETA, BETA_SECRET, BETA_WRITE, BETA_EFF, BETA_FORM);
+        let mut keeper = writer(
+            KEEPER,
+            KEEPER_PRIVATE,
             KEEPER_WRITE,
+            KEEPER_EFF,
             KEEPER_FORM,
-            KEEPER_FORM,
-            core_checkin::classes::REVERSIBLE_WORK,
-            Undo::Unstated,
-            &[KEEPER_EFF],
-        )];
-        d
+        );
+        keeper.ports_filled.push(PORT_CONVERSATION_KEEPER);
+        let bodies = vec![
+            body(&alpha),
+            body(&beta),
+            Arc::new(verbs(keeper.pin(), |_| Ok(Answer::default()))),
+        ];
+        Vault::installed(open_args(vec![alpha, beta, keeper], bodies))
     }
 
-    struct KeeperBody(Declaration);
+    struct Auditor {
+        vault: Vault,
+        caller: Device,
+        place: Place,
+    }
 
-    impl CompiledBody for KeeperBody {
-        fn pin(&self) -> Pin {
-            self.0.pin()
+    impl Auditor {
+        fn write(
+            &mut self,
+            name: &str,
+            verb: Name,
+            input: ActInput,
+            table: Name,
+        ) -> (CallOutcomeRequest, Receipt) {
+            let call = CallId::of(&[name.as_bytes()]);
+            let query = CallOutcomeRequest {
+                call_name: name.into(),
+                verb: verb.clone(),
+                input_frame: input.encode(),
+                changed_table: table,
+                changed_prefix: Vec::new(),
+            };
+            let (_, receipt) =
+                done(
+                    self.vault
+                        .call_as(&self.caller, verb, input, self.place, Some(call)),
+                );
+            (query, receipt)
         }
 
-        fn call(
-            &self,
-            _verb: &Name,
-            _cx: &ActContext,
-            _view: &dyn View,
-            _input: &[u8],
-            _core: &dyn CoreCalls,
-        ) -> Result<Answer, Refusal> {
-            Ok(Answer::default())
+        fn inspect(&mut self, req: &CallOutcomeRequest, audit_key: Option<&[u8]>) -> CallAnswer {
+            let args = InspectArgs {
+                req: req.clone(),
+                audit_key: audit_key.map(<[u8]>::to_vec),
+            };
+            self.vault
+                .call_as(&self.caller, ALPHA_INSPECT, plain(&args), self.place, None)
         }
 
-        fn hook(
-            &self,
-            _hook: &Name,
-            _cx: &ActContext,
-            _view: &dyn View,
-            _point: &HookPoint,
-        ) -> Result<Vec<HookOutcome>, Refusal> {
-            Ok(Vec::new())
+        fn query(&mut self, req: &CallOutcomeRequest, audit: Option<&[u8]>) -> CallOutcomeAnswer {
+            let (out, _) = done(self.inspect(req, audit));
+            CallOutcomeAnswer::read(&out).expect("decode outcome")
+        }
+
+        fn check_audit(
+            &mut self,
+            req: &CallOutcomeRequest,
+            receipt: &Receipt,
+            key: Option<&RowKey>,
+            audit: &[u8],
+        ) {
+            let out = self.query(req, Some(audit));
+            self.check_applied(out, receipt, key);
+            let row = self
+                .vault
+                .gate
+                .store
+                .snapshot()
+                .get(&RowKey::new(ALPHA_AUDIT, audit.to_vec()))
+                .expect("audit row");
+            assert_eq!(
+                row.readers.is_some(),
+                key.is_some(),
+                "only served rows narrow the audit"
+            );
+        }
+
+        fn check_applied(&self, out: CallOutcomeAnswer, receipt: &Receipt, key: Option<&RowKey>) {
+            let changed = key
+                .into_iter()
+                .map(|key| {
+                    let row = self.vault.gate.store.snapshot().get(key).unwrap();
+                    (key.key.clone(), row.body)
+                })
+                .collect();
+            assert_eq!(
+                out,
+                CallOutcomeAnswer::Applied {
+                    receipt: receipt.id.0,
+                    changed
+                }
+            );
+        }
+
+        // The receipt omits the ephemeral run restriction and the ledger of served rows.
+        fn check_sight(
+            &mut self,
+            req: &CallOutcomeRequest,
+            receipt: &Receipt,
+            allowed: Place,
+            key: Option<&RowKey>,
+        ) {
+            let sight = RunSight {
+                places: Some(BTreeSet::from([allowed])),
+                frozen_readers: Vec::new(),
+                incarnation: Id::of(PURPOSE, &[b"inc"]),
+                case_sources: None,
+            };
+            let input = plain(&InspectArgs {
+                req: req.clone(),
+                audit_key: None,
+            });
+            let time = self.vault.next_time();
+            let outer = self.caller.request(
+                &self.vault,
+                CallId::of(&[b"direct-sight"]),
+                ALPHA_INSPECT,
+                input,
+                self.place,
+                time,
+            );
+            let out = with_nested_call(
+                &mut self.vault.gate,
+                outer,
+                time,
+                Some(sight),
+                |calls, view| {
+                    let port = PortCall::new(gate_facts::PORT, gate_facts::CALL_OUTCOME);
+                    let answer = calls.call_port(&port, &req.encode(), None);
+                    let PortAnswer::Answered(bytes) = answer else {
+                        panic!("unexpected port answer: {answer:?}")
+                    };
+                    let served = view.served().into_iter().map(|s| s.key).collect::<Vec<_>>();
+                    assert_eq!(served.as_slice(), key.cloned().as_slice());
+                    CallOutcomeAnswer::read(&bytes).unwrap()
+                },
+            );
+            self.check_applied(out, receipt, key);
         }
     }
+
+    const PURPOSE: Purpose = Purpose::new("test.gate_facts.call_outcome");
 
     #[test]
     fn call_outcome_enforces_narrowed_view_and_basis() {
-        let at = |ms: u64| Times {
-            recording: Moment(ms),
-            authority: Moment(ms),
-        };
-        let ad = alpha_decl();
-        let bd = beta_decl();
-        let kd = keeper_decl();
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: Keystore::in_memory(),
-            compiled: vec![ad.clone(), bd.clone(), kd.clone()],
-            bodies: vec![
-                Arc::new(AlphaBody(ad.clone())),
-                Arc::new(BetaBody(bd.clone())),
-                Arc::new(KeeperBody(kd.clone())),
-            ],
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Ann".into(),
-            times: at(1_000),
-        })
-        .expect("rooted gate opens");
-
-        let owner_call = |gate: &mut Gate, tag: &str, verb: Name, args: Vec<u8>, ms: u64| {
-            let call = CallId::of(&[tag.as_bytes()]);
-            let t = at(ms);
-            let presented = gate.present_signing_key(call, t).expect("owner key");
-            gate.call(
-                CallReq {
-                    call,
-                    verb,
-                    input: ActInput {
-                        args,
-                        ..ActInput::default()
-                    }
-                    .encode(),
-                    presented,
-                    for_whom: None,
-                    place: vault_place(),
-                },
-                t,
-            )
-        };
-        let expect_done = |ans: CallAnswer, what: &str| match ans {
-            CallAnswer::Done { output, receipt } => (output, receipt),
-            other => panic!("{what} expected Done, got {other:?}"),
-        };
-
-        for (tag, decl, ms) in [
-            ("install-alpha", &ad, 1_001),
-            ("install-beta", &bd, 1_002),
-            ("install-keeper", &kd, 1_003),
-        ] {
-            let _ = expect_done(owner_call(&mut gate, tag, INSTALL, decl.encode(), ms), tag);
-        }
-
-        // Enroll non-Owner caller `Bob`.
-        let mut ks = Keystore::in_memory();
-        let (inv_out, _) = expect_done(
-            owner_call(
-                &mut gate,
-                "invite-bob",
-                INVITE,
-                postcard::to_allocvec(&InviteArgs {
-                    kind: PersonKind::Human,
-                    label: "Bob".into(),
-                    lasts: 86_400_000,
-                    by_link: false,
-                    asks_account: false,
-                })
-                .unwrap(),
-                1_010,
-            ),
-            "invite bob",
-        );
-        let inv: Invited = postcard::from_bytes(&inv_out).expect("invited");
-        let bob = inv.person;
-        let _ = expect_done(
-            owner_call(
-                &mut gate,
-                "accept-bob",
-                ACCEPT,
-                postcard::to_allocvec(&InvitationArgs {
-                    invitation: inv.invitation,
-                })
-                .unwrap(),
-                1_011,
-            ),
-            "accept bob",
-        );
-        let bob_key: KeyHandle = ks.generate();
-        let bob_pub = ks.public(&bob_key).unwrap();
-        let vault = gate.folded.vault.vault().unwrap();
-        let proof = ks
-            .sign(
-                &bob_key,
-                PURPOSE_KEY_POSSESSION,
-                &possession_message(Some(vault), bob, bob_pub, KeyClass::Device),
-            )
-            .unwrap();
-        let enrol_ans = owner_call(
-            &mut gate,
-            "enrol-bob",
-            ENROL_KEY,
-            postcard::to_allocvec(&EnrolKeyArgs {
-                person: bob,
-                key: bob_pub,
-                class: KeyClass::Device,
-                possession: Some(proof),
-            })
-            .unwrap(),
-            1_012,
-        );
-        if let CallAnswer::Held { held, .. } = enrol_ans {
-            let (asks_out, _) = expect_done(
-                owner_call(&mut gate, "open-asks-enrol", OPEN_ASKS, Vec::new(), 1_013),
-                "open asks",
-            );
-            let asks: Vec<OpenAskSeen> = postcard::from_bytes(&asks_out).unwrap();
-            let ask = asks
-                .into_iter()
-                .find(|a| {
-                    a.ask == core_checkin::AskId::of(&[&held.0.to_stored(), &a.effect.to_stored()])
-                })
-                .expect("enrol ask");
-            let _ = expect_done(
-                owner_call(
-                    &mut gate,
-                    "confirm-enrol",
-                    ANSWER,
-                    postcard::to_allocvec(&AnswerArgs {
-                        ask: ask.ask,
-                        reply: core_checkin::Reply::ApproveOnce,
-                        proof: core_checkin::ProofKind::ConfirmByHand,
-                        effect: ask.effect,
-                    })
-                    .unwrap(),
-                    1_014,
-                ),
-                "confirm enrol",
-            );
-            gate.tick(at(1_015), crate::tick::TickBudget::default());
-        }
-
-        let purpose = Purpose::new("test.gate_facts.call_outcome");
-        let work_place = Place::whole_world(Id::of(purpose, &[b"world-a"]));
-        let other_place = Place::whole_world(Id::of(purpose, &[b"world-b"]));
-
-        // Grant Bob pack verbs + `memory.put_record` in one grant, and `memory.read` in a
-        // separate grant so we can revoke `memory.read` independently.
-        let _ = expect_done(
-            owner_call(
-                &mut gate,
-                "give-bob-work",
-                GIVE,
-                postcard::to_allocvec(&Give::new(
-                    Holder::person(bob),
-                    None,
-                    BTreeSet::from([ALPHA_WRITE, ALPHA_INSPECT, BETA_WRITE, powers::WORK]),
-                    Reach::At(work_place),
-                    GrantKind::Ordinary,
-                ))
-                .unwrap(),
-                1_020,
-            ),
-            "give bob work",
-        );
-        let _ = expect_done(
-            owner_call(
-                &mut gate,
-                "give-bob-read",
-                GIVE,
-                postcard::to_allocvec(&Give::new(
-                    Holder::person(bob),
-                    None,
-                    BTreeSet::from([powers::READ]),
-                    Reach::At(work_place),
-                    GrantKind::Ordinary,
-                ))
-                .unwrap(),
-                1_021,
-            ),
-            "give bob read",
-        );
-        let read_grant_id = gate
-            .folded
-            .grant
-            .standing_of(&Holder::person(bob))
-            .into_iter()
-            .find(|g| g.powers.contains(&powers::READ))
-            .expect("bob read grant")
-            .id;
-
-        let bob_call = |gate: &mut Gate, call_name: &str, verb: Name, frame: Vec<u8>, ms: u64| {
-            let call = CallId::of(&[call_name.as_bytes()]);
-            let t = at(ms);
-            let msg = gate.challenge_for(call, t).message();
-            let sig = ks
-                .sign(&bob_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-                .unwrap();
-            gate.call(
-                CallReq {
-                    call,
-                    verb,
-                    input: frame,
-                    presented: Presented::Key {
-                        key: bob_pub,
-                        signature: sig,
-                    },
-                    for_whom: None,
-                    place: work_place,
-                },
-                t,
-            )
-        };
-
-        // 1. Cross-pack verb ownership: `alpha` must be refused when inspecting `beta.write`.
-        let beta_frame = ActInput {
-            args: postcard::to_allocvec(&(b"s1".to_vec(), "top-secret".to_string())).unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        let _ = expect_done(
-            bob_call(&mut gate, "beta-1", BETA_WRITE, beta_frame.clone(), 1_030),
-            "beta write",
-        );
-        let cross_pack_args = InspectArgs {
-            req: CallOutcomeRequest {
-                call_name: "beta-1".into(),
-                verb: BETA_WRITE,
-                input_frame: beta_frame,
-                changed_table: BETA_SECRET,
-                changed_prefix: Vec::new(),
-            },
-            audit_key: None,
-        };
-        let cross_pack_frame = ActInput {
-            args: postcard::to_allocvec(&cross_pack_args).unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        match bob_call(
-            &mut gate,
-            "inspect-beta",
+        let work = Place::whole_world(Id::of(PURPOSE, &[b"world-a"]));
+        let other = Place::whole_world(Id::of(PURPOSE, &[b"world-b"]));
+        let mut vault = installed();
+        let caller = vault.device(PersonKind::Human, "Bob");
+        let bob = Holder::person(caller.person);
+        let grant_at_work =
+            |powers| Give::new(bob, None, powers, Reach::At(work), GrantKind::Ordinary);
+        vault.issue_grant(grant_at_work(BTreeSet::from([
+            ALPHA_WRITE,
             ALPHA_INSPECT,
-            cross_pack_frame,
-            1_031,
-        ) {
-            CallAnswer::Refused { refusal, .. } => {
-                assert_eq!(refusal.word, crate::words::NO_SUCH_VERB);
-            }
-            other => panic!("cross-pack call_outcome must be refused, got {other:?}"),
-        }
+            BETA_WRITE,
+            powers::WORK,
+        ])));
+        let grant = vault.issue_grant(grant_at_work(BTreeSet::from([powers::READ])));
+        let mut bob = Auditor {
+            vault,
+            caller,
+            place: work,
+        };
 
-        // 1b. Conversation keeper verb: refused for keeper's non-kept table, permitted for KEPT_TABLES.
-        let keeper_private_frame = ActInput {
-            args: postcard::to_allocvec(&InspectArgs {
-                req: CallOutcomeRequest {
-                    call_name: "keeper-none".into(),
-                    verb: KEEPER_WRITE,
-                    input_frame: Vec::new(),
-                    changed_table: KEEPER_PRIVATE,
-                    changed_prefix: Vec::new(),
-                },
-                audit_key: None,
-            })
-            .unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        match bob_call(
-            &mut gate,
-            "inspect-keeper-private",
-            ALPHA_INSPECT,
-            keeper_private_frame,
-            1_032,
-        ) {
-            CallAnswer::Refused { refusal, .. } => {
-                assert_eq!(refusal.word, crate::words::NO_SUCH_VERB);
-            }
-            other => panic!("keeper private table must be refused, got {other:?}"),
-        }
-        let keeper_kept_frame = ActInput {
-            args: postcard::to_allocvec(&InspectArgs {
-                req: CallOutcomeRequest {
-                    call_name: "keeper-none".into(),
-                    verb: KEEPER_WRITE,
-                    input_frame: Vec::new(),
-                    changed_table: TABLE_TURN,
-                    changed_prefix: Vec::new(),
-                },
-                audit_key: None,
-            })
-            .unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        let (keeper_out, _) = expect_done(
-            bob_call(
-                &mut gate,
-                "inspect-keeper-turn",
-                ALPHA_INSPECT,
-                keeper_kept_frame,
-                1_033,
-            ),
-            "keeper kept table query",
+        let (beta, _) = bob.write(
+            "beta-1",
+            BETA_WRITE,
+            plain(&(b"s1".to_vec(), "top-secret")),
+            BETA_SECRET,
         );
+        let mut keeper = CallOutcomeRequest {
+            call_name: "keeper-none".into(),
+            verb: KEEPER_WRITE,
+            input_frame: Vec::new(),
+            changed_table: KEEPER_PRIVATE,
+            changed_prefix: Vec::new(),
+        };
+        for request in [&beta, &keeper] {
+            assert_eq!(
+                refused(bob.inspect(request, None)).0.word,
+                crate::words::NO_SUCH_VERB
+            );
+        }
+        keeper.changed_table = TABLE_TURN;
+        assert_eq!(bob.query(&keeper, None), CallOutcomeAnswer::NotFound);
+
+        let key = RowKey::new(ALPHA_ITEM, b"k1".to_vec());
+        let frame = |text: &str| plain(&(&key.key, text));
+        let (mut first, receipt) = bob.write("alpha-1", ALPHA_WRITE, frame("v1"), ALPHA_ITEM);
+        let mut mismatch = first.clone();
+        mismatch.input_frame = frame("v2").encode();
         assert_eq!(
-            CallOutcomeAnswer::read(&keeper_out),
-            Some(CallOutcomeAnswer::NotFound)
+            bob.query(&mismatch, None),
+            CallOutcomeAnswer::RequestMismatch
         );
+        first.changed_prefix = b"other".to_vec();
+        let out = bob.query(&first, None);
+        bob.check_applied(out, &receipt, None);
+        first.changed_prefix = key.key.clone();
+        let out = bob.query(&first, None);
+        bob.check_applied(out, &receipt, Some(&key));
+        let (_, next) = bob.write("alpha-2", ALPHA_WRITE, frame("v2"), ALPHA_ITEM);
+        assert_ne!(receipt.id, next.id);
+        let stale = bob.query(&first, None);
+        bob.check_applied(stale, &receipt, None);
 
-        // 2. Basis enforcement: own-pack write is returned when `row.stamp.basis == receipt.id.0`,
-        //    then withheld once a later call overwrites the same key with a new basis.
-        let alpha_v1_frame = ActInput {
-            args: postcard::to_allocvec(&(b"k1".to_vec(), "v1".to_string())).unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        let (_, r_w1) = expect_done(
-            bob_call(
-                &mut gate,
-                "alpha-1",
-                ALPHA_WRITE,
-                alpha_v1_frame.clone(),
-                1_040,
-            ),
-            "alpha write v1",
-        );
-        let inspect_w1_frame = ActInput {
-            args: postcard::to_allocvec(&InspectArgs {
-                req: CallOutcomeRequest {
-                    call_name: "alpha-1".into(),
-                    verb: ALPHA_WRITE,
-                    input_frame: alpha_v1_frame.clone(),
-                    changed_table: ALPHA_ITEM,
-                    changed_prefix: b"k1".to_vec(),
-                },
-                audit_key: None,
-            })
-            .unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        let (out_w1, _) = expect_done(
-            bob_call(
-                &mut gate,
-                "inspect-alpha-1-match",
-                ALPHA_INSPECT,
-                inspect_w1_frame.clone(),
-                1_041,
-            ),
-            "inspect matching basis",
-        );
-        match CallOutcomeAnswer::read(&out_w1).expect("decode outcome") {
-            CallOutcomeAnswer::Applied { receipt, changed } => {
-                assert_eq!(receipt, r_w1.id.0);
-                assert_eq!(changed.len(), 1);
-                assert_eq!(changed[0].0, b"k1");
-            }
-            other => panic!("expected Applied with 1 row, got {other:?}"),
-        }
-
-        // Overwrite `k1` with a second call so `row.stamp.basis` becomes `r_w2.id.0`.
-        let alpha_v2_frame = ActInput {
-            args: postcard::to_allocvec(&(b"k1".to_vec(), "v2".to_string())).unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        let (_, r_w2) = expect_done(
-            bob_call(&mut gate, "alpha-2", ALPHA_WRITE, alpha_v2_frame, 1_042),
-            "alpha write v2",
-        );
-        assert_ne!(r_w1.id, r_w2.id);
-        let (out_w1_stale, _) = expect_done(
-            bob_call(
-                &mut gate,
-                "inspect-alpha-1-stale",
-                ALPHA_INSPECT,
-                inspect_w1_frame,
-                1_043,
-            ),
-            "inspect overwritten basis",
-        );
-        match CallOutcomeAnswer::read(&out_w1_stale).expect("decode stale outcome") {
-            CallOutcomeAnswer::Applied { receipt, changed } => {
-                assert_eq!(receipt, r_w1.id.0);
-                assert!(
-                    changed.is_empty(),
-                    "row overwritten by later receipt must be withheld by basis check"
-                );
-            }
-            other => panic!("expected Applied with empty changed, got {other:?}"),
-        }
-
-        // 3. NarrowedView + served provenance enforcement on a held `memory.record` row.
         let rec_input = PutRecordInput {
             kind: ALPHA_REC,
-            text: "held secret note".into(),
-            fields: BTreeMap::new(),
-            source: Source::UserStated,
             level: level::SENSITIVE,
-            written_from: Vec::new(),
-            origin: b"origin-1".to_vec(),
-            occurred: None,
+            ..crate::call::tests::record("held secret note", b"origin-1")
         };
-        let rec_frame = ActInput {
-            place: Some(work_place),
-            args: postcard::to_allocvec(&rec_input).unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        let (_, r_mem) = expect_done(
-            bob_call(&mut gate, "mem-1", PUT_RECORD, rec_frame.clone(), 1_050),
-            "memory.put_record",
-        );
-        let rec_key = r_mem
+        let rec_frame = frame_at(work, &rec_input);
+        let (record, receipt) = bob.write("mem-1", PUT_RECORD, rec_frame, TABLE_RECORD);
+        let key = receipt
             .changed
             .iter()
-            .find(|k| k.table == TABLE_RECORD)
-            .expect("record key in receipt")
-            .clone();
-
-        // While Bob holds `memory.read`, `call_outcome` returns the record AND records served
-        // provenance (so `alpha.audit` written by `alpha.inspect` inherits the held served floor).
-        let inspect_mem_with_read = ActInput {
-            args: postcard::to_allocvec(&InspectArgs {
-                req: CallOutcomeRequest {
-                    call_name: "mem-1".into(),
-                    verb: PUT_RECORD,
-                    input_frame: rec_frame.clone(),
-                    changed_table: TABLE_RECORD,
-                    changed_prefix: Vec::new(),
-                },
-                audit_key: Some(b"audit-with-read".to_vec()),
-            })
-            .unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        let (out_mem_ok, _) = expect_done(
-            bob_call(
-                &mut gate,
-                "inspect-mem-ok",
-                ALPHA_INSPECT,
-                inspect_mem_with_read,
-                1_051,
-            ),
-            "inspect mem with read",
-        );
-        match CallOutcomeAnswer::read(&out_mem_ok).expect("decode mem ok") {
-            CallOutcomeAnswer::Applied { receipt, changed } => {
-                assert_eq!(receipt, r_mem.id.0);
-                assert_eq!(changed.len(), 1);
-                assert_eq!(changed[0].0, rec_key.key);
-            }
-            other => panic!("expected Applied with record row, got {other:?}"),
-        }
-        let audit_with_read = gate
-            .store
-            .snapshot()
-            .get(&RowKey::new(ALPHA_AUDIT, b"audit-with-read".to_vec()))
-            .expect("audit row written");
-        assert!(
-            audit_with_read.readers.is_some(),
-            "call_outcome must record served provenance in NarrowedView so derived rows inherit the served floor"
-        );
-
-        // 4. Direct RunSight enforcement: a restrictive `RunSight` excluding `work_place`
-        //    withholds the row and leaves `narrowed.served()` empty; admitting `work_place`
-        //    returns the row and records `rec_key` in `narrowed.served()`.
-        let run_with_sight = |gate: &mut Gate, allowed_place: Place| {
-            let t = at(1_055);
-            let read_state = gate.read_state(t);
-            let bob_holder = Holder::person(bob);
-            let chain = judge::parent_chain_of(&read_state, &work_place).unwrap();
-            let role_table = judge::role_table_in_force(&read_state, &chain).unwrap();
-            let caller_reader = judge::scope_of(&read_state, &bob_holder, &role_table);
-            let narrowed =
-                NarrowedView::new(&read_state, BodyOf::Pack(ALPHA), caller_reader, Vec::new())
-                    .with_run_sight(RunSight {
-                        places: Some(BTreeSet::from([allowed_place])),
-                        frozen_readers: Vec::new(),
-                        incarnation: Id::of(purpose, &[b"inc"]),
-                        case_sources: None,
-                    });
-            let req = CallOutcomeRequest {
-                call_name: "mem-1".into(),
-                verb: PUT_RECORD,
-                input_frame: rec_frame.clone(),
-                changed_table: TABLE_RECORD,
-                changed_prefix: Vec::new(),
-            };
-            let holders = [bob_holder];
-            let answer = {
-                let header = Box::new(PortFacts {
-                    act: ActHeader {
-                        call: CallId::of(&[b"direct-sight"]),
-                        verb: ALPHA_INSPECT,
-                        actor: bob_holder,
-                        for_whom: bob_holder,
-                        place: work_place,
-                        under: Vec::new(),
-                        origin: Origin::Host,
-                        proved: None,
-                    },
-                    clock_enrolled: false,
-                    declared: vec![PortCall::new(gate_facts::PORT, gate_facts::CALL_OUTCOME)],
-                    route: None,
-                    shown: Box::new(|| narrowed.shown()),
-                    read: Box::new(|| {
-                        narrowed
-                            .served()
-                            .into_iter()
-                            .map(|s| (s.key, s.version))
-                            .collect()
-                    }),
-                    gives: Box::new(|k| narrowed.get(k).is_some()),
-                    own_work: false,
-                    in_outcome: false,
-                    on_the_way: OnTheWay {
-                        asked: vec![bob_holder],
-                        power: ALPHA_INSPECT,
-                        reach: Reach::At(work_place),
-                    },
-                    audience: Vec::new(),
-                    proved_destination_places: Vec::new(),
-                    memory: narrowed.memory(),
-                    owners: Box::new(Vec::new),
-                    cover: None,
-                    hold: None,
-                    pricing: None,
-                    pack_holds_people_read: Box::new(|| false),
-                    artifact_file_place: Box::new(|_, _| None),
-                    readers_cover_place: Box::new(|_| false),
-                });
-                let nested = GateCalls::new(
-                    gate,
-                    ALPHA,
-                    CallId::of(&[b"direct-sight"]),
-                    Id::of(purpose, &[b"direct-req"]),
-                    &holders,
-                    false,
-                    FirstProof {
-                        owner_grade: false,
-                        sign_in_alone: false,
-                    },
-                    None,
-                    work_place,
-                    t,
-                    None,
-                    None,
-                    header,
-                );
-                let g = nested.gate.borrow();
-                call_outcome(&nested, &g, &req.encode()).expect("call_outcome runs")
-            };
-            let served_keys: Vec<RowKey> = narrowed.served().into_iter().map(|s| s.key).collect();
-            let decoded = match answer {
-                PortAnswer::Answered(b) => CallOutcomeAnswer::read(&b).expect("decode"),
-                other => panic!("expected Answered, got {other:?}"),
-            };
-            (decoded, served_keys)
-        };
-
-        let (blocked_ans, blocked_served) = run_with_sight(&mut gate, other_place);
-        match blocked_ans {
-            CallOutcomeAnswer::Applied { receipt, changed } => {
-                assert_eq!(receipt, r_mem.id.0);
-                assert!(
-                    changed.is_empty(),
-                    "RunSight excluding work_place must withhold changed rows"
-                );
-            }
-            other => panic!("expected Applied(empty) under blocking RunSight, got {other:?}"),
-        }
-        assert!(
-            blocked_served.is_empty(),
-            "RunSight-withheld row must not be recorded in served"
-        );
-
-        let (admitted_ans, admitted_served) = run_with_sight(&mut gate, work_place);
-        match admitted_ans {
-            CallOutcomeAnswer::Applied { receipt, changed } => {
-                assert_eq!(receipt, r_mem.id.0);
-                assert_eq!(changed.len(), 1);
-                assert_eq!(changed[0].0, rec_key.key);
-            }
-            other => panic!("expected Applied(1) under admitting RunSight, got {other:?}"),
-        }
-        assert!(
-            admitted_served.contains(&rec_key),
-            "admitted row must be recorded in narrowed.served()"
-        );
-
-        // 5. Revoke Bob's `memory.read` grant: `NarrowedView` now withholds the `memory.record` row.
-        let _ = expect_done(
-            owner_call(
-                &mut gate,
-                "revoke-bob-read",
-                TAKE_BACK,
-                postcard::to_allocvec(&TakeBack {
-                    grant: read_grant_id,
-                })
-                .unwrap(),
-                1_060,
-            ),
-            "revoke read grant",
-        );
-        let inspect_mem_no_read = ActInput {
-            args: postcard::to_allocvec(&InspectArgs {
-                req: CallOutcomeRequest {
-                    call_name: "mem-1".into(),
-                    verb: PUT_RECORD,
-                    input_frame: rec_frame,
-                    changed_table: TABLE_RECORD,
-                    changed_prefix: Vec::new(),
-                },
-                audit_key: Some(b"audit-no-read".to_vec()),
-            })
-            .unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        let (out_mem_denied, _) = expect_done(
-            bob_call(
-                &mut gate,
-                "inspect-mem-denied",
-                ALPHA_INSPECT,
-                inspect_mem_no_read,
-                1_061,
-            ),
-            "inspect mem after read revoked",
-        );
-        match CallOutcomeAnswer::read(&out_mem_denied).expect("decode mem denied") {
-            CallOutcomeAnswer::Applied { receipt, changed } => {
-                assert_eq!(receipt, r_mem.id.0);
-                assert!(
-                    changed.is_empty(),
-                    "revoking memory.read must cause NarrowedView to withhold the record from call_outcome"
-                );
-            }
-            other => panic!("expected Applied with empty changed after revoke, got {other:?}"),
-        }
-        let audit_no_read = gate
-            .store
-            .snapshot()
-            .get(&RowKey::new(ALPHA_AUDIT, b"audit-no-read".to_vec()))
-            .expect("audit row written");
-        assert!(
-            audit_no_read.readers.is_none(),
-            "withheld row must not taint served provenance"
-        );
+            .find(|key| key.table == TABLE_RECORD)
+            .unwrap();
+        bob.check_audit(&record, &receipt, Some(key), b"audit-with-read");
+        bob.check_sight(&record, &receipt, other, None);
+        bob.check_sight(&record, &receipt, work, Some(key));
+        bob.vault.take_back(grant);
+        bob.check_audit(&record, &receipt, None, b"audit-no-read");
     }
 }

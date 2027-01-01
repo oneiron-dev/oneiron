@@ -54,10 +54,7 @@ pub(crate) fn is_slot_meta_key(key: &[u8]) -> bool {
 }
 
 fn slot_meta_key(task: Id) -> RowKey {
-    let mut key = Vec::with_capacity(SLOT_META_KEY_PREFIX.len() + 33);
-    key.extend_from_slice(SLOT_META_KEY_PREFIX);
-    key.extend_from_slice(&task.to_stored());
-    RowKey::new(LANDING_ROW, key)
+    RowKey::new(LANDING_ROW, [SLOT_META_KEY_PREFIX, &task.to_stored()].concat())
 }
 
 fn slot_meta(view: &dyn View, task: Id) -> Option<(Row, SlotMeta)> {
@@ -105,22 +102,23 @@ pub(crate) fn read_sent_record(row: &Row) -> Option<(LandSent, Option<Id>)> {
         .or_else(|| row.read::<LandSent>().map(|sent| (sent, None)))
 }
 
-fn is_proof_of(key: &[u8], row: &Row, place: Place, task: Id) -> bool {
-    row.place == place
-        && postcard::from_bytes::<(Place, Id, [u8; 8], Id)>(key)
-            .is_ok_and(|(key_place, key_task, _, _)| key_place == place && key_task == task)
-}
+type ProofKey = (Place, Id, [u8; 8], Id);
 
-fn has_visible_proof(view: &dyn View, place: Place, task: Id) -> bool {
+/// Legacy slots are identified by their keys, even if a proof body cannot be
+/// read. The cut below separately requires canonical keys and complete proofs.
+fn proof_rows(view: &dyn View, place: Place, task: Id) -> impl Iterator<Item = (u64, Row)> {
     view.scan(&HAND_IN_ROW, &out(&(place, task)))
         .into_iter()
-        .any(|(key, row)| is_proof_of(&key, &row, place, task))
+        .filter(move |(_, row)| row.place == place)
+        .filter_map(move |(key, row)| {
+            let (at, named, seq, _): ProofKey = postcard::from_bytes(&key).ok()?;
+            (at == place && named == task).then(|| (u64::from_be_bytes(seq), row))
+        })
 }
 
 fn proof_at_stamp(view: &dyn View, place: Place, task: Id, stamp: &Stamp) -> Option<Id> {
-    view.scan(&HAND_IN_ROW, &out(&(place, task)))
-        .into_iter()
-        .find(|(key, row)| is_proof_of(key, row, place, task) && &row.stamp == stamp)
+    proof_rows(view, place, task)
+        .find(|(_, row)| &row.stamp == stamp)
         .and_then(|(_, row)| row.read::<HandInProof>())
         .map(|proof| proof.id)
 }
@@ -128,19 +126,17 @@ fn proof_at_stamp(view: &dyn View, place: Place, task: Id, stamp: &Stamp) -> Opt
 /// The acceptance of that id, whole: the task and the try a landing is of, and who held it.
 pub(crate) fn accepted(view: &dyn View, place: Place, work: &str, id: Id) -> Option<HandInProof> {
     let task = ProgramBody::task_named(work)?;
-    view.scan(&HAND_IN_ROW, &out(&(place, task)))
-        .into_iter()
-        .filter(|(key, row)| is_proof_of(key, row, place, task))
+    proof_rows(view, place, task)
         .filter_map(|(_, row)| row.read::<HandInProof>())
         .find(|proof| proof.id == id)
 }
 
 pub(crate) fn slot_accepted(view: &dyn View, kept: &Row, work: &str) -> Option<Id> {
     let task = ProgramBody::task_named(work)?;
-    if let Some((meta_row, meta)) = slot_meta(view, task) {
-        if meta_row.stamp == kept.stamp {
-            return meta.accepted;
-        }
+    if let Some((meta_row, meta)) = slot_meta(view, task)
+        && meta_row.stamp == kept.stamp
+    {
+        return meta.accepted;
     }
     proof_at_stamp(view, kept.place, task, &kept.stamp)
 }
@@ -151,7 +147,7 @@ pub(crate) fn is_task_slot(view: &dyn View, place: Place, work: &str, task: Id) 
             .get(&landing_key(work))
             .and_then(|row| landing_of_row(&row))
             .is_some_and(|kept| kept.attempt.is_some())
-        || has_visible_proof(view, place, task)
+        || proof_rows(view, place, task).next().is_some()
 }
 
 // `tasks.get` includes descendants of the call place. Confirm the exact place against the
@@ -191,22 +187,6 @@ fn proof_key(place: Place, task: Id, number: u64, act: Id) -> RowKey {
     RowKey::new(HAND_IN_ROW, out(&(place, task, number.to_be_bytes(), act)))
 }
 
-fn next_number(view: &dyn View, place: Place, task: Id) -> u64 {
-    view.scan(&HAND_IN_ROW, &out(&(place, task)))
-        .into_iter()
-        .filter(|(_, row)| row.place == place)
-        .filter_map(|(key, _)| {
-            let (key_place, key_task, number, _): (Place, Id, [u8; 8], Id) =
-                postcard::from_bytes(&key).ok()?;
-            (key_place == place && key_task == task).then(|| u64::from_be_bytes(number))
-        })
-        .max()
-        .unwrap_or(0)
-        + 1
-}
-
-// Mirror `core_replica::stamp_from`: when overwriting an existing row at an equal clock
-// moment, the Gate raises the commit stamp (and receipt.at) by one millisecond.
 fn effective_at(view: &dyn View, cx_at: Moment, work: &str, task: Id) -> Moment {
     let past = |key: RowKey| {
         view.get(&key)
@@ -251,10 +231,10 @@ pub(crate) fn accept(
             attempt: accepted.attempt,
         };
         // Use the same per-task ordinal for the immutable key and the reply.
-        let number = match &delta {
-            Some(accepted) => accepted.seq,
-            None => next_number(view, cx.place, accepted.task),
-        };
+        let number = delta.as_ref().map_or_else(
+            || proof_rows(view, cx.place, accepted.task).map(|(seq, _)| seq).max().unwrap_or(0) + 1,
+            |delta| delta.seq,
+        );
         let record = proof_key(cx.place, accepted.task, number, proof.id);
         batch = batch
             .expect(record.clone(), Expected::Absent)
@@ -368,8 +348,7 @@ fn scan_proofs(
         if row.place != place {
             continue;
         }
-        let (key_place, task, number, act): (Place, Id, [u8; 8], Id) =
-            whole(&key).ok_or_else(not_here)?;
+        let (key_place, task, number, act): ProofKey = whole(&key).ok_or_else(not_here)?;
         if key_place != place || key != out(&(place, task, number, act)) || row.kind != HAND_IN_ROW
         {
             return Err(not_here());
@@ -643,108 +622,17 @@ pub(crate) fn compare(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::{
-        HandInArgs, LandArgs, LandSent, LandingBefore, ProcessAnswer, RunArgs, Tree,
-    };
-    use crate::{LAND_SENT_ROW, PORT, verbs};
+    use crate::forms::{HandInArgs, LandArgs, LandSent, LandingBefore, RunArgs};
+    use crate::tests::fixture::{Host, completed};
+    use crate::{LAND_SENT_ROW, verbs};
     use core_pack_api::base::register::Name;
     use core_pack_api::decls::grant::Holder;
-    use core_pack_api::rows::memory::MemoryCalls;
-    use core_pack_api::rows::scope::ScopeValue;
-    use core_pack_api::rows::store::{BlobHash, ByteRange, Stamp, Want};
-    use core_pack_api::{
-        ActInput, BoundEnvelope, CompiledBody, CoreCalls, FarAnswer, InnerCall, OutcomeTold,
-        OutsideOutcome, PortAnswer, PortCall, RequestKey, SettingsInForce,
-    };
-    use serde::Serialize;
-
-    fn id(what: &str) -> Id {
-        Id::of(Purpose::new("test.hand_in"), &[what.as_bytes()])
-    }
-
-    #[derive(Default)]
-    struct Rows(BTreeMap<RowKey, Row>);
-
-    impl View for Rows {
-        fn get(&self, key: &RowKey) -> Option<Row> {
-            self.0.get(key).cloned()
-        }
-        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-            let rows = self.0.iter().filter(|(key, _)| key.table == *table);
-            rows.filter(|(key, _)| key.key.starts_with(prefix))
-                .map(|(key, row)| (key.key.clone(), row.clone()))
-                .collect()
-        }
-        fn seq(&self) -> u64 {
-            0
-        }
-    }
-
-    impl Rows {
-        fn commit(&mut self, batch: Batch, stamp: &Stamp) {
-            for expected in batch.expects {
-                let now = self.0.get(&expected.key).map(Row::version);
-                let holds = match expected.is {
-                    Expected::Absent => now.is_none(),
-                    Expected::Present => now.is_some(),
-                    Expected::Version(version) => now == Some(version),
-                };
-                assert!(holds, "the batch is stale at {:?}", expected.key);
-            }
-            for want in batch.wants {
-                match want {
-                    Want::Put(draft) => {
-                        let (key, row) = draft.stamped(stamp);
-                        self.0.insert(key, row);
-                    }
-                    Want::Delete(key) => {
-                        self.0.remove(&key);
-                    }
-                    Want::Owe { .. } => {}
-                }
-            }
-        }
-    }
-
-    struct Core(Vec<u8>);
-
-    impl CoreCalls for Core {
-        fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
-            assert_eq!(verb, &tasks::GET);
-            InnerCall::Done(self.0.clone())
-        }
-        fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
-            PortAnswer::Journalled(RequestKey {
-                act: id("request"),
-                number: 0,
-            })
-        }
-        fn owners(&self) -> Result<Vec<Id>, Refusal> {
-            Ok(Vec::new())
-        }
-        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
-            unreachable!("no bytes are staged")
-        }
-        fn read_blob(
-            &self,
-            _: &dyn View,
-            _: &RowKey,
-            _: &BlobHash,
-            _: ByteRange,
-        ) -> Result<Vec<u8>, Refusal> {
-            unreachable!("no bytes are read")
-        }
-        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-            None
-        }
-        fn memory(&self) -> &dyn MemoryCalls {
-            unreachable!("no Memory move")
-        }
-    }
+    use core_pack_api::CompiledBody;
+    use serde_json::json;
+    use proofs_host::{decode, frame, models::{call_of_a_person, id, stamp}};
 
     struct Bench {
-        rows: Rows,
-        core: Core,
+        host: Host,
         place: Place,
         builder: Id,
         task: Id,
@@ -780,53 +668,19 @@ mod tests {
                 key: RowKey::by_id(TABLE_ENTITY, task),
                 done_at: None,
             };
-            let taken = Stamp {
-                who: builder,
-                when: Moment(1),
-                basis: id("take"),
-                machine: id("machine"),
-            };
-            let mut rows = Rows::default();
+            let taken = Stamp { who: builder, ..stamp("take") };
+            let mut host = Host { task: Some(out(&seen)), ..Host::default() };
             let entity = Row::new(tasks::TASK, place, taken, Vec::new());
-            rows.0.insert(RowKey::by_id(TABLE_ENTITY, task), entity);
-            Bench {
-                rows,
-                core: Core(out(&seen)),
-                place,
-                builder,
-                task,
-                acts: 0,
-            }
+            host.rows.0.insert(RowKey::by_id(TABLE_ENTITY, task), entity);
+            Bench { host, place, builder, task, acts: 0 }
         }
 
-        fn act<T: Serialize>(&mut self, verb: Name, args: &T) -> (Id, Vec<u8>) {
+        fn act(&mut self, verb: Name, args: &impl Serialize) -> (Id, Vec<u8>) {
             self.acts += 1;
-            let (at, act) = (Moment(1_000 + self.acts), id(&format!("act {}", self.acts)));
-            let actor = Holder::person(self.builder);
-            let cx = ActContext {
-                actor,
-                for_whom: actor,
-                place: self.place,
-                settings: SettingsInForce::new(),
-                at,
-                act,
-                scope: ScopeValue::nothing(self.builder, at),
-            };
-            let input = ActInput {
-                args: out(args),
-                ..ActInput::default()
-            };
-            let answer = ProgramBody
-                .call(&verb, &cx, &self.rows, &input.encode(), &self.core)
-                .unwrap();
-            let stamp = Stamp {
-                who: self.builder,
-                when: at,
-                basis: act,
-                machine: id("machine"),
-            };
-            self.rows.commit(answer.batch, &stamp);
-            (act, answer.output)
+            let act = id(&format!("act {}", self.acts));
+            let at = Moment(1000 + self.acts);
+            let (output, _) = self.host.invoke(&verb, Holder::person(self.builder), act, at, args).unwrap();
+            (act, output)
         }
 
         fn hand_in(&mut self, head: &str) -> HandInProof {
@@ -838,7 +692,7 @@ mod tests {
                 route: None,
             };
             let (_, output) = self.act(verbs::HAND_IN, &args);
-            postcard::from_bytes::<HandInSeen>(&output).unwrap().proof
+            decode::<HandInSeen>(&output).proof
         }
 
         fn passed_run(&mut self, head: &str) {
@@ -850,12 +704,11 @@ mod tests {
                 env: Vec::new(),
             };
             let (act, _) = self.act(verbs::RUN, &args);
-            let tree = Some(Tree {
-                commit: head.into(),
-                changed: false,
+            let run = json!({
+                "tree": { "commit": head, "changed": false },
+                "fence": "host.fence.linux_landlock_run",
             });
-            let fence = Some("host.fence.linux_landlock_run".into());
-            self.told(act, vec!["green".into()], tree, fence);
+            self.act(verbs::OUTCOME, &completed(act, &["green"], run));
         }
 
         fn land(&mut self) -> Id {
@@ -868,53 +721,23 @@ mod tests {
             self.act(verbs::LAND, &args).0
         }
 
-        fn told(&mut self, act: Id, out: Vec<String>, tree: Option<Tree>, fence: Option<String>) {
-            let ended = ProcessAnswer {
-                exit: Some(0),
-                millis: 1,
-                out,
-                err: Vec::new(),
-                tree,
-                fence,
-                refused: None,
-                admitted: None,
-                fence_proved: false,
-            };
-            let body = serde_json::to_vec(&ended).unwrap();
-            let answer = FarAnswer {
-                status: 200,
-                body,
-                headers: Vec::new(),
-            };
-            let outcome = OutsideOutcome::Sent {
-                answer: answer.encode(),
-            };
-            let told = OutcomeTold {
-                act,
-                request: 0,
-                port: PORT,
-                outcome,
-            };
-            self.act(verbs::OUTCOME, &told);
-        }
-
         fn landing_said(&mut self, act: Id, line: &str) {
-            self.told(act, vec![line.into()], None, None);
+            self.act(verbs::OUTCOME, &completed(act, &[line], json!({})));
         }
 
         fn cut(&self, work: Option<String>) -> HandInCutSeen {
-            let answer = read(&self.rows, self.place, HandInCutArgs { work }).unwrap();
-            postcard::from_bytes(&answer.output).unwrap()
+            let cx = call_of_a_person(self.place, 2000, Default::default());
+            let input = frame(out(&HandInCutArgs { work }));
+            let answer = ProgramBody.call(&verbs::HAND_IN_CUT, &cx, &self.host.rows, &input, &self.host).unwrap();
+            assert!(answer.batch.wants.is_empty());
+            decode(&answer.output)
         }
 
         fn landing(&self) -> Row {
-            self.rows.0[&landing_key(&self.task.to_hex())].clone()
+            self.host.rows.0[&landing_key(&self.task.to_hex())].clone()
         }
     }
 
-    /// TEAM3-01 with the proof: an older in-flight landing ending after a replacement hand-in
-    /// leaves the replacement, its standing proof, and the cut unchanged; `program.run` and its
-    /// outcome never move the cut; a scan hit restores `current`; the replacement lands cleanly.
     #[test]
     fn a_landing_that_ends_after_its_replacement_leaves_the_replacement_and_the_cut() {
         let mut bench = Bench::new();
@@ -952,7 +775,7 @@ mod tests {
         bench.landing_said(older, "LAND landed c1 | ran before the push: 0 hits");
         assert_eq!((bench.cut(work.clone()), bench.landing()), while_landing);
         let sent = RowKey::new(LAND_SENT_ROW, older.to_stored().to_vec());
-        let sent: LandSent = bench.rows.0[&sent].read().unwrap();
+        let sent: LandSent = bench.host.rows.0[&sent].read().unwrap();
         assert_eq!(sent.landing.commit.as_deref(), Some("c1"));
 
         let hit = "LAND scan-hit the scan exited 1; nothing was pushed | a.rs:1";
@@ -969,6 +792,47 @@ mod tests {
             (kept.state, kept.commit.as_deref()),
             (LandState::Landed, Some("c2"))
         );
+    }
+
+    #[test]
+    fn a_retry_reuses_only_the_same_target_and_remote() {
+        let landed = "LAND landed 0123abcd | ran before the push: text scan, 0 hits";
+        let back = "LAND handed-back the merge with main at e4174e0 conflicts | README";
+        for (outcome, state) in [
+            (None, LandState::Landing),
+            (Some(landed), LandState::Landed),
+            (Some(back), LandState::HandedBack),
+        ] {
+            for (target, remote) in [
+                ("main", "origin"),
+                ("next", "origin"),
+                ("main", "elsewhere"),
+            ] {
+                let mut bench = Bench::new();
+                bench.hand_in("aaaa");
+                bench.passed_run("aaaa");
+                let first = bench.land();
+                if let Some(line) = outcome {
+                    bench.landing_said(first, line);
+                }
+                let before = bench.landing();
+                assert_eq!(before.read::<LandingSeen>().unwrap().state, state);
+                let asked = LandArgs {
+                    work: bench.task.to_hex(),
+                    target: target.into(),
+                    remote: remote.into(),
+                    private: String::new(),
+                };
+                let (_, bytes) = bench.act(verbs::LAND, &asked);
+                let seen: LandingSeen = decode(&bytes);
+                let reuse =
+                    state != LandState::HandedBack && target == "main" && remote == "origin";
+                assert_eq!(bench.host.request.borrow().is_none(), reuse);
+                assert_eq!(bench.landing() == before, reuse);
+                let expected = (reuse && state == LandState::Landed).then_some("0123abcd");
+                assert_eq!(seen.commit.as_deref(), expected);
+            }
+        }
     }
 
     #[test]
@@ -1001,7 +865,7 @@ mod tests {
             machine: id("machine"),
         };
         let row = Row::new(LANDING_ROW, bench.place, stamp, out(&legacy));
-        bench.rows.0.insert(landing_key(&work), row);
+        bench.host.rows.0.insert(landing_key(&work), row);
 
         let stamp_only = bench.cut(None);
         let with_work = bench.cut(Some(work.clone()));
@@ -1015,10 +879,33 @@ mod tests {
         // Plain-work landing row does not enter the cut.
         let plain = LandingBefore {
             work: "plain".into(),
-            ..legacy
+            ..legacy.clone()
         };
         let plain_row = Row::new(LANDING_ROW, bench.place, stamp, out(&plain));
-        bench.rows.0.insert(landing_key("plain"), plain_row);
+        bench.host.rows.0.insert(landing_key("plain"), plain_row);
         assert_eq!(bench.cut(None).cut, with_work.cut);
+
+        // Postcard appended the receipt first, then the after and grade, then the attempt.
+        let landed = LandingBefore {
+            state: LandState::Landed,
+            commit: Some("0123abcd".into()),
+            ..legacy
+        };
+        let receipt = (&landed, Some("r1"));
+        let after = Some("after: not set");
+        for (body, expected) in [
+            (out(&receipt), None),
+            (out(&(receipt, after, None::<String>)), after),
+        ] {
+            assert!(postcard::from_bytes::<LandingSeen>(&body).is_err());
+            let row = Row::new(LANDING_ROW, bench.place, stamp, body);
+            bench.host.rows.0.insert(landing_key(&work), row);
+            let (_, bytes) = bench.act(verbs::LANDING, &work);
+            let read: LandingSeen = decode(&bytes);
+            assert_eq!(read.commit.as_deref(), Some("0123abcd"));
+            assert_eq!(read.receipt.as_deref(), Some("r1"));
+            assert_eq!(read.after.as_deref(), expected);
+            assert_eq!((read.grade, read.attempt), (None, None));
+        }
     }
 }

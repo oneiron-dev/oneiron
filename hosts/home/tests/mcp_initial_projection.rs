@@ -1,6 +1,7 @@
 //! What a seat's harness finds at `oneiron mcp`: with Code Mode the two short tools and a guide, without it `call` and
 //! `help`, and with `--tools` the chosen verbs of its Grant beside Code Mode.
-use proofs_host::program::{Home, note, with};
+use crate::mcp_http_access::seat_note_args;
+use proofs_host::program::Home;
 use serde_json::{Value, json};
 
 #[test]
@@ -43,35 +44,36 @@ fn mcp_initial_projection() {
 
     // The instructions stay short and name each branch of the Grant's verbs, and under it the verbs themselves in the
     // detail the Owner sets: none of them while nothing is set.
-    let setup = mcp.result("initialize", json!({}))["instructions"].take();
-    assert!(setup.as_str().unwrap().len() <= 8_000, "{setup}");
-    let mut line = |verb: &str| {
-        let setup = mcp.result("initialize", json!({}))["instructions"].take();
-        let lines = setup.as_str().unwrap().lines();
-        lines
-            .filter(|line| line.starts_with(verb))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    assert_eq!(line("notes (").lines().count(), 1, "{setup}");
-    assert_eq!(line("notes.find"), "");
-    assert_eq!(line("notes.archive"), "");
-    home.set(
-        "codemode.setup_detail",
-        json!({"Map": {"notes": {"Text": "full"}}}),
-    );
-    assert!(line("notes.find").contains("\"words\""));
-    assert_eq!(line("notes.archive"), "");
-    home.set(
-        "codemode.setup_detail",
-        json!({"Map": {"notes": {"Text": "names"}}}),
-    );
-    assert_eq!(line("notes.find"), "notes.find");
-    assert_eq!(line("notes.archive"), "");
+    for detail in [None, Some("full"), Some("names")] {
+        if let Some(detail) = detail {
+            home.set(
+                "codemode.setup_detail",
+                json!({"Map": {"notes": {"Text": detail}}}),
+            );
+        }
+        let setup = mcp.result("initialize", json!({}));
+        let setup = setup["instructions"].as_str().unwrap();
+        let named = |verb: &str| {
+            setup
+                .lines()
+                .filter(|line| line.starts_with(verb))
+                .collect::<Vec<_>>()
+        };
+        assert!(named("notes.archive").is_empty());
+        let find = named("notes.find");
+        match detail {
+            None => {
+                assert!(setup.len() <= 8_000, "{setup}");
+                assert_eq!(named("notes (").len(), 1);
+                assert!(find.is_empty());
+            }
+            Some("full") => assert!(find.iter().any(|line| line.contains("\"words\""))),
+            Some(_) => assert_eq!(find, ["notes.find"]),
+        }
+    }
 
     // A verb that is not listed is called by its name, and the Gate judges a program's calls like any other's.
-    let quince = note("observation", "Quince", "Quince in flower", &[]);
-    let quince = json!({"args": with(&quince, json!({"source": "Observed"}))});
+    let quince = json!({"args": seat_note_args("Quince", "Quince in flower")});
     let made = mcp.output("notes_create", quince);
     let code =
         "try { await globalThis.__callVerb('notes.archive', {note: input}); finish('done'); }

@@ -27,7 +27,7 @@ use super::rows::{HandOverAdoption, HandOverTermEvidence};
 use super::rows::{
     HandOverRecord, KIND_COMPARE_WITH_HOME, TABLE_COMPARE_WITH_HOME, TABLE_HOME_HANDOVER, copies_place, handover_draft, handover_key, handovers,
 };
-use super::{HOME_LIFE, HomeMove, HomeState, WholeView, declaration, words};
+use super::{HOME_LIFE, HomeMove, HomeState, WholeView, declaration, refuse, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_machine::{MachineId, MachinePart, Residence};
 use core_base::register::{Name, Refusal};
@@ -49,10 +49,6 @@ pub const PURPOSE_WHAT_TRAVELS: Purpose = Purpose::new("replica.what_travels_of_
 pub const PURPOSE_OFFER_LEFT: Purpose = Purpose::new("replica.home_handover_left");
 pub const PURPOSE_CANCEL_TAKEN: Purpose = Purpose::new("replica.home_handover_cancel_taken");
 pub const PURPOSE_PICKED: Purpose = Purpose::new("replica.home_picked");
-
-fn refuse(word: Name, why: impl Into<String>) -> Refusal {
-    Refusal::new(word, why)
-}
 
 /// Secret's seal for a machine (card T26: "seal for a machine's public key"): `plain` sealed under
 /// a fresh key wrapped for `to`'s encryption key, read from its signed profile. The Gate hands it in.

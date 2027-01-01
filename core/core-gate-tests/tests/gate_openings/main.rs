@@ -1,3 +1,6 @@
+#[path = "../laboratory/mod.rs"]
+mod laboratory;
+
 mod export_personal_and_civil_zones;
 mod opening_answer_binding;
 mod opening_caller_marks;

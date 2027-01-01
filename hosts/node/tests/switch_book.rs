@@ -1,6 +1,8 @@
 //! One book of a scope across a switch of its writer: real Gates on real folders, a wire that only counts what
 //! leaves, and an authority outside the vault that signs who may write. The providers' bills come in through the
 //! host's own mapping (`program::statement`).
+#[path = "support/limit.rs"]
+mod budget;
 use core_base::register::{Name, Refusal};
 use core_base::{Id, Purpose};
 use core_gate::core_body::part_b::line::{
@@ -9,14 +11,13 @@ use core_gate::core_body::part_b::line::{
 };
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome};
 use core_gate::meter::{Admission, End, Mode, Quote, Reconciliation, Restriction, Scope};
-use core_gate::open::{FORMAT_STAMP, FreshSource, SecretFresh};
-use core_gate::open::{OpenArgs, Start, StoreAt};
+use core_gate::open::{FreshSource, OpenArgs, SecretFresh, Start, StoreAt};
 use core_gate::switch::{
     Account, Booking, CutProof, Difference, Fence, Finding, Frontier, Readback, ScopedSpend,
     Sealed, State, Statement, Usage, readback,
 };
 use core_gate::{CallAnswer, CallId, CallReq, Gate, Ports, Receipt, Times, tick::TickBudget};
-use core_line::{HandOnBasis, HoldId, HoldRow, HoldStage, NotHappened, ThisMachine};
+use core_line::{EventId, HandOnBasis, HoldId, HoldRow, HoldStage, NotHappened, ThisMachine};
 use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId, LineSpec, Unit, UnitClass};
 use core_machine::MachineId;
 use core_pack_api::decls::setting::{
@@ -42,7 +43,10 @@ use serde::Serialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering::Relaxed},
+};
 
 const WINDOW: Name = Name::new("bill.window");
 const NOTE: Name = Name::new("bill.note");
@@ -63,8 +67,6 @@ const GOOGLE: Of = ("google", "proj");
 const AWS: Of = ("aws", "acct");
 const MODAL: Of = ("modal", "team");
 
-/// A pack that buys, stops and keeps a policy document. What is to be bought afterwards it refuses until it has
-/// bought something at once.
 fn declaration() -> Declaration {
     let mut d = Declaration::new(Name::new("bill"), Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
@@ -142,11 +144,11 @@ impl CompiledBody for Body {
     }
 }
 
-/// Keeps what leaves, counts what is asked about, and answers neither, as a lost provider would.
+// The provider loses every reply, including lookups.
 #[derive(Default)]
 struct Wire {
     sent: Mutex<Vec<String>>,
-    asked: Mutex<usize>,
+    asked: AtomicUsize,
 }
 
 impl OutsidePort for Wire {
@@ -158,7 +160,7 @@ impl OutsidePort for Wire {
         SendOutcome::Unknown
     }
     fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
-        *self.asked.lock().unwrap() += 1;
+        self.asked.fetch_add(1, Relaxed);
         LookUp::CannotTell
     }
 }
@@ -195,7 +197,6 @@ fn word<T: std::fmt::Debug>(answer: Result<T, Refusal>, word: &str) {
     assert_eq!(answer.expect_err(word).word.as_str(), word);
 }
 
-/// The outside: an authority, an old writer and the providers' billing, none of them in the vault.
 struct Outside {
     keys: Keystore,
     authority: KeyHandle,
@@ -249,20 +250,23 @@ impl Outside {
         self.sign(&self.authority, PURPOSE_FENCE, encode(&fence))
     }
     fn document(&self, of: Of, (from, until): (u64, u64), told: &Told) -> Signed {
-        let mark = told.charges.len() + told.live.len();
-        let document = json!({"source": format!("{}.billing", of.0), "provider": of.0, "from": from, "until": until, "at": until, "mark": mark, "charges": told.charges, "live": told.live});
+        let document = json!({
+            "source": format!("{}.billing", of.0), "provider": of.0,
+            "from": from, "until": until, "at": until, "mark": told.charges.len() + told.live.len(),
+            "charges": told.charges, "live": told.live,
+        });
         self.sign(
             &self.billing,
             PURPOSE_STATEMENT,
             document.to_string().into_bytes(),
         )
     }
-    /// What all three providers say up to `until`.
     fn statement(&self, until: u64, told: [&Told; 3]) -> Statement {
+        let (snapshot, keys) = (campaign(id("owner")), self.pinned());
         let part = |(of, told): (Of, &Told)| {
-            let periods = statement::periods(&campaign(id("owner")), of.0).unwrap();
+            let periods = statement::periods(&snapshot, of.0).unwrap();
             let signed = self.document(of, (utc("2026-09-01"), until), told);
-            statement::part(&self.pinned(), of.0, &signed, &periods).unwrap()
+            statement::part(&keys, of.0, &signed, &periods).unwrap()
         };
         Statement {
             parts: [GOOGLE, AWS, MODAL]
@@ -274,7 +278,6 @@ impl Outside {
     }
 }
 
-/// What one provider tells: ended charges, and what still runs.
 #[derive(Clone, Default)]
 struct Told {
     charges: Vec<serde_json::Value>,
@@ -289,10 +292,12 @@ impl Told {
         amount: i64,
         terminal: bool,
     ) -> Told {
-        self.charges.push(json!({"event": event, "resource": resource, "account": account, "from": from, "until": until, "amount": amount, "terminal": terminal}));
+        self.charges.push(json!({
+            "event": event, "resource": resource, "account": account, "from": from, "until": until,
+            "amount": amount, "terminal": terminal,
+        }));
         self
     }
-    /// The provider's own split of the newest charge.
     fn split(mut self, shares: &[(u64, u64, i64)]) -> Told {
         let shares: Vec<_> = shares
             .iter()
@@ -308,7 +313,9 @@ impl Told {
         accrued: i64,
         bound: Option<i64>,
     ) -> Told {
-        self.live.push(json!({"resource": resource, "account": account, "since": since, "accrued": accrued, "bound": bound}));
+        self.live.push(json!({
+            "resource": resource, "account": account, "since": since, "accrued": accrued, "bound": bound,
+        }));
         self
     }
 }
@@ -347,7 +354,7 @@ fn booked(name: &str, of: Of, at: u64, reserved: u64, state: State) -> Booking {
     }
 }
 
-/// The Owner's signed campaign: calendar months in each provider's own time, and its whole time.
+// One lifetime cap spans provider-specific calendar months.
 fn campaign(owner: Id) -> policy::Snapshot {
     let limit = |of: Of, zone: Zone, name: &str| {
         let window = |label: &str| {
@@ -366,26 +373,11 @@ fn campaign(owner: Id) -> policy::Snapshot {
             unit: UNIT,
         };
         policy::Limit {
-            scope: policy::Scope {
-                line,
-                place: home(),
-                account: None,
-                person: None,
-                tree: None,
-                project: None,
-                purpose: None,
-            },
-            aliases: vec![],
-            owner,
-            kind: policy::Kind::Authority,
             from: Moment(utc("2026-09-01")),
             until: Moment(utc("2027-02-01")),
             zone: name.into(),
             windows: ["2026-10", "2026-11", "2026-12"].map(window).into(),
-            cap: 1000,
-            max_price: None,
-            slots: None,
-            permission: id("permission"),
+            ..budget::authority(line, home(), 1000, id("permission"))
         }
     };
     let at = Moment(utc("2026-09-01"));
@@ -414,7 +406,8 @@ fn campaign(owner: Id) -> policy::Snapshot {
 }
 
 fn copy_folder(from: &Path, to: &Path) {
-    for entry in std::fs::read_dir(from).unwrap().flatten() {
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
         let path = to.join(entry.file_name());
         if entry.file_type().unwrap().is_dir() {
             std::fs::create_dir_all(&path).unwrap();
@@ -425,7 +418,6 @@ fn copy_folder(from: &Path, to: &Path) {
     }
 }
 
-/// One open vault whose scope is managed by the authority outside.
 struct World {
     machine: Machine,
     h: Gate,
@@ -442,16 +434,14 @@ impl World {
     fn opened(
         machine: Machine,
         books: Arc<Books>,
-        line: LineId,
         now: u64,
-        calls: u32,
-        limits: Vec<Restriction>,
-    ) -> World {
+        fresh: impl FreshSource + 'static,
+    ) -> Self {
         let wire = Arc::new(Wire::default());
         let mut ports = Ports::default();
         ports.outside.insert(WIRE, wire.clone());
         ports.book_authority = Some(books.clone());
-        let args = OpenArgs {
+        let h = OpenArgs {
             store: StoreAt::Folder(machine.data()),
             keystore: Keystore::open(&machine.keys()).unwrap(),
             compiled: vec![declaration()],
@@ -463,52 +453,43 @@ impl World {
                 authority: Moment(now),
                 recording: Moment(now),
             },
-        };
-        let h = args.open().unwrap();
-        World {
+        }
+        .fresh(Arc::new(fresh))
+        .open()
+        .unwrap();
+        Self {
             machine,
             h,
             books,
             wire,
-            line,
+            line: LineId(id("none yet")),
             now,
-            calls,
+            calls: 0,
             slots: 9,
-            limits,
+            limits: vec![],
         }
     }
-    fn new(o: &Outside, now: u64) -> World {
+    fn new(o: &Outside, now: u64, fresh: impl FreshSource + 'static) -> Self {
         let books = Arc::new(Books::new(o.keys.public(&o.authority).unwrap()));
-        let mut w = World::opened(
-            Machine::new(),
-            books,
-            LineId(id("none yet")),
-            now,
-            0,
-            vec![],
-        );
+        let mut w = Self::opened(Machine::new(), books, now, fresh);
         w.host("pack.install", declaration().encode());
         w.tick();
         w.line = w.open_line(home());
         w.keep_policy(1000);
         w
     }
-    /// A backup of the folder as it is now.
     fn backup(&self) -> Machine {
         let to = Machine::new();
         copy_folder(self.machine.folder(), to.folder());
         to
     }
-    /// A folder opened as a restore elsewhere.
-    fn restored(&self, machine: Machine, calls: u32) -> World {
-        World::opened(
-            machine,
-            self.books.clone(),
-            self.line,
-            self.now,
+    fn restored(&self, machine: Machine, calls: u32) -> Self {
+        Self {
+            line: self.line,
             calls,
-            self.limits.clone(),
-        )
+            limits: self.limits.clone(),
+            ..Self::opened(machine, self.books.clone(), self.now, SecretFresh)
+        }
     }
     fn t(&mut self) -> Times {
         self.now += 1000;
@@ -562,14 +543,12 @@ impl World {
         };
         decode(&self.host("line.open", encode(&spec)))
     }
-    /// Does something on another line of this vault. A line pays one provider.
     fn on<T>(&mut self, line: LineId, act: impl FnOnce(&mut World) -> T) -> T {
         let own = std::mem::replace(&mut self.line, line);
         let out = act(self);
         self.line = own;
         out
     }
-    /// Pins a limit to the row that says it, at the row's version now.
     fn pinned(&mut self, row: RowKey, cap: u64) {
         let version = self.h.store_snapshot().get(&row).unwrap().version();
         self.limits.retain(|r| r.row != row);
@@ -580,7 +559,6 @@ impl World {
             cap,
         });
     }
-    /// The signed campaign as a row of this vault, and the lifetime limit pinned to it.
     fn keep_policy(&mut self, lifetime: u64) {
         let history = campaign(self.owner()).history;
         self.host(EDIT.as_str(), encode(&history));
@@ -594,7 +572,6 @@ impl World {
         };
         self.host("setting.set", encode(&slot));
     }
-    /// Binds the line to one signed billing interval.
     fn window(&mut self, provider: &str, (from, until): (Moment, Moment), cap: u64) {
         let map = [
             ("from".into(), Value::Int(from.0 as i64)),
@@ -655,7 +632,7 @@ impl World {
         let (req, quote, t) = self.order(of, name, amount);
         self.h.reserve_metered(&req, &quote, t)
     }
-    /// Reserves and calls. A name that begins with "send" leaves an intent for the next tick.
+    // Only names beginning with "send" journal an intent for the next tick.
     fn start(&mut self, of: Of, name: &str, amount: u64) -> Admission {
         let (req, quote, t) = self.order(of, name, amount);
         let admission = self.h.reserve_metered(&req, &quote, t).unwrap();
@@ -681,16 +658,14 @@ impl World {
         let line = self.line;
         decode(&self.host("line.read", encode(&line)))
     }
-    /// What is held and what is spent.
     fn count(&mut self) -> (u64, u64) {
         let seen = self.seen();
         (seen.held, seen.spent)
     }
     fn page(&mut self, ask: &SpendAsk) -> SpendPage {
-        let (req, t) = self.request(&SPEND, frame(encode(ask)));
-        decode(&done(self.h.call(req, t), &SPEND).0)
+        decode(&self.host(SPEND.as_str(), encode(ask)))
     }
-    /// Every page of the Owner's own reads, two entries at a time.
+    // The Owner sees two entries per page.
     fn spend(&mut self) -> ScopedSpend {
         let (seen, line) = (self.seen(), self.line);
         let periods = self.h.book_periods(&line).unwrap();
@@ -720,12 +695,8 @@ impl World {
             })
             .collect()
     }
-    fn usage(&mut self, window: (Moment, Moment)) -> Vec<Usage> {
-        let line = self.line;
-        self.h.book_usage(&line, window).unwrap()
-    }
     fn used(&mut self, of: Of, window: (Moment, Moment)) -> (u64, u64) {
-        let all = self.usage(window);
+        let all = self.h.book_usage(&self.line, window).unwrap();
         all.iter()
             .find(|u| (u.provider.as_str(), u.account.as_str()) == of)
             .map_or((0, 0), |u| (u.held, u.spent))
@@ -771,7 +742,6 @@ impl World {
         self.h
             .open_book(frontier, &adopt.iter().map(|name| id(name)).collect(), t)
     }
-    /// One whole turn of the book to this Gate, from the sealed last book of the writer before.
     fn turn(&mut self, o: &Outside, epoch: u64, cut: (&CutProof, &Statement), adopt: &[&str]) {
         self.fenced(o, epoch, None, cut.0.seal());
         self.import(cut.0, cut.1).unwrap();
@@ -798,23 +768,19 @@ impl World {
     }
 }
 
-/// A book comes in once, whole and proved; only then does the one writer that the outside names hold and spend on it.
 #[test]
 fn fenced_cut() {
     let o = Outside::new();
     let t0 = utc("2026-10-20");
-    let mut w = World::new(&o, t0);
-    // A line whose book is switched starts nothing by itself. Another scope goes on as it was.
+    let mut w = World::new(&o, t0, SecretFresh);
     w.books.manage(w.line);
     word(w.reserve(GOOGLE, "early", 5), "gate.book_frozen");
-    let line = w.line;
-    w.line = w.open_line(Place::whole_world(id("beside")));
-    w.reserve(("hetzner", "h1"), "beside", 5).unwrap();
-    w.line = line;
+    let beside = w.open_line(Place::whole_world(id("beside")));
+    w.on(beside, |w| {
+        w.reserve(("hetzner", "h1"), "beside", 5).unwrap()
+    });
 
-    // The old books, one for each provider, since a line pays one. Google's: a live job, one that ended with a fee on
-    // its bill, and one that never left. Amazon's: use that was no job. Modal's: one that cost more than was reserved.
-    // The bills name one account by its alias and two resources no book knows.
+    // A line pays one provider. The bills use an account alias and name two unbooked resources.
     let hour = |n: u64| t0 + n * HOUR;
     let sealed = |w: &mut World, bookings: Vec<Booking>| {
         let old = w.old_book(hour(10), bookings);
@@ -858,7 +824,6 @@ fn fenced_cut() {
     let bills = o.statement(hour(11), [&google, &none, &none]);
     w.now = hour(12);
 
-    // Nothing is brought in before the outside says that this very book is the old writer's last.
     word(w.import(&cut, &bills), "gate.book_unproved");
     w.fenced(
         &o,
@@ -873,11 +838,11 @@ fn fenced_cut() {
     w.fenced(&o, 3, None, cut.seal());
     word(w.import(&cut, &bills), "line.book_not_frozen");
     w.freeze();
-    // What is owed is past today's cap and is held and spent all the same.
+    // Existing debt must be recorded even above the cap.
     w.cap(50);
     let receipts = w.import(&cut, &bills).unwrap();
     assert_eq!(w.count(), (40, 15 + 5));
-    // Another page order and another day: the same events, and no second debit. The same event with other bytes blocks.
+    // Reordering bills cannot change a debit. Conflicting event bytes must block it.
     let again = Told {
         charges: google.charges.iter().rev().cloned().collect(),
         ..google.clone()
@@ -892,26 +857,25 @@ fn fenced_cut() {
         "line.event_changed",
     );
     assert_eq!(w.count(), (40, 20));
-    // The same for the other two on their own lines: the use and the run that the bill alone tells of, and the cost
-    // over its reservation.
+    let statements = |told| [11, 12].map(|n| o.statement(hour(n), told));
+    let aws_bills = statements([&none, &aws, &none]);
+    let modal_bills = statements([&none, &none, &modal]);
     let others = [
-        (on_aws, &aws_cut, [&none, &aws, &none], (9, 8)),
-        (on_modal, &modal_cut, [&none, &none, &modal], (0, 14)),
+        (on_aws, &aws_cut, &aws_bills, (9, 8)),
+        (on_modal, &modal_cut, &modal_bills, (0, 14)),
     ];
-    for (line, cut, told, out) in others {
+    for (line, cut, [first, latest], out) in others {
         w.on(line, |w| {
             w.fenced(&o, 3, None, cut.seal());
             w.freeze();
             w.cap(10);
-            let receipts = w.import(cut, &o.statement(hour(11), told)).unwrap();
+            let receipts = w.import(cut, first).unwrap();
             assert_eq!(w.count(), out);
-            let later = o.statement(hour(12), told);
-            assert_eq!(w.import(cut, &later).unwrap(), receipts);
+            assert_eq!(w.import(cut, latest).unwrap(), receipts);
             assert_eq!(w.count(), out);
         });
     }
 
-    // The receipts keep the reservation, the exposure and the correction apart.
     let mut entries = w.entries();
     entries.extend(w.on(on_modal, World::entries));
     let of = |name: &str, t: Transition| {
@@ -924,37 +888,20 @@ fn fenced_cut() {
         one
     };
     let open = of("op-1", Transition::Reserved);
-    assert_eq!(
-        (open.amount, open.exposure, open.charged, open.occupied),
-        (40, 40, 0, true)
-    );
+    assert_eq!((open.amount, open.exposure, open.charged), (40, 40, 0));
+    assert!(open.occupied);
     let paid = of("op-2", Transition::Settled);
+    assert_eq!((paid.amount, paid.charged, paid.returned), (20, 15, 5));
+    assert_eq!((paid.exposure, paid.occupied_ms), (0, None));
+    let capped = of("op-5", Transition::Settled);
+    let more = of("op-5", Transition::Adjusted);
     assert_eq!(
-        (
-            paid.amount,
-            paid.charged,
-            paid.returned,
-            paid.exposure,
-            paid.occupied_ms
-        ),
-        (20, 15, 5, 0, None)
+        (capped.charged, more.charged, more.reported),
+        (10, 4, Some(14))
     );
-    let (capped, more) = (
-        of("op-5", Transition::Settled),
-        of("op-5", Transition::Adjusted),
-    );
-    assert_eq!(
-        (
-            capped.charged,
-            more.charged,
-            more.reported,
-            more.corrects,
-            more.suspended
-        ),
-        (10, 4, Some(14), Some(capped.receipt), true)
-    );
+    assert_eq!(more.corrects, Some(capped.receipt));
+    assert!(more.suspended);
 
-    // The unchanged comparison agrees; every defect alone blocks the scope.
     let spend = w.spend();
     let read = readback(&cut, &bills, &spend);
     assert_eq!(read.differences, vec![]);
@@ -962,8 +909,10 @@ fn fenced_cut() {
     assert_eq!((frontier.count().held, frontier.count().spent), (40, 20));
     assert_eq!(frontier.suspended().count(), 0);
     defects(&o, &spend, &cut, [&google, &none, &none], t0);
-    for ((line, cut, told, out), suspended) in others.into_iter().zip([vec![], vec![id("op-5")]]) {
-        let read = w.on(line, |w| w.compare(cut, &o.statement(hour(12), told)));
+    for ((line, cut, [_, latest], out), suspended) in
+        others.into_iter().zip([vec![], vec![id("op-5")]])
+    {
+        let read = w.on(line, |w| w.compare(cut, latest));
         assert_eq!(read.differences, vec![]);
         let frontier = read.frontier.unwrap();
         assert_eq!((frontier.count().held, frontier.count().spent), out);
@@ -982,13 +931,10 @@ fn fenced_cut() {
     word(w.reserve(GOOGLE, "too soon", 1), "gate.book_frozen");
     w.open(&frontier, &[]).unwrap();
     word(w.import(&cut, &later), "line.book_not_frozen");
-    for (line, cut, told, _) in others {
-        w.on(line, |w| {
-            w.turn(&o, 4, (cut, &o.statement(hour(12), told)), &[])
-        });
+    for (line, cut, [_, latest], _) in others {
+        w.on(line, |w| w.turn(&o, 4, (cut, latest), &[]));
     }
 
-    // Real admission from here on: 60 is out against a cap of 50, then of 69.
     word(w.reserve(GOOGLE, "no room", 1), "gate.meter_no_room");
     w.cap(69);
     w.slots = 1;
@@ -999,27 +945,14 @@ fn fenced_cut() {
     assert_eq!(w.wire.sent("send first"), 1);
     w.start(GOOGLE, "send second", 5);
     word(w.reserve(GOOGLE, "over", 1), "gate.meter_no_room");
-    // The account that cost more waits for the Owner's own word about it.
     w.cap(200);
-    w.line = on_modal;
-    w.cap(200);
-    word(w.reserve(MODAL, "suspended", 1), "gate.meter_no_room");
-    let t = w.t();
-    let lease =
-        w.h.read_metered(id("op-5"), t)
-            .unwrap()
-            .unwrap()
-            .admission
-            .lease;
-    let resolve = Reconciliation::Resolve {
-        adjustment: more.receipt,
-        evidence: id("the owner looked"),
-    };
-    w.h.reconcile_metered(&lease, &resolve, t).unwrap();
-    w.reserve(MODAL, "resolved", 1).unwrap();
-    w.unsent("resolved");
-    w.line = line;
-    // The final bill of the live job closes its one hold once, for the exact amount.
+    w.on(on_modal, |w| {
+        w.cap(200);
+        word(w.reserve(MODAL, "suspended", 1), "gate.meter_no_room");
+        w.looked_at("op-5");
+        w.reserve(MODAL, "resolved", 1).unwrap();
+        w.unsent("resolved");
+    });
     let last = |amount| End::Invoiced {
         evidence: id("the last bill"),
         amount,
@@ -1033,8 +966,6 @@ fn fenced_cut() {
         assert_eq!(w.on(line, World::count), out);
     }
 
-    // Another writer holds the book now. Nothing new is held and what was reserved does not leave; what left is still
-    // asked about, and a stop goes out.
     let (req, quote, t) = w.order(GOOGLE, "send third", 1);
     let third = w.h.reserve_metered(&req, &quote, t).unwrap();
     w.fenced(&o, 6, Some(id("somebody else")), cut.seal());
@@ -1042,7 +973,7 @@ fn fenced_cut() {
     let t = w.t();
     let late = proofs_host::refused(w.h.call_metered(req, &quote, &third, t));
     assert_eq!(late.word.as_str(), "gate.book_unproved");
-    let asked = *w.wire.asked.lock().unwrap();
+    let asked = w.wire.asked.load(Relaxed);
     w.tick();
     w.host(STOP.as_str(), b"stop the first".to_vec());
     w.tick();
@@ -1051,143 +982,102 @@ fn fenced_cut() {
         (1, 0)
     );
     assert!(
-        *w.wire.asked.lock().unwrap() > asked,
+        w.wire.asked.load(Relaxed) > asked,
         "a look-up is never held back"
     );
 }
 
-/// One defect at a time in an otherwise whole cut or bill: each is found, and none leaves a frontier.
-fn defects(o: &Outside, spend: &ScopedSpend, cut: &CutProof, told: [&Told; 3], t0: u64) {
-    let hour = |n: u64| t0 + n * HOUR;
-    let bills = |google: Told| o.statement(hour(11), [&google, told[1], told[2]]);
-    let whole = bills(told[0].clone());
-    let book = |change: &dyn Fn(&mut CutProof)| {
-        let mut cut = cut.clone();
-        change(&mut cut);
-        cut.head = cut.digest();
-        (cut, whole.clone())
-    };
-    let part = |change: &dyn Fn(&mut Statement)| {
-        let mut bills = whole.clone();
-        change(&mut bills);
-        bills.parts[0] = bills.parts[0].clone().sealed();
-        (cut.clone(), bills)
-    };
-    let google = |change: &dyn Fn(Told) -> Told| (cut.clone(), bills(change(told[0].clone())));
-    let (mut torn, mut other_head) = (whole.clone(), cut.clone());
-    torn.parts[0].charges[0].amount += 1;
-    other_head.bookings[0].reserved += 1;
-    let unknown = |account: &'static str, at: u64| {
-        move |t: Told| t.bill(("n-1", "vm-n", account), (at, at + HOUR), 1, true)
-    };
-    for (why, found, (cut, bills)) in [
-        (
-            "another head",
-            Finding::Corrupt,
-            (other_head, whole.clone()),
-        ),
-        (
-            "a booking fewer than its mark",
-            Finding::Incomplete,
-            book(&|c| drop(c.bookings.pop())),
-        ),
-        (
-            "another payer",
-            Finding::Scope,
-            book(&|c| c.payer = id("another payer")),
-        ),
-        (
-            "work here that no book has",
-            Finding::UnknownOperation,
-            book(&|c| {
-                c.bookings.retain(|b| b.operation != "op-2");
-                c.mark -= 1;
-            }),
-        ),
-        ("a torn bill", Finding::Corrupt, (cut.clone(), torn)),
-        (
-            "a provider that says nothing",
-            Finding::Incomplete,
-            part(&|b| drop(b.parts.remove(1))),
-        ),
-        (
-            "a page fewer than its mark",
-            Finding::Incomplete,
-            part(&|b| b.parts[0].mark += 1),
-        ),
-        (
-            "no signed interval",
-            Finding::Unverified,
-            part(&|b| b.parts[0].periods.clear()),
-        ),
-        (
-            "a bill from before the seal",
-            Finding::Stale,
-            part(&|b| {
-                b.parts[0].until = Moment(hour(9));
-                b.parts[0].charges.retain(|c| c.until <= Moment(hour(9)));
-            }),
-        ),
-        (
-            "an unknown account",
-            Finding::UnknownAccount,
-            google(&unknown("projects/78", hour(4))),
-        ),
-        (
-            "a bill that did not come in",
-            Finding::Missing,
-            google(&unknown("proj", hour(4))),
-        ),
-        (
-            "a run nothing bounds",
-            Finding::UnknownOperation,
-            google(&|t| t.runs(("vm-n", "proj"), hour(4), 1, None)),
-        ),
-        (
-            "a run begun after the seal",
-            Finding::SecondWriter,
-            google(&|t| t.runs(("vm-n", "proj"), hour(10), 0, Some(3))),
-        ),
-        (
-            "a job no bill tells of",
-            Finding::Missing,
-            google(&|t| Told { live: vec![], ..t }),
-        ),
-        (
-            "another amount",
-            Finding::Amount,
-            google(&|mut t| {
-                t.charges[2]["amount"] = json!(6);
-                t
-            }),
-        ),
-        (
-            "a resource billed twice as final",
-            Finding::Corrupt,
-            google(&|t| t.bill(("x-2", "vm-x", "proj"), (hour(5), hour(6)), 1, true)),
-        ),
-    ] {
-        let read = readback(&cut, &bills, spend);
-        assert!(
-            read.frontier.is_none() && read.differences.iter().any(|d| d.found == found),
-            "{why}: {:?}",
-            read.differences
-        );
-    }
+#[track_caller]
+fn blocked(read: Readback, found: Finding) {
+    assert!(read.frontier.is_none(), "{found:?}: unexpected frontier");
+    assert!(
+        read.differences.iter().any(|d| d.found == found),
+        "{found:?}: {:?}",
+        read.differences
+    );
 }
 
-/// Use counts in the provider's own month that it was used in, whenever its bill comes, and once in the campaign.
+fn defects(o: &Outside, spend: &ScopedSpend, cut: &CutProof, told: [&Told; 3], t0: u64) {
+    use Finding::*;
+    let hour = |n: u64| t0 + n * HOUR;
+    let bills = |google: &Told| o.statement(hour(11), [google, told[1], told[2]]);
+    let whole = bills(told[0]);
+    let mut torn = whole.clone();
+    torn.parts[0].charges[0].amount += 1;
+    blocked(readback(cut, &torn, spend), Corrupt);
+    let mut mismatched = cut.clone();
+    mismatched.bookings[0].reserved += 1;
+    blocked(readback(&mismatched, &whole, spend), Corrupt);
+
+    // Re-seal the remaining mutations so they exercise reconciliation, not just integrity checks.
+    let book = |finding, change: &dyn Fn(&mut CutProof)| {
+        let mut other = cut.clone();
+        change(&mut other);
+        other.head = other.digest();
+        blocked(readback(&other, &whole, spend), finding);
+    };
+    book(Incomplete, &|c| drop(c.bookings.pop()));
+    book(Scope, &|c| c.payer = id("another payer"));
+    book(UnknownOperation, &|c| {
+        c.bookings.retain(|b| b.operation != "op-2");
+        c.mark -= 1;
+    });
+    let part = |finding, change: &dyn Fn(&mut Statement)| {
+        let mut other = whole.clone();
+        change(&mut other);
+        other.parts[0] = other.parts[0].clone().sealed();
+        blocked(readback(cut, &other, spend), finding);
+    };
+    part(Incomplete, &|b| drop(b.parts.remove(1)));
+    part(Incomplete, &|b| b.parts[0].mark += 1);
+    part(Unverified, &|b| b.parts[0].periods.clear());
+    part(Stale, &|b| {
+        b.parts[0].until = Moment(hour(9));
+        b.parts[0].charges.retain(|c| c.until <= Moment(hour(9)));
+    });
+
+    let google = |finding, changed: Told| blocked(readback(cut, &bills(&changed), spend), finding);
+    let original = || told[0].clone();
+    for (account, finding) in [("projects/78", UnknownAccount), ("proj", Missing)] {
+        google(
+            finding,
+            original().bill(("n-1", "vm-n", account), (hour(4), hour(5)), 1, true),
+        );
+    }
+    google(
+        UnknownOperation,
+        original().runs(("vm-n", "proj"), hour(4), 1, None),
+    );
+    google(
+        SecondWriter,
+        original().runs(("vm-n", "proj"), hour(10), 0, Some(3)),
+    );
+    google(
+        Missing,
+        Told {
+            live: vec![],
+            ..original()
+        },
+    );
+    let mut changed = original();
+    changed.charges[2]["amount"] = json!(6);
+    google(Amount, changed);
+    google(
+        Corrupt,
+        original().bill(("x-2", "vm-x", "proj"), (hour(5), hour(6)), 1, true),
+    );
+}
+
 #[test]
 fn periods_and_lifetime() {
     let o = Outside::new();
     let pacific = |label: &str| Zone::Pacific.interval(label).unwrap();
-    let (october, november, december) =
-        (pacific("2026-10"), pacific("2026-11"), pacific("2026-12"));
+    let [october, november, december] = ["2026-10", "2026-11", "2026-12"].map(pacific);
     let change = november.0.0;
-    let mut w = World::new(&o, change - 6 * HOUR);
+    let mut w = World::new(&o, change - 6 * HOUR, SecretFresh);
     w.keep_policy(60);
     w.freeze();
-    // A job runs across the end of October: its whole exposure stands in each month it could still reach.
+    // A live reservation counts against both months until the final bill arrives.
     let cut = w.old_book(change - 2 * HOUR, vec![]);
     let running = Told::default().runs(("vm-l", "proj"), change - 4 * HOUR, 3, Some(30));
     let none = Told::default();
@@ -1198,7 +1088,6 @@ fn periods_and_lifetime() {
         assert_eq!(w.used(GOOGLE, month), (30, 0));
     }
     assert_eq!(w.count(), (30, 0));
-    // Real admission in November counts it too.
     w.now = change + HOUR;
     w.window("google", november, 40);
     word(w.reserve(GOOGLE, "eleven", 11), "gate.meter_no_room");
@@ -1207,8 +1096,7 @@ fn periods_and_lifetime() {
 
     // The last bill splits it by month. A bill for October that comes in November is October's, and the same midnight
     // parts two months for one provider and is still October for the other.
-    w.freeze();
-    let own = w.export(&[]);
+    let own = w.last_book(&[]);
     let (begun, over, midnight) = (change - 4 * HOUR, change + HOUR / 2, utc("2026-11-01"));
     let google = Told::default()
         .bill(("l-1", "vm-l", "proj"), (begun, over), 25, true)
@@ -1227,7 +1115,6 @@ fn periods_and_lifetime() {
             true,
         )
         .bill(("a-2", "vm-2", "acct"), (midnight, midnight), 3, true);
-    // Each provider has a line of its own, and its own bill of the same day.
     let on_google = w.line;
     let on_aws = w.open_line(Place::whole_world(id("aws")));
     let empty = w.on(on_aws, |w| w.old_book(own.at.0, vec![]));
@@ -1262,7 +1149,7 @@ fn periods_and_lifetime() {
     );
     assert!(late.at.0 > october.1.0, "it arrived in November");
 
-    // 25 of 40 are used in November, 39 of 60 in the campaign: neither a wider window nor a new month gives it room.
+    // November has used 25 of 40, the campaign 39 of 60.
     word(w.reserve(GOOGLE, "sixteen", 16), "gate.meter_no_room");
     w.reserve(GOOGLE, "fifteen", 15).unwrap();
     w.unsent("fifteen");
@@ -1273,23 +1160,21 @@ fn periods_and_lifetime() {
     word(w.reserve(GOOGLE, "new month", 22), "gate.meter_no_room");
     w.reserve(GOOGLE, "the rest", 21).unwrap();
 
-    // The line goes to another machine only once this one is out of the vault.
     let (line, view) = (w.line, w.h.store_snapshot());
     let (this, next) = (w.h.machine(), id("the next machine"));
     let moved = |in_the_vault: Id| {
         let machines = core_machine::MachinePart::one_machine(in_the_vault);
-        let here = core_line::ThisMachine {
+        let here = ThisMachine {
             machine: MachineId(in_the_vault),
             machines: &machines,
         };
-        let basis = core_line::HandOnBasis::IssuerRemoved;
+        let basis = HandOnBasis::IssuerRemoved;
         core_line::move_issuer(&view, &here, &line, MachineId(next), basis)
     };
     moved(next).unwrap();
     word(moved(this), "line.issuer_not_in");
 }
 
-/// The host's calendar, what it takes as a signed document, and the one exception of a digest read.
 #[test]
 fn statements_and_readings() {
     let hours = |zone: Zone, label: &str| {
@@ -1310,7 +1195,6 @@ fn statements_and_readings() {
     ] {
         assert_eq!(hours(zone, label), wanted, "{label}");
     }
-    // A signed month in another provider's time is refused, not moved.
     let signed = campaign(id("owner"));
     assert_eq!(statement::periods(&signed, "google").unwrap().len(), 4);
     let changes: [fn(&mut policy::Limit); 3] = [
@@ -1326,7 +1210,6 @@ fn statements_and_readings() {
             "host.book_wrong_window",
         );
     }
-    // No document that is unsigned, signed by another key or for another use, or negative.
     let o = Outside::new();
     let part = |signed: &Signed| statement::part(&o.pinned(), "google", signed, &[]);
     let negative = Told::default().bill(("n-1", "vm-n", "proj"), (0, 1), -1, true);
@@ -1342,14 +1225,14 @@ fn statements_and_readings() {
         part(&o.sign(&o.authority, PURPOSE_STATEMENT, altered.document)),
         "host.book_unsigned",
     );
-    // The authority's proofs only go forward, and two of one epoch that differ shut the line.
     let (line, books) = (
         LineId(id("a line")),
         Books::new(o.keys.public(&o.authority).unwrap()),
     );
     let sealed = Sealed {
+        epoch: 1,
         head: id("a book"),
-        ..World::new(&o, utc("2026-10-20")).old_book(1, vec![]).seal()
+        at: Moment(1),
     };
     let proof =
         |epoch, writer: &str, until| o.proof(line, (epoch, Some(id(writer))), sealed, (0, until));
@@ -1365,7 +1248,6 @@ fn statements_and_readings() {
     use core_gate::switch::Authority as _;
     assert!(books.manages(&line) && books.fence(&line).is_none());
 
-    // Each kind of stop is told as itself, in one order, to the orchestrator.
     use policy::Kind::{Authority, Pause};
     let used = |of: Of, held, spent| Usage {
         provider: of.0.into(),
@@ -1417,44 +1299,49 @@ fn statements_and_readings() {
         reading(AWS, "2026-11", Authority, 9, Some(&usage), &differs),
         reading(GOOGLE, "2026-10", Authority, 13, Some(&usage), &agrees),
     ];
-    let one = statement::digest(Moment(1), told).unwrap();
-    let order: Vec<_> = one
-        .readings
-        .iter()
-        .map(|r| (&*r.provider, &*r.period))
-        .collect();
-    assert_eq!(
-        order,
-        [
-            ("aws", "2026-11"),
-            ("google", "2026-10"),
-            ("google", "2026-11"),
-            ("google", "2026-12"),
-            ("modal", "2026-11")
-        ]
-    );
-    let stops: Vec<Stop> = one.readings.into_iter().map(|r| r.stop.unwrap()).collect();
-    assert!(matches!(&stops[0], Stop::Partial { known: 3, missing } if missing.len() == 1));
-    assert_eq!(
-        stops[1..3],
-        [
-            Stop::Measured { used: 15, cap: 13 },
-            Stop::Paused { used: 15, cap: 15 }
-        ]
-    );
-    assert!(
-        stops[3..]
+    let partial = Stop::Partial {
+        known: 3,
+        missing: vec!["Incomplete: statement".into()],
+    };
+    let unknown = |why: &str| Stop::Unknown {
+        why: vec![why.into()],
+    };
+    let expected = [
+        (AWS, "2026-11", partial),
+        (GOOGLE, "2026-10", Stop::Measured { used: 15, cap: 13 }),
+        (GOOGLE, "2026-11", Stop::Paused { used: 15, cap: 15 }),
+        (GOOGLE, "2026-12", unknown("the count was not read")),
+        (MODAL, "2026-11", unknown("SecondWriter: statement")),
+    ];
+    for offset in 0..told.len() {
+        let mut incoming = told.clone();
+        incoming.rotate_left(offset);
+        let sent = statement::digest(Moment(1), incoming).unwrap();
+        assert_eq!(
+            (sent.at, sent.to),
+            (Moment(1), statement::Recipient::Orchestrator)
+        );
+        let stops: Vec<_> = sent
+            .readings
             .iter()
-            .all(|stop| matches!(stop, Stop::Unknown { .. }))
-    );
+            .map(|r| {
+                assert_eq!(r.id, line);
+                (
+                    (r.provider.as_str(), r.account.as_str()),
+                    r.period.as_str(),
+                    r.stop.clone().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(stops, expected, "rotation {offset}");
+    }
 }
 
-/// A restored copy issues nothing until the book is proved its own; then it alone does, and hands the book back whole.
 #[test]
 fn restore_and_reverse() {
     let o = Outside::new();
     let t0 = utc("2026-10-20");
-    let mut a = World::new(&o, t0);
+    let mut a = World::new(&o, t0, SecretFresh);
     let before_the_switch = a.backup();
     let none = Told::default();
     a.freeze();
@@ -1463,11 +1350,11 @@ fn restore_and_reverse() {
     a.turn(
         &o,
         2,
-        (&empty, &o.statement(t0 + 2 * HOUR, [&none, &none, &none])),
+        (&empty, &o.statement(t0 + 2 * HOUR, [&none; 3])),
         &[],
     );
     a.cap(100);
-    // Sent and not answered; ended by measure; two that are written and have not left; and one only reserved.
+    // Include sent, metered, queued and merely reserved work in the same backup.
     a.start(GOOGLE, "send n2", 20);
     a.tick();
     assert_eq!(a.wire.sent("send n2"), 1);
@@ -1489,7 +1376,6 @@ fn restore_and_reverse() {
     let n7 = a.h.reserve_metered(&req, &quote, t).unwrap();
     assert_eq!(a.count(), (31, 7));
 
-    // A backup now: its rows say that the book is open here. The first copy knows no book.
     let mut b = a.restored(a.backup(), 1000);
     let mut c = a.restored(before_the_switch, 2000);
     assert_ne!(b.h.book_writer(), a.h.book_writer());
@@ -1503,11 +1389,10 @@ fn restore_and_reverse() {
         "a restored copy sends nothing it has written"
     );
     assert!(
-        *b.wire.asked.lock().unwrap() > 0,
+        b.wire.asked.load(Relaxed) > 0,
         "and asks about what had left"
     );
 
-    // The first writer goes on after the backup, then freezes: it sends nothing either.
     a.start(GOOGLE, "send n4", 30);
     a.wire.sent.lock().unwrap().clear();
     a.unsent("send n5");
@@ -1516,7 +1401,7 @@ fn restore_and_reverse() {
     word(a.reserve(GOOGLE, "n8", 1), "gate.book_frozen");
     a.tick();
     assert_eq!(a.wire.sent("send"), 0);
-    // Its last book: n1 never left, n4 is taken as gone out, n2 ran as a machine the bill names.
+    // n1 never left, n4 was sent and n2 ran on the billed machine.
     let mut last = a.export(&[("send n2", "vm-2"), ("n3", "vm-3"), ("send n4", "vm-4")]);
     last.bookings
         .iter_mut()
@@ -1532,17 +1417,8 @@ fn restore_and_reverse() {
         .runs(("vm-4", "proj"), hour - 1000, 1, None);
     let bills = o.statement(hour + HOUR, [&google, &none, &none]);
     b.now = hour + 2 * HOUR;
-    // The backup alone does not agree. Brought in, it does: n4 as real exposure, n2 closed once by its bill with the
-    // fee, the use nobody booked as the Owner's, and the returned hold given back.
     b.freeze();
-    let short = b.compare(&last, &bills);
-    assert!(
-        short.frontier.is_none()
-            && short
-                .differences
-                .iter()
-                .any(|d| d.found == Finding::Missing)
-    );
+    blocked(b.compare(&last, &bills), Finding::Missing);
     b.fenced(&o, 4, None, last.seal());
     b.import(&last, &bills).unwrap();
     assert_eq!(b.count(), (6 + 2 + 30, 7 + 19 + 5));
@@ -1562,21 +1438,15 @@ fn restore_and_reverse() {
         "gate.book_not_adoptable",
     );
     b.open(&frontier, &["send n1"]).unwrap();
-    // The same proof is no proof for the first writer or for the older copy: n1 leaves once.
+    // A stale copy cannot replay the proof that released n1.
     word(a.open(&frontier, &["send n1"]), "gate.book_unproved");
     word(c.reserve(GOOGLE, "n6", 1), "gate.book_frozen");
     b.tick();
     a.tick();
     b.tick();
-    assert_eq!(
-        (
-            a.wire.sent("send n1"),
-            b.wire.sent("send n1"),
-            b.wire.sent("send")
-        ),
-        (0, 1, 1)
-    );
-    // What was open and is not adopted does not go on; it is drained by proof, and its room returns.
+    assert_eq!(a.wire.sent("send n1"), 0);
+    assert_eq!(b.wire.sent("send n1"), 1);
+    assert_eq!(b.wire.sent("send"), 1);
     let t = b.t();
     let presented = b.h.present_signing_key(req.call, t).unwrap();
     let muted =
@@ -1592,14 +1462,11 @@ fn restore_and_reverse() {
     );
     b.reserve(GOOGLE, "all that is left", left).unwrap();
     b.unsent("all that is left");
-    // A proof ends by itself, also where nobody can be asked.
     b.now += 3 * HOUR;
     word(b.reserve(GOOGLE, "n9", 1), "gate.book_unproved");
 
-    // The way back: freeze, export with what is unresolved, compare, and only then one writer.
     b.fenced(&o, 5, Some(me), last.seal());
-    b.freeze();
-    let export = b.export(&[("send n1", "vm-1"), ("send n2", "vm-2"), ("n3", "vm-3")]);
+    let export = b.last_book(&[("send n1", "vm-1"), ("send n2", "vm-2"), ("n3", "vm-3")]);
     let state = |name: &str| {
         export
             .bookings
@@ -1641,10 +1508,7 @@ fn restore_and_reverse() {
     word(b.reserve(GOOGLE, "n11", 1), "gate.book_frozen");
 }
 
-// --- A book that goes round --------------------------------------------------------------------------
-
 impl World {
-    /// Opens the line from the old writer's last book and the bills of that time.
     fn begun(&mut self, o: &Outside, bookings: Vec<Booking>, told: [&Told; 3]) {
         self.freeze();
         let seal = self.now + 2 * HOUR;
@@ -1656,20 +1520,21 @@ impl World {
         self.freeze();
         self.export(ran)
     }
-    /// Opens a frozen line from a last book and what the providers say by then.
-    fn reopened(&mut self, o: &Outside, last: &CutProof, told: [&Told; 3]) {
+    fn bills(&mut self, o: &Outside, told: [&Told; 3]) -> Statement {
         let bills = o.statement(self.now + HOUR, told);
         self.now += 2 * HOUR;
+        bills
+    }
+    fn reopened(&mut self, o: &Outside, last: &CutProof, told: [&Told; 3]) {
+        let bills = self.bills(o, told);
         self.turn(o, last.epoch + 1, (last, &bills), &[]);
     }
-    /// Paid work of the line that no quote of a provider meters, and the hold it takes.
     fn ordinary(&mut self, name: &str, amount: u64) -> HoldId {
         let (req, _, t) = self.order(GOOGLE, name, amount);
         let hold = HeldFor::Act(req.call.0).hold_id();
         done(self.h.call(req, t), &BUY);
         hold
     }
-    /// Asks from the call of this number on what was asked before: they are the same acts.
     fn again<T>(&mut self, call: u32, ask: impl FnOnce(&mut World) -> T) -> T {
         let calls = std::mem::replace(&mut self.calls, call - 1);
         let out = ask(self);
@@ -1683,14 +1548,12 @@ impl World {
         let args = WriteOffArgs { hold, bound: 0 };
         self.host(WRITE_OFF.as_str(), encode(&args));
     }
-    /// Reserves in the generation that the line is in by now.
     fn goes_on(&mut self, name: &str, amount: u64) -> Result<Admission, Refusal> {
         let (line, view) = (self.line, self.h.store_snapshot());
         let (req, mut quote, t) = self.order(GOOGLE, name, amount);
         quote.request.generation = core_line::read_line(&view, &line).unwrap().generation;
         self.h.reserve_metered(&req, &quote, t)
     }
-    /// The amount and the charge of every row of the line that holds or cost anything.
     fn rows(&mut self) -> Vec<(u64, u64)> {
         let (line, view) = (self.line, self.h.store_snapshot());
         let rows = view.scan(&core_line::TABLE_HOLD, b"");
@@ -1705,12 +1568,27 @@ impl World {
         rows.sort_unstable();
         rows
     }
+    #[track_caller]
+    fn charges(&mut self, count: (u64, u64), rows: &[(u64, u64)]) {
+        assert_eq!(self.count(), count);
+        assert_eq!(self.rows(), rows);
+    }
+
+    fn excess(&mut self, name: &str, evidence: Id) -> SpendEntry {
+        self.charges((0, 14), &[(4, 4), (10, 10)]);
+        let more = self.corrected(name);
+        assert_eq!(
+            (more.charged, more.reported, more.evidence),
+            (4, Some(14), Some(evidence))
+        );
+        more
+    }
+
     fn lease(&mut self, effect: Id) -> core_gate::meter::Lease {
         let t = self.t();
         let read = self.h.read_metered(effect, t).unwrap();
         read.unwrap().admission.lease
     }
-    /// The one receipt that charged more for an operation than was reserved.
     fn corrected(&mut self, name: &str) -> SpendEntry {
         let over = |e: &SpendEntry| e.effect == id(name) && e.transition == Transition::Adjusted;
         let mut more = self.entries().into_iter().filter(over);
@@ -1718,7 +1596,6 @@ impl World {
         assert!(more.next().is_none(), "{name} was corrected twice");
         one
     }
-    /// The Owner's own word about it: its account goes on.
     fn looked_at(&mut self, name: &str) {
         let resolve = Reconciliation::Resolve {
             adjustment: self.corrected(name).receipt,
@@ -1741,43 +1618,19 @@ impl FreshSource for SameOwner {
     }
 }
 
-/// As [`World::new`], for a line that can go to another machine of its Owner.
-fn owned(o: &Outside, now: u64) -> World {
-    let machine = Machine::new();
-    let args = OpenArgs {
-        store: StoreAt::Folder(machine.data()),
-        keystore: Keystore::open(&machine.keys()).unwrap(),
-        compiled: vec![declaration()],
-        bodies: vec![Arc::new(Body)],
-        ports: Ports::default(),
-        start: Start::OwnersKey,
-        first_person: "Anne".into(),
-        times: Times {
-            authority: Moment(now),
-            recording: Moment(now),
-        },
-    };
-    drop(args.fresh(Arc::new(SameOwner)).open().unwrap());
-    let books = Arc::new(Books::new(o.keys.public(&o.authority).unwrap()));
-    let mut w = World::opened(machine, books, LineId(id("none yet")), now, 0, vec![]);
-    w.host("pack.install", declaration().encode());
-    w.tick();
-    w.line = w.open_line(home());
-    w.keep_policy(1000);
-    w
-}
-
-/// The same folder opened again, as after a crash: every row is there, and nothing is cleared.
 fn restarted(w: World) -> World {
-    let World { machine, h, .. } = w;
-    drop(h);
-    World::opened(machine, w.books, w.line, w.now, w.calls, w.limits)
+    drop(w.h);
+    World {
+        line: w.line,
+        calls: w.calls,
+        limits: w.limits,
+        ..World::opened(w.machine, w.books, w.now, SecretFresh)
+    }
 }
 
-/// The line on another machine of the same Owner, once the first one is gone. All that travels came
-/// along; the first issuer's own record of its operations did not.
+// Switch issuers without copying the first issuer's machine-local operation history.
 fn moved(o: &Outside, w: World) -> World {
-    let next = owned(o, w.now - HOUR);
+    let next = World::new(o, w.now - HOUR, SameOwner);
     let to = MachineId(next.h.machine());
     assert_ne!(to.0, w.h.machine());
     let World { machine, h, .. } = next;
@@ -1800,12 +1653,13 @@ fn moved(o: &Outside, w: World) -> World {
         };
         ops.extend(from.scan(table, b"").into_iter().map(put));
     }
-    let mut keystore = Keystore::open(&machine.keys()).unwrap();
-    let (_, key) = keystore.file_key_for_folder(&machine.data()).unwrap();
-    let store = core_store::Store::open(&machine.data(), Arc::new(key), FORMAT_STAMP);
-    let (store, mut handle) = store.unwrap();
-    let expects = vec![];
-    handle.apply(core_store::Change { expects, ops }).unwrap();
+    let (store, mut handle) = machine.closed_store_with_writer();
+    handle
+        .apply(core_store::Change {
+            expects: vec![],
+            ops,
+        })
+        .unwrap();
     let machines = core_machine::MachinePart::one_machine(to.0);
     let here = ThisMachine {
         machine: to,
@@ -1821,17 +1675,18 @@ fn moved(o: &Outside, w: World) -> World {
     };
     let change = core_store::Change::from_batch(batch, &stamp);
     handle.apply(change).unwrap();
-    drop((store, handle, keystore));
+    drop((store, handle));
 
-    let calls = w.calls + 1000;
-    let mut next = World::opened(machine, w.books, w.line, w.now, calls, vec![]);
+    let mut next = World {
+        calls: w.calls + 1000,
+        line: w.line,
+        ..World::opened(machine, w.books, w.now, SecretFresh)
+    };
     next.keep_policy(1000);
     next
 }
 
-/// Use that its provider bills at nothing comes in as paid, and every later book tells it: after a
-/// restart, in a copy from before it, and on the next issuer. A booking of nothing that is open, or
-/// that cost something, stays corrupt.
+/// Zero cost is valid only for a completed booking.
 #[test]
 fn a_free_resource_goes_round() {
     let o = Outside::new();
@@ -1841,7 +1696,7 @@ fn a_free_resource_goes_round() {
         .bill(("f-1", "vm-free", "proj"), ran, 0, true)
         .bill(("p-1", "vm-paid", "proj"), ran, 5, true);
     let told = [&google, &none, &none];
-    let mut a = owned(&o, t0);
+    let mut a = World::new(&o, t0, SameOwner);
     let before = a.backup();
     a.begun(&o, vec![], told);
     assert_eq!(a.count(), (0, 5));
@@ -1872,34 +1727,22 @@ fn a_free_resource_goes_round() {
     for state in [State::Reserved, State::Sent, State::Ended { spent: 1 }] {
         let mut wrong = last.clone();
         wrong.bookings[free(&last)].state = state;
-        let read = readback(&wrong.sealed(), &bills, &spend);
-        assert!(read.frontier.is_none(), "{state:?}");
-        let found = read.differences.iter().any(|d| d.found == Finding::Corrupt);
-        assert!(found, "{state:?}: {:?}", read.differences);
+        blocked(readback(&wrong.sealed(), &bills, &spend), Finding::Corrupt);
     }
     c.goes_on("the line goes on", 3).unwrap();
 }
 
-/// Reserved at 10 and billed at 14, and a cut brought it in. The next issuer finds the hold and the
-/// charge over it on the line and joins them by the bill's own event; so does the one after it, and
-/// one that takes the first cut again because no issuer opened a book from it.
+/// An imported excess must retain its billing event across issuer changes.
 #[test]
 fn an_excess_a_cut_brought_in_is_charged_once() {
     let o = Outside::new();
     let (t0, none) = (utc("2026-10-20"), Told::default());
     let modal = Told::default().bill(("e-1", "vm-over", "team"), (t0, t0 + HOUR), 14, true);
     let told = [&none, &none, &modal];
-    let mut w = owned(&o, t0);
+    let mut w = World::new(&o, t0, SameOwner);
     let over = booked("over", MODAL, t0, 10, State::Ended { spent: 10 });
     w.begun(&o, vec![over.clone()], told);
-    let exact = |w: &mut World| {
-        assert_eq!(w.count(), (0, 14));
-        assert_eq!(w.rows(), vec![(4, 4), (10, 10)]);
-        let more = w.corrected("over");
-        let event = core_line::EventId::at("modal.billing", "e-1");
-        let has = (more.charged, more.reported, more.evidence);
-        assert_eq!(has, (4, Some(14), Some(event.0)));
-    };
+    let exact = |w: &mut World| w.excess("over", EventId::at("modal.billing", "e-1").0);
     exact(&mut w);
     for _ in 0..2 {
         let last = w.last_book(&[]);
@@ -1917,7 +1760,7 @@ fn an_excess_a_cut_brought_in_is_charged_once() {
         exact(&mut w);
     }
 
-    let mut w = owned(&o, t0);
+    let mut w = World::new(&o, t0, SameOwner);
     w.freeze();
     w.now += 4 * HOUR;
     let first = w.old_book(t0 + 2 * HOUR, vec![over]);
@@ -1930,14 +1773,13 @@ fn an_excess_a_cut_brought_in_is_charged_once() {
     exact(&mut w);
 }
 
-/// Reserved at 10 and reported at 14 by the first issuer, under evidence no bill names. The next
-/// issuer joins the charge by the cost the book tells, and it is that very report from there on.
+/// An excess reported by the issuer keeps its original evidence when the bill arrives.
 #[test]
 fn an_excess_the_issuer_reported_is_charged_once() {
     let o = Outside::new();
     let (t0, none) = (utc("2026-10-20"), Told::default());
-    let mut w = owned(&o, t0);
-    w.begun(&o, vec![], [&none, &none, &none]);
+    let mut w = World::new(&o, t0, SameOwner);
+    w.begun(&o, vec![], [&none; 3]);
     let one = w.start(GOOGLE, "n1", 10);
     let report = Reconciliation::Excess {
         evidence: id("the invoice of n1"),
@@ -1945,14 +1787,7 @@ fn an_excess_the_issuer_reported_is_charged_once() {
     };
     let t = w.t();
     w.h.reconcile_metered(&one.lease, &report, t).unwrap();
-    let exact = |w: &mut World| {
-        assert_eq!(w.count(), (0, 14));
-        assert_eq!(w.rows(), vec![(4, 4), (10, 10)]);
-        let more = w.corrected("n1");
-        let has = (more.charged, more.reported, more.evidence);
-        assert_eq!(has, (4, Some(14), Some(id("the invoice of n1"))));
-        more.receipt
-    };
+    let exact = |w: &mut World| w.excess("n1", id("the invoice of n1")).receipt;
     exact(&mut w);
 
     let google = Told::default().bill(("g-1", "vm-n1", "proj"), (t0, t0 + HOUR), 14, true);
@@ -1961,7 +1796,6 @@ fn an_excess_the_issuer_reported_is_charged_once() {
     w = moved(&o, w);
     w.reopened(&o, &last, told);
     let more = exact(&mut w);
-    // The report again is the one the line has, and the Owner is still to look at it.
     let (lease, t) = (w.lease(id("n1")), w.t());
     let again = w.h.reconcile_metered(&lease, &report, t).unwrap();
     assert_eq!(again.id, more);
@@ -1981,15 +1815,13 @@ fn an_excess_the_issuer_reported_is_charged_once() {
     exact(&mut w);
 }
 
-/// Two operations cost the same over their reservations, and that same amount was paid by hand. Each
-/// charge goes where it belongs. A book that keeps quiet about one, or that does not say which holds
-/// its operations stand on, brings nothing in: it would be charged a second time.
+/// Two identical excesses and a manual payment each require their own evidence.
 #[test]
 fn charges_that_are_alike_are_not_mixed_up() {
     let o = Outside::new();
     let (t0, none) = (utc("2026-10-20"), Told::default());
-    let mut w = owned(&o, t0);
-    w.begun(&o, vec![], [&none, &none, &none]);
+    let mut w = World::new(&o, t0, SameOwner);
+    w.begun(&o, vec![], [&none; 3]);
     let both = [w.start(GOOGLE, "n1", 10), w.start(GOOGLE, "n2", 10)];
     w.ordinary("by hand", 4);
     for (one, evidence) in both.iter().zip(["invoice 1", "invoice 2"]) {
@@ -2000,8 +1832,8 @@ fn charges_that_are_alike_are_not_mixed_up() {
         let t = w.t();
         w.h.reconcile_metered(&one.lease, &report, t).unwrap();
     }
-    let rows = vec![(4, 4), (4, 4), (4, 4), (10, 10), (10, 10)];
-    assert_eq!((w.count(), w.rows()), ((0, 32), rows.clone()));
+    let rows = [(4, 4), (4, 4), (4, 4), (10, 10), (10, 10)];
+    w.charges((0, 32), &rows);
     let last = w.last_book(&[("n1", "vm-n1"), ("n2", "vm-n2")]);
     let mut w = moved(&o, w);
 
@@ -2009,8 +1841,7 @@ fn charges_that_are_alike_are_not_mixed_up() {
     let google = Told::default()
         .bill(("g-1", "vm-n1", "proj"), ran, 14, true)
         .bill(("g-2", "vm-n2", "proj"), ran, 14, true);
-    let bills = o.statement(w.now + HOUR, [&google, &none, &none]);
-    w.now += 2 * HOUR;
+    let bills = w.bills(&o, [&google, &none, &none]);
     let (mut quiet, mut blind) = (last.clone(), last.clone());
     for booking in quiet.bookings.iter_mut().filter(|b| b.reserved == 10) {
         booking.state = State::Ended { spent: 10 };
@@ -2021,24 +1852,22 @@ fn charges_that_are_alike_are_not_mixed_up() {
     for (turn, short) in [(1, quiet.sealed()), (2, blind.sealed())] {
         w.fenced(&o, last.epoch + turn, None, short.seal());
         word(w.import(&short, &bills), "gate.book_differs");
-        assert_eq!((w.count(), w.rows()), ((0, 32), rows.clone()));
+        w.charges((0, 32), &rows);
     }
 
     w.turn(&o, last.epoch + 3, (&last, &bills), &[]);
-    assert_eq!((w.count(), w.rows()), ((0, 32), rows));
+    w.charges((0, 32), &rows);
     assert_eq!(w.corrected("n1").evidence, Some(id("invoice 1")));
     assert_eq!(w.corrected("n2").evidence, Some(id("invoice 2")));
 }
 
-/// The hold of work that no quote meters, and what was paid by hand, are in the last book beside the
-/// metered operations. No writer takes the book over without them, and after a restart and on the
-/// next issuer the line opens with the count it had.
+/// Exported books include ordinary holds, even when only the issuer changes.
 #[test]
 fn ordinary_holds_are_told_and_never_dropped() {
     let o = Outside::new();
     let (t0, none) = (utc("2026-10-20"), Told::default());
-    let told = [&none, &none, &none];
-    let mut w = owned(&o, t0);
+    let told = [&none; 3];
+    let mut w = World::new(&o, t0, SameOwner);
     w.begun(&o, vec![], told);
     let sent = w.ordinary("send one", 5);
     w.tick();
@@ -2047,8 +1876,8 @@ fn ordinary_holds_are_told_and_never_dropped() {
     let paid = w.ordinary("at once", 3);
     w.start(GOOGLE, "send metered", 6);
     let out = (5 + 7 + 6, 3);
-    let rows = vec![(3, 3), (5, 0), (6, 0), (7, 0)];
-    assert_eq!((w.count(), w.rows()), (out, rows.clone()));
+    let rows = [(3, 3), (5, 0), (6, 0), (7, 0)];
+    w.charges(out, &rows);
 
     let last = w.last_book(&[]);
     let of = |hold: HoldId| {
@@ -2059,7 +1888,6 @@ fn ordinary_holds_are_told_and_never_dropped() {
     assert_eq!(of(written), (7, State::Sent));
     assert_eq!(of(paid), (3, State::Ended { spent: 3 }));
 
-    // Neither their book nor this one's export may leave one out.
     w.fenced(&o, last.epoch + 1, None, last.seal());
     for hold in [sent, written, paid] {
         let mut short = last.clone();
@@ -2071,17 +1899,16 @@ fn ordinary_holds_are_told_and_never_dropped() {
     }
 
     let mut w = restarted(w);
-    let bills = o.statement(w.now + HOUR, told);
-    w.now += 2 * HOUR;
+    let bills = w.bills(&o, told);
     w.turn(&o, last.epoch + 2, (&last, &bills), &[]);
-    assert_eq!((w.count(), w.rows()), (out, rows.clone()));
+    w.charges(out, &rows);
     w.tick();
     assert_eq!(w.wire.sent("send"), 0, "what was open is drained, not sent");
 
     let last = w.last_book(&[]);
     let mut w = moved(&o, w);
-    // A line whose other book has the same amounts on other holds is not the one that was told.
-    let mut other = owned(&o, t0);
+    // Matching totals do not prove that the individual holds match.
+    let mut other = World::new(&o, t0, SameOwner);
     assert_eq!(other.line, w.line);
     other.calls = 700;
     other.begun(&o, vec![], told);
@@ -2090,8 +1917,7 @@ fn ordinary_holds_are_told_and_never_dropped() {
     }
     other.ordinary("at once", 3);
     let other = other.last_book(&[]);
-    let bills = o.statement(w.now + HOUR, told);
-    w.now += 2 * HOUR;
+    let bills = w.bills(&o, told);
     let read = w.compare(&other, &bills);
     assert_eq!(read.differences, vec![]);
     let me = w.h.book_writer();
@@ -2099,28 +1925,24 @@ fn ordinary_holds_are_told_and_never_dropped() {
     word(w.open(&read.frontier.unwrap(), &[]), "gate.book_differs");
 
     w.turn(&o, last.epoch + 2, (&last, &bills), &[]);
-    assert_eq!((w.count(), w.rows()), (out, rows));
+    w.charges(out, &rows);
     let last = w.last_book(&[]);
     w.fenced(&o, last.epoch + 1, None, last.seal());
     let t = w.t();
     w.h.hand_back_book(&last, &last, t).unwrap();
 }
 
-/// A copy takes ordinary work as the last book has it, on the very hold of its act and at its take:
-/// ended at its cost, given back, or held for as long as nobody ends it. The same act asked again
-/// there holds and sends nothing more, and the line goes on. What the Owner ends by hand is in the
-/// next book, and another copy tells it alike.
 #[test]
 fn a_copy_takes_ordinary_holds_as_told() {
     let o = Outside::new();
     let (t0, none) = (utc("2026-10-20"), Told::default());
-    let told = [&none, &none, &none];
-    let mut a = owned(&o, t0);
+    let told = [&none; 3];
+    let mut a = World::new(&o, t0, SameOwner);
     let (before, earlier) = (a.backup(), a.backup());
     a.begun(&o, vec![], told);
     let first = a.calls + 1;
     let (one, two) = (a.ordinary("send one", 5), a.ordinary("send two", 7));
-    // Refused at first, this one gives its hold back. After the backup it is asked again, and holds again.
+    // A refused operation can be retried and hold funds after the backup.
     let (req, _, t) = a.order(GOOGLE, "send afterwards", 2);
     assert_eq!(proofs_host::refused(a.h.call(req, t)).word, TOO_EARLY);
     let backup = a.backup();
@@ -2128,10 +1950,8 @@ fn a_copy_takes_ordinary_holds_as_told() {
     let twice = a.again(first + 2, |a| a.ordinary("send afterwards", 2));
     assert_eq!(a.row(twice).take, 1);
     let last = a.last_book(&[]);
-    let bills = o.statement(a.now + HOUR, told);
-    a.now += 2 * HOUR;
+    let bills = a.bills(&o, told);
 
-    // After the backup the first one cost 2 and the second never left.
     let mut later = last.clone();
     for booking in &mut later.bookings {
         match booking.hold {
@@ -2144,8 +1964,7 @@ fn a_copy_takes_ordinary_holds_as_told() {
     let mut b = a.restored(backup, 1000);
     b.freeze();
     b.turn(&o, last.epoch + 1, (&later, &bills), &[]);
-    let rows = vec![(2, 0), (3, 3), (5, 2)];
-    assert_eq!((b.count(), b.rows()), ((2, 5), rows));
+    b.charges((2, 5), &[(2, 0), (3, 3), (5, 2)]);
     assert_eq!(b.row(twice).take, 1);
     b.tick();
     assert_eq!(b.wire.sent("send"), 0);
@@ -2153,8 +1972,8 @@ fn a_copy_takes_ordinary_holds_as_told() {
     let mut c = a.restored(before, 2000);
     c.freeze();
     c.turn(&o, last.epoch + 3, (&last, &bills), &[]);
-    let rows = vec![(2, 0), (3, 3), (5, 0), (7, 0)];
-    assert_eq!((c.count(), c.rows()), ((14, 3), rows.clone()));
+    let rows = [(2, 0), (3, 3), (5, 0), (7, 0)];
+    c.charges((14, 3), &rows);
     assert_eq!(c.row(twice).take, 1);
     let again = c.again(first, |c| {
         [c.ordinary("send one", 5), c.ordinary("send two", 7)]
@@ -2162,7 +1981,7 @@ fn a_copy_takes_ordinary_holds_as_told() {
     assert_eq!(again, [one, two]);
     c.tick();
     assert_eq!(c.wire.sent("send"), 0);
-    assert_eq!((c.count(), c.rows()), ((14, 3), rows));
+    c.charges((14, 3), &rows);
     c.goes_on("the line goes on", 1).unwrap();
     c.unsent("the line goes on");
 
@@ -2172,20 +1991,18 @@ fn a_copy_takes_ordinary_holds_as_told() {
     c.writes_off(two);
     assert_eq!(c.count(), (2, 3));
     let own = c.last_book(&[]);
-    let bills = o.statement(c.now + HOUR, told);
-    c.now += 2 * HOUR;
+    let bills = c.bills(&o, told);
     let mut d = c.restored(earlier, 3000);
     d.freeze();
     d.fenced(&o, own.epoch + 1, None, own.seal());
     d.import(&own, &bills).unwrap();
-    assert_eq!((d.count(), d.rows()), ((2, 3), vec![(2, 0), (3, 3)]));
+    d.charges((2, 3), &[(2, 0), (3, 3)]);
     let theirs = d.last_book(&[]);
     c.now = d.now;
     let t = c.t();
     c.h.hand_back_book(&own, &theirs, t).unwrap();
 }
 
-/// What a line of the test carries: where it came from, and what it cost or holds.
 #[derive(Clone, Copy, Debug)]
 enum Carried {
     /// In the old book, reserved at 3 and billed at this.
@@ -2223,10 +2040,7 @@ proptest::proptest! {
         failure_persistence: None,
         ..Default::default()
     })]
-    /// Whatever a line carries, and whichever way its book goes, the book adds up to the count and
-    /// opens with that very count: nothing is left out, and nothing is charged a second time. A copy
-    /// from before all of it goes on from there, and its own book is the one that was handed over.
-    /// The amounts are small, so that charges of one amount meet.
+    /// Arbitrary restart and transfer histories preserve each hold and charge.
     #[test]
     fn a_book_goes_round_with_its_count(
         carried in carried(),
@@ -2245,6 +2059,7 @@ fn round(carried: &[Carried], moves: &[bool]) {
     let (mut bookings, mut resources) = (vec![], vec![]);
     let (mut first, mut all, none) = (Told::default(), Told::default(), Told::default());
     let (mut held, mut spent) = (0, 0);
+    let mut rows = vec![];
     for (n, one) in carried.iter().enumerate() {
         match *one {
             Carried::Booked(cost) | Carried::Billed(cost) | Carried::Metered(cost) => {
@@ -2259,14 +2074,28 @@ fn round(carried: &[Carried], moves: &[bool]) {
                     let state = State::Ended { spent: cost.min(3) };
                     bookings.push(booked(&name(n), GOOGLE, t0, 3, state));
                 }
+                // Imported paid work has no prior hold here. A local hold keeps its
+                // original amount. Either kind splits an excess into its own charge.
+                match one {
+                    _ if cost == 0 => {}
+                    Carried::Billed(_) | Carried::Booked(1..=3) => rows.push((cost, cost)),
+                    _ if cost <= 3 => rows.push((3, cost)),
+                    _ => rows.extend([(3, 3), (cost - 3, cost - 3)]),
+                }
                 spent += cost;
             }
-            Carried::Paid(amount) => spent += amount,
-            Carried::Waiting(amount) => held += amount,
+            Carried::Paid(amount) => {
+                rows.push((amount, amount));
+                spent += amount;
+            }
+            Carried::Waiting(amount) => {
+                rows.push((amount, 0));
+                held += amount;
+            }
             Carried::WrittenOff(_) => {}
         }
     }
-    let mut w = owned(&o, t0);
+    let mut w = World::new(&o, t0, SameOwner);
     let before = w.backup();
     w.begun(&o, bookings, [&first, &none, &none]);
     for (n, one) in carried.iter().enumerate() {
@@ -2291,17 +2120,21 @@ fn round(carried: &[Carried], moves: &[bool]) {
     for (n, cost, lease) in open {
         let (evidence, t) = (id(&format!("report {n}")), w.t());
         if cost > 3 {
-            let reported = cost;
-            let report = Reconciliation::Excess { evidence, reported };
+            let report = Reconciliation::Excess {
+                evidence,
+                reported: cost,
+            };
             w.h.reconcile_metered(&lease, &report, t).unwrap();
         } else {
-            let amount = cost;
-            let end = End::Invoiced { evidence, amount };
+            let end = End::Invoiced {
+                evidence,
+                amount: cost,
+            };
             w.h.finish_metered(&lease, &end, t).unwrap();
         }
     }
-    let out = ((held, spent), w.rows());
-    assert_eq!(w.count(), out.0);
+    rows.sort_unstable();
+    w.charges((held, spent), &rows);
 
     let ran: Vec<_> = resources.iter().map(|(n, vm)| (&**n, &**vm)).collect();
     let told = [&all, &none, &none];
@@ -2312,8 +2145,7 @@ fn round(carried: &[Carried], moves: &[bool]) {
         } else {
             restarted(w)
         };
-        let bills = o.statement(w.now + HOUR, told);
-        w.now += 2 * HOUR;
+        let bills = w.bills(&o, told);
         // A book that does not say which holds it stands on is taken in or not, and adds nothing.
         let mut blind = last.clone();
         for booking in &mut blind.bookings {
@@ -2324,16 +2156,16 @@ fn round(carried: &[Carried], moves: &[bool]) {
         if let Err(refusal) = w.import(&blind, &bills) {
             assert_eq!(refusal.word.as_str(), "gate.book_differs", "{refusal}");
         }
-        assert_eq!((w.count(), w.rows()), out);
+        w.charges((held, spent), &rows);
 
         w.turn(&o, last.epoch + 2, (&last, &bills), &[]);
-        assert_eq!((w.count(), w.rows()), out);
+        w.charges((held, spent), &rows);
         last = w.last_book(&[]);
     }
     let mut copy = w.restored(before, 9000);
     copy.freeze();
     copy.reopened(&o, &last, told);
-    assert_eq!(copy.count(), out.0, "a copy from before all of it");
+    assert_eq!(copy.count(), (held, spent), "a copy from before all of it");
     let is = |w: &mut World, hold: HoldId| {
         let row = w.row(hold);
         let open = row.stage == HoldStage::Held;

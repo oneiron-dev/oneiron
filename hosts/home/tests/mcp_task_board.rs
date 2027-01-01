@@ -1,46 +1,45 @@
 //! The board and the start at the door, as a harness without a hook gets them from `oneiron mcp --start-at-door`.
-use proofs_host::mcp::page;
-use proofs_host::program::{Home, task, with};
+use proofs_host::mcp::{Mcp, page};
+use proofs_host::program::{Home, Seat, output, read, task, text, with};
 use proofs_host::seats::id;
 use serde_json::{Value, json};
 
-/// The board comes whole with `initialize` and as changes in the next reply, the start once more in that first reply.
-#[test]
-fn mcp_task_board() {
+fn finished_task(options: &[&str]) -> (Home, Seat, Mcp, Value, Value) {
     let home = Home::with(&["tasks", "board"]);
     home.never_ask();
     let seat = home.seat("reader");
     home.member(&seat);
-    let args = with(&task("Inspect the sails"), json!({"open_to_take": true}));
-    let task = home.by(&seat, "tasks.create", args)["task"].clone();
-
-    home.owner("tasks.take", json!({ "task": task }));
-
-    let mut mcp = home.mcp(&seat, &["--start-at-door"]);
+    let args = with(&task("Inspect the sails"), json!({"open_to_take":true}));
+    let task = home.by(&seat, "tasks.create", args)["task"].take();
+    home.owner("tasks.take", json!({"task":task}));
+    let mut mcp = home.mcp(&seat, options);
     let init = mcp.result("initialize", json!({}));
-    let shown = init["board"]["keyframe"].as_str().unwrap();
-    assert!(
-        shown.contains("Inspect the sails")
-            && init["instructions"]
-                .as_str()
-                .unwrap()
-                .contains("Inspect the sails")
-    );
-
     let done =
-        json!({"task": task, "attempt": null, "result": "checked", "behind": null, "judged": null});
+        json!({"task":task, "attempt":null, "result":"checked", "behind":null, "judged":null});
     home.owner("tasks.finish", done);
-    let small = json!({"args": "vault.crypto_policy"});
-    let first = mcp.call("setting_read", small.clone())["structuredContent"].take();
+    (home, seat, mcp, task, init)
+}
+
+#[test]
+fn mcp_task_board() {
+    let (_home, _seat, mut mcp, task, init) = finished_task(&["--start-at-door"]);
+    for shown in [&init["board"]["keyframe"], &init["instructions"]] {
+        assert!(text(shown).contains("Inspect the sails"));
+    }
+    let read = || json!({"args":"vault.crypto_policy"});
+    let first = mcp.call("setting_read", read())["structuredContent"].take();
     assert_eq!(first["board"]["run"], init["board"]["run"]);
     assert_eq!(first["board"]["keyframe"], "");
-    let change = json!({"key": format!("tasks:{}", task.as_str().unwrap()), "line": "Done"});
-    assert_eq!(first["board"]["changes"], json!([change]));
-    assert!(first["start_at_the_door"].is_string());
-    let second = mcp.call("setting_read", small)["structuredContent"].take();
+    let key = format!("tasks:{}", text(&task));
     assert_eq!(
-        (&second["board"], &second["start_at_the_door"]),
-        (&Value::Null, &Value::Null)
+        first["board"]["changes"],
+        json!([{"key":key,"line":"Done"}])
+    );
+    assert!(first["start_at_the_door"].is_string());
+    let second = mcp.call("setting_read", read())["structuredContent"].take();
+    assert!(
+        second["board"].is_null() && second["start_at_the_door"].is_null(),
+        "{second}"
     );
 }
 
@@ -101,18 +100,7 @@ fn mcp_board_shows_turns_that_address_the_seat() {
 /// The rest of a long reply that carries the board is given while its reader may still read that board, and no longer.
 #[test]
 fn a_cursor_of_a_board_ends_with_the_right_to_read_it() {
-    let home = Home::with(&["tasks", "board"]);
-    home.never_ask();
-    let seat = home.seat("reader");
-    home.member(&seat);
-    let args = with(&task("Inspect the sails"), json!({"open_to_take": true}));
-    let task = home.by(&seat, "tasks.create", args)["task"].take();
-    home.owner("tasks.take", json!({ "task": task }));
-    let mut mcp = home.mcp(&seat, &["--start-at-door", "--reply-budget", "600"]);
-    mcp.result("initialize", json!({}));
-    let done =
-        json!({"task": task, "attempt": null, "result": "checked", "behind": null, "judged": null});
-    home.owner("tasks.finish", done);
+    let (home, seat, mut mcp, ..) = finished_task(&["--start-at-door", "--reply-budget", "600"]);
     let first = mcp.call("setting_read", json!({"args": "vault.crypto_policy"}));
     let cursor = json!({"cursor": page(&first).0.unwrap()});
     assert_eq!(mcp.call("reply_more", cursor.clone())["isError"], false);
@@ -133,7 +121,6 @@ fn a_four_project_agent_gets_the_shared_board_on_mcp_reconnect() {
     use core_pack_api::base::fingerprint::{Id, Purpose};
     use core_pack_api::rows::memory::TABLE_ENTITY;
     use core_pack_api::rows::store::RowKey;
-    use proofs_host::program::{Seat, output, read};
 
     let home = Home::with(&["tasks", "board"]);
     let caller = home.seat("traveller");
@@ -143,12 +130,12 @@ fn a_four_project_agent_gets_the_shared_board_on_mcp_reconnect() {
     let shared = home.start_project("shared");
     let others = ["east", "west", "south"].map(|name| home.start_project(name));
     let outside = home.start_project("outside");
-    home.member_at(&caller, &shared);
+    for seat in [&caller, &local, &member] {
+        home.member_at(seat, &shared);
+    }
     for place in &others {
         home.member_at(&caller, place);
     }
-    home.member_at(&local, &shared);
-    home.member_at(&member, &shared);
     home.owner(
         "grant.give_role",
         json!({"holder": resident.holder(), "role": "member", "reach": "Vault"}),
@@ -188,20 +175,14 @@ fn a_four_project_agent_gets_the_shared_board_on_mcp_reconnect() {
     let second = own_task(&resident, &shared, "mend the fence");
     pin(&shown, "sharedpin");
 
-    // Connect before the narrower members arrive. Other rooms already exist.
-    {
-        let mut first = home.mcp_at(&caller, &shared, &[]);
-        let init = first.result("initialize", json!({}));
-        assert!(
-            init["board"]["keyframe"]
-                .as_str()
-                .unwrap()
-                .contains("sharedpin")
-        );
+    // Connect before the narrower members arrive.
+    let init = home
+        .mcp_at(&caller, &shared, &[])
+        .result("initialize", json!({}));
+    assert!(text(&init["board"]["keyframe"]).contains("sharedpin"));
+    for seat in [&resident, &local, &member] {
+        join(seat);
     }
-    join(&resident);
-    join(&local);
-    join(&member);
 
     // The caller can read these three projects; the whole room cannot. The
     // resident can even read the fifth project and a different world.
@@ -243,33 +224,28 @@ fn a_four_project_agent_gets_the_shared_board_on_mcp_reconnect() {
         let purpose = Purpose::new("board.row.handle");
         Id::of(purpose, &[row.table.as_str().as_bytes(), &row.key]).short()
     };
+    let mut hidden_words = [
+        "scope.audience_wider",
+        "personalcanary",
+        "unsharedtask",
+        "unsharedpin",
+        "foreigncanary",
+        "foreignpin",
+    ]
+    .map(String::from)
+    .to_vec();
+    for row in hidden {
+        hidden_words.push(handle(&row));
+        ids.push(Id::from_stored(&row.key).unwrap());
+    }
+    for id in ids {
+        hidden_words.push(id.short());
+        hidden_words.push(json!(id.to_stored().to_vec()).to_string());
+    }
     let clean = |value: &Value| {
         let text = value.to_string();
-        for word in [
-            "scope.audience_wider",
-            "personalcanary",
-            "unsharedtask",
-            "unsharedpin",
-            "foreigncanary",
-            "foreignpin",
-        ] {
-            assert!(!text.contains(word), "{word}: {text}");
-        }
-        for id in &ids {
-            assert!(!text.contains(&id.short()), "{id}: {text}");
-            assert!(
-                !text.contains(&json!(id.to_stored().to_vec()).to_string()),
-                "{id}: {text}"
-            );
-        }
-        for row in &hidden {
-            assert!(!text.contains(&handle(row)), "{row:?}: {text}");
-            let id = Id::from_stored(&row.key).unwrap();
-            assert!(!text.contains(&id.short()), "{row:?}: {text}");
-            assert!(
-                !text.contains(&json!(row.key).to_string()),
-                "{row:?}: {text}"
-            );
+        for forbidden in &hidden_words {
+            assert!(!text.contains(forbidden), "{forbidden}: {text}");
         }
     };
     for (seat, mine, words) in [

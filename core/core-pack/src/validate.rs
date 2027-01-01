@@ -14,7 +14,11 @@ mod definitions;
 /// The prefixes a declaration's names must sit under: the pack's own name; for the core's own
 /// declaration, the names of the notions.
 pub fn own_prefixes(decl: &Declaration) -> Vec<Name> {
-    if decl.name == CORE { CORE_PREFIXES.to_vec() } else { vec![decl.name.clone()] }
+    prefixes(&decl.name).to_vec()
+}
+
+pub(crate) fn prefixes(pack: &Name) -> &[Name] {
+    if pack == &CORE { CORE_PREFIXES } else { std::slice::from_ref(pack) }
 }
 
 /// True when the name is a core notion's, or `core`: no pack may take it.
@@ -48,38 +52,21 @@ pub fn check_format(format: u8) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Checks one declaration (the brief's item 2):
-/// - every name it declares sits under the pack's own name;
-/// - nothing is declared twice inside it;
-/// - a default that refuses work names its carrier (Setting's check, which also checks the key
-///   holds together), and every job holds together (Schedule's check);
-/// - a verb that can make money leave says how the amount is quoted, and only such a verb does;
-/// - the pack declares itself out of no guarded effect: a write names the effects it reaches;
-/// - a hook returns only outcomes its phase allows, and a pack with no body declares nothing to run.
-/// - a sealed format's purpose is under the pack's own name, is a purpose the pack declares, and is named once.
-/// - a definition is kept as a text entity of the pack's own laid out as a tree, and names declared files alone.
-/// - a form it declares is under the pack's own name, and is declared once.
-/// - it marks verbs and cites kinds under its own name alone, says a mark once, and cites a kind one way.
-/// - a kind of file it keeps is made of kinds and a read it declares itself, names three distinct non-empty version fields, and is said once.
+/// Checks the declaration in isolation. Cross-pack references are resolved when building the tables.
 ///
 /// A verb that names no way to be undone is not refused: it holds on silence, and the table of
 /// verbs carries that as data (`VerbEntry::holds_on_silence`).
 pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
     check_lineage(decl)?;
-    let prefixes = own_prefixes(decl);
     let pack = &decl.name;
-    let not_own = |sort: &str, name: &Name| {
-        Err(Refusal::new(words::NOT_UNDER_OWN_NAME, format!("the pack {pack} declares the {sort} {name}, which is not under its own name")))
-    };
-    let mut seen = Seen::new(pack);
+    let prefixes = prefixes(pack);
+    let mut seen = Seen { pack, names: BTreeSet::new() };
 
     for kind in &decl.kinds {
-        if !under_own(&prefixes, &kind.name) {
-            return not_own("kind", &kind.name);
-        }
+        seen.own("kind", &kind.name)?;
         // TRIAL[pack-6]: a pack's record, claim or entity lives in Memory's table for its shape (memory-2), so its table may be one of Memory's.
-        if !under_own(&prefixes, &kind.table) && !MEMORY_SHAPE_TABLES.contains(&kind.table) {
-            return not_own("table", &kind.table);
+        if !under_own(prefixes, &kind.table) && !MEMORY_SHAPE_TABLES.contains(&kind.table) {
+            return Err(seen.not_own("table", &kind.table));
         }
         seen.once("kind", &kind.name)?;
         // Need G95: only a plain table declares who reads its rows, and a rule the Gate cannot judge yet fits no kind.
@@ -107,10 +94,7 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
     definitions::check(decl, &mut seen)?;
     crate::room_binding::check(decl, &mut seen)?;
     for verb in &decl.verbs {
-        if !under_own(&prefixes, &verb.name) {
-            return not_own("verb", &verb.name);
-        }
-        seen.once("verb", &verb.name)?;
+        seen.declare("verb", &verb.name)?;
         // A pack's verb is guarded by a power of its own (or `setting.key.<K>` for one of its own
         // declared risky Setting keys): a power named by someone else could be held by people whose
         // Grant never showed this pack.
@@ -124,14 +108,14 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
                     .iter()
                     .any(|k| k.name.as_str() == key && !k.set_by.is_normal())
             });
-        if !under_own(&prefixes, &verb.power) && !own_risky_setting_power {
-            return not_own("power", &verb.power);
+        if !under_own(prefixes, &verb.power) && !own_risky_setting_power {
+            return Err(seen.not_own("power", &verb.power));
         }
         seen.once_in_list(&verb.name, "effect it reaches", &verb.effects)?;
         let mut losses = Vec::new();
         for l in &verb.losses {
             if losses.contains(l) {
-                return Err(seen.twice(&format!("loss {l:?} of the verb {}", verb.name)));
+                return Err(duplicate(pack, &format!("loss {l:?} of the verb {}", verb.name)));
             }
             losses.push(*l);
         }
@@ -164,60 +148,41 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         }
     }
     for effect in &decl.effects {
-        if !under_own(&prefixes, &effect.name) {
-            return not_own("effect", &effect.name);
-        }
-        seen.once("effect", &effect.name)?;
+        seen.declare("effect", &effect.name)?;
     }
     for key in &decl.keys {
-        if !under_own(&prefixes, &key.name) {
-            return not_own("setting key", &key.name);
-        }
-        seen.once("setting key", &key.name)?;
+        seen.declare("setting key", &key.name)?;
         // CHOICE[C21]: a default that refuses work names its carrier (DESIGN.md 3.8 and part 5; Setting's own check).
         key.check()?;
     }
     // A retired key is held to the same rules: its name still takes a value at a place.
     for key in &decl.retired_keys {
-        if !under_own(&prefixes, &key.name) {
-            return not_own("retired setting key", &key.name);
-        }
+        seen.own("retired setting key", &key.name)?;
         seen.once("setting key", &key.name)?;
         key.check()?;
     }
     for value in &decl.values {
-        if !under_own(&prefixes, &value.key) {
-            return not_own("value for the key", &value.key);
-        }
-        seen.once("value for the key", &value.key)?;
+        seen.declare("value for the key", &value.key)?;
     }
     for job in &decl.jobs {
-        if !under_own(&prefixes, &job.name) {
-            return not_own("job", &job.name);
-        }
-        seen.once("job", &job.name)?;
+        seen.declare("job", &job.name)?;
         job.check()?;
     }
     // The pack tap: an agent the pack brings is named under the pack's own name, once.
     for agent in &decl.agents {
-        if !under_own(&prefixes, &agent.name) {
-            return not_own("agent", &agent.name);
-        }
-        seen.once("agent", &agent.name)?;
+        seen.declare("agent", &agent.name)?;
     }
     // A pack marks its own verbs and kinds and cites its own kinds: a mark or letters said for another's would speak for that owner.
     let mut marks = BTreeSet::new();
     let mut runs_armers_program_seen = false;
     for (verb, mark) in &decl.verb_marks {
-        if !under_own(&prefixes, verb) {
-            return not_own("mark of the verb", verb);
-        }
+        seen.own("mark of the verb", verb)?;
         if !marks.insert((verb, mark)) {
-            return Err(seen.twice(&format!("mark {mark:?} of the verb {verb}")));
+            return Err(duplicate(pack, &format!("mark {mark:?} of the verb {verb}")));
         }
         if *mark == core_pack_api::VerbMark::RunsArmersProgram {
             if runs_armers_program_seen {
-                return Err(seen.twice("armers program runner verb"));
+                return Err(duplicate(pack, "armers program runner verb"));
             }
             runs_armers_program_seen = true;
             if !decl.runs_caller_program.contains(verb) {
@@ -232,11 +197,9 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
     }
     let mut kind_marks = BTreeSet::new();
     for (kind, mark) in &decl.kind_marks {
-        if !under_own(&prefixes, kind) {
-            return not_own("mark of the kind", kind);
-        }
+        seen.own("mark of the kind", kind)?;
         if !kind_marks.insert((kind, mark)) {
-            return Err(seen.twice(&format!("mark {mark:?} of the kind {kind}")));
+            return Err(duplicate(pack, &format!("mark {mark:?} of the kind {kind}")));
         }
         if *mark == core_pack_api::KindMark::ArmersProgramSkill
             && !decl
@@ -253,10 +216,7 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         }
     }
     for (kind, _) in &decl.cited {
-        if !under_own(&prefixes, kind) {
-            return not_own("citation of the kind", kind);
-        }
-        seen.once("citation of the kind", kind)?;
+        seen.declare("citation of the kind", kind)?;
     }
     check_settlement(decl)?;
     check_fence_policy(decl)?;
@@ -267,58 +227,40 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
     // its purposes, and is named once (two formats of one purpose would state two classes for the same capsules).
     // Whether the class fits the recipient's role is judged at the seal, where the role is known (Secret's).
     for format in &decl.sealed_formats {
-        if !under_own(&prefixes, &format.purpose) {
-            return not_own("purpose of a sealed format", &format.purpose);
-        }
+        seen.own("purpose of a sealed format", &format.purpose)?;
         if !decl.words.purposes.contains(&format.purpose) {
             return Err(Refusal::new(words::UNKNOWN_REFERENCE, format!("the pack {pack} declares a sealed format for the purpose {}, which is not among the purposes it declares", format.purpose)));
         }
         seen.once("sealed format for the purpose", &format.purpose)?;
     }
     for hook in &decl.hooks {
-        if !under_own(&prefixes, &hook.name) {
-            return not_own("hook", &hook.name);
-        }
-        seen.once("hook", &hook.name)?;
-        check_hook(decl, &prefixes, hook)?;
+        seen.declare("hook", &hook.name)?;
+        check_hook(decl, prefixes, hook)?;
     }
     for port in &decl.ports_offered {
-        if !under_own(&prefixes, &port.name) {
-            return not_own("port", &port.name);
-        }
-        seen.once("port", &port.name)?;
-        seen.once_in_list(&port.name, "operation", &port.operations.iter().map(|o| o.name.clone()).collect::<Vec<_>>())?;
+        seen.declare("port", &port.name)?;
+        seen.once_in_list(&port.name, "operation", port.operations.iter().map(|o| &o.name))?;
     }
     // ARCH-0053: the owner of a form states its shape, once: a second shape under one name would leave each offer that
     // names it with two, and a shape for another owner's form would speak for that owner.
     for form in &decl.forms {
-        if !under_own(&prefixes, &form.name) {
-            return not_own("form", &form.name);
-        }
-        seen.once("form", &form.name)?;
+        seen.declare("form", &form.name)?;
     }
     seen.once_in_list(pack, "port it fills", &decl.ports_filled)?;
     seen.once_in_list(pack, "kind it hears", &decl.hears)?;
     for p in &decl.words.purposes {
-        if !under_own(&prefixes, p) {
-            return not_own("purpose", p);
-        }
-        seen.once("purpose", p)?;
+        seen.declare("purpose", p)?;
     }
     // The receipt words and the error words are one sort: words a receipt or a refusal ends in.
     for w in decl.words.receipt_words.iter().chain(&decl.words.error_words) {
-        if !word_allowed(decl, &prefixes, w) {
-            return not_own("word", w);
+        if !word_allowed(decl, prefixes, w) {
+            return Err(seen.not_own("word", w));
         }
         seen.once("word", w)?;
     }
     for ap in &decl.act_powers {
-        if !under_own(&prefixes, &ap.verb) {
-            return not_own("verb of an act power", &ap.verb);
-        }
-        if !under_own(&prefixes, &ap.power) {
-            return not_own("act power", &ap.power);
-        }
+        seen.own("verb of an act power", &ap.verb)?;
+        seen.own("act power", &ap.power)?;
         seen.once("act power for verb", &ap.verb)?;
         seen.once("act power", &ap.power)?;
         let Some(verb) = decl.verbs.iter().find(|v| v.name == ap.verb) else {
@@ -358,9 +300,7 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         seen.once("role preset for", &preset.role)?;
         seen.once_in_list(&preset.role, "power of the preset", &preset.powers)?;
         for p in &preset.powers {
-            if !under_own(&prefixes, p) {
-                return not_own("power of a role preset", p);
-            }
+            seen.own("power of a role preset", p)?;
             if let Some(ap) = decl.act_powers.iter().find(|ap| &ap.power == p) {
                 if preset.role == core_decls::grant::roles::OWNER {
                     return Err(Refusal::new(
@@ -387,20 +327,19 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         }
     }
     crate::members::validate_member_paths(decl)?;
+    let mut paths = BTreeSet::new();
     for file in &decl.files {
-        if !seen.paths.insert(file.path.clone()) {
-            return Err(seen.twice(&format!("file {}", file.path)));
+        if !paths.insert(&file.path) {
+            return Err(duplicate(pack, &format!("file {}", file.path)));
         }
     }
     let mut shapes = BTreeSet::new();
     for s in &decl.requests.shapes {
-        if !shapes.insert((s.host.to_ascii_lowercase(), s.method.to_ascii_uppercase(), s.path.clone())) {
-            return Err(seen.twice(&format!("request shape {} {}{}", s.method, s.host, s.path)));
+        if !shapes.insert((s.host.to_ascii_lowercase(), s.method.to_ascii_uppercase(), &s.path)) {
+            return Err(duplicate(pack, &format!("request shape {} {}{}", s.method, s.host, s.path)));
         }
     }
-    // Secret's broker takes the first shape that matches, in the canonical order, which is no order of meaning: two
-    // shapes one request can match, of two classes, would class it by their spelling (brief 19, "request-table
-    // ambiguity").
+    // The broker uses the first matching shape. Sorting must never select the request class.
     for (i, a) in decl.requests.shapes.iter().enumerate() {
         for b in &decl.requests.shapes[i + 1..] {
             let same_door = a.host.eq_ignore_ascii_case(&b.host) && a.method.eq_ignore_ascii_case(&b.method);
@@ -463,9 +402,9 @@ fn check_job_call(decl: &Declaration, job: &core_decls::schedule::JobDecl) -> Re
             return bad(format!("a person arms it under {arming}, and its call to {verb} is judged under {}", own.power));
         }
     }
-    let prefixes = own_prefixes(decl);
+    let prefixes = prefixes(&decl.name);
     if verb == &job.name
-        || (under_own(&prefixes, verb) && !decl.verbs.iter().any(|v| &v.name == verb))
+        || (under_own(prefixes, verb) && !decl.verbs.iter().any(|v| &v.name == verb))
     {
         return bad(format!("it calls {verb}, which no verb of the pack declares"));
     }
@@ -482,7 +421,7 @@ fn check_job_call(decl: &Declaration, job: &core_decls::schedule::JobDecl) -> Re
                     ));
                 }
                 if let ArgSource::FilePinRow { table, .. } = arg
-                    && !under_own(&prefixes, table)
+                    && !under_own(prefixes, table)
                 {
                     return bad(format!("its call names the table {table} outside the pack"));
                 }
@@ -574,7 +513,7 @@ fn check_fence_policy(decl: &Declaration) -> Result<(), Refusal> {
     let Some(fp) = &decl.fence_policy else {
         return Ok(());
     };
-    let prefixes = own_prefixes(decl);
+    let prefixes = prefixes(&decl.name);
     let mut seen_keys = BTreeSet::new();
     for key in [
         &fp.foreign_fence,
@@ -605,7 +544,7 @@ fn check_fence_policy(decl: &Declaration) -> Result<(), Refusal> {
         &fp.label_fence_unproven,
         &fp.label_foreign_code_reaches_the_engine,
     ] {
-        if !under_own(&prefixes, label) {
+        if !under_own(prefixes, label) {
             return Err(Refusal::new(
                 words::NOT_UNDER_OWN_NAME,
                 format!(
@@ -630,7 +569,7 @@ fn check_fence_policy(decl: &Declaration) -> Result<(), Refusal> {
 /// A kind of file the pack keeps (`Declaration::file_kinds`) is made of what this declaration declares: an entity kind,
 /// a plain table kind for its versions, three distinct non-empty version fields, and a read that whoever holds its power
 /// calls. One kind of file is said once.
-fn check_file_kinds(decl: &Declaration, seen: &mut Seen<'_>) -> Result<(), Refusal> {
+fn check_file_kinds<'a>(decl: &'a Declaration, seen: &mut Seen<'a>) -> Result<(), Refusal> {
     let kind = |name: &Name| decl.kinds.iter().find(|kind| kind.name == *name);
     let pack = &decl.name;
     for file in &decl.file_kinds {
@@ -725,9 +664,10 @@ fn check_logged(decl: &Declaration, verb: &crate::declaration::VerbDecl) -> Resu
 /// caller's input reaches it. A kind is declared once.
 fn check_work(decl: &Declaration) -> Result<(), Refusal> {
     let bad = |why: String| Err(Refusal::new(words::WORK_ENTRY, format!("the pack {}: {why}", decl.name)));
-    for (n, work) in decl.work.iter().enumerate() {
-        if decl.work[..n].iter().any(|other| other.name == work.name) {
-            return Err(Seen::new(&decl.name).twice(&format!("kind of work {}", work.name)));
+    let mut kinds = BTreeSet::new();
+    for work in &decl.work {
+        if !kinds.insert(&work.name) {
+            return Err(duplicate(&decl.name, &format!("kind of work {}", work.name)));
         }
         let Some(entry) = decl.verbs.iter().find(|v| v.name == work.name) else {
             return bad(format!("the kind of work {} has no entry: no verb of that name", work.name));
@@ -757,7 +697,7 @@ fn check_outside(decl: &Declaration, verb: &crate::declaration::VerbDecl) -> Res
     let mut calls = BTreeSet::new();
     for call in &verb.ports {
         if !calls.insert(call) {
-            return Err(Seen::new(&decl.name).twice(&format!("port operation {} {} (in {})", call.port, call.operation, verb.name)));
+            return Err(duplicate(&decl.name, &format!("port operation {} {} (in {})", call.port, call.operation, verb.name)));
         }
     }
     // Need G1: a verb that fills a port operation is an entry only the core calls, of a port its pack says it
@@ -772,7 +712,7 @@ fn check_outside(decl: &Declaration, verb: &crate::declaration::VerbDecl) -> Res
             return filler(format!("it fills an operation of the port {}, which the pack {} does not list among the ports it fills", fills.port, decl.name));
         }
         if decl.verbs.iter().any(|v| v.name != verb.name && v.fills == verb.fills) {
-            return Err(Seen::new(&decl.name).twice(&format!("entry that fills {} {}", fills.port, fills.operation)));
+            return Err(duplicate(&decl.name, &format!("entry that fills {} {}", fills.port, fills.operation)));
         }
         if decl.verbs.iter().any(|v| v.on_outcome.as_ref() == Some(&verb.name)) {
             return filler("it fills a port operation and is also the entry that hears an outcome".into());
@@ -807,7 +747,7 @@ fn check_hook(decl: &Declaration, prefixes: &[Name], hook: &crate::declaration::
     let mut kinds = Vec::new();
     for o in &hook.outcomes {
         if kinds.contains(o) {
-            return Err(Seen::new(&decl.name).twice(&format!("outcome {o:?} of the hook {}", hook.name)));
+            return Err(duplicate(&decl.name, &format!("outcome {o:?} of the hook {}", hook.name)));
         }
         kinds.push(*o);
         if !o.allowed_in(phase) {
@@ -876,7 +816,7 @@ pub(crate) fn check_lineage(decl: &Declaration) -> Result<(), Refusal> {
     Ok(())
 }
 
-fn check_intent_and_brings(decl: &Declaration, seen: &mut Seen<'_>) -> Result<(), Refusal> {
+fn check_intent_and_brings<'a>(decl: &'a Declaration, seen: &mut Seen<'a>) -> Result<(), Refusal> {
     const INTENT_MAX: usize = 2_048;
     let pack = &decl.name;
     if let Some(text) = decl.intent() {
@@ -909,28 +849,48 @@ fn check_intent_and_brings(decl: &Declaration, seen: &mut Seen<'_>) -> Result<()
     Ok(())
 }
 
-/// Names seen inside one declaration, by sort.
+pub(crate) fn duplicate(pack: &Name, what: &str) -> Refusal {
+    Refusal::new(words::DECLARED_TWICE, format!("the pack {pack} declares the {what} twice"))
+}
+
 pub(crate) struct Seen<'a> {
     pack: &'a Name,
-    names: BTreeSet<(String, Name)>,
-    paths: BTreeSet<String>,
+    names: BTreeSet<(&'static str, &'a Name)>,
 }
 
 impl<'a> Seen<'a> {
-    fn new(pack: &'a Name) -> Seen<'a> {
-        Seen { pack, names: BTreeSet::new(), paths: BTreeSet::new() }
+    fn not_own(&self, sort: &str, name: &Name) -> Refusal {
+        let pack = self.pack;
+        Refusal::new(
+            words::NOT_UNDER_OWN_NAME,
+            format!("the pack {pack} declares the {sort} {name}, which is not under its own name"),
+        )
     }
-    pub(crate) fn twice(&self, what: &str) -> Refusal {
-        Refusal::new(words::DECLARED_TWICE, format!("the pack {} declares the {what} twice", self.pack))
+
+    pub(crate) fn own(&self, sort: &str, name: &Name) -> Result<(), Refusal> {
+        if !under_own(prefixes(self.pack), name) {
+            return Err(self.not_own(sort, name));
+        }
+        Ok(())
     }
-    pub(crate) fn once(&mut self, sort: &str, name: &Name) -> Result<(), Refusal> {
-        if self.names.insert((sort.to_string(), name.clone())) { Ok(()) } else { Err(self.twice(&format!("{sort} {name}"))) }
+
+    pub(crate) fn declare(&mut self, sort: &'static str, name: &'a Name) -> Result<(), Refusal> {
+        self.own(sort, name)?;
+        self.once(sort, name)
     }
-    fn once_in_list(&self, of: &Name, sort: &str, list: &[Name]) -> Result<(), Refusal> {
+
+    pub(crate) fn once(&mut self, sort: &'static str, name: &'a Name) -> Result<(), Refusal> {
+        if !self.names.insert((sort, name)) {
+            return Err(duplicate(self.pack, &format!("{sort} {name}")));
+        }
+        Ok(())
+    }
+
+    fn once_in_list(&self, of: &Name, sort: &str, list: impl IntoIterator<Item = &'a Name>) -> Result<(), Refusal> {
         let mut seen = BTreeSet::new();
         for n in list {
             if !seen.insert(n) {
-                return Err(self.twice(&format!("{sort} {n} (in {of})")));
+                return Err(duplicate(self.pack, &format!("{sort} {n} (in {of})")));
             }
         }
         Ok(())

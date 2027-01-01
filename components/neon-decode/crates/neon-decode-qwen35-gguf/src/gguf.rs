@@ -84,6 +84,16 @@ pub struct Tensor {
 }
 
 impl Tensor {
+    pub(crate) fn check_dims(&self, name: &str, dims: &[usize]) -> Result<()> {
+        if self.dims != dims {
+            return Err(format!(
+                "tensor {name} dims {:?}, expected {dims:?}",
+                self.dims
+            ));
+        }
+        Ok(())
+    }
+
     /// Borrow the original packed bytes from a complete GGUF mapping. `offset`
     /// already includes the aligned data base; there is no second alignment.
     pub fn bytes<'a>(&self, data: &'a [u8]) -> Result<&'a [u8]> {
@@ -149,14 +159,7 @@ pub struct Model {
     pub tokenizer_spans: Vec<Range<usize>>,
 }
 
-#[derive(Clone, Debug)]
 enum MetaValue {
-    U8(u8),
-    I8(i8),
-    U16(u16),
-    I16(i16),
-    U32(u32),
-    I32(i32),
     F32(f32),
     Bool(bool),
     Str(String),
@@ -228,16 +231,13 @@ impl<'a> Reader<'a> {
 
 fn read_meta_value(r: &mut Reader, ty: u32, depth: usize) -> Result<MetaValue> {
     match ty {
-        META_UINT8 => Ok(MetaValue::U8(r.u8()?)),
-        META_INT8 => Ok(MetaValue::I8(r.u8()? as i8)),
-        META_UINT16 => Ok(MetaValue::U16(r.u16()?)),
-        META_INT16 => Ok(MetaValue::I16(r.i16()?)),
-        META_UINT32 => Ok(MetaValue::U32(r.u32()?)),
-        META_INT32 => Ok(MetaValue::I32(r.i32()?)),
-        META_FLOAT32 => {
-            let b = r.take(4)?;
-            Ok(MetaValue::F32(f32::from_le_bytes([b[0], b[1], b[2], b[3]])))
-        }
+        META_UINT8 => Ok(MetaValue::I64(i64::from(r.u8()?))),
+        META_INT8 => Ok(MetaValue::I64(i64::from(r.u8()? as i8))),
+        META_UINT16 => Ok(MetaValue::I64(i64::from(r.u16()?))),
+        META_INT16 => Ok(MetaValue::I64(i64::from(r.i16()?))),
+        META_UINT32 => Ok(MetaValue::I64(i64::from(r.u32()?))),
+        META_INT32 => Ok(MetaValue::I64(i64::from(r.i32()?))),
+        META_FLOAT32 => Ok(MetaValue::F32(f32::from_bits(r.u32()?))),
         META_BOOL => match r.u8()? {
             0 => Ok(MetaValue::Bool(false)),
             1 => Ok(MetaValue::Bool(true)),
@@ -263,12 +263,7 @@ fn read_meta_value(r: &mut Reader, ty: u32, depth: usize) -> Result<MetaValue> {
         }
         META_UINT64 => Ok(MetaValue::U64(r.u64()?)),
         META_INT64 => Ok(MetaValue::I64(r.u64()? as i64)),
-        META_FLOAT64 => {
-            let b = r.take(8)?;
-            Ok(MetaValue::F64(f64::from_le_bytes([
-                b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-            ])))
-        }
+        META_FLOAT64 => Ok(MetaValue::F64(f64::from_bits(r.u64()?))),
         _ => Err(format!("unsupported GGUF metadata type {ty}")),
     }
 }
@@ -285,12 +280,6 @@ fn align_up(v: usize, alignment: usize) -> Result<usize> {
 
 fn value_as_i64(v: &MetaValue) -> Result<i64> {
     match v {
-        MetaValue::U8(x) => Ok(*x as i64),
-        MetaValue::I8(x) => Ok(*x as i64),
-        MetaValue::U16(x) => Ok(*x as i64),
-        MetaValue::I16(x) => Ok(*x as i64),
-        MetaValue::U32(x) => Ok(*x as i64),
-        MetaValue::I32(x) => Ok(*x as i64),
         MetaValue::U64(x) => {
             i64::try_from(*x).map_err(|_| "GGUF integer out of i64 range".to_string())
         }
@@ -309,25 +298,19 @@ fn value_as_u32(v: &MetaValue) -> Result<u32> {
 
 type MetaMap = HashMap<String, MetaValue>;
 
-fn meta_string(m: &MetaMap, key: &str) -> Result<String> {
+fn meta_string<'a>(m: &'a MetaMap, key: &str) -> Result<&'a str> {
     match m.get(key) {
         None => Err(format!("missing GGUF metadata {key}")),
-        Some(MetaValue::Str(s)) => Ok(s.clone()),
+        Some(MetaValue::Str(s)) => Ok(s),
         Some(_) => Err(format!("GGUF metadata {key} is not a string")),
     }
 }
 
-fn meta_usize(m: &MetaMap, key: &str) -> Result<usize> {
+fn meta_usize(m: &MetaMap, key: &str, default: Option<usize>) -> Result<usize> {
     match m.get(key) {
-        None => Err(format!("missing GGUF metadata {key}")),
-        Some(v) => value_as_usize(v).map_err(|_| format!("GGUF metadata {key} is not a non-negative integer")),
-    }
-}
-
-fn meta_usize_opt(m: &MetaMap, key: &str, default: usize) -> Result<usize> {
-    match m.get(key) {
-        None => Ok(default),
-        Some(v) => value_as_usize(v).map_err(|_| format!("GGUF metadata {key} is not a non-negative integer")),
+        None => default.ok_or_else(|| format!("missing GGUF metadata {key}")),
+        Some(v) => value_as_usize(v)
+            .map_err(|_| format!("GGUF metadata {key} is not a non-negative integer")),
     }
 }
 
@@ -369,171 +352,134 @@ struct TensorInfo {
     offset: u64,
 }
 
-fn has(tensors: &BTreeMap<String, Tensor>, name: &str) -> bool {
-    tensors.contains_key(name)
-}
+/// GGUF aliases in lookup order. Parsing rejects ambiguity. Execution also
+/// accepts hand-built models and uses the first available name.
+pub(crate) struct Block(pub usize);
 
-fn expect_dims<'a>(
-    tensors: &'a BTreeMap<String, Tensor>,
-    name: &str,
-    expected: &[usize],
-) -> Result<&'a Tensor> {
-    let t = tensors
-        .get(name)
-        .ok_or_else(|| format!("missing tensor {name}"))?;
-    if t.dims.as_slice() != expected {
-        return Err(format!(
-            "tensor {name} has dims {:?}, expected {expected:?}",
-            t.dims
-        ));
+impl Block {
+    pub(crate) fn name(&self, leaf: &str) -> String {
+        format!("blk.{}.{leaf}", self.0)
     }
-    Ok(t)
-}
-
-/// Resolve exactly one of several alias names for a single tensor role.
-fn resolve_one<'a>(
-    tensors: &'a BTreeMap<String, Tensor>,
-    candidates: &[String],
-    expected: &[usize],
-    role: &str,
-) -> Result<&'a Tensor> {
-    let present: Vec<&String> = candidates.iter().filter(|c| has(tensors, c.as_str())).collect();
-    match present.len() {
-        0 => Err(format!("missing tensor for {role} ({})", candidates.join(", "))),
-        1 => expect_dims(tensors, present[0], expected),
-        _ => Err(format!(
-            "ambiguous tensors for {role}: {}",
-            present
-                .iter()
-                .map(|s| s.as_str())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
+    pub(crate) fn qkvz(&self) -> [String; 2] {
+        [
+            self.name("attn_qkv_gate.weight"),
+            self.name("attn_qkvz.weight"),
+        ]
+    }
+    pub(crate) fn gate(&self) -> [String; 2] {
+        [self.name("attn_gate.weight"), self.name("attn_z.weight")]
+    }
+    pub(crate) fn ssm_a(&self) -> [String; 2] {
+        [self.name("ssm_a"), self.name("ssm_a.weight")]
+    }
+    pub(crate) fn beta_alpha(&self) -> [String; 2] {
+        [
+            self.name("ssm_beta_alpha.weight"),
+            self.name("ssm_beta_alpha_cat.weight"),
+        ]
+    }
+    pub(crate) fn attn_output(&self) -> [String; 2] {
+        [
+            self.name("attn_output.weight"),
+            self.name("attn_out.weight"),
+        ]
+    }
+    pub(crate) fn post_norm(&self) -> [String; 2] {
+        [
+            self.name("post_attention_norm.weight"),
+            self.name("attn_post_norm.weight"),
+        ]
     }
 }
 
-fn any_present(tensors: &BTreeMap<String, Tensor>, candidates: &[String]) -> bool {
-    candidates.iter().any(|c| has(tensors, c.as_str()))
+fn take_string(m: &mut MetaMap, key: &str) -> Result<Option<String>> {
+    match m.remove(key) {
+        Some(MetaValue::Str(s)) => Ok(Some(s)),
+        Some(_) => Err(format!("{key} is not a string")),
+        None => Ok(None),
+    }
 }
 
-fn prefixed(prefix: &str, leaf: &str) -> String {
-    format!("{prefix}.{leaf}")
+fn tokenizer_strings(key: &str, values: Vec<MetaValue>) -> Result<Vec<String>> {
+    values
+        .into_iter()
+        .map(|v| match v {
+            MetaValue::Str(s) => Ok(s),
+            _ => Err(format!("{key} is not a string array")),
+        })
+        .collect()
 }
 
 fn parse_tokenizer_meta(
-    m: &MetaMap,
+    mut m: MetaMap,
     vocab: usize,
 ) -> Result<(Vec<String>, Vec<i32>, Vec<String>, String, Option<u32>)> {
     // When present, the tokenizer must be the qwen35 GPT-2-style BPE.
-    if let Some(v) = m.get("tokenizer.ggml.model") {
-        match v {
-            MetaValue::Str(s) if s == "gpt2" => {}
-            MetaValue::Str(s) => {
-                return Err(format!("tokenizer.ggml.model is {s:?}, expected \"gpt2\""))
+    for (key, expected) in [
+        ("tokenizer.ggml.model", "gpt2"),
+        ("tokenizer.ggml.pre", "qwen35"),
+    ] {
+        if let Some(value) = take_string(&mut m, key)? {
+            if value != expected {
+                return Err(format!("{key} is {value:?}, expected {expected:?}"));
             }
-            _ => return Err("tokenizer.ggml.model is not a string".to_string()),
-        }
-    }
-    if let Some(v) = m.get("tokenizer.ggml.pre") {
-        match v {
-            MetaValue::Str(s) if s == "qwen35" => {}
-            MetaValue::Str(s) => {
-                return Err(format!("tokenizer.ggml.pre is {s:?}, expected \"qwen35\""))
-            }
-            _ => return Err("tokenizer.ggml.pre is not a string".to_string()),
         }
     }
 
-    let tokens: Vec<String> = match m.get("tokenizer.ggml.tokens") {
-        None => Vec::new(),
+    let check_vocab = |key: &str, count: usize| -> Result<()> {
+        if count != vocab {
+            return Err(format!("{key} has {count} entries, vocabulary is {vocab}"));
+        }
+        Ok(())
+    };
+    let tokens = match m.remove("tokenizer.ggml.tokens") {
+        None => None,
         Some(MetaValue::Array(META_STRING, values)) => {
-            if values.len() != vocab {
-                return Err(format!(
-                    "tokenizer.ggml.tokens has {} entries, vocabulary is {vocab}",
-                    values.len()
-                ));
-            }
-            let mut out = Vec::new();
-            for v in values {
-                match v {
-                    MetaValue::Str(s) => out.push(s.clone()),
-                    _ => return Err("tokenizer.ggml.tokens is not a string array".to_string()),
-                }
-            }
-            out
+            check_vocab("tokenizer.ggml.tokens", values.len())?;
+            Some(tokenizer_strings("tokenizer.ggml.tokens", values)?)
         }
         Some(_) => return Err("tokenizer.ggml.tokens is not an array".to_string()),
     };
-    let has_tokens = m.contains_key("tokenizer.ggml.tokens");
 
-    if let Some(v) = m.get("tokenizer.ggml.scores") {
-        match v {
-            MetaValue::Array(_, values) => {
-                if values.len() != vocab {
-                    return Err(format!(
-                        "tokenizer.ggml.scores has {} entries, vocabulary is {vocab}",
-                        values.len()
-                    ));
-                }
-            }
-            _ => return Err("tokenizer.ggml.scores is not an array".to_string()),
-        }
+    if let Some(scores) = m.remove("tokenizer.ggml.scores") {
+        let MetaValue::Array(_, values) = scores else {
+            return Err("tokenizer.ggml.scores is not an array".to_string());
+        };
+        check_vocab("tokenizer.ggml.scores", values.len())?;
     }
 
-    let token_types: Vec<i32> = match m.get("tokenizer.ggml.token_type") {
-        None => Vec::new(),
-        Some(MetaValue::Array(_, values)) => {
-            if !has_tokens {
-                return Err("tokenizer.ggml.token_type without tokenizer.ggml.tokens".to_string());
+    let mut dependent_array = |key: &str| -> Result<Option<Vec<MetaValue>>> {
+        match m.remove(key) {
+            None => Ok(None),
+            Some(MetaValue::Array(_, _)) if tokens.is_none() => {
+                Err(format!("{key} without tokenizer.ggml.tokens"))
             }
-            if values.len() != vocab {
-                return Err(format!(
-                    "tokenizer.ggml.token_type has {} entries, vocabulary is {vocab}",
-                    values.len()
-                ));
-            }
-            let mut out = Vec::new();
-            for v in values {
-                let raw = value_as_i64(v)
-                    .map_err(|_| "tokenizer.ggml.token_type is not an integer array".to_string())?;
-                let ty = i32::try_from(raw)
-                    .map_err(|_| "tokenizer.ggml.token_type out of i32 range".to_string())?;
-                if !(0..=6).contains(&ty) {
-                    return Err(format!("invalid tokenizer token_type {ty}"));
-                }
-                out.push(ty);
-            }
-            out
+            Some(MetaValue::Array(_, values)) => Ok(Some(values)),
+            Some(_) => Err(format!("{key} is not an array")),
         }
-        Some(_) => return Err("tokenizer.ggml.token_type is not an array".to_string()),
+    };
+    let mut token_types = Vec::new();
+    if let Some(values) = dependent_array("tokenizer.ggml.token_type")? {
+        check_vocab("tokenizer.ggml.token_type", values.len())?;
+        for v in values {
+            let raw = value_as_i64(&v)
+                .map_err(|_| "tokenizer.ggml.token_type is not an integer array".to_string())?;
+            let ty = i32::try_from(raw)
+                .map_err(|_| "tokenizer.ggml.token_type out of i32 range".to_string())?;
+            if !(0..=6).contains(&ty) {
+                return Err(format!("invalid tokenizer token_type {ty}"));
+            }
+            token_types.push(ty);
+        }
+    }
+    let merges = match dependent_array("tokenizer.ggml.merges")? {
+        Some(values) => tokenizer_strings("tokenizer.ggml.merges", values)?,
+        None => Vec::new(),
     };
 
-    let merges: Vec<String> = match m.get("tokenizer.ggml.merges") {
-        None => Vec::new(),
-        Some(MetaValue::Array(_, values)) => {
-            if !has_tokens {
-                return Err("tokenizer.ggml.merges without tokenizer.ggml.tokens".to_string());
-            }
-            let mut out = Vec::new();
-            for v in values {
-                match v {
-                    MetaValue::Str(s) => out.push(s.clone()),
-                    _ => return Err("tokenizer.ggml.merges is not a string array".to_string()),
-                }
-            }
-            out
-        }
-        Some(_) => return Err("tokenizer.ggml.merges is not an array".to_string()),
-    };
-
-    let template = match m.get("tokenizer.chat_template") {
-        Some(MetaValue::Str(s)) => s.clone(),
-        Some(_) => return Err("tokenizer.chat_template is not a string".to_string()),
-        None => match m.get("chat_template") {
-            Some(MetaValue::Str(s)) => s.clone(),
-            Some(_) => return Err("chat_template is not a string".to_string()),
-            None => String::new(),
-        },
+    let template = match take_string(&mut m, "tokenizer.chat_template")? {
+        Some(template) => template,
+        None => take_string(&mut m, "chat_template")?.unwrap_or_default(),
     };
 
     let eos = match m
@@ -551,7 +497,13 @@ fn parse_tokenizer_meta(
         }
     };
 
-    Ok((tokens, token_types, merges, template, eos))
+    Ok((
+        tokens.unwrap_or_default(),
+        token_types,
+        merges,
+        template,
+        eos,
+    ))
 }
 
 impl Model {
@@ -699,53 +651,25 @@ impl Model {
             return Err("general.architecture is not qwen35".to_string());
         }
 
-        // ---- Hyperparameters -------------------------------------------
-        let layers = bounded(
-            "qwen35.block_count",
-            meta_usize(&metadata, "qwen35.block_count")?,
-            MAX_LAYERS,
-        )?;
-        let embd = bounded(
-            "qwen35.embedding_length",
-            meta_usize(&metadata, "qwen35.embedding_length")?,
-            MAX_EMBD,
-        )?;
-        let ff = bounded(
-            "qwen35.feed_forward_length",
-            meta_usize(&metadata, "qwen35.feed_forward_length")?,
-            MAX_FF,
-        )?;
-        let heads = bounded(
-            "qwen35.attention.head_count",
-            meta_usize(&metadata, "qwen35.attention.head_count")?,
-            MAX_HEADS,
-        )?;
-        let kv_heads = bounded(
-            "qwen35.attention.head_count_kv",
-            meta_usize(&metadata, "qwen35.attention.head_count_kv")?,
-            MAX_HEADS,
-        )?;
+        let dimension = |key, max, default| bounded(key, meta_usize(&metadata, key, default)?, max);
+        let layers = dimension("qwen35.block_count", MAX_LAYERS, None)?;
+        let embd = dimension("qwen35.embedding_length", MAX_EMBD, None)?;
+        let ff = dimension("qwen35.feed_forward_length", MAX_FF, None)?;
+        let heads = dimension("qwen35.attention.head_count", MAX_HEADS, None)?;
+        let kv_heads = dimension("qwen35.attention.head_count_kv", MAX_HEADS, None)?;
         if kv_heads > heads || heads % kv_heads != 0 {
             return Err("qwen35 head_count_kv must divide head_count".to_string());
         }
-        let head_dim = bounded(
-            "qwen35.attention.key_length",
-            meta_usize(&metadata, "qwen35.attention.key_length")?,
-            MAX_HEAD_DIM,
-        )?;
-        let value_dim = bounded(
-            "qwen35.attention.value_length",
-            meta_usize(&metadata, "qwen35.attention.value_length")?,
-            MAX_HEAD_DIM,
-        )?;
+        let head_dim = dimension("qwen35.attention.key_length", MAX_HEAD_DIM, None)?;
+        let value_dim = dimension("qwen35.attention.value_length", MAX_HEAD_DIM, None)?;
         if head_dim != value_dim || head_dim % 32 != 0 {
             return Err("qwen35 Q8_0 needs equal key/value lengths in 32-value blocks".into());
         }
-        let interval = meta_usize_opt(&metadata, "qwen35.full_attention_interval", 4)?;
+        let interval = meta_usize(&metadata, "qwen35.full_attention_interval", Some(4))?;
         if interval == 0 || interval > MAX_INTERVAL {
             return Err(format!("qwen35.full_attention_interval {interval} out of range"));
         }
-        let rope_dim = meta_usize_opt(&metadata, "qwen35.rope.dimension_count", head_dim)?;
+        let rope_dim = meta_usize(&metadata, "qwen35.rope.dimension_count", Some(head_dim))?;
         if rope_dim == 0 || rope_dim > head_dim || rope_dim % 2 != 0 {
             return Err(format!(
                 "qwen35.rope.dimension_count {rope_dim} is not an even value in 2..={head_dim}"
@@ -790,40 +714,18 @@ impl Model {
         if !freq_base.is_finite() || freq_base <= 0.0 {
             return Err(format!("qwen35.rope.freq_base {freq_base} out of range"));
         }
-        let context = bounded(
-            "qwen35.context_length",
-            meta_usize(&metadata, "qwen35.context_length")?,
-            MAX_CONTEXT,
-        )?;
-        let conv = bounded(
-            "qwen35.ssm.conv_kernel",
-            meta_usize_opt(&metadata, "qwen35.ssm.conv_kernel", 4)?,
-            MAX_CONV,
-        )?;
-        let state = bounded(
-            "qwen35.ssm.state_size",
-            meta_usize_opt(&metadata, "qwen35.ssm.state_size", 128)?,
-            MAX_STATE,
-        )?;
-        let rank = bounded(
-            "qwen35.ssm.time_step_rank",
-            meta_usize_opt(&metadata, "qwen35.ssm.time_step_rank", 32)?,
-            MAX_RANK,
-        )?;
-        let groups = bounded(
-            "qwen35.ssm.group_count",
-            meta_usize_opt(&metadata, "qwen35.ssm.group_count", 16)?,
-            MAX_GROUPS,
-        )?;
-        if rank % groups != 0 { return Err("qwen35 ssm.group_count must divide time_step_rank".into()); }
+        let context = dimension("qwen35.context_length", MAX_CONTEXT, None)?;
+        let conv = dimension("qwen35.ssm.conv_kernel", MAX_CONV, Some(4))?;
+        let state = dimension("qwen35.ssm.state_size", MAX_STATE, Some(128))?;
+        let rank = dimension("qwen35.ssm.time_step_rank", MAX_RANK, Some(32))?;
+        let groups = dimension("qwen35.ssm.group_count", MAX_GROUPS, Some(16))?;
+        if rank % groups != 0 {
+            return Err("qwen35 ssm.group_count must divide time_step_rank".into());
+        }
         let inner_default = rank
             .checked_mul(state)
             .ok_or_else(|| "qwen35 ssm inner size overflow".to_string())?;
-        let inner = bounded(
-            "qwen35.ssm.inner_size",
-            meta_usize_opt(&metadata, "qwen35.ssm.inner_size", inner_default)?,
-            MAX_INNER,
-        )?;
+        let inner = dimension("qwen35.ssm.inner_size", MAX_INNER, Some(inner_default))?;
         if inner != inner_default {
             return Err(format!(
                 "qwen35.ssm.inner_size {inner} != time_step_rank * state_size ({inner_default})"
@@ -906,145 +808,9 @@ impl Model {
             freq_base,
         };
 
-        let (tokens, token_types, merges, template, eos) =
-            parse_tokenizer_meta(&metadata, vocab)?;
+        let (tokens, token_types, merges, template, eos) = parse_tokenizer_meta(metadata, vocab)?;
 
-        // ---- Required tensor shapes ------------------------------------
-        expect_dims(&tensors, "token_embd.weight", &[embd, vocab])?;
-        expect_dims(&tensors, "output_norm.weight", &[embd])?;
-        if has(&tensors, "output.weight") {
-            expect_dims(&tensors, "output.weight", &[embd, vocab])?;
-        }
-
-        for i in 0..layers {
-            let p = format!("blk.{i}");
-            expect_dims(&tensors, &prefixed(&p, "attn_norm.weight"), &[embd])?;
-            resolve_one(
-                &tensors,
-                &[
-                    prefixed(&p, "post_attention_norm.weight"),
-                    prefixed(&p, "attn_post_norm.weight"),
-                ],
-                &[embd],
-                "post-attention norm",
-            )?;
-            expect_dims(&tensors, &prefixed(&p, "ffn_gate.weight"), &[embd, ff])?;
-            expect_dims(&tensors, &prefixed(&p, "ffn_up.weight"), &[embd, ff])?;
-            expect_dims(&tensors, &prefixed(&p, "ffn_down.weight"), &[ff, embd])?;
-
-            if hp.recurrent(i) {
-                // GDN: fused (qkv+z, beta+alpha) xor split forms.
-                let qkvz_candidates = [
-                    prefixed(&p, "attn_qkv_gate.weight"),
-                    prefixed(&p, "attn_qkvz.weight"),
-                ];
-                let gate_candidates = [
-                    prefixed(&p, "attn_gate.weight"),
-                    prefixed(&p, "attn_z.weight"),
-                ];
-                let fused = any_present(&tensors, &qkvz_candidates);
-                let split_qkv = has(&tensors, &prefixed(&p, "attn_qkv.weight"));
-                let split_gate = any_present(&tensors, &gate_candidates);
-                if fused && (split_qkv || split_gate) {
-                    return Err(format!(
-                        "layer {i} mixes fused and split GDN qkvz tensors"
-                    ));
-                }
-                if fused {
-                    let fused_rows = conv_dim
-                        .checked_add(inner)
-                        .ok_or_else(|| "gdn fused dimension overflow".to_string())?;
-                    resolve_one(&tensors, &qkvz_candidates, &[embd, fused_rows], "attn_qkv_gate")?;
-                } else {
-                    expect_dims(&tensors, &prefixed(&p, "attn_qkv.weight"), &[embd, conv_dim])?;
-                    resolve_one(&tensors, &gate_candidates, &[embd, inner], "attn_gate")?;
-                }
-
-                expect_dims(&tensors, &prefixed(&p, "ssm_conv1d.weight"), &[conv, conv_dim])?;
-                expect_dims(&tensors, &prefixed(&p, "ssm_dt.bias"), &[rank])?;
-                resolve_one(
-                    &tensors,
-                    &[prefixed(&p, "ssm_a"), prefixed(&p, "ssm_a.weight")],
-                    &[rank],
-                    "ssm_a",
-                )?;
-
-                let ba_candidates = [
-                    prefixed(&p, "ssm_beta_alpha.weight"),
-                    prefixed(&p, "ssm_beta_alpha_cat.weight"),
-                ];
-                let ba_fused = any_present(&tensors, &ba_candidates);
-                let beta_present = has(&tensors, &prefixed(&p, "ssm_beta.weight"));
-                let alpha_present = has(&tensors, &prefixed(&p, "ssm_alpha.weight"));
-                if ba_fused && (beta_present || alpha_present) {
-                    return Err(format!(
-                        "layer {i} mixes fused and split ssm beta/alpha tensors"
-                    ));
-                }
-                if ba_fused {
-                    let rows = 2usize
-                        .checked_mul(rank)
-                        .ok_or_else(|| "ssm beta/alpha dimension overflow".to_string())?;
-                    resolve_one(&tensors, &ba_candidates, &[embd, rows], "ssm_beta_alpha")?;
-                } else {
-                    expect_dims(&tensors, &prefixed(&p, "ssm_beta.weight"), &[embd, rank])?;
-                    expect_dims(&tensors, &prefixed(&p, "ssm_alpha.weight"), &[embd, rank])?;
-                }
-                expect_dims(&tensors, &prefixed(&p, "ssm_norm.weight"), &[state])?;
-                expect_dims(&tensors, &prefixed(&p, "ssm_out.weight"), &[inner, embd])?;
-            } else {
-                // Full attention: fused qkv xor split q/k/v (with the
-                // gate either fused into attn_q per head or separate).
-                let q_name = prefixed(&p, "attn_q.weight");
-                let k_name = prefixed(&p, "attn_k.weight");
-                let v_name = prefixed(&p, "attn_v.weight");
-                let gate_candidates = [
-                    prefixed(&p, "attn_gate.weight"),
-                    prefixed(&p, "attn_z.weight"),
-                ];
-                let fused_qkv = has(&tensors, &prefixed(&p, "attn_qkv.weight"));
-                let gate_present = any_present(&tensors, &gate_candidates);
-                if fused_qkv {
-                    if has(&tensors, &q_name)
-                        || has(&tensors, &k_name)
-                        || has(&tensors, &v_name)
-                        || gate_present
-                    {
-                        return Err(format!(
-                            "layer {i} mixes fused and split attention qkv tensors"
-                        ));
-                    }
-                    let rows = qgate_dim
-                        .checked_add(2usize.checked_mul(kv_dim).ok_or_else(|| {
-                            "attention kv dimension overflow".to_string()
-                        })?)
-                        .ok_or_else(|| "attention fused dimension overflow".to_string())?;
-                    expect_dims(&tensors, &prefixed(&p, "attn_qkv.weight"), &[embd, rows])?;
-                } else if gate_present {
-                    expect_dims(&tensors, &q_name, &[embd, q_dim])?;
-                    resolve_one(&tensors, &gate_candidates, &[embd, q_dim], "attn_gate")?;
-                    expect_dims(&tensors, &k_name, &[embd, kv_dim])?;
-                    expect_dims(&tensors, &v_name, &[embd, kv_dim])?;
-                } else {
-                    expect_dims(&tensors, &q_name, &[embd, qgate_dim])?;
-                    expect_dims(&tensors, &k_name, &[embd, kv_dim])?;
-                    expect_dims(&tensors, &v_name, &[embd, kv_dim])?;
-                }
-                resolve_one(
-                    &tensors,
-                    &[
-                        prefixed(&p, "attn_output.weight"),
-                        prefixed(&p, "attn_out.weight"),
-                    ],
-                    &[q_dim, embd],
-                    "attn_output",
-                )?;
-                expect_dims(&tensors, &prefixed(&p, "attn_q_norm.weight"), &[head_dim])?;
-                expect_dims(&tensors, &prefixed(&p, "attn_k_norm.weight"), &[head_dim])?;
-            }
-        }
-
-        Ok(Model {
+        let model = Model {
             hp,
             tensors,
             tokens,
@@ -1053,439 +819,161 @@ impl Model {
             template,
             eos,
             tokenizer_spans,
-        })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::ops::Range;
-    use crate::quant::{row_bytes as quant_row_bytes, GGML_BF16, GGML_F16, GGML_Q4_K, GGML_Q5_K, GGML_Q6_K, GGML_Q8_0};
-
-    #[derive(Clone, Default)]
-    struct Opts {
-        fused_gdn: bool,
-        beta_cat: bool,
-        full_fused: bool,
-        full_gate_split: bool,
-        include_output: bool,
-        include_tokenizer: bool,
-        breakage: &'static str,
+        };
+        model.validate_shapes(q_dim, kv_dim, qgate_dim, conv_dim)?;
+        Ok(model)
     }
 
-    struct Spec {
-        name: String,
-        dims: Vec<usize>,
-        kind: u32,
+    pub(crate) fn has_any(&self, names: &[String]) -> bool {
+        names.iter().any(|n| self.tensors.contains_key(n))
     }
 
-    fn spec(name: &str, dims: &[usize], kind: u32) -> Spec {
-        Spec {
-            name: name.to_string(),
-            dims: dims.to_vec(),
-            kind,
-        }
-    }
-
-    fn tensor_bytes(dims: &[usize], kind: u32) -> usize {
-        let rest: usize = dims[1..].iter().product();
-        match quant_row_bytes(kind, dims[0]) {
-            Ok(rb) => rb * rest,
-            Err(_) => dims.iter().product::<usize>() * 4,
-        }
-    }
-
-    fn push_str(out: &mut Vec<u8>, s: &str) {
-        out.extend_from_slice(&(s.len() as u64).to_le_bytes());
-        out.extend_from_slice(s.as_bytes());
-    }
-
-    fn kv_str(out: &mut Vec<u8>, key: &str, val: &str) {
-        push_str(out, key);
-        out.extend_from_slice(&8u32.to_le_bytes());
-        push_str(out, val);
-    }
-
-    fn kv_u32(out: &mut Vec<u8>, key: &str, val: u32) {
-        push_str(out, key);
-        out.extend_from_slice(&4u32.to_le_bytes());
-        out.extend_from_slice(&val.to_le_bytes());
-    }
-
-    fn kv_f32(out: &mut Vec<u8>, key: &str, val: f32) {
-        push_str(out, key);
-        out.extend_from_slice(&6u32.to_le_bytes());
-        out.extend_from_slice(&val.to_le_bytes());
-    }
-
-    fn kv_u32_array(out: &mut Vec<u8>, key: &str, vals: &[u32]) {
-        push_str(out, key);
-        out.extend_from_slice(&9u32.to_le_bytes());
-        out.extend_from_slice(&4u32.to_le_bytes());
-        out.extend_from_slice(&(vals.len() as u64).to_le_bytes());
-        for v in vals {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-    }
-
-    fn kv_i32_array(out: &mut Vec<u8>, key: &str, vals: &[i32]) {
-        push_str(out, key);
-        out.extend_from_slice(&9u32.to_le_bytes());
-        out.extend_from_slice(&5u32.to_le_bytes());
-        out.extend_from_slice(&(vals.len() as u64).to_le_bytes());
-        for v in vals {
-            out.extend_from_slice(&v.to_le_bytes());
-        }
-    }
-
-    fn kv_str_array(out: &mut Vec<u8>, key: &str, vals: &[&str]) {
-        push_str(out, key);
-        out.extend_from_slice(&9u32.to_le_bytes());
-        out.extend_from_slice(&8u32.to_le_bytes());
-        out.extend_from_slice(&(vals.len() as u64).to_le_bytes());
-        for v in vals {
-            push_str(out, v);
-        }
-    }
-
-    // Tiny model: embd 256, ff 512, 2 layers (0 recurrent, 1 full),
-    // heads 2, kv 1, head_dim 32, rope 16, conv 2, state 16, rank 4,
-    // groups 2, inner 64, vocab 8, context 64.
-    fn build(opts: &Opts) -> Vec<u8> {
-        let bad = opts.breakage;
-        let mut kv: Vec<u8> = Vec::new();
-        kv_str(&mut kv, "general.architecture", "qwen35");
-        kv_u32(&mut kv, "general.alignment", 32);
-        kv_u32(&mut kv, "qwen35.block_count", 2);
-        kv_u32(&mut kv, "qwen35.context_length", 64);
-        kv_u32(&mut kv, "qwen35.embedding_length", 256);
-        kv_u32(&mut kv, "qwen35.feed_forward_length", 512);
-        kv_u32(&mut kv, "qwen35.attention.head_count", 2);
-        kv_u32(&mut kv, "qwen35.attention.head_count_kv", 1);
-        kv_u32(&mut kv, "qwen35.attention.key_length", 32);
-        kv_u32(&mut kv, "qwen35.attention.value_length", 32);
-        kv_f32(&mut kv, "qwen35.rope.freq_base", 10_000_000.0);
-        kv_u32(&mut kv, "qwen35.rope.dimension_count", 16);
-        if bad == "bad_sections" {
-            kv_u32_array(&mut kv, "qwen35.rope.dimension_sections", &[4, 2, 1, 2]);
-        } else {
-            kv_u32_array(&mut kv, "qwen35.rope.dimension_sections", &[4, 2, 1, 1]);
-        }
-        kv_f32(&mut kv, "qwen35.attention.layer_norm_rms_epsilon", 1e-6);
-        kv_u32(&mut kv, "qwen35.full_attention_interval", 2);
-        kv_u32(&mut kv, "qwen35.ssm.conv_kernel", 2);
-        kv_u32(&mut kv, "qwen35.ssm.state_size", 16);
-        kv_u32(&mut kv, "qwen35.ssm.group_count", 2);
-        kv_u32(&mut kv, "qwen35.ssm.time_step_rank", 4);
-        kv_u32(&mut kv, "qwen35.ssm.inner_size", 64);
-        let mut tokenizer_kv_count: u64 = 0;
-        if opts.include_tokenizer {
-            tokenizer_kv_count = 7;
-            let model = if bad == "bad_tokenizer_model" { "llama" } else { "gpt2" };
-            let pre = if bad == "bad_pre" { "qwen2" } else { "qwen35" };
-            kv_str(&mut kv, "tokenizer.ggml.model", model);
-            kv_str(&mut kv, "tokenizer.ggml.pre", pre);
-            if bad == "bad_vocab_tokens" {
-                kv_str_array(
-                    &mut kv,
-                    "tokenizer.ggml.tokens",
-                    &["<unk>", "a", "b", "c", "d", "e", "f"],
-                );
-            } else {
-                kv_str_array(
-                    &mut kv,
-                    "tokenizer.ggml.tokens",
-                    &["<unk>", "a", "b", "c", "d", "e", "f", "g"],
-                );
-            }
-            kv_i32_array(&mut kv, "tokenizer.ggml.token_type", &[2, 1, 1, 1, 6, 6, 1, 1]);
-            kv_str_array(&mut kv, "tokenizer.ggml.merges", &["a b"]);
-            kv_u32(&mut kv, "tokenizer.ggml.eos_token_id", 7);
-            kv_str(&mut kv, "tokenizer.chat_template", "<|im_start|>test");
-        }
-        let kv_count = (20 + tokenizer_kv_count) as u64;
-
-        let mut tensors: Vec<Spec> = Vec::new();
-        let embd_kind = if bad == "bad_kind" { 99 } else { GGML_F16 };
-        tensors.push(spec("token_embd.weight", &[256, 8], embd_kind));
-        tensors.push(spec("output_norm.weight", &[256], 0));
-        if opts.include_output {
-            tensors.push(spec("output.weight", &[256, 8], GGML_BF16));
-        }
-        // Layer 0: recurrent GDN.
-        tensors.push(spec("blk.0.attn_norm.weight", &[256], 0));
-        tensors.push(spec("blk.0.post_attention_norm.weight", &[256], 0));
-        if opts.fused_gdn || bad == "both_fused_split" {
-            tensors.push(spec("blk.0.attn_qkv_gate.weight", &[256, 192], GGML_Q4_K));
-        }
-        if !opts.fused_gdn || bad == "both_fused_split" {
-            tensors.push(spec("blk.0.attn_qkv.weight", &[256, 128], GGML_Q6_K));
-            tensors.push(spec("blk.0.attn_gate.weight", &[256, 64], 0));
-        }
-        tensors.push(spec("blk.0.ssm_conv1d.weight", &[2, 128], 0));
-        tensors.push(spec("blk.0.ssm_dt.bias", &[4], 0));
-        if bad != "missing_ssm_a" {
-            tensors.push(spec("blk.0.ssm_a", &[4], 0));
-        }
-        if opts.beta_cat {
-            tensors.push(spec("blk.0.ssm_beta_alpha_cat.weight", &[256, 8], GGML_Q8_0));
-        } else {
-            tensors.push(spec("blk.0.ssm_beta.weight", &[256, 4], GGML_Q8_0));
-            tensors.push(spec("blk.0.ssm_alpha.weight", &[256, 4], GGML_Q8_0));
-        }
-        tensors.push(spec("blk.0.ssm_norm.weight", &[16], 0));
-        tensors.push(spec("blk.0.ssm_out.weight", &[64, 256], 0));
-        tensors.push(spec("blk.0.ffn_gate.weight", &[256, 512], GGML_Q8_0));
-        tensors.push(spec("blk.0.ffn_up.weight", &[256, 512], 0));
-        if bad == "bad_down" {
-            tensors.push(spec("blk.0.ffn_down.weight", &[256, 512], 0));
-        } else {
-            tensors.push(spec("blk.0.ffn_down.weight", &[512, 256], 0));
-        }
-        // Layer 1: full attention.
-        tensors.push(spec("blk.1.attn_norm.weight", &[256], 0));
-        tensors.push(spec("blk.1.post_attention_norm.weight", &[256], 0));
-        if opts.full_fused {
-            tensors.push(spec("blk.1.attn_qkv.weight", &[256, 192], GGML_Q5_K));
-        } else if opts.full_gate_split {
-            tensors.push(spec("blk.1.attn_q.weight", &[256, 64], GGML_Q4_K));
-            tensors.push(spec("blk.1.attn_gate.weight", &[256, 64], 0));
-            tensors.push(spec("blk.1.attn_k.weight", &[256, 32], 0));
-            tensors.push(spec("blk.1.attn_v.weight", &[256, 32], 0));
-        } else {
-            tensors.push(spec("blk.1.attn_q.weight", &[256, 128], GGML_Q4_K));
-            tensors.push(spec("blk.1.attn_k.weight", &[256, 32], 0));
-            tensors.push(spec("blk.1.attn_v.weight", &[256, 32], 0));
-        }
-        tensors.push(spec("blk.1.attn_output.weight", &[64, 256], 0));
-        tensors.push(spec("blk.1.attn_q_norm.weight", &[32], 0));
-        tensors.push(spec("blk.1.attn_k_norm.weight", &[32], 0));
-        tensors.push(spec("blk.1.ffn_gate.weight", &[256, 512], 0));
-        tensors.push(spec("blk.1.ffn_up.weight", &[256, 512], 0));
-        tensors.push(spec("blk.1.ffn_down.weight", &[512, 256], 0));
-        if bad == "duplicate_tensor" {
-            tensors.push(spec("output_norm.weight", &[256], 0));
-        }
-
-        let mut offsets: Vec<u64> = Vec::new();
-        let mut cur: u64 = 0;
-        for t in &tensors {
-            offsets.push(cur);
-            cur += tensor_bytes(&t.dims, t.kind) as u64;
-            cur = (cur + 31) / 32 * 32;
-        }
-        if bad == "overlap" && offsets.len() > 1 {
-            offsets[1] = offsets[0];
-        }
-
-        let mut out: Vec<u8> = Vec::new();
-        out.extend_from_slice(b"GGUF");
-        out.extend_from_slice(&3u32.to_le_bytes());
-        out.extend_from_slice(&(tensors.len() as u64).to_le_bytes());
-        out.extend_from_slice(&kv_count.to_le_bytes());
-        out.extend_from_slice(&kv);
-        for (t, off) in tensors.iter().zip(offsets.iter()) {
-            push_str(&mut out, &t.name);
-            out.extend_from_slice(&(t.dims.len() as u32).to_le_bytes());
-            for d in &t.dims {
-                out.extend_from_slice(&(*d as u64).to_le_bytes());
-            }
-            out.extend_from_slice(&t.kind.to_le_bytes());
-            out.extend_from_slice(&off.to_le_bytes());
-        }
-        while out.len() % 32 != 0 {
-            out.push(0);
-        }
-        let data_start = out.len();
-        for (t, off) in tensors.iter().zip(offsets.iter()) {
-            let target = data_start + *off as usize;
-            if out.len() < target {
-                out.resize(target, 0);
-            }
-            let n = tensor_bytes(&t.dims, t.kind);
-            let start = out.len();
-            out.resize(start + n, 0);
-            for i in 0..n {
-                out[start + i] = ((i * 31 + 7) & 0xFF) as u8;
-            }
-        }
-        out
-    }
-
-    fn base_opts() -> Opts {
-        Opts {
-            include_output: true,
-            include_tokenizer: true,
-            ..Default::default()
-        }
-    }
-
-    fn span_keys(data: &[u8], spans: &[Range<usize>]) -> Vec<String> {
-        spans
+    pub(crate) fn tensor(&self, names: &[String], role: &str) -> Result<(&str, &Tensor)> {
+        names
             .iter()
-            .map(|s| {
-                let raw = &data[s.clone()];
-                let len = u64::from_le_bytes(raw[0..8].try_into().unwrap()) as usize;
-                String::from_utf8(raw[8..8 + len].to_vec()).unwrap()
-            })
-            .collect()
+            .find_map(|n| self.tensors.get_key_value(n))
+            .map(|(name, t)| (name.as_str(), t))
+            .ok_or_else(|| format!("missing tensor for {role}: {}", names.join(", ")))
     }
 
-    #[test]
-    fn parses_tiny_split_model_with_tokenizer_spans() {
-        let data = build(&base_opts());
-        let m = Model::parse(&data).unwrap();
-        assert_eq!(m.hp.layers, 2);
-        assert_eq!(m.hp.embd, 256);
-        assert_eq!(m.hp.ff, 512);
-        assert_eq!(m.hp.heads, 2);
-        assert_eq!(m.hp.kv_heads, 1);
-        assert_eq!(m.hp.head_dim, 32);
-        assert_eq!(m.hp.value_dim, 32);
-        assert_eq!(m.hp.interval, 2);
-        assert_eq!(m.hp.rope_dim, 16);
-        assert_eq!(m.hp.sections, [4, 2, 1, 1]);
-        assert_eq!(m.hp.conv, 2);
-        assert_eq!(m.hp.inner, 64);
-        assert_eq!(m.hp.state, 16);
-        assert_eq!(m.hp.rank, 4);
-        assert_eq!(m.hp.groups, 2);
-        assert_eq!(m.hp.vocab, 8);
-        assert_eq!(m.hp.context, 64);
-        assert!(m.hp.eps > 0.0 && m.hp.eps < 0.001);
-        assert_eq!(m.hp.freq_base, 10_000_000.0);
-        assert!(m.hp.recurrent(0));
-        assert!(!m.hp.recurrent(1));
-        assert!(!m.hp.recurrent(2)); // at/beyond trunk layers
+    fn expect_dims(&self, name: &str, expected: &[usize]) -> Result<()> {
+        let t = self
+            .tensors
+            .get(name)
+            .ok_or_else(|| format!("missing tensor {name}"))?;
+        if t.dims != expected {
+            return Err(format!(
+                "tensor {name} has dims {:?}, expected {expected:?}",
+                t.dims
+            ));
+        }
+        Ok(())
+    }
 
-        assert_eq!(m.tokens.len(), 8);
-        assert_eq!(m.token_types, vec![2, 1, 1, 1, 6, 6, 1, 1]);
-        assert_eq!(m.merges, vec!["a b".to_string()]);
-        assert_eq!(m.template, "<|im_start|>test");
-        assert_eq!(m.eos, Some(7));
+    fn expect_one(&self, [a, b]: &[String; 2], expected: &[usize], role: &str) -> Result<()> {
+        match (self.tensors.contains_key(a), self.tensors.contains_key(b)) {
+            (true, false) => self.expect_dims(a, expected),
+            (false, true) => self.expect_dims(b, expected),
+            (true, true) => Err(format!("ambiguous tensors for {role}: {a}, {b}")),
+            (false, false) => Err(format!("missing tensor for {role} ({a}, {b})")),
+        }
+    }
 
-        let keys = span_keys(&data, &m.tokenizer_spans);
-        assert_eq!(
-            keys,
-            vec![
-                "tokenizer.ggml.model",
-                "tokenizer.ggml.pre",
-                "tokenizer.ggml.tokens",
-                "tokenizer.ggml.token_type",
-                "tokenizer.ggml.merges",
-                "tokenizer.ggml.eos_token_id",
-            ]
-        );
-        for s in &m.tokenizer_spans {
-            assert!(s.start < s.end && s.end <= data.len());
+    fn validate_shapes(
+        &self,
+        q_dim: usize,
+        kv_dim: usize,
+        qgate_dim: usize,
+        conv_dim: usize,
+    ) -> Result<()> {
+        let Hp {
+            layers,
+            embd,
+            ff,
+            head_dim,
+            state,
+            rank,
+            conv,
+            inner,
+            vocab,
+            ..
+        } = self.hp;
+        self.expect_dims("output_norm.weight", &[embd])?;
+        if self.tensors.contains_key("output.weight") {
+            self.expect_dims("output.weight", &[embd, vocab])?;
         }
 
-        let embd = m.tensors.get("token_embd.weight").unwrap();
-        assert_eq!(embd.dims, vec![256, 8]);
-        assert_eq!(embd.kind, GGML_F16);
-        assert_eq!(embd.len, 256 * 8 * 2);
-        assert!(embd.offset + embd.len <= data.len());
-        assert!(m.tensors.contains_key("blk.0.ssm_beta.weight"));
-        assert!(!m.tensors.contains_key("blk.0.attn_qkv_gate.weight"));
-        assert_eq!(
-            m.tensors.get("blk.1.attn_q.weight").unwrap().dims,
-            vec![256, 128]
-        );
-        assert_eq!(
-            m.tensors.get("blk.0.ssm_a").unwrap().dims,
-            vec![4]
-        );
-    }
+        for i in 0..layers {
+            let block = Block(i);
+            self.expect_dims(&block.name("attn_norm.weight"), &[embd])?;
+            self.expect_one(&block.post_norm(), &[embd], "post-attention norm")?;
+            self.expect_dims(&block.name("ffn_gate.weight"), &[embd, ff])?;
+            self.expect_dims(&block.name("ffn_up.weight"), &[embd, ff])?;
+            self.expect_dims(&block.name("ffn_down.weight"), &[ff, embd])?;
 
-    #[test]
-    fn parses_fused_and_gate_split_forms() {
-        let mut o = base_opts();
-        o.fused_gdn = true;
-        o.beta_cat = true;
-        o.full_fused = true;
-        let data = build(&o);
-        let m = Model::parse(&data).unwrap();
-        assert_eq!(
-            m.tensors.get("blk.0.attn_qkv_gate.weight").unwrap().dims,
-            vec![256, 192]
-        );
-        assert_eq!(
-            m.tensors.get("blk.0.ssm_beta_alpha_cat.weight").unwrap().dims,
-            vec![256, 8]
-        );
-        assert_eq!(
-            m.tensors.get("blk.1.attn_qkv.weight").unwrap().dims,
-            vec![256, 192]
-        );
-        assert!(!m.tensors.contains_key("blk.1.attn_q.weight"));
+            if self.hp.recurrent(i) {
+                // GDN: fused (qkv+z, beta+alpha) xor split forms.
+                let qkvz_candidates = block.qkvz();
+                let gate_candidates = block.gate();
+                let qkv = block.name("attn_qkv.weight");
+                if self.has_any(&qkvz_candidates) {
+                    if self.tensors.contains_key(&qkv) || self.has_any(&gate_candidates) {
+                        return Err(format!("layer {i} mixes fused and split GDN qkvz tensors"));
+                    }
+                    let fused_rows = conv_dim
+                        .checked_add(inner)
+                        .ok_or_else(|| "gdn fused dimension overflow".to_string())?;
+                    self.expect_one(&qkvz_candidates, &[embd, fused_rows], "attn_qkv_gate")?;
+                } else {
+                    self.expect_dims(&qkv, &[embd, conv_dim])?;
+                    self.expect_one(&gate_candidates, &[embd, inner], "attn_gate")?;
+                }
 
-        let mut o = base_opts();
-        o.full_gate_split = true;
-        let m = Model::parse(&build(&o)).unwrap();
-        assert_eq!(
-            m.tensors.get("blk.1.attn_q.weight").unwrap().dims,
-            vec![256, 64]
-        );
-        assert_eq!(
-            m.tensors.get("blk.1.attn_gate.weight").unwrap().dims,
-            vec![256, 64]
-        );
-    }
+                self.expect_dims(&block.name("ssm_conv1d.weight"), &[conv, conv_dim])?;
+                self.expect_dims(&block.name("ssm_dt.bias"), &[rank])?;
+                self.expect_one(&block.ssm_a(), &[rank], "ssm_a")?;
 
-    #[test]
-    fn parses_without_tokenizer_or_output() {
-        let mut o = base_opts();
-        o.include_tokenizer = false;
-        o.include_output = false;
-        let m = Model::parse(&build(&o)).unwrap();
-        assert!(m.tokens.is_empty());
-        assert!(m.token_types.is_empty());
-        assert!(m.merges.is_empty());
-        assert!(m.template.is_empty());
-        assert_eq!(m.eos, None);
-        assert!(m.tokenizer_spans.is_empty());
-        assert!(!m.tensors.contains_key("output.weight"));
-    }
-
-    #[test]
-    fn rejects_broken_models() {
-        for case in [
-            "bad_down",
-            "missing_ssm_a",
-            "both_fused_split",
-            "bad_kind",
-            "duplicate_tensor",
-            "overlap",
-            "bad_sections",
-            "bad_tokenizer_model",
-            "bad_pre",
-            "bad_vocab_tokens",
-        ] {
-            let mut o = base_opts();
-            o.breakage = case;
-            let data = build(&o);
-            assert!(Model::parse(&data).is_err(), "case {case} must fail");
+                let ba_candidates = block.beta_alpha();
+                let beta = block.name("ssm_beta.weight");
+                let alpha = block.name("ssm_alpha.weight");
+                if self.has_any(&ba_candidates) {
+                    if self.tensors.contains_key(&beta) || self.tensors.contains_key(&alpha) {
+                        return Err(format!(
+                            "layer {i} mixes fused and split ssm beta/alpha tensors"
+                        ));
+                    }
+                    let rows = 2usize
+                        .checked_mul(rank)
+                        .ok_or_else(|| "ssm beta/alpha dimension overflow".to_string())?;
+                    self.expect_one(&ba_candidates, &[embd, rows], "ssm_beta_alpha")?;
+                } else {
+                    self.expect_dims(&beta, &[embd, rank])?;
+                    self.expect_dims(&alpha, &[embd, rank])?;
+                }
+                self.expect_dims(&block.name("ssm_norm.weight"), &[state])?;
+                self.expect_dims(&block.name("ssm_out.weight"), &[inner, embd])?;
+            } else {
+                // Full attention: fused qkv xor split q/k/v (with the
+                // gate either fused into attn_q per head or separate).
+                let q_name = block.name("attn_q.weight");
+                let k_name = block.name("attn_k.weight");
+                let v_name = block.name("attn_v.weight");
+                let gate_candidates = block.gate();
+                let qkv = block.name("attn_qkv.weight");
+                let gate_present = self.has_any(&gate_candidates);
+                if self.tensors.contains_key(&qkv) {
+                    if self.tensors.contains_key(&q_name)
+                        || self.tensors.contains_key(&k_name)
+                        || self.tensors.contains_key(&v_name)
+                        || gate_present
+                    {
+                        return Err(format!(
+                            "layer {i} mixes fused and split attention qkv tensors"
+                        ));
+                    }
+                    let rows = qgate_dim
+                        .checked_add(
+                            2usize
+                                .checked_mul(kv_dim)
+                                .ok_or_else(|| "attention kv dimension overflow".to_string())?,
+                        )
+                        .ok_or_else(|| "attention fused dimension overflow".to_string())?;
+                    self.expect_dims(&qkv, &[embd, rows])?;
+                } else {
+                    let width = if gate_present { q_dim } else { qgate_dim };
+                    self.expect_dims(&q_name, &[embd, width])?;
+                    if gate_present {
+                        self.expect_one(&gate_candidates, &[embd, q_dim], "attn_gate")?;
+                    }
+                    self.expect_dims(&k_name, &[embd, kv_dim])?;
+                    self.expect_dims(&v_name, &[embd, kv_dim])?;
+                }
+                self.expect_one(&block.attn_output(), &[q_dim, embd], "attn_output")?;
+                self.expect_dims(&block.name("attn_q_norm.weight"), &[head_dim])?;
+                self.expect_dims(&block.name("attn_k_norm.weight"), &[head_dim])?;
+            }
         }
-        let data = build(&base_opts());
-        assert!(Model::parse(&data[..data.len() - 1]).is_err()); // truncated
-        let mut bad_magic = data.clone();
-        bad_magic[0] = b'X';
-        assert!(Model::parse(&bad_magic).is_err());
-        let mut bad_version = data;
-        bad_version[4..8].copy_from_slice(&2u32.to_le_bytes());
-        assert!(Model::parse(&bad_version).is_err());
-    }
 
-    #[test]
-    fn recurrent_interval_edges() {
-        let m = Model::parse(&build(&base_opts())).unwrap();
-        let mut hp = m.hp.clone();
-        hp.interval = 1;
-        assert!(!hp.recurrent(0) && !hp.recurrent(1));
-        hp.interval = 4;
-        assert!(hp.recurrent(0) && hp.recurrent(1));
-        hp.interval = 0; // defensive: never divides by zero
-        assert!(!hp.recurrent(0));
+        Ok(())
     }
 }

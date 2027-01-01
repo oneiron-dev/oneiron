@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
 use crate::package_tree::check_tree_paths;
@@ -420,7 +420,9 @@ mod tests {
     }
 
     fn entry(ref_string: &str, files: &str) -> String {
-        format!(r#"{{"name":"n","description":"d","version":"1","content_hash":"{HASH}","ref_string":"{ref_string}","files":{files}}}"#)
+        format!(
+            r#"{{"name":"n","description":"d","version":"1","content_hash":"{HASH}","ref_string":"{ref_string}","files":{files}}}"#
+        )
     }
 
     fn endpoint() -> url::Url {
@@ -442,110 +444,66 @@ mod tests {
     }
 
     #[test]
-    fn a_local_and_an_external_member_hash_only_the_resolved_files() {
-        use crate::forms::{FetchedPackage, PackageFile};
-        let hash = crate::package_tree::tree_hash([("pack", &b"body"[..])]).unwrap();
-        for repo in [None, Some("heron/shelf")] {
-            let index = serde_json::json!({"schema":1,"packages":[{
-                "name":"one", "version":"1", "description":"member", "content_hash":hash,
-                "member":{"repo":repo, "ref":"stable", "commit":"a".repeat(40), "subdirectory":"one", "member_path":"pack", "integrity":hash},
-                "files":[{"path":"one/pack","url":"one/pack"},{"path":"two/pack","url":"two/pack"}]
-            }]});
-            let HubListing::Native(list) =
-                read_hub_index(index.to_string().as_bytes(), usize::MAX).unwrap()
-            else {
-                panic!("native")
-            };
-            let address = &list.packages[0].ref_string;
-            let member = bundle_member(address).unwrap().unwrap();
-            let (_, files) = native_files_to_fetch(&list, &endpoint(), address, &hash).unwrap();
-            let mut fetched = FetchedPackage {
-                files: files
-                    .into_iter()
-                    .map(|(path, _)| PackageFile {
-                        path,
-                        content: b"body".to_vec(),
-                    })
-                    .collect(),
-                revision: member.commit.clone(),
-                expected: None,
-            };
-            fetched.resolve_member(&member).unwrap();
-            assert_eq!(
-                crate::package_tree::tree_hash(
-                    fetched
-                        .files
-                        .iter()
-                        .map(|f| (f.path.as_str(), f.content.as_slice()))
-                )
-                .unwrap(),
-                hash
-            );
-            assert!(bundle_member(&address.replace(&member.commit, "stable")).is_err());
-        }
-    }
-
-    #[test]
     fn a_native_index_refuses_bad_entries_before_any_fetch() {
-        let two = format!("{},{}", entry("a", r#"[{"path":"SKILL.md","url":"x"}]"#), entry("a", r#"[{"path":"SKILL.md","url":"y"}]"#));
+        let one = entry("a", r#"[{"path":"SKILL.md","url":"x"}]"#);
+        let other = entry("a", r#"[{"path":"SKILL.md","url":"y"}]"#);
         for body in [
-            native(&two),
+            native(&format!("{one},{other}")),
             native(&entry("a", "[]")),
             native(&entry("a", r#"[{"path":"../x","url":"x"}]"#)),
             native(&entry("a", r#"[{"path":"A","url":"x"},{"path":"a","url":"y"}]"#)),
             native(&entry("a", r#"[{"path":"SKILL.md","url":"x","extra":1}]"#)),
             r#"{"schema":2,"packages":[]}"#.to_owned(),
+            native(&one).replace(HASH, &HASH.to_uppercase()),
         ] {
-            assert!(
-                read_hub_index(body.as_bytes(), usize::MAX).is_err(),
-                "{body}"
-            );
+            assert!(read_hub_index(body.as_bytes(), usize::MAX).is_err(), "{body}");
         }
-        let body = native(&entry("a", r#"[{"path":"SKILL.md","url":"x"}]"#)).replace(HASH, &HASH.to_uppercase());
-        assert!(read_hub_index(body.as_bytes(), usize::MAX).is_err());
-        let body = native(&entry("a", r#"[{"path":"SKILL.md","url":"x"}]"#));
+        let body = native(&one);
         assert!(read_hub_index(body.as_bytes(), body.len() - 1).is_err());
     }
 
     #[test]
     fn a_discovery_index_checks_names_schema_and_urls() {
-        let body = format!(r#"{{"$schema":"{WELL_KNOWN_SCHEMA}","skills":[{{"name":"pdf-tools","description":"d","type":"archive","url":"/a.tar.gz","digest":"sha256:00","more":1}}]}}"#);
-        let HubListing::WellKnown(index) = read_hub_index(body.as_bytes(), usize::MAX).unwrap()
-        else {
+        let body = format!(
+            r#"{{"$schema":"{WELL_KNOWN_SCHEMA}","skills":[{{"name":"pdf-tools","description":"d","type":"archive","url":"/a.tar.gz","digest":"sha256:00","more":1}}]}}"#
+        );
+        let HubListing::WellKnown(index) = read_hub_index(body.as_bytes(), usize::MAX).unwrap() else {
             panic!("well-known")
         };
         let (expected, fetch) = well_known_to_fetch(&index, &endpoint(), "pdf-tools").unwrap();
         assert_eq!(expected.version, None);
-        assert!(matches!(fetch, WellKnownFetch::Archive { ref url, .. } if url.as_str() == "https://hub.example.org/a.tar.gz"));
+        assert!(
+            matches!(fetch, WellKnownFetch::Archive { ref url, .. } if url.as_str() == "https://hub.example.org/a.tar.gz")
+        );
         for name in ["Pdf", "-a", "a-", "a--b", ""] {
             let body = format!(r#"{{"skills":[{{"name":"{name}","description":"d"}}]}}"#);
-            assert!(
-                read_hub_index(body.as_bytes(), usize::MAX).is_err(),
-                "{name}"
-            );
+            assert!(read_hub_index(body.as_bytes(), usize::MAX).is_err(), "{name}");
         }
         let body = r#"{"$schema":"https://example.org/other","skills":[]}"#;
-        assert_eq!(
-            read_hub_index(body.as_bytes(), usize::MAX),
-            Err("unsupported discovery index")
-        );
+        assert_eq!(read_hub_index(body.as_bytes(), usize::MAX), Err("unsupported discovery index"));
         let files = r#"{"skills":[{"name":"a","description":"d","files":["SKILL.md","ref/x.md"]}]}"#;
-        let HubListing::WellKnown(index) = read_hub_index(files.as_bytes(), usize::MAX).unwrap()
-        else {
+        let HubListing::WellKnown(index) = read_hub_index(files.as_bytes(), usize::MAX).unwrap() else {
             panic!("well-known")
         };
-        let (_, WellKnownFetch::Files(files)) = well_known_to_fetch(&index, &endpoint(), "a").unwrap() else { panic!("files") };
+        let (_, WellKnownFetch::Files(files)) = well_known_to_fetch(&index, &endpoint(), "a").unwrap() else {
+            panic!("files")
+        };
         assert_eq!(files[1].1.as_str(), "https://hub.example.org/index/a/ref/x.md");
     }
 
     #[test]
     fn no_url_leaves_the_hub_and_no_endpoint_carries_a_secret() {
         let hub = endpoint();
-        assert_eq!(same_origin_url(&hub, "https://elsewhere.example.org/x").unwrap_err(), CROSS_ORIGIN);
-        assert_eq!(same_origin_url(&hub, "//elsewhere.example.org/x").unwrap_err(), CROSS_ORIGIN);
-        assert_eq!(same_origin_url(&hub, "http://hub.example.org/x").unwrap_err(), CROSS_ORIGIN);
+        for other in ["https://elsewhere.example.org/x", "//elsewhere.example.org/x", "http://hub.example.org/x"] {
+            assert_eq!(same_origin_url(&hub, other), Err("cross-origin package URL refused"));
+        }
         assert!(same_origin_url(&hub, "x?token=1").is_err());
-        for endpoint in ["ftp://hub.example.org/", "https://user:pw@hub.example.org/", "https://hub.example.org/?q=1", "https://hub.example.org/#f"] {
+        for endpoint in [
+            "ftp://hub.example.org/",
+            "https://user:pw@hub.example.org/",
+            "https://hub.example.org/?q=1",
+            "https://hub.example.org/#f",
+        ] {
             assert!(checked_hub_url(endpoint).is_err(), "{endpoint}");
         }
     }
@@ -564,20 +522,35 @@ mod tests {
         assert_eq!(budget.next_limit(), 5);
         let expected = ExpectedPackage { name: "n".into(), description: "d".into(), version: None };
         assert!(check_identity(&expected, "n", "9", "d").is_ok());
-        assert!(check_identity(&ExpectedPackage { version: Some("1".into()), ..expected.clone() }, "n", "9", "d").is_err());
+        assert!(
+            check_identity(&ExpectedPackage { version: Some("1".into()), ..expected.clone() }, "n", "9", "d")
+                .is_err()
+        );
         assert!(check_identity(&expected, "m", "9", "d").is_err());
         assert_eq!(read_bounded_answer(404, b"", 1), Err("HTTP hub status or length refused"));
         assert_eq!(read_bounded_answer(200, b"ab", 1), Err("HTTP hub body exceeds bound"));
     }
-    /// The old git fetcher's endpoint rule: the shorthand is written out, a path is kept, a URL carries no
-    /// login, query or fragment and is `http` or `https`; a local folder is an absolute path alone.
     #[test]
     fn a_git_endpoint_is_the_shorthand_a_path_or_a_url_with_no_login_and_a_local_folder_is_an_absolute_path() {
         assert_eq!(checked_git_endpoint("heron/shelf.git"), Ok("https://github.com/heron/shelf.git".into()));
         assert_eq!(checked_git_endpoint("/srv/shelf"), Ok("/srv/shelf".into()));
-        assert_eq!(checked_git_endpoint("https://git.example/shelf.git"), Ok("https://git.example/shelf.git".into()));
-        for refused in ["https://heron:stand-in-token-0001@git.example/shelf.git", "https://heron@git.example/s.git", "https://git.example/s.git?t=1", "https://git.example/s.git#t", "ssh://git.example/s.git", "file:///srv/shelf"] {
-            assert_eq!(checked_git_endpoint(refused), Err("Git endpoint scheme or credentials refused"), "{refused}");
+        assert_eq!(
+            checked_git_endpoint("https://git.example/shelf.git"),
+            Ok("https://git.example/shelf.git".into())
+        );
+        for refused in [
+            "https://heron:stand-in-token-0001@git.example/shelf.git",
+            "https://heron@git.example/s.git",
+            "https://git.example/s.git?t=1",
+            "https://git.example/s.git#t",
+            "ssh://git.example/s.git",
+            "file:///srv/shelf",
+        ] {
+            assert_eq!(
+                checked_git_endpoint(refused),
+                Err("Git endpoint scheme or credentials refused"),
+                "{refused}"
+            );
         }
         assert_eq!(checked_git_endpoint(".hidden/shelf/of herons"), Err("invalid Git endpoint"));
         assert_eq!(checked_local_endpoint("/srv/shelf"), Ok("/srv/shelf".into()));
@@ -585,8 +558,6 @@ mod tests {
             assert!(checked_local_endpoint(refused).is_err(), "{refused}");
         }
     }
-    /// The old fetcher kept an absolute path in its canonical form (`std::fs::canonicalize`, for a git hub and for
-    /// a local folder). A pack opens no file: a path with a `.` or `..` part is refused, never kept as typed.
     #[test]
     fn an_absolute_path_with_a_dot_or_dot_dot_part_is_refused_for_a_git_hub_and_for_a_local_folder() {
         for refused in ["/srv/../etc/shelf", "/srv/./shelf", "/srv/shelf/..", "/.."] {

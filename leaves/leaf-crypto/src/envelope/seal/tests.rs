@@ -1,7 +1,5 @@
-// PORTED FROM crates/oneiron-crypto/src/envelope/seal/tests.rs @ fc850abbb26
-//! The HKDF key schedule's stack wipe (RustCrypto/meta#38): the bare schedule leaves
-//! its secrets below its caller, and `aead_key` leaves none. Run in a release build, this
-//! is also the check that `aead_key_inner` stays out of line.
+//! Check that the out-of-line HKDF schedule and passphrase stretch fit
+//! within the stack wiped below their callers (RustCrypto/meta#38).
 
 use hkdf::Hkdf;
 use sha2::Sha256;
@@ -62,72 +60,33 @@ fn the_hkdf_key_schedule_leaves_no_secret_below_its_caller() {
     let mut key = [0u8; 32];
     hkdf.expand_multi_info(&[KEY_LABEL, header], &mut key)
         .expect("hkdf");
-    let secrets = [
-        ("wrap secret", secret.to_vec()),
-        ("prk", prk.to_vec()),
-        ("prk ^ ipad", prk.map(|b| b ^ 0x36).to_vec()),
-        ("prk ^ opad", prk.map(|b| b ^ 0x5c).to_vec()),
-        ("hmac(prk) inner state", hmac_midstate(&prk, 0x36)),
-        ("hmac(prk) outer state", hmac_midstate(&prk, 0x5c)),
-        ("payload key", key.to_vec()),
+    let secrets: &[(&str, &[u8])] = &[
+        ("wrap secret", &secret),
+        ("prk", &prk),
+        ("prk ^ ipad", &prk.map(|b| b ^ 0x36)),
+        ("prk ^ opad", &prk.map(|b| b ^ 0x5c)),
+        ("hmac(prk) inner state", &hmac_midstate(&prk, 0x36)),
+        ("hmac(prk) outer state", &hmac_midstate(&prk, 0x5c)),
+        ("payload key", &key),
     ];
 
-    eprintln!(
-        "hkdf: the key schedule reached {} bytes below its caller; the wipe covers {}",
-        bare.depth(),
-        AEAD_KEY_STACK_WIPE
-    );
-    for (name, bytes) in &secrets {
-        eprintln!(
-            "hkdf: {name}: bare {:?}, wiped {:?}",
-            bare.depth_of(bytes),
-            wiped.depth_of(bytes)
-        );
-    }
     assert!(bare.depth() <= AEAD_KEY_STACK_WIPE);
     assert!(wiped.depth() >= AEAD_KEY_STACK_WIPE);
-    for (name, bytes) in &secrets {
+    for (name, bytes) in secrets {
         assert_eq!(wiped.depth_of(bytes), None, "{name} left on the stack");
     }
 }
 
-/// The promise: the passphrase stretch leaves no copy of its output below its
-/// caller, and an open's key derivation (`opening_key`) none of the payload key, in
-/// the build this test is compiled in. Both write by reference into wiped heap
-/// storage, and the stretch wipes the stack it ran on, which covers the bare
-/// stretch's reach. What the payload cipher itself leaves of the key after a whole
-/// seal or open is not asserted here: the crate's notes, C-29.
-#[test]
-fn the_stretch_and_the_opening_key_leave_no_secret_below_their_caller() {
-    let passphrase = Passphrase::new(b"a made-up passphrase of a test 0123456789").expect("p");
-    let cost = Argon2Cost {
-        m_kib: 19 * 1024,
-        t: 1,
-        p: 1,
-    };
-    let (salt, span) = ([7u8; 32], ARGON2ID_STACK_WIPE + 64 * 1024);
-    let mut out = Box::new(Zeroizing::new([0u8; 32]));
-    let bare = stack_probe::run(span, &mut || {
-        argon2id_inner(&passphrase, &cost, &salt, &mut out).expect("argon2id");
-    });
-    let stretched = stack_probe::run(span, &mut || {
-        argon2id(&passphrase, &cost, &salt, &mut out).expect("argon2id");
-    });
-    eprintln!(
-        "stretch: reached {} bytes below its caller, the wipe covers {ARGON2ID_STACK_WIPE}; its output: bare {:?}, wiped {:?}",
-        bare.depth(),
-        bare.depth_of(&**out),
-        stretched.depth_of(&**out)
-    );
-    assert!(bare.depth() <= ARGON2ID_STACK_WIPE);
-    assert_eq!(stretched.depth_of(&**out), None, "the stretch's output");
-    let start = &passphrase.expose()[..16];
-    assert_eq!(stretched.depth_of(start), None, "the passphrase");
+const COST: Argon2Cost = Argon2Cost {
+    m_kib: 19 * 1024,
+    t: 1,
+    p: 1,
+};
 
+pub(super) fn symmetric(suite: &SuiteId) -> (Kek, SealParams<'static>, OpenPolicy<'_>) {
     let kek = Kek::from_bytes_ref(&core::array::from_fn(|i| (i * 13 + 1) as u8));
-    let suite = SuiteId::XCHACHA20POLY1305_V1;
     let params = SealParams {
-        suite,
+        suite: *suite,
         purpose: Purpose::EscrowRecipient,
         epoch: 2,
         key_id: b"key-1",
@@ -140,11 +99,31 @@ fn the_stretch_and_the_opening_key_leave_no_secret_below_their_caller() {
         recipient: params.recipient,
         key_id: params.key_id,
         wraps: &[WrapType::SymmetricKek],
-        aead_suites: &[suite],
+        aead_suites: std::slice::from_ref(suite),
         kem_suites: &[],
         min_epoch: 0,
-        argon2_max: cost,
+        argon2_max: COST,
     };
+    (kek, params, policy)
+}
+
+#[test]
+fn the_stretch_and_the_opening_key_leave_no_secret_below_their_caller() {
+    let passphrase = Passphrase::new(b"a made-up passphrase of a test 0123456789").expect("p");
+    let (salt, span) = ([7u8; 32], ARGON2ID_STACK_WIPE + 64 * 1024);
+    let mut out = Box::new(Zeroizing::new([0u8; 32]));
+    let bare = stack_probe::run(span, &mut || {
+        argon2id_inner(&passphrase, &COST, &salt, &mut out).expect("argon2id");
+    });
+    let stretched = stack_probe::run(span, &mut || {
+        argon2id(&passphrase, &COST, &salt, &mut out).expect("argon2id");
+    });
+    assert!(bare.depth() <= ARGON2ID_STACK_WIPE);
+    assert_eq!(stretched.depth_of(&**out), None, "the stretch's output");
+    let start = &passphrase.expose()[..16];
+    assert_eq!(stretched.depth_of(start), None, "the passphrase");
+
+    let (kek, params, policy) = symmetric(&SuiteId::XCHACHA20POLY1305_V1);
     let key = SealKey::SymmetricKek(&kek);
     let envelope = seal(&params, key, b"payload", &mut getrandom::SysRng).expect("seal");
     let mut payload_key = [0u8; 32];
@@ -152,9 +131,11 @@ fn the_stretch_and_the_opening_key_leave_no_secret_below_their_caller() {
     aead_key(kek.expose(), salt, header, &mut payload_key).expect("key");
     let mut derived = None;
     let after = stack_probe::run(AEAD_KEY_STACK_WIPE + 64 * 1024, &mut || {
-        derived = envelope
-            .opening_key(OpenKey::SymmetricKek(&kek), &policy)
-            .ok();
+        derived = Some(
+            envelope
+                .opening_key(OpenKey::SymmetricKek(&kek), &policy)
+                .expect("key"),
+        );
     });
     assert_eq!(**derived.expect("key").0, payload_key);
     assert_eq!(after.depth_of(&payload_key), None, "the payload key");

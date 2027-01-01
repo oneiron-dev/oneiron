@@ -126,7 +126,6 @@ impl FrozenReader {
     /// Every live room or thread roster currently holding `place` must also have admitted this
     /// holder at launch (if a roster existed or was joined after launch, fail closed).
     fn kept_place_admits(&self, base: &dyn View, place: &Place, when: Moment) -> bool {
-        let mut held_by_any = false;
         for (k, r) in base
             .scan(&core_scope::TABLE_ROOM, b"")
             .into_iter()
@@ -135,7 +134,6 @@ impl FrozenReader {
             if !place.is_inside(&r.place) {
                 continue;
             }
-            held_by_any = true;
             let Some(roster_id) = Id::from_stored(&k) else {
                 return false;
             };
@@ -143,7 +141,6 @@ impl FrozenReader {
                 return false;
             }
         }
-        let _ = held_by_any;
         true
     }
 }
@@ -344,9 +341,9 @@ impl RunSight {
 
     /// Intersects a `ScopeValue` (for `View::callers_value`) with the frozen readers evaluated
     /// for `(key, row)` and the explicit place union so no core write or check can exceed the cut.
-    pub(crate) fn narrow_scope_for_row(
+    pub(super) fn narrow_scope_for_row(
         &self,
-        base: &Snapshot,
+        base: &dyn View,
         key: &RowKey,
         row: &Row,
         scope: ScopeValue,
@@ -368,11 +365,7 @@ impl RunSight {
         for sight in met.sights {
             for place in allowed {
                 if let Some(inter) = sight.place.stricter(place) {
-                    narrowed_sights.push(Sight {
-                        place: inter,
-                        window: sight.window,
-                        floor: sight.floor,
-                    });
+                    narrowed_sights.push(Sight { place: inter, ..sight });
                 }
             }
         }

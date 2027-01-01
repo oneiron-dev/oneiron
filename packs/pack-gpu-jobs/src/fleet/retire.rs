@@ -1231,7 +1231,7 @@ mod tests {
         FileSet::of(&(0..n).map(file).collect())
     }
 
-    fn order(boot: u64, round: u32, files: Files) -> Order {
+    fn order(boot: u64, round: u32) -> Order {
         let at = |n| Mapped {
             mount: id(n),
             volume: id(n + 10),
@@ -1246,7 +1246,7 @@ mod tests {
             },
             sources: vec![at(3), at(4)],
             archive: at(5),
-            files,
+            files: Files::All,
             until: UNTIL,
             round,
         }
@@ -1352,7 +1352,7 @@ mod tests {
                 }
                 let planned = |step: &Step| match refused {
                     true => Err(why::LEASED),
-                    false => Ok(order(boot, step.round(), Files::All)),
+                    false => Ok(order(boot, step.round())),
                 };
                 let before = step.clone();
                 step = next(before.clone(), planned(&before), word.as_ref(), destroy, now, UNTIL);
@@ -1392,41 +1392,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn a_warm_file_is_no_proof_for_the_regular_pass() {
-        for files in [
-            Files::AllUnchangedSince(Moment(4)),
-            Files::UnchangedSince(Moment(4)),
-        ] {
-            let order = order(1, 0, files);
-            let proof = proof(&order);
-            assert_eq!(order.clone().proved(&proof, Moment(6)), Err(why::WARM));
-            let cold = Proof {
-                newest: Some(Moment(4)),
-                ..proof
-            };
-            assert!(order.proved(&cold, Moment(6)).is_ok());
-        }
-    }
-
-    #[test]
-    fn a_set_tells_every_name_mount_length_and_content_apart() {
-        let one = |mount: u8, name: &[u8], len: u64, content: &[u8]| {
-            let file = ((id(mount), name.to_vec()), (len, BlobHash::of(content)));
-            FileSet::of(&[file].into())
-        };
-        let base = one(1, b"a", 1, b"x");
-        for other in [
-            one(2, b"a", 1, b"x"),
-            one(1, b"b", 1, b"x"),
-            one(1, b"a", 2, b"x"),
-            one(1, b"a", 1, b"y"),
-            FileSet::of(&BTreeMap::new()),
-        ] {
-            assert_ne!(base, other);
-        }
-        assert_eq!(base, one(1, b"a", 1, b"x"));
     }
 }

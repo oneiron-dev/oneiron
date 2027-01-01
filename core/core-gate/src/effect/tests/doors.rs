@@ -1,22 +1,11 @@
-//! The doors a request passes before it leaves or is journalled (card T12, "What a port call answers" and "The
-//! bound envelope"; DESIGN.md 3.16): a read outside is a request its pack sorts as a read; a send to people has its
-//! envelope; a request carries no login of its own; an answer that is not text is screened for known values.
-
 use super::*;
-use core_pack_api::{PortCall};
+use core_pack_api::PortCall;
 
 fn frame_of(method: &str, path: &str, headers: Vec<(String, String)>, body: &[u8]) -> Vec<u8> {
     RequestFrame { host: "smtp.example".into(), method: method.into(), path: path.into(), headers, body: body.to_vec(), ..RequestFrame::default() }.encode()
 }
 
-fn read(g: &mut Gate, call: &str, request: &[u8]) -> Result<Vec<u8>, Refusal> {
-    let operation = PortCall::new(SMTP, Name::new("mail.smtp.status"));
-    read_outside(g, &header(call, MAIL_SEND, Origin::Host), None, &operation, 0, request, false, times(100))
-}
-
-/// Need BROWSER-N6, the run-again guard of a marked read: it is known by its port, operation and request, not by its
-/// number in the run. Run again, a body that makes one read more before the marked one finds it left and it does not
-/// leave a second time; a marked read of another request that never left leaves, at the number the first one had.
+// BROWSER-N6 identifies a read across retries by its port, operation and request.
 #[test]
 fn a_marked_read_leaves_once_for_its_act_whatever_its_number_in_a_run_again() {
     let script = Script::new();
@@ -35,19 +24,16 @@ fn a_marked_read_leaves_once_for_its_act_whatever_its_number_in_a_run_again() {
     assert_eq!((third.word, script.sends()), (words::SEND_NOT_CONFIRMED, 2), "the second marked read left once");
 }
 
-/// A later try that the door refuses, after a try that was sent and that nobody could tell the end of, is not
-/// recorded as "nothing left": the pack's table loses the row of its send between the two tries of a verb that is
-/// sent again by its declaration. The intent is closed as not confirmed, its hold stays held (LN-5), and nothing
-/// is sent a second time.
 #[test]
 fn a_later_try_refused_at_the_door_after_a_send_nobody_could_tell_is_closed_as_not_confirmed() {
     let script = Script::new().on_send(vec![SendOutcome::Unknown]);
     let mut g = gate(&script);
     let hold = hold_for(&mut g, "act");
-    journal_act(&mut g, &header("act", MAIL_SEND_IDEMPOTENT, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
+    let h = header("act", MAIL_SEND_IDEMPOTENT, Origin::Host);
+    journal_act(&mut g, &h, &[request(b"hello")], Some(hold), 100);
     tick(&mut g, 1_000);
     assert_eq!((script.sends(), intent(&g, key("act", 0)).state), (1, IntentState::IntentWritten), "sent once, its end unknown: it may be sent again");
-    g.tables = Arc::new(tables_declaring(false));
+    g.tables = Arc::new(tables_for(mail::declaration(false)));
     let report = tick(&mut g, 2_000);
     assert!(report.refused.iter().any(|r| r.word == words::REQUEST_NOT_DECLARED), "the refusal is reported: {:?}", report.refused);
     assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::NotConfirmed), "a try did leave: nobody can tell");
@@ -55,10 +41,6 @@ fn a_later_try_refused_at_the_door_after_a_send_nobody_could_tell_is_closed_as_n
     assert_eq!(script.sends(), 1, "and nothing is sent again");
 }
 
-/// A login reaches a request by its handle, placed by the broker. A request whose own headers name the header a
-/// login is placed in, or whose bytes hold a value the keystore knows (in its body, in a header, or as bytes that
-/// are no frame), is refused at the door a body hands it in; one that carries none passes. A request journalled
-/// past that door whose headers name the header of its own login fails before it is sent.
 #[test]
 fn mail_3_a_request_that_carries_a_login_of_its_own_is_refused_before_it_is_journalled_or_sent() {
     let script = Script::new();
@@ -79,23 +61,20 @@ fn mail_3_a_request_that_carries_a_login_of_its_own_is_refused_before_it_is_jour
     let mut frame = RequestFrame::read(&named.request).expect("the bench's request is a frame");
     frame.headers = vec![("AUTHORIZATION".into(), "Bearer of the pack's own".into())];
     named.request = frame.encode();
-    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[named], None, &JournalFacts::default(), 100);
+    queue(&mut g, "act", named, None, 100);
     tick(&mut g, 1_000);
     assert_eq!(script.sends(), 0, "it is not sent");
-    assert!(matches!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Failed { ref word, before_send: true, .. }) if *word == words::REQUEST_CARRIES_LOGIN), "{:?}", intent(&g, key("act", 0)).outcome);
+    failed_before_send(&g, key("act", 0), words::REQUEST_CARRIES_LOGIN);
 }
 
-/// The intent is kept in the stored form, read by the one strict reader: its bytes name every field, so a field
-/// added with a default is left out when it says nothing and a row written before it reads on. An intent of the
-/// Gate's own (no operation, no envelope, no declared look-up) does not name the three fields card T12 added, and
-/// reads back whole; one that names them reads back whole too.
+// T12 added optional fields. Older intents must still round-trip byte for byte.
 #[test]
 fn t12_an_intent_is_a_stored_form_and_a_field_that_says_nothing_is_not_in_its_bytes() {
     let script = Script::new();
     let mut g = gate(&script);
-    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    queue(&mut g, "act", request(b"hello"), None, 100);
     let named = OutsideRequest { look_up: Some(true), operation: Some(Name::new("mail.smtp.send")), ..request(b"hello") };
-    journal_act(&mut g, &header("named", MAIL_SEND, Origin::Host), &[named], None, &JournalFacts::default(), 110);
+    queue(&mut g, "named", named, None, 110);
     let view = g.store.snapshot();
     let plain = view.get(&key("act", 0).row_key()).expect("the intent is stored");
     assert_eq!(plain.body.first(), Some(&core_rows::form::FORM_V1), "the stored form, version 1");
@@ -110,7 +89,6 @@ fn t12_an_intent_is_a_stored_form_and_a_field_that_says_nothing_is_not_in_its_by
     assert_eq!(with.read_in_form::<IntentRow>().expect("it reads").look_up, Some(true));
 }
 
-/// Guards an unframed port answer being recorded as a delivered send.
 #[test]
 fn an_unframed_port_answer_is_unknown_not_sent() {
     let unframed = || b"ok".to_vec();
@@ -118,7 +96,7 @@ fn an_unframed_port_answer_is_unknown_not_sent() {
         .on_send(vec![SendOutcome::Sent { answer: unframed() }])
         .on_look_up(vec![LookUp::Sent { answer: unframed() }]);
     let mut g = gate(&script);
-    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    queue(&mut g, "act", request(b"hello"), None, 100);
     tick(&mut g, 1_000);
     let row = intent(&g, key("act", 0));
     assert!(row.outcome.is_none(), "not recorded as sent: {:?}", row.outcome);
@@ -126,20 +104,9 @@ fn an_unframed_port_answer_is_unknown_not_sent() {
     assert!(row.ask.is_some(), "the look-up's bytes are no form either: the Owner is asked");
 }
 
-// Guards against a kept value echoed between non-text bytes being stored raw.
 #[test]
 fn a_known_value_in_an_answer_that_is_not_text_is_masked_before_the_answer_is_kept() {
     let body = [&[0xff, 0xfe, 0x00][..], FAKE_KEY.as_bytes(), &[0xff, 0x80][..]].concat();
-    let script = Script::new().on_send(vec![SendOutcome::Sent { answer: core_pack_api::FarAnswer { status: 200, body, ..Default::default() }.encode() }]);
-    let mut g = gate(&script);
-    keep_what_was_sent(&mut g);
-    kept_secret(&mut g);
-    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
-    tick(&mut g, 1_000);
-    let Some(IntentOutcome::Sent { answer }) = intent(&g, key("act", 0)).outcome else { panic!("sent") };
-    let far = core_pack_api::FarAnswer::read(&answer).expect("the screened answer is still the contract's form");
+    let far = kept_far_answer(&body, |_| request(b"hello"));
     assert!(far.body.starts_with(&[0xff, 0xfe, 0x00]) && far.body.ends_with(&[0xff, 0x80]), "the bytes that are no text stay: {:?}", far.body);
-    for (k, r) in g.store.snapshot().raw_rows() {
-        assert!(!contains(&r.body, FAKE_KEY.as_bytes()), "no row holds the known value: {}", k.table);
-    }
 }

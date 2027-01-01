@@ -1,10 +1,12 @@
 //! A `program.run` as a task of `io.modelcontextprotocol/tasks`: the id names one run, for its own seat alone, and
 //! outlives the server; it never pretends, and carries nothing of the command, its place or its output.
 use proofs_host::mcp::{Mcp, revision};
-use proofs_host::program::{Home, wait_for, with};
+use proofs_host::program::{Home, Seat, wait_for, with};
+use proofs_host::seats::shows;
 use serde_json::{Value, json};
 use std::fs;
 
+const WAIT: &str = "while [ ! -e go ]; do sleep 0.02; done; echo OK";
 const TASKS: &str = "io.modelcontextprotocol/tasks";
 
 struct Runs {
@@ -24,14 +26,18 @@ impl Runs {
         }
     }
 
-    /// A call of `program_run`: a command that says SECRET and ends well when it says OK.
+    fn connect(&self, seat: &Seat, place: &Value) -> Mcp {
+        let mut mcp = self.home.mcp_at(seat, place, &[]);
+        mcp.meta = revision(json!({"extensions": {TASKS: {}}}));
+        mcp
+    }
+
     fn call(&self, work: &str, command: &str) -> Value {
         let env = json!([["SECRET_NAME", "SECRET_VALUE"]]);
         json!({"args": {"work": work, "worktree": self.folder, "command": format!("echo SECRET; {command}"), "expect": "OK", "env": env}, "call": work})
     }
 }
 
-/// The task once it works no more.
 fn ended(mcp: &mut Mcp, id: &Value) -> Value {
     wait_for("the run's end", || {
         let task = mcp.result("tasks/get", json!({ "taskId": id }));
@@ -50,20 +56,12 @@ fn program_ticket_survives_restart() {
     let home = &runs.home;
     let seat = home.seat("seat");
     home.member(&seat);
-    let start = || {
-        let mut mcp = home.mcp(&seat, &[]);
-        mcp.meta = revision(json!({"extensions": {TASKS: {}}}));
-        mcp
-    };
+    let start = || runs.connect(&seat, &home.place);
     let mut mcp = start();
-    let waits = runs.call("waits", "while [ ! -e go ]; do sleep 0.02; done; echo OK");
+    let waits = runs.call("waits", WAIT);
     let made = mcp.call("program_run", waits.clone());
     let id = &made["taskId"];
-    assert_eq!(
-        (&made["status"], &made["pollIntervalMs"]),
-        (&json!("working"), &json!(5000)),
-        "{made}"
-    );
+    shows(&made, json!({"status":"working","pollIntervalMs":5000}));
     assert!(!made.to_string().contains("SECRET"));
 
     // The same named call is the same run; the pace is the Owner's.
@@ -71,13 +69,9 @@ fn program_ticket_survives_restart() {
     defaults["Map"]["mcp"]["Map"]["poll_ms"] = json!({"Int": 2500});
     home.set("talk.lead.defaults", defaults);
     let again = mcp.call("program_run", waits);
-    assert_eq!(
-        (
-            &again["taskId"],
-            &again["pollIntervalMs"],
-            &again["createdAt"]
-        ),
-        (id, &json!(2500), &made["createdAt"])
+    shows(
+        &again,
+        json!({"taskId":id,"pollIntervalMs":2500,"createdAt":made["createdAt"]}),
     );
     let answer = json!({"taskId": id, "inputResponses": {"k": {"action": "accept"}}});
     assert_eq!(mcp.error("tasks/update", answer), -32602);
@@ -91,17 +85,13 @@ fn program_ticket_survives_restart() {
     );
     fs::write(home.file("SECRET_FOLDER/go"), "").unwrap();
     let done = ended(&mut mcp, id);
-    let seen = &done["result"]["structuredContent"];
-    assert_eq!(
-        (&done["status"], &done["result"]["isError"]),
-        (&json!("completed"), &json!(false)),
-        "{done}"
+    shows(
+        &done,
+        json!({
+            "status":"completed","createdAt":made["createdAt"],
+            "result":{"isError":false,"structuredContent":{"work":"waits","exit":0,"passed":true}}
+        }),
     );
-    assert_eq!(
-        (&seen["work"], &seen["exit"], &seen["passed"]),
-        (&json!("waits"), &json!(0), &json!(true))
-    );
-    assert_eq!(done["createdAt"], made["createdAt"]);
     drop(mcp);
     assert_eq!(start().result("tasks/get", json!({ "taskId": id })), done);
 }
@@ -112,10 +102,8 @@ fn program_run_cancel_stops_running_process_and_refuses_completed_run() {
     let home = &runs.home;
     let seat = home.seat("seat");
     home.member(&seat);
-    let mut mcp = home.mcp(&seat, &[]);
-    mcp.meta = revision(json!({"extensions": {TASKS: {}}}));
-
-    let waits = runs.call("waits", "while [ ! -e go ]; do sleep 0.02; done; echo OK");
+    let mut mcp = runs.connect(&seat, &home.place);
+    let waits = runs.call("waits", WAIT);
     let made = mcp.call("program_run", waits);
     assert_eq!(made["status"], "working", "{made}");
     let id = &made["taskId"];
@@ -139,8 +127,7 @@ fn program_run_cancel_stops_running_process_and_refuses_completed_run() {
         limited.holder(),
         &["memory.read", "program.run", "program.receipts"],
     );
-    let mut other = home.mcp(&limited, &[]);
-    other.meta = mcp.meta.clone();
+    let mut other = runs.connect(&limited, &home.place);
     let command = "while [ ! -e finish ]; do sleep 0.02; done; echo OK";
     let made = other.call("program_run", runs.call("limited", command));
     let id = &made["taskId"];
@@ -165,13 +152,7 @@ fn receipt_not_latest_and_not_authority() {
     );
     home.member(&bob);
     home.give(carol.holder(), &["memory.read", "program.run"]);
-    let declared = revision(json!({"extensions": {TASKS: {}}}));
-    let start = |seat, place: &Value| {
-        let mut mcp = home.mcp_at(seat, place, &[]);
-        mcp.meta = declared.clone();
-        mcp
-    };
-    let mut mcp = start(&alice, &home.place);
+    let mut mcp = runs.connect(&alice, &home.place);
     let failed = mcp.call("program_run", runs.call("work", "exit 7"))["taskId"].clone();
     let first = ended(&mut mcp, &failed);
     let second = with(&runs.call("work", "echo OK"), json!({"call": "second"}));
@@ -197,12 +178,14 @@ fn receipt_not_latest_and_not_authority() {
     let changed = json!(format!("{}0", failed.as_str().unwrap()));
     no_task(&mut mcp, &json!("made-up"));
     no_task(&mut mcp, &changed);
-    no_task(&mut start(&bob, &home.place), &failed);
-    no_task(&mut start(&alice, &proofs_host::program::world()), &failed);
+    no_task(&mut runs.connect(&bob, &home.place), &failed);
+    no_task(
+        &mut runs.connect(&alice, &proofs_host::program::world()),
+        &failed,
+    );
 
-    // A client that did not declare the add-on is told so whatever it asks for, and gets plain answers of its runs, as
-    // does a call with no name and a seat that may not read the receipts.
-    mcp.meta = revision(json!({}));
+    // The server returns an ordinary result when the extension or receipt access is missing.
+    let declared = std::mem::replace(&mut mcp.meta, revision(json!({})));
     for id in [&failed, &json!("made-up")] {
         assert_eq!(mcp.error("tasks/get", json!({ "taskId": id })), -32021);
     }
@@ -214,8 +197,12 @@ fn receipt_not_latest_and_not_authority() {
         assert_eq!(made["work"], work);
     };
     plain(&mut mcp, "undeclared", json!("one"));
-    mcp.meta = declared.clone();
-    plain(&mut start(&carol, &home.place), "unread", json!("three"));
+    mcp.meta = declared;
+    plain(
+        &mut runs.connect(&carol, &home.place),
+        "unread",
+        json!("three"),
+    );
 
     home.take_back(&grant);
     no_task(&mut mcp, &failed);

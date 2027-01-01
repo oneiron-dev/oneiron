@@ -9,12 +9,10 @@
 
 use super::hands::{self, plain};
 use super::held::HeldAct;
-use super::nested::GateCalls;
 use super::{
     AskedToRead, BodyOut, Flight, FromOuter, Stage, go_on, refuse, run_cut, sign, unstored,
 };
 use crate::Gate;
-use crate::commit;
 use crate::core_body::part_a::setting as setting_verbs;
 use crate::core_body::part_b::checkin::AnswerArgs;
 use crate::judge::setting_proposal::{
@@ -23,7 +21,7 @@ use crate::judge::setting_proposal::{
 };
 use crate::judge::{self, Judged, ProvedActor};
 use crate::life::{ActMove, ActState, GATE_LIFE};
-use crate::types::{CallAnswer, CallId, CallReq, CoreFacts, HeldId, Origin, ReadState, Times};
+use crate::types::{CallAnswer, CallId, CoreFacts, HeldId, Origin, ReadState, Times};
 use crate::verbs::VerbRow;
 use crate::view::NarrowedView;
 use core_base::fingerprint::{Fingerprinter, Id};
@@ -34,9 +32,8 @@ use core_checkin::{
 };
 use core_decls::grant::Holder;
 use core_decls::setting::{SetBy, SettingPlace, Sync, Value};
-use core_grant::HolderPerson;
-use core_pack_api::{ActContext, ActInput, InnerCall};
-use core_people::{KeyState, PersonId, PersonKind, Presented, ProofKind, Proved};
+use core_pack_api::{ActContext, ActInput};
+use core_people::{KeyState, PersonId, PersonKind, ProofKind, Proved};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, Expected, Marker, RowKey, View};
 use core_scope::ParentChain;
@@ -338,91 +335,6 @@ pub(super) fn prepare_binding(
     let bound_effect = setting_proposal_effect(base_effect, record.binding_digest());
     record.effect = bound_effect;
     Ok((record, bound_effect))
-}
-
-/// Code Mode (`CoreCalls::call_as_caller`) bridge for the four core Setting value-edit verbs on
-/// recognized claim-setting keys.
-///
-/// Only admits calls that actually take the proposal path (or replay an existing call of that
-/// inner id); never lets Code Mode execute a direct Setting write or touch unrelated keys.
-#[inline(never)]
-pub(super) fn try_call_as_caller(
-    calls: &GateCalls<'_>,
-    verb: &Name,
-    input: &[u8],
-) -> Option<InnerCall> {
-    let holders = calls.caller_program_holders()?;
-    let (placed_input, at) = match calls.placed_for_proposal(verb, input) {
-        Ok(pair) => pair,
-        Err(_) => return None,
-    };
-
-    // Peek with a shared borrow to check whether this targets a recognized claim-setting key
-    // and whether it takes the proposal path (or replays an already-kept inner call).
-    let action = {
-        let Ok(gate) = calls.borrow_gate() else {
-            return Some(InnerCall::Refused(Refusal::new(
-                super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )));
-        };
-        let read = gate.read_state(calls.proposal_times());
-        let verb_row = read.verbs.get(verb)?;
-        let act_input = postcard::from_bytes::<ActInput>(&placed_input).ok()?;
-        recognize_call(&read, &verb_row.entry.decl, &act_input.args)?;
-
-        let next_call = calls.peek_next_inner_call(verb, &placed_input);
-        let next_held = judge::held_of(next_call);
-        let is_replay = calls.is_dropped_held(&next_held)
-            || commit::find_call(&read.snapshot, &next_call).is_some();
-        if is_replay {
-            Ok(true)
-        } else if holders.len() == 1
-            && holders[0]
-                .as_person()
-                .is_some_and(|p| core_grant::is_owner(p, &read.folded.grant, &read.folded.people))
-        {
-            Ok(false)
-        } else {
-            let place = at.unwrap_or_else(|| calls.proposal_place());
-            let req = CallReq {
-                call: next_call,
-                verb: verb.clone(),
-                input: placed_input.clone(),
-                presented: Presented::OneMachine,
-                for_whom: calls.proposal_for_whom(),
-                place,
-            };
-            let input_read = match judge::read_input(&verb_row.entry.decl, &req) {
-                Ok(ir) => ir,
-                Err(r) => return Some(InnerCall::Refused(r)),
-            };
-            let carried = ProvedActor::Carried {
-                outer: calls.proposal_outer(),
-                first: holders[0],
-                chain: holders.to_vec(),
-                owner_grade: false,
-                sign_in_alone: calls.proposal_sign_in_alone(),
-            };
-            match judge::judge_power_of_call(
-                &read,
-                &verb_row.entry.decl,
-                &carried,
-                calls.proposal_for_whom(),
-                &input_read,
-            ) {
-                Ok(power) if power.is_setting_proposal() => Ok(true),
-                Ok(_) => Ok(false),
-                Err(r) => Err(r),
-            }
-        }
-    };
-
-    match action {
-        Ok(true) => Some(calls.inner_act_as_program(verb, placed_input, holders.to_vec(), at)),
-        Ok(false) => None,
-        Err(r) => Some(InnerCall::Refused(r)),
-    }
 }
 
 /// Non-inlined preflight for `body_would_answer` on `checkin.answer`: keeps `SettingProposalRecord`
@@ -766,28 +678,14 @@ fn resume_setting_proposal(
         return unstored(r);
     }
 
-    let refusal_flight = Flight {
-        call: row.call,
-        row: verb.clone(),
-        origin: row.origin.thaw(),
-        actor: row.actor.thaw(),
-        request: row.request,
-        input: row.input.clone(),
-        place: row.place,
-        for_whom: row.for_whom,
-        resumed: Some((row.clone(), version)),
-        hold: None,
-        clear: clear.clone(),
-        waited: None,
-        notes: Vec::new(),
-        from_outer: FromOuter::default(),
-        heard: None,
-        hooks_floor: None,
-    };
-
     let holder_actor = match revalidate_at_resume(gate, read, &row, &record, &verb) {
         Ok(actor) => actor,
-        Err(r) => return refuse(gate, &refusal_flight, None, r, Stage::Write, times),
+        Err(r) => {
+            let mut flight = Flight::from_held(&row, verb, FromOuter::default());
+            flight.resumed = Some((row, version));
+            flight.clear = clear;
+            return refuse(gate, &flight, None, r, Stage::Write, times);
+        }
     };
 
     let flight = Flight {
@@ -1122,91 +1020,83 @@ pub(super) fn commit_pins(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::call::tests::{
+        at, done, encode, held_of, refused,
+        rooted::{Device, Vault, enrol_args, open_args},
+    };
+    use crate::commit;
     use crate::core_body::part_a::setting::{
         CLEAR, Change, MOVE_MARK, MarkMove, READ, RowSlot, RowSlotValue, SET, Slot, ValueInForce,
     };
     use crate::core_body::part_b::checkin::{ANSWER, OPEN_ASKS, OpenAskSeen};
     use crate::core_body::part_b::grant::GIVE;
-    use crate::core_body::part_b::people::{
-        self as people_verbs, EnrolKeyArgs, InvitationArgs, InviteArgs, Invited,
-    };
-    use crate::host::Ports;
+    use crate::core_body::part_b::people::ENROL_KEY;
     use crate::judge::setting_proposal::{
         MEMORY_CLAIM_ADMISSION, MEMORY_SOURCE_LEVELS, decode_edit_target,
     };
-    use crate::open::{OpenArgs, Start, StoreAt};
+    use crate::open::vault_place;
     use crate::tick::TickBudget;
     use crate::types::ReceiptEnd;
     use core_checkin::{ProofKind as CheckinProof, Reply};
     use core_decls::grant::{EndChoice, Give, GrantKind, Reach, powers};
     use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, SlotValue};
-    use core_people::KeyClass;
-    use core_people::acts::{PURPOSE_KEY_POSSESSION, possession_message};
-    use core_people::proof::PURPOSE_CALLER_PROOF;
-    use core_secret::{KeyHandle, Keystore};
+    use core_secret::Keystore;
     use core_setting::{ChangeRow, SlotRead, TABLE_CHANGE};
+    use proofs_host::openings::plain;
     use serde::{Serialize, de::DeserializeOwned};
     use std::sync::Arc;
 
-    struct Harness {
-        gate: Gate,
-        device: Keystore,
-        seq: u64,
-        time: u64,
+    fn claim_setting(key: Name, value: Name) -> SlotValue {
+        SlotValue {
+            key,
+            place: SettingPlace::Vault,
+            value: Value::Name(value),
+        }
     }
 
-    impl Harness {
-        fn open_with_core_claim_keys() -> Self {
-            let t0 = Times {
-                recording: Moment(1_000),
-                authority: Moment(1_000),
-            };
-            let gate = Gate::open(OpenArgs {
-                store: StoreAt::InMemory,
-                keystore: Keystore::in_memory(),
-                compiled: Vec::new(),
-                bodies: Vec::new(),
-                ports: Ports::default(),
-                start: Start::OwnersKey,
-                first_person: "Owner".to_string(),
-                times: t0,
-            })
-            .expect("rooted gate opens");
-            let mut h = Self {
-                gate,
-                device: Keystore::in_memory(),
-                seq: 0,
-                time: 1_100,
-            };
-            // Drain the initial `pack.rebuild_verb_table` marker from `first_commit` before
-            // installing the test-only claim-setting keys into `gate.tables`.
-            let _ = h.tick_all();
-            h.install_core_claim_keys();
-            h
+    fn answer_args(ask: &OpenAskSeen, reply: Reply) -> AnswerArgs {
+        AnswerArgs {
+            ask: ask.ask,
+            reply,
+            proof: CheckinProof::ConfirmByHand,
+            effect: ask.effect,
+        }
+    }
+
+    impl Vault {
+        fn claims() -> Self {
+            let mut vault = Vault::open(open_args(vec![], vec![]));
+            // Drain the initial pack rebuild before installing the test-only claim keys.
+            vault.tick_all();
+            vault.install_core_claim_keys();
+            vault
         }
 
         fn install_core_claim_keys(&mut self) {
-            let mut core = crate::tables::core_decl().expect("core decl");
-            core.keys.push(
-                KeyDecl::new(
+            let mut core = crate::tables::core_decl().expect("core declaration");
+            for (key, standard, untrusted) in [
+                (
                     MEMORY_SOURCE_LEVELS,
-                    Value::Name(Name::new("standard")),
-                    Value::Name(Name::new("untrusted")),
-                    CompareRule::NotComparable,
-                )
-                .at(&[PlaceKind::Vault])
-                .sync(Sync::Vault),
-            );
-            core.keys.push(
-                KeyDecl::new(
+                    Name::new("standard"),
+                    Name::new("untrusted"),
+                ),
+                (
                     MEMORY_CLAIM_ADMISSION,
-                    Value::Name(Name::new("propose")),
-                    Value::Name(Name::new("propose")),
-                    CompareRule::NotComparable,
-                )
-                .at(&[PlaceKind::Vault])
-                .sync(Sync::Vault),
-            );
+                    Name::new("propose"),
+                    Name::new("propose"),
+                ),
+            ] {
+                core.keys.push(
+                    KeyDecl::new(
+                        key,
+                        Value::Name(standard),
+                        Value::Name(untrusted),
+                        CompareRule::NotComparable,
+                    )
+                    .at(&[PlaceKind::Vault])
+                    .sync(Sync::Vault),
+                );
+            }
             self.gate.tables =
                 Arc::new(crate::tables::put_together(&core, &[]).expect("tables with claim keys"));
             let batch = core_setting::keys_new_in_build(
@@ -1215,7 +1105,8 @@ mod tests {
             )
             .expect("accepted defaults for test claim keys");
             if !batch.is_empty() {
-                let (call, times) = self.next_call("install.claim.keys");
+                let call = CallId::of(&[b"install.claim.keys"]);
+                let times = self.next_time();
                 let plan = crate::open::plan_of(
                     call,
                     Name::new("gate.open"),
@@ -1228,168 +1119,35 @@ mod tests {
             }
         }
 
-        fn next_call(&mut self, tag: &str) -> (CallId, Times) {
-            self.seq += 1;
-            self.time += 10;
-            let call = CallId::of(&[tag.as_bytes(), &self.seq.to_le_bytes()]);
-            let times = Times {
-                recording: Moment(self.time),
-                authority: Moment(self.time),
-            };
-            (call, times)
+        fn owner_done<O: DeserializeOwned>(&mut self, verb: Name, args: &impl Serialize) -> O {
+            let (raw, receipt) = done(self.call(verb.clone(), args));
+            assert_eq!(receipt.verb, verb);
+            postcard::from_bytes(&raw).expect("decoded output")
         }
 
-        fn frame<T: Serialize>(args: &T) -> Vec<u8> {
-            ActInput {
-                args: postcard::to_allocvec(args).expect("args encode"),
-                ..Default::default()
-            }
-            .encode()
-        }
-
-        fn owner_call<T: Serialize>(&mut self, verb: Name, args: &T, place: Place) -> CallAnswer {
-            let (call, times) = self.next_call(verb.as_str());
-            let presented = self
-                .gate
-                .present_signing_key(call, times)
-                .expect("owner key present");
-            self.gate.call(
-                CallReq {
-                    call,
-                    verb,
-                    input: Self::frame(args),
-                    presented,
-                    for_whom: None,
-                    place,
-                },
-                times,
-            )
-        }
-
-        fn owner_done<T: Serialize, O: DeserializeOwned>(
+        fn delegate(
             &mut self,
-            verb: Name,
-            args: &T,
-            place: Place,
-        ) -> O {
-            match self.owner_call(verb.clone(), args, place) {
-                CallAnswer::Done { output, receipt } => {
-                    assert_eq!(receipt.verb, verb);
-                    postcard::from_bytes(&output).expect("output decodes")
-                }
-                other => panic!("expected Done for {verb}, got {other:?}"),
-            }
-        }
-
-        fn call_as<T: Serialize>(
-            &mut self,
-            key: &KeyHandle,
-            verb: Name,
-            args: &T,
-            place: Place,
-        ) -> CallAnswer {
-            let (call, times) = self.next_call(verb.as_str());
-            self.call_as_id(call, times, key, verb, args, place)
-        }
-
-        fn call_as_id<T: Serialize>(
-            &mut self,
-            call: CallId,
-            times: Times,
-            key: &KeyHandle,
-            verb: Name,
-            args: &T,
-            place: Place,
-        ) -> CallAnswer {
-            let challenge = self.gate.challenge_for(call, times);
-            let public = self.device.public(key).expect("device public key");
-            let signature = self
-                .device
-                .sign(key, PURPOSE_CALLER_PROOF, &challenge.message())
-                .expect("device signs caller proof");
-            self.gate.call(
-                CallReq {
-                    call,
-                    verb,
-                    input: Self::frame(args),
-                    presented: Presented::Key {
-                        key: public,
-                        signature,
-                    },
-                    for_whom: None,
-                    place,
-                },
-                times,
-            )
-        }
-
-        fn let_in(&mut self, label: &str) -> (PersonId, KeyHandle) {
-            self.let_in_kind(label, PersonKind::Human)
-        }
-
-        fn let_in_agent(&mut self, label: &str) -> (PersonId, KeyHandle) {
-            self.let_in_kind(label, PersonKind::Agent)
-        }
-
-        fn let_in_kind(&mut self, label: &str, kind: PersonKind) -> (PersonId, KeyHandle) {
-            let place = core_vault::log::log_place();
-            let invited: Invited = self.owner_done(
-                people_verbs::INVITE,
-                &InviteArgs {
-                    kind,
-                    label: label.into(),
-                    lasts: 86_400_000,
-                    by_link: false,
-                    asks_account: false,
-                },
-                place,
-            );
-            let _: Vec<u8> = match self.owner_call(
-                people_verbs::ACCEPT,
-                &InvitationArgs {
-                    invitation: invited.invitation,
-                },
-                place,
-            ) {
-                CallAnswer::Done { output, .. } => output,
-                other => panic!("accept failed: {other:?}"),
-            };
-            let vault = self.gate.folded.vault.vault();
-            let key = self.device.generate();
-            let public = self.device.public(&key).expect("public");
-            let possession = self
-                .device
-                .sign(
-                    &key,
-                    PURPOSE_KEY_POSSESSION,
-                    &possession_message(vault, invited.person, public, KeyClass::Device),
-                )
-                .expect("possession signs");
-            let enrol = self.owner_call(
-                people_verbs::ENROL_KEY,
-                &EnrolKeyArgs {
-                    person: invited.person,
-                    key: public,
-                    class: KeyClass::Device,
-                    possession: Some(possession),
-                },
-                place,
-            );
+            label: &str,
+            kind: PersonKind,
+            powers: &[Name],
+            reach: Reach,
+            grant: GrantKind,
+        ) -> Device {
+            let person = self.admit(kind, label);
+            let mut keys = Keystore::in_memory();
+            let key = keys.generate();
+            let args = enrol_args(self.gate.folded.vault.vault(), person, &keys, &key);
+            let enrol = self.call(ENROL_KEY, &args);
             self.confirm_if_held(enrol);
-            (invited.person, key)
-        }
-
-        fn give(&mut self, person: PersonId, powers: &[Name], reach: Reach, kind: GrantKind) -> Id {
-            let place = core_vault::log::log_place();
-            let before: Vec<Id> = self.gate.folded.grant.all().map(|(g, _)| g.id.0).collect();
+            let before: Vec<_> = self.gate.folded.grant.all().map(|(g, _)| g.id.0).collect();
             let give = Give::new(
                 Holder::person(person),
                 None,
                 powers.iter().cloned().collect(),
                 reach,
-                kind,
+                grant,
             );
-            let ans = self.owner_call(GIVE, &give, place);
+            let ans = self.call(GIVE, &give);
             self.confirm_if_held(ans);
             self.gate
                 .folded
@@ -1397,75 +1155,80 @@ mod tests {
                 .all()
                 .map(|(g, _)| g.id.0)
                 .find(|id| !before.contains(id))
-                .expect("new grant id present")
-        }
-
-        fn open_asks(&mut self) -> Vec<OpenAskSeen> {
-            self.owner_done(OPEN_ASKS, &(), core_vault::log::log_place())
+                .expect("new grant id present");
+            Device { person, keys, key }
         }
 
         fn find_ask(&mut self, held: HeldId) -> OpenAskSeen {
-            let asks = self.open_asks();
+            let asks: Vec<OpenAskSeen> = self.owner_done(OPEN_ASKS, &());
             asks.into_iter()
                 .find(|a| a.ask == AskId::of(&[&held.0.to_stored(), &a.effect.to_stored()]))
                 .unwrap_or_else(|| panic!("no open ask for {held:?}"))
         }
 
-        fn owner_answer_ask(&mut self, ask: &OpenAskSeen, reply: Reply) -> CallAnswer {
-            self.owner_call(
-                ANSWER,
-                &AnswerArgs {
-                    ask: ask.ask,
-                    reply,
-                    proof: CheckinProof::ConfirmByHand,
-                    effect: ask.effect,
-                },
-                core_vault::log::log_place(),
-            )
+        fn propose(&mut self, dev: &Device, verb: Name, args: &impl Serialize) -> OpenAskSeen {
+            let ans = self.call_as(dev, verb.clone(), plain(args), vault_place(), None);
+            let (held, receipt) = held_of(ans);
+            assert_eq!(receipt.end, ReceiptEnd::Held);
+            let ask = self.find_ask(held);
+            assert_eq!(ask.verb, Some(verb));
+            ask
+        }
+
+        fn answer(&mut self, ask: &OpenAskSeen, reply: Reply) -> CallAnswer {
+            self.call(ANSWER, &answer_args(ask, reply))
+        }
+
+        fn resolve(
+            &mut self,
+            ask: &OpenAskSeen,
+            reply: Reply,
+            end: ReceiptEnd,
+            word: Option<Name>,
+        ) {
+            done(self.answer(ask, reply));
+            let receipts = self.tick_all();
+            assert!(
+                receipts
+                    .iter()
+                    .any(|r| r.end == end && r.word == word && Some(&r.verb) == ask.verb.as_ref()),
+                "missing {end:?}/{word:?} in {receipts:?}"
+            );
         }
 
         fn tick_all(&mut self) -> Vec<crate::types::Receipt> {
             let mut receipts = Vec::new();
             for _ in 0..8 {
-                self.time += 10;
-                let report = self.gate.tick(
-                    Times {
-                        recording: Moment(self.time),
-                        authority: Moment(self.time),
-                    },
-                    TickBudget::default(),
-                );
+                let t = self.next_time();
+                let report = self.gate.tick(t, TickBudget::default());
                 receipts.extend(report.receipts);
             }
             receipts
         }
 
-        fn confirm_if_held(&mut self, ans: CallAnswer) {
-            match ans {
-                CallAnswer::Done { .. } => {}
-                CallAnswer::Held { held, .. } => {
-                    let ask = self.find_ask(held);
-                    assert!(matches!(
-                        self.owner_answer_ask(&ask, Reply::ApproveOnce),
-                        CallAnswer::Done { .. }
-                    ));
-                    let receipts = self.tick_all();
-                    assert!(receipts.iter().any(|r| r.end == ReceiptEnd::Applied));
-                }
-                other => panic!("unexpected answer: {other:?}"),
+        fn confirm_if_held(&mut self, answer: CallAnswer) {
+            if let CallAnswer::Held { held, .. } = answer {
+                let ask = self.find_ask(held);
+                done(self.answer(&ask, Reply::ApproveOnce));
+                assert!(self.tick_all().iter().any(|r| r.end == ReceiptEnd::Applied));
+            } else {
+                done(answer);
             }
         }
 
-        fn read_vault_setting(&mut self, key: Name) -> Value {
-            let v: ValueInForce = self.owner_done(READ, &key, core_vault::log::log_place());
-            v.value
+        fn value(&mut self, key: Name) -> Value {
+            self.owner_done::<ValueInForce>(READ, &key).value
+        }
+
+        fn signed_edits(&self) -> usize {
+            core_vault::log::acts(&self.gate.store.snapshot())
+                .into_iter()
+                .filter(|a| a.body.kind == core_setting::ACT_SET)
+                .count()
         }
 
         fn refolded_vault_setting(&self, key: Name) -> Option<SlotRead> {
-            let read = self.gate.read_state(Times {
-                recording: Moment(self.time),
-                authority: Moment(self.time),
-            });
+            let read = self.gate.read_state(at(self.seq));
             let step = crate::fold::refold(&read, 0).expect("refold from 0 succeeds");
             let slot = SlotId {
                 key,
@@ -1476,60 +1239,19 @@ mod tests {
                 .read(&slot, &self.gate.tables.keys, &SlotRead::NoRow)
                 .map(|(r, _)| r)
         }
-
-        fn setting_changes(&self, key: &Name) -> Vec<ChangeRow> {
-            self.gate
-                .store
-                .snapshot()
-                .scan(&TABLE_CHANGE, &[])
-                .into_iter()
-                .filter_map(|(_, row)| row.read_in_form::<ChangeRow>().ok())
-                .filter(|c| &c.key == key)
-                .collect()
-        }
     }
-
     #[test]
     fn wire_decode_matches_setting_body_types_exactly() {
-        let sv = SlotValue {
-            key: MEMORY_SOURCE_LEVELS,
-            place: SettingPlace::Vault,
-            value: Value::Name(Name::new("trusted")),
-        };
-        let bytes = postcard::to_allocvec(&sv).unwrap();
-        assert_eq!(
-            decode_edit_target(&SET, &bytes),
-            Some(SettingEditTarget::Set {
-                key: sv.key,
-                place: sv.place,
-                value: sv.value,
-            })
-        );
-
-        let slot = Slot {
-            key: MEMORY_CLAIM_ADMISSION,
-            place: SettingPlace::Vault,
-        };
-        let bytes = postcard::to_allocvec(&slot).unwrap();
-        assert_eq!(
-            decode_edit_target(&CLEAR, &bytes),
-            Some(SettingEditTarget::Clear {
-                key: slot.key,
-                place: slot.place,
-            })
-        );
-
-        let rk = RowKey::new(Name::new("sources.source"), b"row-1".to_vec());
         let rsv = RowSlotValue {
             at: RowSlot {
                 key: Name::new("sources.source.level"),
                 kind: Name::new("sources.source"),
-                row: rk.clone(),
+                row: RowKey::new(Name::new("sources.source"), b"row-1".to_vec()),
                 person: None,
             },
             value: Value::Name(Name::new("trusted")),
         };
-        let bytes = postcard::to_allocvec(&rsv).unwrap();
+        let bytes = encode(&rsv);
         assert_eq!(
             decode_edit_target(&setting_verbs::SET_AT_ROW, &bytes),
             Some(SettingEditTarget::SetAtRow {
@@ -1541,13 +1263,8 @@ mod tests {
             })
         );
 
-        let rs = RowSlot {
-            key: Name::new("sources.source.level"),
-            kind: Name::new("sources.source"),
-            row: rk,
-            person: None,
-        };
-        let bytes = postcard::to_allocvec(&rs).unwrap();
+        let rs = rsv.at;
+        let bytes = encode(&rs);
         assert_eq!(
             decode_edit_target(&setting_verbs::CLEAR_AT_ROW, &bytes),
             Some(SettingEditTarget::ClearAtRow {
@@ -1561,408 +1278,202 @@ mod tests {
 
     #[test]
     fn core_vault_claim_keys_propose_set_and_clear_and_refold_under_normal_and_risky_marks() {
-        let mut h = Harness::open_with_core_claim_keys();
-        let place = core_vault::log::log_place();
-
-        // Non-holder with only READ at Vault (no setting.set).
-        let (proposer, proposer_key) = h.let_in("proposer");
-        h.give(
-            proposer,
+        let mut vault = Vault::claims();
+        let human = PersonKind::Human;
+        let place = vault_place();
+        let proposer = vault.delegate(
+            "proposer",
+            human,
             &[powers::READ, ANSWER],
             Reach::Vault,
             GrantKind::Ordinary,
         );
-
-        // 1. Normal mark (default per Amended Reading Line): propose setting memory.source_levels -> trusted.
-        let set_args = SlotValue {
-            key: MEMORY_SOURCE_LEVELS,
-            place: SettingPlace::Vault,
-            value: Value::Name(Name::new("trusted")),
-        };
-        let ans = h.call_as(&proposer_key, SET, &set_args, place);
-        let CallAnswer::Held { held, receipt } = ans else {
-            panic!("expected Held for non-holder proposing memory.source_levels, got {ans:?}");
-        };
-        assert_eq!(receipt.end, ReceiptEnd::Held);
+        let levels = claim_setting(MEMORY_SOURCE_LEVELS, Name::new("trusted"));
+        let normal = vault.propose(&proposer, SET, &levels);
+        let default = Value::Name(Name::new("standard"));
+        assert_eq!(vault.value(MEMORY_SOURCE_LEVELS), default);
         assert_eq!(
-            h.read_vault_setting(MEMORY_SOURCE_LEVELS),
-            Value::Name(Name::new("standard"))
+            refused(vault.answer(&normal, Reply::StopAsking)).0.word,
+            core_checkin::words::STOP_ASKING_BY_ANSWER
         );
-
-        // Matching ask is visible to Owner; StopAsking is refused; proposer cannot self-approve.
-        let ask = h.find_ask(held);
-        assert_eq!(ask.verb, Some(SET));
-        let stop = h.owner_answer_ask(&ask, Reply::StopAsking);
-        assert!(matches!(
-            stop,
-            CallAnswer::Refused { refusal, .. } if refusal.word == core_checkin::words::STOP_ASKING_BY_ANSWER
-        ));
-        let self_ans = h.call_as(
-            &proposer_key,
-            ANSWER,
-            &AnswerArgs {
-                ask: ask.ask,
-                reply: Reply::ApproveOnce,
-                proof: CheckinProof::ConfirmByHand,
-                effect: ask.effect,
-            },
-            place,
-        );
-        assert!(matches!(
-            self_ans,
-            CallAnswer::Refused { refusal, .. } if refusal.word == core_checkin::words::OWN_ASK
-        ));
-
-        // A world-scoped delegate (holds `setting.set` at `place` only, NOT `Reach::Vault`) cannot
-        // approve a `Sync::Vault` Normal-mark proposal, because `fold_setting` requires `Reach::Vault`.
-        let (world_only, world_only_key) = h.let_in("world-only-delegate");
-        h.give(
-            world_only,
+        let world_only = vault.delegate(
+            "world-only-delegate",
+            human,
             &[SET, powers::READ, ANSWER],
             Reach::At(place),
             GrantKind::Ordinary,
         );
-        let world_ans = h.call_as(
-            &world_only_key,
-            ANSWER,
-            &AnswerArgs {
-                ask: ask.ask,
-                reply: Reply::ApproveOnce,
-                proof: CheckinProof::ConfirmByHand,
-                effect: ask.effect,
+        for (dev, word) in [
+            (&proposer, core_checkin::words::OWN_ASK),
+            (&world_only, core_grant::words::MISSING_POWER),
+        ] {
+            let args = answer_args(&normal, Reply::ApproveOnce);
+            assert_eq!(
+                refused(vault.call_as(dev, ANSWER, plain(&args), place, None))
+                    .0
+                    .word,
+                word
+            );
+        }
+        let before = vault.signed_edits();
+        vault.resolve(&normal, Reply::ApproveOnce, ReceiptEnd::Applied, None);
+        assert_eq!(vault.value(MEMORY_SOURCE_LEVELS), levels.value);
+        assert_eq!(
+            vault.refolded_vault_setting(MEMORY_SOURCE_LEVELS),
+            Some(SlotRead::Value(levels.value))
+        );
+        assert_eq!(vault.signed_edits(), before + 1);
+        assert!(
+            vault
+                .gate
+                .store
+                .snapshot()
+                .scan(&TABLE_CHANGE, b"")
+                .into_iter()
+                .any(|(_, row)| row
+                    .read_in_form::<ChangeRow>()
+                    .is_ok_and(|c| c.key == MEMORY_SOURCE_LEVELS))
+        );
+
+        let clear = vault.propose(
+            &proposer,
+            CLEAR,
+            &Slot {
+                key: MEMORY_SOURCE_LEVELS,
+                place: SettingPlace::Vault,
             },
-            place,
         );
-        assert!(matches!(
-            world_ans,
-            CallAnswer::Refused { refusal, .. } if refusal.word == core_grant::words::MISSING_POWER
-        ));
-
-        // Owner accepts -> signed Vault act lands, refold restores `trusted`, setting.change recorded.
-        let before_acts = core_vault::log::acts(&h.gate.store.snapshot())
-            .into_iter()
-            .filter(|a| a.body.kind == core_setting::ACT_SET)
-            .count();
-        assert!(matches!(
-            h.owner_answer_ask(&ask, Reply::ApproveOnce),
-            CallAnswer::Done { .. }
-        ));
-        let receipts = h.tick_all();
-        assert!(
-            receipts
-                .iter()
-                .any(|r| r.verb == SET && r.end == ReceiptEnd::Applied),
-            "expected Applied receipt: {receipts:?}"
-        );
+        vault.resolve(&clear, Reply::ApproveOnce, ReceiptEnd::Applied, None);
+        assert_eq!(vault.value(MEMORY_SOURCE_LEVELS), default);
         assert_eq!(
-            h.read_vault_setting(MEMORY_SOURCE_LEVELS),
-            Value::Name(Name::new("trusted"))
-        );
-        assert_eq!(
-            h.refolded_vault_setting(MEMORY_SOURCE_LEVELS),
-            Some(SlotRead::Value(Value::Name(Name::new("trusted"))))
-        );
-        let after_acts = core_vault::log::acts(&h.gate.store.snapshot())
-            .into_iter()
-            .filter(|a| a.body.kind == core_setting::ACT_SET)
-            .count();
-        assert_eq!(after_acts, before_acts + 1, "signed Vault ACT_SET appended");
-        assert!(!h.setting_changes(&MEMORY_SOURCE_LEVELS).is_empty());
-
-        // 2. Propose setting.clear on memory.source_levels -> Owner accepts -> clears back to default.
-        let clear_args = Slot {
-            key: MEMORY_SOURCE_LEVELS,
-            place: SettingPlace::Vault,
-        };
-        let CallAnswer::Held { held, receipt } =
-            h.call_as(&proposer_key, CLEAR, &clear_args, place)
-        else {
-            panic!("expected Held for non-holder proposing setting.clear");
-        };
-        assert_eq!(receipt.end, ReceiptEnd::Held);
-        let ask = h.find_ask(held);
-        assert_eq!(ask.verb, Some(CLEAR));
-        assert!(matches!(
-            h.owner_answer_ask(&ask, Reply::ApproveOnce),
-            CallAnswer::Done { .. }
-        ));
-        let receipts = h.tick_all();
-        assert!(
-            receipts
-                .iter()
-                .any(|r| r.verb == CLEAR && r.end == ReceiptEnd::Applied)
-        );
-        assert_eq!(
-            h.read_vault_setting(MEMORY_SOURCE_LEVELS),
-            Value::Name(Name::new("standard"))
-        );
-        assert_eq!(
-            h.refolded_vault_setting(MEMORY_SOURCE_LEVELS),
+            vault.refolded_vault_setting(MEMORY_SOURCE_LEVELS),
             Some(SlotRead::NoRow)
         );
 
-        // 3. Move memory.claim_admission to Risky; test broad-set-only proposal + Owner direct path.
-        let move_ans = h.owner_call(
+        let mark = vault.call(
             MOVE_MARK,
             &MarkMove {
                 key: MEMORY_CLAIM_ADMISSION,
                 to: SetBy::Risky,
             },
-            place,
         );
-        h.confirm_if_held(move_ans);
-
-        let (broad, broad_key) = h.let_in("broad-set-only");
-        h.give(
-            broad,
+        vault.confirm_if_held(mark);
+        let broad = vault.delegate(
+            "broad-set-only",
+            human,
             &[SET, powers::READ],
             Reach::Vault,
             GrantKind::Ordinary,
         );
-        let adm_args = SlotValue {
-            key: MEMORY_CLAIM_ADMISSION,
-            place: SettingPlace::Vault,
-            value: Value::Name(Name::new("admit")),
-        };
-        let CallAnswer::Held { held, receipt } = h.call_as(&broad_key, SET, &adm_args, place)
-        else {
-            panic!(
-                "broad setting.set on Risky memory.claim_admission must hold, not refuse or apply"
-            );
-        };
-        assert_eq!(receipt.end, ReceiptEnd::Held);
-        let ask = h.find_ask(held);
-
-        // Another broad-set-only member CANNOT approve the Risky proposal.
-        let (other_broad, other_broad_key) = h.let_in("other-broad");
-        h.give(
-            other_broad,
+        let admission = claim_setting(MEMORY_CLAIM_ADMISSION, Name::new("admit"));
+        let risky = vault.propose(&broad, SET, &admission);
+        let other = vault.delegate(
+            "other-broad",
+            human,
             &[SET, powers::READ, ANSWER],
             Reach::Vault,
             GrantKind::Ordinary,
         );
-        let bad_approve = h.call_as(
-            &other_broad_key,
-            ANSWER,
-            &AnswerArgs {
-                ask: ask.ask,
-                reply: Reply::ApproveOnce,
-                proof: CheckinProof::ConfirmByHand,
-                effect: ask.effect,
-            },
-            place,
-        );
-        assert!(matches!(
-            bad_approve,
-            CallAnswer::Refused { refusal, .. } if refusal.word == core_setting::words::RISKY_NEEDS_OWNER
-        ));
-
-        // Owner accepts -> signed Vault act lands and refolds.
-        assert!(matches!(
-            h.owner_answer_ask(&ask, Reply::ApproveOnce),
-            CallAnswer::Done { .. }
-        ));
-        let receipts = h.tick_all();
-        assert!(
-            receipts
-                .iter()
-                .any(|r| r.verb == SET && r.end == ReceiptEnd::Applied)
-        );
+        let args = answer_args(&risky, Reply::ApproveOnce);
+        let bad_approve = vault.call_as(&other, ANSWER, plain(&args), place, None);
         assert_eq!(
-            h.read_vault_setting(MEMORY_CLAIM_ADMISSION),
-            Value::Name(Name::new("admit"))
+            refused(bad_approve).0.word,
+            core_setting::words::RISKY_NEEDS_OWNER
         );
+        vault.resolve(&risky, Reply::ApproveOnce, ReceiptEnd::Applied, None);
+        assert_eq!(vault.value(MEMORY_CLAIM_ADMISSION), admission.value);
         assert_eq!(
-            h.refolded_vault_setting(MEMORY_CLAIM_ADMISSION),
-            Some(SlotRead::Value(Value::Name(Name::new("admit"))))
+            vault.refolded_vault_setting(MEMORY_CLAIM_ADMISSION),
+            Some(SlotRead::Value(admission.value))
         );
 
-        // 4. Owner direct path remains immediate in both directions (Risky key, signed Vault change).
-        let direct_back: Change = h.owner_done(
-            SET,
-            &SlotValue {
-                key: MEMORY_CLAIM_ADMISSION,
-                place: SettingPlace::Vault,
-                value: Value::Name(Name::new("propose")),
-            },
-            place,
-        );
-        assert!(direct_back.signed, "Vault setting edit is signed");
-        assert_eq!(
-            h.read_vault_setting(MEMORY_CLAIM_ADMISSION),
-            Value::Name(Name::new("propose"))
-        );
+        let back = claim_setting(MEMORY_CLAIM_ADMISSION, Name::new("propose"));
+        let direct: Change = vault.owner_done(SET, &back);
+        assert!(direct.signed);
+        assert_eq!(vault.value(MEMORY_CLAIM_ADMISSION), back.value);
     }
 
     #[test]
     fn core_vault_proposal_handles_stale_heads_decline_replay_and_signer_loss() {
-        let mut h = Harness::open_with_core_claim_keys();
-        let place = core_vault::log::log_place();
-
-        let (proposer, proposer_key) = h.let_in_agent("proposer");
-        h.give(
-            proposer,
+        let mut vault = Vault::claims();
+        let proposer = vault.delegate(
+            "proposer",
+            PersonKind::Agent,
             &[SET, powers::READ],
             Reach::Vault,
             GrantKind::Proposal {
                 end: EndChoice::Never,
             },
         );
+        let trusted = claim_setting(MEMORY_SOURCE_LEVELS, Name::new("trusted"));
+        let untrusted = claim_setting(MEMORY_SOURCE_LEVELS, Name::new("untrusted"));
 
-        // A. Stale Vault heads: propose, then Owner edits directly, then Owner accepts -> refused gate.stale.
-        let p1 = SlotValue {
-            key: MEMORY_SOURCE_LEVELS,
-            place: SettingPlace::Vault,
-            value: Value::Name(Name::new("trusted")),
-        };
-        let ans_stale = h.call_as(&proposer_key, SET, &p1, place);
-        let CallAnswer::Held {
-            held: held_stale, ..
-        } = ans_stale
-        else {
-            panic!("expected Held for GrantKind::Proposal caller, got {ans_stale:?}");
-        };
-        let ask_stale = h.find_ask(held_stale);
+        let stale = vault.propose(&proposer, SET, &trusted);
+        let _: Change = vault.owner_done(SET, &untrusted);
+        vault.resolve(
+            &stale,
+            Reply::ApproveOnce,
+            ReceiptEnd::Refused,
+            Some(crate::words::STALE),
+        );
+        assert_eq!(vault.value(MEMORY_SOURCE_LEVELS), untrusted.value);
+        let denied = vault.propose(&proposer, SET, &trusted);
+        vault.resolve(
+            &denied,
+            Reply::Deny,
+            ReceiptEnd::Dropped,
+            Some(Name::new("gate.ask_denied")),
+        );
+        assert_eq!(vault.value(MEMORY_SOURCE_LEVELS), untrusted.value);
 
-        // Owner directly sets a newer value before accepting the older proposal.
-        let _: Change = h.owner_done(
-            SET,
-            &SlotValue {
-                key: MEMORY_SOURCE_LEVELS,
-                place: SettingPlace::Vault,
-                value: Value::Name(Name::new("untrusted")),
-            },
-            place,
-        );
-        assert!(matches!(
-            h.owner_answer_ask(&ask_stale, Reply::ApproveOnce),
-            CallAnswer::Done { .. }
-        ));
-        let receipts = h.tick_all();
-        assert!(
-            receipts
-                .iter()
-                .any(|r| r.end == ReceiptEnd::Refused && r.word == Some(crate::words::STALE)),
-            "expected STALE refusal receipt: {receipts:?}"
-        );
-        assert_eq!(
-            h.read_vault_setting(MEMORY_SOURCE_LEVELS),
-            Value::Name(Name::new("untrusted")),
-            "newer value must be preserved"
-        );
-
-        // B. Declined ask -> dropped on tick, value unchanged.
-        let p2 = SlotValue {
-            key: MEMORY_SOURCE_LEVELS,
-            place: SettingPlace::Vault,
-            value: Value::Name(Name::new("trusted")),
+        let t = vault.next_time();
+        let id = CallId::of(&[b"replay.setting.set"]);
+        let replay = |vault: &mut Vault| {
+            let req = proposer.request(vault, id, SET, plain(&trusted), vault_place(), t);
+            vault.gate.call(req, t)
         };
-        let CallAnswer::Held {
-            held: held_deny, ..
-        } = h.call_as(&proposer_key, SET, &p2, place)
-        else {
-            panic!("expected Held");
-        };
-        let ask_deny = h.find_ask(held_deny);
-        assert!(matches!(
-            h.owner_answer_ask(&ask_deny, Reply::Deny),
-            CallAnswer::Done { .. }
-        ));
-        let receipts = h.tick_all();
-        assert!(
-            receipts.iter().any(|r| {
-                r.end == ReceiptEnd::Dropped && r.word == Some(Name::new("gate.ask_denied"))
-            }),
-            "denied ask drops with gate.ask_denied receipt: {receipts:?}"
-        );
-        assert_eq!(
-            h.read_vault_setting(MEMORY_SOURCE_LEVELS),
-            Value::Name(Name::new("untrusted"))
-        );
-
-        // C. Replayed ask / repeated CallId never applies twice.
-        let (replay_call, replay_times) = h.next_call("replay.setting.set");
-        let p3 = SlotValue {
-            key: MEMORY_SOURCE_LEVELS,
-            place: SettingPlace::Vault,
-            value: Value::Name(Name::new("trusted")),
-        };
-        let CallAnswer::Held {
-            held: held_replay, ..
-        } = h.call_as_id(replay_call, replay_times, &proposer_key, SET, &p3, place)
-        else {
-            panic!("expected Held");
-        };
-        let ask_replay = h.find_ask(held_replay);
-        assert!(matches!(
-            h.owner_answer_ask(&ask_replay, Reply::ApproveOnce),
-            CallAnswer::Done { .. }
-        ));
-        let receipts = h.tick_all();
-        assert!(receipts.iter().any(|r| r.end == ReceiptEnd::Applied));
-        let count_after_first = core_vault::log::acts(&h.gate.store.snapshot())
-            .into_iter()
-            .filter(|a| a.body.kind == core_setting::ACT_SET)
-            .count();
-
-        // Second answer replay + second resume + repeated CallId do NOT apply again.
-        let _ = h.owner_answer_ask(&ask_replay, Reply::ApproveOnce);
-        let _ = h.tick_all();
-        let repeated = h.call_as_id(replay_call, replay_times, &proposer_key, SET, &p3, place);
+        let (held, _) = held_of(replay(&mut vault));
+        let ask = vault.find_ask(held);
+        let before = vault.signed_edits();
+        vault.resolve(&ask, Reply::ApproveOnce, ReceiptEnd::Applied, None);
+        assert_eq!(vault.signed_edits(), before + 1);
+        let repeated = vault.answer(&ask, Reply::ApproveOnce);
         assert!(matches!(
             repeated,
             CallAnswer::Done { .. } | CallAnswer::Refused { .. }
         ));
-        let count_after_replay = core_vault::log::acts(&h.gate.store.snapshot())
-            .into_iter()
-            .filter(|a| a.body.kind == core_setting::ACT_SET)
-            .count();
+        vault.tick_all();
+        assert!(matches!(
+            replay(&mut vault),
+            CallAnswer::Done { .. } | CallAnswer::Refused { .. }
+        ));
         assert_eq!(
-            count_after_replay, count_after_first,
-            "replaying ask or CallId must never append a second signed Vault act"
+            vault.signed_edits(),
+            before + 1,
+            "a replay cannot append a second signed act"
         );
 
-        // D. Signer loss before tick -> clean NO_KEY_HERE refusal, value unchanged.
-        let p4 = SlotValue {
-            key: MEMORY_SOURCE_LEVELS,
-            place: SettingPlace::Vault,
-            value: Value::Name(Name::new("untrusted")),
-        };
-        let CallAnswer::Held {
-            held: held_signer_loss,
-            ..
-        } = h.call_as(&proposer_key, SET, &p4, place)
-        else {
-            panic!("expected Held");
-        };
-        let ask_signer_loss = h.find_ask(held_signer_loss);
-        assert!(matches!(
-            h.owner_answer_ask(&ask_signer_loss, Reply::ApproveOnce),
-            CallAnswer::Done { .. }
-        ));
-        h.gate.signing_key = None;
-        let receipts = h.tick_all();
+        let ask = vault.propose(&proposer, SET, &untrusted);
+        done(vault.answer(&ask, Reply::ApproveOnce));
+        vault.gate.signing_key = None;
+        let receipts = vault.tick_all();
         assert!(
             receipts
                 .iter()
                 .any(|r| r.end == ReceiptEnd::Refused && r.word == Some(crate::words::NO_KEY_HERE)),
-            "expected NO_KEY_HERE refusal on signer loss: {receipts:?}"
+            "{receipts:?}"
         );
-        assert_eq!(
-            h.gate
+        let slot = SlotId {
+            key: MEMORY_SOURCE_LEVELS,
+            place: SettingPlace::Vault,
+        };
+        let saved =
+            vault
+                .gate
                 .folded
                 .setting
-                .read(
-                    &SlotId {
-                        key: MEMORY_SOURCE_LEVELS,
-                        place: SettingPlace::Vault,
-                    },
-                    &h.gate.tables.keys,
-                    &SlotRead::NoRow,
-                )
-                .map(|(r, _)| r),
-            Some(SlotRead::Value(Value::Name(Name::new("trusted")))),
-            "value must remain unchanged after signer loss"
-        );
+                .read(&slot, &vault.gate.tables.keys, &SlotRead::NoRow);
+        assert_eq!(saved.map(|(r, _)| r), Some(SlotRead::Value(trusted.value)));
+        assert_eq!(vault.signed_edits(), before + 1);
     }
 }

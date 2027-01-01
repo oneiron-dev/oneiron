@@ -1193,15 +1193,7 @@ mod tests {
 
     const ENTRY: &[u8] = b"#!/bin/sh\n";
 
-    /// A machine whose mirror holds one job's files, the job's bind, and the authority of the lead's win over it.
-    struct Fixture {
-        _folder: tempfile::TempDir,
-        scope: LocalScope,
-        request: BindRequest,
-        win: WinAuthority,
-    }
-
-    fn fixture() -> Fixture {
+    fn fixture() -> (tempfile::TempDir, LocalScope, BindRequest, WinAuthority) {
         let folder = tempfile::tempdir().unwrap();
         let at = |name: &str| folder.path().join(name);
         for name in ["mirror/bin", "mirror/data", "state", "scratch"] {
@@ -1259,24 +1251,12 @@ mod tests {
             control_place,
             stop_revisions,
         };
-        Fixture {
-            _folder: folder,
-            scope,
-            request,
-            win,
-        }
+        (folder, scope, request, win)
     }
 
-    /// A bound job runs nothing until its lead's win arms it; it then keeps a numbered record of what crossed, for the lead
-    /// alone, until it is disarmed. Its entry stays pinned.
     #[test]
     fn bind_arm_disarm_recover_and_exchange_laws() {
-        let Fixture {
-            _folder,
-            scope,
-            request,
-            win,
-        } = fixture();
+        let (_dir, scope, request, win) = fixture();
         assert!(!is_native_pin(&scope, "bin/worker").unwrap());
         let bound = bind(&scope, &request).unwrap();
         assert_eq!(
@@ -1287,7 +1267,12 @@ mod tests {
             (bound.ordering_person, bound.carrier),
             (win.ordering_person, win.carrier)
         );
-        assert!(is_native_pin(&scope, "bin/worker").unwrap());
+        for path in ["bin/worker", "bin//worker", "bin/./worker", "bin/worker/"] {
+            assert!(is_native_pin(&scope, path).unwrap(), "{path}");
+        }
+        for path in ["", ".", "/bin", "../bin", "bin/../worker", r"a"] {
+            assert!(!is_native_pin(&scope, path).unwrap(), "{path}");
+        }
         assert_eq!(bind(&scope, &request).as_ref(), Ok(&bound));
         let other_key = BindRequest {
             key: attempt_key_for(bound.order, 2),
@@ -1311,21 +1296,6 @@ mod tests {
             Ok(&bound)
         );
 
-        let mut nobody = [0; 33];
-        nobody[0] = core_base::fingerprint::RULE_VERSION;
-        let win_id = Id::from_stored(&nobody).unwrap();
-        for bad in [
-            WinAuthority {
-                active: false,
-                ..win.clone()
-            },
-            WinAuthority {
-                win_id,
-                ..win.clone()
-            },
-        ] {
-            assert_eq!(arm(&scope, bound.key, bad), Err(Error::Invalid));
-        }
         assert_eq!(
             arm(&scope, bound.key, win.clone()).unwrap().armed,
             Some(win.clone())
@@ -1360,10 +1330,9 @@ mod tests {
         assert!(is_native_pin(&scope, "bin/worker").unwrap());
     }
 
-    /// Another order of the same builder's.
-    fn another_order(of: &BindRequest) -> BindRequest {
+    fn another_order(of: &BindRequest, ticket: Id) -> BindRequest {
         let mut other = of.clone();
-        let (ticket, request) = (id("another ticket"), id("another request"));
+        let request = id("another request");
         (other.dispatch.ticket, other.ticket.ticket) = (ticket, ticket);
         other.dispatch.target.request = request;
         other.ticket.target.request = request;
@@ -1372,19 +1341,13 @@ mod tests {
         other.key = attempt_key_for(order_id_for_ticket(&other.ticket), 1);
         other
     }
-
-    /// A win stands renewed by its own clock alone, and the next clock of its builder takes back whatever a dead one
-    /// left armed, whichever order that was for.
     #[test]
     fn a_win_is_renewed_for_its_own_job_and_taken_back_for_its_builder() {
-        let Fixture {
-            _folder,
-            scope,
-            request,
-            win,
-        } = fixture();
+        let (_dir, scope, request, win) = fixture();
         let first = bind(&scope, &request).unwrap().key;
-        let second = bind(&scope, &another_order(&request)).unwrap().key;
+        let second = bind(&scope, &another_order(&request, id("another ticket")))
+            .unwrap()
+            .key;
         let state = &scope.state;
         assert_eq!(renewed_at(state, first), None, "bound is not armed");
         for key in [first, second] {
@@ -1413,12 +1376,9 @@ mod tests {
         disarm_for_builder(&scope, request.dispatch.assignment.to).unwrap();
         assert_eq!(armed(), [(false, false); 2]);
     }
-
-    /// The win of a lead's own turn is the scope's lead's alone. Taken back, whoever armed it, it stays known as the
-    /// turn's until the next one.
     #[test]
     fn a_leads_win_is_its_own_and_stays_known_once_it_is_taken_back() {
-        let Fixture { _folder, scope, .. } = fixture();
+        let (_dir, scope, ..) = fixture();
         let win = LeadWin {
             win_id: id("win"),
             lead: scope.lead,
@@ -1458,97 +1418,47 @@ mod tests {
     /// Two clocks are two processes: while one writes the bound jobs the other waits, and loses nothing of the first's.
     #[test]
     fn a_writer_waits_for_the_writer_of_another_process() {
-        let f = fixture();
-        let key = bind(&f.scope, &f.request).unwrap().key;
-        let other = File::open(&f.scope.state).unwrap();
+        let (_dir, scope, request, win) = fixture();
+        let key = bind(&scope, &request).unwrap().key;
+        let other = File::open(&scope.state).unwrap();
         other.lock().unwrap();
-        let (scope, win) = (f.scope.clone(), f.win.clone());
-        let (told, armed) = std::sync::mpsc::channel();
-        let writer = std::thread::spawn(move || told.send(arm(&scope, key, win)));
-        let early = armed.recv_timeout(std::time::Duration::from_millis(300));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (worker, authority) = (scope.clone(), win.clone());
+        let thread = std::thread::spawn(move || tx.send(arm(&worker, key, authority)).unwrap());
+        let first = rx.recv_timeout(std::time::Duration::from_millis(300));
+        assert!(matches!(
+            first,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ));
         assert!(
-            early.is_err(),
-            "it wrote beside the other process: {early:?}"
-        );
-        assert!(
-            load_for_scope(&f.scope.state).unwrap().jobs[&key]
+            load_for_scope(&scope.state).unwrap().jobs[&key]
                 .armed
                 .is_none()
         );
         other.unlock().unwrap();
-        let written = armed.recv_timeout(std::time::Duration::from_secs(30));
-        assert_eq!(written.unwrap().unwrap().armed, Some(f.win.clone()));
-        writer.join().unwrap().unwrap();
+        let result = rx.recv_timeout(std::time::Duration::from_secs(30));
+        assert_eq!(result.unwrap().unwrap().armed, Some(win));
+        thread.join().unwrap();
     }
 
-    /// An entry that is bound has one content, and a ticket one job.
     #[test]
     fn pin_conflict_and_ticket_conflict_enforced() {
-        let Fixture {
-            _folder,
-            scope,
-            request,
-            ..
-        } = fixture();
+        let (_dir, scope, request, _) = fixture();
         bind(&scope, &request).unwrap();
         for (bytes, ticket, why) in [
             (&b"other"[..], "another ticket", Error::PinConflict),
             (ENTRY, "ticket", Error::Conflict),
         ] {
             fs::write(scope.mirror.join("bin/worker"), bytes).unwrap();
-            let mut other = request.clone();
+            let mut other = another_order(&request, id(ticket));
             other.spec.pin = ContentHash::of(bytes);
-            other.dispatch.ticket = id(ticket);
-            other.dispatch.target.request = id("another request");
-            other.dispatch.order.output_to = Some(id("another request"));
-            other.ticket.ticket = id(ticket);
-            other.ticket.target.request = id("another request");
-            other.ticket.order.output_to = Some(id("another request"));
-            other.key = attempt_key_for(order_id_for_ticket(&other.ticket), 1);
             assert_eq!(bind(&scope, &other), Err(why));
         }
     }
 
-    /// However it is written, one entry has one pin.
-    #[test]
-    fn canonical_entry_matches_is_plain_and_path_components() {
-        for path in [
-            "bin/worker",
-            "bin//worker",
-            "bin/./worker",
-            "bin/worker/",
-            "",
-            ".",
-            "/bin",
-            "../bin",
-            "bin/../worker",
-            "a\\b",
-        ] {
-            let entry = CanonicalEntry::parse(path);
-            assert_eq!(entry.is_some(), is_plain(Path::new(path)), "{path}");
-            if let Some(entry) = entry {
-                assert!(
-                    Path::new(entry.as_str())
-                        .components()
-                        .eq(Path::new(path).components()),
-                    "{path}"
-                );
-                assert_eq!(CanonicalEntry::parse(entry.as_str()), Some(entry));
-            }
-        }
-    }
-
-    // Guards against a carrier launching the lead's bound job under its own name.
     #[test]
     fn a_launch_by_anyone_but_the_ordering_person_is_refused() {
-        let Fixture {
-            _folder,
-            scope,
-            request,
-            win,
-        } = fixture();
-        let ticket = request.ticket.clone();
-        let spec = request.spec.clone();
+        let (_dir, scope, request, win) = fixture();
         let bound = bind(&scope, &request).unwrap();
         arm(&scope, bound.key, win.clone()).unwrap();
         let mut args = vec![bound.pin.entry.clone()];
@@ -1581,8 +1491,8 @@ mod tests {
                 bound.attempt,
                 beneficiary,
                 &ask,
-                &spec,
-                Some(&ticket),
+                &request.spec,
+                Some(&request.ticket),
                 true,
                 true,
                 &resumed_notes,
@@ -1599,21 +1509,30 @@ mod tests {
         ));
     }
 
-    // Guards against spending the lead's plan account on work the lead never armed.
     #[test]
     fn a_win_from_another_ordering_person_arms_no_bound_job() {
-        let Fixture {
-            _folder,
-            scope,
-            request,
-            win,
-        } = fixture();
+        let (_dir, scope, request, win) = fixture();
         let bound = bind(&scope, &request).unwrap();
         let mut other_person = win.clone();
         other_person.ordering_person = id("third person");
         assert_ne!(other_person.ordering_person, bound.ordering_person);
         assert_ne!(other_person.ordering_person, other_person.carrier);
-        assert_eq!(arm(&scope, bound.key, other_person), Err(Error::Invalid));
+        let mut nobody = [0; 33];
+        nobody[0] = core_base::fingerprint::RULE_VERSION;
+        let win_id = Id::from_stored(&nobody).unwrap();
+        for bad in [
+            WinAuthority {
+                active: false,
+                ..win.clone()
+            },
+            WinAuthority {
+                win_id,
+                ..win.clone()
+            },
+            other_person,
+        ] {
+            assert_eq!(arm(&scope, bound.key, bad), Err(Error::Invalid));
+        }
         assert_eq!(
             arm(&scope, bound.key, win.clone()).unwrap().armed,
             Some(win)

@@ -1,23 +1,14 @@
-//! Owner command line for the host-kept MCP HTTP books (`<keys>/mcp-books.json`):
-//!
-//! - `oneiron mcp-books issuer <url> [--scope <scope>] [--origin <origin>]... [--clear-origins] [--keys <dir> | --books <file>]`
-//! - `oneiron mcp-books public-endpoint (<https-url> | --clear) [--keys <dir> | --books <file>]`
-//! - `oneiron mcp-books add [--issuer <url>] --subject <subject> --scope <scope> --as <key-folder> --place <place-json> (--bearer-stdin | --digest <64-hex>) [--expires-at <unix-secs>] [--tools <csv>] [--reply-budget <bytes>] [--reply-view <model|whole>] [--keys <dir> | --books <file>]`
-//! - `oneiron mcp-books list [--keys <dir> | --books <file>]`
-//! - `oneiron mcp-books revoke (--digest <64-hex> | --bearer-stdin [--issuer <url>] | --subject <subject> [--issuer <url>] [--scope <scope>]) [--keys <dir> | --books <file>]`
-//!
-//! The books are the host's file (`0o600`), not a vault verb. Raw bearers are read only from
-//! standard input, hashed immediately to their domain-separated BLAKE3 digest, zeroed in memory,
-//! and never written to the books file, standard output, or standard error.
+//! Owner controls for `<keys>/mcp-books.json`.
+//! Only stdin accepts a raw bearer. Bind its digest to the issuer and clear the input
+//! buffer before returning. Never print or persist a bearer.
 
+use crate::owner_cli::{CommandError, SeatOptions, print_result, required};
 use host_mcp::http::books::{
-    BOOKS_VERSION, BearerDigest, Books, DEFAULT_SCOPE, MAX_HTTP_REPLY_BUDGET, SeatEntry,
-    canonical_key_folder, canonical_place_json, valid_bearer, validate_public_endpoint,
+    BOOKS_VERSION, BearerDigest, Books, DEFAULT_SCOPE, SeatEntry, canonical_key_folder,
+    valid_bearer, validate_public_endpoint,
 };
-use host_mcp::validate_exposed_tool_names;
 use host_node::door::{self, OwnKey, mcp_books_in};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -51,37 +42,7 @@ pub fn command(args: &[String]) -> Option<ExitCode> {
         ["revoke", rest @ ..] => revoke_command(rest),
         _ => Err(CommandError::usage(USAGE)),
     };
-    Some(match outcome {
-        Ok(value) => {
-            println!("{value}");
-            ExitCode::SUCCESS
-        }
-        Err(err) => {
-            eprintln!("{}", err.message);
-            ExitCode::from(err.code)
-        }
-    })
-}
-
-struct CommandError {
-    code: u8,
-    message: String,
-}
-
-impl CommandError {
-    fn usage(message: impl Into<String>) -> Self {
-        Self {
-            code: 2,
-            message: message.into(),
-        }
-    }
-
-    fn failed(message: impl Into<String>) -> Self {
-        Self {
-            code: 1,
-            message: message.into(),
-        }
-    }
+    Some(print_result(outcome))
 }
 
 #[derive(Default)]
@@ -90,7 +51,20 @@ struct BooksTarget {
     books_file: Option<PathBuf>,
 }
 
+fn value<'a>(args: &mut impl Iterator<Item = &'a str>) -> Result<&'a str, CommandError> {
+    args.next().ok_or_else(|| CommandError::usage(USAGE))
+}
+
 impl BooksTarget {
+    fn set(&mut self, flag: &str, value: &str) -> Result<(), CommandError> {
+        match flag {
+            "--keys" => self.keys_dir = Some(value.into()),
+            "--books" => self.books_file = Some(value.into()),
+            _ => return Err(CommandError::usage(USAGE)),
+        }
+        Ok(())
+    }
+
     fn resolve(self) -> Result<(PathBuf, Option<PathBuf>), CommandError> {
         match (self.keys_dir, self.books_file) {
             (Some(_), Some(_)) => Err(CommandError::usage(
@@ -142,68 +116,40 @@ fn read_bearer_digest_from_stdin(issuer: &str) -> Result<BearerDigest, CommandEr
 }
 
 fn issuer_command(words: &[&str]) -> Result<Value, CommandError> {
-    let Some((&url, mut rest)) = words.split_first() else {
-        return Err(CommandError::usage(USAGE));
-    };
-    let mut scope: Option<String> = None;
-    let mut origins: Vec<String> = Vec::new();
-    let mut origins_given = false;
+    let mut args = words.iter().copied();
+    let url = value(&mut args)?;
+    let mut scope = None;
+    let mut origins = Vec::new();
     let mut clear_origins = false;
     let mut target = BooksTarget::default();
-    while !rest.is_empty() {
-        match rest {
-            ["--scope", val, after @ ..] => {
-                scope = Some((*val).to_string());
-                rest = after;
-            }
-            ["--origin", val, after @ ..] => {
-                origins.push((*val).to_string());
-                origins_given = true;
-                rest = after;
-            }
-            ["--clear-origins", after @ ..] => {
-                clear_origins = true;
-                rest = after;
-            }
-            ["--keys", val, after @ ..] => {
-                target.keys_dir = Some(PathBuf::from(val));
-                rest = after;
-            }
-            ["--books", val, after @ ..] => {
-                target.books_file = Some(PathBuf::from(val));
-                rest = after;
-            }
-            _ => return Err(CommandError::usage(USAGE)),
+    while let Some(flag) = args.next() {
+        match flag {
+            "--scope" => scope = Some(value(&mut args)?.to_owned()),
+            "--origin" => origins.push(value(&mut args)?.to_owned()),
+            "--clear-origins" => clear_origins = true,
+            _ => target.set(flag, value(&mut args)?)?,
         }
     }
-    if origins_given && clear_origins {
+    if !origins.is_empty() && clear_origins {
         return Err(CommandError::usage(
             "mcp-books issuer: --origin and --clear-origins cannot be combined",
         ));
     }
     let (books_path, _) = target.resolve()?;
     let updated = Books::with_lock(&books_path, || {
-        let mut books = match Books::load(&books_path) {
-            Ok(existing) => existing,
+        let books = match Books::load(&books_path) {
+            Ok(mut books) => {
+                let replace = clear_origins || !origins.is_empty();
+                books.set_issuer(url.to_owned(), scope, replace.then_some(origins))?;
+                books
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => Books::new(
-                url.to_string(),
-                scope.clone().unwrap_or_else(|| DEFAULT_SCOPE.to_string()),
-                if clear_origins {
-                    Vec::new()
-                } else {
-                    origins.clone()
-                },
+                url.to_owned(),
+                scope.unwrap_or_else(|| DEFAULT_SCOPE.to_owned()),
+                origins,
             )?,
             Err(e) => return Err(e),
         };
-        let next_origins = if clear_origins {
-            Some(Vec::new())
-        } else if origins_given {
-            Some(origins.clone())
-        } else {
-            None
-        };
-        books.set_issuer(url.to_string(), scope.clone(), next_origins)?;
         books.save_atomic(&books_path)?;
         Ok(books)
     })
@@ -217,31 +163,16 @@ fn issuer_command(words: &[&str]) -> Result<Value, CommandError> {
     }))
 }
 
-fn public_endpoint_command(mut rest: &[&str]) -> Result<Value, CommandError> {
-    let mut url: Option<String> = None;
+fn public_endpoint_command(words: &[&str]) -> Result<Value, CommandError> {
+    let mut url = None;
     let mut clear = false;
     let mut target = BooksTarget::default();
-    while !rest.is_empty() {
-        match rest {
-            ["--clear", after @ ..] => {
-                if clear {
-                    return Err(CommandError::usage(USAGE));
-                }
-                clear = true;
-                rest = after;
-            }
-            ["--keys", val, after @ ..] => {
-                target.keys_dir = Some(PathBuf::from(val));
-                rest = after;
-            }
-            ["--books", val, after @ ..] => {
-                target.books_file = Some(PathBuf::from(val));
-                rest = after;
-            }
-            [arg, after @ ..] if !arg.starts_with('-') && url.is_none() => {
-                url = Some((*arg).to_string());
-                rest = after;
-            }
+    let mut args = words.iter().copied();
+    while let Some(arg) = args.next() {
+        match arg {
+            "--clear" if !clear => clear = true,
+            "--keys" | "--books" => target.set(arg, value(&mut args)?)?,
+            _ if !arg.starts_with('-') && url.is_none() => url = Some(arg.to_owned()),
             _ => return Err(CommandError::usage(USAGE)),
         }
     }
@@ -266,7 +197,7 @@ fn public_endpoint_command(mut rest: &[&str]) -> Result<Value, CommandError> {
             }
             Err(e) => return Err(e),
         };
-        books.set_public_endpoint(url.clone())?;
+        books.set_public_endpoint(url)?;
         books.save_atomic(&books_path)?;
         Ok(books)
     })
@@ -281,125 +212,33 @@ fn public_endpoint_command(mut rest: &[&str]) -> Result<Value, CommandError> {
     }))
 }
 
-fn parse_tools_csv(raw: &str) -> Result<Vec<String>, CommandError> {
-    if raw.trim().is_empty() {
-        return Err(CommandError::usage(
-            "mcp-books add: --tools must be a non-empty comma-separated list of verb or pack names",
-        ));
-    }
-    let mut tools = Vec::new();
-    let mut seen = BTreeSet::new();
-    for segment in raw.split(',') {
-        let item = segment.trim();
-        if item.is_empty() {
-            return Err(CommandError::usage(
-                "mcp-books add: --tools must not contain empty items",
-            ));
-        }
-        if !seen.insert(item) {
-            return Err(CommandError::usage(format!(
-                "mcp-books add: --tools contains duplicate selector {item:?}"
-            )));
-        }
-        tools.push(item.to_string());
-    }
-    validate_exposed_tool_names(&tools)
-        .map_err(|why| CommandError::usage(format!("mcp-books add: {why}")))?;
-    Ok(tools)
-}
-
-fn add_command(mut rest: &[&str]) -> Result<Value, CommandError> {
-    let mut issuer: Option<String> = None;
-    let mut subject: Option<String> = None;
-    let mut scope: Option<String> = None;
-    let mut key_folder: Option<PathBuf> = None;
-    let mut place: Option<String> = None;
+fn add_command(words: &[&str]) -> Result<Value, CommandError> {
+    const ADD: &str = "mcp-books add";
+    let mut issuer = None;
+    let mut scope = None;
     let mut bearer_stdin = false;
-    let mut digest_hex: Option<String> = None;
-    let mut expires_at: Option<u64> = None;
-    let mut tools: Option<Vec<String>> = None;
-    let mut reply_budget: Option<usize> = None;
-    let mut reply_view: Option<String> = None;
+    let mut digest_hex = None;
+    let mut expires_at = None;
     let mut target = BooksTarget::default();
-
-    while !rest.is_empty() {
-        match rest {
-            ["--issuer", val, after @ ..] => {
-                issuer = Some((*val).to_string());
-                rest = after;
-            }
-            ["--subject", val, after @ ..] => {
-                subject = Some((*val).to_string());
-                rest = after;
-            }
-            ["--scope", val, after @ ..] => {
-                scope = Some((*val).to_string());
-                rest = after;
-            }
-            ["--as", val, after @ ..] => {
-                key_folder = Some(PathBuf::from(val));
-                rest = after;
-            }
-            ["--place", val, after @ ..] => {
-                place = Some((*val).to_string());
-                rest = after;
-            }
-            ["--bearer-stdin", after @ ..] => {
-                bearer_stdin = true;
-                rest = after;
-            }
-            ["--digest", val, after @ ..] => {
-                digest_hex = Some((*val).to_string());
-                rest = after;
-            }
-            ["--expires-at", val, after @ ..] => {
-                let parsed = val.parse::<u64>().map_err(|_| {
+    let mut seat = SeatOptions::default();
+    let mut args = words.iter().copied();
+    while let Some(flag) = args.next() {
+        if flag == "--bearer-stdin" {
+            bearer_stdin = true;
+            continue;
+        }
+        let val = value(&mut args)?;
+        match flag {
+            "--issuer" => issuer = Some(val.to_owned()),
+            "--scope" => scope = Some(val.to_owned()),
+            "--digest" => digest_hex = Some(val),
+            "--expires-at" => {
+                expires_at = Some(val.parse().map_err(|_| {
                     CommandError::usage("mcp-books add: --expires-at must be a Unix second integer")
-                })?;
-                expires_at = Some(parsed);
-                rest = after;
+                })?);
             }
-            ["--tools", val, after @ ..] => {
-                if tools.is_some() {
-                    return Err(CommandError::usage(
-                        "mcp-books add: --tools may only be specified once",
-                    ));
-                }
-                tools = Some(parse_tools_csv(val)?);
-                rest = after;
-            }
-            ["--reply-budget", val, after @ ..] => {
-                let parsed = val.parse::<usize>().map_err(|_| {
-                    CommandError::usage(format!(
-                        "mcp-books add: --reply-budget must be an integer in 1..={MAX_HTTP_REPLY_BUDGET}"
-                    ))
-                })?;
-                if !(1..=MAX_HTTP_REPLY_BUDGET).contains(&parsed) {
-                    return Err(CommandError::usage(format!(
-                        "mcp-books add: --reply-budget must be in 1..={MAX_HTTP_REPLY_BUDGET} bytes"
-                    )));
-                }
-                reply_budget = Some(parsed);
-                rest = after;
-            }
-            ["--reply-view", val, after @ ..] => {
-                if !matches!(*val, "model" | "whole") {
-                    return Err(CommandError::usage(
-                        "mcp-books add: --reply-view must be \"model\" or \"whole\"",
-                    ));
-                }
-                reply_view = Some((*val).to_string());
-                rest = after;
-            }
-            ["--keys", val, after @ ..] => {
-                target.keys_dir = Some(PathBuf::from(val));
-                rest = after;
-            }
-            ["--books", val, after @ ..] => {
-                target.books_file = Some(PathBuf::from(val));
-                rest = after;
-            }
-            _ => return Err(CommandError::usage(USAGE)),
+            "--keys" | "--books" => target.set(flag, val)?,
+            _ => seat.set(ADD, USAGE, flag, val)?,
         }
     }
     if bearer_stdin == digest_hex.is_some() {
@@ -407,18 +246,10 @@ fn add_command(mut rest: &[&str]) -> Result<Value, CommandError> {
             "mcp-books add: specify exactly one of --bearer-stdin or --digest <64-hex>",
         ));
     }
-    let subject =
-        subject.ok_or_else(|| CommandError::usage("mcp-books add: --subject is required"))?;
-    let scope = scope.ok_or_else(|| CommandError::usage("mcp-books add: --scope is required"))?;
-    let raw_key_folder =
-        key_folder.ok_or_else(|| CommandError::usage("mcp-books add: --as is required"))?;
-    let raw_place =
-        place.ok_or_else(|| CommandError::usage("mcp-books add: --place is required"))?;
-    let canonical_place = canonical_place_json(&raw_place)
-        .map_err(|e| CommandError::usage(format!("mcp-books add: {e}")))?;
-    // Canonicalize the key folder as opened in the CLI's working directory and verify it holds an
-    // openable seat key before recording the canonical absolute path in the books.
-    let key_folder = canonical_key_folder(&raw_key_folder).map_err(|e| {
+    let subject = required(seat.subject, ADD, "--subject")?.to_owned();
+    let scope = required(scope, ADD, "--scope")?;
+    let (raw_key_folder, place) = seat.location(ADD)?;
+    let key_folder = canonical_key_folder(raw_key_folder).map_err(|e| {
         CommandError::failed(format!("mcp-books add: invalid seat key folder: {e}"))
     })?;
     OwnKey::open(&key_folder).map_err(|e| {
@@ -437,36 +268,33 @@ fn add_command(mut rest: &[&str]) -> Result<Value, CommandError> {
                 )
             })?,
     };
-    let digest = if bearer_stdin {
-        read_bearer_digest_from_stdin(&resolved_issuer)?
-    } else {
-        BearerDigest::from_hex(digest_hex.as_deref().unwrap_or_default())
-            .map_err(|e| CommandError::usage(format!("mcp-books add: {e}")))?
+    let digest = match digest_hex {
+        Some(hex) => BearerDigest::from_hex(hex)
+            .map_err(|e| CommandError::usage(format!("mcp-books add: {e}")))?,
+        None => read_bearer_digest_from_stdin(&resolved_issuer)?,
     };
 
     let entry = SeatEntry {
         connection: None,
         digest,
-        issuer: resolved_issuer.clone(),
+        issuer: resolved_issuer,
         subject,
         scope,
         key_folder,
-        place: canonical_place,
+        place,
         revoked: false,
         expires_at,
-        tools,
-        reply_budget,
-        reply_view,
+        tools: seat.tools,
+        reply_budget: seat.reply_budget,
+        reply_view: seat.reply_view,
     };
 
     let added = Books::with_lock(&books_path, || {
         let mut books = match Books::load(&books_path) {
             Ok(existing) => existing,
-            Err(e) if e.kind() == ErrorKind::NotFound => Books::new(
-                resolved_issuer.clone(),
-                DEFAULT_SCOPE.to_string(),
-                Vec::new(),
-            )?,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                Books::new(entry.issuer.clone(), DEFAULT_SCOPE.to_string(), Vec::new())?
+            }
             Err(e) => return Err(e),
         };
         books.add_entry(entry.clone(), owner_keys_dir.as_deref())?;
@@ -479,20 +307,11 @@ fn add_command(mut rest: &[&str]) -> Result<Value, CommandError> {
         .map_err(|e| CommandError::failed(format!("mcp-books add: serialize error: {e}")))
 }
 
-fn list_command(mut rest: &[&str]) -> Result<Value, CommandError> {
+fn list_command(words: &[&str]) -> Result<Value, CommandError> {
     let mut target = BooksTarget::default();
-    while !rest.is_empty() {
-        match rest {
-            ["--keys", val, after @ ..] => {
-                target.keys_dir = Some(PathBuf::from(val));
-                rest = after;
-            }
-            ["--books", val, after @ ..] => {
-                target.books_file = Some(PathBuf::from(val));
-                rest = after;
-            }
-            _ => return Err(CommandError::usage(USAGE)),
-        }
+    let mut args = words.iter().copied();
+    while let Some(flag) = args.next() {
+        target.set(flag, value(&mut args)?)?;
     }
     let (books_path, _) = target.resolve()?;
     match Books::load(&books_path) {
@@ -509,89 +328,64 @@ fn list_command(mut rest: &[&str]) -> Result<Value, CommandError> {
     }
 }
 
-fn revoke_command(mut rest: &[&str]) -> Result<Value, CommandError> {
-    let mut digest_hex: Option<String> = None;
+fn revoke_command(words: &[&str]) -> Result<Value, CommandError> {
+    let mut digest_hex = None;
     let mut bearer_stdin = false;
-    let mut subject: Option<String> = None;
-    let mut issuer: Option<String> = None;
-    let mut scope: Option<String> = None;
+    let mut subject = None;
+    let mut issuer = None;
+    let mut scope = None;
     let mut target = BooksTarget::default();
-
-    while !rest.is_empty() {
-        match rest {
-            ["--digest", val, after @ ..] => {
-                digest_hex = Some((*val).to_string());
-                rest = after;
-            }
-            ["--bearer-stdin", after @ ..] => {
-                bearer_stdin = true;
-                rest = after;
-            }
-            ["--subject", val, after @ ..] => {
-                subject = Some((*val).to_string());
-                rest = after;
-            }
-            ["--issuer", val, after @ ..] => {
-                issuer = Some((*val).to_string());
-                rest = after;
-            }
-            ["--scope", val, after @ ..] => {
-                scope = Some((*val).to_string());
-                rest = after;
-            }
-            ["--keys", val, after @ ..] => {
-                target.keys_dir = Some(PathBuf::from(val));
-                rest = after;
-            }
-            ["--books", val, after @ ..] => {
-                target.books_file = Some(PathBuf::from(val));
-                rest = after;
-            }
-            _ => return Err(CommandError::usage(USAGE)),
+    let mut args = words.iter().copied();
+    while let Some(flag) = args.next() {
+        match flag {
+            "--digest" => digest_hex = Some(value(&mut args)?),
+            "--bearer-stdin" => bearer_stdin = true,
+            "--subject" => subject = Some(value(&mut args)?),
+            "--issuer" => issuer = Some(value(&mut args)?),
+            "--scope" => scope = Some(value(&mut args)?),
+            _ => target.set(flag, value(&mut args)?)?,
         }
     }
-
-    let selectors = usize::from(digest_hex.is_some())
-        + usize::from(bearer_stdin)
-        + usize::from(subject.is_some());
-    if selectors != 1 {
-        return Err(CommandError::usage(
-            "mcp-books revoke: specify exactly one of --digest, --bearer-stdin, or --subject",
-        ));
+    enum Selector<'a> {
+        Digest(BearerDigest),
+        Subject(&'a str),
     }
-    let (books_path, _) = target.resolve()?;
-
-    let wanted_digest = if let Some(hex) = digest_hex {
-        Some(
-            BearerDigest::from_hex(&hex)
-                .map_err(|e| CommandError::usage(format!("mcp-books revoke: {e}")))?,
-        )
-    } else if bearer_stdin {
-        let resolved_issuer = match issuer.clone() {
-            Some(url) => url,
-            None => Books::load(&books_path)
-                .map(|b| b.issuer)
-                .map_err(|e| CommandError::failed(format!("mcp-books revoke: {e}")))?,
-        };
-        Some(read_bearer_digest_from_stdin(&resolved_issuer)?)
-    } else {
-        None
+    let (books_path, selector) = match (digest_hex, bearer_stdin, subject) {
+        (Some(hex), false, None) => {
+            let (path, _) = target.resolve()?;
+            let digest = BearerDigest::from_hex(hex)
+                .map_err(|e| CommandError::usage(format!("mcp-books revoke: {e}")))?;
+            (path, Selector::Digest(digest))
+        }
+        (None, true, None) => {
+            let (path, _) = target.resolve()?;
+            let resolved = match issuer {
+                Some(url) => url.to_owned(),
+                None => {
+                    Books::load(&path)
+                        .map_err(|e| CommandError::failed(format!("mcp-books revoke: {e}")))?
+                        .issuer
+                }
+            };
+            (
+                path,
+                Selector::Digest(read_bearer_digest_from_stdin(&resolved)?),
+            )
+        }
+        (None, false, Some(name)) => (target.resolve()?.0, Selector::Subject(name)),
+        _ => {
+            return Err(CommandError::usage(
+                "mcp-books revoke: specify exactly one of --digest, --bearer-stdin, or --subject",
+            ));
+        }
     };
 
     let revoked = Books::with_lock(&books_path, || {
         let mut books = Books::load(&books_path)?;
-        let digests = if let Some(digest) = wanted_digest {
-            if books.revoke_by_digest(&digest) {
-                vec![digest]
-            } else {
-                Vec::new()
-            }
-        } else {
-            books.revoke_by_subject(
-                issuer.as_deref(),
-                subject.as_deref().unwrap_or_default(),
-                scope.as_deref(),
-            )
+        let digests = match selector {
+            Selector::Digest(digest) if books.revoke_by_digest(&digest) => vec![digest],
+            Selector::Digest(_) => Vec::new(),
+            Selector::Subject(name) => books.revoke_by_subject(issuer, name, scope),
         };
         if digests.is_empty() {
             return Err(io::Error::new(

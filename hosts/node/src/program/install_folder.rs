@@ -2247,281 +2247,160 @@ mod tests {
         }
     }
 
-    #[test]
-    fn b7_parse_hub_declaration_json_and_verifies_entry_hash() {
-        let dir = TempDir::new().expect("tempdir");
-        let entry_src = br#"
-            const { subject, before, after } = JSON.parse(input);
-            finish({ id: "rec-1", recorded_at: 42, changed: before !== after, subject });
-        "#;
-        let entry_hash = ContentHash::of(entry_src);
-        let entry_hex = hex::encode(&entry_hash.0);
-        let guide_bytes = b"# Correction record skill\nRecord every edit.\n";
-        let guide_hash = ContentHash::of(guide_bytes);
-        let guide_hex = hex::encode(&guide_hash.0);
-
-        write_file(dir.path(), "body/index.ts", entry_src);
-        write_file(dir.path(), "skills/record/SKILL.md", guide_bytes);
-        write_file(dir.path(), "PACK.md", b"# Correction Record\nProse.\n");
-
-        let decl_json = json!({
-            "name": "correction-record",
-            "version": "1.2.0",
-            "intent": "Records factual corrections made after a model answer.",
-            "body": {
-                "form": "sandboxed",
-                "entry": "body/index.ts",
-                "content_hash_sha256": entry_hex,
-            },
-            "kinds": [
-                {
-                    "name": "correction-record.entry",
-                    "table": "correction-record.entry",
-                    "shape": "Table",
-                    "reader_rule": "AnyoneInThePlace",
-                },
-                {
-                    "name": "correction-record.item",
-                    "shape": "Entity",
-                },
-                {
-                    "name": "correction-record.event",
-                    "shape": "Log",
-                },
-            ],
-            "effects": [
-                { "name": "correction-record.write", "guarded": false },
-            ],
-            "verbs": [
-                {
-                    "name": "correction-record.record",
-                    "access": "write",
-                    "input_form": "correction-record.record_in",
-                    "output_form": "correction-record.record_out",
-                    "class": "checkin.class.reversible_work",
-                    "place": "call",
-                    "power": "correction-record.record",
-                    "undo_by_verb": "correction-record.retract",
-                    "effects": ["correction-record.write"],
-                    "callers": "holders_of_power",
-                    "losses": [],
-                },
-                {
-                    "name": "correction-record.retract",
-                    "access": "write",
-                    "input_form": "correction-record.retract_in",
-                    "output_form": "correction-record.retract_out",
-                    "class": "reversible_work",
-                    "undo": "one_way",
-                    "effects": ["correction-record.write"],
-                },
-                {
-                    "name": "correction-record.list",
-                    "access": "read",
-                    "input_form": "correction-record.list_in",
-                    "output_form": "correction-record.list_out",
-                },
-            ],
-            "keys": [
-                {
-                    "name": "correction-record.max_entries",
-                    "value": 500,
-                    "compare_rule": "smaller_is_stricter",
-                    "set_by": "normal",
-                    "places": ["vault", "project"],
-                }
-            ],
-            "settings": [
-                {
-                    "name": "correction-record.max_entries",
-                    "value": 999,
-                    "compare_rule": "smaller_is_stricter",
-                    "set_by": "normal",
-                    "places": ["vault"],
-                },
-                {
-                    "name": "correction-record.capture_enabled",
-                    "value": true,
-                    "compare_rule": "false_is_stricter",
-                    "set_by": "risky",
-                    "places": ["vault"],
-                }
-            ],
-            "grant_asked": {
-                "powers": ["memory.read"],
-            },
-            "words": {
-                "purposes": ["correction-record.id"],
-                "receipt_words": ["correction-record.recorded"],
-                "error_words": ["correction-record.empty"],
-                "role_presets": {
-                    "member": ["correction-record.list", "correction-record.record"],
-                    "delegate": ["correction-record.list"],
-                },
-            },
-            "files": [
-                {
-                    "path": "skills/record/SKILL.md",
-                    "len": guide_bytes.len(),
-                    "sha256": guide_hex,
-                }
-            ],
-            "forms": {
-                "correction-record.record_in": {
-                    "subject": "Id",
-                    "before": "string",
-                    "after": "string",
-                    "reason": "string|null",
-                    "tags": "string[]",
-                    "extra": "UnknownCustomStruct",
-                },
-                "correction-record.record_out": {
-                    "id": "Id",
-                    "recorded_at": "Moment",
-                    "changed": "boolean",
-                    "subject": "string",
-                },
-                "correction-record.retract_in": { "id": "Id" },
-                "correction-record.retract_out": { "ok": "boolean" },
-                "correction-record.list_in": { "limit": "U64|null" },
-                "correction-record.list_out": { "count": "U64" },
-            },
-        });
+    fn hub(root: &Path, manifest: &Value) -> Result<LoadedPack, String> {
         write_file(
-            dir.path(),
+            root,
             "declaration.json",
-            serde_json::to_vec_pretty(&decl_json)
-                .expect("serialize")
-                .as_slice(),
+            &serde_json::to_vec(manifest).unwrap(),
         );
+        load_pack_folder(root)
+    }
 
-        let loaded = load_pack_folder(dir.path()).expect("valid hub pack folder");
-        core_pack::validate::validate(&loaded.decl).expect("valid declaration");
-        assert_eq!(loaded.decl.name.as_str(), "correction-record");
-        assert_eq!(loaded.decl.version, Version::new(1, 2, 0));
-        assert_eq!(loaded.decl.body, BodyForm::Sandboxed { code: entry_hash });
-        assert_eq!(loaded.decl.kinds.len(), 3);
-        assert_eq!(loaded.decl.verbs.len(), 3);
-        // `keys` takes precedence and `settings` deduplicates `max_entries`, keeping `capture_enabled`.
-        assert_eq!(loaded.decl.keys.len(), 2);
-        assert_eq!(loaded.decl.keys[0].default, SettingValue::Int(500));
-        assert_eq!(loaded.decl.keys[1].set_by, SetBy::Risky);
-        assert_eq!(loaded.decl.files.len(), 1);
+    #[test]
+    fn hub_and_canonical_manifests_bind_the_same_sandboxed_code_and_files() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let entry = "body/index.ts";
+        let code = b"const { subject, before, after } = JSON.parse(input); finish({subject});";
+        let guide = "skills/record/SKILL.md";
+        let bytes = b"# Correction record skill\nRecord every edit.\n";
+        let hash = ContentHash::of(code);
+        write_file(root, entry, code);
+        write_file(root, guide, bytes);
+        write_file(root, "PACK.md", b"# Correction Record\nProse.\n");
+
+        let manifest = json!({
+            "name":"correction-record","version":"1.2.0",
+            "intent":"Records factual corrections made after a model answer.",
+            "body":{"form":"sandboxed","entry":entry,"content_hash_sha256":hex::encode(&hash.0)},
+            "files":[{"path":guide,"len":bytes.len(),"sha256":hex::encode(&ContentHash::of(bytes).0)}],
+            "kinds":[
+                {"name":"correction-record.entry","table":"correction-record.entry",
+                 "shape":"Table","reader_rule":"AnyoneInThePlace"},
+                {"name":"correction-record.item","shape":"Entity"},
+                {"name":"correction-record.event","shape":"Log"}
+            ],
+            "effects":[{"name":"correction-record.write","guarded":false}],
+            "verbs":[
+                {"name":"correction-record.record","access":"write",
+                 "input_form":"correction-record.record_in","output_form":"correction-record.record_out",
+                 "class":"checkin.class.reversible_work","place":"call","power":"correction-record.record",
+                 "undo_by_verb":"correction-record.retract","callers":"holders_of_power","losses":[],
+                 "effects":["correction-record.write"]},
+                {"name":"correction-record.retract","access":"write",
+                 "input_form":"correction-record.retract_in","output_form":"correction-record.retract_out",
+                 "class":"reversible_work","undo":"one_way","effects":["correction-record.write"]},
+                {"name":"correction-record.list","access":"read",
+                 "input_form":"correction-record.list_in","output_form":"correction-record.list_out"}
+            ],
+            "keys":[{"name":"correction-record.max_entries","value":500,
+                     "compare_rule":"smaller_is_stricter","set_by":"normal","places":["vault","project"]}],
+            "settings":[
+                {"name":"correction-record.max_entries","value":999,"compare_rule":"smaller_is_stricter",
+                 "set_by":"normal","places":["vault"]},
+                {"name":"correction-record.capture_enabled","value":true,"compare_rule":"false_is_stricter",
+                 "set_by":"risky","places":["vault"]}
+            ],
+            "grant_asked":{"powers":["memory.read"]},
+            "words":{
+                "purposes":["correction-record.id"],"receipt_words":["correction-record.recorded"],
+                "error_words":["correction-record.empty"],
+                "role_presets":{"member":["correction-record.list","correction-record.record"],
+                                "delegate":["correction-record.list"]}
+            },
+            "forms":{
+                "correction-record.record_in":{"subject":"Id","before":"string","after":"string",
+                                               "reason":"string|null","tags":"string[]","extra":"UnknownCustomStruct"},
+                "correction-record.record_out":{"id":"Id","recorded_at":"Moment","changed":"boolean","subject":"string"},
+                "correction-record.retract_in":{"id":"Id"},"correction-record.retract_out":{"ok":"boolean"},
+                "correction-record.list_in":{"limit":"U64|null"},"correction-record.list_out":{"count":"U64"}
+            }
+        });
+        let loaded = hub(root, &manifest).unwrap();
+        let decl = &loaded.decl;
+        assert_eq!(decl.name.as_str(), "correction-record");
+        assert_eq!(decl.version, Version::new(1, 2, 0));
+        assert_eq!(decl.body, BodyForm::Sandboxed { code: hash });
+        assert_eq!(
+            (decl.kinds.len(), decl.verbs.len(), decl.files.len()),
+            (3, 3, 1)
+        );
+        assert_eq!(decl.keys.len(), 2);
+        assert_eq!(decl.keys[0].default, SettingValue::Int(500));
+        assert_eq!(decl.keys[1].set_by, SetBy::Risky);
         assert_eq!(loaded.uploads.len(), 2);
-
-        // Verify host declared-form validation accepts valid JSON for our mapped shorthand forms.
-        let core = core_gate::tables::core_decl().expect("core decl");
+        let core = core_gate::tables::core_decl().unwrap();
         let forms = Forms::of(&core, &[], &[]);
-        forms.register_declaration(&loaded.decl);
-        let sample_in = json!({
-            "subject": "claim-1",
-            "before": "old",
-            "after": "new",
-            "reason": null,
-            "tags": ["factual"],
-            "extra": "ok",
-        });
-        let encoded_args = forms
-            .args(
-                &Name::new("correction-record.record"),
-                &sample_in.to_string(),
-                None,
-            )
-            .expect("registered verb")
-            .expect("valid declared args");
-        assert!(!encoded_args.is_empty());
-
-        // Refusal on tampered content_hash_sha256.
-        let mut bad_hash = decl_json.clone();
-        bad_hash["body"]["content_hash_sha256"] = json!("0".repeat(64));
-        write_file(
-            dir.path(),
-            "declaration.json",
-            serde_json::to_vec(&bad_hash).expect("serialize").as_slice(),
+        forms.register_declaration(decl);
+        let args = json!({"subject":"claim-1","before":"old","after":"new","reason":null,"tags":["factual"],"extra":"ok"});
+        let encoded = forms.args(
+            &Name::new("correction-record.record"),
+            &args.to_string(),
+            None,
         );
-        let err = load_pack_folder(dir.path()).unwrap_err();
-        assert!(err.contains("mismatch"), "{err}");
+        assert!(!encoded.unwrap().unwrap().is_empty());
 
-        // Refusal on declared file len mismatch.
-        let mut bad_len = decl_json.clone();
-        bad_len["files"][0]["len"] = json!(999_999);
-        write_file(
-            dir.path(),
-            "declaration.json",
-            serde_json::to_vec(&bad_len).expect("serialize").as_slice(),
-        );
-        let err = load_pack_folder(dir.path()).unwrap_err();
-        assert!(err.contains("length mismatch"), "{err}");
-
-        // Refusal on unsupported body.form.
-        let mut bad_form = decl_json;
-        bad_form["body"]["form"] = json!("compiled");
-        write_file(
-            dir.path(),
-            "declaration.json",
-            serde_json::to_vec(&bad_form).expect("serialize").as_slice(),
-        );
-        let err = load_pack_folder(dir.path()).unwrap_err();
-        assert!(err.contains("unsupported body.form"), "{err}");
-    }
-
-    #[test]
-    fn b7_parse_canonical_pack_md_and_verifies_code_hash() {
-        let dir = TempDir::new().expect("tempdir");
-        let entry_src = b"const { x } = JSON.parse(input); finish({ doubled: x * 2 });\n";
-        let code = ContentHash::of(entry_src);
-        let note_bytes = b"reference note\n";
-
-        let mut decl = Declaration::new(Name::new("sample-canonical"), Version::new(1, 0, 0));
-        decl.body = BodyForm::Sandboxed { code };
-        decl.verbs.push(VerbDecl::read(
-            Name::new("sample-canonical.double"),
-            Name::new("sample-canonical.in"),
-            Name::new("sample-canonical.out"),
-        ));
-        decl.files.push(FileDecl::of("notes/ref.txt", note_bytes));
-
-        let Value::Object(fields) = serde_json::to_value(&decl).expect("json") else {
-            panic!("declaration is a map");
-        };
-        let mut md = String::from("---\ndescription: A canonical sandboxed pack.\n");
-        for (k, v) in fields {
-            let line = match k.as_str() {
-                "name" => decl.name.to_string(),
-                "version" => decl.version.to_string(),
-                _ => v.to_string(),
-            };
-            md.push_str(&format!("{k}: {line}\n"));
+        for (field, replacement, word) in [
+            (
+                "/body/content_hash_sha256",
+                json!("0".repeat(64)),
+                "mismatch",
+            ),
+            ("/files/0/len", json!(999_999), "length mismatch"),
+            ("/body/form", json!("compiled"), "unsupported body.form"),
+        ] {
+            let mut bad = manifest.clone();
+            *bad.pointer_mut(field).unwrap() = replacement;
+            let why = hub(root, &bad).unwrap_err();
+            assert!(why.contains(word), "{why}");
         }
-        md.push_str("---\n\n# Sample Canonical\n");
 
-        write_file(dir.path(), "PACK.md", md.as_bytes());
-        write_file(dir.path(), "notes/ref.txt", note_bytes);
-
-        // Missing entry file is refused.
-        let err = load_pack_folder(dir.path()).unwrap_err();
-        assert!(err.contains("not found"), "{err}");
-
-        // Tampered entry bytes are refused.
-        write_file(dir.path(), "body/index.ts", b"finish({ doubled: 0 });\n");
-        let err = load_pack_folder(dir.path()).unwrap_err();
-        assert!(err.contains("hash mismatch"), "{err}");
-
-        // Matching entry file succeeds and collects entry + declared file.
-        write_file(dir.path(), "body/index.ts", entry_src);
-        let loaded = load_pack_folder(dir.path()).expect("canonical pack loads");
-        assert_eq!(loaded.decl.pin(), decl.pin());
-        assert_eq!(loaded.uploads.len(), 2);
-        assert_eq!(loaded.uploads[0].hash, code);
-
-        // Tampered declared file is refused.
-        write_file(dir.path(), "notes/ref.txt", b"changed note!\n\n");
-        let err = load_pack_folder(dir.path()).unwrap_err();
-        assert!(err.contains("mismatch"), "{err}");
+        fs::remove_file(root.join("declaration.json")).unwrap();
+        let mut md = format!(
+            "---\nname: {}\nversion: {}\ndescription: Corrections.\n",
+            decl.name, decl.version
+        );
+        for (name, value) in json!(decl).as_object().unwrap() {
+            if !matches!(name.as_str(), "name" | "version") {
+                md.push_str(&format!("{name}: {value}\n"));
+            }
+        }
+        md.push_str("---\n\n# Correction Record\n");
+        write_file(root, "PACK.md", md.as_bytes());
+        let refused = |word: &str| {
+            let why = load_pack_folder(root).unwrap_err();
+            assert!(why.contains(word), "{why}");
+        };
+        fs::remove_file(root.join(entry)).unwrap();
+        refused("not found");
+        write_file(root, entry, b"finish(0);");
+        refused("hash mismatch");
+        write_file(root, entry, code);
+        let canonical = load_pack_folder(root).unwrap();
+        assert_eq!(canonical.decl.pin(), decl.pin());
+        assert_eq!(canonical.uploads.len(), 2);
+        assert_eq!(canonical.uploads[0].hash, hash);
+        write_file(root, guide, b"changed guide!");
+        refused("mismatch");
     }
 
     #[test]
-    fn b7_refuses_symlink_and_path_traversal_outside_folder() {
+    fn pack_loading_rejects_traversal_and_symlinks_at_any_depth() {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path();
+        let outside = TempDir::new().unwrap();
+        write_file(outside.path(), "secret.ts", b"finish('outside');");
+        write_file(root, "body/index.ts", b"finish(1);");
+        let load = |entry: &str| {
+            hub(
+                root,
+                &json!({
+                    "name":"test-pack","version":"1.0.0","body":{"form":"sandboxed","entry":entry},
+                    "verbs":[{"name":"test-pack.run","access":"read"}]
+                }),
+            )
+        };
+        let absolute = outside.path().join("secret.ts");
         for bad in [
             "",
             ".",
@@ -2535,95 +2414,17 @@ mod tests {
             "C:/index.ts",
             "body//index.ts",
             "body/index.ts/",
+            absolute.to_str().unwrap(),
         ] {
-            assert!(
-                ContainedRelPath::parse(bad).is_err(),
-                "path {bad:?} must be refused"
-            );
+            let why = load(bad).unwrap_err();
+            assert!(why.contains("relative path"), "{bad:?}: {why}");
         }
-
-        let outside = TempDir::new().expect("outside");
-        write_file(outside.path(), "secret.ts", b"finish('escaped');");
-
-        let dir = TempDir::new().expect("pack dir");
-        write_file(dir.path(), "body/index.ts", b"finish(1);");
-
-        // Relative traversal in body.entry is refused.
-        let traversal_decl = json!({
-            "name": "escape-test",
-            "version": "1.0.0",
-            "body": { "form": "sandboxed", "entry": "../secret.ts" },
-            "verbs": [{ "name": "escape-test.run", "access": "read" }],
-        });
-        write_file(
-            dir.path(),
-            "declaration.json",
-            serde_json::to_vec(&traversal_decl)
-                .expect("json")
-                .as_slice(),
-        );
-        assert!(load_pack_folder(dir.path()).is_err());
-
-        // Absolute path in body.entry is refused.
-        let abs_decl = json!({
-            "name": "escape-test",
-            "version": "1.0.0",
-            "body": {
-                "form": "sandboxed",
-                "entry": outside.path().join("secret.ts").to_string_lossy(),
-            },
-            "verbs": [{ "name": "escape-test.run", "access": "read" }],
-        });
-        write_file(
-            dir.path(),
-            "declaration.json",
-            serde_json::to_vec(&abs_decl).expect("json").as_slice(),
-        );
-        assert!(load_pack_folder(dir.path()).is_err());
-
-        // Symlink file pointing outside pack folder is refused.
-        #[cfg(unix)]
-        {
-            let sym_dir = TempDir::new().expect("sym dir");
-            fs::create_dir_all(sym_dir.path().join("body")).expect("mkdir");
-            std::os::unix::fs::symlink(
-                outside.path().join("secret.ts"),
-                sym_dir.path().join("body/index.ts"),
-            )
-            .expect("symlink file");
-            let sym_decl = json!({
-                "name": "escape-test",
-                "version": "1.0.0",
-                "body": { "form": "sandboxed", "entry": "body/index.ts" },
-                "verbs": [{ "name": "escape-test.run", "access": "read" }],
-            });
-            write_file(
-                sym_dir.path(),
-                "declaration.json",
-                serde_json::to_vec(&sym_decl).expect("json").as_slice(),
-            );
-            let err = load_pack_folder(sym_dir.path()).unwrap_err();
-            assert!(err.contains("symlink"), "{err}");
-
-            // Symlink directory component pointing outside pack folder is also refused.
-            let sym_parent = TempDir::new().expect("sym parent");
-            std::os::unix::fs::symlink(outside.path(), sym_parent.path().join("body"))
-                .expect("symlink dir");
-            let sym_parent_decl = json!({
-                "name": "escape-test",
-                "version": "1.0.0",
-                "body": { "form": "sandboxed", "entry": "body/secret.ts" },
-                "verbs": [{ "name": "escape-test.run", "access": "read" }],
-            });
-            write_file(
-                sym_parent.path(),
-                "declaration.json",
-                serde_json::to_vec(&sym_parent_decl)
-                    .expect("json")
-                    .as_slice(),
-            );
-            let err = load_pack_folder(sym_parent.path()).unwrap_err();
-            assert!(err.contains("symlink"), "{err}");
+        use std::os::unix::fs::symlink;
+        symlink(&absolute, root.join("body/file.ts")).unwrap();
+        symlink(outside.path(), root.join("alias")).unwrap();
+        for entry in ["body/file.ts", "alias/secret.ts"] {
+            let why = load(entry).unwrap_err();
+            assert!(why.contains("symlink"), "{why}");
         }
     }
 }

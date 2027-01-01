@@ -833,7 +833,6 @@ dependencies = [
  "postcard",
  "proptest",
  "serde",
- "tempfile",
 ]
 
 [[package]]
@@ -887,9 +886,12 @@ dependencies = [
  "core-setting",
  "core-store",
  "core-vault",
+ "forms-model-call",
+ "forms-model-slot",
  "pack-notes",
  "pack-tasks",
  "postcard",
+ "proc-macro2",
  "proofs-harness",
  "proofs-host",
  "serde",
@@ -924,7 +926,6 @@ dependencies = [
  "proofs-harness",
  "proofs-host",
  "serde",
- "tempfile",
 ]
 
 [[package]]
@@ -953,7 +954,6 @@ dependencies = [
  "postcard",
  "proofs-harness",
  "serde",
- "tempfile",
 ]
 
 [[package]]
@@ -1009,7 +1009,6 @@ dependencies = [
  "postcard",
  "proofs-host",
  "serde",
- "tempfile",
 ]
 
 [[package]]
@@ -1043,7 +1042,6 @@ dependencies = [
  "core-vault",
  "postcard",
  "serde",
- "tempfile",
 ]
 
 [[package]]
@@ -1059,7 +1057,6 @@ dependencies = [
  "proofs-harness",
  "proptest",
  "serde",
- "tempfile",
 ]
 
 [[package]]
@@ -1078,7 +1075,6 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
- "tempfile",
 ]
 
 [[package]]
@@ -1106,7 +1102,6 @@ dependencies = [
  "core-vault",
  "postcard",
  "serde",
- "tempfile",
 ]
 
 [[package]]
@@ -1126,7 +1121,6 @@ dependencies = [
  "postcard",
  "proptest",
  "serde",
- "tempfile",
 ]
 
 [[package]]
@@ -1178,7 +1172,6 @@ dependencies = [
  "core-store",
  "proptest",
  "serde",
- "tempfile",
 ]
 
 [[package]]
@@ -1191,7 +1184,6 @@ dependencies = [
  "core-store",
  "proptest",
  "serde",
- "tempfile",
 ]
 
 [[package]]
@@ -1217,6 +1209,7 @@ dependencies = [
  "leaf-crypto",
  "leaf-keystore",
  "postcard",
+ "proc-macro2",
  "rand_core 0.10.1",
  "rmpv",
  "serde",
@@ -1237,7 +1230,6 @@ dependencies = [
  "postcard",
  "proptest",
  "serde",
- "tempfile",
 ]
 
 [[package]]
@@ -1267,7 +1259,6 @@ dependencies = [
  "core-store",
  "postcard",
  "serde",
- "tempfile",
 ]
 
 [[package]]
@@ -2831,8 +2822,10 @@ dependencies = [
 name = "host-home"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
  "core-gate",
+ "core-grant",
  "core-line",
  "core-memory",
  "core-pack",
@@ -2840,12 +2833,14 @@ dependencies = [
  "core-people",
  "core-project",
  "core-secret",
+ "core-setting",
  "flate2",
  "host-built-from",
  "host-job-unit",
  "host-mcp",
  "host-native-tools",
  "host-node",
+ "libc",
  "pack-agent-definitions",
  "pack-agent-dispatch",
  "pack-agent-loop",
@@ -3005,6 +3000,7 @@ dependencies = [
  "oxc_semantic",
  "oxc_span",
  "oxc_transformer",
+ "pack-artifacts",
  "pack-budget-presets",
  "pack-context-board",
  "pack-gpu-jobs",
@@ -3026,6 +3022,7 @@ dependencies = [
  "pack-tasks",
  "pack-timers",
  "postcard",
+ "proc-macro2",
  "proofs-harness",
  "proofs-host",
  "proptest",
@@ -5354,7 +5351,6 @@ version = "0.0.1"
 dependencies = [
  "core-gate",
  "core-grant",
- "core-machine",
  "core-pack",
  "core-pack-api",
  "core-vault",
@@ -5366,6 +5362,7 @@ dependencies = [
  "pack-agent-definitions",
  "pack-agent-loop",
  "pack-experiment-loop",
+ "pack-model-routing",
  "pack-notes",
  "pack-tasks",
  "postcard",
@@ -5399,6 +5396,7 @@ dependencies = [
  "pack-context-board",
  "pack-model-routing",
  "pack-recall-ranking",
+ "pack-talk",
  "postcard",
  "proofs-host",
  "proptest",
@@ -5444,8 +5442,6 @@ dependencies = [
 name = "pack-budget-presets"
 version = "0.0.1"
 dependencies = [
- "core-grant",
- "core-pack",
  "core-pack-api",
  "core-store",
  "postcard",
@@ -5460,18 +5456,13 @@ version = "0.0.1"
 dependencies = [
  "core-gate",
  "core-grant",
- "core-pack",
  "core-pack-api",
- "core-setting",
- "core-vault",
  "forms-claim-extraction",
  "forms-model-call",
  "forms-tag",
  "icu_casemap",
  "icu_normalizer",
- "pack-entity-resolution",
  "pack-model-routing",
- "pack-tagging",
  "pack-talk",
  "postcard",
  "proofs-host",
@@ -5502,7 +5493,6 @@ dependencies = [
  "oxc_span",
  "oxc_transformer",
  "pack-notes",
- "pack-talk",
  "postcard",
  "proofs-host",
  "proofs-test-client",
@@ -5520,8 +5510,6 @@ version = "0.0.1"
 dependencies = [
  "core-gate",
  "core-grant",
- "core-machine",
- "core-pack",
  "core-pack-api",
  "core-vault",
  "forms-board",
@@ -5530,6 +5518,7 @@ dependencies = [
  "host-node",
  "pack-agent-definitions",
  "pack-agent-dispatch",
+ "pack-recall-ranking",
  "postcard",
  "proofs-host",
  "proofs-test-client",
@@ -5545,7 +5534,6 @@ dependencies = [
  "core-gate",
  "core-pack",
  "core-pack-api",
- "core-vault",
  "forms-agent-loop",
  "forms-board",
  "forms-model-call",
@@ -5564,7 +5552,6 @@ dependencies = [
 name = "pack-document-editing"
 version = "0.0.1"
 dependencies = [
- "core-checkin",
  "core-gate",
  "core-grant",
  "core-memory",
@@ -5584,8 +5571,8 @@ dependencies = [
 name = "pack-entity-resolution"
 version = "0.0.1"
 dependencies = [
+ "core-gate",
  "core-pack-api",
- "core-vault",
  "forms-claim-extraction",
  "forms-tag",
  "postcard",
@@ -5600,9 +5587,7 @@ version = "0.0.1"
 dependencies = [
  "core-gate",
  "core-grant",
- "core-pack",
  "core-pack-api",
- "core-vault",
  "forms-experiment-loop",
  "forms-tasks",
  "pack-model-routing",
@@ -5626,7 +5611,6 @@ dependencies = [
  "core-machine",
  "core-pack",
  "core-pack-api",
- "core-people",
  "core-secret",
  "core-store",
  "core-vault",
@@ -5652,10 +5636,7 @@ name = "pack-grant-slate"
 version = "0.0.1"
 dependencies = [
  "core-gate",
- "core-grant",
- "core-pack",
  "core-pack-api",
- "core-vault",
  "forms-grant-slate",
  "forms-tools",
  "postcard",
@@ -5669,9 +5650,7 @@ name = "pack-hubs"
 version = "0.0.1"
 dependencies = [
  "core-gate",
- "core-pack",
  "core-pack-api",
- "core-vault",
  "flate2",
  "forms-hubs",
  "forms-lens",
@@ -5713,14 +5692,8 @@ dependencies = [
  "core-memory",
  "core-pack",
  "core-pack-api",
- "core-people",
- "core-secret",
- "core-setting",
- "core-store",
- "core-vault",
  "forms-artifacts",
  "forms-lens",
- "host-node",
  "jsonschema",
  "pack-artifacts",
  "postcard",
@@ -5735,11 +5708,8 @@ dependencies = [
 name = "pack-linux-scope"
 version = "0.0.1"
 dependencies = [
- "core-checkin",
  "core-gate",
- "core-grant",
  "core-pack-api",
- "core-vault",
  "forms-gpu",
  "pack-gpu-jobs",
  "postcard",
@@ -5760,6 +5730,7 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -5772,7 +5743,6 @@ dependencies = [
  "core-pack",
  "core-pack-api",
  "core-setting",
- "core-vault",
  "forms-claim-extraction",
  "postcard",
  "proofs-host",
@@ -5799,8 +5769,6 @@ dependencies = [
  "core-gate",
  "core-grant",
  "core-line",
- "core-machine",
- "core-pack",
  "core-pack-api",
  "core-setting",
  "core-vault",
@@ -5817,13 +5785,10 @@ dependencies = [
 name = "pack-model-training"
 version = "0.0.1"
 dependencies = [
- "core-checkin",
  "core-gate",
  "core-grant",
- "core-pack",
  "core-pack-api",
  "core-secret",
- "core-setting",
  "core-store",
  "core-vault",
  "forms-code-verification",
@@ -5894,7 +5859,6 @@ name = "pack-personal-asr"
 version = "0.0.1"
 dependencies = [
  "base64 0.22.1",
- "core-gate",
  "core-grant",
  "core-pack",
  "core-pack-api",
@@ -5915,10 +5879,8 @@ dependencies = [
 name = "pack-program"
 version = "0.0.1"
 dependencies = [
- "core-gate",
  "core-grant",
  "core-pack-api",
- "core-vault",
  "forms-code-verification",
  "forms-model-call",
  "forms-talk",
@@ -5965,10 +5927,8 @@ version = "0.0.1"
 dependencies = [
  "core-gate",
  "core-memory",
- "core-pack",
  "core-pack-api",
  "core-secret",
- "core-vault",
  "forms-experiment-loop",
  "forms-recall-ranking",
  "host-node",
@@ -5993,7 +5953,6 @@ version = "0.0.1"
 dependencies = [
  "chrono",
  "core-gate",
- "core-grant",
  "core-line",
  "core-pack",
  "core-pack-api",
@@ -6013,9 +5972,7 @@ name = "pack-room-participation"
 version = "0.0.1"
 dependencies = [
  "core-gate",
- "core-pack",
  "core-pack-api",
- "core-vault",
  "forms-dispatch",
  "forms-talk",
  "forms-tasks",
@@ -6024,7 +5981,6 @@ dependencies = [
  "pack-tasks",
  "postcard",
  "proofs-host",
- "proofs-test-client",
  "proptest",
  "serde",
 ]
@@ -6052,7 +6008,6 @@ version = "0.0.1"
 dependencies = [
  "core-gate",
  "core-pack-api",
- "core-vault",
  "forms-dispatch",
  "postcard",
  "proofs-host",
@@ -6084,8 +6039,6 @@ dependencies = [
  "core-grant",
  "core-pack",
  "core-pack-api",
- "core-people",
- "core-setting",
  "core-vault",
  "forms-board",
  "forms-experiment-loop",
@@ -6112,6 +6065,8 @@ dependencies = [
  "core-pack-api",
  "core-vault",
  "forms-task-types",
+ "miniz_oxide",
+ "pack-talk",
  "pack-tasks",
  "postcard",
  "proofs-host",
@@ -6139,11 +6094,9 @@ dependencies = [
 name = "pack-tagging"
 version = "0.0.1"
 dependencies = [
- "core-checkin",
  "core-gate",
  "core-pack",
  "core-pack-api",
- "core-secret",
  "core-vault",
  "forms-model-call",
  "forms-tag",
@@ -6173,7 +6126,6 @@ dependencies = [
  "pack-notes",
  "postcard",
  "proofs-host",
- "proofs-test-client",
  "proptest",
  "serde",
  "serde_json",
@@ -6187,7 +6139,6 @@ dependencies = [
  "core-grant",
  "core-pack",
  "core-pack-api",
- "core-secret",
  "core-vault",
  "forms-board",
  "forms-dispatch",
@@ -6205,10 +6156,7 @@ name = "pack-themes"
 version = "0.0.1"
 dependencies = [
  "core-gate",
- "core-pack",
  "core-pack-api",
- "core-secret",
- "core-vault",
  "forms-themes",
  "host-node",
  "postcard",
@@ -6262,7 +6210,6 @@ version = "0.0.1"
 dependencies = [
  "core-checkin",
  "core-gate",
- "core-pack",
  "core-pack-api",
  "core-vault",
  "postcard",
@@ -6707,7 +6654,6 @@ version = "0.0.1"
 dependencies = [
  "core-base",
  "core-rows",
- "core-scope",
  "core-secret",
  "core-store",
  "proptest",
@@ -6759,6 +6705,7 @@ version = "0.0.1"
 name = "proofs-host"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "core-checkin",
  "core-gate",
  "core-grant",
@@ -6782,6 +6729,7 @@ dependencies = [
  "proofs-harness",
  "proofs-outside-service",
  "proofs-test-client",
+ "ring",
  "serde",
  "serde_json",
  "tempfile",
@@ -6804,12 +6752,8 @@ dependencies = [
  "core-memory",
  "core-pack",
  "core-pack-api",
- "core-people",
  "core-schedule",
- "core-secret",
- "core-setting",
  "core-store",
- "core-vault",
  "postcard",
  "proofs-host",
  "serde",

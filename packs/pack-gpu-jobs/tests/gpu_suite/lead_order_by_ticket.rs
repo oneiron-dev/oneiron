@@ -1,22 +1,16 @@
 //! `gpu.order.for_ticket`: the lead reads when their ticket was authorised and which order it became, and nobody else
 //! learns that the ticket is there.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-#[path = "../laboratory/seats.rs"]
-mod seats;
-
+use crate::laboratory::{Rows, bytes, id, world};
+use crate::seats::*;
 use core_grant::Reach;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::grant::{Holder, pack_holder, roles};
 use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft};
-use laboratory::{Before, Rows, bytes, frame, id, world};
 use pack_gpu_jobs::forms::{BoundOrder, OrderRef, TicketSeen};
-use pack_gpu_jobs::{self as gpu, kinds, verbs, words};
+use pack_gpu_jobs::{self as gpu, kinds, verbs};
 use proofs_host::{LetIn, decode, done, refused};
-use seats::*;
-use std::sync::Arc;
 
 fn may_read(s: &mut Seats, who: Holder) {
     s.v.give(who, None, &[verbs::ORDER_FOR_TICKET], Reach::Vault);
@@ -38,27 +32,6 @@ fn since(authorised_at: Moment, order: Option<Id>) -> TicketSeen {
     }
 }
 
-/// Two tickets, one of them placed later: each reads its own first moment, however often it is authorised again.
-#[test]
-fn one_ticket_before_and_after_placement() {
-    let mut s = Seats::open();
-    let lead = s.lead;
-    may_read(&mut s, Holder::person(lead.person));
-    let (a, b) = (s.job("a"), s.job("b"));
-    let at_a = s.authorize(lead, &a).at;
-    s.v.machine.later(2_000);
-    let at_b = s.authorize(lead, &b).at;
-    s.v.machine.later(2_000);
-    s.authorize(lead, &a);
-    assert_eq!(told(&mut s, lead, &a), since(at_a, None));
-    let (order, _) = s.redeemed(&a);
-    s.v.reopen();
-    assert_eq!(told(&mut s, lead, &a), since(at_a, Some(order)));
-    assert_eq!(told(&mut s, lead, &b), since(at_b, None));
-    let bound: BoundOrder = s.call(lead, verbs::ORDER_BOUND, &OrderRef { order });
-    assert_eq!(bound.ticket, a.ticket);
-}
-
 /// Everyone else, every other place and every other form of the question get one refusal, which names nothing of the
 /// ticket, before the order stands and after.
 #[test]
@@ -67,6 +40,11 @@ fn only_the_lead_reads_it() {
     let (lead, carrier) = (s.lead, s.carrier);
     let job = s.job("the lead's");
     let at = s.authorize(lead, &job).at;
+    s.v.machine.later(2_000);
+    let waiting = s.job("waiting for redemption");
+    let later = s.authorize(lead, &waiting).at;
+    s.v.machine.later(2_000);
+    s.authorize(lead, &job);
     let other = s.v.let_in("OtherLead", None);
     s.v.add_to_room(place(), s.room, other.person);
     let grant = lead_grant(&mut s.v, other);
@@ -113,11 +91,17 @@ fn only_the_lead_reads_it() {
         for answer in answers {
             assert_eq!(refused(answer), missing);
         }
-        order = order.or_else(|| Some(s.redeemed(&job).0));
+        if order.is_none() {
+            order = Some(s.redeemed(&job).0);
+            s.v.reopen();
+        }
     }
+    assert_eq!(told(&mut s, lead, &waiting), since(later, None));
+    let order = order.unwrap();
+    let bound: BoundOrder = s.call(lead, verbs::ORDER_BOUND, &OrderRef { order });
+    assert_eq!(bound.ticket, job.ticket);
 }
 
-/// Tickets authorised before the pack could tell of them read with the moment they had then.
 #[test]
 fn declaration_forms_and_old_ticket_on_upgrade() {
     let mut old = gpu::declaration();
@@ -125,8 +109,7 @@ fn declaration_forms_and_old_ticket_on_upgrade() {
     // Before for_ticket, gpu.order.approved (declared under its power) was not there either.
     old.verbs
         .retain(|verb| verb.name != verbs::ORDER_FOR_TICKET && verb.name != verbs::ORDER_APPROVED);
-    let body = Arc::new(Before(old.clone(), gpu::body()));
-    let mut s = Seats::of((old, body), now().1);
+    let mut s = Seats::before(old, pack_talk::declaration());
     let lead = s.lead;
     let (placed, waits) = (s.job("placed before"), s.job("placed after"));
     let at = [&placed, &waits].map(|job| s.authorize(lead, job).at);

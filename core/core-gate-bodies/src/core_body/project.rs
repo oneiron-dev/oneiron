@@ -1,15 +1,7 @@
-//! Project's verbs (DESIGN.md 3.3; step 3, 1.10; "What a bare node can do", item 3: "Start a
-//! project in a project, name its lead and its board, put people in it, write a goal or leave it
-//! empty"): propose a card, dismiss it, start the project from it, draft and make a revision of
-//! its seats, read the seats, read the chain of its parents, read its direct children, read the
-//! lead of the root project.
-//!
-//! "A project's seats are signed revisions of the project's own row, not acts of the vault's log"
-//! (step 2, 4.2): Project signs them with Secret's one format under its own purpose, so they are
-//! no `ActDraft`, and a body cannot sign. What a body can do without a key: in a vault with no root
-//! it makes the revision unsigned (Project counts an unsigned revision only there); in a rooted
-//! vault it takes a revision the signer's own device signed and handed in with the input, and
-//! Project checks the signature and the seat. A revision names its signer, who must be the proved actor.
+//! Project signs seat revisions under its own purpose on the project row.
+//! In a rooted vault the caller supplies the revision signed on their device.
+//! Project checks the signature and seat, and the signer must match the proved
+//! actor. Only a vault without a root accepts an unsigned revision.
 
 use super::{answer, args, inside_act_place, person_of, read_answer, words};
 use crate::core_body::part_b::people;
@@ -766,199 +758,181 @@ fn read_root_lead(
 
 #[cfg(test)]
 mod tests {
-    use core_grant::HolderPerson;
-    use super::super::testing::{Bench, id, output, world};
+    use super::super::testing::{Bench, id, output, registered, world};
     use super::*;
+    use core_decls::grant::Holder;
+    use core_grant::{HolderPerson, Reach};
     use core_people::PersonKind;
-    use core_project::{GoalRecord, Seats, Slice};
+    use core_project::{GoalRecord, ProjectSeen, ProjectStatus, Seats, Slice};
+    use core_rows::scope::Axis;
     use core_scope::ParentChain;
 
-    /// A bench with ana, a human Owner, and the root project of the first commit.
-    fn with_root() -> (Bench, core_decls::grant::Holder, ProjectId) {
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
-        b.owner(ana);
-        let person = ana.as_person().unwrap();
-        let (root, batch) = core_project::moves::first_commit(&b.view(), person, PersonKind::Human, world(), b.now()).unwrap();
-        b.apply(ana.id, batch).unwrap();
-        (b, ana, root)
-    }
+    impl Bench {
+        pub(crate) fn with_project_root() -> (Self, Holder, ProjectId) {
+            let (mut b, owner) = Self::new().with_owner();
+            let lead = PersonId(owner.id);
+            let (root, rows) = core_project::moves::first_commit(
+                &b.view(),
+                lead,
+                PersonKind::Human,
+                world(),
+                b.now(),
+            )
+            .unwrap();
+            b.apply(owner.id, rows).unwrap();
+            (b, owner, root)
+        }
 
-    fn card(root: ProjectId, lead: PersonId) -> NewCard {
-        NewCard {
-            name: "garden".into(),
-            goal: Some(GoalRecord { goal: "grow beans".into(), why: None }),
-            lead: Some(lead),
-            board: vec![lead],
-            members: vec![lead],
-            parents: vec![root],
-            world: id("world"),
-            slice: Slice::default(),
+        pub(crate) fn start_project(
+            &mut self,
+            owner: Holder,
+            parent: ProjectId,
+            name: &str,
+            others: &[PersonId],
+        ) -> ProjectId {
+            let mut proposal = card(parent, PersonId(owner.id));
+            proposal.card.name = name.into();
+            proposal.card.members.extend_from_slice(others);
+            let card = self.ask(&PROPOSE, owner, world(), &proposal);
+            let input = StartInput { card, signed: None };
+            self.ask::<Started>(&START, owner, world(), &input).project
         }
     }
 
-    /// A read door of the core (gate G1, the twin vaults): a project that the caller's reach does not cover is
-    /// answered EXACTLY as a project that is not there, the same word and the same bytes, by the draft of a revision,
-    /// by the seats (a project's seats are not for everyone in the vault) and by the chain of parents. Within reach
-    /// each of the three answers.
+    fn card(parent: ProjectId, lead: PersonId) -> CardProposal {
+        CardProposal {
+            shown_to: lead,
+            card: NewCard {
+                name: "garden".into(),
+                goal: Some(GoalRecord {
+                    goal: "grow beans".into(),
+                    why: None,
+                }),
+                lead: Some(lead),
+                board: vec![lead],
+                members: vec![lead],
+                parents: vec![parent],
+                world: world().world,
+                slice: Slice::whole(),
+            },
+        }
+    }
+
     #[test]
     fn a_project_out_of_reach_is_answered_exactly_as_one_that_is_not_there() {
-        let (mut b, ana, root) = with_root();
-        let person = ana.as_person().unwrap();
-        let proposal = CardProposal { card: card(root, person), shown_to: person };
-        let card_id: CardId = output(&b.call(&PROPOSE, ana, world(), &proposal).unwrap());
-        let started: Started = output(&b.call(&START, ana, world(), &StartInput { card: card_id, signed: None }).unwrap());
-        let elsewhere = core_rows::scope::Place::whole_world(id("another world"));
-        let no_such = ProjectId(id("no such project"));
-        // A person of the vault with no Grant that reaches the project's place, calling from another world.
+        let (mut b, owner, root) = Bench::with_project_root();
+        let project = b.start_project(owner, root, "garden", &[]);
+        let elsewhere = Place::whole_world(id("another world"));
+        let missing = ProjectId(id("no such project"));
         let reader = b.person("reader", PersonKind::Human);
         for verb in [DRAFT_REVISION, READ_SEATS, READ_PARENT_CHAIN] {
-            let within = b.call(&verb, ana, world(), &started.project).map(|a| a.output);
-            let by_the_owner = b.call(&verb, ana, elsewhere, &started.project).map(|a| a.output);
-            assert!(by_the_owner.is_ok() && by_the_owner != b.call(&verb, ana, elsewhere, &no_such).map(|a| a.output), "{verb}: the Owner's Grant reaches it from anywhere");
-            let out_of_reach = b.call(&verb, reader, elsewhere, &started.project).map(|a| a.output);
-            let not_there = b.call(&verb, reader, elsewhere, &no_such).map(|a| a.output);
-            assert_eq!(out_of_reach, not_there, "{verb}");
-            assert!(within.is_ok() && within != out_of_reach, "{verb} answers within reach");
+            let mut ask =
+                |who, place, project| b.call(&verb, who, place, &project).map(|a| a.output);
+            let within = ask(owner, world(), project);
+            let outside = ask(owner, elsewhere, project);
+            assert!(outside.is_ok());
+            assert_ne!(outside, ask(owner, elsewhere, missing), "{verb}");
+            let hidden = ask(reader, elsewhere, project);
+            assert_eq!(hidden, ask(reader, elsewhere, missing), "{verb}");
+            assert!(within.is_ok());
+            assert_ne!(within, hidden, "{verb}");
+        }
+        for status in [ProjectStatus::Active, ProjectStatus::Archived] {
+            if status == ProjectStatus::Archived {
+                b.call(&ARCHIVE, owner, world(), &project).unwrap();
+            }
+            let seen: Option<ProjectSeen> = b.ask(&READ, owner, world(), &project);
+            assert_eq!(seen.unwrap().status, status);
+            for (verb, asked) in [(READ, project), (READ_CHILDREN, root)] {
+                let mut read = |p| b.call(&verb, reader, elsewhere, &p).map(|a| a.output);
+                assert_eq!(read(asked), read(missing), "{verb} {status:?}");
+            }
         }
     }
 
-    /// A read by id judges the caller's reach along the project's real chain of parents, as Setting's read does
-    /// (`core_body::chain_at`): a person whose Grant sits at the PARENT project reads a sub-project's seats; with no
-    /// Grant the sub-project is, for that person, not there.
     #[test]
     fn a_grant_at_a_parent_project_reaches_a_read_by_id_of_a_sub_project() {
-        let (mut b, ana, root) = with_root();
-        let person = ana.as_person().unwrap();
-        let start = |b: &mut Bench, card: NewCard| -> Started {
-            let card_id: CardId = output(&b.call(&PROPOSE, ana, world(), &CardProposal { card, shown_to: person }).unwrap());
-            output(&b.call(&START, ana, world(), &StartInput { card: card_id, signed: None }).unwrap())
-        };
-        let garden = start(&mut b, card(root, person));
-        let beds = start(&mut b, NewCard { name: "beds".into(), parents: vec![garden.project], ..card(root, person) });
-        let elsewhere = core_rows::scope::Place::whole_world(id("another world"));
-        let reader = b.person("reader", PersonKind::Human);
-        let not_there = b.call(&READ_SEATS, reader, elsewhere, &ProjectId(id("no such project"))).map(|a| a.output);
-        assert_eq!(b.call(&READ_SEATS, reader, elsewhere, &beds.project).map(|a| a.output), not_there, "with no Grant it is not there");
-        // The Owner gives the reader the verb's power at the garden, the parent of the project that is read.
-        let at_garden = core_rows::scope::Place { project: core_rows::scope::Axis::One(garden.project.0), ..world() };
-        let give = core_grant::fold::Give {
-            holder: reader,
-            role: None,
-            powers: [read_seats_decl().power].into_iter().collect(),
-            reach: core_grant::Reach::At(at_garden),
-            kind: core_grant::GrantKind::Ordinary,
-            line_maxima: Default::default(),
-            widens: None,
-        };
-        b.call(&crate::core_body::part_b::grant::GIVE, ana, world(), &give).expect("the Owner gives");
-        b.folded.grant = core_grant::rows::part_from_rows(&b.view()).0.into();
-        let seats: Option<Seats> = output(&b.call(&READ_SEATS, reader, elsewhere, &beds.project).expect("within reach through the parent"));
-        assert_eq!(seats.and_then(|s| s.lead), Some(person), "the Grant at the parent project reaches the sub-project's seats");
-    }
+        for verb in [READ_SEATS, READ_PARENT_CHAIN] {
+            let (mut b, owner, root) = Bench::with_project_root();
+            let garden = b.start_project(owner, root, "garden", &[]);
+            let beds = b.start_project(owner, garden, "beds", &[]);
+            let at = |project: ProjectId| Place {
+                project: Axis::One(project.0),
+                ..world()
+            };
+            let elsewhere = Place::whole_world(id("another world"));
+            let missing = ProjectId(id("no such project"));
+            let reader = b.person("reader", PersonKind::Human);
+            let mut read = |p| b.call(&verb, reader, elsewhere, &p).map(|a| a.output);
+            assert_eq!(read(beds), read(missing));
 
-    #[test]
-    fn read_parent_chain_returns_reachable_ancestors_without_failing_on_unreached_root() {
-        let (mut b, ana, root) = with_root();
-        let person = ana.as_person().unwrap();
-        let start = |b: &mut Bench, card: NewCard| -> Started {
-            let prop = CardProposal { card, shown_to: person };
-            let card_id: CardId = output(&b.call(&PROPOSE, ana, world(), &prop).unwrap());
-            let input = StartInput { card: card_id, signed: None };
-            output(&b.call(&START, ana, world(), &input).unwrap())
-        };
-        let garden = start(&mut b, card(root, person));
-        let beds_card = NewCard {
-            name: "beds".into(),
-            parents: vec![garden.project],
-            ..card(root, person)
-        };
-        let beds = start(&mut b, beds_card);
-        let reader = b.person("reader", PersonKind::Human);
-        let at_garden = core_rows::scope::Place {
-            project: core_rows::scope::Axis::One(garden.project.0),
-            ..world()
-        };
-        let at_beds = core_rows::scope::Place {
-            project: core_rows::scope::Axis::One(beds.project.0),
-            ..world()
-        };
-        let give = core_grant::fold::Give {
-            holder: reader,
-            role: None,
-            powers: [read_parent_chain_decl().power].into_iter().collect(),
-            reach: core_grant::Reach::At(at_garden),
-            kind: core_grant::GrantKind::Ordinary,
-            line_maxima: Default::default(),
-            widens: None,
-        };
-        b.call(&crate::core_body::part_b::grant::GIVE, ana, world(), &give)
-            .expect("the Owner gives");
-        b.folded.grant = core_grant::rows::part_from_rows(&b.view()).0.into();
-        let ans = b
-            .call(&READ_PARENT_CHAIN, reader, at_beds, &beds.project)
-            .expect("reachable ancestors");
-        let chain: ParentChain = output(&ans);
-        assert_eq!(
-            chain.ancestors,
-            vec![(0, at_beds), (1, at_garden)],
-            "root is omitted without breaking the chain"
-        );
+            b.give(
+                owner,
+                reader,
+                [registered(&verb).decl.power],
+                Reach::At(at(garden)),
+            );
+            if verb == READ_SEATS {
+                let seats: Option<Seats> = b.ask(&verb, reader, elsewhere, &beds);
+                assert_eq!(seats.unwrap().lead, Some(PersonId(owner.id)));
+            } else {
+                let chain: ParentChain = b.ask(&verb, reader, at(beds), &beds);
+                assert_eq!(chain.ancestors, vec![(0, at(beds)), (1, at(garden))]);
+            }
+        }
     }
 
     #[test]
     fn a_project_is_proposed_started_revised_and_read_with_no_root() {
-        let (mut b, ana, root) = with_root();
-        let bob = b.person("bob", PersonKind::Human);
-        let person = ana.as_person().unwrap();
-        let proposal = CardProposal { card: card(root, person), shown_to: person };
-        let card_id: CardId = output(&b.call(&PROPOSE, ana, world(), &proposal).unwrap());
-        let started: Started = output(&b.call(&START, ana, world(), &StartInput { card: card_id, signed: None }).unwrap());
-        let seats: Option<Seats> = output(&b.call(&READ_SEATS, ana, world(), &started.project).unwrap());
-        assert_eq!(seats.as_ref().and_then(|s| s.lead), Some(person));
-
-        let mut next: Revision = output(&b.call(&DRAFT_REVISION, ana, world(), &started.project).unwrap());
-        next.seats.members.push(bob.as_person().unwrap());
+        let (mut b, owner, root) = Bench::with_project_root();
+        let bob = b.person("bob", PersonKind::Human).as_person().unwrap();
+        let project = b.start_project(owner, root, "garden", &[]);
+        let seats: Option<Seats> = b.ask(&READ_SEATS, owner, world(), &project);
+        assert_eq!(seats.unwrap().lead, Some(PersonId(owner.id)));
+        let mut next: Revision = b.ask(&DRAFT_REVISION, owner, world(), &project);
+        next.seats.members.push(bob);
         next.seats = core_project::normalized(&next.seats);
-        let place = next.place;
-        b.call(&REVISE, ana, place, &Revised::Unsigned(next)).unwrap();
-        let seats: Option<Seats> = output(&b.call(&READ_SEATS, ana, world(), &started.project).unwrap());
-        assert!(seats.unwrap().members.contains(&bob.as_person().unwrap()), "the board added a member (PJ-2)");
-
-        let chain: ParentChain = output(&b.call(&READ_PARENT_CHAIN, ana, world(), &started.project).unwrap());
-        assert_eq!(chain.ancestors.len(), 2, "the project and the root above it");
+        b.call(&REVISE, owner, next.place, &Revised::Unsigned(next))
+            .unwrap();
+        let seats: Option<Seats> = b.ask(&READ_SEATS, owner, world(), &project);
+        assert!(seats.unwrap().members.contains(&bob));
+        let chain: ParentChain = b.ask(&READ_PARENT_CHAIN, owner, world(), &project);
+        assert_eq!(chain.ancestors.len(), 2);
     }
 
     #[test]
     fn a_revision_cannot_be_made_unsigned_in_a_rooted_vault_nor_for_another_signer() {
-        let (mut b, ana, root) = with_root();
+        let (mut b, owner, root) = Bench::with_project_root();
         let bob = b.person("bob", PersonKind::Human);
-        let person = ana.as_person().unwrap();
-        let card_id: CardId = output(&b.call(&PROPOSE, ana, world(), &CardProposal { card: card(root, person), shown_to: person }).unwrap());
-        let started: Started = output(&b.call(&START, ana, world(), &StartInput { card: card_id, signed: None }).unwrap());
-        let next: Revision = output(&b.call(&DRAFT_REVISION, ana, world(), &started.project).unwrap());
+        let project = b.start_project(owner, root, "garden", &[]);
+        let mut next: Revision = b.ask(&DRAFT_REVISION, owner, world(), &project);
         let place = next.place;
-        let someone_else = Revised::Signed(SignedRevision::unsigned(next.clone(), bob.as_person().unwrap()));
-        assert_eq!(b.call(&REVISE, ana, place, &someone_else).unwrap_err().word, words::SIGNER_NOT_ACTOR);
+        let signed = SignedRevision::unsigned(next.clone(), PersonId(bob.id));
+        let other = b
+            .call(&REVISE, owner, place, &Revised::Signed(signed))
+            .unwrap_err();
+        assert_eq!(other.word, words::SIGNER_NOT_ACTOR);
         b.folded.rooted = true;
-        let mut changed = next;
-        changed.goal = None;
-        let refused = b.call(&REVISE, ana, place, &Revised::Unsigned(changed)).unwrap_err();
-        assert_eq!(refused.word, core_project::words::UNSIGNED_IN_ROOTED_VAULT, "with a root the body cannot sign, and Project counts no unsigned revision");
+        next.goal = None;
+        let refused = b
+            .call(&REVISE, owner, place, &Revised::Unsigned(next))
+            .unwrap_err();
+        assert_eq!(refused.word, core_project::words::UNSIGNED_IN_ROOTED_VAULT);
     }
 
     #[test]
     fn an_agent_cannot_propose_a_card_for_someone_else_nor_confirm_one() {
-        let (mut b, ana, root) = with_root();
-        let dreamer = b.person("dreamer", PersonKind::Agent);
-        let person = ana.as_person().unwrap();
-        let for_ana = CardProposal { card: card(root, person), shown_to: person };
-        assert_eq!(b.call(&PROPOSE, dreamer, world(), &for_ana).unwrap_err().word, core_project::words::PROPOSER_NOT_ASKED);
-        let card_id: CardId = output(&b.call(&PROPOSE, ana, world(), &for_ana).unwrap());
-        let refused = b.call(&START, dreamer, world(), &StartInput { card: card_id, signed: None }).unwrap_err();
+        let (mut b, owner, root) = Bench::with_project_root();
+        let agent = b.person("dreamer", PersonKind::Agent);
+        let proposal = card(root, PersonId(owner.id));
+        let denied = b.call(&PROPOSE, agent, world(), &proposal).unwrap_err();
+        assert_eq!(denied.word, core_project::words::PROPOSER_NOT_ASKED);
+        let card = b.ask(&PROPOSE, owner, world(), &proposal);
+        let start = StartInput { card, signed: None };
+        let refused = b.call(&START, agent, world(), &start).unwrap_err();
         assert_eq!(refused.word, core_project::words::NOT_SHOWN_TO);
-        b.call(&DISMISS, ana, world(), &card_id).unwrap();
-        let closed = b.call(&START, ana, world(), &StartInput { card: card_id, signed: None }).unwrap_err();
+        b.call(&DISMISS, owner, world(), &card).unwrap();
+        let closed = b.call(&START, owner, world(), &start).unwrap_err();
         assert_eq!(closed.word, core_project::words::CARD_CLOSED);
     }
 
@@ -970,7 +944,7 @@ mod tests {
             #[test]
             fn b10_goal_spec_verbs_enforce_reach_and_do_not_leak_across_places() {
                 use core_project::{GoalAxisKind, GoalAxisSpec, GoalSpecDraft, GoalSpecSeen};
-                let (mut b, ana, root) = with_root();
+                let (mut b, ana, root) = Bench::with_project_root();
                 let reader = b.person("reader", PersonKind::Human);
                 let elsewhere = Place::whole_world(id("another world"));
                 let input = SetGoalSpecInput {
@@ -1005,53 +979,6 @@ mod tests {
                 assert_eq!(output::<Option<GoalSpecSeen>>(&hidden), None);
             }
         }
-    }
-
-    /// Loss A2: a reader whose reach does not cover a project gets the exact same bytes as for a
-    /// non-existent project from both `project.read` and `project.read_children`, whether the
-    /// project is active or archived.
-    #[test]
-    fn project_read_and_children_never_leak_status_out_of_reach() {
-        let (mut b, ana, root) = with_root();
-        let person = ana.as_person().unwrap();
-        let proposal = CardProposal { card: card(root, person), shown_to: person };
-        let card_id: CardId = output(&b.call(&PROPOSE, ana, world(), &proposal).unwrap());
-        let started: Started = output(
-            &b.call(&START, ana, world(), &StartInput { card: card_id, signed: None }).unwrap(),
-        );
-        let elsewhere = core_rows::scope::Place::whole_world(id("another world"));
-        let no_such = ProjectId(id("no such project"));
-        let reader = b.person("reader", PersonKind::Human);
-
-        let missing_one = b.call(&READ, reader, elsewhere, &no_such).map(|a| a.output);
-        let missing_kids = b.call(&READ_CHILDREN, reader, elsewhere, &no_such).map(|a| a.output);
-        assert_eq!(
-            b.call(&READ, reader, elsewhere, &started.project).map(|a| a.output),
-            missing_one,
-        );
-        assert_eq!(
-            b.call(&READ_CHILDREN, reader, elsewhere, &root).map(|a| a.output),
-            missing_kids,
-        );
-
-        let seen: Option<core_project::ProjectSeen> =
-            output(&b.call(&READ, ana, world(), &started.project).unwrap());
-        assert_eq!(seen.unwrap().status, core_project::ProjectStatus::Active);
-
-        b.call(&ARCHIVE, ana, world(), &started.project).unwrap();
-        let seen_archived: Option<core_project::ProjectSeen> =
-            output(&b.call(&READ, ana, world(), &started.project).unwrap());
-        assert_eq!(seen_archived.unwrap().status, core_project::ProjectStatus::Archived);
-        assert_eq!(
-            b.call(&READ, reader, elsewhere, &started.project).map(|a| a.output),
-            missing_one,
-            "archiving leaks nothing through project.read",
-        );
-        assert_eq!(
-            b.call(&READ_CHILDREN, reader, elsewhere, &root).map(|a| a.output),
-            missing_kids,
-            "archiving leaks nothing through project.read_children",
-        );
     }
 }
 

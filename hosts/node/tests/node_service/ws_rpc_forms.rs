@@ -67,14 +67,12 @@ fn a_bad_field_and_a_stray_field_are_refused_without_the_supplied_value() {
             refused.why
         );
     }
-    // The same for a value that goes into custody.
     let put = json!({"bindings": [], "placement": "BearerHeader", "paid": false, "value": kept});
-    if let Err(refused) = forms
+    let refused = forms
         .args(&Name::new("secret.put"), &put.to_string(), None)
         .unwrap()
-    {
-        assert!(!refused.to_string().contains(kept));
-    }
+        .unwrap_err();
+    assert!(!refused.to_string().contains(kept));
 }
 
 #[test]

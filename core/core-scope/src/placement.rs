@@ -394,88 +394,25 @@ mod tests {
         use crate::test_values::{human, id};
         use crate::Axis;
 
-        let world = Place::whole_world(id("echo-world"));
-        let room_place = Place {
+        let place = Place {
             relationship: Axis::One(id("echo-room")),
-            ..world
+            ..Place::whole_world(id("echo-world"))
         };
         let owner = human(id("owner"));
-        let newcomer_id = id("newcomer");
-        let t_join = Moment(20);
-        let at = Moment(30);
-
-        let room = RoomRoster::make(
-            id("echo-room"),
-            room_place,
-            RoomRoles::shipped(),
-            &owner,
-            Moment(1),
-        )
-        .unwrap()
-        .roster
-        .add(&owner, newcomer_id, History::FromNow, None, t_join)
-        .unwrap()
-        .roster;
-
-        let owner_scope = ScopeValue {
-            reader: owner.who,
-            at,
-            sights: room.sights_of(&owner.who),
-        };
-        let newcomer_scope = ScopeValue {
-            reader: newcomer_id,
-            at,
-            sights: room.sights_of(&newcomer_id),
-        };
-        let readers = [owner_scope, newcomer_scope];
-
-        let room_output = Placement {
-            place: room_place,
-            band: level::UNSTAMPED,
-        };
-        let pre_join_source = (
-            Placement {
-                place: room_place,
-                band: level::UNSTAMPED,
-            },
-            Moment(10), // strictly before t_join (20)
-        );
-        let at_join_source = (
-            Placement {
-                place: room_place,
-                band: level::UNSTAMPED,
-            },
-            t_join, // equal to t_join (20)
-        );
-        let post_join_source = (
-            Placement {
-                place: room_place,
-                band: level::UNSTAMPED,
-            },
-            Moment(25), // after t_join (20)
-        );
-
-        assert!(
-            !may_auto_echo_to_room(room_output, &[pre_join_source], room_place, &readers, at),
-            "pre-join source written before History::FromNow member's t_join must NOT auto-echo at at >= t_join"
-        );
-        assert!(
-            !may_auto_echo_to_room(
-                room_output,
-                &[post_join_source, pre_join_source],
-                room_place,
-                &readers,
-                at,
-            ),
-            "mixed sources containing any pre-join source must NOT auto-echo"
-        );
-        assert!(
-            may_auto_echo_to_room(room_output, &[at_join_source], room_place, &readers, at),
-            "source written at t_join must be admitted for auto-echo"
-        );
-        assert!(
-            may_auto_echo_to_room(room_output, &[post_join_source], room_place, &readers, at),
-            "source written after t_join must be admitted for auto-echo"
-        );
+        let newcomer = id("newcomer");
+        let (join, at) = (Moment(20), Moment(30));
+        let made = RoomRoster::make(id("echo-room"), place, RoomRoles::shipped(), &owner, Moment(1)).unwrap();
+        let room = made.roster.add(&owner, newcomer, History::FromNow, None, join).unwrap().roster;
+        let readers = [owner.who, newcomer].map(|reader| ScopeValue {
+            reader, at, sights: room.sights_of(&reader),
+        });
+        let row = Placement { place, band: level::UNSTAMPED };
+        let echo = |sources: &[_]| may_auto_echo_to_room(row, sources, place, &readers, at);
+        let before = (row, Moment(10));
+        let after = (row, Moment(25));
+        assert!(!echo(&[before]));
+        assert!(!echo(&[after, before]));
+        assert!(echo(&[(row, join)]));
+        assert!(echo(&[after]));
     }
 }

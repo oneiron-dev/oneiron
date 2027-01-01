@@ -1,6 +1,4 @@
-//! The rule of a login that renews itself (the mail design's gap mail-4): its kept value goes to its issuer, in
-//! the body of one request, and into no request of a caller; the short-lived value it buys is what is placed, and
-//! an answer is stripped of both.
+//! Both the refresh value and its short-lived replacement must stay out of replies.
 
 use super::*;
 use crate::broker::{place_renewed, renewal_request};
@@ -9,62 +7,22 @@ use crate::broker::{place_renewed, renewal_request};
 fn a_renewed_logins_kept_value_goes_to_its_issuer_only_and_an_answer_is_stripped_of_both_values() {
     let mut ks = Keystore::in_memory();
     let (refresh, short_lived) = ("stand-in-refresh-0001", "stand-in-access-0001");
-    let issuer = Destination {
-        host: "issuer.example".into(),
-        subdomains: false,
-    };
     let placement = Placement::BearerRenewed {
-        issuer: issuer.clone(),
+        issuer: issuer(),
         path: "/token".into(),
     };
-    let ask = PutAsk {
-        place: world_place(),
-        bindings: vec![binding()],
-        placement,
-        paid: false,
-        by: PutBy::Owner(id("owner")),
-        now: Moment(10),
-    };
-    let record = put(&mut ks, SecretValue::from_text(refresh), ask)
-        .unwrap()
-        .record;
-    let table = RequestTable::default();
-    let admitted = || {
-        admit_use(
-            &record,
-            UseAsk {
-                granted: Some(binding()),
-                request: OutsideRequest {
-                    host: binding().destination.host.clone(),
-                    method: "GET".into(),
-                    path: "/messages".into(),
-                },
-                hold: None,
-            },
-            &table,
-        )
-        .unwrap()
-    };
-
-    // The kept value is never placed in a caller's request.
+    let record = kept_as(&mut ks, refresh, placement);
     assert_eq!(
-        place(&ks, &record, admitted()).unwrap_err().word,
+        place(&ks, &record, admitted(&record)).unwrap_err().word,
         words::WRONG_SECRET
     );
-    // It goes to the issuer the Owner named at the put, in the body.
-    let renewal = renewal_request(&ks, &record, None, &admitted())
-        .unwrap()
-        .expect("a login that renews itself");
     assert_eq!(
-        (&renewal.issuer, renewal.path.as_str(), renewal.body()),
-        (
-            &issuer,
-            "/token",
-            format!("grant_type=refresh_token&refresh_token={refresh}").as_bytes()
-        )
+        super::renewal_client::renewal_body(&ks, &record, None),
+        format!("grant_type=refresh_token&refresh_token={refresh}")
     );
+
     // What is placed is the short-lived value, and an answer that says either value back holds neither.
-    let placed = place_renewed(&ks, &record, admitted(), short_lived.as_bytes()).unwrap();
+    let placed = place_renewed(&ks, &record, admitted(&record), short_lived.as_bytes()).unwrap();
     assert_eq!(
         placed.secret_header(),
         ("authorization", format!("Bearer {short_lived}").as_bytes())
@@ -79,26 +37,13 @@ fn a_renewed_logins_kept_value_goes_to_its_issuer_only_and_an_answer_is_stripped
     );
     // A short-lived value that could not be stripped for sure is not placed; a value that does not renew itself has no renewal.
     assert_eq!(
-        place_renewed(&ks, &record, admitted(), b"short")
+        place_renewed(&ks, &record, admitted(&record), b"short")
             .unwrap_err()
             .word,
         words::VALUE_NOT_WATCHABLE
     );
     let plain = keep(&mut ks, &fake_openai_key('R'), false);
-    let use_of_plain = admit_use(
-        &plain,
-        UseAsk {
-            granted: Some(binding()),
-            request: OutsideRequest {
-                host: binding().destination.host.clone(),
-                method: "GET".into(),
-                path: "/messages".into(),
-            },
-            hold: None,
-        },
-        &table,
-    )
-    .unwrap();
+    let use_of_plain = admitted(&plain);
     assert!(
         renewal_request(&ks, &plain, None, &use_of_plain)
             .unwrap()

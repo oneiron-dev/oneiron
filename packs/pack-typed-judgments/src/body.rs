@@ -1,9 +1,8 @@
 //! The compiled body of the judge pack. A read answers an empty batch; the job's verb answers counts.
 
-use crate::declaration::{DEFAULT_RUNGS, declaration};
+use crate::declaration::declaration;
 use crate::forms::{
-    FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer, LabelsAsked, LabelsShown, PlacedLabel, RungSeated,
-    RungsSeated,
+    FitAsked, FitRow, FitsRun, FitsShown, LabelledAnswer, LabelsAsked, LabelsShown, PlacedLabel, RungSeated, RungsSeated,
 };
 use crate::model_forms::{self, Bind, CallKind, OffersAsked};
 use crate::values::Rung;
@@ -13,7 +12,9 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
-use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
+use core_pack_api::{
+    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,23 +72,19 @@ impl JudgeBody {
             .map_err(|e| Refusal::new(words::INPUT_UNREADABLE, format!("the input of {verb} does not read as its form: {e}")))
     }
 
-    /// The value in force of a key, or its default.
-    fn value(&self, cx: &ActContext, key: &Name) -> Value {
+    fn value<'a>(&'a self, cx: &'a ActContext, key: &Name) -> &'a Value {
         cx.settings
             .get(key)
-            .cloned()
-            .or_else(|| self.declaration.keys.iter().find(|k| &k.name == key).map(|k| k.default.clone()))
+            .or_else(|| self.declaration.keys.iter().find(|k| &k.name == key).map(|k| &k.default))
             .expect("a declared key")
     }
 
-    /// The rungs of `judge.rungs` in order; a word that names no rung is left out.
+    /// Unknown rungs are ignored, preserving the order of the configured list.
     pub fn rungs_listed(&self, cx: &ActContext) -> Vec<Rung> {
-        let listed = self.value(cx, &keys::RUNGS);
-        let words: Vec<&str> = match &listed {
-            Value::List(list) => list.iter().filter_map(|v| v.as_text()).collect(),
-            _ => DEFAULT_RUNGS.to_vec(),
-        };
-        words.into_iter().filter_map(Rung::from_name).collect()
+        match self.value(cx, &keys::RUNGS) {
+            Value::List(list) => list.iter().filter_map(Value::as_text).filter_map(Rung::from_name).collect(),
+            _ => crate::sureness::default_rungs(),
+        }
     }
 
     /// `judge.rungs`: each rung of the list, the role it binds under, and whether `model.offers` answers an able
@@ -125,18 +122,16 @@ impl JudgeBody {
             if row.kind != kinds::FIT || !reached(&row.place) {
                 continue;
             }
-            let fit: FitRow = row
-                .read_in_form()
-                .map_err(|e| Refusal::new(words::ROW_UNREADABLE, format!("a row of {} does not read as its form: {e}", kinds::FIT)))?;
+            let fit: FitRow = row.read_in_form().map_err(|e| {
+                Refusal::new(words::ROW_UNREADABLE, format!("a row of {} does not read as its form: {e}", kinds::FIT))
+            })?;
             rows.push((RowKey::new(kinds::TABLE_FIT, key), row.place, fit));
         }
         rows.sort_by(|a, b| a.2.key.cmp(&b.2.key));
         Ok(rows)
     }
 
-    /// `judge.fit.read`: the fits of one question (one version, or all) AT the call's place, the place the Gate judged
-    /// this read at. A fit sits at the place of the labels it was fitted on, so a fit of labels at another place (a
-    /// narrower one too) reads as one that is not there: read it by a call at that place.
+    /// Fit rows stay at the exact place of their labels, including on a vault-wide read.
     pub(crate) fn fit_read(&self, cx: &ActContext, view: &dyn View, asked: FitAsked) -> Result<Answer, Refusal> {
         let fits = self
             .fit_rows(view, |place| *place == cx.place)?
@@ -149,26 +144,26 @@ impl JudgeBody {
 
     /// Apply the answer's fit under the call's `judge.fit.use`. Making and reading fits do not depend on the switch.
     pub fn chance_in_use(&self, cx: &ActContext, fit: Option<&FitRow>, raw_permille: u16) -> u16 {
-        let fit_use = self.value(cx, &keys::FIT_USE) == Value::Bool(true);
+        let fit_use = matches!(self.value(cx, &keys::FIT_USE), Value::Bool(true));
         fit::chance_in_use(fit_use, fit, raw_permille)
     }
 
-    /// The fit of `labels`, the answer of the read of the labelled answers: each labelled answer with the place its
-    /// label row sits at, `None` for a row that did not read as its form. A read NOT SERVED fits and deletes nothing,
-    /// and the run's receipt ends in `judge.labels_not_served`.
-    /// A fit is fitted from the labelled answers of ONE place and its row sits at that place. The pack's own job,
-    /// judged for the whole vault, fits every place handed in and writes each fit at the place of its labels; a run by
-    /// hand touches only the rows of the place it runs at. The row of a group that is no longer fitted (its labels were
-    /// erased, or too few stand) is deleted at every place the run reaches, also when the read answered no label at
-    /// all (an erase of every label takes every fit), except: a place where a row did not read keeps its fits, and a
-    /// read that did not answer deletes nothing. A row that does not read is counted in the answer, never left out in
-    /// silence.
+    /// A pack job covers all places. A manual run covers only its own place.
+    /// A served empty page permits deletion. Unreadable rows protect every
+    /// fit at their place. An unserved read protects every place.
     pub(crate) fn fit_from(&self, cx: &ActContext, view: &dyn View, labels: LabelsRead) -> Result<Answer, Refusal> {
         let LabelsRead::Served(labels) = labels else {
-            return Ok(Answer { output: encode(&FitsRun::default()), ends_in: Some(words::LABELS_NOT_SERVED), ..Answer::default() });
+            return Ok(Answer {
+                output: encode(&FitsRun::default()),
+                ends_in: Some(words::LABELS_NOT_SERVED),
+                ..Answer::default()
+            });
         };
         if labels.len() > LABELS_READ_CEILING {
-            return Err(Refusal::new(words::LABELS_OVER_CEILING, format!("{} labelled answers; one run takes in at most {LABELS_READ_CEILING}", labels.len())));
+            return Err(Refusal::new(
+                words::LABELS_OVER_CEILING,
+                format!("{} labelled answers; one run takes in at most {LABELS_READ_CEILING}", labels.len()),
+            ));
         }
         let own_job = cx.is_own_act_of(&PACK);
         let reached = |place: &Place| own_job || *place == cx.place;
@@ -193,7 +188,6 @@ impl JudgeBody {
             if unread_at.contains(place) {
                 continue;
             }
-            // No bar above the structural floor: a thin fit says how thin it is (`fit_pairs`, `check_pairs`).
             for row in fit::fit_all(labelled, fit::MIN_FIT_PAIRS, cx.at) {
                 let key = fit_row_key(place, &row.key);
                 let draft = Draft::in_form(key.clone(), kinds::FIT, *place, &row)

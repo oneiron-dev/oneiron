@@ -185,39 +185,20 @@ mod walked {
     use crate::Wire;
     use core_pack_api::FormNames;
 
-    /// The door reads a verb's arguments as text through the form its declaration names: for each wire, every form
-    /// its declaration names is walked, none twice, and nothing is walked that it does not name; the walk of all
-    /// the wires walks no form twice.
     #[test]
     fn every_form_the_declaration_names_is_walked_once() {
-        let mut each = 0;
         for wire in Wire::ALL {
             let mut walked = FormNames::default();
             crate::wire_forms(wire, &mut walked);
-            each += walked
-                .against(&crate::declaration(wire))
-                .unwrap_or_else(|why| panic!("{why}"));
+            walked.against(&crate::declaration(wire)).unwrap();
         }
         let mut all = FormNames::default();
         crate::forms(&mut all);
-        assert_eq!(
-            all.twice(),
-            Vec::new(),
-            "the walk of every wire walks a form twice"
-        );
+        assert_eq!(all.twice(), Vec::new());
         let named: std::collections::BTreeSet<_> = crate::declarations()
             .iter()
             .flat_map(core_pack_api::named_by)
             .collect();
-        assert_eq!(
-            all.names(),
-            named,
-            "the walk of every wire is the forms the wires' declarations name"
-        );
-        println!(
-            "forms walked: {} over {} wires ({each} wire by wire)",
-            all.0.len(),
-            Wire::ALL.len()
-        );
+        assert_eq!(all.names(), named);
     }
 }

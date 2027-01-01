@@ -141,31 +141,23 @@ impl OrganHost for NodeOrganHost {
 mod tests {
     use super::*;
     use crate::child::{Fence, PROCESS_FENCE, PinnedBuild};
-    use crate::fenced_code::PYTHON;
+    use crate::fenced_code::fixture_driver;
+    use crate::guest_tests::{call, open};
     use core_gate::words::NOT_AVAILABLE_HERE;
     use core_grant::{Holder, Reach};
     use core_pack_api::decls::grant::powers;
-    use core_pack_api::{ActInput, BodyForm, Declaration, VerbDecl, Version};
-    use core_secret::KeyHandle;
+    use core_pack_api::{BodyForm, Declaration, VerbDecl, Version};
     use core_vault::log::log_place;
-    use proofs_host::large_files::filing;
     use proofs_host::{Build, Vault, done, refused};
-    use std::path::Path;
     use std::time::Duration;
 
     const PACK: Name = Name::new("example");
-    /// Answers the child's process id and how many calls it has started.
     const COUNT: Name = Name::new("example.count");
-    /// Asks for one nested act, the verb its arguments name, and answers what came of it.
     const RELAY: Name = Name::new("example.relay");
-    /// Asks for two nested acts under the same step.
     const STUTTER: Name = Name::new("example.stutter");
-    /// Answers bytes that are no reply.
     const GARBLE: Name = Name::new("example.garble");
 
-    /// The organ of the tests: it reads the supervisor's frames (a length, a flag, the data, with a tag of 16 bytes
-    /// before each message, said again before its answer) and speaks the postcard forms of the Gate's requests and
-    /// replies.
+    // Postcard requests and replies travel in supervisor frames with a 16-byte echo tag.
     const ORGAN: &str = r#"import os, sys
 pipe_in, pipe_out = sys.stdin.buffer, sys.stdout.buffer
 tag, calls = b'', 0
@@ -230,21 +222,8 @@ while True:
         done(ask(1, b'pack.list_verbs', b''))
     elif verb == b'example.garble':
         say(b'\7\7\7')
-    else:
-        say(b'\2' + blob(b'example.no_such_verb') + blob(b'the organ has no such verb'))
 "#;
 
-    /// This machine's python3 as the pinned build of the organ of the tests.
-    fn organ() -> PinnedBuild {
-        let bytes = std::fs::read(PYTHON).expect("this machine has python3");
-        PinnedBuild {
-            hash: ContentHash::of(&bytes),
-            program: PYTHON.into(),
-            args: ["-I", "-S", "-B", "-c", ORGAN].map(String::from).to_vec(),
-        }
-    }
-
-    /// An organ host of `builds` behind the process fence.
     fn host_of(builds: Vec<PinnedBuild>) -> Arc<NodeOrganHost> {
         let supervisor = Arc::new(Supervisor::new(builds, vec![Fence::process()]));
         let budget = ChildBudget {
@@ -259,15 +238,11 @@ while True:
         Arc::new(NodeOrganHost::new(supervisor, PROCESS_FENCE, budget))
     }
 
-    /// A vault with the filing pack and a pack whose body is the organ `build`, opened with `host` as its organ host.
     fn vault_of(host: Option<&Arc<NodeOrganHost>>, build: ContentHash) -> Vault {
-        let (files, body) = filing();
         let host = host.map(|host| host.clone() as Arc<dyn OrganHost>);
-        let build_with = Build::default()
-            .with_pack(files.clone(), body)
-            .opening_with(move |opening| opening.ports.organ_host = host.clone());
-        let mut vault = Vault::open(build_with);
-        vault.install(&files);
+        let build_with =
+            Build::default().opening_with(move |opening| opening.ports.organ_host = host.clone());
+        let mut vault = open(build_with);
         let mut pack = Declaration::new(PACK, Version::new(1, 0, 0));
         pack.body = BodyForm::Organ { build };
         for verb in [COUNT, RELAY, STUTTER, GARBLE] {
@@ -279,16 +254,6 @@ while True:
         vault
     }
 
-    /// The Owner's call of `verb` with `args`.
-    fn call(vault: &mut Vault, verb: Name, args: &[u8]) -> core_gate::types::CallAnswer {
-        let frame = ActInput {
-            args: args.to_vec(),
-            ..ActInput::default()
-        };
-        vault.owner_frame(verb, frame, log_place())
-    }
-
-    /// What [`COUNT`] answered: the child's process id, and its calls so far.
     fn counted(answer: core_gate::types::CallAnswer) -> (u32, u32) {
         let (output, _) = done(answer, &COUNT);
         let text = String::from_utf8(output).expect("the organ answers text");
@@ -303,58 +268,51 @@ while True:
         counted(call(vault, COUNT, b""))
     }
 
-    fn count_as(vault: &mut Vault, key: &KeyHandle) -> (u32, u32) {
-        counted(vault.call_as(key, COUNT, &(), log_place()))
-    }
-
-    /// What the organ answered of the nested act [`RELAY`] asked for.
     fn relay(vault: &mut Vault, asked: &[u8]) -> String {
         let (output, _) = done(call(vault, RELAY, asked), &RELAY);
         String::from_utf8(output).expect("the organ answers text")
     }
 
-    /// Neither ended nor waiting to be reaped.
+    /// A child still exists until reaped, including while it waits as a zombie.
     fn alive(pid: u32) -> bool {
-        Path::new(&format!("/proc/{pid}")).exists()
+        let pid = libc::pid_t::try_from(pid).unwrap();
+        assert!(pid > 0);
+        // SAFETY: signal zero probes this one PID without delivering a signal.
+        if unsafe { libc::kill(pid, 0) } == 0 {
+            return true;
+        }
+        match std::io::Error::last_os_error().raw_os_error() {
+            Some(libc::ESRCH) => false,
+            Some(libc::EPERM) => true,
+            error => panic!("cannot check PID {pid}: {error:?}"),
+        }
     }
 
-    /// PK6 and PK22: with no organ host, or with one that did not declare the pinned build, the installed verb is
-    /// reported as not available here, and no process is started for it.
-    #[test]
-    fn up5_organ_without_host_or_build_is_not_available_here() {
-        let organ = organ();
-        let mut bare = vault_of(None, organ.hash);
-        assert_eq!(
-            refused(call(&mut bare, COUNT, b"")).word,
-            NOT_AVAILABLE_HERE
-        );
-        let host = host_of(Vec::new());
-        let mut without_build = vault_of(Some(&host), organ.hash);
-        let answer = call(&mut without_build, COUNT, b"");
-        assert_eq!(refused(answer).word, NOT_AVAILABLE_HERE);
-        assert!(host.sessions().is_empty());
+    fn installed() -> (Arc<NodeOrganHost>, Vault) {
+        let (organ, _) = fixture_driver(ORGAN);
+        let build = organ.hash;
+        let host = host_of(vec![organ]);
+        let vault = vault_of(Some(&host), build);
+        (host, vault)
     }
 
-    /// The organ's verb is answered by a real process of the pinned build, and the next call under the same Grant
-    /// goes to the same process.
     #[test]
-    fn up5_organ_real_child_process_answers_verb_and_reuses_warm_lease() {
-        let organ = organ();
-        let host = host_of(vec![organ.clone()]);
-        let mut vault = vault_of(Some(&host), organ.hash);
-        let (first, second) = (count(&mut vault), count(&mut vault));
-        assert_ne!(first.0, std::process::id());
-        assert_eq!((first.1, second), (1, (first.0, 2)));
-        assert!(alive(first.0));
+    fn a_missing_host_or_build_cannot_start_a_child() {
+        let empty = host_of(vec![]);
+        let (organ, _) = fixture_driver(ORGAN);
+        for host in [None, Some(&empty)] {
+            let mut vault = vault_of(host, organ.hash);
+            assert_eq!(
+                refused(call(&mut vault, COUNT, b"")).word,
+                NOT_AVAILABLE_HERE
+            );
+        }
+        assert!(empty.sessions().is_empty());
     }
 
-    /// A nested act an organ asks for is judged under the organ's own pack too: what its Grant gives is answered, and
-    /// what only the caller's Grant gives is refused, though the caller may do it alone.
     #[test]
-    fn up5_organ_nested_call_verb_enforces_pack_grant_and_blocks_escalation() {
-        let organ = organ();
-        let host = host_of(vec![organ.clone()]);
-        let mut vault = vault_of(Some(&host), organ.hash);
+    fn nested_calls_need_the_packs_own_grant_and_cannot_reenter_its_child() {
+        let (_host, mut vault) = installed();
         vault.file("a", b"the file", log_place());
         assert_eq!(vault.open_file("a", log_place()), b"the file");
         assert_eq!(relay(&mut vault, b"pack.list_verbs"), "answered");
@@ -363,74 +321,49 @@ while True:
             relay(&mut vault, b"filing.read\n\x01a"),
             format!("refused {missing}")
         );
-    }
-
-    /// A child answers one call at a time: a nested act that would start the same organ under the same Grant again
-    /// is refused before the host hears of it, and the call that asked goes on.
-    #[test]
-    fn up5_organ_nested_call_of_its_own_verb_is_refused_not_crossed() {
-        let organ = organ();
-        let host = host_of(vec![organ.clone()]);
-        let mut vault = vault_of(Some(&host), organ.hash);
         let too_deep = core_gate::call::words::NESTED_TOO_DEEP;
         assert_eq!(
             relay(&mut vault, b"example.count"),
             format!("refused {too_deep}")
         );
-        assert_eq!(
-            count(&mut vault).1,
-            2,
-            "the one child answered the relay and this"
-        );
+        assert_eq!(count(&mut vault).1, 4);
     }
 
-    /// A Grant taken back ends the child that ran under it, and no other. A pack switched off ends every child of
-    /// its build. Each is gone, killed and reaped, when the Owner's act is done.
     #[test]
-    fn up5_organ_grant_revoke_and_pack_switch_off_kill_live_child() {
-        let organ = organ();
-        let host = host_of(vec![organ.clone()]);
-        let mut vault = vault_of(Some(&host), organ.hash);
-        let (owners, _) = count(&mut vault);
+    fn each_grant_reuses_a_child_until_revocation_or_switch_off() {
+        let (host, mut vault) = installed();
+        let (owner, calls) = count(&mut vault);
+        assert_ne!(owner, std::process::id());
+        assert_eq!(calls, 1);
+        assert_eq!(count(&mut vault), (owner, 2));
         let guest = vault.let_in("guest", None);
         let grant = vault.grant(Holder::person(guest.person), None, &[COUNT], Reach::Vault);
-        let (guests, calls) = count_as(&mut vault, &guest.key);
-        assert!(
-            guests != owners && calls == 1,
-            "a Grant has a child of its own"
-        );
-        assert!(alive(owners) && alive(guests));
+        let (other, calls) = counted(vault.call_as(&guest.key, COUNT, &(), log_place()));
+        assert!(other != owner && calls == 1);
+        assert!(alive(owner) && alive(other));
         vault.take_back(grant);
-        assert!(!alive(guests) && alive(owners));
+        assert!(!alive(other) && alive(owner));
         let off = core_pack::verbs::SWITCH_OFF;
         done(vault.owner_answer(off.clone(), &PACK, log_place()), &off);
-        assert!(!alive(owners));
+        assert!(!alive(owner));
         assert!(host.sessions().is_empty());
     }
 
-    /// An answer that is no reply ends the child before the call is refused, and the next call starts another.
     #[test]
-    fn up5_organ_malformed_reply_kills_child_and_refuses_cleanly() {
-        let organ = organ();
-        let host = host_of(vec![organ.clone()]);
-        let mut vault = vault_of(Some(&host), organ.hash);
-        let (garbling, _) = count(&mut vault);
-        assert_eq!(refused(call(&mut vault, GARBLE, b"")).word, ORGAN_FRAME);
-        assert!(!alive(garbling));
-        let (next, calls) = count(&mut vault);
-        assert!(next != garbling && calls == 1);
-    }
-
-    /// An organ that asks twice under one step is refused by the Gate, and the child left waiting is not asked
-    /// again: the next call ends it and starts another.
-    #[test]
-    fn up5_organ_step_that_does_not_rise_is_refused() {
-        let organ = organ();
-        let host = host_of(vec![organ.clone()]);
-        let mut vault = vault_of(Some(&host), organ.hash);
-        let (stuttering, _) = count(&mut vault);
-        assert_eq!(refused(call(&mut vault, STUTTER, b"")).word, ORGAN_FRAME);
-        let (next, calls) = count(&mut vault);
-        assert!(next != stuttering && calls == 1 && !alive(stuttering));
+    fn a_bad_frame_or_repeated_step_cannot_be_reused() {
+        let (_host, mut vault) = installed();
+        let (mut pid, _) = count(&mut vault);
+        for verb in [GARBLE, STUTTER] {
+            assert_eq!(
+                refused(call(&mut vault, verb.clone(), b"")).word,
+                ORGAN_FRAME
+            );
+            if verb == GARBLE {
+                assert!(!alive(pid), "invalid reply must be reaped immediately");
+            }
+            let (next, calls) = count(&mut vault);
+            assert!(next != pid && calls == 1 && !alive(pid));
+            pid = next;
+        }
     }
 }

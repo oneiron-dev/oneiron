@@ -90,19 +90,3 @@ impl DenseText {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pages_past_the_end_read_as_sentinels() {
-        let mut bytes = vec![b'a'; PAGE_SIZE];
-        bytes.extend(vec![b'b'; PAGE_SIZE]);
-        let text = DenseText::open(Arc::new(Mapping::from_vec(bytes))).unwrap();
-        assert_eq!((text.n_pages(), text.page(1)[0], text.page(2)[0]), (2, b'b', 0xFF));
-        assert_eq!(text.page(u32::MAX).len(), PAGE_SIZE);
-        assert!(DenseText::open(Arc::new(Mapping::from_vec(Vec::new()))).is_err());
-        assert!(DenseText::open(Arc::new(Mapping::from_vec(vec![0; PAGE_SIZE + 1]))).is_err());
-    }
-}

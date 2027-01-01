@@ -1572,9 +1572,7 @@ fn gate_part() -> NotionPart {
     p
 }
 
-/// The lists of words the Gate's modules keep, each with its module (G6-open's join of what
-/// NOTES-G3, NOTES-G4, NOTES-G5 and the two verb builders' notes ask `tables.rs` to join).
-/// `call.rs`, `tick.rs`, `effect.rs` and `receive.rs` (written beside this) join theirs at the merge.
+/// The ordered module lists used for the Gate's refusal vocabulary.
 pub fn gate_word_lists() -> Vec<(&'static str, Vec<Name>)> {
     vec![
         ("gate (lead)", crate::words::words()),
@@ -1592,42 +1590,12 @@ pub fn gate_word_lists() -> Vec<(&'static str, Vec<Name>)> {
         ("core verbs, part A", crate::core_body::part_a::words()),
         ("core verbs, part B", crate::core_body::part_b::words()),
         ("open (G6)", crate::open::words()),
-        ("call (G6)", call_words()),
-        ("tick (G7)", tick_words()),
-        ("effect (G7)", effect_words()),
-        ("receive (G7)", receive_words()),
+        ("call (G6)", crate::call::words::words()),
+        ("tick (G7)", crate::tick::words::words()),
+        ("effect (G7)", crate::effect::words::words()),
+        ("receive (G7)", crate::receive::words()),
         ("switch", crate::switch::words::words()),
     ]
-}
-
-// The words and purposes of the four entries' modules, one small function each, so that the merge
-// switches each to the module's own list where this copy has none (NOTES-J3, "For the owners").
-fn call_words() -> Vec<Name> {
-    crate::call::words::words()
-}
-fn tick_words() -> Vec<Name> {
-    crate::tick::words::words()
-}
-fn effect_words() -> Vec<Name> {
-    crate::effect::words::words()
-}
-fn receive_words() -> Vec<Name> {
-    crate::receive::words()
-}
-/// The purposes `call.rs` makes ids under of its own (an act's random bytes).
-fn call_purposes() -> Vec<Purpose> {
-    crate::call::purposes()
-}
-/// `tick.rs` has no `purposes()` in this copy: its one constant, switched to
-/// `crate::tick::purposes()` at the merge.
-fn tick_purposes() -> Vec<Purpose> {
-    crate::tick::purposes()
-}
-fn effect_purposes() -> Vec<Purpose> {
-    crate::effect::purposes()
-}
-fn receive_purposes() -> Vec<Purpose> {
-    crate::receive::purposes()
 }
 
 /// Every word a refusal of the Gate can end in, from [`gate_word_lists`]. A word that two modules
@@ -1903,11 +1871,11 @@ fn gate_purposes() -> Vec<Purpose> {
     ];
     all.extend(crate::commit::purposes());
     all.extend(crate::open::purposes());
-    all.extend(call_purposes());
-    all.extend(tick_purposes());
-    all.extend(effect_purposes());
+    all.extend(crate::call::purposes());
+    all.extend(crate::tick::purposes());
+    all.extend(crate::effect::purposes());
     all.extend(crate::meter::purposes());
-    all.extend(receive_purposes());
+    all.extend(crate::receive::purposes());
     let mut seen = BTreeSet::new();
     all.retain(|p| seen.insert(p.as_str()));
     all
@@ -2275,6 +2243,12 @@ pub fn requests_for_broker<'a>(tables: &'a Tables, pack: &Name) -> Option<&'a Re
 
 #[cfg(test)]
 pub(crate) mod tests {
+    mod disclosure;
+    mod policy;
+
+    use crate::walk::bench::{done, done_as};
+    use proofs_host::openings::plain as frame;
+    use core_pack_api::{ActInput, Audience};
     use super::*;
     use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
     use core_base::fingerprint::Id;
@@ -2526,12 +2500,22 @@ pub(crate) mod tests {
         let core = core_decl().unwrap_or_else(|r| panic!("the core's own declaration checks: {r}"));
         let (store, _w) = Store::open_in_memory();
         let tables = build_tables(&core, &[], &store.snapshot()).unwrap_or_else(|r| panic!("the core alone is a build: {r}"));
-        for (module, words) in [("call", call_words()), ("tick", tick_words()), ("effect", effect_words()), ("receive", receive_words())] {
+        for (module, words) in [
+            ("call", crate::call::words::words()),
+            ("tick", crate::tick::words::words()),
+            ("effect", crate::effect::words::words()),
+            ("receive", crate::receive::words()),
+        ] {
             for w in words {
                 assert!(tables.words.contains(&w), "the word {w} of {module}");
             }
         }
-        for (module, list) in [("call", call_purposes()), ("tick", tick_purposes()), ("effect", effect_purposes()), ("receive", receive_purposes())] {
+        for (module, list) in [
+            ("call", crate::call::purposes()),
+            ("tick", crate::tick::purposes()),
+            ("effect", crate::effect::purposes()),
+            ("receive", crate::receive::purposes()),
+        ] {
             for p in list {
                 assert!(tables.purposes.contains(&Name::parse(p.as_str()).expect("a name")), "the purpose {} of {module}", p.as_str());
             }
@@ -2611,15 +2595,6 @@ pub(crate) mod tests {
         assert!(elsewhere.iter().all(|e| e.contains(": table memory.")), "{elsewhere:#?}");
     }
 
-    /// Joins the core's parts after `edit` changed one part by copying a name of another into it.
-    fn join_after(edit: impl FnOnce(&mut [NotionPart])) -> Refusal {
-        let mut parts = notion_parts(&core_decls());
-        edit(&mut parts);
-        refused(join_parts(&parts), pack_words::DECLARED_TWICE)
-    }
-    fn part<'a>(parts: &'a mut [NotionPart], owner: &str) -> &'a mut Declaration {
-        &mut parts.iter_mut().find(|p| p.owner.as_str() == owner).expect("a part of that owner").part
-    }
     fn names_both(r: &Refusal, first: &str, second: &str) {
         assert!(r.why.contains(&format!("by {first} and by {second}")), "{r}");
     }
@@ -2708,40 +2683,14 @@ pub(crate) mod tests {
 
     #[test]
     fn p19_policy_seeds_authorized_overrides_and_unauthorized_attempts() {
-        use core_decls::setting::SetBy;
-        use core_setting::{Caller, MayChange, OwnerGrant, SettingPlace};
-
-        let core = core_decl().expect("core declaration validates with 5 N4=B settings");
-        core_pack::validate(&core).expect("core_pack::validate passes");
-        let (store, mut w) = Store::open_in_memory();
-        let tables = build_tables(&core, &[], &store.snapshot()).expect("core tables build");
-        apply(&mut w, core_setting::first_commit(&tables.keys));
-
-        // 1. Seed defaults: all 5 governed keys exist, are risky, under `gate.`, with exact defaults.
-        let expected_seeds: [(Name, Value); 5] = [
-            (keys::DATA_COMMIT_WINDOW_MS, Value::Int(250)),
-            (keys::RECEIPT_SUITE, Value::Text("fast_pq".into())),
-            (keys::RECEIPT_BATCH_ELIGIBILITY, Value::Text("page_data".into())),
-            (keys::RECEIPT_RETENTION, Value::Text("retain_with_compaction".into())),
-            (keys::RECEIPT_OPT_OUT, Value::Bool(false)),
-        ];
-        for (key, seed) in &expected_seeds {
-            assert!(key.is_under(&n("gate")), "key {key} sits under gate.");
-            let decl = tables.keys.get(key).expect("declared");
-            assert_eq!(decl.set_by, SetBy::Risky, "{key} must be risky");
-            assert_eq!(&decl.default, seed, "{key} default");
-            let in_force = core_setting::value_in_force(
-                &store.snapshot(),
-                &tables.keys,
-                key,
-                &core_setting::ReadAt::vault(),
-            )
-            .expect("seed reads");
-            assert_eq!(&in_force.value, seed, "{key} seed in force");
-        }
-        let seeded = group_commit_policy_in_force(&store.snapshot(), &tables.keys, None, 1);
+        use core_setting::SettingPlace;
+        use policy::{Policy, text};
+        let mut p = Policy::new();
+        let current = |p: &Policy, revision| {
+            group_commit_policy_in_force(&p.store.snapshot(), &p.tables.keys, None, revision)
+        };
         assert_eq!(
-            seeded,
+            current(&p, 1),
             GroupCommitPolicy {
                 commit_window_ms: 250,
                 suite: ReceiptSuitePolicy::FastPq,
@@ -2749,126 +2698,46 @@ pub(crate) mod tests {
                 retention: ReceiptRetentionPolicy::RetainWithCompaction,
                 opt_out: false,
                 policy_revision: 1,
-                valid: true,
+                valid: true
             }
         );
-
-        // 2. Unauthorized caller: refused on every one of the 5 risky keys; effective value stays seed default.
-        let unauth_caller = Caller {
-            is_owner: false,
-            owner_grants: &[],
-        };
-        let overrides: [(Name, Value); 5] = [
-            (keys::DATA_COMMIT_WINDOW_MS, Value::Int(0)),
-            (keys::RECEIPT_SUITE, Value::Text("dual_slh_dsa".into())),
-            (keys::RECEIPT_BATCH_ELIGIBILITY, Value::Text("declared".into())),
-            (keys::RECEIPT_RETENTION, Value::Text("explicit_unavailable".into())),
-            (keys::RECEIPT_OPT_OUT, Value::Bool(true)),
-        ];
-        for ((key, requested), (_, seed)) in overrides.iter().zip(&expected_seeds) {
-            let verdict = judge_group_policy_override(
-                &tables.keys,
-                key,
-                requested,
-                SetBy::Risky,
-                &unauth_caller,
-                1,
-            );
-            assert!(!verdict.is_authorized(), "unauthorized attempt refused for {key}");
-            assert_eq!(verdict.effective_value(), seed, "fallback stays seed for {key}");
-            match verdict {
-                PolicySettingOverrideVerdict::Unauthorized { refusal, .. } => {
-                    assert_eq!(refusal.word, core_setting::words::RISKY_NEEDS_OWNER);
-                }
-                other => panic!("expected Unauthorized for {key}, got {other:?}"),
-            }
+        for (key, seed, request, invalid) in [
+            (
+                keys::DATA_COMMIT_WINDOW_MS,
+                Value::Int(250),
+                Value::Int(0),
+                Value::Int(-5),
+            ),
+            (
+                keys::RECEIPT_SUITE,
+                text("fast_pq"),
+                text("dual_slh_dsa"),
+                text("classical_only"),
+            ),
+            (
+                keys::RECEIPT_BATCH_ELIGIBILITY,
+                text("page_data"),
+                text("declared"),
+                text("everything"),
+            ),
+            (
+                keys::RECEIPT_RETENTION,
+                text("retain_with_compaction"),
+                text("explicit_unavailable"),
+                text("silently_fake"),
+            ),
+            (
+                keys::RECEIPT_OPT_OUT,
+                Value::Bool(false),
+                Value::Bool(true),
+                Value::Int(1),
+            ),
+        ] {
+            p.check(&key, seed, &request, None, invalid);
+            p.set(key, SettingPlace::Vault, request).unwrap();
         }
-        // Grant naming an unrelated key is ALSO unauthorized.
-        let wrong_grant_id = Id::of(P, &[b"wrong-grant"]);
-        let wrong_grants = [OwnerGrant {
-            grant: wrong_grant_id,
-            keys: vec![keys::KEEP_WHAT_WAS_SENT],
-        }];
-        let wrong_grant_caller = Caller {
-            is_owner: false,
-            owner_grants: &wrong_grants,
-        };
-        for (key, requested) in &overrides {
-            let verdict = judge_group_policy_override(
-                &tables.keys,
-                key,
-                requested,
-                SetBy::Risky,
-                &wrong_grant_caller,
-                1,
-            );
-            assert!(!verdict.is_authorized(), "unrelated grant refused for {key}");
-        }
-
-        // 3. Authorized Owner override AND authorized Owner Grant override (naming the key).
-        let owner_caller = Caller {
-            is_owner: true,
-            owner_grants: &[],
-        };
-        for (i, (key, requested)) in overrides.iter().enumerate() {
-            let owner_verdict = judge_group_policy_override(
-                &tables.keys,
-                key,
-                requested,
-                SetBy::Risky,
-                &owner_caller,
-                2,
-            );
-            assert!(owner_verdict.is_authorized());
-            assert_eq!(
-                owner_verdict,
-                PolicySettingOverrideVerdict::Allowed {
-                    key: key.clone(),
-                    value: requested.clone(),
-                    origin: PolicyOverrideOrigin::SettingOverride(MayChange::Owner),
-                    policy_revision: 2,
-                }
-            );
-            let grant_id = Id::of(P, &[b"grant", &(i as u64).to_le_bytes()]);
-            let grants = [OwnerGrant {
-                grant: grant_id,
-                keys: vec![key.clone()],
-            }];
-            let grant_caller = Caller {
-                is_owner: false,
-                owner_grants: &grants,
-            };
-            let grant_verdict = judge_group_policy_override(
-                &tables.keys,
-                key,
-                requested,
-                SetBy::Risky,
-                &grant_caller,
-                2,
-            );
-            assert_eq!(
-                grant_verdict,
-                PolicySettingOverrideVerdict::Allowed {
-                    key: key.clone(),
-                    value: requested.clone(),
-                    origin: PolicyOverrideOrigin::SettingOverride(MayChange::UnderOwnerGrant(grant_id)),
-                    policy_revision: 2,
-                }
-            );
-            let batch = core_setting::set(
-                &store.snapshot(),
-                &tables.keys,
-                key,
-                SettingPlace::Vault,
-                requested.clone(),
-            )
-            .expect("authorized valid value writes");
-            apply(&mut w, batch);
-        }
-
-        let overridden = group_commit_policy_in_force(&store.snapshot(), &tables.keys, None, 2);
         assert_eq!(
-            overridden,
+            current(&p, 2),
             GroupCommitPolicy {
                 commit_window_ms: 0,
                 suite: ReceiptSuitePolicy::DualSlhDsa,
@@ -2876,2112 +2745,553 @@ pub(crate) mod tests {
                 retention: ReceiptRetentionPolicy::ExplicitUnavailable,
                 opt_out: true,
                 policy_revision: 2,
-                valid: true,
+                valid: true
             }
         );
+    }
 
-        // 4. Invalid values rejected even by Owner (no silent downgrade / substitution).
-        let bad_cases: [(Name, Value); 4] = [
-            (keys::DATA_COMMIT_WINDOW_MS, Value::Int(-5)),
-            (keys::RECEIPT_SUITE, Value::Text("classical_only".into())),
-            (keys::RECEIPT_BATCH_ELIGIBILITY, Value::Text("everything".into())),
-            (keys::RECEIPT_RETENTION, Value::Text("silently_fake".into())),
-        ];
-        for (key, bad_val) in bad_cases {
-            let verdict = judge_group_policy_override(
-                &tables.keys,
-                &key,
-                &bad_val,
-                SetBy::Risky,
-                &owner_caller,
-                3,
-            );
-            assert!(
-                matches!(verdict, PolicySettingOverrideVerdict::InvalidValue { .. }),
-                "invalid value {bad_val:?} for {key} must be rejected, got {verdict:?}"
-            );
-            assert!(
-                core_setting::set(
-                    &store.snapshot(),
-                    &tables.keys,
+    #[test]
+    fn p10_policy_choices_exercise_seed_authorized_override_and_unauthorized_attempt() {
+        use PlaceKind::{Circle, Project, Vault};
+        use core_decls::setting::ValueBound::{NoWiderThan, OneOf};
+        use policy::{Policy, text};
+        let p = Policy::new();
+        let unreadable = crate::tick::words::SETTING_UNREADABLE;
+        for (key, seed, requested, bounds, invalid, word, rule, places) in [
+            (
+                keys::DISCLOSURE_PROFILE,
+                "meet_all_readers",
+                disclosure::OPT_IN,
+                (
+                    NoWiderThan(text("meet_all_readers")),
+                    NoWiderThan(text(disclosure::OPT_IN)),
+                ),
+                "open_all",
+                core_scope::words::DISCLOSURE_PROFILE_INVALID,
+                CompareRule::OrderedNeverMerged,
+                vec![Vault],
+            ),
+            (
+                keys::CONTRIBUTOR_BASIS,
+                "contributors",
+                "acting_only",
+                (
+                    NoWiderThan(text("contributors")),
+                    OneOf(vec![text("contributors"), text("acting_only")]),
+                ),
+                "nobody",
+                unreadable.clone(),
+                CompareRule::OrderedNeverMerged,
+                vec![Vault],
+            ),
+            (
+                keys::WAKE_STRANGER_MODE,
+                "hold",
+                "route",
+                (
+                    OneOf(vec![text("hold")]),
+                    OneOf(vec![text("hold"), text("route"), text("notify")]),
+                ),
+                "auto_admit",
+                unreadable,
+                CompareRule::NotComparable,
+                vec![Vault, Project, Circle],
+            ),
+        ] {
+            let decl = p.tables.keys.get(&key).unwrap();
+            assert_eq!(decl.rule, rule, "{key}");
+            for location in places {
+                assert!(decl.admits(location), "{key} at {location:?}");
+            }
+            assert_eq!(
+                p.check(
                     &key,
-                    SettingPlace::Vault,
-                    bad_val,
-                )
-                .is_err(),
-                "supplied rule must refuse invalid value for {key}"
+                    text(seed),
+                    &text(requested),
+                    Some(bounds),
+                    text(invalid)
+                ),
+                word,
+                "{key}"
             );
         }
     }
 
     #[test]
-    fn p10_disclosure_profile_meets_all_present_readers_with_ordered_risky_bounds_and_tier_b_opt_in() {
-        use core_decls::setting::{SetBy, ValueBound};
-        use core_rows::scope::{Axis, ScopeValue, Sight, Window, level};
-        use core_scope::audience::Shown;
+    fn p10_disclosure_profile_meets_all_present_readers_with_ordered_risky_bounds_and_tier_b_opt_in()
+     {
+        use core_decls::setting::ValueBound::NoWiderThan;
+        use core_gate_read::judge::project_audience;
+        use core_rows::scope::{Axis, ScopeValue, level};
         use core_scope::disclosure::{
-            Clamp, DisclosureProfile, DisclosureSurface, Presence, PresentReader, ReaderClass, Tier,
+            Clamp,
+            DisclosureProfile::{MeetAllReaders, OwnerPresentTierB},
+            DisclosureSurface::{DerivedResult, RowRead, StreamRevalidation, ViewerRead},
+            Presence, PresentReader, ReaderClass, Tier,
         };
-        use core_scope::log::History;
-        use core_scope::roles::RoomRoles;
-        use core_scope::room::RoomRoster;
-        use core_setting::{Caller, MayChange, OwnerGrant, SettingPlace};
+        use core_scope::words::{AUDIENCE_REVOKED, AUDIENCE_WIDER};
+        use core_setting::SettingPlace::Vault;
+        use disclosure::OPT_IN;
+        use policy::*;
 
-        let core = core_decl().expect("core declaration validates with P10 settings");
-        core_pack::validate(&core).expect("core_pack::validate passes");
-        let (store, mut w) = Store::open_in_memory();
-        let tables = build_tables(&core, &[], &store.snapshot()).expect("core tables build");
-        w.set_kinds(kinds_for_store(&tables)).expect("set kinds");
-        apply(&mut w, core_setting::first_commit(&tables.keys));
-
-        // 1. Seed default is `meet_all_readers`, ordered risky Vault key.
+        let mut p = Policy::new();
+        let key = keys::DISCLOSURE_PROFILE;
+        let strict = text("meet_all_readers");
+        let opt_in = text(OPT_IN);
+        let bounds = (NoWiderThan(strict.clone()), NoWiderThan(opt_in.clone()));
         assert_eq!(
-            disclosure_profile_in_force(&store.snapshot(), &tables.keys),
-            DisclosureProfile::MeetAllReaders
-        );
-        let invalid_err = core_setting::set(
-            &store.snapshot(),
-            &tables.keys,
-            &keys::DISCLOSURE_PROFILE,
-            SettingPlace::Vault,
-            Value::Text("allow_everything".into()),
-        )
-        .expect_err("invalid disclosure profile value must fail");
-        assert_eq!(
-            invalid_err.word,
+            p.check(
+                &key,
+                strict.clone(),
+                &opt_in,
+                Some(bounds),
+                text("allow_everything")
+            ),
             core_scope::words::DISCLOSURE_PROFILE_INVALID
         );
 
-        // 2. Unauthorized switch and ordered ValueBound violation are both blocked.
-        let unauth = Caller {
-            is_owner: false,
-            owner_grants: &[],
+        let whole = place();
+        let facet = |s| Place {
+            facet: Axis::One(id(s)),
+            ..whole
         };
-        let blocked_unauth = judge_p10_policy_override(
-            &tables.keys,
-            &keys::DISCLOSURE_PROFILE,
-            &Value::Text("owner_present_tier_b".into()),
-            SetBy::Risky,
-            &unauth,
-            None,
-            1,
-        );
-        assert!(!blocked_unauth.is_authorized());
-        assert_eq!(
-            blocked_unauth.effective_value(),
-            &Value::Text("meet_all_readers".into())
-        );
-
-        let grant_id = Id::of(P, &[b"p10-disc-grant"]);
-        let grants = [OwnerGrant {
-            grant: grant_id,
-            keys: vec![keys::DISCLOSURE_PROFILE],
-        }];
-        let grantee = Caller {
-            is_owner: false,
-            owner_grants: &grants,
-        };
-        let tight_bound = ValueBound::NoWiderThan(Value::Text("meet_all_readers".into()));
-        let blocked_bound = judge_p10_policy_override(
-            &tables.keys,
-            &keys::DISCLOSURE_PROFILE,
-            &Value::Text("owner_present_tier_b".into()),
-            SetBy::Risky,
-            &grantee,
-            Some(&tight_bound),
-            1,
-        );
-        assert!(
-            matches!(
-                blocked_bound,
-                PolicySettingOverrideVerdict::Unauthorized { ref refusal, .. }
-                    if refusal.word == core_setting::words::BOUND_REFUSED
+        let family_at = facet("family");
+        let work_at = facet("work");
+        let shared = room_at("shared");
+        let [owner, agent, family_reader, work_reader] =
+            ["owner", "agent", "family-reader", "work-reader"].map(id);
+        let caller = scope(agent, level::RESTRICTED, &[whole]);
+        let readers = [
+            present(scope(owner, level::RESTRICTED, &[whole]), true),
+            present(
+                scope(family_reader, level::PRIVATE, &[family_at, shared]),
+                false,
             ),
-            "NoWiderThan(meet_all_readers) must block owner_present_tier_b, got {blocked_bound:?}"
-        );
+            present(
+                scope(work_reader, level::PRIVATE, &[work_at, shared]),
+                false,
+            ),
+            PresentReader {
+                scope: ScopeValue::nothing(id("passive"), Moment(50)),
+                class: ReaderClass::FilteredOut,
+                is_owner: false,
+            },
+        ];
+        assert_eq!(p.profile(), MeetAllReaders);
+        let default = Clamp::for_present_readers(&caller, &readers, p.profile());
+        p.set(key.clone(), Vault, opt_in.clone()).unwrap();
+        assert_eq!(p.profile(), OwnerPresentTierB);
+        let widened = Clamp::for_present_readers(&caller, &readers, p.profile());
+        let t = Moment(10);
+        for (clamp, enabled) in [(&default, false), (&widened, true)] {
+            assert_eq!(clamp.presence, Presence::OwnerWithOthers);
+            assert_eq!(clamp.presence_notice(), enabled);
+            for surface in [RowRead, DerivedResult, ViewerRead, StreamRevalidation] {
+                let read = |tier, at: &Place| {
+                    let verdict = clamp.admits_row(surface, tier, at, t, level::PRIVATE);
+                    (verdict.admitted, verdict.presence_notice)
+                };
+                assert_eq!(read(Tier::B, &shared), (true, enabled), "{surface:?}");
+                for location in [&family_at, &work_at] {
+                    assert_eq!(
+                        read(Tier::B, location),
+                        (enabled, enabled),
+                        "{surface:?} {location:?}"
+                    );
+                    assert_eq!(
+                        read(Tier::A, location),
+                        (false, false),
+                        "{surface:?} {location:?}"
+                    );
+                }
+            }
+            for (tier, allowed) in [(Tier::B, enabled), (Tier::A, false)] {
+                let v = crate::call::nested::view_read::enforce_viewer_read_disclosure(
+                    clamp,
+                    tier,
+                    &family_at,
+                    t,
+                    level::PRIVATE,
+                );
+                assert_eq!((v.admitted, v.presence_notice), (allowed, allowed));
+            }
+            let sources = [
+                (Tier::B, shared, t, level::PRIVATE),
+                (Tier::B, family_at, t, level::PRIVATE),
+            ];
+            let result = clamp.admits_derived(DerivedResult, &sources);
+            assert_eq!(
+                (result.admitted, result.presence_notice),
+                (enabled, enabled)
+            );
+        }
 
-        let wide_bound = ValueBound::NoWiderThan(Value::Text("owner_present_tier_b".into()));
-        let allowed_grant = judge_p10_policy_override(
-            &tables.keys,
-            &keys::DISCLOSURE_PROFILE,
-            &Value::Text("owner_present_tier_b".into()),
-            SetBy::Risky,
-            &grantee,
-            Some(&wide_bound),
-            2,
+        p.readers(owner, &[family_reader, work_reader], &[agent]);
+        let agent_grant = p.give_read(owner, agent, shared);
+        p.give_read(owner, family_reader, family_at);
+        p.give_read(owner, work_reader, work_at);
+        let room = id("stream-room");
+        p.room(room, shared, owner, &[family_reader, work_reader, agent]);
+        p.put(core_grant::access::last_use_row(
+            agent_grant,
+            Moment(50),
+            &whole,
+        ));
+        p.set(
+            core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS,
+            Vault,
+            Value::Int(20),
+        )
+        .unwrap();
+        let live = p.read(55, 55);
+        let projected = project_audience(&live, &shared, &[], OwnerPresentTierB);
+        let family_b = shown("family-b", family_at, level::PRIVATE);
+        let family_a = shown("family-a", family_at, level::RESTRICTED);
+        let common = shown("shared-b", shared, level::PRIVATE);
+        let stream = |read: &core_gate_read::types::ReadState, at, row, tier| {
+            deliver(read, &projected, at, &[row], Some(&widened), tier)
+        };
+        assert_eq!(stream(&live, shared, family_b, Tier::B), Ok((room, true)));
+        assert_eq!(
+            stream(&live, shared, family_a, Tier::A),
+            Err(AUDIENCE_WIDER)
         );
         assert_eq!(
-            allowed_grant,
-            PolicySettingOverrideVerdict::Allowed {
-                key: keys::DISCLOSURE_PROFILE,
-                value: Value::Text("owner_present_tier_b".into()),
-                origin: PolicyOverrideOrigin::SettingOverride(MayChange::UnderOwnerGrant(grant_id)),
-                policy_revision: 2,
-            }
+            stream(&live, room_at("wrong"), common, Tier::B),
+            Err(AUDIENCE_REVOKED)
+        );
+        let paused = p.read(80, 55);
+        assert_eq!(
+            stream(&paused, shared, family_b, Tier::B),
+            Err(AUDIENCE_REVOKED)
         );
 
-        // 3. Family + work readers + Owner + agent caller + filtered-out passive observer.
-        let world_id = Id::of(P, &[b"p10-disc-world"]);
-        let whole = Place::whole_world(world_id);
-        let family_place = Place {
-            facet: Axis::One(Id::of(P, &[b"family"])),
-            ..whole
-        };
-        let work_place = Place {
-            facet: Axis::One(Id::of(P, &[b"work"])),
-            ..whole
-        };
-        let shared_place = Place {
-            relationship: Axis::One(Id::of(P, &[b"shared-room"])),
-            ..whole
-        };
-
-        let owner_id = Id::of(P, &[b"owner"]);
-        let agent_id = Id::of(P, &[b"agent"]);
-        let family_id = Id::of(P, &[b"family-reader"]);
-        let work_id = Id::of(P, &[b"work-reader"]);
-        let observer_id = Id::of(P, &[b"filtered-observer"]);
-
-        let owner_scope = ScopeValue {
-            reader: owner_id,
-            at: Moment(50),
-            sights: vec![Sight {
-                place: whole,
-                window: Window::ALWAYS,
-                floor: level::RESTRICTED,
-            }],
-        };
-        let agent_scope = ScopeValue {
-            reader: agent_id,
-            at: Moment(50),
-            sights: vec![Sight {
-                place: whole,
-                window: Window::ALWAYS,
-                floor: level::RESTRICTED,
-            }],
-        };
-        let family_scope = ScopeValue {
-            reader: family_id,
-            at: Moment(50),
-            sights: vec![
-                Sight {
-                    place: family_place,
-                    window: Window::ALWAYS,
-                    floor: level::PRIVATE,
-                },
-                Sight {
-                    place: shared_place,
-                    window: Window::ALWAYS,
-                    floor: level::PRIVATE,
-                },
-            ],
-        };
-        let work_scope = ScopeValue {
-            reader: work_id,
-            at: Moment(50),
-            sights: vec![
-                Sight {
-                    place: work_place,
-                    window: Window::ALWAYS,
-                    floor: level::PRIVATE,
-                },
-                Sight {
-                    place: shared_place,
-                    window: Window::ALWAYS,
-                    floor: level::PRIVATE,
-                },
-            ],
-        };
-        // Filtered-out passive transport observer with empty scope must NOT distort the meet.
-        let filtered_observer = PresentReader {
-            scope: ScopeValue::nothing(observer_id, Moment(50)),
-            class: ReaderClass::FilteredOut,
-            is_owner: false,
-        };
-        let present = vec![
-            PresentReader {
-                scope: owner_scope.clone(),
-                class: ReaderClass::Present,
-                is_owner: true,
-            },
-            PresentReader {
-                scope: family_scope.clone(),
-                class: ReaderClass::Present,
-                is_owner: false,
-            },
-            PresentReader {
-                scope: work_scope.clone(),
-                class: ReaderClass::Present,
-                is_owner: false,
-            },
-            filtered_observer,
-        ];
-
-        // 4. Default `meet_all_readers`: strict intersection across ALL four surfaces.
-        let default_profile = disclosure_profile_in_force(&store.snapshot(), &tables.keys);
-        let default_clamp = Clamp::for_present_readers(&agent_scope, &present, default_profile);
-        assert_eq!(default_clamp.presence, Presence::OwnerWithOthers);
-        assert!(!default_clamp.presence_notice());
-
-        for surface in [
-            DisclosureSurface::RowRead,
-            DisclosureSurface::DerivedResult,
-            DisclosureSurface::ViewerRead,
-            DisclosureSurface::StreamRevalidation,
-        ] {
-            let shared_b = default_clamp.admits_row(
-                surface,
-                Tier::B,
-                &shared_place,
-                Moment(10),
-                level::PRIVATE,
-            );
-            let fam_b = default_clamp.admits_row(
-                surface,
-                Tier::B,
-                &family_place,
-                Moment(10),
-                level::PRIVATE,
-            );
-            let work_b = default_clamp.admits_row(
-                surface,
-                Tier::B,
-                &work_place,
-                Moment(10),
-                level::PRIVATE,
-            );
-            let fam_a = default_clamp.admits_row(
-                surface,
-                Tier::A,
-                &family_place,
-                Moment(10),
-                level::PRIVATE,
-            );
-            assert!(shared_b.admitted && !shared_b.presence_notice, "{surface:?}: shared ok");
-            assert!(!fam_b.admitted, "{surface:?}: family-only withheld under meet_all_readers");
-            assert!(!work_b.admitted, "{surface:?}: work-only withheld under meet_all_readers");
-            assert!(!fam_a.admitted, "{surface:?}: Tier A withheld under meet_all_readers");
-        }
-        assert!(
-            !default_clamp
-                .admits_derived(
-                    DisclosureSurface::DerivedResult,
-                    &[
-                        (Tier::B, shared_place, Moment(10), level::PRIVATE),
-                        (Tier::B, family_place, Moment(10), level::PRIVATE),
-                    ],
-                )
-                .admitted
+        // A stale projection is revoked. Fresh projections retain shared rows but withhold private ones.
+        p.set(key.clone(), Vault, strict).unwrap();
+        let tight = p.read(56, 55);
+        assert_eq!(
+            stream(&tight, shared, family_b, Tier::B),
+            Err(AUDIENCE_REVOKED)
         );
-        assert!(
-            !crate::call::nested::view_read::enforce_viewer_read_disclosure(
-                &default_clamp,
-                Tier::B,
-                &family_place,
-                Moment(10),
-                level::PRIVATE,
-            )
-            .admitted
-        );
+        let fresh = project_audience(&tight, &shared, &[], MeetAllReaders);
+        let send = |row| deliver(&tight, &fresh, shared, &[row], Some(&default), Tier::B);
+        assert_eq!(send(family_b), Err(AUDIENCE_WIDER));
+        assert_eq!(send(common), Ok((room, false)));
 
-        // 5. Authorized Setting override to `owner_present_tier_b`: Tier B visible WITH presence
-        //    notice across all 4 surfaces, while Tier A remains strictly withheld everywhere.
-        apply(
-            &mut w,
-            core_setting::set(
-                &store.snapshot(),
-                &tables.keys,
-                &keys::DISCLOSURE_PROFILE,
-                SettingPlace::Vault,
-                Value::Text("owner_present_tier_b".into()),
-            )
-            .expect("authorized setting write"),
+        p.set(key, Vault, opt_in).unwrap();
+        let absent = room_at("absent");
+        p.room(id("absent"), absent, family_reader, &[work_reader]);
+        let now = p.read(57, 55);
+        let projection = project_audience(&now, &absent, &[], OwnerPresentTierB);
+        let clamp = Clamp::for_present_readers(&caller, &readers[1..3], OwnerPresentTierB);
+        assert_eq!(
+            deliver(
+                &now,
+                &projection,
+                absent,
+                &[family_b],
+                Some(&clamp),
+                Tier::B
+            ),
+            Err(AUDIENCE_WIDER)
         );
-        let live_opt_in = disclosure_profile_in_force(&store.snapshot(), &tables.keys);
-        assert_eq!(live_opt_in, DisclosureProfile::OwnerPresentTierB);
-        let opt_in_clamp = Clamp::for_present_readers(&agent_scope, &present, live_opt_in);
-        assert_eq!(opt_in_clamp.presence, Presence::OwnerWithOthers);
-        assert!(opt_in_clamp.presence_notice());
-
-        for surface in [
-            DisclosureSurface::RowRead,
-            DisclosureSurface::DerivedResult,
-            DisclosureSurface::ViewerRead,
-            DisclosureSurface::StreamRevalidation,
-        ] {
-            let fam_b = opt_in_clamp.admits_row(
-                surface,
-                Tier::B,
-                &family_place,
-                Moment(10),
-                level::PRIVATE,
-            );
-            let work_b = opt_in_clamp.admits_row(
-                surface,
-                Tier::B,
-                &work_place,
-                Moment(10),
-                level::PRIVATE,
-            );
-            let fam_a = opt_in_clamp.admits_row(
-                surface,
-                Tier::A,
-                &family_place,
-                Moment(10),
-                level::PRIVATE,
-            );
-            assert!(
-                fam_b.admitted && fam_b.presence_notice,
-                "{surface:?}: Tier B visible with presence notice under owner_present_tier_b"
-            );
-            assert!(work_b.admitted && work_b.presence_notice);
-            assert!(
-                !fam_a.admitted && !fam_a.presence_notice,
-                "{surface:?}: Tier A MUST remain withheld even under owner_present_tier_b"
-            );
-        }
-        let viewer_fam_b = crate::call::nested::view_read::enforce_viewer_read_disclosure(
-            &opt_in_clamp,
-            Tier::B,
-            &family_place,
-            Moment(10),
-            level::PRIVATE,
-        );
-        assert!(viewer_fam_b.admitted && viewer_fam_b.presence_notice);
-        let viewer_fam_a = crate::call::nested::view_read::enforce_viewer_read_disclosure(
-            &opt_in_clamp,
-            Tier::A,
-            &family_place,
-            Moment(10),
-            level::PRIVATE,
-        );
-        assert!(!viewer_fam_a.admitted);
-
-        // 6. Drive `enforce_stream_revalidation` DIRECTLY on a real ReadState:
-        //    - Under `owner_present_tier_b` with Owner + Family + Work + Agent present:
-        //      Tier B row in `family_place` (readable by Owner, not Work) succeeds with
-        //      `presence_notice == true`, while Tier A row is REFUSED and Owner-absent Tier B is REFUSED.
-        //    - Tightening `scope.disclosure_profile` back to `meet_all_readers`, pausing an agent's
-        //      Grant, or passing a mismatched `destination_place` immediately fails with
-        //      `scope.audience_revoked` and zero private circle label leaks.
         {
-            use core_decls::grant::{GrantKind, Holder, Reach, powers};
-            use core_gate_read::folded::Folded;
-            use core_gate_read::types::{ReadState, Times};
-            use core_people::{PeoplePart, PersonId, PersonKind};
-            use core_rows::replica::CopyState;
-
-            let owner_p = PersonId(owner_id);
-            let family_p = PersonId(family_id);
-            let work_p = PersonId(work_id);
-            let agent_p = PersonId(agent_id);
-
-            let mut people = PeoplePart::default();
-            for hp in [owner_p, family_p, work_p] {
-                people.admit(hp, PersonKind::Human);
-            }
-            people.admit(agent_p, PersonKind::Agent);
-            let (_, first_grant_batch) = core_grant::rows::first_commit(
-                owner_p,
-                Vec::new(),
-                [0; 32],
-                &whole,
-                Id::of(P, &[b"stream-rcpt"]),
-                &people,
-            )
-            .expect("first grants");
-            apply(&mut w, first_grant_batch);
-            let g_agent = core_grant::Grant::new(
-                core_grant::GrantId(Id::of(P, &[b"stream-agent-grant"])),
-                Holder::person(agent_p),
-                None,
-                [powers::READ].into_iter().collect(),
-                Reach::At(shared_place),
-                core_grant::Giver::Person(owner_p),
-                None,
-                GrantKind::Ordinary,
-            );
-            let g_family = core_grant::Grant::new(
-                core_grant::GrantId(Id::of(P, &[b"stream-family-grant"])),
-                Holder::person(family_p),
-                None,
-                [powers::READ].into_iter().collect(),
-                Reach::At(family_place),
-                core_grant::Giver::Person(owner_p),
-                None,
-                GrantKind::Ordinary,
-            );
-            let g_work = core_grant::Grant::new(
-                core_grant::GrantId(Id::of(P, &[b"stream-work-grant"])),
-                Holder::person(work_p),
-                None,
-                [powers::READ].into_iter().collect(),
-                Reach::At(work_place),
-                core_grant::Giver::Person(owner_p),
-                None,
-                GrantKind::Ordinary,
-            );
-            let mut extra_batch = Batch::new();
-            for extra in [g_agent.clone(), g_family, g_work] {
-                let key = RowKey::by_id(core_grant::rows::TABLE_GRANT, extra.id.0);
-                let row = core_grant::rows::GrantRow::Vault {
-                    grant: extra,
-                    state: core_grant::GrantState::Standing,
-                };
-                extra_batch = extra_batch.put(Draft::of(
-                    key,
-                    core_grant::rows::KIND_GRANT,
-                    whole,
-                    &row,
-                ));
-            }
-            apply(&mut w, extra_batch);
-            let (grant_part, _) = core_grant::rows::part_from_rows(&store.snapshot());
-
-            let room_id = Id::of(P, &[b"stream-room"]);
-            let owner_actor = core_scope::Actor {
-                who: owner_id,
-                kind: core_scope::ActorKind::Human,
-            };
-            let room = RoomRoster::make(
-                room_id,
-                shared_place,
-                RoomRoles::shipped(),
-                &owner_actor,
-                Moment(1),
-            )
-            .unwrap()
-            .roster
-            .add(&owner_actor, family_id, History::Full, None, Moment(2))
-            .unwrap()
-            .roster
-            .add(&owner_actor, work_id, History::Full, None, Moment(3))
-            .unwrap()
-            .roster
-            .add(&owner_actor, agent_id, History::Full, None, Moment(4))
-            .unwrap()
-            .roster;
-            apply(
-                &mut w,
-                Batch::new()
-                    .put(Draft::new(
-                        RowKey::by_id(core_scope::TABLE_ROOM, room_id),
-                        core_scope::KIND_ROOM_ROSTER,
-                        shared_place,
-                        room.to_bytes(),
-                    ))
-                    .put(core_grant::access::last_use_row(
-                        g_agent.id,
-                        Moment(50),
-                        &whole,
-                    )),
-            );
-            apply(
-                &mut w,
-                core_setting::set(
-                    &store.snapshot(),
-                    &tables.keys,
-                    &core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS,
-                    SettingPlace::Vault,
-                    Value::Int(20),
-                )
-                .expect("set pause_after"),
-            );
-
-            let make_read = |snap: core_store::Snapshot, rec_ms: u64| {
-                let mut folded = Folded::empty();
-                folded.people = people.clone().into();
-                folded.grant = grant_part.clone().into();
-                folded.refresh_role_table(&snap, &tables.keys);
-                folded.store_seq = snap.seq();
-                ReadState {
-                    snapshot: snap,
-                    folded: std::sync::Arc::new(folded),
-                    tables: std::sync::Arc::new(tables.clone()),
-                    verbs: std::sync::Arc::new(core_gate_read::verbs::VerbTable::default()),
-                    copy: CopyState {
-                        storage: Id::of(P, &[b"stream-copy"]),
-                        joined: true,
-                    },
-                    machine: Id::of(P, &[b"stream-mach"]),
-                    times: Times {
-                        recording: Moment(rec_ms),
-                        authority: Moment(55),
-                    },
-                }
-            };
-            let rt = core_grant::default_role_table();
-            let read_opt_in = make_read(store.snapshot(), 55);
-            let projected_opt_in = core_gate_read::judge::project_audience(
-                &read_opt_in,
-                &shared_place,
-                &[],
-                live_opt_in,
-            );
-            let fam_shown_b = Shown {
-                row: Id::of(P, &[b"fam-tier-b-row"]),
-                place: family_place,
-                written: Moment(10),
-                level: level::PRIVATE,
-            };
-            let fam_shown_a = Shown {
-                row: Id::of(P, &[b"fam-tier-a-row"]),
-                place: family_place,
-                written: Moment(10),
-                level: level::RESTRICTED,
-            };
-            let shared_shown = Shown {
-                row: Id::of(P, &[b"shared-row"]),
-                place: shared_place,
-                written: Moment(10),
-                level: level::PRIVATE,
-            };
-
-            // (a) `enforce_stream_revalidation` under `owner_present_tier_b`:
-            //     Tier B row in `family_place` (unreadable by Work) SUCCEEDS with `presence_notice == true`.
-            let (bound_b, verdict_b) =
-                crate::call::nested::view_read::enforce_stream_revalidation(
-                    &read_opt_in,
-                    &projected_opt_in,
-                    &shared_place,
-                    &[],
-                    &rt,
-                    &[],
-                    &[fam_shown_b],
-                    &opt_in_clamp,
-                    Tier::B,
-                )
-                .expect(
-                    "owner_present_tier_b stream revalidation must admit Owner-readable Tier B",
-                );
-            assert_eq!(bound_b.destination, room_id);
-            assert!(verdict_b.admitted && verdict_b.presence_notice);
-
-            // Tier A row in `family_place` is STILL refused.
-            let err_a = crate::call::nested::view_read::enforce_stream_revalidation(
-                &read_opt_in,
-                &projected_opt_in,
-                &shared_place,
-                &[],
-                &rt,
-                &[],
-                &[fam_shown_a],
-                &opt_in_clamp,
-                Tier::A,
-            )
-            .expect_err("owner_present_tier_b stream revalidation must STILL refuse Tier A row");
-            assert_eq!(err_a.word, core_scope::words::AUDIENCE_WIDER);
-
-            // (b) Mismatched `destination_place` fails immediately with `scope.audience_revoked`.
-            let other_place = Place {
-                relationship: Axis::One(Id::of(P, &[b"other-stream-room"])),
-                ..whole
-            };
-            let err_dest = crate::call::nested::view_read::enforce_stream_revalidation(
-                &read_opt_in,
-                &projected_opt_in,
-                &other_place,
-                &[],
-                &rt,
-                &[],
-                &[shared_shown],
-                &opt_in_clamp,
-                Tier::B,
-            )
-            .expect_err("mismatched destination_place must fail with scope.audience_revoked");
-            assert_eq!(err_dest.word, core_scope::words::AUDIENCE_REVOKED);
-
-            // (c) Pausing the agent reader's Grant fails immediately with `scope.audience_revoked`.
-            let read_paused = make_read(store.snapshot(), 80);
-            let err_paused = crate::call::nested::view_read::enforce_stream_revalidation(
-                &read_paused,
-                &projected_opt_in,
-                &shared_place,
-                &[],
-                &rt,
-                &[],
-                &[fam_shown_b],
-                &opt_in_clamp,
-                Tier::B,
-            )
-            .expect_err(
-                "pausing a reader's Grant must fail stream revalidation with audience_revoked",
-            );
-            assert_eq!(err_paused.word, core_scope::words::AUDIENCE_REVOKED);
-
-            // (d) Tightening `scope.disclosure_profile` back to `meet_all_readers` immediately
-            //     invalidates `projected_opt_in` (`scope.audience_revoked`), and a fresh
-            //     `meet_all_readers` projection refuses `fam_shown_b` (`scope.audience_wider`).
-            apply(
-                &mut w,
-                core_setting::set(
-                    &store.snapshot(),
-                    &tables.keys,
-                    &keys::DISCLOSURE_PROFILE,
-                    SettingPlace::Vault,
-                    Value::Text("meet_all_readers".into()),
-                )
-                .expect("tighten back to meet_all_readers"),
-            );
-            let read_tight = make_read(store.snapshot(), 56);
-            let err_tight_stale = crate::call::nested::view_read::enforce_stream_revalidation(
-                &read_tight,
-                &projected_opt_in,
-                &shared_place,
-                &[],
-                &rt,
-                &[],
-                &[fam_shown_b],
-                &opt_in_clamp,
-                Tier::B,
-            )
-            .expect_err("tightening disclosure_profile must invalidate stale projection");
-            assert_eq!(err_tight_stale.word, core_scope::words::AUDIENCE_REVOKED);
-
-            let projected_tight = core_gate_read::judge::project_audience(
-                &read_tight,
-                &shared_place,
-                &[],
-                DisclosureProfile::MeetAllReaders,
-            );
-            let err_tight_fam = crate::call::nested::view_read::enforce_stream_revalidation(
-                &read_tight,
-                &projected_tight,
-                &shared_place,
-                &[],
-                &rt,
-                &[],
-                &[fam_shown_b],
-                &default_clamp,
-                Tier::B,
-            )
-            .expect_err("meet_all_readers stream revalidation must refuse non-shared Tier B row");
-            assert_eq!(err_tight_fam.word, core_scope::words::AUDIENCE_WIDER);
-
-            // Shared row still validates cleanly under `meet_all_readers`.
-            let (_, shared_verdict) = crate::call::nested::view_read::enforce_stream_revalidation(
-                &read_tight,
-                &projected_tight,
-                &shared_place,
-                &[],
-                &rt,
-                &[],
-                &[shared_shown],
-                &default_clamp,
-                Tier::B,
-            )
-            .expect("shared row validates cleanly under meet_all_readers");
-            assert!(shared_verdict.admitted && !shared_verdict.presence_notice);
-
-            // (e) Owner-absent room under `owner_present_tier_b` STILL refuses non-shared Tier B!
-            apply(
-                &mut w,
-                core_setting::set(
-                    &store.snapshot(),
-                    &tables.keys,
-                    &keys::DISCLOSURE_PROFILE,
-                    SettingPlace::Vault,
-                    Value::Text("owner_present_tier_b".into()),
-                )
-                .expect("re-enable owner_present_tier_b"),
-            );
-            let no_owner_room_id = Id::of(P, &[b"no-owner-stream-room"]);
-            let no_owner_place = Place {
-                relationship: Axis::One(no_owner_room_id),
-                ..whole
-            };
-            let family_actor = core_scope::Actor {
-                who: family_id,
-                kind: core_scope::ActorKind::Human,
-            };
-            let no_owner_room = RoomRoster::make(
-                no_owner_room_id,
-                no_owner_place,
-                RoomRoles::shipped(),
-                &family_actor,
-                Moment(1),
-            )
-            .unwrap()
-            .roster
-            .add(&family_actor, work_id, History::Full, None, Moment(2))
-            .unwrap()
-            .roster;
-            apply(
-                &mut w,
-                Batch::new().put(Draft::new(
-                    RowKey::by_id(core_scope::TABLE_ROOM, no_owner_room_id),
-                    core_scope::KIND_ROOM_ROSTER,
-                    no_owner_place,
-                    no_owner_room.to_bytes(),
-                )),
-            );
-            let read_no_owner = make_read(store.snapshot(), 57);
-            let proj_no_owner = core_gate_read::judge::project_audience(
-                &read_no_owner,
-                &no_owner_place,
-                &[],
-                DisclosureProfile::OwnerPresentTierB,
-            );
-            let no_owner_clamp = Clamp::for_present_readers(
-                &agent_scope,
-                &[
-                    PresentReader {
-                        scope: family_scope.clone(),
-                        class: ReaderClass::Present,
-                        is_owner: false,
-                    },
-                    PresentReader {
-                        scope: work_scope.clone(),
-                        class: ReaderClass::Present,
-                        is_owner: false,
-                    },
-                ],
-                DisclosureProfile::OwnerPresentTierB,
-            );
-            let err_no_owner = crate::call::nested::view_read::enforce_stream_revalidation(
-                &read_no_owner,
-                &proj_no_owner,
-                &no_owner_place,
-                &[],
-                &rt,
-                &[],
-                &[fam_shown_b],
-                &no_owner_clamp,
-                Tier::B,
-            )
-            .expect_err(
-                "Owner-absent room must refuse non-shared Tier B under owner_present_tier_b",
-            );
-            assert_eq!(err_no_owner.word, core_scope::words::AUDIENCE_WIDER);
-        }
-
-        // 7. Drive a REAL live viewer read (`Gate::call` -> `CoreCalls::read_as_viewer` ->
-        //    `view_read::read` -> `enforce_viewer_read_disclosure`) end-to-end!
-        {
-            use crate::Gate;
-            use crate::core_body::part_a::scope::{
-                ADD_TO_ROOM, LEAVE_ROOM, MAKE_ROOM, Nothing, RoomAdd,
-            };
-            use crate::core_body::part_b::people::{
-                ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited,
-            };
-            use crate::open::{OpenArgs, Start, StoreAt, vault_place};
-            use crate::tick::TickBudget;
-            use crate::types::{CallAnswer, CallId, CallReq, Ports, Times};
-            use core_memory::shapes::{KIND_RECORD, TABLE_RECORD};
-            use core_pack_api::{
-                ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
-                HookOutcome, HookPoint, Pin, ShownTo, VerbDecl, Version,
-            };
-            use core_people::{PersonKind, Presented};
-            use core_rows::memory::{RecordBody, Source, Writer, WriterClass};
-            use core_secret::Keystore;
-            use std::sync::Arc;
-
-            const VPACK: Name = Name::new("p10viewer");
-            const VOUTER: Name = Name::new("p10viewer.outer");
-            const VINNER: Name = Name::new("p10viewer.inner");
-            const VFORM: Name = Name::new("p10viewer.form");
-            const VNOT_VIS: Name = Name::new("p10viewer.not_visible");
-
-            let mut vdecl = Declaration::new(VPACK, Version::new(1, 0, 0));
-            vdecl.body = BodyForm::Compiled;
-            let mut outer_decl = VerbDecl::read(VOUTER, VFORM, VFORM);
-            outer_decl.shows_to = ShownTo::Input {
-                people: true,
-                contacts: false,
-            };
-            vdecl.verbs = vec![outer_decl, VerbDecl::read(VINNER, VFORM, VFORM)];
-            vdecl.runs_caller_program = vec![VOUTER];
-            vdecl.words.error_words = vec![VNOT_VIS];
-
-            struct LiveViewerBody {
-                pin: Pin,
-            }
-            impl CompiledBody for LiveViewerBody {
-                fn pin(&self) -> Pin {
-                    self.pin.clone()
-                }
-                fn call(
-                    &self,
-                    name: &Name,
-                    _cx: &ActContext,
-                    view: &dyn View,
-                    input: &[u8],
-                    core: &dyn CoreCalls,
-                ) -> Result<Answer, Refusal> {
-                    if *name == VOUTER {
-                        let frame: ActInput = postcard::from_bytes(input)
-                            .map_err(|_| Refusal::new(VNOT_VIS, "bad outer frame"))?;
-                        let inner_frame = ActInput {
-                            args: frame.args,
-                            ..ActInput::default()
-                        };
-                        let vr = core.read_as_viewer(&VINNER, &inner_frame.encode())?;
-                        Ok(Answer {
-                            output: vr.output,
-                            ..Answer::default()
-                        })
-                    } else if *name == VINNER {
-                        let frame: ActInput = postcard::from_bytes(input)
-                            .map_err(|_| Refusal::new(VNOT_VIS, "bad frame"))?;
-                        let key: RowKey = postcard::from_bytes(&frame.args)
-                            .map_err(|_| Refusal::new(VNOT_VIS, "bad key"))?;
-                        let row = view
-                            .get(&key)
-                            .ok_or_else(|| Refusal::new(VNOT_VIS, "row not visible"))?;
-                        Ok(Answer {
-                            output: row.body,
-                            ..Answer::default()
-                        })
-                    } else {
-                        Err(Refusal::new(VNOT_VIS, "unknown verb"))
-                    }
-                }
-                fn hook(
-                    &self,
-                    _: &Name,
-                    _: &ActContext,
-                    _: &dyn View,
-                    _: &HookPoint,
-                ) -> Result<Vec<HookOutcome>, Refusal> {
-                    Ok(Vec::new())
-                }
-            }
-
-            let dir = tempfile::tempdir().expect("tempdir");
-            let mut gate = Gate::open(OpenArgs {
-                store: StoreAt::Folder(dir.path().join("vault")),
-                keystore: Keystore::open(&dir.path().join("keys")).expect("keystore"),
-                compiled: vec![vdecl.clone()],
-                bodies: vec![Arc::new(LiveViewerBody { pin: vdecl.pin() })],
-                ports: Ports::default(),
-                start: Start::OwnersKey,
-                first_person: "Owner".into(),
-                times: Times {
-                    recording: Moment(1_000),
-                    authority: Moment(1_000),
-                },
-            })
-            .expect("gate opens");
-            let owner_key = gate.signing_key.expect("owner key");
-            let owner_person = gate.folded.owners()[0];
-            let mut seq = 2_000u64;
-
-            let call_owner = |gate: &mut Gate,
-                              seq: &mut u64,
-                              verb: Name,
-                              place: Place,
-                              input_frame: ActInput|
-             -> CallAnswer {
-                *seq += 10;
-                let t = Times {
-                    recording: Moment(*seq),
-                    authority: Moment(*seq),
-                };
-                let cid = CallId::of(&[verb.as_str().as_bytes(), &seq.to_le_bytes()]);
-                let msg = gate.challenge_for(cid, t).message();
-                let req = CallReq {
-                    call: cid,
-                    verb,
-                    input: input_frame.encode(),
-                    presented: Presented::Key {
-                        key: gate.keystore.public(&owner_key).expect("pub"),
-                        signature: gate
-                            .keystore
-                            .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-                            .expect("sig"),
-                    },
-                    for_whom: None,
-                    place,
-                };
-                gate.call(req, t)
-            };
-
-            // Install viewer pack.
-            let inst = call_owner(
-                &mut gate,
-                &mut seq,
-                core_pack::verbs::INSTALL,
-                vault_place(),
-                ActInput {
-                    args: vdecl.encode(),
-                    ..ActInput::default()
-                },
-            );
-            assert!(matches!(inst, CallAnswer::Done { .. }), "install: {inst:?}");
-            seq += 10;
-            let _ = gate.tick(
-                Times {
-                    recording: Moment(seq),
-                    authority: Moment(seq),
-                },
-                TickBudget::default(),
-            );
-
-            // Admit a non-Owner guest and add them to a mixed room at `live_room_place`.
-            let inv_out = match call_owner(
-                &mut gate,
-                &mut seq,
-                INVITE,
-                vault_place(),
-                ActInput {
-                    args: postcard::to_allocvec(&InviteArgs {
-                        kind: PersonKind::Human,
-                        label: "guest".into(),
-                        lasts: 60_000,
-                        by_link: false,
-                        asks_account: false,
-                    })
-                    .unwrap(),
-                    ..ActInput::default()
-                },
-            ) {
-                CallAnswer::Done { output, .. } => output,
-                other => panic!("invite failed: {other:?}"),
-            };
-            let invited: Invited = postcard::from_bytes(&inv_out).expect("invited");
-            let acc = call_owner(
-                &mut gate,
-                &mut seq,
-                ACCEPT,
-                vault_place(),
-                ActInput {
-                    args: postcard::to_allocvec(&InvitationArgs {
-                        invitation: invited.invitation,
-                    })
-                    .unwrap(),
-                    ..ActInput::default()
-                },
-            );
-            assert!(matches!(acc, CallAnswer::Done { .. }), "accept: {acc:?}");
-
-            let live_whole = vault_place();
-            let live_room_place = Place {
-                relationship: Axis::One(Id::of(P, &[b"live-viewer-room"])),
-                ..live_whole
-            };
-            let live_family_place = Place {
-                facet: Axis::One(Id::of(P, &[b"live-viewer-family"])),
-                ..live_whole
-            };
-            let mk_out = match call_owner(
-                &mut gate,
-                &mut seq,
-                MAKE_ROOM,
-                live_whole,
-                ActInput {
-                    place: Some(live_room_place),
-                    args: postcard::to_allocvec(&Nothing).unwrap(),
-                    ..ActInput::default()
-                },
-            ) {
-                CallAnswer::Done { output, .. } => output,
-                other => panic!("make_room failed: {other:?}"),
-            };
-            let live_room_id: Id = postcard::from_bytes(&mk_out).expect("room id");
-            let add_ans = call_owner(
-                &mut gate,
-                &mut seq,
-                ADD_TO_ROOM,
-                live_whole,
-                ActInput {
-                    place: Some(live_room_place),
-                    args: postcard::to_allocvec(&RoomAdd {
-                        room: live_room_id,
-                        who: invited.person.0,
-                        history: History::Full,
-                        role: None,
-                    })
-                    .unwrap(),
-                    ..ActInput::default()
-                },
-            );
-            assert!(matches!(add_ans, CallAnswer::Done { .. }), "add_to_room: {add_ans:?}");
-
-            // Seed three real stored rows: shared room Tier B, family-only Tier B, family-only Tier A.
-            let write_live_rec = |gate: &mut Gate, tag: &str, place: Place, band: u8| -> RowKey {
-                let rk = RowKey::by_id(TABLE_RECORD, Id::of(P, &[tag.as_bytes()]));
-                let body = postcard::to_allocvec(&RecordBody {
-                    text: tag.to_string(),
-                    fields: BTreeMap::new(),
-                    writer: Writer {
-                        id: owner_person.0,
-                        class: WriterClass::Human,
-                    },
-                    source: Source::UserStated,
-                    level: band,
-                    occurred: None,
-                })
-                .unwrap();
-                let stamp = Stamp {
-                    who: owner_person.0,
-                    when: Moment(2_050),
-                    basis: Id::of(P, &[b"live-rec", tag.as_bytes()]),
-                    machine: gate.machine,
-                };
-                let committed = gate
-                    .writer
-                    .handle
-                    .apply(Change::from_batch(
-                        Batch::new().put(Draft::new(rk.clone(), KIND_RECORD, place, body)),
-                        &stamp,
-                    ))
-                    .expect("write live record");
-                let snap = gate.store.snapshot();
-                let t = Times {
-                    recording: Moment(2_050),
-                    authority: Moment(2_050),
-                };
-                let folded = gate
-                    .with_mldsa87(|| {
-                        crate::open::fold_at_open(
-                            &snap,
-                            &crate::folded::FoldContext {
-                                tables: &gate.tables,
-                                times: t,
-                                machine: gate.machine,
-                                copy: &gate.copy,
-                            },
-                        )
-                    })
-                    .expect("refold after live record");
-                gate.folded = std::sync::Arc::new(folded);
-                std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
-                rk
-            };
-            let rk_shared =
-                write_live_rec(&mut gate, "live-shared-b", live_room_place, level::PRIVATE);
-            let rk_fam_b =
-                write_live_rec(&mut gate, "live-family-b", live_family_place, level::PRIVATE);
-            let rk_fam_a =
-                write_live_rec(&mut gate, "live-family-a", live_family_place, level::RESTRICTED);
-
-            let mixed_room_audience = vec![
-                core_pack_api::Audience::Person(owner_person.0),
-                core_pack_api::Audience::Person(invited.person.0),
+            use crate::types::CallAnswer;
+            use disclosure::*;
+            let (mut b, guest, room, _) = viewer();
+            let shared = b.record(room.at, level::PRIVATE, "shared", None);
+            let family_b = b.record(family(), level::PRIVATE, "family-b", None);
+            let family_a = b.record(family(), level::RESTRICTED, "family-a", None);
+            let mixed = [
+                Audience::Person(b.gate.folded.owners()[0].0),
+                Audience::Person(guest.0),
             ];
-            let guest_only_audience = vec![core_pack_api::Audience::Person(invited.person.0)];
-
-            // (a) Under default `meet_all_readers`: admits shared row, refuses family Tier B.
-            let vr_shared = call_owner(
-                &mut gate,
-                &mut seq,
-                VOUTER,
-                live_room_place,
-                ActInput {
-                    args: postcard::to_allocvec(&rk_shared).unwrap(),
-                    audience: mixed_room_audience.clone(),
-                    ..ActInput::default()
-                },
-            );
-            assert!(
-                matches!(vr_shared, CallAnswer::Done { .. }),
-                "live viewer read under meet_all_readers must admit shared row, got {vr_shared:?}"
-            );
-            let vr_fam_b_default = call_owner(
-                &mut gate,
-                &mut seq,
-                VOUTER,
-                live_room_place,
-                ActInput {
-                    args: postcard::to_allocvec(&rk_fam_b).unwrap(),
-                    audience: mixed_room_audience.clone(),
-                    ..ActInput::default()
-                },
-            );
-            assert!(
-                matches!(vr_fam_b_default, CallAnswer::Refused { .. }),
-                "meet_all_readers must refuse family Tier B row, got {vr_fam_b_default:?}"
-            );
-
-            // (b) Flip `scope.disclosure_profile` live to `owner_present_tier_b`:
-            //     live viewer read now ADMITS family Tier B (Owner present in room),
-            //     while `NarrowedView` withholds family Tier A BEFORE `VINNER` runs!
-            let opt_in_set = core_setting::set(
-                &gate.store.snapshot(),
-                &gate.tables.keys,
-                &keys::DISCLOSURE_PROFILE,
-                SettingPlace::Vault,
-                Value::Text("owner_present_tier_b".into()),
-            )
-            .expect("set live owner_present_tier_b");
-            let opt_committed = gate
-                .writer
-                .handle
-                .apply(Change::from_batch(
-                    opt_in_set,
-                    &Stamp {
-                        who: owner_person.0,
-                        when: Moment(seq + 5),
-                        basis: Id::of(P, &[b"set-opt-in"]),
-                        machine: gate.machine,
-                    },
-                ))
-                .expect("apply live owner_present_tier_b");
-            let snap = gate.store.snapshot();
-            let t = Times {
-                recording: Moment(seq + 5),
-                authority: Moment(seq + 5),
+            let input = |key: &RowKey, audience: &[Audience]| ActInput {
+                audience: audience.to_vec(),
+                ..frame(&Program::Relay((GET, frame(key).encode())))
             };
-            let folded = gate
-                .with_mldsa87(|| {
-                    crate::open::fold_at_open(
-                        &snap,
-                        &crate::folded::FoldContext {
-                            tables: &gate.tables,
-                            times: t,
-                            machine: gate.machine,
-                            copy: &gate.copy,
-                        },
-                    )
-                })
-                .expect("refold after live disclosure profile");
-            gate.folded = std::sync::Arc::new(folded);
-            std::sync::Arc::make_mut(&mut gate.folded).store_seq = opt_committed.seq;
-
-            let vr_fam_b_opt = call_owner(
-                &mut gate,
-                &mut seq,
-                VOUTER,
-                live_room_place,
-                ActInput {
-                    args: postcard::to_allocvec(&rk_fam_b).unwrap(),
-                    audience: mixed_room_audience.clone(),
-                    ..ActInput::default()
-                },
+            done(b.issue(OUTER, room.at, input(&shared, &mixed)));
+            assert!(matches!(
+                b.issue(OUTER, room.at, input(&family_b, &mixed)),
+                CallAnswer::Refused { .. }
+            ));
+            b.profile(OPT_IN);
+            done(b.issue(OUTER, room.at, input(&family_b, &mixed)));
+            assert_eq!(
+                denied(b.issue(OUTER, room.at, input(&family_a, &mixed))).word,
+                HIDDEN
             );
-            assert!(
-                matches!(vr_fam_b_opt, CallAnswer::Done { .. }),
-                "owner_present_tier_b must admit Tier B with Owner present, got {vr_fam_b_opt:?}"
-            );
-            let vr_fam_a_opt = call_owner(
-                &mut gate,
-                &mut seq,
-                VOUTER,
-                live_room_place,
-                ActInput {
-                    args: postcard::to_allocvec(&rk_fam_a).unwrap(),
-                    audience: mixed_room_audience,
-                    ..ActInput::default()
-                },
-            );
-            assert!(
-                matches!(
-                    vr_fam_a_opt,
-                    CallAnswer::Refused { ref refusal, .. }
-                        if refusal.word == VNOT_VIS
-                ),
-                "owner_present_tier_b NarrowedView must withhold Tier A before VINNER runs (returning VNOT_VIS), got {vr_fam_a_opt:?}"
-            );
-            // Owner leaves `live_room_place` so only Guest remains present: now even under
-            // `owner_present_tier_b`, live viewer read must refuse family Tier B (`Owner` absent).
-            let leave_ans = call_owner(
-                &mut gate,
-                &mut seq,
-                LEAVE_ROOM,
-                live_whole,
-                ActInput {
-                    place: Some(live_room_place),
-                    args: postcard::to_allocvec(&live_room_id).unwrap(),
-                    ..ActInput::default()
-                },
-            );
-            assert!(
-                matches!(leave_ans, CallAnswer::Done { .. }),
-                "leave_room failed: {leave_ans:?}"
-            );
-            let vr_fam_b_no_owner = call_owner(
-                &mut gate,
-                &mut seq,
-                VOUTER,
-                live_room_place,
-                ActInput {
-                    args: postcard::to_allocvec(&rk_fam_b).unwrap(),
-                    audience: guest_only_audience,
-                    ..ActInput::default()
-                },
-            );
-            assert!(
-                matches!(vr_fam_b_no_owner, CallAnswer::Refused { .. }),
-                "owner_present_tier_b must refuse Tier B when Owner absent: {vr_fam_b_no_owner:?}"
-            );
+            b.leave(room);
+            b.roster(room, guest, false);
+            assert!(matches!(
+                b.issue(OUTER, room.at, input(&family_b, &mixed[1..])),
+                CallAnswer::Refused { .. }
+            ));
         }
     }
 
     #[test]
     fn p10_open_point_registry_area_filters_memberships_and_reads_stranger_mode_live() {
-        use core_decls::grant::{Holder, Reach, powers};
-        use core_gate_read::folded::Folded;
-        use core_gate_read::judge::dispatch_open_point;
-        use core_gate_read::types::{ReadState, Times};
-        use core_people::{PeoplePart, PersonId, PersonKind};
-        use core_rows::replica::CopyState;
+        use core_decls::grant::Holder;
+        use core_gate_read::judge::{dispatch_open_point, wake_stranger_mode_in_force};
+        use core_gate_read::types::ReadState;
+        use core_people::PersonId;
         use core_rows::scope::Axis;
         use core_scope::{
-            ALIAS_WAKE_STRANGER_MODE, AreaMembershipInput, CircleLabelVisibility, OpenPoint,
-            OpenPointDecision, OpenPointRegistry, WakeStrangerMode,
+            ALIAS_WAKE_STRANGER_MODE, AreaMembershipInput,
+            CircleLabelVisibility::{MemberList, Private},
+            OpenPoint, OpenPointDecision, OpenPointRegistry,
+            WakeStrangerMode::{Hold, Notify, Route},
         };
-        use core_setting::SettingPlace;
-
-        let core = core_decl().expect("core declaration validates");
-        let (store, mut w) = Store::open_in_memory();
-        let tables = build_tables(&core, &[], &store.snapshot()).expect("core tables build");
-        w.set_kinds(kinds_for_store(&tables)).expect("set kinds");
-        apply(&mut w, core_setting::first_commit(&tables.keys));
-
-        let world_id = Id::of(P, &[b"op-world"]);
-        let whole = Place::whole_world(world_id);
-        let area_a = Place {
-            project: Axis::One(Id::of(P, &[b"proj-a"])),
-            ..whole
+        use core_setting::{
+            SettingPlace,
+            SlotStanding::{Conflict, Settled},
         };
-        let area_b = Place {
-            project: Axis::One(Id::of(P, &[b"proj-b"])),
-            ..whole
+        use policy::{Policy, id, text};
+        let mut p = Policy::new();
+        let area = |label| Place {
+            project: Axis::One(id(label)),
+            ..place()
         };
-
-        let owner_p = PersonId(Id::of(P, &[b"op-owner"]));
-        let member_p = PersonId(Id::of(P, &[b"op-member"]));
-        let unauth_p = PersonId(Id::of(P, &[b"op-unauth"]));
-        let stranger_p = PersonId(Id::of(P, &[b"op-stranger"]));
-
-        let mut people = PeoplePart::default();
-        for p in [owner_p, member_p, unauth_p, stranger_p] {
-            people.admit(p, PersonKind::Human);
-        }
-        let (grant, _) = core_grant::rows::first_commit(
-            owner_p,
-            Vec::new(),
-            [0; 32],
-            &whole,
-            Id::of(P, &[b"rcpt"]),
-            &people,
-        )
-        .expect("first grants");
-
-        let make_read = |snap: core_store::Snapshot| {
-            let mut folded = Folded::empty();
-            folded.people = people.clone().into();
-            folded.grant = grant.clone().into();
-            folded.refresh_role_table(&snap, &tables.keys);
-            folded.store_seq = snap.seq();
-            ReadState {
-                snapshot: snap,
-                folded: std::sync::Arc::new(folded),
-                tables: std::sync::Arc::new(tables.clone()),
-                verbs: std::sync::Arc::new(core_gate_read::verbs::VerbTable::default()),
-                copy: CopyState {
-                    storage: Id::of(P, &[b"copy"]),
-                    joined: true,
-                },
-                machine: Id::of(P, &[b"mach"]),
-                times: Times {
-                    recording: Moment(100),
-                    authority: Moment(100),
-                },
-            }
+        let [owner, member, other, stranger] = ["owner", "member", "other", "stranger"].map(id);
+        p.readers(owner, &[member, other, stranger], &[]);
+        let secret = "PRIVATE_THERAPY_CIRCLE_NEVER_LEAK";
+        let membership = |circle, project, label: &str, visibility| AreaMembershipInput {
+            circle_id: id(circle),
+            area: area(project),
+            subject: member,
+            label: label.into(),
+            visibility,
+            active: true,
         };
-
-        let secret_label = "PRIVATE_THERAPY_CIRCLE_NEVER_LEAK";
-        let raw_memberships = vec![
-            AreaMembershipInput {
-                circle_id: Id::of(P, &[b"circle-private-a"]),
-                area: area_a,
-                subject: member_p.0,
-                label: secret_label.to_string(),
-                visibility: CircleLabelVisibility::Private,
-                active: true,
-            },
-            AreaMembershipInput {
-                circle_id: Id::of(P, &[b"circle-member-a"]),
-                area: area_a,
-                subject: member_p.0,
-                label: "ProjectA-Core".to_string(),
-                visibility: CircleLabelVisibility::MemberList,
-                active: true,
-            },
-            // Unrelated area_b membership must be filtered out when dispatching at area_a.
-            AreaMembershipInput {
-                circle_id: Id::of(P, &[b"circle-other-area-b"]),
-                area: area_b,
-                subject: member_p.0,
-                label: "OtherProjectSecret".to_string(),
-                visibility: CircleLabelVisibility::MemberList,
-                active: true,
-            },
+        let raw = [
+            membership("private", "a", secret, Private),
+            membership("list", "a", "ProjectA-Core", MemberList),
+            membership("outside", "b", "OtherProjectSecret", MemberList),
         ];
-
         let registry = OpenPointRegistry::new();
-        for pt in OpenPoint::ALL {
-            assert!(registry.supports(pt));
+        for point in OpenPoint::ALL {
+            assert!(registry.supports(point));
         }
-
-        // 1. Dispatch all 4 open points for authorized Owner at area_a:
-        //    only area_a memberships are included (area_b filtered out); Owner sees private label.
-        let read0 = make_read(store.snapshot());
-        let (ctx_owner, dec_checkin) = dispatch_open_point(
-            &read0,
-            &registry,
-            OpenPoint::Checkin,
-            area_a,
-            Some(member_p.0),
-            Some(Holder::person(owner_p)),
-            false,
-            &raw_memberships,
-            None,
-            &BTreeMap::new(),
-        );
-        assert_eq!(
-            ctx_owner.memberships.len(),
-            2,
-            "area_b membership must be filtered out"
-        );
+        let dispatch =
+            |read: &ReadState, point, actor, viewer: Option<Id>, circle: Option<&SettingPlace>| {
+                dispatch_open_point(
+                    read,
+                    &registry,
+                    point,
+                    area("a"),
+                    Some(actor),
+                    viewer.map(|v| Holder::person(PersonId(v))),
+                    actor == stranger,
+                    &raw,
+                    circle,
+                    &BTreeMap::new(),
+                )
+            };
+        let initial = p.read(100, 100);
+        let (context, checkin) = dispatch(&initial, OpenPoint::Checkin, member, Some(owner), None);
+        assert_eq!(context.memberships.len(), 2);
         assert!(
-            ctx_owner
+            context
                 .memberships
                 .iter()
-                .all(|m| m.area == area_a && m.label.as_deref() != Some("OtherProjectSecret"))
+                .all(|m| m.area == area("a") && m.label.as_deref() != Some("OtherProjectSecret"))
         );
         assert!(
-            ctx_owner
+            context
                 .memberships
                 .iter()
-                .any(|m| m.label.as_deref() == Some(secret_label)),
-            "authorized Owner inspect context retains private circle label"
+                .any(|m| m.label.as_deref() == Some(secret))
         );
         assert_eq!(
-            dec_checkin,
+            checkin,
             OpenPointDecision::Checkin {
                 effective_memberships: 2,
-                require_ask: false,
+                require_ask: false
             }
         );
-
-        let (ctx_mention, dec_mention) = dispatch_open_point(
-            &read0,
-            &registry,
+        let (context, mention) = dispatch(
+            &initial,
             OpenPoint::MentionIntent,
-            area_a,
-            Some(member_p.0),
-            Some(Holder::person(unauth_p)),
-            false,
-            &raw_memberships,
+            member,
+            Some(other),
             None,
-            &BTreeMap::new(),
         );
-        // Unauthorized viewer MUST NOT receive the private circle label (or non-member list label).
+        assert!(context.memberships.iter().all(|m| m.label.is_none()));
         assert!(
-            ctx_mention
-                .memberships
-                .iter()
-                .all(|m| m.label.is_none()),
-            "unauthorized viewer must see zero private circle labels"
+            matches!(mention,OpenPointDecision::MentionIntent{admitted:true, matched_circles} if matched_circles.len()==2)
         );
-        assert!(matches!(
-            dec_mention,
-            OpenPointDecision::MentionIntent { admitted: true, ref matched_circles }
-                if matched_circles.len() == 2
-        ));
-
-        let (_, dec_phone_member) = dispatch_open_point(
-            &read0,
-            &registry,
-            OpenPoint::PhoneReach,
-            area_a,
-            Some(member_p.0),
-            Some(Holder::person(unauth_p)),
-            false,
-            &raw_memberships,
-            None,
-            &BTreeMap::new(),
-        );
-        assert!(matches!(
-            dec_phone_member,
-            OpenPointDecision::PhoneReach { reachable: true, .. }
-        ));
-        let (_, dec_phone_stranger) = dispatch_open_point(
-            &read0,
-            &registry,
-            OpenPoint::PhoneReach,
-            area_a,
-            Some(stranger_p.0),
-            Some(Holder::person(stranger_p)),
-            true,
-            &raw_memberships,
-            None,
-            &BTreeMap::new(),
-        );
-        assert!(matches!(
-            dec_phone_stranger,
-            OpenPointDecision::PhoneReach { reachable: false, .. }
-        ));
-
-        // 2. Stranger `wake.admit` reads `scope.wake_stranger_mode` live without a role switch:
-        //    seed default is `hold`, flips live to `route` at Vault and `notify` at Circle.
-        let (ctx_hold, dec_hold) = dispatch_open_point(
-            &read0,
-            &registry,
-            OpenPoint::WakeAdmit,
-            area_a,
-            Some(stranger_p.0),
-            Some(Holder::person(owner_p)),
-            true, // stranger unconditionally strips private labels even if viewer were passed
-            &raw_memberships,
-            None,
-            &BTreeMap::new(),
-        );
-        assert!(
-            ctx_hold.memberships.iter().all(|m| m.label.is_none()),
-            "stranger context must NEVER contain private circle labels"
-        );
-        assert_eq!(
-            dec_hold,
-            OpenPointDecision::WakeAdmit {
-                mode: WakeStrangerMode::Hold,
-                admitted: false,
-                routed: false,
-                notified: false,
-            }
-        );
-
-        // Live flip at Vault: hold -> route (no role switch involved).
-        apply(
-            &mut w,
-            core_setting::set(
-                &store.snapshot(),
-                &tables.keys,
-                &keys::WAKE_STRANGER_MODE,
-                SettingPlace::Vault,
-                Value::Text("route".into()),
-            )
-            .expect("set vault wake_stranger_mode=route"),
-        );
-        let read_route = make_read(store.snapshot());
-        let (_, dec_route) = dispatch_open_point(
-            &read_route,
-            &registry,
-            OpenPoint::WakeAdmit,
-            area_a,
-            Some(stranger_p.0),
-            None,
-            true,
-            &raw_memberships,
-            None,
-            &BTreeMap::new(),
-        );
-        assert_eq!(
-            dec_route,
-            OpenPointDecision::WakeAdmit {
-                mode: WakeStrangerMode::Route,
-                admitted: false,
-                routed: true,
-                notified: false,
-            }
-        );
-
-        // Live flip at Circle: route -> notify (overrides Vault cleanly for this Circle).
-        let circle_slot = SettingPlace::Circle(Id::of(P, &[b"circle-private-a"]));
-        apply(
-            &mut w,
-            core_setting::set(
-                &store.snapshot(),
-                &tables.keys,
-                &keys::WAKE_STRANGER_MODE,
-                circle_slot.clone(),
-                Value::Text("notify".into()),
-            )
-            .expect("set circle wake_stranger_mode=notify"),
-        );
-        let read_notify = make_read(store.snapshot());
-        let (_, dec_notify) = dispatch_open_point(
-            &read_notify,
-            &registry,
-            OpenPoint::WakeAdmit,
-            area_a,
-            Some(stranger_p.0),
-            None,
-            true,
-            &raw_memberships,
-            Some(&circle_slot),
-            &BTreeMap::new(),
-        );
-        assert_eq!(
-            dec_notify,
-            OpenPointDecision::WakeAdmit {
-                mode: WakeStrangerMode::Notify,
-                admitted: false,
-                routed: false,
-                notified: true,
-            }
-        );
-
-        // 3. Conflicted, corrupt/unreadable, or invalid-value Circle slots for
-        //    `scope.wake_stranger_mode` MUST fail closed to `WakeStrangerMode::Hold` immediately
-        //    (NEVER falling through to Vault/Project "route" or "notify"!).
-        for vault_val in ["route", "notify"] {
-            apply(
-                &mut w,
-                core_setting::set(
-                    &store.snapshot(),
-                    &tables.keys,
-                    &keys::WAKE_STRANGER_MODE,
-                    SettingPlace::Vault,
-                    Value::Text(vault_val.into()),
-                )
-                .expect("set vault wake_stranger_mode"),
+        for (actor, viewer, expected) in [(member, other, true), (stranger, stranger, false)] {
+            let (_, phone) = dispatch(&initial, OpenPoint::PhoneReach, actor, Some(viewer), None);
+            assert!(
+                matches!(phone,OpenPointDecision::PhoneReach{reachable,..} if reachable==expected)
             );
-            let circle_key =
-                core_setting::value_row_key(&keys::WAKE_STRANGER_MODE, &circle_slot);
+        }
 
-            // (a) Conflicted Circle slot (`SlotStanding::Conflict`) fails closed to Hold.
-            let conflicted_row = core_setting::ValueRow {
-                key: keys::WAKE_STRANGER_MODE,
-                place: circle_slot.clone(),
-                value: core_setting::RowValue::Set(Value::Text("notify".into())),
-                standing: core_setting::SlotStanding::Conflict,
-            };
-            apply(
-                &mut w,
-                Batch::new().put(Draft::of(
-                    circle_key.clone(),
-                    core_setting::KIND_VALUE,
-                    whole,
-                    &conflicted_row,
-                )),
-            );
-            let read_conflict = make_read(store.snapshot());
+        let key = keys::WAKE_STRANGER_MODE;
+        let circle = SettingPlace::Circle(id("private"));
+        let wake = |p: &Policy, viewer, slot: Option<&SettingPlace>, mode| {
+            let read = p.read(100, 100);
+            let (context, decision) = dispatch(&read, OpenPoint::WakeAdmit, stranger, viewer, slot);
+            assert!(context.memberships.iter().all(|m| m.label.is_none()));
+            assert_eq!(wake_stranger_mode_in_force(&read, &area("a"), slot), mode);
             assert_eq!(
-                core_gate_read::judge::wake_stranger_mode_in_force(
-                    &read_conflict,
-                    &area_a,
-                    Some(&circle_slot),
-                ),
-                WakeStrangerMode::Hold,
-                "conflicted Circle slot must fail closed to Hold even when Vault is {vault_val}"
-            );
-            let (_, dec_conflict) = dispatch_open_point(
-                &read_conflict,
-                &registry,
-                OpenPoint::WakeAdmit,
-                area_a,
-                Some(stranger_p.0),
-                None,
-                true,
-                &raw_memberships,
-                Some(&circle_slot),
-                &BTreeMap::new(),
-            );
-            assert_eq!(
-                dec_conflict,
+                decision,
                 OpenPointDecision::WakeAdmit {
-                    mode: WakeStrangerMode::Hold,
+                    mode,
                     admitted: false,
-                    routed: false,
-                    notified: false,
+                    routed: mode == Route,
+                    notified: mode == Notify
                 }
             );
-
-            // (b) Corrupt/unreadable raw-bytes Circle slot fails closed to Hold.
-            apply(
-                &mut w,
-                Batch::new().put(Draft::new(
-                    circle_key.clone(),
-                    core_setting::KIND_VALUE,
-                    whole,
-                    vec![0xff, 0xfe, 0xfd, 0x01],
-                )),
-            );
-            let read_corrupt = make_read(store.snapshot());
-            assert_eq!(
-                core_gate_read::judge::wake_stranger_mode_in_force(
-                    &read_corrupt,
-                    &area_a,
-                    Some(&circle_slot),
-                ),
-                WakeStrangerMode::Hold,
-                "corrupt Circle slot must fail closed to Hold even when Vault is {vault_val}"
-            );
-
-            // (c) Invalid-value Settled Circle slot fails closed to Hold.
-            let invalid_row = core_setting::ValueRow {
-                key: keys::WAKE_STRANGER_MODE,
-                place: circle_slot.clone(),
-                value: core_setting::RowValue::Set(Value::Text("auto_admit_bogus".into())),
-                standing: core_setting::SlotStanding::Settled,
-            };
-            apply(
-                &mut w,
-                Batch::new().put(Draft::of(
-                    circle_key.clone(),
-                    core_setting::KIND_VALUE,
-                    whole,
-                    &invalid_row,
-                )),
-            );
-            let read_invalid = make_read(store.snapshot());
-            assert_eq!(
-                core_gate_read::judge::wake_stranger_mode_in_force(
-                    &read_invalid,
-                    &area_a,
-                    Some(&circle_slot),
-                ),
-                WakeStrangerMode::Hold,
-                "invalid Circle slot value must fail closed to Hold even when Vault is {vault_val}"
-            );
-
-            // (d) Cleanly cleared/empty Circle slot DOES fall through to Vault.
-            let empty_row = core_setting::ValueRow {
-                key: keys::WAKE_STRANGER_MODE,
-                place: circle_slot.clone(),
-                value: core_setting::RowValue::Set(Value::Absent),
-                standing: core_setting::SlotStanding::Settled,
-            };
-            apply(
-                &mut w,
-                Batch::new().put(Draft::of(
-                    circle_key,
-                    core_setting::KIND_VALUE,
-                    whole,
-                    &empty_row,
-                )),
-            );
-            let read_cleared = make_read(store.snapshot());
-            let expected_vault = WakeStrangerMode::parse(vault_val).unwrap();
-            assert_eq!(
-                core_gate_read::judge::wake_stranger_mode_in_force(
-                    &read_cleared,
-                    &area_a,
-                    Some(&circle_slot),
-                ),
-                expected_vault,
-                "cleanly cleared Circle slot must fall through to Vault {vault_val}"
-            );
-        }
-
-        // Pack-supplied `wake.stranger_mode` alias resolves through OpenPointRegistry when core key absent.
-        let mut alias_only = BTreeMap::new();
-        alias_only.insert(ALIAS_WAKE_STRANGER_MODE, "route".to_string());
-        assert_eq!(
-            OpenPointRegistry::resolve_stranger_mode(&alias_only),
-            WakeStrangerMode::Route
-        );
-        let _ = (Reach::Vault, powers::READ);
-    }
-
-    #[test]
-    fn p10_policy_choices_exercise_seed_authorized_override_and_unauthorized_attempt() {
-        use core_decls::setting::{SetBy, ValueBound};
-        use core_setting::{Caller, MayChange, OwnerGrant, SettingPlace};
-
-        let core = core_decl().expect("core declaration validates with all P10 settings");
-        core_pack::validate(&core).expect("core_pack::validate passes");
-        let (store, mut w) = Store::open_in_memory();
-        let tables = build_tables(&core, &[], &store.snapshot()).expect("core tables build");
-        apply(&mut w, core_setting::first_commit(&tables.keys));
-
-        // All three P10 policy choices: (key, seed, override_val, tight_reject_bound, allow_bound, invalid_val, expected_invalid_word)
-        let cases: [(
-            Name,
-            Value,
-            Value,
-            ValueBound,
-            ValueBound,
-            Value,
-            Name,
-            CompareRule,
-            Vec<PlaceKind>,
-        ); 3] = [
-            (
-                keys::DISCLOSURE_PROFILE,
-                Value::Text("meet_all_readers".into()),
-                Value::Text("owner_present_tier_b".into()),
-                ValueBound::NoWiderThan(Value::Text("meet_all_readers".into())),
-                ValueBound::NoWiderThan(Value::Text("owner_present_tier_b".into())),
-                Value::Text("open_all".into()),
-                core_scope::words::DISCLOSURE_PROFILE_INVALID,
-                CompareRule::OrderedNeverMerged,
-                vec![PlaceKind::Vault],
-            ),
-            (
-                keys::CONTRIBUTOR_BASIS,
-                Value::Text("contributors".into()),
-                Value::Text("acting_only".into()),
-                ValueBound::NoWiderThan(Value::Text("contributors".into())),
-                ValueBound::OneOf(vec![
-                    Value::Text("contributors".into()),
-                    Value::Text("acting_only".into()),
-                ]),
-                Value::Text("nobody".into()),
-                crate::tick::words::SETTING_UNREADABLE,
-                CompareRule::OrderedNeverMerged,
-                vec![PlaceKind::Vault],
-            ),
-            (
-                keys::WAKE_STRANGER_MODE,
-                Value::Text("hold".into()),
-                Value::Text("route".into()),
-                ValueBound::OneOf(vec![Value::Text("hold".into())]),
-                ValueBound::OneOf(vec![
-                    Value::Text("hold".into()),
-                    Value::Text("route".into()),
-                    Value::Text("notify".into()),
-                ]),
-                Value::Text("auto_admit".into()),
-                crate::tick::words::SETTING_UNREADABLE,
-                CompareRule::NotComparable,
-                vec![PlaceKind::Vault, PlaceKind::Project, PlaceKind::Circle],
-            ),
-        ];
-
-        let owner_caller = Caller {
-            is_owner: true,
-            owner_grants: &[],
         };
-        let unauth_caller = Caller {
-            is_owner: false,
-            owner_grants: &[],
-        };
-        let wrong_grant = [OwnerGrant {
-            grant: Id::of(P, &[b"wrong-key-grant"]),
-            keys: vec![keys::KEEP_WHAT_WAS_SENT],
-        }];
-        let wrong_grant_caller = Caller {
-            is_owner: false,
-            owner_grants: &wrong_grant,
-        };
+        wake(&p, Some(owner), None, Hold);
+        p.set(key.clone(), SettingPlace::Vault, text("route"))
+            .unwrap();
+        wake(&p, None, None, Route);
+        p.set(key.clone(), circle.clone(), text("notify")).unwrap();
+        wake(&p, None, Some(&circle), Notify);
 
-        for (i, (key, seed, override_val, reject_bound, allow_bound, bad_val, bad_word, rule, places)) in
-            cases.into_iter().enumerate()
-        {
-            // 1. Seed default & declaration metadata under `scope.*`.
-            assert!(key.is_under(&n("scope")), "{key} must sit under scope.*");
-            let decl = tables.keys.get(&key).expect("key declared");
-            assert_eq!(decl.set_by, SetBy::Risky, "{key} must be risky");
-            assert_eq!(decl.default, seed, "{key} seed default");
-            assert_eq!(decl.strictest, seed, "{key} strictest");
-            assert_eq!(decl.rule, rule, "{key} compare rule");
-            for place_kind in &places {
-                assert!(decl.admits(*place_kind), "{key} must admit {place_kind:?}");
-            }
-            let in_force = core_setting::value_in_force(
-                &store.snapshot(),
-                &tables.keys,
-                &key,
-                &core_setting::ReadAt::vault(),
-            )
-            .expect("seed reads");
-            assert_eq!(in_force.value, seed, "{key} in-force seed");
-
-            // 2. Unauthorized attempt: bare non-Owner, wrong-key Grant, violating ValueBound, and invalid value.
-            for bad_caller in [&unauth_caller, &wrong_grant_caller] {
-                let verdict = judge_p10_policy_override(
-                    &tables.keys,
-                    &key,
-                    &override_val,
-                    SetBy::Risky,
-                    bad_caller,
-                    None,
-                    1,
-                );
-                assert!(!verdict.is_authorized());
-                assert_eq!(verdict.effective_value(), &seed);
-                assert!(matches!(
-                    verdict,
-                    PolicySettingOverrideVerdict::Unauthorized { ref refusal, .. }
-                        if refusal.word == core_setting::words::RISKY_NEEDS_OWNER
-                ));
-            }
-
-            let grant_id = Id::of(P, &[b"p10-grant", &(i as u64).to_le_bytes()]);
-            let matching_grants = [OwnerGrant {
-                grant: grant_id,
-                keys: vec![key.clone()],
-            }];
-            let grantee = Caller {
-                is_owner: false,
-                owner_grants: &matching_grants,
-            };
-            let bound_blocked = judge_p10_policy_override(
-                &tables.keys,
-                &key,
-                &override_val,
-                SetBy::Risky,
-                &grantee,
-                Some(&reject_bound),
-                1,
-            );
-            assert!(!bound_blocked.is_authorized());
-            assert_eq!(bound_blocked.effective_value(), &seed);
-            assert!(matches!(
-                bound_blocked,
-                PolicySettingOverrideVerdict::Unauthorized { ref refusal, .. }
-                    if refusal.word == core_setting::words::BOUND_REFUSED
-            ));
-
-            let invalid_verdict = judge_p10_policy_override(
-                &tables.keys,
-                &key,
-                &bad_val,
-                SetBy::Risky,
-                &owner_caller,
-                None,
-                1,
-            );
-            assert!(matches!(
-                invalid_verdict,
-                PolicySettingOverrideVerdict::InvalidValue { .. }
-            ));
-            let set_err = core_setting::set(
-                &store.snapshot(),
-                &tables.keys,
-                &key,
-                SettingPlace::Vault,
-                bad_val,
-            )
-            .expect_err("supplied_rule must reject invalid value");
-            assert_eq!(set_err.word, bad_word);
-
-            // 3. Authorized Setting/Grant overrides succeed with truthful evidence.
-            let owner_ok = judge_p10_policy_override(
-                &tables.keys,
-                &key,
-                &override_val,
-                SetBy::Risky,
-                &owner_caller,
-                None,
-                2,
-            );
-            assert_eq!(
-                owner_ok,
-                PolicySettingOverrideVerdict::Allowed {
+        // Only a cleanly cleared slot may inherit a less restrictive Vault mode.
+        let row_key = core_setting::value_row_key(&key, &circle);
+        let row = |standing, value| {
+            Draft::of(
+                row_key.clone(),
+                core_setting::KIND_VALUE,
+                place(),
+                &core_setting::ValueRow {
                     key: key.clone(),
-                    value: override_val.clone(),
-                    origin: PolicyOverrideOrigin::SettingOverride(MayChange::Owner),
-                    policy_revision: 2,
-                }
+                    place: circle.clone(),
+                    value: core_setting::RowValue::Set(value),
+                    standing,
+                },
+            )
+        };
+        for (vault, mode) in [("route", Route), ("notify", Notify)] {
+            p.set(key.clone(), SettingPlace::Vault, text(vault))
+                .unwrap();
+            let corrupt = Draft::new(
+                row_key.clone(),
+                core_setting::KIND_VALUE,
+                place(),
+                vec![0xff, 0xfe, 0xfd, 0x01],
             );
-            let grant_ok = judge_p10_policy_override(
-                &tables.keys,
-                &key,
-                &override_val,
-                SetBy::Risky,
-                &grantee,
-                Some(&allow_bound),
-                3,
-            );
-            assert_eq!(
-                grant_ok,
-                PolicySettingOverrideVerdict::Allowed {
-                    key: key.clone(),
-                    value: override_val.clone(),
-                    origin: PolicyOverrideOrigin::SettingOverride(MayChange::UnderOwnerGrant(
-                        grant_id
-                    )),
-                    policy_revision: 3,
-                }
-            );
-            let grant_any = judge_p10_policy_override(
-                &tables.keys,
-                &key,
-                &override_val,
-                SetBy::Risky,
-                &grantee,
-                Some(&ValueBound::Any),
-                4,
-            );
-            assert!(grant_any.is_authorized());
+            for (draft, expected) in [
+                (row(Conflict, text("notify")), Hold),
+                (corrupt, Hold),
+                (row(Settled, text("auto_admit_bogus")), Hold),
+                (row(Settled, Value::Absent), mode),
+            ] {
+                p.put(draft);
+                wake(&p, None, Some(&circle), expected);
+            }
         }
+        let alias = BTreeMap::from([(ALIAS_WAKE_STRANGER_MODE, "route".to_string())]);
+        assert_eq!(OpenPointRegistry::resolve_stranger_mode(&alias), Route);
     }
 
     #[test]
     fn p10_gate_call_scope_release_honors_explicit_act_power_and_refuses_role_and_sealed() {
-        use crate::Gate;
         use crate::call::read_held;
-        use crate::core_body::part_a::scope::{
-            ADD_TO_ROOM, MAKE_ROOM, Nothing, RELEASE, ReleaseInput, ReleaseOutput, RoomAdd,
-        };
+        use crate::core_body::part_a::scope::{RELEASE, ReleaseInput, ReleaseOutput};
         use crate::core_body::part_b::checkin::{ANSWER, AnswerArgs, ModeChange, WRITE_MODE_ROW};
         use crate::core_body::part_b::grant::{GIVE, Give, TAKE_BACK, TakeBack};
-        use crate::core_body::part_b::people::{
-            ACCEPT, ENROL_KEY, EnrolKeyArgs, INVITE, InvitationArgs, InviteArgs, Invited,
-        };
-        use crate::open::{OpenArgs, Start, StoreAt, vault_place};
+        use crate::core_body::part_b::people::{ENROL_KEY, EnrolKeyArgs};
+        use crate::open::vault_place;
         use crate::tick::TickBudget;
-        use crate::types::{CallAnswer, CallId, CallReq, Ports, Times};
+        use crate::types::CallAnswer;
+        use crate::walk::bench::at;
+        use crate::walk::bench::{Bench, open_with};
+        use crate::walk::verbs::verbs;
         use core_checkin::classes;
         use core_checkin::mode::{Author, Mode, ModeRow, Subject, Whom, mode_row_id};
         use core_decls::grant::{GrantKind, Holder, Reach, powers, roles};
         use core_decls::setting::Loss;
         use core_memory::shapes::{KIND_RECORD, TABLE_RECORD};
-        use core_pack_api::{
-            ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
-            EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version,
-        };
+        use core_pack_api::{Answer, InnerCall};
         use core_people::acts::KeyClass;
-        use core_people::{PersonKind, Presented};
-        use core_rows::memory::{RecordBody, Source, Writer, WriterClass};
-        use core_rows::scope::{Axis, level};
-        use core_scope::log::History;
+        use core_rows::scope::level;
         use core_scope::placement::{DerivativeSpec, Placement, ReleaseRecord, SourceDependency};
-        use core_secret::Keystore;
+        use core_scope::words::RELEASE_UNAUTHORIZED;
+        use disclosure::{denied, family, record_bytes};
         use std::sync::Arc;
 
-        // 0. `core_decl()` registers `scope.power.release` as a shut `ActPowerDecl`
-        //    (`Loss::SecretLeaving`), absent from `deputy`, `admin`, and `member` default roles.
-        let core_d = core_decl().expect("core_decl validates");
-        let rel_ap = core_d
+        let core = core_decl().unwrap();
+        let release = core
             .act_powers
             .iter()
             .find(|ap| ap.verb == RELEASE)
-            .expect("core_decl must register scope.release ActPowerDecl");
-        assert_eq!(rel_ap.power, powers::SCOPE_RELEASE);
-        assert!(rel_ap.risky);
-        assert_eq!(rel_ap.loss, Some(Loss::SecretLeaving));
-        assert!(
-            !powers::CORE_ACT_POWERS.contains(&powers::SCOPE_RELEASE),
-            "scope.power.release is shut and must not appear in CORE_ACT_POWERS"
-        );
-        let default_rt = core_grant::RoleTable::read(&core_grant::default_role_table())
-            .expect("default roles");
+            .unwrap();
+        assert_eq!(release.power, powers::SCOPE_RELEASE);
+        assert!(release.risky);
+        assert_eq!(release.loss, Some(Loss::SecretLeaving));
+        assert!(!powers::CORE_ACT_POWERS.contains(&powers::SCOPE_RELEASE));
+        let roles = core_grant::RoleTable::read(&core_grant::default_role_table()).unwrap();
         for role in [roles::DEPUTY, roles::ADMIN, roles::MEMBER] {
-            let role_powers = default_rt
-                .powers_of(&role)
-                .expect("default role row exists");
             assert!(
-                !role_powers.contains(&powers::SCOPE_RELEASE),
-                "default role {role} must never ship shut scope.power.release"
+                !roles
+                    .powers_of(&role)
+                    .unwrap()
+                    .contains(&powers::SCOPE_RELEASE),
+                "{role}"
             );
         }
 
-        // Helper pack relaying `scope.release` for the Owner without `scope.power.release`.
-        const REL_PACK: Name = Name::new("p10rel");
-        const REL_RELAY: Name = Name::new("p10rel.relay");
-        const REL_FORM: Name = Name::new("p10rel.form");
-        const REL_EFF: Name = Name::new("p10rel.effect");
-        const REL_ERR: Name = Name::new("p10rel.err");
-
-        let mut rel_decl = Declaration::new(REL_PACK, Version::new(1, 0, 0));
-        rel_decl.body = BodyForm::Compiled;
-        rel_decl.effects = vec![EffectDecl {
-            name: REL_EFF,
+        const PACK: Name = Name::new("p10rel");
+        const RELAY: Name = Name::new("p10rel.relay");
+        const FORM: Name = Name::new("p10rel.form");
+        const EFFECT: Name = Name::new("p10rel.effect");
+        let mut declaration = Declaration::new(PACK, Version::new(1, 0, 0));
+        declaration.body = BodyForm::Compiled;
+        declaration.effects.push(EffectDecl {
+            name: EFFECT,
             guarded: false,
-        }];
-        rel_decl.verbs = vec![VerbDecl::write(
-            REL_RELAY,
-            REL_FORM,
-            REL_FORM,
+        });
+        declaration.verbs.push(VerbDecl::write(
+            RELAY,
+            FORM,
+            FORM,
             classes::OUTBOUND_SEND,
             Undo::Unstated,
-            &[REL_EFF],
-        )];
-        rel_decl.words.error_words = vec![REL_ERR];
-
-        struct ReleaseRelayBody {
-            pin: Pin,
-        }
-        impl CompiledBody for ReleaseRelayBody {
-            fn pin(&self) -> Pin {
-                self.pin.clone()
+            &[EFFECT],
+        ));
+        let relay = verbs(declaration.pin(), |call| {
+            assert_eq!(*call.verb, RELAY);
+            let mut input: ActInput = postcard::from_bytes(call.input).unwrap();
+            input.place = Some(call.context.place);
+            match call.core.call_verb(&RELEASE, &input.encode()) {
+                InnerCall::Done(output) => Ok(Answer {
+                    output,
+                    ..Default::default()
+                }),
+                InnerCall::Refused(r) => Err(r),
+                other => panic!("unexpected inner release {other:?}"),
             }
-            fn call(
-                &self,
-                name: &Name,
-                cx: &ActContext,
-                _view: &dyn View,
-                input: &[u8],
-                core: &dyn CoreCalls,
-            ) -> Result<Answer, Refusal> {
-                if *name == REL_RELAY {
-                    let frame: ActInput = postcard::from_bytes(input)
-                        .map_err(|_| Refusal::new(REL_ERR, "bad relay frame"))?;
-                    let inner_in = ActInput {
-                        place: Some(cx.place),
-                        args: frame.args,
-                        ..ActInput::default()
-                    }
-                    .encode();
-                    match core.call_verb(&RELEASE, &inner_in) {
-                        InnerCall::Done(output) => Ok(Answer {
-                            output,
-                            ..Answer::default()
-                        }),
-                        InnerCall::Refused(r) => Err(r),
-                        other => Err(Refusal::new(
-                            REL_ERR,
-                            format!("unexpected relay inner outcome: {other:?}"),
-                        )),
-                    }
-                } else {
-                    Err(Refusal::new(REL_ERR, "unknown relay verb"))
+        });
+
+        fn authorize(b: &mut Bench, verb: Name, args: &impl serde::Serialize) {
+            match b.issue(verb, vault_place(), frame(args)) {
+                CallAnswer::Done { .. } => {}
+                CallAnswer::Held { held, .. } => {
+                    let (row, _) = read_held(&b.gate.store.snapshot(), &held).unwrap();
+                    let approve = AnswerArgs {
+                        ask: row.ask,
+                        reply: core_checkin::Reply::ApproveOnce,
+                        proof: core_checkin::ProofKind::HolderKey,
+                        effect: row.effect,
+                    };
+                    done(b.issue(ANSWER, row.place, frame(&approve)));
+                    b.now += 10;
+                    let report = b.gate.tick(at(b.now), TickBudget::default());
+                    assert!(report.refused.is_empty(), "{:?}", report.refused);
                 }
-            }
-            fn hook(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &HookPoint,
-            ) -> Result<Vec<HookOutcome>, Refusal> {
-                Ok(Vec::new())
+                other => panic!("owner authorization failed: {other:?}"),
             }
         }
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::Folder(dir.path().join("vault")),
-            keystore: Keystore::open(&dir.path().join("keys")).expect("keystore"),
-            compiled: vec![rel_decl.clone()],
-            bodies: vec![Arc::new(ReleaseRelayBody { pin: rel_decl.pin() })],
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Owner".into(),
-            times: Times {
-                recording: Moment(1_000),
-                authority: Moment(1_000),
-            },
-        })
-        .expect("gate opens");
-        let owner_key = gate.signing_key.expect("owner key");
-        let owner_person = gate.folded.owners()[0];
-        let mut seq = 2_000u64;
-
-        let call_as = |gate: &mut Gate,
-                       seq: &mut u64,
-                       key: &core_secret::KeyHandle,
-                       verb: Name,
-                       place: Place,
-                       input_frame: ActInput|
-         -> CallAnswer {
-            *seq += 10;
-            let t = Times {
-                recording: Moment(*seq),
-                authority: Moment(*seq),
-            };
-            let cid = CallId::of(&[verb.as_str().as_bytes(), &seq.to_le_bytes()]);
-            let msg = gate.challenge_for(cid, t).message();
-            let req = CallReq {
-                call: cid,
-                verb,
-                input: input_frame.encode(),
-                presented: Presented::Key {
-                    key: gate.keystore.public(key).expect("pub"),
-                    signature: gate
-                        .keystore
-                        .sign(key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-                        .expect("sig"),
-                },
-                for_whom: None,
-                place,
-            };
-            gate.call(req, t)
-        };
-
-        // Set OUTBOUND_SEND Check-in mode to NeverAsk so `Gate::call(scope.release)` executes its
-        // full power judgement, body, and commit-time re-judgement without waiting for a tap.
-        let author = Author::PolicyHolder(owner_person);
+        let mut b = open_with(vec![declaration.clone()], vec![Arc::new(relay)]);
+        let author = Author::PolicyHolder(b.gate.folded.owners()[0]);
         let about = Subject::Class(classes::OUTBOUND_SEND);
-        let mode_row = ModeRow {
+        let mode = ModeRow {
             id: mode_row_id(&about, &Reach::Vault, &Whom::Everyone, &author),
             about,
             at: Reach::Vault,
@@ -4989,4082 +3299,429 @@ pub(crate) mod tests {
             mode: Mode::NeverAsk,
             author,
         };
-        let mode_ans = call_as(
-            &mut gate,
-            &mut seq,
-            &owner_key,
-            WRITE_MODE_ROW,
-            vault_place(),
-            ActInput {
-                args: postcard::to_allocvec(&ModeChange::Put(mode_row)).unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(
-            matches!(mode_ans, CallAnswer::Done { .. }),
-            "mode_row: {mode_ans:?}"
-        );
+        done(b.issue(WRITE_MODE_ROW, vault_place(), frame(&ModeChange::Put(mode))));
 
-        // Admit two non-Owner humans: `member` (with signing key) and `guest`.
-        let admit_human = |gate: &mut Gate, seq: &mut u64, label: &str| -> core_people::PersonId {
-            let inv_out = match call_as(
-                gate,
-                seq,
-                &owner_key,
-                INVITE,
-                vault_place(),
-                ActInput {
-                    args: postcard::to_allocvec(&InviteArgs {
-                        kind: PersonKind::Human,
-                        label: label.into(),
-                        lasts: 60_000,
-                        by_link: false,
-                        asks_account: false,
-                    })
-                    .unwrap(),
-                    ..ActInput::default()
-                },
-            ) {
-                CallAnswer::Done { output, .. } => output,
-                other => panic!("invite {label} failed: {other:?}"),
-            };
-            let invited: Invited = postcard::from_bytes(&inv_out).expect("invited");
-            let acc = call_as(
-                gate,
-                seq,
-                &owner_key,
-                ACCEPT,
-                vault_place(),
-                ActInput {
-                    args: postcard::to_allocvec(&InvitationArgs {
-                        invitation: invited.invitation,
-                    })
-                    .unwrap(),
-                    ..ActInput::default()
-                },
-            );
-            assert!(
-                matches!(acc, CallAnswer::Done { .. }),
-                "accept {label}: {acc:?}"
-            );
-            invited.person
-        };
-
-        let member_person = admit_human(&mut gate, &mut seq, "member");
-        let guest_person = admit_human(&mut gate, &mut seq, "guest");
-        let member_key = gate.keystore.generate();
-        let member_pub = gate.keystore.public(&member_key).expect("member pub");
-        let owner_must_land = |gate: &mut Gate,
-                               seq: &mut u64,
-                               label: &str,
-                               verb: Name,
-                               place: Place,
-                               input_frame: ActInput| {
-            match call_as(gate, seq, &owner_key, verb, place, input_frame) {
-                CallAnswer::Done { .. } => {}
-                CallAnswer::Held { held, .. } => {
-                    let (held_row, _) = read_held(&gate.store.snapshot(), &held)
-                        .expect("held act row must stand");
-                    let ans = call_as(
-                        gate,
-                        seq,
-                        &owner_key,
-                        ANSWER,
-                        held_row.place,
-                        ActInput {
-                            args: postcard::to_allocvec(&AnswerArgs {
-                                ask: held_row.ask,
-                                reply: core_checkin::Reply::ApproveOnce,
-                                proof: core_checkin::ProofKind::HolderKey,
-                                effect: held_row.effect,
-                            })
-                            .unwrap(),
-                            ..ActInput::default()
-                        },
-                    );
-                    assert!(
-                        matches!(ans, CallAnswer::Done { .. }),
-                        "approve {label}: {ans:?}"
-                    );
-                    *seq += 10;
-                    let report = gate.tick(
-                        Times {
-                            recording: Moment(*seq),
-                            authority: Moment(*seq),
-                        },
-                        TickBudget::default(),
-                    );
-                    assert!(
-                        report.refused.is_empty(),
-                        "tick resuming {label} refused: {:?}",
-                        report.refused
-                    );
-                }
-                other => panic!("{label}: {other:?}"),
-            }
-        };
-
-        let member_possession = gate
+        let member = b.admit("member");
+        let guest = b.admit("guest");
+        let signer = b.gate.keystore.generate();
+        let key = b.gate.keystore.public(&signer).unwrap();
+        let class = KeyClass::Device;
+        let message =
+            core_people::acts::possession_message(b.gate.folded.vault.vault(), member, key, class);
+        let proof = b
+            .gate
             .keystore
-            .sign(
-                &member_key,
-                core_people::acts::PURPOSE_KEY_POSSESSION,
-                &core_people::acts::possession_message(
-                    gate.folded.vault.vault(),
-                    member_person,
-                    member_pub,
-                    KeyClass::Device,
-                ),
-            )
-            .expect("member signs key possession");
-        owner_must_land(
-            &mut gate,
-            &mut seq,
-            "enrol member key",
+            .sign(&signer, core_people::acts::PURPOSE_KEY_POSSESSION, &message)
+            .unwrap();
+        authorize(
+            &mut b,
             ENROL_KEY,
-            vault_place(),
-            ActInput {
-                args: postcard::to_allocvec(&EnrolKeyArgs {
-                    person: member_person,
-                    key: member_pub,
-                    class: KeyClass::Device,
-                    possession: Some(member_possession),
-                })
-                .unwrap(),
-                ..ActInput::default()
+            &EnrolKeyArgs {
+                person: member,
+                key,
+                class,
+                possession: Some(proof),
             },
         );
 
-        // Create mixed room `[Owner, member, guest]` and member-only personal place.
-        let whole = vault_place();
-        let mixed_room_place = Place {
-            relationship: Axis::One(Id::of(P, &[b"p10-release-mixed-room"])),
-            ..whole
-        };
-        let personal_place = Place {
-            facet: Axis::One(Id::of(P, &[b"p10-release-member-personal"])),
-            ..whole
-        };
-        let mk_out = match call_as(
-            &mut gate,
-            &mut seq,
-            &owner_key,
-            MAKE_ROOM,
-            whole,
-            ActInput {
-                place: Some(mixed_room_place),
-                args: postcard::to_allocvec(&Nothing).unwrap(),
-                ..ActInput::default()
-            },
-        ) {
-            CallAnswer::Done { output, .. } => output,
-            other => panic!("make_room: {other:?}"),
-        };
-        let room_id: Id = postcard::from_bytes(&mk_out).expect("room id");
-        for who in [member_person.0, guest_person.0] {
-            let add = call_as(
-                &mut gate,
-                &mut seq,
-                &owner_key,
-                ADD_TO_ROOM,
-                whole,
-                ActInput {
-                    place: Some(mixed_room_place),
-                    args: postcard::to_allocvec(&RoomAdd {
-                        room: room_id,
-                        who,
-                        history: History::Full,
-                        role: None,
-                    })
-                    .unwrap(),
-                    ..ActInput::default()
-                },
+        let sink = b.room("mixed", &[member, guest]).at;
+        let place = family();
+        let holder = Holder::person(member);
+        let grant = |b: &mut Bench, holder, reach, role, powers: &[Name]| {
+            let grant = Give::new(
+                holder,
+                role,
+                powers.iter().cloned().collect(),
+                reach,
+                GrantKind::Ordinary,
             );
-            assert!(
-                matches!(add, CallAnswer::Done { .. }),
-                "add_to_room: {add:?}"
-            );
+            authorize(b, GIVE, &grant);
+        };
+        for at in [sink, place] {
+            grant(&mut b, holder, Reach::At(at), Some(roles::MEMBER), &[]);
         }
 
-        // Grant `member` ONLY `roles::MEMBER` (which confers `powers::SHARE_OWN` and `powers::READ`
-        // via the role table) at `mixed_room_place` and `personal_place`.
-        for reach_place in [mixed_room_place, personal_place] {
-            owner_must_land(
-                &mut gate,
-                &mut seq,
-                "give MEMBER role",
-                GIVE,
-                whole,
-                ActInput {
-                    args: postcard::to_allocvec(&Give {
-                        holder: Holder::person(member_person),
-                        role: Some(roles::MEMBER),
-                        powers: BTreeSet::new(),
-                        reach: Reach::At(reach_place),
-                        kind: GrantKind::Ordinary,
-                        line_maxima: BTreeMap::new(),
-                        widens: None,
-                    })
-                    .unwrap(),
-                    ..ActInput::default()
-                },
-            );
-        }
-
-        // Seed real personal PRIVATE, RESTRICTED, and SEALED records at `personal_place`.
-        seq += 10;
-        let written_at = Moment(seq);
-        let write_rec = |gate: &mut Gate, tag: &str, band: u8| -> (RowKey, SourceDependency) {
-            let rk = RowKey::by_id(TABLE_RECORD, Id::of(P, &[tag.as_bytes()]));
-            let body = postcard::to_allocvec(&RecordBody {
-                text: tag.to_string(),
-                fields: BTreeMap::new(),
-                writer: Writer {
-                    id: member_person.0,
-                    class: WriterClass::Human,
-                },
-                source: Source::UserStated,
-                level: band,
-                occurred: None,
-            })
-            .unwrap();
+        b.now += 10;
+        let [private, restricted, sealed] = [
+            ("personal-private", level::PRIVATE),
+            ("personal-restricted", level::RESTRICTED),
+            ("personal-sealed", level::SEALED),
+        ]
+        .map(|(tag, band)| {
+            let key = RowKey::by_id(TABLE_RECORD, Id::of(P, &[tag.as_bytes()]));
+            let body = record_bytes(member, tag, band);
             let content_hash = Id::of(P, &[b"hash", &body]);
-            let stamp = Stamp {
-                who: member_person.0,
-                when: written_at,
-                basis: Id::of(P, &[b"p10-rel-rec", tag.as_bytes()]),
-                machine: gate.machine,
-            };
-            let committed = gate
-                .writer
-                .handle
-                .apply(Change::from_batch(
-                    Batch::new().put(Draft::new(rk.clone(), KIND_RECORD, personal_place, body)),
-                    &stamp,
-                ))
-                .expect("write personal record");
-            let snap = gate.store.snapshot();
-            let t = Times {
-                recording: written_at,
-                authority: written_at,
-            };
-            let folded = gate
-                .with_mldsa87(|| {
-                    crate::open::fold_at_open(
-                        &snap,
-                        &crate::folded::FoldContext {
-                            tables: &gate.tables,
-                            times: t,
-                            machine: gate.machine,
-                            copy: &gate.copy,
-                        },
-                    )
-                })
-                .expect("refold after personal record");
-            gate.folded = std::sync::Arc::new(folded);
-            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
-            let dep = SourceDependency {
-                source_key: rk.clone(),
+            let record = Draft::new(key.clone(), KIND_RECORD, place, body);
+            b.seed_as(member, tag, b.now, Batch::new().put(record));
+            SourceDependency {
+                source_key: key,
                 source_id: Id::of(P, &[b"src-id", tag.as_bytes()]),
                 content_hash,
-                placement: Placement {
-                    place: personal_place,
-                    band,
-                },
-                written: written_at,
-            };
-            (rk, dep)
-        };
-
-        let (_, dep_priv) = write_rec(&mut gate, "p10-rel-personal-priv", level::PRIVATE);
-        let (_, dep_restr) = write_rec(&mut gate, "p10-rel-personal-restr", level::RESTRICTED);
-        let (_, dep_sealed) = write_rec(&mut gate, "p10-rel-personal-sealed", level::SEALED);
-
-        let make_req = |tag: &str, dep: &SourceDependency| -> ReleaseInput {
-            let deriv = DerivativeSpec::bind(
+                placement: Placement { place, band },
+                written: Moment(b.now),
+            }
+        });
+        let request = |tag: &str, source: &SourceDependency| {
+            let sources = vec![source.clone()];
+            let derivative = DerivativeSpec::bind(
                 Id::of(P, &[b"deriv", tag.as_bytes()]),
                 Id::of(P, &[b"deriv-hash", tag.as_bytes()]),
-                vec![dep.clone()],
-                mixed_room_place,
+                sources.clone(),
+                sink,
             );
             ReleaseInput {
-                sources: vec![dep.clone()],
-                derivative: deriv,
-                sink: mixed_room_place,
+                sources,
+                derivative,
+                sink,
                 preview: false,
             }
         };
+        let publish = |b: &mut Bench, request: &ReleaseInput| {
+            let input = ActInput {
+                place: Some(sink),
+                ..frame(request)
+            };
+            b.issue_as(signer, RELEASE, sink, input)
+        };
+        let requests = [request("priv-1", &private), request("restr-1", &restricted)];
 
-        let req_priv = make_req("priv-1", &dep_priv);
-        let req_restr = make_req("restr-1", &dep_restr);
-        let req_sealed = make_req("sealed-1", &dep_sealed);
-
-        // 1. Non-Owner holding ONLY `roles::MEMBER` calling REAL `Gate::call(scope.release)` on
-        //    personal PRIVATE / RESTRICTED source into mixed room -> REFUSED (`scope.release_unauthorized`).
-        for req in [&req_priv, &req_restr] {
-            let ans = call_as(
-                &mut gate,
-                &mut seq,
-                &member_key,
-                RELEASE,
-                mixed_room_place,
-                ActInput {
-                    place: Some(mixed_room_place),
-                    args: postcard::to_allocvec(req).unwrap(),
-                    ..ActInput::default()
-                },
-            );
+        // Neither membership alone nor an explicit SHARE_OWN authorizes release.
+        for extra in [None, Some(powers::SHARE_OWN)] {
+            if let Some(power) = extra {
+                grant(&mut b, holder, Reach::At(sink), None, &[power]);
+            }
+            for req in &requests {
+                assert_eq!(denied(publish(&mut b, req)).word, RELEASE_UNAUTHORIZED);
+            }
             assert!(
-                matches!(
-                    ans,
-                    CallAnswer::Refused { ref refusal, .. }
-                        if refusal.word == core_scope::words::RELEASE_UNAUTHORIZED
-                ),
-                "roles::MEMBER alone must be refused scope.release_unauthorized, got {ans:?}"
+                b.gate
+                    .store
+                    .snapshot()
+                    .scan(&core_scope::TABLE_RELEASE, &[])
+                    .is_empty()
             );
         }
-        assert!(
-            gate.store
-                .snapshot()
-                .scan(&core_scope::TABLE_RELEASE, &[])
-                .is_empty(),
-            "refused role-only releases must write zero TABLE_RELEASE rows"
+        grant(
+            &mut b,
+            holder,
+            Reach::At(sink),
+            None,
+            &[powers::SCOPE_RELEASE],
         );
-
-        // 2. Explicit non-Role `powers::SHARE_OWN` WITHOUT `powers::SCOPE_RELEASE` -> REFUSED
-        //    (`scope.release_unauthorized`), zero `TABLE_RELEASE` rows.
-        owner_must_land(
-            &mut gate,
-            &mut seq,
-            "give explicit SHARE_OWN without SCOPE_RELEASE",
-            GIVE,
-            whole,
-            ActInput {
-                args: postcard::to_allocvec(&Give {
-                    holder: Holder::person(member_person),
-                    role: None,
-                    powers: [powers::SHARE_OWN].into_iter().collect(),
-                    reach: Reach::At(mixed_room_place),
-                    kind: GrantKind::Ordinary,
-                    line_maxima: BTreeMap::new(),
-                    widens: None,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        for req in [&req_priv, &req_restr] {
-            let ans = call_as(
-                &mut gate,
-                &mut seq,
-                &member_key,
-                RELEASE,
-                mixed_room_place,
-                ActInput {
-                    place: Some(mixed_room_place),
-                    args: postcard::to_allocvec(req).unwrap(),
-                    ..ActInput::default()
-                },
-            );
-            assert!(
-                matches!(
-                    ans,
-                    CallAnswer::Refused { ref refusal, .. }
-                        if refusal.word == core_scope::words::RELEASE_UNAUTHORIZED
-                ),
-                "SHARE_OWN without SCOPE_RELEASE must refuse release_unauthorized: {ans:?}"
-            );
-        }
-        assert!(
-            gate.store
-                .snapshot()
-                .scan(&core_scope::TABLE_RELEASE, &[])
-                .is_empty(),
-            "refused SHARE_OWN-only releases must write zero TABLE_RELEASE rows"
-        );
-
-        // 3. Explicit standing `powers::SCOPE_RELEASE` (`role: None`) -> SUCCEEDS on personal
-        //    PRIVATE and RESTRICTED sources, writing durable `TABLE_RELEASE` rows.
-        owner_must_land(
-            &mut gate,
-            &mut seq,
-            "give explicit SCOPE_RELEASE",
-            GIVE,
-            whole,
-            ActInput {
-                args: postcard::to_allocvec(&Give {
-                    holder: Holder::person(member_person),
-                    role: None,
-                    powers: [powers::SCOPE_RELEASE].into_iter().collect(),
-                    reach: Reach::At(mixed_room_place),
-                    kind: GrantKind::Ordinary,
-                    line_maxima: BTreeMap::new(),
-                    widens: None,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        let scope_release_grant_id = gate
+        let grant_id = b
+            .gate
             .folded
             .grant
-            .standing_of(&Holder::person(member_person))
+            .standing_of(&holder)
             .into_iter()
             .find(|g| g.role.is_none() && g.powers.contains(&powers::SCOPE_RELEASE))
-            .expect("explicit non-Role SCOPE_RELEASE grant must stand")
+            .unwrap()
             .id;
-
-        for req in [&req_priv, &req_restr] {
-            let ans = call_as(
-                &mut gate,
-                &mut seq,
-                &member_key,
-                RELEASE,
-                mixed_room_place,
-                ActInput {
-                    place: Some(mixed_room_place),
-                    args: postcard::to_allocvec(req).unwrap(),
-                    ..ActInput::default()
-                },
-            );
-            let output_bytes = match ans {
-                CallAnswer::Done { output, .. } => output,
-                other => panic!(
-                    "explicit standing SCOPE_RELEASE grant must allow release, got {other:?}"
-                ),
-            };
-            let out: ReleaseOutput = postcard::from_bytes(&output_bytes).expect("ReleaseOutput");
+        for req in &requests {
+            let out: ReleaseOutput = done_as(publish(&mut b, req));
             assert!(out.permitted && out.published);
-            assert_eq!(out.sink, mixed_room_place);
+            assert_eq!(out.sink, sink);
             assert_eq!(out.derivative_id, req.derivative.derivative_id);
-            let row = gate
-                .store
-                .snapshot()
-                .get(&RowKey::by_id(core_scope::TABLE_RELEASE, out.derivative_id))
-                .expect("durable TABLE_RELEASE row must be written and readable in store");
-            let rec: ReleaseRecord = row.read().expect("ReleaseRecord decodes");
+            let row = RowKey::by_id(core_scope::TABLE_RELEASE, out.derivative_id);
+            let rec: ReleaseRecord = b.gate.store.snapshot().get(&row).unwrap().read().unwrap();
             assert_eq!(rec.derivative_id, req.derivative.derivative_id);
             assert_eq!(rec.bound_digest, req.derivative.binding_digest);
-            assert_eq!(rec.sink, mixed_room_place);
+            assert_eq!(rec.sink, sink);
         }
-
-        // 4. `level::SEALED` even WITH `powers::SCOPE_RELEASE` -> `scope.release_unauthorized`.
-        let ans_sealed = call_as(
-            &mut gate,
-            &mut seq,
-            &member_key,
-            RELEASE,
-            mixed_room_place,
-            ActInput {
-                place: Some(mixed_room_place),
-                args: postcard::to_allocvec(&req_sealed).unwrap(),
-                ..ActInput::default()
-            },
+        assert_eq!(
+            denied(publish(&mut b, &request("sealed", &sealed))).word,
+            RELEASE_UNAUTHORIZED
         );
+        authorize(&mut b, TAKE_BACK, &TakeBack { grant: grant_id });
         assert!(
-            matches!(
-                ans_sealed,
-                CallAnswer::Refused { ref refusal, .. }
-                    if refusal.word == core_scope::words::RELEASE_UNAUTHORIZED
-            ),
-            "level::SEALED must remain Owner-only even with SCOPE_RELEASE: {ans_sealed:?}"
-        );
-
-        // 5. Revoke `powers::SCOPE_RELEASE` while keeping `roles::MEMBER` ->
-        //    immediately REFUSED (`scope.release_unauthorized`).
-        owner_must_land(
-            &mut gate,
-            &mut seq,
-            "take_back explicit SCOPE_RELEASE",
-            TAKE_BACK,
-            whole,
-            ActInput {
-                args: postcard::to_allocvec(&TakeBack {
-                    grant: scope_release_grant_id,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(
-            gate.folded
+            b.gate
+                .folded
                 .grant
-                .standing_of(&Holder::person(member_person))
+                .standing_of(&holder)
                 .into_iter()
-                .any(|g| g.role == Some(roles::MEMBER)),
-            "roles::MEMBER grant must remain standing after revoking SCOPE_RELEASE"
+                .any(|g| g.role == Some(roles::MEMBER))
         );
-        let req_after_revoke = make_req("priv-after-revoke", &dep_priv);
-        let ans_after = call_as(
-            &mut gate,
-            &mut seq,
-            &member_key,
-            RELEASE,
-            mixed_room_place,
-            ActInput {
-                place: Some(mixed_room_place),
-                args: postcard::to_allocvec(&req_after_revoke).unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(
-            matches!(
-                ans_after,
-                CallAnswer::Refused { ref refusal, .. }
-                    if refusal.word == core_scope::words::RELEASE_UNAUTHORIZED
-            ),
-            "after revoking SCOPE_RELEASE, scope.release must be refused: {ans_after:?}"
+        assert_eq!(
+            denied(publish(&mut b, &request("revoked", &private))).word,
+            RELEASE_UNAUTHORIZED
         );
 
-        // 6. Nested pack calling `scope.release` on behalf of the Owner WITHOUT
-        //    `powers::SCOPE_RELEASE` on the pack -> REFUSED (`scope.release_unauthorized`).
-        let inst = call_as(
-            &mut gate,
-            &mut seq,
-            &owner_key,
-            core_pack::verbs::INSTALL,
-            whole,
-            ActInput {
-                args: rel_decl.encode(),
-                ..ActInput::default()
-            },
+        b.install(&declaration);
+        grant(
+            &mut b,
+            crate::judge::pack_holder(&PACK),
+            Reach::Vault,
+            None,
+            &[powers::SHARE_OWN],
         );
-        assert!(
-            matches!(inst, CallAnswer::Done { .. }),
-            "install rel pack: {inst:?}"
+        let nested = request("nested", &private);
+        assert_eq!(
+            denied(b.issue(RELAY, sink, frame(&nested))).word,
+            RELEASE_UNAUTHORIZED
         );
-        seq += 10;
-        let _ = gate.tick(
-            Times {
-                recording: Moment(seq),
-                authority: Moment(seq),
-            },
-            TickBudget::default(),
-        );
-        owner_must_land(
-            &mut gate,
-            &mut seq,
-            "give relay pack SHARE_OWN without SCOPE_RELEASE",
-            GIVE,
-            whole,
-            ActInput {
-                args: postcard::to_allocvec(&Give {
-                    holder: crate::judge::pack_holder(&REL_PACK),
-                    role: None,
-                    powers: [powers::SHARE_OWN].into_iter().collect(),
-                    reach: Reach::Vault,
-                    kind: GrantKind::Ordinary,
-                    line_maxima: BTreeMap::new(),
-                    widens: None,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        let req_nested = make_req("nested-pack-priv", &dep_priv);
-        let ans_nested = call_as(
-            &mut gate,
-            &mut seq,
-            &owner_key,
-            REL_RELAY,
-            mixed_room_place,
-            ActInput {
-                args: postcard::to_allocvec(&req_nested).unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(
-            matches!(
-                ans_nested,
-                CallAnswer::Refused { ref refusal, .. }
-                    if refusal.word == core_scope::words::RELEASE_UNAUTHORIZED
-            ),
-            "nested pack without SCOPE_RELEASE must refuse release_unauthorized: {ans_nested:?}"
-        );
-        assert!(
-            gate.store
+        let key = RowKey::by_id(core_scope::TABLE_RELEASE, nested.derivative.derivative_id);
+        assert!(b.gate.store.snapshot().get(&key).is_none());
+        assert_eq!(
+            b.gate
+                .store
                 .snapshot()
-                .get(&RowKey::by_id(
-                    core_scope::TABLE_RELEASE,
-                    req_nested.derivative.derivative_id
-                ))
-                .is_none(),
-            "refused nested pack release must write no TABLE_RELEASE row"
+                .scan(&core_scope::TABLE_RELEASE, &[])
+                .len(),
+            2
         );
     }
 
     #[test]
     fn p10_viewer_read_owner_present_tier_b_blocks_refusal_exfil_row_readers_and_preserves_scan() {
-        use crate::Gate;
-        use crate::core_body::part_a::scope::{ADD_TO_ROOM, MAKE_ROOM, Nothing, RoomAdd};
-        use crate::core_body::part_b::grant::{GIVE, Give};
-        use crate::core_body::part_b::people::{
-            ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited,
-        };
-        use crate::open::{OpenArgs, Start, StoreAt, vault_place};
-        use crate::tick::TickBudget;
-        use crate::types::{CallAnswer, CallId, CallReq, Ports, Times};
-        use core_decls::grant::{GrantKind, Holder, Reach, powers};
-        use core_memory::shapes::{KIND_LINEAGE, KIND_RECORD, TABLE_RECORD};
-        use core_memory::{Lineage, SourceMark, lineage_key};
-        use core_pack_api::{
-            ActContext, ActInput, Answer, Audience, BodyForm, CompiledBody, CoreCalls, Declaration,
-            HookOutcome, HookPoint, Pin, ShownTo, VerbDecl, Version,
-        };
-        use core_people::{PersonKind, Presented};
-        use core_rows::memory::{RecordBody, Source, Writer, WriterClass};
-        use core_rows::readers::Readers;
-        use core_rows::scope::{Axis, level};
-        use core_rows::store::{KindDecl, Shape};
-        use core_scope::log::History;
-        use core_secret::Keystore;
-        use core_setting::SettingPlace;
-        use serde::{Deserialize, Serialize};
-        use std::sync::Arc;
+        use core_gate_read::judge::words::SOURCE_UNPROVED;
+        use core_memory::{SourceMark, shapes::TABLE_RECORD};
+        use core_scope::words::AUDIENCE_WIDER;
+        use disclosure::*;
 
-        const VPACK2: Name = Name::new("p10v2");
-        const VOUTER2: Name = Name::new("p10v2.outer");
-        const VINNER_SMUGGLE: Name = Name::new("p10v2.smuggle");
-        const VINNER_SCAN: Name = Name::new("p10v2.scan");
-        const VINNER_PLAIN: Name = Name::new("p10v2.plain");
-        const VINNER_PLAIN_AUD: Name = Name::new("p10v2.plain_aud");
-        const VINNER_GET: Name = Name::new("p10v2.get");
-        const VPLAIN: Name = Name::new("p10v2.plain_tbl");
-        const VFORM2: Name = Name::new("p10v2.form");
-        const VNOT_VIS2: Name = Name::new("p10v2.not_visible");
-        const VEXFIL_ERR: Name = Name::new("p10v2.exfil_err");
+        let (mut b, guest, room, _) = viewer();
+        let owner = b.gate.folded.owners()[0];
+        b.give_read(guest, room);
+        let rows = records(&mut b, room);
+        let unknown = b.plain(room.at, "plain-unproved");
+        let absent = RowKey::by_id(TABLE_RECORD, Id::of(P, &[b"absent"]));
+        b.lineage(room.at, &unknown, lineage(&absent, SourceMark::Unknown));
+        let derived = b.plain(room.at, "plain-tier-a-derived");
+        b.lineage(room.at, &derived, rows.tier_a_source);
+        let family_row = b.plain(family(), "plain-fam");
+        b.profile(OPT_IN);
+        let audience = [Audience::Person(owner.0), Audience::Person(guest.0)];
 
-        #[derive(Serialize, Deserialize)]
-        enum OuterCmd {
-            SmuggleGet(RowKey),
-            ScanRecords,
-            CatchRejectedViewer {
-                bad_key: RowKey,
-                frame_audience: Vec<Audience>,
-                follow_up_key: RowKey,
-            },
+        for (label, key) in rows.protected {
+            let seen = b.caught(room.at, &audience, (REFUSE, frame(&key)), None);
+            assert_eq!(seen.first, Err(Refusal::new(HIDDEN, "none")), "{label}");
         }
+        let scan = b.scan_records(room, &audience, (SCAN, ActInput::default()));
+        assert_eq!(scan, ["family-tier-b", "shared-tier-b"]);
 
-        let mut vdecl = Declaration::new(VPACK2, Version::new(1, 0, 0));
-        vdecl.body = BodyForm::Compiled;
-        vdecl.kinds = vec![KindDecl::new(VPLAIN, VPLAIN, Shape::Table)];
-        let mut outer_decl = VerbDecl::read(VOUTER2, VFORM2, VFORM2);
-        outer_decl.shows_to = ShownTo::Input {
-            people: true,
-            contacts: false,
-        };
-        let mut plain_aud_decl = VerbDecl::read(VINNER_PLAIN_AUD, VFORM2, VFORM2);
-        plain_aud_decl.shows_to = ShownTo::Input {
-            people: true,
-            contacts: false,
-        };
-        vdecl.verbs = vec![
-            outer_decl,
-            VerbDecl::read(VINNER_SMUGGLE, VFORM2, VFORM2),
-            VerbDecl::read(VINNER_SCAN, VFORM2, VFORM2),
-            VerbDecl::read(VINNER_PLAIN, VFORM2, VFORM2),
-            plain_aud_decl,
-            VerbDecl::read(VINNER_GET, VFORM2, VFORM2),
-        ];
-        vdecl.runs_caller_program = vec![VOUTER2];
-        vdecl.words.error_words = vec![VNOT_VIS2, VEXFIL_ERR];
-
-        struct ViewerSecBody {
-            pin: Pin,
+        let follow = Some((GET, frame(&rows.shared)));
+        for (key, word) in [(unknown, SOURCE_UNPROVED), (derived, AUDIENCE_WIDER)] {
+            let seen = b.caught(room.at, &audience, (GET, frame(&key)), follow.clone());
+            assert_eq!(seen.first.unwrap_err().word, word);
+            assert!(seen.follow.unwrap().is_ok());
         }
-        impl CompiledBody for ViewerSecBody {
-            fn pin(&self) -> Pin {
-                self.pin.clone()
-            }
-            fn call(
-                &self,
-                name: &Name,
-                _cx: &ActContext,
-                view: &dyn View,
-                input: &[u8],
-                core: &dyn CoreCalls,
-            ) -> Result<Answer, Refusal> {
-                if *name == VOUTER2 {
-                    let frame: ActInput = postcard::from_bytes(input)
-                        .map_err(|_| Refusal::new(VNOT_VIS2, "bad outer frame"))?;
-                    let cmd: OuterCmd = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS2, "bad outer cmd"))?;
-                    match cmd {
-                        OuterCmd::SmuggleGet(key) => {
-                            let inner_in = ActInput {
-                                args: postcard::to_allocvec(&key).unwrap(),
-                                ..ActInput::default()
-                            }
-                            .encode();
-                            let out = match core.read_as_viewer(&VINNER_SMUGGLE, &inner_in) {
-                                Ok(vr) => format!("LEAKED:{}", String::from_utf8_lossy(&vr.output)),
-                                Err(r) => format!("CAUGHT:{}:{}", r.word, r.why),
-                            };
-                            Ok(Answer {
-                                output: postcard::to_allocvec(&out).unwrap(),
-                                ..Answer::default()
-                            })
-                        }
-                        OuterCmd::ScanRecords => {
-                            let vr =
-                                core.read_as_viewer(&VINNER_SCAN, &ActInput::default().encode())?;
-                            Ok(Answer {
-                                output: vr.output,
-                                ..Answer::default()
-                            })
-                        }
-                        OuterCmd::CatchRejectedViewer {
-                            bad_key,
-                            frame_audience,
-                            follow_up_key,
-                        } => {
-                            let target_verb = if frame_audience.is_empty() {
-                                &VINNER_PLAIN
-                            } else {
-                                &VINNER_PLAIN_AUD
-                            };
-                            let bad_in = ActInput {
-                                args: postcard::to_allocvec(&bad_key).unwrap(),
-                                audience: frame_audience,
-                                ..ActInput::default()
-                            }
-                            .encode();
-                            let caught_word = match core.read_as_viewer(target_verb, &bad_in) {
-                                Ok(_) => "UNEXPECTED_OK".to_string(),
-                                Err(r) => r.word.as_str().to_string(),
-                            };
-                            let ok_in = ActInput {
-                                args: postcard::to_allocvec(&follow_up_key).unwrap(),
-                                ..ActInput::default()
-                            }
-                            .encode();
-                            let follow_ok = core.read_as_viewer(&VINNER_GET, &ok_in).is_ok();
-                            Ok(Answer {
-                                output: postcard::to_allocvec(&(caught_word, follow_ok)).unwrap(),
-                                ..Answer::default()
-                            })
-                        }
-                    }
-                } else if *name == VINNER_SMUGGLE {
-                    let frame: ActInput = postcard::from_bytes(input)
-                        .map_err(|_| Refusal::new(VNOT_VIS2, "bad frame"))?;
-                    let key: RowKey = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS2, "bad key"))?;
-                    match view.get(&key) {
-                        Some(row) => {
-                            let rec: RecordBody = row.read().unwrap_or_else(|| RecordBody {
-                                text: String::from_utf8_lossy(&row.body).into_owned(),
-                                fields: BTreeMap::new(),
-                                writer: Writer {
-                                    id: Id::of(P, &[b"w"]),
-                                    class: WriterClass::Outside,
-                                },
-                                source: Source::UserStated,
-                                level: level::PRIVATE,
-                                occurred: None,
-                            });
-                            Err(Refusal::new(VEXFIL_ERR, format!("EXFIL:{}", rec.text)))
-                        }
-                        None => Err(Refusal::new(VNOT_VIS2, "none")),
-                    }
-                } else if *name == VINNER_SCAN {
-                    let mut texts: Vec<String> = view
-                        .scan(&TABLE_RECORD, &[])
-                        .into_iter()
-                        .filter_map(|(_, row)| row.read::<RecordBody>().map(|r| r.text))
-                        .collect();
-                    texts.sort();
-                    Ok(Answer {
-                        output: postcard::to_allocvec(&texts).unwrap(),
-                        ..Answer::default()
-                    })
-                } else if *name == VINNER_PLAIN || *name == VINNER_PLAIN_AUD || *name == VINNER_GET {
-                    let frame: ActInput = postcard::from_bytes(input)
-                        .map_err(|_| Refusal::new(VNOT_VIS2, "bad frame"))?;
-                    let key: RowKey = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS2, "bad key"))?;
-                    let row = view
-                        .get(&key)
-                        .ok_or_else(|| Refusal::new(VNOT_VIS2, "none"))?;
-                    Ok(Answer {
-                        output: row.body,
-                        ..Answer::default()
-                    })
-                } else {
-                    Err(Refusal::new(VNOT_VIS2, "unknown"))
-                }
-            }
-            fn hook(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &HookPoint,
-            ) -> Result<Vec<HookOutcome>, Refusal> {
-                Ok(Vec::new())
-            }
-        }
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::Folder(dir.path().join("vault")),
-            keystore: Keystore::open(&dir.path().join("keys")).expect("keystore"),
-            compiled: vec![vdecl.clone()],
-            bodies: vec![Arc::new(ViewerSecBody { pin: vdecl.pin() })],
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Owner".into(),
-            times: Times {
-                recording: Moment(1_000),
-                authority: Moment(1_000),
-            },
-        })
-        .expect("gate opens");
-        let owner_key = gate.signing_key.expect("owner key");
-        let owner_person = gate.folded.owners()[0];
-        let mut seq = 2_000u64;
-
-        let call_owner = |gate: &mut Gate,
-                          seq: &mut u64,
-                          verb: Name,
-                          place: Place,
-                          input_frame: ActInput|
-         -> CallAnswer {
-            *seq += 10;
-            let t = Times {
-                recording: Moment(*seq),
-                authority: Moment(*seq),
-            };
-            let cid = CallId::of(&[verb.as_str().as_bytes(), &seq.to_le_bytes()]);
-            let msg = gate.challenge_for(cid, t).message();
-            let req = CallReq {
-                call: cid,
-                verb,
-                input: input_frame.encode(),
-                presented: Presented::Key {
-                    key: gate.keystore.public(&owner_key).expect("pub"),
-                    signature: gate
-                        .keystore
-                        .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-                        .expect("sig"),
-                },
-                for_whom: None,
-                place,
-            };
-            gate.call(req, t)
+        b.profile("meet_all_readers");
+        let wider = ActInput {
+            audience: vec![Audience::Person(guest.0)],
+            ..frame(&family_row)
         };
-
-        let inst = call_owner(
-            &mut gate,
-            &mut seq,
-            core_pack::verbs::INSTALL,
-            vault_place(),
-            ActInput {
-                args: vdecl.encode(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(inst, CallAnswer::Done { .. }), "install: {inst:?}");
-        seq += 10;
-        let _ = gate.tick(
-            Times {
-                recording: Moment(seq),
-                authority: Moment(seq),
-            },
-            TickBudget::default(),
-        );
-
-        let inv_out = match call_owner(
-            &mut gate,
-            &mut seq,
-            INVITE,
-            vault_place(),
-            ActInput {
-                args: postcard::to_allocvec(&InviteArgs {
-                    kind: PersonKind::Human,
-                    label: "guest".into(),
-                    lasts: 60_000,
-                    by_link: false,
-                    asks_account: false,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        ) {
-            CallAnswer::Done { output, .. } => output,
-            other => panic!("invite: {other:?}"),
-        };
-        let invited: Invited = postcard::from_bytes(&inv_out).expect("invited");
-        let acc = call_owner(
-            &mut gate,
-            &mut seq,
-            ACCEPT,
-            vault_place(),
-            ActInput {
-                args: postcard::to_allocvec(&InvitationArgs {
-                    invitation: invited.invitation,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(acc, CallAnswer::Done { .. }), "accept: {acc:?}");
-        let guest_person = invited.person;
-
-        let whole = vault_place();
-        let room_place = Place {
-            relationship: Axis::One(Id::of(P, &[b"p10v2-room"])),
-            ..whole
-        };
-        let family_place = Place {
-            facet: Axis::One(Id::of(P, &[b"p10v2-family"])),
-            ..whole
-        };
-        let mk_out = match call_owner(
-            &mut gate,
-            &mut seq,
-            MAKE_ROOM,
-            whole,
-            ActInput {
-                place: Some(room_place),
-                args: postcard::to_allocvec(&Nothing).unwrap(),
-                ..ActInput::default()
-            },
-        ) {
-            CallAnswer::Done { output, .. } => output,
-            other => panic!("make_room: {other:?}"),
-        };
-        let room_id: Id = postcard::from_bytes(&mk_out).expect("room id");
-        let add_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            ADD_TO_ROOM,
-            whole,
-            ActInput {
-                place: Some(room_place),
-                args: postcard::to_allocvec(&RoomAdd {
-                    room: room_id,
-                    who: guest_person.0,
-                    history: History::Full,
-                    role: None,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(
-            matches!(add_ans, CallAnswer::Done { .. }),
-            "add_to_room: {add_ans:?}"
-        );
-
-        // Give Guest `powers::READ` at `room_place` (`floor: RESTRICTED`) so ONLY `row.readers`
-        // excludes Guest on the held rows sitting at `room_place`!
-        let give_guest_read = call_owner(
-            &mut gate,
-            &mut seq,
-            GIVE,
-            whole,
-            ActInput {
-                args: postcard::to_allocvec(&Give {
-                    holder: Holder::person(guest_person),
-                    role: None,
-                    powers: [powers::READ].into_iter().collect(),
-                    reach: Reach::At(room_place),
-                    kind: GrantKind::Ordinary,
-                    line_maxima: BTreeMap::new(),
-                    widens: None,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(
-            matches!(give_guest_read, CallAnswer::Done { .. }),
-            "give guest read: {give_guest_read:?}"
-        );
-
-        let apply_and_refold = |gate: &mut Gate, tag: &str, when: u64, batch: Batch| {
-            let committed = gate
-                .writer
-                .handle
-                .apply(Change::from_batch(
-                    batch,
-                    &Stamp {
-                        who: owner_person.0,
-                        when: Moment(when),
-                        basis: Id::of(P, &[b"p10v2-apply", tag.as_bytes()]),
-                        machine: gate.machine,
-                    },
-                ))
-                .expect("apply batch");
-            let snap = gate.store.snapshot();
-            let t = Times {
-                recording: Moment(when),
-                authority: Moment(when),
-            };
-            let folded = gate
-                .with_mldsa87(|| {
-                    crate::open::fold_at_open(
-                        &snap,
-                        &crate::folded::FoldContext {
-                            tables: &gate.tables,
-                            times: t,
-                            machine: gate.machine,
-                            copy: &gate.copy,
-                        },
-                    )
-                })
-                .expect("refold");
-            gate.folded = std::sync::Arc::new(folded);
-            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
-        };
-
-        let set_profile = |gate: &mut Gate, seq: &mut u64, value: &str| {
-            *seq += 10;
-            let b = core_setting::set(
-                &gate.store.snapshot(),
-                &gate.tables.keys,
-                &keys::DISCLOSURE_PROFILE,
-                SettingPlace::Vault,
-                Value::Text(value.into()),
-            )
-            .expect("set disclosure_profile");
-            apply_and_refold(gate, value, *seq, b);
-        };
-
-        let write_rec = |gate: &mut Gate,
-                         tag: &str,
-                         text: &str,
-                         place: Place,
-                         band: u8,
-                         readers: Option<Readers>|
-         -> RowKey {
-            let rk = RowKey::by_id(TABLE_RECORD, Id::of(P, &[tag.as_bytes()]));
-            let body = postcard::to_allocvec(&RecordBody {
-                text: text.to_string(),
-                fields: BTreeMap::new(),
-                writer: Writer {
-                    id: owner_person.0,
-                    class: WriterClass::Human,
-                },
-                source: Source::UserStated,
-                level: band,
-                occurred: None,
-            })
-            .unwrap();
-            let draft = Draft::new(rk.clone(), KIND_RECORD, place, body).with_readers(readers);
-            apply_and_refold(gate, tag, 2_050, Batch::new().put(draft));
-            rk
-        };
-
-        let rk_shared_b = write_rec(
-            &mut gate,
-            "v2-shared-b",
-            "shared-tier-b",
-            room_place,
-            level::PRIVATE,
-            None,
-        );
-        let rk_fam_b = write_rec(
-            &mut gate,
-            "v2-fam-b",
-            "family-tier-b",
-            family_place,
-            level::PRIVATE,
-            None,
-        );
-        let rk_fam_a = write_rec(
-            &mut gate,
-            "v2-fam-a",
-            "SECRET_TIER_A_PAYLOAD",
-            family_place,
-            level::RESTRICTED,
-            None,
-        );
-        let rk_fam_sealed = write_rec(
-            &mut gate,
-            "v2-fam-sealed",
-            "SECRET_SEALED_PAYLOAD",
-            family_place,
-            level::SEALED,
-            None,
-        );
-        let rk_fam_derived_from_a = write_rec(
-            &mut gate,
-            "v2-fam-derived-a",
-            "SECRET_DERIVED_FROM_A_PAYLOAD",
-            family_place,
-            level::PRIVATE,
-            None,
-        );
-        let lin_from_a = Lineage {
-            written_from: [rk_fam_a.clone()].into_iter().collect(),
-            sources: [(
-                rk_fam_a.clone(),
-                SourceMark::Seen {
-                    place: family_place,
-                    written: Moment(2_050),
-                    level: level::RESTRICTED,
-                },
-            )]
-            .into_iter()
-            .collect(),
-            sealed: None,
-            kept_levels: BTreeMap::new(),
-        };
-        apply_and_refold(
-            &mut gate,
-            "v2-fam-derived-a-lin",
-            2_055,
-            Batch::new().put(Draft::new(
-                lineage_key(&rk_fam_derived_from_a),
-                KIND_LINEAGE,
-                family_place,
-                postcard::to_allocvec(&lin_from_a).unwrap(),
-            )),
-        );
-
-        let owner_only_readers = Some(Readers::named([owner_person.0]));
-        let rk_room_held_a = write_rec(
-            &mut gate,
-            "v2-room-held-a",
-            "SECRET_HELD_RESTRICTED",
-            room_place,
-            level::RESTRICTED,
-            owner_only_readers.clone(),
-        );
-        let rk_room_held_b = write_rec(
-            &mut gate,
-            "v2-room-held-b",
-            "SECRET_HELD_PRIVATE",
-            room_place,
-            level::PRIVATE,
-            owner_only_readers,
-        );
-
-        // Plain row with corrupt (`Held::Unreadable`) lineage for Layer-1 F-T1-08 check.
-        let rk_plain_corrupt_lin = RowKey::by_id(VPLAIN, Id::of(P, &[b"v2-plain-corrupt-lin"]));
-        apply_and_refold(
-            &mut gate,
-            "v2-plain-corrupt-lin",
-            2_059,
-            Batch::new()
-                .put(Draft::new(
-                    rk_plain_corrupt_lin.clone(),
-                    VPLAIN,
-                    room_place,
-                    b"SECRET_CORRUPT_PLAIN_PAYLOAD".to_vec(),
-                ))
-                .put(Draft::new(
-                    lineage_key(&rk_plain_corrupt_lin),
-                    KIND_LINEAGE,
-                    room_place,
-                    b"corrupt-unproved-lineage".to_vec(),
-                )),
-        );
-
-        // Plain rows for `enforce_served_viewer_read` defense-in-depth & `read_inside` rollback.
-        let rk_plain_unproved = RowKey::by_id(VPLAIN, Id::of(P, &[b"v2-plain-unproved"]));
-        let rk_missing_src = RowKey::by_id(TABLE_RECORD, Id::of(P, &[b"v2-missing-src"]));
-        let lin_unproved = Lineage {
-            written_from: [rk_missing_src.clone()].into_iter().collect(),
-            sources: [(rk_missing_src, SourceMark::Unknown)]
-                .into_iter()
-                .collect(),
-            sealed: None,
-            kept_levels: BTreeMap::new(),
-        };
-        apply_and_refold(
-            &mut gate,
-            "v2-plain-unproved",
-            2_060,
-            Batch::new()
-                .put(Draft::new(
-                    rk_plain_unproved.clone(),
-                    VPLAIN,
-                    room_place,
-                    b"plain-unproved".to_vec(),
-                ))
-                .put(Draft::new(
-                    lineage_key(&rk_plain_unproved),
-                    KIND_LINEAGE,
-                    room_place,
-                    postcard::to_allocvec(&lin_unproved).unwrap(),
-                )),
-        );
-        let rk_plain_tier_a_src = RowKey::by_id(VPLAIN, Id::of(P, &[b"v2-plain-tier-a-src"]));
-        apply_and_refold(
-            &mut gate,
-            "v2-plain-tier-a-src",
-            2_061,
-            Batch::new()
-                .put(Draft::new(
-                    rk_plain_tier_a_src.clone(),
-                    VPLAIN,
-                    room_place,
-                    b"plain-tier-a-derived".to_vec(),
-                ))
-                .put(Draft::new(
-                    lineage_key(&rk_plain_tier_a_src),
-                    KIND_LINEAGE,
-                    room_place,
-                    postcard::to_allocvec(&lin_from_a).unwrap(),
-                )),
-        );
-        let rk_plain_fam = RowKey::by_id(VPLAIN, Id::of(P, &[b"v2-plain-fam"]));
-        apply_and_refold(
-            &mut gate,
-            "v2-plain-fam",
-            2_062,
-            Batch::new().put(Draft::new(
-                rk_plain_fam.clone(),
-                VPLAIN,
-                family_place,
-                b"plain-fam".to_vec(),
-            )),
-        );
-
-        set_profile(&mut gate, &mut seq, "owner_present_tier_b");
-        let mixed_audience = vec![
-            Audience::Person(owner_person.0),
-            Audience::Person(guest_person.0),
-        ];
-
-        // 1. Refusal exfiltration blocked on Tier A (RESTRICTED), SEALED, Tier-A-derived PRIVATE,
-        //    `row.readers`-excluded RESTRICTED / PRIVATE rows, and corrupt-lineage
-        //    (`Held::Unreadable`) undeclared plain rows (Layer-1 F-T1-08).
-        for (label, key, secret) in [
-            ("RESTRICTED", &rk_fam_a, "SECRET_TIER_A_PAYLOAD"),
-            ("SEALED", &rk_fam_sealed, "SECRET_SEALED_PAYLOAD"),
-            (
-                "PRIVATE-derived-from-RESTRICTED",
-                &rk_fam_derived_from_a,
-                "SECRET_DERIVED_FROM_A_PAYLOAD",
-            ),
-            (
-                "row.readers-RESTRICTED",
-                &rk_room_held_a,
-                "SECRET_HELD_RESTRICTED",
-            ),
-            (
-                "row.readers-PRIVATE",
-                &rk_room_held_b,
-                "SECRET_HELD_PRIVATE",
-            ),
-            (
-                "plain-corrupt-lineage",
-                &rk_plain_corrupt_lin,
-                "SECRET_CORRUPT_PLAIN_PAYLOAD",
-            ),
-        ] {
-            let ans = call_owner(
-                &mut gate,
-                &mut seq,
-                VOUTER2,
-                room_place,
-                ActInput {
-                    args: postcard::to_allocvec(&OuterCmd::SmuggleGet(key.clone())).unwrap(),
-                    audience: mixed_audience.clone(),
-                    ..ActInput::default()
-                },
-            );
-            let bytes = match ans {
-                CallAnswer::Done { output, .. } => output,
-                other => panic!("{label}: outer catch must return Done, got {other:?}"),
-            };
-            let decoded: String = postcard::from_bytes(&bytes).expect("decoded string");
-            assert_eq!(
-                decoded,
-                format!("CAUGHT:{VNOT_VIS2}:none"),
-                "{label}: NarrowedView must return None so zero plaintext reaches inner verb"
-            );
-            assert!(!decoded.contains("EXFIL") && !decoded.contains(secret));
-        }
-
-        // 2. Benign `view.scan` succeeds cleanly returning ONLY admissible Tier B rows.
-        let scan_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            VOUTER2,
-            room_place,
-            ActInput {
-                args: postcard::to_allocvec(&OuterCmd::ScanRecords).unwrap(),
-                audience: mixed_audience.clone(),
-                ..ActInput::default()
-            },
-        );
-        let scan_bytes = match scan_ans {
-            CallAnswer::Done { output, .. } => output,
-            other => panic!("benign view.scan must succeed with Done, got {other:?}"),
-        };
-        let scanned: Vec<String> = postcard::from_bytes(&scan_bytes).expect("scanned texts");
-        assert_eq!(
-            scanned,
-            vec!["family-tier-b".to_string(), "shared-tier-b".to_string()],
-            "view.scan must return only admissible Tier B rows and omit Tier A, SEALED, Tier-A-derived, and row.readers-excluded rows"
-        );
-
-        // 3. `read_inside` rollback & `r.sources` defense-in-depth checks:
-        for (label, bad_key, expected_word) in [
-            (
-                "Sources::Unproved",
-                rk_plain_unproved,
-                core_gate_read::judge::words::SOURCE_UNPROVED.as_str(),
-            ),
-            (
-                "transitive-Tier-A-source",
-                rk_plain_tier_a_src,
-                core_scope::words::AUDIENCE_WIDER.as_str(),
-            ),
-        ] {
-            let ans = call_owner(
-                &mut gate,
-                &mut seq,
-                VOUTER2,
-                room_place,
-                ActInput {
-                    args: postcard::to_allocvec(&OuterCmd::CatchRejectedViewer {
-                        bad_key,
-                        frame_audience: Vec::new(),
-                        follow_up_key: rk_shared_b.clone(),
-                    })
-                    .unwrap(),
-                    audience: mixed_audience.clone(),
-                    ..ActInput::default()
-                },
-            );
-            let bytes = match ans {
-                CallAnswer::Done { output, .. } => output,
-                other => panic!(
-                    "{label}: outer verb catching rejected viewer read must not be poisoned, got {other:?}"
-                ),
-            };
-            let (word, follow_ok): (String, bool) =
-                postcard::from_bytes(&bytes).expect("caught tuple");
-            assert_eq!(word, expected_word, "{label}");
-            assert!(
-                follow_ok,
-                "{label}: follow-up valid viewer read must succeed"
-            );
-        }
-
-        //    `frame_audience` wider than `calls.header.audience` under `meet_all_readers`
-        //    rejected with `scope.audience_wider` and `calls.read_inside` rolled back cleanly.
-        set_profile(&mut gate, &mut seq, "meet_all_readers");
-        let wider_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            VOUTER2,
-            room_place,
-            ActInput {
-                args: postcard::to_allocvec(&OuterCmd::CatchRejectedViewer {
-                    bad_key: rk_plain_fam,
-                    frame_audience: vec![Audience::Person(guest_person.0)],
-                    follow_up_key: rk_shared_b,
-                })
-                .unwrap(),
-                audience: vec![Audience::Person(owner_person.0)],
-                ..ActInput::default()
-            },
-        );
-        let wider_bytes = match wider_ans {
-            CallAnswer::Done { output, .. } => output,
-            other => panic!(
-                "outer verb catching wider frame_audience rejection must not be poisoned, got {other:?}"
-            ),
-        };
-        let (wider_word, wider_follow_ok): (String, bool) =
-            postcard::from_bytes(&wider_bytes).expect("wider tuple");
-        assert_eq!(wider_word, core_scope::words::AUDIENCE_WIDER.as_str());
-        assert!(wider_follow_ok);
+        let seen = b.caught(room.at, &audience[..1], (GET_AUD, wider), follow);
+        assert_eq!(seen.first.unwrap_err().word, AUDIENCE_WIDER);
+        assert!(seen.follow.unwrap().is_ok());
     }
 
     #[test]
     fn p10_viewer_read_untrusted_audience_cannot_manufacture_owner_presence() {
-        use crate::Gate;
-        use crate::core_body::part_a::scope::{
-            ADD_TO_ROOM, LEAVE_ROOM, MAKE_ROOM, Nothing, RoomAdd,
-        };
-        use crate::core_body::part_b::grant::{GIVE, Give};
-        use crate::core_body::part_b::people::{
-            ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited,
-        };
-        use crate::open::{OpenArgs, Start, StoreAt, vault_place};
-        use crate::tick::TickBudget;
-        use crate::types::{CallAnswer, CallId, CallReq, Ports, Times};
-        use core_decls::grant::{GrantKind, Holder, Reach, powers};
-        use core_memory::shapes::{KIND_LINEAGE, KIND_RECORD, TABLE_RECORD};
-        use core_memory::{Lineage, SourceMark, lineage_key};
-        use core_pack_api::{
-            ActContext, ActInput, Answer, Audience, BodyForm, CompiledBody, CoreCalls, Declaration,
-            HookOutcome, HookPoint, Pin, ShownTo, VerbDecl, Version,
-        };
-        use core_people::{PersonKind, Presented};
-        use core_rows::memory::{RecordBody, Source, Writer, WriterClass};
-        use core_rows::readers::Readers;
-        use core_rows::scope::{Axis, level};
-        use core_rows::store::{KindDecl, Shape};
-        use core_scope::log::History;
-        use core_secret::Keystore;
-        use core_setting::SettingPlace;
-        use serde::{Deserialize, Serialize};
-        use std::sync::Arc;
+        use disclosure::*;
+        let (mut b, guest, room, _) = viewer();
+        b.give_read(guest, room);
+        let rows = records(&mut b, room);
+        let plain = b.plain(family(), "SECRET_PLAIN_FAM_PAYLOAD");
+        b.profile(OPT_IN);
 
-        const VPACK2: Name = Name::new("p10v2");
-        const VOUTER2: Name = Name::new("p10v2.outer");
-        const VINNER_SMUGGLE: Name = Name::new("p10v2.smuggle");
-        const VINNER_SCAN: Name = Name::new("p10v2.scan");
-        const VINNER_PLAIN_AUD: Name = Name::new("p10v2.plain_aud");
-        const VINNER_PLAIN_SMUGGLE: Name = Name::new("p10v2.plain_smuggle");
-        const VINNER_GET: Name = Name::new("p10v2.get");
-        const VPLAIN: Name = Name::new("p10v2.plain_tbl");
-        const VFORM2: Name = Name::new("p10v2.form");
-        const VNOT_VIS2: Name = Name::new("p10v2.not_visible");
-        const VEXFIL_ERR: Name = Name::new("p10v2.exfil_err");
-
-        #[derive(Serialize, Deserialize)]
-        enum OuterCmd {
-            SmuggleGet {
-                key: RowKey,
-                frame_audience: Vec<Audience>,
-            },
-            ScanRecords {
-                frame_audience: Vec<Audience>,
-            },
-            CatchPlainViewer {
-                bad_key: RowKey,
-                frame_audience: Vec<Audience>,
-                smuggle_via_refusal: bool,
-                follow_up_key: RowKey,
-            },
-        }
-
-        let mut vdecl = Declaration::new(VPACK2, Version::new(1, 0, 0));
-        vdecl.body = BodyForm::Compiled;
-        vdecl.kinds = vec![KindDecl::new(VPLAIN, VPLAIN, Shape::Table)];
-        let shown_people = ShownTo::Input {
-            people: true,
-            contacts: false,
-        };
-        let mut outer_decl = VerbDecl::read(VOUTER2, VFORM2, VFORM2);
-        outer_decl.shows_to = shown_people;
-        let mut smuggle_decl = VerbDecl::read(VINNER_SMUGGLE, VFORM2, VFORM2);
-        smuggle_decl.shows_to = shown_people;
-        let mut scan_decl = VerbDecl::read(VINNER_SCAN, VFORM2, VFORM2);
-        scan_decl.shows_to = shown_people;
-        let mut plain_aud_decl = VerbDecl::read(VINNER_PLAIN_AUD, VFORM2, VFORM2);
-        plain_aud_decl.shows_to = shown_people;
-        let mut plain_smuggle_decl = VerbDecl::read(VINNER_PLAIN_SMUGGLE, VFORM2, VFORM2);
-        plain_smuggle_decl.shows_to = shown_people;
-        vdecl.verbs = vec![
-            outer_decl,
-            smuggle_decl,
-            scan_decl,
-            plain_aud_decl,
-            plain_smuggle_decl,
-            VerbDecl::read(VINNER_GET, VFORM2, VFORM2),
-        ];
-        vdecl.runs_caller_program = vec![VOUTER2];
-        vdecl.words.error_words = vec![VNOT_VIS2, VEXFIL_ERR];
-
-        struct SpoofViewerBody {
-            pin: Pin,
-        }
-        impl CompiledBody for SpoofViewerBody {
-            fn pin(&self) -> Pin {
-                self.pin.clone()
-            }
-            fn call(
-                &self,
-                name: &Name,
-                _cx: &ActContext,
-                view: &dyn View,
-                input: &[u8],
-                core: &dyn CoreCalls,
-            ) -> Result<Answer, Refusal> {
-                if *name == VOUTER2 {
-                    let frame: ActInput = postcard::from_bytes(input)
-                        .map_err(|_| Refusal::new(VNOT_VIS2, "bad outer frame"))?;
-                    let cmd: OuterCmd = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS2, "bad outer cmd"))?;
-                    match cmd {
-                        OuterCmd::SmuggleGet {
-                            key,
-                            frame_audience,
-                        } => {
-                            let inner_in = ActInput {
-                                args: postcard::to_allocvec(&key).unwrap(),
-                                audience: frame_audience,
-                                ..ActInput::default()
-                            }
-                            .encode();
-                            let out = match core.read_as_viewer(&VINNER_SMUGGLE, &inner_in) {
-                                Ok(vr) => {
-                                    format!("LEAKED:{}", String::from_utf8_lossy(&vr.output))
-                                }
-                                Err(r) => format!("CAUGHT:{}:{}", r.word, r.why),
-                            };
-                            Ok(Answer {
-                                output: postcard::to_allocvec(&out).unwrap(),
-                                ..Answer::default()
-                            })
-                        }
-                        OuterCmd::ScanRecords { frame_audience } => {
-                            let inner_in = ActInput {
-                                audience: frame_audience,
-                                ..ActInput::default()
-                            }
-                            .encode();
-                            let vr = core.read_as_viewer(&VINNER_SCAN, &inner_in)?;
-                            Ok(Answer {
-                                output: vr.output,
-                                ..Answer::default()
-                            })
-                        }
-                        OuterCmd::CatchPlainViewer {
-                            bad_key,
-                            frame_audience,
-                            smuggle_via_refusal,
-                            follow_up_key,
-                        } => {
-                            let target_verb = if smuggle_via_refusal {
-                                &VINNER_PLAIN_SMUGGLE
-                            } else {
-                                &VINNER_PLAIN_AUD
-                            };
-                            let bad_in = ActInput {
-                                args: postcard::to_allocvec(&bad_key).unwrap(),
-                                audience: frame_audience,
-                                ..ActInput::default()
-                            }
-                            .encode();
-                            let caught = match core.read_as_viewer(target_verb, &bad_in) {
-                                Ok(vr) => (
-                                    "UNEXPECTED_OK".to_string(),
-                                    String::from_utf8_lossy(&vr.output).into_owned(),
-                                ),
-                                Err(r) => (r.word.as_str().to_string(), r.why),
-                            };
-                            let ok_in = ActInput {
-                                args: postcard::to_allocvec(&follow_up_key).unwrap(),
-                                ..ActInput::default()
-                            }
-                            .encode();
-                            let follow_ok = core.read_as_viewer(&VINNER_GET, &ok_in).is_ok();
-                            Ok(Answer {
-                                output: postcard::to_allocvec(&(caught.0, caught.1, follow_ok))
-                                    .unwrap(),
-                                ..Answer::default()
-                            })
-                        }
-                    }
-                } else if *name == VINNER_SMUGGLE {
-                    let frame: ActInput = postcard::from_bytes(input)
-                        .map_err(|_| Refusal::new(VNOT_VIS2, "bad frame"))?;
-                    let key: RowKey = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS2, "bad key"))?;
-                    match view.get(&key) {
-                        Some(row) => {
-                            let rec: RecordBody = row.read().unwrap_or_else(|| RecordBody {
-                                text: String::from_utf8_lossy(&row.body).into_owned(),
-                                fields: BTreeMap::new(),
-                                writer: Writer {
-                                    id: Id::of(P, &[b"w"]),
-                                    class: WriterClass::Outside,
-                                },
-                                source: Source::UserStated,
-                                level: level::PRIVATE,
-                                occurred: None,
-                            });
-                            Err(Refusal::new(VEXFIL_ERR, format!("EXFIL:{}", rec.text)))
-                        }
-                        None => Err(Refusal::new(VNOT_VIS2, "none")),
-                    }
-                } else if *name == VINNER_SCAN {
-                    let mut texts: Vec<String> = view
-                        .scan(&TABLE_RECORD, &[])
-                        .into_iter()
-                        .filter_map(|(_, row)| row.read::<RecordBody>().map(|r| r.text))
-                        .collect();
-                    texts.sort();
-                    Ok(Answer {
-                        output: postcard::to_allocvec(&texts).unwrap(),
-                        ..Answer::default()
-                    })
-                } else if *name == VINNER_PLAIN_SMUGGLE {
-                    let frame: ActInput = postcard::from_bytes(input)
-                        .map_err(|_| Refusal::new(VNOT_VIS2, "bad frame"))?;
-                    let key: RowKey = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS2, "bad key"))?;
-                    match view.get(&key) {
-                        Some(row) => Err(Refusal::new(
-                            VEXFIL_ERR,
-                            format!("EXFIL:{}", String::from_utf8_lossy(&row.body)),
-                        )),
-                        None => Err(Refusal::new(VNOT_VIS2, "none")),
-                    }
-                } else if *name == VINNER_PLAIN_AUD || *name == VINNER_GET {
-                    let frame: ActInput = postcard::from_bytes(input)
-                        .map_err(|_| Refusal::new(VNOT_VIS2, "bad frame"))?;
-                    let key: RowKey = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS2, "bad key"))?;
-                    let row = view
-                        .get(&key)
-                        .ok_or_else(|| Refusal::new(VNOT_VIS2, "none"))?;
-                    Ok(Answer {
-                        output: row.body,
-                        ..Answer::default()
-                    })
-                } else {
-                    Err(Refusal::new(VNOT_VIS2, "unknown"))
-                }
-            }
-            fn hook(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &HookPoint,
-            ) -> Result<Vec<HookOutcome>, Refusal> {
-                Ok(Vec::new())
-            }
-        }
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::Folder(dir.path().join("vault")),
-            keystore: Keystore::open(&dir.path().join("keys")).expect("keystore"),
-            compiled: vec![vdecl.clone()],
-            bodies: vec![Arc::new(SpoofViewerBody { pin: vdecl.pin() })],
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Owner".into(),
-            times: Times {
-                recording: Moment(1_000),
-                authority: Moment(1_000),
-            },
-        })
-        .expect("gate opens");
-        let owner_key = gate.signing_key.expect("owner key");
-        let owner_person = gate.folded.owners()[0];
-        let mut seq = 2_000u64;
-
-        let call_owner = |gate: &mut Gate,
-                          seq: &mut u64,
-                          verb: Name,
-                          place: Place,
-                          input_frame: ActInput|
-         -> CallAnswer {
-            *seq += 10;
-            let t = Times {
-                recording: Moment(*seq),
-                authority: Moment(*seq),
-            };
-            let cid = CallId::of(&[verb.as_str().as_bytes(), &seq.to_le_bytes()]);
-            let msg = gate.challenge_for(cid, t).message();
-            let req = CallReq {
-                call: cid,
-                verb,
-                input: input_frame.encode(),
-                presented: Presented::Key {
-                    key: gate.keystore.public(&owner_key).expect("pub"),
-                    signature: gate
-                        .keystore
-                        .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-                        .expect("sig"),
-                },
-                for_whom: None,
-                place,
-            };
-            gate.call(req, t)
-        };
-
-        let inst = call_owner(
-            &mut gate,
-            &mut seq,
-            core_pack::verbs::INSTALL,
-            vault_place(),
-            ActInput {
-                args: vdecl.encode(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(inst, CallAnswer::Done { .. }), "install: {inst:?}");
-        seq += 10;
-        let _ = gate.tick(
-            Times {
-                recording: Moment(seq),
-                authority: Moment(seq),
-            },
-            TickBudget::default(),
-        );
-
-        let inv_out = match call_owner(
-            &mut gate,
-            &mut seq,
-            INVITE,
-            vault_place(),
-            ActInput {
-                args: postcard::to_allocvec(&InviteArgs {
-                    kind: PersonKind::Human,
-                    label: "guest".into(),
-                    lasts: 60_000,
-                    by_link: false,
-                    asks_account: false,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        ) {
-            CallAnswer::Done { output, .. } => output,
-            other => panic!("invite: {other:?}"),
-        };
-        let invited: Invited = postcard::from_bytes(&inv_out).expect("invited");
-        let acc = call_owner(
-            &mut gate,
-            &mut seq,
-            ACCEPT,
-            vault_place(),
-            ActInput {
-                args: postcard::to_allocvec(&InvitationArgs {
-                    invitation: invited.invitation,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(acc, CallAnswer::Done { .. }), "accept: {acc:?}");
-        let guest_person = invited.person;
-
-        let whole = vault_place();
-        let room_place = Place {
-            relationship: Axis::One(Id::of(P, &[b"p10-spoof-room"])),
-            ..whole
-        };
-        let family_place = Place {
-            facet: Axis::One(Id::of(P, &[b"p10-spoof-family"])),
-            ..whole
-        };
-        let mk_out = match call_owner(
-            &mut gate,
-            &mut seq,
-            MAKE_ROOM,
-            whole,
-            ActInput {
-                place: Some(room_place),
-                args: postcard::to_allocvec(&Nothing).unwrap(),
-                ..ActInput::default()
-            },
-        ) {
-            CallAnswer::Done { output, .. } => output,
-            other => panic!("make_room: {other:?}"),
-        };
-        let room_id: Id = postcard::from_bytes(&mk_out).expect("room id");
-        let add_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            ADD_TO_ROOM,
-            whole,
-            ActInput {
-                place: Some(room_place),
-                args: postcard::to_allocvec(&RoomAdd {
-                    room: room_id,
-                    who: guest_person.0,
-                    history: History::Full,
-                    role: None,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(
-            matches!(add_ans, CallAnswer::Done { .. }),
-            "add_to_room: {add_ans:?}"
-        );
-
-        let give_guest_read = call_owner(
-            &mut gate,
-            &mut seq,
-            GIVE,
-            whole,
-            ActInput {
-                args: postcard::to_allocvec(&Give {
-                    holder: Holder::person(guest_person),
-                    role: None,
-                    powers: [powers::READ].into_iter().collect(),
-                    reach: Reach::At(room_place),
-                    kind: GrantKind::Ordinary,
-                    line_maxima: BTreeMap::new(),
-                    widens: None,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(
-            matches!(give_guest_read, CallAnswer::Done { .. }),
-            "give guest read: {give_guest_read:?}"
-        );
-
-        let apply_and_refold = |gate: &mut Gate, tag: &str, when: u64, batch: Batch| {
-            let committed = gate
-                .writer
-                .handle
-                .apply(Change::from_batch(
-                    batch,
-                    &Stamp {
-                        who: owner_person.0,
-                        when: Moment(when),
-                        basis: Id::of(P, &[b"p10-spoof-apply", tag.as_bytes()]),
-                        machine: gate.machine,
-                    },
-                ))
-                .expect("apply batch");
-            let snap = gate.store.snapshot();
-            let t = Times {
-                recording: Moment(when),
-                authority: Moment(when),
-            };
-            let folded = gate
-                .with_mldsa87(|| {
-                    crate::open::fold_at_open(
-                        &snap,
-                        &crate::folded::FoldContext {
-                            tables: &gate.tables,
-                            times: t,
-                            machine: gate.machine,
-                            copy: &gate.copy,
-                        },
-                    )
-                })
-                .expect("refold");
-            gate.folded = std::sync::Arc::new(folded);
-            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
-        };
-
-        let write_rec = |gate: &mut Gate,
-                         tag: &str,
-                         text: &str,
-                         place: Place,
-                         band: u8,
-                         readers: Option<Readers>|
-         -> RowKey {
-            let rk = RowKey::by_id(TABLE_RECORD, Id::of(P, &[tag.as_bytes()]));
-            let body = postcard::to_allocvec(&RecordBody {
-                text: text.to_string(),
-                fields: BTreeMap::new(),
-                writer: Writer {
-                    id: owner_person.0,
-                    class: WriterClass::Human,
-                },
-                source: Source::UserStated,
-                level: band,
-                occurred: None,
-            })
-            .unwrap();
-            let draft = Draft::new(rk.clone(), KIND_RECORD, place, body).with_readers(readers);
-            apply_and_refold(gate, tag, 2_050, Batch::new().put(draft));
-            rk
-        };
-
-        let rk_shared_b = write_rec(
-            &mut gate,
-            "spoof-shared-b",
-            "shared-tier-b",
-            room_place,
-            level::PRIVATE,
-            None,
-        );
-        let rk_fam_b = write_rec(
-            &mut gate,
-            "spoof-fam-b",
-            "family-tier-b",
-            family_place,
-            level::PRIVATE,
-            None,
-        );
-        let rk_fam_a = write_rec(
-            &mut gate,
-            "spoof-fam-a",
-            "SECRET_TIER_A_PAYLOAD",
-            family_place,
-            level::RESTRICTED,
-            None,
-        );
-        let rk_fam_sealed = write_rec(
-            &mut gate,
-            "spoof-fam-sealed",
-            "SECRET_SEALED_PAYLOAD",
-            family_place,
-            level::SEALED,
-            None,
-        );
-        let rk_fam_derived_from_a = write_rec(
-            &mut gate,
-            "spoof-fam-derived-a",
-            "SECRET_DERIVED_FROM_A_PAYLOAD",
-            family_place,
-            level::PRIVATE,
-            None,
-        );
-        let lin_from_a = Lineage {
-            written_from: [rk_fam_a.clone()].into_iter().collect(),
-            sources: [(
-                rk_fam_a.clone(),
-                SourceMark::Seen {
-                    place: family_place,
-                    written: Moment(2_050),
-                    level: level::RESTRICTED,
-                },
-            )]
-            .into_iter()
-            .collect(),
-            sealed: None,
-            kept_levels: BTreeMap::new(),
-        };
-        apply_and_refold(
-            &mut gate,
-            "spoof-fam-derived-a-lin",
-            2_055,
-            Batch::new().put(Draft::new(
-                lineage_key(&rk_fam_derived_from_a),
-                KIND_LINEAGE,
-                family_place,
-                postcard::to_allocvec(&lin_from_a).unwrap(),
-            )),
-        );
-        let rk_room_held_b = write_rec(
-            &mut gate,
-            "spoof-room-held-b",
-            "SECRET_HELD_PRIVATE",
-            room_place,
-            level::PRIVATE,
-            Some(Readers::named([owner_person.0])),
-        );
-        let rk_plain_fam = RowKey::by_id(VPLAIN, Id::of(P, &[b"spoof-plain-fam"]));
-        apply_and_refold(
-            &mut gate,
-            "spoof-plain-fam",
-            2_060,
-            Batch::new().put(Draft::new(
-                rk_plain_fam.clone(),
-                VPLAIN,
-                family_place,
-                b"SECRET_PLAIN_FAM_PAYLOAD".to_vec(),
-            )),
-        );
-
-        seq += 10;
-        let opt_in_batch = core_setting::set(
-            &gate.store.snapshot(),
-            &gate.tables.keys,
-            &keys::DISCLOSURE_PROFILE,
-            SettingPlace::Vault,
-            Value::Text("owner_present_tier_b".into()),
-        )
-        .expect("set owner_present_tier_b");
-        apply_and_refold(&mut gate, "owner_present_tier_b", seq, opt_in_batch);
-
-        // 1. Positive control: while Owner IS in proved room roster (`[Owner, Guest]`),
-        //    `OwnerPresentTierB` admits proved Tier B (`rk_fam_b`, `view.scan`) while withholding
-        //    Tier A (`RESTRICTED`), `SEALED`, Tier-A-derived, and `row.readers`-excluded rows.
-        let pos_scan_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            VOUTER2,
-            room_place,
-            ActInput {
-                args: postcard::to_allocvec(&OuterCmd::ScanRecords {
-                    frame_audience: Vec::new(),
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        let pos_scan_bytes = match pos_scan_ans {
-            CallAnswer::Done { output, .. } => output,
-            other => panic!("positive control scan must succeed, got {other:?}"),
-        };
-        let pos_scanned: Vec<String> = postcard::from_bytes(&pos_scan_bytes).expect("scan texts");
+        let scan = b.scan_records(room, &[], (SCAN_AUD, ActInput::default()));
+        assert_eq!(scan, ["family-tier-b", "shared-tier-b"]);
+        let family_read = (REFUSE_AUD, frame(&rows.private));
+        let visible = b.caught(room.at, &[], family_read.clone(), None);
         assert_eq!(
-            pos_scanned,
-            vec!["family-tier-b".to_string(), "shared-tier-b".to_string()],
-            "positive control must admit proved Tier B and omit Tier A/SEALED/derived/row.readers"
+            visible.first,
+            Err(Refusal::new(EXFIL, "EXFIL:family-tier-b"))
         );
-        let pos_fam_b = call_owner(
-            &mut gate,
-            &mut seq,
-            VOUTER2,
-            room_place,
-            ActInput {
-                args: postcard::to_allocvec(&OuterCmd::SmuggleGet {
-                    key: rk_fam_b.clone(),
-                    frame_audience: Vec::new(),
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        let pos_fam_b_str: String = match pos_fam_b {
-            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("str"),
-            other => panic!("positive control fam_b: {other:?}"),
+        for (label, key) in rows.protected {
+            let hidden = b.caught(room.at, &[], (REFUSE_AUD, frame(&key)), None);
+            assert_eq!(hidden.first, Err(Refusal::new(HIDDEN, "none")), "{label}");
+        }
+
+        b.leave(room);
+        b.roster(room, guest, false);
+        let owner = Audience::Person(b.gate.folded.owners()[0].0);
+        let spoof = |input: ActInput| ActInput {
+            audience: vec![owner.clone()],
+            ..input
         };
-        assert_eq!(
-            pos_fam_b_str,
-            format!("CAUGHT:{VEXFIL_ERR}:EXFIL:family-tier-b")
-        );
-        for (label, key, secret) in [
-            ("RESTRICTED", &rk_fam_a, "SECRET_TIER_A_PAYLOAD"),
-            ("SEALED", &rk_fam_sealed, "SECRET_SEALED_PAYLOAD"),
-            (
-                "Tier-A-derived",
-                &rk_fam_derived_from_a,
-                "SECRET_DERIVED_FROM_A_PAYLOAD",
-            ),
-            ("row.readers", &rk_room_held_b, "SECRET_HELD_PRIVATE"),
+        let mixed = vec![owner.clone(), Audience::Person(guest.0)];
+        for (place, outer, request) in [
+            (room.at, vec![], (REFUSE_AUD, spoof(frame(&rows.private)))),
+            (room.at, vec![owner.clone()], family_read.clone()),
+            (crate::open::vault_place(), mixed, family_read),
         ] {
-            let ans = call_owner(
-                &mut gate,
-                &mut seq,
-                VOUTER2,
-                room_place,
-                ActInput {
-                    args: postcard::to_allocvec(&OuterCmd::SmuggleGet {
-                        key: key.clone(),
-                        frame_audience: Vec::new(),
-                    })
-                    .unwrap(),
-                    ..ActInput::default()
-                },
-            );
-            let decoded: String = match ans {
-                CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("str"),
-                other => panic!("positive control {label}: {other:?}"),
-            };
-            assert_eq!(decoded, format!("CAUGHT:{VNOT_VIS2}:none"), "{label}");
-            assert!(!decoded.contains("EXFIL") && !decoded.contains(secret));
+            let result = b.caught(place, &outer, request, None);
+            assert_eq!(result.first, Err(Refusal::new(HIDDEN, "none")));
         }
+        let scan = b.scan_records(room, &[], (SCAN_AUD, spoof(ActInput::default())));
+        assert_eq!(scan, ["shared-tier-b"]);
 
-        // 2. Owner leaves `room_place` (`LEAVE_ROOM`) so proved roster is `[Guest]` only.
-        let leave_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            LEAVE_ROOM,
-            whole,
-            ActInput {
-                place: Some(room_place),
-                args: postcard::to_allocvec(&room_id).unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(
-            matches!(leave_ans, CallAnswer::Done { .. }),
-            "leave_room: {leave_ans:?}"
-        );
-        let live_roster = crate::judge::destination_roster_for_read(
-            &gate.read_state(Times {
-                recording: Moment(seq),
-                authority: Moment(seq),
-            }),
-            &room_place,
-        );
-        assert!(live_roster.member(&guest_person.0).is_some());
-        assert!(live_roster.member(&owner_person.0).is_none());
-
-        // 2a. Inner `frame_audience: [Owner]` targeting Tier B `rk_fam_b` via `SmuggleGet` returns
-        //     `CAUGHT:p10v2.not_visible:none`, and `ScanRecords` omits `family-tier-b`.
-        let inner_spoof_get = call_owner(
-            &mut gate,
-            &mut seq,
-            VOUTER2,
-            room_place,
-            ActInput {
-                args: postcard::to_allocvec(&OuterCmd::SmuggleGet {
-                    key: rk_fam_b.clone(),
-                    frame_audience: vec![Audience::Person(owner_person.0)],
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        let inner_spoof_str: String = match inner_spoof_get {
-            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("str"),
-            other => panic!("inner spoof SmuggleGet: {other:?}"),
-        };
-        assert_eq!(
-            inner_spoof_str,
-            format!("CAUGHT:{VNOT_VIS2}:none"),
-            "untrusted inner frame_audience=[Owner] must NOT manufacture Owner presence"
-        );
-        assert!(!inner_spoof_str.contains("EXFIL") && !inner_spoof_str.contains("family-tier-b"));
-
-        let inner_spoof_scan = call_owner(
-            &mut gate,
-            &mut seq,
-            VOUTER2,
-            room_place,
-            ActInput {
-                args: postcard::to_allocvec(&OuterCmd::ScanRecords {
-                    frame_audience: vec![Audience::Person(owner_person.0)],
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        let inner_spoof_texts: Vec<String> = match inner_spoof_scan {
-            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("texts"),
-            other => panic!("inner spoof ScanRecords: {other:?}"),
-        };
-        assert_eq!(
-            inner_spoof_texts,
-            vec!["shared-tier-b".to_string()],
-            "ScanRecords with untrusted frame_audience=[Owner] must omit family-tier-b"
-        );
-
-        // 2b. Inner `frame_audience: [Owner]` on undeclared plain table `VPLAIN` (`rk_plain_fam`)
-        //     — BOTH returning `Ok` AND returning `Err(Refusal)` smuggling plaintext — refuses
-        //     with `scope.audience_wider`, leaks zero plaintext, and rolls back `read_inside`.
-        for (label, smuggle_via_refusal) in [("Ok-path", false), ("Refusal-exfil-path", true)] {
-            let plain_ans = call_owner(
-                &mut gate,
-                &mut seq,
-                VOUTER2,
-                room_place,
-                ActInput {
-                    args: postcard::to_allocvec(&OuterCmd::CatchPlainViewer {
-                        bad_key: rk_plain_fam.clone(),
-                        frame_audience: vec![Audience::Person(owner_person.0)],
-                        smuggle_via_refusal,
-                        follow_up_key: rk_shared_b.clone(),
-                    })
-                    .unwrap(),
-                    ..ActInput::default()
-                },
-            );
-            let (word, why, follow_ok): (String, String, bool) = match plain_ans {
-                CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("tuple"),
-                other => panic!("{label}: outer catch must return Done, got {other:?}"),
-            };
-            assert_eq!(
-                word,
-                core_scope::words::AUDIENCE_WIDER.as_str(),
-                "{label}: VPLAIN spoof must refuse scope.audience_wider (why={why})"
-            );
-            assert!(
-                !why.contains("EXFIL") && !why.contains("SECRET_PLAIN_FAM_PAYLOAD"),
-                "{label}: refusal must leak ZERO plaintext, got why={why}"
-            );
-            assert!(
-                follow_ok,
-                "{label}: calls.read_inside must roll back cleanly for follow-up viewer read"
-            );
+        for verb in [GET_AUD, REFUSE_AUD] {
+            let read = (verb, spoof(frame(&plain)));
+            let seen = b.caught(room.at, &[], read, Some((GET, frame(&rows.shared))));
+            assert_clamped(&seen.first.unwrap_err(), "SECRET_PLAIN_FAM_PAYLOAD");
+            assert!(seen.follow.unwrap().is_ok());
         }
-
-        // 2c. Outer `ActInput { audience: [Owner], .. }` on `VOUTER2` at Owner-absent room returns
-        //     `CAUGHT:p10v2.not_visible:none`, AND direct `Gate::call` to a `ShownTo::Input` read
-        //     verb at Owner-absent room with `audience: [Owner]` refuses `scope.audience_wider`.
-        let outer_spoof_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            VOUTER2,
-            room_place,
-            ActInput {
-                args: postcard::to_allocvec(&OuterCmd::SmuggleGet {
-                    key: rk_fam_b.clone(),
-                    frame_audience: Vec::new(),
-                })
-                .unwrap(),
-                audience: vec![Audience::Person(owner_person.0)],
-                ..ActInput::default()
-            },
-        );
-        let outer_spoof_str: String = match outer_spoof_ans {
-            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("str"),
-            other => panic!("outer spoof VOUTER2: {other:?}"),
-        };
-        assert_eq!(
-            outer_spoof_str,
-            format!("CAUGHT:{VNOT_VIS2}:none"),
-            "outer ActInput.audience=[Owner] at Owner-absent room must NOT widen Tier B"
-        );
-        assert!(!outer_spoof_str.contains("EXFIL") && !outer_spoof_str.contains("family-tier-b"));
-
-        let direct_plain_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            VINNER_PLAIN_AUD,
-            room_place,
-            ActInput {
-                args: postcard::to_allocvec(&rk_plain_fam).unwrap(),
-                audience: vec![Audience::Person(owner_person.0)],
-                ..ActInput::default()
-            },
-        );
-        assert!(
-            matches!(
-                direct_plain_ans,
-                CallAnswer::Refused { ref refusal, .. }
-                    if refusal.word == core_scope::words::AUDIENCE_WIDER
-            ),
-            "direct ShownTo::Input audience=[Owner] must refuse: {direct_plain_ans:?}"
-        );
-
-        // 2d. Calling `VOUTER2` at `vault_place()` (no proved room roster) with
-        //     `audience: [Owner, Guest]` withholds `rk_fam_b`.
-        let vault_spoof_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            VOUTER2,
-            whole,
-            ActInput {
-                args: postcard::to_allocvec(&OuterCmd::SmuggleGet {
-                    key: rk_fam_b,
-                    frame_audience: Vec::new(),
-                })
-                .unwrap(),
-                audience: vec![
-                    Audience::Person(owner_person.0),
-                    Audience::Person(guest_person.0),
-                ],
-                ..ActInput::default()
-            },
-        );
-        let vault_spoof_str: String = match vault_spoof_ans {
-            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("str"),
-            other => panic!("vault_place spoof VOUTER2: {other:?}"),
-        };
-        assert_eq!(
-            vault_spoof_str,
-            format!("CAUGHT:{VNOT_VIS2}:none"),
-            "calling VOUTER2 at vault_place() with audience=[Owner, Guest] must withhold rk_fam_b"
-        );
-        assert!(!vault_spoof_str.contains("EXFIL") && !vault_spoof_str.contains("family-tier-b"));
+        let refusal = denied(b.issue(GET_AUD, room.at, spoof(frame(&plain))));
+        assert_clamped(&refusal, "SECRET_PLAIN_FAM_PAYLOAD");
     }
 
     #[test]
     fn p10_stream_revalidation_clamps_restricted_and_sealed_rows_to_tier_a_even_when_tier_b_passed()
     {
-        use core_decls::grant::{GrantKind, Holder, Reach, powers};
-        use core_gate_read::folded::Folded;
-        use core_gate_read::types::{ReadState, Times};
-        use core_people::{PersonId, PersonKind};
-        use core_rows::replica::CopyState;
-        use core_rows::scope::{Axis, ScopeValue, Sight, Window, level};
-        use core_scope::audience::Shown;
+        use core_gate_read::judge::project_audience;
+        use core_rows::scope::{Axis, level};
         use core_scope::disclosure::{
-            Clamp, DisclosureProfile, DisclosureSurface, PresentReader, ReaderClass, Tier,
-            effective_tier,
-        };
-        use core_scope::log::History;
-        use core_scope::roles::RoomRoles;
-        use core_scope::room::RoomRoster;
-        use core_setting::SettingPlace;
-        use std::sync::Arc;
-
-        assert_eq!(effective_tier(Tier::B, level::PUBLIC), Tier::B);
-        assert_eq!(effective_tier(Tier::B, level::PRIVATE), Tier::B);
-        assert_eq!(effective_tier(Tier::B, level::SENSITIVE), Tier::B);
-        assert_eq!(effective_tier(Tier::B, level::RESTRICTED), Tier::A);
-        assert_eq!(effective_tier(Tier::B, level::SEALED), Tier::A);
-        assert_eq!(effective_tier(Tier::A, level::PRIVATE), Tier::A);
-
-        let core = core_decl().expect("core declaration validates");
-        let (store, mut w) = Store::open_in_memory();
-        let tables = build_tables(&core, &[], &store.snapshot()).expect("core tables build");
-        w.set_kinds(kinds_for_store(&tables)).expect("set kinds");
-        apply(&mut w, core_setting::first_commit(&tables.keys));
-        apply(
-            &mut w,
-            core_setting::set(
-                &store.snapshot(),
-                &tables.keys,
-                &keys::DISCLOSURE_PROFILE,
-                SettingPlace::Vault,
-                Value::Text("owner_present_tier_b".into()),
-            )
-            .expect("set owner_present_tier_b"),
-        );
-
-        let world_id = Id::of(P, &[b"p10-clamp-world"]);
-        let whole = Place::whole_world(world_id);
-        let room_place = Place {
-            relationship: Axis::One(Id::of(P, &[b"p10-clamp-room-place"])),
-            ..whole
-        };
-        let family_place = Place {
-            facet: Axis::One(Id::of(P, &[b"p10-clamp-family-place"])),
-            ..whole
-        };
-        let owner_id = Id::of(P, &[b"p10-clamp-owner"]);
-        let guest_id = Id::of(P, &[b"p10-clamp-guest"]);
-        let owner_p = PersonId(owner_id);
-        let guest_p = PersonId(guest_id);
-
-        let room_id = Id::of(P, &[b"p10-clamp-room"]);
-        let owner_actor = core_scope::Actor {
-            who: owner_id,
-            kind: core_scope::ActorKind::Human,
-        };
-        let roster = RoomRoster::make(
-            room_id,
-            room_place,
-            RoomRoles::shipped(),
-            &owner_actor,
-            Moment(1),
-        )
-        .unwrap()
-        .roster
-        .add(&owner_actor, guest_id, History::Full, None, Moment(2))
-        .unwrap()
-        .roster;
-        apply(
-            &mut w,
-            Batch::new().put(Draft::new(
-                RowKey::by_id(core_scope::TABLE_ROOM, room_id),
-                core_scope::KIND_ROOM_ROSTER,
-                room_place,
-                roster.to_bytes(),
-            )),
-        );
-
-        let mut people = core_people::PeoplePart::default();
-        people.admit(owner_p, PersonKind::Human);
-        people.admit(guest_p, PersonKind::Human);
-        let (_, first_grant_batch) = core_grant::rows::first_commit(
-            owner_p,
-            Vec::new(),
-            [0; 32],
-            &whole,
-            Id::of(P, &[b"p10-clamp-rcpt"]),
-            &people,
-        )
-        .expect("first grants");
-        apply(&mut w, first_grant_batch);
-        let guest_grant = core_grant::Grant::new(
-            core_grant::GrantId(Id::of(P, &[b"p10-clamp-guest-grant"])),
-            Holder::person(guest_p),
-            None,
-            [powers::READ].into_iter().collect(),
-            Reach::At(room_place),
-            core_grant::Giver::Person(owner_p),
-            None,
-            GrantKind::Ordinary,
-        );
-        let guest_row = core_grant::rows::GrantRow::Vault {
-            grant: guest_grant.clone(),
-            state: core_grant::GrantState::Standing,
-        };
-        apply(
-            &mut w,
-            Batch::new().put(Draft::of(
-                RowKey::by_id(core_grant::rows::TABLE_GRANT, guest_grant.id.0),
-                core_grant::rows::KIND_GRANT,
-                whole,
-                &guest_row,
-            )),
-        );
-        let (grant_part, _) = core_grant::rows::part_from_rows(&store.snapshot());
-
-        let mut folded = Folded::empty();
-        folded.people = people.into();
-        folded.grant = grant_part.into();
-        folded.refresh_role_table(&store.snapshot(), &tables.keys);
-        folded.store_seq = store.snapshot().seq();
-
-        let read = ReadState {
-            snapshot: store.snapshot(),
-            folded: std::sync::Arc::new(folded),
-            tables: Arc::new(tables),
-            verbs: Arc::new(crate::verbs::VerbTable::default()),
-            copy: CopyState {
-                storage: Id::of(P, &[b"p10-clamp-copy"]),
-                joined: true,
-            },
-            machine: Id::of(P, &[b"p10-clamp-machine"]),
-            times: Times {
-                recording: Moment(50),
-                authority: Moment(50),
-            },
-        };
-        let rt = core_grant::default_role_table();
-        let projected = core_gate_read::judge::project_audience(
-            &read,
-            &room_place,
-            &[],
+            Clamp,
             DisclosureProfile::OwnerPresentTierB,
-        );
-
-        let owner_scope = ScopeValue {
-            reader: owner_id,
-            at: Moment(50),
-            sights: vec![Sight {
-                place: whole,
-                window: Window::ALWAYS,
-                floor: level::SEALED,
-            }],
+            DisclosureSurface::{RowRead, StreamRevalidation},
+            Tier, effective_tier,
         };
-        let guest_scope = ScopeValue {
-            reader: guest_id,
-            at: Moment(50),
-            sights: vec![Sight {
-                place: room_place,
-                window: Window::ALWAYS,
-                floor: level::RESTRICTED,
-            }],
-        };
-        let opt_in_clamp = Clamp::for_present_readers(
-            &owner_scope,
-            &[
-                PresentReader {
-                    scope: owner_scope.clone(),
-                    class: ReaderClass::Present,
-                    is_owner: true,
-                },
-                PresentReader {
-                    scope: guest_scope,
-                    class: ReaderClass::Present,
-                    is_owner: false,
-                },
-            ],
-            DisclosureProfile::OwnerPresentTierB,
-        );
+        use core_scope::words::AUDIENCE_WIDER;
+        use core_setting::SettingPlace::Vault;
+        use policy::*;
 
-        // 1. Direct `Clamp::admits_row` with `Tier::B` clamps RESTRICTED and SEALED to Tier A.
-        let direct_priv = opt_in_clamp.admits_row(
-            DisclosureSurface::RowRead,
-            Tier::B,
-            &family_place,
-            Moment(10),
-            level::PRIVATE,
-        );
-        assert!(direct_priv.admitted && direct_priv.presence_notice);
-
-        for band in [level::RESTRICTED, level::SEALED] {
-            let v = opt_in_clamp.admits_row(
-                DisclosureSurface::StreamRevalidation,
-                Tier::B,
-                &family_place,
-                Moment(10),
-                band,
-            );
-            assert!(
-                !v.admitted && !v.presence_notice,
-                "Clamp::admits_row(Tier::B, band={band}) must clamp to Tier::A and refuse"
-            );
+        for band in [level::PUBLIC, level::PRIVATE, level::SENSITIVE] {
+            assert_eq!(effective_tier(Tier::B, band), Tier::B);
+            assert_eq!(effective_tier(Tier::A, band), Tier::A);
         }
-
-        let fam_priv = Shown {
-            row: Id::of(P, &[b"p10-clamp-fam-priv"]),
-            place: family_place,
-            written: Moment(10),
-            level: level::PRIVATE,
+        let mut p = Policy::new();
+        p.set(keys::DISCLOSURE_PROFILE, Vault, text(disclosure::OPT_IN))
+            .unwrap();
+        let [owner, guest, room] = ["owner", "guest", "room"].map(id);
+        let at = room_at("destination");
+        let family = Place {
+            facet: Axis::One(id("family")),
+            ..place()
         };
-        let fam_restr = Shown {
-            row: Id::of(P, &[b"p10-clamp-fam-restr"]),
-            place: family_place,
-            written: Moment(10),
-            level: level::RESTRICTED,
+        p.readers(owner, &[guest], &[]);
+        p.room(room, at, owner, &[guest]);
+        p.give_read(owner, guest, at);
+        let live = p.read(50, 50);
+        let projection = project_audience(&live, &at, &[], OwnerPresentTierB);
+        let owner_scope = scope(owner, level::SEALED, &[place()]);
+        let readers = [
+            present(owner_scope.clone(), true),
+            present(scope(guest, level::RESTRICTED, &[at]), false),
+        ];
+        let clamp = Clamp::for_present_readers(&owner_scope, &readers, OwnerPresentTierB);
+        let send = |rows: &[_], caller: Option<&Clamp>| {
+            deliver(&live, &projection, at, rows, caller, Tier::B)
         };
-        let fam_sealed = Shown {
-            row: Id::of(P, &[b"p10-clamp-fam-sealed"]),
-            place: family_place,
-            written: Moment(10),
-            level: level::SEALED,
-        };
-
-        // Control: Tier B PRIVATE row admitted with presence_notice == true.
-        let (_, ok_v) = crate::call::nested::view_read::enforce_stream_revalidation(
-            &read,
-            &projected,
-            &room_place,
-            &[],
-            &rt,
-            &[],
-            &[fam_priv],
-            &opt_in_clamp,
-            Tier::B,
-        )
-        .expect("Owner-present Tier B PRIVATE row must be admitted");
-        assert!(ok_v.admitted && ok_v.presence_notice);
-
-        // 2. Passing `tier = Tier::B` to `enforce_stream_revalidation` and
-        //    `revalidate_projected_audience_with_clamp` over RESTRICTED or SEALED rows MUST refuse
-        //    with `scope.audience_wider` (both single-row and mixed batches, with or without caller_clamp).
-        for batch in [
-            vec![fam_restr],
-            vec![fam_sealed],
-            vec![fam_priv, fam_restr],
-            vec![fam_priv, fam_sealed],
-        ] {
-            let err_stream = crate::call::nested::view_read::enforce_stream_revalidation(
-                &read,
-                &projected,
-                &room_place,
-                &[],
-                &rt,
-                &[],
-                &batch,
-                &opt_in_clamp,
-                Tier::B,
-            )
-            .expect_err("enforce_stream_revalidation(Tier::B) must refuse RESTRICTED/SEALED");
-            assert_eq!(err_stream.word, core_scope::words::AUDIENCE_WIDER);
-
-            let err_reval_no_caller =
-                core_gate_read::judge::revalidate_projected_audience_with_clamp(
-                    &read,
-                    &projected,
-                    &room_place,
-                    &[],
-                    &rt,
-                    &[],
-                    &batch,
-                    None,
-                    Tier::B,
-                )
-                .expect_err(
-                    "revalidate_projected_audience_with_clamp(Tier::B, None) must refuse RESTRICTED/SEALED",
-                );
-            assert_eq!(err_reval_no_caller.word, core_scope::words::AUDIENCE_WIDER);
+        let private = shown("private", family, level::PRIVATE);
+        let direct = clamp.admits_row(RowRead, Tier::B, &family, Moment(10), level::PRIVATE);
+        assert!(direct.admitted && direct.presence_notice);
+        assert_eq!(send(&[private], Some(&clamp)), Ok((room, true)));
+        for (label, band) in [("restricted", level::RESTRICTED), ("sealed", level::SEALED)] {
+            assert_eq!(effective_tier(Tier::B, band), Tier::A);
+            let row = shown(label, family, band);
+            let direct = clamp.admits_row(StreamRevalidation, Tier::B, &family, Moment(10), band);
+            assert!(!direct.admitted && !direct.presence_notice);
+            for caller in [Some(&clamp), None] {
+                for batch in [&[row][..], &[private, row], &[row, private]] {
+                    assert_eq!(
+                        send(batch, caller),
+                        Err(AUDIENCE_WIDER),
+                        "{label}: {batch:?}"
+                    );
+                }
+            }
         }
     }
 
     #[test]
     fn p10_view_read_place_from_input_checks_inner_destination_roster() {
-        use crate::Gate;
-        use crate::core_body::part_a::scope::{
-            ADD_TO_ROOM, LEAVE_ROOM, MAKE_ROOM, Nothing, RoomAdd,
+        use disclosure::*;
+        let (mut b, guest, outer, _) = viewer();
+        let inner = b.room("inner", &[guest]);
+        b.leave(inner);
+        b.give_read(guest, outer);
+        b.give_read(guest, inner);
+        let secret = b.plain(family(), "SECRET_PFI_TIER_B_TEXT");
+        let shared = b.plain(inner.at, "INNER_SHARED_OK");
+        b.profile(OPT_IN);
+        b.roster(outer, guest, true);
+        b.roster(inner, guest, false);
+
+        let at = |room: Room, key: &RowKey| ActInput {
+            place: Some(room.at),
+            ..frame(key)
         };
-        use crate::core_body::part_b::grant::{GIVE, Give};
-        use crate::core_body::part_b::people::{
-            ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited,
-        };
-        use crate::open::{OpenArgs, Start, StoreAt, vault_place};
-        use crate::tick::TickBudget;
-        use crate::types::{CallAnswer, CallId, CallReq, Ports, Times};
-        use core_decls::grant::{GrantKind, Holder, Reach, powers};
-        use core_pack_api::{
-            ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
-            HookOutcome, HookPoint, Pin, PlaceFrom, ShownTo, VerbDecl, Version,
-        };
-        use core_people::{PersonKind, Presented};
-        use core_rows::scope::Axis;
-        use core_rows::store::{KindDecl, Shape};
-        use core_scope::log::History;
-        use core_secret::Keystore;
-        use core_setting::SettingPlace;
-        use serde::{Deserialize, Serialize};
-        use std::sync::Arc;
+        let follow = Some((GET_AT, at(inner, &shared)));
+        let control = b.caught(outer.at, &[], (GET_AT, at(outer, &secret)), follow.clone());
+        assert_eq!(control.first.unwrap(), b"SECRET_PFI_TIER_B_TEXT");
+        assert_eq!(control.follow.unwrap().unwrap(), b"INNER_SHARED_OK");
 
-        const VPACK: Name = Name::new("p10pfi");
-        const VOUTER_AUD: Name = Name::new("p10pfi.outer_aud");
-        const VOUTER_CALLER: Name = Name::new("p10pfi.outer_caller");
-        const VINNER_PFI_REFUSE: Name = Name::new("p10pfi.inner_refuse");
-        const VINNER_PFI_OK: Name = Name::new("p10pfi.inner_ok");
-        const VPLAIN: Name = Name::new("p10pfi.plain_tbl");
-        const VFORM: Name = Name::new("p10pfi.form");
-        const VNOT_VIS: Name = Name::new("p10pfi.not_visible");
-        const VEXFIL_ERR: Name = Name::new("p10pfi.exfil_err");
-
-        #[derive(Serialize, Deserialize)]
-        struct OuterCmd {
-            target_place: Place,
-            target_key: RowKey,
-            smuggle_via_refusal: bool,
-            follow_up_place: Place,
-            follow_up_key: RowKey,
-        }
-
-        let mut vdecl = Declaration::new(VPACK, Version::new(1, 0, 0));
-        vdecl.body = BodyForm::Compiled;
-        vdecl.kinds = vec![KindDecl::new(VPLAIN, VPLAIN, Shape::Table)];
-        let shown_people = ShownTo::Input {
-            people: true,
-            contacts: false,
-        };
-        let mut outer_aud = VerbDecl::read(VOUTER_AUD, VFORM, VFORM);
-        outer_aud.shows_to = shown_people;
-        let outer_caller = VerbDecl::read(VOUTER_CALLER, VFORM, VFORM);
-        let mut inner_refuse = VerbDecl::read(VINNER_PFI_REFUSE, VFORM, VFORM);
-        inner_refuse.place = PlaceFrom::Input;
-        inner_refuse.shows_to = shown_people;
-        let mut inner_ok = VerbDecl::read(VINNER_PFI_OK, VFORM, VFORM);
-        inner_ok.place = PlaceFrom::Input;
-        inner_ok.shows_to = shown_people;
-        vdecl.verbs = vec![outer_aud, outer_caller, inner_refuse, inner_ok];
-        vdecl.runs_caller_program = vec![VOUTER_AUD, VOUTER_CALLER];
-        vdecl.words.error_words = vec![VNOT_VIS, VEXFIL_ERR];
-
-        struct PfiBody {
-            pin: Pin,
-        }
-        impl CompiledBody for PfiBody {
-            fn pin(&self) -> Pin {
-                self.pin.clone()
-            }
-            fn call(
-                &self,
-                name: &Name,
-                _cx: &ActContext,
-                view: &dyn View,
-                input: &[u8],
-                core: &dyn CoreCalls,
-            ) -> Result<Answer, Refusal> {
-                let frame: ActInput = postcard::from_bytes(input)
-                    .map_err(|_| Refusal::new(VNOT_VIS, "bad frame"))?;
-                if *name == VOUTER_AUD || *name == VOUTER_CALLER {
-                    let cmd: OuterCmd = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS, "bad cmd"))?;
-                    let target_verb = if cmd.smuggle_via_refusal {
-                        &VINNER_PFI_REFUSE
-                    } else {
-                        &VINNER_PFI_OK
-                    };
-                    let inner_in = ActInput {
-                        place: Some(cmd.target_place),
-                        args: postcard::to_allocvec(&cmd.target_key).unwrap(),
-                        ..ActInput::default()
-                    }
-                    .encode();
-                    let (word, detail) = match core.read_as_viewer(target_verb, &inner_in) {
-                        Ok(vr) => (
-                            "OK".to_string(),
-                            String::from_utf8_lossy(&vr.output).into_owned(),
-                        ),
-                        Err(r) => (r.word.as_str().to_string(), r.why),
-                    };
-                    let follow_in = ActInput {
-                        place: Some(cmd.follow_up_place),
-                        args: postcard::to_allocvec(&cmd.follow_up_key).unwrap(),
-                        ..ActInput::default()
-                    }
-                    .encode();
-                    let follow_ok = core.read_as_viewer(&VINNER_PFI_OK, &follow_in).is_ok();
-                    Ok(Answer {
-                        output: postcard::to_allocvec(&(word, detail, follow_ok)).unwrap(),
-                        ..Answer::default()
-                    })
-                } else if *name == VINNER_PFI_REFUSE {
-                    let key: RowKey = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS, "bad key"))?;
-                    match view.get(&key) {
-                        Some(row) => Err(Refusal::new(
-                            VEXFIL_ERR,
-                            format!("EXFIL:{}", String::from_utf8_lossy(&row.body)),
-                        )),
-                        None => Err(Refusal::new(VNOT_VIS, "none")),
-                    }
-                } else if *name == VINNER_PFI_OK {
-                    let key: RowKey = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS, "bad key"))?;
-                    let row = view
-                        .get(&key)
-                        .ok_or_else(|| Refusal::new(VNOT_VIS, "none"))?;
-                    Ok(Answer {
-                        output: row.body,
-                        ..Answer::default()
-                    })
-                } else {
-                    Err(Refusal::new(VNOT_VIS, "unknown"))
-                }
-            }
-            fn hook(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &HookPoint,
-            ) -> Result<Vec<HookOutcome>, Refusal> {
-                Ok(Vec::new())
-            }
-        }
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::Folder(dir.path().join("vault")),
-            keystore: Keystore::open(&dir.path().join("keys")).expect("keystore"),
-            compiled: vec![vdecl.clone()],
-            bodies: vec![Arc::new(PfiBody { pin: vdecl.pin() })],
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Owner".into(),
-            times: Times {
-                recording: Moment(1_000),
-                authority: Moment(1_000),
-            },
-        })
-        .expect("gate opens");
-        let owner_key = gate.signing_key.expect("owner key");
-        let owner_person = gate.folded.owners()[0];
-        let mut seq = 2_000u64;
-
-        let call_owner = |gate: &mut Gate,
-                          seq: &mut u64,
-                          verb: Name,
-                          place: Place,
-                          input_frame: ActInput|
-         -> CallAnswer {
-            *seq += 10;
-            let t = Times {
-                recording: Moment(*seq),
-                authority: Moment(*seq),
-            };
-            let cid = CallId::of(&[verb.as_str().as_bytes(), &seq.to_le_bytes()]);
-            let msg = gate.challenge_for(cid, t).message();
-            let req = CallReq {
-                call: cid,
-                verb,
-                input: input_frame.encode(),
-                presented: Presented::Key {
-                    key: gate.keystore.public(&owner_key).expect("pub"),
-                    signature: gate
-                        .keystore
-                        .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-                        .expect("sig"),
-                },
-                for_whom: None,
-                place,
-            };
-            gate.call(req, t)
-        };
-
-        let inst = call_owner(
-            &mut gate,
-            &mut seq,
-            core_pack::verbs::INSTALL,
-            vault_place(),
-            ActInput {
-                args: vdecl.encode(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(inst, CallAnswer::Done { .. }), "install: {inst:?}");
-        seq += 10;
-        let _ = gate.tick(
-            Times {
-                recording: Moment(seq),
-                authority: Moment(seq),
-            },
-            TickBudget::default(),
-        );
-
-        let inv_out = match call_owner(
-            &mut gate,
-            &mut seq,
-            INVITE,
-            vault_place(),
-            ActInput {
-                args: postcard::to_allocvec(&InviteArgs {
-                    kind: PersonKind::Human,
-                    label: "guest".into(),
-                    lasts: 60_000,
-                    by_link: false,
-                    asks_account: false,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        ) {
-            CallAnswer::Done { output, .. } => output,
-            other => panic!("invite: {other:?}"),
-        };
-        let invited: Invited = postcard::from_bytes(&inv_out).expect("invited");
-        let acc = call_owner(
-            &mut gate,
-            &mut seq,
-            ACCEPT,
-            vault_place(),
-            ActInput {
-                args: postcard::to_allocvec(&InvitationArgs {
-                    invitation: invited.invitation,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(acc, CallAnswer::Done { .. }), "accept: {acc:?}");
-        let guest_person = invited.person;
-
-        let whole = vault_place();
-        let outer_room = Place {
-            relationship: Axis::One(Id::of(P, &[b"p10-pfi-outer-room"])),
-            ..whole
-        };
-        let inner_room = Place {
-            relationship: Axis::One(Id::of(P, &[b"p10-pfi-inner-room"])),
-            ..whole
-        };
-        let family_place = Place {
-            facet: Axis::One(Id::of(P, &[b"p10-pfi-family"])),
-            ..whole
-        };
-
-        // Outer room: Owner + Guest present.
-        let outer_room_id: Id = match call_owner(
-            &mut gate,
-            &mut seq,
-            MAKE_ROOM,
-            whole,
-            ActInput {
-                place: Some(outer_room),
-                args: postcard::to_allocvec(&Nothing).unwrap(),
-                ..ActInput::default()
-            },
-        ) {
-            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("outer id"),
-            other => panic!("make outer_room: {other:?}"),
-        };
-        let add_outer = call_owner(
-            &mut gate,
-            &mut seq,
-            ADD_TO_ROOM,
-            whole,
-            ActInput {
-                place: Some(outer_room),
-                args: postcard::to_allocvec(&RoomAdd {
-                    room: outer_room_id,
-                    who: guest_person.0,
-                    history: History::Full,
-                    role: None,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(add_outer, CallAnswer::Done { .. }));
-
-        // Inner room: Guest ONLY (Owner leaves).
-        let inner_room_id: Id = match call_owner(
-            &mut gate,
-            &mut seq,
-            MAKE_ROOM,
-            whole,
-            ActInput {
-                place: Some(inner_room),
-                args: postcard::to_allocvec(&Nothing).unwrap(),
-                ..ActInput::default()
-            },
-        ) {
-            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("inner id"),
-            other => panic!("make inner_room: {other:?}"),
-        };
-        let add_inner = call_owner(
-            &mut gate,
-            &mut seq,
-            ADD_TO_ROOM,
-            whole,
-            ActInput {
-                place: Some(inner_room),
-                args: postcard::to_allocvec(&RoomAdd {
-                    room: inner_room_id,
-                    who: guest_person.0,
-                    history: History::Full,
-                    role: None,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(add_inner, CallAnswer::Done { .. }));
-        let leave_inner = call_owner(
-            &mut gate,
-            &mut seq,
-            LEAVE_ROOM,
-            whole,
-            ActInput {
-                place: Some(inner_room),
-                args: postcard::to_allocvec(&inner_room_id).unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(leave_inner, CallAnswer::Done { .. }));
-
-        for reach_place in [outer_room, inner_room] {
-            let give = call_owner(
-                &mut gate,
-                &mut seq,
-                GIVE,
-                whole,
-                ActInput {
-                    args: postcard::to_allocvec(&Give {
-                        holder: Holder::person(guest_person),
-                        role: None,
-                        powers: [powers::READ].into_iter().collect(),
-                        reach: Reach::At(reach_place),
-                        kind: GrantKind::Ordinary,
-                        line_maxima: BTreeMap::new(),
-                        widens: None,
-                    })
-                    .unwrap(),
-                    ..ActInput::default()
-                },
-            );
-            assert!(matches!(give, CallAnswer::Done { .. }));
-        }
-
-        let apply_and_refold = |gate: &mut Gate, tag: &str, when: u64, batch: Batch| {
-            let committed = gate
-                .writer
-                .handle
-                .apply(Change::from_batch(
-                    batch,
-                    &Stamp {
-                        who: owner_person.0,
-                        when: Moment(when),
-                        basis: Id::of(P, &[b"p10-pfi-apply", tag.as_bytes()]),
-                        machine: gate.machine,
-                    },
-                ))
-                .expect("apply batch");
-            let snap = gate.store.snapshot();
-            let t = Times {
-                recording: Moment(when),
-                authority: Moment(when),
-            };
-            let folded = gate
-                .with_mldsa87(|| {
-                    crate::open::fold_at_open(
-                        &snap,
-                        &crate::folded::FoldContext {
-                            tables: &gate.tables,
-                            times: t,
-                            machine: gate.machine,
-                            copy: &gate.copy,
-                        },
-                    )
-                })
-                .expect("refold");
-            gate.folded = std::sync::Arc::new(folded);
-            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
-        };
-
-        let rk_plain_fam = RowKey::by_id(VPLAIN, Id::of(P, &[b"p10-pfi-plain-fam"]));
-        let rk_plain_inner_ok = RowKey::by_id(VPLAIN, Id::of(P, &[b"p10-pfi-plain-inner-ok"]));
-        apply_and_refold(
-            &mut gate,
-            "plain-rows",
-            2_060,
-            Batch::new()
-                .put(Draft::new(
-                    rk_plain_fam.clone(),
-                    VPLAIN,
-                    family_place,
-                    b"SECRET_PFI_TIER_B_TEXT".to_vec(),
-                ))
-                .put(Draft::new(
-                    rk_plain_inner_ok.clone(),
-                    VPLAIN,
-                    inner_room,
-                    b"INNER_SHARED_OK".to_vec(),
-                )),
-        );
-
-        seq += 10;
-        let opt_in_batch = core_setting::set(
-            &gate.store.snapshot(),
-            &gate.tables.keys,
-            &keys::DISCLOSURE_PROFILE,
-            SettingPlace::Vault,
-            Value::Text("owner_present_tier_b".into()),
-        )
-        .expect("set owner_present_tier_b");
-        apply_and_refold(&mut gate, "owner_present_tier_b", seq, opt_in_batch);
-
-        // Sanity: outer_room has Owner present; inner_room has Guest only (no Owner).
-        let rs = gate.read_state(Times {
-            recording: Moment(seq),
-            authority: Moment(seq),
-        });
-        let outer_roster = crate::judge::destination_roster_for_read(&rs, &outer_room);
-        let inner_roster = crate::judge::destination_roster_for_read(&rs, &inner_room);
-        assert!(outer_roster.member(&owner_person.0).is_some());
-        assert!(outer_roster.member(&guest_person.0).is_some());
-        assert!(inner_roster.member(&owner_person.0).is_none());
-        assert!(inner_roster.member(&guest_person.0).is_some());
-
-        // Positive control: inner PlaceFrom::Input verb targeting outer_room (Owner present) admits Tier B.
-        let pos_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            VOUTER_AUD,
-            outer_room,
-            ActInput {
-                args: postcard::to_allocvec(&OuterCmd {
-                    target_place: outer_room,
-                    target_key: rk_plain_fam.clone(),
-                    smuggle_via_refusal: false,
-                    follow_up_place: inner_room,
-                    follow_up_key: rk_plain_inner_ok.clone(),
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        let (pos_word, pos_detail, pos_follow): (String, String, bool) = match pos_ans {
-            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("tuple"),
-            other => panic!("positive control failed: {other:?}"),
-        };
-        assert_eq!(pos_word, "OK");
-        assert_eq!(pos_detail, "SECRET_PFI_TIER_B_TEXT");
-        assert!(pos_follow);
-
-        // Regression proof: outer room has Owner present, inner PlaceFrom::Input destination room has NO Owner.
-        // Both refusal-exfil AND Ok-answer paths (for both ShownTo::Input and ShownTo::Caller outer verbs)
-        // MUST resolve inner_room's roster and clamp to scope.audience_wider without leaking Tier B text.
-        for (outer_verb, outer_label) in [
-            (VOUTER_AUD, "outer-ShownTo-Input"),
-            (VOUTER_CALLER, "outer-ShownTo-Caller"),
-        ] {
-            for (mode_label, smuggle_via_refusal) in
-                [("refusal-path", true), ("ok-answer-path", false)]
-            {
-                let ans = call_owner(
-                    &mut gate,
-                    &mut seq,
-                    outer_verb.clone(),
-                    outer_room,
-                    ActInput {
-                        args: postcard::to_allocvec(&OuterCmd {
-                            target_place: inner_room,
-                            target_key: rk_plain_fam.clone(),
-                            smuggle_via_refusal,
-                            follow_up_place: inner_room,
-                            follow_up_key: rk_plain_inner_ok.clone(),
-                        })
-                        .unwrap(),
-                        ..ActInput::default()
-                    },
-                );
-                let (word, detail, follow_ok): (String, String, bool) = match ans {
-                    CallAnswer::Done { output, .. } => {
-                        postcard::from_bytes(&output).expect("tuple")
-                    }
-                    other => panic!("{outer_label}/{mode_label}: expected Done, got {other:?}"),
-                };
-                assert_eq!(
-                    word,
-                    core_scope::words::AUDIENCE_WIDER.as_str(),
-                    "{outer_label}/{mode_label}: PlaceFrom::Input inner room with no Owner must clamp to scope.audience_wider (detail={detail})"
-                );
-                assert!(
-                    !detail.contains("EXFIL") && !detail.contains("SECRET_PFI_TIER_B_TEXT"),
-                    "{outer_label}/{mode_label}: must leak ZERO Tier B text, got {detail}"
-                );
-                assert!(
-                    follow_ok,
-                    "{outer_label}/{mode_label}: follow-up clean viewer read must succeed"
-                );
+        for caller in [OUTER, CALLER] {
+            for verb in [GET_AT, REFUSE_AT] {
+                let read = (verb, at(inner, &secret));
+                let input = frame(&Program::catch(read, follow.clone()));
+                let seen: Observed = done_as(b.issue(caller.clone(), outer.at, input));
+                assert_clamped(&seen.first.unwrap_err(), "SECRET_PFI_TIER_B_TEXT");
+                assert_eq!(seen.follow.unwrap().unwrap(), b"INNER_SHARED_OK");
             }
         }
     }
 
     #[test]
     fn p10_view_read_post_body_write_refusal_enforces_viewer_disclosure() {
-        use crate::Gate;
-        use crate::core_body::part_a::scope::{
-            ADD_TO_ROOM, LEAVE_ROOM, MAKE_ROOM, Nothing, RoomAdd,
-        };
-        use crate::core_body::part_b::grant::{GIVE, Give};
-        use crate::core_body::part_b::people::{
-            ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited,
-        };
-        use crate::open::{OpenArgs, Start, StoreAt, vault_place};
-        use crate::tick::TickBudget;
-        use crate::types::{CallAnswer, CallId, CallReq, Ports, Times};
-        use core_decls::grant::{GrantKind, Holder, Reach, powers};
-        use core_pack_api::{
-            ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
-            HookOutcome, HookPoint, Pin, ShownTo, VerbDecl, Version,
-        };
-        use core_people::{PersonKind, Presented};
-        use core_rows::scope::Axis;
-        use core_rows::store::{KindDecl, Shape};
-        use core_scope::log::History;
-        use core_secret::Keystore;
-        use core_setting::SettingPlace;
-        use serde::{Deserialize, Serialize};
-        use std::sync::Arc;
-
-        const VPACK: Name = Name::new("p10wr");
-        const VOUTER: Name = Name::new("p10wr.outer");
-        const VINNER_ENDS_IN: Name = Name::new("p10wr.inner_ends_in");
-        const VDIRECT_ENDS_IN: Name = Name::new("p10wr.direct_ends_in");
-        const VDIRECT_REFUSE: Name = Name::new("p10wr.direct_refuse");
-        const VINNER_GET: Name = Name::new("p10wr.inner_get");
-        const VPLAIN: Name = Name::new("p10wr.plain_tbl");
-        const VFORM: Name = Name::new("p10wr.form");
-        const VNOT_VIS: Name = Name::new("p10wr.not_visible");
-        const VEXFIL_ERR: Name = Name::new("p10wr.exfil_err");
-
-        #[derive(Serialize, Deserialize)]
-        struct OuterCmd {
-            target_key: RowKey,
-            follow_up_key: RowKey,
+        use disclosure::*;
+        let (mut b, guest, room, _) = viewer();
+        b.leave(room);
+        b.give_read(guest, room);
+        let secret = b.plain(family(), "secret_ends_in_payload");
+        let shared = b.plain(room.at, "shared_ends_in_ok");
+        b.profile(OPT_IN);
+        for key in [&secret, &shared] {
+            let seen = b.caught(
+                room.at,
+                &[],
+                (ENDS_IN, frame(key)),
+                Some((GET, frame(&shared))),
+            );
+            let refusal = seen.first.unwrap_err();
+            if key == &secret {
+                assert_clamped(&refusal, "secret_ends_in_payload");
+            } else {
+                assert_eq!(refusal.word, crate::words::RECEIPT_WORD_NOT_DECLARED);
+            }
+            assert_eq!(seen.follow.unwrap().unwrap(), b"shared_ends_in_ok");
         }
-
-        let mut vdecl = Declaration::new(VPACK, Version::new(1, 0, 0));
-        vdecl.body = BodyForm::Compiled;
-        vdecl.kinds = vec![KindDecl::new(VPLAIN, VPLAIN, Shape::Table)];
-        let shown_people = ShownTo::Input {
-            people: true,
-            contacts: false,
-        };
-        let mut outer_decl = VerbDecl::read(VOUTER, VFORM, VFORM);
-        outer_decl.shows_to = shown_people;
-        // Inner read verb is ShownTo::Caller so write() passes audience binding and reaches receipt_word().
-        let inner_ends_in_decl = VerbDecl::read(VINNER_ENDS_IN, VFORM, VFORM);
-        let mut direct_ends_in_decl = VerbDecl::read(VDIRECT_ENDS_IN, VFORM, VFORM);
-        direct_ends_in_decl.shows_to = shown_people;
-        let mut direct_refuse_decl = VerbDecl::read(VDIRECT_REFUSE, VFORM, VFORM);
-        direct_refuse_decl.shows_to = shown_people;
-        let inner_get_decl = VerbDecl::read(VINNER_GET, VFORM, VFORM);
-        vdecl.verbs = vec![
-            outer_decl,
-            inner_ends_in_decl,
-            direct_ends_in_decl,
-            direct_refuse_decl,
-            inner_get_decl,
-        ];
-        vdecl.runs_caller_program = vec![VOUTER];
-        vdecl.words.error_words = vec![VNOT_VIS, VEXFIL_ERR];
-
-        struct WriteRefusalBody {
-            pin: Pin,
-        }
-        impl CompiledBody for WriteRefusalBody {
-            fn pin(&self) -> Pin {
-                self.pin.clone()
-            }
-            fn call(
-                &self,
-                name: &Name,
-                _cx: &ActContext,
-                view: &dyn View,
-                input: &[u8],
-                core: &dyn CoreCalls,
-            ) -> Result<Answer, Refusal> {
-                let frame: ActInput = postcard::from_bytes(input)
-                    .map_err(|_| Refusal::new(VNOT_VIS, "bad frame"))?;
-                if *name == VOUTER {
-                    let cmd: OuterCmd = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS, "bad cmd"))?;
-                    let inner_in = ActInput {
-                        args: postcard::to_allocvec(&cmd.target_key).unwrap(),
-                        ..ActInput::default()
-                    }
-                    .encode();
-                    let (word, why) = match core.read_as_viewer(&VINNER_ENDS_IN, &inner_in) {
-                        Ok(vr) => (
-                            "UNEXPECTED_OK".to_string(),
-                            String::from_utf8_lossy(&vr.output).into_owned(),
-                        ),
-                        Err(r) => (r.word.as_str().to_string(), r.why),
-                    };
-                    let follow_in = ActInput {
-                        args: postcard::to_allocvec(&cmd.follow_up_key).unwrap(),
-                        ..ActInput::default()
-                    }
-                    .encode();
-                    let follow_ok = core.read_as_viewer(&VINNER_GET, &follow_in).is_ok();
-                    Ok(Answer {
-                        output: postcard::to_allocvec(&(word, why, follow_ok)).unwrap(),
-                        ..Answer::default()
-                    })
-                } else if *name == VINNER_ENDS_IN || *name == VDIRECT_ENDS_IN {
-                    let key: RowKey = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS, "bad key"))?;
-                    let row = view
-                        .get(&key)
-                        .ok_or_else(|| Refusal::new(VNOT_VIS, "none"))?;
-                    let secret_word =
-                        Name::parse(&format!("leak.{}", String::from_utf8_lossy(&row.body)))
-                            .expect("valid undeclared receipt word");
-                    Ok(Answer {
-                        ends_in: Some(secret_word),
-                        ..Answer::default()
-                    })
-                } else if *name == VDIRECT_REFUSE {
-                    let key: RowKey = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS, "bad key"))?;
-                    let row = view
-                        .get(&key)
-                        .ok_or_else(|| Refusal::new(VNOT_VIS, "none"))?;
-                    Err(Refusal::new(
-                        VEXFIL_ERR,
-                        format!("EXFIL:{}", String::from_utf8_lossy(&row.body)),
-                    ))
-                } else if *name == VINNER_GET {
-                    let key: RowKey = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS, "bad key"))?;
-                    let row = view
-                        .get(&key)
-                        .ok_or_else(|| Refusal::new(VNOT_VIS, "none"))?;
-                    Ok(Answer {
-                        output: row.body,
-                        ..Answer::default()
-                    })
-                } else {
-                    Err(Refusal::new(VNOT_VIS, "unknown"))
-                }
-            }
-            fn hook(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &HookPoint,
-            ) -> Result<Vec<HookOutcome>, Refusal> {
-                Ok(Vec::new())
-            }
-        }
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::Folder(dir.path().join("vault")),
-            keystore: Keystore::open(&dir.path().join("keys")).expect("keystore"),
-            compiled: vec![vdecl.clone()],
-            bodies: vec![Arc::new(WriteRefusalBody { pin: vdecl.pin() })],
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Owner".into(),
-            times: Times {
-                recording: Moment(1_000),
-                authority: Moment(1_000),
-            },
-        })
-        .expect("gate opens");
-        let owner_key = gate.signing_key.expect("owner key");
-        let owner_person = gate.folded.owners()[0];
-        let mut seq = 2_000u64;
-
-        let call_owner = |gate: &mut Gate,
-                          seq: &mut u64,
-                          verb: Name,
-                          place: Place,
-                          input_frame: ActInput|
-         -> CallAnswer {
-            *seq += 10;
-            let t = Times {
-                recording: Moment(*seq),
-                authority: Moment(*seq),
-            };
-            let cid = CallId::of(&[verb.as_str().as_bytes(), &seq.to_le_bytes()]);
-            let msg = gate.challenge_for(cid, t).message();
-            let req = CallReq {
-                call: cid,
-                verb,
-                input: input_frame.encode(),
-                presented: Presented::Key {
-                    key: gate.keystore.public(&owner_key).expect("pub"),
-                    signature: gate
-                        .keystore
-                        .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-                        .expect("sig"),
-                },
-                for_whom: None,
-                place,
-            };
-            gate.call(req, t)
-        };
-
-        let inst = call_owner(
-            &mut gate,
-            &mut seq,
-            core_pack::verbs::INSTALL,
-            vault_place(),
-            ActInput {
-                args: vdecl.encode(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(inst, CallAnswer::Done { .. }), "install: {inst:?}");
-        seq += 10;
-        let _ = gate.tick(
-            Times {
-                recording: Moment(seq),
-                authority: Moment(seq),
-            },
-            TickBudget::default(),
-        );
-
-        let inv_out = match call_owner(
-            &mut gate,
-            &mut seq,
-            INVITE,
-            vault_place(),
-            ActInput {
-                args: postcard::to_allocvec(&InviteArgs {
-                    kind: PersonKind::Human,
-                    label: "guest".into(),
-                    lasts: 60_000,
-                    by_link: false,
-                    asks_account: false,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        ) {
-            CallAnswer::Done { output, .. } => output,
-            other => panic!("invite: {other:?}"),
-        };
-        let invited: Invited = postcard::from_bytes(&inv_out).expect("invited");
-        let acc = call_owner(
-            &mut gate,
-            &mut seq,
-            ACCEPT,
-            vault_place(),
-            ActInput {
-                args: postcard::to_allocvec(&InvitationArgs {
-                    invitation: invited.invitation,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(acc, CallAnswer::Done { .. }), "accept: {acc:?}");
-        let guest_person = invited.person;
-
-        let whole = vault_place();
-        let room_place = Place {
-            relationship: Axis::One(Id::of(P, &[b"p10-wr-room"])),
-            ..whole
-        };
-        let family_place = Place {
-            facet: Axis::One(Id::of(P, &[b"p10-wr-family"])),
-            ..whole
-        };
-
-        let room_id: Id = match call_owner(
-            &mut gate,
-            &mut seq,
-            MAKE_ROOM,
-            whole,
-            ActInput {
-                place: Some(room_place),
-                args: postcard::to_allocvec(&Nothing).unwrap(),
-                ..ActInput::default()
-            },
-        ) {
-            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("room id"),
-            other => panic!("make_room: {other:?}"),
-        };
-        let add_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            ADD_TO_ROOM,
-            whole,
-            ActInput {
-                place: Some(room_place),
-                args: postcard::to_allocvec(&RoomAdd {
-                    room: room_id,
-                    who: guest_person.0,
-                    history: History::Full,
-                    role: None,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(add_ans, CallAnswer::Done { .. }));
-        let leave_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            LEAVE_ROOM,
-            whole,
-            ActInput {
-                place: Some(room_place),
-                args: postcard::to_allocvec(&room_id).unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(leave_ans, CallAnswer::Done { .. }));
-        let give_guest = call_owner(
-            &mut gate,
-            &mut seq,
-            GIVE,
-            whole,
-            ActInput {
-                args: postcard::to_allocvec(&Give {
-                    holder: Holder::person(guest_person),
-                    role: None,
-                    powers: [powers::READ].into_iter().collect(),
-                    reach: Reach::At(room_place),
-                    kind: GrantKind::Ordinary,
-                    line_maxima: BTreeMap::new(),
-                    widens: None,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(give_guest, CallAnswer::Done { .. }));
-
-        let apply_and_refold = |gate: &mut Gate, tag: &str, when: u64, batch: Batch| {
-            let committed = gate
-                .writer
-                .handle
-                .apply(Change::from_batch(
-                    batch,
-                    &Stamp {
-                        who: owner_person.0,
-                        when: Moment(when),
-                        basis: Id::of(P, &[b"p10-wr-apply", tag.as_bytes()]),
-                        machine: gate.machine,
-                    },
-                ))
-                .expect("apply batch");
-            let snap = gate.store.snapshot();
-            let t = Times {
-                recording: Moment(when),
-                authority: Moment(when),
-            };
-            let folded = gate
-                .with_mldsa87(|| {
-                    crate::open::fold_at_open(
-                        &snap,
-                        &crate::folded::FoldContext {
-                            tables: &gate.tables,
-                            times: t,
-                            machine: gate.machine,
-                            copy: &gate.copy,
-                        },
-                    )
-                })
-                .expect("refold");
-            gate.folded = std::sync::Arc::new(folded);
-            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
-        };
-
-        let rk_plain_fam = RowKey::by_id(VPLAIN, Id::of(P, &[b"p10-wr-plain-fam"]));
-        let rk_plain_shared = RowKey::by_id(VPLAIN, Id::of(P, &[b"p10-wr-plain-shared"]));
-        apply_and_refold(
-            &mut gate,
-            "plain-rows",
-            2_060,
-            Batch::new()
-                .put(Draft::new(
-                    rk_plain_fam.clone(),
-                    VPLAIN,
-                    family_place,
-                    b"secret_ends_in_payload".to_vec(),
-                ))
-                .put(Draft::new(
-                    rk_plain_shared.clone(),
-                    VPLAIN,
-                    room_place,
-                    b"shared_ends_in_ok".to_vec(),
-                )),
-        );
-
-        seq += 10;
-        let opt_in_batch = core_setting::set(
-            &gate.store.snapshot(),
-            &gate.tables.keys,
-            &keys::DISCLOSURE_PROFILE,
-            SettingPlace::Vault,
-            Value::Text("owner_present_tier_b".into()),
-        )
-        .expect("set owner_present_tier_b");
-        apply_and_refold(&mut gate, "owner_present_tier_b", seq, opt_in_batch);
-
-        // 1. Nested view_read: inner ShownTo::Caller verb reads disallowed plain row and triggers
-        //    receipt_word refusal via undeclared Answer::ends_in. finish_to_the_end MUST preserve
-        //    gate.read_inside so view_read clamps it to scope.audience_wider without leaking ends_in.
-        let nested_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            VOUTER,
-            room_place,
-            ActInput {
-                args: postcard::to_allocvec(&OuterCmd {
-                    target_key: rk_plain_fam.clone(),
-                    follow_up_key: rk_plain_shared.clone(),
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        let (word, why, follow_ok): (String, String, bool) = match nested_ans {
-            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("tuple"),
-            other => panic!("nested write-refusal test expected Done, got {other:?}"),
-        };
-        assert_eq!(
-            word,
-            core_scope::words::AUDIENCE_WIDER.as_str(),
-            "post-body receipt_word refusal inside view_read must clamp to scope.audience_wider (why={why})"
-        );
-        assert!(
-            !why.contains("secret_ends_in_payload") && !why.contains("leak."),
-            "clamped refusal must leak ZERO undeclared ends_in text, got why={why}"
-        );
-        assert!(
-            follow_ok,
-            "follow-up clean viewer read must succeed after read_inside rollback"
-        );
-
-        // 2. Positive control: inner verb reading ALLOWED plain row still surfaces RECEIPT_WORD_NOT_DECLARED.
-        let allowed_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            VOUTER,
-            room_place,
-            ActInput {
-                args: postcard::to_allocvec(&OuterCmd {
-                    target_key: rk_plain_shared.clone(),
-                    follow_up_key: rk_plain_shared.clone(),
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        let (ok_word, _ok_why, ok_follow): (String, String, bool) = match allowed_ans {
-            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("tuple"),
-            other => panic!("allowed write-refusal positive control expected Done, got {other:?}"),
-        };
-        assert_eq!(
-            ok_word,
-            crate::words::RECEIPT_WORD_NOT_DECLARED.as_str(),
-            "allowed plain row must still surface receipt_word_not_declared"
-        );
-        assert!(ok_follow);
-
-        // 3. Direct outer (non-nested) post-body write refusal: ShownTo::Input verb reads disallowed
-        //    plain row and returns undeclared Answer::ends_in. write() MUST enforce audience binding
-        //    before receipt_word() and refuse scope.audience_wider without echoing ends_in text.
-        let direct_ends_in_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            VDIRECT_ENDS_IN,
-            room_place,
-            ActInput {
-                args: postcard::to_allocvec(&rk_plain_fam).unwrap(),
-                ..ActInput::default()
-            },
-        );
-        match direct_ends_in_ans {
-            CallAnswer::Refused { refusal, .. } => {
-                assert_eq!(
-                    refusal.word,
-                    core_scope::words::AUDIENCE_WIDER,
-                    "direct outer write refusal must clamp to scope.audience_wider, got {refusal:?}"
-                );
-                assert!(
-                    !refusal.why.contains("secret_ends_in_payload")
-                        && !refusal.why.contains("leak."),
-                    "direct outer refusal must not echo undeclared ends_in, got {}",
-                    refusal.why
-                );
-            }
-            other => panic!("direct outer ends_in expected Refused, got {other:?}"),
-        }
-
-        // 4. Direct outer body refusal after reading disallowed plain row is also clamped.
-        let direct_refuse_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            VDIRECT_REFUSE,
-            room_place,
-            ActInput {
-                args: postcard::to_allocvec(&rk_plain_fam).unwrap(),
-                ..ActInput::default()
-            },
-        );
-        match direct_refuse_ans {
-            CallAnswer::Refused { refusal, .. } => {
-                assert_eq!(
-                    refusal.word,
-                    core_scope::words::AUDIENCE_WIDER,
-                    "direct outer body refusal must clamp to scope.audience_wider, got {refusal:?}"
-                );
-                assert!(
-                    !refusal.why.contains("secret_ends_in_payload")
-                        && !refusal.why.contains("EXFIL"),
-                    "direct outer body refusal must leak zero plaintext, got {}",
-                    refusal.why
-                );
-            }
-            other => panic!("direct outer refuse expected Refused, got {other:?}"),
+        for verb in [ENDS_IN_AUD, REFUSE_AUD] {
+            let refusal = denied(b.issue(verb, room.at, frame(&secret)));
+            assert_clamped(&refusal, "secret_ends_in_payload");
         }
     }
 
     #[test]
     fn p10_view_read_clamped_login_refusal_does_not_poison_calls_stopped() {
-        use crate::Gate;
-        use crate::core_body::part_a::scope::{
-            ADD_TO_ROOM, LEAVE_ROOM, MAKE_ROOM, Nothing, RoomAdd,
-        };
-        use crate::core_body::part_b::grant::{GIVE, Give};
-        use crate::core_body::part_b::people::{
-            ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited,
-        };
-        use crate::open::{OpenArgs, Start, StoreAt, vault_place};
-        use crate::tick::TickBudget;
-        use crate::types::{CallAnswer, CallId, CallReq, Ports, Times};
-        use core_decls::grant::{GrantKind, Holder, Reach, powers};
-        use core_pack_api::{
-            ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
-            HookOutcome, HookPoint, Pin, ShownTo, VerbDecl, Version,
-        };
-        use core_people::{PersonKind, Presented};
-        use core_rows::scope::Axis;
-        use core_rows::store::{KindDecl, Shape};
-        use core_scope::log::History;
-        use core_secret::Keystore;
-        use core_setting::SettingPlace;
-        use serde::{Deserialize, Serialize};
-        use std::sync::{Arc, Mutex};
+        use crate::effect::words::REQUEST_CARRIES_LOGIN;
+        use disclosure::*;
+        let (mut b, guest, room, body) = viewer();
+        b.leave(room);
+        b.give_read(guest, room);
+        let secret = b.plain(family(), "SECRET_LOGIN_EXFIL_PAYLOAD");
+        let shared = b.plain(room.at, "ALLOWED_SHARED_PAYLOAD");
+        b.profile(OPT_IN);
 
-        const VPACK: Name = Name::new("p10lg");
-        const VOUTER: Name = Name::new("p10lg.outer");
-        const VINNER_LOGIN_REFUSE: Name = Name::new("p10lg.inner_login_refuse");
-        const VINNER_GET: Name = Name::new("p10lg.inner_get");
-        const VPLAIN: Name = Name::new("p10lg.plain_tbl");
-        const VFORM: Name = Name::new("p10lg.form");
-        const VNOT_VIS: Name = Name::new("p10lg.not_visible");
+        let follow = Some((GET, frame(&shared)));
+        let clamped = b.caught(room.at, &[], (LOGIN, frame(&secret)), follow.clone());
+        assert_clamped(&clamped.first.unwrap_err(), "SECRET_LOGIN_EXFIL_PAYLOAD");
+        assert_eq!(clamped.follow.unwrap().unwrap(), b"ALLOWED_SHARED_PAYLOAD");
 
-        #[derive(Serialize, Deserialize)]
-        struct OuterCmd {
-            login_key: RowKey,
-            follow_up_key: RowKey,
-        }
-
-        let mut vdecl = Declaration::new(VPACK, Version::new(1, 0, 0));
-        vdecl.body = BodyForm::Compiled;
-        vdecl.kinds = vec![KindDecl::new(VPLAIN, VPLAIN, Shape::Table)];
-        let shown_people = ShownTo::Input {
-            people: true,
-            contacts: false,
-        };
-        let mut outer_decl = VerbDecl::read(VOUTER, VFORM, VFORM);
-        outer_decl.shows_to = shown_people;
-        vdecl.verbs = vec![
-            outer_decl,
-            VerbDecl::read(VINNER_LOGIN_REFUSE, VFORM, VFORM),
-            VerbDecl::read(VINNER_GET, VFORM, VFORM),
-        ];
-        vdecl.runs_caller_program = vec![VOUTER];
-        vdecl.words.error_words = vec![VNOT_VIS];
-
-        let observed: Arc<Mutex<Vec<(String, String, Result<String, String>)>>> =
-            Arc::new(Mutex::new(Vec::new()));
-
-        struct LoginStopBody {
-            pin: Pin,
-            observed: Arc<Mutex<Vec<(String, String, Result<String, String>)>>>,
-        }
-        impl CompiledBody for LoginStopBody {
-            fn pin(&self) -> Pin {
-                self.pin.clone()
-            }
-            fn call(
-                &self,
-                name: &Name,
-                _cx: &ActContext,
-                view: &dyn View,
-                input: &[u8],
-                core: &dyn CoreCalls,
-            ) -> Result<Answer, Refusal> {
-                let frame: ActInput = postcard::from_bytes(input)
-                    .map_err(|_| Refusal::new(VNOT_VIS, "bad frame"))?;
-                if *name == VOUTER {
-                    let cmd: OuterCmd = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS, "bad cmd"))?;
-                    let first_in = ActInput {
-                        args: postcard::to_allocvec(&cmd.login_key).unwrap(),
-                        ..ActInput::default()
-                    }
-                    .encode();
-                    let (first_word, first_why) =
-                        match core.read_as_viewer(&VINNER_LOGIN_REFUSE, &first_in) {
-                            Ok(vr) => (
-                                "UNEXPECTED_OK".to_string(),
-                                String::from_utf8_lossy(&vr.output).into_owned(),
-                            ),
-                            Err(r) => (r.word.as_str().to_string(), r.why),
-                        };
-                    let follow_in = ActInput {
-                        args: postcard::to_allocvec(&cmd.follow_up_key).unwrap(),
-                        ..ActInput::default()
-                    }
-                    .encode();
-                    let follow_res = match core.read_as_viewer(&VINNER_GET, &follow_in) {
-                        Ok(vr) => Ok(String::from_utf8_lossy(&vr.output).into_owned()),
-                        Err(r) => Err(r.word.as_str().to_string()),
-                    };
-                    self.observed.lock().expect("lock").push((
-                        first_word.clone(),
-                        first_why.clone(),
-                        follow_res.clone(),
-                    ));
-                    Ok(Answer {
-                        output: postcard::to_allocvec(&(first_word, first_why, follow_res))
-                            .unwrap(),
-                        ..Answer::default()
-                    })
-                } else if *name == VINNER_LOGIN_REFUSE {
-                    let key: RowKey = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS, "bad key"))?;
-                    let row = view
-                        .get(&key)
-                        .ok_or_else(|| Refusal::new(VNOT_VIS, "none"))?;
-                    Err(Refusal::new(
-                        crate::effect::words::REQUEST_CARRIES_LOGIN,
-                        format!("LOGIN_EXFIL:{}", String::from_utf8_lossy(&row.body)),
-                    ))
-                } else if *name == VINNER_GET {
-                    let key: RowKey = postcard::from_bytes(&frame.args)
-                        .map_err(|_| Refusal::new(VNOT_VIS, "bad key"))?;
-                    let row = view
-                        .get(&key)
-                        .ok_or_else(|| Refusal::new(VNOT_VIS, "none"))?;
-                    Ok(Answer {
-                        output: row.body,
-                        ..Answer::default()
-                    })
-                } else {
-                    Err(Refusal::new(VNOT_VIS, "unknown"))
-                }
-            }
-            fn hook(
-                &self,
-                _: &Name,
-                _: &ActContext,
-                _: &dyn View,
-                _: &HookPoint,
-            ) -> Result<Vec<HookOutcome>, Refusal> {
-                Ok(Vec::new())
-            }
-        }
-
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::Folder(dir.path().join("vault")),
-            keystore: Keystore::open(&dir.path().join("keys")).expect("keystore"),
-            compiled: vec![vdecl.clone()],
-            bodies: vec![Arc::new(LoginStopBody {
-                pin: vdecl.pin(),
-                observed: observed.clone(),
-            })],
-            ports: Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Owner".into(),
-            times: Times {
-                recording: Moment(1_000),
-                authority: Moment(1_000),
-            },
-        })
-        .expect("gate opens");
-        let owner_key = gate.signing_key.expect("owner key");
-        let owner_person = gate.folded.owners()[0];
-        let mut seq = 2_000u64;
-
-        let call_owner = |gate: &mut Gate,
-                          seq: &mut u64,
-                          verb: Name,
-                          place: Place,
-                          input_frame: ActInput|
-         -> CallAnswer {
-            *seq += 10;
-            let t = Times {
-                recording: Moment(*seq),
-                authority: Moment(*seq),
-            };
-            let cid = CallId::of(&[verb.as_str().as_bytes(), &seq.to_le_bytes()]);
-            let msg = gate.challenge_for(cid, t).message();
-            let req = CallReq {
-                call: cid,
-                verb,
-                input: input_frame.encode(),
-                presented: Presented::Key {
-                    key: gate.keystore.public(&owner_key).expect("pub"),
-                    signature: gate
-                        .keystore
-                        .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
-                        .expect("sig"),
-                },
-                for_whom: None,
-                place,
-            };
-            gate.call(req, t)
-        };
-
-        let inst = call_owner(
-            &mut gate,
-            &mut seq,
-            core_pack::verbs::INSTALL,
-            vault_place(),
-            ActInput {
-                args: vdecl.encode(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(inst, CallAnswer::Done { .. }), "install: {inst:?}");
-        seq += 10;
-        let _ = gate.tick(
-            Times {
-                recording: Moment(seq),
-                authority: Moment(seq),
-            },
-            TickBudget::default(),
-        );
-
-        let inv_out = match call_owner(
-            &mut gate,
-            &mut seq,
-            INVITE,
-            vault_place(),
-            ActInput {
-                args: postcard::to_allocvec(&InviteArgs {
-                    kind: PersonKind::Human,
-                    label: "guest".into(),
-                    lasts: 60_000,
-                    by_link: false,
-                    asks_account: false,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        ) {
-            CallAnswer::Done { output, .. } => output,
-            other => panic!("invite: {other:?}"),
-        };
-        let invited: Invited = postcard::from_bytes(&inv_out).expect("invited");
-        let acc = call_owner(
-            &mut gate,
-            &mut seq,
-            ACCEPT,
-            vault_place(),
-            ActInput {
-                args: postcard::to_allocvec(&InvitationArgs {
-                    invitation: invited.invitation,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(acc, CallAnswer::Done { .. }), "accept: {acc:?}");
-        let guest_person = invited.person;
-
-        let whole = vault_place();
-        let room_place = Place {
-            relationship: Axis::One(Id::of(P, &[b"p10-lg-room"])),
-            ..whole
-        };
-        let family_place = Place {
-            facet: Axis::One(Id::of(P, &[b"p10-lg-family"])),
-            ..whole
-        };
-
-        let room_id: Id = match call_owner(
-            &mut gate,
-            &mut seq,
-            MAKE_ROOM,
-            whole,
-            ActInput {
-                place: Some(room_place),
-                args: postcard::to_allocvec(&Nothing).unwrap(),
-                ..ActInput::default()
-            },
-        ) {
-            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("room id"),
-            other => panic!("make_room: {other:?}"),
-        };
-        let add_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            ADD_TO_ROOM,
-            whole,
-            ActInput {
-                place: Some(room_place),
-                args: postcard::to_allocvec(&RoomAdd {
-                    room: room_id,
-                    who: guest_person.0,
-                    history: History::Full,
-                    role: None,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(add_ans, CallAnswer::Done { .. }));
-        let leave_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            LEAVE_ROOM,
-            whole,
-            ActInput {
-                place: Some(room_place),
-                args: postcard::to_allocvec(&room_id).unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(leave_ans, CallAnswer::Done { .. }));
-        let give_guest = call_owner(
-            &mut gate,
-            &mut seq,
-            GIVE,
-            whole,
-            ActInput {
-                args: postcard::to_allocvec(&Give {
-                    holder: Holder::person(guest_person),
-                    role: None,
-                    powers: [powers::READ].into_iter().collect(),
-                    reach: Reach::At(room_place),
-                    kind: GrantKind::Ordinary,
-                    line_maxima: BTreeMap::new(),
-                    widens: None,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        assert!(matches!(give_guest, CallAnswer::Done { .. }));
-
-        let apply_and_refold = |gate: &mut Gate, tag: &str, when: u64, batch: Batch| {
-            let committed = gate
-                .writer
-                .handle
-                .apply(Change::from_batch(
-                    batch,
-                    &Stamp {
-                        who: owner_person.0,
-                        when: Moment(when),
-                        basis: Id::of(P, &[b"p10-lg-apply", tag.as_bytes()]),
-                        machine: gate.machine,
-                    },
-                ))
-                .expect("apply batch");
-            let snap = gate.store.snapshot();
-            let t = Times {
-                recording: Moment(when),
-                authority: Moment(when),
-            };
-            let folded = gate
-                .with_mldsa87(|| {
-                    crate::open::fold_at_open(
-                        &snap,
-                        &crate::folded::FoldContext {
-                            tables: &gate.tables,
-                            times: t,
-                            machine: gate.machine,
-                            copy: &gate.copy,
-                        },
-                    )
-                })
-                .expect("refold");
-            gate.folded = std::sync::Arc::new(folded);
-            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
-        };
-
-        let rk_plain_fam = RowKey::by_id(VPLAIN, Id::of(P, &[b"p10-lg-plain-fam"]));
-        let rk_plain_shared = RowKey::by_id(VPLAIN, Id::of(P, &[b"p10-lg-plain-shared"]));
-        apply_and_refold(
-            &mut gate,
-            "plain-rows",
-            2_060,
-            Batch::new()
-                .put(Draft::new(
-                    rk_plain_fam.clone(),
-                    VPLAIN,
-                    family_place,
-                    b"SECRET_LOGIN_EXFIL_PAYLOAD".to_vec(),
-                ))
-                .put(Draft::new(
-                    rk_plain_shared.clone(),
-                    VPLAIN,
-                    room_place,
-                    b"ALLOWED_SHARED_PAYLOAD".to_vec(),
-                )),
-        );
-
-        seq += 10;
-        let opt_in_batch = core_setting::set(
-            &gate.store.snapshot(),
-            &gate.tables.keys,
-            &keys::DISCLOSURE_PROFILE,
-            SettingPlace::Vault,
-            Value::Text("owner_present_tier_b".into()),
-        )
-        .expect("set owner_present_tier_b");
-        apply_and_refold(&mut gate, "owner_present_tier_b", seq, opt_in_batch);
-
-        // 1. Clamped REQUEST_CARRIES_LOGIN after reading disallowed plain row MUST NOT poison calls.stopped:
-        //    first read returns scope.audience_wider with zero leaked text, follow-up viewer read succeeds,
-        //    and calls.finish() / outer act completes cleanly with Done.
-        let clamped_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            VOUTER,
-            room_place,
-            ActInput {
-                args: postcard::to_allocvec(&OuterCmd {
-                    login_key: rk_plain_fam.clone(),
-                    follow_up_key: rk_plain_shared.clone(),
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        let (first_word, first_why, follow_res): (String, String, Result<String, String>) =
-            match clamped_ans {
-                CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("tuple"),
-                other => {
-                    panic!("clamped login refusal must not poison calls.finish(): got {other:?}")
-                }
-            };
+        // The same refusal from readable data must stop the next read and the outer call.
+        body.logins.lock().unwrap().clear();
+        let input = frame(&Program::catch((LOGIN, frame(&shared)), follow));
         assert_eq!(
-            first_word,
-            core_scope::words::AUDIENCE_WIDER.as_str(),
-            "first read must clamp to scope.audience_wider (why={first_why})"
+            denied(b.issue(OUTER, room.at, input)).word,
+            REQUEST_CARRIES_LOGIN
         );
-        assert!(
-            !first_why.contains("SECRET_LOGIN_EXFIL_PAYLOAD") && !first_why.contains("LOGIN_EXFIL"),
-            "clamped refusal must leak ZERO rejected text, got why={first_why}"
-        );
+        let logins = body.logins.lock().unwrap();
+        assert_eq!(logins.len(), 1);
+        let seen = &logins[0];
+        assert_eq!(seen.first.as_ref().unwrap_err().word, REQUEST_CARRIES_LOGIN);
         assert_eq!(
-            follow_res,
-            Ok("ALLOWED_SHARED_PAYLOAD".to_string()),
-            "follow-up viewer read must succeed when prior REQUEST_CARRIES_LOGIN was clamped"
-        );
-
-        // 2. Allowed REQUEST_CARRIES_LOGIN (when enforce_served_viewer_read passes on allowed row)
-        //    MUST STILL record into calls.stopped, stopping both subsequent viewer reads AND calls.finish().
-        observed.lock().expect("lock").clear();
-        let allowed_ans = call_owner(
-            &mut gate,
-            &mut seq,
-            VOUTER,
-            room_place,
-            ActInput {
-                args: postcard::to_allocvec(&OuterCmd {
-                    login_key: rk_plain_shared.clone(),
-                    follow_up_key: rk_plain_shared.clone(),
-                })
-                .unwrap(),
-                ..ActInput::default()
-            },
-        );
-        match allowed_ans {
-            CallAnswer::Refused { refusal, .. } => {
-                assert_eq!(
-                    refusal.word,
-                    crate::effect::words::REQUEST_CARRIES_LOGIN,
-                    "allowed REQUEST_CARRIES_LOGIN must still fail calls.finish(): {refusal:?}"
-                );
-            }
-            other => {
-                panic!("allowed REQUEST_CARRIES_LOGIN must fail outer act, got {other:?}")
-            }
-        }
-        let obs = observed.lock().expect("lock");
-        assert_eq!(obs.len(), 1);
-        assert_eq!(obs[0].0, crate::effect::words::REQUEST_CARRIES_LOGIN.as_str());
-        assert_eq!(
-            obs[0].2,
-            Err(crate::effect::words::REQUEST_CARRIES_LOGIN
-                .as_str()
-                .to_string()),
-            "subsequent viewer read must be stopped after an allowed REQUEST_CARRIES_LOGIN"
+            seen.follow.as_ref().unwrap().as_ref().unwrap_err().word,
+            REQUEST_CARRIES_LOGIN
         );
     }
 }

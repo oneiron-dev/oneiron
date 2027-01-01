@@ -21,7 +21,7 @@ use crate::turn_plan::{PlanRefused, PostPlan, pieces_count};
 use crate::{keys, kinds, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::conversation::ConversationId;
 use core_pack_api::rows::memory::{Filter, TABLE_ENTITY};
 use core_pack_api::rows::scope::Place;
@@ -297,64 +297,45 @@ pub(super) fn holds_a_file(call: &Call<'_>, room: Id, turn: Id) -> bool {
 /// Maximum room-wide file or view rows prefetched in a single bounded scan on multi-turn pages.
 const PREFETCH_LIMIT: usize = 64;
 
-enum FileLookup {
-    None,
-    Prefetched(BTreeMap<Id, Vec<(Id, FileRow, Row)>>),
-    PerTurn,
+enum Lookup<T> {
+    Empty,
+    Cached(T),
+    Individual,
 }
 
-enum ViewLookup {
-    None,
-    Prefetched(BTreeMap<(Id, Id), Row>),
-    PerMessage,
-}
+type Files = BTreeMap<Id, Vec<(Id, FileRow, Row)>>;
+type ViewLookup = Lookup<BTreeMap<(Id, Id), Row>>;
 
-fn prefetch_files(call: &Call<'_>, prefix: &[u8], end: Option<&[u8]>) -> FileLookup {
+/// A partial or unfamiliar index cannot rule out a matching part. Use per-turn
+/// or per-message reads in that case, just as on a single-turn page.
+fn prefetch<T: Default>(
+    call: &Call<'_>,
+    prefix: &[u8],
+    end: Option<&[u8]>,
+    table: Name,
+    family: &[u8; 6],
+    insert: impl Fn(&mut T, Id, Id, Row),
+) -> Lookup<T> {
     let rows = call
         .view
-        .scan_range(&kinds::TURN_FILE, prefix, end, PREFETCH_LIMIT + 1);
+        .scan_range(&table, prefix, end, PREFETCH_LIMIT + 1);
     if rows.is_empty() {
-        return FileLookup::None;
+        return Lookup::Empty;
     }
     if rows.len() > PREFETCH_LIMIT {
-        return FileLookup::PerTurn;
+        return Lookup::Individual;
     }
-    let mut by_turn: BTreeMap<Id, Vec<(Id, FileRow, Row)>> = BTreeMap::new();
+    let mut index = T::default();
     for (key, row) in rows {
-        if key.len() != 105 || &key[66..72] != b"/file/" {
-            return FileLookup::PerTurn;
+        if key.len() != 105 || &key[66..72] != family {
+            return Lookup::Individual;
         }
         let (Some(turn), Some(part)) = (Id::from_stored(&key[33..66]), own_id(&key)) else {
-            return FileLookup::PerTurn;
+            return Lookup::Individual;
         };
-        if let Ok(parsed) = row.read_in_form::<FileRow>() {
-            by_turn.entry(turn).or_default().push((part, parsed, row));
-        }
+        insert(&mut index, turn, part, row);
     }
-    FileLookup::Prefetched(by_turn)
-}
-
-fn prefetch_views(call: &Call<'_>, prefix: &[u8], end: Option<&[u8]>) -> ViewLookup {
-    let rows = call
-        .view
-        .scan_range(&kinds::TURN_VIEW, prefix, end, PREFETCH_LIMIT + 1);
-    if rows.is_empty() {
-        return ViewLookup::None;
-    }
-    if rows.len() > PREFETCH_LIMIT {
-        return ViewLookup::PerMessage;
-    }
-    let mut by_part: BTreeMap<(Id, Id), Row> = BTreeMap::new();
-    for (key, row) in rows {
-        if key.len() != 105 || &key[66..72] != b"/view/" {
-            return ViewLookup::PerMessage;
-        }
-        let (Some(turn), Some(part)) = (Id::from_stored(&key[33..66]), own_id(&key)) else {
-            return ViewLookup::PerMessage;
-        };
-        by_part.insert((turn, part), row);
-    }
-    ViewLookup::Prefetched(by_part)
+    Lookup::Cached(index)
 }
 
 /// The files of each of `turns` that holds one, for the reads that give a turn to their caller, beside its marks.
@@ -369,35 +350,55 @@ pub(super) fn beside(call: &Call<'_>, turns: &[TurnSeen]) -> Vec<TurnFiles> {
     let (mut file_lookup, view_lookup) = if turns.len() == 1 {
         let single = &turns[0];
         let views = if call.headers_only || single.messages.is_empty() {
-            ViewLookup::None
+            Lookup::Empty
         } else {
-            ViewLookup::PerMessage
+            Lookup::Individual
         };
-        (FileLookup::PerTurn, views)
+        (Lookup::Individual, views)
     } else {
         // One bounded look for the whole page: in a room that never held a file/view no turn is
         // asked; in a room with up to PREFETCH_LIMIT rows the single scan serves the entire page.
         let prefix = conversation_prefix_of(conversation);
         let end = prefix_upper_bound(&prefix);
-        let files = prefetch_files(call, &prefix, end.as_deref());
+        let files = prefetch(
+            call,
+            &prefix,
+            end.as_deref(),
+            kinds::TURN_FILE,
+            b"/file/",
+            |files: &mut Files, turn, part, row| {
+                if let Ok(parsed) = row.read_in_form::<FileRow>() {
+                    files.entry(turn).or_default().push((part, parsed, row));
+                }
+            },
+        );
         let views = if call.headers_only {
-            ViewLookup::None
+            Lookup::Empty
         } else {
-            prefetch_views(call, &prefix, end.as_deref())
+            prefetch(
+                call,
+                &prefix,
+                end.as_deref(),
+                kinds::TURN_VIEW,
+                b"/view/",
+                |views: &mut BTreeMap<_, _>, turn, part, row| {
+                    views.insert((turn, part), row);
+                },
+            )
         };
         (files, views)
     };
-    let rich = !matches!(view_lookup, ViewLookup::None);
-    if matches!(file_lookup, FileLookup::None) && !rich {
+    let rich = !matches!(view_lookup, Lookup::Empty);
+    if matches!(file_lookup, Lookup::Empty) && !rich {
         return Vec::new();
     }
     let mut sources = CommentResolver::new(room, conversation, &view_lookup);
     let mut out = Vec::new();
     for seen in turns {
         let mut held = match &mut file_lookup {
-            FileLookup::None => Vec::new(),
-            FileLookup::Prefetched(by_turn) => by_turn.remove(&seen.turn).unwrap_or_default(),
-            FileLookup::PerTurn => held(call, conversation, seen.turn),
+            Lookup::Empty => Vec::new(),
+            Lookup::Cached(by_turn) => by_turn.remove(&seen.turn).unwrap_or_default(),
+            Lookup::Individual => held(call, conversation, seen.turn),
         };
         held.sort_by_key(|(part, row, _)| (row.order, row.index, *part));
         let parts: Vec<FilePartSeen> = held
@@ -443,27 +444,18 @@ fn shown_views(
     let mut views = Vec::new();
     for (at, first) in seen.messages.iter().enumerate() {
         let part = view_part_id(turn, first.message);
-        let row = match lookup {
-            ViewLookup::None => continue,
-            ViewLookup::Prefetched(by_part) => {
-                let Some(stored) = by_part.get(&(turn, part)) else {
-                    continue;
-                };
-                let Ok(row) = stored.read_in_form::<ViewRow>() else {
-                    continue;
-                };
-                row
-            }
-            ViewLookup::PerMessage => {
+        let fetched;
+        let stored = match lookup {
+            Lookup::Empty => continue,
+            Lookup::Cached(by_part) => by_part.get(&(turn, part)),
+            Lookup::Individual => {
                 let key = [prefix.as_slice(), &part.to_stored()].concat();
-                let Some(stored) = call.view.get(&RowKey::new(kinds::TURN_VIEW, key)) else {
-                    continue;
-                };
-                let Ok(row) = stored.read_in_form::<ViewRow>() else {
-                    continue;
-                };
-                row
+                fetched = call.view.get(&RowKey::new(kinds::TURN_VIEW, key));
+                fetched.as_ref()
             }
+        };
+        let Some(row) = stored.and_then(|row| row.read_in_form::<ViewRow>().ok()) else {
+            continue;
         };
         if row.turn != turn
             || row.writer != seen.row.author
@@ -580,7 +572,7 @@ impl<'a> CommentResolver<'a> {
     /// room from before the index) costs one look at them all.
     fn look_for(&mut self, call: &Call<'_>, message: Id) {
         let views = |prefix: &[u8]| call.view.scan(&kinds::TURN_VIEW, prefix);
-        if let ViewLookup::Prefetched(by_part) = self.lookup {
+        if let Lookup::Cached(by_part) = self.lookup {
             self.whole_room = true;
             self.hold(by_part.values());
         } else if let Some(turn) = super::kept::turn_of_message(call, self.room, message) {
@@ -595,7 +587,6 @@ impl<'a> CommentResolver<'a> {
         }
     }
 
-    /// Holds each view under the messages it stands in.
     fn hold<'r>(&mut self, rows: impl Iterator<Item = &'r Row>) {
         for row in rows.filter_map(|row| row.read_in_form::<ViewRow>().ok()) {
             let row = Rc::new(row);

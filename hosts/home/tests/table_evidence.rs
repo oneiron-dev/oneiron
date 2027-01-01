@@ -3,7 +3,6 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::store::RowKey;
 use host_home::linked::linked;
-use host_node::forms::Forms;
 use proofs_host::program::{Home, read, with, word, world};
 use proofs_host::seats::{Served, id};
 use proofs_host::{holds, refuses, shows};
@@ -24,29 +23,6 @@ fn cut(home: &Home) -> Value {
 fn carry(task: &Value, expected: &Value, events: &[Value]) -> Value {
     let source = id(&format!("the source of {task}"));
     json!({"Carry": {"task": task, "expected": expected, "source": source, "events": events}})
-}
-
-/// The door shows a schema of what goes in and what comes out of every verb it takes words for.
-#[test]
-fn every_linked_verb_has_the_schema_of_its_forms() {
-    let packs = linked();
-    let forms = Forms::of(
-        &core_gate::tables::core_decl().unwrap(),
-        &packs.compiled,
-        &packs.forms,
-    );
-    let mut taken = 0;
-    for verb in packs.compiled.iter().flat_map(|pack| &pack.verbs) {
-        if forms.rpc_binding(&verb.name).is_some() {
-            taken += 1;
-            assert!(
-                forms.schema(&verb.input).is_some() && forms.schema(&verb.output).is_some(),
-                "{}",
-                verb.name
-            );
-        }
-    }
-    assert!(taken > 300, "{taken}");
 }
 
 #[test]

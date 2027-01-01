@@ -124,51 +124,25 @@ pub fn menu(value: &Value) -> Vec<Recovery> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ask_rule::{self, ASK_LIMITS, Settled, WordSeen};
-    use core_pack_api::base::fingerprint::Purpose;
-
-    const TEST: Purpose = Purpose::new("tasks.test");
-
-    fn id(text: &str) -> Id {
-        Id::of(TEST, &[text.as_bytes()])
-    }
-
-    fn refs(count: usize) -> Vec<Id> {
-        (0..count).map(|n| id(&format!("ref-{n}"))).collect()
-    }
+    use proofs_host::models::id;
 
     fn texts(words: &[&str]) -> Value {
         Value::List(words.iter().map(|word| Value::Text((*word).into())).collect())
     }
 
-    /// A consult is a well-formed ask with the two options, addressed to the one asked alone, settled by the first
-    /// word, and its cutoff says "no answer came".
-    #[test]
-    fn consult_spec_is_an_ask_of_two_options_to_the_one_asked() {
-        let peer = id("peer");
-        let spec = spec_of("is the invoice paid?".into(), peer, None);
-        assert_eq!(ask_rule::check(&spec, &ASK_LIMITS), Ok(()));
-        assert_eq!(spec.options.iter().map(|option| option.id.as_str()).collect::<Vec<_>>(), [OPTION_ANSWER, OPTION_CANNOT_TELL]);
-        assert!(ask_rule::may_answer(&spec, peer));
-        assert!(!ask_rule::may_answer(&spec, id("stranger")), "only the addressed peer answers");
-        assert_eq!(ask_rule::cut_off(&spec), Settled::NoAnswer);
-        let word = |who: &str, option: &str, at: u64| WordSeen { id: id(&format!("{who}-{at}")), by: id(who), option: option.into(), at: Moment(at) };
-        let words = [word("peer", OPTION_CANNOT_TELL, 2), word("peer", OPTION_ANSWER, 1), word("stranger", OPTION_ANSWER, 0)];
-        let (settled, by) = ask_rule::settle(&spec, &words).expect("the first counted word settles it");
-        assert_eq!(settled, Settled::Decided { option: OPTION_ANSWER.into() });
-        assert_eq!(by, vec![id("peer-1")]);
-    }
-
-    /// An answer carries evidence (1 to 16 references); "I cannot tell" may carry none; no other option.
     #[test]
     fn consult_answer_needs_evidence_and_cannot_tell_needs_none() {
-        assert!(check_answer(OPTION_ANSWER, &[]).is_err(), "an answer without evidence is not an answer");
-        assert_eq!(check_answer(OPTION_ANSWER, &refs(1)), Ok(()));
-        assert_eq!(check_answer(OPTION_ANSWER, &refs(MAX_REFS)), Ok(()));
+        let refs: Vec<_> = (0..=MAX_REFS).map(|n| id(&format!("ref-{n}"))).collect();
+        assert!(check_answer(OPTION_ANSWER, &[]).is_err());
         assert_eq!(check_answer(OPTION_CANNOT_TELL, &[]), Ok(()));
-        assert_eq!(check_answer(OPTION_CANNOT_TELL, &refs(1)), Ok(()));
+        for option in [OPTION_ANSWER, OPTION_CANNOT_TELL] {
+            assert_eq!(check_answer(option, &refs[..1]), Ok(()));
+            assert_eq!(check_answer(option, &refs[..MAX_REFS]), Ok(()));
+            assert!(check_answer(option, &refs).is_err());
+            assert!(check_answer(option, &[refs[0], refs[0]]).is_err());
+        }
         for option in ["", "Answer", "abstain", "yes"] {
-            assert!(check_answer(option, &refs(1)).is_err(), "{option:?}");
+            assert!(check_answer(option, &refs[..1]).is_err(), "{option:?}");
         }
     }
 

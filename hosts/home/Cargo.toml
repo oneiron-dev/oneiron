@@ -27,8 +27,10 @@ path = "src/bin/bench_replay.rs"
 test = false
 
 [dependencies]
+base64 = "0.22"
 blake3 = { workspace = true }
 core-gate = { workspace = true }
+core-grant = { workspace = true }
 core-line = { workspace = true }
 core-pack-api = { workspace = true }
 core-people = { workspace = true }
@@ -95,6 +97,8 @@ host-built-from = { path = "../built-from" }
 [dev-dependencies]
 core-memory = { workspace = true }
 core-pack = { workspace = true }
+core-setting = { workspace = true }
+libc = "0.2"
 # The list of the modules of the one test program `all` (tests/all/main.rs), made from the folder at each build.
 proofs-home-all = { path = "../../proofs/proofs-home-all" }
 proofs-host = { workspace = true }

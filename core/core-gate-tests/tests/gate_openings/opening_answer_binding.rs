@@ -1,8 +1,7 @@
 //! What the Owner is shown of an ask for an opening is safe to show, and his yes is bound to exactly that ask: the
 //! name of the answer's call changes with every part of it.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::{AskId, ProofKind};
 use core_decls::grant::Reach;
@@ -14,7 +13,6 @@ use core_pack_api::{ActInput, Recipient, RecipientRole};
 use core_people::{PersonId, PersonKind};
 use core_rows::store::RowKey;
 use core_vault::VaultId;
-use laboratory::*;
 use std::collections::BTreeSet;
 
 const SECRET: &str = "a secret in the arguments";

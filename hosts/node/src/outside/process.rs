@@ -1734,44 +1734,57 @@ pub(super) mod tests {
     }
 
     fn wire(payload: Value) -> Vec<u8> {
-        let wire = WireRequest {
-            act: act(),
-            number: 0,
-            destination: "@this-machine".into(),
-            method: "POST".into(),
-            path: "/program/run".into(),
-            query: Vec::new(),
-            headers: Vec::new(),
-            header: None,
-            payload: payload.to_string().into_bytes(),
-            is_look_up: false,
-            within_ms: None,
+        let wire = crate::outside::post(
+            act(),
+            "@this-machine",
+            "/program/run",
+            serde_json::to_vec(&payload).unwrap(),
+        );
+        postcard::to_allocvec(&wire).unwrap()
+    }
+
+    fn run(port: &ProcessPort, payload: Value) -> Value {
+        let SendOutcome::Sent { answer } = port.send(act(), &wire(payload)) else {
+            panic!("run failed")
         };
-        postcard::to_allocvec(&wire).expect("a wire request encodes: plain data")
+        let far = FarAnswer::read(&answer).unwrap();
+        assert_eq!(far.status, 200);
+        serde_json::from_slice(&far.body).unwrap()
+    }
+
+    fn of(disk: &Machine) -> ProcessPort {
+        ProcessPort::of_vault(
+            disk.data().to_str().unwrap(),
+            disk.keys().to_str().unwrap(),
+            &[],
+            &[],
+        )
+    }
+
+    fn digest(
+        port: &ProcessPort,
+        tree: &Path,
+        paths: &[&str],
+    ) -> Result<Vec<(String, String)>, Refusal> {
+        let input = postcard::to_allocvec(&(tree.to_str().unwrap(), paths)).unwrap();
+        let answer = port.call(&Name::new("program.process.digest"), &input)?;
+        type Files = Vec<([u8; 32], u64)>;
+        let (platform, _): (Vec<(String, String)>, Files) = proofs_host::decode(&answer);
+        Ok(platform)
     }
 
     #[test]
     fn build_bench_c4_kept_log_readable_in_stretches_after_run_ends() {
         let disk = Machine::new();
-        let vault = || {
-            ProcessPort::of_vault(
-                disk.data().to_str().unwrap(),
-                disk.keys().to_str().unwrap(),
-                &[],
-                &[],
-            )
-        };
         let work = disk.folder();
-        let run = |port: &ProcessPort, live: bool, command: &str| {
-            let request = wire(json!({
-                "worktree": work, "command": command, "owners": true,
-                "env": [], "keep": 20, "live": live,
-            }));
-            let SendOutcome::Sent { answer } = port.send(act(), &request) else {
-                panic!("run not sent");
-            };
-            let far = FarAnswer::read(&answer).unwrap();
-            let body: Value = serde_json::from_slice(&far.body).unwrap();
+        let record = |port: &ProcessPort, live: bool, command: &str| {
+            let body = run(
+                port,
+                json!({
+                    "worktree": work, "command": command, "owners": true,
+                    "env": [], "keep": 20, "live": live,
+                }),
+            );
             assert_eq!(body["exit"], 0);
             let stamp = body["compile"]["job"]["order"].as_str().unwrap();
             for suffix in ["out", "err"] {
@@ -1782,14 +1795,16 @@ pub(super) mod tests {
         };
         let read = |port: &ProcessPort, from: u64| {
             let request = postcard::to_allocvec(&(act(), from, STRETCH * 2)).unwrap();
-            let answer = port.output_of(&request).unwrap();
-            postcard::from_bytes::<Option<(Vec<u8>, u64)>>(&answer).unwrap()
+            let answer = port
+                .call(&Name::new("program.process.output"), &request)
+                .unwrap();
+            proofs_host::decode::<Option<(Vec<u8>, u64)>>(&answer)
         };
-        let port = vault();
-        run(&port, false, "echo not-kept");
+        let port = of(&disk);
+        record(&port, false, "echo not-kept");
         assert!(read(&port, 0).is_none());
         let command = "seq 1 16000; echo diagnostic >&2";
-        let body = run(&port, true, command);
+        let body = record(&port, true, command);
         assert_eq!(body["out"].as_array().unwrap().len(), 20);
         let expected = (1..=16000)
             .map(|n| format!("{n}\n"))
@@ -1799,7 +1814,7 @@ pub(super) mod tests {
         assert_eq!(total as usize, expected.len());
         assert_eq!(all.len() as u64, STRETCH);
         drop(port);
-        let (rest, after_restart) = read(&vault(), STRETCH).unwrap();
+        let (rest, after_restart) = read(&of(&disk), STRETCH).unwrap();
         assert_eq!(after_restart, total);
         all.extend(rest);
         assert_eq!(all, expected.as_bytes());
@@ -1808,12 +1823,7 @@ pub(super) mod tests {
     #[test]
     fn build_bench_c4_platform_includes_toolchain_and_blink_stamps() {
         let disk = Machine::new();
-        let input = (disk.folder().to_str().unwrap(), Vec::<String>::new());
-        let request = postcard::to_allocvec(&input).unwrap();
-        let digest = ProcessPort::default().digest_of(&request).unwrap();
-        type Digests = Vec<([u8; 32], u64)>;
-        let (platform, _): (Vec<(String, String)>, Digests) =
-            postcard::from_bytes(&digest).unwrap();
+        let platform = digest(&ProcessPort::default(), disk.folder(), &[]).unwrap();
         let names = platform
             .iter()
             .map(|(name, _)| name.as_str())
@@ -1828,8 +1838,6 @@ pub(super) mod tests {
         assert_eq!(old[..4], new[..4]);
         assert_ne!(old[4], new[4]);
     }
-
-    /// Writes a file of a worktree, and makes the folders it stands in.
     fn lay(tree: &Path, at: &str, text: &str) {
         let file = tree.join(at);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1847,17 +1855,26 @@ pub(super) mod tests {
     }
 
     fn config_key(tree: &Path) -> String {
-        let key = clippy_config_fingerprint(tree, &[], &[]);
-        key.unwrap().expect("a cargo workspace")
+        let port = ProcessPort::default();
+        let inputs = ["crates/alpha/Cargo.toml"];
+        let mut platform = digest(&port, tree, &inputs).unwrap();
+        let (name, key) = platform.pop().expect("Cargo worktree");
+        assert_eq!(name, "clippy_config_key");
+        assert!(core_base::hex::is_lower_hex(&key, Some(16)), "{key}");
+        static PLAIN: OnceLock<Vec<(String, String)>> = OnceLock::new();
+        let tools = PLAIN.get_or_init(|| {
+            let plain = Machine::new();
+            digest(&port, plain.folder(), &[]).unwrap()
+        });
+        assert_eq!(&platform, tools);
+        key
     }
 
     #[test]
-    fn clippy_config_key_invalidates_on_first_workspace_or_member_clippy_toml_and_membership_change()
-     {
+    fn cargo_digest_tracks_workspace_lint_files_and_membership() {
         let disk = workspace();
         let tree = disk.folder();
         let bare = config_key(tree);
-        assert!(core_base::hex::is_lower_hex(&bare, Some(16)), "{bare}");
         lay(tree, "crates/alpha/src/lib.rs", "");
         assert_eq!(config_key(tree), bare);
 
@@ -1881,7 +1898,7 @@ pub(super) mod tests {
     /// A member's first `clippy.toml` changes the key however the manifest names the member, and one of a folder that is
     /// no member does not. `cargo metadata` of Cargo 1.96 has the members of the first two lists so.
     #[test]
-    fn clippy_config_key_is_made_of_the_members_that_cargo_reads_in_the_manifest() {
+    fn cargo_digest_counts_lints_only_for_declared_workspace_members() {
         let disk = workspace();
         let tree = disk.folder();
         let beta = "[package]\nname = \"beta\"\n";
@@ -1921,7 +1938,7 @@ pub(super) mod tests {
             "[package]\nname = \"a",
         ] {
             lay(tree, "Cargo.toml", not_understood);
-            let key = clippy_config_fingerprint(tree, &[], &[]);
+            let key = digest(&ProcessPort::default(), tree, &["Cargo.toml"]);
             assert!(key.is_err(), "{not_understood}");
         }
     }
@@ -1943,15 +1960,13 @@ pub(super) mod tests {
         lay(tree, "sandbox-run", runner);
         let port = port.clone().with_program(Some("/bin/sh".into()));
         [true, false].map(|owners| {
-            let request = wire(json!({
-                "worktree": tree, "command": "printf %s \"$CARGO_TARGET_DIR\"", "env": env,
-                "keep": 20, "owners": owners, "fenced": true, "placement": placement,
-            }));
-            let SendOutcome::Sent { answer } = port.send(act(), &request) else {
-                panic!("run not sent");
-            };
-            let answer = FarAnswer::read(&answer).unwrap();
-            let body: Value = serde_json::from_slice(&answer.body).unwrap();
+            let body = run(
+                &port,
+                json!({
+                    "worktree": tree, "command": "printf %s \"$CARGO_TARGET_DIR\"", "env": env,
+                    "keep": 20, "owners": owners, "fenced": true, "placement": placement,
+                }),
+            );
             let dir = body["out"][0].as_str();
             dir.unwrap_or_else(|| panic!("{body}")).to_owned()
         })
@@ -1982,11 +1997,9 @@ pub(super) mod tests {
         // The vault lies in this worktree, so that a link leads to it and not out.
         lay(&disk.data(), "clippy.toml", "");
         lay(elsewhere.folder(), "clippy.toml", "");
-        let (data, keys) = (disk.data(), disk.keys());
-        let (data, keys) = (data.to_str().unwrap(), keys.to_str().unwrap());
-        let port = ProcessPort::of_vault(data, keys, &[], &[]);
-        let asked = (tree.to_str().unwrap(), vec!["Cargo.toml"]);
-        let asked = postcard::to_allocvec(&asked).unwrap();
+
+        let port = of(&disk);
+        let key = || digest(&port, tree, &["Cargo.toml"]);
         let warm = "/tmp/target-clippy/s-abc";
         let env = [("CARGO_TARGET_DIR", warm)];
 
@@ -1996,11 +2009,11 @@ pub(super) mod tests {
         let hidden = disk.data().join("clippy.toml");
         for to in [outside, hidden, tree.join("nowhere"), tree.join("crates")] {
             link_to(&to);
-            let refused = port.digest_of(&asked).unwrap_err().to_string();
+            let refused = key().unwrap_err().to_string();
             assert!(refused.contains("crates/alpha/clippy.toml"), "{refused}");
             are_clean(target_dirs(&port, tree, &env, &one_selection()), warm);
             std::fs::remove_file(&config).unwrap();
-            port.digest_of(&asked).expect("it is absent again");
+            key().expect("it is absent again");
         }
         let elsewhere = elsewhere.folder().to_str().unwrap();
         let conf_dir = [env[0], ("CLIPPY_CONF_DIR", elsewhere)];
@@ -2066,52 +2079,58 @@ pub(super) mod tests {
         );
     }
 
+    // bubblewrap needs Linux namespaces. Exercise the same process result on
+    // other hosts through the owner's shell, never by retrying a refused seat.
+    fn command_request(mut payload: Value) -> Value {
+        if !cfg!(target_os = "linux") {
+            payload["owners"] = json!(true);
+        }
+        payload
+    }
+
     #[test]
-    fn digest_of_includes_clippy_config_key_for_cargo_worktree_and_updates_on_clippy_toml() {
-        let disk = workspace();
-        let tree = disk.folder();
-        let platform = || {
-            let asked = (tree.to_str().unwrap(), vec!["crates/alpha/Cargo.toml"]);
-            let asked = postcard::to_allocvec(&asked).unwrap();
-            let digest = ProcessPort::default().digest_of(&asked).unwrap();
-            type Digests = Vec<([u8; 32], u64)>;
-            let (platform, _) =
-                postcard::from_bytes::<(Vec<(String, String)>, Digests)>(&digest).unwrap();
-            platform
+    fn a_seat_with_no_bwrap_cannot_run_the_available_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path();
+        std::os::unix::fs::symlink("/bin/sh", tree.join("sh")).unwrap();
+        let request = wire(json!({
+            "worktree": tree, "command": "echo ran > out",
+            "env": [["PATH", tree]], "keep": 20,
+        }));
+        let SendOutcome::Failed { why } = ProcessPort::default().send(act(), &request) else {
+            panic!("seat command accepted without bwrap")
         };
-        let said = || ("clippy_config_key".to_owned(), config_key(tree));
-        let before = platform();
-        assert_eq!(before[5..], [said()]);
-        lay(tree, "clippy.toml", "");
-        let after = platform();
-        assert_eq!(after[5..], [said()]);
-        assert_eq!(after[..5], before[..5]);
-        assert_ne!(after[5], before[5]);
+        assert!(why.contains("not started") && why.contains("bwrap"), "{why}");
+        assert!(!tree.join("out").exists());
     }
 
     #[test]
     fn a_run_answers_with_its_exit_and_its_last_lines_and_a_missing_worktree_fails() {
-        let dir = tempfile::tempdir().expect("a folder for the run");
-        let worktree = dir.path().to_string_lossy().into_owned();
-        let request = wire(json!({
-            "worktree": worktree,
-            "command": r#"printf 'a\nb\n'; echo "$M2_RUN_WORD" 1>&2; exit 3"#,
-            "env": [["M2_RUN_WORD", "walnut"]],
-            "keep": 20,
-        }));
-        let SendOutcome::Sent { answer } = ProcessPort::default().send(act(), &request) else { panic!("the run is sent") };
-        let answer = FarAnswer::read(&answer).expect("the answer reads");
-        assert_eq!(answer.status, 200);
-        let body: Value = serde_json::from_slice(&answer.body).expect("the answer's body is JSON");
+        let disk = Machine::new();
+        let worktree = disk.folder();
+        let port = ProcessPort::default();
+        let body = run(
+            &port,
+            command_request(json!({
+                "worktree": worktree,
+                "command": r#"printf 'a\nb\n'; echo "$M2_RUN_WORD" 1>&2; exit 3"#,
+                "env": [["M2_RUN_WORD", "walnut"]],
+                "keep": 20,
+            })),
+        );
         assert_eq!(body["exit"], json!(3));
         assert!(body["millis"].is_u64(), "{body}");
         assert_eq!(body["out"], json!(["a", "b"]));
         assert_eq!(body["err"], json!(["walnut"]));
 
-        let missing = dir.path().join("missing").to_string_lossy().into_owned();
-        let request = wire(json!({ "worktree": missing, "command": "true", "env": [], "keep": 20 }));
-        assert!(matches!(ProcessPort::default().send(act(), &request), SendOutcome::Failed { .. }), "no folder, no run");
-        assert!(matches!(ProcessPort::default().look_up(act(), &request), LookUp::CannotTell));
+        let missing = worktree.join("missing");
+        let request =
+            wire(json!({ "worktree": missing, "command": "true", "env": [], "keep": 20 }));
+        assert!(
+            matches!(port.send(act(), &request), SendOutcome::Failed { .. }),
+            "no folder, no run"
+        );
+        assert!(matches!(port.look_up(act(), &request), LookUp::CannotTell));
         assert_eq!(body["tree"], Value::Null, "no tree was asked for");
     }
 
@@ -2169,22 +2188,17 @@ pub(super) mod tests {
 
     #[test]
     fn a_run_asked_for_its_tree_answers_the_commit_it_started_on_and_whether_it_was_changed() {
-        let dir = tempfile::tempdir().expect("a folder for the run");
-        let git = |args: &[&str]| assert!(Command::new("git").args(args).current_dir(dir.path()).output().expect("git runs").status.success(), "git {args:?}");
-        git(&["init", "-q"]);
-        std::fs::write(dir.path().join("a"), "one\n").expect("a file");
-        git(&["add", "a"]);
-        git(&["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "one"]);
-        let head = String::from_utf8(Command::new("git").args(["rev-parse", "HEAD"]).current_dir(dir.path()).output().expect("git runs").stdout).expect("text");
-        let worktree = dir.path().to_string_lossy().into_owned();
-        let body = |command: &str| {
-            let request = wire(json!({ "worktree": worktree, "command": command, "env": [], "keep": 20, "tree": true }));
-            let SendOutcome::Sent { answer } = ProcessPort::default().send(act(), &request) else { panic!("the run is sent") };
-            serde_json::from_slice::<Value>(&FarAnswer::read(&answer).expect("the answer reads").body).expect("JSON")
-        };
-        // the tree is read before the program starts: a program that changes a tracked file does not change it
-        assert_eq!(body("echo two > a")["tree"], json!({ "commit": head.trim(), "changed": false }));
-        assert_eq!(body("true")["tree"], json!({ "commit": head.trim(), "changed": true }));
+        use crate::git_organ::tests::{commit, git_stdout};
+        let disk = Machine::new();
+        let worktree = disk.folder();
+        git_stdout(worktree, &["init", "-q"]);
+        let head = commit(worktree, "a", "one\n");
+        for (command, changed) in [("echo two > a", false), ("true", true)] {
+            let request =
+                json!({"worktree":worktree,"command":command,"env":[],"keep":20,"tree":true});
+            let body = run(&ProcessPort::default(), command_request(request));
+            assert_eq!(body["tree"], json!({"commit":head,"changed":changed}));
+        }
     }
 
     use crate::outside::job_journal::{DispatchFence, Fleet, Journal, Probe, Slot, State};
@@ -2224,14 +2238,15 @@ pub(super) mod tests {
     }
 
     impl Starts {
-        fn vault(self: &Arc<Self>) -> Vault {
-            let mut vault = Vault::open(
-                Build::default()
-                    .with_pack(pack_program::declaration(), pack_program::body())
-                    .with_outside(pack_program::PORT, self.clone()),
-            );
-            vault.install(&pack_program::declaration());
-            vault
+        fn open() -> (Arc<Self>, Vault) {
+            let starts = Arc::new(Self::default());
+            let pack = pack_program::declaration();
+            let build = Build::default()
+                .with_pack(pack.clone(), pack_program::body())
+                .with_outside(pack_program::PORT, starts.clone());
+            let mut vault = Vault::open(build);
+            vault.install(&pack);
+            (starts, vault)
         }
 
         fn capture(&self, vault: &mut Vault, work: &str) -> (SendPermit, Admission) {
@@ -2430,35 +2445,20 @@ pub(super) mod tests {
 
     #[test]
     fn process_tree_progress_fold_preserves_blocked_only_when_every_worker_blocked() {
-        let parent = ProcessProgressSample {
+        let sample = |cpu_ticks, io_bytes, jobserver_ops, workers, blocked| ProcessProgressSample {
             progress: Progress {
-                cpu_ticks: 7,
-                io_bytes: 12,
-                jobserver_ops: 2,
-                workers: 43,
-                blocked: 1,
+                cpu_ticks,
+                io_bytes,
+                jobserver_ops,
+                workers,
+                blocked,
             },
-            expected_threads: 1,
+            expected_threads: blocked,
             runnable: 0,
         };
-        let mut child = ProcessProgressSample {
-            progress: Progress {
-                cpu_ticks: 5,
-                io_bytes: 22,
-                jobserver_ops: 4,
-                workers: 90,
-                blocked: 2,
-            },
-            expected_threads: 2,
-            runnable: 0,
-        };
-        let mut total = Progress {
-            cpu_ticks: 12,
-            io_bytes: 34,
-            jobserver_ops: 6,
-            workers: 133,
-            blocked: 3,
-        };
+        let parent = sample(7, 12, 2, 43, 1);
+        let mut child = sample(5, 22, 4, 90, 2);
+        let mut total = sample(12, 34, 6, 133, 3).progress;
         assert_eq!(fold_tree_progress(&[parent, child]), Some(total));
         child.progress.blocked -= 1;
         assert_eq!(fold_tree_progress(&[parent, child]), None);
@@ -2520,15 +2520,16 @@ t.join()
     #[test]
     fn p30_single_compile_queue_races_shell_and_scheduled_starts_and_queues_mis_sized_with_zero_paid()
      {
-        let starts = Arc::new(Starts::default());
-        let mut vault = starts.vault();
+        let (starts, mut vault) = Starts::open();
         let (shell, grant) = starts.capture(&mut vault, "shell");
         let (scheduled, _) = starts.capture(&mut vault, "scheduled");
         let disk = Machine::new();
         let machine = MachineId(id("local"));
         let journal = Journal::init(disk.folder(), machine).unwrap();
-        let mut second = capacity(Supply::Home);
-        second.slot = id("second");
+        let second = CapacityReport {
+            slot: id("second"),
+            ..capacity(Supply::Home)
+        };
         let mut workers = Workers::offering(vec![capacity(Supply::Home), second]);
         let barrier = std::sync::Barrier::new(2);
         let one = |p: &SendPermit, kind| {
@@ -2603,11 +2604,12 @@ t.join()
 
     #[test]
     fn p30_reopen_after_worker_loss_and_dup_ack_prevents_reissue_and_semaphore_leak() {
-        use crate::outside::job_journal::volume::{Pressure, WorkspacePool};
-        use pack_sandbox_runner::keys as sandbox;
-        use proofs_host::program::{Staying, wait_for};
-        let starts = Arc::new(Starts::default());
-        let mut vault = starts.vault();
+        use crate::outside::job_journal::volume::Pressure;
+
+        use proofs_host::program::Staying;
+        #[cfg(target_os = "linux")]
+        use proofs_host::program::wait_for;
+        let (starts, mut vault) = Starts::open();
         let disk = Machine::new();
         let machine = MachineId(id("local"));
         let (p, grant) = starts.capture(&mut vault, "compile");
@@ -2626,40 +2628,27 @@ t.join()
         let other = compile(&p2, StartKind::Test);
         let try_next =
             |fleet: &Workers| reopened.dispatch(&other, &next, next.decision(), None, fleet, &p2);
-        assert_eq!(try_next(&workers).unwrap_err().word, QUEUED);
-        workers.state = Probe::Running;
-        for _ in 0..2 {
-            assert_eq!(
-                reopened.reconcile(job.order, &workers).unwrap().state,
-                State::Running
-            );
-        }
-        assert_eq!(try_next(&workers).unwrap_err().word, QUEUED);
-        workers.state = Probe::EmptyClean;
-        for _ in 0..2 {
-            assert_eq!(
-                reopened.reconcile(job.order, &workers).unwrap().state,
-                State::Closed
-            );
+
+        for (probe, state) in [
+            (Probe::Running, State::Running),
+            (Probe::EmptyClean, State::Closed),
+        ] {
+            assert_eq!(try_next(&workers).unwrap_err().word, QUEUED);
+            workers.state = probe;
+            for _ in 0..2 {
+                let slot = reopened.reconcile(job.order, &workers).unwrap();
+                assert_eq!(slot.state, state);
+            }
         }
         workers.state = Probe::Running;
         assert_eq!(issue(&reopened, &workers).unwrap().state, State::Closed);
         assert_eq!(try_next(&workers).unwrap().state, State::Running);
         assert_eq!(workers.starts.load(Ordering::SeqCst), 2);
 
-        let mut home = Vault::open(Build::default().with_pack(
-            pack_sandbox_runner::declaration(),
-            pack_sandbox_runner::body(),
-        ));
-        home.install(&pack_sandbox_runner::declaration());
-        home.put_setting(
-            sandbox::WORKSPACE_ALLOW_DEGRADED_PLACEMENT,
-            Setting::Bool(true),
-        );
-        home.put_setting(sandbox::WORKSPACE_RESCUE_RESERVE_BYTES, Setting::Int(4096));
+        use crate::outside::job_journal::volume::workspace_tests;
+        let mut home = workspace_tests::build_vault();
         let build = Machine::new();
-        let root = home.machine.data();
-        let pool = WorkspacePool::open(home.host().gate(), &root, build.folder()).unwrap();
+        let pool = workspace_tests::open(&mut home, build.folder());
         let row = home.keep_record(
             "compile",
             core_rows::scope::Place::whole_world(id("project")),
@@ -2770,8 +2759,7 @@ t.join()
 
     #[test]
     fn p30_stale_home_or_executor_token_blocked_by_d7_fence_before_dispatch_or_purchase() {
-        let starts = Arc::new(Starts::default());
-        let mut vault = starts.vault();
+        let (starts, mut vault) = Starts::open();
         vault.put_setting(keys::FUNDING_MAX_NEW_SPEND, Setting::Int(7));
         let disk = Machine::new();
         let journal = Journal::init(disk.folder(), MachineId(id("local"))).unwrap();
@@ -2830,8 +2818,7 @@ t.join()
 
     #[test]
     fn p30_policy_choices_exercise_seed_authorized_override_and_unauthorized_attempt() {
-        let starts = Arc::new(Starts::default());
-        let mut vault = starts.vault();
+        let (starts, mut vault) = Starts::open();
         let disk = Machine::new();
         let journal = Journal::init(disk.folder(), MachineId(id("local"))).unwrap();
         let (seed, grant) = starts.capture(&mut vault, "seed");
@@ -2912,39 +2899,20 @@ t.join()
         let (retry, now) = starts.capture(&mut vault, "retry");
         let job = compile(&retry, StartKind::Pack);
         let attempt = |d| journal.dispatch(&job, &now, d, None, &workers, &retry);
-        for limits in [
-            Policy {
-                spend: 13,
-                ..limits
-            },
-            Policy { ram: 0, ..limits },
-            Policy { disk: 0, ..limits },
-            Policy {
-                stale_ms: 30_000,
-                ..limits
-            },
-            Policy {
-                rank: Ranking::WarmFirst,
-                ..limits
-            },
-            Policy {
-                recovery: Recovery::InspectCheckpointTerminate,
-                ..limits
-            },
-            Policy {
-                zero_ms: 10_000,
-                ..limits
-            },
-        ] {
-            assert_eq!(
-                attempt(crate::pool::booking::Decision {
-                    limits,
-                    ..now.decision()
-                })
-                .unwrap_err()
-                .word,
-                QUEUED
-            );
+
+        let widen: [fn(&mut Policy); 7] = [
+            |p| p.spend = 13,
+            |p| p.ram = 0,
+            |p| p.disk = 0,
+            |p| p.stale_ms = 30_000,
+            |p| p.rank = Ranking::WarmFirst,
+            |p| p.recovery = Recovery::InspectCheckpointTerminate,
+            |p| p.zero_ms = 10_000,
+        ];
+        for change in widen {
+            let mut decision = now.decision();
+            change(&mut decision.limits);
+            assert_eq!(attempt(decision).unwrap_err().word, QUEUED);
         }
         let mut d = now.decision();
         d.concurrency += 1;

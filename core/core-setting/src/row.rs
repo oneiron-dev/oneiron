@@ -5,7 +5,6 @@
 //! Gate applies it (step 2, 4.1 rule 1).
 
 use crate::compare::value_fits;
-use core_decls::setting::{ChangeSigner, KeyDecl, Restore, Sync};
 use crate::key::KeyTable;
 use crate::shape::{KIND_SHAPE, TABLE_SHAPE};
 use crate::slot::{RowWrite, SettingPart, SlotStanding, SlotWrite};
@@ -13,6 +12,7 @@ use crate::{KIND_ACCEPTED, KIND_DEFAULT, KIND_VALUE, KIND_VALUE_CONTENT, TABLE_A
 use crate::{Value, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
+use core_decls::setting::{ChangeSigner, KeyDecl, Restore, Sync, WriteMode};
 use core_rows::scope::{Axis, Location, Place};
 use core_rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -20,40 +20,6 @@ use std::collections::BTreeSet;
 
 /// Where a value of a key sits: a form of the seam (a pack names it in the input of `setting.set`), defined once there.
 pub use core_decls::setting::SettingPlace;
-
-/// How a place is written in the key of a value's row. The key's layout is Setting's, so it stays here.
-trait InRowKey {
-    fn tag(&self) -> u8;
-    /// The ids that name the place, in the order the row's key writes them.
-    fn ids(&self) -> Vec<Id>;
-}
-
-impl InRowKey for SettingPlace {
-    fn tag(&self) -> u8 {
-        match self {
-            SettingPlace::Vault => 0,
-            SettingPlace::Project(_) => 1,
-            SettingPlace::Person(_) => 2,
-            SettingPlace::Machine(_) => 3,
-            SettingPlace::Item(_) => 4,
-            SettingPlace::Row(_) => 5,
-            SettingPlace::PersonAtRow { .. } => 6,
-            SettingPlace::Circle(_) => 7,
-        }
-    }
-    fn ids(&self) -> Vec<Id> {
-        match self {
-            SettingPlace::Vault => Vec::new(),
-            SettingPlace::Project(i)
-            | SettingPlace::Person(i)
-            | SettingPlace::Machine(i)
-            | SettingPlace::Item(i)
-            | SettingPlace::Row(i)
-            | SettingPlace::Circle(i) => vec![*i],
-            SettingPlace::PersonAtRow { row, person } => vec![*row, *person],
-        }
-    }
-}
 
 pub(crate) const PURPOSE_ROW_PLACE: Purpose = Purpose::new("setting.row_place");
 
@@ -146,25 +112,22 @@ impl RowPlace {
     }
 }
 
-/// The slots that hold a stored value at the row `row` of the kind `kind` as it was made (`made` as for
-/// [`row_place_id`]), of every key and every person: what leaves in the commit that removes or erases the row. Asked
-/// by the row's kind, key and making, so the answer is the same before the row goes and after it is gone; found by one
-/// scan of the stored values, with no table of keys, so a value is named also under a key that did not declare the
-/// row's kind or that has left the table (its pack removed).
+/// All stored Values for this making of a row, including keys from removed packs.
 pub fn values_at_row(view: &dyn View, kind: &Name, row: &RowKey, made: Option<&Id>) -> Vec<SlotId> {
-    let id = row_place_id(kind, row, made);
-    let stored = view.scan(&TABLE_VALUE, b"").into_iter().filter_map(|(key, _)| slot_of_row_key(&RowKey::new(TABLE_VALUE, key)));
-    stored.filter(|slot| slot.place.row() == Some(id)).collect()
+    slots_at_row(view, row_place_id(kind, row, made), WriteMode::Value).collect()
 }
 
-/// The Pin slots that hold a stored Pin at the row `row` of the kind `kind` as it was made.
+/// All stored Pins for this making of a row.
 pub fn pins_at_row(view: &dyn View, kind: &Name, row: &RowKey, made: Option<&Id>) -> Vec<SlotId> {
-    let id = row_place_id(kind, row, made);
-    let stored = view
-        .scan(&TABLE_VALUE, PIN_PREFIX)
+    slots_at_row(view, row_place_id(kind, row, made), WriteMode::Pin).collect()
+}
+
+fn slots_at_row(view: &dyn View, id: Id, mode: WriteMode) -> impl Iterator<Item = SlotId> {
+    let prefix = prefix(mode);
+    view.scan(&TABLE_VALUE, prefix)
         .into_iter()
-        .filter_map(|(key, _)| pin_of_row_key(&RowKey::new(TABLE_VALUE, key)));
-    stored.filter(|slot| slot.place.row() == Some(id)).collect()
+        .filter_map(move |(key, _)| decode_slot(key.strip_prefix(prefix)?))
+        .filter(move |slot| slot.place.row() == Some(id))
 }
 
 /// How a row leaves, for [`end_values_at_row`].
@@ -224,30 +187,19 @@ pub fn end_values_at_row(
             });
         value_clears.chain(pin_clears).collect()
     });
-    let cleared_value = |s: &SlotId| {
-        clears
-            .iter()
-            .any(|c| !c.write.value.is_pin() && c.write.key == s.key && c.write.place == s.place)
-    };
-    let cleared_pin = |s: &SlotId| {
-        clears
-            .iter()
-            .any(|c| c.write.value.is_pin() && c.write.key == s.key && c.write.place == s.place)
-    };
-    let batch = values_at_row(view, kind, row, made)
+    let cleared: BTreeSet<_> = clears
         .iter()
-        .filter(|s| !cleared_value(s))
-        .fold(Batch::new(), |batch, slot| {
-            let rk = value_row_key(&slot.key, &slot.place);
-            expect_as_seen(view, &rk, batch).delete(rk)
-        });
-    let batch = pins_at_row(view, kind, row, made)
-        .iter()
-        .filter(|s| !cleared_pin(s))
-        .fold(batch, |batch, slot| {
-            let rk = pin_value_row_key(&slot.key, &slot.place);
-            expect_as_seen(view, &rk, batch).delete(rk)
-        });
+        .map(|c| (&c.write.key, c.write.place, c.write.value.is_pin()))
+        .collect();
+    let mut batch = Batch::new();
+    for mode in [WriteMode::Value, WriteMode::Pin] {
+        for slot in slots_at_row(view, id, mode) {
+            if !cleared.contains(&(&slot.key, slot.place, mode == WriteMode::Pin)) {
+                let rk = row_key(TABLE_VALUE, &slot.key, &slot.place, mode);
+                batch = expect_as_seen(view, &rk, batch).delete(rk);
+            }
+        }
+    }
     (batch, clears)
 }
 
@@ -374,14 +326,17 @@ pub enum SlotRead {
 }
 
 impl SlotRead {
-    /// The read as a value of its key: a row that cannot be read stands as the key's strictest (SG-2), no row as none.
-    /// The one place this is written: the read in force, the judgement of a change and the fold's check all ask here.
-    pub(crate) fn as_value(&self, decl: &KeyDecl) -> Option<Value> {
+    /// An unreadable slot contributes the strictest value, an absent slot nothing (SG-2).
+    pub(crate) fn value_ref<'a>(&'a self, decl: &'a KeyDecl) -> Option<&'a Value> {
         match self {
-            SlotRead::Value(v) => Some(v.clone()),
-            SlotRead::Unreadable => Some(decl.strictest.clone()),
-            SlotRead::NoRow => None,
+            Self::Value(value) => Some(value),
+            Self::Unreadable => Some(&decl.strictest),
+            Self::NoRow => None,
         }
+    }
+
+    pub(crate) fn as_value(&self, decl: &KeyDecl) -> Option<Value> {
+        self.value_ref(decl).cloned()
     }
 }
 
@@ -407,37 +362,83 @@ pub fn store_place(place: &SettingPlace) -> Place {
     }
 }
 
-fn key_prefix(key: &Name) -> Vec<u8> {
-    let mut k = key.as_str().as_bytes().to_vec();
-    k.push(0);
-    k
+/// Names contain no zero bytes. This prefix keeps Pins out of every Value scan.
+pub(crate) const PIN_PREFIX: &[u8] = b"\0pin\0";
+
+fn prefix(mode: WriteMode) -> &'static [u8] {
+    match mode {
+        WriteMode::Value => b"",
+        WriteMode::Pin => PIN_PREFIX,
+    }
 }
 
-/// The key of the row of `setting.value` for one slot. A name has no zero byte, so the prefix
-/// `name 0x00` holds exactly the rows of one key.
+// Wire layout: optional Pin prefix, name, zero, place tag, then zero to two stored ids.
+fn row_key(table: Name, key: &Name, place: &SettingPlace, mode: WriteMode) -> RowKey {
+    let (tag, ids): (u8, &[Id]) = match *place {
+        SettingPlace::Vault => (0, &[]),
+        SettingPlace::Project(id) => (1, &[id]),
+        SettingPlace::Person(id) => (2, &[id]),
+        SettingPlace::Machine(id) => (3, &[id]),
+        SettingPlace::Item(id) => (4, &[id]),
+        SettingPlace::Row(id) => (5, &[id]),
+        SettingPlace::PersonAtRow { row, person } => (6, &[row, person]),
+        SettingPlace::Circle(id) => (7, &[id]),
+    };
+    let prefix = prefix(mode);
+    let name = key.as_str().as_bytes();
+    let id_bytes = ids.iter().map(|id| id.to_stored().len()).sum::<usize>();
+    let mut bytes = Vec::with_capacity(prefix.len() + name.len() + 2 + id_bytes);
+    bytes.extend_from_slice(prefix);
+    bytes.extend_from_slice(name);
+    bytes.extend_from_slice(&[0, tag]);
+    for id in ids {
+        bytes.extend_from_slice(&id.to_stored());
+    }
+    RowKey::new(table, bytes)
+}
+
+pub(crate) fn write_key(decl: &KeyDecl, place: &SettingPlace, mode: WriteMode) -> RowKey {
+    let table = if decl.retired { TABLE_SHAPE } else { TABLE_VALUE };
+    row_key(table, &decl.name, place, mode)
+}
+
 pub fn value_row_key(key: &Name, place: &SettingPlace) -> RowKey {
-    let mut k = key_prefix(key);
-    k.push(place.tag());
-    place.ids().iter().for_each(|id| k.extend_from_slice(&id.to_stored()));
-    RowKey::new(TABLE_VALUE, k)
+    row_key(TABLE_VALUE, key, place, WriteMode::Value)
 }
 
-/// The row the value of `decl` at a place is stored in: of `setting.value`, and for a retired key of `setting.shape`,
-/// under the same key.
+pub fn pin_value_row_key(key: &Name, place: &SettingPlace) -> RowKey {
+    row_key(TABLE_VALUE, key, place, WriteMode::Pin)
+}
+
+/// Retired keys use the same slot layout in `setting.shape`.
 pub fn slot_row_key(decl: &KeyDecl, place: &SettingPlace) -> RowKey {
-    let row = value_row_key(&decl.name, place);
-    if decl.retired { RowKey::new(TABLE_SHAPE, row.key) } else { row }
+    write_key(decl, place, WriteMode::Value)
 }
 
-/// The slot a row of `setting.value` or of `setting.shape` is for, read from its key: a feed entry names a row by its
-/// key, so a pack or the Gate learns from it which key changed (DESIGN.md 4.3 item 6).
+pub fn pin_row_key(decl: &KeyDecl, place: &SettingPlace) -> RowKey {
+    write_key(decl, place, WriteMode::Pin)
+}
+
+/// A feed entry names a row by key. Recover the Value slot without reading its body.
 pub fn slot_of_row_key(row_key: &RowKey) -> Option<SlotId> {
+    slot_for(row_key, WriteMode::Value)
+}
+
+pub fn pin_of_row_key(row_key: &RowKey) -> Option<SlotId> {
+    slot_for(row_key, WriteMode::Pin)
+}
+
+fn slot_for(row_key: &RowKey, mode: WriteMode) -> Option<SlotId> {
     if row_key.table != TABLE_VALUE && row_key.table != TABLE_SHAPE {
         return None;
     }
-    let zero = row_key.key.iter().position(|b| *b == 0)?;
-    let key = Name::parse(std::str::from_utf8(&row_key.key[..zero]).ok()?).ok()?;
-    let rest = &row_key.key[zero + 1..];
+    decode_slot(row_key.key.strip_prefix(prefix(mode))?)
+}
+
+fn decode_slot(bytes: &[u8]) -> Option<SlotId> {
+    let zero = bytes.iter().position(|b| *b == 0)?;
+    let key = Name::parse(std::str::from_utf8(&bytes[..zero]).ok()?).ok()?;
+    let rest = &bytes[zero + 1..];
     let (tag, id) = rest.split_first()?;
     let place = match (tag, id.is_empty()) {
         (0, true) => SettingPlace::Vault,
@@ -454,36 +455,6 @@ pub fn slot_of_row_key(row_key: &RowKey) -> Option<SlotId> {
         _ => return None,
     };
     Some(SlotId { key, place })
-}
-
-/// Disjoint keyspace prefix for explicit Pin rows inside [`TABLE_VALUE`] (and [`TABLE_SHAPE`] for
-/// retired keys). A [`Name`] never contains `0x00`, so Pin keys never collide with ordinary Value
-/// keys `name 0x00 ...` and `view.scan(&TABLE_VALUE, &key_prefix(key))` stays Value-only.
-pub(crate) const PIN_PREFIX: &[u8] = b"\0pin\0";
-
-/// The key of the Pin row of `setting.value` for one slot: `b"\0pin\0"` + [`value_row_key`].
-pub fn pin_value_row_key(key: &Name, place: &SettingPlace) -> RowKey {
-    let base = value_row_key(key, place);
-    let mut k = Vec::with_capacity(PIN_PREFIX.len() + base.key.len());
-    k.extend_from_slice(PIN_PREFIX);
-    k.extend_from_slice(&base.key);
-    RowKey::new(TABLE_VALUE, k)
-}
-
-/// The row the Pin of `decl` at a place is stored in: of `setting.value`, and for a retired key of
-/// `setting.shape`, under the same key.
-pub fn pin_row_key(decl: &KeyDecl, place: &SettingPlace) -> RowKey {
-    let row = pin_value_row_key(&decl.name, place);
-    if decl.retired { RowKey::new(TABLE_SHAPE, row.key) } else { row }
-}
-
-/// The slot a Pin row of `setting.value` or of `setting.shape` is for, read from its key.
-pub fn pin_of_row_key(row_key: &RowKey) -> Option<SlotId> {
-    if row_key.table != TABLE_VALUE && row_key.table != TABLE_SHAPE {
-        return None;
-    }
-    let rest = row_key.key.strip_prefix(PIN_PREFIX)?;
-    slot_of_row_key(&RowKey::new(row_key.table.clone(), rest.to_vec()))
 }
 
 pub fn default_row_key(key: &Name) -> RowKey {
@@ -513,44 +484,31 @@ pub(crate) fn value_kind(decl: &KeyDecl) -> Name {
     }
 }
 
-/// Reads the row of one slot. A row that does not decode, names another slot or holds a value
-/// that does not fit the key reads `Unreadable`.
 pub(crate) fn read_slot(view: &dyn View, decl: &KeyDecl, place: &SettingPlace) -> (SlotRead, SlotStanding) {
-    let Some(row) = view.get(&slot_row_key(decl, place)) else {
-        return (SlotRead::NoRow, SlotStanding::Empty);
-    };
-    match row.read::<ValueRow>() {
-        Some(body) => {
-            let standing = body.standing;
-            match stored_value(body, &decl.name, place, Some(decl)) {
-                Some(v) => (SlotRead::Value(v), standing),
-                None => (SlotRead::Unreadable, SlotStanding::Unreadable),
-            }
-        }
-        None => (SlotRead::Unreadable, SlotStanding::Unreadable),
-    }
+    read_at(view, decl, place, WriteMode::Value)
 }
 
-/// Reads the Pin row of one slot. A Pin row that does not decode, names another slot, or holds a
-/// value that does not fit the key reads `Unreadable` (`SG-2`).
-pub fn read_pin_slot(
+/// Read the explicit Pin separately from the ordinary Value (SG-2).
+pub fn read_pin_slot(view: &dyn View, decl: &KeyDecl, place: &SettingPlace) -> (SlotRead, SlotStanding) {
+    read_at(view, decl, place, WriteMode::Pin)
+}
+
+pub(crate) fn read_at(
     view: &dyn View,
     decl: &KeyDecl,
     place: &SettingPlace,
+    mode: WriteMode,
 ) -> (SlotRead, SlotStanding) {
-    let Some(row) = view.get(&pin_row_key(decl, place)) else {
+    let Some(row) = view.get(&write_key(decl, place, mode)) else {
         return (SlotRead::NoRow, SlotStanding::Empty);
     };
-    match row.read::<ValueRow>() {
-        Some(body) => {
-            let standing = body.standing;
-            match stored_value(body, &decl.name, place, Some(decl)) {
-                Some(v) => (SlotRead::Value(v), standing),
-                None => (SlotRead::Unreadable, SlotStanding::Unreadable),
-            }
+    if let Some(body) = row.read::<ValueRow>() {
+        let standing = body.standing;
+        if let Some(value) = stored_value(body, &decl.name, place, Some(decl)) {
+            return (SlotRead::Value(value), standing);
         }
-        None => (SlotRead::Unreadable, SlotStanding::Unreadable),
     }
+    (SlotRead::Unreadable, SlotStanding::Unreadable)
 }
 
 /// The value a stored row of `setting.value` gives, or `None` when it cannot be read: it names another slot, holds
@@ -621,25 +579,6 @@ fn admit(decl: &KeyDecl, place: &SettingPlace) -> Result<(), Refusal> {
     }
 }
 
-/// The supplied check of a change before it is written. In a rooted vault a key that travels is judged by every
-/// machine inside the fold, and the answer here is the fold's own, from the heads the act will replace
-/// ([`SettingPart::check_next`]). Anywhere else nothing judges afterwards: the check runs against the row
-/// ([`crate::check_change`]), and a row in conflict is not passed on.
-fn supplied_check(
-    view: &dyn View,
-    keys: &KeyTable,
-    decl: &KeyDecl,
-    place: SettingPlace,
-    after: Option<&Value>,
-    signer: ChangeSigner,
-    folded: Option<&SettingPart>,
-) -> Result<(), Refusal> {
-    match folded {
-        Some(part) if decl.sync != Sync::Install => part.check_next(&SlotId { key: decl.name.clone(), place }, keys, after, signer),
-        _ => crate::check_change(view, keys, &decl.name, place, after, signer),
-    }
-}
-
 pub(crate) fn fits(decl: &KeyDecl, value: &Value) -> Result<(), Refusal> {
     if value_fits(decl, value) {
         Ok(())
@@ -656,31 +595,59 @@ pub(crate) fn pin_draft(decl: &KeyDecl, body: &ValueRow) -> Draft {
     Draft::of(pin_row_key(decl, &body.place), value_kind(decl), store_place(&body.place), body)
 }
 
-fn supplied_pin_check(
-    view: &dyn View,
-    keys: &KeyTable,
-    decl: &KeyDecl,
-    place: SettingPlace,
-    after: Option<&Value>,
-    signer: ChangeSigner,
-    folded: Option<&SettingPart>,
-) -> Result<(), Refusal> {
-    match folded {
-        Some(part) if decl.sync != Sync::Install => {
-            part.check_next_pin(&SlotId { key: decl.name.clone(), place }, keys, after, signer)
+impl SlotId {
+    // A signed change replaces the heads the fold sees. An installation-local
+    // change or a vault without a root has only the stored row to check.
+    fn check_write<'a>(
+        &self,
+        view: &dyn View,
+        keys: &'a KeyTable,
+        mode: WriteMode,
+        after: Option<&Value>,
+        signer: ChangeSigner,
+        folded: Option<&SettingPart>,
+    ) -> Result<&'a KeyDecl, Refusal> {
+        let decl = keys.require(&self.key)?;
+        admit(decl, &self.place)?;
+        if let Some(value) = after {
+            fits(decl, value)?;
         }
-        _ => crate::check_pin_change(view, keys, &decl.name, place, after, signer),
+        if let Some(part) = folded.filter(|_| decl.sync != Sync::Install) {
+            match mode {
+                WriteMode::Value => part.check_next(self, keys, after, signer)?,
+                WriteMode::Pin => part.check_next_pin(self, keys, after, signer)?,
+            }
+        } else {
+            crate::change::check_stored_change(view, keys, decl, self.place, after, signer, mode)?;
+        }
+        Ok(decl)
+    }
+
+    fn settled(
+        self,
+        view: &dyn View,
+        keys: &KeyTable,
+        mode: WriteMode,
+        value: Value,
+        signer: ChangeSigner,
+        folded: Option<&SettingPart>,
+    ) -> Result<Draft, Refusal> {
+        let decl = self.check_write(view, keys, mode, Some(&value), signer, folded)?;
+        let body = ValueRow {
+            key: self.key,
+            place: self.place,
+            value: RowValue::Set(value),
+            standing: SlotStanding::Settled,
+        };
+        Ok(match mode {
+            WriteMode::Value => value_draft(decl, &body),
+            WriteMode::Pin => pin_draft(decl, &body),
+        })
     }
 }
 
-/// Sets a key's value at a place: a new row, or a new value in the row there.
-///
-/// This is the write of a vault with no root, and of a `sync: install` key in any vault. In a
-/// rooted vault a `sync: vault` key changes by a signed act; the Gate folds it and writes the rows
-/// with [`crate::projection`]. Who may make the change, and whether it waits, is judged by the Gate
-/// before it applies this batch, with [`crate::classify_change`]. A key whose owning notion supplies a check is
-/// checked here as a change made under a Grant against the row alone, the stricter reading; the Owner's own change,
-/// and a change in a rooted vault, go through [`set_as`].
+/// Set a local Value under a Grant. The Gate authorizes the caller and applies the batch.
+/// In a rooted vault, signed changes instead reach the store through [`crate::projection`].
 pub fn set(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, value: Value) -> Result<Batch, Refusal> {
     set_as(view, keys, key, place, value, ChangeSigner::UnderGrant, None)
 }
@@ -696,17 +663,8 @@ pub fn set_as(
     signer: ChangeSigner,
     folded: Option<&SettingPart>,
 ) -> Result<Batch, Refusal> {
-    let decl = keys.require(key)?;
-    admit(decl, &place)?;
-    fits(decl, &value)?;
-    supplied_check(view, keys, decl, place, Some(&value), signer, folded)?;
-    let body = ValueRow {
-        key: key.clone(),
-        place,
-        value: RowValue::Set(value),
-        standing: SlotStanding::Settled,
-    };
-    let draft = value_draft(decl, &body);
+    let slot = SlotId { key: key.clone(), place };
+    let draft = slot.settled(view, keys, WriteMode::Value, value, signer, folded)?;
     Ok(expect_as_seen(view, &draft.key, Batch::new()).put(draft))
 }
 
@@ -718,9 +676,8 @@ pub fn clear(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace) 
 
 /// [`clear`] by a signer the Gate proved, with the folded state of a rooted vault, as [`set_as`].
 pub fn clear_as(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, signer: ChangeSigner, folded: Option<&SettingPart>) -> Result<Batch, Refusal> {
-    let decl = keys.require(key)?;
-    admit(decl, &place)?;
-    supplied_check(view, keys, decl, place, None, signer, folded)?;
+    let slot = SlotId { key: key.clone(), place };
+    let decl = slot.check_write(view, keys, WriteMode::Value, None, signer, folded)?;
     let rk = slot_row_key(decl, &place);
     let present = view.get(&rk).is_some();
     let batch = expect_as_seen(view, &rk, Batch::new());
@@ -737,17 +694,8 @@ pub fn pin_as(
     signer: ChangeSigner,
     folded: Option<&SettingPart>,
 ) -> Result<Batch, Refusal> {
-    let decl = keys.require(key)?;
-    admit(decl, &place)?;
-    fits(decl, &value)?;
-    supplied_pin_check(view, keys, decl, place, Some(&value), signer, folded)?;
-    let body = ValueRow {
-        key: key.clone(),
-        place,
-        value: RowValue::Set(value),
-        standing: SlotStanding::Settled,
-    };
-    let draft = pin_draft(decl, &body);
+    let slot = SlotId { key: key.clone(), place };
+    let draft = slot.settled(view, keys, WriteMode::Pin, value, signer, folded)?;
     Ok(expect_as_seen(view, &draft.key, Batch::new()).put(draft))
 }
 
@@ -760,9 +708,8 @@ pub fn clear_pin_as(
     signer: ChangeSigner,
     folded: Option<&SettingPart>,
 ) -> Result<Batch, Refusal> {
-    let decl = keys.require(key)?;
-    admit(decl, &place)?;
-    supplied_pin_check(view, keys, decl, place, None, signer, folded)?;
+    let slot = SlotId { key: key.clone(), place };
+    let decl = slot.check_write(view, keys, WriteMode::Pin, None, signer, folded)?;
     let rk = pin_row_key(decl, &place);
     let present = view.get(&rk).is_some();
     let batch = expect_as_seen(view, &rk, Batch::new());

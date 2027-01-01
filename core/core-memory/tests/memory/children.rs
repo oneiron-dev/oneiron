@@ -1,28 +1,19 @@
-//! Need TASK-DEL: the delete or erase of an entity whose kind names its parent in a field takes the caller's pick
-//! for its children: CASCADE (the whole subtree goes in the same commit) or PROMOTE (each child's parent becomes
-//! the deleted one's parent, or none). A leaf goes at once; a parent with children and no pick is refused with the
-//! word that names the two picks.
-
-use super::body_moves::{Vault, human, whole};
-use super::erased_with::register;
+use super::fixture::{Vault, human, register, whole};
 use core_base::register::Register;
 use core_memory::*;
 use core_rows::store::{KindDecl, RowKey, Shape, View};
 
 const TASK: core_base::register::Name = core_base::register::Name::new("tasks.task");
 const PARENT: &str = "parent";
-const NOTE: core_base::register::Name = core_base::register::Name::new("tasks.note");
 const ALL: &dyn Fn(&RowKey) -> bool = &|_| true;
 
 fn kinds() -> Register<KindDecl> {
     register(core_memory::kinds().into_iter().chain([KindDecl::new(TASK, TABLE_ENTITY, Shape::Entity { document: None })]).collect())
 }
 
-/// A task whose field `parent` names `parent`'s id.
 fn task(v: &mut Vault, origin: &str, parent: Option<&RowKey>) -> RowKey {
     entity(v, TASK, origin, parent)
 }
-/// An entity of `kind` whose field `parent` names `parent`'s id.
 fn entity(v: &mut Vault, kind_name: core_base::register::Name, origin: &str, parent: Option<&RowKey>) -> RowKey {
     let kind = KindDecl::new(kind_name.clone(), TABLE_ENTITY, Shape::Entity { document: None });
     let mut body = EntityBody::new(kind_name.clone(), format!("the entity {origin}"));

@@ -36,7 +36,6 @@ use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, KindDecl, Row
 use core_pack_api::{Answer, Declaration, FormWalker, Undo, VerbDecl};
 use serde::{Serialize, de::DeserializeOwned};
 use snapshot::{AssessOrigin, Sample};
-use std::cell::Cell;
 
 macro_rules! roster {
     ($($part:ident),+ $(,)?) => {
@@ -83,24 +82,6 @@ const TIMEOUT: i64 = 4_000;
 pub(crate) const STALE: i64 = 60_000;
 /// How a default reserve that cannot be read is read, in MiB. One that is not set reserves nothing.
 const RESERVE_UNREADABLE: i64 = 50 * 1024;
-
-thread_local! {
-    static SERVING_MACHINE: Cell<Option<Id>> = const { Cell::new(None) };
-}
-
-/// Runs `f` with `machine` marked as the locally serving machine so every
-/// `at_offer` check during this serving pass re-reads live machine policy.
-pub(crate) fn with_serving_machine<R>(machine: Id, f: impl FnOnce() -> R) -> R {
-    struct Reset(Option<Id>);
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            SERVING_MACHINE.with(|slot| slot.set(self.0));
-        }
-    }
-    let prev = SERVING_MACHINE.with(|slot| slot.replace(Some(machine)));
-    let _guard = Reset(prev);
-    f()
-}
 
 /// The machine's own samples and disks, and what is decided from them.
 mod machine {
@@ -535,7 +516,7 @@ pub(crate) fn policy_draft(
 
 /// Expects the offer, policy observation, enrollment marker, snapshot and pending sample
 /// versions read for `machine` when taking a slot, so stale evaluation loses and recomputes.
-pub(crate) fn expect_slot_evidence(c: &Call, mut batch: Batch, machine: Id) -> Batch {
+pub(crate) fn expect_slot_evidence(c: &Call, batch: Batch, machine: Id) -> Batch {
     let evidence_keys = [
         RowKey::by_id(kinds::OFFER, machine),
         RowKey::by_id(ADMISSION, machine),
@@ -543,14 +524,7 @@ pub(crate) fn expect_slot_evidence(c: &Call, mut batch: Batch, machine: Id) -> B
         RowKey::by_id(HEAD, machine),
         RowKey::by_id(PENDING, machine),
     ];
-    for key in evidence_keys {
-        let is = c
-            .view
-            .get(&key)
-            .map_or(Expected::Absent, |row| Expected::Version(row.version()));
-        batch = batch.expect(key, is);
-    }
-    switch::expect_evidence(c, batch, machine)
+    switch::expect_evidence(c, c.expect_all(batch, evidence_keys), machine)
 }
 
 fn shared_vault_origins(c: &Call, machine: Id, peer: MarkOrigins) -> SharedVaultOrigins {
@@ -670,21 +644,71 @@ fn peer_policy(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compose_assessment(
+/// A peer's offer and signed admission policy must be from the same commit.
+/// Only shared vault settings can override a paired observation.
+fn peer_marks(c: &Call, machine: Id, peer: &PeerPolicy) -> EffectiveMarks {
+    if !peer.paired {
+        peer.marks
+    } else if peer.actor_is_machine {
+        live_marks(c)
+    } else if c.core.owners().is_ok() {
+        let (home_marks, home_origins) = live_marks_with_origins(c);
+        let shared = shared_vault_origins(c, machine, peer.origins);
+        admission::reconcile_vault_marks(peer.marks, peer.origins, shared, home_marks, home_origins)
+    } else {
+        peer.marks
+    }
+}
+
+/// Placing checks a peer's signed observation. Serving checks the local live
+/// policy again, even if a previous observation or the placement still stands.
+pub(crate) fn at_offer(
     c: &Call,
+    asker: &disk::Asker,
+    terms: Option<&window::Terms>,
     pin: &WorkloadPin,
     order: &OrderRow,
     machine: Id,
     offer: &OfferRow,
-    mut head: Option<Snapshot>,
-    pending: Option<Sample>,
-    reading_required: bool,
-    policy_paired: bool,
-    expected_generation: Option<Generation>,
-    marks: EffectiveMarks,
-    claim: Option<disk::Claim>,
-) -> Vec<Blocker> {
+) -> Result<Vec<Blocker>, Refusal> {
+    let bound = terms.map(|terms| terms.vetoes(c, order, &asker.place, machine));
+    if let Some(bound) = bound.filter(|reasons| !reasons.is_empty()) {
+        return Ok(bound);
+    }
+    let serving = asker.placed.is_some();
+    if serving && pin.scope_form == wake::RESIDENT {
+        return Err(refuse(
+            crate::words::INVALID_BINDING,
+            "resident permit required",
+        ));
+    }
+
+    let (mut head, head_ok) = read_head_unchecked(c, machine);
+    let (pending, pending_ok) = read_authentic_pending(c, machine);
+    let (enrolled, enrolled_ok) = read_enrolled(c, machine);
+    let reported = head.is_some() || pending.is_some() || enrolled.is_some();
+    let valid = head_ok && pending_ok && enrolled_ok;
+    let measured = reported || !valid || needs_measurement(offer);
+    let generation = enrolled.map(|e| e.highest_generation);
+    let (marks, reading_required, policy_paired, expected_generation) = if serving {
+        let prior = c
+            .view
+            .get(&RowKey::by_id(ADMISSION, machine))
+            .and_then(|row| read_policy_record(&row))
+            .is_some_and(|p| p.measured);
+        let newest = generation.max(pending.as_ref().map(|p| Generation::of(&p.stamp)));
+        (live_marks(c), measured || prior, valid, newest)
+    } else {
+        let peer = peer_policy(c, machine, offer, measured, reported, enrolled);
+        (
+            peer_marks(c, machine, &peer),
+            measured || peer.measured,
+            valid && peer.paired,
+            peer.generation.or(generation),
+        )
+    };
+
+    let claim = asker.claim(pin, &order.request, machine);
     let stale_ms = marks.stale_after_ms.value().unwrap_or(STALE as u64);
     if let Some(snap) = &mut head {
         snap.refresh(c.cx.at, stale_ms);
@@ -734,147 +758,13 @@ fn compose_assessment(
     };
     // A carrier's cooldown stands beside every other reason: what clears one of those says nothing of it.
     blocked.extend(boxes::blockers(c, machine));
-    blocked
-}
-
-/// Placing-side composed assessment: pairs `machine`'s offer-bound verified policy
-/// observation with its latest authentic sample. Never projects the issuer's own
-/// machine Settings onto peers. During a local serving pass for `machine`, delegates
-/// to [`at_offer_live`] so the serving node always checks its own live policy.
-///
-/// `terms` is what its lead bound beside the order, when an order stands that has any: it is
-/// asked first, at a placement and at a launch alike ([`window::Terms::vetoes`]).
-pub(crate) fn at_offer(
-    c: &Call,
-    asker: &disk::Asker,
-    terms: Option<&window::Terms>,
-    pin: &WorkloadPin,
-    order: &OrderRow,
-    machine: Id,
-    offer: &OfferRow,
-) -> Result<Vec<Blocker>, Refusal> {
-    let bound = terms.map(|terms| terms.vetoes(c, order, &asker.place, machine));
-    if let Some(bound) = bound.filter(|reasons| !reasons.is_empty()) {
-        return Ok(bound);
-    }
-    if SERVING_MACHINE.with(|slot| slot.get()) == Some(machine) {
-        return at_offer_live(c, asker, pin, order, machine, offer);
-    }
-    let (head, head_ok) = read_head_unchecked(c, machine);
-    let (pending, pending_ok) = read_authentic_pending(c, machine);
-    let (enrolled, enrolled_ok) = read_enrolled(c, machine);
-    let has_reader = needs_measurement(offer);
-    let has_reported_row = head.is_some() || pending.is_some() || enrolled.is_some();
-    let any_evidence = has_reported_row || !head_ok || !pending_ok || !enrolled_ok || has_reader;
-    let peer = peer_policy(c, machine, offer, any_evidence, has_reported_row, enrolled);
-    let policy_paired = peer.paired && head_ok && pending_ok && enrolled_ok;
-    let reading_required = peer.measured || any_evidence;
-    let expected_generation = peer
-        .generation
-        .or_else(|| enrolled.map(|e| e.highest_generation));
-    let marks = if !peer.paired {
-        peer.marks
-    } else if peer.actor_is_machine {
-        live_marks(c)
-    } else if c.core.owners().is_ok() {
-        let (home_marks, home_origins) = live_marks_with_origins(c);
-        let shared = shared_vault_origins(c, machine, peer.origins);
-        admission::reconcile_vault_marks(peer.marks, peer.origins, shared, home_marks, home_origins)
-    } else {
-        peer.marks
-    };
-    let mut blocked = compose_assessment(
-        c,
-        pin,
-        order,
-        machine,
-        offer,
-        head,
-        pending,
-        reading_required,
-        policy_paired,
-        expected_generation,
-        marks,
-        asker.claim(pin, &order.request, machine),
-    );
-    merge_fence_blockers(
-        &mut blocked,
-        switch::fence_blockers(c, machine, offer, false),
-    );
-    Ok(blocked)
-}
-
-fn merge_fence_blockers(blocked: &mut Vec<Blocker>, fence: Vec<Blocker>) {
-    for b in fence {
+    for fence in switch::fence_blockers(c, machine, offer, serving) {
         if !blocked
             .iter()
-            .any(|existing| existing.word == b.word && existing.machine == b.machine)
+            .any(|b| b.word == fence.word && b.machine == fence.machine)
         {
-            blocked.push(b);
+            blocked.push(fence);
         }
     }
-}
-
-/// Serving-side composed assessment: re-reads THIS machine's live verified policy
-/// directly, never trusting an issuer's or replica's copy.
-pub(crate) fn at_offer_live(
-    c: &Call,
-    asker: &disk::Asker,
-    pin: &WorkloadPin,
-    order: &OrderRow,
-    machine: Id,
-    offer: &OfferRow,
-) -> Result<Vec<Blocker>, Refusal> {
-    // No resident permit exists yet. This is a refusal to serve, not a failed
-    // attempt. Even a replicated placement and a ready scope cannot issue it.
-    if pin.scope_form == wake::RESIDENT {
-        return Err(refuse(
-            crate::words::INVALID_BINDING,
-            "resident permit required",
-        ));
-    }
-    let marks = live_marks(c);
-    let prev_measured = c
-        .view
-        .get(&RowKey::by_id(ADMISSION, machine))
-        .and_then(|row| read_policy_record(&row))
-        .is_some_and(|p| p.measured);
-    let (head, head_ok) = read_head_unchecked(c, machine);
-    let (pending, pending_ok) = read_authentic_pending(c, machine);
-    let (enrolled, enrolled_ok) = read_enrolled(c, machine);
-    let policy_paired = head_ok && pending_ok && enrolled_ok;
-    let reading_required = prev_measured
-        || head.is_some()
-        || !head_ok
-        || pending.is_some()
-        || !pending_ok
-        || enrolled.is_some()
-        || !enrolled_ok
-        || needs_measurement(offer);
-    let expected_generation = [
-        enrolled.map(|e| e.highest_generation),
-        pending.as_ref().map(|p| Generation::of(&p.stamp)),
-    ]
-    .into_iter()
-    .flatten()
-    .max();
-    let mut blocked = compose_assessment(
-        c,
-        pin,
-        order,
-        machine,
-        offer,
-        head,
-        pending,
-        reading_required,
-        policy_paired,
-        expected_generation,
-        marks,
-        asker.claim(pin, &order.request, machine),
-    );
-    merge_fence_blockers(
-        &mut blocked,
-        switch::fence_blockers(c, machine, offer, true),
-    );
     Ok(blocked)
 }

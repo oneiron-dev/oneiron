@@ -2,12 +2,9 @@
 //! The after slot's default rule: what follows an attempt's end. A retry is a new attempt of the same order under
 //! a new key; the old key is never sent again. The end cause cuts the options, and the counts and the waits come
 //! from the Setting `gpu.retry`. A wait stands as the reason `gpu.retry_not_before`, like any waiting order.
-//!
-//! Ported from the old `crates/oneiron/src/work_order/after.rs` and `work_order/setting_keys.rs`: values in,
-//! values out.
+use crate::blocker::{self, Clearing};
 use crate::declaration::RETRY_ON_ENTRY;
 use crate::forms::{DECIDED_BY_DEFAULT, Decision, End, OrderRow, WorkloadPin};
-use crate::blocker::{self, Clearing};
 use crate::words;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
@@ -17,7 +14,7 @@ use std::collections::BTreeMap;
 /// The rule's name in a decision's reason.
 pub const AFTER_RULE: &str = "typed_retry@1";
 
-/// How many tries one cause gets by itself, and the wait before each. Old: `RetryRule`.
+/// How many tries one cause gets by itself, and the wait before each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RetryRule {
     pub count: u32,
@@ -26,7 +23,7 @@ pub struct RetryRule {
     pub doubling: bool,
 }
 
-/// The value of `gpu.retry`, read. Old: `RetryPolicy`.
+/// The value of `gpu.retry`, read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RetryPolicy {
     pub never_started: RetryRule,
@@ -38,12 +35,21 @@ pub struct RetryPolicy {
 
 impl RetryPolicy {
     /// The policy a value of `gpu.retry` holds: an entry it lacks or that does not read takes the default's.
-    /// Old: `RetryPolicy::default` and its `SettingValue` reader.
     pub fn of_setting(value: &Value) -> RetryPolicy {
         let entries = value.as_map();
         let read = |entry: &str, default: RetryRule| {
-            let Some(fields) = entries.and_then(|map| map.get(entry)).and_then(Value::as_map) else { return default };
-            let int = |field: &str| fields.get(field).and_then(Value::as_int).filter(|n| *n >= 0);
+            let Some(fields) = entries
+                .and_then(|map| map.get(entry))
+                .and_then(Value::as_map)
+            else {
+                return default;
+            };
+            let int = |field: &str| {
+                fields
+                    .get(field)
+                    .and_then(Value::as_int)
+                    .filter(|n| *n >= 0)
+            };
             match (int("count"), int("first_ms")) {
                 (Some(count), Some(first_ms)) => RetryRule {
                     count: u32::try_from(count).unwrap_or(u32::MAX),
@@ -56,7 +62,10 @@ impl RetryPolicy {
         let default = RetryPolicy::default();
         RetryPolicy {
             never_started: read(words::NEVER_STARTED.as_str(), default.never_started),
-            start_window_passed: read(words::START_WINDOW_PASSED.as_str(), default.start_window_passed),
+            start_window_passed: read(
+                words::START_WINDOW_PASSED.as_str(),
+                default.start_window_passed,
+            ),
             lost: read(words::LOST.as_str(), default.lost),
             on_request: read(RETRY_ON_ENTRY, default.on_request),
         }
@@ -64,16 +73,22 @@ impl RetryPolicy {
 }
 
 impl Default for RetryPolicy {
-    /// The old table: 3 tries of an end that never started, the wait doubling from 30 s; one of a start window
-    /// that passed; none of a lost machine; one of an end the order lists. The same as the declared default of
-    /// `gpu.retry`, which does not hold `doubling`.
     fn default() -> RetryPolicy {
-        let rule = |count, doubling| RetryRule { count, first_ms: 30_000, doubling };
-        RetryPolicy { never_started: rule(3, true), start_window_passed: rule(1, false), lost: RetryRule { first_ms: 0, ..rule(0, false) }, on_request: rule(1, false) }
+        let rule = |count, first_ms, doubling| RetryRule {
+            count,
+            first_ms,
+            doubling,
+        };
+        RetryPolicy {
+            never_started: rule(3, 30_000, true),
+            start_window_passed: rule(1, 30_000, false),
+            lost: rule(0, 0, false),
+            on_request: rule(1, 30_000, false),
+        }
     }
 }
 
-/// What the rule picks after an end. Old: `AfterPick`.
+/// What the rule picks after an end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AfterPick {
     Done,
@@ -82,64 +97,98 @@ pub enum AfterPick {
     GiveUp,
 }
 
-/// The rule on the end `end` of `order`'s last attempt at `now`: the lawful options the end allows and the
-/// rule's pick, as the slot's decision. `tries_by_cause` counts the attempts that ended with each cause before
-/// this one. An exit with 0 is done; an end whose cause the policy or the order's `retry_on` gives tries left is
-/// tried again (at once, or after the wait); a workload that is not `retry_safe` is never tried again after it
-/// started; anything else is given up. Old: `after_rule`, `retry_class`, `same_class`.
-pub fn after_rule(order: &OrderRow, pin: &WorkloadPin, end: &End, tries_by_cause: &BTreeMap<String, u32>, policy: &RetryPolicy, now: Moment) -> (AfterPick, Decision) {
-    use words::*;
-    let cause = &end.cause;
-    let started = !(never_started(cause) || *cause == START_WINDOW_PASSED);
-    let (options, pick, why): (&[&str], AfterPick, String) = if *cause == EXITED && end.exit == Some(0) {
-        (&["done"], AfterPick::Done, "it succeeded".to_string())
-    } else if *cause == WRITTEN_OFF {
-        (&["give_up"], AfterPick::GiveUp, "the Owner wrote it off: nothing starts again unless somebody orders again".to_string())
-    } else if [REVOKED, STOPPED].contains(cause) {
-        (&["give_up"], AfterPick::GiveUp, "this end is never tried again".to_string())
-    } else if started && !pin.retry_safe {
-        (&["give_up"], AfterPick::GiveUp, "the workload is not safe to run twice, and it started".to_string())
-    } else {
-        let options: &[&str] = if never_started(cause) { &["retry_now", "retry_at", "give_up"] } else { &["retry_at", "give_up"] };
-        match retry_schedule(cause, order, tries_by_cause, policy) {
-            None => (&["give_up"], AfterPick::GiveUp, "a failure that would come again is not tried again unless the order lists it".to_string()),
-            Some((earlier, count, _)) if earlier >= count => {
-                (options, AfterPick::GiveUp, format!("{count} tries of this end are used"))
-            }
-            Some((earlier, count, wait)) => (
-                options,
-                AfterPick::RetryAt(Moment(now.0.saturating_add(wait))),
-                format!("try {} of {count} after {wait} ms", earlier + 1),
-            ),
-        }
-    };
-    let decision = Decision { options: options.iter().map(|option| option.to_string()).collect(), pick: option_of(pick).to_string(), by: DECIDED_BY_DEFAULT, why: format!("{AFTER_RULE}: {why}") };
+/// The lawful options and default choice after an attempt. Counts exclude this end.
+pub fn after_rule(
+    order: &OrderRow,
+    pin: &WorkloadPin,
+    end: &End,
+    tries_by_cause: &BTreeMap<String, u32>,
+    policy: &RetryPolicy,
+    now: Moment,
+) -> (AfterPick, Decision) {
+    let (pick, decision, _) = after_decision(order, pin, end, tries_by_cause, policy, now);
     (pick, decision)
 }
 
-/// What the policy says of one more try after this end: how many ends of its class came before it, how many tries the
-/// rule gives them, and how many ms the next one waits. `None`: an end of this cause is never tried again.
-pub(crate) fn retry_schedule(
-    cause: &Name,
+/// A decider may still choose a delayed retry after the default count runs out.
+/// Keep its due time with the decision so the two use the same schedule.
+pub(crate) fn after_decision(
     order: &OrderRow,
-    tries_by_cause: &BTreeMap<String, u32>,
+    pin: &WorkloadPin,
+    end: &End,
+    tries: &BTreeMap<String, u32>,
     policy: &RetryPolicy,
-) -> Option<(u32, u32, u64)> {
-    let rule = retry_class(cause, order, policy)?;
-    let class = class_of(cause.as_str());
-    let earlier = tries_by_cause
-        .iter()
-        .filter(|(ended, _)| class_of(ended) == class)
-        .fold(0_u32, |sum, (_, n)| sum.saturating_add(*n));
-    let factor = if rule.doubling {
-        1_u64.checked_shl(earlier).unwrap_or(u64::MAX)
+    now: Moment,
+) -> (AfterPick, Decision, Option<Moment>) {
+    use words::*;
+    let cause = &end.cause;
+    let class = retry_class(cause);
+    let started = !matches!(class, Some(RetryClass::NeverStarted | RetryClass::Window));
+    let mut retry_at = None;
+    let (options, pick, why): (&[&str], AfterPick, String) = if *cause == EXITED
+        && end.exit == Some(0)
+    {
+        (&["done"], AfterPick::Done, "it succeeded".to_string())
+    } else if *cause == WRITTEN_OFF {
+        (
+            &["give_up"],
+            AfterPick::GiveUp,
+            "the Owner wrote it off: nothing starts again unless somebody orders again".to_string(),
+        )
+    } else if [REVOKED, STOPPED].contains(cause) {
+        (
+            &["give_up"],
+            AfterPick::GiveUp,
+            "this end is never tried again".to_string(),
+        )
+    } else if started && !pin.retry_safe {
+        (
+            &["give_up"],
+            AfterPick::GiveUp,
+            "the workload is not safe to run twice, and it started".to_string(),
+        )
+    } else if let Some(class) =
+        class.filter(|c| *c != RetryClass::Listed || order.retry_on.contains(cause))
+    {
+        let options: &[&str] = if class == RetryClass::NeverStarted {
+            &["retry_now", "retry_at", "give_up"]
+        } else {
+            &["retry_at", "give_up"]
+        };
+        let (earlier, count, wait) = class.schedule(tries, policy);
+        let at = Moment(now.0.saturating_add(wait));
+        retry_at = Some(at);
+        if earlier >= count {
+            (
+                options,
+                AfterPick::GiveUp,
+                format!("{count} tries of this end are used"),
+            )
+        } else {
+            (
+                options,
+                AfterPick::RetryAt(at),
+                format!("try {} of {count} after {wait} ms", earlier + 1),
+            )
+        }
     } else {
-        1
+        (
+            &["give_up"],
+            AfterPick::GiveUp,
+            "a failure that would come again is not tried again unless the order lists it"
+                .to_string(),
+        )
     };
-    Some((earlier, rule.count, rule.first_ms.saturating_mul(factor)))
+    let decision = Decision {
+        options: options.iter().map(|option| option.to_string()).collect(),
+        pick: option_of(pick).to_string(),
+        by: DECIDED_BY_DEFAULT,
+        why: format!("{AFTER_RULE}: {why}"),
+    };
+    (pick, decision, retry_at)
 }
 
-/// The name of a pick among a decision's options. Old: `AfterPick::option`.
+/// The name of a pick among a decision's options.
 fn option_of(pick: AfterPick) -> &'static str {
     match pick {
         AfterPick::Done => "done",
@@ -162,36 +211,56 @@ pub(crate) fn pick_of(option: &str, retry_at: Option<Moment>) -> Option<AfterPic
     picks.find(|pick| option_of(*pick) == option)
 }
 
-/// An end of zero seconds that never started: the word itself, or a launch the scope refused with a reason that
-/// clears by waiting (the body names such an end by the refusal's word). A refusal that never clears by waiting is
-/// not tried again. Old: a refusal before launch ended `NeverStarted`; a changed template ended
-/// `LaunchRefusedChanged`, never retried.
-fn never_started(cause: &Name) -> bool {
-    *cause == words::NEVER_STARTED || matches!(blocker::clearing(cause), Clearing::Standing | Clearing::Capacity | Clearing::Condition)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RetryClass {
+    NeverStarted,
+    Window,
+    Lost,
+    Listed,
 }
 
-/// The ends an order may list in `retry_on`: an exit other than 0, and a limit. Old: `retry_class`'s listed arms.
-const LISTABLE: [Name; 4] = [words::EXITED, words::MEMORY_LIMIT, words::DISK_LIMIT, words::TIME_LIMIT];
-
-/// Which rule an end draws on, when any. Old: `retry_class`.
-fn retry_class(cause: &Name, order: &OrderRow, policy: &RetryPolicy) -> Option<RetryRule> {
-    match cause {
-        cause if never_started(cause) => Some(policy.never_started),
-        cause if *cause == words::START_WINDOW_PASSED => Some(policy.start_window_passed),
-        cause if *cause == words::LOST => Some(policy.lost),
-        cause if LISTABLE.contains(cause) && order.retry_on.contains(cause) => Some(policy.on_request),
-        _ => None,
+/// Refusals that clear by waiting share a budget with launches that never
+/// started. Exits and limits share one budget across all listed causes.
+fn retry_class(cause: &Name) -> Option<RetryClass> {
+    use words::*;
+    if *cause == NEVER_STARTED
+        || matches!(
+            blocker::clearing(cause),
+            Clearing::Standing | Clearing::Capacity | Clearing::Condition
+        )
+    {
+        Some(RetryClass::NeverStarted)
+    } else if *cause == START_WINDOW_PASSED {
+        Some(RetryClass::Window)
+    } else if *cause == LOST {
+        Some(RetryClass::Lost)
+    } else if [EXITED, MEMORY_LIMIT, DISK_LIMIT, TIME_LIMIT].contains(cause) {
+        Some(RetryClass::Listed)
+    } else {
+        None
     }
 }
 
-/// Ends of one class count against one count: an exit and the three limits are one class. Old: `same_class`.
-fn class_of(cause: &str) -> u8 {
-    match cause {
-        cause if Name::parse(cause).is_ok_and(|cause| never_started(&cause)) => 0,
-        cause if cause == words::START_WINDOW_PASSED.as_str() => 1,
-        cause if cause == words::LOST.as_str() => 2,
-        cause if LISTABLE.iter().any(|listed| listed.as_str() == cause) => 3,
-        _ => 4,
+impl RetryClass {
+    fn schedule(self, tries: &BTreeMap<String, u32>, policy: &RetryPolicy) -> (u32, u32, u64) {
+        let rule = match self {
+            Self::NeverStarted => policy.never_started,
+            Self::Window => policy.start_window_passed,
+            Self::Lost => policy.lost,
+            Self::Listed => policy.on_request,
+        };
+        let earlier = tries
+            .iter()
+            .filter(|(cause, _)| {
+                Name::parse(cause).is_ok_and(|name| retry_class(&name) == Some(self))
+            })
+            .fold(0_u32, |sum, (_, n)| sum.saturating_add(*n));
+        let factor = if rule.doubling {
+            1_u64.checked_shl(earlier).unwrap_or(u64::MAX)
+        } else {
+            1
+        };
+        (earlier, rule.count, rule.first_ms.saturating_mul(factor))
     }
 }
 

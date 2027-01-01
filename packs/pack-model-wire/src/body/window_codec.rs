@@ -3,71 +3,37 @@
 //! Reuses each wire's existing request builders, admission rules, deadline checks, cloner route
 //! checks, and multi-request batch/pagination logic without changing any declared port form.
 
-use super::{WireBody, has_window, kinds};
+use super::{
+    Scores, Target, VoicePages, WireBody, embed_documents, has_window, kinds, read_vectors,
+};
 use crate::forms::{
-    CloneDelete, CloneLook, CloneMake, Message, Part, Role, Route, SlotRequest, WireReply,
-    WireRequest, names as form_names,
+    CloneDelete, CloneLook, CloneMake, Message, Part, Role, Route, SlotRequest, WireRequest,
+    names as form_names,
 };
 use crate::requests::hosts;
-use crate::{Wire, embed, keys, ports, rerank, speech_hosted};
+use crate::{Wire, keys, ports, rerank, speech_hosted};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::secret::RequestShape;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::leave::{Facts, Group, Input, Plan, Selection, WindowCodec};
+use core_pack_api::leave::{Facts, Input, Selection, WindowCodec};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Row, RowKey};
 use core_pack_api::{ActContext, FarAnswer, PortCall};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::ops::Range;
 
 /// Exact outside dispatch tuple:
 /// `(PortCall, RequestFrame::encode(), compact_range, original_positions)`.
 type WindowDispatch = (PortCall, Vec<u8>, Range<usize>, Vec<usize>);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Recipe {
-    Serve,
-    CloneMake,
-    CloneLook,
-    CloneDelete,
-}
-
-impl Recipe {
-    fn part_name(self) -> Name {
-        match self {
-            Self::Serve => form_names::SLOT_REQUEST,
-            Self::CloneMake => form_names::CLONE_MAKE,
-            Self::CloneLook => form_names::CLONE_LOOK,
-            Self::CloneDelete => form_names::CLONE_DELETE,
-        }
-    }
-}
-
-fn has_duplicate_input(values: &[(Input, Vec<u8>)]) -> bool {
-    for (idx, (left_key, _)) in values.iter().enumerate() {
-        if values[idx + 1..]
-            .iter()
-            .any(|(right_key, _)| left_key == right_key)
-        {
-            return true;
-        }
-    }
-    false
-}
-
-fn all_values_in_plan(plan: &Plan, values: &[(Input, Vec<u8>)]) -> bool {
-    values
-        .iter()
-        .all(|(input, _)| plan.groups.iter().any(|group| &group.root == input))
-}
-
-fn lookup_value<'a>(values: &'a [(Input, Vec<u8>)], root: &Input) -> Option<&'a [u8]> {
-    values
-        .iter()
-        .find(|(input, _)| input == root)
-        .map(|(_, bytes)| bytes.as_slice())
+// Both projection and dispatch must use the same validated request.
+enum Projection {
+    Serve(SlotRequest),
+    CloneMake(CloneMake),
+    CloneLook(CloneLook),
+    CloneDelete(CloneDelete),
 }
 
 fn decode_canonical<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Option<T> {
@@ -76,93 +42,22 @@ fn decode_canonical<T: DeserializeOwned + Serialize>(bytes: &[u8]) -> Option<T> 
     (encoded == bytes).then_some(value)
 }
 
-fn same_non_message_fields(left: &SlotRequest, right: &SlotRequest) -> bool {
-    let SlotRequest {
-        kind,
-        model,
-        route,
-        messages: _,
-        tools,
-        params,
-        provider_options,
-        schema,
-        deadline,
-        limits,
-        voice,
-        raw_controls,
-    } = left;
-    *kind == right.kind
-        && *model == right.model
-        && *route == right.route
-        && *tools == right.tools
-        && *params == right.params
-        && *provider_options == right.provider_options
-        && *schema == right.schema
-        && *deadline == right.deadline
-        && *limits == right.limits
-        && *voice == right.voice
-        && *raw_controls == right.raw_controls
-}
-
-fn has_nonempty_messages(messages: &[Message]) -> bool {
-    !messages.is_empty() && messages.iter().all(|message| !message.parts.is_empty())
-}
-
 fn tool_pairs_closed(messages: &[Message]) -> bool {
     let mut called = BTreeSet::new();
-    let mut answered = BTreeSet::new();
+    let mut open = BTreeSet::new();
     for part in messages.iter().flat_map(|message| &message.parts) {
-        if !record_tool_part(part, &mut called, &mut answered) {
-            return false;
+        match part {
+            Part::ToolCall { call_id, .. } => {
+                if call_id.is_empty() || !called.insert(call_id) {
+                    return false;
+                }
+                open.insert(call_id);
+            }
+            Part::ToolResult { call_id, .. } if !open.remove(call_id) => return false,
+            _ => {}
         }
     }
-    called.len() == answered.len()
-}
-
-fn record_tool_part<'a>(
-    part: &'a Part,
-    called: &mut BTreeSet<&'a str>,
-    answered: &mut BTreeSet<&'a str>,
-) -> bool {
-    match part {
-        Part::ToolCall { call_id, .. } => !call_id.is_empty() && called.insert(call_id.as_str()),
-        Part::ToolResult { call_id, .. } => {
-            called.contains(call_id.as_str()) && answered.insert(call_id.as_str())
-        }
-        _ => true,
-    }
-}
-
-fn project_atomic<T: DeserializeOwned + Serialize>(
-    selection: &Selection<'_>,
-    values: &[(Input, Vec<u8>)],
-) -> Option<T> {
-    let group = selection.plan().groups.first()?;
-    let bytes = lookup_value(values, &group.root)?;
-    decode_canonical(bytes)
-}
-
-fn valid_embed_reply(shape: embed::EmbedShape, far: &FarAnswer, count: usize) -> bool {
-    if !(200..300).contains(&far.status) {
-        return false;
-    }
-    let reply = serde_json::from_slice::<serde_json::Value>(&far.body).unwrap_or_default();
-    shape.vectors(&reply, count).is_some()
-}
-
-fn next_look_cursor(
-    vendor: speech_hosted::HostedWire,
-    marker: &str,
-    far: &FarAnswer,
-) -> Option<String> {
-    if !(200..300).contains(&far.status) {
-        return None;
-    }
-    let json = serde_json::from_slice::<serde_json::Value>(&far.body).unwrap_or_default();
-    match speech_hosted::voices_page(vendor, &json, marker) {
-        (None, Some(next)) => Some(next),
-        (Some(_), _) | (None, None) => None,
-    }
+    open.is_empty()
 }
 
 fn codec_matches_host(wire: Wire, codec: &str, host: &str) -> bool {
@@ -183,105 +78,58 @@ fn codec_matches_host(wire: Wire, codec: &str, host: &str) -> bool {
 }
 
 impl WireBody {
-    fn recipe_for(&self, name: &Name) -> Option<Recipe> {
-        if !has_window(self.wire) {
+    fn projected(
+        &self,
+        selection: &Selection<'_>,
+        values: &[(Input, Vec<u8>)],
+    ) -> Option<Projection> {
+        if !has_window(self.wire) || selection.indices().is_empty() {
             return None;
         }
-        if name == &self.wire.serve() {
-            return Some(Recipe::Serve);
+        let plan = selection.plan();
+        let recipe = &plan.recipe;
+        if recipe == &self.wire.serve() {
+            return self.project_slot(selection, values).map(Projection::Serve);
         }
-        if !self.wire.fills_cloner() {
+        if !self.wire.fills_cloner() || selection.indices() != [0] {
             return None;
         }
-        if name == &self.wire.clone_entry("clone_make") {
-            Some(Recipe::CloneMake)
-        } else if name == &self.wire.clone_entry("clone_look") {
-            Some(Recipe::CloneLook)
-        } else if name == &self.wire.clone_entry("clone_delete") {
-            Some(Recipe::CloneDelete)
+
+        // An atomic cloner invocation has exactly one group, one root, and no dependencies.
+        let [group] = plan.groups.as_slice() else {
+            return None;
+        };
+        let [(Input::Ingress(0), bytes)] = values else {
+            return None;
+        };
+        if group.occurrence != 0
+            || group.root != Input::Ingress(0)
+            || !group.dependencies.is_empty()
+        {
+            return None;
+        }
+        if recipe == &self.wire.clone_entry("clone_make") && group.part == form_names::CLONE_MAKE {
+            decode_canonical(bytes).map(Projection::CloneMake)
+        } else if recipe == &self.wire.clone_entry("clone_look")
+            && group.part == form_names::CLONE_LOOK
+        {
+            decode_canonical(bytes).map(Projection::CloneLook)
+        } else if recipe == &self.wire.clone_entry("clone_delete")
+            && group.part == form_names::CLONE_DELETE
+        {
+            decode_canonical(bytes).map(Projection::CloneDelete)
         } else {
             None
         }
     }
 
-    fn valid_plan_groups(&self, recipe: Recipe, plan: &Plan) -> bool {
-        let groups = &plan.groups;
-        if groups.is_empty() {
-            return false;
-        }
-        if recipe != Recipe::Serve && groups.len() != 1 {
-            return false;
-        }
-        if recipe == Recipe::Serve && self.wire == Wire::Rerank && groups.len() < 2 {
-            return false;
-        }
-        let expected_part = recipe.part_name();
-        groups
-            .iter()
-            .enumerate()
-            .all(|(idx, group)| self.valid_group(recipe, &expected_part, idx, group))
-    }
-
-    fn valid_group(&self, recipe: Recipe, expected_part: &Name, idx: usize, group: &Group) -> bool {
-        let Ok(ordinal) = u32::try_from(idx) else {
-            return false;
-        };
-        if group.part != *expected_part
-            || group.occurrence != ordinal
-            || group.root != Input::Ingress(ordinal)
-        {
-            return false;
-        }
-        let needs_query_dep = recipe == Recipe::Serve && self.wire == Wire::Rerank && idx > 0;
-        if needs_query_dep {
-            group.dependencies.as_slice() == [Input::Ingress(0)]
-        } else {
-            group.dependencies.is_empty()
-        }
-    }
-
-    fn valid_selection(&self, recipe: Recipe, selection: &Selection<'_>) -> bool {
-        let indices = selection.indices();
-        if indices.is_empty() {
-            return false;
-        }
-        if recipe == Recipe::Serve && self.wire == Wire::Rerank {
-            return indices.first() == Some(&0) && indices.len() >= 2;
-        }
-        if recipe != Recipe::Serve {
-            return indices == [0];
-        }
-        true
-    }
-
-    fn validated_recipe(
-        &self,
-        selection: &Selection<'_>,
-        values: &[(Input, Vec<u8>)],
-    ) -> Option<Recipe> {
-        let plan = selection.plan();
-        if has_duplicate_input(values) || !all_values_in_plan(plan, values) {
-            return None;
-        }
-        let recipe = self.recipe_for(&plan.recipe)?;
-        if !self.valid_plan_groups(recipe, plan) || !self.valid_selection(recipe, selection) {
-            return None;
-        }
-        Some(recipe)
-    }
-
-    fn normalize_slot_fragment(&self, mut fragment: SlotRequest) -> SlotRequest {
-        if self.wire == Wire::Chat {
-            fragment
-                .messages
-                .retain(|message| !message.parts.is_empty());
-        }
-        fragment
-    }
-
     fn valid_slot_group(&self, request: &SlotRequest) -> bool {
         if !kinds(self.wire).contains(&request.kind)
-            || !has_nonempty_messages(&request.messages)
+            || request.messages.is_empty()
+            || request
+                .messages
+                .iter()
+                .any(|message| message.parts.is_empty())
             || !tool_pairs_closed(&request.messages)
         {
             return false;
@@ -301,48 +149,64 @@ impl WireBody {
         }
     }
 
-    fn decode_slot_values(
-        &self,
-        plan: &Plan,
-        values: &[(Input, Vec<u8>)],
-    ) -> Option<BTreeMap<usize, SlotRequest>> {
-        let mut decoded = BTreeMap::new();
-        let mut baseline: Option<SlotRequest> = None;
-        for (idx, group) in plan.groups.iter().enumerate() {
-            let Some(bytes) = lookup_value(values, &group.root) else {
-                continue;
-            };
-            let fragment = self.normalize_slot_fragment(decode_canonical(bytes)?);
-            if !self.valid_slot_group(&fragment) {
-                return None;
-            }
-            if let Some(base) = &baseline {
-                if !same_non_message_fields(base, &fragment) {
-                    return None;
-                }
-            } else {
-                baseline = Some(fragment.clone());
-            }
-            decoded.insert(idx, fragment);
-        }
-        Some(decoded)
-    }
-
     fn project_slot(
         &self,
         selection: &Selection<'_>,
         values: &[(Input, Vec<u8>)],
     ) -> Option<SlotRequest> {
-        let mut decoded = self.decode_slot_values(selection.plan(), values)?;
-        let mut combined: Option<SlotRequest> = None;
-        for &idx in selection.indices() {
-            let fragment = decoded.remove(&idx)?;
-            match &mut combined {
-                None => combined = Some(fragment),
-                Some(base) => base.messages.extend(fragment.messages),
+        let groups = &selection.plan().groups;
+        let indices = selection.indices();
+        let rerank = self.wire == Wire::Rerank;
+        if groups.is_empty()
+            || (rerank && (groups.len() < 2 || indices.len() < 2 || indices[0] != 0))
+        {
+            return None;
+        }
+        for (idx, group) in groups.iter().enumerate() {
+            let ordinal = u32::try_from(idx).ok()?;
+            let valid_dependencies = if rerank && idx > 0 {
+                group.dependencies.as_slice() == [Input::Ingress(0)]
+            } else {
+                group.dependencies.is_empty()
+            };
+            if group.part != form_names::SLOT_REQUEST
+                || group.occurrence != ordinal
+                || group.root != Input::Ingress(ordinal)
+                || !valid_dependencies
+            {
+                return None;
             }
         }
-        let combined = combined?;
+
+        // Validate every supplied group, even if withheld. Comparing the empty
+        // envelopes includes future fields without copying messages or attachments.
+        let mut envelope = None;
+        let mut messages = vec![None; groups.len()];
+        for (input, bytes) in values {
+            let Input::Ingress(idx) = input else {
+                return None;
+            };
+            let slot = messages.get_mut(usize::try_from(*idx).ok()?)?;
+            if slot.is_some() {
+                return None;
+            }
+            let mut fragment: SlotRequest = decode_canonical(bytes)?;
+            if self.wire == Wire::Chat {
+                fragment.messages.retain(|m| !m.parts.is_empty());
+            }
+            if !self.valid_slot_group(&fragment) {
+                return None;
+            }
+            *slot = Some(std::mem::take(&mut fragment.messages));
+            if envelope.as_ref().is_some_and(|base| base != &fragment) {
+                return None;
+            }
+            envelope = Some(fragment);
+        }
+        let mut combined = envelope?;
+        for &idx in indices {
+            combined.messages.extend(messages.get_mut(idx)?.take()?);
+        }
         tool_pairs_closed(&combined.messages).then_some(combined)
     }
 
@@ -362,7 +226,10 @@ impl WireBody {
     }
 
     fn admit_window_serve(&self, cx: &ActContext, request: &SlotRequest) -> Option<String> {
-        let host = self.admit(cx, request).ok()?;
+        // A named endpoint is never a fixed host, even when their names coincide.
+        let Target::Legacy(host) = self.target(cx, request, None).ok()? else {
+            return None;
+        };
         if !self.host_admitted(cx, &host)
             || !codec_matches_host(self.wire, &request.route.codec, &host)
         {
@@ -438,15 +305,12 @@ impl WireBody {
         host: &str,
         prior: &[FarAnswer],
     ) -> Option<WindowDispatch> {
-        let shape = embed::EmbedShape::of_codec(&request.route.codec)?;
-        let documents = shape.documents(request, &request.model).ok()?;
+        let (shape, documents) = embed_documents(request).ok()?;
         let mut iter = documents.into_iter();
         let mut offset = 0usize;
         for far in prior {
             let doc = iter.next()?;
-            if !valid_embed_reply(shape, far, doc.count) {
-                return None;
-            }
+            read_vectors(shape, doc.count, far).ok()?;
             offset = offset.checked_add(doc.count)?;
         }
         let next = iter.next()?;
@@ -473,19 +337,10 @@ impl WireBody {
         prior: &[FarAnswer],
     ) -> Option<WindowDispatch> {
         let (query, documents) = rerank::query_and_documents(request).ok()?;
-        let size =
-            usize::try_from(self.number(cx, &keys::RERANK_BATCH_DOCUMENTS)).unwrap_or(usize::MAX);
-        let mut batches = rerank::batches(&documents, size);
-        let mut scores = vec![None; documents.len()];
+        let mut batches = rerank::batches(&documents, self.rerank_size(cx));
+        let mut scores = Scores::new(documents.len());
         for far in prior {
-            let batch = batches.next()?;
-            let reply = WireReply {
-                status: far.status,
-                headers: &far.headers,
-                body: &far.body,
-            };
-            let (answered, _) = rerank::batch_answer(reply, batch.documents.len()).ok()?;
-            rerank::merge(&mut scores, &batch, answered)?;
+            scores.read(&batches.next()?, far).ok()?;
         }
         let next = batches.next()?;
         let range = next.offset..next.offset.checked_add(next.documents.len())?;
@@ -543,18 +398,11 @@ impl WireBody {
         if u64::try_from(prior.len()).ok()? >= max_pages {
             return None;
         }
-        let marker = speech_hosted::act_marker(&look.act);
-        let mut after: Option<String> = None;
-        let mut given = BTreeSet::new();
-        for far in prior {
-            let next = next_look_cursor(vendor, &marker, far)?;
-            if !given.insert(next.clone()) {
-                return None;
-            }
-            after = Some(next);
+        let mut pages = VoicePages::new(vendor, look);
+        if prior.iter().any(|far| pages.read(far).is_some()) {
+            return None;
         }
-        let built = speech_hosted::look_request(vendor, after.as_deref()).ok()?;
-        let built = Self::under_base(&look.route, built);
+        let built = pages.request(&look.route).ok()?;
         Some(self.single_dispatch(&look.route, &host, ports::OP_READ, built, None))
     }
 
@@ -582,24 +430,11 @@ impl WireBody {
         values: &[(Input, Vec<u8>)],
         prior: &[FarAnswer],
     ) -> Option<(PortCall, Vec<u8>, Range<usize>, Vec<usize>)> {
-        let recipe = self.validated_recipe(selection, values)?;
-        match recipe {
-            Recipe::Serve => {
-                let request = self.project_slot(selection, values)?;
-                self.serve_window_request(cx, selection, &request, prior)
-            }
-            Recipe::CloneMake => {
-                let make: CloneMake = project_atomic(selection, values)?;
-                self.clone_make_window_request(&make, prior)
-            }
-            Recipe::CloneLook => {
-                let look: CloneLook = project_atomic(selection, values)?;
-                self.clone_look_window_request(cx, &look, prior)
-            }
-            Recipe::CloneDelete => {
-                let delete: CloneDelete = project_atomic(selection, values)?;
-                self.clone_delete_window_request(&delete, prior)
-            }
+        match self.projected(selection, values)? {
+            Projection::Serve(request) => self.serve_window_request(cx, selection, &request, prior),
+            Projection::CloneMake(make) => self.clone_make_window_request(&make, prior),
+            Projection::CloneLook(look) => self.clone_look_window_request(cx, &look, prior),
+            Projection::CloneDelete(delete) => self.clone_delete_window_request(&delete, prior),
         }
     }
 
@@ -629,24 +464,11 @@ impl WindowCodec for WireBody {
     }
 
     fn project(&self, selection: &Selection<'_>, values: &[(Input, Vec<u8>)]) -> Option<Vec<u8>> {
-        let recipe = self.validated_recipe(selection, values)?;
-        match recipe {
-            Recipe::Serve => {
-                let request = self.project_slot(selection, values)?;
-                postcard::to_allocvec(&request).ok()
-            }
-            Recipe::CloneMake => {
-                let value: CloneMake = project_atomic(selection, values)?;
-                postcard::to_allocvec(&value).ok()
-            }
-            Recipe::CloneLook => {
-                let value: CloneLook = project_atomic(selection, values)?;
-                postcard::to_allocvec(&value).ok()
-            }
-            Recipe::CloneDelete => {
-                let value: CloneDelete = project_atomic(selection, values)?;
-                postcard::to_allocvec(&value).ok()
-            }
+        match self.projected(selection, values)? {
+            Projection::Serve(request) => postcard::to_allocvec(&request).ok(),
+            Projection::CloneMake(make) => postcard::to_allocvec(&make).ok(),
+            Projection::CloneLook(look) => postcard::to_allocvec(&look).ok(),
+            Projection::CloneDelete(delete) => postcard::to_allocvec(&delete).ok(),
         }
     }
 }

@@ -1,13 +1,9 @@
-//! The moves a PACK's body may ask beyond a record (the pack briefs' shared need: an Entity with a
-//! document, a Claim with sources, a row of a plain table that names its sources). Each is a pure
-//! function of a view and values that answers ONE batch, as `put_record` does: Memory's own code
-//! makes the lineage rows and the index entries, never the pack's.
+//! A pack must see every source and claim subject. A withheld, missing or
+//! unreadable input refuses the entire write with the same word. The core
+//! moves in [`crate::moves`] can instead retain an unknown reading.
 //!
-//! What every move here holds: a row named as a source, and a claim's subject, must be a row the
-//! body's reader is SHOWN (`shown`, the scoped read of the door the body is handed). One that is
-//! not there, withheld or not shown refuses the whole move with one word, and nothing of it is
-//! copied in. The moves of `crate::moves` record such a source as unknown; a body's move refuses it.
-//! Whether the kind is the pack's own, and the Grant, are the Gate's to judge.
+//! The Gate checks the Grant and kind ownership. Memory adds lineage and
+//! index entries to the same batch as the content.
 
 use crate::belief::{source_fits_writer, writes_content};
 use crate::index::Upkeep;

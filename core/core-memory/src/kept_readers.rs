@@ -1,31 +1,16 @@
-//! Need G50, the read of a conversation's rows: a conversation, a session, a turn and a later message written at the
-//! place of a room or a private thread are given only to a reader that room's or thread's ROSTER admits, and to the
-//! Owner; and so is every row WRITTEN FROM one of them (a stub, a summary, a claim, a record whose lineage names it),
-//! whether that source stands here or is gone. Memory's one read test (`crate::read`, every read of Memory's ends
-//! there: its verbs, a body's view, a write's target, a lineage or mark row given where its row is) asks
-//! [`roster_admits`] beside the place and band rule, and the index asks it before it scores, counts or cuts
-//! (`crate::index`), so a sight of the whole world (a holder of vault-wide read, a Grant at a wider place) or of the
-//! room around a thread never stands in for the roster. A reader it refuses is given the word of an absent row.
+//! Conversations, sessions, turns and messages inherit their room or private
+//! thread roster. A broader Grant never overrides it. Scope's membership
+//! windows keep a former member's history visible up to departure.
 //!
-//! The roster's own judge is Scope's rule (SP-3, SC4; `core_scope::RoomRoster::sights_of`,
-//! `PrivateThread::sights_of`): the row was written inside one of the windows the membership gives the reader, from
-//! the join on (or the whole history when they were added with it) until they left. What was written while a member
-//! was in stays readable to them after they leave; nothing written after.
+//! A peer can send a turn before its roster is folded locally. A missing
+//! conversation, unreadable membership or unresolved roster admits only
+//! the Owner. A conversation explicitly outside a roster still follows
+//! the ordinary place and band rules.
 //!
-//! ABSENCE NEVER OPENS. A kept row names where it belongs through its conversation
-//! (`core_rows::conversation::ConversationBody::within`): the room or private thread whose roster reads it, or none (a
-//! person's own conversation at their home). Rosters are folded here from counted acts and never taken from a peer,
-//! so a turn may land before its roster is folded. A kept row whose conversation is not here or does not read, or
-//! names a roster that is not folded here, or whose place no roster here holds while its conversation names one, is
-//! given to the Owner alone until that roster stands ([`given_to_the_owner_alone`]); only a row of a conversation
-//! that names no roster is judged by place and band where no roster holds its place.
-//!
-//! A source of the four tables is judged at every place it is known by: where it stands here (as a kept row is,
-//! above), and where the derived row's lineage MARK says it was read. A source that does not stand here (deleted,
-//! erased, or not arrived on this machine yet) is judged by its mark alone, and only where a roster here holds the
-//! mark's place. A mark that cannot say its place (an unknown reading), or a place no roster here holds while the
-//! source is not here or names a roster, admits the Owner alone. It can NOT reach: a row of another table that names
-//! no kept source; the band, place and holders rules beside it (it only narrows).
+//! Derivatives must pass the check at the source's current place and at the
+//! place recorded in lineage. If the source is gone, only a known mark and a
+//! locally folded roster can admit a non-owner. The index makes these checks
+//! before counts, scores and limits.
 
 use crate::lineage::{Held, SourceMark};
 use core_base::fingerprint::Id;

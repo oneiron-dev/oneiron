@@ -1,10 +1,6 @@
-//! A view with the batches of the earlier parts of one commit laid over it, so that a later part
-//! is built on the rows the earlier ones write (the rooting's seal of a project after the fold's
-//! views of it; the short numbers of what a commit puts; a shipped text's branch after its base).
-//! The same rule as G4's private overlay in
-//! `fold.rs`: a batch taken in loses its expectations on rows an earlier part wrote, which are about
-//! the store before the commit and would never hold. The rows of a batch carry a stamp of no one, so
-//! no part may expect one of them by its version or keep its stamp.
+//! Earlier writes in the same commit override the base. They invalidate
+//! expectations about the pre-commit rows and carry synthetic stamps.
+//! Keep tombstones until a read reaches the original snapshot.
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
@@ -67,12 +63,17 @@ impl<'a> Overlay<'a> {
 
     /// A document index reads the recording time of each earlier operation as a source mark.
     pub(crate) fn take_in_at(&mut self, batch: Batch, when: Moment) -> Batch {
-        let expects = batch
-            .expects
-            .into_iter()
-            .filter(|e| !self.rows.contains_key(&e.key))
-            .collect();
-        let nobody = Id::of(PURPOSE_OVERLAY, &[]);
+        self.take_in_for(batch, when, PURPOSE_OVERLAY)
+    }
+
+    pub(super) fn take_in_for(
+        &mut self,
+        mut batch: Batch,
+        when: Moment,
+        purpose: Purpose,
+    ) -> Batch {
+        batch.expects.retain(|e| !self.rows.contains_key(&e.key));
+        let nobody = Id::of(purpose, &[]);
         let stamp = Stamp {
             who: nobody,
             when,
@@ -92,10 +93,13 @@ impl<'a> Overlay<'a> {
                 Want::Owe { .. } => {}
             }
         }
-        Batch {
-            expects,
-            wants: batch.wants,
-            uses: batch.uses,
+        batch
+    }
+
+    fn staged<'s>(&'s self, above: Option<&'s dyn StagedView>) -> StagedRows<'s> {
+        StagedRows {
+            rows: &self.rows,
+            above,
         }
     }
 
@@ -134,17 +138,8 @@ impl View for Overlay<'_> {
         }
     }
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        let mut merged: BTreeMap<Vec<u8>, Row> =
-            self.base.scan(table, prefix).into_iter().collect();
-        let from = RowKey::new(table.clone(), prefix);
-        let own = |at: &RowKey| at.table == *table && at.key.starts_with(prefix);
-        for (at, row) in self.rows.range(from..).take_while(|(at, _)| own(at)) {
-            match row {
-                Some(row) => merged.insert(at.key.clone(), row.clone()),
-                None => merged.remove(&at.key),
-            };
-        }
-        merged.into_iter().collect()
+        let base = self.base.scan(table, prefix);
+        self.staged(None).pending(table, prefix).merge(base)
     }
     fn seq(&self) -> u64 {
         self.base.seq()
@@ -157,10 +152,7 @@ impl View for Overlay<'_> {
         self.base.kind_of(kind)
     }
     fn document_admitted(&self, entity: core_rows::memory::EntityId) -> bool {
-        let staged = StagedRows {
-            rows: &self.rows,
-            above: None,
-        };
+        let staged = self.staged(None);
         self.base
             .document_admitted_over(&staged, entity)
             .unwrap_or_else(|| {
@@ -177,17 +169,11 @@ impl View for Overlay<'_> {
         above: &dyn StagedView,
         entity: core_rows::memory::EntityId,
     ) -> Option<bool> {
-        let combined = StagedRows {
-            rows: &self.rows,
-            above: Some(above),
-        };
+        let combined = self.staged(Some(above));
         self.base.document_admitted_over(&combined, entity)
     }
     fn row_admitted_for_all_holders(&self, key: &RowKey) -> Option<bool> {
-        let staged = StagedRows {
-            rows: &self.rows,
-            above: None,
-        };
+        let staged = self.staged(None);
         if let Some(admitted) = self.base.row_admitted_for_all_holders_over(&staged, key) {
             return Some(admitted);
         }
@@ -202,10 +188,7 @@ impl View for Overlay<'_> {
         above: &dyn StagedView,
         key: &RowKey,
     ) -> Option<bool> {
-        let combined = StagedRows {
-            rows: &self.rows,
-            above: Some(above),
-        };
+        let combined = self.staged(Some(above));
         if let Some(admitted) = self.base.row_admitted_for_all_holders_over(&combined, key) {
             return Some(admitted);
         }
@@ -218,10 +201,7 @@ impl View for Overlay<'_> {
         if !is_search_index_table(&key.table) {
             return None;
         }
-        let staged = StagedRows {
-            rows: &self.rows,
-            above: None,
-        };
+        let staged = self.staged(None);
         if let Some(res) = self.base.probe_search_index_get_over(&staged, key) {
             return res;
         }
@@ -238,40 +218,22 @@ impl View for Overlay<'_> {
         if !is_search_index_table(&key.table) {
             return Some(None);
         }
-        let combined = StagedRows {
-            rows: &self.rows,
-            above: Some(above),
-        };
+        let combined = self.staged(Some(above));
         self.base.probe_search_index_get_over(&combined, key)
     }
     fn probe_search_index_scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
         if !is_search_index_table(table) {
             return Vec::new();
         }
-        let staged = StagedRows {
-            rows: &self.rows,
-            above: None,
-        };
+        let staged = self.staged(None);
         if let Some(rows) = self
             .base
             .probe_search_index_scan_over(&staged, table, prefix)
         {
             return rows;
         }
-        let mut merged: BTreeMap<Vec<u8>, Row> = self
-            .base
-            .probe_search_index_scan(table, prefix)
-            .into_iter()
-            .collect();
-        let from = RowKey::new(table.clone(), prefix);
-        let own = |at: &RowKey| at.table == *table && at.key.starts_with(prefix);
-        for (at, row) in self.rows.range(from..).take_while(|(at, _)| own(at)) {
-            match row {
-                Some(row) => merged.insert(at.key.clone(), row.clone()),
-                None => merged.remove(&at.key),
-            };
-        }
-        merged.into_iter().collect()
+        let base = self.base.probe_search_index_scan(table, prefix);
+        staged.pending(table, prefix).merge(base)
     }
     fn probe_search_index_scan_over(
         &self,
@@ -282,10 +244,7 @@ impl View for Overlay<'_> {
         if !is_search_index_table(table) {
             return Some(Vec::new());
         }
-        let combined = StagedRows {
-            rows: &self.rows,
-            above: Some(above),
-        };
+        let combined = self.staged(Some(above));
         self.base
             .probe_search_index_scan_over(&combined, table, prefix)
     }
@@ -298,10 +257,7 @@ impl View for Overlay<'_> {
         if !is_search_index_table(table) {
             return true;
         }
-        let staged = StagedRows {
-            rows: &self.rows,
-            above: None,
-        };
+        let staged = self.staged(None);
         if let Some(whole) = self
             .base
             .probe_search_index_scan_in_time_over(&staged, table, prefix, each)
@@ -330,10 +286,7 @@ impl View for Overlay<'_> {
         if !is_search_index_table(table) {
             return Some(true);
         }
-        let combined = StagedRows {
-            rows: &self.rows,
-            above: Some(above),
-        };
+        let combined = self.staged(Some(above));
         self.base
             .probe_search_index_scan_in_time_over(&combined, table, prefix, each)
     }
@@ -347,10 +300,7 @@ impl View for Overlay<'_> {
         if !is_search_index_table(table) || limit == 0 {
             return Vec::new();
         }
-        let staged = StagedRows {
-            rows: &self.rows,
-            above: None,
-        };
+        let staged = self.staged(None);
         if let Some(rows) = self
             .base
             .probe_search_index_scan_range_over(&staged, table, from, to, limit)
@@ -358,16 +308,15 @@ impl View for Overlay<'_> {
             return rows;
         }
         let start = RowKey::new(table.clone(), from);
-        let staged_in_range: BTreeMap<Vec<u8>, Option<Row>> = self
-            .rows
-            .range(start..)
-            .take_while(|(at, _)| at.table == *table && to.is_none_or(|hi| at.key.as_slice() < hi))
-            .map(|(at, row)| (at.key.clone(), row.clone()))
-            .collect();
-        let mut staged_puts = staged_in_range
-            .iter()
-            .filter_map(|(k, r)| r.as_ref().map(|row| (k.clone(), row.clone())))
-            .peekable();
+        let mut pending = Pending(
+            self.rows
+                .range(start..)
+                .take_while(|(at, _)| {
+                    at.table == *table && to.is_none_or(|hi| at.key.as_slice() < hi)
+                })
+                .map(|(at, row)| (at.key.clone(), staged_entry(row)))
+                .collect(),
+        );
         let mut out = Vec::new();
         let mut cursor = from.to_vec();
         let mut window = limit;
@@ -385,42 +334,13 @@ impl View for Overlay<'_> {
             cursor.clone_from(last);
             cursor.push(0);
             let ended = rows.len() < take;
-            for (bk, brow) in rows {
-                while let Some((sk, _)) = staged_puts.peek() {
-                    if sk.as_slice() < bk.as_slice() {
-                        out.push(staged_puts.next().unwrap());
-                        if out.len() == limit {
-                            return out;
-                        }
-                    } else {
-                        break;
-                    }
-                }
-                if staged_in_range.contains_key(&bk) {
-                    if staged_puts.peek().is_some_and(|(sk, _)| sk == &bk) {
-                        out.push(staged_puts.next().unwrap());
-                        if out.len() == limit {
-                            return out;
-                        }
-                    }
-                } else {
-                    out.push((bk, brow));
-                    if out.len() == limit {
-                        return out;
-                    }
-                }
-            }
+            out.extend(pending.page(rows).into_iter().take(limit - out.len()));
             if ended || to.is_some_and(|hi| cursor.as_slice() >= hi) {
                 break;
             }
             window = window.saturating_mul(2);
         }
-        for item in staged_puts {
-            if out.len() == limit {
-                break;
-            }
-            out.push(item);
-        }
+        out.extend(pending.remaining().take(limit - out.len()));
         out
     }
     fn probe_search_index_scan_range_over(
@@ -434,10 +354,7 @@ impl View for Overlay<'_> {
         if !is_search_index_table(table) {
             return Some(Vec::new());
         }
-        let combined = StagedRows {
-            rows: &self.rows,
-            above: Some(above),
-        };
+        let combined = self.staged(Some(above));
         self.base
             .probe_search_index_scan_range_over(&combined, table, from, to, limit)
     }
@@ -459,38 +376,101 @@ impl View for Overlay<'_> {
     }
 }
 
+/// Staged changes for one ordered scan. A page can consume changes only
+/// through its last key. Later changes must survive for the next page.
+pub(super) struct Pending(BTreeMap<Vec<u8>, StagedEntry>);
+
+impl Pending {
+    pub(super) fn scan(staged: Option<&dyn StagedView>, table: &Name, prefix: &[u8]) -> Self {
+        Self(staged.map_or_else(BTreeMap::new, |s| {
+            s.staged_scan(table, prefix).into_iter().collect()
+        }))
+    }
+
+    pub(super) fn range(
+        staged: Option<&dyn StagedView>,
+        table: &Name,
+        from: &[u8],
+        to: Option<&[u8]>,
+    ) -> Self {
+        let shared = to.map_or(0, |hi| {
+            from.iter().zip(hi).take_while(|(a, b)| a == b).count()
+        });
+        let mut pending = Self::scan(staged, table, &from[..shared]);
+        pending
+            .0
+            .retain(|key, _| key.as_slice() >= from && to.is_none_or(|hi| key.as_slice() < hi));
+        pending
+    }
+
+    pub(super) fn page(&mut self, rows: Vec<(Vec<u8>, Row)>) -> Vec<(Vec<u8>, Row)> {
+        if self.0.is_empty() {
+            return rows;
+        }
+        let mut merged = Vec::with_capacity(rows.len());
+        for (key, row) in rows {
+            while self.0.first_key_value().is_some_and(|(k, _)| k < &key) {
+                if let Some((k, StagedEntry::Put(r))) = self.0.pop_first() {
+                    merged.push((k, r));
+                }
+            }
+            match self.0.remove(&key) {
+                Some(StagedEntry::Delete) => {}
+                Some(StagedEntry::Put(r)) => merged.push((key, r)),
+                None => merged.push((key, row)),
+            }
+        }
+        merged
+    }
+
+    pub(super) fn remaining(self) -> impl Iterator<Item = (Vec<u8>, Row)> {
+        self.0.into_iter().filter_map(|(key, entry)| match entry {
+            StagedEntry::Put(row) => Some((key, row)),
+            StagedEntry::Delete => None,
+        })
+    }
+
+    pub(super) fn merge(mut self, rows: Vec<(Vec<u8>, Row)>) -> Vec<(Vec<u8>, Row)> {
+        let mut merged = self.page(rows);
+        merged.extend(self.remaining());
+        merged
+    }
+}
+
 struct StagedRows<'a> {
     rows: &'a BTreeMap<RowKey, Option<Row>>,
     above: Option<&'a dyn StagedView>,
 }
 
+fn staged_entry(row: &Option<Row>) -> StagedEntry {
+    row.clone().map_or(StagedEntry::Delete, StagedEntry::Put)
+}
+
+impl StagedRows<'_> {
+    fn pending(&self, table: &Name, prefix: &[u8]) -> Pending {
+        let from = RowKey::new(table.clone(), prefix);
+        let mut entries = self
+            .rows
+            .range(from..)
+            .take_while(|(at, _)| at.table == *table && at.key.starts_with(prefix))
+            .map(|(at, row)| (at.key.clone(), staged_entry(row)))
+            .collect::<BTreeMap<_, _>>();
+        if let Some(above) = self.above {
+            entries.extend(above.staged_scan(table, prefix));
+        }
+        Pending(entries)
+    }
+}
+
 impl StagedView for StagedRows<'_> {
     fn staged_get(&self, key: &RowKey) -> Option<StagedEntry> {
-        if let Some(above) = self.above
-            && let Some(entry) = above.staged_get(key)
-        {
-            return Some(entry);
-        }
-        self.rows.get(key).map(|row| match row {
-            Some(row) => StagedEntry::Put(row.clone()),
-            None => StagedEntry::Delete,
-        })
+        self.above
+            .and_then(|above| above.staged_get(key))
+            .or_else(|| self.rows.get(key).map(staged_entry))
     }
+
     fn staged_scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, StagedEntry)> {
-        let mut merged: BTreeMap<Vec<u8>, StagedEntry> = BTreeMap::new();
-        let from = RowKey::new(table.clone(), prefix);
-        let own = |at: &RowKey| at.table == *table && at.key.starts_with(prefix);
-        for (at, row) in self.rows.range(from..).take_while(|(at, _)| own(at)) {
-            let entry = match row {
-                Some(row) => StagedEntry::Put(row.clone()),
-                None => StagedEntry::Delete,
-            };
-            merged.insert(at.key.clone(), entry);
-        }
-        if let Some(above) = self.above {
-            merged.extend(above.staged_scan(table, prefix));
-        }
-        merged.into_iter().collect()
+        self.pending(table, prefix).0.into_iter().collect()
     }
 }
 
@@ -588,5 +568,82 @@ mod tests {
             view.take_in(put(&body, &body));
         }
         assert_eq!(FILINGS.get(), 1_000);
+    }
+
+    #[test]
+    fn nested_index_probes_match_the_final_rows_before_range_and_limit() {
+        use core_rows::words::TABLE_POSTING;
+        let changes = || vec((0..16u8, any::<Option<u8>>()), 0..32);
+        let cases = (
+            changes(),
+            changes(),
+            0..17u8,
+            any::<Option<u8>>(),
+            0..18usize,
+        );
+        let draft = |k: u8, body: u8| {
+            Draft::new(
+                RowKey::new(TABLE_POSTING, [k]),
+                T,
+                Place::whole_world(stamp().who),
+                vec![body],
+            )
+        };
+        let seed = BTreeMap::from([(3, 61), (10, 72)]);
+        let before = stored(
+            seed.iter()
+                .fold(Batch::new(), |b, (&k, &v)| b.put(draft(k, v))),
+        );
+        hold(
+            "nested index scans",
+            cases,
+            |(first, last, from, to, limit)| {
+                let mut model = seed.clone();
+                let mut inner = Overlay::new(&before);
+                let mut apply = |view: &mut Overlay<'_>, changes: Vec<(u8, Option<u8>)>| {
+                    for (k, change) in changes {
+                        let batch = match change {
+                            Some(body) => {
+                                model.insert(k, body);
+                                Batch::new().put(draft(k, body))
+                            }
+                            None => {
+                                model.remove(&k);
+                                Batch::new().delete(RowKey::new(TABLE_POSTING, [k]))
+                            }
+                        };
+                        view.take_in(batch);
+                    }
+                };
+                apply(&mut inner, first);
+                let mut outer = Overlay::new(&inner);
+                apply(&mut outer, last);
+                let rows = outer.probe_search_index_scan(&TABLE_POSTING, b"");
+                let expected: Vec<_> = model.iter().map(|(&k, &v)| (vec![k], vec![v])).collect();
+                let bodies = |rows: Vec<(Vec<u8>, Row)>| {
+                    rows.into_iter()
+                        .map(|(k, r)| (k, r.body))
+                        .collect::<Vec<_>>()
+                };
+                claim(bodies(rows) == expected, "nested put or tombstone lost")?;
+                let to = to.map(|n| [n % 17]);
+                let range = outer.probe_search_index_scan_range(
+                    &TABLE_POSTING,
+                    &[from],
+                    to.as_ref().map(|x| x.as_slice()),
+                    limit,
+                );
+                let expected: Vec<_> = expected
+                    .into_iter()
+                    .filter(|(k, _)| k[0] >= from && to.is_none_or(|hi| k[0] < hi[0]))
+                    .take(limit)
+                    .collect();
+                claim(
+                    bodies(range) == expected,
+                    "filtered page differs from the materialized rows",
+                )
+            },
+        )
+        .unwrap();
     }
 }

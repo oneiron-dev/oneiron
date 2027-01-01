@@ -1,22 +1,12 @@
-//! Signed once-yes on every write across multi-machine vaults (`TO-THE-OPERATOR-20261223-0240`):
-//! - Both pack writes and direct core writes (including `scope.add_to_room` and `machine.set_name`)
-//!   offer ApproveOnce (default), ApproveAlways, and Deny on two-machine vaults.
-//! - Answering once signs a `checkin.once_yes` act binding that single held act; both machines'
-//!   folds read the `(once-yes, target-act)` pair and count that exact one act cleanly.
-//! - Both the Owner (including a second Owner) and the next holder up the grant chain (on the
-//!   Check-in ladder) can answer once, always/stop-asking, and deny.
-//! - Strictly single-use and authority-bound: asking the same write again asks again; replaying
-//!   or widening a spent once-yes or signing one without authority counts for nothing on every
-//!   machine.
+//! A signed once-yes binds one held write to one approver across machines.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
+use core_base::register::Name;
+use core_checkin::CountedOnceYes;
 use core_checkin::words::{ANSWERER_WOULD_ASK, NOT_ON_RUNG, OWN_ASK};
 use core_checkin::{ACT_ONCE_YES, AskId, AskState, OnceYes, Reply, RungKind, read_ask};
-use core_decls::grant::{EndChoice, GrantKind, Reach, powers};
-use core_gate::Gate;
+use core_decls::grant::{Reach, powers, roles::MEMBER};
 use core_gate::core_body::part_a::scope::{
     ADD_TO_ROOM, History, MAKE_ROOM, Nothing, REMOVE_FROM_ROOM, RoomAdd,
 };
@@ -25,26 +15,28 @@ use core_gate::core_body::part_b::grant::GIVE;
 use core_gate::core_body::part_b::machine::{NameArgs, SET_NAME};
 use core_gate::core_body::part_b::opening_request::OpeningOutcome;
 use core_gate::open::vault_place;
-use core_gate::words::OPENING_REQUIRED;
+use core_gate::{CallReq, Gate, HeldId};
 use core_gate_read::opening::OnceTarget;
 use core_gate_read::opening::OpeningChoice::{ApproveAlways, ApproveOnce, Deny};
+use core_grant::words::MISSING_POWER;
 use core_machine::MachineId;
+use core_people::PersonId;
 use core_people::words::NOT_OWNER_GRADE;
 use core_replica::{Unit, encode as encode_unit};
-use core_rows::scope::{Axis, Moment, Place};
+use core_rows::scope::{Axis, Place};
 use core_rows::store::{RowKey, View};
 use core_scope::acts::{ACT_ROOM_LINE, line_payload};
 use core_scope::room::{RoomRoster, RoomState};
 use core_scope::words::NOT_A_MEMBER;
 use core_scope::{Actor, ActorKind, TABLE_ROOM, VaultStanding};
-use core_vault::{SignedAct, Verdict, log};
-use laboratory::*;
+use core_vault::{ActId, SignedAct, Verdict, log};
 
-fn room_place(label: &str) -> Place {
-    Place {
+fn make_room(lab: &mut Lab, who: Option<&Device>, label: &str) -> (Id, Place) {
+    let place = Place {
         relationship: Axis::One(id(label)),
         ..vault_place()
-    }
+    };
+    (lab.read_at(who, MAKE_ROOM, &Nothing, place), place)
 }
 
 fn roster_on(gate: &Gate, room: Id) -> RoomRoster {
@@ -63,248 +55,218 @@ fn receive_on(gate: &mut Gate, act: SignedAct, ms: u64) -> Verdict {
     log::verdict(&gate.store.snapshot(), &act_id).expect("verdict recorded")
 }
 
-/// On a two-machine vault, an agent asking for a pack write and a direct core write
-/// (`scope.add_to_room`, plus `machine.set_name`) gets ApproveOnce (default), ApproveAlways, and
-/// Deny offered to every Owner; answering once lands each act once, both machines' folds count
-/// both cleanly (including after reopen), and asking again asks again.
-#[test]
-fn two_machine_once_yes_counts_for_pack_and_direct_core_writes_by_owner() {
-    let mut lab = Lab::with_door(Rooting::Rooted);
-    lab.people_move_without_an_ask();
-    let second_owner = lab.second_owner("Bea");
-    let hana = lab.let_in("Hana", &[powers::READ, powers::WORK]);
-    let kael = lab.let_in("Kael", &[powers::READ]);
-    let milo = lab.let_in("Milo", &[powers::READ]);
-    let agent = lab.let_in_agent("Eve", &[WRITE, powers::WORK, SET_NAME]);
+#[track_caller]
+fn both(lab: &mut Lab, peer: &mut Gate, act: SignedAct, expected: Verdict) {
+    assert_eq!(lab.receive(act.clone()), expected);
+    assert_eq!(receive_on(peer, act, lab.next().recording.0), expected);
+}
 
-    let at_room = room_place("team-room");
-    let room: Id = decode(&done(lab.call_at(&hana, MAKE_ROOM, &Nothing, at_room)).0);
-
-    let mut peer = lab.pair_in_full();
-    lab.exchange(&mut peer);
-
-    // 1. Direct calls without an act power enter missing-power Check-in directly.
-    let w_closed = lab.call(&agent, WRITE, &"pack-once");
-    lab.assert_held_for_power(w_closed, &WRITE);
-    let add_kael = RoomAdd {
+fn member(room: Id, who: &Device) -> RoomAdd {
+    RoomAdd {
         room,
-        who: kael.person.0,
+        who: who.person.0,
         history: History::FromNow,
         role: None,
+    }
+}
+
+fn add_line(lab: &mut Lab, agent: &Device, room: Id, who: &Device) -> Vec<u8> {
+    let actor = Actor {
+        who: agent.person.0,
+        kind: ActorKind::Agent,
     };
-    let a_closed = lab.call_at(&agent, ADD_TO_ROOM, &add_kael, at_room);
-    lab.assert_held_for_power(a_closed, &ADD_TO_ROOM);
+    let line = roster_on(&lab.gate, room)
+        .add_by(
+            &actor,
+            VaultStanding::Owner,
+            who.person.0,
+            History::FromNow,
+            None,
+            lab.next().authority,
+        )
+        .unwrap()
+        .line;
+    line_payload(room, &line)
+}
 
-    // 2. Agent requests openings for BOTH the pack write and the direct core write.
-    let (pack_req, pack_held) = lab.asks_opening(&agent, &WRITE, Some("pack-once"));
-    let (core_req, core_held) = lab.asks_opening_at(&agent, &ADD_TO_ROOM, &add_kael, at_room);
+fn assert_member(gate: &Gate, room: Id, who: &Device, expected: RoomState) {
+    let stored = roster_on(gate, room);
+    let folded = gate.folded.scope.rooms.get(&room).expect("folded room");
+    assert_eq!(stored.state_of(&who.person.0), expected);
+    assert_eq!(folded.state_of(&who.person.0), expected);
+}
 
-    // Both Owners see BOTH asks with ApproveOnce (default/first), ApproveAlways, and Deny.
-    for who in [OWNER, Some(&second_owner)] {
+fn assert_marked(gate: &Gate, tag: &str, who: &Device) {
+    let stored = gate
+        .store
+        .snapshot()
+        .get(&marker(tag))
+        .expect("pack marker");
+    assert_eq!(stored.read(), Some(who.holder()));
+}
+
+#[track_caller]
+fn assert_spent(gate: &Gate, ask: AskId, expected: Option<Id>) {
+    let once = gate
+        .folded
+        .once_yes
+        .for_ask(&ask)
+        .expect("approval counted");
+    assert_eq!(once.spent_by, expected);
+}
+
+#[track_caller]
+fn applied(lab: &Lab, ask: AskId, receipt: &core_gate::Receipt) -> Id {
+    let [act] = receipt.acts.as_slice() else {
+        panic!("expected one act for {ask:?}")
+    };
+    assert_spent(&lab.gate, ask, Some(act.0));
+    act.0
+}
+
+fn door_lab() -> Lab {
+    let mut lab = Lab::with_door(Rooting::Rooted);
+    lab.people_move_without_an_ask();
+    lab
+}
+
+impl Lab {
+    fn hold_request(
+        &mut self,
+        agent: &Device,
+        verb: Name,
+        args: &impl serde::Serialize,
+        place: Place,
+    ) -> (CallReq, HeldId) {
+        let req = self.request_at(verb, args, place);
+        let held = held(self.tell(agent, &req)).0;
+        (req, held)
+    }
+
+    fn target_done(&mut self, agent: &Device, req: &CallReq, verb: Name, ask: AskId) -> Id {
+        let (output, receipt) = done(self.tell(agent, req));
+        let OpeningOutcome::TargetDone {
+            verb: actual,
+            grant,
+            ..
+        } = decode(&output)
+        else {
+            panic!("expected completed target {verb}")
+        };
+        assert_eq!((actual, grant), (verb, None));
+        assert_eq!(receipt.actor, agent.holder());
+        applied(self, ask, &receipt)
+    }
+}
+
+#[test]
+fn two_machine_once_yes_counts_for_pack_and_direct_core_writes_by_owner() {
+    let mut lab = door_lab();
+    let second = lab.second_owner("Bea");
+    let hana = lab.let_in("Hana", &[powers::READ, powers::WORK]);
+    let [kael, milo] = ["Kael", "Milo"].map(|name| lab.let_in(name, &[powers::READ]));
+    let agent = lab.let_in_agent("Eve", &[WRITE, powers::WORK, SET_NAME]);
+    let (room, place) = make_room(&mut lab, Some(&hana), "team-room");
+    let mut peer = lab.joined_peer();
+
+    let add = member(room, &kael);
+    let closed = lab.call(&agent, WRITE, &"pack-once");
+    lab.assert_held_for_power(closed, &WRITE);
+    let closed = lab.call_at(&agent, ADD_TO_ROOM, &add, place);
+    lab.assert_held_for_power(closed, &ADD_TO_ROOM);
+    let (pack, pack_held) = lab.asks_opening(&agent, &WRITE, Some("pack-once"));
+    let (core, core_held) = lab.asks_opening_at(&agent, &ADD_TO_ROOM, &add, place);
+    for who in [OWNER, Some(&second)] {
         let asks = lab.openings_asked(who);
-        assert_eq!(asks.len(), 2, "both asks visible to every Owner");
+        assert_eq!(asks.len(), 2);
         for verb in [WRITE, ADD_TO_ROOM] {
-            let key = opening_of(&verb).1;
-            let asked = asks.iter().find(|p| p.key == key).expect("ask present");
-            assert_eq!(
-                asked.choices[0].choice, ApproveOnce,
-                "ApproveOnce is offered first (default) for {verb}"
-            );
+            let ask = asks.iter().find(|p| p.key == opening_of(&verb).1).unwrap();
+            assert_eq!(ask.choices[0].choice, ApproveOnce);
             for choice in [ApproveOnce, ApproveAlways, Deny] {
                 assert!(
-                    asked.choices.iter().any(|c| c.choice == choice),
-                    "{choice:?} offered for {verb}"
+                    ask.choices.iter().any(|c| c.choice == choice),
+                    "{verb} missing {choice:?}"
                 );
             }
         }
     }
-
-    // 3. First Owner approves the pack write once; second Owner approves the direct core write once.
-    let pack_asked = lab.asked(&WRITE);
-    let core_asked = lab
-        .openings_asked(&second_owner)
+    let write = lab.asked(&WRITE);
+    let join = lab
+        .openings_asked(&second)
         .into_iter()
         .find(|p| p.key == opening_of(&ADD_TO_ROOM).1)
         .unwrap();
-    let grants_before = lab.gate.folded.grant.standing_of(&agent.holder()).len();
-
-    done(lab.choose(OWNER, &pack_asked, ApproveOnce));
-    done(lab.choose(&second_owner, &core_asked, ApproveOnce));
-
-    // Both signed once-yes acts landed in the authority log, and no standing Grant was added.
-    assert!(lab.gate.folded.once_yes.for_ask(&pack_asked.ask).is_some());
-    assert!(lab.gate.folded.once_yes.for_ask(&core_asked.ask).is_some());
-    assert_eq!(
-        lab.gate.folded.grant.standing_of(&agent.holder()).len(),
-        grants_before
-    );
-
-    // Tick runs the pack write immediately and stages the agent's device signature for the core act.
-    let report = lab.tick();
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let grants = |lab: &Lab| lab.gate.folded.grant.standing_of(&agent.holder()).len();
+    let before = grants(&lab);
+    done(lab.choose(OWNER, &write, ApproveOnce));
+    done(lab.choose(&second, &join, ApproveOnce));
+    assert_eq!(grants(&lab), before);
+    for ask in [write.ask, join.ask] {
+        assert!(lab.gate.folded.once_yes.for_ask(&ask).is_some());
+    }
+    lab.tick_ok();
     assert_eq!(lab.marked("pack-once"), Some(agent.holder()));
-    assert_eq!(
-        read_ask(&lab.rows(), pack_asked.ask).unwrap().0.state,
-        AskState::Spent
-    );
-    refused(lab.resume(pack_held));
+    let room_act = lab.target_done(&agent, &core, ADD_TO_ROOM, join.ask);
+    assert_member(&lab.gate, room, &kael, RoomState::In);
+    for (ask, held) in [(write.ask, pack_held), (join.ask, core_held)] {
+        assert_eq!(lab.ask_row(ask).state, AskState::Spent);
+        refused(lab.resume(held));
+    }
 
-    // Agent re-tells the direct core write request to sign `scope.room.line` with its own key.
-    let (core_out, core_receipt) = done(lab.tell(&agent, &core_req));
-    let OpeningOutcome::TargetDone { verb, grant, .. } = decode(&core_out) else {
-        panic!("expected TargetDone for scope.add_to_room");
-    };
-    assert_eq!((verb, grant), (ADD_TO_ROOM, None));
-    assert_eq!(core_receipt.actor, agent.holder());
-    assert_eq!(core_receipt.acts.len(), 1);
-    let room_line_act = core_receipt.acts[0];
-    assert_eq!(
-        roster_on(&lab.gate, room).state_of(&kael.person.0),
-        RoomState::In
-    );
-    assert_eq!(
-        lab.gate
-            .folded
-            .once_yes
-            .for_ask(&core_asked.ask)
-            .and_then(|e| e.spent_by),
-        Some(room_line_act.0)
-    );
-    assert_eq!(
-        read_ask(&lab.rows(), core_asked.ask).unwrap().0.state,
-        AskState::Spent
-    );
-    refused(lab.resume(core_held));
-
-    // Direct core write `machine.set_name` also works once on the two-machine vault.
     let rename = NameArgs {
         machine: lab.machine(),
         name: "Workshop".into(),
     };
-    let (rename_req, _) = lab.asks_opening_at(&agent, &SET_NAME, &rename, vault_place());
-    let rename_asked = lab.asked(&SET_NAME);
-    assert_eq!(rename_asked.choices[0].choice, ApproveOnce);
-    done(lab.choose(OWNER, &rename_asked, ApproveOnce));
-    assert!(lab.tick().refused.is_empty());
-    let (rename_out, rename_receipt) = done(lab.tell(&agent, &rename_req));
-    assert!(matches!(
-        decode::<OpeningOutcome>(&rename_out),
-        OpeningOutcome::TargetDone { verb, grant: None, .. } if verb == SET_NAME
-    ));
+    let (req, _) = lab.asks_opening_at(&agent, &SET_NAME, &rename, vault_place());
+    let ask = lab.asked(&SET_NAME);
+    assert_eq!(ask.choices[0].choice, ApproveOnce);
+    done(lab.choose(OWNER, &ask, ApproveOnce));
+    lab.tick_ok();
+    let name_act = lab.target_done(&agent, &req, SET_NAME, ask.ask);
     assert_eq!(
-        lab.gate.folded.machine.display_name(&lab.machine()),
+        lab.gate.folded.machine.display_name(&rename.machine),
         Some("Workshop")
     );
-    assert_eq!(
-        lab.gate
-            .folded
-            .once_yes
-            .for_ask(&rename_asked.ask)
-            .and_then(|e| e.spent_by),
-        Some(rename_receipt.acts[0].0)
-    );
-
-    // 4. Exchange with Machine 2: BOTH machines' folds count all three cleanly.
     lab.exchange(&mut peer);
-    assert_eq!(
-        peer.store
-            .snapshot()
-            .get(&marker("pack-once"))
-            .and_then(|r| r.read::<core_decls::grant::Holder>()),
-        Some(agent.holder())
-    );
-    assert_eq!(
-        roster_on(&peer, room).state_of(&kael.person.0),
-        RoomState::In
-    );
-    assert_eq!(
-        peer.folded
-            .scope
-            .rooms
-            .get(&room)
-            .unwrap()
-            .state_of(&kael.person.0),
-        RoomState::In
-    );
-    assert_eq!(
-        peer.folded
-            .once_yes
-            .for_ask(&core_asked.ask)
-            .and_then(|e| e.spent_by),
-        Some(room_line_act.0)
-    );
-    assert_eq!(
-        peer.folded.machine.display_name(&lab.machine()),
-        Some("Workshop")
-    );
-    assert_eq!(
-        peer.folded
-            .once_yes
-            .for_ask(&rename_asked.ask)
-            .and_then(|e| e.spent_by),
-        Some(rename_receipt.acts[0].0)
-    );
-
-    // Reopening Machine 1 refolds the full log identically.
     let mut lab = lab.reopen();
-    assert_eq!(
-        roster_on(&lab.gate, room).state_of(&kael.person.0),
-        RoomState::In
-    );
-    assert_eq!(
-        lab.gate.folded.machine.display_name(&lab.machine()),
-        Some("Workshop")
-    );
-    assert_eq!(done(lab.tell(&agent, &pack_req)).0.len(), 0);
-    assert_eq!(done(lab.tell(&agent, &core_req)).0.len(), 0);
-
-    // 5. Asking the exact same writes again MUST ask again (strictly single-use).
-    let w_again = lab.call(&agent, WRITE, &"pack-once");
-    lab.assert_held_for_power(w_again, &WRITE);
-    let add_milo = RoomAdd {
-        room,
-        who: milo.person.0,
-        history: History::FromNow,
-        role: None,
-    };
-    let k_again = lab.call_at(&agent, ADD_TO_ROOM, &add_kael, at_room);
-    lab.assert_held_for_power(k_again, &ADD_TO_ROOM);
-    let m_again = lab.call_at(&agent, ADD_TO_ROOM, &add_milo, at_room);
-    lab.assert_held_for_power(m_again, &ADD_TO_ROOM);
-    let s_again = lab.call(&agent, SET_NAME, &rename);
-    lab.assert_held_for_power(s_again, &SET_NAME);
-
-    // New requests hold fresh asks.
+    for gate in [&peer, &lab.gate] {
+        assert_marked(gate, "pack-once", &agent);
+        assert_member(gate, room, &kael, RoomState::In);
+        assert_eq!(
+            gate.folded.machine.display_name(&rename.machine),
+            Some("Workshop")
+        );
+        assert_spent(gate, join.ask, Some(room_act));
+        assert_spent(gate, ask.ask, Some(name_act));
+    }
+    for req in [pack, core] {
+        assert!(done(lab.tell(&agent, &req)).0.is_empty());
+    }
+    let closed = lab.call(&agent, WRITE, &"pack-once");
+    lab.assert_held_for_power(closed, &WRITE);
+    for who in [&kael, &milo] {
+        let closed = lab.call_at(&agent, ADD_TO_ROOM, &member(room, who), place);
+        lab.assert_held_for_power(closed, &ADD_TO_ROOM);
+    }
+    let closed = lab.call(&agent, SET_NAME, &rename);
+    lab.assert_held_for_power(closed, &SET_NAME);
     lab.asks_opening(&agent, &WRITE, Some("pack-again"));
-    lab.asks_opening_at(&agent, &ADD_TO_ROOM, &add_milo, at_room);
+    lab.asks_opening_at(&agent, &ADD_TO_ROOM, &member(room, &milo), place);
     assert_eq!(lab.openings_asked(OWNER).len(), 2);
 }
 
-/// On a two-machine vault, a non-Owner next holder up the grant chain (`RungKind::Holders`) is
-/// asked for both a pack write and a direct core write (`scope.add_to_room`) made by an agent
-/// holding only proposal standing (no execution power), can choose ApproveOnce, StopAsking
-/// (on unguarded asks), or Deny, lands each act once across both machines' folds, and a repeat
-/// asks again.
 #[test]
 fn two_machine_once_yes_answered_by_next_holder_up_the_grant_chain() {
-    let mut lab = Lab::with_door(Rooting::Rooted);
-    lab.people_move_without_an_ask();
+    let mut lab = door_lab();
     lab.open_to_all(&WRITE, true);
     lab.open_to_all(&ADD_TO_ROOM, true);
-
-    // Hana is NOT an Owner; she holds `MEMBER` + ordinary powers with NeverAsk (next holder up the chain).
     let hana = lab.let_in("Hana", &[powers::READ, powers::WORK, WRITE, ANSWER]);
-    lab.give_role(hana.holder(), core_decls::grant::roles::MEMBER);
+    lab.give_role(hana.holder(), MEMBER);
     let outsider = lab.let_in("Dan", &[powers::READ, ANSWER]);
-    let kael = lab.let_in("Kael", &[powers::READ]);
-    let milo = lab.let_in("Milo", &[powers::READ]);
-
-    let at_room = room_place("holder-room");
-    let room: Id = decode(&done(lab.call_at(&hana, MAKE_ROOM, &Nothing, at_room)).0);
-
-    // Eve (agent) holds ONLY a Proposal grant (no autonomous execution power).
+    let [kael, milo] = ["Kael", "Milo"].map(|name| lab.let_in(name, &[powers::READ]));
+    let (room, place) = make_room(&mut lab, Some(&hana), "holder-room");
     let agent = lab.let_in_agent("Eve", &[]);
-    let mut proposal = grant_of(
+    lab.give_proposal(
         agent.holder(),
         &[
             WRITE,
@@ -313,135 +275,46 @@ fn two_machine_once_yes_answered_by_next_holder_up_the_grant_chain() {
             opening_of(&ADD_TO_ROOM).1,
         ],
     );
-    proposal.kind = GrantKind::Proposal {
-        end: EndChoice::Never,
-    };
-    lab.owner(GIVE, &proposal);
-
-    let mut peer = lab.pair_in_full();
-    lab.exchange(&mut peer);
-
-    // Agent calls BOTH the pack write and `scope.add_to_room`: both hold on the ladder with Hana
-    // on rung 0 (`RungKind::Holders`, next holder up the grant chain).
-    let pack_frame = lab.frame(&WRITE, encode(&"chain-pack"), vault_place());
-    let pack_req = lab.request(WRITE, pack_frame, vault_place());
-    let pack_held = held(lab.tell(&agent, &pack_req)).0;
-
-    let add_kael = RoomAdd {
-        room,
-        who: kael.person.0,
-        history: History::FromNow,
-        role: None,
-    };
-    let core_frame = lab.frame(&ADD_TO_ROOM, encode(&add_kael), at_room);
-    let core_req = lab.request(ADD_TO_ROOM, core_frame, at_room);
-    let core_held = held(lab.tell(&agent, &core_req)).0;
-
-    // Hana sees BOTH asks on the Holders rung; outsider sees none and cannot answer.
-    let hana_asks = lab.asks(&hana);
-    assert_eq!(hana_asks.len(), 2);
-    assert!(hana_asks.iter().all(|a| {
-        let row = read_ask(&lab.rows(), a.ask).unwrap().0;
-        row.rungs[a.rung as usize].kind == RungKind::Holders
-    }));
+    let mut peer = lab.joined_peer();
+    let (_, pack) = lab.hold_request(&agent, WRITE, &"chain-pack", vault_place());
+    let (req, core) = lab.hold_request(&agent, ADD_TO_ROOM, &member(room, &kael), place);
+    let asks = lab.asks(&hana);
+    assert_eq!(asks.len(), 2);
+    for ask in asks {
+        let row = lab.ask_row(ask.ask);
+        assert_eq!(row.rungs[ask.rung as usize].kind, RungKind::Holders);
+    }
     assert!(lab.asks(&outsider).is_empty());
     assert_eq!(
-        refused(lab.answer(&outsider, pack_held, Reply::ApproveOnce)).word,
+        refused(lab.answer(&outsider, pack, Reply::ApproveOnce)).word,
         NOT_ON_RUNG
     );
-
-    // Deny works for Hana on a third write ask.
-    let deny_held = held(lab.call(&agent, WRITE, &"chain-deny")).0;
-    done(lab.answer(&hana, deny_held, Reply::Deny));
-    assert!(lab.tick().refused.is_empty());
+    let deny = held(lab.call(&agent, WRITE, &"chain-deny")).0;
+    done(lab.answer(&hana, deny, Reply::Deny));
+    lab.tick_ok();
     assert_eq!(lab.marked("chain-deny"), None);
-
-    // ApproveOnce by Hana (next holder up the grant chain) signs `checkin.once_yes` and lands BOTH
-    // writes cleanly across both machines' folds.
-    let pack_ask_id = core_gate::call::read_held(&lab.rows(), &pack_held)
-        .unwrap()
-        .0
-        .ask;
-    let core_ask_id = core_gate::call::read_held(&lab.rows(), &core_held)
-        .unwrap()
-        .0
-        .ask;
-    done(lab.answer(&hana, pack_held, Reply::ApproveOnce));
-    done(lab.answer(&hana, core_held, Reply::ApproveOnce));
-    let hana_pack_once = lab
-        .gate
-        .folded
-        .once_yes
-        .for_ask(&pack_ask_id)
-        .expect("pack once_yes");
-    assert_eq!(
-        (hana_pack_once.approver, hana_pack_once.approver_is_owner),
-        (hana.person, false)
-    );
-    let hana_core_once = lab
-        .gate
-        .folded
-        .once_yes
-        .for_ask(&core_ask_id)
-        .expect("core once_yes");
-    assert_eq!(
-        (hana_core_once.approver, hana_core_once.approver_is_owner),
-        (hana.person, false)
-    );
-    let report = lab.tick();
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    let core_ask = lab.pending(core).ask;
+    for held in [pack, core] {
+        let ask = lab.pending(held).ask;
+        done(lab.answer(&hana, held, Reply::ApproveOnce));
+        let once = lab.gate.folded.once_yes.for_ask(&ask).unwrap();
+        assert_eq!(once.approver, hana.person);
+        assert!(!once.approver_is_owner);
+    }
+    lab.tick_ok();
     assert_eq!(lab.marked("chain-pack"), Some(agent.holder()));
-
-    // Agent completes its device signature for `scope.room.line` and both machines fold & spend
-    // Hana's signed `checkin.once_yes` cleanly.
-    let (_, core_rec) = done(lab.tell(&agent, &core_req));
-    assert_eq!(core_rec.acts.len(), 1);
-    assert_eq!(
-        roster_on(&lab.gate, room).state_of(&kael.person.0),
-        RoomState::In
-    );
-    assert_eq!(
-        lab.gate
-            .folded
-            .once_yes
-            .for_ask(&core_ask_id)
-            .and_then(|e| e.spent_by),
-        Some(core_rec.acts[0].0)
-    );
-
+    let (_, receipt) = done(lab.tell(&agent, &req));
+    let act = applied(&lab, core_ask, &receipt);
+    assert_member(&lab.gate, room, &kael, RoomState::In);
     lab.exchange(&mut peer);
-    assert_eq!(
-        peer.store
-            .snapshot()
-            .get(&marker("chain-pack"))
-            .and_then(|r| r.read::<core_decls::grant::Holder>()),
-        Some(agent.holder())
-    );
-    assert_eq!(
-        roster_on(&peer, room).state_of(&kael.person.0),
-        RoomState::In
-    );
-    assert_eq!(
-        peer.folded
-            .once_yes
-            .for_ask(&core_ask_id)
-            .and_then(|e| e.spent_by),
-        Some(core_rec.acts[0].0)
-    );
+    assert_marked(&peer, "chain-pack", &agent);
+    assert_member(&peer, room, &kael, RoomState::In);
+    assert_spent(&peer, core_ask, Some(act));
 
-    // Asking the exact same writes again holds again (strictly single-use).
-    let pack_again = held(lab.call(&agent, WRITE, &"chain-pack-2")).0;
-    let add_milo = RoomAdd {
-        room,
-        who: milo.person.0,
-        history: History::FromNow,
-        role: None,
-    };
-    let core_again = held(lab.call_at(&agent, ADD_TO_ROOM, &add_milo, at_room)).0;
+    let pack = held(lab.call(&agent, WRITE, &"chain-pack-2")).0;
+    let core = held(lab.call_at(&agent, ADD_TO_ROOM, &member(room, &milo), place)).0;
     assert_eq!(lab.asks(&hana).len(), 2);
-
-    // Once Hana loses her standing Grant, she can no longer answer.
-    let hana_grants: Vec<_> = lab
+    let grants: Vec<_> = lab
         .gate
         .folded
         .grant
@@ -449,446 +322,186 @@ fn two_machine_once_yes_answered_by_next_holder_up_the_grant_chain() {
         .into_iter()
         .map(|g| g.id)
         .collect();
-    for g in hana_grants {
-        lab.take_back(g);
+    for grant in grants {
+        lab.take_back(grant);
     }
-    // Keep only `checkin.answer` so Hana reaches Check-in without holding the write powers.
     lab.give(hana.holder(), &[ANSWER]);
-    assert_eq!(
-        refused(lab.answer(&hana, pack_again, Reply::ApproveOnce)).word,
-        ANSWERER_WOULD_ASK
-    );
-    assert_eq!(
-        refused(lab.answer(&hana, core_again, Reply::ApproveOnce)).word,
-        ANSWERER_WOULD_ASK
-    );
-
-    // StopAsking (approve-and-stop-asking) also works for an ordinary Mode::AlwaysAsk write
-    // answered by the next holder up the grant chain.
+    for held in [pack, core] {
+        assert_eq!(
+            refused(lab.answer(&hana, held, Reply::ApproveOnce)).word,
+            ANSWERER_WOULD_ASK
+        );
+    }
     let helper = lab.let_in("Nora", &[WRITE, ANSWER]);
-    lab.give_role(helper.holder(), core_decls::grant::roles::MEMBER);
+    lab.give_role(helper.holder(), MEMBER);
     let worker = lab.let_in_agent("Scout", &[WRITE]);
-    lab.give_role(worker.holder(), core_decls::grant::roles::MEMBER);
+    lab.give_role(worker.holder(), MEMBER);
     lab.asks_first(worker.person, true);
-    let stop_held = held(lab.call(&worker, WRITE, &"chain-always-1")).0;
-    done(lab.answer(&helper, stop_held, Reply::StopAsking));
-    assert!(lab.tick().refused.is_empty());
+    let first = held(lab.call(&worker, WRITE, &"chain-always-1")).0;
+    done(lab.answer(&helper, first, Reply::StopAsking));
+    lab.tick_ok();
     assert_eq!(lab.marked("chain-always-1"), Some(worker.holder()));
-    // Second call now runs without asking thanks to Nora's StopAsking settlement.
     done(lab.call(&worker, WRITE, &"chain-always-2"));
     assert_eq!(lab.marked("chain-always-2"), Some(worker.holder()));
 }
 
-/// Security invariants of signed once-yes in the fold on BOTH machines:
-/// 1. A once-yes from a non-Owner or self-signer counts for nothing on every machine, and any
-///    target act descending from it counts for nothing too.
-/// 2. A valid Owner once-yes authorizes ONLY its exact bound `(verb, target_digest)` once:
-///    reusing it for a different member, role, history, or verb, OR signing a second act with the
-///    same once-yes, counts for nothing on every machine.
-/// 3. If the approving Owner loses Owner standing before the target act is signed, the target act
-///    counts for nothing on every machine.
 #[test]
 fn signed_once_yes_rejects_unauthorized_signers_widening_reuse_and_demoted_approver_on_both_machines()
  {
-    let mut lab = Lab::with_door(Rooting::Rooted);
-    lab.people_move_without_an_ask();
+    use Verdict::{Counted, CountsForNothing};
+    use core_people::acts::KeyClass;
+    use core_scope::roles;
+    let mut lab = door_lab();
     let hana = lab.let_in("Hana", &[powers::READ, powers::WORK]);
     let outsider = lab.let_in("Mallory", &[powers::READ, powers::WORK]);
     let bea = lab.second_owner("Bea");
-    let kael = lab.let_in("Kael", &[powers::READ]);
-    let milo = lab.let_in("Milo", &[powers::READ]);
+    let [kael, milo] = ["Kael", "Milo"].map(|name| lab.let_in(name, &[powers::READ]));
     let agent = lab.let_in_agent("Eve", &[powers::WORK]);
-
-    let at_room = room_place("sec-room");
-    let room: Id = decode(&done(lab.call_at(&hana, MAKE_ROOM, &Nothing, at_room)).0);
-
-    let mut peer = lab.pair_in_full();
-    lab.exchange(&mut peer);
-
-    let eve_actor = Actor {
+    let (room, place) = make_room(&mut lab, Some(&hana), "sec-room");
+    let mut peer = lab.joined_peer();
+    let key = opening_of(&ADD_TO_ROOM).0;
+    let approval = |tag: &str, requester: PersonId, member: &Device| OnceYes {
+        ask: AskId(id(&format!("{tag}-ask"))),
+        held_act: id(&format!("{tag}-held")),
+        effect: id(&format!("{tag}-effect")),
+        requester,
+        verb: ADD_TO_ROOM,
+        power: core_grant::judge::setting_key_power(&key).unwrap(),
+        opening_key: Some(key.clone()),
+        reach: Reach::At(place),
+        target_digest: OnceTarget::ScopeAddToRoom {
+            room,
+            who: member.person.0,
+            history: History::FromNow,
+            role: roles::MEMBER,
+        }
+        .digest(),
+        program: false,
+    };
+    for (tag, signer, requester, expected) in [
+        (
+            "forged",
+            &outsider,
+            agent.person,
+            CountsForNothing(NOT_OWNER_GRADE),
+        ),
+        (
+            "self",
+            &agent,
+            agent.person,
+            CountsForNothing(NOT_OWNER_GRADE),
+        ),
+        ("bea-self", &bea, bea.person, CountsForNothing(OWN_ASK)),
+        ("valid", &bea, agent.person, Counted),
+    ] {
+        let act = lab.sign(
+            signer,
+            ACT_ONCE_YES,
+            encode(&approval(tag, requester, &kael)),
+            None,
+        );
+        both(&mut lab, &mut peer, act, expected);
+    }
+    let actor = Actor {
         who: agent.person.0,
         kind: ActorKind::Agent,
     };
-    let add_power = core_grant::judge::setting_key_power(&opening_of(&ADD_TO_ROOM).0)
-        .expect("setting key power for scope.add_to_room");
-    let kael_digest = OnceTarget::ScopeAddToRoom {
+    let roster = roster_on(&lab.gate, room);
+    let now = lab.next().authority;
+    let add = |who: &Device, history, role| {
+        roster
+            .add_by(
+                &actor,
+                VaultStanding::Owner,
+                who.person.0,
+                history,
+                role,
+                now,
+            )
+            .unwrap()
+            .line
+    };
+    let owner = VaultStanding::Owner;
+    for line in [
+        add(&milo, History::FromNow, None),
+        add(&kael, History::FromNow, Some(roles::ADMIN)),
+        add(&kael, History::Full, None),
+        roster
+            .set_role_by(&actor, owner, hana.person.0, roles::MEMBER, now)
+            .unwrap()
+            .line,
+        roster
+            .remove_by(&actor, owner, hana.person.0, now)
+            .unwrap()
+            .line,
+    ] {
+        let act = lab.sign(&agent, ACT_ROOM_LINE, line_payload(room, &line), None);
+        both(&mut lab, &mut peer, act, CountsForNothing(NOT_A_MEMBER));
+    }
+    let exact = add(&kael, History::FromNow, None);
+    let act = lab.sign(&agent, ACT_ROOM_LINE, line_payload(room, &exact), None);
+    both(&mut lab, &mut peer, act, Counted);
+    for gate in [&lab.gate, &peer] {
+        assert_member(gate, room, &kael, RoomState::In);
+    }
+    let remove = core_gate::core_body::part_a::scope::RoomMember {
         room,
         who: kael.person.0,
-        history: History::FromNow,
-        role: core_scope::roles::MEMBER,
-    }
-    .digest();
-
-    // 1. Non-Owner (Mallory) and self-signer (Eve) signing `checkin.once_yes` are rejected on both.
-    let forged_payload = OnceYes {
-        ask: AskId(id("forged-ask")),
-        held_act: id("forged-held"),
-        effect: id("forged-effect"),
-        requester: agent.person,
-        verb: ADD_TO_ROOM,
-        power: add_power.clone(),
-        opening_key: Some(opening_of(&ADD_TO_ROOM).0),
-        reach: Reach::At(at_room),
-        target_digest: kael_digest,
-        program: false,
     };
-    let forged_by_mallory = lab.sign(&outsider, ACT_ONCE_YES, encode(&forged_payload), None);
-    assert_eq!(
-        lab.receive(forged_by_mallory.clone()),
-        Verdict::CountsForNothing(NOT_OWNER_GRADE)
-    );
-    assert_eq!(
-        receive_on(&mut peer, forged_by_mallory, lab.next().recording.0),
-        Verdict::CountsForNothing(NOT_OWNER_GRADE)
-    );
-
-    let mut self_payload = forged_payload.clone();
-    self_payload.ask = AskId(id("self-ask"));
-    self_payload.held_act = id("self-held");
-    let self_yes = lab.sign(&agent, ACT_ONCE_YES, encode(&self_payload), None);
-    assert_eq!(
-        lab.receive(self_yes.clone()),
-        Verdict::CountsForNothing(NOT_OWNER_GRADE)
-    );
-    assert_eq!(
-        receive_on(&mut peer, self_yes, lab.next().recording.0),
-        Verdict::CountsForNothing(NOT_OWNER_GRADE)
-    );
-
-    // Even an Owner cannot sign a non-program opening once-yes for themself.
-    let mut bea_self = forged_payload.clone();
-    bea_self.ask = AskId(id("bea-self-ask"));
-    bea_self.held_act = id("bea-self-held");
-    bea_self.requester = bea.person;
-    let bea_self_act = lab.sign(&bea, ACT_ONCE_YES, encode(&bea_self), None);
-    assert_eq!(
-        lab.receive(bea_self_act.clone()),
-        Verdict::CountsForNothing(OWN_ASK)
-    );
-    assert_eq!(
-        receive_on(&mut peer, bea_self_act, lab.next().recording.0),
-        Verdict::CountsForNothing(OWN_ASK)
-    );
-
-    // 2. Valid Owner once-yes for adding Kael (FromNow, MEMBER) cannot authorize Milo, Admin role,
-    //    Full history, or a different verb (remove/set_role), and cannot be reused after spending.
-    let valid_once = OnceYes {
-        ask: AskId(id("valid-ask-1")),
-        held_act: id("valid-held-1"),
-        effect: id("valid-effect-1"),
-        requester: agent.person,
-        verb: ADD_TO_ROOM,
-        power: add_power.clone(),
-        opening_key: Some(opening_of(&ADD_TO_ROOM).0),
-        reach: Reach::At(at_room),
-        target_digest: kael_digest,
-        program: false,
-    };
-    let once_act = lab.sign(&bea, ACT_ONCE_YES, encode(&valid_once), None);
-    assert_eq!(lab.receive(once_act.clone()), Verdict::Counted);
-    assert_eq!(
-        receive_on(&mut peer, once_act.clone(), lab.next().recording.0),
-        Verdict::Counted
-    );
-
-    let r = roster_on(&lab.gate, room);
-    let t0 = Moment(lab.next().authority.0);
-    let wrong_member = r
-        .add_by(
-            &eve_actor,
-            VaultStanding::Owner,
-            milo.person.0,
-            History::FromNow,
-            None,
-            t0,
-        )
-        .unwrap()
-        .line;
-    let wrong_role = r
-        .add_by(
-            &eve_actor,
-            VaultStanding::Owner,
-            kael.person.0,
-            History::FromNow,
-            Some(core_scope::roles::ADMIN),
-            t0,
-        )
-        .unwrap()
-        .line;
-    let wrong_history = r
-        .add_by(
-            &eve_actor,
-            VaultStanding::Owner,
-            kael.person.0,
-            History::Full,
-            None,
-            t0,
-        )
-        .unwrap()
-        .line;
-    let wrong_verb_role = r
-        .set_role_by(
-            &eve_actor,
-            VaultStanding::Owner,
-            hana.person.0,
-            core_scope::roles::MEMBER,
-            t0,
-        )
-        .unwrap()
-        .line;
-    let wrong_verb_remove = r
-        .remove_by(&eve_actor, VaultStanding::Owner, hana.person.0, t0)
-        .unwrap()
-        .line;
-
-    for bad_line in [
-        wrong_member,
-        wrong_role,
-        wrong_history,
-        wrong_verb_role,
-        wrong_verb_remove,
-    ] {
-        let bad_act = lab.sign(&agent, ACT_ROOM_LINE, line_payload(room, &bad_line), None);
-        assert_eq!(
-            lab.receive(bad_act.clone()),
-            Verdict::CountsForNothing(NOT_A_MEMBER)
-        );
-        assert_eq!(
-            receive_on(&mut peer, bad_act, lab.next().recording.0),
-            Verdict::CountsForNothing(NOT_A_MEMBER)
-        );
-    }
-
-    // Now the exact bound act counts once on both machines and spends the once-yes.
-    let exact_line = r
-        .add_by(
-            &eve_actor,
-            VaultStanding::Owner,
-            kael.person.0,
-            History::FromNow,
-            None,
-            t0,
-        )
-        .unwrap()
-        .line;
-    let exact_act = lab.sign(&agent, ACT_ROOM_LINE, line_payload(room, &exact_line), None);
-    assert_eq!(lab.receive(exact_act.clone()), Verdict::Counted);
-    assert_eq!(
-        receive_on(&mut peer, exact_act.clone(), lab.next().recording.0),
-        Verdict::Counted
-    );
-    assert_eq!(
-        roster_on(&lab.gate, room).state_of(&kael.person.0),
-        RoomState::In
-    );
-    assert_eq!(
-        roster_on(&peer, room).state_of(&kael.person.0),
-        RoomState::In
-    );
-
-    // Reusing the spent once-yes on a second signed act (even after Kael is removed by Hana) fails.
-    done(lab.call_at(
-        &hana,
-        REMOVE_FROM_ROOM,
-        &core_gate::core_body::part_a::scope::RoomMember {
-            room,
-            who: kael.person.0,
-        },
-        at_room,
-    ));
+    done(lab.call_at(&hana, REMOVE_FROM_ROOM, &remove, place));
     lab.exchange(&mut peer);
-    let r2 = roster_on(&lab.gate, room);
-    let replay_line = r2
-        .add_by(
-            &eve_actor,
-            VaultStanding::Owner,
-            kael.person.0,
-            History::FromNow,
-            None,
-            Moment(lab.next().authority.0),
-        )
-        .unwrap()
-        .line;
-    let replay_act = lab.sign(
-        &agent,
-        ACT_ROOM_LINE,
-        line_payload(room, &replay_line),
-        None,
-    );
-    assert_eq!(
-        lab.receive(replay_act.clone()),
-        Verdict::CountsForNothing(NOT_A_MEMBER)
-    );
-    assert_eq!(
-        receive_on(&mut peer, replay_act, lab.next().recording.0),
-        Verdict::CountsForNothing(NOT_A_MEMBER)
-    );
+    let replay = add_line(&mut lab, &agent, room, &kael);
+    let act = lab.sign(&agent, ACT_ROOM_LINE, replay, None);
+    both(&mut lab, &mut peer, act, CountsForNothing(NOT_A_MEMBER));
 
-    // 3. Approver demoted from Owner BEFORE the target act is signed: target act counts for nothing
-    //    on BOTH machines!
-    let milo_digest = OnceTarget::ScopeAddToRoom {
-        room,
-        who: milo.person.0,
-        history: History::FromNow,
-        role: core_scope::roles::MEMBER,
-    }
-    .digest();
-    let bea_once = OnceYes {
-        ask: AskId(id("bea-demoted-ask")),
-        held_act: id("bea-demoted-held"),
-        effect: id("bea-demoted-effect"),
-        requester: agent.person,
-        verb: ADD_TO_ROOM,
-        power: add_power.clone(),
-        opening_key: Some(opening_of(&ADD_TO_ROOM).0),
-        reach: Reach::At(at_room),
-        target_digest: milo_digest,
-        program: false,
-    };
-    let bea_once_act = lab.sign(&bea, ACT_ONCE_YES, encode(&bea_once), None);
-    assert_eq!(lab.receive(bea_once_act), Verdict::Counted);
-    let bea_owner_grant = lab.gate.folded.grant.standing_of(&bea.holder())[0].id;
-    lab.take_back(bea_owner_grant);
+    let once = approval("before-demotion", agent.person, &milo);
+    let act = lab.sign(&bea, ACT_ONCE_YES, encode(&once), None);
+    assert_eq!(lab.receive(act), Counted);
+    lab.take_back(lab.owner_grant_of(bea.holder()));
     lab.exchange(&mut peer);
+    let line = add_line(&mut lab, &agent, room, &milo);
+    let act = lab.sign(&agent, ACT_ROOM_LINE, line, None);
+    both(&mut lab, &mut peer, act, CountsForNothing(NOT_A_MEMBER));
+    for gate in [&lab.gate, &peer] {
+        assert_member(gate, room, &milo, RoomState::NotIn);
+    }
 
-    let r3 = roster_on(&lab.gate, room);
-    let after_demotion_line = r3
-        .add_by(
-            &eve_actor,
-            VaultStanding::Owner,
-            milo.person.0,
-            History::FromNow,
-            None,
-            Moment(lab.next().authority.0),
-        )
-        .unwrap()
-        .line;
-    let after_demotion_act = lab.sign(
-        &agent,
-        ACT_ROOM_LINE,
-        line_payload(room, &after_demotion_line),
-        None,
-    );
-    assert_eq!(
-        lab.receive(after_demotion_act.clone()),
-        Verdict::CountsForNothing(NOT_A_MEMBER)
-    );
-    assert_eq!(
-        receive_on(&mut peer, after_demotion_act, lab.next().recording.0),
-        Verdict::CountsForNothing(NOT_A_MEMBER)
-    );
-    assert_eq!(
-        roster_on(&lab.gate, room).state_of(&milo.person.0),
-        RoomState::NotIn
-    );
-    assert_eq!(
-        roster_on(&peer, room).state_of(&milo.person.0),
-        RoomState::NotIn
-    );
-
-    // 4. Concurrent double-spend attempt from two keys of the same requester descending from one
-    //    valid Owner once-yes: in opposite arrival orders across the two machines, at most ONE
-    //    act counts, both machines agree on the exact winner, and the second counts for nothing.
-    let agent_dev2 = Device::new(agent.person);
-    let enrol_draft = core_people::keys::enrol_key(
+    let device = Device::new(agent.person);
+    let proof = device.possession(&lab.gate, agent.person, KeyClass::Device);
+    let enrol = core_people::keys::enrol_key(
         &lab.gate.folded.people,
         agent.person,
-        agent_dev2.public(),
-        core_people::acts::KeyClass::Device,
-        Some(agent_dev2.possession(&lab.gate, agent.person, core_people::acts::KeyClass::Device)),
+        device.public(),
+        KeyClass::Device,
+        Some(proof),
     )
     .unwrap();
-    let enrol_act = lab.sign(&agent, enrol_draft.kind, enrol_draft.payload, None);
-    assert_eq!(lab.receive(enrol_act), Verdict::Counted);
-    let race_once = OnceYes {
-        ask: AskId(id("race-ask")),
-        held_act: id("race-held"),
-        effect: id("race-effect"),
-        requester: agent.person,
-        verb: ADD_TO_ROOM,
-        power: add_power.clone(),
-        opening_key: Some(opening_of(&ADD_TO_ROOM).0),
-        reach: Reach::At(at_room),
-        target_digest: milo_digest,
-        program: false,
-    };
-    let race_once_act = lab.owner_signs(ACT_ONCE_YES, &race_once);
+    let act = lab.sign(&agent, enrol.kind, enrol.payload, None);
+    assert_eq!(lab.receive(act), Counted);
+    let approval = lab.owner_signs(ACT_ONCE_YES, &approval("race", agent.person, &milo));
     lab.exchange(&mut peer);
-    let shared_heads = log::heads(&lab.rows());
-    let r4 = roster_on(&lab.gate, room);
-    let line_a = r4
-        .add_by(
-            &eve_actor,
-            VaultStanding::Owner,
-            milo.person.0,
-            History::FromNow,
-            None,
-            Moment(lab.next().authority.0),
-        )
-        .unwrap()
-        .line;
-    let line_b = r4
-        .add_by(
-            &eve_actor,
-            VaultStanding::Owner,
-            milo.person.0,
-            History::FromNow,
-            None,
-            Moment(lab.next().authority.0),
-        )
-        .unwrap()
-        .line;
-    let act_a = lab.sign(
-        &agent,
-        ACT_ROOM_LINE,
-        line_payload(room, &line_a),
-        Some(shared_heads.clone()),
-    );
-    let act_b = lab.sign(
-        &agent_dev2,
-        ACT_ROOM_LINE,
-        line_payload(room, &line_b),
-        Some(shared_heads),
-    );
-    // Machine 1 receives A then B; Machine 2 receives B then A.
-    let _ = lab.receive(act_a.clone());
-    let _ = lab.receive(act_b.clone());
-    let _ = receive_on(&mut peer, act_b.clone(), lab.next().recording.0);
-    let _ = receive_on(&mut peer, act_a.clone(), lab.next().recording.0);
-    let v1_a = log::verdict(&lab.rows(), &act_a.id()).unwrap();
-    let v1_b = log::verdict(&lab.rows(), &act_b.id()).unwrap();
-    let v2_a = log::verdict(&peer.store.snapshot(), &act_a.id()).unwrap();
-    let v2_b = log::verdict(&peer.store.snapshot(), &act_b.id()).unwrap();
-    assert_eq!(
-        (&v1_a, &v1_b),
-        (&v2_a, &v2_b),
-        "both machines agree on the winner"
-    );
-    let counted = [v1_a, v1_b]
-        .iter()
-        .filter(|v| **v == Verdict::Counted)
-        .count();
-    let refused_count = [v2_a, v2_b]
-        .iter()
-        .filter(|v| **v == Verdict::CountsForNothing(NOT_A_MEMBER))
-        .count();
-    assert_eq!((counted, refused_count), (1, 1));
-    assert_eq!(
-        lab.gate
-            .folded
-            .once_yes
-            .get(&race_once_act.0)
-            .and_then(|e| e.spent_by),
-        peer.folded
-            .once_yes
-            .get(&race_once_act.0)
-            .and_then(|e| e.spent_by)
-    );
+    let heads = log::heads(&lab.rows());
+    let [a, b] = [&agent, &device].map(|device| {
+        let line = add_line(&mut lab, &agent, room, &milo);
+        lab.sign(device, ACT_ROOM_LINE, line, Some(heads.clone()))
+    });
+    let ids = [a.id(), b.id()];
+    lab.receive(a.clone());
+    lab.receive(b.clone());
+    for act in [b, a] {
+        receive_on(&mut peer, act, lab.next().recording.0);
+    }
+    let result = |gate: &Gate| ids.map(|act| log::verdict(&gate.store.snapshot(), &act).unwrap());
+    let verdicts = result(&lab.gate);
+    assert_eq!(verdicts, result(&peer));
+    let winner = verdicts.iter().position(|v| *v == Counted).unwrap();
+    assert_eq!(verdicts[1 - winner], CountsForNothing(NOT_A_MEMBER));
+    for gate in [&lab.gate, &peer] {
+        let once = gate.folded.once_yes.get(&approval.0).unwrap();
+        assert_eq!(once.spent_by, Some(ids[winner].0));
+    }
 }
 
-/// On a hosted vault before an owner key is enrolled, the first Owner answering `ApproveOnce` by
-/// fresh sign-in + sudo signs a `SudoMark` parent + `checkin.once_yes` via the host key, lands
-/// the direct core write once across both machines' folds, and requires a fresh ask on repeat.
 #[test]
 fn hosted_owner_sign_in_sudo_signs_once_yes_for_direct_core_write() {
     let mut lab = Lab::hosted_with_door();
@@ -896,274 +509,111 @@ fn hosted_owner_sign_in_sudo_signs_once_yes_for_direct_core_write() {
     let hana = lab.let_in("Hana", &[powers::READ, powers::WORK]);
     let kael = lab.let_in("Kael", &[powers::READ]);
     let agent = lab.let_in_agent("Eve", &[powers::WORK]);
-    let at_room = room_place("hosted-room");
-    let room: Id = decode(&done(lab.call_at(&hana, MAKE_ROOM, &Nothing, at_room)).0);
-    let mut peer = lab.pair_in_full();
-    lab.exchange(&mut peer);
-
-    let add_kael = RoomAdd {
-        room,
-        who: kael.person.0,
-        history: History::FromNow,
-        role: None,
-    };
-    let (core_req, _) = lab.asks_opening_at(&agent, &ADD_TO_ROOM, &add_kael, at_room);
-    let asked = lab.asked(&ADD_TO_ROOM);
-    assert_eq!(asked.choices[0].choice, ApproveOnce);
-
+    let (room, place) = make_room(&mut lab, Some(&hana), "hosted-room");
+    let mut peer = lab.joined_peer();
+    let add = member(room, &kael);
+    let (req, _) = lab.asks_opening_at(&agent, &ADD_TO_ROOM, &add, place);
+    let ask = lab.asked(&ADD_TO_ROOM);
+    assert_eq!(ask.choices[0].choice, ApproveOnce);
     lab.open_sudo();
-    done(lab.choose(OWNER, &asked, ApproveOnce));
-    assert!(lab.gate.folded.once_yes.for_ask(&asked.ask).is_some());
-    assert!(lab.tick().refused.is_empty());
-
-    let (core_out, _) = done(lab.tell(&agent, &core_req));
-    assert!(matches!(
-        decode::<OpeningOutcome>(&core_out),
-        OpeningOutcome::TargetDone { verb, grant: None, .. } if verb == ADD_TO_ROOM
-    ));
+    done(lab.choose(OWNER, &ask, ApproveOnce));
+    assert!(lab.gate.folded.once_yes.for_ask(&ask.ask).is_some());
+    lab.tick_ok();
+    lab.target_done(&agent, &req, ADD_TO_ROOM, ask.ask);
     lab.exchange(&mut peer);
-    assert_eq!(
-        roster_on(&peer, room).state_of(&kael.person.0),
-        RoomState::In
-    );
-    let repeat = lab.call_at(&agent, ADD_TO_ROOM, &add_kael, at_room);
+    assert_member(&peer, room, &kael, RoomState::In);
+    let repeat = lab.call_at(&agent, ADD_TO_ROOM, &add, place);
     lab.assert_held_for_power(repeat, &ADD_TO_ROOM);
 }
-/// Finding 1 regression proof: when `owner_open == false` on `scope.add_to_room` and
-/// `machine.set_name`, an ordinary Check-in `ApproveOnce` (producing `checkin.once_yes` with
-/// `opening_key: None`) — whether signed by a live Owner OR by a non-Owner who holds a personal
-/// `Named` opening grant — MUST NOT bypass the closed `owner_open` gate:
-/// - Gate refuses resume with `OPENING_REQUIRED`, AND
-/// - Directly signing and submitting `ACT_ROOM_LINE` / `KIND_NAME_SET` to BOTH machines'
-///   `receive()` is rejected (`CountsForNothing`) and leaves `checkin.once_yes` unspent!
+
 #[test]
 fn closed_owner_open_gate_cannot_be_bypassed_by_ordinary_approve_once() {
+    use core_checkin::{Mode, Subject, Whom, classes::MEMBER_ADD};
     use core_machine::DisplayName;
     use core_machine::acts::{KIND_NAME_SET, NameSet};
-
-    let mut lab = Lab::with_door(Rooting::Rooted);
-    lab.people_move_without_an_ask();
-
-    let kael = lab.let_in("Kael", &[powers::READ]);
-    let milo = lab.let_in("Milo", &[powers::READ]);
-    // Hana starts without `core.work` so Owner stands on rung 0 for the Owner-answered ask first;
-    // then Hana receives `core.work` plus a personal `Named` opening for `scope.add_to_room`
-    // (her personal `Named` grant must NEVER open the gate for Eve!).
+    let mut lab = door_lab();
+    let [kael, milo] = ["Kael", "Milo"].map(|name| lab.let_in(name, &[powers::READ]));
     let hana = lab.let_in("Hana", &[powers::READ, ANSWER]);
-
-    // Eve holds `MEMBER` + `SET_NAME` under `Mode::AlwaysAsk`, so opening `ADD_TO_ROOM` and
-    // `SET_NAME` on `MEMBER` parks both as ordinary Check-in asks, and closing them on `MEMBER`
-    // closes both gates before anyone answers.
     let agent = lab.let_in_agent("Eve", &[SET_NAME]);
-    lab.give_role(agent.holder(), core_decls::grant::roles::MEMBER);
+    lab.give_role(agent.holder(), MEMBER);
     lab.asks_first(agent.person, true);
     lab.mode(
-        core_checkin::Whom::Person(agent.person),
-        core_checkin::Subject::Class(core_checkin::classes::MEMBER_ADD),
-        core_checkin::Mode::AlwaysAsk,
+        Whom::Person(agent.person),
+        Subject::Class(MEMBER_ADD),
+        Mode::AlwaysAsk,
     );
+    let (room, place) = make_room(&mut lab, OWNER, "closed-gate-room");
+    let mut peer = lab.joined_peer();
+    for verb in [ADD_TO_ROOM, SET_NAME] {
+        lab.open_to_all(&verb, true);
+    }
 
-    let at_room = room_place("closed-gate-room");
-    let room: Id = decode(&done(lab.call_at(OWNER, MAKE_ROOM, &Nothing, at_room)).0);
-
-    let mut peer = lab.pair_in_full();
-    lab.exchange(&mut peer);
-
-    // Temporarily open both keys so Eve's calls pass `before_wait` and park as genuine ordinary
-    // Check-in asks (`ask.is_power_ask() == false`), then close both keys (`owner_open == false`)
-    // BEFORE anyone answers `ApproveOnce`.
-    lab.open_to_all(&ADD_TO_ROOM, true);
-    lab.open_to_all(&SET_NAME, true);
-
-    let add_kael = RoomAdd {
-        room,
-        who: kael.person.0,
-        history: History::FromNow,
-        role: None,
-    };
-    let add_milo = RoomAdd {
-        room,
-        who: milo.person.0,
-        history: History::FromNow,
-        role: None,
-    };
     let rename = NameArgs {
         machine: lab.machine(),
         name: "Hijacked".into(),
     };
-
-    // With no non-Owner `core.work` holder yet, Owner stands on rung 0 for both `owner_add_held`
-    // and `name_held`.
-    let owner_add_held = held(lab.call_at(&agent, ADD_TO_ROOM, &add_kael, at_room)).0;
-    let name_held = held(lab.call(&agent, SET_NAME, &rename)).0;
-
-    // Now give Hana `core.work` + personal `Named` opening so Hana stands on rung 0 (`Holders`)
-    // for `hana_add_held`.
+    let add = |lab: &mut Lab, person| {
+        held(lab.call_at(&agent, ADD_TO_ROOM, &member(room, person), place)).0
+    };
+    let first = add(&mut lab, &kael);
+    let name = held(lab.call(&agent, SET_NAME, &rename)).0;
     lab.give(hana.holder(), &[powers::WORK]);
     lab.open_to(&hana, &ADD_TO_ROOM);
-    let hana_add_held = held(lab.call_at(&agent, ADD_TO_ROOM, &add_milo, at_room)).0;
-
-    let owner_add_ask = core_gate::call::read_held(&lab.rows(), &owner_add_held)
-        .unwrap()
-        .0
-        .ask;
-    let hana_add_ask = core_gate::call::read_held(&lab.rows(), &hana_add_held)
-        .unwrap()
-        .0
-        .ask;
-    let name_ask = core_gate::call::read_held(&lab.rows(), &name_held)
-        .unwrap()
-        .0
-        .ask;
-    for ask_id in [owner_add_ask, hana_add_ask, name_ask] {
-        assert!(
-            !read_ask(&lab.rows(), ask_id).unwrap().0.is_power_ask(),
-            "must be an ordinary Check-in ask"
-        );
-    }
-
-    // Close both `owner_open` gates (`owner_open == false`).
-    lab.open_to_all(&ADD_TO_ROOM, false);
-    lab.open_to_all(&SET_NAME, false);
-
-    // Owner answers `ApproveOnce` on `owner_add_held` and `name_held`; Hana (non-Owner holding a
-    // personal `Named` opening grant) answers `ApproveOnce` on `hana_add_held`.
-    done(lab.answer(OWNER, owner_add_held, Reply::ApproveOnce));
-    done(lab.answer(&hana, hana_add_held, Reply::ApproveOnce));
-    done(lab.answer(OWNER, name_held, Reply::ApproveOnce));
-
-    // All three committed ordinary `checkin.once_yes` acts with `opening_key == None`.
-    for (ask_id, expect_owner) in [
-        (owner_add_ask, true),
-        (hana_add_ask, false),
-        (name_ask, true),
-    ] {
-        let entry = lab
-            .gate
-            .folded
-            .once_yes
-            .for_ask(&ask_id)
-            .expect("ordinary once_yes committed");
-        assert_eq!(entry.yes.opening_key, None);
-        assert_eq!(entry.approver_is_owner, expect_owner);
-        assert_eq!(entry.spent_by, None);
-    }
-
-    // Gate refuses every resume with `MISSING_POWER` because the act power was closed.
-    assert_eq!(
-        refused(lab.resume(owner_add_held)).word,
-        core_grant::words::MISSING_POWER
-    );
-    assert_eq!(
-        refused(lab.resume(hana_add_held)).word,
-        core_grant::words::MISSING_POWER
-    );
-    assert_eq!(
-        refused(lab.resume(name_held)).word,
-        core_grant::words::MISSING_POWER
-    );
-
-    // Sync all `checkin.once_yes` acts to Machine 2.
-    lab.exchange(&mut peer);
-
-    // Directly signed `ACT_ROOM_LINE` (for both Owner-approved and Hana-approved ordinary once-yes)
-    // and `KIND_NAME_SET` MUST be rejected (`CountsForNothing`) on BOTH machines and leave every
-    // `checkin.once_yes` unspent!
-    let eve_actor = Actor {
-        who: agent.person.0,
-        kind: ActorKind::Agent,
-    };
-    let r = roster_on(&lab.gate, room);
-    for (who, ask_id) in [
-        (kael.person.0, owner_add_ask),
-        (milo.person.0, hana_add_ask),
-    ] {
-        let line = r
-            .add_by(
-                &eve_actor,
-                VaultStanding::Owner,
-                who,
-                History::FromNow,
-                None,
-                Moment(lab.next().authority.0),
-            )
-            .unwrap()
-            .line;
-        let act = lab.sign(&agent, ACT_ROOM_LINE, line_payload(room, &line), None);
-        assert_eq!(
-            lab.receive(act.clone()),
-            Verdict::CountsForNothing(NOT_A_MEMBER)
-        );
-        assert_eq!(
-            receive_on(&mut peer, act, lab.next().recording.0),
-            Verdict::CountsForNothing(NOT_A_MEMBER)
-        );
-        assert_eq!(roster_on(&lab.gate, room).state_of(&who), RoomState::NotIn);
-        assert_eq!(roster_on(&peer, room).state_of(&who), RoomState::NotIn);
-        assert_eq!(
-            lab.gate
-                .folded
-                .once_yes
-                .for_ask(&ask_id)
-                .and_then(|e| e.spent_by),
-            None
-        );
-        assert_eq!(
-            peer.folded
-                .once_yes
-                .for_ask(&ask_id)
-                .and_then(|e| e.spent_by),
-            None
-        );
-    }
-
-    let name_payload = encode(&NameSet {
-        machine: lab.machine(),
-        name: DisplayName::try_from("Hijacked".to_string()).unwrap(),
+    let second = add(&mut lab, &milo);
+    let asks = [first, second, name].map(|h| {
+        let ask = lab.ask_of(h);
+        assert!(!ask.is_power_ask());
+        ask.id
     });
-    let name_act = lab.sign(&agent, KIND_NAME_SET, name_payload, None);
-    assert_eq!(
-        lab.receive(name_act.clone()),
-        Verdict::CountsForNothing(core_machine::words::NOT_AN_OWNER)
+    for verb in [ADD_TO_ROOM, SET_NAME] {
+        lab.open_to_all(&verb, false);
+    }
+    for (held, who) in [(first, OWNER), (second, Some(&hana)), (name, OWNER)] {
+        done(lab.answer(who, held, Reply::ApproveOnce));
+    }
+    for (ask, owner) in asks.into_iter().zip([true, false, true]) {
+        let once = lab.gate.folded.once_yes.for_ask(&ask).unwrap();
+        assert_eq!(once.yes.opening_key, None);
+        assert_eq!(once.approver_is_owner, owner);
+        assert_eq!(once.spent_by, None);
+    }
+    for held in [first, second, name] {
+        assert_eq!(refused(lab.resume(held)).word, MISSING_POWER);
+    }
+    lab.exchange(&mut peer);
+    for who in [&kael, &milo] {
+        let line = add_line(&mut lab, &agent, room, who);
+        let act = lab.sign(&agent, ACT_ROOM_LINE, line, None);
+        both(
+            &mut lab,
+            &mut peer,
+            act,
+            Verdict::CountsForNothing(NOT_A_MEMBER),
+        );
+        for gate in [&lab.gate, &peer] {
+            assert_member(gate, room, who, RoomState::NotIn);
+        }
+    }
+    let payload = NameSet {
+        machine: lab.machine(),
+        name: DisplayName::try_from(rename.name).unwrap(),
+    };
+    let act = lab.sign(&agent, KIND_NAME_SET, encode(&payload), None);
+    both(
+        &mut lab,
+        &mut peer,
+        act,
+        Verdict::CountsForNothing(core_machine::words::NOT_AN_OWNER),
     );
-    assert_eq!(
-        receive_on(&mut peer, name_act, lab.next().recording.0),
-        Verdict::CountsForNothing(core_machine::words::NOT_AN_OWNER)
-    );
-    assert_eq!(lab.gate.folded.machine.display_name(&lab.machine()), None);
-    assert_eq!(peer.folded.machine.display_name(&lab.machine()), None);
-    assert_eq!(
-        lab.gate
-            .folded
-            .once_yes
-            .for_ask(&name_ask)
-            .and_then(|e| e.spent_by),
-        None
-    );
-    assert_eq!(
-        peer.folded
-            .once_yes
-            .for_ask(&name_ask)
-            .and_then(|e| e.spent_by),
-        None
-    );
+    for gate in [&lab.gate, &peer] {
+        assert_eq!(gate.folded.machine.display_name(&lab.machine()), None);
+        for ask in asks {
+            assert_spent(gate, ask, None);
+        }
+    }
 }
-
-/// Finding 2 regression proof (positive + negative):
-/// - Positive: On a two-machine vault, direct core writes held via `hold_for_power` that ARE
-///   fold-supported (`people.accept` admitting a person via `KIND_PERSON_ADMITTED`,
-///   `people.enrol_key`, `people.remove_key`, `people.put_out` on a non-Owner,
-///   `machine.name_agent`, normal-key `setting.set`, `pack.install`, and `grant.pact_disconnect`
-///   lacking ordinary verb power with `owner_open` open) offer `ApproveOnce`, land once, count
-///   cleanly on BOTH machines' folds (including after reopen), and ask again on repeat.
-/// - Negative: Direct core writes whose `SignedAct` requires fold attenuation or Owner-grade
-///   standing (`grant.give`, `grant.take_back`, risky `setting.set`, `setting.move_mark`,
-///   `machine.remove`, `people.put_out` on an Owner, and `grant.pact_disconnect` with
-///   `owner_open == false`) do NOT offer `ApproveOnce` (offer `ApproveAlways` + `Deny` only),
-///   refuse `ApproveOnce`, and never draft a `CountsForNothing` act!
 #[test]
 fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
-    use core_base::register::Name;
     use core_checkin::keys::{OPENING_REASK_MS, VETO_WINDOW_MS};
     use core_decls::grant::{GuestPower, PactState};
     use core_decls::setting::{SetBy, SlotStanding, SlotValue, Value};
@@ -1174,8 +624,8 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
         MachineArgs, NAME_AGENT, REMOVE as MACHINE_REMOVE,
     };
     use core_gate::core_body::part_b::people::{
-        ACCEPT, ENROL_KEY, EnrolKeyArgs, INVITE, InvitationArgs, InviteArgs, Invited, PUT_OUT,
-        PutOutArgs, REMOVE_KEY, RemoveKeyArgs,
+        ACCEPT, ENROL_KEY, EnrolKeyArgs, INVITE, InvitationArgs, Invited, PUT_OUT, PutOutArgs,
+        REMOVE_KEY, RemoveKeyArgs,
     };
     use core_gate::tables::keys::HOLD_OUTSIDE_CLAIMS;
     use core_machine::acts::AgentNamed;
@@ -1186,387 +636,184 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
     use core_people::acts::{KeyClass, PutOutHow};
     use core_setting::{SettingPlace, SlotId, SlotRead};
 
-    let mut lab = Lab::with_door(Rooting::Rooted);
-    lab.people_move_without_an_ask();
+    let mut lab = door_lab();
     lab.set(OPENING_REASK_MS, Value::Int(0));
-
     let second_owner = lab.second_owner("Bea");
     let hana = lab.let_in("Hana", &[powers::READ, powers::INVITE]);
     let milo = lab.let_in("Milo", &[powers::READ]);
     let bot = lab.let_in_agent("Bot", &[powers::READ]);
-    // Eve holds READ only — no write powers at all.
     let agent = lab.let_in_agent("Eve", &[powers::READ]);
-
-    // Establish two live pacts against a remote vault: one for the open `owner_open` positive
-    // test and one for the closed `owner_open` negative test.
-    let remote = Lab::rooted();
-    let pact_terms_open = terms(&lab, &remote, 1, vault_place(), &[GuestPower::Read]);
-    let pact_open = lab.match_pact(&remote, &pact_terms_open);
-    let remote2 = Lab::rooted();
-    let pact_terms_closed = terms(&lab, &remote2, 1, vault_place(), &[GuestPower::Read]);
-    let pact_closed = lab.match_pact(&remote2, &pact_terms_closed);
+    let [pact_open, pact_closed] = [(); 2].map(|_| {
+        let remote = Lab::rooted();
+        let offer = terms(&lab, &remote, 1, vault_place(), &[GuestPower::Read]);
+        lab.match_pact(&remote, &offer)
+    });
     lab.open_to_all(&PACT_DISCONNECT, true);
-
-    let mut peer = lab.pair_in_full();
+    let mut peer = lab.joined_peer();
     let peer_machine = MachineId(peer.machine());
-    lab.exchange(&mut peer);
 
-    // --- POSITIVE 1: `people.accept` (`KIND_PERSON_ADMITTED` signed by non-Owner requester) ---
-    let inv_out = done(lab.call(
-        &hana,
-        INVITE,
-        &InviteArgs {
-            kind: PersonKind::Human,
-            label: "Carol".into(),
-            lasts: 86_400_000,
-            by_link: false,
-            asks_account: false,
-        },
-    ))
-    .0;
-    let invited: Invited = decode(&inv_out);
+    let mut spent = Vec::new();
+    let mut approve = |lab: &mut Lab, req: CallReq| {
+        let ask = lab.asked_for_verb(OWNER, &req.verb);
+        assert_eq!(ask.choices[0].choice, ApproveOnce);
+        done(lab.choose(OWNER, &ask, ApproveOnce));
+        lab.tick_ok();
+        let (_, receipt) = done(lab.tell(&agent, &req));
+        if req.verb == ACCEPT {
+            assert_eq!(receipt.acts.len(), 1);
+        }
+        let act = receipt.acts.first().expect("direct act").0;
+        assert_spent(&lab.gate, ask.ask, Some(act));
+        spent.push((ask.ask, act));
+    };
+    let mut direct = |lab: &mut Lab, verb, args| {
+        let (req, _) = lab.hold_direct_power_raw(&agent, verb, args, vault_place());
+        approve(lab, req);
+    };
+    let invite = |lab: &mut Lab, label: &str| -> Invited {
+        let args = invitation(label, PersonKind::Human, false, 86_400_000);
+        lab.read(&hana, INVITE, &args)
+    };
+    let invited = invite(&mut lab, "Carol");
     let carol = invited.person;
-    let accept_args = InvitationArgs {
+    let accept = InvitationArgs {
         invitation: invited.invitation,
     };
     assert_eq!(
-        refused(lab.call(&agent, ACCEPT, &accept_args)).word,
-        core_grant::words::MISSING_POWER
+        refused(lab.call(&agent, ACCEPT, &accept)).word,
+        MISSING_POWER
     );
-    let (accept_req, _) = lab.hold_direct_power(&agent, ACCEPT, &accept_args);
-    let accept_asked = lab.asked_for_verb(OWNER, &ACCEPT);
-    assert_eq!(accept_asked.choices[0].choice, ApproveOnce);
-    done(lab.choose(OWNER, &accept_asked, ApproveOnce));
-    assert!(lab.tick().refused.is_empty());
-    let (_, accept_rec) = done(lab.tell(&agent, &accept_req));
-    assert_eq!(accept_rec.acts.len(), 1);
+    direct(&mut lab, ACCEPT, encode(&accept));
     assert!(lab.gate.folded.people.is_in(&carol));
+    let again = InvitationArgs {
+        invitation: invite(&mut lab, "Dina").invitation,
+    };
     assert_eq!(
-        lab.gate
-            .folded
-            .once_yes
-            .for_ask(&accept_asked.ask)
-            .and_then(|e| e.spent_by),
-        Some(accept_rec.acts[0].0)
-    );
-    // Repeat asks again (strictly single-use).
-    let inv2: Invited = decode(
-        &done(lab.call(
-            &hana,
-            INVITE,
-            &InviteArgs {
-                kind: PersonKind::Human,
-                label: "Dina".into(),
-                lasts: 86_400_000,
-                by_link: false,
-                asks_account: false,
-            },
-        ))
-        .0,
-    );
-    assert_eq!(
-        refused(lab.call(
-            &agent,
-            ACCEPT,
-            &InvitationArgs {
-                invitation: inv2.invitation,
-            },
-        ))
-        .word,
-        core_grant::words::MISSING_POWER
+        refused(lab.call(&agent, ACCEPT, &again)).word,
+        MISSING_POWER
     );
 
-    // --- POSITIVE 1b: `people.enrol_key`, `people.remove_key`, `people.put_out` (non-Owner) ---
-    let carol_dev = Device::new(carol);
-    let enrol_args = EnrolKeyArgs {
+    let device = Device::new(carol);
+    let key = device.public();
+    let enrol = EnrolKeyArgs {
         person: carol,
-        key: carol_dev.public(),
+        key,
         class: KeyClass::Device,
-        possession: Some(carol_dev.possession(&lab.gate, carol, KeyClass::Device)),
+        possession: Some(device.possession(&lab.gate, carol, KeyClass::Device)),
     };
-    let (enrol_req, _) = lab.hold_direct_power(&agent, ENROL_KEY, &enrol_args);
-    let enrol_asked = lab.asked_for_verb(OWNER, &ENROL_KEY);
-    assert_eq!(enrol_asked.choices[0].choice, ApproveOnce);
-    done(lab.choose(OWNER, &enrol_asked, ApproveOnce));
-    assert!(lab.tick().refused.is_empty());
-    let (_, enrol_rec) = done(lab.tell(&agent, &enrol_req));
-    assert_eq!(
-        lab.gate.folded.people.person_of_key(&carol_dev.public()),
-        Some(carol)
+    direct(&mut lab, ENROL_KEY, encode(&enrol));
+    assert_eq!(lab.gate.folded.people.person_of_key(&key), Some(carol));
+    direct(
+        &mut lab,
+        REMOVE_KEY,
+        encode(&RemoveKeyArgs { person: carol, key }),
     );
-    assert_eq!(
-        lab.gate
-            .folded
-            .once_yes
-            .for_ask(&enrol_asked.ask)
-            .and_then(|e| e.spent_by),
-        Some(enrol_rec.acts[0].0)
-    );
-
-    let rm_key_args = RemoveKeyArgs {
-        person: carol,
-        key: carol_dev.public(),
-    };
-    let (rm_key_req, _) = lab.hold_direct_power(&agent, REMOVE_KEY, &rm_key_args);
-    let rm_key_asked = lab.asked_for_verb(OWNER, &REMOVE_KEY);
-    assert_eq!(rm_key_asked.choices[0].choice, ApproveOnce);
-    done(lab.choose(OWNER, &rm_key_asked, ApproveOnce));
-    assert!(lab.tick().refused.is_empty());
-    let (_, rm_key_rec) = done(lab.tell(&agent, &rm_key_req));
-    assert_eq!(
-        lab.gate.folded.people.person_of_key(&carol_dev.public()),
-        None
-    );
-    assert_eq!(
-        lab.gate
-            .folded
-            .once_yes
-            .for_ask(&rm_key_asked.ask)
-            .and_then(|e| e.spent_by),
-        Some(rm_key_rec.acts[0].0)
-    );
-
-    let put_out_milo = PutOutArgs {
+    assert_eq!(lab.gate.folded.people.person_of_key(&key), None);
+    let put_out = PutOutArgs {
         person: milo.person,
         how: PutOutHow::Remove,
     };
-    let (put_out_req, _) = lab.hold_direct_power(&agent, PUT_OUT, &put_out_milo);
-    let put_out_asked = lab.asked_for_verb(OWNER, &PUT_OUT);
-    assert_eq!(put_out_asked.choices[0].choice, ApproveOnce);
-    done(lab.choose(OWNER, &put_out_asked, ApproveOnce));
-    assert!(lab.tick().refused.is_empty());
-    let (_, put_out_rec) = done(lab.tell(&agent, &put_out_req));
+    direct(&mut lab, PUT_OUT, encode(&put_out));
     assert!(!lab.gate.folded.people.is_in(&milo.person));
-    assert_eq!(
-        lab.gate
-            .folded
-            .once_yes
-            .for_ask(&put_out_asked.ask)
-            .and_then(|e| e.spent_by),
-        Some(put_out_rec.acts[0].0)
-    );
 
-    // --- POSITIVE 2: `machine.name_agent` ---
-    let name_agent_args = AgentNamed {
+    let name = AgentNamed {
         agent: bot.person,
         machine: peer_machine,
         moved_from: None,
     };
     assert_eq!(
-        refused(lab.call(&agent, NAME_AGENT, &name_agent_args)).word,
-        core_grant::words::MISSING_POWER
+        refused(lab.call(&agent, NAME_AGENT, &name)).word,
+        MISSING_POWER
     );
-    let (na_req, _) = lab.hold_direct_power(&agent, NAME_AGENT, &name_agent_args);
-    let na_asked = lab.asked_for_verb(OWNER, &NAME_AGENT);
-    assert_eq!(na_asked.choices[0].choice, ApproveOnce);
-    done(lab.choose(OWNER, &na_asked, ApproveOnce));
-    assert!(lab.tick().refused.is_empty());
-    let (_, na_rec) = done(lab.tell(&agent, &na_req));
-    assert_eq!(
-        agent_reach(
-            &lab.gate.folded.machine,
-            &lab.gate.folded.people,
-            &lab.gate.folded.rooting(),
+    direct(&mut lab, NAME_AGENT, encode(&name));
+    let check_reach = |gate: &Gate| {
+        let reach = agent_reach(
+            &gate.folded.machine,
+            &gate.folded.people,
+            &gate.folded.rooting(),
             AgentReachDefault::NamedOnly,
             &bot.person,
             Some(peer_machine),
-        ),
-        AgentReach::Acts
-    );
+        );
+        assert_eq!(reach, AgentReach::Acts);
+    };
+    check_reach(&lab.gate);
     assert_eq!(
-        lab.gate
-            .folded
-            .once_yes
-            .for_ask(&na_asked.ask)
-            .and_then(|e| e.spent_by),
-        Some(na_rec.acts[0].0)
-    );
-    assert_eq!(
-        refused(lab.call(&agent, NAME_AGENT, &name_agent_args)).word,
-        core_grant::words::MISSING_POWER
+        refused(lab.call(&agent, NAME_AGENT, &name)).word,
+        MISSING_POWER
     );
 
-    // --- POSITIVE 3: normal-key `setting.set` (`HOLD_OUTSIDE_CLAIMS`) ---
-    let set_normal = SlotValue {
+    let setting = SlotValue {
         key: HOLD_OUTSIDE_CLAIMS,
         place: SettingPlace::Vault,
         value: Value::Bool(true),
     };
     assert_eq!(
-        refused(lab.call(&agent, SETTING_SET, &set_normal)).word,
-        core_grant::words::MISSING_POWER
+        refused(lab.call(&agent, SETTING_SET, &setting)).word,
+        MISSING_POWER
     );
-    let (set_req, _) = lab.hold_direct_power(&agent, SETTING_SET, &set_normal);
-    let set_asked = lab.asked_for_verb(OWNER, &SETTING_SET);
-    assert_eq!(set_asked.choices[0].choice, ApproveOnce);
-    done(lab.choose(OWNER, &set_asked, ApproveOnce));
-    assert!(lab.tick().refused.is_empty());
-    let (_, set_rec) = done(lab.tell(&agent, &set_req));
-    let normal_slot = SlotId {
-        key: HOLD_OUTSIDE_CLAIMS,
-        place: SettingPlace::Vault,
-    };
-    assert_eq!(
-        lab.gate.folded.setting.read(
-            &normal_slot,
-            &lab.gate.tables.keys,
+    direct(&mut lab, SETTING_SET, encode(&setting));
+    let check_setting = |gate: &Gate| {
+        let slot = SlotId {
+            key: HOLD_OUTSIDE_CLAIMS,
+            place: SettingPlace::Vault,
+        };
+        let value = gate.folded.setting.read(
+            &slot,
+            &gate.tables.keys,
             &SlotRead::Value(Value::Bool(false)),
-        ),
-        Some((SlotRead::Value(Value::Bool(true)), SlotStanding::Settled))
-    );
+        );
+        assert_eq!(
+            value,
+            Some((SlotRead::Value(Value::Bool(true)), SlotStanding::Settled))
+        );
+    };
+    check_setting(&lab.gate);
     assert_eq!(
-        lab.gate
-            .folded
-            .once_yes
-            .for_ask(&set_asked.ask)
-            .and_then(|e| e.spent_by),
-        Some(set_rec.acts[0].0)
-    );
-    assert_eq!(
-        refused(lab.call(&agent, SETTING_SET, &set_normal)).word,
-        core_grant::words::MISSING_POWER
+        refused(lab.call(&agent, SETTING_SET, &setting)).word,
+        MISSING_POWER
     );
 
-    // --- POSITIVE 4: `pack.install` ---
     let mut spark = Declaration::new(Name::new("spark"), Version::new(1, 0, 0));
     spark.body = BodyForm::None;
-    let spark_pin = spark.pin();
-    let (inst_req, _) =
-        lab.hold_direct_power_raw(&agent, PACK_INSTALL, spark.encode(), vault_place());
-    let inst_asked = lab.asked_for_verb(OWNER, &PACK_INSTALL);
-    assert_eq!(inst_asked.choices[0].choice, ApproveOnce);
-    done(lab.choose(OWNER, &inst_asked, ApproveOnce));
-    assert!(lab.tick().refused.is_empty());
-    let (_, inst_rec) = done(lab.tell(&agent, &inst_req));
-    assert!(
-        lab.gate
-            .folded
-            .pins
-            .get(&spark_pin.name)
-            .is_some_and(|set| set.contains(&spark_pin.hash.0))
-    );
-    assert_eq!(
-        lab.gate
-            .folded
-            .once_yes
-            .for_ask(&inst_asked.ask)
-            .and_then(|e| e.spent_by),
-        Some(inst_rec.acts[0].0)
-    );
+    let pin = spark.pin();
+    direct(&mut lab, PACK_INSTALL, spark.encode());
+    let check_pin = |gate: &Gate| {
+        assert!(
+            gate.folded
+                .pins
+                .get(&pin.name)
+                .unwrap()
+                .contains(&pin.hash.0)
+        )
+    };
+    check_pin(&lab.gate);
 
-    // --- POSITIVE 5: `grant.pact_disconnect` direct call holds for `grant.power.pact_disconnect` ---
-    let pact_frame = lab.frame(&PACT_DISCONNECT, encode(&pact_open), vault_place());
-    let pact_req = lab.request(PACT_DISCONNECT, pact_frame, vault_place());
-    let _ = held(lab.tell(&agent, &pact_req));
-    let pact_asked = lab.asked_for_verb(OWNER, &PACT_DISCONNECT);
-    assert_eq!(pact_asked.choices[0].choice, ApproveOnce);
-    done(lab.choose(OWNER, &pact_asked, ApproveOnce));
-    assert!(lab.tick().refused.is_empty());
-    let (_, pact_rec) = done(lab.tell(&agent, &pact_req));
-    assert_eq!(
-        lab.gate.folded.grant.pact_view(&pact_open).unwrap().state,
-        PactState::Disconnected
-    );
-    assert_eq!(
-        lab.gate
-            .folded
-            .once_yes
-            .for_ask(&pact_asked.ask)
-            .and_then(|e| e.spent_by),
-        Some(pact_rec.acts[0].0)
-    );
-    let repeat_pact = lab.call(&agent, PACT_DISCONNECT, &pact_closed);
-    lab.assert_held_for_power(repeat_pact, &PACT_DISCONNECT);
-
-    // Exchange with Machine 2 and verify EVERY positive write counted identically on Machine 2!
-    lab.exchange(&mut peer);
-    assert!(peer.folded.people.is_in(&carol));
-    assert_eq!(peer.folded.people.person_of_key(&carol_dev.public()), None);
-    assert!(!peer.folded.people.is_in(&milo.person));
-    assert_eq!(
-        agent_reach(
-            &peer.folded.machine,
-            &peer.folded.people,
-            &peer.folded.rooting(),
-            AgentReachDefault::NamedOnly,
-            &bot.person,
-            Some(peer_machine),
-        ),
-        AgentReach::Acts
-    );
-    assert_eq!(
-        peer.folded.setting.read(
-            &normal_slot,
-            &peer.tables.keys,
-            &SlotRead::Value(Value::Bool(false)),
-        ),
-        Some((SlotRead::Value(Value::Bool(true)), SlotStanding::Settled))
-    );
-    assert!(
-        peer.folded
-            .pins
-            .get(&spark_pin.name)
-            .is_some_and(|set| set.contains(&spark_pin.hash.0))
-    );
-    assert_eq!(
-        peer.folded.grant.pact_view(&pact_open).unwrap().state,
-        PactState::Disconnected
-    );
-    for (ask_id, act_id) in [
-        (accept_asked.ask, accept_rec.acts[0].0),
-        (enrol_asked.ask, enrol_rec.acts[0].0),
-        (rm_key_asked.ask, rm_key_rec.acts[0].0),
-        (put_out_asked.ask, put_out_rec.acts[0].0),
-        (na_asked.ask, na_rec.acts[0].0),
-        (set_asked.ask, set_rec.acts[0].0),
-        (inst_asked.ask, inst_rec.acts[0].0),
-        (pact_asked.ask, pact_rec.acts[0].0),
-    ] {
+    let (req, _) = lab.hold_request(&agent, PACT_DISCONNECT, &pact_open, vault_place());
+    approve(&mut lab, req);
+    let check_pact = |gate: &Gate| {
         assert_eq!(
-            peer.folded
-                .once_yes
-                .for_ask(&ask_id)
-                .and_then(|e| e.spent_by),
-            Some(act_id)
-        );
-    }
-
-    // Reopen Machine 1: full refold keeps every positive write cleanly!
+            gate.folded.grant.pact_view(&pact_open).unwrap().state,
+            PactState::Disconnected
+        )
+    };
+    check_pact(&lab.gate);
+    let repeat = lab.call(&agent, PACT_DISCONNECT, &pact_closed);
+    lab.assert_held_for_power(repeat, &PACT_DISCONNECT);
+    lab.exchange(&mut peer);
     let mut lab = lab.reopen();
-    assert!(lab.gate.folded.people.is_in(&carol));
-    assert!(!lab.gate.folded.people.is_in(&milo.person));
-    assert_eq!(
-        agent_reach(
-            &lab.gate.folded.machine,
-            &lab.gate.folded.people,
-            &lab.gate.folded.rooting(),
-            AgentReachDefault::NamedOnly,
-            &bot.person,
-            Some(peer_machine),
-        ),
-        AgentReach::Acts
-    );
-    assert_eq!(
-        lab.gate.folded.setting.read(
-            &normal_slot,
-            &lab.gate.tables.keys,
-            &SlotRead::Value(Value::Bool(false)),
-        ),
-        Some((SlotRead::Value(Value::Bool(true)), SlotStanding::Settled))
-    );
-    assert!(
-        lab.gate
-            .folded
-            .pins
-            .get(&spark_pin.name)
-            .is_some_and(|set| set.contains(&spark_pin.hash.0))
-    );
-    assert_eq!(
-        lab.gate.folded.grant.pact_view(&pact_open).unwrap().state,
-        PactState::Disconnected
-    );
-
-    // --- NEGATIVE: Fail-closed boundary for non-fold-countable / attenuation / Owner-only core writes ---
+    for gate in [&peer, &lab.gate] {
+        assert!(gate.folded.people.is_in(&carol));
+        assert_eq!(gate.folded.people.person_of_key(&key), None);
+        assert!(!gate.folded.people.is_in(&milo.person));
+        check_reach(gate);
+        check_setting(gate);
+        check_pin(gate);
+        check_pact(gate);
+        for &(ask, act) in &spent {
+            assert_spent(gate, ask, Some(act));
+        }
+    }
     lab.open_to_all(&PACT_DISCONNECT, false);
     let hana_grant_id = lab.gate.folded.grant.standing_of(&hana.holder())[0].id;
     let negative_cases: Vec<(Name, Vec<u8>)> = vec![
@@ -1607,32 +854,19 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
         ),
     ];
 
-    for (verb, raw_args) in negative_cases {
-        let (_req, _held) =
-            lab.hold_direct_power_raw(&agent, verb.clone(), raw_args, vault_place());
+    for (verb, args) in negative_cases {
+        lab.hold_direct_power_raw(&agent, verb.clone(), args, vault_place());
         let asked = lab.asked_for_verb(OWNER, &verb);
-        assert!(
-            asked.choices.iter().all(|c| c.choice != ApproveOnce),
-            "ApproveOnce MUST NOT be offered for fail-closed direct core write {verb}"
-        );
-        assert!(
-            asked.choices.iter().any(|c| c.choice == ApproveAlways),
-            "ApproveAlways must still be offered for {verb}"
-        );
-        assert!(
-            asked.choices.iter().any(|c| c.choice == Deny),
-            "Deny must still be offered for {verb}"
-        );
-        // Attempting to submit `ApproveOnce` anyway is refused and commits NO `checkin.once_yes`.
-        let forged_once = lab.answer_to(&asked, ApproveOnce);
-        let deny_call = lab.offered(&asked, Deny, forged_once.proof);
-        refused(lab.answer_by(OWNER, &asked, &forged_once, deny_call));
+        let offered = |choice| asked.choices.iter().any(|c| c.choice == choice);
+        assert!(!offered(ApproveOnce), "{verb} must not offer ApproveOnce");
+        assert!(offered(ApproveAlways) && offered(Deny), "{verb}");
+        let forged = lab.answer_to(&asked, ApproveOnce);
+        let call = lab.offered(&asked, Deny, forged.proof);
+        refused(lab.answer_by(OWNER, &asked, &forged, call));
         assert!(lab.gate.folded.once_yes.for_ask(&asked.ask).is_none());
-        // Cleanly deny so the slot is released before the next negative case.
         done(lab.choose(OWNER, &asked, Deny));
-        assert!(lab.tick().refused.is_empty());
+        lab.tick_ok();
     }
-    // Risky setting and Owner standing remain completely untouched.
     assert!(lab.gate.folded.people.is_in(&second_owner.person));
     assert_eq!(
         lab.gate.folded.grant.pact_view(&pact_closed).unwrap().state,
@@ -1640,767 +874,114 @@ fn direct_core_writes_hold_for_power_fold_supported_and_fail_closed() {
     );
 }
 
-/// Finding 3 regression proof (`quorum = 2`): on an ordinary Check-in ask with `quorum = 2` (two
-/// live non-proposal holders), approver 1 answering `ApproveOnce` commits NO `checkin.once_yes`,
-/// submitting the core act after vote 1 fails in the fold (`CountsForNothing`), and approver 2
-/// answering `ApproveOnce` settles cleanly (NO `ALREADY_SETTLED` error!), commits ONE
-/// `checkin.once_yes`, and lets the write execute and count across both machines!
 #[test]
 fn ordinary_approve_once_with_quorum_two_commits_once_yes_only_on_settlement() {
     use core_checkin::{KIND_ASK, Settlement, ask_key};
     use core_rows::store::{Batch, Draft, Expected};
-
-    let mut lab = Lab::with_door(Rooting::Rooted);
-    lab.people_move_without_an_ask();
+    let mut lab = door_lab();
     lab.open_to_all(&ADD_TO_ROOM, true);
-
-    // Two live non-proposal holders on `RungKind::Holders`.
-    let hana = lab.let_in("Hana", &[powers::READ, powers::WORK, ANSWER]);
-    lab.give_role(hana.holder(), core_decls::grant::roles::MEMBER);
-    let nora = lab.let_in("Nora", &[powers::READ, powers::WORK, ANSWER]);
-    lab.give_role(nora.holder(), core_decls::grant::roles::MEMBER);
+    let [hana, nora] = ["Hana", "Nora"].map(|label| {
+        let person = lab.let_in(label, &[powers::READ, powers::WORK, ANSWER]);
+        lab.give_role(person.holder(), MEMBER);
+        person
+    });
     let kael = lab.let_in("Kael", &[powers::READ]);
-
-    // Eve holds only a `Proposal` grant for `core.work` and `scope.power.add_to_room`.
     let agent = lab.let_in_agent("Eve", &[]);
-    let mut proposal = grant_of(agent.holder(), &[powers::WORK, opening_of(&ADD_TO_ROOM).1]);
-    proposal.kind = GrantKind::Proposal {
-        end: EndChoice::Never,
-    };
-    lab.owner(GIVE, &proposal);
-
-    let at_room = room_place("quorum-room");
-    let room: Id = decode(&done(lab.call_at(&hana, MAKE_ROOM, &Nothing, at_room)).0);
-
-    let mut peer = lab.pair_in_full();
-    lab.exchange(&mut peer);
-
-    // Eve requests `scope.add_to_room` -> holds an ordinary Check-in ask on `RungKind::Holders`.
-    let add_kael = RoomAdd {
-        room,
-        who: kael.person.0,
-        history: History::FromNow,
-        role: None,
-    };
-    let core_frame = lab.frame(&ADD_TO_ROOM, encode(&add_kael), at_room);
-    let core_req = lab.request(ADD_TO_ROOM, core_frame, at_room);
-    let core_held = held(lab.tell(&agent, &core_req)).0;
-    let ask_id = core_gate::call::read_held(&lab.rows(), &core_held)
-        .unwrap()
-        .0
-        .ask;
-
-    // Require quorum = 2 on the open ordinary ask.
-    let (mut ask_row, ask_ver) = read_ask(&lab.rows(), ask_id).unwrap();
-    assert!(!ask_row.is_power_ask());
-    assert!(ask_row.rungs[0].people.contains(&hana.person));
-    assert!(ask_row.rungs[0].people.contains(&nora.person));
-    ask_row.proof.quorum = Some(2);
+    lab.give_proposal(agent.holder(), &[powers::WORK, opening_of(&ADD_TO_ROOM).1]);
+    let (room, place) = make_room(&mut lab, Some(&hana), "quorum-room");
+    let mut peer = lab.joined_peer();
+    let (req, pending) = lab.hold_request(&agent, ADD_TO_ROOM, &member(room, &kael), place);
+    let ask_id = lab.pending(pending).ask;
+    let (mut ask, version) = read_ask(&lab.rows(), ask_id).unwrap();
+    assert!(!ask.is_power_ask());
+    for who in [&hana, &nora] {
+        assert!(ask.rungs[0].people.contains(&who.person));
+    }
+    ask.proof.quorum = Some(2);
     let key = ask_key(ask_id);
     let batch = Batch::new()
-        .expect(key.clone(), Expected::Version(ask_ver.version()))
-        .put(Draft::of(key, KIND_ASK, ask_row.act.place, &ask_row));
+        .expect(key.clone(), Expected::Version(version.version()))
+        .put(Draft::of(key, KIND_ASK, ask.act.place, &ask));
     lab.plant(batch);
-    assert_eq!(
-        read_ask(&lab.rows(), ask_id).unwrap().0.proof.quorum,
-        Some(2)
-    );
+    assert_eq!(lab.ask_of(pending).proof.quorum, Some(2));
 
-    // Vote 1 (Hana answers `ApproveOnce`): ask stays waiting, NO `checkin.once_yes` committed!
-    let (out1, rec1) = done(lab.answer(&hana, core_held, Reply::ApproveOnce));
-    let settlement1: Option<Settlement> = decode(&out1);
-    assert!(settlement1.is_none(), "vote 1 of 2 must not settle");
-    assert!(
-        rec1.acts.is_empty(),
-        "vote 1 must not commit any signed act"
-    );
-    assert!(
-        lab.gate.folded.once_yes.for_ask(&ask_id).is_none(),
-        "vote 1 must not commit checkin.once_yes"
-    );
+    let (out, receipt) = done(lab.answer(&hana, pending, Reply::ApproveOnce));
+    assert!(decode::<Option<Settlement>>(&out).is_none());
+    assert!(receipt.acts.is_empty());
+    assert!(lab.gate.folded.once_yes.for_ask(&ask_id).is_none());
     lab.exchange(&mut peer);
     assert!(peer.folded.once_yes.for_ask(&ask_id).is_none());
+    let line = add_line(&mut lab, &agent, room, &kael);
+    let early = lab.sign(&agent, ACT_ROOM_LINE, line, None);
+    both(
+        &mut lab,
+        &mut peer,
+        early,
+        Verdict::CountsForNothing(NOT_A_MEMBER),
+    );
+    assert_member(&lab.gate, room, &kael, RoomState::NotIn);
 
-    // Directly submitting `ACT_ROOM_LINE` after vote 1 fails in the fold (`CountsForNothing`) on
-    // BOTH machines because quorum has not settled and no `checkin.once_yes` exists.
-    let eve_actor = Actor {
-        who: agent.person.0,
-        kind: ActorKind::Agent,
-    };
-    let r = roster_on(&lab.gate, room);
-    let premature_line = r
-        .add_by(
-            &eve_actor,
-            VaultStanding::Owner,
-            kael.person.0,
-            History::FromNow,
-            None,
-            Moment(lab.next().authority.0),
-        )
-        .unwrap()
-        .line;
-    let premature_act = lab.sign(
-        &agent,
-        ACT_ROOM_LINE,
-        line_payload(room, &premature_line),
-        None,
-    );
-    assert_eq!(
-        lab.receive(premature_act.clone()),
-        Verdict::CountsForNothing(NOT_A_MEMBER)
-    );
-    assert_eq!(
-        receive_on(&mut peer, premature_act, lab.next().recording.0),
-        Verdict::CountsForNothing(NOT_A_MEMBER)
-    );
-    assert_eq!(
-        roster_on(&lab.gate, room).state_of(&kael.person.0),
-        RoomState::NotIn
-    );
-
-    // Vote 2 (Nora answers `ApproveOnce`): settles cleanly (NO `ALREADY_SETTLED` error!),
-    // commits ONE `checkin.once_yes`, and lets the write execute and count across both machines!
-    let (out2, rec2) = done(lab.answer(&nora, core_held, Reply::ApproveOnce));
-    let settlement2: Option<Settlement> = decode(&out2);
-    let settled = settlement2.expect("vote 2 of 2 settles quorum");
+    let (out, receipt) = done(lab.answer(&nora, pending, Reply::ApproveOnce));
+    let settled = decode::<Option<Settlement>>(&out).unwrap();
     assert_eq!(settled.reply, Reply::ApproveOnce);
     assert_eq!(settled.by.len(), 2);
-    assert_eq!(rec2.acts.len(), 1);
-    let once_entry = lab
-        .gate
-        .folded
-        .once_yes
-        .for_ask(&ask_id)
-        .expect("vote 2 commits exactly one checkin.once_yes");
-    assert_eq!(once_entry.approver, nora.person);
-    assert_eq!(once_entry.spent_by, None);
-
-    assert!(lab.tick().refused.is_empty());
-    let (_, core_rec) = done(lab.tell(&agent, &core_req));
-    assert_eq!(core_rec.acts.len(), 1);
-    assert_eq!(
-        roster_on(&lab.gate, room).state_of(&kael.person.0),
-        RoomState::In
-    );
-    assert_eq!(
-        lab.gate
-            .folded
-            .once_yes
-            .for_ask(&ask_id)
-            .and_then(|e| e.spent_by),
-        Some(core_rec.acts[0].0)
-    );
-
+    assert_eq!(receipt.acts.len(), 1);
+    let once = lab.gate.folded.once_yes.for_ask(&ask_id).unwrap();
+    assert_eq!(once.approver, nora.person);
+    assert_eq!(once.spent_by, None);
+    lab.tick_ok();
+    let (_, receipt) = done(lab.tell(&agent, &req));
+    let act = applied(&lab, ask_id, &receipt);
+    assert_member(&lab.gate, room, &kael, RoomState::In);
     lab.exchange(&mut peer);
-    assert_eq!(
-        roster_on(&peer, room).state_of(&kael.person.0),
-        RoomState::In
-    );
-    assert_eq!(
-        peer.folded
-            .once_yes
-            .for_ask(&ask_id)
-            .and_then(|e| e.spent_by),
-        Some(core_rec.acts[0].0)
-    );
+    assert_member(&peer, room, &kael, RoomState::In);
+    assert_spent(&peer, ask_id, Some(act));
 }
 
-const LEDGER: core_base::register::Name = core_base::register::Name::new("ledger");
-const LEDGER_ROW: core_base::register::Name = core_base::register::Name::new("ledger.row");
-const LEDGER_WRITE: core_base::register::Name = core_base::register::Name::new("ledger.write");
+use Verdict::{Counted, CountsForNothing};
+use core_decls::{
+    pack::keys::{ASK_ON_EVERY_UPGRADE, HOLD_CODE_UNTIL_ITS_TESTS_PASS},
+    setting::Value,
+};
+use core_gate_read::opening::{
+    PACK_INSTALL_PRESETS_MAGIC, PACK_INSTALL_PRESETS_VERSION,
+    encode_pack_install_payload_with_presets,
+};
+use core_pack::{ACT_INSTALL, verbs};
+use core_pack_api::{ActInput, Pin, RolePreset, Version};
+use std::collections::{BTreeMap, BTreeSet};
 
-fn ledger_preset_pack(minor: u32, member_holds_write: bool) -> Pack {
-    let mut d = declared(LEDGER, &[]);
-    d.version = core_pack_api::Version::new(1, minor, 0);
-    d.kinds = vec![table(&LEDGER_ROW)];
-    d.verbs = vec![writes(&LEDGER, &LEDGER_WRITE)];
-    if member_holds_write {
-        d.words.role_presets = vec![core_pack_api::RolePreset {
-            role: core_decls::grant::roles::MEMBER,
-            powers: vec![LEDGER_WRITE],
-        }];
-    }
-    pack_of(d, |run| Ok(run.put(&LEDGER_ROW, &())))
+const LEDGER: Name = Name::new("ledger");
+const LEDGER_ROW: Name = Name::new("ledger.row");
+const LEDGER_WRITE: Name = Name::new("ledger.write");
+const LEDGER_READ: Name = Name::new("ledger.read");
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Preset {
+    Absent,
+    Read,
+    Write,
+    GuardedWrite,
 }
+use Preset::*;
 
-fn ledger_once_yes(
-    lab: &Lab,
-    held_id: core_gate::HeldId,
-    requester: core_people::PersonId,
-    reach: Reach,
-) -> OnceYes {
-    let (held_row, _) = core_gate::call::read_held(&lab.rows(), &held_id).expect("held act");
-    let target_digest = OnceTarget::Frame {
-        verb: held_row.verb.clone(),
-        place: held_row.place,
-        frame: held_row.input.clone(),
-    }
-    .digest();
-    OnceYes {
-        ask: held_row.ask,
-        held_act: held_id.0,
-        effect: held_row.effect,
-        requester,
-        verb: held_row.verb,
-        power: LEDGER_WRITE,
-        opening_key: None,
-        reach: core_gate_read::opening::normalize_reach(reach),
-        target_digest,
-        program: false,
-    }
-}
-
-#[test]
-fn a_once_yes_by_a_pack_role_preset_folds_alike_on_a_peer_without_the_pack_and_after_its_removal() {
-    let mut lab = Lab::open_legacy(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
-
-    // Lead and Builder hold ONLY `MEMBER` (never an explicit `ledger.write` Grant);
-    // `ledger` gives `MEMBER` `ledger.write` only through its local pack `role_presets`.
-    let lead = lab.let_in_agent("Lead", &[]);
-    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
-    let builder = lab.let_in_unnamed_agent("Builder", &[]);
-    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
-    let (_, project) = lab.start_project("agents-preset", Some(lead.person));
-
-    let held_id = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_id = core_gate::call::read_held(&lab.rows(), &held_id)
-        .expect("held act")
-        .0
-        .ask;
-
-    // G2: Gate refuses Lead's live answer and signs no `checkin.once_yes`.
-    let _ = refused(lab.answer(&lead, held_id, Reply::ApproveOnce));
-    assert_eq!(lab.gate.folded.once_yes.for_ask(&ask_id), None);
-
-    // G1: Even when a `checkin.once_yes` signed by the preset-only holder enters the log directly,
-    // primary (with the pack in force), a peer without the pack (before pack catalogues arrive),
-    // and primary after `pack.remove` + reopen all fold it identically.
-    let once = ledger_once_yes(&lab, held_id, builder.person, Reach::At(project));
-    let once_act = lab.sign(&lead, ACT_ONCE_YES, encode(&once), None);
-    let once_act_id = once_act.id();
-    let primary_verdict = lab.receive(once_act);
-    assert_eq!(
-        primary_verdict,
-        Verdict::CountsForNothing(ANSWERER_WOULD_ASK),
-        "primary with pack in force must read once_yes authority from the log alone"
-    );
-    assert_eq!(lab.gate.folded.once_yes.for_ask(&ask_id), None);
-
-    // 1. A joining peer WITHOUT `ledger` compiled receives the authority log BEFORE pack
-    //    catalogues arrive: both machines fold alike.
-    let mut peer = lab.pair_in_full_with_packs(&[]);
-    let log_only: Vec<Vec<u8>> = log::acts(&lab.rows())
-        .into_iter()
-        .map(|a| encode_unit(&Unit::Act(a)))
-        .collect();
-    let t = lab.next();
-    peer.receive(lab.machine(), log_only, t);
-    assert_eq!(
-        log::verdict(&peer.store.snapshot(), &once_act_id),
-        Some(primary_verdict.clone()),
-        "peer without pack (before pack.catalogue arrives) must fold pack-preset once_yes alike"
-    );
-    assert_eq!(
-        peer.folded.once_yes.for_ask(&ask_id),
-        lab.gate.folded.once_yes.for_ask(&ask_id),
-        "peer without pack must match primary once_yes state"
-    );
-
-    // 2. Reopen after `pack.remove` must fold the historical once_yes identically.
-    lab.owner(core_pack::verbs::REMOVE, &LEDGER);
-    let removed = lab.tick();
-    assert!(removed.refused.is_empty(), "{:?}", removed.refused);
-    let lab = lab.reopen();
-    assert_eq!(
-        log::verdict(&lab.rows(), &once_act_id),
-        Some(primary_verdict),
-        "reopen after pack.remove must keep the same fold verdict"
-    );
-    assert_eq!(
-        lab.gate.folded.once_yes.for_ask(&ask_id),
-        None,
-        "reopen after pack.remove must fold historical once_yes identically"
-    );
-}
-
-#[test]
-fn a_pack_upgrade_that_changes_role_presets_does_not_change_how_a_past_once_yes_folds() {
-    let mut lab = Lab::open_legacy(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
-    lab.set(
-        core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
-        core_decls::setting::Value::Bool(true),
-    );
-
-    let preset_lead = lab.let_in_agent("PresetLead", &[]);
-    lab.give_role(preset_lead.holder(), core_decls::grant::roles::MEMBER);
-    let granted_lead = lab.let_in_agent("GrantedLead", &[LEDGER_WRITE]);
-    lab.give_role(granted_lead.holder(), core_decls::grant::roles::MEMBER);
-    let builder = lab.let_in_unnamed_agent("Builder", &[]);
-    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
-    let (_, project) = lab.start_project("agents-upgrade", Some(granted_lead.person));
-
-    // Under v1.0.0 (`MEMBER` holds `ledger.write` via preset):
-    // - A once-yes signed by a preset-only holder counts for nothing on the log.
-    // - A once-yes signed by a Grant holder counts on the log.
-    let held_preset = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let preset_ask_id = core_gate::call::read_held(&lab.rows(), &held_preset)
-        .expect("held act")
-        .0
-        .ask;
-    let preset_once = ledger_once_yes(&lab, held_preset, builder.person, Reach::At(project));
-    let preset_once_act = lab.sign(&preset_lead, ACT_ONCE_YES, encode(&preset_once), None);
-    let preset_once_id = preset_once_act.id();
-    assert_eq!(
-        lab.receive(preset_once_act),
-        Verdict::CountsForNothing(ANSWERER_WOULD_ASK)
-    );
-    let before_preset = lab.gate.folded.once_yes.for_ask(&preset_ask_id).cloned();
-    assert_eq!(before_preset, None);
-
-    let held_grant = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let grant_ask_id = core_gate::call::read_held(&lab.rows(), &held_grant)
-        .expect("held act")
-        .0
-        .ask;
-    done(lab.answer(&granted_lead, held_grant, Reply::ApproveOnce));
-    let resumed = lab.tick();
-    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
-    let before_grant = lab
-        .gate
-        .folded
-        .once_yes
-        .for_ask(&grant_ask_id)
-        .cloned()
-        .expect("Grant-backed lead once_yes counted");
-    let grant_once_id = core_vault::ActId(before_grant.act);
-    assert_eq!(
-        log::verdict(&lab.rows(), &grant_once_id),
-        Some(Verdict::Counted)
-    );
-
-    // Upgrade `ledger` to v1.1.0 which REMOVES `ledger.write` from `MEMBER`'s role presets.
-    let v2 = ledger_preset_pack(1, false);
-    lab = lab.reopen_with(vec![v2.clone()]);
-    let frame = core_pack_api::ActInput {
-        args: v2.0.encode(),
-        ..core_pack_api::ActInput::default()
-    };
-    let accept = lab.request(
-        core_pack::verbs::ACCEPT_UPGRADE,
-        frame.encode(),
-        vault_place(),
-    );
-    done(lab.tell(OWNER, &accept));
-    let upgraded = lab.tick();
-    assert!(upgraded.refused.is_empty(), "{:?}", upgraded.refused);
-
-    // Reopen under v1.1.0: both past once_yes acts fold identically to before the upgrade.
-    let mut lab = lab.reopen();
-    assert_eq!(
-        log::verdict(&lab.rows(), &preset_once_id),
-        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK))
-    );
-    assert_eq!(
-        lab.gate.folded.once_yes.for_ask(&preset_ask_id),
-        before_preset.as_ref(),
-        "dropping role_presets on upgrade must not change how a past preset once_yes folds"
-    );
-    assert_eq!(
-        log::verdict(&lab.rows(), &grant_once_id),
-        Some(Verdict::Counted)
-    );
-    assert_eq!(
-        lab.gate.folded.once_yes.for_ask(&grant_ask_id),
-        Some(&before_grant),
-        "dropping role_presets on upgrade must not change how a past Grant-backed once_yes folds"
-    );
-
-    // Upgrade `ledger` to v1.2.0 which RE-ADDS `ledger.write` to `MEMBER`'s role presets.
-    let v3 = ledger_preset_pack(2, true);
-    lab = lab.reopen_with(vec![v3.clone()]);
-    let frame = core_pack_api::ActInput {
-        args: v3.0.encode(),
-        ..core_pack_api::ActInput::default()
-    };
-    let accept = lab.request(
-        core_pack::verbs::ACCEPT_UPGRADE,
-        frame.encode(),
-        vault_place(),
-    );
-    done(lab.tell(OWNER, &accept));
-    let upgraded = lab.tick();
-    assert!(upgraded.refused.is_empty(), "{:?}", upgraded.refused);
-
-    let lab = lab.reopen();
-    assert_eq!(
-        log::verdict(&lab.rows(), &preset_once_id),
-        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK))
-    );
-    assert_eq!(
-        lab.gate.folded.once_yes.for_ask(&preset_ask_id),
-        before_preset.as_ref(),
-        "re-adding role_presets on upgrade must not retroactively count a past preset once_yes"
-    );
-    assert_eq!(
-        lab.gate.folded.once_yes.for_ask(&grant_ask_id),
-        Some(&before_grant)
-    );
-}
-
-#[test]
-fn a_lead_who_holds_the_power_by_a_grant_answers_and_the_act_runs() {
-    // Shipped vault with NO mode rows: Lead holds `MEMBER` (for NeverAsk role default) AND an
-    // explicit Grant of `ledger.write`; Builder holds only `MEMBER` (its own call still uses
-    // `ledger`'s role preset, and holds because Builder is unnamed on this machine).
-    let pack = ledger_preset_pack(0, true);
-    let pack_decl = pack.0.clone();
-    let mut lab = Lab::bare(Rooting::Rooted, vec![pack]);
-    lab.install(&pack_decl);
-
-    let lead = lab.let_in_agent("Lead", &[LEDGER_WRITE]);
-    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
-    let builder = lab.let_in_unnamed_agent("Builder", &[]);
-    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
-    let (_, project) = lab.start_project("agents-grant-lead", Some(lead.person));
-
-    let held_id = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_id = core_gate::call::read_held(&lab.rows(), &held_id)
-        .expect("held act")
-        .0
-        .ask;
-    let (ask_row, _) = read_ask(&lab.rows(), ask_id).expect("ask row");
-    assert_eq!(ask_row.rung, 0);
-    assert_eq!(ask_row.rungs[0].kind, RungKind::Lead);
-    assert_eq!(ask_row.rungs[0].people, vec![lead.person]);
-
-    let lead_asks = lab.asks(&lead);
-    assert_eq!(lead_asks.len(), 1, "lead sees the ask on its rung");
-    assert_eq!(lead_asks[0].ask, ask_id);
-    assert!(lead_asks[0].reached);
-    let owner_asks = lab.asks(OWNER);
-    assert_eq!(owner_asks.len(), 1);
-    assert!(
-        !owner_asks[0].reached,
-        "Owner not reached while Lead stands"
-    );
-
-    assert!(lab.rows().scan(&LEDGER_ROW, b"").is_empty());
-
-    done(lab.answer(&lead, held_id, Reply::ApproveOnce));
-    let resumed = lab.tick();
-    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
-    assert_eq!(
-        lab.rows().scan(&LEDGER_ROW, b"").len(),
-        1,
-        "lead's Grant-backed answer ran the held act"
-    );
-
-    let entry = lab
-        .gate
-        .folded
-        .once_yes
-        .for_ask(&ask_id)
-        .cloned()
-        .expect("once_yes counted on primary");
-    assert_eq!(entry.approver, lead.person);
-    assert_eq!(
-        log::verdict(&lab.rows(), &core_vault::ActId(entry.act)),
-        Some(Verdict::Counted)
-    );
-
-    // Peer without `ledger` compiled folds the Grant-backed once_yes identically before catalogues.
-    let mut peer = lab.pair_in_full_with_packs(&[]);
-    let log_only: Vec<Vec<u8>> = log::acts(&lab.rows())
-        .into_iter()
-        .map(|a| encode_unit(&Unit::Act(a)))
-        .collect();
-    let t = lab.next();
-    peer.receive(lab.machine(), log_only, t);
-    assert_eq!(
-        peer.folded.once_yes.for_ask(&ask_id),
-        Some(&entry),
-        "peer without pack folds Grant-backed lead once_yes identically"
-    );
-}
-
-#[test]
-fn a_lead_by_a_preset_alone_is_on_no_rung_and_the_ask_climbs_at_once() {
-    let mut lab = Lab::open_legacy(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
-
-    // Lead holds `MEMBER` ONLY (no Grant of `ledger.write`, no `grant.role_scope` entry).
-    let lead = lab.let_in_agent("Lead", &[]);
-    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
-    let builder = lab.let_in_unnamed_agent("Builder", &[]);
-    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
-    let guest = lab.let_in("Guest", &[powers::READ]);
-    let (_, project) =
-        lab.start_project_with_board("agents-preset-skip", Some(lead.person), vec![]);
-
-    // A call's own judgement by the presets in force stays as landed: Lead's own write runs.
-    done(lab.call_at(&lead, LEDGER_WRITE, &(), project));
-    assert_eq!(lab.rows().scan(&LEDGER_ROW, b"").len(), 1);
-
-    // Builder's held write: Lead is on NO rung (`Lead` skipped), and the ask climbs to Owners AT ONCE.
-    let held_id = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_id = core_gate::call::read_held(&lab.rows(), &held_id)
-        .expect("held act")
-        .0
-        .ask;
-    let (ask_row, _) = read_ask(&lab.rows(), ask_id).expect("ask row");
-    assert!(
-        ask_row
-            .rungs
-            .iter()
-            .all(|r| !r.people.contains(&lead.person)),
-        "preset-only lead must be on no rung: {:?}",
-        ask_row.rungs
-    );
-    assert!(
-        ask_row.skipped.contains(&RungKind::Lead),
-        "Lead rung must be skipped at once: {:?}",
-        ask_row.skipped
-    );
-    assert_eq!(ask_row.rung, 0);
-    assert_eq!(ask_row.rungs[0].kind, RungKind::Owners);
-    assert_eq!(ask_row.rungs[0].people, vec![lab.owner]);
-    assert!(lab.asks(&lead).is_empty(), "lead sees no open ask");
-    let owner_asks = lab.asks(OWNER);
-    assert_eq!(owner_asks.len(), 1);
-    assert_eq!(owner_asks[0].ask, ask_id);
-    assert!(owner_asks[0].reached, "Owner reached at once with no wait");
-
-    // Lead attempting to answer directly is refused and signs no `checkin.once_yes`.
-    let acts_before = log::acts(&lab.rows()).len();
-    let _ = refused(lab.answer(&lead, held_id, Reply::ApproveOnce));
-    assert_eq!(log::acts(&lab.rows()).len(), acts_before);
-    assert_eq!(lab.gate.folded.once_yes.for_ask(&ask_id), None);
-
-    // Owner answers immediately and the held act runs.
-    done(lab.answer(OWNER, held_id, Reply::ApproveOnce));
-    let resumed = lab.tick();
-    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
-
-    // Same G2 rule on a non-risky missing-power ask: preset-only Lead is on no rung, sees no
-    // opening ask, and cannot sign a once-yes.
-    let frame = lab.frame(&LEDGER_WRITE, encode(&()), project);
-    let power_req = lab.request(LEDGER_WRITE, frame, project);
-    let (power_held, _) = held(lab.hold_for_power(&guest, &power_req));
-    let power_ask_id = core_gate::call::read_held(&lab.rows(), &power_held)
-        .expect("power held")
-        .0
-        .ask;
-    let (power_ask, _) = read_ask(&lab.rows(), power_ask_id).expect("power ask");
-    assert!(
-        power_ask
-            .rungs
-            .iter()
-            .all(|r| !r.people.contains(&lead.person)),
-        "preset-only lead must be on no missing-power rung: {:?}",
-        power_ask.rungs
-    );
-    assert_eq!(power_ask.rungs[0].kind, RungKind::Owners);
-    assert!(lab.openings_asked(&lead).is_empty());
-    let acts_before = log::acts(&lab.rows()).len();
-    let _ = refused(lab.answer(&lead, power_held, Reply::ApproveOnce));
-    assert_eq!(log::acts(&lab.rows()).len(), acts_before);
-}
-
-#[test]
-fn nobody_is_put_on_a_rung_whose_yes_the_fold_would_refuse() {
-    use core_decls::grant::roles;
-    use core_gate::core_body::part_b::people::{BIND_COMPANION, BindCompanionArgs};
-
-    let mut lab = Lab::open_legacy(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
-
-    // Non-authorizable candidates covering Grantor, Lead, Board, and Holders (preset-only and proposal-only):
-    let preset_grantor = lab.let_in("PresetGrantor", &[]);
-    lab.give_role(preset_grantor.holder(), roles::MEMBER);
-    let preset_lead = lab.let_in_agent("PresetLead", &[]);
-    lab.give_role(preset_lead.holder(), roles::MEMBER);
-    let preset_board = lab.let_in("PresetBoard", &[]);
-    lab.give_role(preset_board.holder(), roles::MEMBER);
-    let proposal_holder = lab.let_in_agent("ProposalHolder", &[]);
-    lab.give_proposal(proposal_holder.holder(), &[LEDGER_WRITE]);
-
-    // Authorizable non-Owner candidates (log Grant and log `grant.role_scope` Setting):
-    let grant_holder = lab.let_in("GrantHolder", &[LEDGER_WRITE, ANSWER, powers::READ]);
-    let role_table_holder = lab.let_in("RoleTableHolder", &[ANSWER, powers::READ]);
-    lab.give_role(role_table_holder.holder(), roles::ADMIN);
-    lab.add_role_powers(roles::ADMIN, &[LEDGER_WRITE]);
-
-    let builder = lab.let_in_unnamed_agent("Builder", &[]);
-    lab.give_role(builder.holder(), roles::MEMBER);
-    let guest = lab.let_in("Guest", &[powers::READ]);
-
-    let (_, project) = lab.start_project_with_board(
-        "g2-guard",
-        Some(preset_lead.person),
-        vec![preset_board.person],
-    );
-    done(lab.call(
-        OWNER,
-        BIND_COMPANION,
-        &BindCompanionArgs {
-            agent: builder.person,
-            behind: preset_grantor.person,
-        },
-    ));
-
-    let devices: [(&str, &Device); 6] = [
-        ("preset_grantor", &preset_grantor),
-        ("preset_lead", &preset_lead),
-        ("preset_board", &preset_board),
-        ("proposal_holder", &proposal_holder),
-        ("grant_holder", &grant_holder),
-        ("role_table_holder", &role_table_holder),
-    ];
-
-    // Part A: Ordinary Check-in ladder.
-    let held_id = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_id = core_gate::call::read_held(&lab.rows(), &held_id)
-        .expect("held act")
-        .0
-        .ask;
-    let (ask_row, _) = read_ask(&lab.rows(), ask_id).expect("ask row");
-
-    for skipped in [RungKind::Grantor, RungKind::Lead, RungKind::Board] {
-        assert!(
-            ask_row.skipped.contains(&skipped),
-            "{skipped:?} must be skipped when its candidate lacks log answer power: {:?}",
-            ask_row.skipped
-        );
-    }
-    assert_eq!(ask_row.rungs[0].kind, RungKind::Holders);
-    assert!(ask_row.rungs[0].people.contains(&grant_holder.person));
-    assert!(ask_row.rungs[0].people.contains(&role_table_holder.person));
-
-    // G2 invariant over EVERY non-Owner put on ANY rung: the fold MUST count their `checkin.once_yes`.
-    let base_once = ledger_once_yes(&lab, held_id, builder.person, Reach::At(project));
-    let non_owner_rung_people: Vec<core_people::PersonId> = ask_row
-        .rungs
-        .iter()
-        .filter(|r| r.kind != RungKind::Owners)
-        .flat_map(|r| r.people.iter().copied())
-        .collect();
-    assert!(!non_owner_rung_people.is_empty());
-    for (idx, person) in non_owner_rung_people.iter().enumerate() {
-        let (label, dev) = devices
-            .iter()
-            .find(|(_, d)| d.person == *person)
-            .expect("every non-Owner on a rung is in our candidate set");
-        let mut probe = base_once.clone();
-        probe.ask = AskId(id(&format!("g2-ord-on-{label}-{idx}")));
-        probe.held_act = id(&format!("g2-ord-on-held-{label}-{idx}"));
-        let act = lab.sign(dev, ACT_ONCE_YES, encode(&probe), None);
-        assert_eq!(
-            lab.receive(act),
-            Verdict::Counted,
-            "G2 violation: {label} was put on a rung whose once_yes the fold refused"
-        );
-    }
-
-    // Every candidate whose once_yes the fold refuses is on NO rung and refused at `checkin.answer`.
-    for (label, dev) in [
-        ("preset_grantor", &preset_grantor),
-        ("preset_lead", &preset_lead),
-        ("preset_board", &preset_board),
-        ("proposal_holder", &proposal_holder),
-    ] {
-        assert!(
-            ask_row
-                .rungs
-                .iter()
-                .all(|r| !r.people.contains(&dev.person)),
-            "{label} must not be placed on any rung: {:?}",
-            ask_row.rungs
-        );
-        let acts_before = log::acts(&lab.rows()).len();
-        let _ = refused(lab.answer(dev, held_id, Reply::ApproveOnce));
-        assert_eq!(
-            log::acts(&lab.rows()).len(),
-            acts_before,
-            "Gate must sign no once_yes for {label}"
-        );
-        let mut probe = base_once.clone();
-        probe.ask = AskId(id(&format!("g2-ord-off-{label}")));
-        probe.held_act = id(&format!("g2-ord-off-held-{label}"));
-        let act = lab.sign(dev, ACT_ONCE_YES, encode(&probe), None);
-        assert_eq!(
-            lab.receive(act),
-            Verdict::CountsForNothing(ANSWERER_WOULD_ASK),
-            "fold must refuse once_yes from {label}"
-        );
-    }
-
-    // Part B: Non-risky missing-power ladder obeys the exact same G2 invariant.
-    let frame = lab.frame(&LEDGER_WRITE, encode(&()), project);
-    let power_req = lab.request(LEDGER_WRITE, frame, project);
-    let (power_held, _) = held(lab.hold_for_power(&guest, &power_req));
-    let power_ask_id = core_gate::call::read_held(&lab.rows(), &power_held)
-        .expect("power held")
-        .0
-        .ask;
-    let (power_ask, _) = read_ask(&lab.rows(), power_ask_id).expect("power ask");
-    let power_base_once = ledger_once_yes(&lab, power_held, guest.person, Reach::At(project));
-    let power_non_owners: Vec<core_people::PersonId> = power_ask
-        .rungs
-        .iter()
-        .filter(|r| r.kind != RungKind::Owners)
-        .flat_map(|r| r.people.iter().copied())
-        .collect();
-    assert!(power_non_owners.contains(&grant_holder.person));
-    assert!(power_non_owners.contains(&role_table_holder.person));
-    for (idx, person) in power_non_owners.iter().enumerate() {
-        let (label, dev) = devices
-            .iter()
-            .find(|(_, d)| d.person == *person)
-            .expect("missing-power non-Owner candidate");
-        let mut probe = power_base_once.clone();
-        probe.ask = AskId(id(&format!("g2-pow-on-{label}-{idx}")));
-        probe.held_act = id(&format!("g2-pow-on-held-{label}-{idx}"));
-        let act = lab.sign(dev, ACT_ONCE_YES, encode(&probe), None);
-        assert_eq!(
-            lab.receive(act),
-            Verdict::Counted,
-            "G2 violation on missing-power ladder: {label} was put on a rung whose once_yes the fold refused"
-        );
-    }
-    for (label, dev) in [
-        ("preset_grantor", &preset_grantor),
-        ("preset_lead", &preset_lead),
-        ("preset_board", &preset_board),
-        ("proposal_holder", &proposal_holder),
-    ] {
-        assert!(
-            power_ask
-                .rungs
-                .iter()
-                .all(|r| !r.people.contains(&dev.person)),
-            "{label} must not be on any missing-power rung: {:?}",
-            power_ask.rungs
-        );
-        let acts_before = log::acts(&lab.rows()).len();
-        let _ = refused(lab.answer(dev, power_held, Reply::ApproveOnce));
-        assert_eq!(
-            log::acts(&lab.rows()).len(),
-            acts_before,
-            "Gate must sign no missing-power once_yes for {label}"
-        );
-    }
-}
-
-const LEDGER_READ: core_base::register::Name = core_base::register::Name::new("ledger.read");
-
-fn ledger_read_write_pack(minor: u32, member_presets: &[core_base::register::Name]) -> Pack {
-    let mut d = declared(LEDGER, &[LEDGER_READ]);
-    d.version = core_pack_api::Version::new(1, minor, 0);
+fn ledger(minor: u32, preset: Preset) -> Pack {
+    let reads: &[Name] = if preset == Read { &[LEDGER_READ] } else { &[] };
+    let mut d = declared(LEDGER, reads);
+    d.version = Version::new(1, minor, 0);
+    d.effects[0].guarded = preset == GuardedWrite;
     d.kinds = vec![table(&LEDGER_ROW)];
     d.verbs.push(writes(&LEDGER, &LEDGER_WRITE));
-    if !member_presets.is_empty() {
-        d.words.role_presets = vec![core_pack_api::RolePreset {
-            role: core_decls::grant::roles::MEMBER,
-            powers: member_presets.to_vec(),
-        }];
+    if preset != Absent {
+        let power = if preset == Read {
+            LEDGER_READ
+        } else {
+            LEDGER_WRITE
+        };
+        d.words.role_presets.push(RolePreset {
+            role: MEMBER,
+            powers: vec![power],
+        });
     }
     pack_of(d, move |run| {
         if *run.verb == LEDGER_READ {
@@ -2411,1183 +992,712 @@ fn ledger_read_write_pack(minor: u32, member_presets: &[core_base::register::Nam
     })
 }
 
-fn batch_accept_req(lab: &mut Lab, upgrades: Vec<core_pack_api::Pin>) -> core_gate::CallReq {
-    use core_gate::core_body::part_a::pack::AcceptNonWideningUpgradesArgs;
-    let frame = core_pack_api::ActInput {
-        args: encode(&AcceptNonWideningUpgradesArgs { upgrades }),
-        ..core_pack_api::ActInput::default()
+fn member_agent(lab: &mut Lab, name: &str, powers: &[Name]) -> Device {
+    let agent = lab.let_in_agent(name, powers);
+    lab.give_role(agent.holder(), MEMBER);
+    agent
+}
+
+fn builder(lab: &mut Lab, powers: &[Name]) -> Device {
+    let agent = lab.let_in_unnamed_agent("Builder", powers);
+    lab.give_role(agent.holder(), MEMBER);
+    agent
+}
+
+#[track_caller]
+fn verdict(gate: &Gate, act: ActId, expected: Verdict) {
+    assert_eq!(
+        log::verdict(&gate.store.snapshot(), &act),
+        Some(expected),
+        "{act:?}"
+    );
+}
+
+fn counted(gate: &Gate, entry: &CountedOnceYes) {
+    verdict(gate, ActId(entry.act), Counted);
+    assert_eq!(gate.folded.once_yes.for_ask(&entry.yes.ask), Some(entry));
+}
+
+fn rejected(gate: &Gate, ask: AskId, act: ActId) {
+    verdict(gate, act, CountsForNothing(ANSWERER_WOULD_ASK));
+    assert_eq!(gate.folded.once_yes.for_ask(&ask), None);
+}
+
+fn log_only(lab: &mut Lab, peer: &mut Gate) {
+    let acts = log::acts(&lab.rows())
+        .into_iter()
+        .map(|act| encode_unit(&Unit::Act(act)))
+        .collect();
+    peer.receive(lab.machine(), acts, lab.next());
+    assert!(
+        peer.store
+            .snapshot()
+            .get(&core_pack::row_key(&LEDGER))
+            .is_none()
+    );
+}
+
+fn packless_peer(lab: &mut Lab) -> Gate {
+    let mut peer = lab.pair_in_full();
+    lab.sync_without_catalogues(&mut peer);
+    peer
+}
+
+fn submit(lab: &mut Lab, verb: Name, pack: &Pack) {
+    let frame = ActInput {
+        args: pack.0.encode(),
+        ..Default::default()
     };
-    lab.request(
-        core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES,
-        frame.encode(),
-        vault_place(),
-    )
+    let req = lab.request(verb, frame.encode(), vault_place());
+    done(lab.tell(OWNER, &req));
+}
+
+fn missing_power(lab: &mut Lab, guest: &Device, place: Place) -> HeldId {
+    let req = lab.request_at(LEDGER_WRITE, &(), place);
+    held(lab.hold_for_power(guest, &req)).0
+}
+
+fn cannot_answer(lab: &mut Lab, person: &Device, held: HeldId) {
+    let acts = log::acts(&lab.rows()).len();
+    refused(lab.answer(person, held, Reply::ApproveOnce));
+    assert_eq!(log::acts(&lab.rows()).len(), acts);
+    assert!(
+        lab.gate
+            .folded
+            .once_yes
+            .for_ask(&lab.pending(held).ask)
+            .is_none()
+    );
+}
+
+fn ledger_once(lab: &Lab, held: HeldId, requester: PersonId) -> OnceYes {
+    let row = lab.pending(held);
+    let target = OnceTarget::Frame {
+        verb: row.verb.clone(),
+        place: row.place,
+        frame: row.input,
+    };
+    OnceYes {
+        ask: row.ask,
+        held_act: held.0,
+        effect: row.effect,
+        requester,
+        verb: row.verb,
+        power: LEDGER_WRITE,
+        opening_key: None,
+        reach: core_gate_read::opening::normalize_reach(Reach::At(row.place)),
+        target_digest: target.digest(),
+        program: false,
+    }
+}
+
+fn receive_yes(lab: &mut Lab, who: &Device, once: &OnceYes, expected: Verdict) -> ActId {
+    let act = lab.sign(who, ACT_ONCE_YES, encode(once), None);
+    let id = act.id();
+    assert_eq!(
+        lab.receive(act),
+        expected,
+        "approver {:?}, ask {:?}",
+        who.person,
+        once.ask
+    );
+    id
+}
+
+struct Project {
+    lead: Device,
+    builder: Device,
+    place: Place,
+}
+
+impl Project {
+    fn new(lab: &mut Lab, lead_powers: &[Name], builder_powers: &[Name]) -> Self {
+        let lead = member_agent(lab, "Lead", lead_powers);
+        let builder = builder(lab, builder_powers);
+        let (_, place) = lab.start_project("ledger work", Some(lead.person));
+        Self {
+            lead,
+            builder,
+            place,
+        }
+    }
+
+    fn request(&self, lab: &mut Lab) -> HeldId {
+        held(lab.call_at(&self.builder, LEDGER_WRITE, &(), self.place)).0
+    }
+
+    fn lead_asked(&self, lab: &mut Lab) -> HeldId {
+        let held = self.request(lab);
+        let row = lab.ask_of(held);
+        assert_eq!(row.rung, 0);
+        assert_eq!(row.rungs[0].kind, RungKind::Lead);
+        assert_eq!(row.rungs[0].people, [self.lead.person]);
+        held
+    }
+
+    fn approve(&self, lab: &mut Lab, held: HeldId) -> CountedOnceYes {
+        let ask = lab.pending(held).ask;
+        done(lab.answer(&self.lead, held, Reply::ApproveOnce));
+        lab.tick_ok();
+        assert_eq!(lab.rows().scan(&LEDGER_ROW, b"").len(), 1);
+        let entry = lab.gate.folded.once_yes.for_ask(&ask).unwrap();
+        assert_eq!(entry.approver, self.lead.person);
+        counted(&lab.gate, entry);
+        entry.clone()
+    }
+
+    fn skipped(&self, lab: &mut Lab) -> HeldId {
+        let held = self.request(lab);
+        let row = lab.ask_of(held);
+        assert!(row.skipped.contains(&RungKind::Lead));
+        assert!(
+            row.rungs
+                .iter()
+                .all(|r| !r.people.contains(&self.lead.person))
+        );
+        held
+    }
+
+    fn reject_new(&self, lab: &mut Lab) -> (AskId, ActId) {
+        let held = self.skipped(lab);
+        cannot_answer(lab, &self.lead, held);
+        let once = ledger_once(lab, held, self.builder.person);
+        let act = receive_yes(lab, &self.lead, &once, CountsForNothing(ANSWERER_WOULD_ASK));
+        rejected(&lab.gate, once.ask, act);
+        (once.ask, act)
+    }
+}
+
+#[test]
+fn a_once_yes_by_a_pack_role_preset_folds_alike_on_a_peer_without_the_pack_and_after_its_removal() {
+    let mut lab = Lab::open_legacy(Rooting::Rooted, vec![ledger(0, Write)]);
+    let project = Project::new(&mut lab, &[], &[]);
+    let (ask, act) = project.reject_new(&mut lab);
+    let mut peer = lab.pair_in_full();
+    log_only(&mut lab, &mut peer);
+    rejected(&peer, ask, act);
+    lab.owner(verbs::REMOVE, &LEDGER);
+    lab.tick_ok();
+    rejected(&lab.reopen().gate, ask, act);
+}
+
+#[test]
+fn a_pack_upgrade_that_changes_role_presets_does_not_change_how_a_past_once_yes_folds() {
+    let mut lab = Lab::open_legacy(Rooting::Rooted, vec![ledger(0, Write)]);
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    let preset = member_agent(&mut lab, "PresetLead", &[]);
+    let project = Project::new(&mut lab, &[LEDGER_WRITE], &[]);
+    let held = project.request(&mut lab);
+    let once = ledger_once(&lab, held, project.builder.person);
+    let denied = receive_yes(
+        &mut lab,
+        &preset,
+        &once,
+        CountsForNothing(ANSWERER_WOULD_ASK),
+    );
+    rejected(&lab.gate, once.ask, denied);
+    let held = project.request(&mut lab);
+    let granted = project.approve(&mut lab, held);
+    for next in [ledger(1, Absent), ledger(2, Write)] {
+        lab = lab.reopen_with(vec![next.clone()]);
+        submit(&mut lab, verbs::ACCEPT_UPGRADE, &next);
+        lab.tick_ok();
+        lab = lab.reopen();
+        rejected(&lab.gate, once.ask, denied);
+        counted(&lab.gate, &granted);
+    }
+}
+
+#[test]
+fn a_lead_with_a_grant_or_an_admitted_preset_can_approve_the_write() {
+    for powers in [&[LEDGER_WRITE][..], &[]] {
+        let pack = ledger(0, Write);
+        let mut lab = Lab::bare(Rooting::Rooted, vec![pack.clone()]);
+        lab.install(&pack.0);
+        let project = Project::new(&mut lab, powers, &[]);
+        let held = project.lead_asked(&mut lab);
+        let asks = lab.asks(&project.lead);
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0].ask, lab.pending(held).ask);
+        assert!(asks[0].reached);
+        let owner = lab.asks(OWNER);
+        assert_eq!(owner.len(), 1);
+        assert!(!owner[0].reached);
+        assert!(lab.rows().scan(&LEDGER_ROW, b"").is_empty());
+        let entry = project.approve(&mut lab, held);
+        // A preset needs the project rows to resolve role scope. A direct grant stands on the log alone.
+        if !powers.is_empty() {
+            let mut peer = lab.pair_in_full();
+            log_only(&mut lab, &mut peer);
+            counted(&peer, &entry);
+        }
+        counted(&packless_peer(&mut lab), &entry);
+    }
+}
+
+#[test]
+fn a_lead_by_a_preset_alone_is_on_no_rung_and_the_ask_climbs_at_once() {
+    let mut lab = Lab::open_legacy(Rooting::Rooted, vec![ledger(0, Write)]);
+    let lead = member_agent(&mut lab, "Lead", &[]);
+    let builder = builder(&mut lab, &[]);
+    let guest = lab.let_in("Guest", &[powers::READ]);
+    let (_, place) = lab.start_project_with_board("agents-preset-skip", Some(lead.person), vec![]);
+    done(lab.call_at(&lead, LEDGER_WRITE, &(), place));
+    assert_eq!(lab.rows().scan(&LEDGER_ROW, b"").len(), 1);
+    let project = Project {
+        lead,
+        builder,
+        place,
+    };
+    let held = project.skipped(&mut lab);
+    let ask = lab.pending(held).ask;
+    let row = lab.ask_row(ask);
+    assert_eq!(row.rung, 0);
+    assert_eq!(row.rungs[0].kind, RungKind::Owners);
+    assert_eq!(row.rungs[0].people, [lab.owner]);
+    assert!(lab.asks(&project.lead).is_empty());
+    let owner = lab.asks(OWNER);
+    assert_eq!(owner.len(), 1);
+    assert_eq!(owner[0].ask, ask);
+    assert!(owner[0].reached);
+    cannot_answer(&mut lab, &project.lead, held);
+    done(lab.answer(OWNER, held, Reply::ApproveOnce));
+    lab.tick_ok();
+
+    let held = missing_power(&mut lab, &guest, place);
+    let ask = lab.ask_of(held);
+    assert!(
+        ask.rungs
+            .iter()
+            .all(|r| !r.people.contains(&project.lead.person))
+    );
+    assert_eq!(ask.rungs[0].kind, RungKind::Owners);
+    assert!(lab.openings_asked(&project.lead).is_empty());
+    cannot_answer(&mut lab, &project.lead, held);
+}
+
+#[test]
+fn nobody_is_put_on_a_rung_whose_yes_the_fold_would_refuse() {
+    use core_decls::grant::roles::ADMIN;
+    use core_gate::core_body::part_b::people::{BIND_COMPANION, BindCompanionArgs};
+    let mut lab = Lab::open_legacy(Rooting::Rooted, vec![ledger(0, Write)]);
+    let grantor = lab.let_in("PresetGrantor", &[]);
+    lab.give_role(grantor.holder(), MEMBER);
+    let lead = member_agent(&mut lab, "PresetLead", &[]);
+    let board = lab.let_in("PresetBoard", &[]);
+    lab.give_role(board.holder(), MEMBER);
+    let proposal = lab.let_in_agent("ProposalHolder", &[]);
+    lab.give_proposal(proposal.holder(), &[LEDGER_WRITE]);
+    let grant = lab.let_in("GrantHolder", &[LEDGER_WRITE, ANSWER, powers::READ]);
+    let admin = lab.let_in("RoleTableHolder", &[ANSWER, powers::READ]);
+    lab.give_role(admin.holder(), ADMIN);
+    lab.add_role_powers(ADMIN, &[LEDGER_WRITE]);
+    let builder = builder(&mut lab, &[]);
+    let guest = lab.let_in("Guest", &[powers::READ]);
+    let (_, place) =
+        lab.start_project_with_board("g2-guard", Some(lead.person), vec![board.person]);
+    done(lab.call(
+        OWNER,
+        BIND_COMPANION,
+        &BindCompanionArgs {
+            agent: builder.person,
+            behind: grantor.person,
+        },
+    ));
+
+    for requester in [&builder, &guest] {
+        let ordinary = requester.person == builder.person;
+        let held = if ordinary {
+            held(lab.call_at(requester, LEDGER_WRITE, &(), place)).0
+        } else {
+            missing_power(&mut lab, requester, place)
+        };
+        let once = ledger_once(&lab, held, requester.person);
+        let row = lab.ask_row(once.ask);
+        if ordinary {
+            for skipped in [RungKind::Grantor, RungKind::Lead, RungKind::Board] {
+                assert!(row.skipped.contains(&skipped), "{skipped:?}");
+            }
+            assert_eq!(row.rungs[0].kind, RungKind::Holders);
+            for who in [&grant, &admin] {
+                assert!(row.rungs[0].people.contains(&who.person));
+            }
+        }
+        let on_rung: Vec<_> = row
+            .rungs
+            .iter()
+            .filter(|r| r.kind != RungKind::Owners)
+            .flat_map(|r| r.people.iter().copied())
+            .collect();
+        let trial = |lab: &mut Lab, who: &Device, idx: usize, expected| {
+            let tag = format!("{:?}-{:?}-{idx}", requester.person, who.person);
+            let probe = OnceYes {
+                ask: AskId(id(&format!("ask-{tag}"))),
+                held_act: id(&format!("held-{tag}")),
+                ..once.clone()
+            };
+            receive_yes(lab, who, &probe, expected);
+        };
+        for who in [&grant, &admin] {
+            assert!(on_rung.contains(&who.person));
+        }
+        for (idx, person) in on_rung.iter().enumerate() {
+            let who = [&grant, &admin]
+                .into_iter()
+                .find(|d| d.person == *person)
+                .expect("unqualified holder on a rung");
+            trial(&mut lab, who, idx, Counted);
+        }
+        for who in [&grantor, &lead, &board, &proposal] {
+            assert!(row.rungs.iter().all(|r| !r.people.contains(&who.person)));
+            cannot_answer(&mut lab, who, held);
+            trial(&mut lab, who, 0, CountsForNothing(ANSWERER_WOULD_ASK));
+        }
+    }
+}
+
+type Presets = BTreeMap<Name, BTreeSet<Name>>;
+
+fn member_presets(power: Name) -> Presets {
+    [(MEMBER, [power].into())].into()
 }
 
 #[test]
 fn a_once_yes_by_a_preset_an_admitted_install_carries_is_counted_alike_on_both_machines() {
-    use core_checkin::classes::{REVERSIBLE_WORK, WIDEN_OTHERS_GRANT};
-    use core_checkin::{Mode, Subject, Whom};
+    let pack = ledger(0, Write);
+    let mut lab = Lab::bare(Rooting::Rooted, vec![pack.clone()]);
+    let mut joined = lab.joined_peer();
+    lab.install(&pack.0);
+    lab = lab.without_routine_asks();
+    let expected = member_presets(LEDGER_WRITE);
+    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), Some(&expected));
+    let project = Project::new(&mut lab, &[], &[]);
+    let held = project.request(&mut lab);
+    let entry = project.approve(&mut lab, held);
 
-    // Start bare, pair an already-joined peer WITHOUT `ledger` compiled (so it holds core's
-    // accepted role-table default and zero packs), THEN install `ledger` on primary.
-    let pack = ledger_preset_pack(0, true);
-    let pack_decl = pack.0.clone();
-    let mut lab = Lab::bare(Rooting::Rooted, vec![pack]);
-    let mut joined_peer = lab.pair_in_full_with_packs(&[]);
-    lab.exchange(&mut joined_peer);
-
-    // Owner installs `ledger` via `pack.install`: the admitted `ACT_INSTALL` in the log carries
-    // `MEMBER -> ledger.write`.
-    lab.install(&pack_decl);
-    for class in [REVERSIBLE_WORK, WIDEN_OTHERS_GRANT] {
-        lab.mode(Whom::Everyone, Subject::Class(class), Mode::NeverAsk);
+    log_only(&mut lab, &mut joined);
+    let joining = packless_peer(&mut lab);
+    for peer in [&joined, &joining] {
+        counted(peer, &entry);
+        assert_eq!(peer.folded.install_presets_of(&LEDGER), Some(&expected));
     }
-    assert!(
-        lab.gate
-            .folded
-            .install_presets_of(&LEDGER)
-            .and_then(|m| m.get(&core_decls::grant::roles::MEMBER))
-            .is_some_and(|ps| ps.contains(&LEDGER_WRITE)),
-        "admitted install act must carry MEMBER -> ledger.write in the fold"
-    );
-
-    // Lead and Builder hold ONLY `MEMBER` (no explicit `ledger.write` Grant, no `grant.role_scope`
-    // entry for `ledger.write`).
-    let lead = lab.let_in_agent("Lead", &[]);
-    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
-    let builder = lab.let_in_unnamed_agent("Builder", &[]);
-    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
-    let (_, project) = lab.start_project("agents-admitted-preset", Some(lead.person));
-
-    let held_id = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_id = core_gate::call::read_held(&lab.rows(), &held_id)
-        .expect("held act")
-        .0
-        .ask;
-
-    // Lead answers by the preset carried in the admitted install act; primary counts it and runs the act.
-    done(lab.answer(&lead, held_id, Reply::ApproveOnce));
-    let resumed = lab.tick();
-    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
-    assert_eq!(lab.rows().scan(&LEDGER_ROW, b"").len(), 1);
-
-    let counted = lab
-        .gate
-        .folded
-        .once_yes
-        .for_ask(&ask_id)
-        .cloned()
-        .expect("once_yes counted on primary");
-    let once_act_id = core_vault::ActId(counted.act);
-    assert_eq!(counted.approver, lead.person);
-    assert_eq!(
-        log::verdict(&lab.rows(), &once_act_id),
-        Some(Verdict::Counted)
-    );
-
-    // 1a. Already-joined peer WITHOUT `ledger` compiled receives STRICTLY `Unit::Act` log entries
-    //     (zero row units, zero pack.catalogue rows): counts alike from the log alone.
-    let log_only: Vec<Vec<u8>> = log::acts(&lab.rows())
-        .into_iter()
-        .map(|a| encode_unit(&Unit::Act(a)))
-        .collect();
-    let t = lab.next();
-    joined_peer.receive(lab.machine(), log_only, t);
-    assert!(
-        joined_peer
-            .store
-            .snapshot()
-            .get(&core_pack::row_key(&LEDGER))
-            .is_none(),
-        "already-joined peer holds no catalogue row for ledger"
-    );
-    assert_eq!(
-        log::verdict(&joined_peer.store.snapshot(), &once_act_id),
-        Some(Verdict::Counted),
-        "already-joined peer without pack (log-only) must count once_yes from admitted install"
-    );
-    assert_eq!(joined_peer.folded.once_yes.for_ask(&ask_id), Some(&counted));
-    assert_eq!(
-        joined_peer.folded.install_presets_of(&LEDGER),
-        lab.gate.folded.install_presets_of(&LEDGER)
-    );
-
-    // 1b. Brand-new joining peer WITHOUT `ledger` compiled receives units BEFORE any pack
-    //     catalogue arrives: counts alike on both machines.
-    let mut peer = lab.pair_in_full_with_packs(&[]);
-    lab.sync_without_catalogues(&mut peer);
-    assert_eq!(
-        log::verdict(&peer.store.snapshot(), &once_act_id),
-        Some(Verdict::Counted),
-        "joining peer without pack (before pack.catalogue arrives) must count once_yes from admitted install"
-    );
-    assert_eq!(
-        peer.folded.once_yes.for_ask(&ask_id),
-        Some(&counted),
-        "peer without pack must match primary once_yes state"
-    );
-    assert_eq!(
-        peer.folded.install_presets_of(&LEDGER),
-        lab.gate.folded.install_presets_of(&LEDGER),
-        "peer without pack must fold identical install presets from the log"
-    );
-
-    // 2. After `pack.remove` and a reopen, the past once-yes still folds as counted identically.
-    lab.owner(core_pack::verbs::REMOVE, &LEDGER);
-    let removed = lab.tick();
-    assert!(removed.refused.is_empty(), "{:?}", removed.refused);
-    let lab = lab.reopen();
-    assert_eq!(
-        log::verdict(&lab.rows(), &once_act_id),
-        Some(Verdict::Counted),
-        "reopen after pack.remove must keep the counted verdict"
-    );
-    assert_eq!(
-        lab.gate.folded.once_yes.for_ask(&ask_id),
-        Some(&counted),
-        "reopen after pack.remove must fold the past preset once_yes identically"
-    );
-}
-
-#[test]
-fn after_an_admitted_upgrade_that_drops_a_preset_the_past_yes_counts_and_a_new_one_does_not() {
-    let mut lab = Lab::open(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
-    lab.set(
-        core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
-        core_decls::setting::Value::Bool(true),
-    );
-
-    // Lead holds ONLY `MEMBER` (never an explicit `ledger.write` Grant).
-    // Builder holds explicit `ledger.write` so its own calls still enter Check-in after v1.1.0
-    // drops `ledger.write` from `MEMBER`'s preset.
-    let lead = lab.let_in_agent("Lead", &[]);
-    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
-    let builder = lab.let_in_unnamed_agent("Builder", &[LEDGER_WRITE]);
-    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
-    let (_, project) = lab.start_project("agents-drop-preset", Some(lead.person));
-
-    // Under v1.0.0 (`MEMBER -> ledger.write` carried in admitted install): Lead's yes counts.
-    let held_past = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_past = core_gate::call::read_held(&lab.rows(), &held_past)
-        .expect("held past")
-        .0
-        .ask;
-    done(lab.answer(&lead, held_past, Reply::ApproveOnce));
-    let resumed = lab.tick();
-    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
-    let past_entry = lab
-        .gate
-        .folded
-        .once_yes
-        .for_ask(&ask_past)
-        .cloned()
-        .expect("past once_yes counted under v1.0.0");
-    let past_once_id = core_vault::ActId(past_entry.act);
-    assert_eq!(
-        log::verdict(&lab.rows(), &past_once_id),
-        Some(Verdict::Counted)
-    );
-
-    // Admitted upgrade to v1.1.0 drops `MEMBER -> ledger.write`: replaces v1.0.0's presets in the log.
-    let v2 = ledger_preset_pack(1, false);
-    lab = lab.reopen_with(vec![v2.clone()]);
-    let frame = core_pack_api::ActInput {
-        args: v2.0.encode(),
-        ..core_pack_api::ActInput::default()
-    };
-    let accept = lab.request(
-        core_pack::verbs::ACCEPT_UPGRADE,
-        frame.encode(),
-        vault_place(),
-    );
-    done(lab.tell(OWNER, &accept));
-    let upgraded = lab.tick();
-    assert!(upgraded.refused.is_empty(), "{:?}", upgraded.refused);
-    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
-
-    // After the upgrade: Lead is on NO rung for a new held write, `checkin.answer` is refused,
-    // and a directly signed new `checkin.once_yes` counts for nothing.
-    let held_new = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_new = core_gate::call::read_held(&lab.rows(), &held_new)
-        .expect("held new")
-        .0
-        .ask;
-    let (new_ask_row, _) = read_ask(&lab.rows(), ask_new).expect("new ask row");
-    assert!(new_ask_row.skipped.contains(&RungKind::Lead));
-    assert!(
-        new_ask_row
-            .rungs
-            .iter()
-            .all(|r| !r.people.contains(&lead.person))
-    );
-    let _ = refused(lab.answer(&lead, held_new, Reply::ApproveOnce));
-
-    let new_once = ledger_once_yes(&lab, held_new, builder.person, Reach::At(project));
-    let new_once_act = lab.sign(&lead, ACT_ONCE_YES, encode(&new_once), None);
-    let new_once_id = new_once_act.id();
-    assert_eq!(
-        lab.receive(new_once_act),
-        Verdict::CountsForNothing(ANSWERER_WOULD_ASK)
-    );
-    assert_eq!(lab.gate.folded.once_yes.for_ask(&ask_new), None);
-    assert_eq!(
-        lab.gate.folded.once_yes.for_ask(&ask_past),
-        Some(&past_entry)
-    );
-
-    // Peer without the pack (before pack.catalogue arrives) and reopen both keep the past yes counted and refuse the new one.
-    let mut peer = lab.pair_in_full_with_packs(&[]);
-    lab.sync_without_catalogues(&mut peer);
-    assert_eq!(
-        log::verdict(&peer.store.snapshot(), &past_once_id),
-        Some(Verdict::Counted)
-    );
-    assert_eq!(peer.folded.once_yes.for_ask(&ask_past), Some(&past_entry));
-    assert_eq!(
-        log::verdict(&peer.store.snapshot(), &new_once_id),
-        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK))
-    );
-    assert_eq!(peer.folded.once_yes.for_ask(&ask_new), None);
-
-    let lab = lab.reopen();
-    assert_eq!(
-        log::verdict(&lab.rows(), &past_once_id),
-        Some(Verdict::Counted)
-    );
-    assert_eq!(
-        lab.gate.folded.once_yes.for_ask(&ask_past),
-        Some(&past_entry)
-    );
-    assert_eq!(
-        log::verdict(&lab.rows(), &new_once_id),
-        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK))
-    );
-    assert_eq!(lab.gate.folded.once_yes.for_ask(&ask_new), None);
-}
-
-#[test]
-fn a_lead_by_a_preset_an_admitted_install_carries_is_on_its_rung_and_its_answer_runs_the_act() {
-    // Proof (g)'s twin with a lead holding ONLY `MEMBER` (no explicit `ledger.write` Grant):
-    // `pack.install` carries `MEMBER -> ledger.write` in the admitted `ACT_INSTALL` act.
-    let pack = ledger_preset_pack(0, true);
-    let pack_decl = pack.0.clone();
-    let mut lab = Lab::bare(Rooting::Rooted, vec![pack]);
-    lab.install(&pack_decl);
-
-    let lead = lab.let_in_agent("Lead", &[]);
-    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
-    let builder = lab.let_in_unnamed_agent("Builder", &[]);
-    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
-    let (_, project) = lab.start_project("agents-preset-lead-g", Some(lead.person));
-
-    let held_id = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_id = core_gate::call::read_held(&lab.rows(), &held_id)
-        .expect("held act")
-        .0
-        .ask;
-    let (ask_row, _) = read_ask(&lab.rows(), ask_id).expect("ask row");
-    assert_eq!(ask_row.rung, 0);
-    assert_eq!(ask_row.rungs[0].kind, RungKind::Lead);
-    assert_eq!(ask_row.rungs[0].people, vec![lead.person]);
-
-    let lead_asks = lab.asks(&lead);
-    assert_eq!(lead_asks.len(), 1, "preset lead sees the ask on its rung");
-    assert_eq!(lead_asks[0].ask, ask_id);
-    assert!(lead_asks[0].reached);
-    let owner_asks = lab.asks(OWNER);
-    assert_eq!(owner_asks.len(), 1);
-    assert!(
-        !owner_asks[0].reached,
-        "Owner not reached while Lead stands on its rung"
-    );
-
-    assert!(lab.rows().scan(&LEDGER_ROW, b"").is_empty());
-
-    done(lab.answer(&lead, held_id, Reply::ApproveOnce));
-    let resumed = lab.tick();
-    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
-    assert_eq!(
-        lab.rows().scan(&LEDGER_ROW, b"").len(),
-        1,
-        "lead's preset-backed answer ran the held act"
-    );
-
-    let entry = lab
-        .gate
-        .folded
-        .once_yes
-        .for_ask(&ask_id)
-        .cloned()
-        .expect("once_yes counted on primary");
-    assert_eq!(entry.approver, lead.person);
-    assert_eq!(
-        log::verdict(&lab.rows(), &core_vault::ActId(entry.act)),
-        Some(Verdict::Counted)
-    );
-
-    // Peer without `ledger` compiled folds the preset-backed lead once_yes identically before catalogues.
-    let mut peer = lab.pair_in_full_with_packs(&[]);
-    lab.sync_without_catalogues(&mut peer);
-    assert_eq!(
-        peer.folded.once_yes.for_ask(&ask_id),
-        Some(&entry),
-        "peer without pack folds preset-backed lead once_yes identically"
-    );
+    lab.owner(verbs::REMOVE, &LEDGER);
+    lab.tick_ok();
+    counted(&lab.reopen().gate, &entry);
 }
 
 #[test]
 fn a_batch_install_that_carries_a_wider_preset_counts_for_nothing_anywhere() {
-    use core_decls::grant::roles;
-    use core_gate_read::opening::{PackBatchOnceWitness, encode_pack_install_payload_with_presets};
-    use std::collections::{BTreeMap, BTreeSet};
-
-    // v1.0.0 installed by Owner carries ONLY `MEMBER -> ledger.read` (never `ledger.write`).
-    let v1 = ledger_read_write_pack(0, &[LEDGER_READ]);
-    let mut lab = Lab::open(Rooting::Rooted, vec![v1]);
-    lab.set(
-        core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
-        core_decls::setting::Value::Bool(true),
-    );
-
+    use core_decls::grant::roles::DELEGATE;
+    use core_gate::core_body::part_a::pack::AcceptNonWideningUpgradesArgs;
+    use core_gate_read::opening::PackBatchOnceWitness;
+    use core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES;
+    use core_pack::words::NOT_PROVED;
+    let mut lab = Lab::open(Rooting::Rooted, vec![ledger(0, Read)]);
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
     let mina = lab.let_in("Mina", &[LEDGER_READ]);
-    let lead = lab.let_in_agent("Lead", &[]);
-    lab.give_role(lead.holder(), roles::MEMBER);
-    let builder = lab.let_in_unnamed_agent("Builder", &[LEDGER_WRITE]);
-    lab.give_role(builder.holder(), roles::MEMBER);
-    let (_, project) = lab.start_project("agents-batch-widen", Some(lead.person));
-
-    // Reopen with non-widening v1.1.0 waiting and obtain a genuine Owner batch `ApproveOnce` for Mina.
-    let v2 = ledger_read_write_pack(1, &[LEDGER_READ]);
-    let v2_pin = v2.0.pin();
-    let mut lab = lab.reopen_with(vec![v2]);
-
-    let req = batch_accept_req(&mut lab, vec![v2_pin.clone()]);
-    let _held_batch = held(lab.tell(&mina, &req)).0;
-    let asked = lab.asked_for_verb(OWNER, &core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES);
-    done(lab.choose(OWNER, &asked, Reply::ApproveOnce));
-    let report = lab.tick();
-    assert!(report.refused.is_empty(), "{:?}", report.refused);
-    let once_id = lab
-        .gate
-        .folded
-        .once_yes
-        .for_ask(&asked.ask)
-        .expect("batch once_yes counted")
-        .act;
+    let project = Project::new(&mut lab, &[], &[LEDGER_WRITE]);
+    let next = ledger(1, Read);
+    let pin = next.0.pin();
+    lab = lab.reopen_with(vec![next]);
+    let args = AcceptNonWideningUpgradesArgs {
+        upgrades: vec![pin.clone()],
+    };
+    held(lab.call(&mina, ACCEPT_NON_WIDENING_UPGRADES, &args));
+    let ask = lab.asked_for_verb(OWNER, &ACCEPT_NON_WIDENING_UPGRADES);
+    done(lab.choose(OWNER, &ask, ApproveOnce));
+    lab.tick_ok();
+    let once_id = lab.gate.folded.once_yes.for_ask(&ask.ask).unwrap().act;
     let witness = PackBatchOnceWitness {
         once_id,
-        pins: vec![v2_pin.clone()],
+        pins: vec![pin.clone()],
         close: true,
     };
+    let install = |lab: &mut Lab, presets: &Presets, expected| {
+        let payload =
+            encode_pack_install_payload_with_presets(pin.clone(), Some(&witness), presets);
+        let act = lab.sign(&mina, ACT_INSTALL, payload, None);
+        let id = act.id();
+        assert_eq!(lab.receive(act), expected);
+        id
+    };
+    let original = member_presets(LEDGER_READ);
+    let mut wider_power = original.clone();
+    wider_power.get_mut(&MEMBER).unwrap().insert(LEDGER_WRITE);
+    let mut wider_role = original.clone();
+    wider_role.insert(DELEGATE, [LEDGER_READ].into());
 
-    // 1. Batch install adding a wider power (`ledger.write`) to `MEMBER`: counts for nothing.
-    let wider_power: BTreeMap<core_base::register::Name, BTreeSet<core_base::register::Name>> = [(
-        roles::MEMBER,
-        [LEDGER_READ, LEDGER_WRITE].into_iter().collect(),
-    )]
-    .into_iter()
-    .collect();
-    let wider_power_payload =
-        encode_pack_install_payload_with_presets(v2_pin.clone(), Some(&witness), &wider_power);
-    let wider_power_act = lab.sign(&mina, core_pack::ACT_INSTALL, wider_power_payload, None);
-    let wider_power_id = wider_power_act.id();
-    assert_eq!(
-        lab.receive(wider_power_act),
-        Verdict::CountsForNothing(core_pack::words::NOT_PROVED),
-        "batch install widening a role's powers must count for nothing"
+    let widened = [wider_power, wider_role].map(|presets| {
+        let act = install(&mut lab, &presets, CountsForNothing(NOT_PROVED));
+        assert!(
+            !lab.gate
+                .folded
+                .pins
+                .get(&LEDGER)
+                .is_some_and(|ps| ps.contains(&pin.hash.0))
+        );
+        assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), Some(&original));
+        act
+    });
+    let held = project.request(&mut lab);
+    let once = ledger_once(&lab, held, project.builder.person);
+    let denied = receive_yes(
+        &mut lab,
+        &project.lead,
+        &once,
+        CountsForNothing(ANSWERER_WOULD_ASK),
     );
-
-    // 2. Batch install adding a new role (`DELEGATE -> ledger.read`): counts for nothing.
-    let wider_role: BTreeMap<core_base::register::Name, BTreeSet<core_base::register::Name>> = [
-        (roles::MEMBER, [LEDGER_READ].into_iter().collect()),
-        (roles::DELEGATE, [LEDGER_READ].into_iter().collect()),
-    ]
-    .into_iter()
-    .collect();
-    let wider_role_payload =
-        encode_pack_install_payload_with_presets(v2_pin.clone(), Some(&witness), &wider_role);
-    let wider_role_act = lab.sign(&mina, core_pack::ACT_INSTALL, wider_role_payload, None);
-    let wider_role_id = wider_role_act.id();
-    assert_eq!(
-        lab.receive(wider_role_act),
-        Verdict::CountsForNothing(core_pack::words::NOT_PROVED),
-        "batch install widening presets to another role must count for nothing"
-    );
-
-    // Neither wider act mutated `pins` or `install_presets`, nor granted `ledger.write` to `MEMBER`.
-    assert!(
-        !lab.gate
-            .folded
-            .pins
-            .get(&LEDGER)
-            .is_some_and(|ps| ps.contains(&v2_pin.hash.0))
-    );
-    assert_eq!(
-        lab.gate.folded.install_presets_of(&LEDGER),
-        Some(
-            &[(roles::MEMBER, [LEDGER_READ].into_iter().collect())]
-                .into_iter()
-                .collect()
-        )
-    );
-
-    let held_write = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_write = core_gate::call::read_held(&lab.rows(), &held_write)
-        .expect("held write")
-        .0
-        .ask;
-    let once_write = ledger_once_yes(&lab, held_write, builder.person, Reach::At(project));
-    let once_write_act = lab.sign(&lead, ACT_ONCE_YES, encode(&once_write), None);
-    let once_write_id = once_write_act.id();
-    assert_eq!(
-        lab.receive(once_write_act),
-        Verdict::CountsForNothing(ANSWERER_WOULD_ASK),
-        "widened batch preset must never authorize a once_yes"
-    );
-    assert_eq!(lab.gate.folded.once_yes.for_ask(&ask_write), None);
-
-    // 3. The SAME batch witness with a narrowed preset (`{}`) counts cleanly (proving refusal above
-    //    was strictly the widening check, and that narrowing on the batch road works).
-    let narrowed_payload =
-        encode_pack_install_payload_with_presets(v2_pin.clone(), Some(&witness), &BTreeMap::new());
-    let narrowed_act = lab.sign(&mina, core_pack::ACT_INSTALL, narrowed_payload, None);
-    let narrowed_id = narrowed_act.id();
-    assert_eq!(
-        lab.receive(narrowed_act),
-        Verdict::Counted,
-        "narrowing batch install under the same witness must count"
-    );
+    rejected(&lab.gate, once.ask, denied);
+    let narrowed = install(&mut lab, &Presets::new(), Counted);
     assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
-
-    // 4. Peer without `ledger` compiled (before catalogues) and reopen agree on every verdict.
-    let mut peer = lab.pair_in_full_with_packs(&[]);
-    lab.sync_without_catalogues(&mut peer);
+    let peer = packless_peer(&mut lab);
     let reopened = lab.reopen();
-    for (label, snap, folded) in [
-        ("peer", peer.store.snapshot(), &peer.folded),
-        ("reopen", reopened.rows(), &reopened.gate.folded),
-    ] {
-        assert_eq!(
-            log::verdict(&snap, &wider_power_id),
-            Some(Verdict::CountsForNothing(core_pack::words::NOT_PROVED)),
-            "{label}: wider power batch install must count for nothing"
-        );
-        assert_eq!(
-            log::verdict(&snap, &wider_role_id),
-            Some(Verdict::CountsForNothing(core_pack::words::NOT_PROVED)),
-            "{label}: wider role batch install must count for nothing"
-        );
-        assert_eq!(
-            log::verdict(&snap, &once_write_id),
-            Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK)),
-            "{label}: once_yes relying on wider batch preset must count for nothing"
-        );
-        assert_eq!(
-            log::verdict(&snap, &narrowed_id),
-            Some(Verdict::Counted),
-            "{label}: narrowed batch install must stay counted"
-        );
-        assert_eq!(folded.install_presets_of(&LEDGER), None);
+    for gate in [&peer, &reopened.gate] {
+        for act in widened {
+            verdict(gate, act, CountsForNothing(NOT_PROVED));
+        }
+        rejected(gate, once.ask, denied);
+        verdict(gate, narrowed, Counted);
+        assert_eq!(gate.folded.install_presets_of(&LEDGER), None);
     }
+}
+
+fn malformed_presets(pin: Pin, bad: &[u8]) -> Vec<u8> {
+    let mut payload = encode(&core_pack::InstallAct { pin });
+    payload.extend_from_slice(PACK_INSTALL_PRESETS_MAGIC);
+    payload.push(PACK_INSTALL_PRESETS_VERSION);
+    payload.extend_from_slice(bad);
+    payload
 }
 
 #[test]
 fn an_install_act_written_before_this_row_carries_no_preset_and_counts_for_nothing() {
-    use core_gate_read::opening::{PACK_INSTALL_PRESETS_MAGIC, PACK_INSTALL_PRESETS_VERSION};
-
-    let pack = ledger_preset_pack(0, true);
+    let pack = ledger(0, Write);
     let pin = pack.0.pin();
-    let old_bytes = postcard::to_allocvec(&core_pack::InstallAct { pin: pin.clone() }).unwrap();
-
-    // Install using the exact pre-row-2 payload bytes (`InstallAct { pin }` alone, no presets).
     let mut lab = Lab::open_legacy(Rooting::Rooted, vec![pack]);
-    let install_act = log::acts(&lab.rows())
+    let install = log::acts(&lab.rows())
         .into_iter()
-        .find(|a| a.body.kind == core_pack::ACT_INSTALL)
-        .expect("old-format ACT_INSTALL in log");
+        .find(|a| a.body.kind == ACT_INSTALL)
+        .unwrap();
     assert_eq!(
-        install_act.body.payload, old_bytes,
-        "install act must hold the exact old bytes written before this row"
+        install.body.payload,
+        encode(&core_pack::InstallAct { pin: pin.clone() })
     );
-    assert_eq!(
-        log::verdict(&lab.rows(), &install_act.id()),
-        Some(Verdict::Counted),
-        "old-format install act itself still folds as Counted for PK-7"
-    );
+    verdict(&lab.gate, install.id(), Counted);
     assert!(
         lab.gate
             .folded
             .pins
             .get(&LEDGER)
-            .is_some_and(|ps| ps.contains(&pin.hash.0))
-    );
-    assert_eq!(
-        lab.gate.folded.install_presets_of(&LEDGER),
-        None,
-        "old-format install act carries no role presets"
-    );
-
-    let lead = lab.let_in_agent("Lead", &[]);
-    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
-    let builder = lab.let_in_unnamed_agent("Builder", &[]);
-    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
-    let (_, project) = lab.start_project("agents-old-install", Some(lead.person));
-
-    let held_id = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_id = core_gate::call::read_held(&lab.rows(), &held_id)
-        .expect("held act")
-        .0
-        .ask;
-    let (ask_row, _) = read_ask(&lab.rows(), ask_id).expect("ask row");
-    assert!(ask_row.skipped.contains(&RungKind::Lead));
-    let _ = refused(lab.answer(&lead, held_id, Reply::ApproveOnce));
-
-    let once = ledger_once_yes(&lab, held_id, builder.person, Reach::At(project));
-    let once_act = lab.sign(&lead, ACT_ONCE_YES, encode(&once), None);
-    let once_id = once_act.id();
-    assert_eq!(
-        lab.receive(once_act),
-        Verdict::CountsForNothing(ANSWERER_WOULD_ASK)
-    );
-    assert_eq!(lab.gate.folded.once_yes.for_ask(&ask_id), None);
-
-    // CONDITION NOT READ: an install act whose presets section cannot be decoded also carries
-    // nothing (no power from it, no refusal of the install itself).
-    let mut corrupt_payload = old_bytes;
-    corrupt_payload.extend_from_slice(PACK_INSTALL_PRESETS_MAGIC);
-    corrupt_payload.push(PACK_INSTALL_PRESETS_VERSION);
-    corrupt_payload.extend_from_slice(&[0xFF, 0xFF, 0x05]);
-    let corrupt_id = lab.this_machine_signs(core_pack::ACT_INSTALL, corrupt_payload);
-    assert_eq!(
-        log::verdict(&lab.rows(), &corrupt_id),
-        Some(Verdict::Counted),
-        "undecodable presets must not refuse the install act"
+            .unwrap()
+            .contains(&pin.hash.0)
     );
     assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
-
-    let mut peer = lab.pair_in_full_with_packs(&[]);
-    lab.sync_without_catalogues(&mut peer);
-    assert_eq!(
-        log::verdict(&peer.store.snapshot(), &once_id),
-        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK))
-    );
-    assert_eq!(
-        log::verdict(&peer.store.snapshot(), &corrupt_id),
-        Some(Verdict::Counted)
-    );
-    assert_eq!(peer.folded.install_presets_of(&LEDGER), None);
+    let project = Project::new(&mut lab, &[], &[]);
+    let (ask, act) = project.reject_new(&mut lab);
+    let corrupt = lab.this_machine_signs(ACT_INSTALL, malformed_presets(pin, &[0xff, 0xff, 0x05]));
+    let peer = packless_peer(&mut lab);
+    for gate in [&lab.gate, &peer] {
+        rejected(gate, ask, act);
+        verdict(gate, corrupt, Counted);
+        assert_eq!(gate.folded.install_presets_of(&LEDGER), None);
+    }
 }
 
 #[test]
 fn a_recount_from_the_log_alone_equals_the_running_fold() {
-    use core_decls::grant::roles;
     use core_gate_read::folded::{FoldContext, Folded};
-    use core_gate_read::opening::{
-        PACK_INSTALL_PRESETS_MAGIC, PACK_INSTALL_PRESETS_VERSION,
-        encode_pack_install_payload_with_presets,
+    let mut lab = Lab::open(Rooting::Rooted, vec![ledger(0, Write)]);
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    let project = Project::new(&mut lab, &[], &[LEDGER_WRITE]);
+    let held = project.request(&mut lab);
+    let first = ledger_once(&lab, held, project.builder.person);
+    let first_id = receive_yes(&mut lab, &project.lead, &first, Counted);
+    let empty =
+        encode_pack_install_payload_with_presets(ledger(1, Absent).0.pin(), None, &Presets::new());
+    let valid = encode_pack_install_payload_with_presets(
+        ledger(2, Write).0.pin(),
+        None,
+        &member_presets(LEDGER_WRITE),
+    );
+    let corrupt = malformed_presets(ledger(3, Write).0.pin(), &[0xfe, 0x01]);
+    lab.this_machine_signs(ACT_INSTALL, empty);
+    let held = project.request(&mut lab);
+    let mut probe = ledger_once(&lab, held, project.builder.person);
+    let denied = CountsForNothing(ANSWERER_WOULD_ASK);
+    let mut cases = vec![(first_id, Counted)];
+    for (round, payload, expected) in [
+        (2, None, denied.clone()),
+        (3, Some(valid), Counted),
+        (4, Some(corrupt), denied),
+    ] {
+        if let Some(payload) = payload {
+            lab.this_machine_signs(ACT_INSTALL, payload);
+        }
+        probe.ask = AskId(id(&format!("recount-ask-{round}")));
+        probe.held_act = id(&format!("recount-held-{round}"));
+        let act = receive_yes(&mut lab, &project.lead, &probe, expected.clone());
+        cases.push((act, expected));
+    }
+    let mut peer = lab.pair_in_full();
+    for (act, expected) in cases {
+        verdict(&lab.gate, act, expected);
+    }
+    assert!(lab.gate.folded.once_yes.for_ask(&first.ask).is_some());
+    let once = lab.gate.folded.once_yes.clone();
+    let pins = lab.gate.folded.pins.clone();
+    let presets = lab.gate.folded.install_presets().clone();
+    let assert_fold = |fold: &Folded| {
+        assert_eq!(fold.once_yes, once);
+        assert_eq!(fold.pins, pins);
+        assert_eq!(fold.install_presets(), &presets);
     };
-    use std::collections::{BTreeMap, BTreeSet};
-
-    let mut lab = Lab::open(Rooting::Rooted, vec![ledger_preset_pack(0, true)]);
-    lab.set(
-        core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
-        core_decls::setting::Value::Bool(true),
-    );
-
-    let lead = lab.let_in_agent("Lead", &[]);
-    lab.give_role(lead.holder(), roles::MEMBER);
-    let builder = lab.let_in_unnamed_agent("Builder", &[LEDGER_WRITE]);
-    lab.give_role(builder.holder(), roles::MEMBER);
-    let (_, project) = lab.start_project("agents-recount", Some(lead.person));
-
-    // Step 1: Under v1.0.0 (`MEMBER -> ledger.write`), Lead's once_yes #1 counts.
-    let held_1 = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_1 = core_gate::call::read_held(&lab.rows(), &held_1)
-        .expect("held 1")
-        .0
-        .ask;
-    let once_1 = ledger_once_yes(&lab, held_1, builder.person, Reach::At(project));
-    let once_1_act = lab.sign(&lead, ACT_ONCE_YES, encode(&once_1), None);
-    let once_1_id = once_1_act.id();
-    assert_eq!(lab.receive(once_1_act), Verdict::Counted);
-
-    // Step 2: Owner upgrade v1.1.0 drops `MEMBER -> ledger.write`; once_yes #2 counts for nothing.
-    let v2 = ledger_preset_pack(1, false);
-    let v2_pin = v2.0.pin();
-    let v2_payload = encode_pack_install_payload_with_presets(v2_pin, None, &BTreeMap::new());
-    lab.this_machine_signs(core_pack::ACT_INSTALL, v2_payload);
-
-    let held_2 = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let mut once_2 = ledger_once_yes(&lab, held_2, builder.person, Reach::At(project));
-    once_2.ask = AskId(id("recount-ask-2"));
-    once_2.held_act = id("recount-held-2");
-    let once_2_act = lab.sign(&lead, ACT_ONCE_YES, encode(&once_2), None);
-    let once_2_id = once_2_act.id();
-    assert_eq!(
-        lab.receive(once_2_act),
-        Verdict::CountsForNothing(ANSWERER_WOULD_ASK)
-    );
-
-    // Step 3: Owner upgrade v1.2.0 re-adds `MEMBER -> ledger.write`; once_yes #3 counts.
-    let v3_pin = ledger_preset_pack(2, true).0.pin();
-    let v3_presets: BTreeMap<core_base::register::Name, BTreeSet<core_base::register::Name>> =
-        [(roles::MEMBER, [LEDGER_WRITE].into_iter().collect())]
-            .into_iter()
-            .collect();
-    let v3_payload = encode_pack_install_payload_with_presets(v3_pin, None, &v3_presets);
-    lab.this_machine_signs(core_pack::ACT_INSTALL, v3_payload);
-
-    let mut once_3 = ledger_once_yes(&lab, held_2, builder.person, Reach::At(project));
-    once_3.ask = AskId(id("recount-ask-3"));
-    once_3.held_act = id("recount-held-3");
-    let once_3_act = lab.sign(&lead, ACT_ONCE_YES, encode(&once_3), None);
-    let once_3_id = once_3_act.id();
-    assert_eq!(lab.receive(once_3_act), Verdict::Counted);
-
-    // Step 4: Owner install v1.3.0 with undecodable presets tail clears presets; once_yes #4 fails.
-    let v4_pin = ledger_preset_pack(3, true).0.pin();
-    let mut v4_payload = postcard::to_allocvec(&core_pack::InstallAct { pin: v4_pin }).unwrap();
-    v4_payload.extend_from_slice(PACK_INSTALL_PRESETS_MAGIC);
-    v4_payload.push(PACK_INSTALL_PRESETS_VERSION);
-    v4_payload.extend_from_slice(&[0xFE, 0x01]);
-    lab.this_machine_signs(core_pack::ACT_INSTALL, v4_payload);
-
-    let mut once_4 = ledger_once_yes(&lab, held_2, builder.person, Reach::At(project));
-    once_4.ask = AskId(id("recount-ask-4"));
-    once_4.held_act = id("recount-held-4");
-    let once_4_act = lab.sign(&lead, ACT_ONCE_YES, encode(&once_4), None);
-    let once_4_id = once_4_act.id();
-    assert_eq!(
-        lab.receive(once_4_act),
-        Verdict::CountsForNothing(ANSWERER_WOULD_ASK)
-    );
-
-    // Pair packless peer BEFORE snapshotting so peer and primary hold the exact same full log.
-    let mut peer = lab.pair_in_full_with_packs(&[]);
-
-    // Snapshot running fold state and every log verdict.
-    let running_once_yes = lab.gate.folded.once_yes.clone();
-    let running_pins = lab.gate.folded.pins.clone();
-    let running_presets = lab.gate.folded.install_presets().clone();
-    let all_acts = log::acts(&lab.rows());
-    let running_verdicts: Vec<(core_vault::ActId, Option<Verdict>)> = all_acts
-        .iter()
-        .map(|a| (a.id(), log::verdict(&lab.rows(), &a.id())))
-        .collect();
-    assert!(running_once_yes.for_ask(&ask_1).is_some());
-    assert_eq!(
-        log::verdict(&lab.rows(), &once_1_id),
-        Some(Verdict::Counted)
-    );
-    assert_eq!(
-        log::verdict(&lab.rows(), &once_2_id),
-        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK))
-    );
-    assert_eq!(
-        log::verdict(&lab.rows(), &once_3_id),
-        Some(Verdict::Counted)
-    );
-    assert_eq!(
-        log::verdict(&lab.rows(), &once_4_id),
-        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK))
-    );
-
-    // 1. Recount on primary via `Folded::from_log` and `fold::refold`.
+    let rows = lab.rows();
+    let acts = log::acts(&rows);
     let t = lab.next();
-    let primary_read = lab.gate.read_state(t);
-    let primary_from_log =
-        Folded::from_log(&primary_read.snapshot, &FoldContext::of(&primary_read))
-            .expect("primary from_log");
-    assert_eq!(primary_from_log.once_yes, running_once_yes);
-    assert_eq!(primary_from_log.pins, running_pins);
-    assert_eq!(primary_from_log.install_presets(), &running_presets);
-    let primary_refold = core_gate::fold::refold(&primary_read, 0).expect("primary refold");
-    assert_eq!(primary_refold.next.once_yes, running_once_yes);
-    assert_eq!(primary_refold.next.pins, running_pins);
-    assert_eq!(primary_refold.next.install_presets(), &running_presets);
-
-    // 2. Recount from the log ALONE on a packless peer (zero packs compiled, zero catalogue rows).
+    let read = lab.gate.read_state(t);
+    assert_fold(&Folded::from_log(&read.snapshot, &FoldContext::of(&read)).unwrap());
+    assert_fold(&core_gate::fold::refold(&read, 0).unwrap().next);
     lab.sync_without_catalogues(&mut peer);
-    let peer_snap = peer.store.snapshot();
-    for (act_id, expected_verdict) in &running_verdicts {
-        assert_eq!(
-            log::verdict(&peer_snap, act_id),
-            *expected_verdict,
-            "packless peer verdict mismatch for act {act_id:?}"
-        );
-    }
-    assert_eq!(peer.folded.once_yes, running_once_yes);
-    assert_eq!(peer.folded.pins, running_pins);
-    assert_eq!(peer.folded.install_presets(), &running_presets);
-
-    let t = lab.next();
-    let peer_read = peer.read_state(t);
-    let peer_from_log = Folded::from_log(&peer_read.snapshot, &FoldContext::of(&peer_read))
-        .expect("packless peer from_log");
-    assert_eq!(peer_from_log.once_yes, running_once_yes);
-    assert_eq!(peer_from_log.pins, running_pins);
-    assert_eq!(peer_from_log.install_presets(), &running_presets);
-
-    // 3. Reopen primary from disk: full recount equals running fold.
+    let read = peer.read_state(lab.next());
+    assert_fold(&Folded::from_log(&read.snapshot, &FoldContext::of(&read)).unwrap());
     let lab = lab.reopen();
-    assert_eq!(lab.gate.folded.once_yes, running_once_yes);
-    assert_eq!(lab.gate.folded.pins, running_pins);
-    assert_eq!(lab.gate.folded.install_presets(), &running_presets);
-    for (act_id, expected_verdict) in &running_verdicts {
-        assert_eq!(
-            log::verdict(&lab.rows(), act_id),
-            *expected_verdict,
-            "reopen verdict mismatch for act {act_id:?}"
-        );
+    for gate in [&peer, &lab.gate] {
+        assert_fold(&gate.folded);
+        let snapshot = gate.store.snapshot();
+        for act in &acts {
+            assert_eq!(
+                log::verdict(&snapshot, &act.id()),
+                log::verdict(&rows, &act.id()),
+                "{:?}",
+                act.id()
+            );
+        }
     }
 }
 
-fn ledger_guarded_preset_pack(minor: u32, guarded: bool) -> Pack {
-    let mut d = declared(LEDGER, &[]);
-    d.version = core_pack_api::Version::new(1, minor, 0);
-    d.effects[0].guarded = guarded;
-    d.kinds = vec![table(&LEDGER_ROW)];
-    d.verbs = vec![writes(&LEDGER, &LEDGER_WRITE)];
-    d.words.role_presets = vec![core_pack_api::RolePreset {
-        role: core_decls::grant::roles::MEMBER,
-        powers: vec![LEDGER_WRITE],
-    }];
-    pack_of(d, |run| Ok(run.put(&LEDGER_ROW, &())))
+fn assert_install(lab: &Lab, pack: &Pack, expected: Option<&Presets>) {
+    let decoded = log::acts(&lab.rows())
+        .into_iter()
+        .filter(|a| a.body.kind == ACT_INSTALL)
+        .map(|a| {
+            core_gate_read::opening::decode_pack_install_payload_full(&a.body.payload).unwrap()
+        })
+        .find(|d| d.act.pin == pack.0.pin())
+        .expect("signed install for pin");
+    match expected {
+        Some(expected) => assert_eq!(&decoded.role_presets, expected),
+        None => assert!(decoded.role_presets.is_empty()),
+    }
 }
 
-fn install_act_presets_for_pin(
-    lab: &Lab,
-    pin: &core_pack_api::Pin,
-) -> std::collections::BTreeMap<
-    core_base::register::Name,
-    std::collections::BTreeSet<core_base::register::Name>,
-> {
-    log::acts(&lab.rows())
-        .into_iter()
-        .filter(|act| act.body.kind == core_pack::ACT_INSTALL)
-        .filter_map(|act| {
-            core_gate_read::opening::decode_pack_install_payload_full(&act.body.payload).ok()
-        })
-        .find(|decoded| &decoded.act.pin == pin)
-        .expect("signed ACT_INSTALL for pin in log")
-        .role_presets
+fn verify_unguarded(mut lab: Lab, next: Pack, project: Option<Project>) {
+    let expected = member_presets(LEDGER_WRITE);
+    let effect = next.0.effects[0].name.clone();
+    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), Some(&expected));
+    lab = lab.reopen_with(vec![next]);
+    assert!(!lab.gate.tables.effects.get(&effect).unwrap().guarded);
+    let project = project.unwrap_or_else(|| Project::new(&mut lab, &[], &[LEDGER_WRITE]));
+    let held = project.lead_asked(&mut lab);
+    let entry = project.approve(&mut lab, held);
+    let peer = packless_peer(&mut lab);
+    for gate in [&lab.gate, &peer] {
+        counted(gate, &entry);
+        assert_eq!(gate.folded.install_presets_of(&LEDGER), Some(&expected));
+    }
 }
 
 #[test]
 fn an_upgrade_that_unguards_an_effect_carries_its_presets_in_the_install_act() {
-    let v1 = ledger_guarded_preset_pack(0, true);
-    let effect_name = v1.0.effects[0].name.clone();
-    let mut lab = Lab::open(Rooting::Rooted, vec![v1.clone()]);
-    lab.set(
-        core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
-        core_decls::setting::Value::Bool(true),
-    );
-    assert!(
-        lab.gate
-            .tables
-            .effects
-            .get(&effect_name)
-            .is_some_and(|e| e.guarded),
-        "pre-commit tables must hold v1's guarded effect"
-    );
+    let initial = ledger(0, GuardedWrite);
+    let effect = initial.0.effects[0].name.clone();
+    let mut lab = Lab::open(Rooting::Rooted, vec![initial]);
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    assert!(lab.gate.tables.effects.get(&effect).unwrap().guarded);
     assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
-
-    // Lead holds ONLY `MEMBER` (no explicit `ledger.write` Grant).
-    // Builder holds explicit `ledger.write` so its calls enter Check-in under both v1 and v2/v3.
-    let lead = lab.let_in_agent("Lead", &[]);
-    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
-    let builder = lab.let_in_unnamed_agent("Builder", &[LEDGER_WRITE]);
-    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
-    let (_, project) = lab.start_project("agents-unguard-upgrade", Some(lead.person));
-
-    // Under v1 (`guarded: true`), Lead is skipped on the Check-in ladder.
-    let held_v1 = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_v1 = core_gate::call::read_held(&lab.rows(), &held_v1)
-        .expect("held v1")
-        .0
-        .ask;
-    let (v1_ask_row, _) = read_ask(&lab.rows(), ask_v1).expect("v1 ask row");
-    assert!(v1_ask_row.skipped.contains(&RungKind::Lead));
-    assert!(
-        v1_ask_row
-            .rungs
-            .iter()
-            .all(|r| !r.people.contains(&lead.person))
-    );
-    done(lab.answer(OWNER, held_v1, Reply::Deny));
-    let _ = lab.tick();
-
-    // Stage v1.1.0 via `pack.upgrade` while pre-commit `tables.effects` still holds v1's `guarded: true`.
-    let v2 = ledger_guarded_preset_pack(1, false);
-    let stage_frame = core_pack_api::ActInput {
-        args: v2.0.encode(),
-        ..core_pack_api::ActInput::default()
-    };
-    let stage = lab.request(
-        core_pack::verbs::UPGRADE,
-        stage_frame.encode(),
-        vault_place(),
-    );
-    done(lab.tell(OWNER, &stage));
-    let staged = lab.tick();
-    assert!(staged.refused.is_empty(), "{:?}", staged.refused);
-    assert!(
-        install_act_presets_for_pin(&lab, &v2.0.pin())
-            .get(&core_decls::grant::roles::MEMBER)
-            .is_some_and(|ps| ps.contains(&LEDGER_WRITE)),
-        "pack.upgrade ACT_INSTALL must carry MEMBER -> ledger.write when the new declaration unguards its effect"
-    );
-
-    // Pre-commit tables STILL hold v1's `guarded: true` because `pack.upgrade` left v1 in force.
-    assert!(
-        lab.gate
-            .tables
-            .effects
-            .get(&effect_name)
-            .is_some_and(|e| e.guarded),
-        "pre-commit tables still hold v1's guarded effect before accept_upgrade"
-    );
-
-    // Land v1.2.0 via `pack.accept_upgrade` while pre-commit `tables.effects` holds v1's `guarded: true`.
-    let v3 = ledger_guarded_preset_pack(2, false);
-    let accept_frame = core_pack_api::ActInput {
-        args: v3.0.encode(),
-        ..core_pack_api::ActInput::default()
-    };
-    let accept = lab.request(
-        core_pack::verbs::ACCEPT_UPGRADE,
-        accept_frame.encode(),
-        vault_place(),
-    );
-    done(lab.tell(OWNER, &accept));
-    let accepted = lab.tick();
-    assert!(accepted.refused.is_empty(), "{:?}", accepted.refused);
-    assert!(
-        install_act_presets_for_pin(&lab, &v3.0.pin())
-            .get(&core_decls::grant::roles::MEMBER)
-            .is_some_and(|ps| ps.contains(&LEDGER_WRITE)),
-        "pack.accept_upgrade ACT_INSTALL must carry MEMBER -> ledger.write when the new declaration unguards its effect"
-    );
-    assert!(
-        lab.gate
-            .folded
-            .install_presets_of(&LEDGER)
-            .and_then(|m| m.get(&core_decls::grant::roles::MEMBER))
-            .is_some_and(|ps| ps.contains(&LEDGER_WRITE)),
-        "folded install presets must carry MEMBER -> ledger.write after unguarding upgrade"
-    );
-
-    // Reopen with v3 compiled so the rebuilt Tables/VerbTable run v3, and confirm preset-only Lead
-    // is back on its rung and its answer runs the held act.
-    let mut lab = lab.reopen_with(vec![v3.clone()]);
-    assert!(
-        lab.gate
-            .tables
-            .effects
-            .get(&effect_name)
-            .is_some_and(|e| !e.guarded),
-        "post-upgrade tables must see v3's unguarded effect"
-    );
-
-    let held_v3 = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_v3 = core_gate::call::read_held(&lab.rows(), &held_v3)
-        .expect("held v3")
-        .0
-        .ask;
-    let (v3_ask_row, _) = read_ask(&lab.rows(), ask_v3).expect("v3 ask row");
-    assert_eq!(v3_ask_row.rung, 0);
-    assert_eq!(v3_ask_row.rungs[0].kind, RungKind::Lead);
-    assert_eq!(v3_ask_row.rungs[0].people, vec![lead.person]);
-
-    done(lab.answer(&lead, held_v3, Reply::ApproveOnce));
-    let resumed = lab.tick();
-    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
-    assert_eq!(lab.rows().scan(&LEDGER_ROW, b"").len(), 1);
-    let entry = lab
-        .gate
-        .folded
-        .once_yes
-        .for_ask(&ask_v3)
-        .cloned()
-        .expect("lead's preset-backed once_yes counted after unguarding upgrade");
-    assert_eq!(entry.approver, lead.person);
-    assert_eq!(
-        log::verdict(&lab.rows(), &core_vault::ActId(entry.act)),
-        Some(Verdict::Counted)
-    );
-
-    // A peer without `ledger` compiled folds the unguarding upgrade's presets and once_yes identically.
-    let mut peer = lab.pair_in_full_with_packs(&[]);
-    lab.sync_without_catalogues(&mut peer);
-    assert_eq!(peer.folded.once_yes.for_ask(&ask_v3), Some(&entry));
+    let project = Project::new(&mut lab, &[], &[LEDGER_WRITE]);
+    let held = project.skipped(&mut lab);
+    done(lab.answer(OWNER, held, Reply::Deny));
+    lab.tick_ok();
+    let staged = ledger(1, Write);
+    let next = ledger(2, Write);
+    for (verb, pack) in [(verbs::UPGRADE, &staged), (verbs::ACCEPT_UPGRADE, &next)] {
+        assert!(lab.gate.tables.effects.get(&effect).unwrap().guarded);
+        submit(&mut lab, verb, pack);
+        lab.tick_ok();
+        assert_install(&lab, pack, Some(&member_presets(LEDGER_WRITE)));
+    }
+    verify_unguarded(lab, next, Some(project));
 }
 
 #[test]
-fn an_upgrade_that_guards_an_effect_drops_its_presets_from_the_install_act() {
-    let v1 = ledger_guarded_preset_pack(0, false);
-    let effect_name = v1.0.effects[0].name.clone();
-    let mut lab = Lab::open(Rooting::Rooted, vec![v1.clone()]);
-    lab.set(
-        core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
-        core_decls::setting::Value::Bool(true),
-    );
-    assert!(
-        lab.gate
-            .tables
-            .effects
-            .get(&effect_name)
-            .is_some_and(|e| !e.guarded),
-        "pre-commit tables must hold v1's unguarded effect"
-    );
-    assert!(
-        lab.gate
-            .folded
-            .install_presets_of(&LEDGER)
-            .and_then(|m| m.get(&core_decls::grant::roles::MEMBER))
-            .is_some_and(|ps| ps.contains(&LEDGER_WRITE)),
-        "v1 install act carries MEMBER -> ledger.write while effect is unguarded"
-    );
-
-    let lead = lab.let_in_agent("Lead", &[]);
-    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
-    let builder = lab.let_in_unnamed_agent("Builder", &[LEDGER_WRITE]);
-    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
-    let (_, project) = lab.start_project("agents-guard-upgrade", Some(lead.person));
-
-    // Under v1 (`guarded: false`), Lead answers by preset and the past yes counts.
-    let held_past = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_past = core_gate::call::read_held(&lab.rows(), &held_past)
-        .expect("held past")
-        .0
-        .ask;
-    done(lab.answer(&lead, held_past, Reply::ApproveOnce));
-    let resumed = lab.tick();
-    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
-    let past_entry = lab
-        .gate
-        .folded
-        .once_yes
-        .for_ask(&ask_past)
-        .cloned()
-        .expect("past preset once_yes counted under v1");
-    let past_once_id = core_vault::ActId(past_entry.act);
-    assert_eq!(
-        log::verdict(&lab.rows(), &past_once_id),
-        Some(Verdict::Counted)
-    );
-
-    // Upgrade to v1.1.0 guarding `ledger.effect` (still listing `MEMBER -> ledger.write` in
-    // `role_presets`) while pre-commit `tables.effects` still holds stale `guarded: false`.
-    let v2 = ledger_guarded_preset_pack(1, true);
-    let accept_frame = core_pack_api::ActInput {
-        args: v2.0.encode(),
-        ..core_pack_api::ActInput::default()
-    };
-    let accept = lab.request(
-        core_pack::verbs::ACCEPT_UPGRADE,
-        accept_frame.encode(),
-        vault_place(),
-    );
-    done(lab.tell(OWNER, &accept));
-    let accepted = lab.tick();
-    assert!(accepted.refused.is_empty(), "{:?}", accepted.refused);
-    assert!(
-        install_act_presets_for_pin(&lab, &v2.0.pin()).is_empty(),
-        "stale unguarded entry in pre-commit tables must add nothing when v2 guards its effect"
-    );
-    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
-
-    // Reopen with v2 compiled: Lead is skipped on the ladder, refused at `checkin.answer`, and a
-    // directly signed `checkin.once_yes` counts for nothing while the past yes stays counted.
-    let mut lab = lab.reopen_with(vec![v2.clone()]);
-    assert!(
-        lab.gate
-            .tables
-            .effects
-            .get(&effect_name)
-            .is_some_and(|e| e.guarded),
-        "post-upgrade tables must see v2's guarded effect"
-    );
-
-    let held_new = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_new = core_gate::call::read_held(&lab.rows(), &held_new)
-        .expect("held new")
-        .0
-        .ask;
-    let (new_ask_row, _) = read_ask(&lab.rows(), ask_new).expect("new ask row");
-    assert!(new_ask_row.skipped.contains(&RungKind::Lead));
-    assert!(
-        new_ask_row
-            .rungs
-            .iter()
-            .all(|r| !r.people.contains(&lead.person))
-    );
-    let _ = refused(lab.answer(&lead, held_new, Reply::ApproveOnce));
-
-    let new_once = ledger_once_yes(&lab, held_new, builder.person, Reach::At(project));
-    let new_once_act = lab.sign(&lead, ACT_ONCE_YES, encode(&new_once), None);
-    let new_once_id = new_once_act.id();
-    assert_eq!(
-        lab.receive(new_once_act),
-        Verdict::CountsForNothing(ANSWERER_WOULD_ASK)
-    );
-    assert_eq!(lab.gate.folded.once_yes.for_ask(&ask_new), None);
-    assert_eq!(
-        lab.gate.folded.once_yes.for_ask(&ask_past),
-        Some(&past_entry)
-    );
-
-    let mut peer = lab.pair_in_full_with_packs(&[]);
-    lab.sync_without_catalogues(&mut peer);
-    assert_eq!(
-        log::verdict(&peer.store.snapshot(), &past_once_id),
-        Some(Verdict::Counted)
-    );
-    assert_eq!(
-        log::verdict(&peer.store.snapshot(), &new_once_id),
-        Some(Verdict::CountsForNothing(ANSWERER_WOULD_ASK))
-    );
-    assert_eq!(peer.folded.once_yes.for_ask(&ask_new), None);
+fn after_an_admitted_upgrade_that_drops_a_preset_the_past_yes_counts_and_a_new_one_does_not() {
+    for preset in [Absent, GuardedWrite] {
+        let initial = ledger(0, Write);
+        let effect = initial.0.effects[0].name.clone();
+        let mut lab = Lab::open(Rooting::Rooted, vec![initial]);
+        lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+        assert!(!lab.gate.tables.effects.get(&effect).unwrap().guarded);
+        assert_eq!(
+            lab.gate.folded.install_presets_of(&LEDGER),
+            Some(&member_presets(LEDGER_WRITE))
+        );
+        let project = Project::new(&mut lab, &[], &[LEDGER_WRITE]);
+        let held = project.request(&mut lab);
+        let past = project.approve(&mut lab, held);
+        let next = ledger(1, preset);
+        if preset == Absent {
+            lab = lab.reopen_with(vec![next.clone()]);
+        }
+        submit(&mut lab, verbs::ACCEPT_UPGRADE, &next);
+        lab.tick_ok();
+        assert_install(&lab, &next, None);
+        assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
+        if preset == GuardedWrite {
+            lab = lab.reopen_with(vec![next]);
+            assert!(lab.gate.tables.effects.get(&effect).unwrap().guarded);
+        }
+        let (ask, act) = project.reject_new(&mut lab);
+        counted(&lab.gate, &past);
+        let peer = packless_peer(&mut lab);
+        let reopened = lab.reopen();
+        for gate in [&peer, &reopened.gate] {
+            counted(gate, &past);
+            rejected(gate, ask, act);
+            assert_eq!(gate.folded.install_presets_of(&LEDGER), None);
+        }
+    }
 }
 
 #[test]
 fn a_replace_that_unguards_an_effect_carries_its_presets_in_the_install_act() {
-    use core_checkin::classes::{REVERSIBLE_WORK, WIDEN_OTHERS_GRANT};
-    use core_checkin::{Mode, Subject, Whom};
-
-    let v1 = ledger_guarded_preset_pack(0, true);
-    let effect_name = v1.0.effects[0].name.clone();
-    let mut lab = Lab::bare(Rooting::Rooted, vec![v1.clone()]);
-    lab.set(
-        core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS,
-        core_decls::setting::Value::Bool(true),
-    );
-    lab.set(
-        core_decls::pack::keys::ASK_ON_EVERY_UPGRADE,
-        core_decls::setting::Value::Bool(true),
-    );
-    for class in [REVERSIBLE_WORK, WIDEN_OTHERS_GRANT] {
-        lab.mode(Whom::Everyone, Subject::Class(class), Mode::NeverAsk);
-    }
-
-    // Install v1 (`guarded: true`) under hold_code without running its owed test run: lands as a
-    // Candidate while pre-commit `tables.effects` holds v1's `guarded: true`.
-    let install_frame = core_pack_api::ActInput {
-        args: v1.0.encode(),
-        ..core_pack_api::ActInput::default()
+    use core_pack::PackState::{Active, Candidate};
+    let initial = ledger(0, GuardedWrite);
+    let effect = initial.0.effects[0].name.clone();
+    let mut lab = Lab::bare(Rooting::Rooted, vec![initial.clone()]);
+    lab.set(HOLD_CODE_UNTIL_ITS_TESTS_PASS, Value::Bool(true));
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    lab = lab.without_routine_asks();
+    submit(&mut lab, verbs::INSTALL, &initial);
+    let state = |lab: &Lab| {
+        core_pack::read_row(&lab.rows(), &LEDGER)
+            .unwrap()
+            .unwrap()
+            .1
+            .state
     };
-    let install_req = lab.request(
-        core_pack::verbs::INSTALL,
-        install_frame.encode(),
-        vault_place(),
-    );
-    done(lab.tell(OWNER, &install_req));
-    let (_, row) = core_pack::read_row(&lab.rows(), &LEDGER)
-        .expect("read catalogue")
-        .expect("ledger row");
-    assert_eq!(row.state, core_pack::PackState::Candidate);
-    assert!(
-        lab.gate
-            .tables
-            .effects
-            .get(&effect_name)
-            .is_some_and(|e| e.guarded),
-        "pre-commit tables must hold v1's guarded effect before pack.replace"
-    );
+    assert_eq!(state(&lab), Candidate);
+    assert!(lab.gate.tables.effects.get(&effect).unwrap().guarded);
     assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
-
-    // Replace the candidate with v1.1.0 unguarding `ledger.effect` while pre-commit `tables.effects`
-    // still holds v1's `guarded: true`.
-    let v2 = ledger_guarded_preset_pack(1, false);
-    let replace_frame = core_pack_api::ActInput {
-        args: v2.0.encode(),
-        ..core_pack_api::ActInput::default()
-    };
-    let replace_req = lab.request(
-        core_pack::verbs::REPLACE,
-        replace_frame.encode(),
-        vault_place(),
-    );
-    done(lab.tell(OWNER, &replace_req));
-    assert!(
-        install_act_presets_for_pin(&lab, &v2.0.pin())
-            .get(&core_decls::grant::roles::MEMBER)
-            .is_some_and(|ps| ps.contains(&LEDGER_WRITE)),
-        "pack.replace ACT_INSTALL must carry MEMBER -> ledger.write when the replacement unguards its effect"
-    );
-    assert!(
-        lab.gate
-            .folded
-            .install_presets_of(&LEDGER)
-            .and_then(|m| m.get(&core_decls::grant::roles::MEMBER))
-            .is_some_and(|ps| ps.contains(&LEDGER_WRITE)),
-        "folded install presets must carry MEMBER -> ledger.write after unguarding replace"
-    );
-
-    // Lift the hold so v2 becomes Active, reopen with v2 compiled, and confirm preset-only Lead
-    // is on its rung and its answer runs the held act.
-    let lift_frame = core_pack_api::ActInput {
-        args: encode(&LEDGER),
-        ..core_pack_api::ActInput::default()
-    };
-    let lift_req = lab.request(
-        core_pack::verbs::LIFT_HOLD,
-        lift_frame.encode(),
-        vault_place(),
-    );
-    done(lab.tell(OWNER, &lift_req));
-    let lifted = lab.tick();
-    assert!(lifted.refused.is_empty(), "{:?}", lifted.refused);
-    let (_, row_after) = core_pack::read_row(&lab.rows(), &LEDGER)
-        .expect("read catalogue after lift")
-        .expect("ledger row after lift");
-    assert_eq!(row_after.state, core_pack::PackState::Active);
-
-    let mut lab = lab.reopen_with(vec![v2.clone()]);
-    assert!(
-        lab.gate
-            .tables
-            .effects
-            .get(&effect_name)
-            .is_some_and(|e| !e.guarded),
-        "post-replace tables must see v2's unguarded effect"
-    );
-
-    let lead = lab.let_in_agent("Lead", &[]);
-    lab.give_role(lead.holder(), core_decls::grant::roles::MEMBER);
-    let builder = lab.let_in_unnamed_agent("Builder", &[]);
-    lab.give_role(builder.holder(), core_decls::grant::roles::MEMBER);
-    let (_, project) = lab.start_project("agents-unguard-replace", Some(lead.person));
-
-    let held_v2 = held(lab.call_at(&builder, LEDGER_WRITE, &(), project)).0;
-    let ask_v2 = core_gate::call::read_held(&lab.rows(), &held_v2)
-        .expect("held v2")
-        .0
-        .ask;
-    let (v2_ask_row, _) = read_ask(&lab.rows(), ask_v2).expect("v2 ask row");
-    assert_eq!(v2_ask_row.rung, 0);
-    assert_eq!(v2_ask_row.rungs[0].kind, RungKind::Lead);
-    assert_eq!(v2_ask_row.rungs[0].people, vec![lead.person]);
-
-    done(lab.answer(&lead, held_v2, Reply::ApproveOnce));
-    let resumed = lab.tick();
-    assert!(resumed.refused.is_empty(), "{:?}", resumed.refused);
-    assert_eq!(lab.rows().scan(&LEDGER_ROW, b"").len(), 1);
-    let entry = lab
-        .gate
-        .folded
-        .once_yes
-        .for_ask(&ask_v2)
-        .cloned()
-        .expect("lead's preset-backed once_yes counted after unguarding replace");
-    assert_eq!(entry.approver, lead.person);
+    let next = ledger(1, Write);
+    submit(&mut lab, verbs::REPLACE, &next);
+    assert_install(&lab, &next, Some(&member_presets(LEDGER_WRITE)));
     assert_eq!(
-        log::verdict(&lab.rows(), &core_vault::ActId(entry.act)),
-        Some(Verdict::Counted)
+        lab.gate.folded.install_presets_of(&LEDGER),
+        Some(&member_presets(LEDGER_WRITE))
     );
-
-    let mut peer = lab.pair_in_full_with_packs(&[]);
-    lab.sync_without_catalogues(&mut peer);
-    assert_eq!(peer.folded.once_yes.for_ask(&ask_v2), Some(&entry));
+    done(lab.call(OWNER, verbs::LIFT_HOLD, &LEDGER));
+    lab.tick_ok();
+    assert_eq!(state(&lab), Active);
+    verify_unguarded(lab, next, None);
 }

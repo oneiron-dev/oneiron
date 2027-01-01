@@ -190,8 +190,14 @@ pub enum ReceiverStep {
     Finished(GuestExit),
 }
 
-/// The receiver's state across one guest's frames. No frame count ends a run: the caller's deadline and cancel bound
-/// it, and each frame is checked as it comes (FIX 8026).
+#[derive(Debug, Clone)]
+struct Spool {
+    path: GuestPath,
+    bytes: u64,
+    // No more frames are valid until the caller confirms the spool has closed.
+    closing: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ProposalReceiver<T: WorkspaceTree + Clone> {
     base_files: BTreeSet<String>,
@@ -201,10 +207,7 @@ pub struct ProposalReceiver<T: WorkspaceTree + Clone> {
     changes: BTreeMap<String, ProposedChange>,
     /// One effect per path: a deleted file or a rename's end is not written again in the same run.
     occupied: BTreeSet<String>,
-    /// The file streaming in, and the bytes appended so far.
-    open: Option<(GuestPath, u64)>,
-    /// The file whose end the guest sent, until the caller says its spool closed: no frame is taken meanwhile.
-    closing: Option<(GuestPath, u64)>,
+    spool: Option<Spool>,
     result_json: Option<String>,
     guest_error: Option<String>,
 }
@@ -218,8 +221,7 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
             tree,
             changes: BTreeMap::new(),
             occupied: BTreeSet::new(),
-            open: None,
-            closing: None,
+            spool: None,
             result_json: None,
             guest_error: None,
         }
@@ -235,7 +237,7 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
     /// # Errors
     /// The reason of the old file's refusal; the exchange ends on any.
     pub fn receive(&mut self, frame: GuestFrame) -> Result<ReceiverStep, &'static str> {
-        if self.closing.is_some() {
+        if self.spool.as_ref().is_some_and(|s| s.closing) {
             return Err("guest frame before its file closed");
         }
         // A step error is terminal: only the guest's nonzero finish follows.
@@ -244,7 +246,7 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
         {
             return Err("guest frame after its step error");
         }
-        if self.open.is_some()
+        if self.spool.is_some()
             && !matches!(
                 frame,
                 GuestFrame::WriteChunk { .. }
@@ -274,23 +276,23 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
             }),
             GuestFrame::WriteOpen { path } => self.open_file(&path),
             GuestFrame::WriteChunk { bytes } => {
-                let Some((path, appended)) = self.open.as_mut() else {
+                let Some(spool) = &mut self.spool else {
                     return Err("guest file frame outside a file proposal");
                 };
-                *appended = appended
+                spool.bytes = spool.bytes
                     .checked_add(
                         u64::try_from(bytes.len()).map_err(|_| "guest proposal length overflow")?,
                     )
                     .ok_or("guest proposal length overflow")?;
-                self.tree.stage_chunk(path, &bytes)?;
+                self.tree.stage_chunk(&spool.path, &bytes)?;
                 Ok(ReceiverStep::AppendToSpool(bytes))
             }
             GuestFrame::WriteClose => {
-                let Some((path, bytes)) = self.open.take() else {
+                let Some(spool) = &mut self.spool else {
                     return Err("guest file end outside a file proposal");
                 };
-                self.closing = Some((path.clone(), bytes));
-                Ok(ReceiverStep::CloseSpool(path))
+                spool.closing = true;
+                Ok(ReceiverStep::CloseSpool(spool.path.clone()))
             }
             GuestFrame::Delete { path } => self.delete_file(&path),
             GuestFrame::Rename { from, to } => self.rename_file(&from, &to),
@@ -328,30 +330,34 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
                 if self.result_json.is_some() {
                     return Err("guest step error after its step result");
                 }
-                // The open spool, every pending proposal and every change to the tree go before the error is kept:
-                // a failed step proposes nothing (FIX 9209), and the caller drops a spool still open.
                 self.drop_proposals();
                 self.guest_error = Some(message);
-                Ok(self.open.take().map_or(ReceiverStep::NoAnswer, |(path, _)| ReceiverStep::DropSpool(path)))
+                Ok(match self.spool.take() {
+                    Some(spool) => ReceiverStep::DropSpool(spool.path),
+                    None => ReceiverStep::NoAnswer,
+                })
             }
             GuestFrame::Finish { status } => self.finish(status),
         }
     }
 
-    /// The caller finished the spool of the file whose end the guest sent: the file is written in the tree and the
-    /// write is kept, in that order (old `firecracker/protocol.rs`).
-    ///
     /// # Errors
-    /// No file was closing; or the tree's reason, and the exchange ends.
+    /// The exchange ends if no spool is closing or the tree rejects the write.
     pub fn spool_closed(&mut self) -> Result<ReceiverStep, &'static str> {
-        let Some((path, bytes)) = self.closing.take() else {
+        let Some(spool) = self.spool.take_if(|s| s.closing) else {
             return Err("no guest file is closing");
         };
-        self.tree.replace_file(&path, bytes)?;
-        let name = path.as_str().to_owned();
-        let change = ProposedChange::Write(path);
+        self.tree.replace_file(&spool.path, spool.bytes)?;
+        self.record(ProposedChange::Write(spool.path))
+    }
+
+    fn record(&mut self, change: ProposedChange) -> Result<ReceiverStep, &'static str> {
         self.tree.checkpoint(&change)?;
-        self.changes.insert(name, change);
+        let path = match &change {
+            ProposedChange::Rename { from, .. } => from,
+            ProposedChange::Write(path) | ProposedChange::Delete(path) | ProposedChange::DirectoryOpaque(path) => path,
+        };
+        self.changes.insert(path.as_str().to_owned(), change);
         Ok(ReceiverStep::Receipt)
     }
 
@@ -368,7 +374,7 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
             return Err("guest proposal path or duplicate refused");
         }
         self.tree.replace_file(&path, 0)?;
-        self.open = Some((path.clone(), 0));
+        self.spool = Some(Spool { path: path.clone(), bytes: 0, closing: false });
         Ok(ReceiverStep::OpenSpool(path))
     }
 
@@ -381,11 +387,7 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
             return Err("guest delete path refused");
         }
         self.tree.remove_file(&path)?;
-        let name = path.as_str().to_owned();
-        let change = ProposedChange::Delete(path);
-        self.tree.checkpoint(&change)?;
-        self.changes.insert(name, change);
-        Ok(ReceiverStep::Receipt)
+        self.record(ProposedChange::Delete(path))
     }
 
     fn rename_file(&mut self, from: &str, to: &str) -> Result<ReceiverStep, &'static str> {
@@ -403,11 +405,7 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
         self.tree.rename_file(&from, &to)?;
         self.occupied.insert(from.as_str().to_owned());
         self.occupied.insert(to.as_str().to_owned());
-        let name = from.as_str().to_owned();
-        let change = ProposedChange::Rename { from, to };
-        self.tree.checkpoint(&change)?;
-        self.changes.insert(name, change);
-        Ok(ReceiverStep::Receipt)
+        self.record(ProposedChange::Rename { from, to })
     }
 
     fn finish(&mut self, status: i32) -> Result<ReceiverStep, &'static str> {
@@ -487,14 +485,9 @@ mod tests {
     const BASE: &str = "/mnt/workspace/a.txt";
 
     fn receiver() -> ProposalReceiver<Files> {
-        let mut files = Files::default();
-        files.0.insert(BASE.to_owned(), 3);
-        files.0.insert("/mnt/workspace/b.txt".to_owned(), 1);
-        ProposalReceiver::new([BASE.to_owned(), "/mnt/workspace/b.txt".to_owned()], files)
-    }
-
-    fn frame(json: &str) -> GuestFrame {
-        decode_guest_frame(json.as_bytes()).unwrap()
+        let files = BTreeMap::from([(BASE.into(), 3), ("/mnt/workspace/b.txt".into(), 1)]);
+        let paths: Vec<String> = files.keys().cloned().collect();
+        ProposalReceiver::new(paths, Files(files))
     }
 
     #[test]
@@ -502,34 +495,23 @@ mod tests {
         let mut receiver = receiver();
         let new = "/mnt/workspace/new.txt";
         let path = parse_guest_path(new).unwrap();
-        assert_eq!(
-            receiver.receive(frame(&format!(r#"{{"type":"write_open","path":"{new}"}}"#))),
-            Ok(ReceiverStep::OpenSpool(path.clone()))
-        );
-        assert_eq!(
-            receiver.receive(GuestFrame::WriteChunk { bytes: vec![1, 2] }),
-            Ok(ReceiverStep::AppendToSpool(vec![1, 2]))
-        );
-        assert_eq!(
-            receiver.receive(GuestFrame::WriteChunk { bytes: vec![3] }),
-            Ok(ReceiverStep::AppendToSpool(vec![3]))
-        );
-        assert_eq!(
-            receiver.receive(GuestFrame::WriteClose),
-            Ok(ReceiverStep::CloseSpool(path.clone()))
-        );
+        let open = br#"{"type":"write_open","path":"/mnt/workspace/new.txt"}"#;
+        let opening = receiver.receive(decode_guest_frame(open).unwrap());
+        assert_eq!(opening, Ok(ReceiverStep::OpenSpool(path.clone())));
+        assert_eq!(receiver.spool_closed(), Err("no guest file is closing"));
+        for bytes in [vec![1, 2], vec![3]] {
+            let chunk = GuestFrame::WriteChunk { bytes: bytes.clone() };
+            assert_eq!(receiver.receive(chunk), Ok(ReceiverStep::AppendToSpool(bytes)));
+        }
+        let close = receiver.receive(GuestFrame::WriteClose);
+        assert_eq!(close, Ok(ReceiverStep::CloseSpool(path.clone())));
         assert_eq!(receiver.spool_closed(), Ok(ReceiverStep::Receipt));
         assert_eq!(receiver.tree().0.get(new), Some(&3));
-        let Ok(ReceiverStep::Finished(exit)) = receiver.receive(GuestFrame::Finish { status: 0 })
-        else {
-            panic!()
-        };
+        let result = receiver.receive(GuestFrame::Finish { status: 0 });
+        let Ok(ReceiverStep::Finished(exit)) = result else { panic!("{result:?}") };
         assert_eq!(exit.changes, [ProposedChange::Write(path)]);
     }
 
-    /// SECOND-READING MED `guest_frame.rs:303`; old `firecracker/protocol.rs` (the credential read) and
-    /// `sandbox_credential.rs` (`SandboxCredentialHandle::new`, `SandboxCredentialOperation::read_only`): a blank
-    /// handle or operation, or one with a control character, is refused; both are trimmed; the step is a read.
     #[test]
     fn a_credential_read_names_a_handle_and_an_operation_with_no_blank_and_no_control_character() {
         let read = |handle: &str, operation: &str| {
@@ -555,7 +537,6 @@ mod tests {
         );
     }
 
-    // Guards against an errored run's partial proposals being collected and applied to the caller's workspace.
     #[test]
     fn a_guest_step_error_drops_every_proposal_and_rolls_the_tree_back_to_the_snapshot() {
         let base = receiver().tree().0.clone();
@@ -572,41 +553,24 @@ mod tests {
 
     #[test]
     fn output_names_a_known_target_fits_one_chunk_and_a_file_is_under_outputs() {
-        let text = |target: &str| GuestFrame::OutputText {
-            target: target.into(),
-            start: true,
-            frame: "x".into(),
-        };
-        assert_eq!(
-            receiver().receive(text("console")),
-            Ok(ReceiverStep::Output {
-                target: OutputTarget::Console,
-                bytes: b"x".to_vec()
-            })
-        );
-        assert_eq!(
-            receiver().receive(text("host")),
-            Err("unknown streamed output target")
-        );
-        let bytes = |path: &str, len: usize| GuestFrame::OutputBytes {
-            path: path.into(),
-            frame: vec![0; len],
-        };
-        assert_eq!(
-            receiver().receive(bytes("/mnt/workspace/o", 1)),
-            Err("component output must be under /mnt/outputs")
-        );
-        assert_eq!(
-            receiver().receive(bytes("/mnt/outputs/o", MAX_CHUNK_BYTES + 1)),
-            Err("output frame exceeds one message")
-        );
-        assert!(matches!(
-            receiver().receive(bytes("/mnt/outputs/o", MAX_CHUNK_BYTES)),
-            Ok(ReceiverStep::Output { .. })
-        ));
+        let text = |target: &str| receiver().receive(GuestFrame::OutputText {
+            target: target.into(), start: true, frame: "x".into(),
+        });
+        let console = ReceiverStep::Output { target: OutputTarget::Console, bytes: vec![b'x'] };
+        assert_eq!(text("console"), Ok(console));
+        assert_eq!(text("host"), Err("unknown streamed output target"));
+        let bytes = |path: &str, len| receiver().receive(GuestFrame::OutputBytes {
+            path: path.into(), frame: vec![0; len],
+        });
+        let out = "/mnt/outputs/o";
+        assert_eq!(bytes("/mnt/workspace/o", 1), Err("component output must be under /mnt/outputs"));
+        assert_eq!(bytes(out, MAX_CHUNK_BYTES + 1), Err("output frame exceeds one message"));
+        let target = OutputTarget::File(parse_guest_path(out).unwrap());
+        assert_eq!(bytes(out, MAX_CHUNK_BYTES), Ok(ReceiverStep::Output {
+            target, bytes: vec![0; MAX_CHUNK_BYTES],
+        }));
     }
 
-    // Guards: a guest write outside the workspace must not overwrite a caller file.
     #[test]
     fn a_guest_proposal_is_kept_only_under_the_workspace() {
         for outside in ["/mnt/skills/kept.txt", "/mnt/uploads/kept.txt", "/mnt/outputs/kept.txt"] {

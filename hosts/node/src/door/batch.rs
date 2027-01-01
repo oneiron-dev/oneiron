@@ -1,43 +1,32 @@
 //! Unix door JSON-RPC 2.0 batch arrays (`[{...}, {...}]`) on a single line.
-//!
-//! Accepts a bounded JSON-RPC 2.0 batch array on one Unix socket line, groups eligible writes into
-//! one journal sync (`Gate::begin_line` / `Gate::end_line`), executes contiguous recall-eligible
-//! reads on a single shared Store snapshot (`Host::recall_reads`), enforces Owner vs Seats side
-//! separation and `unquoted` error formatting on every item, skips notifications (requests without
-//! `"id"`) per JSON-RPC 2.0 section 6, and returns an ordered JSON-RPC 2.0 response array in one
-//! roundtrip.
 
 use super::{
-    AnswerMeta, DOOR_ROWS_READ, LogReceipt, Params, Side, Stop, error, log_name,
-    needs_report_reconcile, not_the_owners_side, refused, result, tracing, unix_ms, unquoted,
-    unquoted_text,
+    AnswerMeta, CallTrace, DOOR_ROWS_READ, DoorAnswer, Params, Request, Side, Stop, bad_params,
+    error, log_name, not_the_owners_side, refused, rpc_answer, unquoted_text,
 };
 use crate::Host;
-use core_base::register::Name;
-use core_gate::types::CallReq;
-use core_rows::time::StepHandle;
 use host_door_client::connection::{DOOR_BATCH_LIMIT, MAX_DOOR_BATCH_BYTES, MAX_DOOR_BATCH_ITEMS};
-use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 
-/// One element of a JSON-RPC 2.0 batch array.
-///
-/// Uses [`present_value`] so an omitted `"id"` (notification -> no response entry) is strictly
-/// distinguished from an explicit `"id": null` (request -> response entry with `"id": null`).
-#[derive(Deserialize)]
-struct BatchRequest<'a> {
-    #[serde(default, deserialize_with = "present_value")]
-    id: Option<Value>,
-    method: Option<String>,
-    #[serde(borrow)]
-    params: Option<&'a RawValue>,
-}
+impl AnswerMeta {
+    // JSON-RPC requires an error with id null for an invalid request that omits its id.
+    fn invalid_item(&mut self, id: Option<Value>, why: &str) -> String {
+        self.verbs.push("-".into());
+        self.receipts.push(None);
+        error(id.unwrap_or(Value::Null), -32600, why, None)
+    }
 
-fn present_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>, D::Error> {
-    Value::deserialize(d).map(Some)
+    fn batch_reply(
+        &mut self,
+        method: &str,
+        id: Option<Value>,
+        answer: DoorAnswer,
+    ) -> Option<String> {
+        self.record_answer(method == "calls", &answer);
+        id.map(|id| rpc_answer(id, answer).to_string())
+    }
 }
 
 fn batch_limit_error(message: &str, data: Value) -> (String, Option<Stop>) {
@@ -45,13 +34,11 @@ fn batch_limit_error(message: &str, data: Value) -> (String, Option<Stop>) {
 }
 
 impl Host {
-    /// Answers one Unix door JSON-RPC 2.0 batch array line (`[{...}, ...]`).
     pub(super) fn answer_batch_line(
         &mut self,
         line: &str,
         side: Side,
         meta: &mut AnswerMeta,
-        _steps: Option<&StepHandle>,
     ) -> (String, Option<Stop>) {
         meta.method = "batch".into();
         if line.len() > MAX_DOOR_BATCH_BYTES {
@@ -93,196 +80,64 @@ impl Host {
             );
         }
 
-        let trace = tracing();
-        let trace_call = |began: Instant, before: u64, verb: &str| {
-            if trace {
-                let ms = began.elapsed().as_millis();
-                let rows = core_store::rows_read().saturating_sub(before);
-                eprintln!("host.call: {} {ms} {rows} {verb}", unix_ms());
-            }
-        };
-        let span = |_, verb: &Name| {
-            let start = trace.then(|| (Instant::now(), verb.clone()));
-            move || {
-                if let Some((at, verb)) = start {
-                    let us = at.elapsed().as_micros();
-                    eprintln!("host.read: {} {verb} body={us}us", unix_ms());
-                }
-            }
-        };
-
         let profile = self.steps_at(side).filter(|steps| steps.is_on());
-        let mut responses: Vec<String> = Vec::with_capacity(raw_items.len());
-
-        // Group eligible writes across the whole batch into ONE durable journal sync.
+        let mut responses = Vec::with_capacity(raw_items.len());
         self.gate.begin_line();
         let mut rest = raw_items.as_slice();
         while let Some((raw, tail)) = rest.split_first() {
-            let began = Instant::now();
-            let before = core_store::rows_read();
-
-            // Shared commit-snapshot coherence: execute contiguous recall-eligible `call` items
-            // with explicit caller proofs together on ONE Store snapshot.
-            let (reads, meta_items): (Vec<_>, Vec<_>) = rest
-                .iter()
-                .take(core_gate::Gate::MAX_RECALL_READS)
-                .take_while(|_| !tail.is_empty())
-                .map_while(|item| {
-                    let text = item.get();
+            if let Some(next) = self.answer_read_prefix(
+                rest,
+                side,
+                profile.as_deref(),
+                &CallTrace::start(),
+                |raw| {
+                    let text = raw.get();
                     if !text.trim_start().starts_with('{') {
                         return None;
                     }
-                    let req = serde_json::from_str::<BatchRequest<'_>>(text).ok()?;
-                    if req.method.as_deref() != Some("call") {
-                        return None;
-                    }
-                    let params: Params = req
-                        .params
-                        .map(|p| serde_json::from_str(p.get()))
-                        .transpose()
-                        .ok()?
-                        .unwrap_or_default();
-                    params.call.as_ref()?;
-                    let named = params.verb.as_deref()?;
-                    if profile.as_ref().is_some_and(|steps| steps.records(named)) {
-                        return None;
-                    }
-                    let view = (params.model_view(), params.omits_raw());
-                    let (call, verb, input, place, presented) =
-                        self.call_parts(params, side).ok()?;
-                    self.gate.recall_read(&verb).then_some((
-                        CallReq {
-                            call,
-                            verb,
-                            input,
-                            place,
-                            presented: presented?,
-                            for_whom: None,
-                        },
-                        (req.id, view),
-                    ))
-                })
-                .unzip();
-
-            if reads.len() > 1 {
-                if reads.iter().any(|r| needs_report_reconcile(&r.verb)) {
-                    self.reconcile_report_intake();
-                }
-                if let Some(done) = self.recall_reads(&reads, &span) {
-                    rest = &rest[done.len()..];
-                    for ((req, (item_id, (model, omit_raw))), answer) in
-                        reads.into_iter().zip(meta_items).zip(done)
-                    {
-                        meta.verbs.push(log_name(Some(req.verb.as_str())));
-                        trace_call(began, before, req.verb.as_str());
-                        match self.answer_in_view(req.verb, answer, model, omit_raw) {
-                            Ok(value) => {
-                                meta.receipts.push(LogReceipt::of(&value));
-                                if let Some(id) = item_id {
-                                    responses.push(result(id, value));
-                                }
-                            }
-                            Err((code, message, data)) => {
-                                meta.receipts.push(data.as_ref().and_then(LogReceipt::of));
-                                if let Some(id) = item_id {
-                                    responses.push(error(id, code, &message, data));
-                                }
-                            }
-                        }
-                    }
-                    continue;
-                }
+                    serde_json::from_str::<Request>(text).ok()?.into_call()
+                },
+                |id, verb, answer| {
+                    meta.verbs.push(verb);
+                    responses.extend(meta.batch_reply("call", id, answer));
+                },
+            ) {
+                rest = next;
+                continue;
             }
-
             rest = tail;
             let text = raw.get();
             if !text.trim_start().starts_with('{') {
-                meta.verbs.push("-".into());
-                meta.receipts.push(None);
-                responses.push(error(
-                    Value::Null,
-                    -32600,
-                    "batch item is no JSON object",
-                    None,
-                ));
+                responses.push(meta.invalid_item(None, "batch item is no JSON object"));
                 continue;
             }
-            let req: BatchRequest<'_> = match serde_json::from_str(text) {
+            let req: Request = match serde_json::from_str(text) {
                 Ok(req) => req,
                 Err(e) => {
-                    meta.verbs.push("-".into());
-                    meta.receipts.push(None);
                     let why = format!("batch item is no request: {}", unquoted_text(&e, text));
-                    responses.push(error(Value::Null, -32600, &why, None));
+                    responses.push(meta.invalid_item(None, &why));
                     continue;
                 }
             };
             let item_id = req.id;
             let Some(method) = req.method else {
-                meta.verbs.push("-".into());
-                meta.receipts.push(None);
-                responses.push(error(
-                    item_id.unwrap_or(Value::Null),
-                    -32600,
-                    "the request names no method",
-                    None,
-                ));
+                responses.push(meta.invalid_item(item_id, "the request names no method"));
                 continue;
             };
-            let params: Params = match req
-                .params
-                .map(|p| serde_json::from_str(p.get()))
-                .transpose()
-            {
-                Ok(params) => params.unwrap_or_default(),
-                Err(e) => {
-                    let params_text = req.params.map_or("", RawValue::get);
-                    let raw_val = serde_json::from_str(params_text).unwrap_or(Value::Null);
-                    meta.verbs.push(log_name(raw_val["verb"].as_str()));
-                    meta.receipts.push(None);
-                    let why = format!(
-                        "the params do not read: {}",
-                        unquoted(&e.to_string(), &raw_val)
-                    );
-                    if let Some(id) = item_id {
-                        responses.push(error(id, -32602, &why, None));
-                    }
+            let params = match Params::read(req.params) {
+                Ok(params) => params,
+                Err((text, e)) => {
+                    let (raw, why) = bad_params(&e, text);
+                    meta.verbs.push(log_name(raw["verb"].as_str()));
+                    responses.extend(meta.batch_reply(&method, item_id, Err((-32602, why, None))));
                     continue;
                 }
             };
 
-            let is_calls = method == "calls";
-            if !is_calls || params.calls.is_none() {
-                meta.verbs.push(log_name(params.verb.as_deref()));
-            } else if params.calls.as_ref().is_some_and(Vec::is_empty) {
-                meta.verbs.push("-".into());
-            }
-
-            let answered =
+            meta.record_params(Some(&method), &params);
+            let answer =
                 self.dispatch_batch_method(&method, req.params, params, side, &mut meta.verbs);
-            match answered {
-                Ok(value) => {
-                    if is_calls && let Some(answers) = value["answers"].as_array() {
-                        for answer in answers {
-                            let data = answer
-                                .get("result")
-                                .unwrap_or_else(|| &answer["error"]["data"]);
-                            meta.receipts.push(LogReceipt::of(data));
-                        }
-                    } else {
-                        meta.receipts.push(LogReceipt::of(&value));
-                    }
-                    if let Some(id) = item_id {
-                        responses.push(result(id, value));
-                    }
-                }
-                Err((code, message, data)) => {
-                    meta.receipts.push(data.as_ref().and_then(LogReceipt::of));
-                    if let Some(id) = item_id {
-                        responses.push(error(id, code, &message, data));
-                    }
-                }
-            }
+            responses.extend(meta.batch_reply(&method, item_id, answer));
         }
 
         if let Err(refusal) = self.gate.end_line() {
@@ -314,7 +169,7 @@ impl Host {
         params: Params,
         side: Side,
         verbs: &mut Vec<String>,
-    ) -> Result<Value, (i64, String, Option<Value>)> {
+    ) -> DoorAnswer {
         match method {
             "beat" => Ok(json!({"beat": true})),
             "status" => Ok(self.door_status()),

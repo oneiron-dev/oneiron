@@ -1,16 +1,13 @@
-//! Tests of the core wave: the one name of a machine (card T26, MA-6), a removal as an end that
-//! reaches every act it had not seen (card T2, VA-11, RP-14), People's one answer of whom a signer
-//! proves (card T23), the two rows in the stored form, and the two Settings' marks.
+//! Pairing and identity across replay, removal and hosted sign-in (T26, T2, T23).
 
 use crate::acts::*;
 use crate::pairing::*;
-use crate::tests::{PLAIN, World, word};
+use crate::tests::{World, word};
 use crate::*;
 use core_grant::Reach;
 use core_people::ActDraft;
 use core_secret::ReceivingKey;
 
-/// A receiving key of a keystore of its own: each call gives another machine's.
 fn receiving_key() -> ReceivingKey {
     core_secret::Keystore::in_memory().receiving_key().unwrap()
 }
@@ -42,49 +39,35 @@ fn a_pairing_proof_holds_for_one_redemption_only() {
         temporary: None,
         device: DeviceClass::Computer,
     };
-    let act = w.sign_next(&w.owner_key.clone(), ActDraft::of(KIND_PAIRED, &paired));
-    assert_eq!(word(w.fold(&act, PLAIN)), words::BAD_POSSESSION);
+    let act = w.owner_act(ActDraft::of(KIND_PAIRED, &paired));
+    assert_eq!(word(w.fold(&act)), words::BAD_POSSESSION);
     assert_eq!(w.part.state(&MachineId::of_key(&reply.key)), MachineState::New);
 }
 
 /// Old-fix property MA12 (brief 12): a hosted root cannot demote or remove an Owner's machine.
 #[test]
 fn our_hosts_key_cannot_demote_or_remove_a_machine_the_owner_answered_for() {
-    let mut ks = core_secret::Keystore::in_memory();
-    let owner_key = ks.generate();
-    let host = ks.generate();
-    let host_pub = ks.public(&host).unwrap();
-    let mut w = World::with(ks, owner_key, core_people::Rooting::Hosted { host: host_pub }, MachineClass::Hosted);
+    let (mut w, host) = World::hosted();
     let hosted = first_machine_draft(&w.ks, &w.home_key, w.vault, w.owner, MachineClass::Hosted).unwrap();
-    let a = w.sign_next(&host, hosted);
-    w.fold(&a, PLAIN).unwrap();
-    let give = ActDraft::of(core_grant::fold::act_kinds::GIVE, &pairing_give(w.home, Reach::Vault, None));
-    let g = w.sign_next(&w.owner_key.clone(), give);
-    w.fold_grant(&g).unwrap();
-    // The Owner's own laptop: paired and answered for with the Owner's key.
+    w.submit(&host, hosted).unwrap();
+    w.grant_home();
     let (laptop, _, _) = w.pair(4, Reach::Vault, Some(LinkAnswer { owner: w.owner, class: MachineClass::Yours }), None);
     assert_eq!(w.part.class_in_force(&laptop), Some(MachineClass::Yours));
-    // Our host's key: no new answer over the Owner's, and no removal under either reason.
     let demote = w.sign_next(&host, World::profile(laptop, w.owner, MachineClass::Rented, 2));
-    assert_eq!(word(w.fold(&demote, PLAIN)), words::CARRIED_OVER_ANSWER);
+    assert_eq!(word(w.fold(&demote)), words::CARRIED_OVER_ANSWER);
     for reason in [RemovalReason::ByOwner, RemovalReason::GaveUp] {
-        let remove = w.sign_next(&host, removal(laptop, reason));
-        assert_eq!(word(w.fold(&remove, PLAIN)), words::NOT_AN_OWNER);
+        assert_eq!(word(w.submit(&host, removal(laptop, reason))), words::NOT_AN_OWNER);
     }
     assert_eq!(w.part.class_in_force(&laptop), Some(MachineClass::Yours));
     assert!(w.part.is_in(&laptop) && w.part.ends_held(&laptop).next().is_none());
 }
 
-// A second statement must not leave two generation-1 records that conflict.
 #[test]
 fn a_machine_never_replaces_its_stated_receiving_key() {
-    let mut w = World::start_a();
-    let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
+    let (mut w, laptop, laptop_key) = World::paired();
     let key = receiving_key();
-    let stated_key = w.sign_next(&laptop_key, receiving_key_draft(laptop, key.clone()));
-    w.fold(&stated_key, PLAIN).unwrap();
+    w.submit(&laptop_key, receiving_key_draft(laptop, key.clone())).unwrap();
     assert_eq!(w.part.receiving_key(&laptop), Some(&key));
-    let other = w.sign_next(&laptop_key, receiving_key_draft(laptop, receiving_key()));
-    assert_eq!(word(w.fold(&other, PLAIN)), words::KNOWN_KEY);
+    assert_eq!(word(w.submit(&laptop_key, receiving_key_draft(laptop, receiving_key()))), words::KNOWN_KEY);
     assert_eq!(w.part.receiving_key(&laptop), Some(&key));
 }

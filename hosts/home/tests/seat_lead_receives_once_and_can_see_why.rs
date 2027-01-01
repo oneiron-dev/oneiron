@@ -1,13 +1,13 @@
-//! What a lead sees of its detached job: why it waits, what is held for it, its result after a reopen, one wake and
-//! one unread report until its own complete turn took it in; and what no other seat sees.
+//! A job delivered to its lead stays unread through retries until its opening is taken in.
 use core_pack_api::decls::schedule::Trigger;
 use host_home::linked::linked;
 use host_node::door;
 use host_node::hook::REPLY_VIEW_VAR;
-use proofs_host::program::{Seat, now_ms, read, said, text, wait_for, with};
-use proofs_host::seats::clock::Clock;
+use proofs_host::program::{Seat, read, said, text, wait_for, with};
 use proofs_host::seats::{Company, id, key_of, shows};
 use proofs_host::{output_of, refuses, shows};
+#[cfg(target_os = "linux")]
+use proofs_host::{program::now_ms, seats::clock::Clock};
 use serde_json::{Value, json};
 
 fn status(c: &Company, order: &Value) -> Value {
@@ -22,20 +22,21 @@ fn page(c: &Company, who: &Seat, after: Value, limit: u64) -> Value {
     )
 }
 
-/// An order no machine takes, called off before it ran, and its kept result.
+fn inbox(c: &Company, who: &Seat) -> Value {
+    page(c, who, Value::Null, 16)
+}
+
 fn called_off(c: &Company, label: &str) -> (Value, Value) {
     let order = c.waiting_order(&c.team, label, 8_000);
     let record = c.called_off(&c.team, &order);
     (order, record)
 }
 
-/// The line an opening shows of an unread report.
 fn owed(order: &Value, record: &Value) -> String {
     let [report, result] = ["report", "handle"].map(|field| text(&record[field]));
     format!("job report {report} order {} result {result}", text(order))
 }
 
-/// A turn of the lead's that took the report in: the arguments of its intake.
 fn taken_in(c: &Company, report: &Value, opening: Option<&Value>, end: &str) -> Value {
     let mut post = c.post(&c.team.room, "taken in", json!([]));
     post["end"] = json!(end);
@@ -52,8 +53,6 @@ fn ack(report: &Value, intake: &Value) -> Value {
     json!({"report": report, "intake": intake, "key": key_of(report)})
 }
 
-/// Each wait names its reason, the machine and the time left, for the lead and the Owner alike; a hold and its most
-/// are named once they stand, and stay named after the end. What was observed is a kept moment, never the query's.
 #[test]
 fn waiting_reads_show_machine_reason_time_and_reservation() {
     let c = Company::open(linked);
@@ -93,8 +92,6 @@ fn waiting_reads_show_machine_reason_time_and_reservation() {
     shows!(ended, {"phase": "Ended", "remaining_ms": 0, "reservation": runs["reservation"], "maximum": 8});
 }
 
-/// After a reopen the lead finds the job by its own key, with its result, its hold and its unread report; an opening
-/// shows the report and does not take it in.
 #[test]
 fn result_readable_by_order_after_reopen() {
     let mut c = Company::open(linked);
@@ -114,8 +111,6 @@ fn result_readable_by_order_after_reopen() {
     assert_eq!(status(&c, &order), seen);
 }
 
-/// The whole chain with the clock: a job authorized in the lead's turn runs after it; its end wakes the lead once;
-/// the report is unread until that turn is complete and is then acknowledged; a second clock does none of it again.
 #[test]
 fn one_counted_wake_and_one_unread_until_intake() {
     let c = Company::open(linked);
@@ -131,49 +126,60 @@ fn one_counted_wake_and_one_unread_until_intake() {
     let harness = "turn=$(ls .. | grep -c '^turn-' || true); cat > ../turn-$turn
 while ! test -f ../leave-$turn; do sleep .05; done; echo 'A turn.'\n";
     let profile = c.profile(&c.team, harness, &[]);
-    let mut clock = Clock::start(&c, &profile);
-    let mut wait = |what: &str, there: &dyn Fn() -> bool| {
-        clock.until(what, || {
-            c.machine.at(now_ms().max(c.machine.now()));
-            there().then_some(())
-        })
-    };
-    wait("the first turn", &|| c.file("turn-0").exists());
-    let words = c.dispatch(&c.team, "whole chain", "Result", json!({}));
-    let ticket = c.chosen(&c.team, &words);
-    std::fs::write(c.file("leave-0"), "").unwrap();
-    wait("the launch", &|| !c.unit.launches().is_empty());
-    let attempt = c.unit.launches()[0].request.key;
-    c.hands_in(attempt, &ticket, "payload\n", "green");
-    c.finish(attempt, 0, 100);
-    wait("the second turn", &|| c.file("turn-1").exists());
-    let shown = |turn: &str| std::fs::read_to_string(c.file(turn)).unwrap();
-    assert!(shown("turn-0").contains("Check every artifact."));
-    let open = page(&c, lead, Value::Null, 16);
-    shows!(open, {"unread_total": 1});
-    shows!(c.wake(&c.team), {"takes": 2});
-    let [order, report] = ["order", "report"].map(|field| open["items"][0][field].clone());
-    let line = format!("job report {} order {}", text(&report), text(&order));
-    assert!(shown("turn-1").contains(&line));
-    let early = ack(&report, &json!(id("no intake")));
-    refuses!(c.refused(lead, "gpu.report.ack", early) => "gpu.report_not_ready");
-    std::fs::write(c.file("leave-1"), "").unwrap();
-    let acked = json!({"Acked": report});
-    wait("the acknowledgement", &|| {
-        page(&c, lead, Value::Null, 16)["items"][0]["state"] == acked
-    });
-    clock.stop();
-    let mut again = Clock::start(&c, &profile);
-    again.idles();
-    again.stop();
-    let turns = c.turns(room, 32)["turns"].to_string();
-    assert_eq!(turns.matches("JobEnd").count(), 1);
-    assert_eq!(c.unit.launches().len(), 1);
-    shows!(c.wake(&c.team), {"takes": 2});
+    #[cfg(target_os = "macos")]
+    {
+        let before = c.turns(room, 32)["turns"].take();
+        assert_eq!(before[0]["messages"][0]["text"], "Shall it run?");
+        assert_eq!(before[1]["messages"][0]["text"], "Check every artifact.");
+        crate::home::house_clock_refused(&c, &c.team, &profile);
+        assert_eq!(c.turns(room, 32)["turns"], before);
+        assert!(!c.file("turn-0").exists());
+        assert!(c.unit.launches().is_empty());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let mut clock = Clock::start(&c, &profile);
+        let mut wait = |what: &str, there: &dyn Fn() -> bool| {
+            clock.until(what, || {
+                c.machine.at(now_ms().max(c.machine.now()));
+                there().then_some(())
+            })
+        };
+        wait("the first turn", &|| c.file("turn-0").exists());
+        let words = c.dispatch(&c.team, "whole chain", "Result", json!({}));
+        let ticket = c.chosen(&c.team, &words);
+        std::fs::write(c.file("leave-0"), "").unwrap();
+        wait("the launch", &|| !c.unit.launches().is_empty());
+        let attempt = c.unit.launches()[0].request.key;
+        c.hands_in(attempt, &ticket, "payload\n", "green");
+        c.finish(attempt, 0, 100);
+        wait("the second turn", &|| c.file("turn-1").exists());
+        let shown = |turn: &str| std::fs::read_to_string(c.file(turn)).unwrap();
+        assert!(shown("turn-0").contains("Check every artifact."));
+        let open = inbox(&c, lead);
+        shows!(open, {"unread_total": 1});
+        shows!(c.wake(&c.team), {"takes": 2});
+        let [order, report] = ["order", "report"].map(|field| open["items"][0][field].clone());
+        let line = format!("job report {} order {}", text(&report), text(&order));
+        assert!(shown("turn-1").contains(&line));
+        let early = ack(&report, &json!(id("no intake")));
+        refuses!(c.refused(lead, "gpu.report.ack", early) => "gpu.report_not_ready");
+        std::fs::write(c.file("leave-1"), "").unwrap();
+        let acked = json!({"Acked": report});
+        wait("the acknowledgement", &|| {
+            inbox(&c, lead)["items"][0]["state"] == acked
+        });
+        clock.stop();
+        let mut again = Clock::start(&c, &profile);
+        again.idles();
+        again.stop();
+        let turns = c.turns(room, 32)["turns"].to_string();
+        assert_eq!(turns.matches("JobEnd").count(), 1);
+        assert_eq!(c.unit.launches().len(), 1);
+        shows!(c.wake(&c.team), {"takes": 2});
+    }
 }
 
-/// Only this machine takes a report in, over a complete turn of the lead's; only then the lead's keyed word clears
-/// it, once.
 #[test]
 fn keyed_ack_clears_unread_to_zero() {
     let c = Company::open(linked);
@@ -192,7 +198,7 @@ fn keyed_ack_clears_unread_to_zero() {
     let other = with(&args, json!({"opening": id("another")}));
     refuses!(c.refused(&machine, INTAKE, other) => "gpu.report_conflict");
     shows!(status(&c, &order), {"report": {"Received": report}});
-    assert_eq!(page(&c, lead, Value::Null, 16)["unread_total"], 1);
+    assert_eq!(inbox(&c, lead)["unread_total"], 1);
     let wrong_key = with(&ack(report, &taken), json!({"key": [1]}));
     for wrong in [ack(report, &json!(id("another"))), wrong_key] {
         refuses!(c.refused(lead, "gpu.report.ack", wrong) => "gpu.report_conflict");
@@ -200,7 +206,7 @@ fn keyed_ack_clears_unread_to_zero() {
     for _ in 0..2 {
         assert_eq!(&c.by(lead, "gpu.report.ack", ack(report, &taken)), report);
     }
-    let after_ack = page(&c, lead, Value::Null, 16);
+    let after_ack = inbox(&c, lead);
     shows!(after_ack, {"unread_total": 0, "items": [{"state": {"Acked": report}}]});
     let revision = c.carries(&c.team.room, lead, &[]);
     let hand =
@@ -208,8 +214,6 @@ fn keyed_ack_clears_unread_to_zero() {
     refuses!(c.owner_refused("gpu.report.handover", hand) => "gpu.report_conflict");
 }
 
-/// Who wrote the words an opening ends with says nothing of whether it is complete: one that the host ended for a session
-/// that was gone takes the report in too.
 #[test]
 fn an_opening_the_host_ended_takes_the_report_in_as_any_other() {
     let c = Company::open(linked);
@@ -226,8 +230,6 @@ fn an_opening_the_host_ended_takes_the_report_in_as_any_other() {
     });
 }
 
-/// Reports are paged newest first, ids breaking a tie; an acknowledged one stays in the pages, not in the count and
-/// not in an opening.
 #[test]
 fn pages_newest_first_with_id_tiebreak() {
     let c = Company::open(linked);
@@ -264,8 +266,6 @@ fn pages_newest_first_with_id_tiebreak() {
     assert!(in_order && at[3].is_none(), "{briefing}");
 }
 
-/// Another lead's order, result, report, hold and machine are to a seat what an unknown id is: the same word, an
-/// empty list, and nothing in its opening.
 #[test]
 fn other_seat_sees_no_ids_amounts_or_handles() {
     let c = Company::open(linked);
@@ -273,23 +273,25 @@ fn other_seat_sees_no_ids_amounts_or_handles() {
     let (ticket, order) = c.detached(&c.team, "secret");
     c.done(&ticket, &order, "private\n", "private");
     let hold = status(&c, &order)["reservation"].take();
-    let item = page(&c, &c.team.lead, Value::Null, 16)["items"][0].take();
+    let item = inbox(&c, &c.team.lead)["items"][0].take();
     let (other, unknown) = (&c.rival.lead, json!(id("unknown")));
     let request = &ticket["target"]["request"];
     assert_eq!(c.by(other, "gpu.order.list", Value::Null), json!([]));
     assert!(c.by(other, "gpu.order.by_key", key_of(request)).is_null());
-    shows!(page(&c, other, Value::Null, 16), {"items": [], "next": null, "unread_total": 0});
-    for (order, report) in [(&order, &item["report"]), (&unknown, &unknown)] {
+    shows!(inbox(&c, other), {"items": [], "next": null, "unread_total": 0});
+    for (order, report, result_word) in [
+        (&order, &item["report"], "gpu.result_denied"),
+        (&unknown, &unknown, "gpu.no_such_order"),
+    ] {
         c.refused_each(other, json!([
             ["gpu.order.read", {"order": order}, "gpu.no_such_order"],
             ["gpu.order.status", {"order": order}, "gpu.report_denied"],
+            ["gpu.result.read", {"order": order}, result_word],
             ["gpu.output.read", {"order": order, "n": 1, "name": null, "from": 0, "len": 0}, "gpu.no_such_order"],
             ["gpu.report.page", {"after": [item["at"], report], "limit": 16}, "gpu.report_denied"],
             ["gpu.report.ack", ack(report, &unknown), "gpu.report_denied"]
         ]));
     }
-    let result = json!({"order": order});
-    refuses!(c.refused(other, "gpu.result.read", result) => "gpu.result_denied");
     // Asked for full ids: what leaked would stand in it as it is looked for here.
     let args = ["start", "--session", "other", "--query", ""];
     let mut start = c.hook(other, &c.team.room, &args);
@@ -299,9 +301,6 @@ fn other_seat_sees_no_ids_amounts_or_handles() {
     }
 }
 
-/// An unread report goes once, by the Owner's hand, to the lead his new rule names, and is then sealed to the first.
-/// One that a complete turn took in just before the rule changed stays taken: no handover, and the next lead never
-/// sees it. A stale entry of the intake journal is dropped when the host opens.
 #[test]
 fn handover_after_completed_intake_before_tick_refuses_conflict() {
     let mut c = Company::open(linked);
@@ -320,8 +319,10 @@ fn handover_after_completed_intake_before_tick_refuses_conflict() {
     let mut post = c.post(&room, "taken in", json!([]));
     let continues = json!({"head": null, "continues": opening});
     post["placing"] = with(&post["placing"], continues);
-    let rule = c.owner("setting.read", json!("talk.carry"))["value"].to_string();
-    let rule: Value = serde_json::from_str(&rule.replace(text(&lead.id), text(&next.id))).unwrap();
+    let mut rule = c.owner("setting.read", json!("talk.carry"))["value"].take();
+    let entry = &mut rule["Map"][format!("{}:*:*:*", text(&c.place["world"]))]["Map"];
+    assert_eq!(entry["lead"]["Text"], lead.id);
+    entry["lead"]["Text"] = next.id.clone();
     let calls = json!({"calls": [
         {"verb": "talk.turn.post", "place": c.place, "args": post, "call": name, "as": proof},
         {"verb": "setting.set", "place": c.place, "args": {"key": "talk.carry", "place": "Vault", "value": rule}, "call": door::fresh_name()},
@@ -334,7 +335,7 @@ fn handover_after_completed_intake_before_tick_refuses_conflict() {
     refuses!(c.owner_refused(HAND, hand(&kept, revision)) => "gpu.report_conflict");
     let seen = c.owner("gpu.order.status", json!({"order": order}));
     shows!(seen, {"report": {"Received": kept}});
-    assert_eq!(page(&c, &next, Value::Null, 16)["items"], json!([]));
+    assert_eq!(inbox(&c, &next)["items"], json!([]));
 
     c.enters(&room, &lead);
     let first = c.carries(&room, &lead, &[]);
@@ -344,7 +345,7 @@ fn handover_after_completed_intake_before_tick_refuses_conflict() {
     let revision = c.carries(&room, &next, &[]);
     refuses!(c.owner_refused(HAND, hand(&report, &first)) => "gpu.report_denied");
     for sealed in [&lead, &next] {
-        assert_eq!(page(&c, sealed, Value::Null, 16)["items"], json!([]));
+        assert_eq!(inbox(&c, sealed)["items"], json!([]));
     }
     for _ in 0..2 {
         assert_eq!(c.owner(HAND, hand(&report, &revision)), report);
@@ -363,7 +364,7 @@ fn handover_after_completed_intake_before_tick_refuses_conflict() {
     stale["entries"][text(&report)] = json!({"report": report, "order": order, "place": c.place, "lead": lead.id, "opening": opening, "receipt": id("stale"), "intake_act": null});
     std::fs::write(&path, stale.to_string()).unwrap();
     c.home.open();
-    shows!(page(&c, &next, Value::Null, 16), {"items": [{"report": report}]});
+    shows!(inbox(&c, &next), {"items": [{"report": report}]});
     let entries = wait_for("the journal", || {
         let entries = journal()["entries"].take();
         entries.get(text(&report)).is_none().then_some(entries)
@@ -371,11 +372,9 @@ fn handover_after_completed_intake_before_tick_refuses_conflict() {
     assert!(entries[text(&kept)]["intake_act"].is_string());
     let leaves = json!({"room": room, "who": next.id});
     c.owner("scope.remove_from_room", leaves);
-    assert_eq!(page(&c, &next, Value::Null, 16)["items"], json!([]));
+    assert_eq!(inbox(&c, &next)["items"], json!([]));
 }
 
-/// A retry that finds no room says so, though the first attempt's settled hold is still shown; it is the line's cap
-/// or the person's own that is short.
 #[test]
 fn retry_placement_reports_cap_full_despite_prior_settled_booking() {
     let c = Company::open(linked);

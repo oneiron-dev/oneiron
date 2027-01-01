@@ -1,9 +1,5 @@
-//! Theme lifecycle and wearing verbs: `themes.register`, `themes.wear`, `themes.take_off`,
-//! `themes.place.wear`, `themes.place.take_off`, `themes.withdraw`, and `themes.restore`.
-
 use super::{
-    Act, StoredPersonWorn, StoredPlaceWorn, StoredTheme, output, person_worn_key, place_worn_key,
-    theme_key,
+    Act, StoredPersonWorn, StoredPlaceWorn, StoredTheme, output, put, theme_key, worn_key,
 };
 use crate::check::{ThemeFault, check_look, check_name, normalize_style};
 use crate::forms::{
@@ -14,13 +10,11 @@ use crate::{kinds, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::store::{Batch, Draft};
+use core_pack_api::rows::store::Batch;
 
-/// Purpose used to derive each registered theme's unique identifier from its creating act.
 const THEME_ID_PURPOSE: Purpose = Purpose::new("themes.theme");
 
 impl Act<'_> {
-    /// `themes.register`: validate name & look, store a new custom theme at `self.cx.place`.
     pub(super) fn register(&self, args: RegisterArgs) -> Result<Answer, Refusal> {
         let name = check_name(&args.name).map_err(|fault| {
             let why = match fault {
@@ -48,204 +42,109 @@ impl Act<'_> {
             withdrawn: false,
             created_at: self.cx.at,
         };
-        let draft = Draft::in_form(theme_key(theme), kinds::THEME, self.cx.place, &stored)
-            .expect("plain data");
-        Ok(output(&RegisterOutput { theme }, Batch::new().put(draft)))
+        Ok(output(
+            &RegisterOutput { theme },
+            put(theme_key(theme), self.cx.place, &stored),
+        ))
     }
 
-    /// `themes.wear`: set the caller's personal worn theme at `self.cx.place`.
-    pub(super) fn wear(&self, args: ThemeRefArgs) -> Result<Answer, Refusal> {
-        self.require_active_theme(args.theme)?;
-        let stored = StoredPersonWorn {
-            person: self.cx.actor.id,
-            theme: args.theme,
-            worn_at: self.cx.at,
+    pub(super) fn wear(&self, args: ThemeRefArgs, person: Option<Id>) -> Result<Answer, Refusal> {
+        let theme = args.theme;
+        let place = self.cx.place;
+        self.active_theme_at(theme, place)?;
+        let key = worn_key(place, person);
+        let worn_at = self.cx.at;
+        let batch = match person {
+            Some(person) => put(
+                key,
+                place,
+                &StoredPersonWorn {
+                    person,
+                    theme,
+                    worn_at,
+                },
+            ),
+            None => put(key, place, &StoredPlaceWorn { theme, worn_at }),
         };
-        let draft = Draft::in_form(
-            person_worn_key(self.cx.place, self.cx.actor.id),
-            kinds::PERSON_WORN,
-            self.cx.place,
-            &stored,
-        )
-        .expect("plain data");
-        Ok(output(
-            &WearOutput { theme: args.theme },
-            Batch::new().put(draft),
-        ))
+        Ok(output(&WearOutput { theme }, batch))
     }
 
-    /// `themes.take_off`: remove the caller's personal worn theme at `self.cx.place`.
-    pub(super) fn take_off(&self, args: TakeOffArgs) -> Result<Answer, Refusal> {
-        let key = person_worn_key(self.cx.place, self.cx.actor.id);
-        let current = self.view.get(&key).and_then(|row| {
-            if row.kind != kinds::PERSON_WORN || row.place != self.cx.place {
-                return None;
-            }
-            row.read_in_form::<StoredPersonWorn>().ok()
-        });
-        if let Some(worn) = current {
-            if args.theme.is_none() || args.theme == Some(worn.theme) {
-                return Ok(output(
-                    &TakeOffOutput {
-                        theme: Some(worn.theme),
-                        taken_off: true,
-                    },
-                    Batch::new().delete(key),
-                ));
-            }
-        }
-        Ok(output(
-            &TakeOffOutput {
-                theme: args.theme,
-                taken_off: false,
-            },
-            Batch::new(),
-        ))
-    }
-
-    /// `themes.place.wear`: set the place-level worn theme at `self.cx.place`.
-    pub(super) fn place_wear(&self, args: ThemeRefArgs) -> Result<Answer, Refusal> {
-        self.require_active_theme(args.theme)?;
-        let stored = StoredPlaceWorn {
-            theme: args.theme,
-            worn_at: self.cx.at,
+    pub(super) fn take_off(&self, args: TakeOffArgs, person: Option<Id>) -> Answer {
+        let key = worn_key(self.cx.place, person);
+        let removed = self
+            .view
+            .get(&key)
+            .filter(|row| row.kind == key.table && row.place == self.cx.place)
+            .and_then(|row| match person {
+                Some(_) => row.read_in_form::<StoredPersonWorn>().ok().map(|w| w.theme),
+                None => row.read_in_form::<StoredPlaceWorn>().ok().map(|w| w.theme),
+            })
+            .filter(|theme| args.theme.is_none_or(|requested| requested == *theme));
+        let batch = if removed.is_some() {
+            Batch::new().delete(key)
+        } else {
+            Batch::new()
         };
-        let draft = Draft::in_form(
-            place_worn_key(self.cx.place),
-            kinds::PLACE_WORN,
-            self.cx.place,
-            &stored,
-        )
-        .expect("plain data");
-        Ok(output(
-            &WearOutput { theme: args.theme },
-            Batch::new().put(draft),
-        ))
-    }
-
-    /// `themes.place.take_off`: remove the place-level worn theme at `self.cx.place`.
-    pub(super) fn place_take_off(&self, args: TakeOffArgs) -> Result<Answer, Refusal> {
-        let key = place_worn_key(self.cx.place);
-        let current = self.view.get(&key).and_then(|row| {
-            if row.kind != kinds::PLACE_WORN || row.place != self.cx.place {
-                return None;
-            }
-            row.read_in_form::<StoredPlaceWorn>().ok()
-        });
-        if let Some(worn) = current {
-            if args.theme.is_none() || args.theme == Some(worn.theme) {
-                return Ok(output(
-                    &TakeOffOutput {
-                        theme: Some(worn.theme),
-                        taken_off: true,
-                    },
-                    Batch::new().delete(key),
-                ));
-            }
-        }
-        Ok(output(
+        output(
             &TakeOffOutput {
-                theme: args.theme,
-                taken_off: false,
+                theme: removed.or(args.theme),
+                taken_off: removed.is_some(),
             },
-            Batch::new(),
-        ))
+            batch,
+        )
     }
 
-    /// `themes.withdraw`: mark a registered theme withdrawn (reversibly hiding it from lists and layers).
+    fn set_withdrawn(&self, theme: Id, withdrawn: bool) -> Result<Batch, Refusal> {
+        let missing = || {
+            Refusal::new(
+                words::NO_SUCH_THEME,
+                "no theme with that id is inside this place",
+            )
+        };
+        let key = theme_key(theme);
+        let row = self.view.get(&key).ok_or_else(missing)?;
+        if row.kind != kinds::THEME || !row.place.is_inside(&self.cx.place) {
+            return Err(missing());
+        }
+        let mut stored: StoredTheme = row.read_in_form().map_err(|_| missing())?;
+        if stored.withdrawn == withdrawn {
+            return Ok(Batch::new());
+        }
+        stored.withdrawn = withdrawn;
+        Ok(put(key, row.place, &stored))
+    }
+
     pub(super) fn withdraw(&self, args: ThemeRefArgs) -> Result<Answer, Refusal> {
-        if args.theme == stock_theme_id() {
+        let theme = args.theme;
+        if theme == stock_theme_id() {
             return Err(Refusal::new(
                 words::STOCK_LOCKED,
                 "the stock default theme cannot be withdrawn",
             ));
         }
-        let key = theme_key(args.theme);
-        let Some(row) = self.view.get(&key) else {
-            return Err(Refusal::new(
-                words::NO_SUCH_THEME,
-                "no theme with that id is inside this place",
-            ));
-        };
-        if row.kind != kinds::THEME || !row.place.is_inside(&self.cx.place) {
-            return Err(Refusal::new(
-                words::NO_SUCH_THEME,
-                "no theme with that id is inside this place",
-            ));
-        }
-        let mut stored: StoredTheme = row.read_in_form().map_err(|_| {
-            Refusal::new(
-                words::NO_SUCH_THEME,
-                "no theme with that id is inside this place",
-            )
-        })?;
-        if stored.withdrawn {
-            return Ok(output(
-                &WithdrawOutput {
-                    theme: args.theme,
-                    withdrawn: true,
-                },
-                Batch::new(),
-            ));
-        }
-        stored.withdrawn = true;
-        let draft = Draft::in_form(key, kinds::THEME, row.place, &stored).expect("plain data");
+        let batch = self.set_withdrawn(theme, true)?;
         Ok(output(
             &WithdrawOutput {
-                theme: args.theme,
+                theme,
                 withdrawn: true,
             },
-            Batch::new().put(draft),
+            batch,
         ))
     }
 
-    /// `themes.restore`: restore a previously withdrawn theme.
     pub(super) fn restore(&self, args: ThemeRefArgs) -> Result<Answer, Refusal> {
-        if args.theme == stock_theme_id() {
-            return Ok(output(
-                &RestoreOutput {
-                    theme: args.theme,
-                    restored: false,
-                },
-                Batch::new(),
-            ));
-        }
-        let key = theme_key(args.theme);
-        let Some(row) = self.view.get(&key) else {
-            return Err(Refusal::new(
-                words::NO_SUCH_THEME,
-                "no theme with that id is inside this place",
-            ));
+        let theme = args.theme;
+        let batch = if theme == stock_theme_id() {
+            Batch::new()
+        } else {
+            self.set_withdrawn(theme, false)?
         };
-        if row.kind != kinds::THEME || !row.place.is_inside(&self.cx.place) {
-            return Err(Refusal::new(
-                words::NO_SUCH_THEME,
-                "no theme with that id is inside this place",
-            ));
-        }
-        let mut stored: StoredTheme = row.read_in_form().map_err(|_| {
-            Refusal::new(
-                words::NO_SUCH_THEME,
-                "no theme with that id is inside this place",
-            )
-        })?;
-        if !stored.withdrawn {
-            return Ok(output(
-                &RestoreOutput {
-                    theme: args.theme,
-                    restored: false,
-                },
-                Batch::new(),
-            ));
-        }
-        stored.withdrawn = false;
-        let draft = Draft::in_form(key, kinds::THEME, row.place, &stored).expect("plain data");
         Ok(output(
             &RestoreOutput {
-                theme: args.theme,
-                restored: true,
+                theme,
+                restored: !batch.is_empty(),
             },
-            Batch::new().put(draft),
+            batch,
         ))
     }
 }

@@ -70,8 +70,13 @@ fn multi_generation_orphans_and_expired_reservation_unblocks_device() {
             let answer = node
                 .serve(&authority, &peer, PROTOCOL_JOB, ask, now)
                 .unwrap();
-            if let Answer::Receipt(signed) = answer {
-                assert!(signed.receipt.cause.is_none() && signed.receipt.submit == *submit);
+            match (only_reserves, answer) {
+                (true, Answer::Reserved) => {}
+                (false, Answer::Receipt(signed)) => {
+                    assert_eq!(signed.receipt.submit, *submit);
+                    assert!(signed.receipt.cause.is_none());
+                }
+                (_, other) => panic!("unexpected response: {other:?}"),
             }
         }
         if generation == 1 {

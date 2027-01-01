@@ -1,27 +1,12 @@
-//! Bounded multi-threaded read-worker pool and lock-free epoch snapshot dispatch for the door.
-//!
-//! Architecture:
-//! - The single-writer door loop ([`Host::serve_on`]) remains the SOLE owner of `&mut Gate` and
-//!   serializes all state-mutating calls, ticks, subscriptions, and group commits.
-//! - After every turn or committing call, the door loop publishes an updated immutable
-//!   `Arc<ReadPoolSnapshot>` into a double-buffered, cache-line-padded [`SnapshotSlot`] when
-//!   `gate.store_snapshot_epoch()` advances. Publishing is O(1) and never blocks active readers.
-//! - Pure-read calls (`GateReadView::is_offloadable_read`) are dispatched into a bounded FIFO
-//!   queue served by a fixed pool of OS worker threads (`hosts/node` owns all thread spawning;
-//!   `core/` spawns zero threads).
-//! - Under mass agent-swarm spikes, when the bounded queue reaches capacity, the pool applies
-//!   explicit backpressure by falling back gracefully to inline execution on the main loop
-//!   (incrementing `inline_fallback` — never allocating unbounded queues or dropping requests).
-//! - If a worker encounters any post-proof refusal (requiring a GA-1 refusal receipt), repeat
-//!   call, daily Grant `last_use` update, pack `CoreCalls` escape, or snapshot fault, it routes
-//!   the untouched request back to the main loop via the fallback channel (restoring any consumed
-//!   challenge timestamp) and wakes the loop via `What::PeerWake`.
+//! The door loop is the sole writer. Read workers see immutable snapshots published at
+//! commit boundaries. A full queue leaves the call on the writer. A worker that discovers
+//! a need for a receipt, a Grant update or another mutation returns the untouched request
+//! and restores any consumed challenge timestamp before waking the writer.
 
 use super::ws_rpc::{self, Call, ParsedBatchCall, RpcBatch};
 use super::{
-    Answer, AnswerMeta, Asked, DOOR_ROWS_READ, Ends, LogReceipt, Params, Reply, Request, Side,
-    What, call_parts_with, error, log_name, needs_report_reconcile, refused_call_for_declared,
-    result, unix_ms,
+    Answer, AnswerMeta, Answers, Asked, DOOR_ROWS_READ, Ends, Params, Reply, Request, Side, What,
+    call_parts_with, needs_report_reconcile, unix_ms,
 };
 use crate::challenges::Challenges;
 use crate::forms::Forms;
@@ -29,12 +14,12 @@ use crate::{Host, ws};
 use core_base::register::Name;
 use core_gate::call::BoundKey;
 use core_gate::call::read_view::PureReadOutcome;
-use core_gate::types::{CallAnswer, CallId, CallReq, Clock, Times};
+use core_gate::types::{CallId, CallReq, Clock, Times};
 use core_gate::{Gate, GateReadView};
 use core_pack_api::Declaration;
 use core_people::Presented;
 use core_secret::Signature;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::cell::Cell;
 use std::collections::{BTreeSet, VecDeque};
 use std::os::unix::net::UnixStream;
@@ -383,46 +368,13 @@ struct QueueState {
     closed: bool,
 }
 
-/// The host's clock and framing rules stay the same across snapshot publications.
-pub(super) struct ReadContext<'a> {
-    // Borrowed only during pool startup, never shared with a connection or worker.
-    host: Option<&'a Host>,
-    forms: Arc<Forms>,
-    clock: Arc<dyn Clock + Send + Sync>,
-    place_from_input: BTreeSet<Name>,
-}
-
-impl<'a> From<&'a Host> for ReadContext<'a> {
-    fn from(host: &'a Host) -> Self {
-        Self {
-            host: Some(host),
-            forms: host.forms.clone(),
-            clock: host.clock.clone(),
-            place_from_input: host.place_from_input.clone(),
-        }
-    }
-}
-
-// The bound-request test supplies already-framed requests and its own clock per dispatch.
-#[cfg(test)]
-impl From<Arc<Forms>> for ReadContext<'_> {
-    fn from(forms: Arc<Forms>) -> Self {
-        Self {
-            host: None,
-            forms,
-            clock: Arc::new(crate::outside::SystemClock),
-            place_from_input: BTreeSet::new(),
-        }
-    }
-}
-
 struct PoolShared {
     config: ReadPoolConfig,
     queue: Mutex<QueueState>,
     available: Condvar,
     slot: SnapshotSlot,
     receiving: AtomicBool,
-    asked: Option<Arc<Mutex<Challenges>>>,
+    asked: Arc<Mutex<Challenges>>,
     stopping: Arc<AtomicBool>,
     forms: Arc<Forms>,
     clock: Arc<dyn Clock + Send + Sync>,
@@ -450,12 +402,7 @@ impl PoolShared {
     }
 
     fn direct_challenge(&self, request: Request<'_>) -> Option<(String, AnswerMeta)> {
-        let params: Params = request
-            .params
-            .map(|raw| serde_json::from_str(raw.get()))
-            .transpose()
-            .ok()?
-            .unwrap_or_default();
+        let params = Params::read(request.params).ok()?;
         let (times, snapshot) = self.direct_snapshot()?;
         // Validate every name and build the reply outside the critical section.
         // A malformed list must go back to the writer without publishing a prefix.
@@ -466,11 +413,7 @@ impl PoolShared {
         })
         .ok()?;
         {
-            let mut asked = self
-                .asked
-                .as_ref()?
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
             if self.stopping.load(Ordering::Acquire) {
                 return None;
             }
@@ -478,8 +421,8 @@ impl PoolShared {
         }
         let reply = super::with_host_moments(reply, snapshot.view.active_host_moments());
         let mut meta = AnswerMeta::single(Some("challenge"), params.verb.as_deref());
-        meta.result(&reply);
-        Some((result(request.id.unwrap_or(Value::Null), reply), meta))
+        let id = request.id.unwrap_or(Value::Null);
+        Some((meta.line_reply(id, Ok(reply)), meta))
     }
 
     /// Take and enqueue as one operation with respect to other challenges. A full
@@ -491,10 +434,7 @@ impl PoolShared {
         times: Times,
         pending: Option<&mpsc::Sender<()>>,
     ) -> Result<(), Asked> {
-        let Some(shared) = &self.asked else {
-            return Err(line.one);
-        };
-        let mut waiting = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut waiting = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
         let call = line.req.call;
         if self.stopping.load(Ordering::Acquire) {
             return Err(line.one);
@@ -566,11 +506,8 @@ fn line_call(line: &str) -> Option<(Value, Params)> {
 }
 
 fn call_request(request: Request<'_>) -> Option<(Value, Params)> {
-    if request.method.as_deref() != Some("call") {
-        return None;
-    }
-    let params: Params = serde_json::from_str(request.params?.get()).ok()?;
-    (params.taken != Some(true)).then_some((request.id.unwrap_or(Value::Null), params))
+    let (id, params) = request.into_call()?;
+    (params.taken != Some(true)).then_some((id.unwrap_or(Value::Null), params))
 }
 
 fn needs_writer(verb: &Name) -> bool {
@@ -700,17 +637,6 @@ impl ReadPoolHandle {
         Ok(answer)
     }
 
-    #[cfg(test)]
-    fn try_offload_owner_line(
-        &self,
-        line: String,
-        side: Side,
-        stream: &Arc<UnixStream>,
-        came: Instant,
-    ) -> Result<mpsc::Receiver<Answer>, String> {
-        self.try_offload_direct_line(line, side, stream, came)
-    }
-
     #[allow(clippy::result_large_err)]
     pub(super) fn try_offload_rpc(
         &self,
@@ -806,13 +732,9 @@ pub struct ReadPool {
 }
 
 impl ReadPool {
-    /// Starts the bounded read-worker pool with `config` and initial committed `view`.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn start<'a>(
+    pub(super) fn start(
         config: ReadPoolConfig,
-        view: GateReadView,
-        context: impl Into<ReadContext<'a>>,
-        linked: Vec<Declaration>,
+        host: &Host,
         wake_tx: mpsc::Sender<Asked>,
         waiting: Arc<AtomicBool>,
         peer_wake_pending: Arc<AtomicBool>,
@@ -820,19 +742,16 @@ impl ReadPool {
     ) -> Self {
         let config = ReadPoolConfig::bounded(config.workers, config.queue_capacity);
         let (fallback_tx, fallback_rx) = mpsc::channel();
-        let ReadContext {
-            host,
-            forms,
-            clock,
-            place_from_input,
-        } = context.into();
+        let view = host.gate.read_view();
         let owner = OwnerBinding {
             retry_after: AtomicU64::new(u64::MAX),
             nonce: Cell::new(0),
         };
-        let owner_bound = host
-            .filter(|_| config.is_enabled())
-            .and_then(|host| owner.bind_owner_key(&host.gate, clock.now(), 1));
+        let owner_bound = if config.is_enabled() {
+            owner.bind_owner_key(&host.gate, host.clock.now(), 1)
+        } else {
+            None
+        };
         let shared = Arc::new(PoolShared {
             config,
             queue: Mutex::new(QueueState {
@@ -842,14 +761,12 @@ impl ReadPool {
             available: Condvar::new(),
             slot: SnapshotSlot::new_with_owner(view, owner_bound),
             receiving: AtomicBool::new(false),
-            asked: host.map(|host| Arc::clone(&host.asked.shared)),
-            stopping: host
-                .map(|host| Arc::clone(&host.stopping))
-                .unwrap_or_default(),
-            forms,
-            clock,
-            place_from_input,
-            linked: Arc::new(linked),
+            asked: host.asked.shared.clone(),
+            stopping: host.stopping.clone(),
+            forms: host.forms.clone(),
+            clock: host.clock.clone(),
+            place_from_input: host.place_from_input.clone(),
+            linked: Arc::new(host.linked.clone()),
             metrics: MetricCounters::default(),
             pending_fallbacks: AtomicU64::new(0),
             fallback_tx,
@@ -1166,9 +1083,7 @@ impl ReadPool {
         Ok(reply_rx)
     }
 
-    /// Cleanly closes the queue to new submissions, drains every queued and in-flight worker job
-    /// to completion, joins all worker threads, and hands any resulting fallbacks to `on_fallback`.
-    pub(super) fn shutdown_draining(&mut self, mut on_fallback: impl FnMut(FallbackWork)) {
+    fn join_workers(&mut self) {
         {
             let mut queue = self
                 .shared
@@ -1181,6 +1096,11 @@ impl ReadPool {
         for handle in self.threads.drain(..) {
             let _ = handle.join();
         }
+    }
+
+    /// Workers can still return calls to the writer until the last thread has joined.
+    pub(super) fn shutdown_draining(&mut self, mut on_fallback: impl FnMut(FallbackWork)) {
+        self.join_workers();
         while let Some(fallback) = self.try_recv_fallback() {
             on_fallback(fallback);
         }
@@ -1191,18 +1111,7 @@ impl ReadPool {
 impl Drop for ReadPool {
     fn drop(&mut self) {
         if !self.threads.is_empty() {
-            {
-                let mut queue = self
-                    .shared
-                    .queue
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                queue.closed = true;
-                self.shared.available.notify_all();
-            }
-            for handle in self.threads.drain(..) {
-                let _ = handle.join();
-            }
+            self.join_workers();
         }
     }
 }
@@ -1292,32 +1201,12 @@ fn run_line_read(
         }
     };
 
-    let formatted = format_call_answer(
-        &shared.forms,
-        &shared.linked,
-        called.clone(),
-        answer,
-        job.model,
-        job.omit_raw,
-        Forms::output,
-    );
+    let formatted =
+        Answers::Read(&shared.forms, &shared.linked).line(&called, answer, job.model, job.omit_raw);
 
     if let What::Line { ref mut meta, .. } = job.one.what {
-        *meta = AnswerMeta {
-            method: "call".into(),
-            verbs: vec![log_name(Some(called.as_str()))],
-            receipts: Vec::new(),
-        };
-        let reply = match formatted {
-            Ok(value) => {
-                meta.result(&value);
-                result(job.id, value)
-            }
-            Err((code, message, data)) => {
-                meta.receipts.push(data.as_ref().and_then(LogReceipt::of));
-                error(job.id, code, &message, data)
-            }
-        };
+        *meta = AnswerMeta::single(Some("call"), Some(called.as_str()));
+        let reply = meta.line_reply(job.id, formatted);
         if shared.trace {
             eprintln!(
                 "host.line: {} {} {} call {} read_pool=1 took={}us waited={}us rows={rows}",
@@ -1357,15 +1246,8 @@ fn eval_rpc(
         PureReadOutcome::Refused { answer, disconnect } => (answer, disconnect),
         PureReadOutcome::Fallback => return None,
     };
-    let value = format_call_answer(
-        &shared.forms,
-        &shared.linked,
-        call.verb().clone(),
-        answer,
-        false,
-        call.omit_raw,
-        Forms::rpc_result_value,
-    );
+    let value =
+        Answers::Read(&shared.forms, &shared.linked).rpc(call.verb(), answer, call.omit_raw);
     Some((value, disconnect))
 }
 
@@ -1455,73 +1337,6 @@ fn execute_rpc_batch_job(shared: &PoolShared, job: RpcBatchReadJob) {
     });
 }
 
-fn format_call_answer(
-    forms: &Forms,
-    linked: &[Declaration],
-    called: Name,
-    answer: CallAnswer,
-    model: bool,
-    omit_raw: bool,
-    output_of: fn(&Forms, &Name, &[u8]) -> Option<Value>,
-) -> Result<Value, (i64, String, Option<Value>)> {
-    let projected = match &answer {
-        CallAnswer::Done { output, .. } if model => forms.typed_model_output(&called, output),
-        _ => None,
-    };
-    let mut result = match answer {
-        CallAnswer::Done { output, receipt } => {
-            let partial = receipt.partial;
-            let mut map = serde_json::Map::new();
-            map.insert("answer".into(), "done".into());
-            map.insert(
-                "output".into(),
-                output_of(forms, &called, &output).unwrap_or(Value::Null),
-            );
-            if !omit_raw {
-                map.insert("output_raw".into(), core_base::hex::encode(&output).into());
-            }
-            if partial {
-                map.insert("partial".into(), Value::Bool(true));
-            }
-            map.insert(
-                "receipt".into(),
-                serde_json::to_value(receipt).unwrap_or(Value::Null),
-            );
-            Ok(Value::Object(map))
-        }
-        CallAnswer::Held { held, receipt } => Ok(json!({
-            "answer": "held",
-            "held": serde_json::to_value(held).unwrap_or(Value::Null),
-            "receipt": serde_json::to_value(receipt).unwrap_or(Value::Null),
-        })),
-        CallAnswer::Refused { refusal, receipt } => Err(refused_call_for_declared(
-            &called,
-            refusal,
-            receipt,
-            |key| key_admitted_by_known_decl(linked, &called, key),
-        )),
-    }?;
-    if let Some(value) = projected {
-        result["model_output"] = value;
-    }
-    Ok(result)
-}
-
-fn key_admitted_by_known_decl(linked: &[Declaration], called: &Name, key: &Name) -> bool {
-    if let Some(decl) = linked
-        .iter()
-        .find(|d| d.verbs.iter().any(|v| v.name == *called))
-    {
-        return decl.keys.iter().any(|k| k.name == *key);
-    }
-    if let Ok(core) = core_gate::tables::core_decl()
-        && core.verbs.iter().any(|v| v.name == *called)
-    {
-        return core.keys.iter().any(|k| k.name == *key);
-    }
-    true
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -1530,6 +1345,7 @@ pub(super) mod tests {
         KindSelection, PUT_RECORD, PutRecordInput, READ_BY_KIND, SeenRow,
     };
     use core_gate::core_body::part_b::vault as vault_verbs;
+    use core_gate::types::CallAnswer;
     use core_pack_api::ActInput;
     use core_people::Presented;
     use core_rows::scope::Moment;
@@ -1538,9 +1354,9 @@ pub(super) mod tests {
     use core_secret::Signature;
     use proofs_host::Machine;
     use proofs_host::program::wait_for;
+    use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixStream;
-    use std::path::Path;
     use std::sync::Barrier;
     use std::time::Duration;
 
@@ -1554,7 +1370,11 @@ pub(super) mod tests {
     }
 
     pub(in crate::door) fn bound_machine(machine: &Machine) -> (Host, BoundKey) {
-        let host = Host::open(opening(machine)).unwrap();
+        bind(machine, opening(machine))
+    }
+
+    fn bind(machine: &Machine, args: Opening) -> (Host, BoundKey) {
+        let host = Host::open(args).unwrap();
         machine.at(1_100);
         let call = CallId::of(&[b"door read admission"]);
         let now = host.clock.now();
@@ -1577,9 +1397,7 @@ pub(super) mod tests {
         let waiting = Arc::default();
         let pool = ReadPool::start(
             ReadPoolConfig::bounded(2, capacity),
-            host.gate.read_view(),
             host,
-            host.linked.clone(),
             send.clone(),
             Arc::clone(&waiting),
             Arc::default(),
@@ -1590,26 +1408,50 @@ pub(super) mod tests {
         (pool, route, asked)
     }
 
-    pub(in crate::door) fn put_record(name: &str) -> Value {
-        let record = PutRecordInput {
+    fn note(name: &str) -> PutRecordInput {
+        PutRecordInput {
             kind: Name::new("memory.record"),
-            text: "A note from the WebSocket".into(),
+            text: format!("written-{name}"),
             fields: Default::default(),
             source: core_rows::memory::Source::UserStated,
             level: 0,
             written_from: Vec::new(),
             origin: name.as_bytes().to_vec(),
             occurred: None,
-        };
-        json!({"verb": PUT_RECORD.as_str(), "args": record, "call": name})
+        }
+    }
+
+    fn selection() -> KindSelection {
+        KindSelection {
+            kind: Name::new("memory.record"),
+            limit: 0,
+        }
+    }
+
+    fn receipts() -> vault_verbs::ReceiptsAsk {
+        vault_verbs::ReceiptsAsk {
+            from: Moment(0),
+            to: Moment(u64::MAX),
+            after: None,
+        }
+    }
+
+    pub(in crate::door) fn put_record(name: &str) -> Value {
+        json!({"verb": PUT_RECORD.as_str(), "args": note(name), "call": name})
     }
 
     pub(in crate::door) fn records(name: &str) -> Value {
-        let selection = KindSelection {
-            kind: Name::new("memory.record"),
-            limit: 0,
-        };
-        json!({"verb": READ_BY_KIND.as_str(), "args": selection, "call": name})
+        json!({"verb": READ_BY_KIND.as_str(), "args": selection(), "call": name})
+    }
+
+    pub(in crate::door) fn assert_visible(write: Value, read: Value) {
+        fn raw(reply: &Value) -> Vec<u8> {
+            proofs_host::shows!(reply, {"result":{"answer":"done"}});
+            core_base::hex::decode_vec(reply["result"]["output_raw"].as_str().unwrap()).unwrap()
+        }
+        let key: RowKey = proofs_host::decode(&raw(&write));
+        let rows: Vec<SeenRow> = proofs_host::decode(&raw(&read));
+        assert!(rows.iter().any(|row| row.key == key), "stale read: {read}");
     }
 
     const UNIX_WAIT: Duration = Duration::from_secs(10);
@@ -1699,6 +1541,66 @@ pub(super) mod tests {
         json!({"jsonrpc":"2.0", "id":2, "method":"challenge", "params":params}).to_string()
     }
 
+    struct Writer {
+        pool: ReadPool,
+        host: Host,
+        machine: Machine,
+        asked: mpsc::Receiver<Asked>,
+        pending: mpsc::Sender<()>,
+    }
+
+    impl Writer {
+        fn new(capacity: usize) -> Self {
+            let machine = Machine::new();
+            let (host, _) = bound_machine(&machine);
+            let (pool, _, asked) = pool_with_capacity(&host, capacity);
+            Self {
+                pool,
+                host,
+                machine,
+                asked,
+                pending: mpsc::channel().0,
+            }
+        }
+
+        fn next(&self) -> Asked {
+            self.asked.recv_timeout(UNIX_WAIT).unwrap()
+        }
+
+        fn queued(&self, peer: &mut UnixPeer, side: Side, line: &str) -> Asked {
+            peer.send(line);
+            let one = self.next();
+            assert_line(&one, side, line);
+            one
+        }
+
+        fn answer(&mut self, one: Asked) {
+            self.host.take_up(
+                one,
+                false,
+                &self.pending,
+                None,
+                None,
+                None,
+                Some(&self.pool),
+            );
+        }
+
+        // A returned read occupies the only slot until the writer takes it back.
+        fn backpressure(&mut self, side: Side, full: Value) {
+            assert!(matches!(self.next().what, What::PeerWake));
+            let before = self.pool.metrics();
+            let (mut peer, served) = unix_pair(&self.pool, side, None);
+            let one = self.queued(&mut peer, side, &call_line(full));
+            let after = self.pool.metrics();
+            assert_eq!(after.inline_fallback, before.inline_fallback + 1);
+            assert_eq!(after.dispatched, before.dispatched);
+            self.answer(one);
+            assert_eq!(peer.reply()["result"]["answer"], "done");
+            drop(peer);
+            served.join().unwrap();
+        }
+    }
     #[test]
     fn seats_challenge_and_signed_read_finish_while_the_writer_is_blocked() {
         let machine = Machine::new();
@@ -1748,29 +1650,24 @@ pub(super) mod tests {
 
     #[test]
     fn listed_challenges_are_shared_and_signed_reads_consume_them_once() {
-        let machine = Machine::new();
-        let (mut host, _) = bound_machine(&machine);
-        let (pool, _, asked) = with_pool(&host);
-        let signer = caller(&host);
-        let (mut owner, owners) = unix_pair(&pool, Side::Owners, None);
-        let (mut seat, seats) = unix_pair(&pool, Side::Seats, None);
-        owner.send(&challenge_line(json!({"calls":["first", "second"]})));
+        let mut writer = Writer::new(8);
+        let signer = caller(&writer.host);
+        let (mut owner, owners) = unix_pair(&writer.pool, Side::Owners, None);
+        let (mut seat, seats) = unix_pair(&writer.pool, Side::Seats, None);
+        owner.send(&challenge_line(json!({"calls":["first","second"]})));
         let reply = owner.reply();
         let list = &reply["result"]["challenges"];
         owner.call(signed_read(&signer, "first", &list[0]));
         let params = signed_read(&signer, "second", &list[1]);
         seat.call(params.clone());
-        assert_eq!(pool.metrics().dispatched, 2);
-        assert!(host.asked.is_empty());
-
-        // Replay in the same clock tick. Neither offload path may substitute now.
-        let line = call_line(params);
-        seat.send(&line);
-        let one = asked.recv_timeout(UNIX_WAIT).unwrap();
-        assert_line(&one, Side::Seats, &line);
-        let (pending, _) = mpsc::channel();
-        let one = pool.try_offload(&mut host, one, &pending).unwrap_err();
-        host.take_up(one, false, &pending, None, None, None, Some(&pool));
+        assert_eq!(writer.pool.metrics().dispatched, 2);
+        assert!(writer.host.asked.lock().is_empty());
+        let one = writer.queued(&mut seat, Side::Seats, &call_line(params));
+        let refused = writer
+            .pool
+            .try_offload(&mut writer.host, one, &writer.pending)
+            .unwrap_err();
+        writer.answer(refused);
         assert_eq!(
             proofs_host::program::word(&seat.reply()),
             "people.bad_proof"
@@ -1782,84 +1679,61 @@ pub(super) mod tests {
 
     #[test]
     fn signed_seats_fallback_and_backpressure_keep_the_original_proofs() {
-        let machine = Machine::new();
-        let (mut host, _) = bound_machine(&machine);
-        let (pool, _, asked) = pool_with_capacity(&host, 1);
-        let signer = caller(&host);
-        let (mut seat, served) = unix_pair(&pool, Side::Seats, None);
-        seat.send(&challenge_line(json!({"calls":["refused", "full"]})));
+        let mut writer = Writer::new(1);
+        let signer = caller(&writer.host);
+        let (mut seat, served) = unix_pair(&writer.pool, Side::Seats, None);
+        seat.send(&challenge_line(json!({"calls":["refused","full"]})));
         let reply = seat.reply();
         let list = &reply["result"]["challenges"];
         let mut params = signed_read(&signer, "refused", &list[0]);
-        // The body refuses after proof: only the writer may commit the receipt.
         params["args"]["kind"] = "memory.unknown".into();
         let refused = call_line(params);
-        machine.later(1);
+        writer.machine.later(1);
         seat.send(&refused);
-        assert!(matches!(
-            asked.recv_timeout(UNIX_WAIT).unwrap().what,
-            What::PeerWake
-        ));
-        let (pending, _) = mpsc::channel();
+        writer.backpressure(Side::Seats, signed_read(&signer, "full", &list[1]));
+        assert_eq!(writer.pool.metrics().inline_fallback, 2);
 
-        // Until the writer takes that fallback back, the only queue slot is full.
-        let (mut other, second) = unix_pair(&pool, Side::Seats, None);
-        let full = call_line(signed_read(&signer, "full", &list[1]));
-        other.send(&full);
-        let one = asked.recv_timeout(UNIX_WAIT).unwrap();
-        assert_line(&one, Side::Seats, &full);
-        assert_eq!(pool.metrics().inline_fallback, 2);
-        host.take_up(one, false, &pending, None, None, None, Some(&pool));
-        assert_eq!(other.reply()["result"]["answer"], "done");
-
-        // A new issuance for that name must neither overwrite the returned proof
-        // nor be spent by it.
         let call = CallId::of(&[b"refused"]);
-        host.challenge(call);
+        writer.host.challenge(call);
         let mut lines = crate::door::DoorQueue {
-            asked: &asked,
-            pending: &pending,
-            deferred: VecDeque::new(),
+            asked: &writer.asked,
+            pending: &writer.pending,
+            deferred: Default::default(),
         };
-        let one = lines.next_fallback(&mut host, &pool).unwrap();
+        let one = lines.next_fallback(&mut writer.host, &writer.pool).unwrap();
         assert_line(&one, Side::Seats, &refused);
-        host.take_up(one, false, &pending, None, None, None, Some(&pool));
+        writer.answer(one);
         let answer = seat.reply();
         assert_eq!(proofs_host::program::word(&answer), "gate.unknown_kind");
         assert!(answer["error"]["data"]["receipt"].is_object());
-        assert_eq!(host.asked.remove(&call), Some(host.clock.now()));
-        assert!(host.asked.is_empty());
-        drop((other, seat));
-        second.join().unwrap();
+        assert_eq!(
+            writer.host.asked.remove(&call),
+            Some(writer.host.clock.now())
+        );
+        assert!(writer.host.asked.lock().is_empty());
+        drop(seat);
         served.join().unwrap();
     }
 
     #[test]
     fn malformed_or_stopping_challenges_are_left_wholly_to_the_writer() {
-        let machine = Machine::new();
-        let (mut host, _) = bound_machine(&machine);
-        let (pool, _, asked) = with_pool(&host);
-        let (mut seat, served) = unix_pair(&pool, Side::Seats, None);
-        let (pending, _) = mpsc::channel();
-        let bad = challenge_line(json!({"calls":["prefix", 3]}));
-        seat.send(&bad);
-        let one = asked.recv_timeout(UNIX_WAIT).unwrap();
-        assert_line(&one, Side::Seats, &bad);
-        assert!(host.asked.is_empty());
-        host.take_up(one, false, &pending, None, None, None, Some(&pool));
+        let mut writer = Writer::new(8);
+        let (mut seat, served) = unix_pair(&writer.pool, Side::Seats, None);
+        let bad = challenge_line(json!({"calls":["prefix",3]}));
+        let one = writer.queued(&mut seat, Side::Seats, &bad);
+        assert!(writer.host.asked.lock().is_empty());
+        writer.answer(one);
         assert_eq!(seat.reply()["error"]["code"], -32602);
-
-        host.stopping.store(true, Ordering::Release);
-        host.asked_behind_stop = Some(Vec::new());
+        writer.host.stopping.store(true, Ordering::Release);
+        writer.host.asked_behind_stop = Some(Vec::new());
         let late = challenge_line(json!({"call":"late"}));
-        seat.send(&late);
-        let one = asked.recv_timeout(UNIX_WAIT).unwrap();
-        assert_line(&one, Side::Seats, &late);
-        host.take_up(one, false, &pending, None, None, None, None);
-        let reply = seat.reply();
+        let one = writer.queued(&mut seat, Side::Seats, &late);
+        writer
+            .host
+            .take_up(one, false, &writer.pending, None, None, None, None);
         let call = CallId::of(&[b"late"]);
-        assert_eq!(reply["result"]["call"], json!(call));
-        assert_eq!(host.asked_behind_stop.as_ref().unwrap()[0].0, call);
+        assert_eq!(seat.reply()["result"]["call"], json!(call));
+        assert_eq!(writer.host.asked_behind_stop.as_ref().unwrap()[0].0, call);
         drop(seat);
         served.join().unwrap();
     }
@@ -1942,7 +1816,7 @@ pub(super) mod tests {
         let stream = Arc::new(wire);
         let handle = pool.handle();
         let submit =
-            |line| handle.try_offload_owner_line(line, Side::Owners, &stream, Instant::now());
+            |line| handle.try_offload_direct_line(line, Side::Owners, &stream, Instant::now());
         let line = call_line(records("during receive"));
         let written = pool.publish_receive(&mut host, |host| {
             assert_eq!(submit(line.clone()).unwrap_err(), line);
@@ -1956,18 +1830,12 @@ pub(super) mod tests {
 
     #[test]
     fn unix_direct_read_pool_seats_side_never_uses_owner_bound() {
-        let machine = Machine::new();
-        let (mut host, _) = bound_machine(&machine);
-        let (pool, _, asked) = with_pool(&host);
-        assert!(pool.shared.slot.load().owner_bound.is_some());
-        let (mut peer, served) = unix_pair(&pool, Side::Seats, None);
-        let line = call_line(records("no proof"));
-        peer.send(&line);
-        let one = wait_for("Seats request at writer", || asked.try_recv().ok());
-        assert_line(&one, Side::Seats, &line);
-        assert_eq!(pool.metrics().dispatched, 0);
-        let (pending, _) = mpsc::channel();
-        host.take_up(one, false, &pending, None, None, None, Some(&pool));
+        let mut writer = Writer::new(8);
+        assert!(writer.pool.shared.slot.load().owner_bound.is_some());
+        let (mut peer, served) = unix_pair(&writer.pool, Side::Seats, None);
+        let one = writer.queued(&mut peer, Side::Seats, &call_line(records("no proof")));
+        assert_eq!(writer.pool.metrics().dispatched, 0);
+        writer.answer(one);
         assert_eq!(
             peer.reply()["error"]["data"]["word"],
             crate::door::NOT_THE_OWNERS_SIDE
@@ -1978,28 +1846,24 @@ pub(super) mod tests {
 
     #[test]
     fn unix_direct_read_pool_fallback_on_disconnect_and_privileged_and_backpressure() {
-        let machine = Machine::new();
-        let (mut host, _) = bound_machine(&machine);
-        let (pool, _, asked) = pool_with_capacity(&host, 1);
-        let (pending, _) = mpsc::channel();
+        let mut writer = Writer::new(1);
         let observer = Arc::new(StepObserver::new(Arc::new(|| 0)));
-        let (mut peer, served) = unix_pair(&pool, Side::Owners, Some(observer.clone()));
+        let (mut peer, served) = unix_pair(&writer.pool, Side::Owners, Some(observer.clone()));
         let mut taken = records("taken");
         taken["taken"] = true.into();
         let call = CallId::of(&[b"proved"]);
-        let proof = host
+        let proof = writer
+            .host
             .gate
-            .present_signing_key(call, host.clock.now())
+            .present_signing_key(call, writer.host.clock.now())
             .unwrap();
         let Presented::Key { key, signature } = proof else {
             panic!("expected a key proof")
         };
         let mut proved = records("proved");
         proved["as"] = json!({"key": key, "signature": signature});
-        let privileged = json!({
-            "verb":vault_verbs::RECEIPTS.as_str(),
-            "args":vault_verbs::ReceiptsAsk { from: Moment(0), to: Moment(u64::MAX), after: None }
-        });
+
+        let privileged = json!({"verb":vault_verbs::RECEIPTS.as_str(), "args":receipts()});
         for (line, profile) in [
             (call_line(records("profiled")), true),
             (call_line(privileged), false),
@@ -2010,58 +1874,39 @@ pub(super) mod tests {
             (format!("  [{}]", call_line(records("batch"))), false),
         ] {
             observer.switch(profile, None);
-            peer.send(&line);
-            let one = asked.recv_timeout(UNIX_WAIT).unwrap();
-            assert_line(&one, Side::Owners, &line);
+
+            let one = writer.queued(&mut peer, Side::Owners, &line);
             assert_eq!(one.steps.is_some(), profile);
-            assert_eq!(pool.metrics().dispatched, 0);
-            host.take_up(one, false, &pending, None, None, None, Some(&pool));
+            assert_eq!(writer.pool.metrics().dispatched, 0);
+            writer.answer(one);
             peer.reply();
         }
 
-        // Repeating a completed read requires writer judgement. Leave it on the return
-        // channel: it occupies the only queue slot until the writer takes it back.
         peer.call(records("repeat"));
-        let repeat = call_line(records("repeat"));
-        peer.send(&repeat);
-        assert!(matches!(
-            asked.recv_timeout(UNIX_WAIT).unwrap().what,
-            What::PeerWake
-        ));
-        let before = pool.metrics();
-        assert_eq!(before.dispatched, 2);
-        let (mut other, second) = unix_pair(&pool, Side::Owners, None);
-        let full = call_line(records("full"));
-        other.send(&full);
-        let one = asked.recv_timeout(UNIX_WAIT).unwrap();
-        assert_line(&one, Side::Owners, &full);
-        assert_eq!(pool.metrics().inline_fallback, before.inline_fallback + 1);
-        assert_eq!(pool.metrics().dispatched, before.dispatched);
-        host.take_up(one, false, &pending, None, None, None, Some(&pool));
-        assert_eq!(other.reply()["result"]["answer"], "done");
-        drop(other);
-        second.join().unwrap();
-
-        let fallback = pool.try_recv_fallback().unwrap();
-        assert!(fallback.restored_asked.is_none());
-        assert_line(&fallback.one, Side::Owners, &repeat);
-        host.take_up(fallback.one, false, &pending, None, None, None, Some(&pool));
-        assert_eq!(peer.reply()["result"]["answer"], "done");
-
-        // A key bound at another open fails live standing with disconnect=true.
-        // It is the pool's binding that failed, not the Unix client's connection.
-        let foreign = Machine::new();
-        let (_, stale) = bound_machine(&foreign);
-        pool.shared
-            .slot
-            .publish_with_owner(host.gate.read_view(), Some(stale));
-        let retry = call_line(records("stale binding"));
-        peer.send(&retry);
-        let fallback = wait_for("stale key returned to writer", || pool.try_recv_fallback());
-        assert!(fallback.restored_asked.is_none());
-        assert_line(&fallback.one, Side::Owners, &retry);
-        host.take_up(fallback.one, false, &pending, None, None, None, Some(&pool));
-        assert_eq!(peer.reply()["result"]["answer"], "done");
+        for name in ["repeat", "stale binding"] {
+            let request = call_line(records(name));
+            if name == "repeat" {
+                peer.send(&request);
+                writer.backpressure(Side::Owners, records("full"));
+                assert_eq!(writer.pool.metrics().dispatched, 2);
+            } else {
+                let foreign = Machine::new();
+                let (_, stale) = bound_machine(&foreign);
+                writer
+                    .pool
+                    .shared
+                    .slot
+                    .publish_with_owner(writer.host.gate.read_view(), Some(stale));
+                peer.send(&request);
+            }
+            let fallback = wait_for("owner read returned to writer", || {
+                writer.pool.try_recv_fallback()
+            });
+            assert!(fallback.restored_asked.is_none());
+            assert_line(&fallback.one, Side::Owners, &request);
+            writer.answer(fallback.one);
+            assert_eq!(peer.reply()["result"]["answer"], "done");
+        }
         drop(peer);
         served.join().unwrap();
     }
@@ -2183,38 +2028,25 @@ pub(super) mod tests {
     fn snapshot_slot_publishes_monotonically_without_blocking_concurrent_readers() {
         let machine = Machine::new();
         let host = Host::open(opening(&machine)).unwrap();
-        let slot = Arc::new(SnapshotSlot::new(host.gate.read_view()));
-        let done = Arc::new(AtomicBool::new(false));
-        let barrier = Arc::new(Barrier::new(5));
 
-        let mut handles = Vec::new();
-        for _ in 0..4 {
-            let slot = Arc::clone(&slot);
-            let done = Arc::clone(&done);
-            let barrier = Arc::clone(&barrier);
-            handles.push(std::thread::spawn(move || {
-                barrier.wait();
-                let mut prev = 0u64;
-                let mut loads = 0u64;
-                while loads == 0 || !done.load(Ordering::Acquire) {
-                    let snap = slot.load();
-                    assert!(snap.epoch >= prev, "published epoch must be monotonic");
-                    prev = snap.epoch;
-                    loads += 1;
+        let slot = SnapshotSlot::new(host.gate.read_view());
+        with_readers(
+            4,
+            |_| {
+                let slot = &slot;
+                let mut previous = 0;
+                move || {
+                    let epoch = slot.load().epoch;
+                    assert!(epoch >= previous);
+                    previous = epoch;
                 }
-                loads
-            }));
-        }
-
-        barrier.wait();
-        for _ in 0..200 {
-            slot.publish(host.gate.read_view());
-        }
-        done.store(true, Ordering::Release);
-
-        for h in handles {
-            assert!(h.join().unwrap() > 0);
-        }
+            },
+            || {
+                for _ in 0..200 {
+                    slot.publish(host.gate.read_view());
+                }
+            },
+        );
         assert_eq!(slot.epoch(), 201);
     }
 
@@ -2243,61 +2075,38 @@ pub(super) mod tests {
         let machine = Machine::new();
         let mut args = opening(&machine);
         args.ports.steady = Some(pause.clone());
-        let host = Host::open(args).unwrap();
-        machine.at(1_100);
-        let bind_call = CallId::of(&[b"read-pool-bind"]);
-        let now = host.clock.now();
-        let presented = host.gate.present_signing_key(bind_call, now).unwrap();
-        let bound = host.gate.bind_key(bind_call, &presented, now).unwrap();
 
+        let (host, bound) = bind(&machine, args);
         let (wake_tx, _wake_rx) = mpsc::channel();
         let mut pool = ReadPool::start(
             ReadPoolConfig::bounded(4, 20),
-            host.gate.read_view(),
-            host.forms.clone(),
-            host.linked.clone(),
+            &host,
             wake_tx,
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
             false,
         );
 
-        let unsigned = Signature::from_stored(&[0]).unwrap();
-
-        // Privileged ActPowerDescriptor verbs (such as `vault.receipts`) must not offload.
-        let receipts_req = CallReq {
-            call: CallId::of(&[b"bound-read-privileged-receipts"]),
-            verb: vault_verbs::RECEIPTS,
-            input: ActInput {
-                args: postcard::to_allocvec(&vault_verbs::ReceiptsAsk {
-                    from: Moment(0),
-                    to: Moment(u64::MAX),
-                    after: None,
-                })
-                .unwrap(),
-                ..ActInput::default()
-            }
-            .encode(),
-            presented: Presented::Key {
-                key: bound.key(),
-                signature: unsigned.clone(),
-            },
-            for_whom: None,
-            place: core_vault::log::log_place(),
+        let dispatch = |call, verb, input| {
+            let req = CallReq {
+                call,
+                verb,
+                input,
+                presented: Presented::Key {
+                    key: bound.key(),
+                    signature: Signature::from_stored(&[0]).unwrap(),
+                },
+                for_whom: None,
+                place: core_vault::log::log_place(),
+            };
+            pool.try_dispatch_bound(bound.clone(), req, host.clock.as_ref())
         };
-        assert!(
-            pool.try_dispatch_bound(bound.clone(), receipts_req, host.clock.as_ref())
-                .is_err(),
-            "privileged ActPowerDescriptor verb must fall back and not offload"
-        );
+        let privileged = proofs_host::frame(postcard::to_allocvec(&receipts()).unwrap());
+        let call = CallId::of(&[b"privileged"]);
+        assert!(dispatch(call, vault_verbs::RECEIPTS, privileged).is_err());
         assert_eq!(pool.metrics().dispatched, 0);
-
-        let ask = KindSelection {
-            kind: Name::new("memory.record"),
-            limit: 0,
-        };
         let input = ActInput {
-            args: postcard::to_allocvec(&ask).unwrap(),
+            args: postcard::to_allocvec(&selection()).unwrap(),
             deadline_ms: Some(1_000),
             ..ActInput::default()
         }
@@ -2311,18 +2120,9 @@ pub(super) mod tests {
                     arrivals.recv_timeout(Duration::from_secs(5)).unwrap();
                 }
             }
-            let req = CallReq {
-                call: CallId::of(&[b"bound-read", &i.to_le_bytes()]),
-                verb: READ_BY_KIND,
-                input: input.clone(),
-                presented: Presented::Key {
-                    key: bound.key(),
-                    signature: unsigned.clone(),
-                },
-                for_whom: None,
-                place: core_vault::log::log_place(),
-            };
-            let result = pool.try_dispatch_bound(bound.clone(), req, host.clock.as_ref());
+
+            let id = CallId::of(&[b"bound-read", &i.to_le_bytes()]);
+            let result = dispatch(id, READ_BY_KIND, input.clone());
             if i == 24 {
                 assert!(result.is_err(), "the full queue must apply backpressure");
             } else {
@@ -2348,140 +2148,76 @@ pub(super) mod tests {
         assert!(pool.is_idle());
     }
 
+    // Signal even when a writer assertion fails, before the scope joins its readers.
+    fn with_readers<R: FnMut() + Send>(
+        count: usize,
+        reader: impl Fn(usize) -> R,
+        write: impl FnOnce(),
+    ) {
+        struct Done<'a>(&'a AtomicBool);
+        impl Drop for Done<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let done = AtomicBool::new(false);
+        let start = Barrier::new(count + 1);
+        std::thread::scope(|scope| {
+            let _finish = Done(&done);
+            for id in 0..count {
+                let mut read = reader(id);
+                let (start, done) = (&start, &done);
+                scope.spawn(move || {
+                    start.wait();
+                    loop {
+                        read();
+                        if done.load(Ordering::Acquire) {
+                            break;
+                        }
+                    }
+                });
+            }
+            start.wait();
+            write();
+        });
+    }
+
     #[test]
     fn door_serve_executes_concurrent_reads_beside_writes_and_preserves_linearizability() {
+        use crate::door::live::Door;
+        use proofs_host::seats::raw;
         let machine = Machine::new();
-        let mut host = Host::open(opening(&machine)).unwrap();
-        machine.at(1_100);
-        let initial_view = host.gate.read_view();
-        assert!(initial_view.is_offloadable_read(&READ_BY_KIND));
-        assert!(!initial_view.is_offloadable_read(&vault_verbs::RECEIPTS));
-        let door = machine.keys().join("door");
-        let door_at = door.clone();
-        let serving = std::thread::spawn(move || host.serve(&door_at));
-
-        let open_by = Instant::now() + Duration::from_secs(10);
-        while UnixStream::connect(&door).is_err() {
-            assert!(Instant::now() < open_by, "door did not open in time");
-            std::thread::sleep(Duration::from_millis(10));
-        }
-
-        let ask = |at: &Path, method: &str, params: Value| -> Value {
-            let mut stream = UnixStream::connect(at).unwrap();
-            stream
-                .set_read_timeout(Some(Duration::from_secs(10)))
-                .unwrap();
-            writeln!(
-                stream,
-                "{}",
-                json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
-            )
-            .unwrap();
-            stream.flush().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            assert!(!line.is_empty(), "{method} received empty reply");
-            serde_json::from_str(&line).unwrap()
+        let (host, _) = bound_machine(&machine);
+        let view = host.gate.read_view();
+        assert!(view.is_offloadable_read(&READ_BY_KIND));
+        assert!(!view.is_offloadable_read(&vault_verbs::RECEIPTS));
+        let door = Door::serve(machine, host);
+        let at = &door.path;
+        let call = |name: String, verb: Name, input: String| {
+            let params = json!({"verb":verb.as_str(), "args_raw": input, "call": name});
+            let mut peer = UnixPeer::new(UnixStream::connect(at).unwrap());
+            peer.send(&call_line(params));
+            peer.reply()
         };
-
-        let read_by_kind_args = core_base::hex::encode(
-            &postcard::to_allocvec(&KindSelection {
-                kind: Name::new("memory.record"),
-                limit: 0,
-            })
-            .unwrap(),
-        );
-
-        // Concurrent readers swarm the door while a writer commits sequenced records.
-        let readers = 6usize;
-        let done = Arc::new(AtomicBool::new(false));
-        let barrier = Arc::new(Barrier::new(readers + 1));
-        let mut handles = Vec::with_capacity(readers);
-        for tid in 0..readers {
-            let door = door.clone();
-            let read_by_kind_args = read_by_kind_args.clone();
-            let done = Arc::clone(&done);
-            let barrier = Arc::clone(&barrier);
-            handles.push(std::thread::spawn(move || {
-                barrier.wait();
-                let mut count = 0u64;
-                while count == 0 || !done.load(Ordering::Acquire) {
-                    let resp = ask(
-                        &door,
-                        "call",
-                        json!({
-                            "verb": READ_BY_KIND.as_str(),
-                            "args_raw": read_by_kind_args,
-                            "call": format!("swarm-read-{tid}-{count}"),
-                        }),
-                    );
-                    assert_eq!(resp["result"]["answer"], "done", "read failed: {resp}");
+        let read = |name| call(name, READ_BY_KIND, raw(&selection()));
+        with_readers(
+            6,
+            |id| {
+                let mut count = 0;
+                move || {
+                    let answer = read(format!("swarm-read-{id}-{count}"));
+                    assert_eq!(answer["result"]["answer"], "done", "{answer}");
                     count += 1;
                 }
-                count
-            }));
-        }
-
-        barrier.wait();
-        for i in 0..8u64 {
-            let put_args = core_base::hex::encode(
-                &postcard::to_allocvec(&PutRecordInput {
-                    kind: Name::new("memory.record"),
-                    text: format!("written-{i}"),
-                    fields: Default::default(),
-                    source: core_rows::memory::Source::UserStated,
-                    level: 0,
-                    written_from: Vec::new(),
-                    origin: format!("origin-{i}").into_bytes(),
-                    occurred: None,
-                })
-                .unwrap(),
-            );
-            let resp = ask(
-                &door,
-                "call",
-                json!({
-                    "verb": PUT_RECORD.as_str(),
-                    "args_raw": put_args,
-                    "call": format!("swarm-write-{i}"),
-                }),
-            );
-            assert_eq!(resp["result"]["answer"], "done", "write failed: {resp}");
-            // Linearizability barrier: an offloaded read dispatched immediately after the write
-            // MUST see the just-committed record on the newly published snapshot.
-            let key_hex = resp["result"]["output_raw"].as_str().unwrap();
-            let key_bytes = core_base::hex::decode_vec_any_case(key_hex).unwrap();
-            let written_key: RowKey = postcard::from_bytes(&key_bytes).unwrap();
-            let after = ask(
-                &door,
-                "call",
-                json!({
-                    "verb": READ_BY_KIND.as_str(),
-                    "args_raw": read_by_kind_args,
-                    "call": format!("barrier-read-{i}"),
-                }),
-            );
-            assert_eq!(
-                after["result"]["answer"], "done",
-                "barrier read failed: {after}"
-            );
-            let raw_hex = after["result"]["output_raw"].as_str().unwrap();
-            let raw_bytes = core_base::hex::decode_vec_any_case(raw_hex).unwrap();
-            let rows: Vec<SeenRow> = postcard::from_bytes(&raw_bytes).unwrap();
-            assert!(
-                rows.iter().any(|seen| seen.key == written_key),
-                "post-write read missed just-committed record {written_key:?}: {after}"
-            );
-        }
-
-        done.store(true, Ordering::Release);
-        for h in handles {
-            assert!(h.join().unwrap() > 0);
-        }
-
-        let stopped = ask(&door, "stop", json!({}));
-        assert_eq!(stopped["result"]["stopping"], true, "{stopped}");
-        serving.join().unwrap().unwrap();
+            },
+            || {
+                for i in 0..8 {
+                    let record = note(&format!("origin-{i}"));
+                    let written = call(format!("write-{i}"), PUT_RECORD, raw(&record));
+                    assert_visible(written, read(format!("barrier-read-{i}")));
+                }
+            },
+        );
+        door.stop();
     }
 }

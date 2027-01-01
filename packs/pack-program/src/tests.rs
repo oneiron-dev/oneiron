@@ -1,7 +1,5 @@
-//! The declaration, pinned.
+pub(crate) mod fixture;
 
-/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
-/// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
     declaration_pin::holds(
@@ -10,8 +8,6 @@ fn declaration_pin() {
     );
 }
 
-/// `program.file_read`'s selector check: a plain alias and a path of plain components, and a commit either
-/// absent or forty hex digits.
 #[test]
 fn a_file_read_selector_is_plain_components_and_maybe_forty_hex_digits() {
     use crate::files::FileRead;
@@ -29,74 +25,29 @@ fn a_file_read_selector_is_plain_components_and_maybe_forty_hex_digits() {
     ] {
         assert!(valid.valid(), "{} {}", valid.alias, valid.path);
     }
-    let invalid = [
-        read("", "a", None),
-        read("  ", "a", None),
-        read(".", "a", None),
-        read("..", "a", None),
-        read("a/b", "a", None),
-        read("a\\b", "a", None),
-        read("a\u{7}b", "a", None),
-        read("repo", "", None),
-        read("repo", "/a", None),
-        read("repo", "a/", None),
-        read("repo", "a//b", None),
-        read("repo", "./a", None),
-        read("repo", "a/../b", None),
-        read("repo", "a\\b", None),
-        read("repo", "a\u{1}b", None),
-        read("repo", "a", Some(String::new())),
-        read("repo", "a", Some("0".repeat(39))),
-        read("repo", "a", Some("0".repeat(41))),
-        read("repo", "a", Some(forty('g'))),
-        read("repo", "a", Some(format!("{}-", "0".repeat(39)))),
-    ];
-    for invalid in invalid {
-        assert!(!invalid.valid(), "{} {}", invalid.alias, invalid.path);
+    for alias in ["", "  ", ".", "..", "a/b", "a\\b", "a\u{7}b"] {
+        assert!(!read(alias, "a", None).valid(), "{alias:?}");
+    }
+    for path in ["", "/a", "a/", "a//b", "./a", "a/../b", "a\\b", "a\u{1}b"] {
+        assert!(!read("repo", path, None).valid(), "{path:?}");
+    }
+    for commit in [String::new(), "0".repeat(39), "0".repeat(41), forty('g'), format!("{}-", "0".repeat(39))] {
+        assert!(!read("repo", "a", Some(commit)).valid());
     }
 }
 
-/// A `cargo clippy` compiles into the folder of its selection below a clippy folder; any other command keeps the target
-/// folder it was asked with, and its placement says nothing of a selection.
 #[test]
 fn bench_cache_mem_clippy_gets_isolated_target_dir_and_lane_while_test_and_blink_stay_untouched() {
     use crate::bench::{TargetCacheLane as Lane, isolate_clippy_target_env, target_cache_lane};
     use crate::bench::{plan_placement, plan_placement_with_env};
 
-    let in_lane = |lane: Lane, commands: &[&str]| {
-        for command in commands {
-            assert_eq!(target_cache_lane(command), lane, "{command}");
-        }
-    };
-    in_lane(
-        Lane::Clippy,
-        &[
-            "cargo clippy --no-deps -p host-node",
-            "cargo +nightly --config build.jobs=2 clippy",
-            "env RUSTFLAGS=-Dwarnings ~/.cargo/bin/cargo clippy",
-            "(cd core; cargo \\\n clippy) 2>&1 | tee log",
-            "cargo test && cargo blink clippy || cargo clippy",
-            "bash -lc 'cd core && cargo clippy'",
-        ],
-    );
-    in_lane(
-        Lane::BlinkClippy,
-        &[
-            "cargo blink clippy -p host-node",
-            "cargo test\ncargo +nightly blink clippy",
-        ],
-    );
-    in_lane(
-        Lane::Default,
-        &[
-            "cargo test -p host-node",
-            "cargo test --test clippy",
-            "cargo test # not cargo clippy",
-            "echo 'not cargo clippy' && cargo test",
-            "echo not cargo clippy; cargo test",
-            "cat docs/cargo clippy.toml cargo-clippy",
-        ],
-    );
+    for command in [
+        "env RUSTFLAGS=-Dwarnings ~/.cargo/bin/cargo clippy",
+        "(cd core; cargo \\\n clippy) 2>&1 | tee log",
+        "cargo test && cargo blink clippy || cargo clippy",
+    ] {
+        assert_eq!(target_cache_lane(command), Lane::Clippy, "{command}");
+    }
 
     let pair = |name: &str, value: &str| (name.to_string(), value.to_string());
     let unset = vec![pair("MY_TARGET_DIR", "/tmp/t"), pair("CARGO_HOME", "/c")];
@@ -124,7 +75,17 @@ fn bench_cache_mem_clippy_gets_isolated_target_dir_and_lane_while_test_and_blink
     let mut added = unset.clone();
     added.push(pair("CARGO_TARGET_DIR", &below("target-clippy")));
     assert_eq!(isolate_clippy_target_env(clippy, &unset), added);
-    for command in ["cargo test -p host-node", "cargo blink clippy -p host-node"] {
+    for (command, lane) in [
+        ("cargo blink clippy -p host-node", Lane::BlinkClippy),
+        ("cargo test\ncargo +nightly blink clippy", Lane::BlinkClippy),
+        ("cargo test -p host-node", Lane::Default),
+        ("cargo test --test clippy", Lane::Default),
+        ("cargo test # not cargo clippy", Lane::Default),
+        ("echo 'not cargo clippy' && cargo test", Lane::Default),
+        ("echo not cargo clippy; cargo test", Lane::Default),
+        ("cat docs/cargo clippy.toml cargo-clippy", Lane::Default),
+    ] {
+        assert_eq!(target_cache_lane(command), lane, "{command}");
         for env in [set("/tmp/t"), unset.clone()] {
             assert_eq!(isolate_clippy_target_env(command, &env), env, "{command}");
             let plan = plan_placement_with_env(command, &[], &env);
@@ -134,11 +95,16 @@ fn bench_cache_mem_clippy_gets_isolated_target_dir_and_lane_while_test_and_blink
     }
 }
 
-/// The folder a run compiles into that is asked with one warmed clippy folder for all, and what its placement says of
-/// its selection: the key, and whether it needs a clean folder.
 fn clippy_run(command: &str, env: &[(&str, &str)]) -> (String, Option<String>, bool) {
-    use crate::bench::{isolate_clippy_target_env, plan_placement_with_env};
+    use crate::bench::{
+        TargetCacheLane, isolate_clippy_target_env, plan_placement_with_env, target_cache_lane,
+    };
 
+    assert_eq!(
+        target_cache_lane(command),
+        TargetCacheLane::Clippy,
+        "{command}"
+    );
     let asked = [("CARGO_TARGET_DIR", "/tmp/t-clippy")];
     let asked = asked.iter().chain(env);
     let asked: Vec<(String, String)> = asked.map(|(n, v)| (n.to_string(), v.to_string())).collect();
@@ -148,106 +114,87 @@ fn clippy_run(command: &str, env: &[(&str, &str)]) -> (String, Option<String>, b
     assert_eq!(again, started, "{command}");
     let plan = plan_placement_with_env(command, &[], &asked);
     let dir = started[0].1.clone();
-    (
-        dir,
-        plan.clippy_selection_key,
-        plan.clippy_clean_target_required,
-    )
+    let clean = plan.clippy_clean_target_required;
+    let digits = if let Some(key) = &plan.clippy_selection_key {
+        assert!(!clean, "{command}");
+        assert_eq!(dir, format!("/tmp/t-clippy/{key}"), "{command}");
+        key.strip_prefix("s-")
+    } else {
+        assert!(clean, "{command}");
+        dir.strip_prefix("/tmp/t-clippy/isolated-")
+    };
+    assert!(digits.is_some_and(|d| core_pack_api::base::hex::is_lower_hex(d, Some(16))), "{dir}");
+    (dir, plan.clippy_selection_key, clean)
 }
 
-/// Each of these lints another set of crates or lints them in another way. In one folder cargo would call a crate fresh
-/// that the run before had compiled and not linted.
 #[test]
-fn bench_cache_clippy_runs_that_select_differently_never_share_a_target_dir_or_key() {
-    use core_pack_api::base::hex;
-    use std::collections::BTreeMap;
-
+fn different_selections_lints_configs_and_diagnostic_formats_get_distinct_cache_keys() {
+    let mut keys = std::collections::BTreeSet::new();
+    let mut unique = |command: &str, env: &[(&str, &str)]| {
+        let run = clippy_run(command, env);
+        assert!(keys.insert(run.1.clone().expect("one selection")), "{command} {env:?}");
+        run
+    };
     let one_package = "cargo clippy --no-deps -p pack-a";
-    let commands = [
+    for command in [
         one_package,
         "cargo clippy --no-deps -p pack-b",
-        "cargo clippy --no-deps -p pack-a -p pack-b",
         "cargo clippy --no-deps --workspace",
         "cargo clippy --no-deps --workspace --exclude pack-a",
         "cargo clippy -p pack-a",
-        "cargo clippy --no-deps -p pack-a --lib",
-        "cargo clippy --no-deps -p pack-a --all-targets",
-        "cargo clippy --no-deps -p pack-a --test foo",
-        "cargo clippy --no-deps -p pack-a --bin foo",
-        "cargo clippy --no-deps -p pack-a --features foo",
-        "cargo clippy --no-deps -p pack-a --all-features",
-        "cargo clippy --no-deps -p pack-a --release",
-        "cargo clippy --no-deps -p pack-a --target wasm32-wasip2",
-        "cargo clippy --no-deps -p pack-a -- -D warnings",
-        "cargo clippy --no-deps -p pack-a -- --cap-lints warn",
-        "cargo clippy --no-deps -p pack-a -- -W clippy::all -A clippy::pedantic",
-        "cargo clippy --no-deps -p pack-a -- -A clippy::pedantic -W clippy::all",
-    ];
-    let variables = ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CLIPPY_ARGS"];
-    let commands = commands.map(|command| (command, None));
-    let variables = variables.map(|name| (one_package, Some((name, "-Dwarnings"))));
-    let mut runs = BTreeMap::new();
-    for run in commands.into_iter().chain(variables) {
-        let (dir, key, clean) = clippy_run(run.0, run.1.as_slice());
-        let key = key.unwrap_or_else(|| panic!("{run:?} has no key"));
-        let digits = key.strip_prefix("s-").expect("a selection's key");
-        assert!(hex::is_lower_hex(digits, Some(16)), "{key}");
-        assert_eq!(dir, format!("/tmp/t-clippy/{key}"), "{run:?}");
-        assert!(!clean, "{run:?}");
-        assert_eq!(runs.insert(key, run), None, "{run:?}");
+    ] {
+        unique(command, &[]);
+    }
+    for flags in [
+        "-p pack-b", "--lib", "--all-targets", "--test foo", "--bin foo",
+        "--features foo", "--all-features", "--release", "--target wasm32-wasip2",
+        "-- -D warnings", "-- --cap-lints warn",
+        "-- -W clippy::all -A clippy::pedantic", "-- -A clippy::pedantic -W clippy::all",
+    ] {
+        unique(&format!("{one_package} {flags}"), &[]);
+    }
+    for name in ["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "CLIPPY_ARGS"] {
+        unique(one_package, &[(name, "-Dwarnings")]);
+    }
+    for dir in ["conf/a", "conf/b"] {
+        let inline = format!("CLIPPY_CONF_DIR={dir} {one_package}");
+        assert_eq!(unique(one_package, &[("CLIPPY_CONF_DIR", dir)]), clippy_run(&inline, &[]));
+    }
+    for (format, alternate) in [
+        ("short", "short"), ("json", "json"), ("json-diagnostic-short", "json-diagnostic-short"),
+        ("json,json-diagnostic-short", "'json-diagnostic-short, json'"),
+    ] {
+        let run = unique(&format!("{one_package} --message-format={format}"), &[]);
+        assert_eq!(run, clippy_run(&format!("{one_package} --message-format {alternate}"), &[]));
     }
 }
 
-/// One selection in other words is one folder, so it stays warm: the order of the packages, how a flag is written, what
-/// changes no lint, and what stands around the call.
 #[test]
 fn bench_cache_clippy_runs_of_one_selection_share_their_target_dir_and_key_in_any_words() {
-    for (one, other) in [
-        (
-            "cargo clippy --no-deps -p pack-a -p pack-b",
-            "cargo clippy --no-deps -p pack-b -p pack-a",
-        ),
-        (
-            "cargo clippy --no-deps -p pack-a -p pack-b",
-            "cargo clippy -ppack-b --package=pack-a --package pack-b --no-deps",
-        ),
-        (
-            "cargo clippy --workspace --exclude pack-a --exclude pack-b",
-            "cargo clippy --exclude=pack-b --all --exclude pack-a",
-        ),
-        (
-            "cargo clippy -p pack-a --lib --test foo",
-            "cargo clippy --test=foo --lib -p pack-a --lib",
-        ),
-        (
-            "cargo clippy -p pack-a --features x,y --release",
-            "cargo clippy -p pack-a --profile=release --features 'y x' --features=x",
-        ),
-        (
-            "cargo clippy -p pack-a -- -D warnings",
-            "cargo +nightly --config build.jobs=2 clippy --locked -j2 -p pack-a -- -D warnings",
-        ),
-        (
-            "cargo clippy -p pack-a -- -D warnings",
-            "cargo clippy 2>&1 -p pack-a -- -D warnings >> log 2>&1",
-        ),
-        (
-            "cargo clippy -p pack-a",
-            "(cd core && RUSTFLAGS=-g cargo test; timeout 600 cargo clippy -p pack-a) | tee log",
-        ),
-        (
-            "cargo clippy -p pack-a",
-            "cargo clippy -p pack-a && cargo clippy --package pack-a",
-        ),
-        (
-            "RUSTFLAGS=-Dwarnings cargo clippy -p pack-a",
-            "RUSTFLAGS=-Dwarnings bash -lc 'cd core && cargo clippy -p pack-a'",
-        ),
-    ] {
-        let run = clippy_run(one, &[]);
-        assert!(run.1.is_some(), "{one}");
-        assert_eq!(clippy_run(other, &[]), run, "{other}");
+    let same = |command: &str, equivalent: &str| {
+        let run = clippy_run(command, &[]);
+        assert!(run.1.is_some(), "{command}");
+        assert_eq!(clippy_run(equivalent, &[]), run, "{equivalent}");
+    };
+    let a = "cargo clippy -p pack-a";
+    let both = "cargo clippy --no-deps -p pack-a -p pack-b";
+    for package in ["-p pack-a", "-ppack-a", "--package pack-a", "--package=pack-a"] {
+        same(both, &format!("cargo clippy --no-deps -p pack-b {package}"));
+        same(a, &format!("cargo clippy {package} && {a}"));
     }
+    same(both, "cargo clippy -ppack-b --package=pack-a --package pack-b --no-deps");
+    same("cargo clippy --workspace --exclude pack-a --exclude pack-b",
+         "cargo clippy --exclude=pack-b --all --exclude pack-a");
+    same("cargo clippy -p pack-a --lib --test foo", "cargo clippy --test=foo --lib -p pack-a --lib");
+    same("cargo clippy -p pack-a --features x,y --release",
+         "cargo clippy -p pack-a --profile=release --features 'y x' --features=x");
+    let warnings = "cargo clippy -p pack-a -- -D warnings";
+    same(warnings, "cargo +nightly --config build.jobs=2 clippy --locked -j2 -p pack-a -- -D warnings");
+    same(warnings, "cargo clippy 2>&1 -p pack-a -- -D warnings >> log 2>&1");
+    same(a, "(cd core && RUSTFLAGS=-g cargo test; timeout 600 cargo clippy -p pack-a) | tee log");
+    same(a, "cargo clippy -p pack-a && cargo clippy --package pack-a");
+    same("RUSTFLAGS=-Dwarnings cargo clippy -p pack-a",
+         "RUSTFLAGS=-Dwarnings bash -lc 'cd core && cargo clippy -p pack-a'");
     let given = |value| [("RUSTFLAGS", value)];
     assert_eq!(
         clippy_run("RUSTFLAGS=-g cargo clippy -p pack-a", &given("-O")),
@@ -255,64 +202,12 @@ fn bench_cache_clippy_runs_of_one_selection_share_their_target_dir_and_key_in_an
     );
 }
 
-/// Cargo repeats the warnings of a fresh crate in the form of the run that made them, so a run that asks for another
-/// form, or for none, has a folder of its own. The same forms in other words are one folder.
-#[test]
-fn bench_cache_clippy_runs_of_two_message_formats_never_share_a_target_dir_or_key() {
-    use std::collections::BTreeSet;
-
-    let run = |format: &str| {
-        let command = format!("cargo clippy --no-deps -p pack-a {format}");
-        clippy_run(&command, &[])
-    };
-    let runs = [
-        "",
-        "--message-format=short",
-        "--message-format=json",
-        "--message-format=json-diagnostic-short",
-    ]
-    .map(run);
-    let dirs: BTreeSet<_> = runs.iter().map(|(dir, _, _)| dir).collect();
-    let keys: BTreeSet<_> = runs.iter().filter_map(|(_, key, _)| key.as_ref()).collect();
-    assert_eq!((dirs.len(), keys.len()), (4, 4), "{runs:?}");
-
-    assert_eq!(run("--message-format short"), runs[1]);
-    let two = run("--message-format=json,json-diagnostic-short");
-    assert!(two.1.is_some() && !runs.contains(&two), "{two:?}");
-    let turned = "--message-format 'json-diagnostic-short, json'";
-    assert_eq!(run(turned), two);
-    // It names no form at all.
-    let (_, key, clean) = run("--message-format=,");
-    assert_eq!((key, clean), (None, true));
-}
-
-/// Clippy reads its configuration in the folder that `CLIPPY_CONF_DIR` names. Two folders are two ways to lint, however
-/// the variable is given.
-#[test]
-fn bench_cache_clippy_runs_of_two_conf_dirs_never_share_a_target_dir_or_key() {
-    let command = "cargo clippy --no-deps -p pack-a";
-    let given = |dir| clippy_run(command, &[("CLIPPY_CONF_DIR", dir)]);
-    let (none, a, b) = (clippy_run(command, &[]), given("conf/a"), given("conf/b"));
-    for (one, other) in [(&none, &a), (&none, &b), (&a, &b)] {
-        assert_ne!(one.0, other.0);
-        assert_ne!(one.1, other.1);
-    }
-    for (dir, run) in [("conf/a", a), ("conf/b", b)] {
-        let assigned = format!("CLIPPY_CONF_DIR={dir} {command}");
-        assert_eq!(clippy_run(&assigned, &[]), run, "{dir}");
-    }
-}
-
-/// A command that makes several selections, or whose words do not say for certain what it selects, shares no folder
-/// with a selection nor with another such command, and asks for a clean one.
 #[test]
 fn bench_cache_clippy_mixed_or_uncertain_selection_requires_a_clean_target_dir_of_its_own() {
-    use core_pack_api::base::hex;
     use std::collections::BTreeSet;
-
     let mut dirs = BTreeSet::new();
     for command in [
-        // Several selections.
+        "cargo clippy --no-deps -p pack-a --message-format=,",
         "cargo clippy --no-deps -p pack-a && cargo clippy --no-deps -p pack-b",
         "cargo clippy --no-deps -p pack-a; cargo clippy -p pack-a",
         "cargo clippy -p pack-a || RUSTFLAGS=-g cargo clippy -p pack-a",
@@ -344,11 +239,6 @@ fn bench_cache_clippy_mixed_or_uncertain_selection_requires_a_clean_target_dir_o
     ] {
         let (dir, key, clean) = clippy_run(command, &[]);
         assert_eq!((key, clean), (None, true), "{command}");
-        let digits = dir.strip_prefix("/tmp/t-clippy/isolated-");
-        assert!(
-            digits.is_some_and(|digits| hex::is_lower_hex(digits, Some(16))),
-            "{dir}"
-        );
         assert!(dirs.insert(dir), "{command}");
     }
     // The run's environment is where the shell finds `$CRATE`.
@@ -356,8 +246,6 @@ fn bench_cache_clippy_mixed_or_uncertain_selection_requires_a_clean_target_dir_o
     assert_ne!(of("pack-a"), of("pack-b"));
 }
 
-/// A run that touches a heavy crate asks for 24 GiB before it starts and says what made it heavy; a single pack's run
-/// asks for 12.
 #[test]
 fn bench_cache_mem_routes_heavy_crates_to_24gib_and_single_packs_to_12gib() {
     use crate::bench::{MemoryClass, plan_placement};

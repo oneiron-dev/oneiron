@@ -1,7 +1,3 @@
-//! The tier policy runs as a program at a home (objective 52): the real program with its Code Mode runner, and the
-//! packs `codemode` and `storage` installed by their names. The dry verb runs the shipped policy,
-//! `src/policies/by_last_use.js`, over a page of stand-in things through `codemode.view`, and says the tier it names.
-
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::tier_of::{Asked, Space, Spot, Thing};
@@ -20,20 +16,14 @@ fn the_shipped_policy_runs_through_code_mode_and_names_the_tier_at_a_home() {
         ..stand_in("notes.file", "film", 8 << 20, 200, at(WARM), place)
     };
     let today = stand_in("notes.record", "today", 64 << 10, 0, at(HOT), place);
+    let spaces = [(Spot::Memory, 1 << 30), (Spot::Folder, 1 << 40)].map(|(spot, size)| Space {
+        spot,
+        size,
+        fill: 1 << 20,
+    });
     let page = Asked {
         things: vec![film.clone(), today],
-        spaces: vec![
-            Space {
-                spot: Spot::Memory,
-                size: 1 << 30,
-                fill: 1 << 20,
-            },
-            Space {
-                spot: Spot::Folder,
-                size: 1 << 40,
-                fill: 1 << 20,
-            },
-        ],
+        spaces: spaces.into(),
     };
     let asked = PreviewAsked {
         page,

@@ -1,19 +1,10 @@
-//! What an erase mark or a delete mark that arrives from another machine does on THIS machine
-//! (third pass; replica-18, gate-g7r-14). Replica held this rule until now and wrote Memory's
-//! marks itself, because Memory had no move for it.
+//! A peer cannot name locally written descendants or document edits it has
+//! never seen. Recompute erasure over the local lineage and parts and remove
+//! all affected index entries in the commit that accepts the mark.
 //!
-//! The sender's marks name the rows ITS erase reached. A row derived here from the erased row and
-//! not yet sent, a claim about an erased entity written here, an edit of its document made here:
-//! none is in any unit. What an erase must reach follows lineage and parts, and that is Memory's
-//! (step 2, 3.8: "What must go follows lineage: Memory"), so the reach is worked out again over
-//! this machine's view, and every row of it leaves in the commit that takes the mark in, under
-//! ONE index upkeep. The mark of every row taken out stays, so nothing that arrives later, by any
-//! way in, brings it back (`crate::admit_way_in`, ME-4, RP-3).
-//!
-//! Fourth pass: the same mark taken in twice changes nothing (RP-2); two erases whose reaches
-//! overlap end in the same rows in either order, each asked row keeping its own case
-//! (`crate::case_kept`); and a redaction that arrives seals what was derived here
-//! ([`redaction_arrived`]; R5, ME-13).
+//! Replaying a mark is idempotent. Overlapping erases retain each requested
+//! row's own case in either order. An arriving redaction seals local
+//! derivatives. [`crate::admit_way_in`] prevents later resurrection.
 
 use crate::index::Upkeep;
 use crate::stored::Body;

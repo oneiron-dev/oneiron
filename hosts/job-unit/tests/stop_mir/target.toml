@@ -1,0 +1,18 @@
+source = "linux/timing.rs"
+root = "timing::stop"
+lemmas = ["Lemmas", "Calls"]
+
+[[fault]]
+name = "let a manager margin take a quarter of the grace"
+before = "grace_ms / 8"
+after = "grace_ms / 4"
+
+[[fault]]
+name = "budget for only two manager latencies"
+before = "3 * margin_ms"
+after = "2 * margin_ms"
+
+[[fault]]
+name = "allow an unbounded systemd stop"
+before = ".max(1)"
+after = ".max(0)"

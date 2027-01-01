@@ -9,14 +9,14 @@
 //! A changed file that an upgrade brought is a fork the core staged beside the one in force. It has no row of this pack's
 //! until somebody settles it ([`row_of_update`]).
 
-use super::edit::{Planned, changes_to, edit, fits, planned};
+use super::edit::{changes_to, edit, fits, planned};
 use super::forks::proposal_of;
 use super::{
     Act, PURPOSE_PROPOSAL, done, draft, entity_key, fork_key, not_shown, over_bound, proposal_key,
 };
 use crate::anchored_edit::{quote_hash, whole_text_says_new};
 use crate::forms::{
-    Anchor, AnchoredEdit, BranchSeen, EditArgs, EditFile, EditOf, Edited, FileSeen, ForkFile,
+    Anchor, AnchoredEdit, BranchSeen, EditArgs, EditFile, EditOf, FileSeen, ForkFile,
     ForkRow, ForkState, Placement, REASON_BYTES, Replace, ShippedFile, UpdateSeen, by_file,
 };
 use crate::{kinds, receipts, words};
@@ -206,17 +206,7 @@ fn open(
         let key = proposal_key(entity, row.proposal);
         act.put_beside((&kinds::PROPOSAL, key), fork, row, &opened)
     })?;
-    let row = ForkRow {
-        fork,
-        base: branch.base.text.clone(),
-        proposal,
-        opener: act.cx.actor,
-        rewrite,
-        state: ForkState::Open,
-        opened_at: act.cx.at,
-        reopened: None,
-        layout_base: branch.base.layout.clone(),
-    };
+    let row = act.opened_fork(fork, branch.base.clone(), proposal, rewrite);
     let key = fork_key(fork).ok_or_else(not_shown)?;
     let kept = act.put_beside((&kinds::FORK, key), fork, &row, &opened)?;
     Ok((row, branch, opened.and(started).and(kept)))
@@ -255,7 +245,6 @@ pub(super) fn open_first(
     Ok(Some((row, batch)))
 }
 
-/// `documents.fork` by file.
 pub(super) fn fork_file(
     act: &Act,
     ForkFile {
@@ -323,7 +312,6 @@ fn quoted(
     replace.iter().map(anchored).collect()
 }
 
-/// `documents.edit` by file.
 pub(super) fn edit_file(
     act: &Act,
     EditFile {
@@ -363,7 +351,7 @@ pub(super) fn edit_file(
         )
     };
     let changes = |read: &DocumentRead| {
-        let changes = plan(read)?.changes;
+        let (changes, _) = plan(read)?;
         if changes.is_empty() {
             return Err(Refusal::new(
                 words::INPUT_UNREADABLE,
@@ -373,20 +361,8 @@ pub(super) fn edit_file(
         Ok(changes)
     };
     let (row, branch, batch) = open(act, file.which(), &changes, &sources, (None, None), false)?;
-    let Planned {
-        taken_out,
-        said_new,
-        landed,
-        ..
-    } = plan(&branch.before)?;
-    let edited = Edited {
-        document: row.fork,
-        before: branch.before.version,
-        after: branch.after,
-        taken_out,
-        said_new,
-        landed,
-    };
+    let (_, report) = plan(&branch.before)?;
+    let edited = report.edited(row.fork, branch.before.version, branch.after);
     let word = if branch.selected {
         receipts::EDITED
     } else {

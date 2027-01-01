@@ -1,11 +1,5 @@
-//! The order of the fold, and the ancestry of the log (step 2, 3.3: "the order in which acts are
-//! folded" is Vault's; #9052, how the log's ancestry is held, is Vault's).
-//!
-//! The order is a pure function of a set of acts: parents before children, ties broken by act id.
-//! Every machine that holds the same acts computes the same order (VA-9). An act that arrives
-//! late, and every act that depends on it, never changes the relative order of the acts that do
-//! not depend on it: an act becomes ready only through its own parents, so a newcomer that no
-//! older act descends from cannot make an older act ready sooner or later.
+//! Fold acts after their parents, breaking ties by act id (VA-9).
+//! The Gate proves each end on its own branch. Ends have no priority (`CHOICE[T2]`).
 
 use crate::{ActId, SignedAct};
 use core_base::fingerprint::Id;
@@ -26,6 +20,29 @@ struct Node {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ancestry {
     acts: BTreeMap<ActId, Node>,
+}
+
+// A named parent is evidence of ancestry even if its own row isn't held here.
+// In-memory ancestry borrows the parent slice. The on-disk log decodes it on demand.
+pub(crate) fn ancestors_until<P: AsRef<[ActId]>>(
+    parents: &[ActId],
+    target: Option<&ActId>,
+    parents_of: impl Fn(&ActId) -> Option<P>,
+) -> BTreeSet<ActId> {
+    let mut seen = BTreeSet::new();
+    let mut todo = parents.to_vec();
+    while let Some(id) = todo.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        if Some(&id) == target {
+            break;
+        }
+        if let Some(more) = parents_of(&id) {
+            todo.extend_from_slice(more.as_ref());
+        }
+    }
+    seen
 }
 
 impl Ancestry {
@@ -65,36 +82,15 @@ impl Ancestry {
         self.acts.get(id).map(|n| n.parents.as_slice())
     }
 
-    /// Every act `of` builds on, through its parents, that this ancestry holds. `of` itself is
-    /// not among them.
+    /// Includes missing parents but stops there.
     pub fn ancestors(&self, of: &ActId) -> BTreeSet<ActId> {
-        let mut seen = BTreeSet::new();
-        let mut todo: Vec<ActId> = self.parents(of).map(|p| p.to_vec()).unwrap_or_default();
-        while let Some(id) = todo.pop() {
-            if seen.insert(id) {
-                if let Some(ps) = self.parents(&id) {
-                    todo.extend_from_slice(ps);
-                }
-            }
-        }
-        seen
+        ancestors_until(self.parents(of).unwrap_or_default(), None, |id| self.parents(id))
     }
 
-    /// True when `ancestor` is among the ancestors of `of` (strictly: an act is not its own).
+    /// Strict ancestry, starting at the parents of `of`.
     pub fn is_ancestor(&self, ancestor: &ActId, of: &ActId) -> bool {
-        let mut seen = BTreeSet::new();
-        let mut todo: Vec<ActId> = self.parents(of).map(|p| p.to_vec()).unwrap_or_default();
-        while let Some(id) = todo.pop() {
-            if &id == ancestor {
-                return true;
-            }
-            if seen.insert(id) {
-                if let Some(ps) = self.parents(&id) {
-                    todo.extend_from_slice(ps);
-                }
-            }
-        }
-        false
+        ancestors_until(self.parents(of).unwrap_or_default(), Some(ancestor), |id| self.parents(id))
+            .contains(ancestor)
     }
 
     /// Neither act is among the other's ancestors.
@@ -145,47 +141,34 @@ pub struct Order {
     pub unresolved: Vec<ActId>,
 }
 
-// PORTED FROM crates/oneiron/src/authority/fold_schedule.rs @ fc850abbb26 (next ready act by id; a waiting act woken when its parents land).
-// CHOICE[T2]: the order stays parents first, ties by act id. An end of standing goes first by no order rule: the Gate proves it on
-// its own branch (`Ancestry::branch_of`) and judges every other act against every proved end (`Ancestry::reaches`). The old
-// revoke-first pick (`fold_schedule.rs:35-47`) is not brought.
 /// The one total order of a fold over `acts`: every act after its parents, ties broken by act id
 /// (the smallest ready act goes first). `covered` is the set a checkpoint covers: a parent there
 /// counts as already folded and is not placed again. The same act given twice counts once.
 pub fn fold_order<'a>(acts: impl IntoIterator<Item = &'a SignedAct>, covered: &BTreeSet<ActId>) -> Order {
-    let by_id: BTreeMap<ActId, Vec<ActId>> =
-        acts.into_iter().map(|a| (a.id(), a.body.parents.clone())).collect();
-    order_of(by_id.iter().map(|(id, ps)| (*id, ps.as_slice())), covered)
+    order_of(acts.into_iter().map(|a| (a.id(), a.body.parents.as_slice())), covered)
 }
 
 fn order_of<'a>(acts: impl Iterator<Item = (ActId, &'a [ActId])>, covered: &BTreeSet<ActId>) -> Order {
-    let mut waiting_on: BTreeMap<ActId, usize> = BTreeMap::new();
+    let mut waiting_on = BTreeMap::new();
     let mut children: BTreeMap<ActId, Vec<ActId>> = BTreeMap::new();
-    let mut in_set: BTreeSet<ActId> = BTreeSet::new();
-    let pending: Vec<(ActId, Vec<ActId>)> = acts
-        .filter(|(id, _)| !covered.contains(id))
-        .map(|(id, ps)| (id, ps.to_vec()))
-        .collect();
-    for (id, _) in &pending {
-        in_set.insert(*id);
-    }
+    let pending: BTreeMap<_, _> = acts.filter(|(id, _)| !covered.contains(id)).collect();
     let mut ready = BTreeSet::new();
-    for (id, parents) in &pending {
-        let mut count = 0;
+    for (&id, &parents) in &pending {
+        let mut count = 0usize;
         for p in parents {
             if covered.contains(p) {
                 continue;
             }
             // A parent that is neither here nor covered is never placed: the count never reaches 0.
             count += 1;
-            if in_set.contains(p) {
-                children.entry(*p).or_default().push(*id);
+            if pending.contains_key(p) {
+                children.entry(*p).or_default().push(id);
             }
         }
         if count == 0 {
-            ready.insert(*id);
+            ready.insert(id);
         } else {
-            waiting_on.insert(*id, count);
+            waiting_on.insert(id, count);
         }
     }
     let mut out = Vec::with_capacity(pending.len());

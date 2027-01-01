@@ -53,7 +53,6 @@ pub(crate) fn mark_key(pack: &Name, row: &RowKey) -> RowKey {
     )
 }
 
-/// The pack a told mark is kept for, from the mark's key.
 fn pack_of(mark: &[u8]) -> Option<Name> {
     Name::parse(std::str::from_utf8(mark.get(33..)?).ok()?).ok()
 }
@@ -63,7 +62,6 @@ fn pack_of(mark: &[u8]) -> Option<Name> {
 // TRIAL[cw2-g3-drop-cursor]: the Store's steps move a reader's place and have none that takes it away (`core_rows::store::Op`); built: the place stays, marked with this moment, until the step exists.
 pub(crate) const DROPPED: core_rows::scope::Moment = core_rows::scope::Moment(0);
 
-/// Every pack the catalogue names or a told mark is kept for.
 pub(crate) fn packs_with_a_row_or_a_mark(view: &dyn View) -> std::collections::BTreeSet<Name> {
     let named = view
         .scan(&core_pack::TABLE_CATALOGUE, b"")

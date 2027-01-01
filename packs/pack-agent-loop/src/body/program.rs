@@ -2,7 +2,7 @@
 //! step can advance here: Execute has no run yet, Resume names the one Code Mode already
 //! journalled, and Post never enters Code Mode again.
 
-use super::talk::ValidatedTurn;
+use super::talk::ReplyTo;
 use super::{encode, steps};
 use crate::forms::{SeatRun, StepClosed, StepEnd};
 use crate::replay::speech_id;
@@ -168,6 +168,10 @@ enum RunState {
 pub(super) enum Pending<'a> {
     MomentReply,
     MomentRest,
+    Program(Action<'a>),
+}
+
+pub(super) enum Action<'a> {
     Execute(&'a str),
     Resume(Id),
     Post(&'a str),
@@ -178,20 +182,19 @@ pub(super) fn pending(closed: &StepClosed) -> Option<Pending<'_>> {
         return None;
     };
     let reply = closed.replied.as_ref()?;
-    match (on, closed.acts.as_slice()) {
-        (name, []) if *name == verbs::MOMENT_REPLY => Some(Pending::MomentReply),
-        (name, _) if *name == verbs::MOMENT_REST => Some(Pending::MomentRest),
+    let action = match (on, closed.acts.as_slice()) {
+        (name, []) if *name == verbs::MOMENT_REPLY => return Some(Pending::MomentReply),
+        (name, _) if *name == verbs::MOMENT_REST => return Some(Pending::MomentRest),
         (name, []) if *name == outside::CODEMODE_EXECUTE => {
-            Some(Pending::Execute(reply.program.as_deref()?))
+            Action::Execute(reply.program.as_deref()?)
         }
         (name, [run]) if *name == REVIEW_NEEDED || *name == outside::CODEMODE_RESUME => {
-            Some(Pending::Resume(*run))
+            Action::Resume(*run)
         }
-        (name, _) if *name == outside::TALK_TURN_POST => {
-            Some(Pending::Post(reply.speech.as_deref()?))
-        }
-        _ => None,
-    }
+        (name, _) if *name == outside::TALK_TURN_POST => Action::Post(reply.speech.as_deref()?),
+        _ => return None,
+    };
+    Some(Pending::Program(action))
 }
 
 fn configured_language(cx: &ActContext) -> ArmersProgramLanguage {
@@ -207,11 +210,11 @@ fn configured_language(cx: &ActContext) -> ArmersProgramLanguage {
 }
 
 pub(super) struct RoomTarget<'a> {
-    pub turn: &'a ValidatedTurn,
+    pub turn: &'a ReplyTo,
     pub last_posted: Option<Id>,
 }
 
-impl Pending<'_> {
+impl Action<'_> {
     pub(super) fn advance(
         self,
         cx: &ActContext,
@@ -228,7 +231,6 @@ impl Pending<'_> {
             return Ok(());
         }
         let (verb, args) = match self {
-            Self::MomentReply | Self::MomentRest => return Ok(()),
             Self::Execute(code) => {
                 let Some(imports) = run
                     .left

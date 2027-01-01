@@ -1,9 +1,4 @@
-//! The time of an act is over while a hit of its question is handled (row
-//! a-turn-of-hits-is-read-while-the-act-has-time). The turn reader (`core_memory::read::read_back`) looks at the time
-//! before each hit it reads: no hit after that one reaches the sink, and the view knows it was cut; where no hit is left,
-//! nothing was cut. The clock here moves as a hit is handled, by the test's hand, and never by a look at it.
-
-use super::body_moves::{Vault, everyone, record};
+use super::fixture::{Vault, everyone, record};
 use core_base::register::Name;
 use core_memory::index::{search, sights_reach, walk_words, whole_sight};
 use core_memory::{Found, narrow_hits, narrowed};
@@ -14,10 +9,8 @@ use core_store::Snapshot;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 
-/// The hits of the one question: two turns of the turn reader, each of the 64 it reads together at most.
 const HITS: usize = 128;
 
-/// A snapshot read by an act whose time is over once `ends` hits were handled.
 struct Act<'a> {
     store: &'a Snapshot,
     /// The hits handled so far: how many they are is the time.
@@ -31,11 +24,6 @@ struct Act<'a> {
 impl Act<'_> {
     fn handles(&self, hit: &RowKey) {
         self.handled.borrow_mut().insert(hit.clone());
-    }
-    /// A look was told that the time is over. The Gate's view of an act says so by this name, and its receipt as
-    /// `partial`.
-    fn reads_were_cut(&self) -> bool {
-        self.cut.get()
     }
 }
 
@@ -60,7 +48,6 @@ impl View for Act<'_> {
     }
 }
 
-/// A reader of a question's hits: those it hands on, in their order, of a question of so many (0: every one).
 type Reader = fn(&Act<'_>, usize) -> Vec<RowKey>;
 
 fn question(limit: usize) -> Query {
@@ -126,7 +113,6 @@ fn herons() -> Snapshot {
     v.view()
 }
 
-/// What `reader` hands on by an act whose time is over once `ends` hits were handled, and whether its view was cut.
 fn handed(store: &Snapshot, reader: Reader, limit: usize, ends: usize) -> (Vec<RowKey>, bool) {
     let act = Act {
         store,
@@ -136,66 +122,32 @@ fn handed(store: &Snapshot, reader: Reader, limit: usize, ends: usize) -> (Vec<R
         cut: Cell::new(false),
     };
     let given = reader(&act, limit);
-    (given, act.reads_were_cut())
+    (given, act.cut.get())
 }
 
-/// The time is over at a hit of the first turn, and at one of the second.
-fn stops_inside_its_sink(reader: Reader) {
+#[test]
+fn search_stops_after_the_last_accepted_hit_without_cutting_a_complete_page() {
     let store = herons();
-    for (limit, last) in [(40, 30), (0, 70)] {
-        let (whole, _) = handed(&store, reader, limit, usize::MAX);
-        let (given, cut) = handed(&store, reader, limit, last);
-        assert_eq!((given.len(), cut), (last, true), "limit {limit}");
-        assert_eq!(given, whole[..last], "limit {limit}");
+    let readers: [(&str, Reader); 4] = [
+        ("walk_words", the_walks_give),
+        ("narrow_hits", hits_narrowed),
+        ("plain_search", the_plain_search),
+        ("search_each", the_search_hit_by_hit),
+    ];
+    for (name, reader) in readers {
+        for (limit, total, last) in [(40, 40, 30), (0, HITS, 70)] {
+            let (whole, cut) = handed(&store, reader, limit, usize::MAX);
+            assert_eq!((whole.len(), cut), (total, false), "{name}, limit {limit}");
+            // A deadline cannot take away the best twenty hits.
+            for stop in [1, 20, last, total - 1, total] {
+                let (given, cut) = handed(&store, reader, limit, stop);
+                assert_eq!(
+                    given,
+                    whole[..stop.max(20)],
+                    "{name}, limit {limit}, stop {stop}"
+                );
+                assert_eq!(cut, stop < total, "{name}, limit {limit}, stop {stop}");
+            }
+        }
     }
-}
-
-fn is_whole_at_its_last_hit(reader: Reader) {
-    let store = herons();
-    for (limit, hits) in [(40, 40), (0, HITS)] {
-        let (whole, _) = handed(&store, reader, limit, usize::MAX);
-        assert_eq!(whole.len(), hits, "limit {limit}");
-        let given = handed(&store, reader, limit, hits);
-        assert_eq!(given, (whole, false), "limit {limit}");
-    }
-}
-
-#[test]
-fn the_walks_give_stops_at_a_deadline_passed_inside_its_sink() {
-    stops_inside_its_sink(the_walks_give);
-}
-
-#[test]
-fn the_walks_give_with_the_deadline_passed_at_its_last_hit_is_whole_and_not_cut() {
-    is_whole_at_its_last_hit(the_walks_give);
-}
-
-#[test]
-fn narrow_hits_stops_at_a_deadline_passed_inside_its_sink() {
-    stops_inside_its_sink(hits_narrowed);
-}
-
-#[test]
-fn narrow_hits_with_the_deadline_passed_at_its_last_hit_is_whole_and_not_cut() {
-    is_whole_at_its_last_hit(hits_narrowed);
-}
-
-#[test]
-fn plain_search_stops_at_a_deadline_passed_inside_its_sink() {
-    stops_inside_its_sink(the_plain_search);
-}
-
-#[test]
-fn plain_search_with_the_deadline_passed_at_its_last_hit_is_whole_and_not_cut() {
-    is_whole_at_its_last_hit(the_plain_search);
-}
-
-#[test]
-fn narrowed_search_each_stops_at_a_deadline_passed_inside_its_sink() {
-    stops_inside_its_sink(the_search_hit_by_hit);
-}
-
-#[test]
-fn narrowed_search_each_with_the_deadline_passed_at_its_last_hit_is_whole_and_not_cut() {
-    is_whole_at_its_last_hit(the_search_hit_by_hit);
 }

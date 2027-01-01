@@ -3,9 +3,7 @@
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::decls::grant::{
-    GuestPower, PactEndKind, PactId, PactParty, PactShare, PactTerms, powers,
-};
+use core_pack_api::decls::grant::{PactEndKind, PactId, PactTerms, powers};
 use core_pack_api::rows::scope::Place;
 use core_vault::log::log_place;
 use pack_vault_federation::forms::*;
@@ -25,20 +23,7 @@ fn id(label: &str, n: u32) -> Id {
 fn terms(v: &mut Vault, n: u32) -> PactTerms {
     static PROJECT: OnceLock<Place> = OnceLock::new();
     let place = *PROJECT.get_or_init(|| v.start_project("orchard", log_place().world));
-    let party = |label| PactParty {
-        vault: id(label, 0),
-        key: Vec::new(),
-    };
-    let share = PactShare {
-        place,
-        powers: [GuestPower::Read].into(),
-    };
-    PactTerms::new(
-        id("opening", n),
-        1,
-        (party("near"), [share].into()),
-        (party("far"), Default::default()),
-    )
+    super::terms(place, id("opening", n))
 }
 
 fn offered(v: &mut Vault, n: u32) -> OfferAnswer {
@@ -117,8 +102,7 @@ fn owner_key_federation() {
 /// The two acts of a pact itself are not joined in this build, for the Owner too; no other person is told so.
 #[test]
 fn a_pact_is_neither_accepted_nor_ended_here() {
-    let mut v = Vault::open(proofs_host::Build::default().with_pack(declaration(), body()));
-    v.install(&declaration());
+    let mut v = super::vault();
     let accept = AcceptArgs {
         offer: id("offer", 0),
     };

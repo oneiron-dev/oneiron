@@ -1,57 +1,42 @@
-//! Two (and three) machines of one vault, each a Gate over its own `Store::open_in_memory()`, set
-//! up through the Gate's own entries: machine A opens with `Gate::open` in start A (the first
-//! commit and the rooting: the first machine's Grant to hold the vault and its level are in it);
-//! machines B and C open with `Start::Joining` (their first commit is their store row alone). The
-//! pairing goes through `call` on A by the Owner (`machine.show_link`, `machine.redeem`, its two
-//! acts folded as one run by the commit door) and `Gate::answer_pairing` on the new machine. One
-//! step has no verb of the core: the new machine's residence level as a signed act (`setting.set`
-//! refuses another machine's slot, `machine.set_residence` writes a row that stays on A), so the
-//! Owner's act for it is signed here with A's key and landed through the door (TRIAL[gate-j3-4]).
+//! Real Gate pairing and replication. The new machine starts with only its Store row.
+//! Machine A receives the Owner-signed residence act directly because setting.set
+//! refuses another machine's slot (TRIAL[gate-j3-4]).
 
 use super::*;
 use crate::commit;
+use crate::core_body::part_b::machine::ShowLinkArgs;
 use crate::kinds::TABLE_RECEIPT;
 use crate::open::{OpenArgs, Start, StoreAt};
-use crate::types::{CallAnswer, CallReq};
-use core_grant::fold::{Give, act_kinds as grant_kinds, payload as grant_payload};
+pub(super) use crate::walk::bench::at as t;
+use crate::walk::{bench::sign_chain, paired::pair_with};
 use core_decls::grant::powers;
+use core_grant::fold::{Give, act_kinds as grant_kinds, payload as grant_payload};
 use core_grant::{GrantKind, Reach};
-use core_machine::pairing::{ChallengeBoundPin, LinkAnswer, TemporaryUse};
+use core_machine::pairing::{LinkAnswer, TemporaryUse};
 use core_machine::{KEY_RESIDENCE, ResidenceLevel};
+use core_memory::{Mark, erase_begin, mark_of, purge, put_record};
+use core_pack_api::{Declaration, Version};
+use core_people::acts::KIND_PERSON_ADMITTED;
+use core_people::PersonId;
+use core_replica::{CarriedRow, MergeRule};
 use core_rows::memory::TABLE_RECORD;
 use core_rows::memory::{NewRecord, Source, record_key};
-use core_memory::{Mark, erase_begin, mark_of, purge, put_record};
-use core_pack_api::{ActInput, Declaration, Version};
-use core_people::acts::{Admitted, KIND_PERSON_ADMITTED};
-use core_people::{PersonId, PersonKind, Presented};
-use core_replica::{CarriedRow, MergeRule};
 use core_rows::scope::{Moment, Place};
-use core_secret::KeyHandle;
-use core_setting::{ACT_SET, SettingActPayload, SettingPlace, SlotId, SlotWrite};
 use core_rows::store::{KindDecl, Row, RowKey, Shape};
+use core_setting::{ACT_SET, SettingActPayload, SettingPlace, SlotId, SlotWrite};
 use core_vault::log::Verdict;
-use core_vault::ActBody;
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const P: Purpose = Purpose::new("test.gate.receive");
 const NOTES: Name = Name::new("notes");
-/// A pack's plain table that travels.
 const NOTE: Name = Name::new("notes.note");
-/// A pack's kind of Memory's record, indexed by words.
 const MEMO: Name = Name::new("notes.memo");
-
-const SHOW_LINK: Name = Name::new("machine.show_link");
-const REDEEM: Name = Name::new("machine.redeem");
 
 pub(super) fn id(s: &str) -> Id {
     Id::of(P, &[s.as_bytes()])
 }
 pub(super) fn world(s: &str) -> Place {
     Place::whole_world(id(s))
-}
-pub(super) fn t(n: u64) -> Times {
-    Times { recording: Moment(n), authority: Moment(n) }
 }
 fn bytes<T: serde::Serialize>(v: &T) -> Vec<u8> {
     postcard::to_allocvec(v).expect("a payload encodes")
@@ -69,55 +54,52 @@ fn compiled(with_pack: bool) -> Vec<Declaration> {
     if with_pack { vec![notes_pack()] } else { Vec::new() }
 }
 
-// ---------------------------------------------------------------------------------------------
-// The machines, opened through `Gate::open`
-// ---------------------------------------------------------------------------------------------
-
-/// The vault's first person and the key that speaks for him, kept in A's keystore (start A: the
-/// owner's key roots the vault and is bound to the first person).
 pub(super) struct Owner {
     pub(super) first: PersonId,
-    key: KeyHandle,
 }
 
 impl Owner {
-    fn header(&self, call: &str) -> ActHeader {
-        let who = Holder::person(self.first);
-        ActHeader { call: CallId(id(call)), verb: Name::new("gate.test_write"), actor: who, for_whom: who, place: log::log_place(), under: Vec::new(), origin: Origin::Host, proved: None }
+    fn of(gate: &Gate) -> Self {
+        Self {
+            first: gate.folded.people.first_person().expect("first person"),
+        }
     }
+
+    fn plan(&self, call: &str, batch: Batch) -> CommitPlan {
+        crate::open::plan_of(
+            CallId(id(call)),
+            Name::new("gate.test_write"),
+            Holder::person(self.first),
+            Origin::Host,
+            ReceiptEnd::Applied,
+            batch,
+        )
+    }
+
     pub(super) fn writes(&self, at: u64) -> WriteContext {
-        WriteContext { writer: Writer { id: self.first.0, class: WriterClass::Human }, at: Moment(at) }
+        WriteContext {
+            writer: Writer {
+                id: self.first.0,
+                class: WriterClass::Human,
+            },
+            at: Moment(at),
+        }
     }
 }
 
-/// Machine A: start A through `Gate::open` at `at`.
-fn open_a_at(at: StoreAt, with_pack: bool) -> (Owner, Gate) {
+fn open_a(at: StoreAt) -> (Owner, Gate) {
     let a = OpenArgs::new(at, core_secret::Keystore::in_memory(), t(1))
-        .compiled(compiled(with_pack))
+        .compiled(vec![notes_pack()])
         .start(Start::OwnersKey)
         .first_person("the owner")
         .open()
         .unwrap_or_else(|r| panic!("machine A opens in start A: {r}"));
-    let first = a
-        .folded
-        .people
-        .first_person()
-        .expect("the first commit wrote the first person");
-    let key = a
-        .signing_key
-        .expect("start A keeps the owner's key on the first machine");
-    (Owner { first, key }, a)
+    (Owner::of(&a), a)
 }
 
-/// Machine A: start A through `Gate::open`.
-fn open_a(with_pack: bool) -> (Owner, Gate) {
-    open_a_at(StoreAt::InMemory, with_pack)
-}
-
-/// Machine A on disk in `dir`, with machine B paired at Vault reach, zero page cache, and the
-/// pairing commits compacted into the first page file.
+// Disable caching and isolate the pairing commit so later faults affect only the new pages.
 pub(super) fn pair_on_disk(dir: &std::path::Path) -> (Owner, Gate, MachineId) {
-    let (o, mut a) = open_a_at(StoreAt::Folder(dir.to_path_buf()), true);
+    let (o, mut a) = open_a(StoreAt::Folder(dir.to_path_buf()));
     let mut b = open_joining(true, 10);
     pair(&mut a, &o, &mut b, Reach::Vault, 20);
     a.writer.handle.hold_pages_under(Some(0));
@@ -125,36 +107,18 @@ pub(super) fn pair_on_disk(dir: &std::path::Path) -> (Owner, Gate, MachineId) {
     (o, a, me(&b))
 }
 
-/// Machine A on disk with a persisted keystore in `keys_dir`, paired with machine B at `reach`.
-pub(super) fn pair_on_disk_with_keys(
-    data_dir: &std::path::Path,
-    keys_dir: &std::path::Path,
-    reach: Reach,
-) -> (Owner, Gate, MachineId) {
-    let ks = core_secret::Keystore::open(keys_dir).expect("keystore opens");
-    let mut a = crate::open::OpenRequest::from(
-        OpenArgs::new(StoreAt::Folder(data_dir.to_path_buf()), ks, t(1))
-            .start(Start::OwnersKey)
-            .first_person("the owner"),
-    )
-    .line_raise_allowed(true)
-    .open()
-        .unwrap_or_else(|r| panic!("machine A opens on disk: {r}"));
-    let first = a
-        .folded
-        .people
-        .first_person()
-        .expect("the first commit wrote the first person");
-    let key = a
-        .signing_key
-        .expect("start A keeps the owner's key on the first machine");
-    let o = Owner { first, key };
-    let mut b = open_joining(false, 10);
-    pair(&mut a, &o, &mut b, reach, 20);
-    (o, a, me(&b))
+pub(super) fn persisted_pair(dir: &std::path::Path) -> (Gate, MachineId) {
+    let args = crate::walk::paired::disk(dir, Start::OwnersKey, 1).first_person("the owner");
+    let mut home = crate::open::OpenRequest::from(args)
+        .line_raise_allowed(true)
+        .open()
+        .unwrap();
+    let owner = Owner::of(&home);
+    let mut peer = open_joining(false, 10);
+    pair(&mut home, &owner, &mut peer, Reach::Vault, 20);
+    (home, me(&peer))
 }
 
-/// A machine that joins later: `Gate::open` with `Start::Joining`.
 fn open_joining(with_pack: bool, at: u64) -> Gate {
     OpenArgs::new(StoreAt::InMemory, core_secret::Keystore::in_memory(), t(at))
         .compiled(compiled(with_pack))
@@ -167,129 +131,79 @@ pub(super) fn me(g: &Gate) -> MachineId {
     MachineId(g.machine)
 }
 
-/// The input frame of a core verb.
-fn frame<T: Serialize>(args: &T) -> Vec<u8> {
-    ActInput { args: bytes(args), ..ActInput::default() }.encode()
+pub(super) fn signed_acts(a: &Gate, drafts: Vec<(Name, Vec<u8>)>, at: u64) -> Vec<SignedAct> {
+    let chain = drafts
+        .into_iter()
+        .map(|(kind, payload)| (None, kind, payload))
+        .collect();
+    sign_chain(a, chain, t(at))
 }
 
-/// One call by the Owner on A, proved by the owner's key against the Gate's challenge.
-fn call_as_owner<T: Serialize>(a: &mut Gate, o: &Owner, call: &str, verb: Name, args: &T, at: u64) -> (Vec<u8>, Receipt) {
-    let call = CallId(id(call));
-    let message = a.challenge_for(call, t(at)).message();
-    let presented = Presented::Key {
-        key: a.keystore.public(&o.key).expect("the owner's key is kept on A"),
-        signature: a.keystore.sign(&o.key, core_people::proof::PURPOSE_CALLER_PROOF, &message).expect("it signs"),
-    };
-    let req = CallReq { call, verb: verb.clone(), input: frame(args), presented, for_whom: None, place: log::log_place() };
-    match a.call(req, t(at)) {
-        CallAnswer::Done { output, receipt } => (output, receipt),
-        other => panic!("the Owner's {verb} is applied: {other:?}"),
-    }
-}
-
-/// `machine.show_link`'s input, in the layout of part B's own (private) form.
-#[derive(Serialize, Deserialize)]
-struct ShowLinkArgs {
-    reach: Reach,
-    answer: Option<LinkAnswer>,
-    temporary: Option<TemporaryUse>,
-}
-
-/// Signed acts by the Owner on A, chained after the log's heads, in ONE commit through the door
-/// with `batch`; every act must count (the door refuses the plan otherwise).
 fn acts(a: &mut Gate, o: &Owner, drafts: Vec<(Name, Vec<u8>)>, batch: Batch, at: u64) -> Vec<SignedAct> {
-    let view = a.store.snapshot();
-    let public = a.keystore.public(&o.key).expect("the owner's key");
-    let vault = a.folded.vault.vault().expect("a rooted vault");
-    let mut seq = log::signer_seq(&view, &public).map_or(0, |s| s.last);
-    let mut parents = log::heads(&view);
-    parents.sort();
-    let mut out = Vec::new();
-    for (kind, payload) in drafts {
-        seq += 1;
-        let body = ActBody { vault: Some(vault), kind, payload, signer: public, seq, parents, at: Moment(at), actor: None };
-        let act = SignedAct::sign(body, &a.keystore, &o.key).expect("the keystore signs");
-        parents = vec![act.id()];
-        out.push(act);
-    }
-    let mut p = plan(o.header(&format!("acts {at}")), ReceiptEnd::Applied, batch, Vec::new(), Vec::new());
+    let out = signed_acts(a, drafts, at);
+    let mut p = o.plan(&format!("acts {at}"), batch);
     p.acts = out.clone();
     let done = commit::commit_at(a, p, t(at)).unwrap_or_else(|r| panic!("the acts land: {r}"));
-    assert_eq!(done.receipt.acts, out.iter().map(SignedAct::id).collect::<Vec<_>>(), "the receipt lists the acts appended");
+    assert_eq!(
+        done.receipt.acts,
+        out.iter().map(SignedAct::id).collect::<Vec<_>>(),
+        "the receipt lists the acts appended"
+    );
     out
 }
 
 fn give(holder: Holder, power: Name, reach: Reach) -> (Name, Vec<u8>) {
-    let g = Give { holder, role: None, powers: [power].into(), reach, kind: GrantKind::Ordinary, line_maxima: BTreeMap::new(), widens: None };
+    let g = Give::new(holder, None, [power].into(), reach, GrantKind::Ordinary);
     (grant_kinds::GIVE, grant_payload(&g))
 }
 
-/// The Owner's signed act for a machine's residence level (no verb of the core gives it: see the
-/// head of this file). Machine's ceiling (`residence_in_force`) caps it by the machine's Grant
-/// when a peer reads it.
 // TRIAL[gate-j3-4]: `machine.set_residence` writes a row of a `sync: vault` key that stays on one machine and `setting.set` refuses another machine's slot, so no verb gives a paired machine its level as a signed act; the test signs Setting's act with A's key.
 fn residence(a: &Gate, m: MachineId, level: ResidenceLevel) -> (Name, Vec<u8>) {
     let place = SettingPlace::Machine(m.0);
-    let seen = a.folded.setting.heads(&SlotId { key: KEY_RESIDENCE, place });
+    let seen = a.folded.setting.heads(&SlotId {
+        key: KEY_RESIDENCE,
+        place,
+    });
     let write = SlotWrite::set(KEY_RESIDENCE, place, &level.value(), seen);
     (ACT_SET, SettingActPayload { writes: vec![write] }.encode())
 }
 
-/// What one pairing cost on A.
-#[derive(Debug)]
-struct Pairing {
-    machine: MachineId,
-    /// Signed acts the pairing appended to the log (the redeem's and the residence's).
-    acts: usize,
-    /// Commits on A (the link, the redeem, the residence).
-    commits_on_a: u64,
-    /// Commits on the new machine before it is sent anything (its answer to the pin).
-    commits_on_new: u64,
+fn pair(a: &mut Gate, o: &Owner, new: &mut Gate, reach: Reach, at: u64) {
+    let link = ShowLinkArgs {
+        reach,
+        answer: None,
+        temporary: None,
+    };
+    let (machine, receipt) = pair_with(a, new, link, at);
+    assert_eq!(receipt.acts.len(), 2, "redeem signs the pairing and machine.hold");
+    acts(
+        a,
+        o,
+        vec![residence(a, machine, ResidenceLevel::FullCopy)],
+        Batch::new(),
+        at + 3,
+    );
 }
 
-/// The pairing of `new` on A: the link through `call`, the new machine's answer, the redeem
-/// through `call` (Machine's `machine.paired` and Grant's give of `machine.hold`, two dependent
-/// acts the door folds as one run), and the new machine's level.
-fn pair(a: &mut Gate, o: &Owner, new: &mut Gate, reach: Reach, at: u64) -> Pairing {
-    let (seq_a, seq_new) = (a.seq(), new.seq());
-    let log_before = log::acts(&a.store.snapshot()).len();
-    let (out, _) = call_as_owner(a, o, &format!("show link {at}"), SHOW_LINK, &ShowLinkArgs { reach, answer: None, temporary: None }, at);
-    let offer: ChallengeBoundPin = postcard::from_bytes(&out).expect("the link's output is the challenge-bound pin");
-    let answer = new.answer_pairing(&offer, t(at + 1)).unwrap_or_else(|r| panic!("the new machine answers the pin: {r}"));
-    let (out, receipt) = call_as_owner(a, o, &format!("redeem {at}"), REDEEM, &answer, at + 2);
-    let machine: MachineId = postcard::from_bytes(&out).expect("the redeem's output is the machine's id");
-    assert_eq!(machine, me(new), "the machine A paired is the machine that answered");
-    assert_eq!(receipt.acts.len(), 2, "the redeem's receipt lists its two acts");
-    acts(a, o, vec![residence(a, machine, ResidenceLevel::FullCopy)], Batch::new(), at + 3);
-    Pairing {
-        machine,
-        acts: log::acts(&a.store.snapshot()).len() - log_before,
-        commits_on_a: a.seq() - seq_a,
-        commits_on_new: new.seq() - seq_new,
-    }
-}
-
-/// One vault: A made it; B and C were paired on A and have received nothing yet.
+// A has paired B and C. Neither has replicated the vault yet.
 pub(super) struct Fixture {
     pub(super) o: Owner,
     pub(super) a: Gate,
     pub(super) b: Gate,
     c: Gate,
-    b_paired: Pairing,
 }
 
 pub(super) fn fixture(b_knows_pack: bool, b_reach: Reach) -> Fixture {
-    let (o, mut a) = open_a(true);
+    let (o, mut a) = open_a(StoreAt::InMemory);
     let mut b = open_joining(b_knows_pack, 10);
     let mut c = open_joining(true, 11);
-    let b_paired = pair(&mut a, &o, &mut b, b_reach, 20);
+    pair(&mut a, &o, &mut b, b_reach, 20);
     pair(&mut a, &o, &mut c, Reach::Vault, 30);
-    Fixture { o, a, b, c, b_paired }
+    Fixture { o, a, b, c }
 }
 
-/// A commit of rows by the Owner on `g` (what `call` would land for a write of the Owner's).
 pub(super) fn write(g: &mut Gate, o: &Owner, call: &str, batch: Batch, at: u64) -> CommitDone {
-    commit::commit_at(g, plan(o.header(call), ReceiptEnd::Applied, batch, Vec::new(), Vec::new()), t(at))
+    commit::commit_at(g, o.plan(call, batch), t(at))
         .unwrap_or_else(|r| panic!("the write lands: {r}"))
 }
 
@@ -332,16 +246,13 @@ pub(super) fn raw(g: &Gate, key: &RowKey) -> Option<Row> {
     g.store.snapshot().get(key)
 }
 
-/// The index entries this machine holds for a row: its per-row list (it names every entry, ME-8).
 fn has_index_entries(g: &Gate, key: &RowKey) -> bool {
     raw(g, &RowKey::new(index::TABLE_ROW, index::encode_row_key(key))).is_some()
 }
 
-/// Every row of Memory's indexes, by key, with its body (the shared counts among them).
 fn index_bodies(g: &Gate) -> BTreeMap<RowKey, Vec<u8>> {
     let snapshot = g.store.snapshot();
-    // The row that says this machine's order by time is built is the machine's own, as Memory's erase marks' row is
-    // (row hole-list-index): the first commit writes it, a copy that joined writes it at an open after.
+    // The first open builds this copy-local index row. A joining copy builds it on reopen.
     snapshot
         .raw_rows()
         .filter(|(k, _)| k.table.is_under(&index::INDEX_PREFIX))
@@ -350,11 +261,7 @@ fn index_bodies(g: &Gate) -> BTreeMap<RowKey, Vec<u8>> {
         .collect()
 }
 
-/// The rows that travel, as this machine holds them. Left out: the authority log (Vault stamps an
-/// act on each machine), receipts (one per commit, and commits differ by grouping), lineage
-/// (sealed may differ by machine, ME-7), the indexes, the views of the fold (each machine writes
-/// its own, `send::FOLD_VIEW_TABLES`), and what this machine writes for itself on arrival (its
-/// confirmations, what it set aside).
+// Compare replicated rows. Stamps, receipts, sealed lineage and folded views can differ by copy.
 fn travelling(g: &Gate) -> BTreeMap<RowKey, Row> {
     let snapshot = g.store.snapshot();
     let skip = [TABLE_RECEIPT, core_replica::TABLE_SET_ASIDE, core_replica::TABLE_ERASE_CONFIRMATION, core_memory::shapes::TABLE_LINEAGE];
@@ -367,7 +274,6 @@ fn travelling(g: &Gate) -> BTreeMap<RowKey, Row> {
         .collect()
 }
 
-/// The bodies of the views of the fold, which each machine writes from its own log.
 fn fold_views(g: &Gate) -> BTreeMap<RowKey, Vec<u8>> {
     let snapshot = g.store.snapshot();
     snapshot.raw_rows().filter(|(k, _)| send::FOLD_VIEW_TABLES.contains(&k.table)).map(|(k, r)| (k.clone(), r.body.clone())).collect()
@@ -384,7 +290,6 @@ pub(super) fn sync(x: &mut Gate, y: &mut Gate, at: u64) -> Exchanged {
     done
 }
 
-/// The folded state of two machines of one vault, part by part (VA-9).
 fn assert_same_fold(x: &Gate, y: &Gate) {
     assert_eq!(x.folded.vault, y.folded.vault, "Vault's part");
     assert_eq!(x.folded.people, y.folded.people, "People's part");
@@ -395,15 +300,9 @@ fn assert_same_fold(x: &Gate, y: &Gate) {
     assert_eq!(x.folded.order(), y.folded.order(), "the fold's order of the log");
 }
 
-// ---------------------------------------------------------------------------------------------
-// The two-machine setup itself
-// ---------------------------------------------------------------------------------------------
-
 #[test]
 fn a_second_machine_set_up_through_the_gates_entries_holds_the_log_the_catalogue_and_its_rows() {
-    let (o, mut a) = open_a(true);
-    let rooting_acts = log::acts(&a.store.snapshot()).len();
-    // The first machine has, from its rooting alone, a Grant to hold the vault and a level.
+    let (o, mut a) = open_a(StoreAt::InMemory);
     let ma = me(&a);
     assert!(a.folded.grant.standing_of(&Holder::machine(ma.0)).iter().any(|g| g.powers.contains(&core_machine::powers::HOLD) && g.reach == Reach::Vault));
     assert_eq!(handed::peer_wants(&a, &a.store.snapshot(), ma, t(2)).level, core_replica::Level::FullCopy);
@@ -415,29 +314,17 @@ fn a_second_machine_set_up_through_the_gates_entries_holds_the_log_the_catalogue
         "the joining machine's first commit is its store row alone"
     );
     let note_key = put_note(&mut a, &o, "n1", "w1", "a row of A's", 5);
-    let paired = pair(&mut a, &o, &mut b, Reach::Vault, 10);
-    // Before the exchange: B holds the pin and its own row, not one row of the vault.
+    let before = log::acts(&a.store.snapshot()).len();
+    pair(&mut a, &o, &mut b, Reach::Vault, 10);
+    assert_eq!(log::acts(&a.store.snapshot()).len(), before + 3, "pairing, hold grant and residence");
     let vb = b.store.snapshot();
     assert_eq!(core_vault::log::identity(&vb).map(|i| i.vault), a.folded.vault.vault(), "the pin: the vault's id from the pairing");
     assert!(log::acts(&vb).is_empty() && raw(&b, &note_key).is_none());
 
     let done = sync(&mut a, &mut b, 20);
-    let first_row_round = done.reports.iter().position(|(_, at_b)| at_b.receipts.iter().any(|r| r.changed.contains(&note_key))).map(|n| n + 1);
-    println!(
-        "TWO-MACHINE-SETUP rooting_acts={rooting_acts} pairing_acts={} commits_on_a={} commits_on_b_before_sent={} rounds_to_first_row={first_row_round:?} rounds_to_quiet={} units_round_1={} refused={:?}",
-        paired.acts,
-        paired.commits_on_a,
-        paired.commits_on_new,
-        done.rounds,
-        done.reports[0].1.taken + done.reports[0].1.known,
-        done.reports.iter().flat_map(|(x, y)| x.refused.iter().chain(&y.refused)).map(|r| r.word.clone()).collect::<Vec<_>>(),
-    );
-    assert_eq!(first_row_round, Some(1), "B holds A's row after the first round");
-    assert_eq!(paired.machine, me(&b));
-    assert_eq!(paired.acts, 3, "the pairing's signed acts: machine.paired, the give of machine.hold, the level");
+    assert!(done.reports[0].1.receipts.iter().any(|r| r.changed.contains(&note_key)),
+        "B holds A's row after the first round");
 
-    // B holds the whole log, A's catalogue row, the rows its Grant admits; its copy has joined and
-    // its fold is A's.
     let (va, vb) = (a.store.snapshot(), b.store.snapshot());
     assert_eq!(log::acts(&va).len(), log::acts(&vb).len(), "the whole log");
     for act in log::acts(&vb) {
@@ -450,16 +337,10 @@ fn a_second_machine_set_up_through_the_gates_entries_holds_the_log_the_catalogue
     assert_same_fold(&a, &b);
     assert_eq!(fold_views(&a), fold_views(&b), "the views of the fold, each machine's own, are equal");
     assert_eq!(travelling(&a), travelling(&b), "every row that travels is on both");
-    // The views of the fold were not sent: B's are written by B's fold, A takes none of B's back.
+    // Each peer rebuilds the view from its own log.
     let sent_back = decoded(&b.units_for(ma, t(30)));
     assert!(!sent_back.iter().any(send::is_view_of_the_fold));
-    let at_a: usize = done.reports.iter().map(|(at_a, _)| at_a.taken).sum();
-    println!("TWO-MACHINE-SETUP taken_back_on_a={at_a} (B's own receipts and its pairing row only)");
 }
-
-// ---------------------------------------------------------------------------------------------
-// The tests of G7-receive, on the setup above
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn a_row_written_on_a_arrives_on_b_with_as_stamp() {
@@ -470,46 +351,37 @@ fn a_row_written_on_a_arrives_on_b_with_as_stamp() {
     let on_b = raw(&f.b, &key).expect("the row arrived on B");
     assert_eq!(on_a, on_b, "the row, its stamp included, is the same on both machines");
     assert_eq!(on_b.stamp.machine, f.a.machine, "the stamp names the machine it was written on");
-    // The commit that took it in on B has a receipt of its own: the end Received, the actor A.
     let receipt = done.reports[0].1.receipts.iter().find(|r| r.changed.contains(&key)).expect("a receipt names the row");
     assert_eq!(receipt.end, ReceiptEnd::Received);
     assert_eq!(receipt.actor, Holder::machine(f.a.machine));
     assert_eq!(receipt.verb, VERB_RECEIVE);
-    // The receipt of the acts' commit lists the acts it appended.
     assert!(done.reports[0].1.receipts.iter().any(|r| !r.acts.is_empty()), "the acts' receipt names them");
-    // That receipt stays on B, head and lines: B holds its head as a row of the kind that stays, and nothing B
-    // sends A is a row of that table or of the lines that stay, so no loop of receipts starts.
+    // An arrival receipt must stay local or every sync would generate another receipt.
     let head = core_rows::store::RowKey::by_id(crate::kinds::TABLE_RECEIPT_OF_ARRIVAL, receipt.id.0);
     assert!(f.b.store.snapshot().get(&head).is_some(), "B keeps the receipt of the arrival");
     let stays = [crate::kinds::TABLE_RECEIPT_OF_ARRIVAL, crate::kinds::TABLE_RECEIPT_LINE_HERE];
     let back = decoded(&f.b.units_for(me(&f.a), t(61)));
     assert!(!back.iter().any(|u| matches!(u, Unit::Row(c) if stays.contains(&c.key.table))));
-    // The authority log goes first, parents before children (step 2, 4.5 "A machine that joins later").
     let units = decoded(&f.a.units_for(me(&f.b), t(62)));
     let first_row = units.iter().position(|u| !matches!(u, Unit::Act(_))).expect("rows after the acts");
     assert!(units[first_row..].iter().all(|u| !matches!(u, Unit::Act(_))), "every act comes before every row");
     assert!(matches!(&units[0], Unit::Act(a) if a.body.vault.is_none()), "the first act first");
 }
 
-/// GA13, its second part: a row that arrives is judged against the rows staged before it in the same receive (each
-/// is laid on the run's view before the next is read), so two rows of one partition leave the counts the writer had.
+// GA13. Later rows in one receive must see the staged index counts of earlier rows.
 #[test]
 fn two_rows_of_one_partition_that_arrive_in_one_receive_leave_the_writers_shared_counts() {
     let mut f = fixture(true, Reach::Vault);
     put_memo(&mut f.a, &f.o, "m1", "milk and bread", Vec::new(), 50);
     put_memo(&mut f.a, &f.o, "m2", "bread and honey", Vec::new(), 51);
     let done = sync(&mut f.a, &mut f.b, 60);
-    let at_b = &done.reports[0].1;
-    println!("SHARED-COUNTS commits_on_b_round_1={} units_taken={}", at_b.receipts.len(), at_b.taken);
-    // Replica's second pass: two `Taken`s joined into one commit count a partition twice unless
-    // each is judged on the store the ones before it leave (the run's view does that here).
+    assert!(done.reports[0].1.taken >= 2);
     assert_eq!(index_bodies(&f.a), index_bodies(&f.b), "B's index entries and shared counts are A's");
 }
 
-/// Guards a receive run landing a batch whose expectations no longer hold.
 #[test]
 fn a_receive_run_whose_expectation_no_longer_holds_lands_nothing() {
-    let (o, mut a) = open_a(true);
+    let (o, mut a) = open_a(StoreAt::InMemory);
     let key = put_note(&mut a, &o, "k", "w1", "first words", 50);
     let from = me(&a);
     let cx = Receiving { from, call: receive_call(from, t(80)), times: t(80) };
@@ -521,7 +393,6 @@ fn a_receive_run_whose_expectation_no_longer_holds_lands_nothing() {
         .expect(key.clone(), Expected::Version(judged_version))
         .put(Draft::of(key.clone(), NOTE, world("w1"), &"stale copy".to_string()));
     run.lay(Vec::new(), batch);
-    // The row is written again after the run judged it: the expectation no longer holds.
     put_note(&mut a, &o, "k", "w1", "live words", 71);
     let mut report = ReceiveReport::default();
     flush(&mut a, &mut Some(run), &cx, &mut report, &mut None);
@@ -539,11 +410,10 @@ fn a_signed_act_that_arrives_before_its_parent_is_held_aside_and_counts_when_the
     let mut f = fixture(true, Reach::Vault);
     sync(&mut f.a, &mut f.b, 50);
     let p2 = PersonId::of(&[b"second"]);
-    let admitted = Admitted { person: p2, kind: PersonKind::Human, invitation: None, rooting: false, first: false };
     let signed = acts(
         &mut f.a,
         &f.o,
-        vec![(KIND_PERSON_ADMITTED, bytes(&admitted)), give(Holder::person(p2), powers::READ, Reach::Vault)],
+        vec![(KIND_PERSON_ADMITTED, crate::walk::bench::admission(p2)), give(Holder::person(p2), powers::READ, Reach::Vault)],
         Batch::new(),
         60,
     );
@@ -555,10 +425,8 @@ fn a_signed_act_that_arrives_before_its_parent_is_held_aside_and_counts_when_the
     assert!(log::held(&v, &child.id()).is_some(), "held aside: its parent is not here");
     assert!(!log::in_log(&v, &child.id()), "and not in the log");
     assert!(f.b.folded.grant.standing_of(&Holder::person(p2)).is_empty(), "it counts for nothing yet");
-    // Sent again while it waits: known, no commit.
     let again = f.b.receive(ma, vec![core_replica::encode(&Unit::Act(child.clone()))], t(62));
     assert_eq!((again.known, again.receipts.len()), (1, 0));
-    // The parent arrives: both are in the log and the child counts, in the same receive.
     let r = f.b.receive(ma, vec![core_replica::encode(&Unit::Act(parent.clone()))], t(63));
     assert!(r.refused.is_empty(), "{:?}", r.refused);
     let v = f.b.store.snapshot();
@@ -568,45 +436,30 @@ fn a_signed_act_that_arrives_before_its_parent_is_held_aside_and_counts_when_the
     assert_eq!(f.b.folded.grant.standing_of(&Holder::person(p2)).len(), 1, "the Grant stands on B");
 }
 
-/// Step 3, 1.19, rank 1 (the first proof of step 4): late arrivals against delete and erase, on
-/// two machines that are not alike. RP-3, RP-4; ME-3, ME-4, ME-8; PK-1.
-fn first_proof(b_knows_pack: bool) {
-    let mut f = fixture(b_knows_pack, Reach::Vault);
+// RP-3, RP-4, ME-3/4/8, PK-1. Late arrivals after erasure on unlike machines.
+#[test]
+fn rank_1_late_arrivals_against_erase_when_b_does_not_know_the_kind_and_holds_no_index() {
+    let mut f = fixture(false, Reach::Vault);
     let memo = put_memo(&mut f.a, &f.o, "m1", "words to be erased", Vec::new(), 50);
     assert!(has_index_entries(&f.a, &memo));
     sync(&mut f.a, &mut f.b, 51);
     sync(&mut f.a, &mut f.c, 52);
     assert!(raw(&f.b, &memo).is_some(), "B carries the row");
-    if b_knows_pack {
-        assert!(has_index_entries(&f.b, &memo), "B indexed it on arrival, in the commit that took it in");
-    } else {
-        assert!(f.b.store.shown().get(&memo).is_none(), "B shows a row of a kind it does not know to nobody (ST-7)");
-        assert!(!has_index_entries(&f.b, &memo), "and holds no index of it");
-    }
-    // B is away from A; it writes a row derived from the memo (only a machine that knows the kind can).
-    let derived = b_knows_pack.then(|| put_memo(&mut f.b, &f.o, "d1", "derived words", vec![memo.clone()], 60));
+    assert!(f.b.store.shown().get(&memo).is_none(), "B shows a row of a kind it does not know to nobody (ST-7)");
+    assert!(!has_index_entries(&f.b, &memo), "and holds no index of it");
 
-    // A erases the memo, in the two commits of table 1.5, both through the commit door: the door
-    // lets the first commit's emptied body through under the erase's mark (gate-g7r-15 mended).
     let (_, first) = erase_begin(&f.a.store.snapshot(), &f.o.writes(70), &memo).expect("the erase begins");
     write(&mut f.a, &f.o, "erase", first, 70);
     let second = purge(&f.a.store.snapshot(), &f.o.writes(71), &memo).expect("the purge");
     write(&mut f.a, &f.o, "purge", second, 71);
     assert!(raw(&f.a, &memo).is_none() && !has_index_entries(&f.a, &memo));
 
-    // B comes back: after the exchange the row and its index entries are gone on B, the mark kept.
     sync(&mut f.a, &mut f.b, 80);
     assert!(raw(&f.b, &memo).is_none(), "the bytes are destroyed on B");
     assert!(!has_index_entries(&f.b, &memo), "ME-8: every index entry of it is gone on B");
     assert!(matches!(mark_of(&f.b.store.snapshot(), &memo), Some(Mark::Erased { .. })), "the erase mark is kept (RP-3)");
-    if let Some(d) = &derived {
-        // Replica's second pass: the erase that arrives reaches what was derived HERE (B's own
-        // reach), so the row B derived while away goes with its source (gate-g7r-14 closed).
-        assert!(raw(&f.b, d).is_none(), "the row derived on B goes with the erase");
-        assert!(!has_index_entries(&f.b, d));
-    }
 
-    // C was away and still holds the old copy: sent to B and to A, it does not come back (RP-4).
+    // C still has the old copy. Its later arrival must leave the erasure intact.
     let (mb, ma, mc) = (me(&f.b), me(&f.a), me(&f.c));
     for (target, peer) in [(&mut f.b, mb), (&mut f.a, ma)] {
         let late = f.c.units_for(peer, t(90));
@@ -619,15 +472,9 @@ fn first_proof(b_knows_pack: bool) {
 }
 
 #[test]
-fn rank_1_late_arrivals_against_erase_when_b_does_not_know_the_kind_and_holds_no_index() {
-    first_proof(false);
-}
-
-#[test]
 fn rp_6_b_is_sent_only_what_its_grant_admits() {
     let mut f = fixture(true, Reach::At(world("w1")));
-    // B's level: follow worlds (a Grant at one world caps a full copy at "predicted", Machine's
-    // ceiling); B takes the log in, then says through `call` on itself that it follows w1.
+    // A grant limited to one world caps full residence at predicted.
     let level = residence(&f.a, me(&f.b), ResidenceLevel::FollowWorlds);
     acts(&mut f.a, &f.o, vec![level], Batch::new(), 40);
     sync(&mut f.a, &mut f.b, 41);
@@ -646,7 +493,7 @@ fn rp_6_b_is_sent_only_what_its_grant_admits() {
     sync(&mut f.a, &mut f.b, 53);
     assert!(raw(&f.b, &inside).is_some());
     assert!(raw(&f.b, &outside).is_none());
-    // Sent anyway, by a sender that does not filter: refused on B by B's own carriage.
+    // Even when the sender ignores its filter, B must reject the row.
     let row = raw(&f.a, &outside).expect("A holds it");
     let unit = Unit::Row(CarriedRow::new(outside.clone(), row, MergeRule::LaterStamp, Vec::new()));
     let r = f.b.receive(me(&f.a), vec![core_replica::encode(&unit)], t(54));
@@ -699,16 +546,14 @@ fn st_7_pk_1_a_row_of_a_kind_b_does_not_know_is_carried_untouched_shown_to_nobod
     let on_a = raw(&f.a, &key).expect("A holds it");
     assert_eq!(raw(&f.b, &key).as_ref(), Some(&on_a), "carried untouched, its stamp and bytes included");
     assert!(f.b.store.shown().get(&key).is_none(), "shown to nobody on B (ST-7)");
-    // C never met A: it gets the row from B, unchanged, and C knows the kind (PK-1: rows outlive a pack's absence).
+    // C knows the kind but has no contact with A.
     sync(&mut f.b, &mut f.c, 52);
     assert_eq!(raw(&f.c, &key).as_ref(), Some(&on_a), "travels on from B to C unchanged");
     assert!(f.c.store.shown().get(&key).is_some(), "C knows the kind and shows it");
     assert_same_fold(&f.a, &f.c);
 }
 
-/// Finding 4: `settle_catalogue` deletes `gate.local/proved_catalogue/<pack>` both when an arriving
-/// delete removes `pack.catalogue/<pack>` and when a fresh/re-installed `Unit::Catalogue` arrives
-/// while `view.get(&c.key)` is `None`.
+// The proved catalogue can outlive a deleted or reinstalled pack.
 #[test]
 fn settle_catalogue_cleans_stale_proved_catalogue_on_delete_and_fresh_install() {
     let mut f = fixture(true, Reach::Vault);
@@ -717,14 +562,12 @@ fn settle_catalogue_cleans_stale_proved_catalogue_on_delete_and_fresh_install() 
     let cat_key = core_pack::row_key(&NOTES);
     let proved_key = crate::open::proved_catalogue_key(&NOTES);
 
-    // Install `notes` on A with its Owner `ACT_INSTALL` so A holds a proved `pack.catalogue/notes`.
     let (_, install_batch) =
         core_pack::install_given(&f.a.store.snapshot(), &decl, false, log::log_place()).unwrap();
     let install_payload = bytes(&core_pack::InstallAct { pin: decl.pin() });
     acts(&mut f.a, &f.o, vec![(core_pack::ACT_INSTALL, install_payload)], install_batch, 35);
     let a_cat = raw(&f.a, &cat_key).expect("A holds notes catalogue row");
 
-    // Seed a stale `proved_catalogue/notes` on B while `pack.catalogue/notes` is absent.
     write(
         &mut f.b,
         &f.o,
@@ -735,7 +578,6 @@ fn settle_catalogue_cleans_stale_proved_catalogue_on_delete_and_fresh_install() 
     assert!(raw(&f.b, &cat_key).is_none());
     assert!(raw(&f.b, &proved_key).is_some());
 
-    // 1) Arriving delete of `pack.catalogue/notes` triggers `settle_catalogue` to delete proved.
     let snap = f.b.store.snapshot();
     let delete_taken = Taken {
         outcome: Outcome::Applied,
@@ -760,7 +602,6 @@ fn settle_catalogue_cleans_stale_proved_catalogue_on_delete_and_fresh_install() 
         "arriving delete of pack.catalogue must delete proved_catalogue/<pack>"
     );
 
-    // 2) Sync A -> B (`view.get(&c.key)` is `None` on B): stale `proved_catalogue/notes` is removed.
     sync(&mut f.a, &mut f.b, 45);
     assert!(raw(&f.b, &cat_key).is_some(), "re-installed catalogue row landed");
     assert!(
@@ -769,32 +610,18 @@ fn settle_catalogue_cleans_stale_proved_catalogue_on_delete_and_fresh_install() 
     );
 }
 
-
 #[test]
 fn temporary_machine_with_no_job_sends_and_receives_nothing_after_cutoff_and_gives_itself_up() {
-    let (o, mut a) = open_a(true);
+    let (o, mut a) = open_a(StoreAt::InMemory);
     let mut b = open_joining(true, 10);
     let cutoff = core_rows::scope::Moment(1_000);
     let temp = TemporaryUse { job: None, cutoff };
-    let (out, _) = call_as_owner(
-        &mut a,
-        &o,
-        "show temp link",
-        SHOW_LINK,
-        &ShowLinkArgs {
-            reach: Reach::Vault,
-            answer: Some(LinkAnswer {
-                owner: o.first,
-                class: core_machine::MachineClass::Rented,
-            }),
-            temporary: Some(temp),
-        },
-        20,
-    );
-    let offer: ChallengeBoundPin = postcard::from_bytes(&out).expect("offer");
-    let answer = b.answer_pairing(&offer, t(21)).expect("answer");
-    let (out, _) = call_as_owner(&mut a, &o, "redeem temp link", REDEEM, &answer, 22);
-    let b_id: MachineId = postcard::from_bytes(&out).expect("machine id");
+    let link = ShowLinkArgs {
+        reach: Reach::Vault,
+        answer: Some(LinkAnswer { owner: o.first, class: core_machine::MachineClass::Rented }),
+        temporary: Some(temp),
+    };
+    let (b_id, _) = pair_with(&mut a, &mut b, link, 20);
     let full_copy = residence(&a, b_id, ResidenceLevel::FullCopy);
     acts(&mut a, &o, vec![full_copy], Batch::new(), 23);
     sync(&mut a, &mut b, 25);
@@ -802,7 +629,6 @@ fn temporary_machine_with_no_job_sends_and_receives_nothing_after_cutoff_and_giv
     assert!(a.folded.machine.is_in(&b_id));
     assert!(b.folded.machine.is_in(&b_id));
 
-    // Before cutoff: A sends a note to B and B receives it.
     write(
         &mut a,
         &o,
@@ -813,8 +639,7 @@ fn temporary_machine_with_no_job_sends_and_receives_nothing_after_cutoff_and_giv
     sync(&mut a, &mut b, 501);
     assert!(raw(&b, &note("before")).is_some());
 
-    // At/after cutoff, EVEN BEFORE B gives itself up or lapse_grants runs:
-    // A sends nothing to B, and A takes nothing from B (neither rows nor acts).
+    // A must enforce the cutoff even before either machine ticks.
     write(
         &mut a,
         &o,
@@ -831,7 +656,6 @@ fn temporary_machine_with_no_job_sends_and_receives_nothing_after_cutoff_and_giv
         "units_since must send nothing to B at/after cutoff"
     );
 
-    // B writes a note at t=1_001 (without having ticked/given itself up) and tries to send it to A.
     write(
         &mut b,
         &o,
@@ -852,7 +676,6 @@ fn temporary_machine_with_no_job_sends_and_receives_nothing_after_cutoff_and_giv
     assert_eq!(rep.refused[0].word, core_replica::words::SENDER_MAY_NOT_CARRY);
     assert!(raw(&a, &note("after-b")).is_none());
 
-    // When B ticks at/after cutoff while still running, B lapses its grant and gives itself up.
     let b_tick = b.tick(t(1_005), crate::tick::TickBudget::default());
     assert!(b_tick.refused.is_empty(), "B tick refused: {:?}", b_tick.refused);
     assert!(!b.folded.machine.is_in(&b_id), "running B must give itself up at cutoff");
@@ -861,7 +684,6 @@ fn temporary_machine_with_no_job_sends_and_receives_nothing_after_cutoff_and_giv
         Some(core_machine::MachineStanding::Removed)
     );
 
-    // When A ticks at/after cutoff, A lapses B's ComputePermit grant.
     let a_tick = a.tick(t(1_005), crate::tick::TickBudget::default());
     assert!(a_tick.refused.is_empty(), "A tick refused: {:?}", a_tick.refused);
     assert!(

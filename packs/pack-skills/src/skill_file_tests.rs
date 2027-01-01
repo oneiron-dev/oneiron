@@ -1,5 +1,5 @@
 //! The rules of `skill_file.rs`, one named test or property each, as the old reader
-//! (crates/oneiron/src/store/skill_package/folder.rs) held them. The old file carries no numbered fix comment.
+//! (crates/oneiron/src/store/skill_package/folder.rs) held them.
 
 use super::*;
 use proptest::prelude::*;
@@ -59,8 +59,6 @@ fn a_metadata_block_refuses_in_the_old_words() {
         assert_eq!(refused(front), why, "{front}");
     }
 }
-
-const CALLABLE: &str = "role: callable\ncall:\n  reference: run.js\n  arguments: {\"type\":\"object\"}\n  returns: {\"type\":\"number\"}\n";
 
 #[test]
 fn a_call_refuses_in_the_old_words() {

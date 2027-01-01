@@ -13,7 +13,7 @@ use neon_decode::index::{
     AnchorHit, ExactText, FileKind, Generation, GenerationEntry, LookupStats, Mapping, OpenedFile, PageCache, Reader,
     ReaderTuning, Segment, TailIndexMode,
 };
-use std::{io::Write, path::Path, sync::Arc};
+use std::{io::Write, path::{Path, PathBuf}, sync::Arc};
 
 const CUE_BYTES: usize = 16;
 const MAX_HITS: usize = 256;
@@ -31,20 +31,9 @@ fn thread_cpu_ns() -> u64 {
     ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
 }
 
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-}
+#[path = "support/xorshift.rs"]
+mod xorshift;
+use xorshift::Rng;
 
 /// A window of `CUE_BYTES` bytes of `text` that starts on a character, holds no 0xFF, or `None`.
 fn window(text: &[u8], rng: &mut Rng) -> Option<Vec<u8>> {
@@ -69,6 +58,43 @@ struct Cue {
     class: &'static str,
     kind: &'static str,
     bytes: Vec<u8>,
+}
+
+fn open_parts(dir: &Path, codec: &str) -> (Vec<PathBuf>, Vec<GenerationEntry>) {
+    let mut names: Vec<_> = std::fs::read_dir(dir.join(codec)).unwrap().map(|e| e.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "onx")).collect();
+    names.sort();
+    let files = names.iter().map(|path| {
+        let part = Segment::open(map(path)).unwrap();
+        let h = part.header();
+        GenerationEntry { scope: h.scope, base: h.base, file: OpenedFile::Segment(Arc::new(part)) }
+    }).collect();
+    (names, files)
+}
+
+fn fresh_cues(manifest: &serde_json::Value, per_class: usize, rng: &mut Rng) -> Vec<Cue> {
+    let seed = u64::from_str_radix(manifest["seed"].as_str().unwrap().trim_start_matches("0x"), 16).unwrap();
+    let mut cues = Vec::new();
+    for (kind, name, salt) in [(Kind::Prose, "en", 1u64), (Kind::Japanese, "ja", 2), (Kind::Code, "code", 3)] {
+        let mut fresh = Corpus::fresh(seed, FRESH_CONTENT_SEED ^ salt, u64::MAX / 2);
+        fresh.only_kind = Some(kind);
+        let turns = std::iter::repeat_with(|| fresh.next_turn().unwrap().1);
+        cues.extend(turns.filter_map(|turn| window(&turn, rng)).take(per_class / 3)
+            .map(|bytes| Cue { class: "a", kind: name, bytes }));
+    }
+    cues
+}
+
+fn common_cues(manifest: &serde_json::Value) -> Vec<Cue> {
+    let common: Vec<_> = manifest["cues"].as_array().unwrap().iter().filter(|c| c["class"] == "common")
+        .map(|c| c["cue"].as_str().unwrap().as_bytes()).collect();
+    assert!(common.len() >= 3);
+    common.iter().cycle().take(common.len() * 4)
+        .map(|bytes| Cue { class: "c", kind: "common", bytes: bytes.to_vec() }).collect()
+}
+
+fn windows<'a>(text: &'a [u8], n: usize, rng: &'a mut Rng) -> impl Iterator<Item = Vec<u8>> + 'a {
+    std::iter::repeat_with(move || window(text, rng)).flatten().take(n)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -103,16 +129,7 @@ fn page_opens_by_purpose_on_the_vault() {
     let codec = std::env::var("NEON_INDEX_VAULT_CODEC").unwrap_or_else(|_| "lz4".into());
     let per_class: usize = std::env::var("NEON_INDEX_CUES_PER_CLASS").map_or(2000, |v| v.parse().unwrap());
     let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
-    let seed = u64::from_str_radix(manifest["seed"].as_str().unwrap().trim_start_matches("0x"), 16).unwrap();
-    let mut names: Vec<_> = std::fs::read_dir(dir.join(&codec)).unwrap().filter_map(|e| e.ok()).map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "onx")).collect();
-    names.sort();
-    let mut files = Vec::new();
-    for path in &names {
-        let segment = Segment::open(map(path)).unwrap();
-        let h = segment.header().clone();
-        files.push(GenerationEntry { scope: h.scope, base: h.base, file: OpenedFile::Segment(Arc::new(segment)) });
-    }
+    let (names, mut files) = open_parts(dir, &codec);
     let tail = OpenedFile::open(FileKind::Tail, map(&dir.join("tail.onixtail"))).unwrap();
     let h = tail.tail_header().unwrap().clone();
     files.push(GenerationEntry { scope: h.scope, base: h.base, file: tail });
@@ -135,40 +152,15 @@ fn page_opens_by_purpose_on_the_vault() {
     let scopes = readers[0].generation().scopes();
 
     let mut rng = Rng(0x5EED_0002);
-    let mut cues = Vec::new();
-    // (a) Fresh text the vault does not hold as such: its vocabulary, another content stream, by kind.
-    for (kind, name, salt) in [(Kind::Prose, "en", 1u64), (Kind::Japanese, "ja", 2), (Kind::Code, "code", 3)] {
-        let mut fresh = Corpus::fresh(seed, FRESH_CONTENT_SEED ^ salt, u64::MAX / 2);
-        fresh.only_kind = Some(kind);
-        let mut taken = 0;
-        while taken < per_class / 3 {
-            let (_, turn) = fresh.next_turn().unwrap();
-            if let Some(bytes) = window(&turn, &mut rng) {
-                cues.push(Cue { class: "a", kind: name, bytes });
-                taken += 1;
-            }
-        }
-    }
-    // (b) Windows of stored text, from five parts spread over the vault.
+    let mut cues = fresh_cues(&manifest, per_class, &mut rng);
+    // Stored text from five parts spread over the vault.
     let picks = [0, names.len() / 4, names.len() / 2, 3 * names.len() / 4, names.len() - 2];
     for (i, &which) in picks.iter().enumerate() {
         let (_, text) = derive_dense_pair(&std::fs::read(&names[which]).unwrap()).unwrap();
         let want = per_class * (i + 1) / picks.len() - per_class * i / picks.len();
-        let mut taken = 0;
-        while taken < want {
-            if let Some(bytes) = window(&text, &mut rng) {
-                cues.push(Cue { class: "b", kind: "stored", bytes });
-                taken += 1;
-            }
-        }
+        cues.extend(windows(&text, want, &mut rng).map(|bytes| Cue { class: "b", kind: "stored", bytes }));
     }
-    // (c) The manifest's common cues (16 spaces, 16 dashes, footers, tags), four times each.
-    let common: Vec<Vec<u8>> = manifest["cues"].as_array().unwrap().iter().filter(|c| c["class"] == "common")
-        .map(|c| c["cue"].as_str().unwrap().as_bytes().to_vec()).collect();
-    assert!(common.len() >= 3);
-    for _ in 0..4 {
-        cues.extend(common.iter().map(|bytes| Cue { class: "c", kind: "common", bytes: bytes.clone() }));
-    }
+    cues.extend(common_cues(&manifest));
 
     // Warm-up, not recorded: the index sections of every part become resident for both readers.
     let mut out = Vec::new();
@@ -226,16 +218,9 @@ fn page_opens_by_purpose_on_the_vault() {
     }
 }
 
-/// Peak resident memory of the process since the last reset, in KiB (`VmHWM`).
-fn peak_rss_kib() -> u64 {
+fn resident_kib(field: &str) -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
-    let line = status.lines().find(|l| l.starts_with("VmHWM:")).unwrap();
-    line.split_whitespace().nth(1).unwrap().parse().unwrap()
-}
-
-fn rss_kib() -> u64 {
-    let status = std::fs::read_to_string("/proc/self/status").unwrap();
-    let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+    let line = status.lines().find(|l| l.starts_with(field)).unwrap();
     line.split_whitespace().nth(1).unwrap().parse().unwrap()
 }
 
@@ -245,13 +230,13 @@ fn reset_peak_rss() {
 }
 
 /// The turns of an ONIXTAIL file as `(turn_id, bytes)`, read from its dense turn table.
-fn tail_turns(file: &[u8], n_turns: u32, stream_at: usize) -> Vec<(u64, Vec<u8>)> {
+fn tail_turns(file: &[u8], n_turns: u32, stream_at: usize) -> Vec<(u64, &[u8])> {
     (0..n_turns as usize).map(|j| {
         let at = 64 + 16 * j;
         let start = u32::from_le_bytes(file[at..at + 4].try_into().unwrap()) as usize;
         let len = u32::from_le_bytes(file[at + 4..at + 8].try_into().unwrap()) as usize;
         let id = u64::from_le_bytes(file[at + 8..at + 16].try_into().unwrap());
-        (id, file[stream_at + start..stream_at + start + len].to_vec())
+        (id, &file[stream_at + start..stream_at + start + len])
     }).collect()
 }
 
@@ -268,11 +253,11 @@ fn build_cost(map: &Arc<Mapping>, reps: usize) -> (u64, u64, u64) {
         without.push(thread_cpu_ns() - clock);
         drop(plain);
         reset_peak_rss();
-        let before = rss_kib();
+        let before = resident_kib("VmRSS:");
         let clock = thread_cpu_ns();
         let indexed = OpenedFile::open_with(FileKind::Tail, map.clone(), Some(0)).unwrap();
         with.push(thread_cpu_ns() - clock);
-        peak = peak.max(peak_rss_kib().saturating_sub(before));
+        peak = peak.max(resident_kib("VmHWM:").saturating_sub(before));
         let OpenedFile::Tail(tail) = &indexed else { panic!("not a tail") };
         derived = tail.derived_bytes();
         assert!(derived > 0);
@@ -293,13 +278,12 @@ fn the_tail_index_equals_the_scan_on_the_vault() {
     let dir = Path::new(&dir);
     let reps: usize = std::env::var("NEON_INDEX_BUILD_REPS").map_or(5, |v| v.parse().unwrap());
     let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap();
-    let seed = u64::from_str_radix(manifest["seed"].as_str().unwrap().trim_start_matches("0x"), 16).unwrap();
     let tail_map = map(&dir.join("tail.onixtail"));
     let opened = OpenedFile::open(FileKind::Tail, tail_map.clone()).unwrap();
     let th = opened.tail_header().unwrap().clone();
     let stream_at = tail_map.len() - th.stream_bytes as usize;
     let turns = tail_turns(tail_map.bytes(), th.n_turns, stream_at);
-    let stream = tail_map.bytes()[stream_at..].to_vec();
+    let stream = &tail_map.bytes()[stream_at..];
     let load = || std::fs::read_to_string("/proc/loadavg").unwrap_or_default().trim().to_string();
 
     // The build at attach.
@@ -309,8 +293,7 @@ fn the_tail_index_equals_the_scan_on_the_vault() {
     let cut = |bytes: usize| {
         let mut used = 0;
         let n = turns.iter().take_while(|(_, b)| { let take = used < bytes; used += b.len() + 1; take }).count();
-        let refs: Vec<(u64, &[u8])> = turns[..n].iter().map(|(id, b)| (*id, &b[..])).collect();
-        Arc::new(Mapping::from_vec(write_tail(th.scope, th.base, &refs).unwrap()))
+        Arc::new(Mapping::from_vec(write_tail(th.scope, th.base, &turns[..n]).unwrap()))
     };
     let small = cut(64 << 10);
     let (ns, derived, peak) = build_cost(&small, reps.max(21));
@@ -320,29 +303,10 @@ fn the_tail_index_equals_the_scan_on_the_vault() {
     // Cues: windows of the tail, fresh text by kind, the common cues four times.
     let per_class: usize = std::env::var("NEON_INDEX_CUES_PER_CLASS").map_or(1000, |v| v.parse().unwrap());
     let mut rng = Rng(0x5EED_0004);
-    let mut cues = Vec::new();
-    while cues.len() < per_class {
-        if let Some(bytes) = window(&stream, &mut rng) {
-            cues.push(Cue { class: "t", kind: "tail", bytes });
-        }
-    }
-    for (kind, name, salt) in [(Kind::Prose, "en", 1u64), (Kind::Japanese, "ja", 2), (Kind::Code, "code", 3)] {
-        let mut fresh = Corpus::fresh(seed, FRESH_CONTENT_SEED ^ salt, u64::MAX / 2);
-        fresh.only_kind = Some(kind);
-        let mut taken = 0;
-        while taken < per_class / 3 {
-            let (_, turn) = fresh.next_turn().unwrap();
-            if let Some(bytes) = window(&turn, &mut rng) {
-                cues.push(Cue { class: "a", kind: name, bytes });
-                taken += 1;
-            }
-        }
-    }
-    let common: Vec<Vec<u8>> = manifest["cues"].as_array().unwrap().iter().filter(|c| c["class"] == "common")
-        .map(|c| c["cue"].as_str().unwrap().as_bytes().to_vec()).collect();
-    for _ in 0..4 {
-        cues.extend(common.iter().map(|bytes| Cue { class: "c", kind: "common", bytes: bytes.clone() }));
-    }
+    let mut cues: Vec<_> = windows(stream, per_class, &mut rng)
+        .map(|bytes| Cue { class: "t", kind: "tail", bytes }).collect();
+    cues.extend(fresh_cues(&manifest, per_class, &mut rng));
+    cues.extend(common_cues(&manifest));
     assert!(cues.len() >= 2000, "{} cues", cues.len());
 
     // The crossover: tails cut to a size, alone in a generation, index against scan per lookup.
@@ -379,15 +343,7 @@ fn the_tail_index_equals_the_scan_on_the_vault() {
         return;
     }
     // The whole vault at max_hits 256: index against scan, same hits, thread CPU per lookup.
-    let mut names: Vec<_> = std::fs::read_dir(dir.join("lz4")).unwrap().filter_map(|e| e.ok()).map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "onx")).collect();
-    names.sort();
-    let mut files = Vec::new();
-    for path in &names {
-        let segment = Segment::open(map(path)).unwrap();
-        let h = segment.header().clone();
-        files.push(GenerationEntry { scope: h.scope, base: h.base, file: OpenedFile::Segment(Arc::new(segment)) });
-    }
+    let (_, mut files) = open_parts(dir, "lz4");
     files.push(GenerationEntry { scope: th.scope, base: th.base, file: opened });
     let mut readers: Vec<Reader> = [TailIndexMode::Attach, TailIndexMode::Off].iter().map(|&mode| {
         let generation = Generation::build(files.clone(), PageCache::new(PageCache::DEFAULT_PAGES)).unwrap();

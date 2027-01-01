@@ -118,6 +118,3 @@ pub(super) fn validate_pick(
         placed,
     })
 }
-
-#[cfg(test)]
-mod tests {}

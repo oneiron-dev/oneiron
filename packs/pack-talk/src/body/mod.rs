@@ -32,6 +32,10 @@ use kept::{Ask, ReadAsk, board_section};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+// First-line prefixes shared with tools/m3/company_asks.sh.
+const ASK_ANSWER: &str = "answer to ask ";
+const REQUEST_ANSWER: &str = "answer to request ";
+
 /// The compiled body of the pack `talk`.
 pub struct TalkBody {
     decl: Declaration,
@@ -91,7 +95,6 @@ impl TalkBody {
         .map_err(|refused| refuse(words::PAGE_REFUSED, refused.reason().into()))
     }
 
-    /// The two ceilings of one post.
     pub(crate) fn ceilings(&self, cx: &ActContext) -> Result<Ceilings, Refusal> {
         Ok(Ceilings {
             addressed_max: self.most(cx, &keys::TURN_ADDRESSED_MAX)?,
@@ -115,7 +118,6 @@ impl TalkBody {
         Ok(read_input(decl, &cx.place, input)?.args)
     }
 
-    /// The verb's arguments, decoded from the core's frame as the verb's form.
     fn args<T: DeserializeOwned>(
         &self,
         verb: &Name,
@@ -263,7 +265,6 @@ pub(crate) fn no_entry(name: &Name) -> Refusal {
     )
 }
 
-/// An answer with this output and batch.
 pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Answer {
     Answer {
         output: postcard::to_allocvec(output).expect("plain data"),

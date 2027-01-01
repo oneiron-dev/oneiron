@@ -5,10 +5,11 @@
 //! name; a run that was cut reports nothing. Evidence says which bytes are there. It gives no leave
 //! to run them, and a missing copy says nothing of the hub.
 
-use crate::catalogue::{self, cap, encode, scoped_read, unreadable, wanted_build};
+use crate::catalogue::{self, BuildKey, cap, encode, scoped_read, unreadable, wanted_build};
 use crate::forms::{Build, Entry, Hub, List, Read};
 use crate::{PACK, ROWS, declaration};
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::Holder;
@@ -17,6 +18,7 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, Shape, View};
 use core_pack_api::{ActContext, Answer, Declaration, FormWalker, Undo, VerbDecl, armed_about};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 pub const REPORT: Name = Name::new("library.copy.report");
 pub const WHERE: Name = Name::new("library.copy.where");
@@ -49,6 +51,12 @@ pub struct BuildName {
     pub repo: String,
     pub revision: String,
     pub format: String,
+}
+
+impl BuildName {
+    fn key(&self) -> BuildKey<'_> {
+        (&self.repo, &self.revision, &self.format)
+    }
 }
 
 impl From<&Build> for BuildName {
@@ -165,23 +173,12 @@ impl Evidence {
     /// Refuses what no honest reading says, and a build by any name the plan could not hold: a
     /// reading that failed is shown too, so its words must be as safe as the plan's.
     pub(crate) fn check(&self) -> Result<(), Refusal> {
-        let BuildName {
-            repo,
-            revision,
-            format,
-        } = self.build.clone();
-        let build = Build {
-            repo,
-            revision,
-            format,
-            size_bytes: None,
-        };
         let proved = self.failed.is_none();
         let digest = self.manifest_sha256.as_deref();
         let file = self.failed.as_ref().and_then(|f| f.file.as_deref());
         let sound = self.began <= self.ended
-            && catalogue::build(&build, false).is_ok()
-            && digest.is_none_or(is_sha256)
+            && catalogue::build(self.build.key(), false).is_ok()
+            && digest.is_none_or(|s| hex::is_lower_hex(s, Some(64)))
             && file.is_none_or(is_pinned_path)
             && (!proved || (digest.is_some() && self.logical_bytes > 0))
             && (proved || !self.served);
@@ -290,10 +287,6 @@ fn refuse<T>(word: Name, why: &str) -> Result<T, Refusal> {
     Err(Refusal::new(word, why))
 }
 
-fn is_sha256(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-}
-
 /// A path as a pin writes one: plain names joined by `/`, none of them only dots.
 fn is_pinned_path(path: &str) -> bool {
     const LONGEST: usize = 4096;
@@ -310,12 +303,11 @@ fn entries(plan: &List) -> impl Iterator<Item = &Entry> {
     plan.plan.iter().flat_map(|plan| &plan.entries)
 }
 
-/// Whether the plan in force names this build, in an entry that has weights.
-fn names(plan: &List, build: &BuildName) -> bool {
+fn planned(plan: &List) -> impl Iterator<Item = BuildKey<'_>> {
     entries(plan)
         .filter(|entry| entry.hub != Hub::NoWeights)
-        .flat_map(|entry| std::iter::once(&entry.original).chain(&entry.smaller))
-        .any(|named| BuildName::from(named) == *build)
+        .flat_map(Entry::builds)
+        .map(Build::key)
 }
 
 fn mark_of(key: &RowKey) -> RowKey {
@@ -348,7 +340,10 @@ pub(crate) fn report(
     // Proof is taken only of a build in the plan; a loss is taken whatever the plan says now. A
     // machine that is sent no plan cannot judge here: `copies` judges at every read.
     let plan = scoped_read(Read::default(), cx, view)?;
-    if new.failed.is_none() && plan.plan.is_some() && !names(&plan, &new.build) {
+    if new.failed.is_none()
+        && plan.plan.is_some()
+        && !planned(&plan).any(|build| build == new.build.key())
+    {
         return refuse(NOT_IN_PLAN, "the plan in force here names no such build");
     }
     let key = new.key();
@@ -419,6 +414,7 @@ pub(crate) fn ask_again(
 pub(crate) fn copies(cx: &ActContext, view: &dyn View) -> Result<Copies, Refusal> {
     let every = cap(cx, &VERIFY_EVERY)?;
     let plan = scoped_read(Read::default(), cx, view)?;
+    let planned: BTreeSet<_> = planned(&plan).collect();
     let found = |(key, row): (Vec<u8>, Row)| {
         let evidence: Evidence = row.read_in_form().ok()?;
         let key = RowKey::new(COPY, key);
@@ -430,7 +426,7 @@ pub(crate) fn copies(cx: &ActContext, view: &dyn View) -> Result<Copies, Refusal
         let due = every.is_some() && (over || asked(view, &key) == Some(evidence.run));
         Some(Found {
             standing: evidence.standing(),
-            planned: names(&plan, &evidence.build),
+            planned: planned.contains(&evidence.build.key()),
             due,
             evidence,
         })
@@ -440,13 +436,17 @@ pub(crate) fn copies(cx: &ActContext, view: &dyn View) -> Result<Copies, Refusal
         .into_iter()
         .filter_map(found)
         .collect();
-    let mut wanted: Vec<BuildName> = Vec::new();
-    for build in entries(&plan).filter_map(wanted_build).map(BuildName::from) {
-        let proved = |c: &Found| c.standing >= Standing::Verified && c.evidence.build == build;
-        if !wanted.contains(&build) && !copies.iter().any(proved) {
-            wanted.push(build);
-        }
-    }
+    // Keep the first occurrence in plan order. A proved copy still counts when due.
+    let mut seen: BTreeSet<_> = copies
+        .iter()
+        .filter(|c| c.standing >= Standing::Verified)
+        .map(|c| c.evidence.build.key())
+        .collect();
+    let wanted = entries(&plan)
+        .filter_map(wanted_build)
+        .filter(|build| seen.insert(build.key()))
+        .map(BuildName::from)
+        .collect();
     Ok(Copies {
         plan: plan.plan.as_ref().map(|plan| plan.digest),
         verify_every_ms: every,

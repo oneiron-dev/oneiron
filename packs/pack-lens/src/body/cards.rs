@@ -7,7 +7,6 @@
 use super::render::{lower, tree_refused};
 use super::{CachedCardRead, LensBody, done, etag_matches, limits_digest, no_such, writer};
 use crate::forms::{CardArgs, CardEmitArgs, CardPatchArgs, CardPhase, CardRead, CardReadArgs, CardRespondArgs, CardState};
-use crate::wire::atom::LensAtom;
 use crate::wire::bounds::{LensLimits, within};
 use crate::wire::generated_ui::{
     GeneratedUiRender, GeneratedUiSegment, GeneratedUiStatePatch, GeneratedUiStateSnapshot,
@@ -18,9 +17,10 @@ use crate::wire::validate::validate_lens_token;
 use crate::{keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::store::{BlobHash, Draft, Row, RowKey, View};
+use core_pack_api::rows::store::{BlobHash, Draft, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// One change of a card, as its row keeps it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,11 +113,6 @@ fn archived_by(changes: &[Stored], card_emitter: Option<Id>) -> bool {
     changes
         .iter()
         .any(|stored| stored.change == CardChange::Archive && Some(stored.who) == card_emitter)
-}
-
-#[cfg(test)]
-fn phase_of(changes: &[Stored], whole: bool) -> CardPhase {
-    phase_of_by(changes, whole, emitter(changes))
 }
 
 /// The state the rows that stand give: an archive wins, then a response, then a whole card. Whether the card is
@@ -245,55 +240,71 @@ fn card_etag(
     format!("\"{}\"", BlobHash::of(&buf).to_hex())
 }
 
-impl LensBody {
-    /// The changes of one card that this act's view gives, at the place of the call, in the card's order
-    /// ([`in_order`]), so the same rows give the same state.
-    fn card_changes(&self, cx: &ActContext, view: &dyn View, turn: &RowKey, card: &str) -> Vec<Stored> {
-        let rows = view.scan(&kinds::TABLE_CARD, &card_prefix(turn, card)).into_iter().filter(|(_, row): &(Vec<u8>, Row)| row.kind == kinds::CARD && row.place.is_inside(&cx.place));
-        in_order(rows.filter_map(|(key, row)| row.read_in_form::<CardRow>().ok().map(|form| Stored { change: form.change, who: row.stamp.who, read: form.read, when: row.stamp.when.0, key })).collect())
+impl CachedCardRead {
+    fn answer(self: Arc<Self>, header: Option<&str>) -> Result<Answer, Refusal> {
+        let unchanged = etag_matches(header, &self.etag);
+        let read = CardRead {
+            phase: self.phase,
+            fingerprint: self.fingerprint,
+            lowered: self.lowered,
+            not_modified: unchanged.then_some(true),
+            etag: Some(self.etag.clone()),
+            render: if unchanged { String::new() } else { Arc::unwrap_or_clone(self).render },
+        };
+        done(&read, Default::default()).map(|answer| super::render::ending_lowered(answer, read.lowered))
     }
+}
 
-    /// The key of the row an act writes for a card. A part, a patch and an archive are rows of their own by the
-    /// act that wrote them: a repeat of the call writes the same row. A RESPONSE is one row for each writer of a
-    /// card (a later response of the same writer replaces it), so responses alone never fill the card's ceiling.
-    fn card_row_key(&self, cx: &ActContext, core: &dyn CoreCalls, turn: &RowKey, card: &str, response: bool) -> Vec<u8> {
-        match response {
-            true => [card_prefix(turn, card).as_slice(), b"response/", &writer(cx, core).writer.id.to_stored()].concat(),
-            false => [card_prefix(turn, card), cx.act.to_stored().to_vec()].concat(),
-        }
+impl LensBody {
+    fn card_changes(&self, cx: &ActContext, view: &dyn View, turn: &RowKey, card: &str) -> Vec<Stored> {
+        let rows = view.scan(&kinds::TABLE_CARD, &card_prefix(turn, card));
+        in_order(rows.into_iter().filter_map(|(key, row)| {
+            if row.kind != kinds::CARD || !row.place.is_inside(&cx.place) {
+                return None;
+            }
+            let form: CardRow = row.read_in_form().ok()?;
+            Some(Stored {
+                change: form.change,
+                who: row.stamp.who,
+                read: form.read,
+                when: row.stamp.when.0,
+                key,
+            })
+        }).collect())
     }
 
     /// One more row of a card, from this act, beside the `changes` its caller read: the batch, and the state the
     /// card has with it. `whole`: whether the card's stream is whole with this row.
     fn card_change(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, turn: &RowKey, card: &str, mut changes: Vec<Stored>, whole: bool, change: CardChange) -> Result<Answer, Refusal> {
-        // The row this write replaces, if one stands at its key, is not counted and gives no state.
-        let key = self.card_row_key(cx, core, turn, card, matches!(change, CardChange::Response { .. }));
+        let author = writer(cx, core);
+        let mut key = card_prefix(turn, card);
+        if matches!(change, CardChange::Response { .. }) {
+            // A writer has one response slot, so retries cannot exhaust the card.
+            key.extend_from_slice(b"response/");
+            key.extend_from_slice(&author.writer.id.to_stored());
+        } else {
+            key.extend_from_slice(&cx.act.to_stored());
+        }
+        if matches!(change, CardChange::Part { .. }) && changes.iter().any(|row| row.key == key) {
+            return Err(tree_refused("this act already wrote a part of the card"));
+        }
         changes.retain(|stored| stored.key != key);
         let card_emitter = emitter(&changes);
-        // An archived card takes no part, patch or response more. (Two machines' rows still meet as a set: a row
-        // that arrives beside an archive leaves the card archived.)
         if change != CardChange::Archive {
             if archived_by(&changes, card_emitter) {
                 return Err(no_such("open card"));
             }
             under_the_card_ceiling(&changes, Some(&change), self.bounds(cx))?;
         }
-        let stored = Stored {
+        let form = CardRow {
             change,
-            who: writer(cx, core).writer.id,
             read: u32::try_from(changes.len())
                 .ok()
                 .filter(|&n| n < u32::MAX)
                 .ok_or_else(|| tree_refused("card row count does not fit u32"))?,
-            when: cx.at.0,
-            key,
-        };
-        let form = CardRow {
-            change: stored.change.clone(),
-            read: stored.read,
         };
         let draft = Draft::in_form(
-            RowKey::new(kinds::TABLE_CARD, stored.key.clone()),
+            RowKey::new(kinds::TABLE_CARD, key.clone()),
             kinds::CARD,
             cx.place,
             &form,
@@ -302,11 +313,17 @@ impl LensBody {
         let batch = core.memory().put_table_row(
             view,
             self.kind(&kinds::CARD),
-            &writer(cx, core),
+            &author,
             draft,
             std::slice::from_ref(turn),
         )?;
-        changes.push(stored);
+        changes.push(Stored {
+            change: form.change,
+            who: author.writer.id,
+            read: form.read,
+            when: cx.at.0,
+            key,
+        });
         let final_emitter = card_emitter.or_else(|| emitter(&changes));
         done(
             &CardState {
@@ -317,9 +334,8 @@ impl LensBody {
         )
     }
 
-    fn within_bounds<T: Serialize>(&self, cx: &ActContext, value: &T) -> Result<(), Refusal> {
-        self.bounds(cx)
-            .check(value)
+    fn within_bounds<T: Serialize>(limits: LensLimits, value: &T) -> Result<(), Refusal> {
+        limits.check(value)
             .map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))
     }
 
@@ -330,9 +346,10 @@ impl LensBody {
         core: &dyn CoreCalls,
         args: CardEmitArgs,
     ) -> Result<Answer, Refusal> {
+        let limits = self.bounds(cx);
         within(
             keys::FILE_BYTES_MAX,
-            self.bounds(cx).file_bytes_max,
+            limits.file_bytes_max,
             args.segment.len(),
         )?;
         // Read the original header before JSON object normalization can hide
@@ -344,26 +361,22 @@ impl LensBody {
             crate::file::address_in_leaf(&json)?;
         }
         // A long literal is kept whole, framed at the bound in force; the row keeps the segment as it was framed.
-        crate::file::reframe_literals(&mut json, self.bounds(cx).text_max)?;
+        crate::file::reframe_literals(&mut json, limits.text_max)?;
         let framed = json.to_string();
         let segment: GeneratedUiSegment = serde_json::from_value(json).map_err(tree_refused)?;
-        self.within_bounds(cx, &segment)?;
-        let card = segment.card_id().as_str().to_string();
-        validate_lens_token("the id of a card", &card).map_err(tree_refused)?;
-        let changes = self.card_changes(cx, view, &args.turn, &card);
+        Self::within_bounds(limits, &segment)?;
+        let card = segment.card_id().as_str();
+        validate_lens_token("the id of a card", card).map_err(tree_refused)?;
+        let changes = self.card_changes(cx, view, &args.turn, card);
         let card_emitter = emitter(&changes);
         if archived_by(&changes, card_emitter) {
             return Err(no_such("open card"));
         }
-        // A card's parts are its emitter's alone: a part by another holder of the verb is refused before a row is
-        // written, so nobody else takes a slot of a card that is being made, or replaces a card that is whole.
         if card_emitter.is_some_and(|emitter| emitter != writer(cx, core).writer.id) {
             return Err(not_the_emitter("a part of a card is taken only from the writer of the card's first card_start"));
         }
-        // The STREAM is asked before a row is written: the emitter's stored parts in their order, then this one. A
-        // part the stream refuses (a second `card_start`, a part out of order, a part of another card) is refused
-        // here and nothing is stored: one more row never makes a card unreadable, and none keeps it from being whole.
-        let mut stream = stream_of_by(&changes, self.bounds(cx), card_emitter)?;
+        // Validate against the whole stream before writing. Exact numbered retries are read-only.
+        let mut stream = stream_of_by(&changes, limits, card_emitter)?;
         let before = stream.next_sequence();
         stream.push_json(&framed).map_err(tree_refused)?;
         let duplicate = before.is_some() && before == stream.next_sequence();
@@ -375,18 +388,12 @@ impl LensBody {
             };
             return done(&state, Default::default());
         }
-        // Exact numbered retries above do not write. A different part cannot replace
-        // the first row under the same act, even if it has a valid next sequence.
-        let key = self.card_row_key(cx, core, &args.turn, &card, false);
-        if changes.iter().any(|stored| stored.key == key) {
-            return Err(tree_refused("this act already wrote a part of the card"));
-        }
         self.card_change(
             cx,
             view,
             core,
             &args.turn,
-            &card,
+            card,
             changes,
             whole,
             CardChange::Part {
@@ -403,9 +410,10 @@ impl LensBody {
         core: &dyn CoreCalls,
         args: CardPatchArgs,
     ) -> Result<Answer, Refusal> {
+        let limits = self.bounds(cx);
         within(
             keys::FILE_BYTES_MAX,
-            self.bounds(cx).file_bytes_max,
+            limits.file_bytes_max,
             args.patch.len(),
         )?;
         let json: serde_json::Value = serde_json::from_str(&args.patch).map_err(tree_refused)?;
@@ -416,16 +424,16 @@ impl LensBody {
             serde_json::from_value(json).map_err(tree_refused)?;
         within(
             keys::PATCH_OPS_MAX,
-            self.bounds(cx).patch_ops_max,
+            limits.patch_ops_max,
             patch.len(),
         )?;
-        self.within_bounds(cx, &patch)?;
+        Self::within_bounds(limits, &patch)?;
         // A patch is typed against the card's own `$state` schema and bound controls.
         validate_lens_token("the id of a card", &args.card).map_err(tree_refused)?;
         let changes = self.card_changes(cx, view, &args.turn, &args.card);
         let card_emitter = emitter(&changes);
         let (Drawn::Whole(render), initial_state) =
-            draw_by(&changes, self.bounds(cx), card_emitter)?
+            draw_by(&changes, limits, card_emitter)?
         else {
             return Err(no_such("whole card"));
         };
@@ -447,11 +455,8 @@ impl LensBody {
     }
 
     pub(super) fn card_respond(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CardRespondArgs) -> Result<Answer, Refusal> {
-        // A response is to a card that is whole and open (not archived), and names the tree its clicker saw: the
-        // fingerprint `lens.card.read` answered. The receipt it names is data: a pack's body cannot read an act's
-        // receipt (request LENS-N7), so the row records what its caller SAID and proves nothing by itself. It
-        // therefore does not close the card: a later response is taken on the same checks, and a made-up one by
-        // any holder of the verb shuts out nobody.
+        // The pack cannot verify a caller's receipt (LENS-N7). Recording one
+        // response must leave the card open to other holders.
         validate_lens_token("the id of a card", &args.card).map_err(tree_refused)?;
         let changes = self.card_changes(cx, view, &args.turn, &args.card);
         let card_emitter = emitter(&changes);
@@ -473,129 +478,58 @@ impl LensBody {
         if changes.is_empty() {
             return Err(no_such("card"));
         }
-        // An archive is for good (no verb opens a card again), so it is the emitter's alone: another holder of
-        // the verb is refused before a row is written. An Owner ends another writer's card by erasing its turn.
+        // Only the emitter can archive. Owners can still erase the enclosing turn.
         if emitter(&changes) != Some(writer(cx, core).writer.id) {
             return Err(not_the_emitter("a card is archived only by the writer of its first card_start"));
         }
         self.card_change(cx, view, core, &args.turn, &args.card, changes, false, CardChange::Archive)
     }
 
-    pub(super) fn card_read(&self, cx: &ActContext, view: &dyn View, _core: &dyn CoreCalls, args: CardReadArgs) -> Result<Answer, Refusal> {
+    pub(super) fn card_read(&self, cx: &ActContext, view: &dyn View, args: CardReadArgs) -> Result<Answer, Refusal> {
         let changes = self.card_changes(cx, view, &args.turn, &args.card);
         if changes.is_empty() {
             return Err(no_such("card"));
         }
         let limits = self.bounds(cx);
         let surface = self.surface_of(cx, &args.surface)?;
-        let changes_digest = hash_card_changes(&changes);
-        let surface_hash = BlobHash::of(args.surface.as_bytes());
-        let theme_res = self.resolve_theme_cached(&cx.settings, cx.at, None);
-        if let Ok(ref theme) = theme_res {
-            let ckey = card_cache_key(changes_digest, surface_hash, &limits, theme.digest);
-            if let Some(hit) = self.cached_card_read(&ckey) {
-                if args
-                    .if_none_match
-                    .as_deref()
-                    .is_some_and(|header| etag_matches(header, &hit.etag))
-                {
-                    return done(
-                        &CardRead {
-                            phase: hit.phase,
-                            render: String::new(),
-                            fingerprint: hit.fingerprint,
-                            lowered: hit.lowered,
-                            not_modified: Some(true),
-                            etag: Some(hit.etag.clone()),
-                        },
-                        Default::default(),
-                    )
-                    .map(|answer| super::render::ending_lowered(answer, hit.lowered));
-                }
-                return done(
-                    &CardRead {
-                        phase: hit.phase,
-                        render: hit.render.clone(),
-                        fingerprint: hit.fingerprint,
-                        lowered: hit.lowered,
-                        not_modified: None,
-                        etag: Some(hit.etag.clone()),
-                    },
-                    Default::default(),
-                )
-                .map(|answer| super::render::ending_lowered(answer, hit.lowered));
-            }
+        // A partial stream needs no theme. Only a whole card propagates a
+        // theme resolution failure, even if no cache entry can be read.
+        let theme = self.resolve_theme_cached(&cx.settings, cx.at, None).map(|theme| {
+            let key = card_cache_key(
+                hash_card_changes(&changes),
+                BlobHash::of(args.surface.as_bytes()),
+                &limits,
+                theme.digest,
+            );
+            (key, theme)
+        });
+        let header = args.if_none_match.as_deref();
+        if let Ok((key, _)) = &theme && let Some(hit) = self.card_cache.get(key) {
+            return hit.answer(header);
         }
         let card_emitter = emitter(&changes);
-        // A card that is whole is drawn lowered to the surface; a card not yet whole gives what its parts hold.
         let card = draw_by(&changes, limits, card_emitter)?.0;
         let phase = phase_of_by(&changes, matches!(card, Drawn::Whole(_)), card_emitter);
-        let (render, fingerprint, lowered, etag) = match card {
+        let (render, fingerprint, lowered, cache_key) = match card {
             Drawn::Whole(mut render) => {
-                // A stored card is held to the bounds in force now, as a stored version is at each drawing.
-                self.within_bounds(cx, &render)?;
+                Self::within_bounds(limits, &render)?;
                 let fingerprint = card_fingerprint(&render);
                 let lowered = lower(&mut render, &surface);
-                let has_execution = render.nodes.iter().any(
-                    |node| matches!(&node.atom, LensAtom::Component(c) if c.execution.is_some()),
-                );
-                self.execution_profiles(cx, &mut render);
-                // Stored cards are shared, even when read by their writer: attach public theme directly.
-                let theme = theme_res?;
-                let json = render
-                    .to_themed_json(&theme.public, None)
-                    .map_err(tree_refused)?;
-                let etag = card_etag(phase, Some(fingerprint), lowered, json.as_bytes());
-                if !has_execution {
-                    let ckey = card_cache_key(changes_digest, surface_hash, &limits, theme.digest);
-                    self.cache_card_read(
-                        ckey,
-                        CachedCardRead {
-                            phase,
-                            render: json.clone(),
-                            fingerprint: Some(fingerprint),
-                            lowered,
-                            etag: etag.clone(),
-                        },
-                    );
-                }
-                (json, Some(fingerprint), lowered, etag)
+                let executable = self.execution_profiles(cx, &mut render);
+                // Stored cards are shared, even when read by their writer.
+                let (key, theme) = theme?;
+                let json = render.to_themed_json(&theme.public, None).map_err(tree_refused)?;
+                (json, Some(fingerprint), lowered, (!executable).then_some(key))
             }
-            Drawn::Partial(text) => {
-                let etag = card_etag(phase, None, 0, text.as_bytes());
-                (text, None, 0, etag)
-            }
+            Drawn::Partial(text) => (text, None, 0, None),
         };
-        if args
-            .if_none_match
-            .as_deref()
-            .is_some_and(|header| etag_matches(header, &etag))
-        {
-            return done(
-                &CardRead {
-                    phase,
-                    render: String::new(),
-                    fingerprint,
-                    lowered,
-                    not_modified: Some(true),
-                    etag: Some(etag),
-                },
-                Default::default(),
-            )
-            .map(|answer| super::render::ending_lowered(answer, lowered));
-        }
-        done(
-            &CardRead {
-                phase,
-                render,
-                fingerprint,
-                lowered,
-                not_modified: None,
-                etag: Some(etag),
-            },
-            Default::default(),
-        )
-        .map(|answer| super::render::ending_lowered(answer, lowered))
+        let etag = card_etag(phase, fingerprint, lowered, render.as_bytes());
+        let read = CachedCardRead { phase, render, fingerprint, lowered, etag };
+        let result = match cache_key {
+            Some(key) => self.card_cache.insert(key, read),
+            None => Arc::new(read),
+        };
+        result.answer(header)
     }
 }
 
@@ -623,26 +557,18 @@ fn draw_by(
 ) -> Result<(Drawn, Option<GeneratedUiStateSnapshot>), Refusal> {
     Ok(match stream_of_by(changes, limits, card_emitter)?.into_outcome() {
         GeneratedUiStreamOutcome::Render(mut render) => {
-            let mut initial_state: Option<GeneratedUiStateSnapshot> = None;
-            {
-                let mut elements = None;
-                for stored in changes {
-                    if let CardChange::Patch { patch } = &stored.change {
-                        let patch: Vec<GeneratedUiStatePatch> =
-                            serde_json::from_str(patch).map_err(tree_refused)?;
-                        within(keys::PATCH_OPS_MAX, limits.patch_ops_max, patch.len())?;
-                        let schema = initial_state.get_or_insert_with(|| render.state.clone());
-                        // A patch that no longer fits the state or its bound controls is left out.
-                        if let Ok(state) =
-                            apply_generated_ui_state_patch(schema, &render.state, &patch)
-                        {
-                            let elements = elements
-                                .get_or_insert_with(|| LensElementRef::collect_flat(&render.nodes));
-                            if validate_generated_ui_state_bindings(elements, &state).is_ok() {
-                                render.state = state;
-                            }
-                        }
-                    }
+            let mut initial_state = None;
+            let mut elements = None;
+            for stored in changes {
+                let CardChange::Patch { patch } = &stored.change else { continue };
+                let patch: Vec<GeneratedUiStatePatch> = serde_json::from_str(patch).map_err(tree_refused)?;
+                within(keys::PATCH_OPS_MAX, limits.patch_ops_max, patch.len())?;
+                let schema = initial_state.get_or_insert_with(|| render.state.clone());
+                // Rows from different machines may no longer fit the same state or controls.
+                let Ok(state) = apply_generated_ui_state_patch(schema, &render.state, &patch) else { continue };
+                let elements = elements.get_or_insert_with(|| LensElementRef::collect_flat(&render.nodes));
+                if validate_generated_ui_state_bindings(elements, &state).is_ok() {
+                    render.state = state;
                 }
             }
             (Drawn::Whole(render), initial_state)
@@ -669,9 +595,12 @@ fn drawn(changes: &[Stored]) -> Result<Drawn, Refusal> {
 }
 
 #[cfg(test)]
+#[path = "../../tests/lens/planner.rs"]
+mod planner;
+
+#[cfg(test)]
 mod tests {
-    use super::{CARD_CEILING_BYTES, CARD_CEILING_ROWS, CardChange, Drawn, Stored, drawn, in_order, phase_of, under_the_card_ceiling};
-    use crate::forms::CardPhase;
+    use super::{CARD_CEILING_BYTES, CARD_CEILING_ROWS, CardChange, Drawn, Stored, drawn, in_order, under_the_card_ceiling};
     use core_pack_api::base::fingerprint::Id;
 
     fn person(name: &[u8]) -> Id {
@@ -722,124 +651,35 @@ mod tests {
         assert!(matches!(drawn(&theirs), Ok(Drawn::Whole(_))));
     }
 
-    fn start_line() -> String {
-        match parts_and_a_stray().0.remove(0) {
-            CardChange::Part { segment, .. } => segment,
-            _ => unreachable!("a card's first line is a part"),
+    #[test]
+    fn a_card_at_its_ceiling_of_rows_or_bytes_takes_no_row_more_and_the_refusal_names_the_ceiling() {
+        let part = |bytes: usize| CardChange::Part {
+            segment: "x".repeat(bytes),
+            last: false,
+        };
+        let add = |rows: &[Stored], change| {
+            under_the_card_ceiling(rows, Some(&change), super::LensLimits::SEED)
+        };
+        let full = stored((0..CARD_CEILING_ROWS).map(|_| part(0)));
+        let heavy = stored([part(CARD_CEILING_BYTES)]);
+        let empty = CardChange::Patch {
+            patch: String::new(),
+        };
+        add(&full[1..], part(1)).unwrap();
+        add(&heavy, empty).unwrap();
+        for (rows, key) in [
+            (&full, "lens.card.rows_max"),
+            (&heavy, "lens.card.bytes_max"),
+        ] {
+            let refusal = add(rows, part(1)).unwrap_err();
+            assert_eq!(refusal.word, crate::words::OVER_BOUND);
+            assert!(refusal.why.contains(key), "{}", refusal.why);
         }
     }
 
     #[test]
-    fn a_card_is_generating_until_its_stream_is_whole_then_active_then_responded_and_an_archive_wins() {
-        let id = Id::of(crate::PURPOSE_REF, &[b"a receipt"]);
-        let part = |last| CardChange::Part { segment: String::new(), last };
-        assert_eq!(phase_of(&[], false), CardPhase::Generating);
-        // The caller's flag `last` does not make a card whole: the stream says so.
-        assert_eq!(phase_of(&stored([part(false), part(true)]), false), CardPhase::Generating);
-        assert_eq!(phase_of(&stored([part(false), part(false)]), true), CardPhase::Active);
-        assert_eq!(phase_of(&stored([part(true), CardChange::Response { receipt: id, saw: id }]), true), CardPhase::Responded);
-        let start = CardChange::Part { segment: start_line(), last: false };
-        assert_eq!(phase_of(&stored([CardChange::Archive, start, CardChange::Response { receipt: id, saw: id }]), true), CardPhase::Archived);
-    }
-
-    #[test]
-    fn a_card_at_its_ceiling_of_rows_or_bytes_takes_no_row_more_and_the_refusal_names_the_ceiling() {
-        let part = |bytes: usize| CardChange::Part { segment: "x".repeat(bytes), last: false };
-        let full = stored((0..CARD_CEILING_ROWS).map(|_| part(0)));
-        assert!(
-            under_the_card_ceiling(&full[1..], Some(&part(1)), super::LensLimits::SEED).is_ok()
-        );
-        let refusal = under_the_card_ceiling(&full, Some(&part(1)), super::LensLimits::SEED)
-            .expect_err("a card at its ceiling of rows");
-        assert_eq!(refusal.word, crate::words::OVER_BOUND);
-        assert!(
-            refusal.why.contains("lens.card.rows_max"),
-            "{}",
-            refusal.why
-        );
-        let heavy = stored([part(CARD_CEILING_BYTES)]);
-        assert!(
-            under_the_card_ceiling(
-                &heavy,
-                Some(&CardChange::Patch {
-                    patch: String::new()
-                }),
-                super::LensLimits::SEED
-            )
-            .is_ok()
-        );
-        let refusal = under_the_card_ceiling(&heavy, Some(&part(1)), super::LensLimits::SEED)
-            .expect_err("a card at its ceiling of bytes");
-        assert!(
-            refusal.why.contains("lens.card.bytes_max"),
-            "{}",
-            refusal.why
-        );
-    }
-
-    #[test]
     fn drawn_skips_stored_patch_outside_bound_control_domain() {
-        use crate::wire::atom::{LensAtom, LensNode, LensText, SectionAtom};
-        use crate::wire::generated_ui::{
-            GeneratedLens, GeneratedUiActionDeclaration, GeneratedUiActionTier, GeneratedUiCard,
-            SelfUiBindableProperty, SelfUiBinding,
-        };
-        use crate::wire::self_ui::{SegmentedControl, SelfUiAction, SelfUiControl, SelfUiOption};
-        use crate::wire::wire_ids::{
-            LensAtomId, LensRenderId, SelfUiActionId, SelfUiControlId, SelfUiOptionValue,
-            SelfUiStateKey,
-        };
-        let text = |s: &str| LensText::new(s).expect("a text");
-        let action = || SelfUiAction {
-            command: SelfUiActionId::new("pace.set").expect("an action"),
-            args: Vec::new(),
-        };
-        let option = |v: &str| SelfUiOption {
-            value: SelfUiOptionValue::new(v).expect("a value"),
-            label: text(v),
-        };
-        let control = SegmentedControl {
-            id: SelfUiControlId::new("pace").expect("an id"),
-            label: text("Pace"),
-            options: vec![option("easy"), option("brisk")],
-            selected: None,
-            action: action(),
-        };
-        let mut pace = LensNode::with_fallback_text(
-            LensAtomId::new("pace").expect("an id"),
-            LensAtom::SelfUi(SelfUiControl::Segmented(control)),
-            text("Pace"),
-        );
-        pace.state_bindings = vec![SelfUiBinding {
-            state_key: SelfUiStateKey::new("pace").expect("a key"),
-            property: SelfUiBindableProperty::Selected,
-        }];
-        let mut root = LensNode::with_fallback_text(
-            LensAtomId::new("root").expect("an id"),
-            LensAtom::DossierSection(SectionAtom { title: text("Walk"), lines: Vec::new() }),
-            text("Walk"),
-        );
-        root.children.push(pace);
-        let declared = GeneratedUiActionDeclaration {
-            element_id: LensAtomId::new("pace").expect("an id"),
-            action_id: SelfUiActionId::new("pace.set").expect("an action"),
-            tier: GeneratedUiActionTier::Local,
-            action: action(),
-        };
-        let state = serde_json::from_value(serde_json::json!({
-            "pace": { "type": "token", "value": "easy" }
-        }))
-        .expect("a state");
-        let lens = GeneratedLens::new(root).expect("a tree");
-        let lines = GeneratedUiCard::interactive(
-            LensRenderId::new("card-1").expect("an id"),
-            lens,
-            vec![declared],
-            state,
-        )
-        .expect("a card")
-        .json_lines()
-        .expect("segments");
+        let lines = super::planner::planner().json_lines().unwrap();
         let mut changes: Vec<CardChange> = lines
             .into_iter()
             .map(|segment| CardChange::Part { segment, last: false })
@@ -855,10 +695,7 @@ mod tests {
         let Ok(Drawn::Whole(render)) = drawn(&stored(changes)) else {
             panic!("the card is whole");
         };
-        let key = SelfUiStateKey::new("pace").expect("a key");
-        assert_eq!(
-            serde_json::to_value(render.state.get(&key)).expect("state value"),
-            serde_json::json!({ "type": "token", "value": "easy" })
-        );
+        let state = serde_json::to_value(render.state).unwrap();
+        assert_eq!(state["pace"], serde_json::json!({"type":"token","value":"easy"}));
     }
 }

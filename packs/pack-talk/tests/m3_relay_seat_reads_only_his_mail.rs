@@ -1,8 +1,10 @@
-//! `talk.relay.bind` and `talk.relay.read`: a relay seat holds one expiring Delegate Grant with no role, is bound to one
-//! room, one lead and one route by the Owner who gave the Grant, and reads the words that lead sent him, and no others.
+//! Delegate grants, room bindings and the relay's poll cursor.
 
 mod laboratory;
+#[path = "laboratory/relay.rs"]
+mod relay;
 
+use crate::relay::{denied, relay_seats};
 use core_gate::core_body::part_a::scope::History;
 use core_gate::types::CallAnswer;
 use core_pack_api::decls::grant::powers::READ as MEMORY;
@@ -15,12 +17,6 @@ use serde_json::json;
 
 const READ: &[Name] = &[powers::RELAY_READ];
 
-fn seats() -> (Lab, LetIn, LetIn) {
-    let mut lab = Lab::open();
-    let (lead, relay) = (lab.lead("lead"), lab.agent("relay", &[]));
-    (lab, lead, relay)
-}
-
 /// Reads one item a page to the end: what the pages say, the first cursor and the last mark.
 fn walk(lab: &mut Lab, relay: LetIn, binding: Id) -> (Vec<String>, String, String) {
     let (mut texts, mut cursors) = (Vec::new(), Vec::<String>::new());
@@ -29,18 +25,22 @@ fn walk(lab: &mut Lab, relay: LetIn, binding: Id) -> (Vec<String>, String, Strin
         let page: RelayRead = lab.done(Some(relay.key), verbs::RELAY_READ, &args);
         texts.extend(said(&page).iter().map(|(_, text)| text.to_string()));
         match (page.next, page.mark) {
-            (Some(next), None) => cursors.push(next),
+            (Some(next), None) => {
+                assert!(
+                    !cursors.contains(&next),
+                    "mail pagination repeated a cursor"
+                );
+                cursors.push(next);
+            }
             (None, Some(mark)) => return (texts, cursors.remove(0), mark),
             other => panic!("a page gives one of its two cursors: {other:?}"),
         }
     }
 }
 
-/// A Grant alone reads nothing, nor does another binding's cursor, another room, or the Owner himself; and the seat's
-/// Grant opens no other verb.
 #[test]
 fn delegate_alone_or_wrong_binding_reads_nothing() {
-    let (mut lab, lead, relay) = seats();
+    let (mut lab, lead, relay) = relay_seats();
     let key = Some(relay.key);
     let grant = lab.delegate(relay, READ);
     let unbound = lab.mail_args(id("no binding"), None, None, 10);
@@ -92,11 +92,9 @@ fn delegate_alone_or_wrong_binding_reads_nothing() {
     }
 }
 
-/// Only the lead's finished words on the trunk to the Owner alone are his mail: the asks still open, whenever asked, and
-/// the replies since the bind.
 #[test]
 fn relay_read_shows_only_lead_words_to_bind_giver() {
-    let (mut lab, lead, relay) = seats();
+    let (mut lab, lead, relay) = relay_seats();
     lab.allow(lead, &[powers::CARRY_ANSWER, powers::JOB_END]);
     let peer = lab.person("peer");
     let (owner, by) = (lab.owner, Some(lead.key));
@@ -113,13 +111,14 @@ fn relay_read_shows_only_lead_words_to_bind_giver() {
     let text = "answer to ask 00: a linked reply keeps its words";
     lab.post(by, lab.answering(&root, &[owner]), text);
 
-    lab.post(by, lab.to(&[owner]), "answer to ask 00: linked to nothing");
-    lab.post(
-        by,
-        lab.to(&[owner]),
-        "answer to request 00: linked to nothing",
-    );
-    lab.post(by, lab.to(&[]), "to nobody");
+    for header in ["answer to ask", "answer to request"] {
+        lab.post(
+            by,
+            lab.to(&[owner]),
+            &format!("{header} 00: linked to nothing"),
+        );
+    }
+    lab.say(by, "to nobody");
     lab.post(by, lab.to(&[peer.person.0]), "to the peer");
     lab.post(by, lab.to(&[owner, peer.person.0]), "to both");
     lab.post(Some(peer.key), lab.to(&[owner]), "by the peer");
@@ -131,14 +130,8 @@ fn relay_read_shows_only_lead_words_to_bind_giver() {
     lab.post(by, thread, "in a thread");
     let part = half(lab.to(&[owner]), "half an ask");
     lab.post_with(by, verbs::TURN_POST, &part);
-    let ends = turn(lab.to(&[owner]), "the job ended");
-    let ends = PostArgs {
-        placing: TurnPlacing {
-            head: None,
-            ..ends.placing.clone()
-        },
-        ..ends
-    };
+    let mut ends = turn(lab.to(&[owner]), "the job ended");
+    ends.placing.head = None;
     lab.post_with(by, verbs::TURN_JOB_END, &ends);
     let request = lab.note(None, "request job: check", &["request", "request-job"], "x");
     let room = lab.room.id;
@@ -148,13 +141,7 @@ fn relay_read_shows_only_lead_words_to_bind_giver() {
         text: "carried".into(),
     };
     let _: Posted = lab.done(by, verbs::TURN_CARRY_ANSWER, &carried);
-    let again = AskAgainArgs {
-        room,
-        ask: AskAgain {
-            turn: root.turn,
-            how: AskHow::MakeAgain,
-        },
-    };
+    let again = make_again(room, root.turn);
     let _: Posted = lab.done(by, verbs::TURN_ASK_AGAIN, &again);
     // The last: every turn after a restricted one is stored as restricted.
     let above = restricted(lab.to(&[owner]), "above the phone's band");
@@ -172,17 +159,15 @@ fn relay_read_shows_only_lead_words_to_bind_giver() {
     assert!(page.next.is_none() && page.mark.is_some() && page.line.is_none());
 }
 
-/// Pages of one item give each once, the mark comes with the last alone, and what is posted while they are read waits
-/// for the next poll.
 #[test]
 fn relay_read_pages_without_repeat_or_loss() {
-    let (mut lab, lead, relay) = seats();
+    let (mut lab, lead, relay) = relay_seats();
     let (owner, by) = (lab.owner, Some(lead.key));
     let root = lab.post(None, lab.to(&[lead.person.0]), "status?");
     let grant = lab.delegate(relay, READ);
     let binding = lab.bind(grant, lead, "phone");
     lab.post(by, lab.to(&[owner]), "ask");
-    lab.post(by, lab.to(&[]), "to nobody");
+    lab.say(by, "to nobody");
     lab.post(by, lab.answering(&root, &[owner]), "one");
     lab.post(by, lab.answering(&root, &[owner]), "two");
     let (texts, next, mark) = walk(&mut lab, relay, binding);
@@ -195,10 +180,9 @@ fn relay_read_pages_without_repeat_or_loss() {
     assert_eq!(said(&poll), [("ask", "ask"), ("text", "three")]);
 }
 
-/// An ask is told at every poll until it is answered, in the room or in a thread, and also between two pages.
 #[test]
 fn relay_read_rechecks_open_asks_from_saved_mark() {
-    let (mut lab, lead, relay) = seats();
+    let (mut lab, lead, relay) = relay_seats();
     let (owner, by, to) = (lab.owner, Some(lead.key), [lead.person.0]);
     let grant = lab.delegate(relay, READ);
     let binding = lab.bind(grant, lead, "phone");
@@ -221,11 +205,9 @@ fn relay_read_rechecks_open_asks_from_saved_mark() {
     assert_eq!(said(&lab.mail(relay, binding, Some(&mark))), [("ask", "c")]);
 }
 
-/// While the Owner has paused the place the relay is given no mail and its mark stays; on an enrolled place a relay who
-/// came later must have seen the Owner's word itself.
 #[test]
 fn relay_read_answers_paused_with_no_items() {
-    let (mut lab, lead, relay) = seats();
+    let (mut lab, lead, relay) = relay_seats();
     let grant = lab.delegate(relay, READ);
     let binding = lab.bind(grant, lead, "phone");
     let mark = lab.mail(relay, binding, None).mark;
@@ -266,10 +248,9 @@ fn relay_read_answers_paused_with_no_items() {
     );
 }
 
-/// Out of the room, taken back or run out: the binding shows nothing more at once, and a new Grant does not revive it.
 #[test]
 fn relay_read_fails_at_once_when_grant_taken_back() {
-    let (mut lab, lead, relay) = seats();
+    let (mut lab, lead, relay) = relay_seats();
     let grant = lab.delegate(relay, READ);
     let binding = lab.bind(grant, lead, "phone");
     for text in ["one?", "two?"] {
@@ -309,10 +290,9 @@ fn relay_read_fails_at_once_when_grant_taken_back() {
     shut(&mut lab, anew);
 }
 
-/// A bind that waits for a yes is judged again when it goes on: the Grant was taken back meanwhile, so nothing is bound.
 #[test]
 fn relay_bind_rechecks_grant_when_resumed_after_checkin_hold() {
-    let (mut lab, lead, relay) = seats();
+    let (mut lab, lead, relay) = relay_seats();
     let second = lab.vault.let_in_owner("second owner");
     let grant = lab.delegate(relay, READ);
     lab.vault.always_ask_for_effect(effects::ROWS);
@@ -327,11 +307,9 @@ fn relay_bind_rechecks_grant_when_resumed_after_checkin_hold() {
     assert!(lab.rows(&kinds::RELAY_BINDING).is_empty());
 }
 
-/// Each bind that may not stand is refused at once, with the one refusal that tells nothing, also where a good bind
-/// would wait for a yes.
 #[test]
 fn relay_bind_refuses_invalid_scope_before_checkin_hold() {
-    let (mut lab, lead, relay) = seats();
+    let (mut lab, lead, relay) = relay_seats();
     let peer = lab.person("peer");
     let outsider = lab.vault.let_in_agent("outsider", None);
     let second = lab.vault.let_in_owner("second owner");
@@ -415,7 +393,7 @@ fn relay_bind_refuses_invalid_scope_before_checkin_hold() {
 /// An older writer can leave the markers in place but add mail outside the index.
 #[test]
 fn relay_poll_keeps_both_indexed_and_unindexed_asks() {
-    let (mut lab, lead, relay) = seats();
+    let (mut lab, lead, relay) = relay_seats();
     let grant = lab.delegate(relay, READ);
     let binding = lab.bind(grant, lead, "phone");
     lab.post(Some(lead.key), lab.to(&[lab.owner]), "indexed");
@@ -438,7 +416,17 @@ fn relay_upgrade_accepts_and_reads_old_unindexed_room() {
     pack_talk::writes_room_index(false);
     let root = lab.post(None, lab.to(&[lead.person.0]), "status?");
     lab.post(Some(lead.key), lab.to(&[lab.owner]), "an old ask");
-    lab.upgrade();
+    let talk = pack_talk::declaration();
+    lab.link(talk.clone());
+    let steered = proofs_host::Steered::pinned(talk.pin(), pack_talk::body(), lab.steps.clone());
+    let bodies = &mut lab.vault.build.bodies;
+    *bodies
+        .iter_mut()
+        .find(|b| b.pin().name == talk.name)
+        .unwrap() = std::sync::Arc::new(steered);
+    lab.vault.reopen();
+    lab.vault.accept_upgrade(&talk);
+    lab.vault.reopen();
     let grant = lab.delegate(relay, READ);
     let binding = lab.bind(grant, lead, "phone");
     lab.post(

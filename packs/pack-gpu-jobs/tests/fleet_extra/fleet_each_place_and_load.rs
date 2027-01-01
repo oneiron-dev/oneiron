@@ -1,20 +1,17 @@
 //! What a machine tells of its disks and its load, published at home, and shown to each reader in their own place.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_grant::Reach;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
-use laboratory::*;
 use pack_gpu_jobs::fleet::snapshot::*;
 use pack_gpu_jobs::fleet::{self, INVENTORY, REPORT};
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{blocker, fit, keys, words};
-use proofs_host::{calling_pack, decode, done};
+use proofs_host::{calling_pack, decode};
 
 fn probe(name: &str, lane: Place, free: u64) -> Probe {
     Probe {
@@ -43,8 +40,7 @@ fn published(rig: &mut Rig, probes: Vec<Probe>) -> Snapshot {
         probes,
         ..rig.sample(&[id("private")])
     };
-    done(rig.node.as_this_machine(REPORT, &told, world()), &REPORT);
-    rig.sync();
+    rig.node_sends(REPORT, &told, world());
     let ask = (rig.node_id, 0u32, 10u32);
     let early: Option<Snapshot> = rig.home.owner(INVENTORY, &ask, world());
     assert!(early.is_none());
@@ -112,38 +108,29 @@ fn mapped_storage_and_load() {
     );
 }
 
-/// Where nobody set a reserve, and the machine asks for none, a disk keeps nothing back: the last of it is still room.
-#[test]
-fn a_disk_nobody_set_a_reserve_for_keeps_nothing_back() {
-    let mut rig = Rig::open();
-    let mut last = probe("almost full", world(), 1);
-    last.mount.floor = 0;
-    let head = published(&mut rig, vec![last]);
-    let disk = &head.places[0];
-    assert_eq!(disk.reserve, 0);
-    assert!(
-        matches!(disk.state, State::Known(_, false)),
-        "{:?}",
-        disk.state
-    );
-}
-
 /// A reader is shown the disks of their own place, paged as if there were no others, and never what runs.
 #[test]
 fn scoped_inventory_read() {
     let mut rig = Rig::of(vault_with_a_caller_of(INVENTORY));
     let (a, b) = (facet("a"), facet("b"));
     let probes = [
-        ("foreign", b, 30),
+        ("foreign", b, 1),
         ("first", a, 80),
         ("foreign2", b, 40),
         ("second", a, 90),
     ];
-    let head = published(
-        &mut rig,
-        probes.map(|(name, at, free)| probe(name, at, free)).into(),
-    );
+    let mut probes = probes.map(|(name, at, free)| probe(name, at, free));
+    // With no reserve configured even the last MiB remains available.
+    probes[0].mount.floor = 0;
+    let head = published(&mut rig, probes.into());
     assert_eq!((head.places.len(), head.load.running.len()), (4, 1));
+    let last = head
+        .places
+        .iter()
+        .find(|p| p.mount.id == id("foreign"))
+        .unwrap();
+    assert_eq!(last.reserve, 0);
+    assert!(matches!(last.state, State::Known(_, false)));
     let bea = rig.home.let_in("Bea", Some(a));
     rig.home
         .give(Holder::person(bea.person), None, &[INVENTORY], Reach::Vault);
@@ -202,25 +189,10 @@ fn a_reading_joins_the_offer() {
         network: NETWORK_NONE,
         placed_at: Moment(0),
     };
-    let offer = |change: &dyn Fn(&mut ScopeFacts)| {
-        let mut facts = facts(machine);
-        change(&mut facts);
-        OfferRow {
-            facts,
-            execution: Name::new("on"),
-            network: Vec::new(),
-            roles: Vec::new(),
-            accepts: Name::new("any"),
-            keep_free: KeepFree::default(),
-            drain_cleared_at: None,
-            rented: None,
-            seen_at: Moment(1_000),
-        }
-    };
+    let whole = offered(facts(machine), Moment(1_000));
     let assess = |head: Option<&Snapshot>, offer: &OfferRow, now| {
         fleet::assess(head, &pin, &order, machine, offer, Moment(now), 50)
     };
-    let whole = offer(&|_| {});
     assert!(assess(Some(&head), &whole, 1_050).is_empty());
     let changes: [&dyn Fn(&mut Snapshot); 5] = [
         &|head| head.load.ram = capacity(1_023, 1_023),
@@ -234,26 +206,37 @@ fn a_reading_joins_the_offer() {
         change(&mut head);
         assert!(!assess(Some(&head), &whole, 1_050).is_empty());
     }
-    let small = offer(&|facts| facts.memory_total_mib = 512);
-    let unread = Snapshot {
-        load: Load {
-            ram: None,
-            ..head.load.clone()
-        },
-        ..head.clone()
-    };
+    let mut small = whole.clone();
+    small.facts.memory_total_mib = 512;
+    let mut unread = head.clone();
+    unread.load.ram = None;
     let reasons = assess(Some(&unread), &small, 1_050);
     assert_eq!(reasons, assess(None, &small, 1_050));
     assert!(blocker::never_by_waiting(&[reasons]));
-    let short = offer(&|facts| facts.disk_free_mib = 9);
+    let mut short = whole.clone();
+    short.facts.disk_free_mib = 9;
     let first = fit::fit(&order, &pin, machine, &short, Moment(1_050));
     assert_eq!(
         (&first[0].word, assess(Some(&head), &short, 1_050)),
         (&words::DISK_SHORT, first.clone())
     );
-    let late = assess(Some(&head), &whole, 1_051);
-    assert_eq!(
-        (&late[0].word, &late[0].key),
-        (&words::MACHINE_NOT_READY, &Some(keys::OFFER_STALE_AFTER_MS))
-    );
+    let stale = [Blocker {
+        word: words::MACHINE_NOT_READY,
+        machine: Some(machine),
+        key: Some(keys::OFFER_STALE_AFTER_MS),
+        clears_at: None,
+    }];
+    assert_eq!(assess(Some(&head), &whole, 1_051), stale);
+
+    // A machine can miss one publication. Neither a slow cadence nor an old clock can shorten its window.
+    proptest::proptest!(|(configured: u64, cadence: u64, now: u64)| {
+        let window = fit::window_of(configured, cadence);
+        let deadline = u128::from(whole.seen_at.0) + u128::from(configured).max(2 * u128::from(cadence));
+        let last = u64::try_from(deadline).unwrap_or(u64::MAX);
+        for at in [0, now, last, last.saturating_add(1)] {
+            let got = fleet::assess(Some(&head), &pin, &order, machine, &whole, Moment(at), window);
+            let expected: &[Blocker] = if u128::from(at) > deadline { &stale } else { &[] };
+            proptest::prop_assert_eq!(got.as_slice(), expected);
+        }
+    });
 }

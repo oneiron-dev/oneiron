@@ -2,9 +2,15 @@
 //! immutable snapshots to them, never a way back into the Gate.
 
 use crate::forms::Forms;
+use core_base::Id;
 use core_gate::Gate;
 use core_rows::store::View;
 use std::sync::{Arc, RwLock};
+
+/// A stored identifier in canonical lowercase hex, including its rule byte.
+pub(crate) fn whole_id(text: &str) -> Option<Id> {
+    Id::from_stored(&core_base::hex::decode::<33>(text)?)
+}
 
 type Snapshot = Arc<dyn View + Send + Sync>;
 

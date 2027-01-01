@@ -1,7 +1,4 @@
-//! Home's trusted issuer for named inference sends (`Ports::named_issuer`): reads the vault's
-//! signed provider limits (`budget.limits.read`) verified by the Gate, maps `IssuerFacts` field
-//! for field onto `pack_budget_presets::policy::QueryContext`, and delegates the verdict to
-//! `policy::show_amount` without adding a second verdict language or fallback cap.
+//! Named inference sends require the Gate's verified provider limits on each admission.
 
 use core_gate::Ports;
 use core_gate::host::named::{ActiveUse, Facts, Issued, Issuer, IssuerFacts, Line, Verified};
@@ -13,12 +10,9 @@ use pack_budget_presets::policy::{
 use pack_budget_presets::{verbs, words};
 use std::sync::Arc;
 
-/// Home's stateless issuer of named inference sends. Reads the verified `budget.limits.read`
-/// snapshot on every admission so appended or tightened limits take effect immediately.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct InferenceIssuer;
 
-/// Installs Home's inference issuer on `ports`.
 pub fn configure_ports(ports: &mut Ports) {
     ports.named_issuer = Some(Arc::new(InferenceIssuer));
 }
@@ -35,7 +29,7 @@ impl Issuer for InferenceIssuer {
         issuer: &IssuerFacts,
     ) -> Result<Issued, Refusal> {
         let snapshot = decode_snapshot(read)?;
-        let scope = map_scope(&issuer.line, issuer);
+        let scope = map_scope(issuer);
         let usage: Vec<Use> = issuer.active_uses.iter().map(map_use).collect();
         let query = QueryContext {
             scope: &scope,
@@ -46,49 +40,6 @@ impl Issuer for InferenceIssuer {
         };
         let shown =
             policy::show_amount(&snapshot, &query, issuer.amount).map_err(policy_refusal)?;
-        let active_limits = || shown.effective.iter().flat_map(|e| &e.change.limits);
-        if active_limits().any(|l| l.kind == policy::Kind::Pause) {
-            return Err(Refusal::new(
-                core_line::words::OVER_CAP,
-                format!(
-                    "signed inference limits pause this scope: quote {} exceeds room 0 (shortfall {})",
-                    shown.quote, shown.quote
-                ),
-            ));
-        }
-        if scope.line.class == Class::Cash
-            && !active_limits().any(|l| l.kind == policy::Kind::Authority)
-        {
-            return Err(Refusal::new(
-                core_line::words::OVER_CAP,
-                format!(
-                    "signed inference limits grant no Cash authority for this scope: quote {} exceeds room 0 (shortfall {})",
-                    shown.quote, shown.quote
-                ),
-            ));
-        }
-        if !shown.allowed {
-            let why = if let Some(room) = shown.room
-                && shown.quote > room
-            {
-                let shortfall = shown.quote - room;
-                format!(
-                    "signed inference limits do not admit this send: quote {} exceeds room {} (shortfall {})",
-                    shown.quote, room, shortfall
-                )
-            } else if shown.slots_left == Some(0) {
-                format!(
-                    "signed inference limits do not admit this send: no open slot (quote {}, shortfall 1 slot)",
-                    shown.quote
-                )
-            } else {
-                format!(
-                    "signed inference limits do not admit this send (quote {})",
-                    shown.quote
-                )
-            };
-            return Err(Refusal::new(core_line::words::OVER_CAP, why));
-        }
         issued_from(shown)
     }
 }
@@ -140,9 +91,9 @@ fn map_line(line: &Line) -> LineKey {
     }
 }
 
-fn map_scope(line: &Line, issuer: &IssuerFacts) -> Scope {
+fn map_scope(issuer: &IssuerFacts) -> Scope {
     Scope {
-        line: map_line(line),
+        line: map_line(&issuer.line),
         place: issuer.place,
         account: issuer.account.clone(),
         person: issuer.person,
@@ -173,6 +124,41 @@ fn map_use(active: &ActiveUse) -> Use {
 }
 
 fn issued_from(shown: Shown) -> Result<Issued, Refusal> {
+    let quote = shown.quote;
+    let refuse = |why: &str| {
+        Refusal::new(
+            core_line::words::OVER_CAP,
+            format!("signed inference limits {why}"),
+        )
+    };
+    let exceeds = |reason: &str, room: u64| {
+        refuse(&format!(
+            "{reason}: quote {quote} exceeds room {room} (shortfall {})",
+            quote - room
+        ))
+    };
+
+    // A pause or missing Cash authority blocks even a zero quote.
+    let mut authority = false;
+    for limit in shown.effective.iter().flat_map(|e| &e.change.limits) {
+        match limit.kind {
+            policy::Kind::Pause => return Err(exceeds("pause this scope", 0)),
+            policy::Kind::Authority => authority = true,
+            _ => {}
+        }
+    }
+    if shown.scope.line.class == Class::Cash && !authority {
+        return Err(exceeds("grant no Cash authority for this scope", 0));
+    }
+    if !shown.allowed {
+        return Err(match shown.room {
+            Some(room) if quote > room => exceeds("do not admit this send", room),
+            _ if shown.slots_left == Some(0) => refuse(&format!(
+                "do not admit this send: no open slot (quote {quote}, shortfall 1 slot)"
+            )),
+            _ => refuse(&format!("do not admit this send (quote {quote})")),
+        });
+    }
     let evidence = postcard::to_allocvec(&shown).map_err(|_| {
         Refusal::new(
             words::LIMITS_INVALID,

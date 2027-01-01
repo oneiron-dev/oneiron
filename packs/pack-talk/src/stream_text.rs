@@ -89,52 +89,54 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    // This oracle packs characters forward. Even a zero budget admits one scalar.
+    fn packed(text: &str, budget: usize) -> Vec<String> {
+        let mut pieces: Vec<String> = Vec::new();
+        for ch in text.chars() {
+            if let Some(last) = pieces.last_mut()
+                && last.len() + ch.len_utf8() <= budget
+            {
+                last.push(ch);
+            } else {
+                pieces.push(ch.to_string());
+            }
+        }
+        pieces
+    }
+
     proptest! {
         #[test]
-        fn a_split_text_loses_nothing_and_no_piece_is_empty_or_over_the_bound(text in "\\PC{0,200}", split_at in 0usize..40) {
-            let pieces = split_text(&text, split_at);
-            prop_assert_eq!(pieces.concat(), text.clone());
-            prop_assert!(pieces.iter().all(|piece| !piece.is_empty()));
-            prop_assert!(pieces.iter().all(|piece| piece.len() <= split_at.max(4) && (piece.len() <= split_at || piece.chars().count() == 1)));
-            if text.len() <= split_at && !text.is_empty() {
-                prop_assert_eq!(pieces.len(), 1);
-            }
+        fn split_and_count_agree_on_whole_characters(text in "\\PC{0,200}", split_at in 0usize..40) {
+            let expected = packed(&text, split_at);
+            prop_assert_eq!(split_text_count(&text, split_at), expected.len());
+            prop_assert_eq!(split_text(&text, split_at), expected);
         }
 
         #[test]
         fn the_idle_deadline_never_stands_before_the_last_part(last in any::<u64>(), after in any::<i64>()) {
-            let due = idle_at(Moment(last), after);
-            prop_assert!(due.0 >= last);
-            if (0..1_000_000).contains(&after) && last < u64::MAX / 2 {
-                prop_assert_eq!(due.0 - last, after as u64 * 1_000);
-            }
+            let exact = i128::from(last) + 1_000 * i128::from(after.max(0));
+            prop_assert_eq!(idle_at(Moment(last), after).0, u64::try_from(exact).unwrap_or(u64::MAX));
         }
-    }
 
-    proptest! {
-        // The flush of a stream, on values. The state between two appends is only what the rows hold (the messages
-        // already posted, the one saved text), so a close and a reopen between two flushes loses nothing: every
-        // step below is made from those two values alone.
         #[test]
-        fn a_stream_flushed_along_the_way_posts_every_byte_once_in_order_as_the_pieces_of_its_whole_text(parts in proptest::collection::vec("\\PC{0,24}", 0..12), split_at in 0usize..40) {
-            let (mut posted, mut saved): (Vec<String>, String) = (Vec::new(), String::new());
+        fn flushes_keep_exactly_one_pending_piece(parts in proptest::collection::vec("\\PC{0,24}", 0..12), split_at in 0usize..40) {
+            let mut posted = Vec::new();
+            let mut saved = String::new();
             for part in &parts {
-                let arrived = [saved.as_str(), part.as_str()].concat();
-                let cut = flush_cut(&arrived, split_at);
-                prop_assert_eq!(cut.is_some(), split_text(&arrived, split_at).len() > 1, "a flush is planned exactly when the saved text is past one piece");
-                // A split of 0 to 3 and one character longer than it: no flush, so no empty text is handed over.
-                prop_assert!(cut.is_none_or(|cut| cut > 0 && cut < arrived.len() && arrived.len() > split_at), "a flush posts some text and keeps some");
-                let (posting, keeping) = arrived.split_at(cut.unwrap_or(0));
-                posted.extend(split_text(posting, split_at).into_iter().map(str::to_string));
-                prop_assert!(arrived.is_empty() || (!keeping.is_empty() && split_text(keeping, split_at).len() == 1), "what stays saved is one piece, never empty");
-                saved = keeping.to_string();
+                saved.push_str(part);
+                let expected = packed(&saved, split_at);
+                let tail = expected.last().map_or("", String::as_str);
+                let cut = flush_cut(&saved, split_at);
+                prop_assert_eq!(cut.is_some(), expected.len() > 1);
+                let (prefix, pending) = saved.split_at(cut.unwrap_or(0));
+                prop_assert_eq!(pending, tail);
+                posted.extend(split_text(prefix, split_at).into_iter().map(str::to_owned));
+                saved = pending.to_owned();
             }
-            // The stream's end posts what is saved.
-            posted.extend(split_text(&saved, split_at).into_iter().map(str::to_string));
+            posted.extend(split_text(&saved, split_at).into_iter().map(str::to_owned));
             let whole = parts.concat();
-            prop_assert_eq!(posted.concat(), whole.clone(), "every byte of every part lands in exactly one message, in order");
-            prop_assert!(posted.iter().all(|message| !message.is_empty() && (message.len() <= split_at || message.chars().count() == 1)), "no message is over the split");
-            prop_assert_eq!(posted, split_text(&whole, split_at).into_iter().map(str::to_string).collect::<Vec<_>>(), "the same messages as the whole text posted at once");
+            prop_assert_eq!(&posted, &packed(&whole, split_at));
+            prop_assert_eq!(posted, split_text(&whole, split_at));
         }
     }
 

@@ -1,94 +1,43 @@
-//! A Grant permits calls at the project. Only its current seats qualify someone for work.
+//! A grant permits calls at the project. Only its current seats qualify someone for work.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_pack_api::rows::scope::Place;
-use laboratory::*;
 use pack_tasks::forms::*;
-use pack_tasks::{kinds, verbs, words};
-use proofs_host::{LetIn, refused};
-
-const OFF: core_pack_api::base::register::Name = words::NOT_ON_ROSTER;
+use pack_tasks::{kinds, verbs, words::NOT_ON_ROSTER};
+use proofs_host::refused;
 
 #[test]
 fn live_project_roster() {
-    let mut t = Tasks::open();
-    let place = t.v.start_project("Roster", id("world"));
-    let (b, o) = (t.v.let_in("B", Some(place)), t.v.let_in("O", Some(place)));
-    t.v.set_project_seats(place, &[b.person], None);
-    let no = |t: &mut Tasks, who: Option<LetIn>, verb, args: &[u8]| {
-        let args = frame(args.to_vec());
-        refused(t.v.call(who.map(|who| who.key), verb, args, place)).word
-    };
-    let create = |t: &mut Tasks, args: &CreateArgs| {
-        let made: Created = t.v.owner(verbs::CREATE, args, place);
-        made.task
-    };
-    let first = create(&mut t, &open("check the cover"));
-    let second = create(&mut t, &open("check the index"));
-    let give = |task, to: LetIn| AssignArgs { task, to: who(&to) };
+    let (mut t, [b, o]) = Tasks::open().in_project("Roster").with_members(["B", "O"]);
+    t.v.set_project_seats(t.place, &[b.person], None);
+    let first = t.create(None, &open("check the cover"));
+    let second = t.create(None, &open("check the index"));
 
-    // One gift off the roster stops the whole dispatch, also from the wider world.
-    let gives = vec![give(first, b), give(second, o)];
-    let wide = Place::whole_world(id("world"));
-    let dispatch =
-        t.v.owner_answer(verbs::DISPATCH, &DispatchArgs { gives }, wide);
-    assert_eq!(refused(dispatch).word, OFF);
-    let facts = t
-        .stored()
-        .into_iter()
-        .filter(|(key, _)| key.table == kinds::FACT);
-    assert_eq!(facts.count(), 2, "who made each task, and nothing more");
-    assert_eq!(
-        no(&mut t, None, verbs::ASSIGN, &bytes(&give(second, o))),
-        OFF
-    );
-    assert_eq!(
-        no(&mut t, None, verbs::CREATE, &bytes(&given("the title", &o))),
-        OFF
-    );
-    assert_eq!(no(&mut t, Some(o), verbs::TAKE, &bytes(&of(second))), OFF);
-    let _: Moved = t.v.done_by(Some(b.key), verbs::TAKE, &of(second), place);
-    let _: Moved = t.v.done_by(
-        Some(b.key),
-        verbs::FINISH,
-        &result(second, None, "checked"),
-        place,
-    );
-    let _: Moved = t.v.owner(verbs::ASSIGN, &give(first, b), place);
-    let _: Moved = t.v.done_by(Some(b.key), verbs::ACCEPT, &of(first), place);
-    let waiting = create(&mut t, &given("check the title", &b));
+    // A single off-roster assignment rejects the entire world-wide dispatch.
+    let gives = vec![give(first, &b), give(second, &o)];
+    let world = Place::whole_world(t.place.world);
+    let dispatch = t.v.owner_answer(verbs::DISPATCH, &DispatchArgs { gives }, world);
+    assert_eq!(refused(dispatch).word, NOT_ON_ROSTER);
+    let facts = t.stored().into_iter().filter(|(key, _)| key.table == kinds::FACT);
+    assert_eq!(facts.count(), 2, "only the two creations");
+    t.refuses(None, verbs::ASSIGN, &give(second, &o), NOT_ON_ROSTER);
+    t.refuses(None, verbs::CREATE, &given("the title", &o), NOT_ON_ROSTER);
+    t.refuses(Some(&o), verbs::TAKE, &of(second), NOT_ON_ROSTER);
+    t.begin(Some(&b), verbs::TAKE, second);
+    t.moved(Some(&b), verbs::FINISH, &result(second, None, "checked"));
+    t.moved(None, verbs::ASSIGN, &give(first, &b));
+    t.begin(Some(&b), verbs::ACCEPT, first);
+    let waiting = t.create(None, &given("check the title", &b));
 
-    // The seats change, the Grants do not: B finishes, accepts and is named no more; the lead and the board are.
-    t.v.set_project_seats(place, &[], Some(o.person));
-    assert_eq!(
-        no(
-            &mut t,
-            Some(b),
-            verbs::FINISH,
-            &bytes(&result(first, None, "checked"))
-        ),
-        OFF
-    );
-    assert_eq!(
-        no(&mut t, Some(b), verbs::ACCEPT, &bytes(&of(waiting))),
-        OFF
-    );
-    assert_eq!(
-        no(&mut t, None, verbs::REDO, &bytes(&note(second, ""))),
-        OFF
-    );
+    // The grants are unchanged. B can no longer accept, finish, or be reassigned.
+    t.v.set_project_seats(t.place, &[], Some(o.person));
+    let finish = result(first, None, "checked");
+    t.refuses(Some(&b), verbs::FINISH, &finish, NOT_ON_ROSTER);
+    t.refuses(Some(&b), verbs::ACCEPT, &of(waiting), NOT_ON_ROSTER);
+    t.refuses(None, verbs::REDO, &NoteArgs::new(second, ""), NOT_ON_ROSTER);
     let to = t.v.owner_person().into();
-    let _: Moved =
-        t.v.owner(verbs::REASSIGN, &AssignArgs { task: waiting, to }, place);
-    let _: Moved = t.v.owner(verbs::REASSIGN, &give(first, o), place);
-    let _: Moved = t.v.done_by(Some(o.key), verbs::ACCEPT, &of(first), place);
-    let done: Moved = t.v.done_by(
-        Some(o.key),
-        verbs::FINISH,
-        &result(first, None, "checked"),
-        place,
-    );
-    assert_eq!(done.state, TaskState::Done);
+    t.moved(None, verbs::REASSIGN, &AssignArgs { task: waiting, to });
+    t.moved(None, verbs::REASSIGN, &give(first, &o));
+    t.begin(Some(&o), verbs::ACCEPT, first);
+    t.moves_to(Some(&o), verbs::FINISH, &finish, TaskState::Done);
 }

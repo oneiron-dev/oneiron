@@ -1,5 +1,3 @@
-//! What `codemode.calls.read` shows of a run's settled calls, and to whom.
-
 use super::*;
 use core_pack_api::base::fingerprint::file_hash;
 use core_pack_api::base::hex;
@@ -20,17 +18,14 @@ fn whole(run: Id) -> CallsRead {
     }
 }
 
-/// A run's starter reads its calls. For one who is not shown the run there is none by that id, as for one that nobody
-/// made, and one without the power reads nothing.
 #[test]
 fn a_runs_calls_are_read_by_those_the_run_is_shown_to() {
-    let script = Arc::new(Script::default());
-    let mut vault = vault_with(&script);
+    let (mut vault, _) = scripted();
     vault.never_ask_for_reversible_work();
     let starter = vault.let_in("member-home-0001", Some(home()));
     let imports = [notes::LIST, core_pack::verbs::SWITCH_OFF];
     let calls = program("list\ncall pack.switch_off", &imports);
-    let ran = answer_of(vault.call_as(&starter.key, verbs::EXECUTE, &calls, home()));
+    let ran: RunAnswer = vault.done_by(Some(starter.key), verbs::EXECUTE, &calls, home());
 
     let own = Some(starter.key);
     let read: CallsSlice = vault.done_by(own, verbs::CALLS_READ, &whole(ran.run), home());
@@ -53,15 +48,12 @@ fn a_runs_calls_are_read_by_those_the_run_is_shown_to() {
     }
 }
 
-/// A read of the calls holds nothing of what they answered: not the bytes the program was handed, and no digest that a
-/// guess at them could be tried on.
 #[test]
 fn a_read_of_the_calls_holds_no_answer_and_no_digest_of_one() {
     let note = "marsh-heron-4417";
-    let script = Arc::new(Script::default());
-    let mut vault = vault_with(&script);
+    let (mut vault, script) = scripted();
     let calls = program(&format!("put {note}\nlist"), &[notes::PUT, notes::LIST]);
-    let ran = answer_of(vault.owner_answer(verbs::EXECUTE, &calls, home()));
+    let ran: RunAnswer = vault.owner(verbs::EXECUTE, &calls, home());
     let handed = script.handed.lock().expect("the handed answers").clone();
     let listed = handed.last().expect("the answer of the list");
     assert!(holds(listed, note.as_bytes()));
@@ -80,15 +72,11 @@ fn a_read_of_the_calls_holds_no_answer_and_no_digest_of_one() {
     }
 }
 
-/// The rows of a run may hold every form an answer was ever stored in. One that holds the answer's bytes is shown as
-/// withheld, one that was kept as its handle and length, unopened (a body alone has no large bytes to read), and each
-/// other as it is stored.
 #[test]
 fn every_stored_answer_is_shown_as_it_is_but_for_an_inline_one() {
-    let script = Arc::new(Script::default());
-    let mut vault = vault_with(&script);
+    let (mut vault, _) = scripted();
     let calls = program("list", &[notes::LIST]);
-    let ran = answer_of(vault.owner_answer(verbs::EXECUTE, &calls, home()));
+    let ran: RunAnswer = vault.owner(verbs::EXECUTE, &calls, home());
     let inline = b"marsh-heron-4417";
     let word = || "notes.not_found".to_owned();
     let mut answers = [
@@ -126,32 +114,21 @@ fn every_stored_answer_is_shown_as_it_is_but_for_an_inline_one() {
     assert_eq!(shown, answers);
 }
 
-/// A journal longer than the stretch that is asked for is read in two. Each read says how many calls there are and gives
-/// its own by their numbers; one from behind the end gives none.
 #[test]
 fn a_journal_is_read_in_the_stretches_its_reader_asks_for() {
-    let script = Arc::new(Script::default());
-    let mut vault = vault_with(&script);
+    let (mut vault, _) = scripted();
     let calls = "list\nfind heron\nput a heron\nfind heron\nlist";
     let calls = program(calls, &reads_and_write());
-    let ran = answer_of(vault.owner_answer(verbs::EXECUTE, &calls, home()));
-    let mut read = |from, count| {
-        let asked = CallsRead {
-            run: ran.run,
-            from,
-            count,
-        };
-        let read: CallsSlice = vault.owner(verbs::CALLS_READ, &asked, home());
-        let calls = read.entries.into_iter();
-        let calls: Vec<_> = calls.map(|call| (call.number, call.verb)).collect();
-        (read.total, calls)
-    };
-    let of = |calls: &[(u64, Name)]| -> Vec<(u64, String)> {
-        let named = calls.iter().map(|(n, verb)| (*n, verb.to_string()));
-        named.collect()
-    };
-    assert_eq!(read(0, 2), (5, of(&[(0, notes::LIST), (1, notes::FIND)])));
-    let rest = [(2, notes::PUT), (3, notes::FIND), (4, notes::LIST)];
-    assert_eq!(read(2, u64::MAX), (5, of(&rest)));
-    assert_eq!(read(9, 2), (5, vec![]));
+    let ran: RunAnswer = vault.owner(verbs::EXECUTE, &calls, home());
+    let expected = [notes::LIST, notes::FIND, notes::PUT, notes::FIND, notes::LIST];
+    for from in [0, 1, 2, 5, 9, u64::MAX] {
+        for count in [0, 1, 2, u64::MAX] {
+            let asked = CallsRead { run: ran.run, from, count };
+            let page: CallsSlice = vault.owner(verbs::CALLS_READ, &asked, home());
+            assert_eq!(page.total, 5);
+            let calls = page.entries.iter().map(|e| (e.number, e.verb.as_str()));
+            let slice = (0..).zip(expected.iter().map(Name::as_str)).skip(from as usize).take(count as usize);
+            assert!(calls.eq(slice), "from {from}, count {count}");
+        }
+    }
 }

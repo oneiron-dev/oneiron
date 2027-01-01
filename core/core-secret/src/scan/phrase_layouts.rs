@@ -1,6 +1,4 @@
-//! The tests of the recovery phrase's contract (c-gate-18e): the table of every layout the readings of c-gate-18,
-//! 18b, 18c and 18d named, the false refusals of ordinary lists and the bytes the reader reads. Every phrase is made
-//! from entropy (`phrase_of`), so none stands in this text.
+//! Synthetic phrases cover text, postcard and stored rows.
 
 use super::on_put::{decoded_runs, first_pattern_in, first_pattern_in_stored};
 use super::recovery_phrase::phrase_of;
@@ -123,82 +121,37 @@ fn a_recovery_phrase_is_named_in_every_named_layout_of_a_stored_body() {
     assert_eq!(first_pattern_in(&pc(&("a title", words.join(", "), "a plain line")), None), Some(RECOVERY_PHRASE));
 }
 
-/// The draw of a list word for row `row` of a rate: from a digest, so the rows are the same on every run.
 fn drawn(seed: [u16; 4]) -> &'static str {
-    let digest = Sha256::digest(seed.iter().flat_map(|n| n.to_be_bytes()).collect::<Vec<u8>>());
+    let digest = Sha256::digest(seed.map(u16::to_be_bytes).as_flattened());
     WORDS[usize::from(u16::from_be_bytes([digest[0], digest[1]]) & 0x7ff)]
 }
 
-/// The false refusals of ordinary lists, counted: a row `("tags", N list words, "a plain line")`, the words drawn at
-/// random and joined by `", "`, `" "` or `"\n- "`, 400 rows each. A 12-word list is a phrase when its checksum holds
-/// (1 in 16 by BIP39): every such row is refused. The reader reads each EDGE of a run as the whole word and as each
-/// shorter list word that ends (the first word) or starts (the last word) its letters, at most six readings, and the
-/// checksum chooses among them ([`edge_readings`]); a window's inner edge is read whole. So a list is refused at the
-/// rate of its windows with those readings: N = 12, one window of `a·b` readings (`a` and `b`: the readings of its
-/// first and last word) at 1 in 16 each; N = 13 or 14, two windows of 12 with `a + b` readings in all; N = 20, two of
-/// 18 (1 in 64 each); N = 24, the whole run, `a·b` at 1 in 256; N = 30 or 60, none. The rate is that, averaged over
-/// every pair of list words (c-gate-21: 7.6 in 100 for N = 12, 13.3 for 13 and 14, 3.4 for 20, 0.5 for 24; before the
-/// edge readings 6.3, 12.1, 3.1 and 0.4); the bound is the rate and three standard deviations of 400 draws.
+// Each cap is floor(400p + 3√(400p(1−p))). The fixed BIP39 English list
+// gives 1, 2 or 3 readings for 1724, 306 and 18 first words and 1 or 2
+// readings for 1938 and 110 last words. For edge counts a and b, average
+// p = 1 − (1 − 2^−bits)^tries over those pairs. Whole runs use a·b tries
+// (12 words, 4 bits or 24 words, 8 bits). Two windows use a+b tries
+// (13/14 words, 4 bits or 20 words, 6 bits). Longer runs have no window.
 #[test]
 fn a_row_of_list_words_as_tags_is_refused_no_more_often_than_the_checksum_allows() {
-    let mut over = Vec::new();
-    for (kind, joint) in [(0u16, ", "), (1, " "), (2, "\n- ")] {
-        for n in [12u16, 13, 14, 20, 24, 30, 60] {
+    let limits = [(12, 46), (13, 73), (14, 73), (20, 24), (24, 6), (30, 0), (60, 0)];
+    for (kind, joint) in [(0, ", "), (1, " "), (2, "\n- ")] {
+        for (n, limit) in limits {
             let mut refused = 0;
-            for row in 0..400u16 {
-                let tags: Vec<&str> = (0..n).map(|i| drawn([kind, n, row, i])).collect();
-                let named = first_pattern_in_stored(&pc(&("tags", tags.join(joint), "a plain line")), None) == Some(RECOVERY_PHRASE);
-                let is_a_phrase = n == 12 && first_pattern_in(tags.join(" ").as_bytes(), None) == Some(RECOVERY_PHRASE);
-                assert!(named || !is_a_phrase, "tags joined by {joint:?}, N = 12, row {row}: a phrase that is not refused");
+            for row in 0..400 {
+                let tags: Vec<_> = (0..n).map(|i| drawn([kind, n, row, i])).collect();
+                let bytes = pc(&("tags", tags.join(joint), "a plain line"));
+                let named = first_pattern_in_stored(&bytes, None) == Some(RECOVERY_PHRASE);
+                if n == 12 && first_pattern_in(tags.join(" ").as_bytes(), None) == Some(RECOVERY_PHRASE) {
+                    assert!(named, "missed phrase in row {row} joined by {joint:?}");
+                }
                 refused += usize::from(named);
             }
-            let rate = refusal_rate(n);
-            let bound = 400.0 * rate + 3.0 * (400.0 * rate * (1.0 - rate)).sqrt();
-            eprintln!("false refusals, tags joined by {joint:?}, N = {n}: {refused} in 400 (the rate with the edge readings: {:.1})", 400.0 * rate);
-            if refused as f64 > bound {
-                over.push(format!("{joint:?} N = {n}: {refused} in 400 (bound {bound:.1})"));
-            }
+            assert!(refused <= limit, "{n} words joined by {joint:?}, {refused} of 400, cap {limit}");
         }
     }
-    assert!(over.is_empty(), "over the bound: {over:?}");
 }
 
-/// The readings of a list word at a run's first edge (`ends`) or its last: the word and each shorter list word that
-/// ends or starts it, at most six (`recovery_phrase`'s `Run::word`).
-fn edge_readings(word: &str, ends: bool) -> usize {
-    let inside = WORDS.iter().filter(|other| other.len() < word.len() && if ends { word.ends_with(*other) } else { word.starts_with(*other) }).count();
-    (1 + inside).min(6)
-}
-
-/// The chance that a row of `n` drawn list words is refused, averaged over every first and last word: the windows of
-/// the contract (the doc of the test below) with the edge readings.
-fn refusal_rate(n: u16) -> f64 {
-    let (pass_one, sum) = match n {
-        12 => (1.0 - 0.5_f64.powi(4), false),
-        13 | 14 => (1.0 - 0.5_f64.powi(4), true),
-        20 => (1.0 - 0.5_f64.powi(6), true),
-        24 => (1.0 - 0.5_f64.powi(8), false),
-        _ => return 0.0,
-    };
-    let count = |ends: bool| WORDS.iter().fold([0.0_f64; 7], |mut seen, word| {
-        seen[edge_readings(word, ends)] += 1.0 / WORDS.len() as f64;
-        seen
-    });
-    let (firsts, lasts) = (count(true), count(false));
-    let mut rate = 0.0;
-    for (a, pa) in firsts.iter().enumerate().filter(|(_, p)| **p > 0.0) {
-        for (b, pb) in lasts.iter().enumerate().filter(|(_, p)| **p > 0.0) {
-            let readings = if sum { a + b } else { a * b };
-            rate += pa * pb * (1.0 - pass_one.powi(readings as i32));
-        }
-    }
-    rate
-}
-
-/// The bytes the one reader reads, counted and not timed: for a row of 64 KiB of prose, ASCII and with a non-ASCII
-/// letter in every sentence, in a positional body and in the stored form, the reader takes the body and each decoded
-/// string once, at most 3 times the body in all; it reads each byte it takes a bounded number of times (once, and a
-/// gap of at most 7 bytes once more). Nothing is named.
 #[test]
 fn the_one_reader_reads_a_64_kib_body_at_most_three_times() {
     for sentence in ["the quick note of the day, filed at 10:42 by the clerk; ", "la note rapide du jour, déposée à 10:42 par le greffier; "] {

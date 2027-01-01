@@ -1,19 +1,19 @@
-//! What the packs that compute take from a vault in which nothing is set, and what the Owner's own tighter value
-//! still does: the real Gate, Code Mode behind the fence for Python, and the GPU jobs. Only the verb the program
-//! calls is a test pack's.
+//! Default and owner-set limits on a fenced Code Mode import and a GPU order.
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{Reach, pack_holder};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::View;
-use core_pack_api::runner::{self, FENCE_IN_PROGRAM};
+use core_pack_api::runner;
+#[path = "local_job/fence.rs"]
+mod fence;
+use core_pack_api::FormWalker;
 use core_pack_api::{
     ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
     Pin, VerbDecl, Version,
 };
 use host_home as _;
-use host_node::fenced_code::FencedPython;
 use pack_code_mode::forms::{CodeSource, Execute, RunAnswer, RunState};
 use pack_code_mode::typed_prepare::ProgramLanguage;
 use pack_gpu_jobs::forms::{
@@ -35,7 +35,6 @@ fn declaration() -> Declaration {
     d
 }
 
-/// How long the run around it left each `sample.wait` of the five minutes it asks for.
 #[derive(Clone, Default)]
 struct Sample(Arc<Mutex<Vec<Duration>>>);
 
@@ -54,7 +53,7 @@ impl CompiledBody for Sample {
     ) -> Result<Answer, Refusal> {
         let left = runner::limit_wait(FIVE_MINUTES);
         self.0.lock().unwrap().push(left);
-        // Left all of them, it answers at once: the five minutes pass on no clock of the run's.
+        // Only the deadline case needs real elapsed time.
         if left < FIVE_MINUTES {
             std::thread::sleep(left);
         }
@@ -76,24 +75,14 @@ fn place() -> Place {
     Place::whole_world(Id::of(Purpose::new("sample.tests"), &[b"place"]))
 }
 
-/// A scratch vault with the three packs installed and no Setting set.
 fn vault(folder: &tempfile::TempDir, sample: Sample) -> Vault {
-    let mut roots = Vec::new();
-    for folder in host_node::sandbox_run::READABLE {
-        if let Ok(path) = std::fs::canonicalize(folder)
-            && !roots.iter().any(|root| path.starts_with(root))
-        {
-            roots.push(path);
-        }
-    }
-    let python = FencedPython::admitted(folder.path().to_owned(), roots).unwrap();
-    let mut v = Vault::open(
-        Build::default()
-            .with_pack(declaration(), sample)
-            .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
-            .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
-            .with_in_program_runner(FENCE_IN_PROGRAM, Arc::new(python)),
-    );
+    let build = Build::default()
+        .with_pack(declaration(), sample)
+        .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
+        .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body());
+    let mut v = Vault::open(fence::runner(build, folder, |forms| {
+        forms.form::<()>(EMPTY)
+    }));
     v.install(&declaration());
     v.install(&pack_code_mode::declaration());
     v.install(&pack_gpu_jobs::declaration());
@@ -102,19 +91,21 @@ fn vault(folder: &tempfile::TempDir, sample: Sample) -> Vault {
     v
 }
 
-fn set(v: &mut Vault, key: Name, value: i64) {
-    let answer = v.set(None, key, Value::Int(value));
-    v.done_or_confirmed(answer, &Name::new("setting.set"));
-}
-
-fn run(v: &mut Vault, code: &str) -> RunAnswer {
+fn run(v: &mut Vault) -> RunAnswer {
+    #[cfg(not(target_os = "macos"))]
+    let (language, code) = (ProgramLanguage::Python, "sample.wait()\nprint('done')");
+    #[cfg(target_os = "macos")]
+    let (language, code) = (
+        ProgramLanguage::JavaScript,
+        "await oneiron.sample.wait(null); finish('done\\n');",
+    );
     let program = Execute {
         code: code.into(),
         input: vec![],
         source: CodeSource::Vault,
         framed: vec![],
         imports: vec![WAIT, Name::new("print")],
-        language: ProgramLanguage::Python,
+        language,
     };
     v.owner(pack_code_mode::verbs::EXECUTE, &program, place())
 }
@@ -134,18 +125,27 @@ fn job(arguments: usize) -> WorkloadPin {
 }
 
 #[test]
-fn with_nothing_set_a_program_that_takes_five_minutes_finishes_by_itself() {
+fn the_owner_can_shorten_the_default_code_deadline() {
     let folder = tempfile::tempdir().unwrap();
     let sample = Sample::default();
     let mut v = vault(&folder, sample.clone());
-    let answer = run(&mut v, "sample.wait()\nprint('done')");
+    let answer = run(&mut v);
     assert_eq!(answer.state, RunState::Finished);
     assert_eq!(answer.output, b"done\n");
-    assert_eq!(*sample.0.lock().unwrap(), [FIVE_MINUTES]);
+    let waits = || std::mem::take(&mut *sample.0.lock().unwrap());
+    assert_eq!(waits(), [FIVE_MINUTES]);
+    v.put_setting(pack_code_mode::keys::RUN_DEADLINE_MS, Value::Int(1_000));
+    assert_eq!(run(&mut v).state, RunState::Expired);
+    let left = waits();
+    assert!(!left.is_empty(), "expired before entering sample.wait");
+    assert!(
+        left.iter()
+            .all(|duration| *duration <= Duration::from_secs(1))
+    );
 }
 
 #[test]
-fn with_nothing_set_a_job_of_a_hundred_arguments_is_accepted() {
+fn a_workload_accepts_a_hundred_arguments_until_the_owner_sets_a_limit() {
     let folder = tempfile::tempdir().unwrap();
     let mut v = vault(&folder, Sample::default());
     let pinned: WorkloadRef = v.owner(pack_gpu_jobs::verbs::WORKLOAD_PIN, &job(100), place());
@@ -168,20 +168,8 @@ fn with_nothing_set_a_job_of_a_hundred_arguments_is_accepted() {
         earliest: None,
     };
     assert_eq!(placed.state, open);
-}
 
-#[test]
-fn a_tighter_value_the_owner_sets_is_kept() {
-    let folder = tempfile::tempdir().unwrap();
-    let sample = Sample::default();
-    let mut v = vault(&folder, sample.clone());
-    set(&mut v, pack_code_mode::keys::RUN_DEADLINE_MS, 1_000);
-    let answer = run(&mut v, "sample.wait()\nprint('done')");
-    assert_eq!(answer.state, RunState::Expired);
-    let waits = sample.0.lock().unwrap().clone();
-    assert!(waits.iter().all(|left| *left <= Duration::from_secs(1)));
-
-    set(&mut v, pack_gpu_jobs::keys::WORKLOAD_ARGS_MAX, 64);
+    v.put_setting(pack_gpu_jobs::keys::WORKLOAD_ARGS_MAX, Value::Int(64));
     let pin = pack_gpu_jobs::verbs::WORKLOAD_PIN;
     let refusal = refused(v.owner_answer(pin.clone(), &job(65), place()));
     assert_eq!(refusal.word, pack_gpu_jobs::words::WORKLOAD_SHAPE);

@@ -1,8 +1,7 @@
-//! A row of a plain table written in the SAME batch as a source it names, or from a row of the calling pack's own
-//! plain table (the fan-out's needs ADEF-NEW-4, CRIT-DERIVED-SOURCE, C-6, SKILL-N1, BCACHE-N6). Such a source is
-//! read as the batch writes it: its place, the moment of the act, its band, and the sources its own lineage row
-//! names. Nothing here judges a reader: the lineage made is judged where every lineage is (`crate::lineage`), and
-//! an erase finds the row by that lineage, as it finds every derived row.
+//! A source written by the current batch contributes its new place, band,
+//! lineage and the time of this act. Apply the same rule to a source in
+//! the pack's own plain table. [`crate::lineage`] uses these readings for
+//! visibility and erasure after commit.
 
 use crate::NewRecord;
 use crate::body_moves::{IsShown, SideRows, not_shown, put_table_row_read};

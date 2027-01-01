@@ -320,152 +320,119 @@ fn pax_path(body: &[u8]) -> Result<Option<String>, &'static str> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Write;
+    use super::{PackageBounds, PackageFile, read_skill_archive};
+    use std::io::{Cursor, Write};
+    const BOUNDS: PackageBounds = PackageBounds::DEFAULT;
+    const PAST_BOUNDS: &str = "a skill archive exceeds the package bounds";
 
-    use super::*;
+    type Entry<'a> = (&'a str, u8, &'a str, &'a [u8]);
+    const SKILL: Entry<'_> = ("SKILL.md", b'0', "", b"x");
 
-    /// One tar entry: a ustar header of `kind` with `name`, `link` and `body`.
-    fn entry(out: &mut Vec<u8>, name: &str, kind: u8, link: &str, body: &[u8]) {
-        let mut header = [0_u8; BLOCK];
-        header[..name.len()].copy_from_slice(name.as_bytes());
-        header[124..135].copy_from_slice(format!("{:011o}", body.len()).as_bytes());
-        header[156] = kind;
-        header[157..157 + link.len()].copy_from_slice(link.as_bytes());
-        header[257..262].copy_from_slice(b"ustar");
-        out.extend_from_slice(&header);
-        out.extend_from_slice(body);
-        out.resize(out.len().div_ceil(BLOCK) * BLOCK, 0);
+    fn tar(entries: &[Entry<'_>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for &(name, kind, link, body) in entries {
+            let mut header = [0_u8; 512];
+            header[..name.len()].copy_from_slice(name.as_bytes());
+            header[124..135].copy_from_slice(format!("{:011o}", body.len()).as_bytes());
+            header[156] = kind;
+            header[157..157 + link.len()].copy_from_slice(link.as_bytes());
+            header[257..262].copy_from_slice(b"ustar");
+            out.extend_from_slice(&header);
+            out.extend_from_slice(body);
+            out.resize(out.len().div_ceil(512) * 512, 0);
+        }
+        out.extend_from_slice(&[0; 1024]);
+        out
     }
 
-    fn gzip(tar: &[u8]) -> Vec<u8> {
+    fn gzip(raw: &[u8]) -> Vec<u8> {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        encoder.write_all(tar).unwrap();
-        encoder.write_all(&[0; 2 * BLOCK]).unwrap();
+        encoder.write_all(raw).unwrap();
         encoder.finish().unwrap()
     }
 
-    fn tar_of(entries: &[(&str, u8, &str, &[u8])]) -> Vec<u8> {
-        let mut tar = Vec::new();
-        for (name, kind, link, body) in entries {
-            entry(&mut tar, name, *kind, link, body);
-        }
-        gzip(&tar)
-    }
-
-    fn zip_of(files: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
-        for (name, body) in files {
-            writer.start_file(*name, zip::write::FileOptions::default()).unwrap();
-            writer.write_all(body).unwrap();
-        }
-        writer.finish().unwrap().into_inner()
+    fn unpack(entries: &[Entry<'_>]) -> Result<Vec<PackageFile>, &'static str> {
+        read_skill_archive(&gzip(&tar(entries)), &BOUNDS)
     }
 
     #[test]
     fn a_zip_reads_and_needs_skill_md_at_the_root() {
-        let files = read_skill_archive(&zip_of(&[("SKILL.md", b"x"), ("doc/a.md", b"y")]), &PackageBounds::DEFAULT).unwrap();
-        assert_eq!(files.len(), 2);
-        assert_eq!(read_skill_archive(&zip_of(&[("sub/SKILL.md", b"x")]), &PackageBounds::DEFAULT), Err("a skill archive holds no SKILL.md at its root"));
-        assert_eq!(read_skill_archive(b"plain text", &PackageBounds::DEFAULT), Err("a skill archive is neither .tar.gz nor .zip"));
+        let open = |names: &[&str]| {
+            let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for name in names {
+                writer.start_file(*name, zip::write::FileOptions::default()).unwrap();
+                writer.write_all(name.as_bytes()).unwrap();
+            }
+            read_skill_archive(&writer.finish().unwrap().into_inner(), &BOUNDS)
+        };
+        let names = ["SKILL.md", "doc/a.md"];
+        let files = open(&names).unwrap();
+        assert_eq!(files, names.map(|s| PackageFile { path: s.into(), content: s.as_bytes().to_vec() }));
+        assert_eq!(open(&["sub/SKILL.md"]), Err("a skill archive holds no SKILL.md at its root"));
+        assert_eq!(read_skill_archive(b"plain text", &BOUNDS), Err("a skill archive is neither .tar.gz nor .zip"));
     }
 
     #[test]
     fn a_path_or_link_that_leaves_the_folder_refuses() {
-        let escape = tar_of(&[("SKILL.md", b'0', "", b"x"), ("../evil", b'0', "", b"x")]);
-        assert_eq!(read_skill_archive(&escape, &PackageBounds::DEFAULT), Err(LEAVES_FOLDER));
-        let absolute = tar_of(&[("/etc/x", b'0', "", b"x")]);
-        assert_eq!(read_skill_archive(&absolute, &PackageBounds::DEFAULT), Err(LEAVES_FOLDER));
-        let link_out = tar_of(&[("SKILL.md", b'0', "", b"x"), ("a", b'2', "../../etc/passwd", b"")]);
-        assert_eq!(read_skill_archive(&link_out, &PackageBounds::DEFAULT), Err("a skill archive link leaves the skill folder"));
-        let dangling = tar_of(&[("SKILL.md", b'0', "", b"x"), ("a", b'1', "missing", b"")]);
-        assert_eq!(read_skill_archive(&dangling, &PackageBounds::DEFAULT), Err("a skill archive link names no file in it"));
-        let twice = tar_of(&[("SKILL.md", b'0', "", b"x"), ("skill.md", b'0', "", b"y")]);
-        assert_eq!(read_skill_archive(&twice, &PackageBounds::DEFAULT), Err("duplicate skill tree path"));
-        let device = tar_of(&[("SKILL.md", b'0', "", b"x"), ("dev", b'3', "", b"")]);
-        assert_eq!(read_skill_archive(&device, &PackageBounds::DEFAULT), Err("a skill archive holds a device or pipe"));
+        let leaves = "a skill archive path leaves the skill folder";
+        for (path, kind, link, reason) in [
+            ("../evil", b'0', "", leaves),
+            ("/etc/x", b'0', "", leaves),
+            ("a", b'2', "../../etc/passwd", "a skill archive link leaves the skill folder"),
+            ("a", b'1', "missing", "a skill archive link names no file in it"),
+            ("skill.md", b'0', "", "duplicate skill tree path"),
+            ("dev", b'3', "", "a skill archive holds a device or pipe"),
+        ] {
+            assert_eq!(unpack(&[SKILL, (path, kind, link, b"")]), Err(reason), "{path}");
+        }
+        let files = unpack(&[SKILL, ("doc/copy", b'2', "../SKILL.md", b"")]).unwrap();
+        assert_eq!(files[1].content, b"x");
     }
 
     #[test]
     fn every_bound_refuses_past_its_value() {
-        let bytes = tar_of(&[("SKILL.md", b'0', "", &[b'a'; 100]), ("b", b'0', "", &[b'b'; 100])]);
-        let tight = |change: fn(&mut PackageBounds)| {
-            let mut bounds = PackageBounds::DEFAULT;
-            change(&mut bounds);
-            read_skill_archive(&bytes, &bounds)
-        };
-        assert!(tight(|_| {}).is_ok());
-        assert_eq!(tight(|b| b.file_max_bytes = 99), Err(PAST_BOUNDS));
-        assert_eq!(tight(|b| b.max_files = 1), Err(PAST_BOUNDS));
-        assert_eq!(tight(|b| b.expanded_max_bytes = 2 * BLOCK), Err(PAST_BOUNDS));
-        assert_eq!(tight(|b| b.max_bytes = 150), Err(PAST_BOUNDS));
-    }
-
-    fn pax_record(key: &str, value: &str) -> String {
-        let rest = format!(" {key}={value}\n");
-        let mut len = rest.len() + 1;
-        loop {
-            let candidate = format!("{len}{rest}");
-            if candidate.len() == len {
-                return candidate;
-            }
-            len = candidate.len();
+        let bytes = gzip(&tar(&[("SKILL.md", b'0', "", &[b'a'; 100]), ("b", b'0', "", &[b'b'; 100])]));
+        assert!(read_skill_archive(&bytes, &BOUNDS).is_ok());
+        for bounds in [
+            PackageBounds { file_max_bytes: 99, ..BOUNDS },
+            PackageBounds { max_files: 1, ..BOUNDS },
+            PackageBounds { expanded_max_bytes: 1024, ..BOUNDS },
+            PackageBounds { max_bytes: 150, ..BOUNDS },
+        ] {
+            assert_eq!(read_skill_archive(&bytes, &bounds), Err(PAST_BOUNDS), "{bounds:?}");
         }
     }
 
     #[test]
-    fn a_pax_or_gnu_long_name_names_the_next_entry_and_a_cut_tar_refuses() {
+    fn extended_headers_rename_only_the_next_entry() {
         let long = format!("{}/SKILL.md", "d".repeat(120));
-        let pax = pax_record("path", &long);
-        let files = read_skill_archive(&tar_of(&[("SKILL.md", b'0', "", b"x"), ("pax", b'x', "", pax.as_bytes()), ("short", b'0', "", b"y")]), &PackageBounds::DEFAULT).unwrap();
+        let short: Entry<'_> = ("short", b'0', "", b"body");
+        let pax = format!("139 path={long}\n");
+        let files = unpack(&[SKILL, ("pax", b'x', "", pax.as_bytes()), short]).unwrap();
         assert_eq!(files[1].path, long);
-        let files = read_skill_archive(&tar_of(&[("././@LongLink", b'L', "", long.as_bytes()), ("x", b'0', "", b"y"), ("SKILL.md", b'0', "", b"z")]), &PackageBounds::DEFAULT).unwrap();
+        let files = unpack(&[("././@LongLink", b'L', "", long.as_bytes()), short, SKILL]).unwrap();
         assert_eq!(files[0].path, long);
-        let mut cut = Vec::new();
-        entry(&mut cut, "SKILL.md", b'0', "", &[b'a'; 1000]);
-        cut.truncate(BLOCK + 100);
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
-        encoder.write_all(&cut).unwrap();
-        assert_eq!(read_skill_archive(&encoder.finish().unwrap(), &PackageBounds::DEFAULT), Err(CUT_SHORT));
+        let cut = tar(&[("SKILL.md", b'0', "", &[b'a'; 1000])]);
+        assert_eq!(read_skill_archive(&gzip(&cut[..612]), &BOUNDS), Err("a skill archive is cut short"));
     }
 
     #[test]
     fn pax_extended_header_preserves_multiline_path_by_byte_length() {
-        let multiline = "docs/line1\nline2.md";
-        let pax = format!(
-            "{}{}{}",
-            pax_record("mtime", "1700000000"),
-            pax_record("path", multiline),
-            pax_record("comment", "trailing\nrecord"),
-        );
-        let archive = tar_of(&[
-            ("SKILL.md", b'0', "", b"x"),
-            ("pax", b'x', "", pax.as_bytes()),
-            ("short", b'0', "", b"body"),
-        ]);
-        let files = read_skill_archive(&archive, &PackageBounds::DEFAULT)
-            .expect("valid pax archive reads");
-        assert_eq!(files[1].path, multiline);
-
+        let read =
+            |header: &str| unpack(&[SKILL, ("pax", b'x', "", header.as_bytes()), ("short", b'0', "", b"body")]);
+        let files =
+            read("20 mtime=1700000000\n28 path=docs/line1\nline2.md\n27 comment=trailing\nrecord\n").unwrap();
+        assert_eq!(files[1].path, "docs/line1\nline2.md");
         for malformed in [
-            b"0 path=a\n".as_slice(),
-            b"5 path=a\n".as_slice(),
-            b"999 path=a\n".as_slice(),
-            b"12 path=ab\nc".as_slice(),
-            b"30 path=docs/a/b/c.md\n".as_slice(),
-            b"abc path=a\n".as_slice(),
-            b"09 path=a\n".as_slice(),
+            "0 path=a\n",
+            "5 path=a\n",
+            "999 path=a\n",
+            "12 path=ab\nc",
+            "30 path=docs/a/b/c.md\n",
+            "abc path=a\n",
+            "09 path=a\n",
         ] {
-            let bad = tar_of(&[
-                ("SKILL.md", b'0', "", b"x"),
-                ("pax", b'x', "", malformed),
-                ("short", b'0', "", b"body"),
-            ]);
-            assert_eq!(
-                read_skill_archive(&bad, &PackageBounds::DEFAULT),
-                Err(MALFORMED_PAX),
-                "malformed pax header must be rejected: {:?}",
-                String::from_utf8_lossy(malformed)
-            );
+            assert_eq!(read(malformed), Err("a skill archive has a malformed pax header"), "{malformed:?}");
         }
     }
 }

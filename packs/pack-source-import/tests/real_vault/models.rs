@@ -1,13 +1,8 @@
-//! The model under a history's turns and the owner's exchanges (continuity plan, run R2): the model each reply was
-//! written by is kept beside the document, never in it; the pairs name the owner's turn, the reply and the owner's
-//! next turn by segment ids.
-
-use crate::fixtures::{attach, documents_of, installed, read, run, stored_documents, turns};
+use crate::fixtures::{attach, installed, only_document, read, run, stored_documents, turns};
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
 use pack_source_import::forms::{Adapter, Counts, Format, Pair, Read, ReadAnswer};
 
-/// A Claude Code session log of `(speaker, words, model)` lines, each line the child of the one before.
 pub(crate) fn session_log(lines: &[(&str, &str, Option<&str>)]) -> String {
     let line = |(n, (speaker, words, model)): (usize, &(&str, &str, Option<&str>))| {
         let parent = n.checked_sub(1).map(|before| format!("t-{before}"));
@@ -28,21 +23,17 @@ const SWITCHED: [(&str, &str, Option<&str>); 4] = [
     ("assistant", "High water at six.", Some("stand-in-model-b")),
 ];
 
-/// A history landed before its models were stated (its source stated none, as every history landed before the side
-/// list was) reads with none. A re-import of it that states them keeps the document: the same row at the same
-/// version with the same bytes, no second version, and the models read back beside it.
 #[test]
 fn a_history_landed_without_its_models_reads_with_none_and_a_reimport_that_states_them_keeps_the_documents_version_and_bytes() {
     let mut vault = installed();
     let source = attach(&mut vault, Adapter::Shipped(Format::ClaudeCodeLog), false);
     let unstated: Vec<(&str, &str, Option<&str>)> = SWITCHED.iter().map(|(speaker, words, _)| (*speaker, *words, None)).collect();
     let first = run(&mut vault, source, session_log(&unstated).as_bytes(), Some("s-1"));
-    let thread = documents_of(&mut vault, first.batch)[0];
+    let thread = only_document(&mut vault, first.batch);
     assert!(turns(&mut vault, thread).turns.iter().all(|turn| turn.model.is_none()), "a history whose source stated no model reads with none");
     let document_row = |vault: &mut proofs_host::Vault| {
         let key = RowKey::by_id(TABLE_ENTITY, thread);
-        let row = vault.stored_rows().into_iter().find(|(stored, _)| *stored == key).map(|(_, row)| (row.version(), row.body.clone()));
-        vault.reopen();
+        let row = vault.rows_and_reopen().into_iter().find(|(stored, _)| *stored == key).map(|(_, row)| (row.version(), row.body.clone()));
         row.expect("the document stands")
     };
     let before = document_row(&mut vault);
@@ -55,10 +46,6 @@ fn a_history_landed_without_its_models_reads_with_none_and_a_reimport_that_state
     assert_eq!(models, [None, Some("stand-in-model-a".into()), None, Some("stand-in-model-b".into())], "the models a re-import states read back beside it");
 }
 
-/// The two rules of the pairs the first test does not reach, and a typed command: `said` is the LAST reply of the
-/// person's before the owner speaks again (a reply in several turns around tool calls); a slash command the owner
-/// typed after a reply (`/model <name>`) is no answer to it and is passed over; a turn of another speaker ends the
-/// exchange with no next turn; an owner's last turn with no reply makes no pair.
 #[test]
 fn the_pairs_take_the_last_reply_pass_over_a_typed_command_and_end_at_another_speaker() {
     let mut vault = installed();
@@ -75,7 +62,7 @@ fn the_pairs_take_the_last_reply_pass_over_a_typed_command_and_end_at_another_sp
     ];
     let jsonl: Vec<String> = lines.iter().enumerate().map(|(n, (speaker, text))| serde_json::json!({"id": format!("t-{n}"), "speaker": speaker, "text": text, "ts": 1000 + n}).to_string()).collect();
     let ran = run(&mut vault, source, jsonl.join("\n").as_bytes(), Some("harbour"));
-    let thread = documents_of(&mut vault, ran.batch)[0];
+    let thread = only_document(&mut vault, ran.batch);
     let seen = turns(&mut vault, thread).turns;
     assert_eq!(seen.iter().map(|turn| turn.speaker.as_str()).collect::<Vec<_>>(), lines.map(|(speaker, _)| speaker), "the speakers as the source names them");
     let ReadAnswer::Pairs(pairs) = read(&mut vault, Read::Pairs { document: thread }) else { panic!("pairs") };

@@ -1,12 +1,16 @@
-//! The doors of `consolidate.settle`'s intake (line 17 of the second reading): one place, a pinned text row, cited
-//! spans and witnesses, each refused by name through the real reader.
+//! Source pins, evidence, writer authority and reversible settlement through the Gate.
 
+use super::conversation::Turn;
 use super::*;
+use ItemOutcome::{
+    ConflictOpen, CountedBefore, Held, NewClaim, Proposed, Refused, Replaced, Supported,
+};
 use core_gate::core_body::part_a::memory::{SUPERSEDE_CLAIM, SupersedeClaimInput};
 use core_memory::{ApprovalState, BeliefState, Lineage, lineage_key};
 use core_pack_api::rows::memory::claim_of_key;
 use core_pack_api::rows::readers::Readers;
 use core_pack_api::rows::store::Row;
+use std::collections::BTreeMap;
 
 fn row(v: &mut Vault, key: &RowKey) -> Row {
     v.rows_and_reopen()
@@ -16,52 +20,37 @@ fn row(v: &mut Vault, key: &RowKey) -> Row {
         .1
 }
 
-fn candidate(v: &mut Vault, who: EntityId, value: &str, source: &RowKey) -> Candidate {
+pub(super) fn candidate(v: &mut Vault, who: EntityId, value: &str, source: &RowKey) -> Candidate {
+    from_source(
+        v,
+        Subject::Entity {
+            entity: core_memory::entity_key(who),
+        },
+        value,
+        source,
+    )
+}
+
+fn from_source(v: &mut Vault, subject: Subject, value: &str, source: &RowKey) -> Candidate {
     let at = SourceAt {
         key: source.clone(),
         version: row(v, source).version(),
     };
     let quote = ByteSpan { start: 0, end: 3 };
-    Candidate {
-        source: at.clone(),
-        place: home(),
-        text_row: source.clone(),
-        passage: quote,
-        quote,
-        whitespace_folded: false,
-        subject: Subject::Entity {
-            entity: core_memory::entity_key(who),
-        },
-        predicate: "fact.drinks".into(),
-        value: value.into(),
-        confidence: 900,
-        speaker: Speaker::Person,
-        imported: false,
-        made_from: MadeFrom::SavedTags,
-        hints: Vec::new(),
-        evidence: vec![Cited {
-            text: at,
-            quote,
-            whitespace_folded: false,
-        }],
-        witnesses: Vec::new(),
-    }
+    test_notes::from_saved_tags(home(), at, quote, subject, "fact.drinks", value)
 }
 
 #[test]
 fn settlement_enforces_fanout_tainted_width_cap_per_round() {
     let mut v = vault();
     v.put_setting(keys::FANOUT_TAINTED, Value::Int(1));
-    v.put_setting(
-        keys::SINGLE_VALUED_PREDICATES,
-        Value::Text("fact.drinks".into()),
-    );
+    single_valued(&mut v);
     // Each import can propose a change to a different person's stated head.
     let tea = v.keep_record("tea", home());
     let mut candidates = Vec::new();
     for name in ["ana", "bo"] {
         let who = entity(&mut v, name, home());
-        claim(&mut v, who, "water", Source::UserStated, &[], name, home());
+        stated_water(&mut v, who, name);
         let mut c = candidate(&mut v, who, "tea", &tea);
         c.imported = true;
         candidates.push(c);
@@ -71,10 +60,8 @@ fn settlement_enforces_fanout_tainted_width_cap_per_round() {
     let mut deferred = Vec::new();
     for item in &first.items {
         match item.outcome {
-            ItemOutcome::Proposed { .. } => {}
-            ItemOutcome::Held { .. } => {
-                deferred.push(ask.candidates[item.candidate as usize].clone())
-            }
+            Proposed { .. } => {}
+            Held { .. } => deferred.push(ask.candidates[item.candidate as usize].clone()),
             _ => panic!("{item:?}"),
         }
     }
@@ -85,139 +72,113 @@ fn settlement_enforces_fanout_tainted_width_cap_per_round() {
         rows.iter().filter(|(k, _)| k.table == TABLE_CLAIM).count(),
         3
     );
-    let next = SettleAsked {
-        candidates: deferred,
+    let second = settle(&mut v, deferred);
+    assert!(matches!(second.items[0].outcome, Proposed { .. }));
+}
+
+fn observation(v: &mut Vault, place: Place, from: &[RowKey], origin: &[u8]) -> RowKey {
+    let input = PutRecordInput {
+        source: Source::Observed,
+        written_from: from.to_vec(),
+        ..memory::record_input(origin, "tea")
     };
-    let second: Settled = v.owner(verbs::SETTLE, &next, home());
-    assert!(matches!(
-        second.items[0].outcome,
-        ItemOutcome::Proposed { .. }
-    ));
+    v.owner_at(PUT_RECORD, &input, place)
+}
+
+fn keeper_vault() -> Vault {
+    let (keeper, writer) = conversation::keeper();
+    installed(
+        Build::default()
+            .with_pack(keeper, writer)
+            .with_pack(declaration(), body()),
+    )
+}
+
+// Both alternatives name the same pinned bytes, including in a proposal.
+fn alternatives(v: &mut Vault, who: EntityId, source: &RowKey) -> Vec<Candidate> {
+    let tea = candidate(v, who, "tea", source);
+    let coffee = Candidate {
+        value: "coffee".into(),
+        ..tea.clone()
+    };
+    vec![tea, coffee]
+}
+
+fn settle(v: &mut Vault, candidates: Vec<Candidate>) -> Settled {
+    let place = candidates[0].place;
+    let expected = candidates.len();
+    let settled: Settled = v.owner(verbs::SETTLE, &SettleAsked { candidates }, place);
+    assert_eq!(settled.items.len(), expected);
+    for (i, item) in settled.items.iter().enumerate() {
+        assert_eq!(item.candidate as usize, i);
+    }
+    settled
+}
+
+fn lineage(v: &mut Vault, key: &RowKey) -> Lineage {
+    row(v, &lineage_key(key)).read().unwrap()
+}
+
+fn stated_water(v: &mut Vault, who: EntityId, origin: &str) -> RowKey {
+    claim(v, who, "water", Source::UserStated, &[], origin, home())
+}
+
+fn single_valued(v: &mut Vault) {
+    v.put_setting(
+        keys::SINGLE_VALUED_PREDICATES,
+        Value::Text("fact.drinks".into()),
+    );
 }
 
 #[test]
 fn settlement_holds_observed_preference_below_bar_and_lands_above_bar() {
-    use core_pack_api::Answer;
-    use core_pack_api::rows::conversation::*;
-    use core_pack_api::rows::store::{Batch, Draft, Expected};
-    use proofs_host::{Steered, Steps, calling_pack};
-
-    let (mut keeper, caller) = calling_pack::calling_any([]);
-    keeper.ports_filled.push(PORT_CONVERSATION_KEEPER);
-    let steps = Steps::default();
-    let writer = Steered::pinned(keeper.pin(), caller, steps.clone());
-    let build = Build::default()
-        .with_pack(declaration(), body())
-        .with_pack(keeper.clone(), writer);
-    let mut v = Vault::open(build);
-    v.install(&keeper);
-    v.install(&declaration());
+    let mut v = keeper_vault();
     let owner = EntityId(v.owner_person().0);
     let place = row(&mut v, &core_memory::entity_key(owner)).place;
     v.put_setting(keys::OBSERVED_MIN_OBSERVATIONS, Value::Int(4));
     v.put_setting(keys::OBSERVED_MIN_SESSIONS, Value::Int(3));
-
-    let conversation = ConversationId::of(&[b"drinks"]);
-    let turns = [0u8, 1, 2, 3, 4].map(|n| TurnId::of(&[&[n]]));
-    steps.next(calling_pack::CALL, move |call| {
-        let at = call.cx.at;
-        let level = level::PRIVATE;
-        let thread = ConversationBody {
-            person: owner.0,
-            at,
-            level,
-            within: None,
-            kept: vec![],
+    let mut follows = None;
+    let turns = [0, 1, 2, 3, 4].map(|i| {
+        let turn = Turn {
+            session: i / 2,
+            follows,
+            ..Turn::new(&format!("order-{i}"), "tea")
         };
-        let root = conversation_key(conversation);
-        let mut rows = vec![Draft::in_form(root, TABLE_CONVERSATION, place, &thread)];
-        let opened = SessionBody {
-            conversation,
-            at,
-            anchor: None,
-            seated: None,
-            level,
-            kept: vec![],
-        };
-        let sessions = [0u8, 1, 2].map(|n| SessionId::of(&[&[n]]));
-        for session in sessions {
-            let key = session_key(conversation, session);
-            rows.push(Draft::in_form(key, TABLE_SESSION, place, &opened));
-        }
-        for (i, turn) in turns.into_iter().enumerate() {
-            let said = TurnBody {
-                conversation,
-                session: sessions[i / 2],
-                author: owner.0,
-                at,
-                follows: i.checked_sub(1).map(|j| turns[j]),
-                thread: None,
-                text: "tea".into(),
-                level,
-                kept: vec![],
-            };
-            let key = turn_key(conversation, turn);
-            rows.push(Draft::in_form(key, TABLE_TURN, place, &said));
-        }
-        let mut batch = Batch::new();
-        for draft in rows {
-            let draft = draft.unwrap();
-            batch = batch.expect(draft.key.clone(), Expected::Absent).put(draft);
-        }
-        Ok(Answer {
-            batch,
-            ..Answer::default()
-        })
+        follows = Some(turn.id);
+        turn.post(&mut v, None, place).turn
     });
-    let _: () = v.owner(calling_pack::CALL, &(), place);
-    let observation = PutRecordInput {
-        kind: Name::new("memory.record"),
-        text: "tea".into(),
-        fields: Default::default(),
-        source: Source::Observed,
-        level: level::PRIVATE,
-        written_from: vec![],
-        origin: vec![],
-        occurred: None,
-    };
-    let source = core_verb(&mut v, PUT_RECORD, &observation, place);
+    let source = observation(&mut v, place, &[], b"");
     let mut preference = candidate(&mut v, owner, "tea", &source);
     preference.place = place;
     preference.predicate = "preference.drinks".into();
-    let citations = turns.map(|turn| {
-        let key = turn_key(conversation, turn);
-        let version = row(&mut v, &key).version();
+    let snapshot: BTreeMap<_, _> = v.rows_and_reopen().into_iter().collect();
+    let citations = turns.map(|key| {
+        let version = snapshot[&key].version();
         Cited {
             text: SourceAt { key, version },
             quote: preference.quote,
             whitespace_folded: false,
         }
     });
-    let settle = |v: &mut Vault, indices: [usize; 4]| -> Settled {
+    let observed = |v: &mut Vault, indices: [usize; 4]| {
         let mut c = preference.clone();
         c.evidence.extend(indices.map(|i| citations[i].clone()));
-        v.owner(
-            verbs::SETTLE,
-            &SettleAsked {
-                candidates: vec![c],
-            },
-            place,
-        )
+        settle(v, vec![c])
     };
     // Three turns in three sessions (one repeated), then four in just two.
     for indices in [[0, 2, 4, 4], [0, 1, 2, 3]] {
-        let held = settle(&mut v, indices);
+        let held = observed(&mut v, indices);
         assert!(held.round.is_none());
         assert_eq!(
             held.items[0].outcome,
-            ItemOutcome::Held {
+            Held {
                 why: HeldWhy::ObservedBelowBar
             }
         );
     }
-    let landed = settle(&mut v, [0, 1, 2, 4]);
+    let landed = observed(&mut v, [0, 1, 2, 4]);
     assert!(landed.round.is_some());
-    let ItemOutcome::NewClaim { claim } = &landed.items[0].outcome else {
+    let NewClaim { claim } = &landed.items[0].outcome else {
         panic!("{landed:?}");
     };
     assert_eq!(body_of(&mut v, claim).belief, BeliefState::Believed);
@@ -225,104 +186,22 @@ fn settlement_holds_observed_preference_below_bar_and_lands_above_bar() {
 
 #[test]
 fn pinned_quotes_from_a_live_turn_and_its_later_message_both_settle() {
-    use core_pack_api::Answer;
-    use core_pack_api::rows::conversation::*;
-    use core_pack_api::rows::store::{Batch, Draft, Expected};
-    use proofs_host::{Steered, Steps, calling_pack};
-
-    // Let the laboratory pack keep one conversation through the core's keeper port.
-    let (mut keeper, caller) = calling_pack::calling_any([]);
-    keeper.ports_filled.push(PORT_CONVERSATION_KEEPER);
-    let steps = Steps::default();
-    let body_of_keeper = Steered::pinned(keeper.pin(), caller, steps.clone());
-    let build = Build::default()
-        .with_pack(declaration(), body())
-        .with_pack(keeper.clone(), body_of_keeper);
-    let mut v = Vault::open(build);
-    v.install(&keeper);
-    v.install(&declaration());
-    let conversation = ConversationId::of(&[b"drinks"]);
-    let session = SessionId::of(&[b"today"]);
-    let turn = TurnId::of(&[b"order"]);
-    let message = MessageId::of(&[b"extra"]);
-    steps.next(calling_pack::CALL, move |call| {
-        let at = call.cx.at;
-        let level = level::PRIVATE;
-        let person = call.cx.actor.id;
-        let thread = ConversationBody {
-            person,
-            at,
-            level,
-            within: None,
-            kept: vec![],
-        };
-        let opened = SessionBody {
-            conversation,
-            at,
-            anchor: None,
-            seated: None,
-            level,
-            kept: vec![],
-        };
-        let first = TurnBody {
-            conversation,
-            session,
-            author: person,
-            at,
-            follows: None,
-            thread: None,
-            text: "tea".into(),
-            level,
-            kept: vec![],
-        };
-        let later = MessageBody {
-            conversation,
-            turn,
-            order: 0,
-            text: "and ice".into(),
-            level,
-            kept: vec![],
-        };
-        let root = conversation_key(conversation);
-        let start = session_key(conversation, session);
-        let extra = message_key(conversation, turn, message);
-        let rows = [
-            Draft::in_form(root, TABLE_CONVERSATION, home(), &thread),
-            Draft::in_form(start, TABLE_SESSION, home(), &opened),
-            Draft::in_form(turn_key(conversation, turn), TABLE_TURN, home(), &first),
-            Draft::in_form(extra, TABLE_MESSAGE, home(), &later),
-        ];
-        let mut batch = Batch::new();
-        for draft in rows {
-            let draft = draft.unwrap();
-            batch = batch.expect(draft.key.clone(), Expected::Absent).put(draft);
-        }
-        Ok(Answer {
-            batch,
-            ..Answer::default()
-        })
-    });
-    let _: () = v.owner(calling_pack::CALL, &(), home());
-
+    let mut v = keeper_vault();
+    let order = Turn::new("order", "tea");
+    let turn = order.id;
+    let posted = order.post(&mut v, None, home());
     let ana = entity(&mut v, "ana", home());
-    let own = candidate(&mut v, ana, "tea", &turn_key(conversation, turn));
-    let key = message_key(conversation, turn, message);
+    let own = candidate(&mut v, ana, "tea", &posted.turn);
+    let key = conversation::append(&mut v, home(), turn, level::PRIVATE, 0, "and ice");
     let mut later = candidate(&mut v, ana, "ice", &key);
     later.source = own.source.clone();
     later.predicate = "fact.adds".into();
     later.passage = ByteSpan { start: 0, end: 7 };
     later.quote = ByteSpan { start: 4, end: 7 };
     later.evidence[0].quote = later.quote;
-    let ask = SettleAsked {
-        candidates: vec![own, later],
-    };
-    let settled: Settled = v.owner(verbs::SETTLE, &ask, home());
-    assert_eq!(settled.items.len(), 2);
+    let settled = settle(&mut v, vec![own, later]);
     for item in settled.items {
-        assert!(
-            matches!(item.outcome, ItemOutcome::NewClaim { .. }),
-            "{item:?}"
-        );
+        assert!(matches!(item.outcome, NewClaim { .. }), "{item:?}");
     }
 }
 
@@ -335,24 +214,15 @@ fn a_bad_marker_member_refuses_its_dependent_but_an_independent_claim_and_its_ev
     let more = v.keep_record("tea again", home());
     let mut bad = candidate(&mut v, ana, "coffee", &first);
     // Valid pinned row but not evidence: a proposed claim cannot be built on.
-    v.put_setting(
-        keys::SINGLE_VALUED_PREDICATES,
-        Value::Text("fact.drinks".into()),
-    );
-    let person = claim(&mut v, bo, "water", Source::UserStated, &[], "bo", home());
+    single_valued(&mut v);
+    let person = stated_water(&mut v, bo, "bo");
     let other = candidate(&mut v, bo, "tea", &first);
-    let ask = SettleAsked {
-        candidates: vec![other],
-    };
-    let answer: Settled = v.owner(verbs::SETTLE, &ask, home());
-    let ItemOutcome::Proposed { head, proposed } = &answer.items[0].outcome else {
+    let answer = settle(&mut v, vec![other]);
+    let Proposed { head, proposed } = &answer.items[0].outcome else {
         panic!("{answer:?}");
     };
     assert_eq!(head, &person);
-    assert_eq!(
-        row(&mut v, head).read::<ClaimBody>().unwrap().belief,
-        BeliefState::Believed
-    );
+    assert_eq!(body_of(&mut v, head).belief, BeliefState::Believed);
     let proposal = row(&mut v, proposed);
     assert_eq!(
         proposal.read::<ClaimBody>().unwrap().approval,
@@ -367,33 +237,22 @@ fn a_bad_marker_member_refuses_its_dependent_but_an_independent_claim_and_its_ev
     good.predicate = "fact.order".into();
     let mut stale = good.clone();
     stale.source.version = row(&mut v, &first).version();
-    let candidates = vec![bad, dependent, stale, good.clone()];
-    let result: Settled = v.owner(verbs::SETTLE, &SettleAsked { candidates }, home());
-    assert_eq!(
-        result.items[0].outcome,
-        ItemOutcome::Refused {
-            why: RefusedWhy::SourceNotShown
-        }
-    );
-    assert_eq!(
-        result.items[1].outcome,
-        ItemOutcome::Refused {
-            why: RefusedWhy::DependsOnRefused
-        }
-    );
-    assert_eq!(
-        result.items[2].outcome,
-        ItemOutcome::Refused {
-            why: RefusedWhy::SourceMoved
-        }
-    );
-    let ItemOutcome::NewClaim { claim } = &result.items[3].outcome else {
+    let result = settle(&mut v, vec![bad, dependent, stale, good.clone()]);
+    let refused_pair = [RefusedWhy::SourceNotShown, RefusedWhy::DependsOnRefused];
+    for (i, why) in refused_pair
+        .into_iter()
+        .chain([RefusedWhy::SourceMoved])
+        .enumerate()
+    {
+        assert_eq!(result.items[i].outcome, Refused { why });
+    }
+    let NewClaim { claim } = &result.items[3].outcome else {
         panic!("{result:?}")
     };
     let round = result.round.unwrap();
-    let bound: Lineage = row(&mut v, &lineage_key(&round)).read().unwrap();
+    let bound = lineage(&mut v, &round);
     assert!(bound.sources.contains_key(&more) && !bound.sources.contains_key(&first));
-    let before = row(&mut v, claim).read::<ClaimBody>().unwrap();
+    let before = body_of(&mut v, claim);
     v.put_setting(
         keys::NORMALIZED_TEXT_PREDICATES,
         Value::Text("fact.order".into()),
@@ -405,26 +264,11 @@ fn a_bad_marker_member_refuses_its_dependent_but_an_independent_claim_and_its_ev
         key: proposed.clone(),
         version: proposal.version(),
     });
-    let denied: Settled = v.owner(
-        verbs::SETTLE,
-        &SettleAsked {
-            candidates: vec![invalid.clone(), invalid],
-        },
-        home(),
-    );
+    let denied = settle(&mut v, vec![invalid.clone(), invalid]);
     assert!(denied.round.is_none());
-    assert_eq!(
-        denied.items[0].outcome,
-        ItemOutcome::Refused {
-            why: RefusedWhy::SourceNotShown
-        }
-    );
-    assert_eq!(
-        denied.items[1].outcome,
-        ItemOutcome::Refused {
-            why: RefusedWhy::DependsOnRefused
-        }
-    );
+    for (item, why) in denied.items.iter().zip(refused_pair) {
+        assert_eq!(item.outcome, Refused { why });
+    }
     let candidates = vec![support.clone(), support];
     let ask = SettleAsked { candidates };
     let (bytes, receipt) = done(v.owner_answer(verbs::SETTLE, &ask, home()), &verbs::SETTLE);
@@ -432,18 +276,18 @@ fn a_bad_marker_member_refuses_its_dependent_but_an_independent_claim_and_its_ev
     assert_eq!(receipt.word, Some(words::SUPPORTED));
     assert_eq!(
         supported.items[0].outcome,
-        ItemOutcome::Supported {
+        Supported {
             head: claim.clone()
         }
     );
     assert_eq!(
         supported.items[1].outcome,
-        ItemOutcome::CountedBefore {
+        CountedBefore {
             head: claim.clone()
         }
     );
-    assert_eq!(row(&mut v, claim).read::<ClaimBody>().unwrap(), before);
-    let lineage: Lineage = row(&mut v, &lineage_key(claim)).read().unwrap();
+    assert_eq!(body_of(&mut v, claim), before);
+    let lineage = lineage(&mut v, claim);
     assert!(lineage.written_from.contains(&more) && lineage.written_from.contains(&first));
 }
 
@@ -451,9 +295,9 @@ fn a_bad_marker_member_refuses_its_dependent_but_an_independent_claim_and_its_ev
 fn replacement_revert_keeps_the_original_writer_and_is_not_another_members_to_take() {
     let mut v = vault();
     let ana = entity(&mut v, "ana", home());
-    let dreamer = dreamer(&mut v);
+    let dreamer = steward_agent(&mut v);
     let prior = generated_claim(&mut v, &dreamer, ana, "coffee", &[]);
-    let original = row(&mut v, &prior).read::<ClaimBody>().unwrap();
+    let original = body_of(&mut v, &prior);
     let tea = v.keep_record("tea", home());
     v.put_setting(
         keys::SINGLE_VALUED_PREDICATES,
@@ -465,24 +309,19 @@ fn replacement_revert_keeps_the_original_writer_and_is_not_another_members_to_ta
     let (bytes, receipt) = done(v.owner_answer(verbs::SETTLE, &ask, home()), &verbs::SETTLE);
     let result: Settled = decode(&bytes);
     assert_eq!(receipt.word, Some(words::REPLACED));
-    let ItemOutcome::Replaced { head, by } = &result.items[0].outcome else {
+    let Replaced { head, by } = &result.items[0].outcome else {
         panic!("{result:?}")
     };
     assert_eq!(*head, prior);
-    let side: Lineage = row(&mut v, &lineage_key(by)).read().unwrap();
+    let side = lineage(&mut v, by);
     assert!(side.written_from.contains(head) && side.written_from.contains(&tea));
-    assert_eq!(
-        row(&mut v, head).read::<ClaimBody>().unwrap().belief,
-        BeliefState::Replaced
-    );
+    assert_eq!(body_of(&mut v, head).belief, BeliefState::Replaced);
     // The listener reads the now-closed head; its strength row must carry
     // the same historical source mark, not Unknown or a second vote.
     let run: UpkeepRun = v.owner(verbs::UPKEEP, &(), home());
     assert_eq!((run.strength_rows, run.refused), (1, 0));
     let strength = pack_memory_consolidation::body::strength_key(by);
-    let counted = row(&mut v, &lineage_key(&strength))
-        .read::<Lineage>()
-        .unwrap();
+    let counted = lineage(&mut v, &strength);
     assert!(!counted.written_from.contains(head));
     assert_eq!(counted.sources[head], side.sources[head]);
     assert!(page(&mut v, false).iter().any(|s| s.claim == *by));
@@ -497,15 +336,9 @@ fn replacement_revert_keeps_the_original_writer_and_is_not_another_members_to_ta
     assert_eq!(receipt.word, Some(words::REVERTED));
     let back: Reverted = decode(&bytes);
     assert_eq!(back.reverted, vec![0]);
-    assert_eq!(row(&mut v, head).read::<ClaimBody>().unwrap(), original);
-    assert_eq!(
-        row(&mut v, &lineage_key(by)).read::<Lineage>().unwrap(),
-        side
-    );
-    assert_eq!(
-        row(&mut v, by).read::<ClaimBody>().unwrap().belief,
-        BeliefState::Withdrawn
-    );
+    assert_eq!(body_of(&mut v, head), original);
+    assert_eq!(lineage(&mut v, by), side);
+    assert_eq!(body_of(&mut v, by).belief, BeliefState::Withdrawn);
     // Let the claim listener finish with the two revisions it heard before
     // erasing its input. Neither the listener nor the erase may refuse.
     v.ticks(8);
@@ -515,7 +348,7 @@ fn replacement_revert_keeps_the_original_writer_and_is_not_another_members_to_ta
         !now.iter()
             .any(|(k, _)| k == by || k == &undo.round || k == &strength)
     );
-    assert_eq!(row(&mut v, head).read::<ClaimBody>().unwrap(), original);
+    assert_eq!(body_of(&mut v, head), original);
     assert_eq!(
         refused(v.owner_answer(verbs::REVERT, &undo, home())).word,
         words::NOT_SHOWN
@@ -538,7 +371,7 @@ fn a_protected_head_stays_under_a_marker_until_an_answer_and_a_stale_demotion_is
         candidates: vec![candidate(&mut v, ana, "tea", &tea)],
     };
     let result: Settled = v.owner(verbs::SETTLE, &ask, home());
-    let ItemOutcome::ConflictOpen { marker } = &result.items[0].outcome else {
+    let ConflictOpen { marker } = &result.items[0].outcome else {
         panic!("{result:?}")
     };
     let mut answer = ConflictSettleAsked {
@@ -547,18 +380,11 @@ fn a_protected_head_stays_under_a_marker_until_an_answer_and_a_stale_demotion_is
     };
     let still: ConflictSettled = v.owner(verbs::CONFLICT_SETTLE, &answer, home());
     assert!(still.resolved.is_none() && still.round.is_none());
-    let page = ConflictPageAsked {
-        subject: core_memory::entity_key(ana),
-        after: None,
-        limit: 0,
-    };
-    let open: ConflictPage = v.owner(verbs::CONFLICT_PAGE, &page, home());
-    let other = open.markers[0]
+    let other = sole_conflict(&mut v, ana)
         .members
-        .iter()
-        .find(|k| **k != head)
-        .unwrap()
-        .clone();
+        .into_iter()
+        .find(|k| *k != head)
+        .unwrap();
     answer.answer = Some(ConflictAnswer::KeepOne { keep: head.clone() });
     assert_eq!(
         refused(v.owner_answer(verbs::CONFLICT_SETTLE, &answer, home())).word,
@@ -574,16 +400,10 @@ fn a_protected_head_stays_under_a_marker_until_an_answer_and_a_stale_demotion_is
     );
     v.put_setting(keys::MAY_LIFT_RESTRICTION, Value::Bool(true));
     let resolved: ConflictSettled = v.owner(verbs::CONFLICT_SETTLE, &answer, home());
-    let side: Lineage = row(&mut v, &lineage_key(&resolved.resolved.unwrap()))
-        .read()
-        .unwrap();
+    let side = lineage(&mut v, &resolved.resolved.unwrap());
     assert!(side.written_from.contains(marker));
-    let closed: ConflictPage = v.owner(verbs::CONFLICT_PAGE, &page, home());
-    assert!(closed.markers.is_empty());
-    assert_eq!(
-        row(&mut v, &other).read::<ClaimBody>().unwrap().belief,
-        BeliefState::Withdrawn
-    );
+    assert!(conflicts(&mut v, ana).is_empty());
+    assert_eq!(body_of(&mut v, &other).belief, BeliefState::Withdrawn);
     let mut demote = DemoteAsked {
         claim: head.clone(),
         seen: row(&mut v, &other).version(),
@@ -595,101 +415,66 @@ fn a_protected_head_stays_under_a_marker_until_an_answer_and_a_stale_demotion_is
     demote.seen = row(&mut v, &head).version();
     let demoted: Demoted = v.owner(verbs::DEMOTE, &demote, home());
     assert_eq!(demoted.lever, DemoteLever::Withdraw);
-    assert_eq!(
-        row(&mut v, &head).read::<ClaimBody>().unwrap().belief,
-        BeliefState::Withdrawn
-    );
+    assert_eq!(body_of(&mut v, &head).belief, BeliefState::Withdrawn);
 }
 
 #[test]
-fn a_pending_replacement_blocks_the_archive_even_hidden_from_the_writer() {
-    let mut v = vault();
-    let ana = entity(&mut v, "ana", home());
-    let agent = dreamer(&mut v);
-    let source = v.keep_record("tea", home());
-    let claim = generated_claim(&mut v, &agent, ana, "tea", &[source]);
-    let (_, old) = claim_of_key(&claim).unwrap();
-    let proposal = SupersedeClaimInput {
-        old,
-        claim: StateClaimInput {
-            kind: Name::new("memory.claim"),
-            subject: ana,
-            predicate: Name::new("fact.drinks"),
-            value: "juice".into(),
-            holds: Window::ALWAYS,
-            source: Source::Generated,
-            stake: Stake::Critical,
-            level: level::PRIVATE,
-            written_from: Vec::new(),
-            origin: b"suggestion/1".to_vec(),
-        },
-    };
-    let frame = ActInput {
-        place: Some(home()),
-        args: postcard::to_allocvec(&proposal).unwrap(),
-        ..ActInput::default()
-    };
-    let result = v.call(Some(agent.key.clone()), SUPERSEDE_CLAIM, frame, home());
-    applied(&mut v, result, &SUPERSEDE_CLAIM);
-    let proposed = core_memory::claim_key(
-        ana,
-        core_memory::claim_id(ana, &proposal.claim.predicate, &proposal.claim.origin),
-    );
-    let c = row(&mut v, &proposed).read::<ClaimBody>().unwrap();
-    assert_eq!(c.approval, ApprovalState::Proposed);
-    v.tick_after(quiet_ms() + DAY);
-    let ask = ClaimNamed { claim };
-    assert_eq!(
-        agent_is_refused(&mut v, &agent, verbs::ARCHIVE, &ask),
-        words::NOT_ARCHIVABLE
-    );
-    let owner = v.owner_person().0;
-    v.hold_rows(&[proposed], Readers::named([owner]));
-    assert_eq!(
-        agent_is_refused(&mut v, &agent, verbs::ARCHIVE, &ask),
-        words::NOT_ARCHIVABLE
-    );
-    assert!(
-        !v.rows_and_reopen()
-            .iter()
-            .any(|(k, _)| k == &core_memory::archive_key_of(&ask.claim))
-    );
-}
-
-#[test]
-fn a_hidden_open_conflict_also_blocks_the_checked_archive() {
-    let mut v = vault();
-    let ana = entity(&mut v, "ana", home());
-    let agent = dreamer(&mut v);
-    let source = v.keep_record("tea", home());
-    let claim = generated_claim(&mut v, &agent, ana, "coffee", &[]);
-    let ask = SettleAsked {
-        candidates: vec![candidate(&mut v, ana, "tea", &source)],
-    };
-    let result: Settled = v.owner(verbs::SETTLE, &ask, home());
-    let ItemOutcome::ConflictOpen { marker } = &result.items[0].outcome else {
-        panic!("{result:?}")
-    };
-    v.tick_after(quiet_ms() + DAY);
-    let ask = ClaimNamed { claim };
-    assert_eq!(
-        agent_is_refused(&mut v, &agent, verbs::ARCHIVE, &ask),
-        words::NOT_ARCHIVABLE
-    );
-    let owner = v.owner_person().0;
-    v.hold_rows(std::slice::from_ref(marker), Readers::named([owner]));
-    let page = ConflictPageAsked {
-        subject: core_memory::entity_key(ana),
-        after: None,
-        limit: 0,
-    };
-    let hidden: ConflictPage =
-        v.done_by(Some(agent.key.clone()), verbs::CONFLICT_PAGE, &page, home());
-    assert!(hidden.markers.is_empty());
-    assert_eq!(
-        agent_is_refused(&mut v, &agent, verbs::ARCHIVE, &ask),
-        words::NOT_ARCHIVABLE
-    );
+fn a_replacement_or_open_conflict_blocks_archive_even_when_hidden_from_the_writer() {
+    enum Blocker {
+        Proposal,
+        Conflict,
+    }
+    for blocker in [Blocker::Proposal, Blocker::Conflict] {
+        let mut v = vault();
+        let ana = entity(&mut v, "ana", home());
+        let agent = steward_agent(&mut v);
+        let source = v.keep_record("tea", home());
+        let (claim, hidden) = match blocker {
+            Blocker::Proposal => {
+                let claim = generated_claim(&mut v, &agent, ana, "tea", &[source]);
+                let mut replacement = statement(ana, "juice", Source::Generated, &[], "suggestion");
+                replacement.stake = Stake::Critical;
+                let proposal = SupersedeClaimInput {
+                    old: claim_of_key(&claim).unwrap().1,
+                    claim: replacement,
+                };
+                agent_act(&mut v, agent, SUPERSEDE_CLAIM, &proposal).unwrap();
+                let new = &proposal.claim;
+                let id = core_memory::claim_id(ana, &new.predicate, &new.origin);
+                let proposed = core_memory::claim_key(ana, id);
+                assert_eq!(body_of(&mut v, &proposed).approval, ApprovalState::Proposed);
+                (claim, proposed)
+            }
+            Blocker::Conflict => {
+                let claim = generated_claim(&mut v, &agent, ana, "coffee", &[]);
+                let c = candidate(&mut v, ana, "tea", &source);
+                let result = settle(&mut v, vec![c]);
+                let ConflictOpen { marker } = &result.items[0].outcome else {
+                    panic!("{result:?}")
+                };
+                (claim, marker.clone())
+            }
+        };
+        v.tick_after(quiet_ms() + DAY);
+        let ask = ClaimNamed { claim };
+        let archive = |v: &mut Vault| agent_act(v, agent, verbs::ARCHIVE, &ask);
+        assert_eq!(archive(&mut v), Err(words::NOT_ARCHIVABLE));
+        let owner = v.owner_person().0;
+        v.hold_rows(&[hidden], Readers::named([owner]));
+        if matches!(blocker, Blocker::Conflict) {
+            let page = ConflictPageAsked {
+                subject: core_memory::entity_key(ana),
+                after: None,
+                limit: 0,
+            };
+            let hidden: ConflictPage =
+                v.done_by(Some(agent.key), verbs::CONFLICT_PAGE, &page, home());
+            assert!(hidden.markers.is_empty());
+        }
+        assert_eq!(archive(&mut v), Err(words::NOT_ARCHIVABLE));
+        let mark = core_memory::archive_key_of(&ask.claim);
+        assert!(v.rows_and_reopen().iter().all(|(key, _)| *key != mark));
+    }
 }
 
 #[test]
@@ -697,22 +482,17 @@ fn restoring_a_settled_claim_does_not_break_transitive_erase() {
     let mut v = vault();
     let ana = entity(&mut v, "ana", home());
     let root = v.keep_record("first", home());
-    let derived = PutRecordInput {
-        kind: Name::new("memory.record"),
-        text: "tea".into(),
-        fields: Default::default(),
-        source: Source::Observed,
-        level: level::PRIVATE,
-        written_from: vec![root.clone()],
-        origin: b"observation/1".to_vec(),
-        occurred: None,
-    };
-    let source = core_verb(&mut v, PUT_RECORD, &derived, home());
+    let source = observation(
+        &mut v,
+        home(),
+        std::slice::from_ref(&root),
+        b"observation/1",
+    );
     let ask = SettleAsked {
         candidates: vec![candidate(&mut v, ana, "tea", &source)],
     };
-    let agent = dreamer(&mut v);
-    agent_does(&mut v, &agent, verbs::SETTLE, &ask);
+    let agent = steward_agent(&mut v);
+    agent_act(&mut v, agent, verbs::SETTLE, &ask).unwrap();
     let rows = v.rows_and_reopen();
     let (claim, stored) = rows.iter().find(|(k, _)| k.table == TABLE_CLAIM).unwrap();
     assert_eq!(
@@ -721,15 +501,15 @@ fn restoring_a_settled_claim_does_not_break_transitive_erase() {
     );
     let (round, _) = rows.iter().find(|(k, _)| k.table == kinds::ROUND).unwrap();
     for k in [claim, round] {
-        let l = row(&mut v, &lineage_key(k)).read::<Lineage>().unwrap();
+        let l = lineage(&mut v, k);
         assert!(l.sources.contains_key(&root));
     }
     v.tick_after(quiet_ms() + DAY);
     let named = ClaimNamed {
         claim: claim.clone(),
     };
-    agent_does(&mut v, &agent, verbs::ARCHIVE, &named);
-    agent_does(&mut v, &agent, verbs::RESTORE, &named);
+    agent_act(&mut v, agent, verbs::ARCHIVE, &named).unwrap();
+    agent_act(&mut v, agent, verbs::RESTORE, &named).unwrap();
     assert!(row(&mut v, claim).read::<ClaimBody>().is_some());
     v.erase(&root, home());
     let now = v.rows_and_reopen();
@@ -749,7 +529,7 @@ fn revert(v: &mut Vault, round: RowKey) -> Reverted {
     v.owner(verbs::REVERT, &RevertAsked { round, item: None }, home())
 }
 
-fn conflicts(v: &mut Vault, subject: EntityId) -> Vec<MarkerSeen> {
+pub(super) fn conflicts(v: &mut Vault, subject: EntityId) -> Vec<MarkerSeen> {
     let ask = ConflictPageAsked {
         subject: core_memory::entity_key(subject),
         after: None,
@@ -759,31 +539,33 @@ fn conflicts(v: &mut Vault, subject: EntityId) -> Vec<MarkerSeen> {
         .markers
 }
 
+fn keep(marker: &RowKey, winner: &RowKey) -> ConflictSettleAsked {
+    ConflictSettleAsked {
+        marker: marker.clone(),
+        answer: Some(ConflictAnswer::KeepOne {
+            keep: winner.clone(),
+        }),
+    }
+}
+
+fn sole_conflict(v: &mut Vault, subject: EntityId) -> MarkerSeen {
+    let mut open = conflicts(v, subject);
+    assert_eq!(open.len(), 1, "{open:?}");
+    open.remove(0)
+}
+
 #[test]
 fn agent_round_opens_conflict_marker_against_persons_stated_head() {
     let mut v = vault();
     let ana = entity(&mut v, "ana", home());
-    let agent = dreamer(&mut v);
-    let head = claim(
-        &mut v,
-        ana,
-        "water",
-        Source::UserStated,
-        &[],
-        "first",
-        home(),
-    );
+    let agent = steward_agent(&mut v);
+    let head = stated_water(&mut v, ana, "first");
     let source = v.keep_record("tea or coffee", home());
     let ask = SettleAsked {
-        candidates: vec![
-            candidate(&mut v, ana, "tea", &source),
-            candidate(&mut v, ana, "coffee", &source),
-        ],
+        candidates: alternatives(&mut v, ana, &source),
     };
-    agent_does(&mut v, &agent, verbs::SETTLE, &ask);
-    let mut open = conflicts(&mut v, ana);
-    assert_eq!(open.len(), 1);
-    let marker = open.remove(0);
+    agent_act(&mut v, agent, verbs::SETTLE, &ask).unwrap();
+    let marker = sole_conflict(&mut v, ana);
     assert!(marker.members.contains(&head));
     let proposals: Vec<_> = marker.members.iter().filter(|k| **k != head).collect();
     assert_eq!(proposals.len(), 2);
@@ -792,14 +574,9 @@ fn agent_round_opens_conflict_marker_against_persons_stated_head() {
         assert_eq!(c.writer.id, agent.person.0);
         assert_eq!(c.approval, ApprovalState::Proposed);
     }
-    let mut decide = ConflictSettleAsked {
-        marker: marker.marker,
-        answer: Some(ConflictAnswer::KeepOne {
-            keep: proposals[0].clone(),
-        }),
-    };
+    let mut decide = keep(&marker.marker, proposals[0]);
     assert_eq!(
-        agent_is_refused(&mut v, &agent, verbs::CONFLICT_SETTLE, &decide),
+        agent_act(&mut v, agent, verbs::CONFLICT_SETTLE, &decide).unwrap_err(),
         words::CHANGED_SINCE
     );
     assert_eq!(body_of(&mut v, &head).belief, BeliefState::Believed);
@@ -832,71 +609,17 @@ fn agent_round_opens_conflict_marker_against_persons_stated_head() {
 }
 
 #[test]
-fn replace_honors_hold_outside_claims_and_reports_proposed() {
-    let mut v = vault();
-    let machine = v.this_machine();
-    v.give(
-        machine,
-        Some(core_pack_api::decls::grant::roles::STEWARD),
-        &[],
-        core_grant::Reach::At(home()),
-    );
-    v.never_ask_for_reversible_work();
-    v.put_setting(core_memory::KEY_HOLD_OUTSIDE_CLAIMS, Value::Bool(true));
-    v.put_setting(
-        keys::SINGLE_VALUED_PREDICATES,
-        Value::Text("fact.drinks".into()),
-    );
-    let ana = entity(&mut v, "ana", home());
-    // Clean evidence plans a replacement, but it inherits the head's Imported label.
-    let prior = claim(&mut v, ana, "water", Source::Imported, &[], "first", home());
-    let before = row(&mut v, &prior).version();
-    let tea = v.keep_record("tea", home());
-    let ask = SettleAsked {
-        candidates: vec![candidate(&mut v, ana, "tea", &tea)],
-    };
-    let (bytes, receipt) = done(
-        v.as_the_machine(verbs::SETTLE, &ask, home()),
-        &verbs::SETTLE,
-    );
-    let result: Settled = decode(&bytes);
-    let ItemOutcome::Proposed { head, proposed } = &result.items[0].outcome else {
-        panic!("{result:?}")
-    };
-    assert_eq!(receipt.word, Some(words::HELD));
-    assert_eq!(head, &prior);
-    let c = body_of(&mut v, proposed);
-    assert_eq!(c.writer.class, core_memory::WriterClass::Outside);
-    assert_eq!(c.approval, ApprovalState::Proposed);
-    assert_eq!(c.supersedes, Some(claim_of_key(head).unwrap().1));
-    assert_eq!(body_of(&mut v, head).belief, BeliefState::Believed);
-    assert_eq!(row(&mut v, head).version(), before);
-    let undo = RevertAsked {
-        round: result.round.unwrap(),
-        item: None,
-    };
-    let (bytes, _) = done(
-        v.as_the_machine(verbs::REVERT, &undo, home()),
-        &verbs::REVERT,
-    );
-    assert_eq!(decode::<Reverted>(&bytes).reverted, vec![0]);
-    assert_eq!(body_of(&mut v, proposed).approval, ApprovalState::Rejected);
-}
-
-#[test]
 fn revert_marker_stays_when_later_claim_or_marker_rests_on_a_member() {
     let mut v = vault();
     let ana = entity(&mut v, "ana", home());
     let tea = v.keep_record("tea", home());
-    let candidates = vec![
-        candidate(&mut v, ana, "coffee", &tea),
-        candidate(&mut v, ana, "tea", &tea),
-    ];
-    let first: Settled = v.owner(verbs::SETTLE, &SettleAsked { candidates }, home());
-    let marker = conflicts(&mut v, ana).remove(0);
+    let mut candidates = alternatives(&mut v, ana, &tea);
+    candidates.reverse();
+    let first = settle(&mut v, candidates);
+    let marker = sole_conflict(&mut v, ana);
     let more = v.keep_record("water", home());
     let candidates = vec![candidate(&mut v, ana, "water", &more)];
-    let later: Settled = v.owner(verbs::SETTLE, &SettleAsked { candidates }, home());
+    let later = settle(&mut v, candidates);
     assert_eq!(conflicts(&mut v, ana).len(), 2);
     let round = first.round.unwrap();
     let blocked = revert(&mut v, round.clone());
@@ -919,7 +642,7 @@ fn revert_marker_stays_when_later_claim_or_marker_rests_on_a_member() {
 fn demote_and_conflict_settle_return_round_and_revert_restores_withdrawn_claims() {
     let mut v = vault();
     let ana = entity(&mut v, "ana", home());
-    let agent = dreamer(&mut v);
+    let agent = steward_agent(&mut v);
     let water = v.keep_record("water", home());
     let head = generated_claim(&mut v, &agent, ana, "water", &[water]);
     let original = body_of(&mut v, &head);
@@ -937,12 +660,9 @@ fn demote_and_conflict_settle_return_round_and_revert_restores_withdrawn_claims(
     assert_eq!(again.stayed[0].why, StayedWhy::LaterClaimRestsOnIt);
 
     let tea = v.keep_record("tea", home());
-    let candidates = vec![
-        candidate(&mut v, ana, "tea", &tea),
-        candidate(&mut v, ana, "coffee", &tea),
-    ];
-    let _: Settled = v.owner(verbs::SETTLE, &SettleAsked { candidates }, home());
-    let open = conflicts(&mut v, ana).remove(0);
+    let candidates = alternatives(&mut v, ana, &tea);
+    settle(&mut v, candidates);
+    let open = sole_conflict(&mut v, ana);
     let losers: Vec<_> = open
         .members
         .iter()
@@ -951,10 +671,7 @@ fn demote_and_conflict_settle_return_round_and_revert_restores_withdrawn_claims(
         .collect();
     assert_eq!(losers.len(), 2);
     let before = body_of(&mut v, &open.marker);
-    let ask = ConflictSettleAsked {
-        marker: open.marker.clone(),
-        answer: Some(ConflictAnswer::KeepOne { keep: head.clone() }),
-    };
+    let ask = keep(&open.marker, &head);
     let closed: ConflictSettled = v.owner(verbs::CONFLICT_SETTLE, &ask, home());
     assert!(conflicts(&mut v, ana).is_empty());
     for (key, _) in &losers {
@@ -969,7 +686,7 @@ fn demote_and_conflict_settle_return_round_and_revert_restores_withdrawn_claims(
     for (key, claim) in losers {
         assert_eq!(body_of(&mut v, key), claim);
     }
-    assert_eq!(conflicts(&mut v, ana)[0].members, open.members);
+    assert_eq!(sole_conflict(&mut v, ana).members, open.members);
     assert_eq!(body_of(&mut v, &head), original);
 }
 
@@ -978,37 +695,34 @@ fn marker_with_two_new_members_indexes_and_reverts_cleanly() {
     use core_memory::index::{RowEntries, TABLE_ROW, encode_row_key};
 
     let mut v = vault();
-    let agent = dreamer(&mut v);
+    let agent = steward_agent(&mut v);
     v.name_agent(agent.person);
     let ana = entity(&mut v, "ana", home());
     let bo = entity(&mut v, "bo", home());
-    let person = claim(&mut v, bo, "water", Source::UserStated, &[], "bo", home());
+    let person = stated_water(&mut v, bo, "bo");
     let tea = v.keep_record("tea", home());
-    let ask = SettleAsked {
-        candidates: vec![
-            candidate(&mut v, ana, "tea", &tea),
-            candidate(&mut v, ana, "coffee", &tea),
-            candidate(&mut v, bo, "tea", &tea),
-        ],
-    };
+    let mut candidates = alternatives(&mut v, ana, &tea);
+    candidates.push(candidate(&mut v, bo, "tea", &tea));
+    let ask = SettleAsked { candidates };
     let result: Settled = v.done_by(Some(agent.key), verbs::SETTLE, &ask, home());
-    let marker = conflicts(&mut v, ana).remove(0);
+    let marker = sole_conflict(&mut v, ana);
     assert_eq!(marker.members.len(), 2);
-    let other = conflicts(&mut v, bo).remove(0);
+    let other = sole_conflict(&mut v, bo);
     let proposed = other.members.iter().find(|k| **k != person).unwrap();
-    let indexed = |v: &mut Vault, key: &RowKey, state| {
-        let claim = row(v, key);
-        assert_eq!(claim.read::<ClaimBody>().unwrap().belief, state);
-        let index = row(v, &RowKey::new(TABLE_ROW, encode_row_key(key)));
-        let entries = index.read::<RowEntries>().unwrap();
-        assert!(!entries.terms.is_empty());
-        assert_eq!(entries.of.row, *key);
-        assert_eq!(entries.of.written, claim.stamp.when);
-        assert_eq!(index.stamp.basis, claim.stamp.basis);
+    let indexed = |v: &mut Vault, state| {
+        let snapshot: BTreeMap<_, _> = v.rows_and_reopen().into_iter().collect();
+        for key in &marker.members {
+            let claim = &snapshot[key];
+            assert_eq!(claim.read::<ClaimBody>().unwrap().belief, state);
+            let index = &snapshot[&RowKey::new(TABLE_ROW, encode_row_key(key))];
+            let entries = index.read::<RowEntries>().unwrap();
+            assert!(!entries.terms.is_empty());
+            assert_eq!(entries.of.row, *key);
+            assert_eq!(entries.of.written, claim.stamp.when);
+            assert_eq!(index.stamp.basis, claim.stamp.basis);
+        }
     };
-    for member in &marker.members {
-        indexed(&mut v, member, BeliefState::Believed);
-    }
+    indexed(&mut v, BeliefState::Believed);
     let undo = RevertAsked {
         round: result.round.unwrap(),
         item: None,
@@ -1016,10 +730,8 @@ fn marker_with_two_new_members_indexes_and_reverts_cleanly() {
     let back: Reverted = v.done_by(Some(agent.key), verbs::REVERT, &undo, home());
     assert_eq!(back.reverted, vec![0, 1, 2]);
     assert!(back.stayed.is_empty());
-    // Withdrawals keep the historical words under the new stamp, not stale entries.
-    for member in &marker.members {
-        indexed(&mut v, member, BeliefState::Withdrawn);
-    }
+    // Withdrawals must reindex the historical words under the new stamp.
+    indexed(&mut v, BeliefState::Withdrawn);
     assert_eq!(body_of(&mut v, proposed).approval, ApprovalState::Rejected);
     assert_eq!(body_of(&mut v, &person).belief, BeliefState::Believed);
     for key in [&marker.marker, &other.marker] {
@@ -1031,19 +743,8 @@ fn marker_with_two_new_members_indexes_and_reverts_cleanly() {
 fn retrying_imported_or_tool_output_proposal_writes_no_duplicate() {
     let mut v = vault();
     let ana = entity(&mut v, "ana", home());
-    v.put_setting(
-        keys::SINGLE_VALUED_PREDICATES,
-        Value::Text("fact.drinks".into()),
-    );
-    let head = claim(
-        &mut v,
-        ana,
-        "water",
-        Source::UserStated,
-        &[],
-        "first",
-        home(),
-    );
+    single_valued(&mut v);
+    let head = stated_water(&mut v, ana, "first");
     for (text, source) in [("tea", Source::Imported), ("coffee", Source::ToolOutput)] {
         let record = v.keep_record(text, home());
         let mut c = candidate(&mut v, ana, text, &record);
@@ -1055,7 +756,7 @@ fn retrying_imported_or_tool_output_proposal_writes_no_duplicate() {
             candidates: vec![c],
         };
         let first: Settled = v.owner(verbs::SETTLE, &ask, home());
-        let ItemOutcome::Proposed { proposed, .. } = &first.items[0].outcome else {
+        let Proposed { proposed, .. } = &first.items[0].outcome else {
             panic!("{first:?}")
         };
         let proposal = body_of(&mut v, proposed);
@@ -1065,7 +766,7 @@ fn retrying_imported_or_tool_output_proposal_writes_no_duplicate() {
         assert!(retry.round.is_none());
         assert_eq!(
             retry.items[0].outcome,
-            ItemOutcome::CountedBefore {
+            CountedBefore {
                 head: proposed.clone()
             }
         );
@@ -1076,6 +777,13 @@ fn retrying_imported_or_tool_output_proposal_writes_no_duplicate() {
         rows.iter().filter(|(k, _)| k.table == TABLE_CLAIM).count(),
         3
     );
+}
+
+fn undo_outside_round(v: &mut Vault, round: RowKey) {
+    let undo = RevertAsked { round, item: None };
+    let reply = v.as_the_machine(verbs::REVERT, &undo, home());
+    let back: Reverted = decode(&done(reply, &verbs::REVERT).0);
+    assert_eq!(back.reverted, [0]);
 }
 
 fn vault_with_outside_steward(hold: bool) -> Vault {
@@ -1096,10 +804,7 @@ fn vault_with_outside_steward(hold: bool) -> Vault {
 fn replace_honors_hold_outside_claims_both_false_and_true() {
     for hold in [false, true] {
         let mut v = vault_with_outside_steward(hold);
-        v.put_setting(
-            keys::SINGLE_VALUED_PREDICATES,
-            Value::Text("fact.drinks".into()),
-        );
+        single_valued(&mut v);
         let ana = entity(&mut v, "ana", home());
         let prior = claim(&mut v, ana, "water", Source::Imported, &[], "first", home());
         let before = row(&mut v, &prior).version();
@@ -1113,12 +818,12 @@ fn replace_honors_hold_outside_claims_both_false_and_true() {
         );
         let result: Settled = decode(&bytes);
         let (key, approval) = match (&result.items[0].outcome, hold) {
-            (ItemOutcome::Replaced { head, by }, false) => {
+            (Replaced { head, by }, false) => {
                 assert_eq!(head, &prior);
                 assert_eq!(body_of(&mut v, head).belief, BeliefState::Replaced);
                 (by, ApprovalState::Approved)
             }
-            (ItemOutcome::Proposed { head, proposed }, true) => {
+            (Proposed { head, proposed }, true) => {
                 assert_eq!(head, &prior);
                 assert_eq!(receipt.word, Some(words::HELD));
                 assert_eq!(body_of(&mut v, head).belief, BeliefState::Believed);
@@ -1131,6 +836,14 @@ fn replace_honors_hold_outside_claims_both_false_and_true() {
         assert_eq!(replacement.writer.class, core_memory::WriterClass::Outside);
         assert_eq!(replacement.source, Source::Imported);
         assert_eq!(replacement.approval, approval);
+        assert_eq!(
+            replacement.supersedes,
+            Some(claim_of_key(&prior).unwrap().1)
+        );
+        if hold {
+            undo_outside_round(&mut v, result.round.unwrap());
+            assert_eq!(body_of(&mut v, key).approval, ApprovalState::Rejected);
+        }
     }
 }
 
@@ -1139,24 +852,16 @@ fn outside_writer_settles_and_reverts_conflict_under_hold_outside_claims() {
     let mut v = vault_with_outside_steward(true);
     let ana = entity(&mut v, "ana", home());
     let source = v.keep_record("tea or coffee", home());
-    let candidates = vec![
-        candidate(&mut v, ana, "tea", &source),
-        candidate(&mut v, ana, "coffee", &source),
-    ];
-    let _: Settled = v.owner(verbs::SETTLE, &SettleAsked { candidates }, home());
-    let open = conflicts(&mut v, ana).remove(0);
+    let candidates = alternatives(&mut v, ana, &source);
+    settle(&mut v, candidates);
+    let open = sole_conflict(&mut v, ana);
     let [winner, loser] = open.members.as_slice() else {
         panic!("expected two members")
     };
     for member in [winner, loser] {
         assert_ne!(body_of(&mut v, member).source, Source::UserStated);
     }
-    let ask = ConflictSettleAsked {
-        marker: open.marker.clone(),
-        answer: Some(ConflictAnswer::KeepOne {
-            keep: winner.clone(),
-        }),
-    };
+    let ask = keep(&open.marker, winner);
     let (bytes, _) = done(
         v.as_the_machine(verbs::CONFLICT_SETTLE, &ask, home()),
         &verbs::CONFLICT_SETTLE,
@@ -1174,18 +879,75 @@ fn outside_writer_settles_and_reverts_conflict_under_hold_outside_claims() {
     assert_eq!(body_of(&mut v, winner).belief, BeliefState::Believed);
     assert!(conflicts(&mut v, ana).is_empty());
 
-    let undo = RevertAsked {
-        round: closed.round.unwrap(),
-        item: None,
-    };
-    let (bytes, _) = done(
-        v.as_the_machine(verbs::REVERT, &undo, home()),
-        &verbs::REVERT,
-    );
-    assert_eq!(decode::<Reverted>(&bytes).reverted, vec![0]);
+    undo_outside_round(&mut v, closed.round.unwrap());
     assert_eq!(body_of(&mut v, &resolved).belief, BeliefState::Withdrawn);
     assert_eq!(body_of(&mut v, loser).belief, BeliefState::Believed);
-    let reopened = conflicts(&mut v, ana).remove(0);
+    let reopened = sole_conflict(&mut v, ana);
     assert_eq!(reopened.marker, open.marker);
     assert_eq!(reopened.members, open.members);
+}
+
+fn named(v: &mut Vault, key: &RowKey, text: &str, name: &str, predicate: &str) -> Candidate {
+    let subject = Subject::Named {
+        kind: "person".into(),
+        name: name.into(),
+    };
+    let mut c = from_source(v, subject, "tea", key);
+    c.made_from = MadeFrom::Model;
+    c.predicate = predicate.into();
+    c.passage.end = text.len() as u32;
+    c.quote = c.passage;
+    c.evidence[0].quote = c.passage;
+    c
+}
+
+#[test]
+fn settle_resolves_named_subject_to_matching_or_source_entity() {
+    let mut v = installed(test_notes::notes().with_pack(declaration(), body()));
+    let ingrid = contact(&mut v, "ingrid-1", "Ingrid", home());
+    let record = "Ingrid drinks tea.";
+    let key = v.keep_record(record, home());
+    let matched = named(&mut v, &key, record, "ingrid", "fact.drinks");
+    let mut note = |origin, name, text, predicate| {
+        let key = test_notes::put(&mut v, home(), test_notes::NOTE, origin, "Log", &[]);
+        test_notes::edit(&mut v, home(), &key, 0, text);
+        named(&mut v, &key, text, name, predicate)
+    };
+    let fallback = note(1, "Astrid", "Astrid orders tea.", "fact.orders");
+    let preferred = note(2, "INGRID", "Ingrid buys tea.", "fact.buys");
+    let note_id = EntityId(Id::from_stored(&fallback.source.key.key).unwrap());
+    let results = settle(&mut v, vec![matched, fallback, preferred]);
+    assert_eq!(results.items.len(), 3);
+    for (item, subject) in results.items.iter().zip([ingrid, note_id, ingrid]) {
+        let NewClaim { claim } = &item.outcome else {
+            panic!("{item:?}")
+        };
+        assert_eq!(claim_of_key(claim).unwrap().0, subject);
+    }
+}
+
+#[test]
+fn settle_still_refuses_named_subject_when_no_entity_exists_at_place() {
+    let mut v = vault();
+    contact(&mut v, "maren-elsewhere", "Maren", elsewhere());
+    contact(&mut v, "soren-a", "Soren", home());
+    contact(&mut v, "soren-b", "Soren", home());
+    let candidates = [
+        ("Maren", "Maren drinks tea."),
+        ("soren", "Soren drinks tea."),
+    ]
+    .map(|(name, text)| {
+        let key = v.keep_record(text, home());
+        named(&mut v, &key, text, name, "fact.drinks")
+    });
+    let result = settle(&mut v, candidates.into());
+    assert!(result.round.is_none());
+    for item in result.items {
+        assert_eq!(
+            item.outcome,
+            Refused {
+                why: RefusedWhy::SubjectNotAnEntity
+            }
+        );
+    }
 }

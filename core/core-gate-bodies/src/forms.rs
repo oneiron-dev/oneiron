@@ -1,8 +1,5 @@
-//! The forms of the core's own verbs, walked for the door (the FormWalker seam, `core_pack_api::forms`).
-//!
-//! Each notion's file lists the forms its verbs name, once each, in `forms`: the Rust type a form's bytes are the
-//! postcard bytes of, or that the form is bytes taken as they come. [`all`] walks them all, part A then part B. A form
-//! name two notions share is listed by the notion whose prefix it carries.
+//! The core's postcard and raw-byte forms. When verbs from different modules
+//! share a form name, the module that owns its prefix registers it once.
 
 use crate::core_body::{part_a, part_b};
 use core_pack_api::forms::FormWalker;

@@ -1,7 +1,7 @@
 //! What a declaration says of its definitions (`Declaration::definitions`): each is kept as a kind
 //! of the pack's own whose document is a tree, and names no file the pack does not declare.
 
-use super::{Seen, own_prefixes, under_own};
+use super::{Seen, duplicate, prefixes, under_own};
 use crate::declaration::Declaration;
 use crate::words;
 use core_base::register::{Name, Refusal};
@@ -11,10 +11,10 @@ use std::collections::BTreeSet;
 
 /// Checks every definition of one declaration. A definition that reads no block kind yet is one:
 /// nothing can be put in it.
-pub(super) fn check(decl: &Declaration, seen: &mut Seen<'_>) -> Result<(), Refusal> {
-    let (pack, prefixes) = (&decl.name, own_prefixes(decl));
+pub(super) fn check<'a>(decl: &'a Declaration, seen: &mut Seen<'a>) -> Result<(), Refusal> {
+    let pack = &decl.name;
     let own = |sort: &str, name: &Name| {
-        if under_own(&prefixes, name) {
+        if under_own(prefixes(pack), name) {
             return Ok(());
         }
         let why = format!("the pack {pack} declares the {sort} {name}, not under its own name");
@@ -49,12 +49,12 @@ pub(super) fn check(decl: &Declaration, seen: &mut Seen<'_>) -> Result<(), Refus
             .iter()
             .find(|block| !blocks.insert(**block))
         {
-            return Err(seen.twice(&format!("block kind {twice:?} of the definition {name}")));
+            return Err(duplicate(pack, &format!("block kind {twice:?} of the definition {name}")));
         }
         let mut presets = BTreeSet::new();
         for path in &definition.presets {
             if !presets.insert(path) {
-                return Err(seen.twice(&format!("preset {path:?} of the definition {name}")));
+                return Err(duplicate(pack, &format!("preset {path:?} of the definition {name}")));
             }
             declared(path)?;
         }

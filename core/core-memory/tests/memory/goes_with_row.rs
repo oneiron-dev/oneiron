@@ -1,19 +1,12 @@
-//! Need TASK-ABOUT-READ: an entity bound to go with the erase of a row (`bind_goes_with`) is erased with it and
-//! reads as before: the bind narrows no reader. A delete of the named row takes nothing; a body binds only its own
-//! entity, to rows its reader is shown.
-
-use super::body_moves::{Vault, human, page, page_kind, record};
+use super::fixture::{Vault, human, page, page_kind, record};
 use core_memory::*;
 use core_rows::store::{RowKey, View};
 
 fn made() -> (Vault, RowKey, RowKey, RowKey) {
     let mut v = Vault::new();
     let person = record(&mut v, 1, "a person an ask is about", "act-1/person");
-    let all = |_: &RowKey| true;
-    let (ask, batch) = put_entity_with_document(&v.view(), &all, &page_kind(), &human(2), page("act-2/ask", None, vec![])).expect("the ask");
-    v.apply(&human(2), batch);
-    let (other, batch) = put_entity_with_document(&v.view(), &all, &page_kind(), &human(3), page("act-3/other", None, vec![])).expect("another");
-    v.apply(&human(3), batch);
+    let ask = v.open_page(2, page("act-2/ask", None, vec![]));
+    let other = v.open_page(3, page("act-3/other", None, vec![]));
     (v, person, entity_key(ask), entity_key(other))
 }
 
@@ -36,5 +29,5 @@ fn an_entity_bound_to_a_row_goes_with_its_erase_and_its_readers_are_unchanged() 
 }
 
 fn register() -> core_base::register::Register<core_rows::store::KindDecl> {
-    super::erased_with::register(core_memory::kinds().into_iter().chain([page_kind()]).collect())
+    super::fixture::register(core_memory::kinds().into_iter().chain([page_kind()]).collect())
 }

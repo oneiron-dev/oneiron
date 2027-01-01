@@ -1,140 +1,217 @@
-//! The calls every door makes: a vault with the pack installed, records put with the core's own verb, an ask.
-
-use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
+use crate::memory::{claim_input, entity, record_input};
+use core_gate::core_body::part_a::memory::{PUT_ENTITY, PUT_RECORD};
 use core_gate::types::CallAnswer;
-use core_pack_api::{ActInput, Answer};
+use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::rows::memory::Source;
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::Value as Setting;
+use core_pack_api::rows::memory::{EntityId, Source};
 use core_pack_api::rows::scope::{Moment, Place, Window, level};
 use core_pack_api::rows::store::RowKey;
 use core_secret::KeyHandle;
-use pack_recall_ranking::forms::{AskArgs, Reply, Step, StepArgs, StoredVector};
+use pack_recall_ranking::forms::{
+    AskArgs, Clock, PlanSaveArgs, PlanSaved, Reply, Step, StepArgs, StoredVector, TimeWindow,
+    VersionNamed,
+};
+use pack_recall_ranking::plan::{LegMade, Plan, PlanRan};
 use pack_recall_ranking::{body, declaration, verbs};
-use proofs_host::{Build, Steered, Steps, Vault, decode, done};
+use proofs_host::{Build, LetIn, Steered, Steps, Vault, decode, done, openings::at};
+use serde_json::{Value, json};
 
+pub const TODAY: u64 = 1_797_984_000_000;
+pub const DAY: u64 = 86_400_000;
 const TEST: Purpose = Purpose::new("recall.door_test");
 
 pub fn home() -> Place {
     Place::whole_world(Id::of(TEST, &[b"home world"]))
 }
 
-/// A second world: the Owner reaches it, a member let in at `home()` does not.
 pub fn elsewhere() -> Place {
     Place::whole_world(Id::of(TEST, &[b"another world"]))
 }
 
-/// A vault with the pack installed by the core's verb and one tick: no step by hand.
-pub fn opened() -> Vault {
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
-    vault.install(&declaration());
+pub fn recall_build() -> Build {
+    Build::default().with_pack(declaration(), body())
+}
+
+pub fn installed(build: Build) -> Vault {
+    let packs = build.compiled.clone();
+    let mut vault = Vault::open(build);
+    for pack in &packs {
+        vault.install(pack);
+    }
     vault
 }
 
-/// [`opened`] with the laboratory's pack of linked entities beside it (`proofs_host::linking_pack`).
+pub fn opened() -> Vault {
+    installed(recall_build())
+}
+
+pub fn timed_vault() -> Vault {
+    installed(recall_build().opening_with(|o| {
+        o.ports.steady = Some(std::sync::Arc::new(proofs_host::MillisecondALook::default()));
+    }))
+}
+
 pub fn opened_with_links() -> Vault {
     let (links, their_body) = proofs_host::linking_pack::linking();
-    let build = Build::default().with_pack(declaration(), body());
-    let mut vault = Vault::open(build.with_pack(links.clone(), their_body));
-    vault.install(&declaration());
-    vault.install(&links);
-    vault
+    installed(recall_build().with_pack(links, their_body))
 }
 
-/// [`opened_with_links`] where a step of the test's may answer a call in place of either pack's body.
+pub fn return_walk(steps: &Steps, found: &impl serde::Serialize) {
+    let output = postcard::to_allocvec(found).unwrap();
+    steps.next(proofs_host::linking_pack::WALK, move |_| {
+        Ok(Answer {
+            output,
+            ..Answer::default()
+        })
+    });
+}
+
+pub fn node_path<const N: usize>(vault: &mut Vault, entries: [(&str, &str); N]) -> [RowKey; N] {
+    use proofs_host::linking_pack::{link, node};
+    let rows = entries.map(|(origin, label)| node(vault, origin, label, home()));
+    for ends in rows.windows(2) {
+        link(vault, &ends[0], &ends[1], home());
+    }
+    rows
+}
+
 pub fn opened_with_links_behind(steps: &Steps) -> Vault {
     let (links, their_body) = proofs_host::linking_pack::linking();
     let build = Build::default()
         .with_pack(declaration(), Steered::new(body(), steps.clone()))
-        .with_pack(links.clone(), Steered::new(their_body, steps.clone()));
-    let mut vault = Vault::open(build);
-    vault.install(&declaration());
-    vault.install(&links);
-    vault
+        .with_pack(links, Steered::new(their_body, steps.clone()));
+    installed(build)
 }
 
-/// A record of Memory's own indexed kind, put by the Owner with the core's own verb at `place`, its id made from
-/// `origin` (never from its text). Its key.
-pub fn record_at(vault: &mut Vault, origin: &str, text: &str, place: Place) -> RowKey {
-    put_record(vault, origin, text, place, None)
-}
-
-/// [`record`] that says when what it tells of occurred.
-pub fn record_that_occurred(vault: &mut Vault, origin: &str, text: &str, at: Moment) -> RowKey {
-    put_record(vault, origin, text, home(), Some(at))
-}
-
-fn put_record(
+// Fingerprint order fixes the tail positions. Every row needs real word postings.
+pub fn indexed_records(
     vault: &mut Vault,
-    origin: &str,
-    text: &str,
-    place: Place,
-    occurred: Option<Moment>,
-) -> RowKey {
-    let new = PutRecordInput {
-        kind: core_memory::shapes::KIND_RECORD,
-        text: text.into(),
-        fields: Default::default(),
-        source: Source::UserStated,
-        level: level::PRIVATE,
-        written_from: Vec::new(),
-        origin: origin.as_bytes().to_vec(),
-        occurred,
+    count: u32,
+    text: impl Fn(usize) -> &'static str,
+) -> Vec<RowKey> {
+    use core_memory::index::{IndexDoc, Upkeep};
+    use core_memory::shapes::KIND_RECORD;
+    use core_memory::{record_id, record_key};
+    use core_pack_api::rows::memory::{RecordBody, Writer, WriterClass};
+    use core_pack_api::rows::store::{Batch, Change, Draft, Indexed, Stamp};
+    use proofs_host::models;
+    let mut keys: Vec<_> = (0..count)
+        .map(|i| record_key(record_id(&KIND_RECORD, &i.to_be_bytes())))
+        .collect();
+    keys.sort_unstable();
+    let stamp = Stamp {
+        who: vault.owner_person().0,
+        when: Moment(vault.now()),
+        ..models::stamp("recall scope")
     };
-    let frame = ActInput { place: Some(place), args: postcard::to_allocvec(&new).expect("plain data"), ..ActInput::default() };
-    decode(&done(vault.call(None, PUT_RECORD, frame, place), &PUT_RECORD).0)
+    let place = home();
+    let indexed = Indexed {
+        words: true,
+        ..Default::default()
+    };
+    vault.close();
+    {
+        let (store, mut writer) = vault.machine.closed_store_with_writer();
+        for start in (0..keys.len()).step_by(4096) {
+            let view = store.snapshot();
+            let mut index = Upkeep::new(&view);
+            let mut batch = Batch::new();
+            for (i, key) in keys.iter().enumerate().skip(start).take(4096) {
+                let record = RecordBody {
+                    text: text(i).into(),
+                    fields: Default::default(),
+                    writer: Writer {
+                        id: stamp.who,
+                        class: WriterClass::Human,
+                    },
+                    source: Source::UserStated,
+                    level: level::PRIVATE,
+                    occurred: None,
+                };
+                batch = batch.put(Draft::of(key.clone(), KIND_RECORD, place, &record));
+                let mut doc = IndexDoc::new(key.clone(), place, stamp.when, record.level);
+                doc.text = Some(record.text);
+                index.index(&doc, &indexed);
+            }
+            writer
+                .apply(Change::from_batch(batch.and(index.finish()), &stamp))
+                .unwrap();
+        }
+    }
+    vault.reopen();
+    keys
+}
+
+pub fn record_at(vault: &mut Vault, origin: &str, text: &str, place: Place) -> RowKey {
+    vault.owner_at(PUT_RECORD, &record_input(origin, text), place)
+}
+
+pub fn record_that_occurred(vault: &mut Vault, origin: &str, text: &str, at: Moment) -> RowKey {
+    let mut input = record_input(origin, text);
+    input.occurred = Some(at);
+    vault.owner_at(PUT_RECORD, &input, home())
+}
+
+pub fn derived(vault: &mut Vault, origin: &str, text: &str, source: &RowKey) -> RowKey {
+    let mut input = record_input(origin, text);
+    input.source = Source::Inferred;
+    input.written_from.push(source.clone());
+    vault.owner_at(PUT_RECORD, &input, home())
 }
 
 pub fn record(vault: &mut Vault, origin: &str, text: &str) -> RowKey {
     record_at(vault, origin, text, home())
 }
 
-/// `recall.ask` by the Owner (`None`) or a person on the device, at `home()`: the Gate's answer as it is.
-pub fn ask_answer(vault: &mut Vault, who: Option<KeyHandle>, args: &AskArgs, place: Place) -> CallAnswer {
-    let frame = ActInput { place: Some(place), args: postcard::to_allocvec(args).expect("plain data"), ..ActInput::default() };
-    vault.call(who, verbs::ASK, frame, place)
+pub fn ask_answer(
+    vault: &mut Vault,
+    who: Option<KeyHandle>,
+    args: &AskArgs,
+    place: Place,
+) -> CallAnswer {
+    vault.call(who, verbs::ASK, at(place, args), place)
 }
 
-/// A `recall.ask` at `home()` that is done: decodes and returns [`Reply`] only (discards the receipt; use
-/// [`ask_answer`] to check the receipt word).
+pub fn at_home<T: serde::Serialize, O: serde::de::DeserializeOwned>(
+    v: &mut Vault,
+    who: Option<KeyHandle>,
+    verb: Name,
+    args: &T,
+) -> O {
+    let answer = v.call(who, verb.clone(), at(home(), args), home());
+    decode(&done(answer, &verb).0)
+}
+
 pub fn ask_by(vault: &mut Vault, who: Option<KeyHandle>, args: &AskArgs) -> Reply {
-    match ask_answer(vault, who, args, home()) {
-        CallAnswer::Done { output, .. } => decode(&output),
-        other => panic!("the ask was not answered: {other:?}"),
-    }
+    at_home(vault, who, verbs::ASK, args)
 }
 
 pub fn ask(vault: &mut Vault, args: &AskArgs) -> Reply {
-    ask_by(vault, None, args)
+    vault.owner_at(verbs::ASK, args, home())
 }
 
-/// A `recall.step` by the Owner at `home()` that is done: its reply.
 pub fn step(vault: &mut Vault, handle: Option<Vec<u8>>, step: Step) -> Reply {
-    let args = postcard::to_allocvec(&StepArgs { handle, step }).expect("plain data");
-    let frame = ActInput {
-        place: Some(home()),
-        args,
-        ..ActInput::default()
-    };
-    decode(&done(vault.call(None, verbs::STEP, frame, home()), &verbs::STEP).0)
+    vault.owner_at(verbs::STEP, &StepArgs { handle, step }, home())
 }
 
-/// A question at light effort, with no window (the effort adds its anchor of now).
 pub fn light(question: &str) -> AskArgs {
-    AskArgs { question: question.into(), effort: Some("light".into()), ..AskArgs::default() }
-}
-
-/// [`light`] by a plan of one round: this leg, and what it finds is the answer.
-pub fn by_leg(question: &str, leg: serde_json::Value) -> AskArgs {
-    let process = serde_json::json!({ "Fixed": { "operations": [], "next": "Return" } });
-    let rounds = serde_json::json!([{ "gather": [leg], "process": process }]);
-    let plan = serde_json::json!({ "Written": { "name": "mine", "rounds": rounds } });
     AskArgs {
-        plan: Some(serde_json::from_value(plan).expect("a plan reads")),
-        ..light(question)
+        question: question.into(),
+        effort: Some("light".into()),
+        ..AskArgs::default()
     }
 }
 
-/// The step that opens the row at `key` whole.
+pub fn by_leg(question: &str, leg: serde_json::Value) -> AskArgs {
+    let rounds = once(json!([leg]), json!([]));
+    AskArgs {
+        effort: Some("light".into()),
+        ..by(question, rounds)
+    }
+}
+
 pub fn expand(key: &RowKey) -> Step {
     let id = core_pack_api::base::hex::encode(&key.key);
     Step::Expand {
@@ -142,7 +219,6 @@ pub fn expand(key: &RowKey) -> Step {
     }
 }
 
-/// `vector` in the one space of the vectors here.
 pub fn embedded(vector: [f32; 2]) -> StoredVector {
     StoredVector {
         vector: vector.to_vec(),
@@ -150,8 +226,6 @@ pub fn embedded(vector: [f32; 2]) -> StoredVector {
     }
 }
 
-/// A node of the laboratory's pack, put by the Owner (`None`) or a person on the device at this place and level, and with
-/// it `kept` as the vector the vault keeps of its label: no embedder is bound here, so no tick makes one. Its key.
 pub fn node_with_vector(
     vault: &mut Vault,
     steps: &Steps,
@@ -181,7 +255,9 @@ pub fn node_with_vector(
             at: call.cx.at,
         };
         let mut kinds = linking().0.kinds.into_iter();
-        let kind = kinds.find(|kind| kind.name == KIND_NODE).expect("the pack declares it");
+        let kind = kinds
+            .find(|kind| kind.name == KIND_NODE)
+            .expect("the pack declares it");
         let text = index::text_fingerprint(&new.label);
         let (id, batch) = memory.put_entity(call.view, &kind, &by, new)?;
         let row = RowKey::by_id(TABLE_ENTITY, id.0);
@@ -209,21 +285,26 @@ pub fn node_with_vector(
     vault.done_by(who, PUT, &(), place)
 }
 
-/// A person (a contact of the core's own kind) put by the Owner with the core's own verb: its entity id.
 pub fn person(vault: &mut Vault, origin: &str) -> Id {
-    use core_gate::core_body::part_a::memory::{PUT_ENTITY, PutEntityInput};
-    let new = PutEntityInput { kind: core_memory::contact::KIND_CONTACT, origin: origin.as_bytes().to_vec(), label: format!("person {origin}"), fields: Default::default(), level: level::PRIVATE, written_from: Vec::new() };
-    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&new).expect("plain data"), ..ActInput::default() };
-    let key: RowKey = decode(&done(vault.call(None, PUT_ENTITY, frame, home()), &PUT_ENTITY).0);
+    let new = entity(
+        core_memory::contact::KIND_CONTACT,
+        origin,
+        format!("person {origin}"),
+    );
+    let key: RowKey = vault.owner_at(PUT_ENTITY, &new, home());
     Id::from_stored(&key.key).expect("an entity's key is its id")
 }
 
-/// A claim about `subject` that names no time it holds, stated by the Owner with the core's own verb: its key.
-pub fn claim(vault: &mut Vault, subject: Id, predicate: &'static str, value: &str, origin: &str) -> RowKey {
+pub fn claim(
+    vault: &mut Vault,
+    subject: Id,
+    predicate: &'static str,
+    value: &str,
+    origin: &str,
+) -> RowKey {
     claim_that_holds(vault, subject, predicate, value, origin, Window::ALWAYS)
 }
 
-/// [`claim`] that says it holds in the window `holds`.
 pub fn claim_that_holds(
     vault: &mut Vault,
     subject: Id,
@@ -232,88 +313,171 @@ pub fn claim_that_holds(
     origin: &str,
     holds: Window,
 ) -> RowKey {
-    claim_at(vault, home(), subject, predicate, value, origin, holds)
+    use core_gate::core_body::part_a::memory::STATE_CLAIM;
+    let mut input = claim_input(subject, predicate, value, origin);
+    input.holds = holds;
+    vault.owner_at(STATE_CLAIM, &input, home())
 }
 
-/// [`claim_that_holds`] stated at `place`.
-pub fn claim_at(
+pub fn supersede(
     vault: &mut Vault,
-    place: Place,
     subject: Id,
+    old: &RowKey,
     predicate: &'static str,
     value: &str,
     origin: &str,
-    holds: Window,
 ) -> RowKey {
-    use core_gate::core_body::part_a::memory::{STATE_CLAIM, StateClaimInput};
-    use core_pack_api::rows::memory::{EntityId, Stake};
-    let new = StateClaimInput {
-        kind: core_memory::shapes::KIND_CLAIM,
-        subject: EntityId(subject),
-        predicate: core_pack_api::base::register::Name::new(predicate),
-        value: value.into(),
-        holds,
-        source: Source::UserStated,
-        stake: Stake::Ordinary,
-        level: level::PRIVATE,
-        written_from: Vec::new(),
-        origin: origin.as_bytes().to_vec(),
-    };
-    let args = postcard::to_allocvec(&new).expect("plain data");
-    let frame = ActInput {
-        place: Some(place),
-        args,
-        ..ActInput::default()
-    };
-    decode(&done(vault.call(None, STATE_CLAIM, frame, place), &STATE_CLAIM).0)
+    use core_gate::core_body::part_a::memory::{SUPERSEDE_CLAIM, SupersedeClaimInput};
+    let (_, old) = core_pack_api::rows::memory::claim_of_key(old).expect("a claim's key");
+    let claim = claim_input(subject, predicate, value, origin);
+    vault.owner_at(SUPERSEDE_CLAIM, &SupersedeClaimInput { old, claim }, home())
 }
 
-/// The claim at `old` replaced by a new one with the core's own verb: the new claim's key.
-pub fn supersede(vault: &mut Vault, subject: Id, old: &RowKey, predicate: &'static str, value: &str, origin: &str) -> RowKey {
-    use core_gate::core_body::part_a::memory::{SUPERSEDE_CLAIM, StateClaimInput, SupersedeClaimInput};
-    use core_pack_api::rows::memory::{EntityId, Stake, claim_of_key};
-    let (_, old) = claim_of_key(old).expect("a claim's key");
-    let claim = StateClaimInput {
-        kind: core_memory::shapes::KIND_CLAIM,
-        subject: EntityId(subject),
-        predicate: core_pack_api::base::register::Name::new(predicate),
-        value: value.into(),
-        holds: core_pack_api::rows::scope::Window::ALWAYS,
-        source: Source::UserStated,
-        stake: Stake::Ordinary,
-        level: level::PRIVATE,
-        written_from: Vec::new(),
-        origin: origin.as_bytes().to_vec(),
-    };
-    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&SupersedeClaimInput { old, claim }).expect("plain data"), ..ActInput::default() };
-    decode(&done(vault.call(None, SUPERSEDE_CLAIM, frame, home()), &SUPERSEDE_CLAIM).0)
-}
-
-/// The claim at `key` withdrawn with the core's own verb.
 pub fn withdraw(vault: &mut Vault, key: &RowKey) {
     use core_gate::core_body::part_a::memory::{ClaimRef, WITHDRAW_CLAIM};
     let (subject, id) = core_pack_api::rows::memory::claim_of_key(key).expect("a claim's key");
-    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&ClaimRef { subject, id }).expect("plain data"), ..ActInput::default() };
-    done(vault.call(None, WITHDRAW_CLAIM, frame, home()), &WITHDRAW_CLAIM);
+    done(
+        vault.call_at(None, WITHDRAW_CLAIM, &ClaimRef { subject, id }, home()),
+        &WITHDRAW_CLAIM,
+    );
 }
 
-/// A record written from `source`, put by the Owner with the core's own verb: its key.
-pub fn derived(vault: &mut Vault, origin: &str, text: &str, source: &RowKey) -> RowKey {
-    let new = PutRecordInput {
-        kind: core_memory::shapes::KIND_RECORD,
-        text: text.into(),
-        fields: Default::default(),
-        source: Source::Inferred,
-        level: level::PRIVATE,
-        written_from: vec![source.clone()],
-        origin: origin.as_bytes().to_vec(),
-        occurred: None,
-    };
-    let frame = ActInput { place: Some(home()), args: postcard::to_allocvec(&new).expect("plain data"), ..ActInput::default() };
-    decode(&done(vault.call(None, PUT_RECORD, frame, home()), &PUT_RECORD).0)
+pub fn set(vault: &mut Vault, key: Name, value: Setting) {
+    use core_gate::core_body::part_a::setting::SET;
+    done(vault.set(None, key, value), &SET);
 }
 
-/// `recall.capture.runs` set on by the Owner (it is off by default until `recall.prune` exists).
 pub fn capture_runs(vault: &mut Vault) {
-    proofs_host::done(vault.set(None, pack_recall_ranking::keys::CAPTURE_RUNS, core_pack_api::decls::setting::Value::Bool(true)), &core_gate::core_body::part_a::setting::SET);
+    use core_pack_api::decls::setting::Value;
+    set(
+        vault,
+        pack_recall_ranking::keys::CAPTURE_RUNS,
+        Value::Bool(true),
+    );
+}
+
+pub fn served(reply: &Reply) -> Vec<&RowKey> {
+    reply.rows.iter().map(|r| &r.key).collect()
+}
+
+pub fn made(round: u32, leg: &str, hits: u32) -> LegMade {
+    LegMade {
+        round,
+        leg: leg.into(),
+        hits,
+    }
+}
+
+pub fn ran(reply: &Reply) -> &PlanRan {
+    reply.plan.as_ref().expect("expected plan details")
+}
+
+pub fn effort_plan(effort: &str, entry: impl Into<String>) -> Setting {
+    Setting::Map([(effort.into(), Setting::Text(entry.into()))].into())
+}
+
+// A saved plan or a measured question must stay out of every route into a result.
+pub fn candidate_probes(question: &str, rows: u32, since: u64, kinds: Vec<Name>) -> [AskArgs; 3] {
+    let mut plain = light(question);
+    plain.rows = Some(rows);
+    let mut by_time = plain.clone();
+    by_time.window = Some(TimeWindow {
+        from_ms: Some(since),
+        until_ms: Some(TODAY + DAY),
+        clock: Clock::Learned,
+    });
+    let by_kind = AskArgs {
+        kinds,
+        ..plain.clone()
+    };
+    [plain, by_time, by_kind]
+}
+
+pub fn read_words() -> Value {
+    json!({ "read": "recall.arm.words" })
+}
+
+pub fn words_plan(name: &str, rows: u32) -> Plan {
+    let operation = json!({"Cut":{"rows":rows}});
+    let rounds = once(json!([read_words()]), json!([operation]));
+    serde_json::from_value(json!({"name":name,"rounds":rounds})).unwrap()
+}
+
+pub fn save_plan(
+    v: &mut Vault,
+    who: Option<LetIn>,
+    id: Option<Id>,
+    plan: Plan,
+    at: Place,
+) -> VersionNamed {
+    let args = PlanSaveArgs { id, plan };
+    let result = v.call_at(who, verbs::PLAN_SAVE, &args, at);
+    decode::<PlanSaved>(&done(result, &verbs::PLAN_SAVE).0).saved
+}
+
+pub fn program_vault(build: Build) -> Vault {
+    use host_node::{forms::Forms, program::fenced_runner_with_forms};
+    installed(build.opening_with(|opening| {
+        let core = core_gate::tables::core_decl().unwrap();
+        let forms = Forms::of(
+            &core,
+            &opening.compiled,
+            &[pack_recall_ranking::forms, pack_code_mode::forms],
+        );
+        opening.ports.runner = fenced_runner_with_forms(std::sync::Arc::new(forms));
+    }))
+}
+
+pub fn put_turn(
+    vault: &mut Vault,
+    origin: impl AsRef<[u8]>,
+    text: &str,
+    fields: &[(&str, &str)],
+    place: Place,
+) -> RowKey {
+    let mut input = record_input(origin, text);
+    input.fields = fields.iter().map(|&(k, v)| (k.into(), v.into())).collect();
+    vault.owner_at(PUT_RECORD, &input, place)
+}
+
+pub fn medium(question: &str) -> AskArgs {
+    AskArgs {
+        effort: Some("medium".into()),
+        ..light(question)
+    }
+}
+
+pub fn asked_by(question: &str, plan: Value) -> AskArgs {
+    AskArgs {
+        plan: Some(serde_json::from_value(plan).unwrap()),
+        ..medium(question)
+    }
+}
+
+pub fn by(question: &str, rounds: Value) -> AskArgs {
+    asked_by(
+        question,
+        json!({"Written": {"name": "mine", "rounds": rounds}}),
+    )
+}
+
+pub fn round(gather: Value, operations: Value, next: Value) -> Value {
+    json!({"gather":gather,"process":{"Fixed":{"operations":operations,"next":next}}})
+}
+
+pub fn once(gather: Value, operations: Value) -> Value {
+    json!([round(gather, operations, json!("Return"))])
+}
+
+pub fn single(question: &str, leg: Value, process: Value) -> AskArgs {
+    by(question, json!([{"gather":[leg],"process":process}]))
+}
+
+pub fn task() -> (Vault, RowKey, EntityId) {
+    let build = recall_build().with_pack(pack_tasks::declaration(), pack_tasks::body());
+    let mut vault = installed(build);
+    let task = entity(pack_tasks::kinds::TASK, "survey", "Survey");
+    let key: RowKey = vault.owner_at(PUT_ENTITY, &task, home());
+    let entity = EntityId(Id::from_stored(&key.key).unwrap());
+    (vault, key, entity)
 }

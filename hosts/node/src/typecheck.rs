@@ -10,12 +10,10 @@
 use crate::child::LANDLOCK_RUN_FENCE;
 #[cfg(target_os = "macos")]
 use crate::child::SEATBELT_RUN_FENCE;
-use crate::child::{
-    CHILD_OUT_OF_BUDGET, ChildBudget, ChildPolicy, ChildSpec, Fence, PinnedBuild, Supervisor,
-};
+use crate::child::{CHILD_OUT_OF_BUDGET, ChildBudget, ChildPolicy, ChildSpec, Fence, Supervisor};
 use crate::forms::Forms;
 use crate::ts_compile::compile_ts_to_js;
-use crate::{fenced_code::PYTHON, sandbox_run, shape};
+use crate::{fenced_code::python_driver, sandbox_run, shape};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_gate::types::LocalRunner;
@@ -23,12 +21,14 @@ use core_pack_api::runner::FENCE_JS_IN_PROGRAM;
 use core_pack_api::{ContentHash, RunnerInstance, RunnerStart, RunnerStep};
 use core_rows::scope::Place;
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use std::{env, fmt, fs, io};
+
+mod project;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TypecheckMode {
@@ -483,7 +483,7 @@ impl FencedTsrs {
         fs::File::open(&binary).map_err(unavailable)?;
         let run = new_directory().map_err(failed)?;
         let disclaim = self.speakers.disclaim_responsibility();
-        let result = write_project(&run, declarations, program)
+        let result = project::write_project(&run, declarations, program)
             .map_err(failed)
             .and_then(|()| run_checker(&binary, &run, self.timeout, disclaim));
         fs::remove_dir_all(&run).map_err(failed)?;
@@ -501,42 +501,6 @@ fn new_directory() -> io::Result<PathBuf> {
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(&run)?;
     Ok(run)
-}
-
-/// What a program has beside its verbs, as the contract tells pack authors too.
-const ONEIRON_SDK_DTS: &str = include_str!("../../../contracts/sdk/oneiron.d.ts");
-
-/// The SDK less each global of one line that `declarations` declares itself. TypeScript refuses a
-/// second `const` of a name even where the types agree, and of a function declared twice it no
-/// longer tells what is wrong with a call.
-fn sdk_beside(declarations: &str) -> String {
-    let own: BTreeSet<&str> = globals(declarations).collect();
-    let kept =
-        |line: &&str| !line.ends_with(";\n") || !globals(line).any(|name| own.contains(name));
-    ONEIRON_SDK_DTS.split_inclusive('\n').filter(kept).collect()
-}
-
-/// The names that `declarations` declares for the whole project.
-fn globals(declarations: &str) -> impl Iterator<Item = &str> {
-    declarations.split("declare ").skip(1).filter_map(|rest| {
-        let (_kind, name) = rest.split_once(' ')?;
-        name.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .next()
-    })
-}
-
-fn write_project(run: &Path, declarations: &str, program: &str) -> io::Result<()> {
-    // As a module a program may await at its top, and its own names are not the globals'.
-    let config = r#"{
-        "compilerOptions": {
-            "target":"ES2022", "module":"ES2022", "moduleDetection":"force", "types":[]
-        },
-        "files": ["oneiron-sdk.d.ts", "code-mode.d.ts", "program.ts"]
-    }"#;
-    fs::write(run.join("tsconfig.json"), config)?;
-    fs::write(run.join("oneiron-sdk.d.ts"), sdk_beside(declarations))?;
-    fs::write(run.join("code-mode.d.ts"), declarations)?;
-    fs::write(run.join("program.ts"), program)
 }
 
 // The supervisor speaks tagged frames, not a command-line protocol. As in fenced_code,
@@ -567,29 +531,14 @@ sys.stdout.buffer.write(len(answer).to_bytes(4, 'little') + b'\0' + answer)
 
 const OUTPUT_BYTES: u32 = 8 << 20;
 
-fn driver() -> Result<PinnedBuild, CheckerStatus> {
-    let hash = ContentHash::of(&fs::read(PYTHON).map_err(failed)?);
-    Ok(PinnedBuild {
-        hash,
-        program: PYTHON.into(),
-        args: vec![
-            "-I".into(),
-            "-S".into(),
-            "-B".into(),
-            "-c".into(),
-            DRIVER.into(),
-            OUTPUT_BYTES.to_string(),
-        ],
-    })
-}
-
 fn run_checker(
     binary: &Path,
     run: &Path,
     timeout: Duration,
     disclaim_responsibility: bool,
 ) -> Result<Vec<TypeDiagnostic>, CheckerStatus> {
-    let guest = driver()?;
+    let mut guest = python_driver(DRIVER).map_err(failed)?;
+    guest.args.push(OUTPUT_BYTES.to_string());
     let mut reads = sandbox_run::readable();
     reads.push(
         binary
@@ -706,13 +655,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_off_and_feedback() {
-        assert_eq!(parse_typecheck_mode("off"), Ok(TypecheckMode::Off));
+    fn the_mode_and_combined_byte_limit_precede_binary_lookup() {
+        let missing = FencedTsrs::with_binary("/nonexistent/tsrs", Duration::ZERO);
+        let program = " ".repeat(MAX_TYPECHECK_BYTES - 2);
+        let check = |raw, dts| {
+            let mode = parse_typecheck_mode(raw).unwrap();
+            missing.check_typescript(mode, dts, &program).status
+        };
+        assert_eq!(check("off", "雪"), CheckerStatus::Off);
+        assert!(matches!(
+            check("feedback", "é"),
+            CheckerStatus::Unavailable { .. }
+        ));
         assert_eq!(
-            parse_typecheck_mode("feedback"),
-            Ok(TypecheckMode::Feedback)
+            check("feedback", "雪"),
+            CheckerStatus::Oversize {
+                bytes: MAX_TYPECHECK_BYTES + 1,
+                max: MAX_TYPECHECK_BYTES
+            }
         );
-        for other in [
+        let invalid = [
             "error",
             "strict",
             "block",
@@ -721,28 +683,10 @@ mod tests {
             "",
             "OFF",
             "feedback ",
-        ] {
-            assert_eq!(parse_typecheck_mode(other), Err(TypecheckConfigError));
+        ];
+        for raw in invalid {
+            assert_eq!(parse_typecheck_mode(raw), Err(TypecheckConfigError));
         }
-    }
-
-    #[test]
-    fn off_precedes_the_inclusive_byte_limit_and_binary_lookup() {
-        let missing = FencedTsrs::with_binary("/nonexistent/tsrs", Duration::ZERO);
-        let program = " ".repeat(MAX_TYPECHECK_BYTES - 2);
-        let check = |mode, dts| missing.check_typescript(mode, dts, &program).status;
-        assert_eq!(check(TypecheckMode::Off, "雪"), CheckerStatus::Off);
-        assert!(matches!(
-            check(TypecheckMode::Feedback, "é"),
-            CheckerStatus::Unavailable { .. }
-        ));
-        assert_eq!(
-            check(TypecheckMode::Feedback, "雪"),
-            CheckerStatus::Oversize {
-                bytes: MAX_TYPECHECK_BYTES + 1,
-                max: MAX_TYPECHECK_BYTES,
-            }
-        );
     }
 
     #[test]
@@ -766,13 +710,22 @@ mod tests {
     }
 
     #[test]
-    fn cm4_real_ts_types_cut_a_schema_deeper_than_any_form() {
-        let deep = (0..100).fold(
-            json!({"type": "string"}),
-            |item, _| json!({"type": "array", "items": item}),
-        );
-        let cut = format!("unknown{}", "[]".repeat(MAX_TYPE_LEVELS));
-        assert_eq!(ts_type(&deep, MAX_TYPE_LEVELS), cut);
+    fn the_public_type_name_stops_at_thirty_two_levels() {
+        use core_pack_api::{FormDecl, FormShape};
+        let name = Name::new("depth.list");
+        for (depth, item) in [(31, "string"), (32, "unknown"), (63, "unknown")] {
+            let mut pack = crate::guest_tests::sandbox("depth", "finish(input)", []);
+            let shape =
+                (0..depth).fold(FormShape::Text, |shape, _| FormShape::List(Box::new(shape)));
+            pack.forms.push(FormDecl {
+                name: name.clone(),
+                shape,
+            });
+            let forms = Forms::default();
+            forms.register_declaration(&pack);
+            let expected = format!("{item}{}", "[]".repeat(depth.min(32)));
+            assert_eq!(ts_type_for_form(&forms, &name), expected);
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -808,8 +761,6 @@ sys.exit(1)
 "#;
         fs::write(&probe, script).unwrap();
         fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).unwrap();
-        // A failsafe patience bound for a host under load, not a timing bar: past it a hung probe
-        // fails the test instead of blocking it.
         let checker = FencedTsrs::with_binary(probe, Duration::from_secs(60));
         let feedback = checker.check_typescript(TypecheckMode::Feedback, "declarations", "program");
         assert_eq!(feedback.status, CheckerStatus::Checked);

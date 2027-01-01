@@ -140,10 +140,10 @@ mount, or socket enters the unit's view:
   journal sockets into `/run`.
 - `TemporaryFileSystem=/run:ro` and `TemporaryFileSystem=/var/run:ro` (mode 17, taking precedence
   over `MountAPIVFS`'s mode 18 on `/run`) give every unit empty read-only `/run` and `/var/run`.
-  Nothing under `/run` is given back (`CARD_DRIVER_RUN_PATHS` is empty).
+  CUDA needs no host sockets under `/run`.
 - `TemporaryFileSystem=/dev/shm:ro` (for a plain unit, overriding `PrivateDevices=yes`'s bind of
   host `/dev/shm`) or `TemporaryFileSystem=/dev/shm:mode=1777,nosuid,nodev` (for a card unit,
-  paired in `SocketWall`/`CardSocketView` with `RestrictAddressFamilies=AF_UNIX` and
+  paired in `SocketWall` with `RestrictAddressFamilies=AF_UNIX` and
   `InaccessiblePaths=-/dev/log`) replaces `/dev/shm` with an empty private `tmpfs`.
 - `MACHINE_BASE` (one `const` in `hosts/job-unit/src/linux.rs`, each entry paired with a clause
   saying what needs it) is bound read-only by `BindReadOnlyPaths=`: the system software trees
@@ -277,11 +277,11 @@ others.
 
 ## Two observations, kept apart
 
-- The local CPU contract: `tests/seat_unit_dies_at_its_own_bound.rs` (`pinned_launch_plan`,
+- The local CPU contract: `tests/job_unit_suite/seat_unit_dies_at_its_own_bound.rs` (`pinned_launch_plan`,
   `enforce_before_exec`, `whole_tree_deadline`, `durable_single_end`) runs the production
   `JobControl` with a controlled backend and a pinned CPU input, offline, with no account, service
-  or device of the host. `tests/barred_before_exec.rs` does the same for a refused start. The tests
-  of `src/linux.rs` run `Linux` against stand-ins of `systemd-run`, `systemctl` and `busctl` on the
+  or device of the host. `tests/job_unit_suite/barred_before_exec.rs` does the same for a refused start. The tests
+  of `src/linux/tests.rs` run `Linux` against stand-ins of `systemd-run`, `systemctl` and `busctl` on the
   path: a failed `systemd-run` gives back its words, and an `arm` that failed after `isolate` stops
   the slice `isolate` made, by a stand-in `systemctl` that refuses a stop as systemd 262 does.
 - systemd 262.1 as PID 1 in a container of user, mount, cgroup, network and PID namespaces, with no

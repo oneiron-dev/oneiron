@@ -1,10 +1,4 @@
-//! A key closed by an erase (the packs' SUM-ERASED-KEY, ENTRES-N6 and ENTRES-N7; the lead's ruling of 2 Dec 2026, as
-//! taken back the same evening): the key of the erased row AND of every row that went with it stays closed for good.
-//! A put there stores nothing and is answered one word a body can tell from every other refusal
-//! (`memory.row_erased`); no way in lands a row there again. A pack that wants a derived row again writes it at a NEW
-//! key.
-
-use super::body_moves::{Vault, card_kind, human, id, record, whole, word};
+use super::fixture::{Vault, card_kind, human, id, record, whole, word};
 use core_base::register::{Refusal};
 use core_memory::words as w;
 use core_memory::*;
@@ -23,10 +17,6 @@ fn erase(v: &mut Vault, at: u64, key: &RowKey) {
     v.apply(&human(at), batch);
 }
 
-/// The first reader's sequence (the second reading of the run that made such a row again): a summary and a row keyed
-/// under it, both written from two turns; one turn is erased and both go with it. A put at either key, from the turn
-/// that stands, is answered the word and stores nothing; a delete there changes no mark; and the copy of the summary
-/// a backup took before the erase is not restored.
 #[test]
 fn a_derived_row_that_went_with_an_erased_source_stays_closed_at_its_key_for_good() {
     let mut v = Vault::new();

@@ -60,6 +60,9 @@ postcard = { workspace = true }
 opened_for_its_tests = []
 
 [dev-dependencies]
+forms-model-call = { path = "../../packs/forms-model-call" }
+forms-model-slot = { path = "../../packs/forms-model-slot" }
+proc-macro2 = { workspace = true, features = ["span-locations"] }
 pack-notes = { path = "../../packs/pack-notes" }
 pack-tasks = { path = "../../packs/pack-tasks" }
 proofs-harness = { workspace = true }

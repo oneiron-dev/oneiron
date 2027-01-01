@@ -1,5 +1,6 @@
 //! The declaration of the GPU jobs pack: everything the core carries it by. Data only.
 
+use crate::after::{RetryPolicy, RetryRule};
 use crate::forms::names as form;
 use crate::forms::waits;
 use crate::{PACK, effects, jobs, keys, kinds, ports, purposes, rank, verbs, words};
@@ -360,7 +361,20 @@ fn declared_keys() -> Vec<KeyDecl> {
     let empty_list = || Value::List(Vec::new());
     let empty_map = || Value::Map(BTreeMap::new());
     let keep_free = map(&[("memory_mib", Value::Int(0)), ("threads", Value::Int(0))]);
-    let retry = map(&[("gpu.never_started", retry_entry(3, 30_000)), ("gpu.start_window_passed", retry_entry(1, 30_000)), ("gpu.lost", retry_entry(0, 0)), (RETRY_ON_ENTRY, retry_entry(1, 30_000))]);
+    let policy = RetryPolicy::default();
+    let entry = |rule: RetryRule| {
+        let ms = i64::try_from(rule.first_ms).expect("the default retry delay fits a setting");
+        retry_entry(i64::from(rule.count), ms)
+    };
+    let retry = map(&[
+        (words::NEVER_STARTED.as_str(), entry(policy.never_started)),
+        (
+            words::START_WINDOW_PASSED.as_str(),
+            entry(policy.start_window_passed),
+        ),
+        (words::LOST.as_str(), entry(policy.lost)),
+        (RETRY_ON_ENTRY, entry(policy.on_request)),
+    ]);
     vec![
         // RISKY: a paired machine runs work until its value says otherwise. The value in force on a machine decides
         // there.

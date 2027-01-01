@@ -1,116 +1,29 @@
-//! The third round's tests of the tick and of its own commits: each proves a promise of a card.
-
 use super::*;
 use crate::open::{OpenArgs, Start, StoreAt};
-use crate::types::Ports;
+use crate::walk::bench::at;
+use core_secret::Keystore;
 
-fn at(ms: u64) -> Times {
-    Times { recording: Moment(ms), authority: Moment(ms) }
-}
-
-/// Start C in memory, with the build's own tables.
-fn start_c() -> Gate {
-    let args = OpenArgs {
-        store: StoreAt::InMemory,
-        keystore: core_secret::Keystore::in_memory(),
-        compiled: Vec::new(),
-        bodies: Vec::new(),
-        ports: Ports::default(),
-        start: Start::NoRootYet,
-        first_person: "the first person".into(),
-        times: at(0),
-    };
-    Gate::open(args).unwrap_or_else(|r| panic!("start C opens: {r}"))
-}
-
-/// One commit of the core's own work about `subject`, recorded at `ms`.
-fn core_commit(g: &mut Gate, subject: &[u8], ms: u64) -> Receipt {
-    let c = CoreCommit::new(g, VERB_TICK, subject);
-    land(g, c, at(ms)).expect("the core's commit lands").receipt
-}
-
-/// Start A in memory: the owner's key roots the vault, and `open` makes the recovery root here.
-fn start_a() -> Gate {
-    let args = OpenArgs {
-        store: StoreAt::InMemory,
-        keystore: core_secret::Keystore::in_memory(),
-        compiled: Vec::new(),
-        bodies: Vec::new(),
-        ports: Ports::default(),
-        start: Start::OwnersKey,
-        first_person: "the first person".into(),
-        times: at(1_000),
-    };
-    Gate::open(args).unwrap_or_else(|r| panic!("start A opens: {r}"))
-}
-
-/// A device key of the first person's, enrolled at `ms` by the key this machine acts with.
-fn enrolled_device(gate: &mut Gate, ms: u64) -> core_secret::PublicKey {
-    use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
-    let first = gate.folded.people.first_person().expect("a first person");
-    let device = gate.keystore.generate();
-    let key = gate.keystore.public(&device).expect("the device's key");
-    let statement = possession_message(gate.folded.vault.vault(), first, key, KeyClass::Device);
-    let possession = gate.keystore.sign(&device, PURPOSE_KEY_POSSESSION, &statement).expect("the device's key signs its possession");
-    let draft = core_people::keys::enrol_key(&gate.folded.people, first, key, KeyClass::Device, Some(possession)).expect("the enrolment is drafted");
-    let act = settle::core_act(gate, draft.kind, draft.payload, Moment(ms)).expect("the owner's key signs the enrolment");
-    let mut c = CoreCommit::new(gate, VERB_TICK, b"a device's key");
-    c.acts.push(act);
-    land(gate, c, at(ms)).expect("the enrolment lands");
-    key
-}
-
-/// A way back in for the first person, opened at `ms` by the recovery root's key, naming
-/// `settler` and the keys to `remove`, with its landing armed for the end of the wait in the same commit. Gives the hold,
-/// the new key and the end of the wait.
-fn hold_naming(gate: &mut Gate, settler: Id, ms: u64, remove: Vec<core_secret::PublicKey>) -> Result<(core_vault::ActId, core_secret::PublicKey, Moment), Refusal> {
-    use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, RECOVERY_WAIT, RECOVERY_WAIT_DEFAULT_MS, possession_message};
-    let first = gate.folded.people.first_person().expect("a first person");
-    let root = gate.folded.people.recovery_root_of(&first).expect("start A has a recovery root");
-    let new = gate.keystore.generate();
-    let new_key = gate.keystore.public(&new).expect("the new key");
-    let statement = possession_message(gate.folded.vault.vault(), first, new_key, KeyClass::Device);
-    let possession = gate.keystore.sign(&new, PURPOSE_KEY_POSSESSION, &statement).expect("the new key signs its possession");
-    let wait = number_in_force(gate, &RECOVERY_WAIT, RECOVERY_WAIT_DEFAULT_MS as i64).expect("the wait in force");
-    let ask = core_people::keys::WayBackAsk { person: first, new_key, class: KeyClass::Device, possession, remove };
-    let start = core_people::keys::open_hold(&gate.folded.people, ask, Moment(ms), wait, settler).expect("the hold opens");
-    let act = settle::signed_by(gate, core_secret::KeyHandle(root.id()), start.act.kind, start.act.payload, Moment(ms)).expect("the recovery root signs the hold");
-    let hold = act.id();
-    let mut report = TickReport::default();
-    let pass = Pass { times: at(ms), budget: usize::MAX, used: 0, core_jobs: CORE_JOBS, report: &mut report, stop_after: None, stopped: false, door: None };
-    let armed = due::arm_once(gate, &pass, &people_jobs::JOB_WAY_BACK_LANDING, hold.0, start.due).expect("the landing arms").expect("no landing was armed before");
-    let mut c = CoreCommit::new(gate, people_jobs::JOB_WAY_BACK_LANDING, b"the hold").batch(armed);
-    c.acts.push(act);
-    land(gate, c, at(ms))?;
-    Ok((hold, new_key, start.due))
-}
-
-/// Card T12, a telling that the entry refuses: the tick tells an owed outcome behind a try of Run's
-/// owed work (claimed and started by this process's worker, the fence checked before the entry
-/// runs). The entry's refusal ends that try failed, with a receipt; the outcome stands and stays
-/// owed; and the Gate invents no retry: later ticks make no further try and say nothing more.
-/// The entry here is a verb of the core, which is no entry the core alone calls, so the telling is
-/// refused before any body runs.
 #[test]
 fn t12_a_telling_the_entry_refuses_ends_its_try_failed_and_the_gate_tries_it_no_more() {
     use crate::effect::rows::{ToldTo, intent_draft, read_intent};
     use crate::effect::{IntentKey, IntentOutcome, IntentState, OutsideRequest};
-    let mut g = start_c();
+    let mut g = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), at(0))
+        .start(Start::NoRootYet)
+        .first_person("the first person")
+        .open()
+        .unwrap();
     let _ = g.tick(at(10), TickBudget::default());
     let entry = Name::new("people.read");
     assert!(g.verbs.get(&entry).is_some(), "a verb of the core is in the table of verbs");
     // An act that sent one request, as its commit and the commit of its outcome leave it.
-    let machine = Holder::machine(g.machine);
-    let header = ActHeader {
-        call: CallId::of(&[b"an act that sent"]),
-        verb: Name::new("test.send"),
-        actor: machine,
-        for_whom: machine,
-        place: crate::open::vault_place(),
-        under: Vec::new(),
-        origin: Origin::Host,
-        proved: None,
-    };
+    let header = crate::open::plan_of(
+        CallId::of(&[b"an act that sent"]),
+        Name::new("test.send"),
+        Holder::machine(g.machine),
+        Origin::Host,
+        ReceiptEnd::Applied,
+        Batch::new(),
+    ).header;
     let key = IntentKey { call: header.call, number: 0 };
     let request = OutsideRequest::new(Name::new("test.port"), b"a request".to_vec());
     let journalled = crate::effect::journal(&g.store.snapshot(), &header, &[request], None, at(20)).expect("the intent journals");

@@ -1,13 +1,5 @@
-// PORTED FROM crates/oneiron-authority/src/authority/log_entry_op.rs @ fc850abbb26 (the frame's shape checks; no bound on the parents beyond the act's bytes, FIX 8527: test va18)
-// PORTED FROM crates/oneiron/src/batch/authority_log.rs @ fc850abbb26 (an act's row is keyed by its id and never replaced: tests a_replay_of_an_act_in_the_log_changes_nothing, va7, va12)
-// PORTED FROM crates/oneiron/src/authority/ancestor_index.rs @ fc850abbb26 (an act waits until every parent is here, then lands in every arrival order: tests va_10_*, t2_every_arrival_order_*)
-//! The authority log as rows, and the frame's checks (step 2, 3.3: "the form every signed act has
-//! (its hash, its signer's sequence, its parents, its signatures)").
-//!
-//! Every function here is a move of rule 1 (step 2, 4.1): it reads a view and answers with a
-//! [`Batch`]; only the Gate applies it. The frame judges no standing: whether the signer may sign
-//! this kind is the Gate's question to People, Machine and Grant, asked with the [`Ancestry`]
-//! (`crate::order`).
+//! The log enforces the signed frame, signer sequence and parent order. The Gate judges
+//! standing against [`crate::Ancestry`] and commits the resulting batches.
 
 use crate::life::{ACT_LIFE, ActMove, ActState};
 use crate::part::{FirstAct, KIND_FIRST_ACT};
@@ -241,27 +233,12 @@ pub fn verdict(view: &dyn View, id: &ActId) -> Option<Verdict> {
     read_verdict(&view.get(&key_of(TABLE_VERDICT, *id))?.body)
 }
 
-/// True when `ancestor` is among the ancestors of an act whose parents are `parents`, walking
-/// the log in `view`.
 fn among_ancestors(view: &dyn View, ancestor: &ActId, parents: &[ActId]) -> bool {
-    let mut seen = std::collections::BTreeSet::new();
-    let mut todo = parents.to_vec();
-    while let Some(id) = todo.pop() {
-        if &id == ancestor {
-            return true;
-        }
-        if seen.insert(id) {
-            if let Some(a) = act(view, &id) {
-                todo.extend(a.body.parents);
-            }
-        }
-    }
-    false
+    crate::order::ancestors_until(parents, Some(ancestor), |id| {
+        act(view, id).map(|a| a.body.parents)
+    })
+    .contains(ancestor)
 }
-
-// ---------------------------------------------------------------------------------------------
-// Moves
-// ---------------------------------------------------------------------------------------------
 
 /// A joining machine, at pairing: it writes the vault's id it was given, before any act. The
 /// first act that arrives must fingerprint to it (step 2, 4.5, "A machine that joins later").
@@ -293,8 +270,10 @@ pub fn append(view: &dyn View, act: &SignedAct) -> Result<Appended, Refusal> {
         return Ok(Appended { id, arrival: Arrival::AlreadyInLog, batch: Batch::new() });
     }
     let was_held = held(view, &id);
-    let from = if was_held.is_some() { ActState::Waiting } else { ActState::Met };
-    let by = if was_held.is_some() { ActMove::NeedsArrive } else { ActMove::CheckFrame };
+    let (from, by) = match was_held {
+        Some(_) => (ActState::Waiting, ActMove::NeedsArrive),
+        None => (ActState::Met, ActMove::CheckFrame),
+    };
     let ident = identity(view);
     let outcome = frame(view, act, ident);
     let mut batch = Batch::new();
@@ -393,48 +372,43 @@ pub fn wake_for_signer(view: &dyn View, signer: &PublicKey) -> Batch {
         .fold(Batch::new(), |b, w| b.owe(WORK_RETRY_HELD, w.0.to_stored().to_vec()))
 }
 
-/// The fold's verdict on an act, written by the Gate in the commit that folds it (VA-10). The
-/// act may be in this same batch, so the view need not hold it yet. A proved end is left as it is:
-/// a fold made again does not take its verdict away (card T2), so the batch is empty.
+/// The act may be written in this same batch, so it need not be in the view yet.
 pub fn record_verdict(view: &dyn View, id: &ActId, v: Verdict) -> Result<Batch, Refusal> {
-    let before = verdict(view, id);
-    if before == Some(v.clone()) || before == Some(Verdict::Proved) {
-        return Ok(Batch::new());
-    }
-    let from = before.as_ref().map(Verdict::state).unwrap_or(ActState::Framed);
-    let by = if from == ActState::Framed { ActMove::Fold } else { ActMove::Refold };
-    if from != v.state() {
-        ACT_LIFE.go(from, by, v.state())?;
-    }
-    Ok(Batch::new().put(draft(key_of(TABLE_VERDICT, *id), KIND_VERDICT, &v)))
+    record_fold(view, id, v, |from| match from {
+        ActState::Framed => ActMove::Fold,
+        _ => ActMove::Refold,
+    })
 }
 
-/// Card T2: the Gate has tried to prove an end of standing on its own branch (its signer's standing among the end's
-/// own ancestors, `Ancestry::branch_of`). The proof holds whichever branch wins, so the stored row follows it. The
-/// fold's `Counted` is written [`Verdict::Proved`]. What a proof does to the verdict stored before it:
-/// - none (framed): `Proved`, or `CountsForNothing` kept in the log as a proposal;
-/// - `Counted` met by a proof: `Proved` ("an end that counts is proved": counted at the tip, or on one branch before
-///   an arrival);
-/// - `Counted` met by `CountsForNothing(w)`: `CountsForNothing(w)`; counted at the tip, its own branch does not prove it;
-/// - `CountsForNothing(a)` met by a proof: `Proved`; it counted for nothing at the tip or was reached by a proved end
-///   before its own proof was made, and in the other arrival order it is proved and stays so;
-/// - `CountsForNothing(a)` met by `CountsForNothing(b)`: no move; the row takes `b`, the latest fold's word (nothing is
-///   written when `a == b`);
-/// - `Proved`: nothing is written; the one move out of it is [`record_no_owner_left`].
-///
-/// The caller asks this for an end only; [`record_end_proof`] checks that with the kind's answer.
+/// A counted end on its own branch is proved regardless of the tip's verdict (T2).
+/// A failed proof keeps the latest refusal word until the end is proved.
+/// Use [`record_end_proof`] to check that the kind ends a standing.
 pub fn record_proof(view: &dyn View, id: &ActId, v: Verdict) -> Result<Batch, Refusal> {
-    let to = match v {
+    let proof = match v {
         Verdict::Counted | Verdict::Proved => Verdict::Proved,
-        Verdict::CountsForNothing(w) => Verdict::CountsForNothing(w),
+        Verdict::CountsForNothing(word) => Verdict::CountsForNothing(word),
     };
+    record_fold(view, id, proof, |_| ActMove::Prove)
+}
+
+fn record_fold(
+    view: &dyn View,
+    id: &ActId,
+    next: Verdict,
+    by: impl FnOnce(ActState) -> ActMove,
+) -> Result<Batch, Refusal> {
     let before = verdict(view, id);
-    if before.as_ref() == Some(&to) || before == Some(Verdict::Proved) {
+    if before.as_ref() == Some(&next) || before == Some(Verdict::Proved) {
         return Ok(Batch::new());
     }
     let from = before.as_ref().map(Verdict::state).unwrap_or(ActState::Framed);
+    transition(id, from, by(from), next)
+}
+
+fn transition(id: &ActId, from: ActState, by: ActMove, to: Verdict) -> Result<Batch, Refusal> {
+    // A new refusal word changes the row without a state transition.
     if from != to.state() {
-        ACT_LIFE.go(from, ActMove::Prove, to.state())?;
+        ACT_LIFE.go(from, by, to.state())?;
     }
     Ok(Batch::new().put(draft(key_of(TABLE_VERDICT, *id), KIND_VERDICT, &to)))
 }
@@ -449,10 +423,8 @@ pub fn record_end_proof(view: &dyn View, id: &ActId, is_end: bool, v: Verdict) -
     record_proof(view, id, v)
 }
 
-/// The owner's ruling (1 Dec 2026): the proved ends of one moment would leave the vault without an Owner, and the
-/// Gate's fold makes the one it names count for nothing with `word` (Grant's `grant.last_owner`). This is the one
-/// move out of `Proved`. Counted or framed, it is the refold's or the proof's move; already counting for nothing,
-/// it writes nothing.
+/// The sole move out of `Proved`. The Gate names the end whose removal would
+/// otherwise leave the vault without an Owner.
 pub fn record_no_owner_left(view: &dyn View, id: &ActId, word: Name) -> Result<Batch, Refusal> {
     let (from, by) = match verdict(view, id) {
         Some(Verdict::Proved) => (ActState::Proved, ActMove::NoOwnerLeft),
@@ -460,9 +432,7 @@ pub fn record_no_owner_left(view: &dyn View, id: &ActId, word: Name) -> Result<B
         Some(Verdict::CountsForNothing(_)) => return Ok(Batch::new()),
         None => (ActState::Framed, ActMove::Prove),
     };
-    ACT_LIFE.go(from, by, ActState::CountsForNothing)?;
-    let v = Verdict::CountsForNothing(word);
-    Ok(Batch::new().put(draft(key_of(TABLE_VERDICT, *id), KIND_VERDICT, &v)))
+    transition(id, from, by, Verdict::CountsForNothing(word))
 }
 
 /// Card T2: a proved end arrives that had not seen this counted act (`Ancestry::reaches`). The act counts for
@@ -474,9 +444,7 @@ pub fn record_reached(view: &dyn View, id: &ActId, word: Name) -> Result<Batch, 
         Some(Verdict::CountsForNothing(_)) | Some(Verdict::Proved) => return Ok(Batch::new()),
         None => ActState::Framed,
     };
-    ACT_LIFE.go(from, ActMove::ProvedEndArrives, ActState::CountsForNothing)?;
-    let v = Verdict::CountsForNothing(word);
-    Ok(Batch::new().put(draft(key_of(TABLE_VERDICT, *id), KIND_VERDICT, &v)))
+    transition(id, from, ActMove::ProvedEndArrives, Verdict::CountsForNothing(word))
 }
 
 /// Appends several acts in one batch, each framed against the log as the acts before it leave

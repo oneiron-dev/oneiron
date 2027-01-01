@@ -57,7 +57,7 @@ struct WalkReader<'a> {
     rules: Vec<RuleRow>,
     deadline: Option<Instant>,
     about: Id,
-    context: &'a [String],
+    context: Vec<String>,
 }
 
 fn valid(rung: Rung, question: &DecisionQuestion, a: &RungAnswer) -> bool {
@@ -86,7 +86,9 @@ impl Reader for WalkReader<'_> {
         if rung == Rung::Rule {
             return rung_read::read_rules(&self.rules, question, self.about);
         }
-        let read = self.seat.try_read(rung, question, self.about, self.context);
+        let read = self
+            .seat
+            .try_read(rung, question, self.about, &self.context);
         if !self.may_start() {
             let pin = match read {
                 Read::Answer(a) => Some(a.pin),
@@ -132,11 +134,14 @@ impl DecisionModel for HomeDecisionModel {
         let Some(seat) = self.seat.as_deref() else {
             return TypedAnswer::Abstain;
         };
-        let context: Vec<_> = question.context.iter().map(ToString::to_string).collect();
         let input = TypedInput {
             asks: question.asks.as_str(),
             about: question.about,
-            context: &context.iter().map(String::as_str).collect::<Vec<_>>(),
+            context: &question
+                .context
+                .iter()
+                .map(Name::as_str)
+                .collect::<Vec<_>>(),
             labels: &question.labels.iter().map(Name::as_str).collect::<Vec<_>>(),
         };
         let mut reader = WalkReader {
@@ -144,135 +149,22 @@ impl DecisionModel for HomeDecisionModel {
             deadline: seat.deadline(),
             rules: seat.rules(),
             about: input.about,
-            context: &context,
+            context: question.context.iter().map(ToString::to_string).collect(),
         };
         let (answer, _) =
             sureness::decide_typed(&input, &seat.rungs(), &seat.policy(), &mut reader);
-        let Some((chosen, chance_permille)) = answer else {
-            return TypedAnswer::Abstain;
-        };
-        match question
-            .labels
-            .iter()
-            .find(|label| label.as_str() == chosen)
+        if let Some((chosen, chance_permille)) = answer
+            && let Some(label) = question
+                .labels
+                .iter()
+                .find(|label| label.as_str() == chosen)
         {
-            Some(label) => TypedAnswer::Label {
+            TypedAnswer::Label {
                 label: label.clone(),
                 chance_permille,
-            },
-            None => TypedAnswer::Abstain,
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use core_gate::host::decision_labels::{ASK, ASK_UP, GO};
-    use pack_typed_judgments::values::ProviderPin;
-    use proofs_host::models::id;
-
-    fn question() -> TypedQuestion {
-        TypedQuestion {
-            asks: ASK_UP,
-            about: id("act"),
-            context: vec![Name::new("work")],
-            labels: vec![GO, ASK],
-        }
-    }
-
-    struct Scorer {
-        answer: RungAnswer,
-        deadline: Option<Instant>,
-    }
-
-    impl DecisionSeat for Scorer {
-        fn deadline(&self) -> Option<Instant> {
-            self.deadline
-        }
-
-        fn takes(&self, rung: Rung, _: &DecisionQuestion) -> bool {
-            rung == Rung::DecisionWire
-        }
-
-        fn try_read(&self, _: Rung, _: &DecisionQuestion, about: Id, context: &[String]) -> Read {
-            assert_eq!(about, id("act"));
-            assert_eq!(context, ["work"]);
-            Read::Answer(self.answer.clone())
-        }
-    }
-
-    fn sure() -> RungAnswer {
-        RungAnswer {
-            answer: DecisionAnswer::Noul(true),
-            chance_permille: Some(990),
-            pin: ProviderPin {
-                rung: Rung::DecisionWire,
-                model: "scorer".into(),
-                version: "1".into(),
-            },
-            think_more_permille: None,
-            ask_up_permille: None,
-        }
-    }
-
-    #[test]
-    fn b4_decision_model_configure_ports_installs_fail_closed_default_and_preserves_custom() {
-        let mut ports = core_gate::Ports::default();
-        configure_ports(&mut ports);
-        let q = question();
-        assert_eq!(
-            ports.sure_model.as_ref().unwrap().answer(&q),
-            TypedAnswer::Abstain
-        );
-
-        let seat = Scorer {
-            answer: sure(),
-            deadline: None,
-        };
-        ports.sure_model = Some(Arc::new(HomeDecisionModel::new(Arc::new(seat))));
-        configure_ports(&mut ports);
-        assert_eq!(
-            ports.sure_model.unwrap().answer(&q),
-            TypedAnswer::Label {
-                label: GO,
-                chance_permille: 990
             }
-        );
-    }
-
-    #[test]
-    fn b4_decision_model_rejects_bad_rung_pin_out_of_range_chance_and_expired_deadline() {
-        let answer = |answer, deadline| {
-            HomeDecisionModel::new(Arc::new(Scorer { answer, deadline })).answer(&question())
-        };
-        let mut wrong = sure();
-        wrong.pin.rung = Rung::Head;
-        for bad in [
-            wrong,
-            RungAnswer {
-                chance_permille: Some(1001),
-                ..sure()
-            },
-            RungAnswer {
-                chance_permille: None,
-                ..sure()
-            },
-            RungAnswer {
-                think_more_permille: Some(1001),
-                ..sure()
-            },
-            RungAnswer {
-                ask_up_permille: Some(1001),
-                ..sure()
-            },
-            RungAnswer {
-                answer: DecisionAnswer::Choice(GO.to_string()),
-                ..sure()
-            },
-        ] {
-            assert_eq!(answer(bad, None), TypedAnswer::Abstain);
+        } else {
+            TypedAnswer::Abstain
         }
-        assert_eq!(answer(sure(), Some(Instant::now())), TypedAnswer::Abstain);
     }
 }

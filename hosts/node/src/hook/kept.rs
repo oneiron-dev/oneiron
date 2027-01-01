@@ -225,7 +225,6 @@ mod tests {
     use proptest::prelude::*;
     use serde_json::json;
 
-    /// Any text a harness hands, with the record's own words among them.
     fn text() -> impl Strategy<Value = String> {
         prop_oneof![
             "\\PC{0,30}",
@@ -236,7 +235,6 @@ mod tests {
         ]
     }
 
-    /// One thing the harness did: said a text, ran a tool, or was answered by it.
     fn part() -> impl Strategy<Value = Value> {
         let text = || text().prop_filter("a field", |text| !text.is_empty());
         prop_oneof![
@@ -250,13 +248,9 @@ mod tests {
         ]
     }
 
-    /// A turn of these texts as a page gives it that cuts each message to `limit` bytes.
     fn page(texts: &[String], limit: Option<usize>) -> Value {
         let messages = texts.iter().map(|text| {
-            let mut shown = limit.map_or(text.len(), |limit| limit.min(text.len()));
-            while !text.is_char_boundary(shown) {
-                shown -= 1;
-            }
+            let shown = text.floor_char_boundary(limit.unwrap_or(text.len()));
             json!({"text": text[..shown], "bytes": text.len(), "shown": shown})
         });
         let messages: Vec<Value> = messages.collect();
@@ -264,9 +258,6 @@ mod tests {
     }
 
     proptest! {
-        /// Whatever a turn was asked and did, and however its record was split over the room's messages, its line gives
-        /// the asks in short and the last text said, and no more than it may hold. Where a page cut the record, it says
-        /// that the last text is not known.
         #[test]
         fn the_line_gives_the_asks_and_the_last_text_of_any_record(
             asked in text(),
@@ -310,10 +301,6 @@ mod tests {
             prop_assert_eq!(moment(&turn), "2026-12-23T04:26:40Z");
         }
 
-        /// All that the harness did stands in one message longer than the page's cut, in ASCII or in other letters:
-        /// what it did first, a long result, then its last text. Of the turn as it was cut the line names no earlier
-        /// text as the last, and does not say that there was none; of the turn read whole it gives the last. An end of
-        /// before the record is one text: where it was cut, the line says the same.
         #[test]
         fn a_record_cut_before_its_last_text_never_names_an_earlier_text_as_said_last(
             first in prop::collection::vec(part(), 0..3),
@@ -343,8 +330,6 @@ mod tests {
         }
     }
 
-    /// A turn an end kept before there was a record gives the same, without the lines an end adds; a turn said in the
-    /// room otherwise is shown as it was posted, its moment the vault's count.
     #[test]
     fn an_older_end_gives_the_same_and_the_rooms_talk_is_as_it_was_posted() {
         let turn = |texts: &[&str]| {

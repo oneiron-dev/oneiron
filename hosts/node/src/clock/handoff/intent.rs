@@ -255,120 +255,62 @@ impl Intent {
 mod tests {
     use super::*;
     use crate::clock::handoff::{Acceptance, Outcome};
-    use core_base::fingerprint::Purpose;
-    use core_rows::scope::Place;
-    use std::path::PathBuf;
+    use proofs_host::seats::id;
 
-    fn id(n: u8) -> Id {
-        Id::of(Purpose::new("clock.handoff.test"), &[&[n]])
+    fn send_to(binding: &Binding, person: Id) -> Intent {
+        let receiver = Receiver {
+            person,
+            socket: "/receiver".into(),
+        };
+        Intent::new(binding.clone(), Destination::Person(receiver))
     }
 
-    // Guards against a planted intent naming a receiver other than the binding's handler.
     #[test]
     fn a_loaded_intent_whose_person_destination_is_not_the_handler_is_refused() {
-        let binding = Binding {
-            key: ItemKey {
-                vault: id(1),
-                place: Place::whole_world(id(2)),
-                room: id(3),
-                kind: "fetch".into(),
-                item: id(4),
-            },
-            asker: id(5),
-            source: [6; 32],
-            messages: vec![],
-            lead: id(5),
-            carrier: id(7),
-            handler: id(8),
-            rule: id(9),
-        };
-        let place = binding.key.place;
-        let profile: Profile = serde_json::from_value(serde_json::json!({
-            "vault": id(1).to_hex(),
-            "place": place,
-            "room": id(3).to_hex(),
-            "lead": id(5).to_hex(),
-            "carrier": id(7).to_hex(),
-            "seats": "/seats",
-            "carrier_key": "/carrier-key",
-            "new": "/new",
-            "lead_key": "/lead-key",
-        }))
-        .unwrap();
         let dir = tempfile::tempdir().unwrap();
-        let store = Store::open(
-            dir.path(),
-            &binding.key.vault.to_hex(),
-            &place.world.to_hex(),
-        )
-        .unwrap();
-        let good = Receiver {
-            person: binding.handler,
-            socket: PathBuf::from("/receiver"),
-        };
-        let intent = Intent::new(binding.clone(), Destination::Person(good));
-        intent.save(&store).unwrap();
-        let path = store.dir.join(&intent.name);
-        assert!(Intent::load(&path, &store, &profile).is_ok());
-        let wrong = Receiver {
-            person: id(99),
-            socket: PathBuf::from("/receiver"),
-        };
-        let planted = Intent::new(binding, Destination::Person(wrong));
-        planted.save(&store).unwrap();
-        assert!(Intent::load(&path, &store, &profile).is_err());
+        let binding = Binding::example("fetch");
+        let p = binding.profile(dir.path());
+        let store = Store::open(dir.path(), &p.vault, &p.place.world.to_hex()).unwrap();
+        let path = store.dir.join(name(&binding.key));
+        for (person, valid) in [(binding.handler, true), (id("another"), false)] {
+            send_to(&binding, person).save(&store).unwrap();
+            assert_eq!(Intent::load(&path, &store, &p).is_ok(), valid);
+        }
     }
 
     #[test]
     fn only_the_bound_receipt_can_finish_an_uncertain_send() {
-        let binding = Binding {
-            key: ItemKey {
-                vault: id(1),
-                place: Place::whole_world(id(2)),
-                room: id(3),
-                kind: "fetch".into(),
-                item: id(4),
-            },
-            asker: id(5),
-            source: [6; 32],
-            messages: vec![],
-            lead: id(5),
-            carrier: id(7),
-            handler: id(8),
-            rule: id(9),
-        };
-        let receiver = Receiver {
-            person: binding.handler,
-            socket: PathBuf::from("/receiver"),
-        };
-        let mut intent = Intent::new(binding.clone(), Destination::Person(receiver));
+        let binding = Binding::example("fetch");
+        let mut intent = send_to(&binding, binding.handler);
         intent.observe(Err(Fault::Unknown));
         intent.observe(Ok(Reply::Missing));
         assert!(matches!(intent.evidence, Evidence::Unknown(Fault::Unknown)));
-        let a = Acceptance {
+        let accepted = Acceptance {
             binding,
-            receipt: id(10),
+            receipt: id("acceptance"),
         };
-        let mut wrong = a.clone();
-        wrong.binding.rule = id(11);
+        let mut wrong = accepted.clone();
+        wrong.binding.rule = id("other-route");
         intent.observe(Ok(Reply::Accepted(wrong)));
         assert!(matches!(
             intent.evidence,
             Evidence::Unknown(Fault::Mismatch)
         ));
-        intent.observe(Ok(Reply::Accepted(a.clone())));
+        intent.observe(Ok(Reply::Accepted(accepted.clone())));
+        let receipt = accepted.receipt;
+        let answer = id("answer");
         let result = Outcome {
-            accepted: a.clone(),
-            answer: id(12),
+            accepted,
+            answer,
             status: Status::Failed,
             text: "Not found".into(),
         };
         let mut changed = result.clone();
-        changed.accepted.receipt = id(13);
+        changed.accepted.receipt = id("other-receipt");
         for invalid in [
             changed,
             Outcome {
-                answer: a.receipt,
+                answer: receipt,
                 ..result.clone()
             },
             Outcome {
@@ -380,15 +322,18 @@ mod tests {
                 ..result.clone()
             },
         ] {
-            intent.observe(Ok(Reply::Finished(invalid)));
-            assert!(intent.evidence == Evidence::Accepted(a.receipt));
+            assert_eq!(intent.observe(Ok(Reply::Finished(invalid))), None);
+            assert!(intent.evidence == Evidence::Accepted(receipt));
         }
-        intent.observe(Ok(Reply::Finished(result)));
+        assert_eq!(
+            intent.observe(Ok(Reply::Finished(result.clone()))),
+            Some(result)
+        );
         assert!(
             intent.evidence
                 == Evidence::Finished {
-                    receipt: a.receipt,
-                    answer: id(12),
+                    receipt,
+                    answer,
                     status: Status::Failed
                 }
         );

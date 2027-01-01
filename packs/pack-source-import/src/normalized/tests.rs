@@ -1,27 +1,50 @@
 // PORTED FROM crates/oneiron/src/ingest/tests.rs @ fc850abbb26
-//! The meeting transcript's refusals, as the old ingest tests held them (through the registry there, through the
-//! source itself here).
 
 use super::*;
 
-/// A dropped transcript becomes one session with turns, with its stated speakers and times; one with no turn in it
-/// is a note; one with nothing in it is refused.
 #[test]
-fn a_dropped_transcript_is_turns_or_a_note() {
-    let parsed = parse_file_drop_transcript("[1000] Chair: Shall we start?\n\n[4000] Keeper: Yes.\nno colon here\n").unwrap();
-    let TranscriptParse::Turns(transcript) = parsed else { panic!("turns") };
-    assert_eq!((transcript.claimed_started_ms, transcript.claimed_ended_ms), (Some(1000), Some(4000)));
-    let speakers: Vec<_> = transcript.turns.iter().map(|turn| turn.speaker_label.as_deref()).collect();
-    assert_eq!(speakers, [Some("Chair"), Some("Keeper"), None]);
+fn file_drop_transcript_preserves_non_timestamp_bracket_prefix() {
+    let input =
+        "[note] hello\n[1000] Chair: On schedule\n\n[tag] Alice: check\n[4000] Keeper: Yes.";
+    let TranscriptParse::Turns(parsed) = parse_file_drop_transcript(input).unwrap() else {
+        panic!("expected turns");
+    };
+    assert_eq!(
+        (parsed.claimed_started_ms, parsed.claimed_ended_ms),
+        (Some(1000), Some(4000))
+    );
+    let turns: Vec<_> = parsed
+        .turns
+        .iter()
+        .map(|t| {
+            (
+                t.claimed_start_ms,
+                t.speaker_label.as_deref(),
+                t.text.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        turns,
+        [
+            (None, None, "[note] hello"),
+            (Some(1000), Some("Chair"), "On schedule"),
+            (None, Some("[tag] Alice"), "check"),
+            (Some(4000), Some("Keeper"), "Yes."),
+        ]
+    );
     assert_eq!(
         parse_file_drop_transcript("Notes:\n").unwrap(),
-        TranscriptParse::NoteFallback { text: "Notes:".into() }
+        TranscriptParse::NoteFallback {
+            text: "Notes:".into()
+        }
     );
-    assert!(matches!(parse_file_drop_transcript(" \n "), Err(IngestError::EmptyText { line: 1, .. })));
+    assert!(matches!(
+        parse_file_drop_transcript(" \n "),
+        Err(IngestError::EmptyText { line: 1, .. })
+    ));
 }
 
-/// A set of documents lands with stable ids of its segments: the same unit names the same block on every import,
-/// a repeated unit is told apart by its occurrence, and a unit past the bound is pieces that join back to it.
 #[test]
 fn a_documents_segments_have_stable_ids() {
     let text = "# One\n\nSame words.\n\nSame words.";
@@ -37,7 +60,6 @@ fn a_documents_segments_have_stable_ids() {
     assert_eq!(pieces.iter().map(|piece| piece.text.as_str()).collect::<String>(), long);
 }
 
-/// A page id held twice and a project id that is not an id are refused before anything lands.
 #[test]
 fn a_documents_export_with_a_page_twice_is_refused() {
     let export = |project: &str| {
@@ -54,32 +76,6 @@ fn a_documents_export_with_a_page_twice_is_refused() {
         DocsExportSource.normalize(&export("not-an-id")),
         Err(IngestError::InvalidDocumentField { ref path, .. }) if path == "project_id"
     ));
-}
-
-#[test]
-fn file_drop_transcript_preserves_non_timestamp_bracket_prefix() {
-    let input = "[note] hello\n[1000] Chair: On schedule\n[tag] Alice: check\n";
-    let batch = FileDropTranscriptSource.normalize(input).expect("normalize");
-    assert_eq!(batch.records.len(), 3);
-
-    assert_eq!(batch.records[0].occurred_at, None);
-    assert_eq!(batch.records[0].speaker, None);
-    assert_eq!(batch.records[0].text, "[note] hello");
-
-    assert_eq!(batch.records[1].occurred_at, Some(1000));
-    assert_eq!(batch.records[1].speaker.as_deref(), Some("Chair"));
-    assert_eq!(batch.records[1].text, "On schedule");
-
-    assert_eq!(batch.records[2].occurred_at, None);
-    assert_eq!(batch.records[2].speaker.as_deref(), Some("[tag] Alice"));
-    assert_eq!(batch.records[2].text, "check");
-
-    let TranscriptParse::Turns(parsed) = parse_file_drop_transcript(input).expect("turns") else {
-        panic!("expected turns");
-    };
-    assert_eq!(parsed.turns[0].text, "[note] hello");
-    assert_eq!(parsed.turns[0].claimed_start_ms, None);
-    assert_eq!(parsed.turns[1].claimed_start_ms, Some(1000));
 }
 
 #[test]
@@ -108,8 +104,14 @@ end
 end Baz
 abbrev Answer := ℕ
 opaque result : Answer
+class inductive Flag where
+  | mk
 end Foo.Bar
 example : True := trivial
+def isQuote (c : Char) : Bool := c == '"'
+def f' := 1
+def x'' := ['\"', '\\', '\'', '\n', '\x41', '\u03BB', 'λ']
+theorem t : True := trivial
 "#;
     let parts = cut_lean_module("library", "Foo/Bar.lean", source).unwrap();
     let expected = [
@@ -123,7 +125,12 @@ example : True := trivial
         ("axiom", "Foo.Bar.β", 20, 20),
         ("abbrev", "Foo.Bar.Answer", 23, 23),
         ("opaque", "Foo.Bar.result", 24, 24),
-        ("example", "example#1", 26, 26),
+        ("class", "Foo.Bar.Flag", 25, 26),
+        ("example", "example#1", 28, 28),
+        ("def", "isQuote", 29, 29),
+        ("def", "f'", 30, 30),
+        ("def", "x''", 31, 31),
+        ("theorem", "t", 32, 32),
     ];
     assert_eq!(parts.len(), expected.len());
     assert_eq!(parts[0].doc_comment.as_deref(), Some("The real value."));
@@ -159,49 +166,15 @@ def text := "{payload}\" -- /-
 theorem hidden
 end A
 def hidden := 1"
-/- ignored -/ lemma real : True := trivial
+/- ignored
+   -/ lemma real : True := trivial
 end A"#);
         let parts = cut_lean_module("library", "A.lean", &source).unwrap();
         proptest::prop_assert_eq!(parts.len(), 2);
         proptest::prop_assert_eq!(&parts[0].qualified_name, "A.text");
         proptest::prop_assert!(parts[0].source_slice.ends_with("def hidden := 1\""));
         proptest::prop_assert_eq!(&parts[1].qualified_name, "A.real");
-    }
-}
-
-#[test]
-fn lean_character_literals_and_primes_preserve_both_declarations() {
-    let theorem = "theorem t : True := trivial";
-    for (name, definition) in [
-        ("isQuote", r#"def isQuote (c : Char) : Bool := c == '"'"#),
-        ("f'", "def f' := 1"),
-        (
-            "x''",
-            r#"def x'' := ['\"', '\\', '\'', '\n', '\x41', '\u03BB', 'λ']"#,
-        ),
-    ] {
-        let source = format!("{definition}\n{theorem}");
-        let parts = cut_lean_module("math", "Chars.lean", &source).unwrap();
-        assert_eq!(parts.len(), 2, "{definition}");
-        for (part, name, text, byte, line) in [
-            (&parts[0], name, definition, 0, 1),
-            (&parts[1], "t", theorem, definition.len() + 1, 2),
-        ] {
-            assert_eq!(part.qualified_name, name);
-            assert_eq!(part.source_slice, text);
-            assert_eq!((part.byte_start, part.byte_end), (byte, byte + text.len()));
-            assert_eq!((part.line_start, part.line_end), (line, line));
-            assert_eq!(
-                part.content_hash,
-                core_pack_api::ContentHash::of(text.as_bytes())
-            );
-            let mut framed = Vec::new();
-            for field in ["lean-decl:v1", "math", "Chars.lean", name, text] {
-                framed.extend_from_slice(&(field.len() as u64).to_be_bytes());
-                framed.extend_from_slice(field.as_bytes());
-            }
-            assert_eq!(part.decl_id, proofs_host::kit::sha256(&framed));
-        }
+        proptest::prop_assert_eq!(&parts[1].source_slice, "lemma real : True := trivial");
     }
 }
 
@@ -235,15 +208,6 @@ def stillHidden := 1"##);
 }
 
 #[test]
-fn lean_class_inductive_uses_the_class_name_in_its_namespace() {
-    let source = "namespace A\nclass inductive Foo where\n  | mk\nend A";
-    let parts = cut_lean_module("math", "Class.lean", source).unwrap();
-    assert_eq!(parts.len(), 1);
-    assert_eq!(parts[0].kind, "class");
-    assert_eq!(parts[0].qualified_name, "A.Foo");
-}
-
-#[test]
 fn lean_inline_scopes_start_a_new_declaration_at_the_command() {
     let previous = "def before := 0";
     for (command, name) in [
@@ -269,20 +233,11 @@ fn lean_inline_scopes_start_a_new_declaration_at_the_command() {
 }
 
 #[test]
-fn lean_multiline_comment_indentation_does_not_nest_the_following_declaration() {
-    let source = "def before := 0\n/- a\n   b -/ def x := 1";
-    let parts = cut_lean_module("math", "Comments.lean", source).unwrap();
-    assert_eq!(parts.len(), 2);
-    assert_eq!(parts[0].source_slice, "def before := 0");
-    assert_eq!(parts[1].qualified_name, "x");
-    assert_eq!(parts[1].source_slice, "def x := 1");
-    assert_eq!(parts[1].line_start, 3);
-}
-
-#[test]
 fn lean_changing_a_following_command_preserves_the_theorem_span_and_id() {
     let theorem = "theorem a : True := trivial";
     let original = cut_lean_module("math", "Commands.lean", theorem).unwrap();
+    assert_eq!(original.len(), 1);
+    assert_eq!(original[0].source_slice, theorem);
     for command in [
         r#"prefix:max "√" => f"#,
         r#"postfix:max "!" => f"#,
@@ -300,11 +255,7 @@ fn lean_changing_a_following_command_preserves_the_theorem_span_and_id() {
     ] {
         let source = format!("{theorem}\n{command}");
         let parts = cut_lean_module("math", "Commands.lean", &source).unwrap();
-        assert_eq!(parts.len(), 1, "{command}");
-        let a = &parts[0];
-        assert_eq!((a.byte_start, a.byte_end), (0, theorem.len()), "{command}");
-        assert_eq!((a.line_start, a.line_end), (1, 1));
-        assert_eq!(a.decl_id, original[0].decl_id, "{command}");
+        assert_eq!(parts, original, "{command}");
     }
 }
 
@@ -366,8 +317,11 @@ end A"#;
 #[test]
 fn lean_tree_order_and_declaration_ids_depend_on_their_own_inputs() {
     let mut files = [
-        ("Z.lean".into(), "def z := 2".into()),
-        ("A.lean".into(), "def α := 3\ndef b := 4".into()),
+        ("Z.lean".into(), "axiom x : Nat".into()),
+        ("Blank.lean".into(), String::new()),
+        ("Comment.lean".into(), "-- theorem\n/- def -/".into()),
+        ("README.md".into(), "def notLean := 1".into()),
+        ("A.lean".into(), "def α := 3\r\ndef b := 2\r\n".into()),
     ];
     let project = "ab".repeat(16);
     let normalize =
@@ -375,8 +329,13 @@ fn lean_tree_order_and_declaration_ids_depend_on_their_own_inputs() {
     let original = normalize(&files);
     files.reverse();
     assert_eq!(original, normalize(&files));
+    assert_eq!(original.total_modules, 2);
+    assert_eq!(original.total_declarations, 3);
+    assert_eq!(original.skipped_files, 3);
     let docs = &original.documents;
     assert_eq!(docs[0].module_path, "A.lean");
+    assert_eq!(docs[0].project_id, project);
+    assert_eq!(docs[0].text, files[0].1);
     let mut framed = Vec::new();
     for field in ["lean-decl:v1", "math", "A.lean", "α", "def α := 3"] {
         framed.extend_from_slice(&(field.len() as u64).to_be_bytes());
@@ -384,36 +343,18 @@ fn lean_tree_order_and_declaration_ids_depend_on_their_own_inputs() {
     }
     let id = &docs[0].segments[0].decl_id;
     assert_eq!(id, &proofs_host::kit::sha256(&framed));
-    files[0].1 = "def α := 5\ndef b := 4".into();
+    files[0].1 = "def α := 5\r\ndef b := 2\r\n".into();
     let changed = normalize(&files).documents;
     assert_ne!(id, &changed[0].segments[0].decl_id);
     assert_eq!(docs[0].segments[1].decl_id, changed[0].segments[1].decl_id);
     assert_eq!(docs[1], changed[1]);
-}
 
-#[test]
-fn lean_tree_counts_documents_and_converts_each_declaration_to_an_ingest_record() {
-    let project = "ba".repeat(16);
-    let files = [
-        ("Blank.lean".into(), String::new()),
-        ("Comment.lean".into(), "-- theorem\n/- def -/".into()),
-        ("README.md".into(), "def notLean := 1".into()),
-        ("One.lean".into(), "def a := 1\r\ndef b := 2\r\n".into()),
-        ("Two.lean".into(), "axiom x : Nat".into()),
-    ];
-    let batch = normalize_lean_corpus_tree("math", &project, &files).unwrap();
-    assert_eq!(batch.total_modules, 2);
-    assert_eq!(batch.total_declarations, 3);
-    assert_eq!(batch.skipped_files, 3);
-    let one = &batch.documents[0];
-    assert_eq!(one.project_id, project);
-    assert_eq!(one.text, files[3].1);
-    let id = one.segments[1].decl_id.clone();
-    let normalized = NormalizedIngestBatch::from(batch);
+    let id = docs[0].segments[1].decl_id.clone();
+    let normalized = NormalizedIngestBatch::from(original);
     assert_eq!(normalized.records.len(), 3);
     assert_eq!(normalized.records[1].source_record_id, id);
     assert_eq!(normalized.records[1].text, "def b := 2");
-    assert_eq!(normalized.records[1].thread_id.as_deref(), Some("One.lean"));
+    assert_eq!(normalized.records[1].thread_id.as_deref(), Some("A.lean"));
     assert_eq!(normalized.entities.len(), 5);
     assert!(normalized.claims.is_empty());
 }

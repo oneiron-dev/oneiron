@@ -165,7 +165,7 @@ fn in_use_by_words(act: &Act, words: &str) -> Vec<Version> {
 
 fn index_line(act: &Act, version: &Version) -> String {
     let line = format!("{}: {}", version.name, version.meta.description);
-    let mut cut = line.len().min(act.int(&keys::INDEX_LINE_TOKENS).saturating_mul(BYTES_PER_TOKEN));
+    let mut cut = line.len().min(act.bound(&keys::INDEX_LINE_TOKENS).saturating_mul(BYTES_PER_TOKEN));
     while !line.is_char_boundary(cut) {
         cut -= 1;
     }

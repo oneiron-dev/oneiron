@@ -1,78 +1,39 @@
 # proofs-host
 
-`cargo check -p proofs-host` after a one-line edit: 0.26 to 0.36 s. `cargo test -p proofs-host`: 3.6 to 4.2 s (33 tests, and
-three ignored sentences; one test makes keys and certificates for the stand-in over TLS). Lines of Rust: 2,123, of which
-the helpers under `src/` are 772 and the example packs with their tests under `tests/example_packs/` 1,100. Measured on the
-builders' host with `tools/crate_seconds.sh proofs-host`, three times, while other builds ran. Before the example packs:
-0.32 to 0.38 s, 2.4 to 2.6 s (5 tests), 915 lines. After the helpers packs asked for (archive and restore, the signed set, the line
-with a cap): 0.30 s, 3.93 s, 3,675 lines as `tools/crate_seconds.sh` counts them, one run while other builds ran.
+Pack and host tests share this crate as a development dependency. Start with
+`Vault::open(Build::default().with_pack(declaration(), body()))`, then call
+`vault.install(&declaration())`. Installation and permission changes go through
+the same Gate as the behavior under test.
 
-The set-up every pack's tests through the Gate share. A pack's tests name this crate in their dev-dependencies for the
-machine, the vault, the calls and the stand-in service, and write none of it again. Nothing of the core, of the host
-or of a pack names it outside its tests.
+## Choosing a fixture
 
-## What is here, and the test that uses each
-
-| Helper | Where | Used by |
+| Test subject | Entry point | Source |
 | --- | --- | --- |
-| `Machine`: two folders, a set clock, `opening()`, `closed_store()`, `stored_rows()`, `a_stored_row_holds()` (body or key: "no row holds the login"), `a_stored_body_holds()` (bodies alone: "the pack kept the answer") | `src/lib.rs` | `hosts/node/tests/` (every test), `tests/set_up.rs` |
-| `open`, `frame`, `owner_answer_on_host`, `owner_call` on a host a test holds itself | `src/lib.rs` | `hosts/node/tests/` |
-| `output_of(command)`: runs another process to its end with no test's open beside it (ph-10) | `src/lib.rs` | `hosts/node/tests/host.rs` |
-| `decode`, `done`, `refused`, `refused_with_receipt`, `holds` | `src/lib.rs` | the mail and notes packs' tests |
-| `Build`: the packs compiled in, `with_pack`, `reaching` (a name led to the stand-in service), `reaching_over_tls` (the same over TLS, with the test's `Authority`) | `src/vault.rs` | the mail and notes packs' tests, `tests/set_up.rs` |
-| `Vault`: a ROOTED vault opened through the base host; `owner`, `owner_answer`, `owner_frame`, `call`, `call_as`, `done_by` | `src/vault.rs` | the mail and notes packs' tests |
-| `tick_after`, `ticks`, `ticks_and_refusals`, `tick_reports`, `close`, `reopen` | `src/vault.rs` | the mail and notes packs' tests |
-| `install` (the core's verb and one tick; nothing by hand) | `src/vault.rs` | the mail pack's tests, `tests/set_up.rs` |
-| `owner_person` (the proved actor of the Owner's own call, not the roster's first entry), `answer_the_ask_of(held)` (the ask of ONE held act, whatever else is open) | `src/vault.rs` | `tests/second_reading/` |
-| `open_asks`, `answer_the_one_open_ask`, `confirm_the_one_open_ask`, `done_or_confirmed` (takes the verb; answers the ask of the held act it is handed and asserts that this call came back applied once), `give`, `never_ask_for_reversible_work`, `always_ask_for_reversible_work_of` (one person's; it gives the row's id) and `take_back_mode_row`, `erase`, `erase_confirmed`, `set`, `keep_what_was_sent` | `src/vault.rs` | the mail and notes packs' tests |
-| `stored_rows`, `rows_of`, `tables_holding`: the scan of every stored row | `src/vault.rs` | the mail and notes packs' tests, `tests/set_up.rs` |
-| `let_in`: a person invited, accepted, their key enrolled, a member's role given | `src/people.rs` | the mail and notes packs' tests, `tests/set_up.rs` |
-| `pair_a_second_machine`, `exchange_with`, `exchange_after_an_erase_with`, `this_machine`, `as_this_machine` | `src/second_machine.rs` | `packs/pack-mail/tests/mail/fetch_callers.rs`, `tests/set_up.rs` |
-| `joined::Joined`: two machines of one vault, each served by the program, the second joined at the level every joining machine starts with; `cut` and `mend` the link, `member` (a person both machines answer), `named` (wait until the second names a thing by its title) | `src/joined.rs` | `hosts/home/tests/mac_engine_join_and_serve.rs` |
-| `calling_pack::calling(verb)`: a pack whose one verb (and job) calls a verb by name | `src/calling_pack.rs` | `packs/pack-mail/tests/mail/fetch_callers.rs`, `tests/set_up.rs` |
-| `linking_pack::linking()`: a pack of entities linked by edges of its own, indexed for the graph; `node`, `held_node` (its holders alone read it) and `link` put them as the Owner | `src/linking_pack.rs` | `packs/pack-recall-ranking/tests/recall_ranking/walk.rs` |
-| `running_pack::Runs::of(pack)`: a pack whose run makes one call of a verb of `pack` for the agent who started it; `answer` starts the run under a `RunCut` and gives what the verb answered there, so an agent's narrowed run exists | `src/running_pack.rs` | `packs/pack-talk/tests/turn_file_parts.rs` |
-| `keep_login`: a bearer login the Owner keeps for an account, bound to one host and the verbs named | `src/kept_login.rs` | `hosts/home/tests/limits_outside_packs.rs` |
-| `Service`, `Route`, `Answer`, `Seen`, `Mode`, `Authority`, `Certified`, `an_address_that_refuses` of `proofs-outside-service`, joined in | `src/lib.rs` | the mail pack's and the host's tests |
-| `archive` (the Owner's `replica.export`), `restore_on_a_new_machine(archive)` (a new machine's empty copy takes it in by the bring-in, proved by the Owner's key; read it by the scan) | `src/archive.rs` | need TASK-RESTORE (tasks), `tests/asked_by_packs/` |
-| `call_signed` (a person's device signs each act the Gate asks of it, `gate.sign_this_first`, and the same call is told again), `set_signed` (a Setting set by the Owner or signed by a person; the Gate's answer as it is, its refusal included), `setting_key_power` (of `core-grant`: the power a Grant names a key by) | `src/vault.rs`, `src/lib.rs` | need PROOFS-SIGNED-SET (training-share), `tests/asked_by_packs/` |
-| `open_line_with_cap(payer, unit, place, cap)` (`line.open` with this machine as its issuer, then `line.cap` at the line's item by `setting.set`), `LineId`, `Unit`, `UnitClass` of `core-line`, joined in | `src/vault.rs`, `src/lib.rs` | need CRIT-LINE-ROOM (critic-review), `tests/asked_by_packs/` |
-| `Home::supplied()` (a vault the program serves on listeners it is handed, as `host update --now` starts one), `open_supplied` (the same vault served so again, after a stop), `ended` (the program ended well behind a stop the test told itself), `while_none_opens(work)` (starts programs while no test of the process opens a vault, ph-10) | `src/program.rs`, `src/lib.rs` | `hosts/home/tests/limits_core_and_hosts.rs`, `hosts/node/tests/update_live_swap.rs` |
-| `definition(powers, dials)` and `Home::resident(folder, fields)` (a resident made from a definition, its wide admission given back), `Home::revoke(seat)` (every Grant of the seat's taken back), `Home::lose()` (the serving host is killed; `open` serves again), `Machine::rows_so_far()` (every row on the disk while a program of the door keeps it from answering) | `src/program.rs`, `src/lib.rs` | `hosts/home/tests/native_program_step.rs`; `src/seats/native_seat.rs` makes its resident so |
-| `projects::Projects` (a home whose Owner signs with a device of his): `stand_in` (a resident with no Grant yet), `card`, `proposes`, `confirms`, `starts` (a project from its card to its home room), `revises` (one signed change of its seats, its parents among them), `says`, `clocks` and `wake_of` (a turn in a project's home room, and whom it wakes) | `src/projects.rs` | `hosts/home/tests/directions_of_a_project.rs` |
-| `native::House::led_by_a_resident(dials, powers)` and `led_by(fields, powers)` (a resident leads P, of the usual definition with these dials or of one with these fields, and the profile a native clock wakes it by), `native::delivered(profile, turn)` (one wake of a native clock run in the test's own process), `native::in_a_house` (it prints each `told: ` line of the process it starts again, kills one that has not ended at its deadline and fails with what it printed, and a test started with `ONEIRON_STEP_PROFILE` has it on in its host), `native::in_a_house_within` (the same with a deadline of the test's own) | `src/native.rs` | `hosts/home/tests/native_program_step.rs`, `hosts/home/tests/native_program_connectors.rs`, `tests/a_test_run_again_has_a_deadline.rs` |
-| `native::House::clocked_at(door)` (the profile of the installed clock that asks at this door, and the lead's kit led there with it, for a door of the test's own such as `between::Between`), `taken_end(n)` (the end of the `n`-th attempt that took a wake), `native::Clock::started_by(program, house, profile)` (the clock run by a crate's own program, which cargo builds for that crate's tests; it builds no `oneiron` for them) | `src/native.rs` | `hosts/node/tests/house_clock_slow_door.rs` |
-| `Home::says_in(room, root, words)` (a turn on the trunk or a reply in a thread, each at a later moment than what was done before it), `private_thread(room, seats)`, `replies_again(root, reply, times)` (a thread of more replies than a test has the time to say: the rows that a read of the thread finds this one by, copied below the Gate under ids of their own), `threads::reply` and `threads::passed` | `src/threads.rs` | `hosts/node/tests/a_room_lists_its_threads_with_their_state_and_counts.rs` |
-| `program::program()` where nobody named one: the program beside the test while it tells the stamp of the tree under test, else the refusal `PROGRAM_OF_ANOTHER_TREE`; `tree_under_test()`, `stamp_of(tree)` (the stamp, `host_built_from`), `one_byte_apart(tree, file)` (a tree of links that differs in one byte) | `src/program.rs` | every test that starts `oneiron`, `tests/a_proof_starts_the_trees_program_or_refuses.rs` |
-| `Home::reaching(name, service)` (a home that is served already leads a name to the stand-in service from now on) | `src/program.rs` | `hosts/home/tests/native_program_connectors.rs` |
-| `seats::native_lead::NativeLead::of(line, grants)` (the native lead whose line is one act a step, a program, or a program in one fenced block; `open(grants)` is the first of them), `is_asked_of_the_tide` (the room, the notes and the task the classic question is answered from), `orders_ask_first`, `has_said`, `is_ended_by_hand`, `called(n)` (every call of the program of one ask, by its receipt) | `src/seats/native_lead.rs` | `hosts/home/tests/native_lead_program.rs` |
-| `seats::runs_programs(opening)` (a home of `Served::changed` runs programs as the program does), `seats::native_lead::NativeLead::here(line, grants, serving, ms)` (the native lead in a house this process serves by a clock the test sets; `Serving` is what the program under test makes its opening of), `NativeLead::day(n)` (the day of the act that ran a step's program, by its receipt) | `src/seats.rs`, `src/seats/native_lead.rs` | `hosts/home/tests/program_clock.rs`, `hosts/home/tests/native_lead_program.rs` |
-| `models::BodyAlone` (a body called by itself; its memory gives each row that the test laid out) | `src/models.rs` | `packs/pack-code-mode/tests/code_mode/calls_read.rs` |
-| `Build::with_javascript(fuel)` (Code Mode's QuickJS fence in this process over the core's forms, each step of a guest bounded by `fuel`, so that a program that never ends is stopped there; `javascript::fence(fuel)` alone), `Vault::ask_tier_of(page, mover)` (the core asks its port `store.tier_of` and tells the mover, objective 52), `tier_of::Recorder` (a stand-in mover that records what it was told), `tier_of::stand_in(kind, name, bytes, unused_days, kept, place)` (a thing of a page) | `src/javascript.rs`, `src/vault.rs`, `src/tier_of.rs` | `packs/pack-storage-tiers/tests/who_names_the_tier.rs` |
-| `cards::card_tool(nap, pid, mib)` (the cards' tool as a program that takes its time), `cards::cgroups_of(key, pid)` (one attempt's cgroup tree) | `src/cards.rs` | `hosts/node/src/outside/peaks.rs`, `hosts/home/tests/limits_core_and_hosts.rs` |
-| `cards::two_cards()` (the programs of a machine with the cards `cards::CARDS`: their driver's tool and `python3`), `seats::Company::with_cards(linked)` (a company on that machine, which its scope reads as the program serves one) | `src/cards.rs`, `src/seats.rs` | `hosts/node/src/outside/local_scope.rs`, `hosts/home/tests/train_order_on_a_card.rs` |
-| `seats::trainer::Trainer` (a company's lead that trains by a skill: `runs(label, asks)` from the cut to the end of its unit, `taken(ran)` the run as `train.read` shows it) | `src/seats/trainer.rs` | `hosts/home/tests/train_order_on_a_card.rs` |
-| `seats::Company::waiting_order(team, label, cutoff_ms)` (an order no machine takes: it wishes a warm input that is no cache and no machine holds, so a pass leaves it open, `gpu.warm_input_absent`, never placed nor given up while its wait lasts; `Home::called_off` ends it before any placement, whenever a pass comes) | `src/seats.rs` | `hosts/home/tests/seat_lead_receives_once_and_can_see_why.rs` |
-| `open_asks_at(key, place)` (another person's open asks, read by their key at a place their Grant reaches: each ask whose ladder has reached them), `answer_the_one_open_ask_at(key, place)` (their device's once-yes to the one ask that has) | `src/vault.rs` | `packs/pack-tasks/tests/task_reviewer.rs` (a held wake asked of the members who hold the power before the Owner) |
-| `Home::clock_taken_ends()` (the ends of attempts that took a wake, checking that every `no-take` session in `events.jsonl` took and ran nothing) | `src/seats/clock.rs` | `hosts/home/tests/kit_boxed_turn.rs`, `hosts/home/tests/m3_carried_outcome_reaches_next_opening.rs` |
+| Host lifecycle, store inspection, subprocesses | `Machine`, `open`, `output_of` (ph-10) | [lib.rs](src/lib.rs) |
+| Calls, signatures, grants, held acts, settings and receipts | `Vault`, `Build`, `let_in`, `settled` | [vault.rs](src/vault.rs), [people.rs](src/people.rs), [openings.rs](src/openings.rs) |
+| Persisted rows | `stored_rows` leaves the vault closed. `rows_and_reopen` returns a snapshot and reopens the vault. | [vault.rs](src/vault.rs) |
+| Replication or restoration | `pair_a_second_machine`, `exchange_with`, `restore_on_a_new_machine` | [second_machine.rs](src/second_machine.rs), [archive.rs](src/archive.rs) |
+| Power and role checks on a group of verbs | `Openings`, `overlaid`, `Steered` | [openings.rs](src/openings.rs), [steered.rs](src/steered.rs) |
+| Agent runs and nested calls | `Runs`, `calling_any` | [running_pack.rs](src/running_pack.rs), [calling_pack.rs](src/calling_pack.rs) |
+| Model requests and workers | `BodyAlone`, `TextServer`, `DecisionServer` | [models.rs](src/models.rs) |
+| A separate host process, its doors and paired machines | `Home`, `Seat`, `Joined` | [program.rs](src/program.rs), [joined.rs](src/joined.rs) |
+| Installed jobs and local scopes | `Served`, `Company`, `NativeLead`, `Trainer` | [seats.rs](src/seats.rs), [native_lead.rs](src/seats/native_lead.rs), [trainer.rs](src/seats/trainer.rs) |
+| Kit, phone and resident programs | `Kit`, `Phone`, `House` | [kit.rs](src/kit.rs), [native.rs](src/native.rs) |
 
-## The example packs (`tests/example_packs/`): the living examples of a port between packs and of a heard change
+The integration tests in `tests/host_suite` exercise run cuts and proposals
+through enrolled device keys. Their shared setup lives in [runs.rs](tests/host_suite/runs.rs).
+The example packs retain their full declarations so grants and pins stay stable.
+Each fixture implements the calls used by its scenarios.
 
-Built from a pack's seat (the contract `core-pack-api` and nothing of the Gate) and proved through the base host in a
-rooted vault, by install, call and tick. Each test is named as the sentence it proves.
+## Example packs in `tests/example_packs/`
 
-| Example | File | Lines | What it shows |
-| --- | --- | --- | --- |
-| `platforms`, a pack that OFFERS a port | `platforms.rs` | 191 | a port of two operations inside the vault; the row of its own that names the filler for a person; the call that names that one pack; the four answers of such a call |
-| `platform-a`, `platform-b`, packs that FILL it | `platform_filler.rs` | 99 | one verb per operation filled, the port in `ports_filled`, the entries' powers asked for the pack itself; an entry as a read, as reversible work with a row of its own, and as a send |
-| `labels`, a pack that HEARS | `labels.rs` | 163 | the kinds in `hears`, the one job and its verb that only the core calls, the stretch, reading the row through the view, answering to acknowledge; and asking a filler from that entry |
-| `label-maker`, the filler an entry that hears leans on | `label_maker.rs` | 66 | a read entry, which never waits |
-
-| Sentences | File | Tests |
+| Contract | Example | Where to see it in use |
 | --- | --- | --- |
-| a port between packs | `port_between_packs.rs` | 8 |
-| a heard change | `heard_change.rs` | 11, and 2 ignored (ph-13, ph-14) |
-| both together | `both_together.rs` | 5 |
+| Nested calls and holds | `model_hub.rs` | `held_cover_limits.rs` (approval amounts and scanning held and waiting inputs) |
+| A heard change | `labels.rs` | `heard_change.rs` retains two ignored cases (ph-13, ph-14) |
+| A pack reading another pack's rows | `shelf_watch.rs` | `heard_table_read_by_sources.rs` |
+| Memory and Settings | `library.rs` | `memory_from_a_body.rs`, `setting_at_a_row.rs` |
+| Admission and agent powers | `scouts.rs` | `pack_tap_narrowed.rs` |
 
 ## Points (`id | kind | weight | one line`)
 

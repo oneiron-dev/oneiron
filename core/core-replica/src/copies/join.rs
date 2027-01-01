@@ -2,7 +2,7 @@
 //! restored copy"; step 3, 1.13, the rows "restored, not joined").
 
 use super::rows::{CopyStateRow, JoinedBy, copy_state_draft, copy_state_row};
-use super::{COPY_BACK_LIFE, CopyBackMove, CopyBackState, WORK_MADE_CURRENT, copy_state, words};
+use super::{COPY_BACK_LIFE, CopyBackMove, CopyBackState, WORK_MADE_CURRENT, copy_state, refuse, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_secret::PublicKey;
@@ -41,10 +41,6 @@ pub enum WorkOnCopy {
     Send,
     /// A hold on a line.
     Hold,
-}
-
-fn refuse(word: Name, why: impl Into<String>) -> Refusal {
-    Refusal::new(word, why)
 }
 
 /// RP-12: on a copy that has not joined, only reads, the join's own work and the copy's own drains

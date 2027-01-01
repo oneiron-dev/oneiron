@@ -5,9 +5,11 @@ use core_base::{
     Id, Purpose,
     register::{Name, Refusal},
 };
-use core_checkin::{AskId, AskRow, Here};
+use core_checkin::{AskId, AskPlan, AskRow, AskTo, Asker, Here, Ladder, ProofKind};
+use core_decls::grant::{Holder, HolderKind};
 use core_line::{CallerHoldAnswer, Cap, HoldAnswer, HoldRequest, LineCount, LineId, LineRow};
 use core_pack_api::body::BudgetHit;
+use core_people::{PersonId, PersonKind};
 use core_rows::{
     scope::Place,
     store::{Batch, Draft, Expected, Op, RowKey, View, Want},
@@ -352,87 +354,102 @@ fn identity(hit: &RowKey) -> (Id, Id) {
         Id::of(PURPOSE, &[b"acknowledge", &hit.key]),
     )
 }
-/// Attributes an Owner-reviewed Check-in ask to its real originating person with full CK-2 safety:
-/// an Owner originating the act uses `AskTo::OwnProof(owner)` (rung 0 `Owners([owner])`, optional
-/// rung 1 `OtherOwners(others)`), an Agent or non-Owner Member uses `AskTo::Ladder` to `Owners`,
-/// and only a truly non-person act falls back to `(PersonId(machine), PersonKind::Agent)`.
+/// CK-2 permits own proof only for an actual originating owner. The machine
+/// fallback cannot self-approve, even if its id coincides with an owner.
 pub(crate) fn owner_or_ladder_ask(
-    originating: Option<(core_people::PersonId, core_people::PersonKind)>,
+    originating: Option<(PersonId, PersonKind)>,
     machine: Id,
-    owners: Vec<core_people::PersonId>,
-) -> (
-    core_people::PersonId,
-    core_people::PersonKind,
-    core_checkin::AskTo,
-    core_checkin::Ladder,
-) {
-    use core_checkin::{AskTo, Rung, RungKind};
-    match originating {
-        Some((person, kind)) if owners.contains(&person) => {
-            let mut rungs = vec![Rung {
-                kind: RungKind::Owners,
-                people: vec![person],
-                waits_ms: None,
-            }];
-            let others: Vec<_> = owners.into_iter().filter(|p| *p != person).collect();
-            if !others.is_empty() {
-                rungs.push(Rung {
-                    kind: RungKind::OtherOwners,
-                    people: others,
-                    waits_ms: None,
-                });
-            }
-            (
-                person,
-                kind,
-                AskTo::OwnProof(person),
-                core_checkin::Ladder {
-                    rungs,
-                    skipped: Vec::new(),
-                },
-            )
-        }
-        Some((person, kind)) => {
-            let rungs = if owners.is_empty() {
-                Vec::new()
-            } else {
-                vec![Rung {
-                    kind: RungKind::Owners,
-                    people: owners,
-                    waits_ms: None,
-                }]
-            };
-            (
-                person,
-                kind,
-                AskTo::Ladder,
-                core_checkin::Ladder {
-                    rungs,
-                    skipped: Vec::new(),
-                },
-            )
-        }
-        None => {
-            let rungs = if owners.is_empty() {
-                Vec::new()
-            } else {
-                vec![Rung {
-                    kind: RungKind::Owners,
-                    people: owners,
-                    waits_ms: None,
-                }]
-            };
-            (
-                core_people::PersonId(machine),
-                core_people::PersonKind::Agent,
-                AskTo::Ladder,
-                core_checkin::Ladder {
-                    rungs,
-                    skipped: Vec::new(),
-                },
-            )
-        }
+    mut owners: Vec<PersonId>,
+) -> (PersonId, PersonKind, AskTo, Ladder) {
+    use core_checkin::{Rung, RungKind};
+    let (person, kind) = originating.unwrap_or((PersonId(machine), PersonKind::Agent));
+    let mut rungs = Vec::new();
+    let (to, remaining) = if originating.is_some() && owners.contains(&person) {
+        rungs.push(Rung {
+            kind: RungKind::Owners,
+            people: vec![person],
+            waits_ms: None,
+        });
+        owners.retain(|owner| *owner != person);
+        (AskTo::OwnProof(person), RungKind::OtherOwners)
+    } else {
+        (AskTo::Ladder, RungKind::Owners)
+    };
+    if !owners.is_empty() {
+        rungs.push(Rung {
+            kind: remaining,
+            people: owners,
+            waits_ms: None,
+        });
     }
+    let ladder = Ladder {
+        rungs,
+        skipped: Vec::new(),
+    };
+    (person, kind, to, ladder)
+}
+
+pub(crate) fn confirm_by_hand(to: AskTo) -> AskPlan {
+    required_answer(to, [ProofKind::ConfirmByHand].into(), None, None)
+}
+
+pub(crate) fn required_answer(
+    to: AskTo,
+    proofs: BTreeSet<ProofKind>,
+    quorum: Option<u32>,
+    window_ms: Option<u64>,
+) -> AskPlan {
+    use core_checkin::{Mode, ProofWanted, Silence};
+    AskPlan {
+        to,
+        proof: ProofWanted {
+            answer: Some(proofs),
+            quorum,
+            window_ms,
+        },
+        silence: Silence::Hold,
+        mode: Mode::AlwaysAsk,
+        bypassed_by: Vec::new(),
+    }
+}
+
+/// Budget reviews and unknown sends attribute the ask to the first member
+/// in actor/beneficiary order, then any named person, then the retry initiator.
+pub(crate) fn owner_review(
+    gate: &Gate,
+    actor: &Holder,
+    for_whom: &Holder,
+    again_by: Option<Id>,
+    run: Option<Id>,
+) -> (Asker, AskPlan, Ladder) {
+    let people = &gate.folded.people;
+    let actor_id = actor.person_id();
+    let beneficiary = for_whom.person_id();
+    let originating = [actor_id, beneficiary]
+        .into_iter()
+        .flatten()
+        .find(|id| people.is_in(&PersonId(*id)))
+        .or(actor_id)
+        .or(beneficiary)
+        .or(again_by)
+        .map(|id| {
+            let person = PersonId(id);
+            (person, people.kind(&person).unwrap_or(PersonKind::Agent))
+        });
+    let (person, kind, to, ladder) =
+        owner_or_ladder_ask(originating, gate.machine, gate.folded.owners().to_vec());
+    let asker = Asker {
+        person,
+        kind,
+        lineage: BTreeSet::new(),
+        run,
+        fork: None,
+        pack: (actor.kind == HolderKind::Pack).then_some(actor.id),
+        slot: None,
+        longer_wait_ms: None,
+        cutoff: None,
+    };
+    (asker, confirm_by_hand(to), ladder)
 }
 
 fn review(
@@ -442,7 +459,7 @@ fn review(
     place: Place,
     times: Times,
 ) -> Result<(AskId, Batch), Refusal> {
-    use core_checkin::{Act, AskPlan, Asker, Mode, ProofKind, ProofWanted, Silence, classes};
+    use core_checkin::{Act, classes};
     let (held_act, effect) = identity(hit);
     let act = Act {
         held_act,
@@ -457,53 +474,7 @@ fn review(
         owner_own: None,
         statutory_request: false,
     };
-    let originating = header
-        .actor
-        .person_id()
-        .filter(|id| gate.folded.people.is_in(&core_people::PersonId(*id)))
-        .or_else(|| {
-            header
-                .for_whom
-                .person_id()
-                .filter(|id| gate.folded.people.is_in(&core_people::PersonId(*id)))
-        })
-        .or_else(|| header.actor.person_id())
-        .or_else(|| header.for_whom.person_id())
-        .map(|id| {
-            let person = core_people::PersonId(id);
-            let kind = gate
-                .folded
-                .people
-                .kind(&person)
-                .unwrap_or(core_people::PersonKind::Agent);
-            (person, kind)
-        });
-    let (person, kind, to, ladder) =
-        owner_or_ladder_ask(originating, gate.machine, gate.folded.owners().to_vec());
-    let pack =
-        (header.actor.kind == core_decls::grant::HolderKind::Pack).then_some(header.actor.id);
-    let plan = AskPlan {
-        to,
-        proof: ProofWanted {
-            answer: Some([ProofKind::ConfirmByHand].into_iter().collect()),
-            quorum: None,
-            window_ms: None,
-        },
-        silence: Silence::Hold,
-        mode: Mode::AlwaysAsk,
-        bypassed_by: vec![],
-    };
-    let asker = Asker {
-        person,
-        kind,
-        lineage: BTreeSet::new(),
-        run: None,
-        fork: None,
-        pack,
-        slot: None,
-        longer_wait_ms: None,
-        cutoff: None,
-    };
+    let (asker, plan, ladder) = owner_review(gate, &header.actor, &header.for_whom, None, None);
     let here = Here {
         machine: gate.machine,
         copy: gate.copy.storage,
@@ -810,7 +781,6 @@ use crate::{
     judge,
     tick::CoreCommit,
 };
-use core_decls::grant::Holder;
 use core_pack_api::{
     ActContext, ActorClass, HookAt, HookOutcome, HookPoint, HostMoment, Phase, Pin,
     body::SettingsInForce,
@@ -1254,74 +1224,82 @@ pub(crate) fn dispatch(gate: &mut Gate, k: RowKey, times: Times) -> Result<CoreC
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        open::{OpenArgs, Start, StoreAt},
-        tick::land,
-    };
+    use crate::call::tests::rooted::{Vault, open_args};
+    use crate::core_body::part_b::checkin::{ANSWER, AnswerArgs, OPEN_ASKS, OpenAskSeen};
+    use crate::open::{Start, plan_of, vault_place};
+    use crate::tick::{TickBudget, land};
+    use crate::walk::bench::{at, done, done_as};
+    use core_checkin::{AskState, ProofKind, Reply, WORK_NOTICE};
+    use core_decls::setting::{ChangeSigner, CompareRule, KeyDecl, PlaceKind, Value};
+    use core_line::{KEY_CAP, cap_place};
+    use core_rows::store::{Change, Stamp};
+    use core_setting::SettingPlace;
+
+    fn unrooted() -> Gate {
+        open_args(vec![], vec![])
+            .start(Start::NoRootYet)
+            .open()
+            .unwrap()
+    }
+
+    fn post(gate: &mut Gate, batch: Batch, t: Times) {
+        let commit = CoreCommit::new(gate, EVENT, &gate.seq().to_le_bytes()).batch(batch);
+        land(gate, commit, t).unwrap();
+    }
+
+    fn cap(gate: &Gate, line: LineId, n: i64) -> Batch {
+        core_setting::set(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &KEY_CAP,
+            cap_place(&line),
+            Value::Int(n),
+        )
+        .unwrap()
+    }
+
+    fn open_line(gate: &mut Gate, payer: Id, limit: i64, t: Times) -> LineRow {
+        let token = Id::of(PURPOSE, &[b"open", &gate.seq().to_le_bytes()]);
+        let spec = core_line::LineSpec {
+            payer,
+            issuer: Some(core_machine::MachineId(gate.machine)),
+            place: vault_place(),
+            unit: core_line::Unit::new(core_line::UnitClass::Cash, Name::new("test.usd")),
+        };
+        let here = crate::effect::this_machine(gate);
+        let (id, open) = core_line::open_line(&gate.store.snapshot(), &here, &spec, token).unwrap();
+        let setup = open.and(cap(gate, id, limit));
+        post(gate, setup, t);
+        core_line::read_line(&gate.store.snapshot(), &id).unwrap()
+    }
+
+    fn capped(limit: i64) -> (Gate, LineRow) {
+        let mut gate = unrooted();
+        let payer = gate.machine;
+        let line = open_line(&mut gate, payer, limit, at(1000));
+        (gate, line)
+    }
 
     #[test]
     fn no_owner_reachable_fails_closed_and_retains_fact() {
-        let times = Times {
-            recording: Moment(1000),
-            authority: Moment(1000),
-        };
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: core_secret::Keystore::in_memory(),
-            compiled: vec![],
-            bodies: vec![],
-            ports: Default::default(),
-            start: Start::NoRootYet,
-            first_person: "Anne".into(),
-            times,
-        })
-        .unwrap();
-        let plan = CoreCommit::new(&gate, EVENT, b"no_owner_charge");
-        let place = plan.place;
-        let spec = core_line::LineSpec {
-            payer: gate.machine,
-            issuer: Some(core_machine::MachineId(gate.machine)),
-            place,
-            unit: core_line::Unit::new(core_line::UnitClass::Cash, Name::new("test.usd")),
-        };
-        let here = crate::effect::this_machine(&gate);
-        let (line, open) =
-            core_line::open_line(&gate.store.snapshot(), &here, &spec, gate.machine).unwrap();
-        let set = core_setting::set(
-            &gate.store.snapshot(),
-            &gate.tables.keys,
-            &core_line::KEY_CAP,
-            core_line::cap_place(&line),
-            core_setting::Value::Int(5),
-        )
-        .unwrap();
-        let setup = CoreCommit::new(&gate, EVENT, b"open").batch(open.and(set));
-        land(&mut gate, setup, times).unwrap();
-        // Simulate no reachable Owner: hit commits Held ask + WORK_NOTICE, and tick fails closed.
+        let (mut gate, line) = capped(5);
         std::sync::Arc::make_mut(&mut gate.folded).grant = Default::default();
         let charge = core_line::record_charge(
             &gate.store.snapshot(),
             &crate::effect::this_machine(&gate),
-            &line,
+            &line.line,
             5,
             gate.machine,
         )
         .unwrap();
-        land(&mut gate, plan.batch(charge), times).unwrap();
+        post(&mut gate, charge, at(1000));
         let snap = gate.store.snapshot();
         assert_eq!(snap.scan(&FACT, b"h").len(), 1);
         assert_eq!(snap.scan(&FACT, b"r").len(), 1);
-        let (_, ask_row) = snap.scan(&core_checkin::TABLE_ASK, b"").pop().unwrap();
-        let ask: AskRow = ask_row.read().unwrap();
-        assert_eq!(ask.state, core_checkin::AskState::Held);
-        assert_eq!(gate.store.markers(&core_checkin::WORK_NOTICE).len(), 1);
-        let report = gate.tick(
-            Times {
-                recording: Moment(1100),
-                authority: Moment(1100),
-            },
-            crate::tick::TickBudget::default(),
-        );
+        let (_, row) = snap.scan(&core_checkin::TABLE_ASK, b"").pop().unwrap();
+        assert_eq!(row.read::<AskRow>().unwrap().state, AskState::Held);
+        assert_eq!(gate.store.markers(&WORK_NOTICE).len(), 1);
+        let report = gate.tick(at(1100), TickBudget::default());
         assert!(
             report
                 .refused
@@ -1330,589 +1308,221 @@ mod tests {
             "{:?}",
             report.refused
         );
-        assert_eq!(gate.store.markers(&core_checkin::WORK_NOTICE).len(), 1);
+        assert_eq!(gate.store.markers(&WORK_NOTICE).len(), 1);
         assert_eq!(gate.store.snapshot().scan(&FACT, b"h").len(), 1);
     }
 
-    // Guards against spending past a cap lowered after the draw was judged.
+    fn pending_draw(
+        gate: &Gate,
+        line: &LineRow,
+        actor: Holder,
+        beneficiary: Holder,
+        amount: u64,
+        room: Option<Room>,
+        t: Times,
+    ) -> crate::CommitPlan {
+        let call = CallId::of(&[b"draw", &line.line.0.to_stored()]);
+        let mut plan = plan_of(
+            call,
+            EVENT,
+            actor,
+            crate::Origin::Host,
+            ReceiptEnd::Applied,
+            Batch::new(),
+        );
+        plan.header.for_whom = beneficiary;
+        let caller = core_line::Caller {
+            person: actor.id,
+            permission: &[(line.line, line.payer)].into(),
+            maxima: &Default::default(),
+        };
+        let request = HoldRequest {
+            line: line.line,
+            amount,
+            unit: line.unit.clone(),
+            held_for: core_line::HeldFor::Act(call.0),
+        };
+        let Draw::Held(batch, _) = draw(gate, &plan.header, &caller, &request, room, t).unwrap()
+        else {
+            panic!("draw fits the current cap")
+        };
+        plan.batch = batch;
+        plan
+    }
+
     #[test]
     fn a_stale_draw_publishes_no_hit_and_holds_nothing() {
-        let times = Times {
-            recording: Moment(1000),
-            authority: Moment(1000),
-        };
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: core_secret::Keystore::in_memory(),
-            compiled: vec![],
-            bodies: vec![],
-            ports: Default::default(),
-            start: Start::NoRootYet,
-            first_person: "Anne".into(),
-            times,
-        })
-        .unwrap();
-        let plan = CoreCommit::new(&gate, EVENT, b"open");
-        let place = plan.place;
-        let unit = core_line::Unit::new(core_line::UnitClass::Cash, Name::new("test.usd"));
-        let spec = core_line::LineSpec {
-            payer: gate.machine,
-            issuer: Some(core_machine::MachineId(gate.machine)),
-            place,
-            unit: unit.clone(),
-        };
-        let here = crate::effect::this_machine(&gate);
-        let (line, open) =
-            core_line::open_line(&gate.store.snapshot(), &here, &spec, gate.machine).unwrap();
-        let set = core_setting::set(
-            &gate.store.snapshot(),
-            &gate.tables.keys,
-            &core_line::KEY_CAP,
-            core_line::cap_place(&line),
-            core_setting::Value::Int(9),
-        )
-        .unwrap();
-        land(&mut gate, plan.batch(open.and(set)), times).unwrap();
-        let header = ActHeader {
-            call: CallId(Id::of(PURPOSE, &[b"draw"])),
-            verb: EVENT,
-            actor: Holder::machine(gate.machine),
-            for_whom: Holder::machine(gate.machine),
-            place,
-            under: Vec::new(),
-            origin: crate::Origin::Host,
-            proved: None,
-        };
-        let permission = core_line::PayerPermission::new();
-        let maxima = std::collections::BTreeMap::new();
-        let caller = core_line::Caller {
-            person: gate.machine,
-            permission: &permission,
-            maxima: &maxima,
-        };
-        let request = core_line::HoldRequest {
-            line,
-            amount: 9,
-            unit,
-            held_for: core_line::HeldFor::Act(gate.machine),
-        };
-        let judged = draw(&gate, &header, &caller, &request, None, times)
-            .expect("the draw fits the cap in force");
-        let Draw::Held(batch, _) = judged else {
-            panic!("the draw is held")
-        };
-        let lowered = core_setting::set(
-            &gate.store.snapshot(),
-            &gate.tables.keys,
-            &core_line::KEY_CAP,
-            core_line::cap_place(&line),
-            core_setting::Value::Int(5),
-        )
-        .unwrap();
-        let lower_plan = CoreCommit::new(&gate, EVENT, b"lower").batch(lowered);
-        land(&mut gate, lower_plan, times).unwrap();
-        let plan = crate::types::CommitPlan {
-            header,
-            end: ReceiptEnd::Applied,
-            word: None,
-            batch,
-            arrived: Vec::new(),
-            acts: Vec::new(),
-            clear: Vec::new(),
-            keep_answer: None,
-        };
-        let landed = commit::commit_at(&mut gate, plan, times);
+        let (mut gate, line) = capped(9);
+        let actor = Holder::machine(gate.machine);
+        let plan = pending_draw(&gate, &line, actor, actor, 9, None, at(1000));
+        let lower = cap(&gate, line.line, 5);
+        post(&mut gate, lower, at(1000));
+        let landed = commit::commit_at(&mut gate, plan, at(1000));
         assert!(
-            matches!(landed, Err(ref r) if r.word == crate::words::STALE),
+            matches!(landed,Err(ref r) if r.word==crate::words::STALE),
             "{landed:?}"
         );
         let after = gate.store.snapshot();
-        assert!(
-            after.scan(&FACT, b"h").is_empty(),
-            "a stale draw publishes no hit"
-        );
-        assert!(
-            after.scan(&core_checkin::TABLE_ASK, b"").is_empty(),
-            "no review ask is opened"
-        );
+        assert!(after.scan(&FACT, b"h").is_empty());
+        assert!(after.scan(&core_checkin::TABLE_ASK, b"").is_empty());
         assert_eq!(
-            core_line::read_line_count(&after, &line).unwrap().held,
-            0,
-            "it holds nothing"
+            core_line::read_line_count(&after, &line.line).unwrap().held,
+            0
         );
     }
 
     #[test]
     fn budget_fence_pins_cap_and_window_pin_rows() {
-        use core_decls::setting::{ChangeSigner, CompareRule, KeyDecl, PlaceKind, Value};
-        use core_rows::store::{Change, Stamp};
-        use core_setting::SettingPlace;
-
-        const WIN_KEY: Name = Name::new("gate.trial_window");
-        let times = Times {
-            recording: Moment(1000),
-            authority: Moment(1000),
-        };
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: core_secret::Keystore::in_memory(),
-            compiled: vec![],
-            bodies: vec![],
-            ports: Default::default(),
-            start: Start::NoRootYet,
-            first_person: "Anne".into(),
-            times,
-        })
-        .unwrap();
+        const WIN: Name = Name::new("gate.trial_window");
+        let mut gate = unrooted();
         let mut decl = crate::tables::core_decl().unwrap();
+        let empty = Value::Map(Default::default());
         decl.keys.push(
-            KeyDecl::new(
-                WIN_KEY,
-                Value::Map(Default::default()),
-                Value::Map(Default::default()),
-                CompareRule::NotComparable,
-            )
-            .at(&[PlaceKind::Item])
-            .risky(),
+            KeyDecl::new(WIN, empty.clone(), empty, CompareRule::NotComparable)
+                .at(&[PlaceKind::Item])
+                .risky(),
         );
         gate.tables = std::sync::Arc::new(crate::tables::put_together(&decl, &[]).unwrap());
-        let land_batch = |gate: &mut Gate, subject: &[u8], batch: Batch, ms: u64| {
-            let commit = CoreCommit::new(gate, EVENT, subject).batch(batch);
-            land(
-                gate,
-                commit,
-                Times {
-                    recording: Moment(ms),
-                    authority: Moment(ms),
-                },
+        let defaults =
+            core_setting::keys_new_in_build(&gate.store.snapshot(), &gate.tables.keys).unwrap();
+        post(&mut gate, defaults, at(1000));
+        let machine = gate.machine;
+        let line = open_line(&mut gate, machine, 9, at(1000)).line;
+        let policy =
+            |gate: &Gate| meter::decision::policy_stamp(gate, &gate.store.snapshot(), Some(line));
+        let before = policy(&gate);
+
+        let window = Value::Map(
+            [
+                ("from".into(), Value::Int(1000)),
+                ("until".into(), Value::Int(2000)),
+                ("cap".into(), Value::Int(4)),
+                ("provider".into(), Value::Text("recording".into())),
+            ]
+            .into(),
+        );
+        let pins = [
+            (KEY_CAP, SettingPlace::Vault, Value::Int(8)),
+            (KEY_CAP, cap_place(&line), Value::Int(6)),
+            (WIN, SettingPlace::Item(line.0), window),
+        ];
+        for (ms, (key, place, value)) in [1001u64, 1003, 1005].into_iter().zip(&pins) {
+            let old = policy(&gate);
+            let view = gate.store.snapshot();
+            let checked = fence(&gate, &view, line);
+            let pin = core_setting::pin_as(
+                &view,
+                &gate.tables.keys,
+                key,
+                *place,
+                value.clone(),
+                ChangeSigner::Owner,
+                None,
             )
             .unwrap();
-        };
-        let init_win =
-            core_setting::keys_new_in_build(&gate.store.snapshot(), &gate.tables.keys).unwrap();
-        land_batch(&mut gate, b"init-win", init_win, 1000);
-
-        let place = core_vault::log::log_place();
-        let unit = core_line::Unit::new(core_line::UnitClass::Cash, Name::new("test.usd"));
-        let machine = gate.machine;
-        let spec = core_line::LineSpec {
-            payer: machine,
-            issuer: Some(core_machine::MachineId(machine)),
-            place,
-            unit,
-        };
-        let here = crate::effect::this_machine(&gate);
-        let (line, open) =
-            core_line::open_line(&gate.store.snapshot(), &here, &spec, machine).unwrap();
-        let set_cap = core_setting::set(
-            &gate.store.snapshot(),
-            &gate.tables.keys,
-            &core_line::KEY_CAP,
-            core_line::cap_place(&line),
-            Value::Int(9),
-        )
-        .unwrap();
-        land_batch(&mut gate, b"open-line", open.and(set_cap), 1000);
-
-        let (v0, d0) = meter::decision::policy_stamp(&gate, &gate.store.snapshot(), Some(line));
-        assert_eq!(
-            meter::decision::policy_stamp(&gate, &gate.store.snapshot(), Some(line)),
-            (v0, d0),
-            "digest stays identical without Pins"
-        );
-
-        let apply_fenced = |gate: &mut Gate, fenced: Batch, ms: u64| {
+            post(&mut gate, pin, at(ms));
             let stamp = Stamp {
                 who: machine,
-                when: Moment(ms),
+                when: Moment(ms + 1),
                 basis: Id::of(PURPOSE, &[&ms.to_le_bytes()]),
                 machine,
             };
-            gate.writer.handle.apply(Change::from_batch(fenced, &stamp))
-        };
-
-        // 1. Concurrent Vault KEY_CAP Pin mutation trips fence (store.stale) and changes digest.
-        let fenced_vault = fence(&gate, &gate.store.snapshot(), line);
-        let pin_vault = core_setting::pin_as(
-            &gate.store.snapshot(),
-            &gate.tables.keys,
-            &core_line::KEY_CAP,
-            SettingPlace::Vault,
-            Value::Int(8),
-            ChangeSigner::Owner,
-            None,
-        )
-        .unwrap();
-        land_batch(&mut gate, b"pin-vault-cap", pin_vault, 1001);
+            let stale = gate
+                .writer
+                .handle
+                .apply(Change::from_batch(checked, &stamp))
+                .unwrap_err();
+            assert_eq!(
+                stale.word,
+                core_rows::store::words::STALE,
+                "{key} at {place:?}"
+            );
+            assert_ne!(policy(&gate).1, old.1, "{key} at {place:?}");
+        }
+        let view = gate.store.snapshot();
+        let clear = pins
+            .into_iter()
+            .fold(Batch::new(), |batch, (key, place, _)| {
+                batch.and(
+                    core_setting::clear_pin_as(
+                        &view,
+                        &gate.tables.keys,
+                        &key,
+                        place,
+                        ChangeSigner::Owner,
+                        None,
+                    )
+                    .unwrap(),
+                )
+            });
+        post(&mut gate, clear, at(1007));
         assert_eq!(
-            apply_fenced(&mut gate, fenced_vault, 1002)
-                .unwrap_err()
-                .word,
-            core_rows::store::words::STALE
-        );
-        let (_, d1) = meter::decision::policy_stamp(&gate, &gate.store.snapshot(), Some(line));
-        assert_ne!(d1, d0);
-
-        // 2. Concurrent Item KEY_CAP Pin mutation trips fence (store.stale) and changes digest.
-        let fenced_item = fence(&gate, &gate.store.snapshot(), line);
-        let pin_item = core_setting::pin_as(
-            &gate.store.snapshot(),
-            &gate.tables.keys,
-            &core_line::KEY_CAP,
-            core_line::cap_place(&line),
-            Value::Int(6),
-            ChangeSigner::Owner,
-            None,
-        )
-        .unwrap();
-        land_batch(&mut gate, b"pin-item-cap", pin_item, 1003);
-        assert_eq!(
-            apply_fenced(&mut gate, fenced_item, 1004).unwrap_err().word,
-            core_rows::store::words::STALE
-        );
-        let (_, d2) = meter::decision::policy_stamp(&gate, &gate.store.snapshot(), Some(line));
-        assert_ne!(d2, d1);
-
-        // 3. Concurrent window key Pin mutation at Item(line.0) trips fence and changes digest.
-        let fenced_win = fence(&gate, &gate.store.snapshot(), line);
-        let mut win_map = std::collections::BTreeMap::new();
-        win_map.insert("from".to_string(), Value::Int(1000));
-        win_map.insert("until".to_string(), Value::Int(2000));
-        win_map.insert("cap".to_string(), Value::Int(4));
-        win_map.insert("provider".to_string(), Value::Text("recording".into()));
-        let pin_win = core_setting::pin_as(
-            &gate.store.snapshot(),
-            &gate.tables.keys,
-            &WIN_KEY,
-            SettingPlace::Item(line.0),
-            Value::Map(win_map),
-            ChangeSigner::Owner,
-            None,
-        )
-        .unwrap();
-        land_batch(&mut gate, b"pin-item-win", pin_win, 1005);
-        assert_eq!(
-            apply_fenced(&mut gate, fenced_win, 1006).unwrap_err().word,
-            core_rows::store::words::STALE
-        );
-        let (_, d3) = meter::decision::policy_stamp(&gate, &gate.store.snapshot(), Some(line));
-        assert_ne!(d3, d2);
-
-        // Clearing all Pins restores the exact no-Pin policy digest.
-        let clear_all = core_setting::clear_pin_as(
-            &gate.store.snapshot(),
-            &gate.tables.keys,
-            &core_line::KEY_CAP,
-            SettingPlace::Vault,
-            ChangeSigner::Owner,
-            None,
-        )
-        .unwrap()
-        .and(
-            core_setting::clear_pin_as(
-                &gate.store.snapshot(),
-                &gate.tables.keys,
-                &core_line::KEY_CAP,
-                core_line::cap_place(&line),
-                ChangeSigner::Owner,
-                None,
-            )
-            .unwrap(),
-        )
-        .and(
-            core_setting::clear_pin_as(
-                &gate.store.snapshot(),
-                &gate.tables.keys,
-                &WIN_KEY,
-                SettingPlace::Item(line.0),
-                ChangeSigner::Owner,
-                None,
-            )
-            .unwrap(),
-        );
-        land_batch(&mut gate, b"clear-pins", clear_all, 1007);
-        assert_eq!(
-            meter::decision::policy_stamp(&gate, &gate.store.snapshot(), Some(line)),
-            (v0, d0),
-            "no-Pin policy digest is byte-identical"
+            policy(&gate),
+            before,
+            "clearing all pins restores the exact digest"
         );
     }
 
     #[test]
     fn checkin_asker_target_budget_review_attributes_originating_person() {
-        use crate::call::{HandedValue, invitee::accept_on_own_proof};
-        use crate::core_body::part_b::checkin::{ANSWER, AnswerArgs, OPEN_ASKS, OpenAskSeen};
-        use crate::core_body::part_b::people::{INVITE, InviteArgs, Invited};
-        use crate::open::vault_place;
-        use crate::types::{CallAnswer, CallReq};
-        use core_checkin::{AskTo, ProofKind, Reply};
-        use core_decls::grant::Holder;
-        use core_pack_api::ActInput;
-        use core_people::{PersonId, PersonKind};
-
-        let mut clock = 1_000u64;
-        let mut next_times = || {
-            clock += 10;
-            Times {
-                recording: Moment(clock),
-                authority: Moment(clock),
+        let mut vault = Vault::open(open_args(vec![], vec![]));
+        let owner = vault.owner;
+        let agent = vault.device(PersonKind::Agent, "Agent").person;
+        let machine = PersonId(vault.gate.machine);
+        assert_ne!(agent, machine);
+        assert_ne!(owner, machine);
+        let o = Holder::person(owner);
+        let a = Holder::person(agent);
+        let m = Holder::machine(machine.0);
+        let unknown = Holder::person(PersonId(Id::of(PURPOSE, &[b"unknown"])));
+        for (actor, beneficiary, asker, to) in [
+            (a, a, agent, AskTo::Ladder),
+            (o, o, owner, AskTo::OwnProof(owner)),
+            (a, o, agent, AskTo::Ladder),
+            (o, a, owner, AskTo::OwnProof(owner)),
+            (m, a, agent, AskTo::Ladder),
+            (unknown, o, owner, AskTo::OwnProof(owner)),
+            (m, m, machine, AskTo::Ladder),
+        ] {
+            let t = vault.next_time();
+            let line = open_line(&mut vault.gate, owner.0, 5, t);
+            let t = vault.next_time();
+            let gate = &mut vault.gate;
+            let mut room = Room::on_line(&gate.store.snapshot(), &line, Cap::AtMost(5), 5).unwrap();
+            room.period = 1;
+            let plan = pending_draw(gate, &line, actor, beneficiary, 5, Some(room), t);
+            commit::commit_at(gate, plan, t).unwrap();
+            let view = gate.store.snapshot();
+            let fact = view
+                .scan(&FACT, b"h")
+                .into_iter()
+                .map(|(_, row)| row.read::<Fact>().unwrap())
+                .find(|fact| fact.snapshot.line == line.line.0.to_stored())
+                .expect("line hit");
+            assert_eq!(fact.snapshot.period, 1);
+            assert_eq!(fact.snapshot.held, 5);
+            let ask = core_checkin::read_ask(&view, fact.ask).unwrap().0;
+            assert_eq!(ask.asker, asker);
+            assert_eq!(ask.to, to);
+            if asker == machine {
+                continue;
             }
-        };
-        let t0 = next_times();
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: core_secret::Keystore::in_memory(),
-            compiled: vec![],
-            bodies: vec![],
-            ports: Default::default(),
-            start: Start::OwnersKey,
-            first_person: "Owner".into(),
-            times: t0,
-        })
-        .expect("gate opens");
-        let owner = gate.first_person().expect("owner");
-        let place = vault_place();
-
-        let owner_call = |gate: &mut Gate, label: &str, verb: Name, args: Vec<u8>, t: Times| {
-            let call = CallId::of(&[label.as_bytes(), &t.recording.0.to_le_bytes()]);
-            let presented = gate.present_signing_key(call, t).expect("owner key");
-            let input = ActInput {
-                args,
-                ..ActInput::default()
-            }
-            .encode();
-            match gate.call(
-                CallReq {
-                    call,
-                    verb,
-                    input,
-                    presented,
-                    for_whom: None,
-                    place,
-                },
-                t,
-            ) {
-                CallAnswer::Done { output, .. } => output,
-                other => panic!("{label}: expected Done, got {other:?}"),
-            }
-        };
-
-        // Invite and accept a real Agent person.
-        let t = next_times();
-        let invite_out = owner_call(
-            &mut gate,
-            "invite-agent",
-            INVITE,
-            postcard::to_allocvec(&InviteArgs {
-                kind: PersonKind::Agent,
-                label: "Agent".into(),
-                lasts: 86_400_000,
-                by_link: true,
-                asks_account: false,
-            })
-            .expect("encode"),
-            t,
-        );
-        let handed: HandedValue = postcard::from_bytes(&invite_out).expect("handed");
-        let invited: Invited = postcard::from_bytes(&handed.answer).expect("invited");
-        let mut agent_ks = core_secret::Keystore::in_memory();
-        let agent_key = agent_ks.generate();
-        let t = next_times();
-        let accepted = accept_on_own_proof(
-            &mut gate,
-            &agent_ks,
-            &agent_key,
-            invited.invitation,
-            handed.value.as_slice().try_into().expect("32 bytes"),
-            "Agent",
-            place,
-            t,
-        )
-        .expect("accept");
-        assert!(matches!(accepted, CallAnswer::Done { .. }));
-        let agent = invited.person;
-        assert_ne!(agent, PersonId(gate.machine));
-        assert_ne!(owner, PersonId(gate.machine));
-
-        let open_capped_line = |gate: &mut Gate, tag: &str, t: Times| -> LineRow {
-            let unit = core_line::Unit::new(
-                core_line::UnitClass::Cash,
-                Name::parse(&format!("test.{tag}")).expect("unit name"),
-            );
-            let spec = core_line::LineSpec {
-                payer: owner.0,
-                issuer: Some(core_machine::MachineId(gate.machine)),
-                place,
-                unit,
-            };
-            let here = crate::effect::this_machine(gate);
-            let open_act = Id::of(PURPOSE, &[b"open-line", tag.as_bytes()]);
-            let (line_id, open) =
-                core_line::open_line(&gate.store.snapshot(), &here, &spec, open_act)
-                    .expect("open line");
-            let set = core_setting::set(
-                &gate.store.snapshot(),
-                &gate.tables.keys,
-                &core_line::KEY_CAP,
-                core_line::cap_place(&line_id),
-                core_setting::Value::Int(5),
-            )
-            .expect("set cap");
-            let setup = CoreCommit::new(gate, EVENT, tag.as_bytes()).batch(open.and(set));
-            land(gate, setup, t).expect("land line");
-            core_line::read_line(&gate.store.snapshot(), &line_id).expect("line exists")
-        };
-
-        let trigger_review = |gate: &mut Gate,
-                              line: &LineRow,
-                              tag: &str,
-                              actor: Holder,
-                              for_whom: Holder,
-                              t: Times|
-         -> AskRow {
-            let header = ActHeader {
-                call: CallId(Id::of(PURPOSE, &[tag.as_bytes()])),
-                verb: EVENT,
-                actor,
-                for_whom,
-                place,
-                under: Vec::new(),
-                origin: crate::Origin::Host,
-                proved: None,
-            };
-            let tr = Transition {
-                line,
-                period: 1,
-                bound: Bound {
-                    used: LineCount { held: 5, spent: 0 },
-                    cap: 5,
-                },
-                trigger: Trigger::Hold,
-                receipt: ReceiptId(Id::of(PURPOSE, &[b"rcpt", tag.as_bytes()])),
-            };
-            let batch = tr.record(gate, &header, t).expect("record transition");
-            let hit = key(
-                FACT,
-                b'h',
-                &[line.line.0.to_stored().as_slice(), &1u64.to_be_bytes()].concat(),
-            );
-            let commit_plan = CoreCommit::new(gate, EVENT, tag.as_bytes()).batch(batch);
-            land(gate, commit_plan, t).expect("land transition");
-            let snap = gate.store.snapshot();
-            let fact: Fact = snap.get(&hit).and_then(|r| r.read()).expect("fact");
-            core_checkin::read_ask(&snap, fact.ask).expect("ask").0
-        };
-
-        // 1. Agent-triggered budget review -> asker == agent, AskTo::Ladder, Owner can acknowledge.
-        let t = next_times();
-        let line_agent = open_capped_line(&mut gate, "agent", t);
-        let t = next_times();
-        let ask_agent = trigger_review(
-            &mut gate,
-            &line_agent,
-            "hit-agent",
-            Holder::person(agent),
-            Holder::person(agent),
-            t,
-        );
-        assert_eq!(ask_agent.asker, agent);
-        assert_ne!(ask_agent.asker, PersonId(gate.machine));
-        assert_eq!(ask_agent.to, AskTo::Ladder);
-
-        let t = next_times();
-        let seen_raw = owner_call(&mut gate, "open-asks-agent", OPEN_ASKS, vec![], t);
-        let seen: Vec<OpenAskSeen> = postcard::from_bytes(&seen_raw).expect("open asks");
-        let agent_seen = seen
-            .iter()
-            .find(|a| a.ask == ask_agent.id)
-            .expect("owner sees agent budget review");
-        assert_eq!(agent_seen.asker, agent);
-
-        let t = next_times();
-        owner_call(
-            &mut gate,
-            "ack-agent",
-            ANSWER,
-            postcard::to_allocvec(&AnswerArgs {
-                ask: ask_agent.id,
+            let seen: Vec<OpenAskSeen> = done_as(vault.call(OPEN_ASKS, &()));
+            let visible = seen
+                .iter()
+                .find(|item| item.ask == ask.id)
+                .expect("owner sees review");
+            assert_eq!(visible.asker, asker);
+            let reply = AnswerArgs {
+                ask: ask.id,
                 reply: Reply::ApproveOnce,
                 proof: ProofKind::ConfirmByHand,
-                effect: ask_agent.act.effect,
-            })
-            .expect("encode"),
-            t,
-        );
-        assert!(
-            core_checkin::read_ask(&gate.store.snapshot(), ask_agent.id)
-                .expect("read")
-                .0
-                .settlement
-                .is_some(),
-            "owner acknowledged agent budget review"
-        );
-
-        // 2. Owner-triggered budget review -> asker == owner, AskTo::OwnProof(owner), Owner acknowledges under CK-2.
-        let t = next_times();
-        let line_owner = open_capped_line(&mut gate, "owner", t);
-        let t = next_times();
-        let ask_owner = trigger_review(
-            &mut gate,
-            &line_owner,
-            "hit-owner",
-            Holder::person(owner),
-            Holder::person(owner),
-            t,
-        );
-        assert_eq!(ask_owner.asker, owner);
-        assert_ne!(ask_owner.asker, PersonId(gate.machine));
-        assert_eq!(ask_owner.to, AskTo::OwnProof(owner));
-
-        let t = next_times();
-        let seen_raw = owner_call(&mut gate, "open-asks-owner", OPEN_ASKS, vec![], t);
-        let seen: Vec<OpenAskSeen> = postcard::from_bytes(&seen_raw).expect("open asks");
-        let owner_seen = seen
-            .iter()
-            .find(|a| a.ask == ask_owner.id)
-            .expect("owner sees own budget review");
-        assert_eq!(owner_seen.asker, owner);
-
-        let t = next_times();
-        owner_call(
-            &mut gate,
-            "ack-owner",
-            ANSWER,
-            postcard::to_allocvec(&AnswerArgs {
-                ask: ask_owner.id,
-                reply: Reply::ApproveOnce,
-                proof: ProofKind::ConfirmByHand,
-                effect: ask_owner.act.effect,
-            })
-            .expect("encode"),
-            t,
-        );
-        assert!(
-            core_checkin::read_ask(&gate.store.snapshot(), ask_owner.id)
-                .expect("read")
-                .0
-                .settlement
-                .is_some(),
-            "owner acknowledged own budget review under CK-2"
-        );
-
-        // 3. Machine-only fixture falls back cleanly without panic.
-        let t = next_times();
-        let line_machine = open_capped_line(&mut gate, "machine", t);
-        let t = next_times();
-        let machine_id = gate.machine;
-        let ask_machine = trigger_review(
-            &mut gate,
-            &line_machine,
-            "hit-machine",
-            Holder::machine(machine_id),
-            Holder::machine(machine_id),
-            t,
-        );
-        assert_eq!(ask_machine.asker, PersonId(gate.machine));
-        assert_eq!(ask_machine.to, AskTo::Ladder);
+                effect: ask.act.effect,
+            };
+            done(vault.call(ANSWER, &reply));
+            let (settled, _) =
+                core_checkin::read_ask(&vault.gate.store.snapshot(), ask.id).unwrap();
+            assert!(settled.settlement.is_some());
+        }
     }
 }

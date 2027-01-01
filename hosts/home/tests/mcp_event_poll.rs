@@ -37,7 +37,6 @@ fn names(mcp: &mut Mcp) -> Vec<Value> {
         .collect()
 }
 
-/// What is new after a cursor: this field of each event's data, and the whole answer.
 fn poll(mcp: &mut Mcp, name: &str, cursor: &Value, field: &str) -> (Vec<Value>, Value) {
     let answer = mcp.result(
         "events/poll",

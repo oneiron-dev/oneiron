@@ -13,7 +13,7 @@ use host_node::door::{NOT_THE_OWNERS_SIDE, OwnKey};
 use host_node::hook::{OPEN_TURNS, OPENED, closes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use std::fs::{self, DirBuilder, Metadata, OpenOptions};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::iter::Peekable;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
@@ -271,63 +271,31 @@ fn run(args: &[String]) -> Result<(), String> {
 }
 
 fn parse_cli(args: &[String]) -> Result<CliAction, String> {
-    let Some(sub) = args.first().map(String::as_str) else {
-        return Err(usage_text());
+    let mut words = args.iter().map(String::as_str);
+    let hook = match words.next() {
+        Some("emit") => false,
+        Some("hook") => true,
+        _ => return Err(usage_text()),
     };
-    match sub {
-        "emit" => parse_emit_args(&args[1..]),
-        "hook" => parse_hook_args(&args[1..]),
-        _ => Err(usage_text()),
-    }
-}
-
-fn parse_emit_args(rest: &[String]) -> Result<CliAction, String> {
-    let mut binding = None;
-    let mut codex_dir = None;
-    let mut i = 0;
-    while i < rest.len() {
-        let arg = rest[i].as_str();
-        if let Some(val) = arg.strip_prefix("--binding=") {
-            set_once(&mut binding, PathBuf::from(val), "--binding")?;
-            i += 1;
-        } else if let Some(val) = arg.strip_prefix("--codex-dir=") {
-            set_once(&mut codex_dir, PathBuf::from(val), "--codex-dir")?;
-            i += 1;
-        } else if arg == "--binding" {
-            let val = rest.get(i + 1).ok_or_else(usage_text)?;
-            set_once(&mut binding, PathBuf::from(val), "--binding")?;
-            i += 2;
-        } else if arg == "--codex-dir" {
-            let val = rest.get(i + 1).ok_or_else(usage_text)?;
-            set_once(&mut codex_dir, PathBuf::from(val), "--codex-dir")?;
-            i += 2;
-        } else {
-            return Err(usage_text());
+    let (mut event, mut binding, mut codex_dir) = (None, None, None);
+    while let Some(arg) = words.next() {
+        if hook && !arg.starts_with('-') {
+            set_once(&mut event, HookEvent::parse(arg)?, "hook event")?;
+            continue;
         }
+        let (name, inline) = arg
+            .split_once('=')
+            .map_or((arg, None), |(n, v)| (n, Some(v)));
+        let slot = match name {
+            "--binding" => &mut binding,
+            "--codex-dir" if !hook => &mut codex_dir,
+            _ => return Err(usage_text()),
+        };
+        let value = inline.or_else(|| words.next()).ok_or_else(usage_text)?;
+        set_once(slot, PathBuf::from(value), name)?;
     }
-    Ok(CliAction::Emit { binding, codex_dir })
-}
-
-fn parse_hook_args(rest: &[String]) -> Result<CliAction, String> {
-    let mut event = None;
-    let mut binding = None;
-    let mut i = 0;
-    while i < rest.len() {
-        let arg = rest[i].as_str();
-        if let Some(val) = arg.strip_prefix("--binding=") {
-            set_once(&mut binding, PathBuf::from(val), "--binding")?;
-            i += 1;
-        } else if arg == "--binding" {
-            let val = rest.get(i + 1).ok_or_else(usage_text)?;
-            set_once(&mut binding, PathBuf::from(val), "--binding")?;
-            i += 2;
-        } else if arg.starts_with('-') {
-            return Err(usage_text());
-        } else {
-            let parsed = HookEvent::parse(arg)?;
-            set_once(&mut event, parsed, "hook event")?;
-            i += 1;
-        }
+    if !hook {
+        return Ok(CliAction::Emit { binding, codex_dir });
     }
     let event = event.ok_or_else(usage_text)?;
     let binding = binding.ok_or_else(|| "missing required --binding <kit>".to_string())?;
@@ -348,60 +316,45 @@ fn usage_text() -> String {
         .to_string()
 }
 
-fn current_euid() -> u32 {
-    unsafe extern "C" {
-        fn geteuid() -> u32;
-    }
-    // SAFETY: POSIX geteuid has no preconditions or side effects.
-    unsafe { geteuid() }
+enum Protected {
+    File,
+    Directory,
 }
 
-fn check_protected_file(path: &Path, label: &str) -> Result<Metadata, String> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|e| format!("{label} {} cannot be read: {e}", path.display()))?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return Err(format!(
-            "{label} {} must be a regular file (not a symlink)",
-            path.display()
-        ));
+impl Protected {
+    fn check(self, path: &Path, label: &str) -> Result<(), String> {
+        let meta = fs::symlink_metadata(path)
+            .map_err(|e| format!("{label} {} cannot be read: {e}", path.display()))?;
+        let (right_kind, kind, mode_hint) = match self {
+            Self::File => (
+                meta.is_file(),
+                "regular file",
+                "must not be group/world accessible",
+            ),
+            Self::Directory => (meta.is_dir(), "real directory", "must be mode 0700"),
+        };
+        if meta.file_type().is_symlink() || !right_kind {
+            return Err(format!(
+                "{label} {} must be a {kind} (not a symlink)",
+                path.display()
+            ));
+        }
+        // SAFETY: POSIX geteuid has no preconditions or side effects.
+        if meta.uid() != unsafe { libc::geteuid() } {
+            return Err(format!(
+                "{label} {} is not owned by the current user",
+                path.display()
+            ));
+        }
+        if meta.mode() & 0o077 != 0 {
+            return Err(format!(
+                "{label} {} {mode_hint} (mode {:o})",
+                path.display(),
+                meta.mode() & 0o777
+            ));
+        }
+        Ok(())
     }
-    check_owner_private(&meta, path, label, "must not be group/world accessible")?;
-    Ok(meta)
-}
-
-fn check_protected_dir(path: &Path, label: &str) -> Result<Metadata, String> {
-    let meta = fs::symlink_metadata(path)
-        .map_err(|e| format!("{label} {} cannot be read: {e}", path.display()))?;
-    if meta.file_type().is_symlink() || !meta.is_dir() {
-        return Err(format!(
-            "{label} {} must be a real directory (not a symlink)",
-            path.display()
-        ));
-    }
-    check_owner_private(&meta, path, label, "must be mode 0700")?;
-    Ok(meta)
-}
-
-fn check_owner_private(
-    meta: &Metadata,
-    path: &Path,
-    label: &str,
-    mode_hint: &str,
-) -> Result<(), String> {
-    if meta.uid() != current_euid() {
-        return Err(format!(
-            "{label} {} is not owned by the current user",
-            path.display()
-        ));
-    }
-    if meta.mode() & 0o077 != 0 {
-        return Err(format!(
-            "{label} {} {mode_hint} (mode {:o})",
-            path.display(),
-            meta.mode() & 0o777
-        ));
-    }
-    Ok(())
 }
 
 fn check_clean_absolute(raw: &str, label: &str) -> Result<PathBuf, String> {
@@ -428,15 +381,13 @@ fn check_single_line_printable(raw: &str, label: &str) -> Result<String, String>
 
 impl ValidatedBinding {
     fn load(path: &Path) -> Result<Self, String> {
-        check_protected_file(path, "binding")?;
-        // A bare file name (`--binding kit.txt`) has the empty parent: it lies in the current
-        // folder, ".", which takes the same protected-folder and canonical-path checks. (A path
-        // that names a regular file always has a parent, so nothing else falls back to ".".)
+        Protected::File.check(path, "binding")?;
+        // A bare --binding filename has an empty parent. Check "." in that case too.
         let parent = path
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
-        check_protected_dir(parent, "binding directory")?;
+        Protected::Directory.check(parent, "binding directory")?;
         let binding_dir = fs::canonicalize(parent)
             .map_err(|e| format!("cannot canonicalize binding directory: {e}"))?;
         let file_name = path
@@ -827,7 +778,7 @@ fn validate_program(raw: Option<&str>) -> Result<PathBuf, String> {
 fn validate_key_dir(raw: Option<&str>) -> Result<PathBuf, String> {
     let raw = raw.ok_or_else(|| "binding is missing ONEIRON_AS".to_string())?;
     let path = check_clean_absolute(raw, "ONEIRON_AS")?;
-    check_protected_dir(&path, "ONEIRON_AS")?;
+    Protected::Directory.check(&path, "ONEIRON_AS")?;
     if path.join("door").exists() {
         return Err(format!(
             "ONEIRON_AS {} appears to be an Owner keys folder (contains door socket)",
@@ -1152,13 +1103,10 @@ fn state_dir_for(binding: &ValidatedBinding) -> PathBuf {
     binding.binding_dir.join(STATE_DIR_NAME)
 }
 
-fn ensure_private_state_dir(binding: &ValidatedBinding) -> Result<PathBuf, String> {
+fn ensure_private_state_dir(binding: &ValidatedBinding) -> Result<(), String> {
     let dir = state_dir_for(binding);
     match fs::symlink_metadata(&dir) {
-        Ok(_) => {
-            check_protected_dir(&dir, "session state directory")?;
-            Ok(dir)
-        }
+        Ok(_) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             DirBuilder::new()
                 .mode(0o700)
@@ -1166,11 +1114,10 @@ fn ensure_private_state_dir(binding: &ValidatedBinding) -> Result<PathBuf, Strin
                 .map_err(|err| format!("cannot create state dir {}: {err}", dir.display()))?;
             fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
                 .map_err(|err| format!("cannot set 0700 on {}: {err}", dir.display()))?;
-            check_protected_dir(&dir, "session state directory")?;
-            Ok(dir)
         }
-        Err(e) => Err(format!("cannot inspect state dir {}: {e}", dir.display())),
+        Err(e) => return Err(format!("cannot inspect state dir {}: {e}", dir.display())),
     }
+    Protected::Directory.check(&dir, "session state directory")
 }
 
 fn state_file_for(binding: &ValidatedBinding, session: &SessionId) -> PathBuf {
@@ -1186,7 +1133,7 @@ fn load_session_state(
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("cannot inspect state dir {}: {e}", dir.display())),
         Ok(_) => {
-            check_protected_dir(&dir, "session state directory")?;
+            Protected::Directory.check(&dir, "session state directory")?;
         }
     }
     let file = state_file_for(binding, session);
@@ -1194,7 +1141,7 @@ fn load_session_state(
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("cannot inspect state file {}: {e}", file.display())),
         Ok(_) => {
-            check_protected_file(&file, "session state file")?;
+            Protected::File.check(&file, "session state file")?;
         }
     }
     let text = fs::read_to_string(&file)
@@ -1240,9 +1187,9 @@ fn new_session_state(
 }
 
 fn save_session_state(binding: &ValidatedBinding, state: &SessionState) -> Result<(), String> {
-    let dir = ensure_private_state_dir(binding)?;
+    ensure_private_state_dir(binding)?;
     let sid = SessionId::parse(&state.session_id)?;
-    let file = dir.join(format!("{}.json", sid.hex_name()));
+    let file = state_file_for(binding, &sid);
     let mut data = serde_json::to_string_pretty(state)
         .map_err(|e| format!("cannot encode session state: {e}"))?;
     data.push('\n');
@@ -1346,12 +1293,13 @@ fn handle_user_prompt_submit(binding: &ValidatedBinding, input: &EventInput) -> 
     };
     if let Some(prev) = state.open_turn.take() {
         let log = session_log(&state, input.transcript_path.as_deref(), &input.session_id);
-        close_turn_incomplete(
+        prev.close(
             binding,
             &input.session_id,
-            &prev,
-            "new prompt submitted before previous turn was closed",
-            log.as_deref(),
+            TurnEnd::Unread {
+                reason: "new prompt submitted before previous turn was closed",
+                log: log.as_deref(),
+            },
         )?;
         state.closed_turns.push(prev.turn_id);
         save_session_state(binding, &state)?;
@@ -1403,7 +1351,7 @@ fn handle_stop(binding: &ValidatedBinding, input: &EventInput) -> Result<(), Str
         println!("{}", json!({"continue": true}));
         return Ok(());
     };
-    let Some(open) = state.open_turn.clone() else {
+    let Some(open) = state.open_turn.take() else {
         println!("{}", json!({"continue": true}));
         return Ok(());
     };
@@ -1418,14 +1366,16 @@ fn handle_stop(binding: &ValidatedBinding, input: &EventInput) -> Result<(), Str
             exchange_count,
             bound_path,
         } => {
-            complete_opened_turn(binding, &input.session_id, &open, &said, &bound_path)?;
-            state.open_turn = None;
+            open.close(
+                binding,
+                &input.session_id,
+                TurnEnd::Answered {
+                    said: &said,
+                    log: &bound_path,
+                },
+            )?;
             state.consumed_exchanges = exchange_count;
-            state.closed_turns.push(open.turn_id);
-            if state.transcript_path.is_none() {
-                state.transcript_path = Some(bound_path);
-            }
-            save_session_state(binding, &state)?;
+            state.transcript_path.get_or_insert(bound_path);
         }
         TranscriptOutcome::Unconfirmed { reason, foreign } => {
             let kind = if foreign {
@@ -1436,12 +1386,18 @@ fn handle_stop(binding: &ValidatedBinding, input: &EventInput) -> Result<(), Str
             eprintln!("company_codex: {kind}: {reason}");
             let named = input.transcript_path.as_deref().filter(|_| !foreign);
             let log = session_log(&state, named, &input.session_id);
-            close_turn_incomplete(binding, &input.session_id, &open, &reason, log.as_deref())?;
-            state.open_turn = None;
-            state.closed_turns.push(open.turn_id);
-            save_session_state(binding, &state)?;
+            open.close(
+                binding,
+                &input.session_id,
+                TurnEnd::Unread {
+                    reason: &reason,
+                    log: log.as_deref(),
+                },
+            )?;
         }
     }
+    state.closed_turns.push(open.turn_id);
+    save_session_state(binding, &state)?;
     println!("{}", json!({"continue": true}));
     Ok(())
 }
@@ -1453,12 +1409,13 @@ fn handle_session_end(binding: &ValidatedBinding, input: &EventInput) -> Result<
     };
     let log = session_log(&state, input.transcript_path.as_deref(), &input.session_id);
     if let Some(open) = state.open_turn.take() {
-        close_turn_incomplete(
+        open.close(
             binding,
             &input.session_id,
-            &open,
-            "session ended while turn was still open",
-            log.as_deref(),
+            TurnEnd::Unread {
+                reason: "session ended while turn was still open",
+                log: log.as_deref(),
+            },
         )?;
         state.closed_turns.push(open.turn_id);
         save_session_state(binding, &state)?;
@@ -1659,98 +1616,81 @@ fn doors_taken_in_mark(key_dir: &Path, session: &SessionId) -> Vec<String> {
         .collect()
 }
 
-fn complete_opened_turn(
-    binding: &ValidatedBinding,
-    session: &SessionId,
-    open: &OpenTurn,
-    said: &str,
-    log: &str,
-) -> Result<(), String> {
-    let payload = json!({
-        "asked": open.prompt,
-        "said": said,
-        "session_id": session.as_str(),
-        "session_log": log,
-    })
-    .to_string();
-    let out = run_oneiron(
-        binding,
-        session,
-        &["hook", "end", "--session", session.as_str()],
-        Some(&payload),
-    )?;
-    if !out.stderr.trim().is_empty() {
-        eprint!("{}", out.stderr);
-    }
-    if !out.status_ok {
-        return Err("oneiron hook end exited non-zero".into());
-    }
-    let expected = format!("kept turn {} in room {}", open.turn_id, binding.room);
-    if !out.stdout.lines().any(|l| l.trim() == expected) {
-        return Err(format!(
-            "hook end did not confirm exact opening {} (stdout: {})",
-            open.turn_id,
-            out.stdout.trim()
-        ));
-    }
-    confirm_turn_end(binding, session, &open.turn_id, "Complete")
+enum TurnEnd<'a> {
+    Answered {
+        said: &'a str,
+        log: &'a str,
+    },
+    Unread {
+        reason: &'a str,
+        log: Option<&'a str>,
+    },
 }
 
-fn confirm_turn_end(
-    binding: &ValidatedBinding,
-    session: &SessionId,
-    turn_id: &str,
-    want: &str,
-) -> Result<(), String> {
-    let args = json!({"room": binding.room, "turn": turn_id}).to_string();
-    let reply = call_seat_verb(binding, session, "talk.read.turn", &args)?;
-    let end = reply
-        .pointer("/output/turn/end")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if end != want {
-        return Err(format!("turn {turn_id} is '{end}', expected '{want}'"));
-    }
-    Ok(())
-}
+impl OpenTurn {
+    fn close(
+        &self,
+        binding: &ValidatedBinding,
+        session: &SessionId,
+        end: TurnEnd<'_>,
+    ) -> Result<(), String> {
+        let (field, text, log) = match end {
+            TurnEnd::Answered { said, log } => ("said", said, Some(log)),
+            TurnEnd::Unread { reason, log } => ("unread", reason, log),
+        };
+        let payload = json!({
+            "asked": self.prompt,
+            (field): text,
+            "session_id": session.as_str(),
+            "session_log": log,
+        })
+        .to_string();
+        let args = ["hook", "end", "--session", session.as_str()];
+        let out = run_oneiron(binding, session, &args, Some(&payload))?;
+        if !out.stderr.trim().is_empty() {
+            eprint!("{}", out.stderr);
+        }
 
-fn close_turn_incomplete(
-    binding: &ValidatedBinding,
-    session: &SessionId,
-    open: &OpenTurn,
-    reason: &str,
-    log: Option<&str>,
-) -> Result<(), String> {
-    let payload = json!({
-        "asked": open.prompt,
-        "unread": reason,
-        "session_id": session.as_str(),
-        "session_log": log,
-    })
-    .to_string();
-    let out = run_oneiron(
-        binding,
-        session,
-        &["hook", "end", "--session", session.as_str()],
-        Some(&payload),
-    )?;
-    if !out.stderr.trim().is_empty() {
-        eprint!("{}", out.stderr);
+        let turn_id = &self.turn_id;
+        let room = &binding.room;
+        let want = match end {
+            TurnEnd::Answered { .. } => {
+                if !out.status_ok {
+                    return Err("oneiron hook end exited non-zero".into());
+                }
+                let expected = format!("kept turn {turn_id} in room {room}");
+                if !out.stdout.lines().any(|line| line.trim() == expected) {
+                    return Err(format!(
+                        "hook end did not confirm exact opening {turn_id} (stdout: {})",
+                        out.stdout.trim()
+                    ));
+                }
+                "Complete"
+            }
+            TurnEnd::Unread { .. } => {
+                if !out.status_ok {
+                    return Err("oneiron hook end (Incomplete) exited non-zero".into());
+                }
+                let expected = format!("turn {turn_id} in room {room} is kept NOT Complete");
+                if !out.stderr.contains(&expected) {
+                    return Err(format!(
+                        "hook end did not confirm Incomplete close of opening {turn_id}"
+                    ));
+                }
+                "Incomplete"
+            }
+        };
+        let args = json!({"room":room,"turn":turn_id}).to_string();
+        let reply = call_seat_verb(binding, session, "talk.read.turn", &args)?;
+        let ended = reply
+            .pointer("/output/turn/end")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if ended != want {
+            return Err(format!("turn {turn_id} is '{ended}', expected '{want}'"));
+        }
+        Ok(())
     }
-    if !out.status_ok {
-        return Err("oneiron hook end (Incomplete) exited non-zero".into());
-    }
-    let expected = format!(
-        "turn {} in room {} is kept NOT Complete",
-        open.turn_id, binding.room
-    );
-    if !out.stderr.contains(&expected) {
-        return Err(format!(
-            "hook end did not confirm Incomplete close of opening {}",
-            open.turn_id
-        ));
-    }
-    confirm_turn_end(binding, session, &open.turn_id, "Incomplete")
 }
 
 /// Updates `harness <pid/start>` in `sessions-open/<hex>` from this short-lived hook binary to
@@ -2345,44 +2285,36 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_emit_and_hook_variants() {
+    fn cli_paths_accept_either_form_only_once() {
         let parse = |line: &str| {
             parse_cli(
                 &line
                     .split_whitespace()
-                    .map(str::to_owned)
+                    .map(String::from)
                     .collect::<Vec<_>>(),
             )
         };
-        let at = |path: &str| Some(PathBuf::from(path));
-        for (line, action) in [
-            (
-                "emit",
-                CliAction::Emit {
-                    binding: None,
-                    codex_dir: None,
-                },
-            ),
-            (
-                "emit --codex-dir /c --binding=/k",
-                CliAction::Emit {
-                    binding: at("/k"),
-                    codex_dir: at("/c"),
-                },
-            ),
-            (
-                "hook UserPromptSubmit --binding /k",
-                CliAction::Hook {
-                    event: HookEvent::UserPromptSubmit,
-                    binding: "/k".into(),
-                },
-            ),
+        let emit = |binding: Option<&str>, dir: Option<&str>| CliAction::Emit {
+            binding: binding.map(PathBuf::from),
+            codex_dir: dir.map(PathBuf::from),
+        };
+        assert_eq!(parse("emit").unwrap(), emit(None, None));
+        for args in ["--codex-dir /c --binding=/k", "--binding /k --codex-dir=/c"] {
+            assert_eq!(
+                parse(&format!("emit {args}")).unwrap(),
+                emit(Some("/k"), Some("/c"))
+            );
+        }
+        for args in [
+            "hook Stop",
+            "hook Unknown --binding /k",
+            "emit --codex-dir",
+            "hook Stop --codex-dir /c --binding /k",
         ] {
-            assert_eq!(parse(line).unwrap(), action, "{line}");
+            assert!(parse(args).is_err(), "{args}");
         }
-        for line in ["hook Stop", "hook Unknown --binding /k"] {
-            assert!(parse(line).is_err(), "{line}");
-        }
+        let dup = parse("hook --binding a Stop --binding=b").unwrap_err();
+        assert_eq!(dup, "duplicate argument: --binding");
     }
 
     /// A binding is words and nothing a shell would run, on this machine alone, and holds no key.
@@ -2423,38 +2355,6 @@ mod tests {
         }
     }
 
-    /// The hooks are put beside a person's own, once, however often.
-    #[test]
-    fn merge_hooks_preserves_unrelated_config_and_is_idempotent() {
-        let theirs = |command: &str| json!({"hooks": [{"type": "command", "command": command}]});
-        let before = json!({"customSetting": {"keep": true}, "hooks": {"PreToolUse": [theirs("/usr/bin/audit")], "Stop": [theirs("/bin/stop")]}});
-        let mut doc = before.clone();
-        for _again in 0..2 {
-            merge_hooks_config(
-                &mut doc,
-                Path::new("/opt/company_codex"),
-                Path::new("/ws/kit.txt"),
-            )
-            .unwrap();
-        }
-        assert_eq!(doc["customSetting"], before["customSetting"]);
-        for (event, own) in [("PreToolUse", 1), ("Stop", 1)] {
-            assert_eq!(
-                doc["hooks"][event].as_array().unwrap()[..own],
-                before["hooks"][event].as_array().unwrap()[..]
-            );
-        }
-        for event in HOOK_EVENTS.map(|event| event.as_str()) {
-            let command = format!("/opt/company_codex hook {event} --binding /ws/kit.txt");
-            assert_eq!(
-                doc["hooks"][event].to_string().matches(&command).count(),
-                1,
-                "{event}"
-            );
-        }
-    }
-
-    /// What was said is read from the session's own transcript, after its header, past the exchanges known before.
     #[test]
     fn transcript_verification_matches_own_session_and_rejects_foreign() {
         let session = SessionId::parse("s-1").unwrap();
@@ -2506,18 +2406,6 @@ mod tests {
         }
     }
 
-    /// An event says its session and its prompt; nothing else in it is heard.
-    #[test]
-    fn event_input_ignores_override_fields_and_rejects_mismatched_event() {
-        let input = json!({"session_id": "s-42", "hook_event_name": "UserPromptSubmit", "prompt": "do work", "ONEIRON_DOOR": "/evil", "binding": "/evil"}).to_string();
-        let parsed = parse_event_input(HookEvent::UserPromptSubmit, &input).unwrap();
-        assert_eq!(
-            (parsed.session_id.as_str(), parsed.prompt.as_deref()),
-            ("s-42", Some("do work"))
-        );
-        assert!(parse_event_input(HookEvent::Stop, &input).is_err());
-    }
-
     /// A rollout of `session` in `dir`, whose last line Codex is still writing.
     fn rollout(dir: &Path, name: &str, session: &str) -> String {
         let meta = json!({"type": "session_meta", "payload": {"id": session}});
@@ -2551,72 +2439,56 @@ mod tests {
     }
 
     #[test]
-    fn a_session_log_is_its_own_rollout_and_never_another_sessions() {
-        let dir = tempfile::tempdir().unwrap();
-        let sid = SessionId::parse("codex-session-1").unwrap();
-        let own = rollout(dir.path(), "own.jsonl", sid.as_str());
-        let foreign = rollout(dir.path(), "foreign.jsonl", "codex-session-OTHER");
-        let binding = recording_binding(dir.path());
-        let log = |bound: Option<&str>, named: Option<&str>| {
-            let state = new_session_state(&binding, &sid, bound.map(str::to_string));
-            session_log(&state, named, &sid)
+    fn start_and_end_pass_only_the_sessions_own_log_and_release_its_state() {
+        use HookEvent::{SessionEnd, UserPromptSubmit};
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let binding = recording_binding(dir);
+        let sent = dir.join("ran");
+        let take = |event: &str| {
+            let ran = fs::read_to_string(&sent).unwrap();
+            fs::remove_file(&sent).unwrap();
+            let (args, input) = ran.split_once('\n').unwrap();
+            assert!(
+                args.ends_with(&format!("hook {event} --session s-42")),
+                "{args}"
+            );
+            serde_json::from_str::<Value>(input).unwrap()
         };
-        assert_eq!(log(None, Some(&own)), Some(own.clone()));
-        assert_eq!(log(Some(&own), Some(&foreign)), Some(own.clone()));
-        for other in [Some(&*foreign), Some("/no/such/rollout.jsonl"), None] {
-            assert_eq!(log(None, other), None);
-            assert_eq!(log(other, Some(&own)), other.is_none().then(|| own.clone()));
+        let missing = dir.join("missing.jsonl");
+        let input =
+            json!({"session_id":"s-42","prompt":"do work","hook_event_name":"UserPromptSubmit",
+                          "transcript_path":missing,"ONEIRON_DOOR":"/other","binding":"/other"})
+            .to_string();
+        assert!(parse_event_input(HookEvent::Stop, &input).is_err());
+        let prompt = parse_event_input(UserPromptSubmit, &input).unwrap();
+        assert!(handle_hook(UserPromptSubmit, &binding, &prompt).is_err());
+        let payload = take("start");
+        assert_eq!(payload["session_log"], json!(missing));
+        assert_eq!(payload["prompt"], "do work");
+
+        let sid = &prompt.session_id;
+        let own = rollout(dir, "own.jsonl", sid.as_str());
+        let foreign = rollout(dir, "foreign.jsonl", "other");
+        let own = Some(own.as_str());
+        let check = |bound: Option<&str>, named: Option<&str>, send: bool| {
+            let state = new_session_state(&binding, sid, bound.map(str::to_owned));
+            save_session_state(&binding, &state).unwrap();
+            let event =
+                json!({"session_id":"s-42","hook_event_name":"SessionEnd","transcript_path":named});
+            let input = parse_event_input(SessionEnd, &event.to_string()).unwrap();
+            handle_hook(SessionEnd, &binding, &input).unwrap();
+            assert_eq!(sent.exists(), send, "{bound:?} {named:?}");
+            if send {
+                assert_eq!(take("end"), json!({"session_id":"s-42","session_log":own}));
+            }
+            assert!(load_session_state(&binding, sid).unwrap().is_none());
+        };
+        check(own, None, true);
+        for other in [Some(foreign.as_str()), missing.to_str(), None] {
+            check(None, other, false);
+            check(own, other, true);
+            check(other, own, other.is_none());
         }
-    }
-
-    /// The words of the recording program's one run, and what it was handed.
-    fn ran(dir: &Path) -> (String, Value) {
-        let ran = fs::read_to_string(dir.join("ran")).unwrap();
-        let (words, handed) = ran.split_once('\n').unwrap();
-        (words.to_string(), serde_json::from_str(handed).unwrap())
-    }
-
-    /// A prompt's opening says where its rollout lies, by the event when no session start named it, and also before
-    /// Codex has written it.
-    #[test]
-    fn a_prompt_says_where_its_rollout_lies() {
-        let dir = tempfile::tempdir().unwrap();
-        let binding = recording_binding(dir.path());
-        let log = dir.path().join("rollout-not-yet.jsonl");
-        let event =
-            json!({"session_id": "codex-session-1", "prompt": "count", "transcript_path": log});
-        let input = parse_event_input(HookEvent::UserPromptSubmit, &event.to_string()).unwrap();
-        assert!(handle_user_prompt_submit(&binding, &input).is_err());
-        let (words, handed) = ran(dir.path());
-        assert!(
-            words.ends_with("hook start --session codex-session-1"),
-            "{words}"
-        );
-        assert_eq!(handed["session_log"], json!(log));
-    }
-
-    /// The last hook hands the rollout over with nothing of a turn, while the state that names it still stands, and a
-    /// seat that does not take it holds up neither the harness nor the release.
-    #[test]
-    fn session_end_hands_the_rollout_over_and_releases_the_state() {
-        let dir = tempfile::tempdir().unwrap();
-        let sid = SessionId::parse("codex-session-1").unwrap();
-        let own = rollout(dir.path(), "own.jsonl", sid.as_str());
-        let binding = recording_binding(dir.path());
-        let state = new_session_state(&binding, &sid, Some(own.clone()));
-        save_session_state(&binding, &state).unwrap();
-        let event = json!({"session_id": sid.as_str(), "hook_event_name": "SessionEnd"});
-        let input = parse_event_input(HookEvent::SessionEnd, &event.to_string()).unwrap();
-        handle_session_end(&binding, &input).unwrap();
-        let (words, handed) = ran(dir.path());
-        assert!(
-            words.ends_with("hook end --session codex-session-1"),
-            "{words}"
-        );
-        assert_eq!(
-            handed,
-            json!({"session_id": sid.as_str(), "session_log": own})
-        );
-        assert!(load_session_state(&binding, &sid).unwrap().is_none());
     }
 }

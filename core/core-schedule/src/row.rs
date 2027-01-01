@@ -1,6 +1,5 @@
 // PORTED FROM crates/oneiron/src/schedule/arm.rs, crates/oneiron/src/schedule/tables.rs @ fc850abbb26
-//! The due row, its key, and the one helper that writes a row and its place in the due index in
-//! one batch (SC-1).
+//! A due row and its entry in the due index always move in one batch (SC-1).
 //!
 //! Keys. `schedule.due`: the job's name, 0x00, the subject's stored id (none for a job about
 //! nothing); a name holds no 0x00, so the split is exact, and the rows of one job are one prefix.
@@ -69,14 +68,9 @@ pub(crate) fn job_prefix(job: &Name) -> Vec<u8> {
     out
 }
 
-/// Reads an entry's key in the due index back into its time and the row's key.
 pub(crate) fn parse_index_key(bytes: &[u8]) -> Option<(Moment, DueKey)> {
-    if bytes.len() < 8 {
-        return None;
-    }
-    let (time, rest) = bytes.split_at(8);
-    let at = u64::from_be_bytes(time.try_into().ok()?);
-    Some((Moment(at), DueKey::parse(rest)?))
+    let (time, rest) = bytes.split_first_chunk::<8>()?;
+    Some((Moment(u64::from_be_bytes(*time)), DueKey::parse(rest)?))
 }
 
 /// The armer of a row and the Grant it armed under; the Gate looks the power up again at each
@@ -236,10 +230,19 @@ fn is_the_vault(location: &Location) -> bool {
 }
 
 impl DueRow {
-    /// A new arming with `trigger` at `arming.now`: due at its first occurrence; `None` for a trigger with no due time.
-    pub(crate) fn armed(key: &DueKey, job: &JobDecl, trigger: Trigger, lapse_after_ms: Option<u64>, arming: &Arming, zones: &KnownZones) -> Option<DueRow> {
-        let next_due = trigger.first_due(arming.now, zone_of(&trigger, zones).ok()?)?;
-        Some(DueRow {
+    pub(crate) fn armed(
+        key: &DueKey,
+        job: &JobDecl,
+        trigger: Trigger,
+        lapse_after_ms: Option<u64>,
+        arming: &Arming,
+        zones: &KnownZones,
+    ) -> Result<DueRow, Refusal> {
+        DUE_ROW_LIFE.go(State::Absent, Move::Arm, State::Armed)?;
+        let never_fires = || Refusal::new(words::NEVER_FIRES, format!("the job {} has no due time", job.name));
+        let zone = zone_of(&trigger, zones).map_err(|_| never_fires())?;
+        let next_due = trigger.first_due(arming.now, zone).ok_or_else(never_fires)?;
+        Ok(DueRow {
             job: key.job.clone(),
             subject: key.subject,
             trigger,
@@ -272,7 +275,6 @@ impl DueRow {
         stored.read_in_form().ok()
     }
 
-    /// The draft that stores it under `key` at `place`.
     pub(crate) fn draft(&self, key: &DueKey, place: Place) -> Draft {
         Draft::in_form(key.row_key(), KIND_DUE, place, self).expect("a due row is plain data: names, ids, numbers and bytes")
     }
@@ -409,6 +411,13 @@ impl DueRow {
         Ok(if self.next_due > now { Some(self.next_due) } else { self.trigger.next_after(self.next_due, now, zone) })
     }
 
+    pub(crate) fn clear_occurrence(&mut self) {
+        self.cursor = None;
+        self.failures = 0;
+        self.refusal_noticed = false;
+        self.armed_again_in_flight = false;
+    }
+
     /// The count the back-off doubles from: the tries of a retry, else the failures in a row.
     pub(crate) fn backoff_count(&self) -> u32 {
         self.retry.as_ref().map_or(self.failures, |retry| retry.tries)
@@ -478,17 +487,37 @@ impl Found {
         Ok(Found { stored, due })
     }
 
-    /// The state at `now`, and that `by` may lead from it to `to` (step 3 1.12).
     pub(crate) fn go(&self, now: Moment, by: Move, to: State) -> Result<State, Refusal> {
         DUE_ROW_LIFE.go(state_of(Some(&self.due), now), by, to)
+    }
+
+    pub(crate) fn prior(&self) -> (Id, Moment) {
+        (self.stored.version(), self.due.due_at())
+    }
+
+    /// Capture the version and index time before changing the row. The cursor can be large.
+    pub(crate) fn update(
+        mut self,
+        key: &DueKey,
+        now: Moment,
+        by: Move,
+        to: State,
+        change: impl FnOnce(&mut DueRow),
+    ) -> Result<Batch, Refusal> {
+        self.go(now, by, to)?;
+        let prior = self.prior();
+        change(&mut self.due);
+        Ok(write(Some(prior), key, Some(&self.due), self.stored.place))
+    }
+
+    pub(crate) fn remove(&self, key: &DueKey, now: Moment, by: Move) -> Result<Batch, Refusal> {
+        self.go(now, by, State::Absent)?;
+        Ok(write(Some(self.prior()), key, None, self.stored.place))
     }
 }
 
 pub(crate) fn find(view: &dyn View, key: &DueKey) -> Result<Option<Found>, Refusal> {
-    match view.get(&key.row_key()) {
-        None => Ok(None),
-        Some(stored) => Found::read(stored).map(Some),
-    }
+    view.get(&key.row_key()).map(Found::read).transpose()
 }
 
 pub(crate) fn find_armed(view: &dyn View, key: &DueKey) -> Result<Found, Refusal> {
@@ -503,26 +532,18 @@ pub(crate) fn index_draft(key: RowKey, place: Place) -> Draft {
 /// The batch that writes `new` in place of `prior` under `key`, and moves its entry in the due
 /// index with it: one batch, which the Gate applies whole (SC-1). It expects the prior row to be
 /// exactly as read, so that two moves made from one moment cannot both land.
-pub(crate) fn write(prior: Option<&Found>, key: &DueKey, new: Option<&DueRow>, place: Place) -> Batch {
-    let mut batch = Batch::new().expect(
-        key.row_key(),
-        prior.map_or(Expected::Absent, |found| Expected::Version(found.stored.version())),
-    );
-    let old_at = prior.map(|found| found.due.due_at());
+pub(crate) fn write(prior: Option<(Id, Moment)>, key: &DueKey, new: Option<&DueRow>, place: Place) -> Batch {
+    let expected = prior.map_or(Expected::Absent, |(version, _)| Expected::Version(version));
+    let mut batch = Batch::new().expect(key.row_key(), expected);
+    let old_at = prior.map(|(_, at)| at);
     let new_at = new.map(DueRow::due_at);
-    if let Some(old_at) = old_at
-        && new_at != Some(old_at)
-    {
-        batch = batch.delete(key.index_key(old_at));
+    if let Some(at) = old_at && new_at != old_at {
+        batch = batch.delete(key.index_key(at));
     }
-    match new {
-        Some(row) => {
-            batch = batch.put(row.draft(key, place));
-            if old_at != Some(row.due_at()) {
-                batch = batch.put(index_draft(key.index_key(row.due_at()), place));
-            }
-        }
-        None => batch = batch.delete(key.row_key()),
+    let Some(row) = new else { return batch.delete(key.row_key()) };
+    batch = batch.put(row.draft(key, place));
+    if let Some(at) = new_at && new_at != old_at {
+        batch = batch.put(index_draft(key.index_key(at), place));
     }
     batch
 }

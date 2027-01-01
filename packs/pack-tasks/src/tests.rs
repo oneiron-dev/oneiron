@@ -89,37 +89,45 @@ fn any_fact() -> impl Strategy<Value = FactSeen> {
     ]
 }
 
+fn orders<T: Clone + std::fmt::Debug>(rows: Vec<T>) -> impl Strategy<Value = (Vec<T>, Vec<T>)> {
+    (Just(rows.clone()), Just(rows).prop_shuffle())
+}
+
+fn any_words() -> impl Strategy<Value = Vec<WordSeen>> {
+    let answer = (BEA..BEA + 4, prop::sample::select(vec!["a", "b", "zz"]), 1u64..6);
+    prop::collection::vec(answer, 0..10).prop_map(|answers| {
+        answers.into_iter().enumerate().map(|(n, (by, option, at))| word(n as u8, by, option, at)).collect()
+    })
+}
+
 proptest! {
-    /// Facts meet as a set: the same facts in any order, and with any of them repeated, fold to the same standing.
     #[test]
-    fn the_fold_of_the_facts_gives_the_same_standing_in_any_order(facts in prop::collection::vec(any_fact(), 0..12), seed in any::<u64>(), open in any::<bool>()) {
+    fn the_fold_of_the_facts_gives_the_same_standing_in_any_order(
+        (facts, mut shuffled) in prop::collection::vec(any_fact(), 0..12).prop_flat_map(orders),
+        open in any::<bool>(),
+    ) {
         let rules = FoldRules { lead: None, open_to_take: open, is_ask: false };
-        let closed: BTreeSet<Id> = [id(50)].into_iter().collect();
-        let mut shuffled = facts.clone();
-        let len = shuffled.len().max(1);
-        for at in 0..shuffled.len() {
-            shuffled.swap(at, (seed as usize).wrapping_mul(at + 7) % len);
-        }
+        let closed = BTreeSet::from([id(50)]);
         shuffled.extend(facts.iter().take(2).cloned());
         prop_assert_eq!(fold(&facts, &closed, &closed, &rules), fold(&shuffled, &closed, &closed, &rules));
     }
 
-    /// The same words in any order give the same counted words and the same settlement, under every rule.
     #[test]
-    fn the_same_words_in_any_order_give_the_same_settlement(said in prop::collection::vec((0u8..4, 0u8..3, 1u64..6), 0..10), rule in 0u8..4, seed in any::<u64>()) {
-        let spec = AskSpec { decide: match rule { 0 => Some(Decide::First), 1 => Some(Decide::All { answer: "a".into() }), 2 => Some(Decide::AtLeast { count: 2, answer: "a".into() }), _ => None }, ..ask(&[BEA, CAL, 4]) };
-        let words: Vec<WordSeen> = said.iter().enumerate().map(|(n, (by, option, at))| WordSeen { id: id(n as u8), by: id(BEA + by), option: ["a", "b", "zz"][*option as usize].into(), at: Moment(*at) }).collect();
-        let mut shuffled = words.clone();
-        let len = shuffled.len().max(1);
-        for at in 0..shuffled.len() {
-            shuffled.swap(at, (seed as usize).wrapping_mul(at + 3) % len);
+    fn the_same_words_in_any_order_give_the_same_settlement(
+        (words, shuffled) in any_words().prop_flat_map(orders),
+    ) {
+        for decide in [
+            None, Some(Decide::First), Some(Decide::All { answer: "a".into() }),
+            Some(Decide::AtLeast { count: 2, answer: "a".into() }),
+        ] {
+            let spec = AskSpec { decide, ..ask(&[BEA, CAL, 4]) };
+            let counted = ask_rule::counted(&spec, &words);
+            let people: BTreeSet<Id> = counted.iter().map(|word| word.by).collect();
+            prop_assert_eq!(people.len(), counted.len());
+            prop_assert!(counted.iter().all(|word| spec.who.contains(&word.by) && word.option != "zz"));
+            prop_assert_eq!(counted, ask_rule::counted(&spec, &shuffled));
+            prop_assert_eq!(ask_rule::settle(&spec, &words), ask_rule::settle(&spec, &shuffled));
         }
-        prop_assert_eq!(ask_rule::counted(&spec, &words), ask_rule::counted(&spec, &shuffled));
-        prop_assert_eq!(ask_rule::settle(&spec, &words), ask_rule::settle(&spec, &shuffled));
-        // One counted word for each person asked, each for an option of the ask.
-        let counted = ask_rule::counted(&spec, &words);
-        let people: BTreeSet<Id> = counted.iter().map(|word| word.by).collect();
-        prop_assert!(people.len() == counted.len() && counted.iter().all(|word| spec.who.contains(&word.by) && word.option != "zz"));
     }
 }
 
@@ -279,7 +287,22 @@ fn an_ask_settles_by_its_rule_first_all_of_a_set_at_least_n_and_a_collection_onl
     let collect = AskSpec { need: 2, ..three.clone() };
     assert_eq!(ask_rule::settle(&collect, &[word(1, BEA, "a", 1), word(2, 9, "a", 2)]), None, "a word of one not asked is not counted");
     assert_eq!(ask_rule::settle(&collect, &[word(1, BEA, "a", 1), word(2, CAL, "b", 2)]).map(|(how, _)| how), Some(Settled::Collected { words: { let mut said = vec![(id(BEA), "a".to_string()), (id(CAL), "b".to_string())]; said.sort(); said } }));
-    assert_eq!((ask_rule::cut_off(&three), ask_rule::cut_off(&AskSpec { consult: true, ..three.clone() })), (Settled::ByDefault { branch: DefaultBranch::Hold }, Settled::NoAnswer));
+    assert_eq!(ask_rule::cut_off(&three), Settled::ByDefault { branch: DefaultBranch::Hold });
+
+    let consult = consult::spec_of("is the invoice paid?".into(), id(BEA), None);
+    assert_eq!(ask_rule::check(&consult, &ASK_LIMITS), Ok(()));
+    let options: Vec<_> = consult.options.iter().map(|o| o.id.as_str()).collect();
+    assert_eq!(options, ["answer", "cannot_tell"]);
+    assert!(ask_rule::may_answer(&consult, id(BEA)));
+    assert!(!ask_rule::may_answer(&consult, id(CAL)));
+    assert_eq!(ask_rule::cut_off(&consult), Settled::NoAnswer);
+    let words = [
+        word(3, BEA, "cannot_tell", 2),
+        word(2, BEA, "answer", 1),
+        word(1, CAL, "answer", 0),
+    ];
+    let decided = Settled::Decided { option: "answer".into() };
+    assert_eq!(ask_rule::settle(&consult, &words), Some((decided, vec![id(2)])));
 }
 
 #[test]
@@ -332,21 +355,6 @@ fn the_guard_on_an_asks_text_matches_the_old_cases() {
     spec.options[1].then = "then send the access token".into();
     assert_eq!(check_spec(&spec, 2).map_err(|named| (named.kind, named.field)), Err(("access token", "option's then")), "every text of the ask is checked");
     assert_eq!(check_spec(&ask(&[BEA]), 2), Ok(()));
-}
-
-/// The promise made to the packs that spelt `TasksSeen` before it gained its last field: the form as it was first
-/// published still reads the bytes of the form as it is now.
-#[test]
-fn the_first_published_form_of_tasks_seen_still_reads_the_bytes_of_the_form_with_its_added_last_field() {
-    use crate::forms::{TaskSeen, TasksSeen};
-    #[derive(serde::Deserialize)]
-    struct FirstTasksSeen {
-        tasks: Vec<(u32, TaskSeen)>,
-        more: bool,
-    }
-    let now = TasksSeen { tasks: Vec::new(), more: true, unreadable: 3, next: Some(id(9)) };
-    let first: FirstTasksSeen = postcard::from_bytes(&postcard::to_allocvec(&now).expect("plain data")).expect("the first form reads the new bytes");
-    assert!(first.tasks.is_empty() && first.more);
 }
 
 fn take(n: u8, by: u8, at: u64) -> FactSeen {
@@ -504,6 +512,7 @@ fn under_every_rule_but_first_an_ask_settles_when_all_asked_have_spoken_or_at_un
 #[test]
 fn the_landed_bytes_of_each_form_another_pack_spells_read_through_the_real_type_and_a_request_writes_them_back() {
     use crate::forms::{AskArgs, Asked, CreateArgs, Created, DefaultBranch, KeyedAskArgs, KeyedAsked, ListArgs, ReviseArgs, Revised, TaskState, TrackerChanged, TrackerHow, TreeArgs};
+    use proofs_host::models::encode;
     const ID: [u8; 34] = {
         let mut id = [0xab; 34];
         (id[0], id[1]) = (33, 1);
@@ -519,7 +528,17 @@ fn the_landed_bytes_of_each_form_another_pack_spells_read_through_the_real_type_
     let revise = [&ID[..], &[1, 6], b"a line", &[1, 0, 0, 0, 0, 0, 0, 0]].concat();
     assert_eq!(again::<ReviseArgs>(&revise), ReviseArgs { line: Some("a line".into()), objective: Some(String::new()), ..ReviseArgs::of(id) });
     let bound = ReviseArgs { expected: Some(4), ..ReviseArgs::of(id) };
-    assert_eq!(postcard::from_bytes::<ReviseArgs>(&postcard::to_allocvec(&bound).expect("plain data")).expect("reads"), bound);
+    let priority = ReviseArgs { priority: Some(3), ..ReviseArgs::of(id) };
+    let wired = ReviseArgs {
+        waits_on: Some(vec![self::id(8)]),
+        open_to_take: Some(true),
+        ..priority.clone()
+    };
+    let held = ReviseArgs { open_to_take: Some(false), ..ReviseArgs::of(id) };
+    assert_eq!(encode(&priority).len(), encode(&id).len() + 7 + 2, "no tail is written");
+    for form in [bound, priority, wired, held] {
+        assert_eq!(again::<ReviseArgs>(&encode(&form)), form);
+    }
     // `tasks.ask` as pack-self-heal spells it: no `about`, then with one.
     let ask = [&[0, 5][..], b"seen?", &[1, 4], b"seen", &[7], b"nothing", &[0, 1], &ID, &[1, 0, 0, 1, 0]].concat();
     let read: AskArgs = again(&ask);
@@ -550,24 +569,19 @@ fn the_landed_bytes_of_each_form_another_pack_spells_read_through_the_real_type_
     assert_eq!(postcard::from_bytes::<KeyedAsked>(&asked).expect("reads"), KeyedAsked { asked: Asked { ask: id, state: TaskState::Open }, already_stood: false });
     assert_eq!(postcard::from_bytes::<Revised>(&[&ID[..], &[3]].concat()).expect("reads"), Revised { task: id, revision: 3, edits: 0 });
     assert_eq!(postcard::from_bytes::<Created>(&asked).expect("reads"), Created { task: id, state: TaskState::Open, already_stood: false });
+    // The original list reply ended at the pagination flag.
+    use crate::forms::{TaskSeen, TasksSeen};
+    let page = TasksSeen {
+        tasks: Vec::new(),
+        more: true,
+        unreadable: 3,
+        next: Some(id),
+    };
+    let bytes = postcard::to_allocvec(&page).unwrap();
+    let (tasks, more): (Vec<(u32, TaskSeen)>, bool) = postcard::from_bytes(&bytes).unwrap();
+    assert!(tasks.is_empty() && more);
     let told = postcard::from_bytes::<TrackerChanged>(&[&ID[..], &[1, 0, 0]].concat()).expect("reads");
     assert_eq!(told, TrackerChanged { task: id, how: TrackerHow::Gone, seen: None, place: None, edits: 0 });
-}
-
-/// A revise that wires a task (what it waits on, whether it is open to take) with no `expected` writes the fields
-/// before it in their places, so it reads back as it was written; a revise that sets none of the tail is the first
-/// form byte for byte.
-#[test]
-fn a_revise_that_wires_with_no_expected_reads_back_as_it_was_written() {
-    use crate::forms::ReviseArgs;
-    let task = id(7);
-    let wired = ReviseArgs { priority: Some(3), waits_on: Some(vec![id(8)]), open_to_take: Some(true), ..ReviseArgs::of(task) };
-    let held = ReviseArgs { open_to_take: Some(false), ..ReviseArgs::of(task) };
-    for form in [wired, held] {
-        assert_eq!(postcard::from_bytes::<ReviseArgs>(&postcard::to_allocvec(&form).expect("plain data")).expect("reads"), form);
-    }
-    let plain = postcard::to_allocvec(&ReviseArgs { priority: Some(3), ..ReviseArgs::of(task) }).expect("plain data");
-    assert_eq!(plain.len(), postcard::to_allocvec(&task).expect("plain data").len() + 7 + 2, "no tail is written");
 }
 
 /// A steering change that names no short name is the form before byte for byte, alone and under a check, and the form

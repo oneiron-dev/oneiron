@@ -1,13 +1,6 @@
-//! Need G4, the tick's step for the queued work of packs' own kinds (Run's index, `core_run::pack_work_queued`):
-//! on the machine that is the work's executor, Run's ready try is claimed and started, each in its commit, and
-//! the kind's entry is called as the pack's own act with the try in its input. The entry's batch and the end of
-//! the try are ONE commit (`call::work`). An entry that refuses lands nothing: its try is ended failed here, with
-//! the refusal's word, and Run's own rule decides whether the core makes a next try.
-//!
-//! Work waits, with no try spent, while its pack is off or has no body here, before the moment its last try
-//! named, while a try is unconfirmed (work that is not safe to repeat), and after a failure the core does not
-//! try again by itself. It ends with no further try when its pack was removed and when the pack's own Grant no
-//! longer gives the entry's power.
+//! A pack's queued work and its owed outcomes share Run's claim and start
+//! protocol. Work ends in the entry's commit. Delivery ends in a separate
+//! commit and reuses its call id after a crash.
 
 use super::due::{run_here, worker};
 use super::{CoreCommit, Pass, land};
@@ -19,10 +12,130 @@ use core_run::{PackTryEnd, PackWorkRow, TryState, WorkId};
 
 /// The verb on the receipts of the tick's own commits for a pack's work.
 const PACK_WORK: Name = Name::new("gate.pack_work");
+const OUTCOME_TOLD: Name = Name::new("gate.outcome_told");
 
 /// The first bytes of every id made from a piece of a pack's work: a try's own act (`(prefix, work, try number)`)
 /// and the inner calls of a try (`call::nested`'s `slot_base`, `prefix ++ work ++ request`, ruling R3).
 pub(crate) const CALL_PREFIX: &[u8] = b"pack work";
+
+#[derive(Clone, Copy)]
+pub(super) enum Delivery<'a> {
+    Work(WorkId),
+    Outcome(WorkId, &'a [u8]),
+}
+
+pub(super) enum Start {
+    NoBudget,
+    Waiting,
+    Running {
+        at: core_run::TryRef,
+        number: u32,
+        holder: core_run::Holder,
+    },
+}
+
+impl Delivery<'_> {
+    pub(super) fn commit(self, gate: &Gate, step: &[u8]) -> CoreCommit {
+        match self {
+            Self::Work(work) => {
+                let subject = [work.0.to_stored().as_slice(), step].concat();
+                CoreCommit::new(gate, PACK_WORK, &subject)
+            }
+            Self::Outcome(_, key) => CoreCommit::new(gate, OUTCOME_TOLD, &[key, step].concat()),
+        }
+    }
+
+    /// Each restart, claim and start is its own durable move. Re-read the
+    /// try after each commit and leave any other boot's try to Run.
+    pub(super) fn begin(
+        self,
+        gate: &mut Gate,
+        pass: &mut Pass<'_>,
+        view: core_store::Snapshot,
+        lease_ms: u64,
+        mut latest: Option<core_run::TryId>,
+        closed: bool,
+    ) -> Result<Start, Refusal> {
+        let here = run_here(gate, pass.now());
+        let holder = worker(gate);
+        let next = if closed {
+            let (Self::Work(work) | Self::Outcome(work, _)) = self;
+            match core_run::next_try(&view, &here, work, core_run::Asker::Core) {
+                // Run decides whether a retry is safe. Waiting for a person spends no step.
+                Err(r) if r.word == core_run::words::NEEDS_A_PERSON => return Ok(Start::Waiting),
+                result => Some(result?),
+            }
+        } else {
+            None
+        };
+        drop(view);
+        if !pass.take() {
+            return Ok(Start::NoBudget);
+        }
+        if let Some((next, batch)) = next {
+            pass.landed(land(
+                gate,
+                self.commit(gate, b"next try").batch(batch),
+                pass.times,
+            )?);
+            latest = Some(next);
+        }
+        let Some(id) = latest else {
+            return Ok(Start::Waiting);
+        };
+        let read = |gate: &Gate| core_run::read_try(&gate.store.snapshot(), id);
+        if read(gate).is_some_and(|t| t.state() == TryState::Ready) {
+            let batch = core_run::claim_under_grant(
+                &gate.store.snapshot(),
+                &here,
+                id,
+                holder,
+                lease_ms,
+                true,
+                None,
+            )?;
+            pass.landed(land(
+                gate,
+                self.commit(gate, b"claim").batch(batch),
+                pass.times,
+            )?);
+        }
+        if let Some(tr) = read(gate)
+            && tr.state() == TryState::Claimed
+            && tr.holder() == Some(holder)
+        {
+            let started = core_run::start(
+                &gate.store.snapshot(),
+                &here,
+                tr.reference(),
+                &holder,
+                true,
+                None,
+            )?;
+            let batch = match started {
+                core_run::Started::Running(batch) | core_run::Started::Revoked(batch) => batch,
+            };
+            pass.landed(land(
+                gate,
+                self.commit(gate, b"start").batch(batch),
+                pass.times,
+            )?);
+        }
+        if matches!(self, Self::Work(_)) && pass.stops_after(b"work started") {
+            return Ok(Start::Waiting);
+        }
+        match read(gate) {
+            Some(tr) if tr.state() == TryState::Running && tr.holder() == Some(holder) => {
+                Ok(Start::Running {
+                    at: tr.reference(),
+                    number: tr.number(),
+                    holder,
+                })
+            }
+            _ => Ok(Start::Waiting),
+        }
+    }
+}
 
 pub(super) fn run_queued(gate: &mut Gate, pass: &mut Pass<'_>) {
     for (work, place, row) in core_run::pack_work_queued(&gate.store.snapshot()) {
@@ -47,7 +160,7 @@ fn one(
     let Some(run) = core_run::read_work(&view, work) else {
         return Ok(true);
     };
-    let subject = |step: &[u8]| [work.0.to_stored().as_slice(), step].concat();
+    let delivery = Delivery::Work(work);
     // The work is over and its queued row is still here (the end arrived from the machine that ran it).
     if let Some(batch) = core_run::pack_work_left_behind(&view, work) {
         if !pass.take() {
@@ -56,13 +169,13 @@ fn one(
         drop(view);
         pass.landed(land(
             gate,
-            CoreCommit::new(gate, PACK_WORK, &subject(b"over")).batch(batch),
+            delivery.commit(gate, b"over").batch(batch),
             pass.times,
         )?);
         return Ok(true);
     }
     let owned_here = run.executor().is_some_and(|e| e.machine == here.machine);
-    let mut latest = run.latest().map(|t| t.id);
+    let latest = run.latest().map(|t| t.id);
     let last_try = latest.and_then(|id| core_run::read_try(&view, id));
     let earlier_boot = last_try
         .as_ref()
@@ -87,7 +200,7 @@ fn one(
         };
         pass.landed(land(
             gate,
-            CoreCommit::new(gate, PACK_WORK, &subject(step)).batch(batch),
+            delivery.commit(gate, step).batch(batch),
             pass.times,
         )?);
         return Ok(true);
@@ -175,7 +288,7 @@ fn one(
         }
         pass.landed(land(
             gate,
-            CoreCommit::new(gate, PACK_WORK, &subject(b"take over")).batch(taken),
+            delivery.commit(gate, b"take over").batch(taken),
             pass.times,
         )?);
         return one(gate, pass, work, place, row);
@@ -183,7 +296,6 @@ fn one(
     if row.not_before.is_some_and(|at| pass.now() < at) {
         return Ok(true);
     }
-    let holder = worker(gate);
     // The executor's own lease ran out while the work waited (the machine was closed, the pack was off, a wait
     // between two tries): Run's "take again" first, under the next fence number. It closes a try that never
     // started and makes the next; a try that started is Run's to settle (unconfirmed, or lapsed), not this step's.
@@ -217,76 +329,18 @@ fn one(
         }
         pass.landed(land(
             gate,
-            CoreCommit::new(gate, PACK_WORK, &subject(b"take again")).batch(taken),
+            delivery.commit(gate, b"take again").batch(taken),
             pass.times,
         )?);
         return one(gate, pass, work, place, row);
     }
     let closed = last_try.is_some_and(|tr| tr.state() == TryState::Closed);
-    let next = match closed.then(|| core_run::next_try(&view, &here, work, core_run::Asker::Core)) {
-        // Run gives the core no next try: the kind may not be taken again, or not after this cause. A person asks.
-        Some(Err(r)) if r.word == core_run::words::NEEDS_A_PERSON => return Ok(true),
-        Some(Err(r)) => return Err(r),
-        Some(Ok(next)) => Some(next),
-        None => None,
+    let start = delivery.begin(gate, pass, view, lease_ms, latest, closed)?;
+    let (at, number, holder) = match start {
+        Start::NoBudget => return Ok(false),
+        Start::Waiting => return Ok(true),
+        Start::Running { at, number, holder } => (at, number, holder),
     };
-    drop(view);
-    if !pass.take() {
-        return Ok(false);
-    }
-    if let Some((next, batch)) = next {
-        pass.landed(land(
-            gate,
-            CoreCommit::new(gate, PACK_WORK, &subject(b"next try")).batch(batch),
-            pass.times,
-        )?);
-        latest = Some(next);
-    }
-    let Some(try_id) = latest else {
-        return Ok(true);
-    };
-    let state = |gate: &Gate| {
-        core_run::read_try(&gate.store.snapshot(), try_id)
-            .map(|t| (t.state(), t.holder(), t.reference(), t.number()))
-    };
-    if matches!(state(gate), Some((TryState::Ready, ..))) {
-        let batch = core_run::claim_under_grant(
-            &gate.store.snapshot(),
-            &here,
-            try_id,
-            holder,
-            lease_ms,
-            true,
-            None,
-        )?;
-        pass.landed(land(
-            gate,
-            CoreCommit::new(gate, PACK_WORK, &subject(b"claim")).batch(batch),
-            pass.times,
-        )?);
-    }
-    if let Some((TryState::Claimed, Some(by), at, _)) = state(gate)
-        && by == holder
-    {
-        let batch = match core_run::start(&gate.store.snapshot(), &here, at, &holder, true, None)? {
-            core_run::Started::Running(batch) | core_run::Started::Revoked(batch) => batch,
-        };
-        pass.landed(land(
-            gate,
-            CoreCommit::new(gate, PACK_WORK, &subject(b"start")).batch(batch),
-            pass.times,
-        )?);
-    }
-    if pass.stops_after(b"work started") {
-        return Ok(true);
-    }
-    // An unconfirmed try, and a running try of an earlier process, are Run's to settle: nothing is called.
-    let Some((TryState::Running, Some(by), at, number)) = state(gate) else {
-        return Ok(true);
-    };
-    if by != holder {
-        return Ok(true);
-    }
     if executor_only {
         core_run::fence_check(&gate.store.snapshot(), &here, at)?;
     } else {
@@ -359,7 +413,7 @@ fn one(
             drop(view);
             pass.landed(land(
                 gate,
-                CoreCommit::new(gate, PACK_WORK, &subject(b"refused")).batch(batch),
+                delivery.commit(gate, b"refused").batch(batch),
                 pass.times,
             )?);
         }

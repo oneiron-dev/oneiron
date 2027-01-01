@@ -543,17 +543,7 @@ pub struct ReportArgs {
     pub blocked_on: Vec<Id>,
 }
 
-/// `tasks.finish`: the result of the caller's open try.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FinishArgs {
-    pub task: Id,
-    /// The try the caller holds, as `tasks.accept` answered it; `None`: the caller's open try.
-    pub attempt: Option<Id>,
-    pub result: String,
-    /// The ask or the review that stood behind this settlement, when one did.
-    pub behind: Option<Id>,
-    pub judged: Option<Judged>,
-}
+include!("../../forms-tasks/src/finish.rs");
 
 // ---------------------------------------------------------------------------------------------
 // The ask
@@ -1122,17 +1112,4 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<ByOriginSeen>(names::BY_ORIGIN_SEEN);
     w.form::<SectionRequest>(ports::BOARD_FORM_REQUEST);
     w.form::<SectionAnswer>(ports::BOARD_FORM_ANSWER);
-}
-
-#[cfg(test)]
-mod walked {
-    /// The door reads a verb's arguments as text through the form its declaration names: every form the declaration
-    /// names is walked, none twice, and nothing is walked that it does not name.
-    #[test]
-    fn every_form_the_declaration_names_is_walked_once() {
-        let mut walked = core_pack_api::FormNames::default();
-        crate::forms(&mut walked);
-        let count = walked.against(&crate::declaration()).unwrap_or_else(|why| panic!("{why}"));
-        println!("forms walked: {count}");
-    }
 }

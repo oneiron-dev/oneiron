@@ -17,18 +17,17 @@ use core_pack::verbs::ACCEPT_UPGRADE;
 use core_pack::words::UPGRADE_WAITS;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::{Holder, Reach, owner_open_key, pack_holder, powers, roles};
+use core_pack_api::decls::grant::{Holder, Reach, pack_holder, powers, roles};
 use core_pack_api::rows::memory::{Source, TABLE_RECORD};
 use core_pack_api::rows::scope::{Axis, Moment, Place, Sight, Window};
 use core_pack_api::{ActInput, Declaration, READ_ROSTER, ScopeRoster, ScopeRosterQuery, Version};
 use core_people::PersonKind;
-use core_people::acts::PutOutHow;
 use core_people::words::NOT_AN_OWNER_KEY;
 use core_vault::log::log_place;
-use proofs_host::openings::{Openings, at, plain};
-use proofs_host::{Vault, decode, done, refused, setting_key_power};
-use serde::Serialize;
+use proofs_host::openings::{Openings, at, opening_of, plain};
+use proofs_host::{Vault, decode, done};
 use std::cell::OnceCell;
+use std::rc::Rc;
 
 const NOT_A_MEMBER: Name = Name::new("scope.not_a_member");
 const NOT_THE_OWNER: Name = Name::new("scope.not_the_owner");
@@ -49,15 +48,9 @@ fn place(n: u32, what: &str) -> Place {
     }
 }
 
-/// An act of the Owner's at a place that its frame names: what it answers.
-fn owner<T: Serialize>(v: &mut Vault, verb: Name, args: &T, place: Place) -> Vec<u8> {
-    done(v.owner_frame(verb.clone(), at(place, args), place), &verb).0
-}
-
-/// A room of the Owner's.
-fn room(v: &mut Vault, n: u32) -> (Id, Place) {
+fn room(v: &mut Vault, n: u32) -> Id {
     let place = place(n, "room");
-    (decode(&owner(v, MAKE_ROOM, &Nothing, place)), place)
+    v.owner_at(MAKE_ROOM, &Nothing, place)
 }
 
 /// The one room and the one private thread of the Owner's whose people the moves are of.
@@ -66,8 +59,8 @@ struct Rosters(OnceCell<(Id, Id)>);
 
 impl Rosters {
     fn make(&self, v: &mut Vault) {
-        let (room, _) = room(v, 0);
-        let thread = decode(&owner(v, START_THREAD, &room, place(0, "thread")));
+        let room = room(v, 0);
+        let thread = v.owner_at(START_THREAD, &room, place(0, "thread"));
         self.0.set((room, thread)).unwrap();
     }
 
@@ -88,7 +81,10 @@ impl Rosters {
             history: History::Full,
             role: None,
         };
-        owner(v, ADD_TO_ROOM, &add, place(0, "room"));
+        done(
+            v.call_at(None, ADD_TO_ROOM, &add, place(0, "room")),
+            &ADD_TO_ROOM,
+        );
         who
     }
 }
@@ -121,15 +117,7 @@ fn put_out(v: &mut Vault, n: u32) -> LetBackInArgs {
         invitation: invited.invitation,
     };
     done(v.owner_answer(ACCEPT, &accept, log_place()), &ACCEPT);
-    let out = v.owner_answer(
-        PUT_OUT,
-        &PutOutArgs {
-            person,
-            how: PutOutHow::Remove,
-        },
-        log_place(),
-    );
-    v.done_or_confirmed(out, &PUT_OUT);
+    v.remove_person(person);
     LetBackInArgs {
         person,
         role: roles::GUEST,
@@ -177,7 +165,7 @@ fn openings_of_the_core() {
             occurred: None,
         };
         let notes = Place::whole_world(id(0, "notes"));
-        let row = decode(&owner(v, PUT_RECORD, &note, notes));
+        let row = v.owner_at(PUT_RECORD, &note, notes);
         v.erase(&row, notes);
     })
     .reads(
@@ -225,7 +213,7 @@ type Move = (Name, Name, fn(&mut Vault, &Rosters, u32) -> ActInput);
 const MOVES: [Move; 8] = [
     (LINK_ROOM_PROJECT, NOT_THE_OWNER, |v, _, n| {
         let project = core_project::moves::root_id(v.owner_person()).0;
-        let (room, _) = room(v, n);
+        let room = room(v, n);
         at(log_place(), &LinkRoomProject { room, project })
     }),
     (ADD_TO_ROOM, NOT_A_MEMBER, |_, of, n| {
@@ -264,15 +252,14 @@ const MOVES: [Move; 8] = [
     }),
     (REMOVE_FROM_THREAD, NOT_A_MEMBER, |v, of, n| {
         let (thread, who, history) = (of.thread(), id(n, "person"), History::Full);
-        owner(
-            v,
-            ADD_TO_THREAD,
-            &ThreadAdd {
-                thread,
-                who,
-                history,
-            },
-            place(0, "thread"),
+        let args = ThreadAdd {
+            thread,
+            who,
+            history,
+        };
+        done(
+            v.call_at(None, ADD_TO_THREAD, &args, place(0, "thread")),
+            &ADD_TO_THREAD,
         );
         at(place(0, "thread"), &ThreadMember { thread, who })
     }),
@@ -292,15 +279,17 @@ const MOVES: [Move; 8] = [
 
 #[test]
 fn openings_of_scope() {
-    let of: &'static Rosters = Box::leak(Box::default());
-    let roster = |_: &mut Vault, _| {
+    let of = Rc::new(Rosters::default());
+    let for_read = Rc::clone(&of);
+    let for_setup = Rc::clone(&of);
+    let roster = move |_: &mut Vault, _| {
         plain(&ScopeRosterQuery {
-            of: of.room(),
+            of: for_read.room(),
             within: Window::ALWAYS,
             labels: false,
         })
     };
-    let reads = core(|v| of.make(v))
+    let reads = core(move |v| for_setup.make(v))
         .reads(READ_ROSTER, roster, |_, _, seen| {
             assert_eq!(decode::<Option<ScopeRoster>>(seen), None)
         })
@@ -312,14 +301,25 @@ fn openings_of_scope() {
         )
         .open(|_, _, seen| assert!(seen[0] > 0));
     let with_the_moves = MOVES.into_iter().fold(reads, |law, (verb, closed, call)| {
-        law.verb(verb, OPENING_REQUIRED, move |v, n| call(v, of, n))
+        let of = Rc::clone(&of);
+        law.verb(verb, OPENING_REQUIRED, move |v, n| call(v, &of, n))
             .nested_word(closed)
     });
     with_the_moves.hold();
 }
 
-/// A closed move is refused before it waits for an ask, and an opened one waits; to a person who only signed in, and
-/// so signs nothing, no opening is offered.
+fn power_ask(v: &mut Vault, answer: CallAnswer, verb: &Name) -> core_checkin::AskId {
+    let CallAnswer::Held { held, receipt } = answer else {
+        panic!("{verb} must enter missing-power Check-in: {answer:?}");
+    };
+    assert_eq!(&receipt.verb, verb);
+    let snapshot = v.host().gate().store.snapshot();
+    let (row, _) = core_gate::call::read_held(&snapshot, &held).expect("held call");
+    let (ask, _) = core_checkin::read_ask(&snapshot, row.ask).expect("missing-power ask");
+    assert_eq!(ask.missing_power(), Some(&opening_of(verb)));
+    row.ask
+}
+
 #[test]
 fn a_closed_move_asks_nobody() {
     let classes = [
@@ -349,37 +349,26 @@ fn a_closed_move_asks_nobody() {
         let frame = call(&mut hosted, &of_the_hosted, n);
         let place = frame.place.unwrap_or(log_place());
         let answer = hosted.call_signed_in(mia, verb.clone(), frame, place);
-        let CallAnswer::Held {
-            held: hosted_held, ..
-        } = answer
-        else {
-            panic!("hosted {verb} must enter missing-power Check-in directly: {answer:?}");
-        };
-        let snap = hosted.host().gate().store.snapshot();
-        let (hrow, _) = core_gate::call::read_held(&snap, &hosted_held).unwrap();
-        let expected_power = core_pack_api::act_power_name(verb.as_str()).unwrap();
-        let (ask, _) = core_checkin::read_ask(&snap, hrow.ask).unwrap();
-        assert_eq!(ask.missing_power(), Some(&expected_power));
+        let ask = power_ask(&mut hosted, answer, &verb);
         hosted.open_sudo();
-        hosted.deny_power_ask(hrow.ask);
+        hosted.deny_power_ask(ask);
         hosted.tick_after(86_400_001);
         hosted.ticks(4);
 
         let frame = call(&mut v, &of, n);
         let tell =
             |v: &mut Vault| v.call_frame_signed(Some(mina.key), verb.clone(), frame.clone(), place);
-        let CallAnswer::Held { held: pow_held, .. } = tell(&mut v) else {
-            panic!("{verb} must enter missing-power Check-in directly without its act power")
-        };
-        let snap = v.host().gate().store.snapshot();
-        let (hrow, _) = core_gate::call::read_held(&snap, &pow_held).unwrap();
-        let power = core_pack_api::act_power_name(verb.as_str()).unwrap();
-        let (ask, _) = core_checkin::read_ask(&snap, hrow.ask).unwrap();
-        assert_eq!(ask.missing_power(), Some(&power));
-        v.deny_power_ask(hrow.ask);
+        let answer = tell(&mut v);
+        let ask = power_ask(&mut v, answer, &verb);
+        v.deny_power_ask(ask);
         v.tick_after(86_400_001);
         v.ticks(4);
-        let opening = v.grant(Holder::person(mina.person), None, &[power], Reach::Vault);
+        let opening = v.grant(
+            Holder::person(mina.person),
+            None,
+            &[opening_of(&verb)],
+            Reach::Vault,
+        );
         let CallAnswer::Held { held, .. } = tell(&mut v) else {
             panic!("{verb} waits for ordinary Check-in once its act power is granted")
         };

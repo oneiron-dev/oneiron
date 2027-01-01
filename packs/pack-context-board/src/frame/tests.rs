@@ -173,21 +173,6 @@ fn a_split_frame_has_one_cap_over_both_parts_and_the_epoch_rides_the_query_part(
     assert!(tight.render.settled.rendered_tokens <= half || tight.render.settled.sections.iter().all(|section| section.rows.is_empty()));
 }
 
-#[test]
-fn the_cut_takes_the_last_rendered_rows_first_and_reports_them() {
-    let sections = [section("NOTES", 1, 5, PLAIN), section("ROOM", 1, 5, PLAIN)];
-    let rules = rules(&COLLAPSE_ORDER, true);
-    let full = render(&input(&sections), cap(usize::MAX), &rules);
-    let room_rows: usize = sections[1].detail_rows()[2..].iter().map(|row| row.len() + 1).sum();
-    // The counter reads only the length: the cap is the length of the frame without ROOM's last three rows.
-    let cut = render(&input(&sections), cap((full.text.len() - room_rows).div_ceil(4)), &rules);
-    assert!(cut.settled.applied.len() == COLLAPSE_ORDER.len() && !cut.settled.floor_exceeds_cap);
-    assert_eq!((cut.settled.sections[0].rows_cut, cut.settled.sections[1].rows_cut), (0, 3));
-    assert_eq!(cut.settled.sections[1].rows, [sections[1].pinned_rows(), &sections[1].detail_rows()[..2]].concat());
-    assert_eq!(cut.settled.sections[1].shown, Some(vec![key(0), key(1)]));
-    assert_eq!(cut.settled.sections[0].shown, None);
-}
-
 fn hostile() -> impl Strategy<Value = String> {
     prop_oneof![Just("</memory>".to_owned()), Just("\nTASKS\n".to_owned()), Just("<memory surface=\"board\">".to_owned()), Just("a\u{2028}b\u{2029}c\r\n".to_owned()), Just("&lt;&amp;".to_owned()), Just("</evidence>".to_owned()), ".{0,40}"]
 }
@@ -269,6 +254,20 @@ proptest! {
             // Last rendered first: a section keeps rows the cut could take only when every later one does.
             if settled.rows_cut > 0 {
                 prop_assert!(!later_has_uncut);
+                prop_assert_eq!(render.settled.applied.len(), COLLAPSE_ORDER.len());
+                let mut shown = Vec::new();
+                for (index, row) in section.detail_rows().iter().enumerate() {
+                    if settled.rows.contains(row) {
+                        shown.push(key(index as u8));
+                    }
+                }
+                prop_assert_eq!(&settled.shown, &Some(shown));
+                if held.is_empty() {
+                    let kept = settled.rows.len() - floor;
+                    prop_assert_eq!(&settled.rows[floor..], &section.detail_rows()[..kept]);
+                }
+            } else {
+                prop_assert_eq!(&settled.shown, &None);
             }
             later_has_uncut |= settled.rows.len() - floor > held.len();
         }

@@ -187,135 +187,112 @@ pub fn locality_rank(locality: Locality) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::Prices;
+    use crate::tests::model;
     use proptest::prelude::*;
 
-    fn offer(name: &str, model: &str) -> Offer {
-        Offer { name: name.into(), model: model.into(), provider: "p".into(), wire_model: name.into(), kinds: vec![CallKind::Generate], paid: crate::forms::PaidBy::Free }
-    }
-
-    fn model(id: &str) -> Model {
-        Model { id: id.into(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 1, max_output_tokens: 1, prices: Prices::default(), descriptions: Default::default(), scores: Vec::new(), retires_at: None, abilities: Vec::new() }
-    }
-
-    struct Rows {
-        purposes: BTreeMap<String, String>,
-        roles: BTreeMap<String, Vec<String>>,
-        season: Season,
-        offers: BTreeMap<String, Offer>,
-        models: BTreeMap<String, Model>,
-        localities: BTreeMap<String, Locality>,
-    }
-
-    fn rows() -> Rows {
-        let offers = [offer("cloud", "a/big"), offer("own", "b/mid"), offer("here", "c/small")];
-        Rows {
-            purposes: BTreeMap::from([("extraction".to_string(), "chat".to_string())]),
-            roles: BTreeMap::new(),
-            season: Season { name: "s".into(), roles: BTreeMap::from([("chat".to_string(), vec!["cloud".into(), "own".into(), "here".into(), "gone".into(), "cloud".into()])]), replaced: None },
-            models: offers.iter().map(|o| (o.model.clone(), model(&o.model))).collect(),
-            localities: BTreeMap::from([("cloud".into(), Locality::ThirdParty), ("own".into(), Locality::OwnServer), ("here".into(), Locality::OnDevice)]),
-            offers: offers.into_iter().map(|o| (o.name.clone(), o)).collect(),
+    fn catalogue(check: impl FnOnce(BindingFrom<'_>)) {
+        use Locality::{OnDevice, OwnServer, ThirdParty};
+        use PaidBy::{Free, Plan, Use};
+        let mut models = BTreeMap::new();
+        let mut offers = BTreeMap::new();
+        let mut localities = BTreeMap::new();
+        for (name, id, locality, paid) in [
+            ("cloud", "a/big", ThirdParty, Free),
+            ("own", "b/mid", OwnServer, Free),
+            ("here", "c/small", OnDevice, Free),
+            ("metered", "a/big", ThirdParty, Use),
+            ("plan", "b/mid", OwnServer, Plan),
+        ] {
+            let row = model(id);
+            let offer = Offer {
+                name: name.into(),
+                model: id.into(),
+                provider: "p".into(),
+                wire_model: name.into(),
+                kinds: row.kinds.clone(),
+                paid,
+            };
+            offers.insert(name.into(), offer);
+            models.insert(id.into(), row);
+            localities.insert(name.into(), locality);
         }
-    }
-
-    fn from<'a>(rows: &'a Rows, callers: &'a [String], prefer_local: bool) -> BindingFrom<'a> {
-        BindingFrom { purposes: &rows.purposes, roles: &rows.roles, season: Some(&rows.season), callers_models: callers, prefer_local, offers: &rows.offers, models: &rows.models, localities: &rows.localities }
-    }
-
-    #[test]
-    fn the_season_binds_a_role_no_setting_binds_in_its_order_and_a_purpose_names_its_role_fix_5366() {
-        let rows = rows();
-        let binding = bind(&Bind::Purpose("extraction".into()), CallKind::Generate, &from(&rows, &[], false)).unwrap();
-        assert_eq!(binding.role, "chat");
-        assert_eq!(binding.able, ["cloud", "own", "here"], "an offer listed twice is tried once");
-        assert_eq!(binding.unable, [PassedOver { offer: "gone".into(), why: Unable::NotInCatalogue }]);
-        assert!(bind(&Bind::Purpose("nothing".into()), CallKind::Generate, &from(&rows, &[], false)).is_none());
-        assert!(bind(&Bind::Role("unlisted".into()), CallKind::Generate, &from(&rows, &[], false)).is_none(), "a role neither lists binds nothing");
-    }
-
-    /// B10 (good defaults, 28 Dec 2026): a text role that neither the Setting nor the season binds is bound as `chat`
-    /// is; with `chat` unbound too, the catalogue's no-charge offers that serve the call bind it, so the first chat
-    /// offer registered binds `chat`. A role bound of its own keeps its own list, a role off the list of text roles
-    /// still binds nothing, and an offer that charges per call is never bound by default.
-    #[test]
-    fn an_unbound_text_role_falls_back_to_chat_and_chat_to_the_catalogues_free_offers() {
-        let mut rows = rows();
-        rows.purposes = BTreeMap::new();
-        for role in ["compaction", "choose", "extraction"] {
-            let binding = bind(&Bind::Role(role.into()), CallKind::Generate, &from(&rows, &[], false)).unwrap();
-            assert_eq!(binding.role, role, "the call keeps its own role's name");
-            assert_eq!(binding.able, ["cloud", "own", "here"], "{role} is bound as the season binds chat");
-        }
-        rows.roles.insert("compaction".into(), vec!["here".into()]);
-        let own = bind(&Bind::Role("compaction".into()), CallKind::Generate, &from(&rows, &[], false)).unwrap();
-        assert_eq!(own.able, ["here"], "a role bound of its own keeps its list");
-        assert!(bind(&Bind::Role("rerank".into()), CallKind::Generate, &from(&rows, &[], false)).is_none(), "no fallback off the list");
-
-        // Neither the Setting nor a season binds chat: the catalogue's own offers that serve the call, free first in
-        // its order, and none that charges per call.
-        let mut bare = rows;
-        bare.roles = BTreeMap::new();
-        let mut paid = offer("metered", "a/big");
-        paid.paid = PaidBy::Use;
-        bare.offers.insert(paid.name.clone(), paid);
-        let mut plan = offer("plan", "b/mid");
-        plan.paid = PaidBy::Plan;
-        bare.offers.insert(plan.name.clone(), plan);
-        fn seasonless(rows: &Rows) -> BindingFrom<'_> {
-            BindingFrom { season: None, ..from(rows, &[], false) }
-        }
-        for role in ["chat", "compaction", "choose", "extraction"] {
-            let binding = bind(&Bind::Role(role.into()), CallKind::Generate, &seasonless(&bare)).unwrap();
-            assert_eq!(binding.able, ["cloud", "here", "own", "plan"], "{role}: the catalogue's no-charge offers in its order");
-            assert_eq!(binding.first.as_deref(), Some("cloud"));
-        }
-        assert!(bind(&Bind::Role("chat".into()), CallKind::Embed, &seasonless(&bare)).is_none(), "no offer serves the kind: no binding");
-        assert!(bind(&Bind::Role("rerank".into()), CallKind::Generate, &seasonless(&bare)).is_none());
-        let mut one = bare;
-        one.offers.retain(|name, _| name == "metered");
-        assert!(bind(&Bind::Role("chat".into()), CallKind::Generate, &seasonless(&one)).is_none(), "a metered offer alone binds nothing by default");
+        let chat = ["cloud", "own", "here", "gone", "cloud"].map(String::from).into();
+        let season = Season { name: "s".into(), roles: [("chat".into(), chat)].into(), replaced: None };
+        check(BindingFrom {
+            purposes: &[("extraction".into(), "chat".into())].into(),
+            roles: &BTreeMap::new(),
+            season: Some(&season),
+            callers_models: &[],
+            prefer_local: false,
+            offers: &offers,
+            models: &models,
+            localities: &localities,
+        });
     }
 
     #[test]
-    fn a_kind_not_served_is_passed_over() {
-        let rows = rows();
-        let binding = bind(&Bind::Role("chat".into()), CallKind::Embed, &from(&rows, &[], false)).unwrap();
-        assert!(binding.able.is_empty());
-        assert!(binding.unable.iter().filter(|p| p.offer != "gone").all(|p| p.why == Unable::KindNotServed));
-    }
+    fn explicit_roles_override_the_season_then_only_free_and_plan_offers_are_implicit() {
+        use CallKind::{Embed, Generate};
+        let role = |name: &str| Bind::Role(name.into());
+        catalogue(|from| {
+            let extraction = Bind::Purpose("extraction".into());
+            let chat = bind(&extraction, Generate, &from).unwrap();
+            assert_eq!(chat.role, "chat");
+            assert_eq!(chat.able, ["cloud", "own", "here"]);
+            assert_eq!(chat.unable, [PassedOver { offer: "gone".into(), why: Unable::NotInCatalogue }]);
+            assert!(bind(&Bind::Purpose("nothing".into()), Generate, &from).is_none());
+            assert!(bind(&role("unlisted"), Generate, &from).is_none());
+            let local = BindingFrom { prefer_local: true, ..from };
+            assert_eq!(bind(&role("chat"), Generate, &local).unwrap().able, ["here", "own", "cloud"]);
 
-    #[test]
-    fn a_list_that_admits_no_offer_binds_none_and_never_an_unlisted_one_fix_4539_fix_4544() {
-        // FIX 4539, FIX 4544 (the ruling of FIX 6030): a list that admits no eligible model refuses; the run is never
-        // born on an unlisted model.
-        let rows = rows();
-        let listed = ["z/none".to_string()];
-        let binding = bind(&Bind::Role("chat".into()), CallKind::Generate, &from(&rows, &listed, false)).unwrap();
-        assert!(binding.able.is_empty());
-        assert!(binding.unable.iter().filter(|p| p.offer != "gone").all(|p| p.why == Unable::OutsideCallersModels));
-    }
-
-    #[test]
-    fn preferring_local_moves_local_offers_first_and_hides_none() {
-        let rows = rows();
-        let binding = bind(&Bind::Role("chat".into()), CallKind::Generate, &from(&rows, &[], true)).unwrap();
-        assert_eq!(binding.able, ["here", "own", "cloud"]);
+            let none = BindingFrom { callers_models: &["z/none".into()], ..from };
+            for (kind, input, reason) in
+                [(Generate, &none, Unable::OutsideCallersModels), (Embed, &from, Unable::KindNotServed)]
+            {
+                let result = bind(&role("chat"), kind, input).unwrap();
+                assert!(result.able.is_empty());
+                let passed: Vec<_> =
+                    result.unable.iter().filter(|p| p.why == reason).map(|p| p.offer.as_str()).collect();
+                assert_eq!(passed, ["cloud", "own", "here"]);
+            }
+            let explicit = BindingFrom { roles: &[("compaction".into(), vec!["here".into()])].into(), ..from };
+            assert_eq!(bind(&role("compaction"), Generate, &explicit).unwrap().able, ["here"]);
+            let bare = BindingFrom { season: None, ..from };
+            for name in ["chat", "compaction", "choose", "extraction"] {
+                let b = bind(&role(name), Generate, &from).unwrap();
+                assert_eq!(b.role, name);
+                assert_eq!(b.able, chat.able);
+                let b = bind(&role(name), Generate, &bare).unwrap();
+                assert_eq!(b.able, ["cloud", "here", "own", "plan"]);
+                assert_eq!(b.first.as_deref(), Some("cloud"));
+            }
+            for input in [&from, &bare] {
+                assert!(bind(&role("rerank"), Generate, input).is_none());
+            }
+            assert!(bind(&role("chat"), Embed, &bare).is_none());
+            let paid = [("metered".into(), bare.offers["metered"].clone())].into();
+            assert!(bind(&role("chat"), Generate, &BindingFrom { offers: &paid, ..bare }).is_none());
+        });
     }
 
     #[test]
     fn a_call_kept_on_the_device_never_falls_back_to_a_cloud_model_silently() {
-        let rows = rows();
-        let binding = kept_on_device(bind(&Bind::Role("chat".into()), CallKind::Generate, &from(&rows, &[], false)).unwrap(), &rows.localities);
-        assert_eq!(binding.able, ["here"]);
-        assert_eq!(binding.first.as_deref(), Some("here"), "the first bound offer is no longer the cloud offer that was passed over: a voice that names no provider is never a cloud provider's in a call kept on the device");
-        assert!(binding.unable.contains(&PassedOver { offer: "cloud".into(), why: Unable::Failed(FailureClass::RouteRefused) }));
+        catalogue(|from| {
+            let local = Bind::OnDevice(Box::new(Bind::Role("chat".into())));
+            let binding = bind(&local, CallKind::Generate, &from).unwrap();
+            assert_eq!(binding.able, ["here"]);
+            assert_eq!(binding.first.as_deref(), Some("here"));
+            for offer in ["cloud", "own"] {
+                assert!(
+                    binding
+                        .unable
+                        .contains(&PassedOver { offer: offer.into(), why: Unable::Failed(FailureClass::RouteRefused) })
+                );
+            }
+        });
     }
 
     proptest! {
-        /// The law of a role kept on this machine, for every order of offers and every place they run at (an offer
-        /// with no locality too): what can still be tried is on this device, in the role's order; every other offer
-        /// is told as a refused route; none is lost; and the first bound offer is never one that was moved away.
         #[test]
         fn a_kept_binding_tries_offers_on_this_device_alone_and_tells_every_other_as_a_refused_route(
             at in proptest::collection::vec(0..4usize, 0..12),
@@ -346,23 +323,11 @@ mod tests {
 
     #[test]
     fn a_role_is_kept_here_when_the_list_names_it_and_a_value_that_is_no_list_keeps_every_role() {
-        let names = |roles: &[&str]| {
-            Value::List(
-                roles
-                    .iter()
-                    .map(|role| Value::Text(role.to_string()))
-                    .collect(),
-            )
-        };
-        assert!(!kept_here(&names(&[]), "chat"), "the default keeps none");
-        assert!(
-            kept_here(&names(&["asr", "chat"]), "chat")
-                && !kept_here(&names(&["chat.hard"]), "chat")
-        );
-        assert!(
-            kept_here(&Value::Absent, "chat"),
-            "a limit that cannot be read is never read as no limit"
-        );
+        let list = |names: &[&str]| Value::List(names.iter().map(|n| Value::Text((*n).into())).collect());
+        assert!(!kept_here(&list(&[]), "chat"));
+        assert!(kept_here(&list(&["asr", "chat"]), "chat"));
+        assert!(!kept_here(&list(&["chat.hard"]), "chat"));
+        assert!(kept_here(&Value::Absent, "chat"));
     }
 
     #[test]

@@ -221,48 +221,67 @@ mod tests {
     use super::*;
     use core_pack_api::base::fingerprint::Purpose;
 
-    fn asked() -> TryAsked {
-        TryAsked { room: Id::of(Purpose::new("loop.tests"), &[b"room"]), turn: Id::of(Purpose::new("loop.tests"), &[b"turn"]), rows: Vec::new() }
+    fn id(name: &str) -> Id {
+        Id::of(Purpose::new("loop.tests"), &[name.as_bytes()])
     }
 
-    fn place() -> Place {
-        Place::whole_world(Id::of(Purpose::new("loop.tests"), &[b"home"]))
+    fn calls(reply: &str) -> Vec<CarriedCall> {
+        let asked = TryAsked { room: id("room"), turn: id("turn"), rows: Vec::new() };
+        program(reply, &asked, Place::whole_world(id("home")))
     }
 
-    fn note(title: &str, text: &str) -> CarriedCall {
-        let args = NoteCreate { kind: "observation".into(), title: title.into(), text: text.into(), tags: Vec::new(), about: Vec::new(), overrides: [None; 4], source: Source::Inferred, written_from: Vec::new(), origin: None };
-        CarriedCall { verb: outside::NOTES_CREATE, args: encode(&args), place: None }
+    fn assert_calls(reply: &str, note: Option<&str>, speech: &str) {
+        let program = calls(reply);
+        let (turn, writes) = program.split_last().expect("a turn after the work");
+        let expected = note.map(|text| {
+            let args = NoteCreate {
+                kind: "observation".into(), title: "seat-1".into(), text: text.into(),
+                tags: Vec::new(), about: Vec::new(), overrides: [None; 4],
+                source: Source::Inferred, written_from: Vec::new(), origin: None,
+            };
+            let args = postcard::to_allocvec(&args).unwrap();
+            CarriedCall { verb: outside::NOTES_CREATE, args, place: None }
+        });
+        assert_eq!(writes, expected.as_slice(), "{reply:?}");
+        assert_eq!(turn.verb, outside::TALK_TURN_POST);
+        assert_eq!(turn.place, Some(Place::whole_world(id("home"))));
+        let post: PostArgs = postcard::from_bytes(&turn.args).unwrap();
+        assert_eq!(turn.args, postcard::to_allocvec(&post).unwrap());
+        assert_eq!(post.placing.room, id("room"));
+        assert_eq!(post.placing.thread, Some(id("turn")));
+        assert_eq!(post.placing.head, Some(id("turn")));
+        assert_eq!(post.placing.answers, None);
+        assert!(post.placing.addressed.is_empty());
+        assert_eq!(post.placing.once_for, None);
+        assert_eq!(post.placing.continues, None);
+        assert_eq!(post.placing.regenerates, None);
+        assert_eq!(post.placing.started_session, None);
+        assert_eq!(post.parts, [PartArgs { text: speech.into(), quote: None }], "{reply:?}");
+        assert_eq!(post.end, End::Complete);
+        assert_eq!(post.level, None);
     }
 
-    /// The seat text's own form, and the forms a model writes the same calls in besides: a list mark, emphasis, a
-    /// colon after the word, a fence's ticks. A line of speech, a longer word and a word with nothing after it are
-    /// no call.
     #[test]
     fn a_call_line_reads_in_the_forms_a_model_writes_it() {
         for line in ["SAY done", "  SAY done  ", "`SAY done`", "SAY: done", "- SAY done", "* SAY done", "1. SAY done", "2) SAY done", "**SAY** done", "**SAY:** done", "**SAY**: done", "_SAY_ done", "> SAY done", "SAY\tdone"] {
-            assert_eq!(call_line(line), Some(("SAY", "done")), "{line:?}");
+            assert_calls(line, None, "done");
         }
-        assert_eq!(call_line("- NOTE seat-1 | the seat ran"), Some(("NOTE", "seat-1 | the seat ran")));
-        assert_eq!(call_line("NOTE: seat-1 | the seat ran"), Some(("NOTE", "seat-1 | the seat ran")));
+        for line in ["- NOTE seat-1 | the seat ran", "NOTE: seat-1 | the seat ran"] {
+            assert_calls(line, Some("the seat ran"), "done");
+        }
         for line in ["Note that the title is seat-1", "Say done", "SAYING done", "NOTES seat-1 | x", "SAY", "SAY:", "**SAY**", "", "done"] {
-            assert_eq!(call_line(line), None, "{line:?}");
+            assert!(calls(line).is_empty(), "{line:?}");
         }
     }
 
-    /// THE TRY ENDS WITH ITS TURN IN THE ROOM (M2 step 6 red of 9 Dec 11:29: the program was the note ONLY, and
-    /// the task's thread held no turn of the agent's): calls with no SAY end with the try's own turn saying done,
-    /// after them; a SAY the model wrote is the only turn; a reply with no call carries nothing.
+    // M2 step 6 regression. A note used to leave the task's thread with no reply.
     #[test]
     fn a_program_with_no_say_ends_with_the_trys_own_turn_saying_done() {
-        let only_the_note = program("NOTE seat-1 | the seat of our own ran this try", &asked(), place());
-        assert_eq!(only_the_note, vec![note("seat-1", "the seat of our own ran this try"), turn_post("done", &asked(), place())]);
-        let on_one_line = program("NOTE seat-1 | the seat of our own ran this try, then SAY done", &asked(), place());
-        assert_eq!(on_one_line.len(), 2);
-        assert_eq!(on_one_line[1], turn_post("done", &asked(), place()));
-        let said = program("NOTE seat-1 | x\nSAY the note is written, done", &asked(), place());
-        assert_eq!(said.iter().filter(|call| call.verb == outside::TALK_TURN_POST).count(), 1);
-        assert_eq!(said[1], turn_post("the note is written, done", &asked(), place()));
-        assert!(program("I cannot do that.", &asked(), place()).is_empty());
-        assert!(program("", &asked(), place()).is_empty());
+        for text in ["the seat of our own ran this try", "the seat of our own ran this try, then SAY done"] {
+            assert_calls(&format!("NOTE seat-1 | {text}"), Some(text), "done");
+        }
+        assert_calls("NOTE seat-1 | x\nSAY the note is written, done", Some("x"), "the note is written, done");
+        assert!(calls("I cannot do that.").is_empty());
+        assert!(calls("").is_empty());
     }
 }

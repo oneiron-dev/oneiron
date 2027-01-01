@@ -1061,308 +1061,204 @@ fn temp_region_name() -> String {
 }
 
 #[cfg(test)]
+#[path = "../tests/support/private_dir.rs"]
+mod private_dir;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::{Value, json};
+    use crate::frame::{encode, Frame, FRAME_PAYLOAD_AT_MOST};
+    use private_dir::Dir;
+    use serde_json::json;
     use std::fs;
-    #[cfg(target_os = "linux")]
-    use std::fs::File;
-    use std::os::unix::net::UnixStream;
-    use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    fn frame(op: &str, request_id: u64, body: Value) -> crate::frame::Frame {
-        crate::frame::Frame::new(op, request_id, body)
-    }
-
-    struct TestDir(PathBuf);
-
-    impl TestDir {
-        fn new(tag: &str) -> Self {
-            static NEXT: AtomicU64 = AtomicU64::new(0);
-            let unique = NEXT.fetch_add(1, Ordering::Relaxed);
-            let path = std::env::temp_dir().join(format!(
-                "neon-decode-transport-test-{}-{tag}-{unique}",
-                std::process::id()
-            ));
-            use std::os::unix::fs::DirBuilderExt;
-            fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
-            Self(path)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
-        }
-    }
-
-    impl Drop for TestDir {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn patterned(len: usize) -> Vec<u8> {
-        (0..len).map(|index| (index % 251) as u8).collect()
-    }
 
     #[cfg(target_os = "linux")]
     fn plain_file(dir: &Path, name: &str, data: &[u8]) -> File {
         let path = dir.join(name);
-        let mut writer = fs::File::create(&path).unwrap();
-        writer.write_all(data).unwrap();
-        drop(writer);
-        fs::File::open(path).unwrap()
+        fs::write(&path, data).unwrap();
+        File::open(path).unwrap()
     }
 
     #[test]
-    fn frame_without_descriptor_round_trips() {
-        let (sender, receiver) = UnixStream::pair().unwrap();
-        let frame = frame("hello", 7, json!({"worker": {"kind": "neon-decode"}}));
-        send(&sender, &frame, None).unwrap();
-        let (got, fd) = recv(&receiver).unwrap().unwrap();
-        assert_eq!(got.v, 1);
-        assert_eq!(got.op, "hello");
-        assert_eq!(got.request_id, 7);
-        assert_eq!(got.epoch, None);
-        assert_eq!(got.seq, None);
-        assert_eq!(got.body, json!({"worker": {"kind": "neon-decode"}}));
-        assert!(fd.is_none());
-    }
-
-    #[test]
-    fn epoch_and_seq_survive_the_wire() {
-        let (sender, receiver) = UnixStream::pair().unwrap();
-        let mut frame = frame("generate", 42, json!({"params": {}}));
-        frame.epoch = Some("0123456789abcdef0123456789abcdef".to_string());
-        frame.seq = Some(7);
-        send(&sender, &frame, None).unwrap();
-        let (got, _) = recv(&receiver).unwrap().unwrap();
-        assert_eq!(got.epoch.as_deref(), Some("0123456789abcdef0123456789abcdef"));
-        assert_eq!(got.seq, Some(7));
-        assert_eq!(got.body, json!({"params": {}}));
-    }
-
-    #[test]
-    fn region_descriptor_rides_with_its_frame() {
-        let dir = TestDir::new("rides");
-        let data = patterned(70_001);
-        let region = region(dir.path(), &data).unwrap();
-        let (sender, receiver) = UnixStream::pair().unwrap();
-        let body = json!({
-            "input": {"buffer_id": 3, "fd_index": 0, "offset": 0,
-                      "length": data.len(), "encoding": "chat_json"}
-        });
-        send(&sender, &frame("generate", 3, body), Some(&region)).unwrap();
-        let (got, fd) = recv(&receiver).unwrap().unwrap();
-        assert_eq!(got.op, "generate");
-        assert_eq!(got.request_id, 3);
-        let received = fd.expect("the frame must carry its region descriptor");
-        assert_eq!(read_region(received, data.len(), data.len()).unwrap(), data);
-        // The sender's own copy still reads the same bytes afterwards.
-        let again = region.try_clone().unwrap();
-        assert_eq!(read_region(again, data.len(), data.len()).unwrap(), data);
-    }
-
-    #[test]
-    fn clean_eof_is_none_and_eof_after_a_frame_is_none() {
-        let (peer, stream) = UnixStream::pair().unwrap();
-        drop(peer);
-        assert!(recv(&stream).unwrap().is_none());
-
-        let (sender, receiver) = UnixStream::pair().unwrap();
-        send(&sender, &frame("stats", 1, json!({})), None).unwrap();
-        assert!(recv(&receiver).unwrap().is_some());
-        drop(sender);
-        assert!(recv(&receiver).unwrap().is_none());
-    }
-
-    #[test]
-    fn eof_inside_a_header_and_inside_a_payload_are_errors() {
-        let (mut peer, stream) = UnixStream::pair().unwrap();
-        peer.write_all(&[0, 0, 0]).unwrap();
-        drop(peer);
-        let error = recv(&stream).unwrap_err();
-        assert!(error.contains("ended inside a frame"), "{error}");
-
-        let (mut peer, stream) = UnixStream::pair().unwrap();
-        let mut bytes = 10_u64.to_be_bytes().to_vec();
-        bytes.extend_from_slice(b"abc");
-        peer.write_all(&bytes).unwrap();
-        drop(peer);
-        let error = recv(&stream).unwrap_err();
-        assert!(error.contains("ended inside a frame"), "{error}");
-    }
-
-    #[test]
-    fn an_overlong_prefix_is_refused_before_its_payload() {
-        let (mut peer, stream) = UnixStream::pair().unwrap();
-        let too_long = (crate::frame::FRAME_PAYLOAD_AT_MOST as u64 + 1).to_be_bytes();
-        peer.write_all(&too_long).unwrap();
-        // The peer stays open and sends nothing more: refusal must not
-        // wait for a payload that fits the lie.
-        let error = recv(&stream).unwrap_err();
-        assert!(error.contains("exceeds"), "{error}");
-    }
-
-    #[test]
-    fn a_payload_that_is_not_a_frame_is_an_error() {
-        let (mut peer, stream) = UnixStream::pair().unwrap();
-        let payload = b"not a frame";
-        let mut bytes = (payload.len() as u64).to_be_bytes().to_vec();
-        bytes.extend_from_slice(payload);
-        peer.write_all(&bytes).unwrap();
-        assert!(recv(&stream).is_err());
+    fn frame_and_region_round_trip_across_empty_and_large_boundaries() {
+        let dir = Dir::new();
+        for n in [0, 1, 100, 70_001, 1_048_813] {
+            let data: Vec<_> = (0..n).map(|i| (i % 251) as u8).collect();
+            let file = region(&dir.0, &data).unwrap();
+            assert_eq!(file.metadata().unwrap().len(), n as u64);
+            assert!(read_region(file.try_clone().unwrap(), n + 1, 2 * n + 1).is_err());
+            if n > 0 {
+                assert!(read_region(file.try_clone().unwrap(), n, n - 1).is_err());
+            }
+            let input = crate::frame::region(3, n as u64, "chat_json");
+            assert_eq!(input,json!({"buffer_id":3,"fd_index":0,"offset":0,"length":n,"encoding":"chat_json"}));
+            let frame = Frame::new("generate", 3, json!({"input":input}));
+            let (tx, rx) = UnixStream::pair().unwrap();
+            send(&tx, &frame, Some(&file)).unwrap();
+            let (reply, fd) = recv(&rx).unwrap().unwrap();
+            assert_eq!(reply, frame);
+            for handle in [fd.unwrap(), file.try_clone().unwrap()] {
+                assert_eq!(read_region(handle, n, n).unwrap(), data);
+            }
+        }
+        assert!(read_region(File::open(&dir.0).unwrap(), 0, 0).is_err());
     }
 
     #[test]
     fn pipelined_frames_keep_their_own_descriptors() {
-        let dir = TestDir::new("pipelined");
-        let data = b"{\"messages\": []}";
-        let region = region(dir.path(), data).unwrap();
-        let (sender, receiver) = UnixStream::pair().unwrap();
-        send(&sender, &frame("hello", 1, json!({})), None).unwrap();
-        send(&sender, &frame("generate", 2, json!({})), Some(&region)).unwrap();
-        send(&sender, &frame("stats", 3, json!({})), None).unwrap();
+        let dir = Dir::new();
+        let data = br#"{"messages": []}"#;
+        let file = region(&dir.0, data).unwrap();
+        let mut sequenced =
+            Frame::new("generate", 42, json!({"params":{}})).at("0123456789abcdef0123456789abcdef");
+        sequenced.seq = Some(7);
+        let frames = [
+            (Frame::new("hello", 7, json!({"worker":{"kind":"neon-decode"}})), None),
+            (Frame::new("generate", 2, json!({})), Some(&file)),
+            (Frame::new("stats", 3, json!({})), None),
+            (sequenced, None),
+            (Frame::new("final", 99, json!({"data":"x".repeat(1_500_000)})), None),
+        ];
+        let (tx, rx) = UnixStream::pair().unwrap();
+        let batch = &frames;
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                for (frame, fd) in batch {
+                    send(&tx, frame, *fd).unwrap();
+                }
+            });
+            for (frame, expected) in batch {
+                let (bytes, actual, fd) = recv_raw(&rx).unwrap().unwrap();
+                assert_eq!(actual.v, 1);
+                assert_eq!(&actual, frame);
+                let fields=(actual.epoch.as_deref(),actual.seq);
+                match actual.request_id {
+                    7=>assert_eq!(fields,(None,None)),
+                    42=>assert_eq!(fields,(Some("0123456789abcdef0123456789abcdef"),Some(7))),
+                    _=>{}
+                }
+                assert_eq!(bytes, encode(frame).unwrap());
+                assert_eq!(fd.is_some(), expected.is_some());
+                if let Some(fd) = fd {
+                    assert_eq!(read_region(fd, data.len(), data.len()).unwrap(), data);
+                }
+            }
+            assert!(recv(&rx).unwrap().is_none());
+        });
+    }
 
-        let (first, first_fd) = recv(&receiver).unwrap().unwrap();
-        assert_eq!((first.request_id, first_fd.is_none()), (1, true));
-        let (second, second_fd) = recv(&receiver).unwrap().unwrap();
-        assert_eq!(second.request_id, 2);
-        let second_fd = second_fd.expect("the middle frame carries the region");
-        assert_eq!(
-            read_region(second_fd, data.len(), data.len()).unwrap(),
-            data.to_vec()
-        );
-        let (third, third_fd) = recv(&receiver).unwrap().unwrap();
-        assert_eq!((third.request_id, third_fd.is_none()), (3, true));
+    #[test]
+    fn only_frame_boundaries_are_clean_eof() {
+        let bytes = encode(&Frame::new("hello", 1, json!({}))).unwrap();
+        assert_eq!(validate_encoded_frame(&bytes).unwrap(), bytes.len() - HEADER_BYTES);
+        for n in 0..bytes.len() {
+            let (mut tx, rx) = UnixStream::pair().unwrap();
+            tx.write_all(&bytes[..n]).unwrap();
+            drop(tx);
+            if n == 0 {
+                assert!(recv(&rx).unwrap().is_none());
+            } else {
+                assert!(recv(&rx).unwrap_err().contains("ended inside a frame"), "cut {n}");
+            }
+        }
+        assert!(validate_encoded_frame(&[1, 2, 3]).is_err());
+        // Keep the sender open so an overlong prefix must fail without its payload.
+        for len in [FRAME_PAYLOAD_AT_MOST as u64 + 1, u64::MAX] {
+            let (mut tx, rx) = UnixStream::pair().unwrap();
+            tx.write_all(&len.to_be_bytes()).unwrap();
+            assert!(recv(&rx).unwrap_err().contains("exceeds"));
+            let mut bad = bytes.clone();
+            bad[..HEADER_BYTES].copy_from_slice(&len.to_be_bytes());
+            assert!(validate_encoded_frame(&bad).is_err());
+        }
+        let (mut tx, rx) = UnixStream::pair().unwrap();
+        tx.write_all(&11_u64.to_be_bytes()).unwrap();
+        tx.write_all(b"not a frame").unwrap();
+        assert!(recv(&rx).is_err());
     }
 
     #[test]
     fn descriptor_must_arrive_with_the_prefix_first_byte() {
-        let dir = TestDir::new("late-fd");
-        let file = region(dir.path(), b"x").unwrap();
-        let (mut sender, receiver) = UnixStream::pair().unwrap();
-        let bytes = crate::frame::encode(&frame("generate",1,json!({}))).unwrap();
-        sender.write_all(&bytes[..1]).unwrap();
-        sendmsg_first_byte(&sender,bytes[1],&[&file]).unwrap();
-        sender.write_all(&bytes[2..]).unwrap();
-        assert!(recv(&receiver).is_err());
+        let dir = Dir::new();
+        let file = region(&dir.0, b"x").unwrap();
+        let bytes = encode(&Frame::new("generate", 1, json!({}))).unwrap();
+        let (mut tx, rx) = UnixStream::pair().unwrap();
+        tx.write_all(&bytes[..1]).unwrap();
+        sendmsg_first_byte(&tx, bytes[1], &[&file]).unwrap();
+        tx.write_all(&bytes[2..]).unwrap();
+        assert!(recv(&rx).is_err());
+    }
+
+    #[test]
+    fn descriptor_count_and_order_are_local_to_each_frame() {
+        let dir = Dir::new();
+        let regions: Vec<_> = (0..=65)
+            .map(|i| readonly_region(&dir.0, format!("index-file-{i}").as_bytes()).unwrap())
+            .collect();
+        assert_eq!(MAX_FDS_PER_FRAME, 64);
+        let (tx, rx) = UnixStream::pair().unwrap();
+        for n in [2, 64, 65, 66] {
+            let files: Vec<_> = regions[..n].iter().collect();
+            let (one, reader) = UnixStream::pair().unwrap();
+            send_with_descriptors(&one, &Frame::new("generate", 11, json!({})), &files).unwrap();
+            assert!(recv(&reader).unwrap_err().contains("more than one descriptor"));
+
+            let op = if n == 64 { "index.stage" } else { "index.attach" };
+            let frame = Frame::new(op, n as u64, json!({"files":[]}));
+            let next = Frame::new(if n == 64 { "index.list" } else { "hello" }, 100 + n as u64, json!({}));
+            send_with_descriptors(&tx, &frame, &files).unwrap();
+            send(&tx, &next, None).unwrap();
+            let got = recv_with_descriptors(&rx).unwrap().unwrap();
+            assert_eq!(got.frame, frame);
+            assert!(got.carries_more_than(1));
+            assert_eq!(got.carries_more_than(64), n > 64);
+            assert_eq!(got.truncated, n > FD_ROOM);
+            assert_eq!(got.files.len(), n.min(FD_ROOM));
+            for (i, file) in got.files.into_iter().enumerate() {
+                let expected = format!("index-file-{i}").into_bytes();
+                check_index_fd(&file, expected.len() as u64).unwrap();
+                assert_eq!(read_region(file, expected.len(), expected.len()).unwrap(), expected);
+            }
+            let follow = recv_with_descriptors(&rx).unwrap().unwrap();
+            assert_eq!(follow.frame, next);
+            assert!(follow.files.is_empty());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_frame_carrying_more_descriptors_than_the_room_is_refused() {
+        let dir = Dir::new();
+        let regions: Vec<_> =
+            (0..9).map(|i| region(&dir.0, format!("region-{i}").as_bytes()).unwrap()).collect();
+        let (tx, rx) = UnixStream::pair().unwrap();
+        send_with_descriptors(
+            &tx,
+            &Frame::new("generate", 10, json!({})),
+            &regions.iter().collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(recv(&rx).unwrap_err().contains("descriptor"));
     }
 
     #[cfg(not(target_os = "linux"))]
     #[test]
     fn no_writable_descriptor_or_name_after_creation() {
         use std::os::unix::fs::MetadataExt;
-        let dir = TestDir::new("readonly");
-        let mut file = region(dir.path(), b"abc").unwrap();
+        let dir = Dir::new();
+        let mut file = region(&dir.0, b"abc").unwrap();
         let metadata = file.metadata().unwrap();
-        assert_eq!(metadata.mode() & 0o777,0o600);
-        assert_eq!(metadata.nlink(),0);
+        assert_eq!(metadata.mode() & 0o777, 0o600);
+        assert_eq!(metadata.nlink(), 0);
         assert!(file.write_all(b"x").is_err());
-        assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
-        assert_eq!(read_region(file,3,3).unwrap().as_slice(),b"abc");
-    }
-
-    #[test]
-    fn a_frame_carrying_two_descriptors_is_refused() {
-        let dir = TestDir::new("two-fds");
-        let first = region(dir.path(), b"one").unwrap();
-        let second = region(dir.path(), b"two").unwrap();
-        let (mut sender, receiver) = UnixStream::pair().unwrap();
-        let bytes = crate::frame::encode(&frame("generate", 9, json!({}))).unwrap();
-        sendmsg_first_byte(&sender, bytes[0], &[&first, &second]).unwrap();
-        sender.write_all(&bytes[1..]).unwrap();
-        let error = recv(&receiver).unwrap_err();
-        assert!(error.contains("more than one descriptor"), "{error}");
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_frame_carrying_more_descriptors_than_the_room_is_refused() {
-        let dir = TestDir::new("many-fds");
-        let regions: Vec<File> = (0..9)
-            .map(|index| region(dir.path(), format!("region-{index}").as_bytes()).unwrap())
-            .collect();
-        let files: Vec<&File> = regions.iter().collect();
-        let (mut sender, receiver) = UnixStream::pair().unwrap();
-        let bytes = crate::frame::encode(&frame("generate", 10, json!({}))).unwrap();
-        sendmsg_first_byte(&sender, bytes[0], &files).unwrap();
-        sender.write_all(&bytes[1..]).unwrap();
-        let error = recv(&receiver).unwrap_err();
-        assert!(error.contains("descriptor"), "{error}");
-    }
-
-    /// `count` sealed read-only regions, region `i` holding `"index-file-{i}"`.
-    fn numbered_regions(dir: &Path, count: usize) -> Vec<File> {
-        (0..count)
-            .map(|index| readonly_region(dir, format!("index-file-{index}").as_bytes()).unwrap())
-            .collect()
-    }
-
-    fn read_whole(file: &File) -> Vec<u8> {
-        let len = file.metadata().unwrap().len() as usize;
-        read_region(file.try_clone().unwrap(), len, len).unwrap()
-    }
-
-    #[test]
-    fn sixty_four_descriptors_arrive_in_order_with_their_frame() {
-        let dir = TestDir::new("sixty-four");
-        let regions = numbered_regions(dir.path(), MAX_FDS_PER_FRAME);
-        let files: Vec<&File> = regions.iter().collect();
-        let (sender, receiver) = UnixStream::pair().unwrap();
-        send_with_descriptors(&sender, &frame("index.stage", 5, json!({"files": []})), &files).unwrap();
-        send(&sender, &frame("index.list", 6, json!({})), None).unwrap();
-        let received = recv_with_descriptors(&receiver).unwrap().unwrap();
-        assert_eq!((received.frame.op.as_str(), received.frame.request_id), ("index.stage", 5));
-        assert!(!received.truncated);
-        assert!(!received.carries_more_than(MAX_FDS_PER_FRAME));
-        assert!(received.carries_more_than(1));
-        assert_eq!(received.files.len(), MAX_FDS_PER_FRAME);
-        for (index, file) in received.files.iter().enumerate() {
-            assert_eq!(read_whole(file), format!("index-file-{index}").into_bytes());
-            check_index_fd(file, format!("index-file-{index}").len() as u64).unwrap();
-        }
-        let next = recv_with_descriptors(&receiver).unwrap().unwrap();
-        assert_eq!((next.frame.request_id, next.files.len()), (6, 0));
-    }
-
-    #[test]
-    fn sixty_five_and_sixty_six_descriptors_are_seen_whole_and_the_stream_stays_usable() {
-        let dir = TestDir::new("sixty-five");
-        let regions = numbered_regions(dir.path(), MAX_FDS_PER_FRAME + 2);
-        let (sender, receiver) = UnixStream::pair().unwrap();
-        for (count, request_id) in [(MAX_FDS_PER_FRAME + 1, 7_u64), (MAX_FDS_PER_FRAME + 2, 8)] {
-            let files: Vec<&File> = regions[..count].iter().collect();
-            send_with_descriptors(&sender, &frame("index.attach", request_id, json!({})), &files).unwrap();
-            send(&sender, &frame("hello", request_id + 100, json!({})), None).unwrap();
-            let received = recv_with_descriptors(&receiver).unwrap().unwrap();
-            assert_eq!(received.frame.request_id, request_id);
-            assert!(received.carries_more_than(MAX_FDS_PER_FRAME));
-            assert_eq!(received.files.len(), count.min(FD_ROOM));
-            assert_eq!(received.truncated, count > FD_ROOM);
-            drop(received);
-            let next = recv_with_descriptors(&receiver).unwrap().unwrap();
-            assert_eq!((next.frame.request_id, next.files.len()), (request_id + 100, 0));
-        }
-    }
-
-    #[test]
-    fn recv_keeps_the_one_descriptor_rule_after_reading_the_frame_whole() {
-        let dir = TestDir::new("one-rule");
-        let regions = numbered_regions(dir.path(), MAX_FDS_PER_FRAME + 2);
-        for count in [2, MAX_FDS_PER_FRAME, MAX_FDS_PER_FRAME + 2] {
-            let files: Vec<&File> = regions[..count].iter().collect();
-            let (sender, receiver) = UnixStream::pair().unwrap();
-            send_with_descriptors(&sender, &frame("generate", 11, json!({})), &files).unwrap();
-            let error = recv(&receiver).unwrap_err();
-            assert!(error.contains("more than one descriptor"), "{count}: {error}");
-        }
+        assert!(fs::read_dir(&dir.0).unwrap().next().is_none());
+        assert_eq!(read_region(file, 3, 3).unwrap().as_slice(), b"abc");
     }
 
     #[test]
     fn parse_ancillary_owns_and_closes_fds_under_bsd_ctrunc_overlong_cmsg_len() {
-        let dir = TestDir::new("bsd-ctrunc");
-        let file = readonly_region(dir.path(), b"trunc").unwrap();
+        let dir = Dir::new();
+        let file = readonly_region(&dir.0, b"trunc").unwrap();
         // SAFETY: duplicating a live descriptor owned by `file`.
         let dup_raw = unsafe { libc::dup(file.as_raw_fd()) };
         assert!(dup_raw >= 0);
@@ -1370,7 +1266,8 @@ mod tests {
         let fd_size = std::mem::size_of::<libc::c_int>();
         let delivered = header_len + fd_size;
         let mut control = vec![0_usize; control_words(delivered)];
-        // Write a BSD/XNU-style truncated SCM_RIGHTS header whose cmsg_len names 2 fds
+        // SAFETY: the aligned buffer holds the header and one descriptor. Simulate a
+        // BSD/XNU truncated SCM_RIGHTS header whose cmsg_len names two fds
         // while `controllen` only holds 1 fd.
         unsafe {
             let cmsg = control.as_mut_ptr().cast::<libc::cmsghdr>();
@@ -1397,83 +1294,22 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn index_descriptor_check_wants_a_sealed_read_only_file_of_the_named_length() {
-        let dir = TestDir::new("index-check");
-        let sealed = readonly_region(dir.path(), b"ONIXTAIL index bytes").unwrap();
+        let dir = Dir::new();
+        let sealed = readonly_region(&dir.0, b"ONIXTAIL index bytes").unwrap();
         check_index_fd(&sealed, 20).unwrap();
         for wrong in [0_u64, 19, 21] {
             let error = check_index_fd(&sealed, wrong).unwrap_err();
             assert!(error.contains("bytes"), "{wrong}: {error}");
         }
         // `region` hands back the memfd's own read-write descriptor.
-        let writable = region(dir.path(), b"ONIXTAIL index bytes").unwrap();
+        let writable = region(&dir.0, b"ONIXTAIL index bytes").unwrap();
         let error = check_index_fd(&writable, 20).unwrap_err();
         assert!(error.contains("read-only"), "{error}");
-        let plain = plain_file(dir.path(), "plain", b"ONIXTAIL index bytes");
+        let plain = plain_file(&dir.0, "plain", b"ONIXTAIL index bytes");
         let error = check_index_fd(&plain, 20).unwrap_err();
         assert!(error.contains("seal"), "{error}");
-        let directory = fs::File::open(dir.path()).unwrap();
+        let directory = fs::File::open(&dir.0).unwrap();
         assert!(check_index_fd(&directory, 0).is_err());
-    }
-
-    #[test]
-    fn a_large_frame_arrives_whole_across_many_reads() {
-        let text = "x".repeat(1_500_000);
-        let frame = frame("final", 99, json!({"data": text}));
-        let (sender, receiver) = UnixStream::pair().unwrap();
-        std::thread::scope(|scope| {
-            let sender = &sender;
-            let frame = &frame;
-            scope.spawn(move || send(sender, frame, None).unwrap());
-            let (got, fd) = recv(&receiver).unwrap().unwrap();
-            assert!(fd.is_none());
-            assert_eq!(got.body["data"].as_str(), Some(text.as_str()));
-        });
-    }
-
-    #[test]
-    fn validate_encoded_frame_checks_prefix_and_ceiling() {
-        assert!(validate_encoded_frame(&[1, 2, 3]).is_err());
-        let mut bytes = crate::frame::encode(&frame("hello", 1, json!({}))).unwrap();
-        assert_eq!(
-            validate_encoded_frame(&bytes).unwrap(),
-            bytes.len() - HEADER_BYTES
-        );
-        bytes[..HEADER_BYTES].copy_from_slice(&(u64::MAX).to_be_bytes());
-        assert!(validate_encoded_frame(&bytes).is_err());
-    }
-
-    #[test]
-    fn region_round_trips_through_read_region() {
-        let dir = TestDir::new("roundtrip");
-        let data = patterned(1_048_813);
-        let file = region(dir.path(), &data).unwrap();
-        assert_eq!(file.metadata().unwrap().len(), data.len() as u64);
-        assert_eq!(read_region(file, data.len(), data.len()).unwrap(), data);
-    }
-
-    #[test]
-    fn an_empty_region_round_trips() {
-        let dir = TestDir::new("empty");
-        let file = region(dir.path(), b"").unwrap();
-        assert_eq!(read_region(file, 0, 0).unwrap(), Vec::<u8>::new());
-    }
-
-    #[test]
-    fn read_region_refuses_oversize_lengths_and_a_tight_limit() {
-        let dir = TestDir::new("lengths");
-        let data = patterned(100);
-        let file = region(dir.path(), &data).unwrap();
-        // Longer than the region itself, and a limit under the named
-        // length: refused on every platform.
-        for (len, limit) in [(101_usize, 200_usize), (100, 99)] {
-            let cloned = file.try_clone().unwrap();
-            assert!(
-                read_region(cloned, len, limit).is_err(),
-                "len {len} limit {limit} must be refused"
-            );
-        }
-        let cloned = file.try_clone().unwrap();
-        assert_eq!(read_region(cloned, 100, 100).unwrap(), data);
     }
 
     #[cfg(target_os = "linux")]
@@ -1482,43 +1318,30 @@ mod tests {
         // Linux requires the descriptor to hold exactly the named
         // length; elsewhere a shorter named length reads a prefix of a
         // shared-memory object (see `read_region`).
-        let dir = TestDir::new("shorter");
-        let data = patterned(100);
-        let file = region(dir.path(), &data).unwrap();
+        let dir = Dir::new();
+        let data = vec![1; 100];
+        let file = region(&dir.0, &data).unwrap();
         for len in [99_usize, 0] {
             let cloned = file.try_clone().unwrap();
-            assert!(
-                read_region(cloned, len, 100).is_err(),
-                "len {len} must be refused"
-            );
+            assert!(read_region(cloned, len, 100).is_err(), "len {len} must be refused");
         }
-    }
-
-    #[test]
-    fn read_region_refuses_a_directory() {
-        let dir = TestDir::new("directory");
-        let directory = fs::File::open(dir.path()).unwrap();
-        assert!(read_region(directory, 0, 0).is_err());
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_regions_are_sealed_and_unsealed_files_are_refused() {
-        let dir = TestDir::new("sealed");
+        let dir = Dir::new();
         let data = b"sealed bytes";
-        let file = region(dir.path(), data).unwrap();
+        let file = region(&dir.0, data).unwrap();
         let seals = seals_of(&file).unwrap();
         assert_eq!(seals & REQUIRED_SEALS, REQUIRED_SEALS);
         assert_ne!(seals & F_SEAL_SEAL, 0);
         // Once sealed, growth through this descriptor is refused.
         let mut cloned = file.try_clone().unwrap();
         assert!(cloned.write_all(b"more").is_err());
-        assert_eq!(
-            read_region(file.try_clone().unwrap(), data.len(), data.len()).unwrap(),
-            data.to_vec()
-        );
+        assert_eq!(read_region(file.try_clone().unwrap(), data.len(), data.len()).unwrap(), data.to_vec());
 
-        let plain = plain_file(dir.path(), "plain", data);
+        let plain = plain_file(&dir.0, "plain", data);
         let error = read_region(plain, data.len(), data.len()).unwrap_err();
         assert!(error.contains("seal"), "{error}");
     }
@@ -1536,11 +1359,11 @@ mod tests {
     fn recv_hands_back_even_an_unsealed_descriptor_for_read_region_to_refuse() {
         // Framing and proof are separate layers: `recv` delivers the
         // descriptor, `read_region` is what refuses it on Linux.
-        let dir = TestDir::new("unsealed");
+        let dir = Dir::new();
         let data = b"plain bytes";
-        let plain = plain_file(dir.path(), "plain", data);
+        let plain = plain_file(&dir.0, "plain", data);
         let (sender, receiver) = UnixStream::pair().unwrap();
-        send(&sender, &frame("generate", 4, json!({})), Some(&plain)).unwrap();
+        send(&sender, &Frame::new("generate", 4, json!({})), Some(&plain)).unwrap();
         let (_, fd) = recv(&receiver).unwrap().unwrap();
         let received = fd.unwrap();
         assert!(read_region(received, data.len(), data.len()).is_err());
@@ -1574,8 +1397,8 @@ mod tests {
             if fs::create_dir(&path).is_err() {
                 continue;
             }
-            let dir = TestDir(path);
-            let model = plain_file(dir.path(), "model", b"model");
+            let dir = Dir(path);
+            let model = plain_file(&dir.0, "model", b"model");
             if seals_of(&model) != Ok(F_SEAL_SEAL) {
                 continue;
             }
@@ -1588,33 +1411,16 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn model_descriptor_that_can_never_be_sealed_is_taken() {
-        let model = model_memfd(None);
-        assert_eq!(seals_of(&model), Ok(F_SEAL_SEAL));
-        assert_eq!(check_model_fd(&model), Ok(5));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn model_descriptor_sealable_and_unsealed_is_refused() {
-        let model = model_memfd(Some(0));
-        assert_eq!(seals_of(&model), Ok(0));
-        assert_eq!(check_model_fd(&model), Err("unsealed model".to_string()));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn model_descriptor_with_only_the_write_seal_is_refused() {
-        let model = model_memfd(Some(F_SEAL_WRITE));
-        assert_eq!(seals_of(&model), Ok(F_SEAL_WRITE));
-        assert_eq!(check_model_fd(&model), Err("unsealed model".to_string()));
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn model_descriptor_with_write_grow_and_shrink_seals_is_taken() {
-        let model = model_memfd(Some(REQUIRED_SEALS));
-        assert_eq!(seals_of(&model), Ok(REQUIRED_SEALS));
-        assert_eq!(check_model_fd(&model), Ok(5));
+    fn model_descriptors_accept_only_immutable_or_nonsealable_input() {
+        for (seals, expected) in [
+            (None, Ok(5)),
+            (Some(0), Err("unsealed model")),
+            (Some(F_SEAL_WRITE), Err("unsealed model")),
+            (Some(REQUIRED_SEALS), Ok(5)),
+        ] {
+            let model = model_memfd(seals);
+            assert_eq!(seals_of(&model), Ok(seals.unwrap_or(F_SEAL_SEAL)));
+            assert_eq!(check_model_fd(&model), expected.map_err(str::to_owned), "{seals:?}");
+        }
     }
 }

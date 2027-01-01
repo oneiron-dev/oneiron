@@ -1,7 +1,5 @@
-//! A step of a plan that is LOGIC. A program (`crate::plan::ProgramStep`) is JavaScript that Code Mode evaluates and that
-//! only reads. It is asked as the asker (`codemode.view`, through `CoreCalls::read_as_viewer`), and Code Mode holds every
-//! call it makes itself to the same. It is handed the set as the asker is given it and answers a decision, checked before
-//! anything of it is done. A block (`crate::blocks`) is told the same and answers the same, and is code of this pack.
+//! Programs use Code Mode as the caller. Blocks use the same visible rows.
+//! Validate the decision before applying any operation.
 
 use super::arms::asked_as_viewer;
 use super::ask::{fields_of, times_of};
@@ -24,11 +22,9 @@ use core_pack_api::{ActInput, CoreCalls, ServedLink};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
-/// The read of Code Mode a program runs through.
 pub(crate) const CODE_VIEW: Name = Name::new("codemode.view");
 
-/// Whether a program would run for the asker: Code Mode is installed, and they may ask its read. It is asked to evaluate
-/// nothing.
+/// Probe Code Mode availability and caller grants without evaluating any code.
 pub(super) fn may_run_programs(core: &dyn CoreCalls) -> bool {
     let nothing = CodeAsked {
         sources: Vec::new(),
@@ -41,9 +37,8 @@ pub(super) fn may_run_programs(core: &dyn CoreCalls) -> bool {
 }
 
 impl Run<'_> {
-    /// What the program of a round decided over the set as it stands, of each row shown the first `characters` of its
-    /// text (`None`: all of them), and whatever `more` its step names. `Err`: the word it is named by in the reply. It was
-    /// refused, it failed, or what it ended by is no decision that holds together: whichever, nothing was done.
+    /// Code Mode failures, refusals and invalid decisions report their word without applying a
+    /// partial decision.
     pub(super) fn ask_program(
         &mut self,
         round: u32,
@@ -84,28 +79,19 @@ impl Run<'_> {
         holds.then_some(decision).ok_or(words::PLAN_UNFIT)
     }
 
-    /// What the block of a round decided over the set as it stands. `Err`: the plan does not hold together.
     pub(super) fn ask_block(&mut self, round: u32, step: &BlockStep) -> Result<Decision, Name> {
-        // The values it goes by it reads of its step.
         let told = self.told(round, BTreeMap::new(), Some(step.characters));
-        let decision = if step.name == blocks::SCOPED_LEXICAL {
-            let shown = self.shown_keys(&told);
-            let links = self.links(&shown, shown.len());
-            let stats = if told.question.trim().is_empty() {
-                None
-            } else {
-                let config = ScopedLexical::of(step).map_err(|_| words::PLAN_UNFIT)?;
-                let terms = config.query_terms(&told.question);
-                self.corpus_stats_cached(terms)
-            };
-            blocks::decide_scoped_lexical(step, &told, &links, stats.as_ref())
-        } else {
-            blocks::decide(step, &told)
-        };
-        decision.map_err(|_| words::PLAN_UNFIT)
+        if step.name != blocks::SCOPED_LEXICAL {
+            return blocks::decide(step, &told).map_err(|_| words::PLAN_UNFIT);
+        }
+        let shown = self.shown_keys(&told);
+        let links = self.links(&shown, shown.len());
+        let config = ScopedLexical::of(step).map_err(|_| words::PLAN_UNFIT)?;
+        Ok(config.decide_for(&told, &links, move |query| {
+            self.corpus_stats_cached(query.ordered_terms())
+        }))
     }
 
-    /// What the logic of a round is told.
     fn told(
         &mut self,
         round: u32,
@@ -123,8 +109,8 @@ impl Run<'_> {
         }
     }
 
-    /// The rows of the set in the order it stands in, as the asker is given them, each with the first `characters` of
-    /// its text (`None`: all of them) and what every leg made of it.
+    /// Keep visible rank order and original row numbers even when the program sees only a character
+    /// prefix.
     fn rows_shown(&mut self, characters: Option<u32>) -> Vec<RowAsked> {
         let placed = self.take_placed();
         let most = characters.and_then(|most| usize::try_from(most).ok());
@@ -168,8 +154,7 @@ impl Run<'_> {
         told.rows.iter().filter_map(key_of).collect()
     }
 
-    /// The input of a program whose step names `more`: what it is told as ever, then each thing named, of as many of the
-    /// first rows it was told of as the step says.
+    /// Each requested extra input sees its own prefix of the visible row list.
     fn told_with(&self, told: &ProgramAsked, more: &[ShownMore]) -> serde_json::Result<Vec<u8>> {
         let shown = self.shown_keys(told);
         let rows_of = |name: More| {
@@ -179,7 +164,6 @@ impl Run<'_> {
             Some(most.min(shown.len()))
         };
         let (vectors, similarities) = (rows_of(More::Vectors), rows_of(More::Similarities));
-        // Each vector is read once, whichever of the two is of more rows.
         let of_vectors = vectors.max(similarities);
         let question = of_vectors.and_then(|_| self.asked.vector());
         let question = question.as_ref();
@@ -198,8 +182,7 @@ impl Run<'_> {
         })
     }
 
-    /// How each of the first `rows` of the rows `shown` is linked to the others. A row is looked for among those shown and
-    /// nowhere else: one that is none of them leaves no trace here.
+    /// A link can name only another row shown to the program. Hidden endpoints leave no trace.
     fn links(&self, shown: &[(u32, &RowKey)], rows: usize) -> Vec<Links> {
         let numbers: HashMap<&RowKey, u32> = shown.iter().map(|(n, key)| (*key, *n)).collect();
         let number = |key: &RowKey| numbers.get(key).copied();
@@ -209,7 +192,6 @@ impl Run<'_> {
             let sources = self.sources_of_cached(key).shown;
             let row = self.set.get(key).filter(|_| key.table == TABLE_CLAIM);
             let claim = row.and_then(|found| found.row.read::<ClaimBody>());
-            // One the asker is not given takes no number either.
             let subject = claim.as_ref().and_then(|claim| {
                 let subject = subjects.entry(claim.subject);
                 *subject.or_insert_with_key(|subject| {
@@ -230,8 +212,8 @@ impl Run<'_> {
         links.collect()
     }
 
-    /// Whether the asker is given what a claim is about, in the places asked: the entity that is its `subject`, or, of a
-    /// claim about a row that is none, that row, which is one of the claim's `sources`.
+    /// A claim can concern an entity or one of its source rows. Check the subject within the
+    /// requested places.
     fn is_given_subject(&self, subject: EntityId, sources: &[RowKey]) -> bool {
         let asked = self.asked;
         let is_given = |key: &RowKey| {
@@ -245,7 +227,6 @@ impl Run<'_> {
     }
 }
 
-/// The text a program ended by. `Err`: the word it failed or was refused with.
 fn ended_by(answer: &[u8]) -> Result<Vec<u8>, Name> {
     let viewed: CodeViewed = postcard::from_bytes(answer).map_err(|_| words::STEP_NOT_RUN)?;
     match viewed.sources.into_iter().next().map(|source| source.state) {
@@ -262,9 +243,7 @@ fn ended_by(answer: &[u8]) -> Result<Vec<u8>, Name> {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
-// The forms of `codemode.view`, spelled again from its published names
-// ---------------------------------------------------------------------------------------------
+// Wire forms published by `codemode.view`. Variant order is significant.
 
 #[derive(Serialize)]
 struct CodeAsked {

@@ -1,187 +1,225 @@
-//! PK1, PK12 over a pack's whole life: install, replace, upgrade, verdicts, removal, reinstall and forgetting in any
-//! order never lose the bytes rows of a live kind are read by, and never put an older pin's bytes in force.
-use crate::catalogue::{
-    CatalogueRow, PackState, Verdict, accept_upgrade, drop_upgrade, forget, install, read_row, record_verdict, remove, replace, upgrade,
+//! PK1 and PK12. Each generated edition declares the same single kind, so any note
+//! makes every held declaration live. Its reader should be the last edition in force.
+use crate::tests::{apply, n, notes, place, store_with_core};
+use crate::{
+    BodyForm, ContentHash, Declaration, PackState, Version, accept_upgrade, drop_upgrade, forget,
+    install, kept_kinds, lift_hold, live_held, read_row, record_verdict, remove, replace,
+    switch_off, switch_on, upgrade,
 };
-use crate::declaration::{BodyForm, ContentHash, Declaration, Pin, Version};
-use crate::tests::{apply, notes, place, store_with_core};
-use core_base::register::Name;
-use core_rows::store::{Batch, Draft, RowKey, View};
-use core_store::Store;
+use core_rows::store::{Batch, Draft, RowKey, Shape};
 use proptest::prelude::*;
 use std::collections::BTreeSet;
 
-/// The versions a life draws from: 1 carries no code (it lands active), the others carry code (they land as
-/// candidates); two share version 2 with different contents, so a replace has another hash to go to.
-fn versions() -> Vec<Declaration> {
-    let v = |major: u32, code: bool, word: Option<&'static str>| {
+#[derive(Clone, Copy, Debug)]
+enum Flavor {
+    Table,
+    OtherText,
+    Record,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Edition(u32, bool, Flavor);
+
+impl Edition {
+    fn declaration(self) -> Declaration {
         let mut d = notes();
-        d.version = Version::new(major, 0, 0);
-        if code {
+        d.version = Version::new(self.0, 0, 0);
+        if self.1 {
             d.body = BodyForm::Compiled;
         }
-        d.words.error_words.extend(word.map(Name::new));
+        match self.2 {
+            Flavor::Table => (),
+            Flavor::OtherText => d.words.error_words.push(n("notes.other")),
+            Flavor::Record => d.kinds[0].shape = Shape::Record,
+        }
         d
-    };
-    vec![v(1, false, None), v(2, true, None), v(2, true, Some("notes.other")), v(3, true, None)]
+    }
 }
 
-fn pack() -> Name {
-    Name::new("notes")
-}
-
-fn note_key(i: u32) -> RowKey {
-    RowKey::new(Name::new("notes.note"), i.to_be_bytes().to_vec())
-}
-
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 enum Step {
-    Install(usize),
-    Replace(usize),
-    Upgrade(usize),
+    Install(Edition),
+    Replace(Edition),
+    Upgrade(Edition),
     Verdict(bool),
+    LiftHold,
     Accept,
     DropUpgrade,
+    SwitchOff,
+    SwitchOn,
     Remove,
     Forget,
-    /// A row of the pack's kind lands while a pin is in force.
-    WriteRow,
-    /// A row of the pack's kind is imported while the pack is a candidate, refused or not: it is read by the
-    /// candidate's bytes, whose hash is in no pin's `saw` once the candidate is replaced.
-    ImportRow,
-    /// Every row of the pack's kind goes.
-    DeleteRows,
+    Write,
+    Import,
+    Incoming,
+    Delete,
 }
 
-fn step() -> impl Strategy<Value = Step> {
+fn change(edition: impl Strategy<Value = Edition> + Clone) -> impl Strategy<Value = Step> {
     prop_oneof![
-        (0..4usize).prop_map(Step::Install),
-        (0..4usize).prop_map(Step::Replace),
-        (0..4usize).prop_map(Step::Upgrade),
+        edition.clone().prop_map(Step::Install),
+        edition.clone().prop_map(Step::Replace),
+        edition.prop_map(Step::Upgrade),
         any::<bool>().prop_map(Step::Verdict),
         Just(Step::Accept),
         Just(Step::DropUpgrade),
         Just(Step::Remove),
-        Just(Step::Forget),
-        Just(Step::WriteRow),
-        Just(Step::WriteRow),
-        Just(Step::ImportRow),
-        Just(Step::DeleteRows),
     ]
 }
 
-fn row_of(store: &Store) -> Option<CatalogueRow> {
-    read_row(&store.snapshot(), &pack()).expect("the catalogue row reads").map(|(_, row)| row)
+fn lifetime() -> impl Strategy<Value = Step> {
+    use Flavor::*;
+    let editions = prop::sample::select(vec![
+        Edition(1, false, Table),
+        Edition(2, true, Table),
+        Edition(2, true, OtherText),
+        Edition(3, true, Table),
+    ]);
+    prop_oneof![
+        7 => change(editions),
+        1 => Just(Step::Forget),
+        2 => Just(Step::Write),
+        1 => Just(Step::Import),
+        1 => Just(Step::Delete),
+    ]
 }
 
-/// The batch a step writes, or `None` when the life refuses it (a refused step writes nothing).
-/// `written_under` gains the pin a landed row was written under; `chosen` follows the pin the row chose last.
-fn run(store: &Store, step: &Step, keys: &mut Vec<RowKey>, written_under: &mut BTreeSet<Pin>, chosen: &mut Option<Pin>) -> Option<Batch> {
-    let view = store.snapshot();
-    let vs = versions();
-    let row = row_of(store);
-    match step {
-        Step::Install(i) => install(&view, &vs[*i], place()).ok().map(|(row, batch)| {
-            *chosen = Some(row.choice.pin);
-            batch
-        }),
-        Step::Replace(i) => replace(&view, &vs[*i], place()).ok().map(|(row, batch)| {
-            *chosen = Some(row.choice.pin);
-            batch
-        }),
-        Step::Upgrade(i) => upgrade(&view, &vs[*i], place()).ok().map(|(_, batch)| batch),
-        Step::Verdict(passed) => {
-            let row = row?;
-            let hash = row.upgrade.as_ref().map_or(row.choice.pin.hash, |up| up.pin.hash);
-            record_verdict(&view, &pack(), Verdict { hash, passed: *passed }, place()).ok()
-        }
-        Step::Accept => {
-            let up = row?.upgrade?.pin;
-            accept_upgrade(&view, &pack(), true, place()).ok().inspect(|_| *chosen = Some(up))
-        }
-        Step::DropUpgrade => drop_upgrade(&view, &pack(), place()).ok(),
-        Step::Remove => remove(&view, &pack(), place()).ok(),
-        Step::Forget => forget(&view, &pack()).ok().inspect(|_| *chosen = None),
-        Step::WriteRow => {
-            let row = row?;
-            let pin = row.pin_in_force().filter(|_| row.state == PackState::Active)?;
-            let key = note_key(keys.len() as u32);
-            keys.push(key.clone());
-            written_under.insert(pin);
-            Some(Batch::new().put(Draft::of(key, Name::new("notes.note"), place(), &"a note".to_string())))
-        }
-        Step::ImportRow => {
-            let row = row?;
-            let pin = Some(row.choice.pin).filter(|_| matches!(row.state, PackState::Candidate | PackState::RefusedCandidate))?;
-            let key = note_key(keys.len() as u32);
-            keys.push(key.clone());
-            written_under.insert(pin);
-            Some(Batch::new().put(Draft::of(key, Name::new("notes.note"), place(), &"an imported note".to_string())))
-        }
-        Step::DeleteRows => {
-            written_under.clear();
-            Some(keys.drain(..).fold(Batch::new(), Batch::delete))
-        }
-    }
+fn readers() -> impl Strategy<Value = Step> {
+    let shape = prop_oneof![Just(Flavor::Table), Just(Flavor::Record)];
+    let editions =
+        (1u32..4, any::<bool>(), shape).prop_map(|(major, code, kind)| Edition(major, code, kind));
+    prop_oneof![
+        7 => change(editions),
+        1 => Just(Step::LiftHold),
+        1 => Just(Step::SwitchOff),
+        1 => Just(Step::SwitchOn),
+        1 => Just(Step::Incoming),
+    ]
 }
 
-/// The two halves of the property, after every step.
-fn holds(store: &Store, written_under: &BTreeSet<Pin>, chosen: &Option<Pin>) -> Result<(), TestCaseError> {
-    let row = row_of(store);
-    // Never lost: every pin a live row was written under has its own bytes in the catalogue row.
-    for pin in written_under {
-        let row = row.as_ref().ok_or_else(|| TestCaseError::fail(format!("rows written under {pin:?} remain and the catalogue row is gone")))?;
-        let bytes = row.held.get(&pin.hash).ok_or_else(|| TestCaseError::fail(format!("the bytes of {pin:?} are lost while its rows remain")))?;
-        prop_assert_eq!(ContentHash::of(bytes), pin.hash);
-    }
-    let Some(row) = row else {
-        prop_assert!(chosen.is_none(), "the row went without a forget or a candidate's removal");
-        return Ok(());
-    };
-    // Never an older pin's: bytes are filed under their own hash, the row's pin is the one chosen last, and what is in
-    // force reads as exactly that pin.
-    for (hash, bytes) in &row.held {
-        prop_assert_eq!(ContentHash::of(bytes), *hash);
-    }
-    prop_assert_eq!(Some(&row.choice.pin), chosen.as_ref());
-    if row.state == PackState::Active {
-        let pin = row.pin_in_force().expect("an active row has a pin in force");
-        prop_assert_eq!(row.declaration(&pin.hash).expect("the pin in force reads").pin(), pin);
+fn replay(steps: Vec<Step>) -> Result<(), TestCaseError> {
+    use Step::*;
+    let (store, mut w) = store_with_core();
+    let pack = n("notes");
+    let current = || read_row(&store.snapshot(), &pack).unwrap().map(|r| r.1);
+    let key = |i: u32| RowKey::new(n("notes.note"), i.to_be_bytes().to_vec());
+    let mut rows = 0;
+    let mut written_under = BTreeSet::new();
+    let mut active = Vec::new();
+    let mut chosen = None;
+    for step in steps {
+        let view = store.snapshot();
+        let before = current();
+        let candidate = matches!(
+            before.as_ref().map(|r| r.state),
+            Some(PackState::Candidate | PackState::RefusedCandidate)
+        );
+        let result = match step {
+            Install(v) => install(&view, &v.declaration(), place()).map(|r| r.1),
+            Replace(v) => replace(&view, &v.declaration(), place()).map(|r| r.1),
+            Upgrade(v) => upgrade(&view, &v.declaration(), place()).map(|r| r.1),
+            Verdict(passed) => {
+                let Some(r) = &before else { continue };
+                let hash = r.upgrade.as_ref().map_or(r.choice.pin.hash, |u| u.pin.hash);
+                record_verdict(&view, &pack, crate::Verdict { hash, passed }, place())
+            }
+            LiftHold => lift_hold(&view, &pack, place()),
+            Accept => accept_upgrade(&view, &pack, true, place()),
+            DropUpgrade => drop_upgrade(&view, &pack, place()),
+            SwitchOff => switch_off(&view, &pack, place()),
+            SwitchOn => switch_on(&view, &pack, place()),
+            Remove => remove(&view, &pack, place()),
+            Forget => forget(&view, &pack),
+            Write
+                if !before
+                    .as_ref()
+                    .is_some_and(|r| r.state == PackState::Active) =>
+            {
+                continue;
+            }
+            Import if !candidate => continue,
+            Write | Import | Incoming => {
+                if let Some(r) = &before {
+                    written_under.insert(r.choice.pin.hash);
+                }
+                let note = Draft::of(key(rows), n("notes.note"), place(), &"a note".to_string());
+                rows += 1;
+                Ok(Batch::new().put(note))
+            }
+            Delete => {
+                written_under.clear();
+                let batch = (0..rows).map(key).fold(Batch::new(), Batch::delete);
+                rows = 0;
+                Ok(batch)
+            }
+        };
+        let Ok(batch) = result else { continue };
+        apply(&mut w, batch);
+        match step {
+            Install(v) | Replace(v) => chosen = Some(v.declaration().pin()),
+            Accept => chosen = Some(before.unwrap().upgrade.unwrap().pin),
+            Remove if candidate && rows == 0 => chosen = None,
+            Forget => chosen = None,
+            _ => (),
+        }
+
+        let now = current();
+        prop_assert_eq!(now.as_ref().map(|r| &r.choice.pin), chosen.as_ref());
+        let Some(row) = now else {
+            prop_assert!(written_under.is_empty());
+            active.clear();
+            continue;
+        };
+        for hash in &written_under {
+            prop_assert!(row.held.contains_key(hash), "missing bytes for {hash:?}");
+        }
+        for (hash, bytes) in &row.held {
+            prop_assert_eq!(ContentHash::of(bytes), *hash);
+        }
+        if row.state == PackState::Active {
+            let pin = chosen.as_ref().unwrap();
+            prop_assert_eq!(row.pin_in_force(), chosen.clone());
+            prop_assert_eq!(row.declaration(&pin.hash).unwrap().pin(), pin.clone());
+            active.push(pin.hash);
+        }
+        active.retain(|h| row.held.contains_key(h));
+        let live = live_held(&store.snapshot(), &row).unwrap();
+        let expected = if rows == 0 {
+            BTreeSet::new()
+        } else {
+            row.held.keys().copied().collect()
+        };
+        prop_assert_eq!(&live, &expected);
+        let kinds = kept_kinds(&row, &live).unwrap();
+        if let Some(last) = active.last() {
+            prop_assert_eq!(kinds, row.declaration(last).unwrap().kinds);
+        } else if rows == 0 {
+            prop_assert!(kinds.is_empty());
+        } else {
+            // An imported note may precede activation of any reader.
+            prop_assert!(
+                live.iter()
+                    .any(|h| row.declaration(h).unwrap().kinds == kinds)
+            );
+        }
     }
     Ok(())
 }
 
-fn live(steps: &[Step]) -> Result<(), TestCaseError> {
-    life(steps, false).map(|_| ())
-}
-
-fn life(steps: &[Step], every_step_taken: bool) -> Result<Option<CatalogueRow>, TestCaseError> {
-    let (store, mut w) = store_with_core();
-    let (mut keys, mut written_under, mut chosen) = (Vec::new(), BTreeSet::new(), None);
-    for step in steps {
-        let before = (keys.clone(), written_under.clone(), chosen.clone());
-        match run(&store, step, &mut keys, &mut written_under, &mut chosen) {
-            Some(batch) => apply(&mut w, batch),
-            None if every_step_taken => return Err(TestCaseError::fail(format!("the step {step:?} was refused"))),
-            None => (keys, written_under, chosen) = before,
-        }
-        if chosen.is_some() && row_of(&store).is_none() {
-            // A candidate whose row held nothing live left no row: nothing is chosen any more.
-            chosen = None;
-        }
-        holds(&store, &written_under, &chosen)?;
-    }
-    Ok(row_of(&store))
-}
-
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(256))]
-    /// PK1, PK12: the bytes of a live kind are never lost and never those of an older pin, over install, upgrade,
-    /// remove and reinstall in any order.
+
     #[test]
     fn pk1_pk12_the_bytes_of_a_live_kind_are_never_lost_and_never_an_older_pins_in_any_order_of_a_packs_life(
-        steps in proptest::collection::vec(step(), 1..24),
+        steps in prop::collection::vec(lifetime(), 1..24),
     ) {
-        live(&steps)?;
+        replay(steps)?;
+    }
+
+    #[test]
+    fn pk1_the_declaration_that_reads_a_kind_was_in_force(
+        steps in prop::collection::vec(readers(), 1..24),
+    ) {
+        replay(steps)?;
     }
 }

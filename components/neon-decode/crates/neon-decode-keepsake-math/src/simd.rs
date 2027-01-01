@@ -10,7 +10,7 @@
 //! x86-64 machines with AVX2 and FMA use the `x86` kernels, chosen at run
 //! time. Every other machine runs the same loops in portable Rust.
 
-use std::sync::OnceLock;
+use super::row_count;
 
 /// Rows interleaved in one panel.
 pub const PANEL: usize = 32;
@@ -73,11 +73,9 @@ impl PackedRows {
 
     /// Packs a row-major matrix.
     pub fn from_rows(weight: &[f32], cols: usize) -> Result<Self, String> {
-        if cols == 0 || weight.len() % cols != 0 {
-            return Err("matvec shape mismatch".to_string());
-        }
+        let rows = row_count(weight, cols)?;
         let mut packed = Self::new(cols);
-        packed.columns.reserve_exact((weight.len() / cols).div_ceil(PANEL) * cols);
+        packed.columns.reserve_exact(rows.div_ceil(PANEL) * cols);
         for row in weight.chunks_exact(cols) {
             packed.push(row);
         }
@@ -106,15 +104,14 @@ impl PackedRows {
     /// each of the row-major `inputs`, each sum taken from left to right.
     pub fn mul(&self, rows: usize, inputs: &[f32], out: &mut [f32]) -> Result<(), String> {
         let cols = self.cols;
-        if cols == 0 || rows > self.rows || inputs.len() % cols != 0
-            || out.len() != inputs.len() / cols * rows {
+        let tokens = row_count(inputs, cols)?;
+        if rows > self.rows || tokens.checked_mul(rows) != Some(out.len()) {
             return Err("matvec shape mismatch".to_string());
         }
         if rows == 0 {
             return Ok(());
         }
         let wide = wide();
-        let tokens = inputs.len() / cols;
         for (p, panels) in self.columns[..rows.div_ceil(PANEL) * cols].chunks(2 * cols).enumerate() {
             let first = 2 * p * PANEL;
             // Two vectors share one panel; a single vector takes two panels.
@@ -193,13 +190,19 @@ pub fn weighted_row_sum(weights: &[f32], rows: &[f32], stride: usize, out: &mut 
     if weights.is_empty() || out.is_empty() {
         return;
     }
-    assert!(out.len() <= stride && rows.len() >= (weights.len() - 1) * stride + out.len());
-    let mut done = 0;
+    let end = (weights.len() - 1)
+        .checked_mul(stride)
+        .and_then(|base| base.checked_add(out.len()));
+    assert!(out.len() <= stride && end.is_some_and(|n| n <= rows.len()));
     #[cfg(target_arch = "x86_64")]
-    if wide() {
-        // SAFETY: AVX2 was detected; the assertion bounds every row read.
-        done = unsafe { x86::weighted_row_sum(weights, rows, stride, out) };
-    }
+    let done = if wide() {
+        // SAFETY: AVX2 was detected. The checked end bounds every row read.
+        unsafe { x86::weighted_row_sum(weights, rows, stride, out) }
+    } else {
+        0
+    };
+    #[cfg(not(target_arch = "x86_64"))]
+    let done = 0;
     if done == out.len() {
         return;
     }
@@ -213,8 +216,8 @@ pub fn weighted_row_sum(weights: &[f32], rows: &[f32], stride: usize, out: &mut 
 /// `x[i] = x[i].exp()`, with the bits of this machine's own `f32::exp`.
 pub fn exp_in_place(x: &mut [f32]) {
     #[cfg(target_arch = "x86_64")]
-    if wide() && exp_matches_libm() {
-        // SAFETY: AVX2 and FMA were detected.
+    if exp_matches_libm() {
+        // SAFETY: exp_matches_libm requires AVX2 and FMA before caching success.
         return unsafe { x86::exp_in_place(x) };
     }
     for value in x {
@@ -225,6 +228,7 @@ pub fn exp_in_place(x: &mut [f32]) {
 /// Inputs on which close relatives of glibc's `expf` give another last bit:
 /// the first two for the variant without FMA (the only two such inputs below
 /// 88 in magnitude), the others for a correctly rounded function.
+#[cfg(any(test, target_arch = "x86_64"))]
 const EXP_WITNESSES: [u32; 10] = [
     0x4202_422f, 0xc27c_65d9, 0x37ff_7f01, 0x38ad_9e29, 0xb8ca_127e,
     0xb8e0_9314, 0x38e6_9cc1, 0xba5a_0534, 0x3a5a_24c2, 0xba5a_714b,
@@ -233,19 +237,19 @@ const EXP_WITNESSES: [u32; 10] = [
 /// The vector `exp` follows glibc's `expf` (its FMA variant) operation by
 /// operation. On a machine whose libm answers the witnesses differently the
 /// scalar call is kept.
+#[cfg(target_arch = "x86_64")]
 fn exp_matches_libm() -> bool {
+    use std::sync::OnceLock;
     static MATCHES: OnceLock<bool> = OnceLock::new();
     *MATCHES.get_or_init(|| {
-        #[cfg(target_arch = "x86_64")]
-        if wide() {
-            let mut got = EXP_WITNESSES.map(f32::from_bits);
-            let want = got.map(|x| std::hint::black_box(x).exp().to_bits());
-            // SAFETY: AVX2 and FMA were detected.
-            unsafe { x86::exp_in_place(&mut got) };
-            return got.map(f32::to_bits) == want;
+        if !wide() {
+            return false;
         }
-        let _ = EXP_WITNESSES;
-        false
+        let mut got = EXP_WITNESSES.map(f32::from_bits);
+        let want = got.map(|x| std::hint::black_box(x).exp().to_bits());
+        // SAFETY: AVX2 and FMA were detected.
+        unsafe { x86::exp_in_place(&mut got) };
+        got.map(f32::to_bits) == want
     })
 }
 
@@ -457,64 +461,76 @@ mod tests {
     use super::*;
     use crate::{attention_step, dot, matvec, swiglu_mul as scalar_swiglu_mul};
 
+    fn draws(mut seed: u64) -> impl Iterator<Item = (u64, f64)> {
+        std::iter::from_fn(move || {
+            seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^= z >> 31;
+            Some((z, (z >> 11) as f64 / 9_007_199_254_740_992.0 * 2.0 - 1.0))
+        })
+    }
+
     fn numbers(n: usize, seed: u64) -> Vec<f32> {
-        let mut s = seed;
-        (0..n)
-            .map(|_| {
-                s = s.wrapping_add(0x9e37_79b9_7f4a_7c15);
-                let mut z = s;
-                z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-                z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-                z ^= z >> 31;
-                // Signs, zeros and nine decades, so that rounding happens everywhere.
-                let unit = (z >> 11) as f64 / 9_007_199_254_740_992.0 * 2.0 - 1.0;
-                if z % 61 == 0 { -0.0 } else { (unit * 10f64.powi((z % 9) as i32 - 6)) as f32 }
-            })
-            .collect()
+        draws(seed).take(n).map(|(z, unit)| {
+            if z % 61 == 0 { -0.0 } else { (unit * 10f64.powi((z % 9) as i32 - 6)) as f32 }
+        }).collect()
     }
 
     fn bits(x: &[f32]) -> Vec<u32> {
         x.iter().map(|v| v.to_bits()).collect()
     }
 
-    #[test]
-    fn packed_product_has_the_bits_of_scalar_dot() {
-        for &(rows, cols) in &[(1, 1), (3, 7), (31, 5), (32, 16), (33, 17), (64, 128), (97, 48), (360, 128)] {
-            let w = numbers(rows * cols, 7 + rows as u64);
-            let packed = PackedRows::from_rows(&w, cols).unwrap();
-            for tokens in [1, 2, 3, 6] {
-                let x = numbers(tokens * cols, 99 + tokens as u64);
-                for used in [rows, rows.div_ceil(2)] {
-                    let mut out = vec![0.0; tokens * used];
-                    packed.mul(used, &x, &mut out).unwrap();
-                    for t in 0..tokens {
-                        for r in 0..used {
-                            let want = dot(&w[r * cols..(r + 1) * cols], &x[t * cols..(t + 1) * cols]);
-                            assert_eq!(out[t * used + r].to_bits(), want.to_bits(), "{rows}x{cols} t{t} r{r}");
-                        }
-                    }
-                    // The portable loops too, wherever this test runs.
-                    let mut sums = [Column([0.0; PANEL]); 2];
-                    panels_times_one(false, &packed.columns[..cols], &x[..cols], &mut sums);
-                    assert_eq!(bits(&sums[0].0[..used.min(PANEL)]), bits(&out[..used.min(PANEL)]));
-                    if tokens > 1 {
-                        let mut sums = [Column([0.0; PANEL]); 2];
-                        panel_times_two(false, &packed.columns[..cols], &x[..2 * cols], &mut sums);
-                        assert_eq!(bits(&sums[1].0[..used.min(PANEL)]), bits(&out[used..][..used.min(PANEL)]));
-                    }
+    fn compare(w: &[f32], cols: usize, x: &[f32]) {
+        let rows = w.len() / cols;
+        let packed = PackedRows::from_rows(w, cols).unwrap();
+        for used in [rows, rows.div_ceil(2)] {
+            let mut out = vec![0.; x.len() / cols * used];
+            packed.mul(used, x, &mut out).unwrap();
+            for (input, got) in x.chunks_exact(cols).zip(out.chunks_exact(used)) {
+                let mut scalar = vec![0.; used];
+                matvec(&w[..used * cols], input, &mut scalar).unwrap();
+                assert_eq!(bits(got), bits(&scalar));
+                for (&v, row) in got.iter().zip(w.chunks_exact(cols)) {
+                    assert_eq!(v.to_bits(), dot(row, input).to_bits(), "{rows}x{cols}");
                 }
             }
-            let mut out = vec![0.0; rows];
-            let x = numbers(cols, 5);
-            matvec(&w, &x, &mut out).unwrap();
-            let mut ours = vec![0.0; rows];
-            packed.mul(rows, &x, &mut ours).unwrap();
-            assert_eq!(bits(&ours), bits(&out));
+            // Exercise portable arithmetic even on AVX2 hosts.
+            let n = used.min(PANEL);
+            let mut sums = [Column([0.; PANEL]); 2];
+            panels_times_one(false, &packed.columns[..cols], &x[..cols], &mut sums);
+            assert_eq!(bits(&sums[0].0[..n]), bits(&out[..n]));
+            if x.len() > cols {
+                let mut sums = [Column([0.; PANEL]); 2];
+                panel_times_two(false, &packed.columns[..cols], &x[..2 * cols], &mut sums);
+                assert_eq!(bits(&sums[1].0[..n]), bits(&out[used..used+n]));
+            }
+        }
+    }
+
+    #[test]
+    fn packed_product_has_the_bits_of_scalar_dot() {
+        for (rows, cols) in [(1, 1), (3, 7), (4, 16), (5, 17), (13, 128), (64, 512)] {
+            let seed = 0x1234_5678_9abc_def0 ^ ((rows as u64) << 16) ^ cols as u64;
+            let mut values = draws(seed).map(|(_, unit)| unit as f32);
+            let w = values.by_ref().take(rows * cols).collect::<Vec<_>>();
+            compare(&w, cols, &values.take(cols).collect::<Vec<_>>());
+        }
+        for (rows, cols) in [(1, 1), (3, 7), (31, 5), (32, 16), (33, 17), (64, 128), (97, 48), (360, 128)] {
+            let w = numbers(rows * cols, 7 + rows as u64);
+            compare(&w, cols, &numbers(cols, 5));
+            for tokens in [1, 2, 3, 6] {
+                compare(&w, cols, &numbers(tokens * cols, 99 + tokens as u64));
+            }
         }
         let packed = PackedRows::from_rows(&[1.0; 6], 3).unwrap();
         assert!(packed.mul(3, &[1.0; 3], &mut [0.0; 3]).is_err());
         assert!(packed.mul(2, &[1.0; 4], &mut [0.0; 2]).is_err());
         assert!(PackedRows::from_rows(&[1.0; 5], 3).is_err());
+        assert!(matvec(&[1.; 5], &[1.; 3], &mut [0.; 2]).is_err());
+        assert!(matvec(&[], &[], &mut []).is_err());
+        assert!(PackedRows::from_rows(&[], 0).is_err());
     }
 
     #[test]

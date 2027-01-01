@@ -138,9 +138,13 @@ impl PinChoice {
     }
     /// The choice of `pin` after this one.
     pub fn then(&self, pin: Pin) -> PinChoice {
-        let mut saw = self.saw.clone();
-        saw.insert(self.pin.clone());
-        PinChoice { pin, saw }
+        let mut choice = self.clone();
+        choice.advance(pin);
+        choice
+    }
+
+    fn advance(&mut self, pin: Pin) {
+        self.saw.insert(std::mem::replace(&mut self.pin, pin));
     }
 }
 
@@ -321,6 +325,44 @@ impl CatalogueRow {
             .chain(&self.apart)
             .chain(&self.extra_apart)
     }
+
+    // PK-6: grants follow the accepted pin. An install's carried give does not.
+    fn advance_to(&mut self, pin: Pin, verdict: Option<Verdict>) {
+        let previous = self.choice.pin.hash;
+        self.gives.remove(&previous);
+        for hash in self.came_with.values_mut() {
+            if *hash == previous {
+                *hash = pin.hash;
+            }
+        }
+        self.choice.advance(pin);
+        self.prune_dominated_apart();
+        self.verdict = verdict;
+    }
+
+    // Liveness must be judged against the row with the candidate still present.
+    fn discard_upgrade(
+        &mut self,
+        live: impl FnOnce(&Self) -> Result<BTreeSet<ContentHash>, Refusal>,
+    ) -> Result<(), Refusal> {
+        if self.upgrade.is_some() {
+            let live = live(self)?;
+            self.release_upgrade(&live);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn release_upgrade(&mut self, live: &BTreeSet<ContentHash>) {
+        let Some(up) = self.upgrade.take() else { return };
+        let hash = up.pin.hash;
+        self.gives.remove(&hash);
+        // PK-1: even a candidate never in force can have rows imported under its kinds.
+        let chosen = |c: &PinChoice| c.pin.hash == hash || c.saw.iter().any(|p| p.hash == hash);
+        if !live.contains(&hash) && !self.choices().any(chosen) {
+            self.drop_declaration(&hash);
+        }
+    }
+
     /// Drops any branch in `apart` / `extra_apart` dominated by `self.choice` (same pin or
     /// already seen), absorbing its `saw` history into `self.choice`, and keeps any remaining
     /// undominated branches in canonical descending `(version, hash)` order.
@@ -364,13 +406,7 @@ impl CatalogueRow {
         {
             return Some(winner.pin.clone());
         }
-        let maximal = self.choices().filter(|candidate| {
-            !self.choices().any(|other| {
-                other.pin != candidate.pin
-                    && other.saw.contains(&candidate.pin)
-                    && !candidate.saw.contains(&other.pin)
-            })
-        });
+        let maximal = self.choices().filter(|candidate| is_maximal(candidate, self.choices()));
         let mut iter = maximal.clone();
         match (iter.next(), iter.next()) {
             (None, _) => common_pin_of(self.choices()),
@@ -446,6 +482,15 @@ pub fn meet(ours: &PinChoice, theirs: &PinChoice) -> PinsMeet {
 
 fn dominates(a: &PinChoice, b: &PinChoice) -> bool {
     a.pin == b.pin || a.saw.contains(&b.pin)
+}
+
+// Concurrent picks can see each other. Only a one-way sighting supersedes a branch.
+fn is_maximal<'a>(candidate: &PinChoice, mut choices: impl Iterator<Item = &'a PinChoice>) -> bool {
+    !choices.any(|other| {
+        other.pin != candidate.pin
+            && other.saw.contains(&candidate.pin)
+            && !candidate.saw.contains(&other.pin)
+    })
 }
 
 /// Of the pins every branch saw, the latest by version, then by hash, on every machine.
@@ -570,19 +615,7 @@ pub struct Widening {
 
 impl Widening {
     pub fn is_empty(&self) -> bool {
-        self.powers.is_empty()
-            && self.setting_classes.is_empty()
-            && self.effects.is_empty()
-            && self.losses.is_empty()
-            && self.presets.is_empty()
-            && self.requests.is_empty()
-            && self.hooks.is_empty()
-            && self.ports_filled.is_empty()
-            && self.risky_asked.is_empty()
-            && self.port_calls.is_empty()
-            && self.callers.is_empty()
-            && self.reach.is_empty()
-            && self.agents.is_empty()
+        self == &Self::default()
     }
 }
 
@@ -806,83 +839,49 @@ pub struct UpgradeAsks {
 
 impl UpgradeAsks {
     pub fn is_empty(&self) -> bool {
-        self.widening.is_empty()
-            && self.kind_readers_widened.is_empty()
-            && self.owner_only_texts_changed.is_empty()
-            && self.surface_widened.is_empty()
+        self == &Self::default()
     }
 
     /// Plain-text summary naming every widening clause present, for Owner-facing answers.
     pub fn summary(&self) -> String {
+        fn list(
+            parts: &mut Vec<String>,
+            label: &str,
+            entries: impl IntoIterator<Item = impl std::fmt::Display>,
+        ) {
+            let mut entries = entries.into_iter();
+            if let Some(first) = entries.next() {
+                let mut line = format!("{label}: {first}");
+                for entry in entries {
+                    line.push_str(", ");
+                    line.push_str(&entry.to_string());
+                }
+                parts.push(line);
+            }
+        }
+
         let mut parts = Vec::new();
         let w = &self.widening;
-        if !w.powers.is_empty() {
-            let names: Vec<_> = w.powers.iter().map(Name::as_str).collect();
-            parts.push(format!("new powers: {}", names.join(", ")));
-        }
-        if !w.setting_classes.is_empty() {
-            let names: Vec<_> = w.setting_classes.iter().map(Name::as_str).collect();
-            parts.push(format!("new setting classes: {}", names.join(", ")));
-        }
-        if !w.effects.is_empty() {
-            let names: Vec<_> = w.effects.iter().map(|(v, e)| format!("{v}->{e}")).collect();
-            parts.push(format!("new effects: {}", names.join(", ")));
-        }
-        if !w.losses.is_empty() {
-            let names: Vec<_> = w.losses.iter().map(|(v, l)| format!("{v}:{l:?}")).collect();
-            parts.push(format!("new losses: {}", names.join(", ")));
-        }
-        if !w.presets.is_empty() {
-            let names: Vec<_> = w.presets.iter().map(|(r, p)| format!("{r}:{p}")).collect();
-            parts.push(format!("new role presets: {}", names.join(", ")));
-        }
+        list(&mut parts, "new powers", &w.powers);
+        list(&mut parts, "new setting classes", &w.setting_classes);
+        list(&mut parts, "new effects", w.effects.iter().map(|(v, e)| format!("{v}->{e}")));
+        list(&mut parts, "new losses", w.losses.iter().map(|(v, l)| format!("{v}:{l:?}")));
+        list(&mut parts, "new role presets", w.presets.iter().map(|(r, p)| format!("{r}:{p}")));
         if !w.requests.is_empty() {
             parts.push(format!("{} new outside request(s)", w.requests.len()));
         }
-        if !w.hooks.is_empty() {
-            let names: Vec<_> = w.hooks.iter().map(|(h, o)| format!("{h}:{o:?}")).collect();
-            parts.push(format!("new hooks: {}", names.join(", ")));
-        }
-        if !w.ports_filled.is_empty() {
-            let names: Vec<_> = w.ports_filled.iter().map(Name::as_str).collect();
-            parts.push(format!("newly filled ports: {}", names.join(", ")));
-        }
-        if !w.risky_asked.is_empty() {
-            let names: Vec<_> = w.risky_asked.iter().map(Name::as_str).collect();
-            parts.push(format!("risky settings asked: {}", names.join(", ")));
-        }
-        if !w.port_calls.is_empty() {
-            let names: Vec<_> = w
-                .port_calls
-                .iter()
-                .map(|(v, p, o)| format!("{v}->{p}.{o}"))
-                .collect();
-            parts.push(format!("new port calls: {}", names.join(", ")));
-        }
-        if !w.callers.is_empty() {
-            let names: Vec<_> = w.callers.iter().map(Name::as_str).collect();
-            parts.push(format!("changed callers: {}", names.join(", ")));
-        }
+        list(&mut parts, "new hooks", w.hooks.iter().map(|(h, o)| format!("{h}:{o:?}")));
+        list(&mut parts, "newly filled ports", &w.ports_filled);
+        list(&mut parts, "risky settings asked", &w.risky_asked);
+        list(&mut parts, "new port calls", w.port_calls.iter().map(|(v, p, o)| format!("{v}->{p}.{o}")));
+        list(&mut parts, "changed callers", &w.callers);
         if !w.reach.is_empty() {
             parts.push(format!("{} widened port operation(s)", w.reach.len()));
         }
-        if !w.agents.is_empty() {
-            let names: Vec<_> = w.agents.iter().map(Name::as_str).collect();
-            parts.push(format!("new agents: {}", names.join(", ")));
-        }
-        if !self.kind_readers_widened.is_empty() {
-            let names: Vec<_> = self.kind_readers_widened.iter().map(Name::as_str).collect();
-            parts.push(format!("looser reader rules on kinds: {}", names.join(", ")));
-        }
-        if !self.owner_only_texts_changed.is_empty() {
-            parts.push(format!(
-                "changed Owner-only texts: {}",
-                self.owner_only_texts_changed.join(", ")
-            ));
-        }
-        if !self.surface_widened.is_empty() {
-            parts.push(format!("wider surface: {}", self.surface_widened.join(", ")));
-        }
+        list(&mut parts, "new agents", &w.agents);
+        list(&mut parts, "looser reader rules on kinds", &self.kind_readers_widened);
+        list(&mut parts, "changed Owner-only texts", &self.owner_only_texts_changed);
+        list(&mut parts, "wider surface", &self.surface_widened);
         parts.join("; ")
     }
 }
@@ -1134,23 +1133,24 @@ pub fn install_given(view: &dyn View, decl: &Declaration, hold_code: bool, place
     validate(decl)?;
     let to = if decl.body.carries_code() && hold_code { S::Candidate } else { S::Active };
     let found = read_row(view, &decl.name)?;
-    one_hash_per_version(view, found.as_ref().map(|f| &f.1), decl, None)?;
+    let pin = decl.pin();
+    one_hash_per_version(view, found.as_ref().map(|f| &f.1), &pin, None)?;
     match found {
         None => {
             let to = PACK_LIFE.go(S::Absent, M::Install, to)?;
-            let mut row = new_row(decl, PinChoice::first(decl.pin()), BTreeMap::new(), to);
+            let mut row = new_row(decl, PinChoice::first(pin), BTreeMap::new(), to);
             let batch = owing_test_run(write(None, &mut row, place, true), decl);
             Ok((row, batch))
         }
-        Some((_, row)) if row.choice.pin == decl.pin() && row.state != S::Removed => Ok((row, Batch::new())),
+        Some((_, row)) if row.choice.pin == pin && row.state != S::Removed => Ok((row, Batch::new())),
         Some((found, old)) if old.state == S::Removed => {
             // PK2, PK9: a passed verdict is honoured again for exactly the hash it judged; any other hash is tested.
-            let passed = old.verdict.filter(|v| v.passed && v.hash == decl.content_hash());
+            let passed = old.verdict.filter(|v| v.passed && v.hash == pin.hash);
             let to = PACK_LIFE.go(S::Removed, M::Install, if passed.is_some() { S::Active } else { to })?;
-            let mut row = new_row(decl, old.choice.then(decl.pin()), old.held.clone(), to);
+            let mut row = new_row(decl, old.choice.then(pin), old.held, to);
             (row.apart, row.extra_apart) = (old.apart, old.extra_apart);
             row.prune_dominated_apart();
-            (row.verdict, row.came_with, row.in_force) = (passed, old.came_with.clone(), old.in_force.clone());
+            (row.verdict, row.came_with, row.in_force) = (passed, old.came_with, old.in_force);
             let written = write(Some(&found), &mut row, place, true);
             let batch = if passed.is_some() { written } else { owing_test_run(written, decl) };
             Ok((row, batch))
@@ -1169,12 +1169,12 @@ pub fn install_given(view: &dyn View, decl: &Declaration, hold_code: bool, place
 /// pin the door replaces in place (`pack.replace`'s candidate, an upgrade a newer one supersedes): it is free to change
 /// while it never stood (the row never moved on from it and it never came into force). Another hash under them is
 /// refused; it reaches no row.
-fn one_hash_per_version(view: &dyn View, row: Option<&CatalogueRow>, decl: &Declaration, replaced: Option<&Pin>) -> Result<(), Refusal> {
-    let hash = decl.content_hash();
-    let remembered = match view.get(&version_hash_key(&decl.name, decl.version)) {
+fn one_hash_per_version(view: &dyn View, row: Option<&CatalogueRow>, pin: &Pin, replaced: Option<&Pin>) -> Result<(), Refusal> {
+    let hash = pin.hash;
+    let remembered = match view.get(&version_hash_key(&pin.name, pin.version)) {
         None => None,
         Some(r) => Some(r.read::<ContentHash>().ok_or_else(|| {
-            Refusal::new(words::ROW_UNREADABLE, format!("the row of {} {} that keeps its hash cannot be read", decl.name, decl.version))
+            Refusal::new(words::ROW_UNREADABLE, format!("the row of {} {} that keeps its hash cannot be read", pin.name, pin.version))
         })?),
     };
     let in_row = row.is_some_and(|row| {
@@ -1185,12 +1185,12 @@ fn one_hash_per_version(view: &dyn View, row: Option<&CatalogueRow>, decl: &Decl
             .chain(row.upgrade.as_ref().map(|u| &u.pin))
             .filter(counts)
             .map(|p| (p.version, p.hash));
-        pins.chain(stood(row)).any(|(version, h)| version == decl.version && h != hash)
+        pins.chain(stood(row)).any(|(version, h)| version == pin.version && h != hash)
     });
     if in_row || remembered.is_some_and(|h| h != hash) {
         return Err(Refusal::new(
             words::ALREADY_INSTALLED,
-            format!("{} {} stands for another hash in this vault; a changed pack installs under a new version", decl.name, decl.version),
+            format!("{} {} stands for another hash in this vault; a changed pack installs under a new version", pin.name, pin.version),
         ));
     }
     Ok(())
@@ -1277,16 +1277,17 @@ pub fn replace_given(view: &dyn View, decl: &Declaration, live: &BTreeSet<Conten
 pub fn replace_judged(view: &dyn View, decl: &Declaration, live: impl FnOnce(&CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal>, place: Place) -> Result<(CatalogueRow, Batch), Refusal> {
     validate(decl)?;
     let (found, old) = need_row(view, &decl.name)?;
-    if old.choice.pin == decl.pin() {
+    let pin = decl.pin();
+    if old.choice.pin == pin {
         return Ok((old, Batch::new()));
     }
     PACK_LIFE.go(old.state, M::Replace, S::Candidate)?;
-    one_hash_per_version(view, Some(&old), decl, Some(&old.choice.pin))?;
+    one_hash_per_version(view, Some(&old), &pin, Some(&old.choice.pin))?;
     let live = live(&old)?;
-    let mut row = new_row(decl, PinChoice { pin: decl.pin(), saw: old.choice.saw.clone() }, old.held.clone(), S::Candidate);
+    let mut row = new_row(decl, PinChoice { pin, saw: old.choice.saw }, old.held, S::Candidate);
     (row.apart, row.extra_apart) = (old.apart, old.extra_apart);
     row.prune_dominated_apart();
-    (row.came_with, row.in_force) = (old.came_with.clone(), old.in_force.clone());
+    (row.came_with, row.in_force) = (old.came_with, old.in_force);
     // PK1, PK12: the replaced declaration's bytes stay while rows of its kinds remain; they are how those rows are read.
     if !live.contains(&old.choice.pin.hash) && !row.choices().any(|c| c.pin.hash == old.choice.pin.hash) {
         row.drop_declaration(&old.choice.pin.hash);
@@ -1319,15 +1320,12 @@ pub fn upgrade_judged(view: &dyn View, new: &Declaration, live: impl FnOnce(&Cat
         ));
     }
     PACK_LIFE.go(row.state, M::Upgrade, S::Active)?;
-    one_hash_per_version(view, Some(&row), new, row.upgrade.as_ref().map(|u| &u.pin))?;
+    let pin = new.pin();
+    one_hash_per_version(view, Some(&row), &pin, row.upgrade.as_ref().map(|u| &u.pin))?;
     let wider = widening(&old, new);
-    if let Some(up) = row.upgrade.clone() {
-        let live = live(&row)?;
-        row.upgrade = None;
-        release_upgrade_bytes(&mut row, &up, &live);
-    }
-    row.held.insert(new.content_hash(), new.encode());
-    row.upgrade = Some(UpgradeCandidate { pin: new.pin(), verdict: None, widening: wider.clone() });
+    row.discard_upgrade(live)?;
+    row.held.insert(pin.hash, new.encode());
+    row.upgrade = Some(UpgradeCandidate { pin, verdict: None, widening: wider.clone() });
     Ok((wider, owing_test_run(write(Some(&found), &mut row, place, false), new)))
 }
 
@@ -1343,24 +1341,18 @@ pub fn accept_upgrade(view: &dyn View, pack: &Name, ask_settled: bool, place: Pl
 /// with the new pin, and the test run owed since the upgrade records one on the active row.
 pub fn accept_upgrade_given(view: &dyn View, pack: &Name, ask_settled: bool, hold_code: bool, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
-    let up = row.upgrade.clone().ok_or_else(|| Refusal::new(words::UPGRADE_WAITS, format!("the pack {pack} has no upgrade beside its pin")))?;
+    let up = row.upgrade.as_ref().ok_or_else(|| Refusal::new(words::UPGRADE_WAITS, format!("the pack {pack} has no upgrade beside its pin")))?;
     PACK_LIFE.go(row.state, M::AcceptUpgrade, S::Active)?;
     if !up.widening.is_empty() && !ask_settled {
         return Err(Refusal::new(words::UPGRADE_WAITS, format!("the upgrade of {pack} asks for more powers, and the ask is not answered")));
     }
     let decl = row.declaration(&up.pin.hash)?;
-    one_hash_per_version(view, Some(&row), &decl, None)?;
+    one_hash_per_version(view, Some(&row), &decl.pin(), None)?;
     let carries_code = decl.body.carries_code();
     if carries_code && hold_code && !up.verdict.is_some_and(|v| v.passed && v.hash == up.pin.hash) {
         return Err(Refusal::new(words::UPGRADE_WAITS, format!("the upgrade of {pack} carries code and its test has not passed")));
     }
-    row.gives.remove(&row.choice.pin.hash);
-    // PK-6: an accepted upgrade keeps the pack's Grant: what came with the old pin counts under the new one.
-    let old = row.choice.pin.hash;
-    row.came_with.values_mut().filter(|h| **h == old).for_each(|h| *h = up.pin.hash);
-    row.choice = row.choice.then(up.pin.clone());
-    row.prune_dominated_apart();
-    row.verdict = up.verdict;
+    row.advance_to(up.pin.clone(), up.verdict);
     row.upgrade = None;
     Ok(write(Some(&found), &mut row, place, true))
 }
@@ -1393,20 +1385,12 @@ pub fn accept_declared_judged(
         ));
     }
     PACK_LIFE.go(row.state, M::AcceptUpgrade, S::Active)?;
-    one_hash_per_version(view, Some(&row), new, row.upgrade.as_ref().map(|u| &u.pin))?;
+    let pin = new.pin();
+    one_hash_per_version(view, Some(&row), &pin, row.upgrade.as_ref().map(|u| &u.pin))?;
     let wider = widening(&old, new);
-    if let Some(up) = row.upgrade.clone() {
-        let live = live(&row)?;
-        row.upgrade = None;
-        release_upgrade_bytes(&mut row, &up, &live);
-    }
-    row.held.insert(new.content_hash(), new.encode());
-    let was = row.choice.pin.hash;
-    row.gives.remove(&was);
-    row.came_with.values_mut().filter(|h| **h == was).for_each(|h| *h = new.content_hash());
-    row.choice = row.choice.then(new.pin());
-    row.prune_dominated_apart();
-    row.verdict = None;
+    row.discard_upgrade(live)?;
+    row.held.insert(pin.hash, new.encode());
+    row.advance_to(pin, None);
     Ok((wider, owing_test_run(write(Some(&found), &mut row, place, true), new)))
 }
 
@@ -1421,7 +1405,15 @@ pub fn auto_land_upgrade(
     new: &Declaration,
     place: Place,
 ) -> Result<(AutoLanded, Batch), Refusal> {
-    land_non_widening(view, new, |row| live_held(view, row), place, true)
+    let (record, batch) = accept_non_widening(view, new, place)?;
+    let key = auto_landed_key(&record.pack, record.from, record.to);
+    let expected = view
+        .get(&key)
+        .map_or(Expected::Absent, |r| Expected::Version(r.version()));
+    let batch = batch
+        .expect(key.clone(), expected)
+        .put(Draft::of(key, KIND_AUTO_LANDED, place, &record));
+    Ok((record, batch))
 }
 
 /// Moves an active pack's pin to a strictly newer, non-widening compiled declaration on the
@@ -1433,7 +1425,7 @@ pub fn accept_non_widening(
     new: &Declaration,
     place: Place,
 ) -> Result<(AutoLanded, Batch), Refusal> {
-    land_non_widening(view, new, |row| live_held(view, row), place, false)
+    accept_non_widening_judged(view, new, |row| live_held(view, row), place)
 }
 
 /// [`accept_non_widening`], with the liveness asked of `live` only when an upgrade beside the pin is dropped.
@@ -1442,16 +1434,6 @@ pub fn accept_non_widening_judged(
     new: &Declaration,
     live: impl FnOnce(&CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal>,
     place: Place,
-) -> Result<(AutoLanded, Batch), Refusal> {
-    land_non_widening(view, new, live, place, false)
-}
-
-fn land_non_widening(
-    view: &dyn View,
-    new: &Declaration,
-    live: impl FnOnce(&CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal>,
-    place: Place,
-    record_auto_landed: bool,
 ) -> Result<(AutoLanded, Batch), Refusal> {
     if is_reserved(&new.name) {
         return Err(Refusal::new(
@@ -1511,47 +1493,24 @@ fn land_non_widening(
         ));
     }
     PACK_LIFE.go(row.state, M::AcceptUpgrade, S::Active)?;
-    let drop_upgrade = row
+    let pin = new.pin();
+    let replaced = row
         .upgrade
         .as_ref()
-        .is_some_and(|up| up.pin.version <= new.version);
-    one_hash_per_version(
-        view,
-        Some(&row),
-        new,
-        drop_upgrade
-            .then(|| row.upgrade.as_ref().map(|u| &u.pin))
-            .flatten(),
-    )?;
-    if drop_upgrade && let Some(up) = row.upgrade.clone() {
-        let live = live(&row)?;
-        row.upgrade = None;
-        release_upgrade_bytes(&mut row, &up, &live);
+        .map(|u| &u.pin)
+        .filter(|candidate| candidate.version <= new.version);
+    one_hash_per_version(view, Some(&row), &pin, replaced)?;
+    if replaced.is_some() {
+        row.discard_upgrade(live)?;
     }
-    row.held.insert(new.content_hash(), new.encode());
-    let was = row.choice.pin.hash;
-    row.gives.remove(&was);
-    row.came_with
-        .values_mut()
-        .filter(|h| **h == was)
-        .for_each(|h| *h = new.content_hash());
-    row.choice = row.choice.then(new.pin());
-    row.verdict = None;
+    row.held.insert(pin.hash, new.encode());
+    row.advance_to(pin, None);
     let record = AutoLanded {
         pack: new.name.clone(),
         from: old.version,
         to: new.version,
     };
-    let mut batch = owing_test_run(write(Some(&found), &mut row, place, true), new);
-    if record_auto_landed {
-        let record_key = auto_landed_key(&record.pack, record.from, record.to);
-        let record_expected = view
-            .get(&record_key)
-            .map_or(Expected::Absent, |r| Expected::Version(r.version()));
-        batch = batch
-            .expect(record_key.clone(), record_expected)
-            .put(Draft::of(record_key, KIND_AUTO_LANDED, place, &record));
-    }
+    let batch = owing_test_run(write(Some(&found), &mut row, place, true), new);
     Ok((record, batch))
 }
 
@@ -1569,10 +1528,10 @@ pub fn drop_upgrade_given(view: &dyn View, pack: &Name, live: &BTreeSet<ContentH
 pub fn drop_upgrade_judged(view: &dyn View, pack: &Name, live: impl FnOnce(&CatalogueRow) -> Result<BTreeSet<ContentHash>, Refusal>, place: Place) -> Result<Batch, Refusal> {
     let (found, mut row) = need_row(view, pack)?;
     PACK_LIFE.go(row.state, M::DropUpgrade, S::Active)?;
-    let up = row.upgrade.clone().ok_or_else(|| Refusal::new(words::UPGRADE_WAITS, format!("the pack {pack} has no upgrade beside its pin")))?;
-    let live = live(&row)?;
-    row.upgrade = None;
-    release_upgrade_bytes(&mut row, &up, &live);
+    if row.upgrade.is_none() {
+        return Err(Refusal::new(words::UPGRADE_WAITS, format!("the pack {pack} has no upgrade beside its pin")));
+    }
+    row.discard_upgrade(live)?;
     Ok(write(Some(&found), &mut row, place, false))
 }
 
@@ -1624,17 +1583,6 @@ pub fn live_held(view: &dyn View, row: &CatalogueRow) -> Result<BTreeSet<Content
         }
     }
     Ok(live)
-}
-
-/// An upgrade that goes (dropped, superseded, or the pack removed) takes its bytes with it, unless rows of a kind they
-/// declare remain (`live`, whatever the ancestry: a hash imported into as a candidate and replaced is in no pin's
-/// `saw`) or a pin this row chose had the same hash (PK-1). The give its install carried goes with it always.
-pub(crate) fn release_upgrade_bytes(row: &mut CatalogueRow, up: &UpgradeCandidate, live: &BTreeSet<ContentHash>) {
-    row.gives.remove(&up.pin.hash);
-    let chosen = |c: &PinChoice| c.pin.hash == up.pin.hash || c.saw.iter().any(|p| p.hash == up.pin.hash);
-    if !live.contains(&up.pin.hash) && !row.choices().any(chosen) {
-        row.drop_declaration(&up.pin.hash);
-    }
 }
 
 /// The facts a removal, a replace or an upgrade's going judges on, for the Gate's door to compute on the WHOLE moment
@@ -2022,8 +1970,30 @@ pub enum CatalogueMerge {
     Merged(Row),
 }
 
-fn catalogue_choices(row: &CatalogueRow) -> Vec<PinChoice> {
-    row.choices().cloned().collect()
+fn merged_branches(local: &CatalogueRow, arriving: &CatalogueRow) -> Vec<PinChoice> {
+    let mut by_pin = BTreeMap::new();
+    for branch in local.choices().chain(arriving.choices()) {
+        let entry = by_pin
+            .entry((branch.pin.version, branch.pin.hash))
+            .or_insert_with(|| PinChoice::first(branch.pin.clone()));
+        entry.saw.extend(branch.saw.iter().cloned());
+        entry.saw.remove(&entry.pin);
+    }
+
+    // Transitive closure. After each pivot, every path through the pins visited
+    // so far is represented in `saw`, including paths ending outside this pool.
+    let mut pool: Vec<_> = by_pin.into_values().collect();
+    for i in 0..pool.len() {
+        let (earlier, rest) = pool.split_at_mut(i);
+        let (via, later) = rest.split_first_mut().expect("pivot is in range");
+        for branch in earlier.iter_mut().chain(later) {
+            if branch.saw.contains(&via.pin) {
+                branch.saw.extend(via.saw.iter().cloned());
+                branch.saw.remove(&branch.pin);
+            }
+        }
+    }
+    pool.iter().filter(|c| is_maximal(c, pool.iter())).cloned().collect()
 }
 
 fn later_catalogue(
@@ -2165,59 +2135,7 @@ pub fn merge_catalogue_rows(local_row: &Row, arriving_row: &Row) -> Option<Catal
         return None;
     }
 
-    let mut by_pin: BTreeMap<(Version, ContentHash), PinChoice> = BTreeMap::new();
-    for c in catalogue_choices(&local)
-        .into_iter()
-        .chain(catalogue_choices(&arriving))
-    {
-        let key = (c.pin.version, c.pin.hash);
-        by_pin
-            .entry(key)
-            .and_modify(|existing| {
-                existing.saw.extend(c.saw.iter().cloned());
-                existing.saw.remove(&existing.pin);
-            })
-            .or_insert_with(|| {
-                let mut saw = c.saw;
-                saw.remove(&c.pin);
-                PinChoice { pin: c.pin, saw }
-            });
-    }
-
-    // Close `saw` transitively over the pooled choices.
-    loop {
-        let snapshot: Vec<PinChoice> = by_pin.values().cloned().collect();
-        let mut grew = false;
-        for entry in by_pin.values_mut() {
-            for other in &snapshot {
-                if other.pin != entry.pin && entry.saw.contains(&other.pin) {
-                    let before = entry.saw.len();
-                    entry.saw.extend(other.saw.iter().cloned());
-                    entry.saw.remove(&entry.pin);
-                    if entry.saw.len() > before {
-                        grew = true;
-                    }
-                }
-            }
-        }
-        if !grew {
-            break;
-        }
-    }
-
-    let pooled: Vec<PinChoice> = by_pin.into_values().collect();
-    let survivors: Vec<PinChoice> = pooled
-        .iter()
-        .filter(|candidate| {
-            !pooled.iter().any(|other| {
-                other.pin != candidate.pin
-                    && other.saw.contains(&candidate.pin)
-                    && !candidate.saw.contains(&other.pin)
-            })
-        })
-        .cloned()
-        .collect();
-
+    let survivors = merged_branches(&local, &arriving);
     let arriving_later =
         later_catalogue(local_row, &local, arriving_row, &arriving) == Ordering::Less;
     let (later_row, later_body, earlier_row, earlier_body) = if arriving_later {
@@ -2276,8 +2194,6 @@ mod hold_tests;
 mod version_hash_row_tests;
 #[cfg(test)]
 mod kept_kinds_tests;
-#[cfg(test)]
-mod in_force_tests;
 #[cfg(test)]
 mod read_body_tests;
 #[cfg(test)]

@@ -1,8 +1,7 @@
 //! `scope.model_routes`: the one map by which the Owner lets a model elsewhere read places of his. Empty until he sets
 //! it, his alone or his whom he opens it to, and read strictly: what is not well formed carries nothing.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_decls::setting::{SetBy, SlotValue, Value};
@@ -16,7 +15,6 @@ use core_grant::judge::setting_key_power;
 use core_rows::scope::level;
 use core_scope::route::Carry;
 use core_setting::{SettingPlace, words};
-use laboratory::*;
 
 const ROUTE: Name = Name::new("model.route.alpha");
 
@@ -133,8 +131,7 @@ fn owner_sets_one_model_route_map() {
     assert_eq!(read(&lab.gate, HOST), carry("b", level::PRIVATE));
     // Taken back between her signature and the write: nothing is written.
     let again = slot(vault, carries("a", None));
-    let frame = lab.frame(&SET, encode(&again), vault_place());
-    let request = lab.request(SET, frame, vault_place());
+    let request = lab.request_at(SET, &again, vault_place());
     let signed = lab.signed_in_advance(&mina, &request);
     lab.gate.hand_signed_acts(request.call, signed);
     done(lab.call(OWNER, TAKE_BACK, &TakeBack { grant }));

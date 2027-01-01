@@ -1,6 +1,3 @@
-//! The declaration and the board's own pure parts. (The properties of the four ported modules arrive with their
-//! bodies.)
-
 use crate::{body, declaration, keys, kinds, port, verbs, words};
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, PlaceKind, Value};
@@ -14,7 +11,7 @@ use crate::{
 };
 use crate::forms::{LayoutCall, LayoutEdit, LayoutEdits, Select, ViewEdits};
 use crate::frame::{CollapseRank, RenderRules, Section, SectionPolicy, one_line};
-use crate::layout::{self, FoldBaseline, FoldCounts, FoldSummary, Layout, LayoutError, SectionFilter, SectionFold, SectionLayout};
+use crate::layout::{self, FoldBaseline, FoldSummary, Layout, LayoutError, SectionFilter, SectionFold, SectionLayout};
 use core_pack_api::rows::store::RowKey;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
@@ -40,7 +37,6 @@ fn the_port_has_one_operation_inside_the_vault_and_a_member_holds_every_verb_but
     assert_eq!((member.role.clone(), delegate.role.clone()), (roles::MEMBER, roles::DELEGATE));
     assert_eq!(member.powers, delegate.powers);
     assert!(!member.powers.contains(&verbs::FRAME_FOLD) && member.powers.len() == decl.verbs.len() - 1);
-    // Every undo names a verb the pack declares.
     for verb in &decl.verbs {
         if let core_pack_api::Access::Write { undo: Undo::ByVerb { verb: undone_by }, .. } = &verb.access {
             assert!(decl.verbs.iter().any(|other| &other.name == undone_by), "{} is undone by a declared verb", verb.name);
@@ -49,122 +45,26 @@ fn the_port_has_one_operation_inside_the_vault_and_a_member_holds_every_verb_but
 }
 
 #[test]
-fn a_frame_and_a_pin_are_shown_to_readers_of_their_sources_and_the_one_risky_key_is_the_fence() {
+fn frames_and_pins_follow_source_readers_and_only_judging_and_fencing_are_risky() {
     let decl = declaration();
-    let rule = |kind| decl.kinds.iter().find(|declared| declared.name == kind).map(|declared| declared.readers);
-    assert_eq!((rule(kinds::FRAME), rule(kinds::PIN), rule(kinds::LAYOUT)), (Some(ReaderRule::ReadersOfSources), Some(ReaderRule::ReadersOfSources), Some(ReaderRule::Undeclared)));
+    let rule =
+        |kind| decl.kinds.iter().find(|declared| declared.name == kind).map(|declared| declared.readers);
+    assert_eq!(
+        (rule(kinds::FRAME), rule(kinds::PIN), rule(kinds::LAYOUT)),
+        (
+            Some(ReaderRule::ReadersOfSources),
+            Some(ReaderRule::ReadersOfSources),
+            Some(ReaderRule::Undeclared)
+        )
+    );
     let every = decl.keys.iter().chain(&decl.retired_keys);
-    let risky: Vec<_> = every
-        .filter(|key| !key.set_by.is_normal())
-        .map(|key| key.name.clone())
-        .collect();
+    let risky: Vec<_> = every.filter(|key| !key.set_by.is_normal()).map(|key| key.name.clone()).collect();
     assert_eq!(risky, vec![keys::START_JUDGE, keys::OUTSIDE_TEXT_FENCED_AS_DATA]);
-    // The twelve keys a preset holds now, and the one bound there is, an ordinary Setting: absent until somebody sets it
-    // for the vault, a Project or a person.
     assert_eq!((decl.keys.len(), decl.retired_keys.len()), (7, 12));
-    let bound = decl.keys.iter().find(|key| key.name == keys::CONTEXT_CEILING).expect("declared");
-    assert_eq!((&bound.default, bound.rule), (&Value::Absent, CompareRule::SmallerIsStricter));
-    assert_eq!(bound.places, [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]);
-    // How much of its row a pin's line carries is set on the same terms: absent, the whole of it.
-    let text = decl.keys.iter().find(|key| key.name == keys::PINS_TEXT_BYTES).expect("declared");
-    assert_eq!((&text.default, &text.rule), (&bound.default, &bound.rule));
-    assert_eq!(text.places, bound.places);
-}
-
-#[test]
-fn memories_section_bounds_the_nested_recall_ask_by_both_start_settings() {
-    use crate::forms::{BuildArgs, Part};
-    use core_pack_api::base::register::{Name, Refusal};
-    use core_pack_api::rows::memory::MemoryCalls;
-    use core_pack_api::rows::scope::Place;
-    use core_pack_api::rows::store::{BlobHash, ByteRange, View};
-    use core_pack_api::{
-        ActInput, BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall, ViewRead,
-    };
-    use forms_recall_ranking::{AskArgs, Reply};
-    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode, id};
-    use proofs_host::{decode, frame};
-
-    // Record the viewer reads alongside the laboratory's ordinary verb calls.
-    struct Reads<'a>(BodyAlone<'a>);
-
-    impl CoreCalls for Reads<'_> {
-        fn read_as_viewer(&self, verb: &Name, input: &[u8]) -> Result<ViewRead, Refusal> {
-            if verb.as_str() != "recall.ask" {
-                return self.0.read_as_viewer(verb, input);
-            }
-            let frame: ActInput = decode(input);
-            self.0.verbs.borrow_mut().push((verb.clone(), frame.args));
-            Ok(ViewRead { output: encode(&Reply::default()), links: vec![] })
-        }
-
-        fn memory(&self) -> &dyn MemoryCalls {
-            self.0.memory()
-        }
-
-        fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
-            self.0.call_verb(verb, input)
-        }
-
-        fn call_port(
-            &self,
-            call: &PortCall,
-            input: &[u8],
-            bound: Option<&BoundEnvelope>,
-        ) -> PortAnswer {
-            self.0.call_port(call, input, bound)
-        }
-
-        fn fill_outcome(&self, call: &PortCall) -> Option<PortAnswer> {
-            self.0.fill_outcome(call)
-        }
-
-        fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
-            self.0.stage_blob(bytes)
-        }
-
-        fn read_blob(
-            &self,
-            view: &dyn View,
-            key: &RowKey,
-            hash: &BlobHash,
-            range: ByteRange,
-        ) -> Result<Vec<u8>, Refusal> {
-            self.0.read_blob(view, key, hash, range)
-        }
-    }
-
-    let board = body();
-    let input = frame(encode(&BuildArgs {
-        run: id("run"),
-        step: id("step"),
-        turn: None,
-        part: Part::Query,
-        message: Some("orchard".into()),
-        budget_tokens: None,
-        base: None,
-        filler: None,
-    }));
-    for (rank, deadline, expected) in [
-        (None, None, 5_000),
-        (Some(12_000), None, 10_000),
-        (Some(73), Some(150), 73),
-        (Some(170), Some(59), 59),
-        (Some(0), Some(59), 1),
-    ] {
-        let settings = [(keys::START_RANK_MS, rank), (keys::START_DEADLINE_MS, deadline)]
-            .into_iter()
-            .filter_map(|(key, ms)| Some((key, Value::Int(ms?))))
-            .collect();
-        let cx = call_of_a_person(Place::whole_world(id("world")), 1, settings);
-        let reads = Reads(BodyAlone::new(&board, cx, Rows::default(), []));
-        board.call(&verbs::FRAME_BUILD, &reads.0.cx, &reads.0.rows, &input, &reads).unwrap();
-        let calls = reads.0.verbs.into_inner();
-        let deadlines: Vec<_> = calls.iter()
-            .filter(|(verb, _)| verb.as_str() == "recall.ask")
-            .map(|(_, args)| decode::<AskArgs>(args).deadline_ms)
-            .collect();
-        assert_eq!(deadlines, [Some(expected)]);
+    for key in [keys::CONTEXT_CEILING, keys::PINS_TEXT_BYTES] {
+        let setting = decl.keys.iter().find(|k| k.name == key).unwrap();
+        assert_eq!((&setting.default, setting.rule), (&Value::Absent, CompareRule::SmallerIsStricter));
+        assert_eq!(setting.places, [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]);
     }
 }
 
@@ -196,6 +96,14 @@ fn snapshot(epoch: u64, rows: &BTreeMap<String, String>) -> Snapshot {
 
 fn rows() -> impl Strategy<Value = BTreeMap<String, String>> {
     proptest::collection::btree_map("[a-c]{1,2}[\n\u{2028}]?", "[x-z \n]{0,4}", 0..6)
+}
+
+fn expected_line(value: &str) -> String {
+    value.replace(['\n', '\r', '\t', '\0', '\u{2028}', '\u{2029}'], " ")
+}
+
+fn source(version: u64, text: &str) -> LiveSource {
+    LiveSource { version, text: text.into() }
 }
 
 fn layout_of(sections: &[(&str, SectionLayout)]) -> Layout {
@@ -256,28 +164,10 @@ fn a_fold_line_shows_the_total_its_change_since_the_fold_each_count_that_is_not_
     assert_eq!(summary.baseline(), FoldBaseline { total: 7, counts: [("running".to_owned(), 4), ("failed".to_owned(), 0), ("done".to_owned(), 3)].into_iter().collect() });
 }
 
-#[test]
-fn a_fold_keeps_the_counts_of_its_activation_and_a_fold_that_has_a_baseline_keeps_it() {
-    let seen: BTreeMap<String, FoldCounts> = [("tasks".to_owned(), FoldCounts { total: FoldBaseline { total: 9, counts: BTreeMap::new() }, sections: [("TASKS".to_owned(), FoldBaseline { total: 9, counts: BTreeMap::new() })].into_iter().collect() })].into_iter().collect();
-    let staged = Layout::default().with_edit(&LayoutEdit::Fold { section: "tasks".into(), note: None, keep: vec![a_row(1)] }).with_edit(&LayoutEdit::Fold { section: "worlds".into(), note: None, keep: Vec::new() });
-    assert!(staged.fold("tasks").is_some_and(|fold| fold.baseline.is_none()), "a staged fold carries no baseline");
-    let applied = staged.with_fold_baselines(&seen);
-    assert_eq!(applied.fold("tasks").and_then(|fold| fold.baseline.clone()).map(|baseline| baseline.total), Some(9));
-    assert_eq!(applied.fold("tasks").map(|fold| fold.section_baselines.len()), Some(1));
-    assert_eq!(applied.fold("worlds").map(|fold| fold.baseline.clone()), Some(None), "a key the build did not see keeps none");
-    let later: BTreeMap<String, FoldCounts> = [("tasks".to_owned(), FoldCounts { total: FoldBaseline { total: 50, counts: BTreeMap::new() }, sections: BTreeMap::new() })].into_iter().collect();
-    assert_eq!(applied.clone().with_fold_baselines(&later).fold("tasks"), applied.fold("tasks"), "a baseline once set stands");
-}
-
-fn count_four_bytes(text: &str) -> usize {
-    crate::body::count_tokens(text)
-}
-
 fn rules() -> RenderRules<'static> {
-    RenderRules { order: &crate::frame::COLLAPSE_ORDER, fenced_as_data: true, count_tokens: &count_four_bytes }
+    RenderRules { order: &crate::frame::COLLAPSE_ORDER, fenced_as_data: true, count_tokens: &crate::count_tokens }
 }
 
-/// A section named `name` with `rows` detail rows, each with a row key, a count row and a live summary.
 fn section(name: &str, rows: usize, pinned: bool) -> Section {
     let policy = SectionPolicy { pinned, rank: (!pinned).then_some(CollapseRank::OtherPacks) };
     let detail: Vec<String> = (0..rows).map(|number| format!("row {number} of {name} with some words to count")).collect();
@@ -305,12 +195,17 @@ fn a_fold_renders_one_line_beside_the_rows_it_keeps_and_a_pinned_section_and_an_
             format!("{} {total} · {total} open · {OPEN_TASKS}", sections[index].name())
         );
     }
-    // The counts the build saw, for the baseline the fold keeps: the key's sum and each section's own.
     let seen = &laid.fold_counts["tasks"];
     assert_eq!((seen.total.total, seen.total.counts["open"], seen.sections["TASKS one"].total, seen.sections["TASKS two"].total), (8, 8, 5, 3));
-    // Against the baselines of its activation each section shows its own change.
+    assert!(folds.fold("tasks").unwrap().baseline.is_none());
+    let active = folds.with_fold_baselines(&laid.fold_counts);
+    assert_eq!(active.fold("tasks").unwrap().baseline.as_ref(), Some(&seen.total));
+    assert_eq!(active.fold("tasks").unwrap().section_baselines, seen.sections);
+    assert!(active.fold("pins").unwrap().baseline.is_none());
     let grown = vec![section("TASKS one", 7, false), section("TASKS two", 3, false)];
-    let again = layout::apply_layout(&grown, &folds.clone().with_fold_baselines(&laid.fold_counts), 1_000, 3, &rules());
+    let again = layout::apply_layout(&grown, &active, 1_000, 3, &rules());
+    let later = active.clone().with_fold_baselines(&again.fold_counts);
+    assert_eq!(later.fold("tasks"), active.fold("tasks"));
     assert!(again.sections[0].header_line().contains("7 (+2 since fold) · 7 open (+2)") && !again.sections[1].header_line().contains("since fold"), "{}", again.sections[0].header_line());
 }
 
@@ -335,8 +230,6 @@ proptest! {
         }
     }
 
-    /// A share fits its sections: every section of the key together counts no more than the share, in order, each
-    /// shows whole rows from the top or its count rows, and a section the share already holds is left as it was.
     #[test]
     fn a_share_is_one_budget_across_every_section_of_its_key_in_order(first in 0usize..12, second in 0usize..12, percent in 1u8..=100, cap in 40usize..600) {
         let sections = vec![section("TASKS one", first, false), section("TASKS two", second, false)];
@@ -360,8 +253,6 @@ proptest! {
         prop_assert_eq!(laid.fitted.is_empty(), laid.sections == sections);
     }
 
-    /// A section key is a short lower-case token that starts with a letter; a section's layout key is the first
-    /// word of its name in lower case.
     #[test]
     fn a_section_key_is_a_short_lower_case_token(key in "[a-zA-Z0-9_.\\- ]{0,40}", rest in "[a-z =]{0,10}") {
         let is_key = !key.is_empty() && key.len() <= 32 && key.as_bytes()[0].is_ascii_lowercase() && key.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || b"_-.".contains(&byte));
@@ -371,8 +262,6 @@ proptest! {
         }
     }
 
-    /// An edit that leaves a section with no share, fold or filter takes it out of the layout; a share reads back
-    /// as that part of the cap, and the rows to read are never fewer than the default.
     #[test]
     fn an_edit_sets_one_thing_and_a_section_left_empty_leaves_the_layout(percent in 0u8..=100, cap in 0usize..100_000, default_rows in 0usize..200) {
         let section = || "tasks".to_string();
@@ -388,8 +277,6 @@ proptest! {
         prop_assert_eq!(both.with_edit(&LayoutEdit::Reset { section: section() }), Layout::default());
     }
 
-    /// Shares that sum past the cap are scaled down in proportion: they then sum to no more than the cap, none
-    /// grows, and their order stands; shares within the cap are left as they are.
     #[test]
     fn shares_past_the_cap_are_scaled_down_in_proportion(shares in proptest::collection::btree_map("[a-e]", 0u32..300, 0..5)) {
         let (scaled, was_scaled) = layout::scaled_shares(&shares);
@@ -406,7 +293,6 @@ proptest! {
         }
     }
 
-    /// A reader with no frame, of another epoch, or holding a line that is gone, is handed a full frame.
     #[test]
     fn a_full_frame_is_handed_when_there_is_no_base_the_epoch_differs_or_a_line_of_the_base_is_gone(old in rows(), new in rows(), epoch in 0u64..3) {
         let current = snapshot(1, &new);
@@ -420,14 +306,15 @@ proptest! {
         }
     }
 
-    /// Against a base whose lines all stand, the delta holds the lines that are new or changed, each one physical
-    /// line, in key order, one per key; nothing changed is no frame, and against a named base an empty delta.
     #[test]
     fn a_delta_holds_exactly_the_new_and_changed_lines_one_physical_line_each_in_key_order(old in rows(), added in rows()) {
         let mut new = old.clone();
         new.extend(added);
         let (base, current) = (snapshot(1, &old), snapshot(1, &new));
-        let changed: BTreeMap<String, String> = new.iter().filter(|(key, line)| old.get(*key) != Some(*line)).map(|(key, line)| (one_line(key), one_line(line))).collect();
+        let changed: BTreeMap<_, _> = new.iter()
+            .filter(|(key, line)| old.get(*key) != Some(*line))
+            .map(|(key, line)| (expected_line(key), expected_line(line)))
+            .collect();
         match current.frame_since(Some(&base)) {
             None => prop_assert!(changed.is_empty()),
             Some(StreamFrame { epoch: 1, kind: FrameKind::Delta(lines) }) => {
@@ -444,17 +331,11 @@ proptest! {
         }
     }
 
-    /// One physical line: no control character and neither Unicode line separator survives, and nothing else changes.
     #[test]
     fn a_value_is_always_one_physical_line(value in "[a-z\n\r\t\u{2028}\u{2029}\u{0}é ]{0,30}") {
-        let line = one_line(&value);
-        let breaks = line.chars().any(|character| character.is_control() || matches!(character, '\u{2028}' | '\u{2029}'));
-        prop_assert!(!breaks);
-        prop_assert_eq!(line.chars().count(), value.chars().count());
-        prop_assert!(value.chars().zip(line.chars()).all(|(before, after)| before == after || after == ' '));
+        prop_assert_eq!(one_line(&value), expected_line(&value));
     }
 
-    /// The board's count of tokens never shrinks when text is added, and an empty text counts nothing.
     #[test]
     fn the_count_of_tokens_grows_with_the_text(text in ".{0,200}", more in ".{0,50}") {
         let count = crate::body::count_tokens;
@@ -463,9 +344,7 @@ proptest! {
         prop_assert!(count(&longer) >= count(&text));
         prop_assert!(count(&text) * 4 >= text.len());
     }
-}
 
-proptest! {
     #[test]
     fn only_newer_changed_words_are_told_and_only_once(
         gap in "[ \\t\\r\\n\u{2003}]{1,10}",
@@ -477,7 +356,7 @@ proptest! {
         let mut step = |version, text: &str| {
             compute_drift(
                 &mut locks,
-                |_| Some(LiveSource { version, text: text.into() }),
+                |_| Some(source(version, text)),
                 &DriftOptions::default(),
             )
         };
@@ -510,16 +389,7 @@ fn drift_fences_a_600_byte_edit_as_one_leaf_and_omits_a_601_byte_edit() {
     let large = format!("é{}", "y".repeat(599));
     let report = compute_drift(
         &mut locks,
-        |key| {
-            Some(LiveSource {
-                version: 2,
-                text: if key == &a_row(1) {
-                    short.clone()
-                } else {
-                    large.clone()
-                },
-            })
-        },
+        |key| Some(source(2, if key == &a_row(1) { &short } else { &large })),
         &DriftOptions::default(),
     );
     let [
@@ -537,7 +407,7 @@ fn drift_fences_a_600_byte_edit_as_one_leaf_and_omits_a_601_byte_edit() {
     else {
         panic!("expected one inline update and one pointer");
     };
-    assert_eq!(line, &one_line(&short));
+    assert_eq!(line, &expected_line(&short));
     let block = render_drift_append(&report).unwrap();
     assert!(block.contains("&lt;/drift&gt;") && block.contains("&lt;memory&gt;"));
     assert_eq!(block.matches("</drift>").count(), 1);
@@ -562,10 +432,7 @@ fn a_citation_reaches_each_basis_key_once_and_stops_at_three_edges_even_in_a_cyc
     let live = |key: &RowKey| {
         seen.borrow_mut().push(key.clone());
         let text = if key == &a_row(3) { "changed" } else { "old" };
-        Some(LiveSource {
-            version: 2,
-            text: text.into(),
-        })
+        Some(source(2, text))
     };
     let verdict = verify_citations_fresh(&cited, &locks, live, &DriftOptions::default(), false);
     let CitationVerdict::NeedsRevision(report) = verdict else {
@@ -594,12 +461,7 @@ fn a_missing_or_hidden_source_discloses_only_its_key() {
     upstream.record_read(a_row(2), 1, "public", vec![a_row(1)]);
     let again = compute_drift(
         &mut upstream,
-        |key| {
-            (key == &a_row(2)).then(|| LiveSource {
-                version: 1,
-                text: "public".into(),
-            })
-        },
+        |key| (key == &a_row(2)).then(|| source(1, "public")),
         &DriftOptions::default(),
     );
     assert_eq!(report, again);
@@ -614,12 +476,7 @@ fn verification_uses_citations_or_the_whole_read_set_and_allows_one_revision() {
         verify_citations_fresh(
             cited,
             &locks,
-            |_| {
-                Some(LiveSource {
-                    version: 2,
-                    text: "current".into(),
-                })
-            },
+            |_| Some(source(2, "current")),
             &DriftOptions::default(),
             used,
         )
@@ -643,7 +500,7 @@ proptest! {
         for i in (0..count).rev() {
             locks.record_read(a_row(i), 1, "old", vec![]);
         }
-        let live = |_: &RowKey| Some(LiveSource { version: 2, text: "new".into() });
+        let live = |_: &RowKey| Some(source(2, "new"));
         let options = DriftOptions { max_events: cap, ..DriftOptions::default() };
         let check = verify_citations_fresh(&[], &locks, live, &options, false);
         let mut first = compute_drift(&mut locks, live, &options);

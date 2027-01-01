@@ -1,12 +1,14 @@
-//! A lead leaves a detached builder behind with `oneiron job authorize`: the offer is chosen and frozen, the worker
-//! runs boxed after the lead's turn ended, its verified product comes back once, and is read by its lead alone.
+//! Detached selection, authorization and result delivery through the keyed carrier.
+#[path = "local_job/delivery.rs"]
+mod delivery;
+use crate::seat_window_support::chat::offer;
 use core_pack_api::ContentHash;
-use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
-use core_pack_api::rows::scope::Place;
+use delivery::JobEnd;
 use host_home::linked::linked;
 use host_node::detached::Selection;
-use pack_model_routing::forms::{CallKind, OfferRow, PaidBy};
+use pack_model_routing::forms::PaidBy;
 use pack_model_routing::keys;
 use proofs_host::program::{now_ms, read, text, with, world};
 use proofs_host::seats::{Company, id, key_of, raw, shows};
@@ -15,7 +17,6 @@ use proofs_host::{decode, holds};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
-/// A company whose Owner put offers of every kind in his house order; two of them can carry a detached job.
 fn company() -> (Company, Value) {
     let c = Company::open(linked);
     c.ample();
@@ -27,20 +28,14 @@ fn company() -> (Company, Value) {
     ] {
         c.offers(name, paid, account);
     }
-    // An offer an agent outside this engine answers at: the mark is a field of the row.
-    let outside = OfferRow {
-        name: "outside".into(),
-        model: "fam/outside-1".into(),
-        provider: "prov-outside".into(),
-        wire_model: "outside".into(),
-        kinds: vec![CallKind::Generate],
-        paid: PaidBy::Plan,
-        outside_agent: true,
-        question_prefix: String::new(),
-        document_prefix: String::new(),
-        question_fields: BTreeMap::new(),
-        document_fields: BTreeMap::new(),
-    };
+    let mut outside = offer(
+        "outside",
+        "fam/outside-1",
+        "prov-outside",
+        "outside",
+        PaidBy::Plan,
+    );
+    outside.outside_agent = true;
     let put = c.ask(
         "call",
         json!({"verb": "model.offer.put", "place": c.place, "args_raw": raw(&outside)}),
@@ -50,43 +45,31 @@ fn company() -> (Company, Value) {
     (c, rule)
 }
 
-/// `core_setting::store_place(SettingPlace::Vault)`: where the nested read of `model.roles`
-/// was served. Reading there is narrower than giving the lead `memory.read` over the vault.
-pub(super) fn settings_place() -> Place {
-    Place::whole_world(Id::of(Purpose::new("setting.vault_place"), &[b"vault"]))
-}
-
-/// SC17: a repeat needs sight of the rows the authorization read, not just `setting.read`.
+// SC17 replay needs memory.read where model.roles is stored.
 fn allow_replay(c: &Company) {
     c.give_at(
-        &json!(settings_place()),
+        &json!(core_setting::store_place(
+            &core_setting::SettingPlace::Vault
+        )),
         c.team.lead.holder(),
         &["memory.read"],
         json!("Ordinary"),
     );
 }
 
-/// The frozen choice a ticket's rule holds.
 fn choice(ticket: &Value) -> Selection {
     let words = text(&ticket["rule"]).strip_prefix("plan-v1:").unwrap();
     decode(&hex::decode_vec(words).unwrap())
 }
 
-/// The carrier hands the kept result to the lead's room, twice under one name: the turn it stands as.
 fn deliver(c: &Company, order: &Value) -> Value {
     let (carrier, named) = (&c.team.carrier, json!({"order": order}));
-    let report = c.by(carrier, "gpu.result.delivery", named.clone());
-    let bytes = hex::encode(&read::<Vec<u8>>(&report["args"]));
-    let post = json!({"verb": "talk.turn.job_end", "place": c.place, "args_raw": bytes, "call": report["call"]});
-    for _ in 0..2 {
-        let told = c.tell_as(carrier, post.clone());
-        assert_eq!(told["result"]["answer"], "done", "{told}");
-    }
+    let request = JobEnd::read(c, order);
+    let posted = request.post(c);
+    assert_eq!(request.post(c), posted);
     c.by(carrier, "gpu.result.reconcile", named)["Applied"]["turn"].take()
 }
 
-/// The ticket names the offer, its route, the effort, the account and the most it may run, and why each better
-/// offer was passed over; the same words give the same ticket, other words or a forged choice are refused.
 #[test]
 fn selection_record_names_offer_route_effort_account_maximum() {
     let (c, rule) = company();
@@ -137,8 +120,6 @@ fn selection_record_names_offer_route_effort_account_maximum() {
     assert_eq!(refused, "gpu.invalid_binding");
 }
 
-/// Without sight of the settings rows even the lead gets an applied receipt but no ticket id.
-/// Granting just that read lets the same call confirm the original ticket.
 #[test]
 fn a_repeat_without_the_settings_read_is_denied() {
     let (c, _) = company();
@@ -157,8 +138,6 @@ fn a_repeat_without_the_settings_read_is_denied() {
     assert_eq!(c.chosen(&c.team, &words), ticket);
 }
 
-/// A later house order is for later tickets: an earlier one keeps its offer, and a ticket whose offer left the order
-/// is refused, never given another.
 #[test]
 fn later_house_order_change_keeps_dispatched_choice() {
     let (c, _) = company();
@@ -180,8 +159,6 @@ fn later_house_order_change_keeps_dispatched_choice() {
     assert_eq!(refused, "gpu.invalid_binding");
 }
 
-/// A role kept on this machine since its ticket was frozen: the job placed for an offer elsewhere is given up and
-/// never started, and the job of a role the Setting does not name runs.
 #[test]
 fn a_role_kept_on_this_machine_starts_no_job_that_was_placed_for_an_offer_elsewhere() {
     let (c, _) = company();
@@ -203,8 +180,6 @@ fn a_role_kept_on_this_machine_starts_no_job_that_was_placed_for_an_offer_elsewh
     assert_eq!(launched.collect::<Vec<_>>(), [started]);
 }
 
-/// The carrier can only redeem the very ticket. The worker's word "complete" ends nothing while it lives, and a
-/// product that is not the one it named is refused.
 #[test]
 fn builder_runs_boxed_after_parent_turn_ends() {
     let (c, _) = company();
@@ -238,8 +213,6 @@ fn builder_runs_boxed_after_parent_turn_ends() {
     shows(&c.result(&order)["result"], mismatch);
 }
 
-/// After a reopen the lead finds the job by its request and reads the verified bytes with the one cost of the run;
-/// its end stands in the room once and finishes no task, and another lead and the carrier read nothing.
 #[test]
 fn fresh_session_reads_verified_bounded_result() {
     let (mut c, _) = company();
@@ -267,7 +240,6 @@ fn fresh_session_reads_verified_bounded_result() {
     assert_ne!(task["state"], "Done");
 }
 
-/// The words that wake the lead are the review's verdict alone: what must be fixed, or that nothing must.
 #[test]
 fn review_wake_summary_lists_only_must_fix() {
     let (c, _) = company();
@@ -293,8 +265,6 @@ fn review_wake_summary_lists_only_must_fix() {
     }
 }
 
-/// A receipts file of the form before detached jobs opens, its answers and attempts kept, and holds a running
-/// detached job over the next opening, which ends it as any other.
 #[test]
 fn legacy_seven_field_receipts_bin_opens_and_round_trips_with_detached() {
     let (mut c, _) = company();
@@ -323,11 +293,7 @@ fn legacy_seven_field_receipts_bin_opens_and_round_trips_with_detached() {
     let path = c.file("state/receipts.bin");
     std::fs::write(&path, [&ContentHash::of(&body).0[..], &body].concat()).unwrap();
     c.home.open();
-    let made = c.chosen(
-        &c.team,
-        &c.dispatch(&c.team, "after the old form", "Result", json!({})),
-    );
-    let order = c.placed(&c.team, &made);
+    let (made, order) = c.detached(&c.team, "after the old form");
     let attempt = c.running(&order);
     c.home.reopen();
     let kept = std::fs::read(&path).unwrap();

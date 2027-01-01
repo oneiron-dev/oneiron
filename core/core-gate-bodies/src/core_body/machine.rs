@@ -1,12 +1,7 @@
-//! Machine's verbs (DESIGN.md 3.4; step 3, 1.9; "What a bare node can do" item 4): show a pairing
-//! link; redeem it (the machine's Grant is given in the same act); say whose a paired machine is
-//! and what it is for (the owner's answer given later, a change of its role, the settling of two
-//! answers); remove a machine (with the take-backs of its Grants in the same act); pick the home
-//! machine; set a machine's residence level (in a rooted vault a signed Setting act, so that it
-//! travels); set its display name; name a machine for an agent; read the machines.
-//!
-//! A machine joins only on the owner's yes, and pairing alone never makes it run work (DESIGN.md
-//! part 5): `redeem` gives `machine.hold` and nothing else (MA-4, Machine's `PAIRING_GIVES`).
+//! A machine joins with the Owner's approval. Pairing grants only
+//! `machine.hold` (MA-4), so the new machine still needs authority to run work.
+//! Removing it revokes its grants in the same act. A rooted vault signs
+//! residence changes as Setting acts so they replicate.
 
 use super::{act, args, draft, effects, needs_root, output, read, this_machine, write, words};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
@@ -282,7 +277,7 @@ fn set_residence(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFac
         core_machine::residence_within_grant(a.level, &f.grant, &a.machine, cx.at)?;
         core_machine::home_keeps_everything(&f.machine, &a.machine, a.level)?;
         let batch = core_setting::set(view, &facts.tables.keys, &core_machine::KEY_RESIDENCE, SettingPlace::Machine(a.machine.0), a.level.value())?;
-        return Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() });
+        return Ok(super::rows_only(batch));
     }
     // Machine's one draft of a level: the machine is in, the level is within its Grant, and the picked home keeps
     // everything (RP-8). It is Setting's act on the machine's slot, seeing the slot's heads.
@@ -408,7 +403,6 @@ mod tests {
         m
     }
 
-    /// The machine's pairing Grant on the whole vault: given by hand to the part, as the fold would have.
     fn pairing_grant(bed: &mut Bed, m: MachineId, act: &str) {
         let payload = core_grant::fold::payload(&core_machine::pairing::pairing_give(m, Reach::Vault, None));
         let (next, _) = core_grant::rows::apply_on_one_machine(
@@ -442,11 +436,8 @@ mod tests {
         assert_eq!(kinds, vec![core_machine::acts::KIND_REMOVED, core_grant::act_kinds::TAKE_BACK]);
     }
 
-    /// A guard before a loss that cannot be undone (Machine's last full copy), asked as the fold of the log asks it:
-    /// the home does not leave, whatever level another machine is set to hold, and ALSO not when a machine that stays
-    /// has compared full with it and this machine kept the record (the fold reads no such record, so the body must not
-    /// let through what every machine's fold would make count for nothing). A machine that is not the home leaves
-    /// freely, and the home of before leaves after its hand-over.
+    // The log fold cannot see a local full-copy comparison. The body must wait
+    // for the home handover before admitting retirement, even with that comparison.
     #[test]
     fn the_home_leaves_only_when_a_machine_that_stays_has_compared_full_with_it() {
         use core_replica::copies::{compare_with_home, countersign_compare, keep_compare, point_at_home};
@@ -496,8 +487,6 @@ mod tests {
         assert_eq!(word(r), words::NEEDS_ROOT);
     }
 
-    /// RP-8 (the second reader's finding on this verb): the picked home keeps everything. The verb
-    /// goes through Machine's guard with a root (Machine's own draft) and without one.
     #[test]
     fn the_level_of_the_picked_home_is_not_lowered_by_the_verb() {
         let mut bed = Bed::with_owner("ann");
@@ -515,7 +504,6 @@ mod tests {
         assert_eq!(a.acts.iter().map(|d| d.kind.clone()).collect::<Vec<_>>(), vec![core_setting::ACT_SET]);
     }
 
-    // A machine with no Grant on the whole vault must not be made a full copy.
     #[test]
     fn a_full_copy_needs_a_grant_on_the_whole_vault() {
         let mut bed = Bed::with_owner("ann");

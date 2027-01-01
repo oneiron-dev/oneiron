@@ -1,27 +1,32 @@
-//! `checkin.own_ask_state` tells the person who asked how their own ask stands: it waits, it went, or the word it ended
-//! in, and when. Of anybody else's ask it says what it says of none.
+//! Ask state is private to the asker. Even the Owner cannot distinguish another person’s ask from a missing one.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
+use core_checkin::WithdrawReason::RunCancelled;
 use core_checkin::words::*;
-use core_checkin::{AskId, KIND_ASK, Reply, WithdrawReason, ask_key, read_ask};
+use core_checkin::{AskId, AskRow, KIND_ASK, Reply, ask_key};
 use core_decls::grant::{powers, roles};
 use core_gate::HeldId;
 use core_gate::call::read_held;
 use core_gate::core_body::part_a::memory::{self, Redaction};
-use core_gate::core_body::part_b::checkin::*;
+use core_gate::core_body::part_b::checkin::{self, *};
 use core_gate::open::vault_place;
 use core_memory::shapes::KIND_RECORD;
 use core_pack_api::{Access, Answer, InnerCall, Undo};
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Draft, RowKey};
-use laboratory::*;
 
 const DESK: Name = Name::new("desk");
 const FILE: Name = Name::new("desk.file");
 /// What [`FILE`] calls once it has read the note: an act of a class that always asks.
 const FINISH: Name = Name::new("desk.finish");
+
+fn cancellation(ask: AskId) -> WithdrawArgs {
+    WithdrawArgs {
+        ask,
+        why: RunCancelled,
+    }
+}
 
 struct Desk {
     lab: Lab,
@@ -42,11 +47,13 @@ impl Desk {
             if *run.verb == FINISH {
                 return Ok(says(&()));
             }
-            run.view.get(&run.args::<RowKey>()).unwrap();
+            run.view
+                .get(&run.args::<RowKey>())
+                .expect("note visible before asking");
             match run.core.call_verb(&FINISH, run.input) {
                 InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
                 InnerCall::Refused(refusal) => Err(refusal),
-                _ => Ok(says(&())),
+                InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(says(&())),
             }
         });
         let mut lab = Lab::with_packs(vec![pack]);
@@ -61,7 +68,9 @@ impl Desk {
         held(lab.call(mina, FILE, &note));
         let listed: Vec<OwnHeldActSeen> = lab.read(mina, OWN_HELD_ACTS, &());
         let ask = listed.iter().rfind(|act| act.verb == FINISH).unwrap().ask;
-        let waits = HeldId(read_ask(&lab.rows(), ask).unwrap().0.act.held_act);
+        let waits = HeldId(lab.ask_row(ask).act.held_act);
+        assert_eq!(lab.pending(waits).ask, ask);
+        assert_eq!(self.state(ask), OwnAskSeen::Waits);
         (note, waits, ask)
     }
 
@@ -69,11 +78,19 @@ impl Desk {
         self.lab.read(&self.mina, OWN_ASK_STATE, &ask)
     }
 
-    /// It ended in this word at the moment of the last call, and says so after the held act is gone too.
+    fn amend(&mut self, ask: AskId, change: impl FnOnce(&mut AskRow)) {
+        let mut row = self.lab.ask_row(ask);
+        change(&mut row);
+        let draft = Draft::of(ask_key(ask), KIND_ASK, row.act.place, &row);
+        self.lab.plant(Batch::new().put(draft));
+    }
+
     #[track_caller]
     fn ended(&mut self, ask: AskId, word: Name) {
-        let at = Moment(self.lab.clock);
-        let ended = OwnAskSeen::Ended { word, at };
+        let ended = OwnAskSeen::Ended {
+            word,
+            at: Moment(self.lab.clock),
+        };
         assert_eq!(self.state(ask), ended);
         self.lab.tick();
         assert_eq!(self.state(ask), ended);
@@ -85,26 +102,21 @@ fn checkin_own_ask() {
     let mut desk = Desk::new();
     let bystander = desk.lab.let_in("Bo", &[powers::READ]);
     let (_, waits, ask) = desk.asks();
-    assert_eq!(desk.state(ask), OwnAskSeen::Waits);
     done(desk.lab.answer(OWNER, waits, Reply::ApproveOnce));
     let went = OwnAskSeen::Went {
         at: Moment(desk.lab.clock),
     };
     assert_eq!(desk.state(ask), went);
-    assert!(desk.lab.tick().refused.is_empty());
+    desk.lab.tick_ok();
     assert_eq!(desk.state(ask), went, "spent, it still went when it did");
 
-    // Another's ask, the Owner reading a member's, no ask, and an ask another machine decides: one answer for all.
     let none = refused(
         desk.lab
             .call(&desk.mina, OWN_ASK_STATE, &AskId(id("no ask"))),
     );
     assert_eq!(none.word, NO_SUCH_ASK);
     let (_, _, elsewhere) = desk.asks();
-    let mut row = read_ask(&desk.lab.rows(), elsewhere).unwrap().0;
-    row.decides_on = id("another machine");
-    let draft = Draft::of(ask_key(elsewhere), KIND_ASK, row.act.place, &row);
-    desk.lab.plant(Batch::new().put(draft));
+    desk.amend(elsewhere, |row| row.decides_on = id("another machine"));
     for (who, ask) in [
         (OWNER, ask),
         (Some(&bystander), ask),
@@ -121,75 +133,58 @@ fn ended_ask_time_and_dropped_word() {
     done(desk.lab.answer(OWNER, waits, Reply::Deny));
     desk.ended(ask, Name::new("gate.ask_denied"));
 
-    // Withdrawn after a yes that has not run: it ended when it was withdrawn.
+    // Withdrawal replaces the approval time until execution.
     let (_, waits, ask) = desk.asks();
     done(desk.lab.answer(OWNER, waits, Reply::ApproveOnce));
-    let why = WithdrawReason::RunCancelled;
-    done(desk.lab.call(OWNER, WITHDRAW, &WithdrawArgs { ask, why }));
+    done(desk.lab.call(OWNER, WITHDRAW, &cancellation(ask)));
     desk.ended(ask, WITHDRAWN_RUN_CANCELLED);
 
-    // Let go at the moment its asker set for it.
     let (_, _, ask) = desk.asks();
-    let mut row = read_ask(&desk.lab.rows(), ask).unwrap().0;
-    row.cutoff = Some(Moment(desk.lab.clock));
-    let draft = Draft::of(ask_key(ask), KIND_ASK, row.act.place, &row);
-    desk.lab.plant(Batch::new().put(draft));
-    done(desk.lab.call(
-        OWNER,
-        core_gate::core_body::part_b::checkin::LET_GO,
-        &AskArgs { ask },
-    ));
+    let cutoff = Moment(desk.lab.clock);
+    desk.amend(ask, |row| row.cutoff = Some(cutoff));
+    done(desk.lab.call(OWNER, checkin::LET_GO, &AskArgs { ask }));
     desk.ended(ask, core_checkin::words::LET_GO);
 
-    // The note the act read is redacted: the act is dropped at the next tick, and its ask with it.
-    let redact = |desk: &mut Desk, key: RowKey| {
-        let text = "redacted".into();
-        done(
-            desk.lab
-                .call(OWNER, memory::REDACT, &Redaction { key, text }),
-        );
-    };
-    let (note, waits, ask) = desk.asks();
-    redact(&mut desk, note);
-    desk.lab.tick();
-    assert!(read_held(&desk.lab.rows(), &waits).is_none());
-    desk.ended(ask, WITHDRAWN_HELD_ACT_DROPPED);
-    let (note, _, ask) = desk.asks();
-    desk.lab.owner(core_pack::verbs::SWITCH_OFF, &DESK);
-    redact(&mut desk, note);
-    desk.lab.tick();
-    desk.ended(ask, WITHDRAWN_PACK_OFF);
+    // Switching off the pack takes precedence over the drop caused by redaction.
+    for (switch_off, word) in [
+        (false, WITHDRAWN_HELD_ACT_DROPPED),
+        (true, WITHDRAWN_PACK_OFF),
+    ] {
+        let (key, waits, ask) = desk.asks();
+        if switch_off {
+            desk.lab.owner(core_pack::verbs::SWITCH_OFF, &DESK);
+        }
+        let redaction = Redaction {
+            key,
+            text: "redacted".into(),
+        };
+        done(desk.lab.call(OWNER, memory::REDACT, &redaction));
+        desk.lab.tick();
+        assert!(read_held(&desk.lab.rows(), &waits).is_none());
+        desk.ended(ask, word);
+    }
 }
 
-/// `checkin.withdraw` is a member's, for an ask of its own: the role's power lets the asker take back what waits; a
-/// member is refused on another person's ask, which waits on; the Owner withdraws anyone's.
 #[test]
 fn a_member_withdraws_its_own_waiting_ask_and_no_one_elses() {
     let mut desk = Desk::new();
     desk.lab.give_role(desk.mina.holder(), roles::MEMBER);
     let bo = desk.lab.let_in("Bo", &[powers::READ]);
-    let why = WithdrawReason::RunCancelled;
     let (_, _, ask) = desk.asks();
-    assert_eq!(desk.state(ask), OwnAskSeen::Waits);
-    // With no role, nobody but an Owner holds the power.
-    let by_bo = refused(desk.lab.call(&bo, WITHDRAW, &WithdrawArgs { ask, why }));
+    let args = cancellation(ask);
+    let by_bo = refused(desk.lab.call(&bo, WITHDRAW, &args));
     assert_eq!(by_bo.word, core_grant::words::MISSING_POWER);
     desk.lab.give_role(bo.holder(), roles::MEMBER);
-    let by_bo = refused(desk.lab.call(&bo, WITHDRAW, &WithdrawArgs { ask, why }));
-    assert_eq!(by_bo.word, NO_SUCH_ASK);
     assert_eq!(
-        desk.state(ask),
-        OwnAskSeen::Waits,
-        "another member's word leaves it waiting"
+        refused(desk.lab.call(&bo, WITHDRAW, &args)).word,
+        NO_SUCH_ASK
     );
-    done(
-        desk.lab
-            .call(&desk.mina, WITHDRAW, &WithdrawArgs { ask, why }),
-    );
+    assert_eq!(desk.state(ask), OwnAskSeen::Waits);
+    done(desk.lab.call(&desk.mina, WITHDRAW, &args));
     desk.ended(ask, WITHDRAWN_RUN_CANCELLED);
-    // The Owner withdraws the member's ask.
+
     let (_, _, ask) = desk.asks();
-    done(desk.lab.call(OWNER, WITHDRAW, &WithdrawArgs { ask, why }));
+    done(desk.lab.call(OWNER, WITHDRAW, &cancellation(ask)));
     desk.ended(ask, WITHDRAWN_RUN_CANCELLED);
 }
 
@@ -213,13 +208,12 @@ fn b2_checkin_settled_ask_readable_within_scope_and_hidden_outside() {
     let other = lab.keep(&mina, KIND_RECORD, "elsewhere", there);
     lab.asks_first(mina.person, true);
     let frame = ActInput {
-        args: encode(&Vec::<(Name, Vec<u8>)>::new()),
         binds: vec![draft.clone(), other],
-        ..ActInput::default()
+        ..plain_input(&Vec::<(Name, Vec<u8>)>::new())
     };
     let req = lab.request(RUN, frame.encode(), here);
     let waits = held(lab.tell(&mina, &req)).0;
-    let held_act = read_held(&lab.rows(), &waits).unwrap().0;
+    let held_act = lab.pending(waits);
     let ask = held_act.ask;
     let args = SettledAskArgs { ask };
     let absent = SettledAskArgs {
@@ -230,7 +224,7 @@ fn b2_checkin_settled_ask_readable_within_scope_and_hidden_outside() {
     assert_eq!(refused(lab.call_at(OWNER, SETTLED_ASK, &args, here)), none);
 
     done(lab.answer(OWNER, waits, Reply::ApproveOnce));
-    let row = read_ask(&lab.rows(), ask).unwrap().0;
+    let row = lab.ask_row(ask);
     let settlement = row.settlement.unwrap();
     assert_eq!(settlement.reply, Reply::ApproveOnce);
     let expected = SettledAskSeen {
@@ -252,16 +246,15 @@ fn b2_checkin_settled_ask_readable_within_scope_and_hidden_outside() {
     assert_eq!(decode::<SettledAskSeen>(&direct), expected);
     let input = lab.frame(&SETTLED_ASK, encode(&args), here);
     let relay = (SETTLED_ASK.as_str().to_string(), input);
-    let nested = done(lab.call_at(&reader, RELAY, &relay, here)).0;
-    assert_eq!(decode::<Inner>(&nested), Inner::Done(direct));
+    let nested: Inner = lab.read_at(&reader, RELAY, &relay, here);
+    assert_eq!(nested, Inner::Done(direct));
     assert_eq!(
         refused(lab.call_at(&outside, SETTLED_ASK, &args, there)),
         none
     );
 
     // A withdrawn yes still has settlement data but is no longer a settled ask.
-    let why = WithdrawReason::RunCancelled;
-    done(lab.call_at(OWNER, WITHDRAW, &WithdrawArgs { ask, why }, here));
+    done(lab.call_at(OWNER, WITHDRAW, &cancellation(ask), here));
     assert_eq!(refused(lab.call_at(OWNER, SETTLED_ASK, &args, here)), none);
 }
 
@@ -286,14 +279,14 @@ fn b2_checkin_decide_returns_yes_no_and_unsure_from_pack_and_direct() {
         }
     }
 
-    let mut lab = Lab::rooted();
+    let mut lab = Lab::with_packs(vec![probe()]);
     let reader = lab.let_in("Rae", &[powers::READ, RELAY]);
     lab.give(pack_holder(&PROBE), &[powers::READ]);
-    let check = |lab: &mut Lab, args: &DecideArgs, expected: DecideSeen| {
+    let check = |lab: &mut Lab, args: &DecideArgs, verdict, answer| {
         let grants = lab.gate.folded.grant.clone();
         let before = lab.gate.seq();
         let (bytes, receipt) = done(lab.call(&reader, DECIDE, args));
-        assert_eq!(decode::<DecideSeen>(&bytes), expected);
+        assert_eq!(decode::<DecideSeen>(&bytes), DecideSeen { verdict, answer });
         assert!(receipt.changed.is_empty() && receipt.acts.is_empty());
         assert_eq!(lab.gate.seq(), before);
         assert_eq!(
@@ -311,14 +304,7 @@ fn b2_checkin_decide_returns_yes_no_and_unsure_from_pack_and_direct() {
         },
         sure_at_permille: None,
     };
-    check(
-        &mut lab,
-        &args,
-        DecideSeen {
-            verdict: Unsure,
-            answer: TypedAnswer::Abstain,
-        },
-    );
+    check(&mut lab, &args, Unsure, TypedAnswer::Abstain);
     let mut lab = lab.reopen_with_ports(Arc::new(|| core_gate::Ports {
         sure_model: Some(Arc::new(Model)),
         ..Default::default()
@@ -342,6 +328,6 @@ fn b2_checkin_decide_returns_yes_no_and_unsure_from_pack_and_direct() {
         args.question.context = reply.into_iter().collect();
         args.sure_at_permille = threshold;
         let answer = Model.answer(&args.question);
-        check(&mut lab, &args, DecideSeen { verdict, answer });
+        check(&mut lab, &args, verdict, answer);
     }
 }

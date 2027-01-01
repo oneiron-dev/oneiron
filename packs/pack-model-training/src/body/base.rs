@@ -1,8 +1,5 @@
-//! The base's custody (the brief's section 3, "Custody of what comes back"; ported from old
-//! `crates/oneiron/src/training_pack/custody.rs` lines 246 to 263 and `custody/stream.rs` lines 49 to 123): a
-//! starting checkpoint arrives file by file, one act each, and is never held whole; each file is checked by its
-//! length and hash before its bytes are kept; the manifest is kept once every file it names is; and before a
-//! dispatch every file the run's base pin names is resolved from that manifest (old `connector.rs` line 269).
+//! A checkpoint manifest is admitted only after every file is kept under
+//! the declared kind and pin. Dispatch rechecks the manifest and each blob.
 
 use super::{TrainBody, done, refuse, stage_in_parts};
 use crate::formats::{self, KeptFile};
@@ -27,53 +24,51 @@ fn file_key(model: &str, name: &str) -> RowKey {
     )
 }
 
-/// The kept file's row. A row kept before files were staged in parts holds (kind, pin): its bytes are one part,
-/// under the pin's hash.
-fn kept_file(view: &dyn View, model: &str, name: &str) -> Option<KeptFile> {
-    let row = view.get(&file_key(model, name))?;
-    row.read_in_form().ok().or_else(|| {
+/// Legacy base files stored just the kind and pin, with one blob under the file hash.
+fn pinned(view: &dyn View, model: &str, file: &FilePin) -> Option<(RowKey, KeptFile)> {
+    let key = file_key(model, &file.name);
+    let row = view.get(&key)?;
+    let kept = row.read_in_form().ok().or_else(|| {
         let (kind, pin): (FileKind, FilePin) = row.read_in_form().ok()?;
         let whole = pin.hash;
         Some(KeptFile(kind, pin, vec![whole]))
-    })
+    })?;
+    (&kept.1 == file).then_some((key, kept))
 }
 
-/// The row of a file kept under this pin, and the parts of its bytes, in order.
 pub(super) fn parts_of(
     view: &dyn View,
     model: &str,
     file: &FilePin,
 ) -> Option<(RowKey, Vec<BlobHash>)> {
-    let KeptFile(_, pin, parts) = kept_file(view, model, &file.name)?;
-    (&pin == file).then(|| (file_key(model, &file.name), parts))
+    let (key, kept) = pinned(view, model, file)?;
+    Some((key, kept.2))
 }
 
-/// The kept file stands under this pin, and every part of its bytes stands under its row.
-fn file_stands(view: &dyn View, core: &dyn CoreCalls, model: &str, file: &FilePin) -> bool {
-    let key = file_key(model, &file.name);
-    kept_file(view, model, &file.name).is_some_and(|KeptFile(_, pin, parts)| {
-        &pin == file
-            && !parts.is_empty()
-            && parts.iter().all(|hash| {
-                core.read_blob(
-                    view,
-                    &key,
-                    hash,
-                    ByteRange {
-                        from: 0,
-                        len: file.bytes.min(1),
-                    },
-                )
-                .is_ok()
-            })
-    })
+fn file_stands(
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    model: &str,
+    file: &FilePin,
+    expected: Option<FileKind>,
+) -> bool {
+    let Some((key, KeptFile(kind, _, parts))) = pinned(view, model, file) else {
+        return false;
+    };
+    let probe = ByteRange {
+        from: 0,
+        len: file.bytes.min(1),
+    };
+    expected.is_none_or(|declared| declared == kind)
+        && !parts.is_empty()
+        && parts
+            .iter()
+            .all(|part| core.read_blob(view, &key, part, probe).is_ok())
 }
 
 impl TrainBody {
-    /// `train.base.keep_file`: one file, admitted by its kind, its bytes checked (old `stream.rs`: a file that ends
-    /// early, runs past its length or holds other bytes keeps nothing), then staged in parts of at most
-    /// `PART_BYTES`, one staging call each, all used by the file's own row (the owner's ruling S71: the pack sets no
-    /// ceiling of its own on a file's size; a disk that cannot take a part is the core's `store.staging_not_written`).
+    /// Stage one verified file per act. The store bounds each staging
+    /// call, not the total size of a file.
     pub(crate) fn keep_base_file(
         &self,
         cx: &ActContext,
@@ -116,11 +111,7 @@ impl TrainBody {
             .and_then(|()| formats::files_well_formed(files, pure::CHECKPOINT_FILES_MAX))
             .or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
         for (kind, file) in &args.files {
-            let kept = kept_file(view, &args.model, &file.name);
-            let kept = kept.map(|KeptFile(kind, pin, _)| (kind, pin));
-            if kept.as_ref() != Some(&(*kind, file.clone()))
-                || !file_stands(view, core, &args.model, file)
-            {
+            if !file_stands(view, core, &args.model, file, Some(*kind)) {
                 return refuse(
                     words::BASE_NOT_KEPT,
                     "a file the manifest names is not kept with that kind, length and hash: keep it first",
@@ -148,7 +139,7 @@ impl TrainBody {
             || !base
                 .files
                 .iter()
-                .all(|file| file_stands(view, core, &base.model, file))
+                .all(|file| file_stands(view, core, &base.model, file, None))
         {
             return refuse(
                 words::BASE_NOT_KEPT,

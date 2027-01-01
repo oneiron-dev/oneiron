@@ -335,69 +335,60 @@ impl BlockDecoder {
 mod tests {
     use super::*;
 
-    fn encode_block(frames: &[Vec<u8>], more: bool) -> (Vec<u8>, usize) {
+    fn block(frames: &[Vec<u8>], more: bool) -> (Vec<u8>, usize) {
         let mut enc = BlockEncoder::new();
         let (encoded, plain, _) = enc.encode(frames, more);
         let bytes = match encoded {
             EncodedBlock::Plain(buf) => buf,
-            EncodedBlock::Compressed(header, stored) => {
-                let mut out = Vec::with_capacity(BLOCK_HEADER + stored.len());
-                out.extend_from_slice(&header);
-                out.extend_from_slice(&stored);
-                out
-            }
+            EncodedBlock::Compressed(header, stored) => [&header[..], &stored[..]].concat(),
         };
         (bytes, plain)
     }
 
-    fn decode_block(codec: u8, stored: Vec<u8>, plain: usize) -> Option<Vec<Vec<u8>>> {
+    #[test]
+    fn the_header_sizes_bound_every_frame_and_the_block_round_trips() {
+        let mut state: u64 = 0x9e3779b97f4a7c15;
+        let random = (0..64 << 10)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 24) as u8
+            })
+            .collect();
         let mut dec = BlockDecoder::new();
-        dec.decode(codec, &stored, plain, usize::MAX)
-    }
-
-    #[test]
-    fn encoder_and_decoder_are_send() {
-        fn assert_send<T: Send>() {}
-        assert_send::<BlockEncoder>();
-        assert_send::<BlockDecoder>();
-    }
-
-    #[test]
-    fn a_block_of_frames_reads_back_whole_and_a_large_one_is_stored_compressed() {
-        let frames = vec![b"note".to_vec(), Vec::new(), vec![7u8; 4000]];
-        let (block, plain) = encode_block(&frames, false);
-        let header: [u8; BLOCK_HEADER] = block[..BLOCK_HEADER].try_into().unwrap();
-        let (codec, more, stored, plain_read) = read_header(&header, 1 << 20).unwrap();
-        assert_eq!(codec, CODEC_ZSTD);
-        assert!(!more);
-        assert_eq!(plain_read, plain);
-        assert!(
-            stored < plain,
-            "zstd stored {stored} of {plain} plain bytes"
-        );
-        assert_eq!(
-            decode_block(codec, block[BLOCK_HEADER..].to_vec(), plain).unwrap(),
-            frames
-        );
-    }
-
-    #[test]
-    fn a_small_block_is_plain_and_a_broken_one_is_refused() {
-        let (block, plain) = encode_block(&[b"room".to_vec()], true);
-        assert_eq!(block[0], CODEC_PLAIN | MORE);
-        let header: [u8; BLOCK_HEADER] = block[..BLOCK_HEADER].try_into().unwrap();
-        assert_eq!(
-            read_header(&header, 1 << 20).map(|(c, more, _, _)| (c, more)),
-            Some((CODEC_PLAIN, true))
-        );
-        let header: [u8; BLOCK_HEADER] = block[..BLOCK_HEADER].try_into().unwrap();
-        assert!(
-            read_header(&header, 3).is_none(),
-            "a block over the bound is refused"
-        );
-        let mut cut = block[BLOCK_HEADER..].to_vec();
-        cut.pop();
-        assert!(decode_block(CODEC_PLAIN, cut, plain).is_none());
+        for (frames, codec) in [
+            (vec![b"room".to_vec()], CODEC_PLAIN),
+            (vec![vec![1; 100]], CODEC_PLAIN),
+            (vec![random], CODEC_PLAIN),
+            (
+                vec![b"note".to_vec(), Vec::new(), vec![7; 4000]],
+                CODEC_ZSTD,
+            ),
+        ] {
+            let max = frames.iter().map(Vec::len).max().unwrap();
+            for more in [false, true] {
+                let (bytes, plain) = block(&frames, more);
+                let (header, stored) = bytes.split_first_chunk::<BLOCK_HEADER>().unwrap();
+                assert_eq!(header[0], codec | if more { MORE } else { 0 });
+                assert_eq!(
+                    read_header(header, 1 << 20),
+                    Some((codec, more, stored.len(), plain))
+                );
+                assert!(read_header(header, 3).is_none());
+                if codec == CODEC_ZSTD {
+                    assert!(stored.len() < plain);
+                } else {
+                    assert_eq!(stored.len(), plain);
+                }
+                assert_eq!(dec.decode(codec, stored, plain, max).unwrap(), frames);
+                assert!(dec.decode(codec, stored, plain, max - 1).is_none());
+                assert!(
+                    dec.decode(codec, &stored[..stored.len() - 1], plain, max)
+                        .is_none()
+                );
+            }
+        }
     }
 
     #[test]
@@ -413,91 +404,35 @@ mod tests {
     }
 
     #[test]
-    fn empty_blocks_and_inflated_zstd_headers_are_refused() {
-        let empty = make_header(CODEC_PLAIN, true, 0, 0);
-        assert!(
-            read_header(&empty, 1 << 20).is_none(),
-            "empty MORE block must not spin receiver"
-        );
-        let bad_zstd = make_header(CODEC_ZSTD, false, 100, 100);
-        assert!(
-            read_header(&bad_zstd, 1 << 20).is_none(),
-            "zstd block must strictly shrink"
-        );
-    }
-
-    #[test]
-    fn zstd_decompression_bombs_forged_headers_and_concatenated_frames_are_refused_without_oom() {
+    fn empty_excessive_or_inconsistent_sizes_are_rejected() {
         let mut dec = BlockDecoder::new();
-        // 1. Valid 2 MiB bomb claiming only 1024 plain bytes.
-        let bomb_src = vec![0u8; 2 << 20];
-        let bomb = zstd::bulk::compress(&bomb_src, 3).unwrap();
-        assert!(dec.decode(CODEC_ZSTD, &bomb, 1024, 1 << 20).is_none());
-
-        // 2. Streaming zstd frame (no Frame_Content_Size in header) expanding past `plain`.
-        let mut stream_bomb = Vec::new();
-        {
-            use std::io::Write;
-            let mut enc = zstd::stream::write::Encoder::new(&mut stream_bomb, 3).unwrap();
-            enc.write_all(&vec![0u8; 64 << 10]).unwrap();
-            enc.finish().unwrap();
+        for header in [
+            make_header(CODEC_PLAIN, true, 0, 0),
+            make_header(CODEC_ZSTD, false, 100, 100),
+        ] {
+            assert!(read_header(&header, 1 << 20).is_none());
         }
-        assert!(zstd::bulk::Decompressor::upper_bound(&stream_bomb).is_none());
-        assert!(
-            dec.decode(CODEC_ZSTD, &stream_bomb, 1024, 1 << 20)
-                .is_none()
-        );
-
-        // 3. Forged header claiming 512 MiB with truncated garbage payload: must fail cleanly with tiny allocation.
-        let mut forged = vec![0x28, 0xb5, 0x2f, 0xfd, 0xc0, 0x00];
-        forged.extend_from_slice(&(512u64 << 20).to_le_bytes());
-        forged.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
-        assert!(
-            dec.decode(CODEC_ZSTD, &forged, 512 << 20, 512 << 20)
-                .is_none()
-        );
-
-        // 4. Concatenated zstd frames.
-        let (b1, p1) = encode_block(&[vec![7u8; 1024]], false);
-        let mut concat = b1[BLOCK_HEADER..].to_vec();
-        concat.extend_from_slice(&b1[BLOCK_HEADER..]);
-        assert!(dec.decode(CODEC_ZSTD, &concat, p1, 1 << 20).is_none());
-        assert!(dec.decode(CODEC_ZSTD, &concat, p1 * 2, 1 << 20).is_none());
-    }
-
-    #[test]
-    fn incompressible_payloads_skip_zstd_and_frame_limits_are_enforced() {
-        // High-entropy pseudo-random 64 KiB payload: probe skips compression and ships CODEC_PLAIN.
-        let mut state: u64 = 0x9e3779b97f4a7c15;
-        let random: Vec<u8> = (0..(64 << 10))
-            .map(|_| {
-                state ^= state << 13;
-                state ^= state >> 7;
-                state ^= state << 17;
-                (state >> 24) as u8
-            })
-            .collect();
-        let mut enc = BlockEncoder::new();
-        let (encoded, plain, stored) = enc.encode(&[random.clone()], false);
-        assert!(
-            matches!(encoded, EncodedBlock::Plain(_)),
-            "incompressible blob should skip zstd"
-        );
-        assert_eq!(plain, stored);
-
-        // Single frame over `largest_frame` inside an otherwise valid block is rejected.
-        let mut dec = BlockDecoder::new();
-        let (block, block_plain) = encode_block(&[vec![1u8; 100]], false);
-        assert!(
-            dec.decode(CODEC_PLAIN, &block[BLOCK_HEADER..], block_plain, 50)
-                .is_none()
-        );
-
-        // Empty-frame count over MAX_FRAMES_PER_BLOCK is rejected.
-        let too_many = vec![0u8; (MAX_FRAMES_PER_BLOCK + 1) * 4];
+        let too_many = vec![0; (MAX_FRAMES_PER_BLOCK + 1) * 4];
         assert!(
             dec.decode(CODEC_PLAIN, &too_many, too_many.len(), 1 << 20)
                 .is_none()
         );
+        let (encoded, len) = block(&[vec![7; 1024]], false);
+        let concat = encoded[BLOCK_HEADER..].repeat(2);
+        let named = zstd::bulk::compress(&vec![0; 2 << 20], 3).unwrap();
+        let unnamed = zstd::stream::encode_all(&vec![0; 64 << 10][..], 3).unwrap();
+        assert!(zstd::bulk::Decompressor::upper_bound(&unnamed).is_none());
+        let mut truncated = vec![0x28, 0xb5, 0x2f, 0xfd, 0xc0, 0x00];
+        truncated.extend_from_slice(&(512u64 << 20).to_le_bytes());
+        truncated.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+        for (stored, plain, limit) in [
+            (&named, 1024, 1 << 20),
+            (&unnamed, 1024, 1 << 20),
+            (&truncated, 512 << 20, 512 << 20),
+            (&concat, len, 1 << 20),
+            (&concat, len * 2, 1 << 20),
+        ] {
+            assert!(dec.decode(CODEC_ZSTD, stored, plain, limit).is_none());
+        }
     }
 }

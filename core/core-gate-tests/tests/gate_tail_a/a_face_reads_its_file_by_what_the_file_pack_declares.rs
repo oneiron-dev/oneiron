@@ -1,223 +1,117 @@
-//! The core reads a person's picture face and a pack's file check (`CoreCalls::artifact_file_place`)
-//! purely from what a file-keeping pack declares in `Declaration::file_kinds`, never by spelling
-//! any pack's name. With no file pack installed, number faces still work and picture faces are
-//! refused by a word.
+//! File access follows the installed pack's declaration, including its custom verbs and field names.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_decls::grant::{pack_holder, powers};
+use core_gate::CallAnswer;
 use core_gate::core_body::part_b::people::{
     Face, FaceSeen, READ, SET_OWN_FACE, SetFaceArgs, WhoIsIn, WhoIsInForm,
 };
 use core_gate::open::vault_place;
+use core_people::PersonId;
 use core_rows::scope::Place;
-use laboratory::*;
+
+const GALLERY: Name = Name::new("gallery");
+const CHECK_FILE: Name = Name::new("gallery.check_file");
+
+impl Lab {
+    fn set_face(&mut self, who: &Device, face: Option<Face>) -> CallAnswer {
+        self.call(who, SET_OWN_FACE, &SetFaceArgs { person: None, face })
+    }
+
+    fn faces(&mut self, who: &Device) -> Vec<(PersonId, FaceSeen)> {
+        self.read::<_, WhoIsInForm>(who, READ, &()).faces
+    }
+
+    #[track_caller]
+    fn reject_picture(&mut self, who: &Device, file: Id) {
+        let answer = self.set_face(who, Some(Face::File { file, version: 1 }));
+        assert_eq!(refused(answer).word, core_memory::words::NO_SUCH_ROW);
+    }
+
+    fn file_place(&mut self, who: &Device, file: Id) -> Option<Place> {
+        self.read(who, CHECK_FILE, &(file, 1u64))
+    }
+}
+
+fn gallery(pack: &FilePack, bytes: &[u8]) -> (Lab, Device, Id) {
+    let mut lab = Lab::with_packs(vec![pack.build(), file_probe_pack(GALLERY, CHECK_FILE)]);
+    lab.give(
+        pack_holder(&GALLERY),
+        &[powers::READ, pack.read_verb.clone()],
+    );
+    let mut powers = vec![
+        powers::READ,
+        pack.read_verb.clone(),
+        pack.upload_verb.clone(),
+        CHECK_FILE,
+    ];
+    if pack.declared {
+        powers.push(pack.archive_verb.clone());
+    }
+    let alice = lab.let_in("Alice", &powers);
+    let file = lab.read(&alice, pack.upload_verb.clone(), &bytes);
+    (lab, alice, file)
+}
 
 #[test]
 fn a_vault_with_no_file_pack_installed_sets_and_reads_number_faces_and_refuses_a_picture_face_by_a_word()
  {
     let mut lab = Lab::rooted();
-    let mika = lab.let_in("Mika", &[powers::READ]);
-    let vera = lab.let_in("Vera", &[powers::READ]);
-
-    // Bare number face works as today: set, read in both WhoIsInForm and legacy WhoIsIn.
-    done(lab.call(
-        &mika,
-        SET_OWN_FACE,
-        &SetFaceArgs {
-            person: None,
-            face: Some(Face::Number(7)),
-        },
-    ));
-    assert_eq!(
-        lab.read::<_, WhoIsInForm>(&vera, READ, &()).faces,
-        vec![(mika.person, FaceSeen::Number(7))]
-    );
+    let [mika, vera] = ["Mika", "Vera"].map(|name| lab.let_in(name, &[powers::READ]));
+    done(lab.set_face(&mika, Some(Face::Number(7))));
+    let expected = [(mika.person, FaceSeen::Number(7))];
+    assert_eq!(lab.faces(&vera), expected);
     assert_eq!(
         lab.read::<_, WhoIsIn>(&vera, READ, &()).faces,
-        vec![(mika.person, 7)]
+        [(mika.person, 7)]
     );
-
-    // Picture face with no file pack installed is refused by a word and leaves the number face intact.
-    let refusal = refused(lab.call(
-        &mika,
-        SET_OWN_FACE,
-        &SetFaceArgs {
-            person: None,
-            face: Some(Face::File {
-                file: id("no-file-pack-picture"),
-                version: 1,
-            }),
-        },
-    ));
-    assert_eq!(refusal.word, core_memory::words::NO_SUCH_ROW);
-    assert_eq!(
-        lab.read::<_, WhoIsInForm>(&vera, READ, &()).faces,
-        vec![(mika.person, FaceSeen::Number(7))]
-    );
-
-    // Clearing and replacing a number face continues to work.
-    done(lab.call(
-        &mika,
-        SET_OWN_FACE,
-        &SetFaceArgs {
-            person: None,
-            face: None,
-        },
-    ));
-    assert!(
-        lab.read::<_, WhoIsInForm>(&vera, READ, &())
-            .faces
-            .is_empty()
-    );
-    done(lab.call(
-        &mika,
-        SET_OWN_FACE,
-        &SetFaceArgs {
-            person: None,
-            face: Some(Face::Number(19)),
-        },
-    ));
-    assert_eq!(
-        lab.read::<_, WhoIsInForm>(&vera, READ, &()).faces,
-        vec![(mika.person, FaceSeen::Number(19))]
-    );
+    lab.reject_picture(&mika, id("no-file-pack-picture"));
+    assert_eq!(lab.faces(&vera), expected);
+    done(lab.set_face(&mika, None));
+    assert!(lab.faces(&vera).is_empty());
+    done(lab.set_face(&mika, Some(Face::Number(19))));
+    assert_eq!(lab.faces(&vera), [(mika.person, FaceSeen::Number(19))]);
 }
 
 #[test]
 fn a_picture_face_and_file_place_probe_follow_the_file_packs_declaration_without_naming_artifacts()
 {
     let cabinet = FilePack::cabinet();
-    let gallery = Name::new("gallery");
-    let check_file = Name::new("gallery.check_file");
-    let mut lab = Lab::with_packs(vec![
-        cabinet.build(),
-        file_probe_pack(gallery.clone(), check_file.clone()),
-    ]);
-    // Give `gallery` Sight and the custom file pack's declared read verb.
-    lab.give(
-        pack_holder(&gallery),
-        &[powers::READ, cabinet.read_verb.clone()],
-    );
+    let (mut lab, alice, file) = gallery(&cabinet, b"\x89PNG\r\n\x1a\ncustom-cabinet-face");
+    let bob = lab.let_in("Bob", &[powers::READ, CHECK_FILE]);
+    for hidden in [file, id("nonexistent-cabinet-file")] {
+        lab.reject_picture(&bob, hidden);
+        assert_eq!(lab.file_place(&bob, hidden), None);
+    }
 
-    let alice = lab.let_in(
-        "Alice",
-        &[
-            powers::READ,
-            cabinet.read_verb.clone(),
-            cabinet.upload_verb.clone(),
-            cabinet.archive_verb.clone(),
-            check_file.clone(),
-        ],
-    );
-    let bob = lab.let_in("Bob", &[powers::READ, check_file.clone()]);
-
-    // Alice uploads a picture through `cabinet` (custom pack, kind, table, fields, and read verb).
-    let (out, _) = done(lab.call(
-        &alice,
-        cabinet.upload_verb.clone(),
-        &b"\x89PNG\r\n\x1a\ncustom-cabinet-face".to_vec(),
-    ));
-    let file: Id = decode(&out);
+    done(lab.set_face(&alice, Some(Face::File { file, version: 1 })));
+    done(lab.set_face(&bob, Some(Face::Number(4))));
     let place = vault_place();
-
-    // Bob has Sight (`memory.read`) at the file's place, but NOT `cabinet.look`:
-    // refused identically to a missing file (no probe oracle), and `artifact_file_place` returns None.
-    let no_power = refused(lab.call(
-        &bob,
-        SET_OWN_FACE,
-        &SetFaceArgs {
-            person: None,
-            face: Some(Face::File { file, version: 1 }),
-        },
-    ));
-    let missing = refused(lab.call(
-        &bob,
-        SET_OWN_FACE,
-        &SetFaceArgs {
-            person: None,
-            face: Some(Face::File {
-                file: id("nonexistent-cabinet-file"),
-                version: 1,
-            }),
-        },
-    ));
-    assert_eq!(no_power.word, core_memory::words::NO_SUCH_ROW);
-    assert_eq!(no_power.word, missing.word);
-    assert_eq!(
-        lab.read::<_, Option<Place>>(&bob, check_file.clone(), &(file, 1u64)),
-        None
-    );
-
-    // Alice holds `cabinet.look`: sets the picture face, sees it in `people.read`, and `gallery`
-    // probes its place via `CoreCalls::artifact_file_place`.
-    done(lab.call(
-        &alice,
-        SET_OWN_FACE,
-        &SetFaceArgs {
-            person: None,
-            face: Some(Face::File { file, version: 1 }),
-        },
-    ));
-    done(lab.call(
-        &bob,
-        SET_OWN_FACE,
-        &SetFaceArgs {
-            person: None,
-            face: Some(Face::Number(4)),
-        },
-    ));
-
-    let alice_sees = lab.read::<_, WhoIsInForm>(&alice, READ, &()).faces;
-    assert!(alice_sees.contains(&(
+    let number = (bob.person, FaceSeen::Number(4));
+    let picture = (
         alice.person,
         FaceSeen::File {
             file,
             version: 1,
             place,
         },
-    )));
-    assert!(alice_sees.contains(&(bob.person, FaceSeen::Number(4))));
-    assert_eq!(
-        lab.read::<_, Option<Place>>(&alice, check_file.clone(), &(file, 1u64)),
-        Some(place)
     );
+    let both = lab.faces(&alice);
+    assert_eq!(both.len(), 2);
+    assert!(both.contains(&picture) && both.contains(&number));
+    assert_eq!(lab.file_place(&alice, file), Some(place));
+    assert_eq!(lab.faces(&bob), [number.clone()]);
 
-    // Bob (without `cabinet.look`) sees his own number face, not Alice's picture face.
-    assert_eq!(
-        lab.read::<_, WhoIsInForm>(&bob, READ, &()).faces,
-        vec![(bob.person, FaceSeen::Number(4))]
-    );
-
-    // Retiring the version (the pack's declared `archived_field = "retired"`) omits the picture
-    // face on `people.read`, refuses re-setting it, and makes `artifact_file_place` return None.
-    done(lab.call(&alice, cabinet.archive_verb.clone(), &(file, 1u64)));
-    assert_eq!(
-        lab.read::<_, WhoIsInForm>(&alice, READ, &()).faces,
-        vec![(bob.person, FaceSeen::Number(4))]
-    );
-    let retired_set = refused(lab.call(
-        &alice,
-        SET_OWN_FACE,
-        &SetFaceArgs {
-            person: None,
-            face: Some(Face::File { file, version: 1 }),
-        },
-    ));
-    assert_eq!(retired_set.word, core_memory::words::NO_SUCH_ROW);
-    assert_eq!(
-        lab.read::<_, Option<Place>>(&alice, check_file, &(file, 1u64)),
-        None
-    );
+    done(lab.call(&alice, cabinet.archive_verb, &(file, 1u64)));
+    assert_eq!(lab.faces(&alice), [number]);
+    lab.reject_picture(&alice, file);
+    assert_eq!(lab.file_place(&alice, file), None);
 }
 
 #[test]
 fn a_pack_without_file_kinds_or_not_installed_does_not_open_picture_faces() {
-    // Even a pack literally named `artifacts` with `artifacts.file`/`artifacts.version`/`artifacts.read`
-    // opens NO picture face when it omits `Declaration::file_kinds`.
     let undeclared = FilePack {
         pack: Name::new("artifacts"),
         file_kind: Name::new("artifacts.file"),
@@ -228,83 +122,14 @@ fn a_pack_without_file_kinds_or_not_installed_does_not_open_picture_faces() {
         archive_verb: Name::new("artifacts.archive"),
         declared: false,
     };
-    let gallery = Name::new("gallery");
-    let check_file = Name::new("gallery.check_file");
-    let mut lab = Lab::with_packs(vec![
-        undeclared.build(),
-        file_probe_pack(gallery.clone(), check_file.clone()),
-    ]);
-    lab.give(
-        pack_holder(&gallery),
-        &[powers::READ, undeclared.read_verb.clone()],
-    );
-    let alice = lab.let_in(
-        "Alice",
-        &[
-            powers::READ,
-            undeclared.read_verb.clone(),
-            undeclared.upload_verb.clone(),
-            check_file.clone(),
-        ],
-    );
-    let (out, _) = done(lab.call(
-        &alice,
-        undeclared.upload_verb.clone(),
-        &b"not-declared-as-file-kind".to_vec(),
-    ));
-    let file: Id = decode(&out);
+    let (mut lab, alice, file) = gallery(&undeclared, b"not-declared-as-file-kind");
+    lab.reject_picture(&alice, file);
+    assert_eq!(lab.file_place(&alice, file), None);
 
-    let refusal = refused(lab.call(
-        &alice,
-        SET_OWN_FACE,
-        &SetFaceArgs {
-            person: None,
-            face: Some(Face::File { file, version: 1 }),
-        },
-    ));
-    assert_eq!(refusal.word, core_memory::words::NO_SUCH_ROW);
-    assert_eq!(
-        lab.read::<_, Option<Place>>(&alice, check_file, &(file, 1u64)),
-        None
-    );
-
-    // A pack that DOES declare `file_kinds`, linked into the build but NOT installed in the vault,
-    // also refuses picture faces while keeping number faces working.
-    let cabinet = FilePack::cabinet();
-    let mut bare = Lab::bare(Rooting::Rooted, vec![cabinet.build()]);
-    for class in [
-        core_checkin::classes::REVERSIBLE_WORK,
-        core_checkin::classes::WIDEN_OTHERS_GRANT,
-    ] {
-        bare.mode(
-            core_checkin::Whom::Everyone,
-            core_checkin::Subject::Class(class),
-            core_checkin::Mode::NeverAsk,
-        );
-    }
+    let mut bare =
+        Lab::bare(Rooting::Rooted, vec![FilePack::cabinet().build()]).without_routine_asks();
     let member = bare.let_in("Member", &[powers::READ]);
-    done(bare.call(
-        &member,
-        SET_OWN_FACE,
-        &SetFaceArgs {
-            person: None,
-            face: Some(Face::Number(12)),
-        },
-    ));
-    assert_eq!(
-        bare.read::<_, WhoIsInForm>(&member, READ, &()).faces,
-        vec![(member.person, FaceSeen::Number(12))]
-    );
-    let not_installed = refused(bare.call(
-        &member,
-        SET_OWN_FACE,
-        &SetFaceArgs {
-            person: None,
-            face: Some(Face::File {
-                file: id("uninstalled-pack-file"),
-                version: 1,
-            }),
-        },
-    ));
-    assert_eq!(not_installed.word, core_memory::words::NO_SUCH_ROW);
+    done(bare.set_face(&member, Some(Face::Number(12))));
+    assert_eq!(bare.faces(&member), [(member.person, FaceSeen::Number(12))]);
+    bare.reject_picture(&member, id("uninstalled-pack-file"));
 }

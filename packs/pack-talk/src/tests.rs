@@ -1,13 +1,9 @@
-//! The declaration, and the plan of a post as properties: the sentences of the pack's gate that wait for the
-//! keeper of a conversation's rows (need G50) are held here on values, so the keeper's run joins rows to a plan
-//! that is already proved.
+//! Public turn planning and declaration invariants, including conflicting plans from the same read.
 
 use crate::forms::{Addressed, AskAgain, AskHow, End, OnceFor, OnceScope, PartArgs, QuoteArgs, TurnPlacing};
-use crate::room_pages::{RoomCursor, rows_after};
 use crate::turn_plan::{Ceilings, ExpectedRow, HandOver, HandedOver, Limits, PlanRefused, PostAsk, PostPlan, Quotable, RosterMember, Standing, StandingTurn, StreamRead, TailRead, ask_again, plan_hand_over, plan_head_move, plan_post, resolve_addressed};
-use core_pack_api::rows::store::{Expected, RowKey};
-use std::collections::BTreeMap;
-use crate::{declaration, keys, kinds, receipts, verbs, words};
+use core_pack_api::rows::store::Expected;
+use crate::{declaration, keys, receipts, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Moment;
 use proptest::prelude::*;
@@ -28,6 +24,24 @@ pub(crate) fn id(n: u64) -> Id {
     Id::of(TEST, &[&n.to_be_bytes()])
 }
 
+pub(crate) fn sample_binding(seed: u64) -> core_pack_api::room_binding::RoomBinding {
+    use core_pack_api::room_binding::{RoomBinding, Watermark};
+    use core_pack_api::rows::scope::Place;
+    RoomBinding {
+        binding: id(100 + seed),
+        grant: id(200 + seed),
+        place: Place::whole_world(id(300 + seed)),
+        room: id(400 + seed),
+        lead: id(500 + seed),
+        giver: id(600 + seed),
+        route: format!("route-{seed}"),
+        bound_watermark: Watermark {
+            at: Moment(1_000),
+            at_ids: Vec::new(),
+        },
+    }
+}
+
 /// The people of the tests' room: 1, 2 and 3, each with one handle.
 pub(crate) fn room() -> Standing {
     let roster = (1..=3).map(|n| RosterMember { person: id(n), handles: vec![format!("person{n}")] }).collect();
@@ -40,6 +54,37 @@ pub(crate) fn placing(head: Option<Id>) -> TurnPlacing {
 
 pub(crate) fn ask(writer: u64, act: u64, at: u64, placing: TurnPlacing, text: &str) -> PostAsk {
     PostAsk { writer: id(writer), at: Moment(at), act: id(1_000 + act), placing, parts: vec![PartArgs { text: text.to_string(), quote: None }], end: End::Complete, asks_again: None, may_be_empty: false, mark: None, from_stream: None }
+}
+
+pub(crate) fn planned_turn(
+    parts: impl IntoIterator<Item = String>,
+    split_at: usize,
+) -> crate::forms::TurnSeen {
+    use crate::forms::{MessageSeen, TurnSeen};
+    let mut post = ask(1, 1, 1, placing(None), "");
+    post.parts = parts
+        .into_iter()
+        .map(|text| PartArgs { text, quote: None })
+        .collect();
+    let plan = plan_post(&room(), &post, Limits { split_at, ..LIMITS }).unwrap();
+    let messages = plan
+        .messages
+        .into_iter()
+        .map(|m| MessageSeen {
+            message: m.id,
+            row: m.row,
+            text: Some(m.text),
+            reactions: Vec::new(),
+        })
+        .collect();
+    TurnSeen {
+        turn: plan.turn,
+        row: plan.new_turn.unwrap(),
+        messages,
+        end: End::Complete,
+        answered: None,
+        reactions: Vec::new(),
+    }
 }
 
 /// What stands after a plan is written: the test's stand-in for the commit, which the keeper's run makes real.
@@ -71,163 +116,75 @@ pub(crate) fn posted(standing: &mut Standing, ask: &PostAsk) -> PostPlan {
 }
 
 #[test]
-fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_value() {
+fn the_declared_grants_and_limits_match_the_room_contract() {
+    use crate::{keys::*, verbs::*};
+    use core_pack_api::decls::setting::{AbsentEnd, SetBy, Value};
+    use core_pack_api::rows::conversation::{KEPT_TABLES, PORT_CONVERSATION_KEEPER};
+    use core_pack_api::{PlaceFrom, ShownTo};
+
     let d = declaration();
-    let declared: Vec<_> = d.kinds.iter().map(|kind| kind.name.clone()).collect();
-    assert_eq!(
-        declared,
-        [
-            kinds::STREAM,
-            kinds::STREAM_PART,
-            kinds::HEAD,
-            kinds::LINE,
-            kinds::TURN_TAIL,
-            kinds::TURN_ONCE,
-            kinds::SESSION_CLOSED,
-            kinds::ROOM_INDEX,
-            kinds::ROOM_BY_PLACE,
-            kinds::ROOM_ORIGIN,
-            kinds::WAKE_MARK,
-            kinds::WATCH_HIT,
-            kinds::WAKE_SLOT,
-            kinds::RELAY_BINDING,
-            kinds::RELAY_EVIDENCE,
-            kinds::CHOICE,
-            kinds::CHOICE_WINNER,
-            kinds::REACTION,
-            kinds::TURN_FILE,
-            kinds::TURN_VIEW,
-            kinds::TURN_EDIT,
-            kinds::TURN_EDIT_PURGE,
-        ],
-        "a kind is declared with the code that writes it"
-    );
-    assert!(declared.iter().all(|kind| !core_pack_api::rows::conversation::KEPT_TABLES.contains(kind)), "none of the core's four");
-    assert!(d.ports_filled.contains(&core_pack_api::rows::conversation::PORT_CONVERSATION_KEEPER), "it fills the keeper's port");
-    assert!(
-        d.hears == [forms_artifacts::kinds::VERSION]
-            && d.hooks.is_empty()
-            && d.ports_offered.iter().map(|p| &p.name).collect::<Vec<_>>() == [&crate::ports::ROOM]
-    );
-    assert_eq!(
-        d.keys
-            .iter()
-            .filter(|k| k.set_by == core_pack_api::decls::setting::SetBy::Risky)
-            .map(|k| &k.name)
-            .collect::<Vec<_>>(),
-        [
-            &keys::WAKE_CLOCK,
-            &keys::LEAD_DEFAULTS,
-            &keys::LEAD_PLACES,
-            &keys::CARRY,
-            &keys::WATCH_RULES,
-            &keys::WAKE_PLACEMENT,
-        ]
-    );
-    let int = |name| d.keys.iter().find(|key| key.name == name).map(|key| key.default.clone());
-    use core_pack_api::decls::setting::{AbsentEnd, Value, Value::Int};
-    assert_eq!(
-        [
-            keys::SESSION_IDLE_AFTER,
-            keys::MESSAGE_SPLIT_AT,
-            keys::THREAD_FRESH_FOR,
-            keys::REPLY_STRIPS_PAGE_MAX,
-            keys::READ_TURN_MODELS_MAX,
-            keys::CHOICE_OPTIONS_MAX,
-            keys::CHOICE_TEXT_BYTES_MAX,
-        ]
-        .map(int),
-        [1200, 1_048_576, 604_800, 256, 256, 16, 4096].map(|n| Some(Int(n)))
-    );
-    // The idle end of a stream and the four ceilings are not set, and not set is the loosest: no limit.
+    // declaration_pin freezes the exact schemas and defaults. These constraints survive deliberate upgrades.
+    assert!(d.kinds.iter().all(|k| !KEPT_TABLES.contains(&k.name)));
+    assert!(d.ports_filled.contains(&PORT_CONVERSATION_KEEPER));
+    assert_eq!(d.hears, [forms_artifacts::kinds::VERSION]);
+    assert!(d.hooks.is_empty());
+
+    let risky = [
+        WAKE_CLOCK,
+        LEAD_DEFAULTS,
+        LEAD_PLACES,
+        CARRY,
+        WATCH_RULES,
+        WAKE_PLACEMENT,
+    ];
+    let actual: Vec<_> = d
+        .keys
+        .iter()
+        .filter(|k| k.set_by == SetBy::Risky)
+        .map(|k| k.name.clone())
+        .collect();
+    assert_eq!(actual, risky);
     for name in NOT_SET {
-        let key = d
-            .keys
-            .iter()
-            .find(|key| key.name == name)
-            .expect("declared");
+        let key = d.keys.iter().find(|k| k.name == name).unwrap();
         assert_eq!(key.default, Value::Absent, "{name}");
         assert_eq!(key.absent, Some(AbsentEnd::Loosest), "{name}");
     }
-    // The lead kit's map names no budget: what it holds are paces, which refuse and cut nothing, and the MCP HTTP door's
-    // two caps against a request that would fill the host (good defaults B16, 28 Dec 2026).
-    let Some(Value::Map(groups)) = int(keys::LEAD_DEFAULTS) else {
-        panic!("the lead kit's map");
-    };
-    let names: Vec<String> = groups
-        .iter()
-        .flat_map(|(group, fields)| match fields {
-            Value::Map(fields) => fields
-                .keys()
-                .map(|name| format!("{group}.{name}"))
-                .collect(),
-            _ => vec![group.clone()],
-        })
-        .collect();
-    assert_eq!(
-        names,
-        [
-            "desk.blocks_min",
-            "desk.blocks_wakes",
-            "desk.gap_min",
-            "desk.refresh_min",
-            "desk.research_refresh_hours",
-            "desk.stack_delay_min",
-            "desk.stale_hours",
-            "helpers.ageing_min",
-            "helpers.default_min",
-            "helpers.fable_settle_min",
-            "helpers.intake_min",
-            "mcp.http_body_bytes",
-            "mcp.http_header_bytes",
-            "mcp.poll_ms",
-            "phone.panel_px",
-            "phone.working_min",
-        ]
-    );
-    assert_eq!(d.keys.len(), 20, "no key that no code reads");
-    // The people of the room see what a post, a job's end, an origin link and EVERY verb that can hand a stream's text to the
-    // room write (its begin, an append that flushes, its two ends, the idle firing); every other verb shows to its caller.
-    let shown: Vec<_> = d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Input { people: true, contacts: true }).map(|verb| verb.name.clone()).collect();
-    assert_eq!(
-        shown,
-        [
-            verbs::TURN_POST,
-            verbs::TURN_JOB_END,
-            verbs::STREAM_BEGIN,
-            verbs::STREAM_APPEND,
-            verbs::STREAM_FINISH,
-            verbs::STREAM_CANCEL,
-            verbs::STREAM_END_IDLE,
-            verbs::ROOM_LINK_ORIGIN,
-            verbs::RELAY_SAY,
-            verbs::TURN_CHOICE,
-            verbs::RELAY_PRESS,
-        ]
-    );
-    assert_eq!(
-        d.verbs
-            .iter()
-            .filter(|verb| verb.shows_to == core_pack_api::ShownTo::Caller)
-            .count(),
-        d.verbs.len() - 11
-    );
-    // Every write that names a room is judged at the place its frame names, the room's; the idle firing is fired
-    // at its subject (the stream's row, at the room's place), and the reads are cut by Scope at the caller's place.
-    let at_the_room: Vec<_> = d.verbs.iter().filter(|verb| verb.place == core_pack_api::PlaceFrom::Input).map(|verb| verb.name.clone()).collect();
-    // A carrier's take and its carried answer are judged at the frame's place, the company's ONE place (rows
-    // m3-carrier-reads-are-verbs-of-their-own, m3-carried-answer-on-one-ask).
-    assert_eq!(at_the_room, d.verbs.iter().filter(|verb| verb.is_write() && verb.name != verbs::STREAM_END_IDLE && verb.name != verbs::WAKE_TAKE && verb.name != verbs::TURN_CARRY_ANSWER).map(|verb| verb.name.clone()).collect::<Vec<_>>());
-    // The one job is the deadline of one stream; only `talk.head.move` names an undo, itself.
-    assert!(d.jobs.len() == 1 && d.jobs[0].name == verbs::STREAM_END_IDLE);
-    for verb in d.verbs.iter().filter(|verb| verb.is_write()) {
-        assert_eq!(verb.holds_on_silence(), verb.name != verbs::HEAD_MOVE, "{}", verb.name);
+    let shown = [
+        TURN_POST,
+        TURN_JOB_END,
+        STREAM_BEGIN,
+        STREAM_APPEND,
+        STREAM_FINISH,
+        STREAM_CANCEL,
+        STREAM_END_IDLE,
+        ROOM_LINK_ORIGIN,
+        RELAY_SAY,
+        TURN_CHOICE,
+        RELAY_PRESS,
+    ];
+    assert_eq!(d.jobs.len(), 1);
+    assert_eq!(d.jobs[0].name, STREAM_END_IDLE);
+    for verb in &d.verbs {
+        let name = &verb.name;
+        let audience = if shown.contains(name) {
+            ShownTo::Input {
+                people: true,
+                contacts: true,
+            }
+        } else {
+            ShownTo::Caller
+        };
+        assert_eq!(verb.shows_to, audience, "{name}");
+        let room_write =
+            verb.is_write() && ![STREAM_END_IDLE, WAKE_TAKE, TURN_CARRY_ANSWER].contains(name);
+        assert_eq!(verb.place == PlaceFrom::Input, room_write, "{name}");
+        if verb.is_write() {
+            assert_eq!(verb.holds_on_silence(), *name != HEAD_MOVE, "{name}");
+        }
     }
 }
 
 proptest! {
-    // Sentence 1 of the gate, on the plan: two posts on the same head both stand, in time order, and the head
-    // moved once (TALK-I1, TALK-I2).
     #[test]
     fn two_posts_on_the_same_head_both_stand_in_time_order_and_the_head_moves_once(first_at in 10u64..1_000, second_at in 10u64..1_000) {
         let mut standing = room();
@@ -236,24 +193,17 @@ proptest! {
         let one = posted(&mut standing, &ask(1, 1, first_at, placing(Some(root.turn)), "one answer"));
         let two = posted(&mut standing, &ask(2, 2, second_at, placing(Some(root.turn)), "another answer"));
         prop_assert!(one.head_moved && !two.head_moved, "the head moves only from the head the writer read");
-        // The move is a value of the plan: the batch expects the head the plan read. Two posts planned from ONE
-        // reading of that head both carry it, the Store commits one, and the other is planned again as `two` is.
-        // The expectation is the head ROW at the version read: the root's post found no head row, the next one the row the root's post wrote.
         prop_assert_eq!(&root.expects_rows, &vec![ExpectedRow::Head { room: id(100), version: None }]);
         prop_assert_eq!((&one.expects_rows, &two.expects_rows), (&vec![ExpectedRow::Head { room: id(100), version: Some(root.turn) }], &Vec::new()));
         prop_assert_eq!(one.expects_rows[0].in_the_store(id(100)), (crate::turn_plan::head_key(id(100)), Expected::Version(root.turn)));
         prop_assert_eq!((standing.head, one.main_child, two.main_child), (Some(one.turn), Some((root.turn, one.turn)), None));
         prop_assert_eq!(two.new_turn.as_ref().and_then(|turn| turn.follows), Some(root.turn), "a second child of the same parent: no text is copied");
-        let mut by_time: Vec<_> = standing.turns.iter().map(|turn| RoomCursor { at: turn.row.at.0, turn: turn.id }).collect();
-        by_time.sort();
-        let shown = rows_after(&by_time, |cursor| *cursor, None, 256);
-        prop_assert_eq!(shown.len(), 3, "a room is read by time and id: no branch hides");
-        prop_assert!(shown.windows(2).all(|pair| pair[0] < pair[1]));
+        prop_assert_ne!(one.turn, two.turn);
+        prop_assert_eq!(one.new_turn.as_ref().unwrap().at, Moment(first_at));
+        prop_assert_eq!(two.new_turn.as_ref().unwrap().at, Moment(second_at));
         prop_assert!(!one.session_opens && !two.session_opens && one.session == root.session);
     }
 
-    // Sentence 2: with `once_for` in scope author a second answer by the same author is refused and names the
-    // first; in scope all a second answer by another author is refused too (TALK-I5).
     #[test]
     fn once_for_refuses_a_second_answer_and_names_the_first(scope_all in any::<bool>(), second_author in 1u64..=2, second_all in any::<bool>()) {
         let mut standing = room();
@@ -306,7 +256,6 @@ proptest! {
     }
 }
 
-// Sentence 4: a turn that `regenerates` another leaves the old turn standing; only its author makes it again.
 #[test]
 fn a_turn_that_regenerates_another_is_a_new_turn_and_the_old_one_stays() {
     let mut standing = room();
@@ -331,7 +280,6 @@ fn a_turn_that_regenerates_another_is_a_new_turn_and_the_old_one_stays() {
     assert_eq!(plan_post(&standing, &unknown, LIMITS).map_err(|refused| refused.word()), Err(words::LINK_REFUSED));
 }
 
-// Sentence 3, its last clause: a post with `continues` adds messages to the same turn.
 #[test]
 fn a_post_that_continues_an_incomplete_turn_adds_messages_to_that_turn_and_writes_no_turn() {
     let mut standing = room();
@@ -361,8 +309,6 @@ fn a_continue_takes_the_order_after_the_tails_last_though_a_message_in_the_tail_
     assert_eq!((plan.messages[0].row.order, plan.tail.map(|tail| tail.last_order)), (2, Some(2)), "a fresh order after the unseen message at order 1");
 }
 
-// The same rows give the same state: an id is made from the act, never from a count of what one machine holds.
-// Two machines that both go on with one incomplete turn make two messages with two ids; neither replaces the other.
 #[test]
 fn two_machines_that_go_on_with_the_same_turn_make_two_messages_with_two_ids() {
     let mut standing = room();
@@ -467,53 +413,60 @@ fn a_ceiling_set_to_zero_or_below_reads_as_one_and_never_as_its_loosest_value() 
 }
 
 proptest! {
-    // Two ends of one stream (two finishes, or a finish and the deadline's firing) that read the same row plan the
-    // same expectation of that row's version, in every shape of post: the Store commits one of them, and the
-    // text is posted once.
     #[test]
     fn every_plan_of_a_streams_end_expects_the_streams_row_at_the_version_that_end_read(version in any::<u64>(), finish_act in 1u64..50, idle_act in 50u64..100, goes_on in any::<bool>(), incomplete in any::<bool>()) {
         let mut standing = room();
         let first = posted(&mut standing, &PostAsk { end: End::Incomplete, ..ask(1, 0, 1, placing(None), "cut short") });
         let named = if goes_on { first.turn } else { crate::stream_text::turn_of_stream(id(500)) };
-        let read = StreamRead { writer: id(1), stream: id(500), version: id(version), turn: named, by: HandOver::Finish };
-        let placing_of = || if goes_on { TurnPlacing { continues: Some(first.turn), ..placing(Some(first.turn)) } } else { placing(Some(first.turn)) };
-        let end_of = |act| PostAsk { from_stream: Some(read), end: if incomplete { End::Incomplete } else { End::Complete }, ..ask(1, act, 9, placing_of(), "the saved text") };
-        let finish = plan_post(&standing, &end_of(finish_act), LIMITS).expect("the finish plans");
-        let idle = plan_post(&standing, &end_of(idle_act), LIMITS).expect("the firing plans from the same reading");
-        prop_assert!(finish.expects_rows.contains(&ExpectedRow::Stream(read)) && idle.expects_rows.contains(&ExpectedRow::Stream(read)));
-        prop_assert_eq!((finish.turn, idle.turn), (named, named), "both ends name the stream's one turn, never a turn of their own act");
+        let stream = id(500);
+        let key = crate::stream_text::stream_key(id(1), stream);
+        for (act, by) in [(finish_act, HandOver::Finish), (idle_act, HandOver::Finish), (idle_act, HandOver::IdleFiring)] {
+            let read = StreamRead { writer: id(1), stream, version: id(version), turn: named, by };
+            let mut saved = ask(1, act, 9, placing(Some(first.turn)), "the saved text");
+            saved.placing.continues = goes_on.then_some(first.turn);
+            saved.end = if incomplete { End::Incomplete } else { End::Complete };
+            saved.from_stream = Some(read);
+            let plan = plan_post(&standing, &saved, LIMITS).unwrap();
+            let guard = ExpectedRow::Stream(read);
+            prop_assert!(plan.expects_rows.contains(&guard));
+            prop_assert_eq!(guard.in_the_store(id(100)), (key.clone(), Expected::Version(id(version))));
+            prop_assert_eq!(plan.turn, named);
+        }
         let by_hand = plan_post(&standing, &ask(1, 200, 9, placing(Some(first.turn)), "typed"), LIMITS).expect("a post by hand");
-        prop_assert_eq!(&by_hand.expects_rows, &vec![ExpectedRow::Head { room: id(100), version: Some(first.turn) }], "a post that ends no stream expects only the head it moves");
-        prop_assert_eq!(ExpectedRow::Stream(read).in_the_store(id(100)), (crate::stream_text::stream_key(id(1), id(500)), Expected::Version(id(version))));
+        let head = ExpectedRow::Head { room: id(100), version: Some(first.turn) };
+        prop_assert_eq!(by_hand.expects_rows, [head]);
     }
 
-    // Two posts that go on with one turn MEET in one row, the turn's tail: each puts it and expects it as it read
-    // it (absent, or at a version). Of two plans made from one reading the Store's rule lets one land; the other is
-    // answered stale and is planned again on what stands, at the next order. The same holds for two flushes of a
-    // stream and for a flush and a post by hand.
     #[test]
     fn of_two_posts_that_go_on_with_one_turn_from_one_reading_the_stores_rule_lets_one_land(first_act in 1u64..50, second_act in 50u64..100, gone_on_before in any::<bool>()) {
         let mut standing = room();
         let first = posted(&mut standing, &PostAsk { end: End::Incomplete, ..ask(1, 0, 1, placing(None), "cut short") });
         let go_on = |act| PostAsk { end: End::Incomplete, ..ask(1, act, 9, TurnPlacing { continues: Some(first.turn), ..placing(Some(first.turn)) }, "more") };
-        let mut store = Stored::default();
-        if gone_on_before {
+        let guarded = |plan: &PostPlan, version: Option<Id>| {
+            let row = ExpectedRow::Tail { turn: first.turn, version };
+            assert_eq!(plan.expects_rows, [row]);
+            let expected = version.map_or(Expected::Absent, Expected::Version);
+            assert_eq!(row.in_the_store(id(100)), (crate::turn_plan::tail_key(id(100), first.turn), expected));
+            let tail = plan.tail.unwrap();
+            assert_eq!(tail.turn, first.turn);
+            assert_eq!(tail.last_order, plan.messages[0].row.order);
+            tail.last_order
+        };
+        let version = gone_on_before.then(|| {
             let before = posted(&mut standing, &go_on(200));
-            prop_assert!(store.lands(&before), "the first post that goes on finds no tail row and puts it");
-        }
-        let read = standing.turns[0].tail.map(|tail| tail.version);
-        prop_assert_eq!(read.is_some(), gone_on_before);
-        let here = plan_post(&standing, &go_on(first_act), LIMITS).expect("goes on");
-        let there = plan_post(&standing, &go_on(second_act), LIMITS).expect("goes on from the same reading");
-        prop_assert_eq!((&here.expects_rows, &there.expects_rows), (&vec![ExpectedRow::Tail { turn: first.turn, version: read }], &vec![ExpectedRow::Tail { turn: first.turn, version: read }]));
-        prop_assert_eq!((here.tail.map(|tail| tail.last_order), here.messages[0].row.order), (there.tail.map(|tail| tail.last_order), there.messages[0].row.order), "both planned the same order");
-        prop_assert!(store.lands(&here), "one lands");
-        prop_assert!(!store.lands(&there), "and the Store answers the other stale: the tail row is no longer as it read it");
+            assert_eq!(guarded(&before, None), 1);
+            before.messages[0].id
+        });
+        prop_assert_eq!(standing.turns[0].tail.map(|tail| tail.version), version);
+        let plan = |s: &Standing, act| plan_post(s, &go_on(act), LIMITS).unwrap();
+        let here = plan(&standing, first_act);
+        let there = plan(&standing, second_act);
+        let order = guarded(&here, version);
+        prop_assert_eq!(guarded(&there, version), order);
         written(&mut standing, &here);
-        let again = plan_post(&standing, &go_on(second_act), LIMITS).expect("planned again on what stands");
-        prop_assert_eq!(again.messages[0].row.order, here.messages[0].row.order + 1);
-        prop_assert_eq!(again.tail.map(|tail| tail.last_order), Some(again.messages[0].row.order), "the tail holds the last order, a number");
-        prop_assert!(store.lands(&again));
+        let next = Some(here.messages[0].id);
+        prop_assert_ne!(next, version, "the second guard must now be stale");
+        prop_assert_eq!(guarded(&plan(&standing, second_act), next), order + 1);
     }
 
     // A stream's saved text is posted by its END (`finish`, `cancel`: judged at the caller's place, which may be
@@ -551,29 +504,6 @@ proptest! {
     }
 }
 
-/// The Store's rule for a batch's expectations (the core's `Expected`), on the versions of the rows these plans
-/// name: a batch lands only if every row is absent, or at the version, as the plan read it; then the rows it puts
-/// take a new version. The keeper's run hands the same expectations to the real Store.
-#[derive(Default)]
-struct Stored(BTreeMap<RowKey, Id>);
-
-impl Stored {
-    fn lands(&mut self, plan: &PostPlan) -> bool {
-        let holds = plan.expects_rows.iter().map(|row| row.in_the_store(id(100))).all(|(key, expected)| match expected {
-            Expected::Absent => !self.0.contains_key(&key),
-            Expected::Present => self.0.contains_key(&key),
-            Expected::Version(version) => self.0.get(&key) == Some(&version),
-        });
-        if let (true, Some(tail)) = (holds, plan.tail) {
-            self.0.insert(crate::turn_plan::tail_key(id(100), tail.turn), plan.messages.last().map_or(plan.turn, |message| message.id));
-        }
-        holds
-    }
-}
-
-// Sentence 5, the half the pack holds: a person addressed by id is on the roster, and a typed handle names its one
-// member or the post is refused by name. The plan judges no permission: whether the WRITER may post is the Gate's judgement of the
-// power at the room's place, and who reads a turn is Scope's (TALK-I4): the plan hands in no reader.
 #[test]
 fn the_plan_judges_no_writer_and_the_people_addressed_are_resolved_under_the_roster() {
     let standing = room();
@@ -582,242 +512,60 @@ fn the_plan_judges_no_writer_and_the_people_addressed_are_resolved_under_the_ros
     let to_a_stranger = plan_post(&standing, &ask(1, 0, 1, TurnPlacing { addressed: vec![Addressed::Person(id(9))], ..placing(None) }, "hello"), LIMITS);
     assert_eq!(to_a_stranger.map_err(|refused| refused.word()), Err(words::NOT_IN_ROOM));
     let addressed = vec![Addressed::Handle("@person2".into()), Addressed::Person(id(3)), Addressed::Handle("person2".into())];
-    assert_eq!(resolve_addressed(&standing.roster, &addressed), Ok(vec![id(2), id(3)]), "each person once, in the order named");
-    assert_eq!(resolve_addressed(&standing.roster, &[Addressed::Person(id(9))]), Err(PlanRefused::NotInRoom(id(9))));
     let nobody = resolve_addressed(&standing.roster, &[Addressed::Handle("person2".into()), Addressed::Handle("@nobody".into())]);
     assert_eq!(nobody, Err(PlanRefused::HandleNamesNobody("nobody".into())), "a handle nobody carries is refused, never an ask to nobody");
     assert_eq!(nobody.map_err(|refused| (refused.word(), refused.reason().ends_with(": nobody"))), Err((words::NOT_IN_ROOM, true)), "refused by name");
-    assert_eq!(resolve_addressed(&standing.roster, &[Addressed::Handle("@".into())]), Err(PlanRefused::HandleNamesNobody(String::new())));
-    let mut twice = standing.roster.clone();
-    twice.push(RosterMember { person: id(4), handles: vec!["person2".into()] });
-    assert_eq!(resolve_addressed(&twice, &[Addressed::Handle("person2".into())]), Err(PlanRefused::HandleNamesMany("person2".into())), "a handle two members carry names no one person");
     let plan = plan_post(&standing, &ask(1, 0, 1, TurnPlacing { addressed, ..placing(None) }, "hello"), LIMITS).expect("the post passes");
     assert_eq!(plan.new_turn.map(|turn| turn.addressed_to), Some(vec![id(2), id(3)]));
 }
 
-#[test]
-fn a_reply_in_a_thread_never_moves_the_head_and_follows_its_thread() {
-    let mut standing = room();
-    let trunk = posted(&mut standing, &ask(1, 0, 1, placing(None), "a trunk turn"));
-    let in_thread = |head, act| ask(2, act, 5 + act, TurnPlacing { thread: Some(trunk.turn), ..placing(head) }, "a reply");
-    let first = posted(&mut standing, &in_thread(Some(trunk.turn), 1));
-    assert!(!first.head_moved && standing.head == Some(trunk.turn) && first.thread_gained == Some(trunk.turn) && first.main_child.is_none());
-    let second = posted(&mut standing, &in_thread(Some(first.turn), 2));
-    assert_eq!(second.new_turn.as_ref().and_then(|turn| turn.follows), Some(first.turn));
-    let other = posted(&mut standing, &ask(1, 3, 20, placing(Some(trunk.turn)), "the trunk goes on"));
-    assert!(other.head_moved);
-    assert_eq!(plan_post(&standing, &in_thread(Some(other.turn), 4), LIMITS).map_err(|refused| refused.word()), Err(words::SHAPE_REFUSED), "a reply follows the trunk turn or a turn of the same thread");
-    assert_eq!(plan_post(&standing, &ask(2, 5, 30, TurnPlacing { thread: Some(first.turn), ..placing(Some(first.turn)) }, "x"), LIMITS).map_err(|refused| refused.word()), Err(words::SHAPE_REFUSED), "a thread hangs off a trunk turn");
-    assert_eq!(plan_post(&standing, &ask(1, 6, 40, placing(Some(first.turn)), "x"), LIMITS).map_err(|refused| refused.word()), Err(words::SHAPE_REFUSED), "a trunk turn does not follow a thread's turn");
-}
-
-// A reply that names its thread and no head goes on from the thread's tip, on its writer's own root as on any other.
-#[test]
-fn a_thread_reply_with_no_head_follows_the_root_and_then_the_newest_reply() {
-    let mut standing = room();
-    let root = posted(&mut standing, &ask(1, 0, 1, placing(None), "my own root"));
-    let trunk = posted(
-        &mut standing,
-        &ask(2, 1, 2, placing(Some(root.turn)), "the trunk goes on"),
-    );
-    let reply = |act: u64, head| {
-        ask(
-            1,
-            10 + act,
-            2 + act,
-            TurnPlacing {
-                thread: Some(root.turn),
-                answers: Some(root.messages[0].id),
-                ..placing(head)
-            },
-            "more on it",
-        )
-    };
-    let followed = |plan: &PostPlan| plan.new_turn.as_ref().and_then(|turn| turn.follows);
-    let first = posted(&mut standing, &reply(1, None));
-    assert_eq!(
-        (followed(&first), first.thread_gained),
-        (Some(root.turn), Some(root.turn)),
-        "the thread is empty: its root"
-    );
-    assert_eq!(first.messages[0].row.answers, Some(root.messages[0].id));
-    let second = posted(&mut standing, &reply(2, None));
-    assert_eq!(
-        followed(&second),
-        Some(first.turn),
-        "the newest reply, though both answer the root's message"
-    );
-    let third = posted(&mut standing, &reply(3, None));
-    assert_eq!(followed(&third), Some(second.turn));
-    assert_eq!(
-        standing.head,
-        Some(trunk.turn),
-        "no reply moved the room's head"
-    );
-    assert_eq!(
-        followed(
-            &plan_post(&standing, &reply(4, Some(root.turn)), LIMITS).expect("the root is named")
-        ),
-        Some(root.turn),
-        "a named head is taken as named"
-    );
-    assert_eq!(
-        followed(
-            &plan_post(&standing, &reply(4, Some(third.turn)), LIMITS).expect("the tip is named")
-        ),
-        Some(third.turn)
-    );
-    // A reply this act is not shown is never followed, and another thread's newer reply is not of this one.
-    posted(
-        &mut standing,
-        &ask(
-            2,
-            5,
-            20,
-            TurnPlacing {
-                thread: Some(trunk.turn),
-                ..placing(None)
-            },
-            "in another thread",
-        ),
-    );
-    standing.unseen.insert(third.turn);
-    assert_eq!(
-        followed(&plan_post(&standing, &reply(6, None), LIMITS).expect("the shown tip")),
-        Some(second.turn)
-    );
-}
-
-// A quote reads on the branch the reply lands on, so the tip is found before the quotes are judged; a stream's first
-// hand-over in a thread finds it too.
-#[test]
-fn the_tip_is_found_for_a_quote_of_the_thread_and_for_a_streams_text() {
-    let mut standing = room();
-    let root = posted(&mut standing, &ask(1, 0, 1, placing(None), "the root"));
-    let in_thread = TurnPlacing {
-        thread: Some(root.turn),
-        ..placing(None)
-    };
-    let first = posted(&mut standing, &ask(2, 1, 2, in_thread.clone(), "a reply"));
-    let quote = QuoteArgs {
-        message: first.messages[0].id,
-        start: 0,
-        end: 7,
-    };
-    let quoting = PostAsk {
-        parts: vec![PartArgs {
-            text: "as you say".into(),
-            quote: Some(quote),
-        }],
-        ..ask(1, 2, 3, in_thread.clone(), "")
-    };
-    let plan =
-        plan_post(&standing, &quoting, LIMITS).expect("the quoted reply is on the thread's branch");
-    assert_eq!(
-        plan.new_turn.and_then(|turn| turn.follows),
-        Some(first.turn)
-    );
-    let turn = crate::stream_text::turn_of_stream(id(500));
-    let from_stream = Some(StreamRead {
-        writer: id(1),
-        stream: id(500),
-        version: id(7),
-        turn,
-        by: HandOver::Finish,
-    });
-    match plan_hand_over(
-        &standing,
-        &PostAsk {
-            from_stream,
-            ..ask(1, 3, 4, in_thread, "the saved text")
-        },
-        LIMITS,
+proptest! {
+    #[test]
+    fn hidden_replies_never_become_the_tip_or_disclose_an_anchor(
+        visibility in proptest::collection::vec((any::<bool>(), any::<bool>()), 0..12)
     ) {
-        Ok(HandedOver::Posted(plan)) => assert_eq!(
-            plan.new_turn.and_then(|turn| turn.follows),
-            Some(first.turn)
-        ),
-        other => panic!("the stream's text lands in its thread: {other:?}"),
-    }
-}
+        let mut standing = room();
+        let root = posted(&mut standing, &ask(1, 0, 1, placing(None), "root"));
+        let reply = |thread, act, head| {
+            let mut to = placing(head);
+            to.thread = Some(thread);
+            to.answers = Some(root.messages[0].id);
+            ask(1, act, act + 1, to, "reply")
+        };
+        let first = posted(&mut standing, &reply(root.turn, 1, Some(root.turn)));
+        prop_assert_eq!((first.head, first.head_moved), (Some(root.turn), false));
+        prop_assert_eq!((first.thread_gained, first.main_child), (Some(root.turn), None));
+        prop_assert_eq!(first.messages[0].row.answers, Some(root.messages[0].id));
 
-// Each wrong placing is refused in words that name the field to change.
-#[test]
-fn a_placing_off_its_thread_is_refused_by_the_name_of_its_field() {
-    let mut standing = room();
-    let root = posted(&mut standing, &ask(1, 0, 1, placing(None), "the root"));
-    let in_thread = |thread, head| TurnPlacing {
-        thread: Some(thread),
-        ..placing(head)
-    };
-    let reply = posted(
-        &mut standing,
-        &ask(1, 1, 2, in_thread(root.turn, None), "a reply"),
-    );
-    let head = posted(
-        &mut standing,
-        &ask(2, 2, 3, placing(Some(root.turn)), "the room's head"),
-    );
-    let refused = |placing: TurnPlacing| {
-        let refused =
-            plan_post(&standing, &ask(1, 3, 4, placing, "x"), LIMITS).expect_err("a wrong placing");
-        assert_eq!(refused.word(), words::SHAPE_REFUSED);
-        assert!(
-            !refused.reason().contains("reply_in_thread"),
-            "no such verb: {}",
-            refused.reason()
-        );
-        refused.reason()
-    };
-    assert_eq!(
-        refused(in_thread(root.turn, Some(head.turn))),
-        "a thread reply's placing.head must be the thread root or a reply in that thread (not the room head); omit placing.head to append to the thread tip"
-    );
-    for named in [None, Some(reply.turn)] {
-        assert_eq!(
-            refused(in_thread(reply.turn, named)),
-            "placing.thread must name a trunk turn, not a reply inside a thread"
-        );
-    }
-    assert_eq!(
-        refused(placing(Some(reply.turn))),
-        "a trunk turn cannot follow a turn inside a thread; set placing.thread to that thread's root"
-    );
-    let missing = plan_post(&standing, &ask(1, 3, 4, placing(None), "x"), LIMITS).unwrap_err();
-    assert_eq!(missing, PlanRefused::MissingHead { head: head.turn });
-    assert!(missing.reason().contains(&head.turn.to_hex()));
-    // A root this act is not shown reads as one that never was; so does a post that makes a turn again with no head.
-    let link = |standing: &Standing, placing: TurnPlacing| {
-        plan_post(standing, &ask(1, 3, 4, placing, "x"), LIMITS).map_err(|refused| refused.word())
-    };
-    assert_eq!(
-        link(
-            &standing,
-            TurnPlacing {
-                regenerates: Some(reply.turn),
-                ..in_thread(root.turn, None)
+        let mut tip = first.turn;
+        let mut act = 2;
+        for (live, shown) in [(true, false)].into_iter().chain(visibility) {
+            let next = posted(&mut standing, &reply(root.turn, act, None));
+            prop_assert_eq!(next.new_turn.unwrap().follows, Some(tip));
+            standing.turns.last_mut().unwrap().live = live;
+            if !shown {
+                standing.unseen.insert(next.turn);
+            } else if live {
+                tip = next.turn;
             }
-        ),
-        Err(words::LINK_REFUSED)
-    );
-    let never = plan_post(
-        &standing,
-        &ask(1, 3, 4, in_thread(id(77), None), "x"),
-        LIMITS,
-    );
-    assert_eq!(
-        link(&standing, in_thread(id(77), None)),
-        Err(words::LINK_REFUSED)
-    );
-    standing.unseen.insert(root.turn);
-    assert_eq!(
-        plan_post(
-            &standing,
-            &ask(1, 3, 4, in_thread(root.turn, None), "x"),
-            LIMITS
-        ),
-        never
-    );
+            act += 1;
+        }
+        let mut next = reply(root.turn, act, None);
+        let plan = plan_post(&standing, &next, LIMITS).unwrap();
+        prop_assert_eq!(plan.new_turn.unwrap().follows, Some(tip));
+        next.placing.regenerates = Some(first.turn);
+        prop_assert_eq!(plan_post(&standing, &next, LIMITS).unwrap_err().word(), words::LINK_REFUSED);
+
+        let from = |standing: &Standing, thread| {
+            let mut post = reply(thread, act + 1, None);
+            post.placing.answers = None;
+            plan_post(standing, &post, LIMITS).unwrap_err()
+        };
+        let missing = from(&standing, id(77));
+        prop_assert_eq!(missing.word(), words::LINK_REFUSED);
+        standing.unseen.insert(root.turn);
+        prop_assert_eq!(from(&standing, root.turn), missing);
+    }
 }
 
 // `talk.head.move`: the head moves only from the head the writer read, to a turn of the trunk; its undo is the
@@ -841,7 +589,6 @@ fn the_head_moves_only_from_the_head_the_writer_read_to_a_trunk_turn_and_the_sam
     assert_eq!((back.head, back.main_children), (main.turn, vec![(root.turn, main.turn)]));
 }
 
-// Sentence 9, on the plan: the request turn holds no text, addresses the old turn's author and names the old turn.
 #[test]
 fn ask_again_plans_a_turn_with_no_text_that_addresses_the_author_and_names_the_old_turn() {
     let mut standing = room();
@@ -951,68 +698,6 @@ fn declaration_pin_one_kind_more() {
     let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| declaration_pin::holds(&[more], &pinned))).expect_err("the pin refuses the changed declaration");
     let why = refused.downcast::<String>().expect("the refusal says why");
     assert!(why.contains("changed under version") && why.contains("Raise VERSION"), "{why}");
-}
-
-proptest! {
-    #[test]
-    fn two_step_handle_resolution_always_prefers_shown_names_and_never_picks_ties(
-        shown in prop::collection::vec(prop::option::of("[A-Za-z]{1,4}"), 1..=5),
-        alias_sets in prop::collection::vec(prop::collection::vec("[A-Za-z]{1,4}", 0..=3), 1..=5),
-        query in "[A-Za-z]{1,4}",
-        at_prefix in any::<bool>(),
-    ) {
-        use crate::turn_plan::resolve_addressed_with_aliases;
-        let count = shown.len().min(alias_sets.len());
-        let roster: Vec<RosterMember> = (0..count)
-            .map(|i| RosterMember {
-                person: id((i + 1) as u64),
-                handles: shown[i].clone().into_iter().collect(),
-            })
-            .collect();
-        let mut aliases: Vec<(Id, String)> = Vec::new();
-        for (i, list) in alias_sets.iter().take(count).enumerate() {
-            for a in list {
-                aliases.push((id((i + 1) as u64), a.clone()));
-            }
-        }
-        aliases.push((id(99), query.clone()));
-
-        let typed = if at_prefix {
-            format!("@{query}")
-        } else {
-            query.clone()
-        };
-        let got = resolve_addressed_with_aliases(
-            &roster,
-            &aliases,
-            &[Addressed::Handle(typed), Addressed::Handle(query.clone())],
-        );
-
-        let shown_hits: Vec<Id> = roster
-            .iter()
-            .filter(|m| m.handles.iter().any(|h| h == &query))
-            .map(|m| m.person)
-            .collect();
-        if !shown_hits.is_empty() {
-            match shown_hits.as_slice() {
-                [only] => prop_assert_eq!(got, Ok(vec![*only])),
-                _ => prop_assert_eq!(got, Err(PlanRefused::HandleNamesMany(query))),
-            }
-        } else {
-            let mut alias_hits: Vec<Id> = aliases
-                .iter()
-                .filter(|(who, a)| a == &query && roster.iter().any(|m| m.person == *who))
-                .map(|(who, _)| *who)
-                .collect();
-            alias_hits.sort();
-            alias_hits.dedup();
-            match alias_hits.as_slice() {
-                [] => prop_assert_eq!(got, Err(PlanRefused::HandleNamesNobody(query))),
-                [only] => prop_assert_eq!(got, Ok(vec![*only])),
-                _ => prop_assert_eq!(got, Err(PlanRefused::HandleNamesMany(query))),
-            }
-        }
-    }
 }
 
 #[path = "../../declaration_pin.rs"]

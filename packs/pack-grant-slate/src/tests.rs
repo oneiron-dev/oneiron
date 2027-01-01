@@ -1,103 +1,105 @@
-//! The pure parts and the declaration: the drafter, the grammar, the delta. Each test proves a rule of an old file.
-
-use crate::body::{SlateWords, StoredSlate, Words, checked, newest_accepted, own_reach};
+use crate::body::{SlateWords, StoredSlate, newest_accepted, own_reach, slate_key};
 use crate::charter::{self, compile};
 use crate::delta::{self, Unfit, check, diff, thing_widens};
-use crate::draft::{DraftKeys, Rulings, draft};
-use crate::forms::{ActorKind, CharterRow, DataClass, Description, Mode, Period, RowAsk, SlateRow, SlateState, Subject, Thing, Window};
-use core_pack_api::base::fingerprint::{Id, Purpose};
+use crate::draft::{BY_EARLIER_ANSWERS, DraftKeys, Rulings, draft, why_now};
+use crate::forms::{
+    ActorKind, CharterRow, DataClass, Description, Mode, Period, RowAsk, SlateRow, SlateState, Subject, Thing,
+    Window,
+};
+
 use proptest::prelude::*;
+#[path = "../tests/gate/examples.rs"]
+mod examples;
+use examples::*;
 
-const TEST_SHAPE: Purpose = Purpose::new("slate.test.shape");
-
-fn thing(name: &str, destroys: bool, sends: bool) -> Thing {
-    Thing {
-        name: name.into(),
-        data_class: DataClass::Public,
-        header_parameters: Vec::new(),
-        read_only: !destroys && !sends,
-        destroys,
-        spends: false,
-        sends_outward: sends,
-        shape: Id::of(TEST_SHAPE, &[name.as_bytes()]),
-        admitted_by_hand: false,
+fn binding(d: &Description, rows: &[SlateRow]) -> StoredSlate {
+    StoredSlate {
+        actor: d.actor,
+        kind: d.kind,
+        drafted_by: id("drafter"),
+        proposed: false,
+        description_hash: delta::description_hash(d),
+        rows_hash: delta::rows_hash(rows),
+        modes: rows.iter().map(|row| (row.mode, row.changed_by_owner)).collect(),
+        state: SlateState::Accepted,
+        revises: None,
+        powers_widened: false,
     }
 }
 
-fn described(actor: &str, things: Vec<Thing>) -> Description {
-    Description { actor: Id::of(TEST_SHAPE, &[actor.as_bytes()]), kind: ActorKind::ToolServer, things, elicitation: false, powers: Vec::new() }
-}
-
-fn read_send_delete() -> Description {
-    described("server-a", vec![thing("list", false, false), thing("send", false, true), thing("delete", true, false)])
-}
-
-fn accepted_with(actor: &str, mode: Option<Mode>) -> (Description, Vec<SlateRow>) {
-    let d = described(actor, vec![thing("delete", true, false)]);
-    let mut rows = draft(&d, &Rulings::default(), &DraftKeys::default());
-    rows[0].mode = mode;
-    (d, rows)
+fn evidence(item: &Thing, modes: &[Option<Mode>]) -> Rulings {
+    let accepted: Vec<_> = modes
+        .iter()
+        .enumerate()
+        .map(|(n, &mode)| {
+            let d = described(&format!("actor-{n}"), vec![item.clone()]);
+            let mut rows = draft(&d, &Rulings::default(), &DraftKeys::default());
+            rows[0].mode = mode;
+            (d, rows)
+        })
+        .collect();
+    Rulings::count(accepted.iter().map(|(d, rows)| (d, rows.as_slice())))
 }
 
 #[test]
 fn a_stricter_answer_on_two_actors_and_over_half_shapes_the_draft() {
-    let a = accepted_with("a", Some(Mode::NeverAllow));
-    let b = accepted_with("b", Some(Mode::NeverAllow));
-    let one = Rulings::count([(&a.0, a.1.as_slice())]);
-    assert_eq!(draft(&read_send_delete(), &one, &DraftKeys::default())[2].mode, None, "one actor is not enough");
-    let two = Rulings::count([(&a.0, a.1.as_slice()), (&b.0, b.1.as_slice())]);
-    assert_eq!(draft(&read_send_delete(), &two, &DraftKeys::default())[2].mode, Some(Mode::NeverAllow));
-    // Half is not more than half.
-    let c = accepted_with("c", None);
-    let d = accepted_with("d", None);
-    let half = Rulings::count([(&a.0, a.1.as_slice()), (&b.0, b.1.as_slice()), (&c.0, c.1.as_slice()), (&d.0, d.1.as_slice())]);
-    assert_eq!(draft(&read_send_delete(), &half, &DraftKeys::default())[2].mode, None);
+    let d = read_send_delete();
+    let keys = DraftKeys::default();
+    let never = Some(Mode::NeverAllow);
+    let ask = Some(Mode::AlwaysAsk);
+    for (index, modes, expected) in [
+        (2, &[never][..], None),
+        (2, &[never, never], never),
+        (2, &[never, never, None], never),
+        (2, &[never, never, None, None], None),
+        (0, &[ask, ask], ask),
+    ] {
+        let rulings = evidence(&d.things[index], modes);
+        let row = &draft(&d, &rulings, &keys)[index];
+        assert_eq!(row.mode, expected);
+        if expected.is_some() {
+            assert_eq!(row.reason, BY_EARLIER_ANSWERS);
+            assert!(why_now(&d, &row.subject, &rulings, &keys).is_some());
+            assert_eq!(why_now(&d, &row.subject, &Rulings::default(), &keys), None);
+        }
+    }
 }
 
 proptest! {
-    /// SLATE-I5 and `slate.offer_never_ask`: with the key off, no draft proposes "always allow", whatever he answered.
     #[test]
     fn with_the_key_off_no_row_is_always_allow(n in 0u32..6, destroys in any::<bool>(), sends in any::<bool>()) {
-        let accepted: Vec<_> = (0..n).map(|i| {
-            let d = described(&format!("actor-{i}"), vec![thing("x", destroys, sends)]);
-            let mut rows = draft(&d, &Rulings::default(), &DraftKeys::default());
-            rows[0].mode = Some(Mode::AlwaysAllow);
-            (d, rows)
-        }).collect();
-        let rulings = Rulings::count(accepted.iter().map(|(d, r)| (d, r.as_slice())));
-        let rows = draft(&described("new", vec![thing("x", destroys, sends)]), &rulings, &DraftKeys::default());
-        prop_assert!(rows.iter().all(|r| r.mode != Some(Mode::AlwaysAllow)));
-        // Nor through the normal key of the default mode.
-        let by_default = DraftKeys { default_mode: Mode::AlwaysAllow, ..DraftKeys::default() };
         let mut d = described("new", vec![thing("x", destroys, sends)]);
+        let rulings = evidence(&d.things[0], &vec![Some(Mode::AlwaysAllow); n as usize]);
+        for offer_never_ask in [false, true] {
+            let keys = DraftKeys { offer_never_ask, ..DraftKeys::default() };
+            let rows = draft(&d, &rulings, &keys);
+            prop_assert_eq!(rows[0].mode == Some(Mode::AlwaysAllow), offer_never_ask && n >= 2);
+        }
         d.elicitation = true;
-        prop_assert!(draft(&d, &Rulings::default(), &by_default).iter().all(|r| r.mode != Some(Mode::AlwaysAllow)));
-        let on = DraftKeys { offer_never_ask: true, ..DraftKeys::default() };
-        let rows = draft(&described("new", vec![thing("x", destroys, sends)]), &rulings, &on);
-        prop_assert_eq!(rows[0].mode == Some(Mode::AlwaysAllow), n >= 2);
+        let keys = DraftKeys { default_mode: Mode::AlwaysAllow, ..DraftKeys::default() };
+        let rows = draft(&d, &Rulings::default(), &keys);
+        prop_assert!(rows.iter().all(|row| row.mode != Some(Mode::AlwaysAllow)));
     }
 
-    /// The same text gives the same rows and hashes; CRLF reads as LF (the old compile's normalization).
     #[test]
-    fn a_charter_compiles_the_same_twice(n in 1u64..1_000_000, crlf in any::<bool>()) {
+    fn a_charter_compiles_the_same_twice(n in 1u64..1_000_000) {
         let text = format!("# limits\nnever delete\ncap {n} sends per day on email\nrate {n} per 60s on chat\n");
-        let text = if crlf { text.replace('\n', "\r\n") } else { text };
-        let a = compile(&text).unwrap();
-        prop_assert_eq!(&a, &compile(&text).unwrap());
-        prop_assert_eq!(a.text_hash, charter::text_hash(&text.replace("\r\n", "\n")));
+        let windows = text.replace('\n', "\r\n");
+        let compiled = compile(&text).unwrap();
+        prop_assert_eq!(&compiled, &compile(&windows).unwrap());
+        prop_assert_eq!(compiled.text_hash, charter::text_hash(&text));
+        prop_assert!(charter::in_force(Some((compiled.text_hash, compiled.rows_hash)), &windows, &compiled.rows));
     }
 
-    /// A zero, a wildcard cap channel or an unknown word refuses the whole text with its line.
     #[test]
     fn a_line_outside_the_grammar_refuses_the_whole_text(line in prop::sample::select(vec![
-        "cap 0 sends per day on email", "cap 5 sends per day on *", "rate 3 per 60 on chat", "never key",
+        "cap 0 sends per day on email", "cap 5 sends per day on *", "rate 3 per 60 on chat", "never key", "never key actor",
         "cap spend 5 USD per year on card", "allow everything", "never send to", "cap spend 5 U$D per day on card",
     ])) {
         let issue = compile(&format!("never delete\n\n{line}\n")).unwrap_err();
         prop_assert_eq!(issue.line, 3);
     }
 
-    /// SLATE-I3: the same or narrower carries, a wider thing asks again, a removed thing drops.
     #[test]
     fn only_a_widening_asks_again(widen in 0usize..6) {
         let old = read_send_delete();
@@ -110,7 +112,7 @@ proptest! {
             1 => list.header_parameters.push("x-token".into()),
             2 => list.destroys = true,
             3 => list.spends = true,
-            4 => list.shape = Id::of(TEST_SHAPE, &[b"changed"]),
+            4 => list.shape = id("changed"),
             _ => list.read_only = false,
         }
         let widened = widen < 5;
@@ -127,7 +129,8 @@ proptest! {
 
 #[test]
 fn a_charter_line_compiles_to_its_row() {
-    let c = compile("cap spend 20 EUR per month on card\ncap 10 sends per 3600s on email\nnever send on chat").unwrap();
+    let c = compile("cap spend 20 EUR per month on card\ncap 10 sends per 3600s on email\nnever send on chat")
+        .unwrap();
     assert_eq!(
         c.rows,
         vec![
@@ -138,72 +141,47 @@ fn a_charter_line_compiles_to_its_row() {
     );
 }
 
-/// SLATE-I8: the actor a slate bounds does not accept it, nor does the agent or pack that proposed it under
-/// another actor's id; a person who drafted in their own name for another actor may.
 #[test]
 fn neither_the_actor_a_slate_bounds_nor_the_agent_or_pack_that_proposed_it_accepts_it() {
-    let id = |name: &str| Id::of(TEST_SHAPE, &[name.as_bytes()]);
-    let d = read_send_delete();
-    let slate = |proposed| StoredSlate {
-        actor: d.actor,
-        kind: d.kind,
-        drafted_by: id("drafter"),
-        proposed,
-        description_hash: delta::description_hash(&d),
-        rows_hash: delta::rows_hash(&[]),
-        modes: Vec::new(),
-        state: SlateState::Drafted,
-        revises: None,
-        powers_widened: false,
-    };
-    assert!(own_reach(&slate(false), d.actor));
-    assert!(own_reach(&slate(true), id("drafter")));
-    assert!(!own_reach(&slate(true), id("owner")));
-    assert!(!own_reach(&slate(false), id("drafter")));
+    let mut slate = binding(&read_send_delete(), &[]);
+    slate.state = SlateState::Drafted;
+    for proposed in [false, true] {
+        slate.proposed = proposed;
+        assert!(own_reach(&slate, slate.actor));
+        assert_eq!(own_reach(&slate, slate.drafted_by), proposed);
+        assert!(!own_reach(&slate, id("owner")));
+    }
 }
 
 #[test]
 fn a_description_past_a_ceiling_or_with_a_repeated_name_is_refused() {
     let mut d = read_send_delete();
     assert_eq!(check(&d), Ok(()));
-    d.things.push(thing("list", false, false));
+    d.things.push(d.things[0].clone());
     assert_eq!(check(&d), Err(Unfit::DuplicateThing));
     d.things.pop();
     d.things[0].name = "n".repeat(crate::forms::bounds::NAME_BYTES + 1);
     assert_eq!(check(&d), Err(Unfit::TooLarge));
 }
 
-/// Two accepted slates of one actor written in one millisecond: the one that revises the other is in force,
-/// whichever id sorts later.
 #[test]
 fn of_two_accepted_slates_with_one_stamp_the_one_that_revises_the_other_is_in_force() {
-    let id = |name: &str| Id::of(TEST_SHAPE, &[name.as_bytes()]);
     let d = read_send_delete();
-    let slate = |revises| StoredSlate {
-        actor: d.actor,
-        kind: d.kind,
-        drafted_by: id("drafter"),
-        proposed: false,
-        description_hash: delta::description_hash(&d),
-        rows_hash: delta::rows_hash(&[]),
-        modes: Vec::new(),
-        state: SlateState::Accepted,
-        revises,
-        powers_widened: false,
-    };
-    let (low, high) = if id("one") < id("two") { (id("one"), id("two")) } else { (id("two"), id("one")) };
-    // The later slate has the id that sorts first: the stamp and the id alone would keep the superseded one.
-    let newest = newest_accepted(vec![(high, 7u64, (), slate(None)), (low, 7u64, (), slate(Some(high)))]);
-    assert_eq!(newest.get(&d.actor).map(|(held, ..)| *held), Some(low));
-    let newest = newest_accepted(vec![(low, 7u64, (), slate(Some(high))), (high, 7u64, (), slate(None)), (id("three"), 6u64, (), slate(None))]);
-    assert_eq!(newest.get(&d.actor).map(|(held, ..)| *held), Some(low));
+    let mut ids = [id("one"), id("two")];
+    ids.sort();
+    let [low, high] = ids;
+    let old = binding(&d, &[]);
+    let new = StoredSlate { revises: Some(high), ..old.clone() };
+    let mut slates = vec![(high, 7, (), old.clone()), (low, 7, (), new)];
+    assert_eq!(newest_accepted(slates.clone())[&d.actor].0, low);
+    slates.reverse();
+    slates.push((id("three"), 6, (), old));
+    assert_eq!(newest_accepted(slates)[&d.actor].0, low);
 }
 
-/// A slate's words are written as plain lines and read back whole, whatever bytes a caller put in a name; the
-/// modes are not among them (the slate's row holds them).
 #[test]
-fn a_slates_words_are_plain_lines_that_read_back_whole() {
-    use crate::body::SlateWords;
+fn words_read_whole_only_when_both_hashes_worked_out_again_are_the_rows() {
+    use crate::record::{read, write};
     let mut d = read_send_delete();
     d.kind = ActorKind::Pack;
     d.elicitation = true;
@@ -214,64 +192,70 @@ fn a_slates_words_are_plain_lines_that_read_back_whole() {
     d.things[2].data_class = DataClass::Secret;
     let mut rows = draft(&d, &Rulings::default(), &DraftKeys::default());
     rows[1].ask = RowAsk::Carried;
-    let words = SlateWords { description: d, rows: rows.clone(), dropped: vec![Subject::Thing("gone\nthing".into()), Subject::Elicitation] };
-    let text = crate::record::write(&words);
-    assert_eq!(text.lines().count(), 2 + 1 + 2 + 3 + rows.len() + 2, "one thing a line: {text}");
-    assert!(text.chars().all(|c| c == '\n' || c == '\t' || !c.is_control()), "plain text");
-    let without_modes: Vec<SlateRow> = rows.into_iter().map(|r| SlateRow { mode: None, ..r }).collect();
-    assert_eq!(crate::record::read(&text), Some(SlateWords { rows: without_modes, ..words }));
-    assert_eq!(crate::record::read("actor\tzz"), None);
-    assert_eq!(crate::record::read(&format!("{text}\nmode\talways allow")), None, "a line outside the form reads as no words");
-}
-
-/// A row his earlier answers shaped stores a reason that restates none of them; the line with the mode and the
-/// count is worked out apart, for a read under `slate.read`.
-#[test]
-fn a_row_shaped_by_earlier_answers_stores_no_line_that_restates_them() {
-    use crate::draft::{BY_EARLIER_ANSWERS, why_now};
-    let listing = thing("list", false, false);
-    let d = Description { actor: Id::of(TEST_SHAPE, &[b"actor"]), kind: ActorKind::ToolServer, things: vec![listing], elicitation: false, powers: Vec::new() };
-    let asked = vec![SlateRow { mode: Some(Mode::AlwaysAsk), ..draft(&d, &Rulings::default(), &DraftKeys::default()).remove(0) }];
-    let rulings = Rulings::count([(&d, asked.as_slice()), (&d, asked.as_slice())]);
-    let row = draft(&d, &rulings, &DraftKeys::default()).remove(0);
-    assert_eq!((row.mode, row.reason.as_str()), (Some(Mode::AlwaysAsk), BY_EARLIER_ANSWERS));
-    let why = why_now(&d, &row.subject, &rulings, &DraftKeys::default()).expect("the answers still shape it");
-    assert!(why.starts_with("you chose always ask") && why.ends_with("on 2 of 2 actors"), "{why}");
-    assert_eq!(why_now(&d, &row.subject, &Rulings::default(), &DraftKeys::default()), None);
-}
-
-/// What arrives is data: both hashes are worked out again from the words read, the rows' with the modes of the
-/// slate's row, and words that are not the ones the row binds read as broken.
-#[test]
-fn words_read_whole_only_when_both_hashes_worked_out_again_are_the_rows() {
-    let d = read_send_delete();
-    let mut rows = draft(&d, &Rulings::default(), &DraftKeys::default());
-    // The Owner's edit: the mode is in the row of the slate, not in the words.
     (rows[1].mode, rows[1].changed_by_owner) = (Some(Mode::AlwaysAsk), true);
-    let stored = StoredSlate {
-        actor: d.actor,
-        kind: d.kind,
-        drafted_by: d.actor,
-        proposed: false,
-        description_hash: delta::description_hash(&d),
-        rows_hash: delta::rows_hash(&rows),
-        modes: rows.iter().map(|r| (r.mode, r.changed_by_owner)).collect(),
-        state: SlateState::Accepted,
-        revises: None,
-        powers_widened: false,
-    };
-    let words = SlateWords { description: d, rows, dropped: Vec::new() };
-    let through_the_record = crate::record::read(&crate::record::write(&words));
-    assert!(matches!(checked(&stored, through_the_record), Words::Read(w) if w.description == words.description), "the words as written read whole");
-    let mut another_thing = words.clone();
-    another_thing.description.things[0].name = "wipe".into();
-    let mut another_class = words.clone();
-    another_class.rows[0].shown = DataClass::Secret;
-    let mut a_row_fewer = words.clone();
-    a_row_fewer.rows.pop();
-    for other in [Some(another_thing), Some(another_class), Some(a_row_fewer), None] {
-        assert!(matches!(checked(&stored, other.clone()), Words::Broken), "broken: {other:?}");
+    let stored = binding(&d, &rows);
+    let dropped = vec![Subject::Thing("gone\nthing".into()), Subject::Elicitation];
+    let words = SlateWords { description: d, rows, dropped };
+    let text = write(&words);
+    assert_eq!(text.lines().count(), 2 + 1 + 2 + 3 + words.rows.len() + 2);
+    assert!(text.chars().all(|c| c == '\n' || c == '\t' || !c.is_control()));
+    let raw = read(&text).unwrap();
+    assert!(raw.rows.iter().all(|r| r.mode.is_none() && !r.changed_by_owner));
+    assert_eq!(raw.description, words.description);
+    let seen = read_stored(&stored, text.clone());
+    assert_eq!(seen.words, crate::forms::WordsState::Read);
+    assert_eq!(seen.rows, words.rows);
+    assert_eq!(seen.powers, words.description.powers);
+    assert_eq!(seen.dropped, words.dropped);
+    assert_eq!(read("actor\tzz"), None);
+    assert_eq!(read(&format!("{text}\nmode\talways allow")), None);
+
+    let mut changed = words.clone();
+    changed.description.things[0].name = "wipe".into();
+    let mut hidden = words.clone();
+    hidden.rows[0].shown = DataClass::Secret;
+    let mut short = words;
+    short.rows.pop();
+    for text in [write(&changed), write(&hidden), write(&short), "actor\tzz".into()] {
+        let seen = read_stored(&stored, text);
+        assert_eq!(seen.words, crate::forms::WordsState::Broken);
+        assert!(seen.rows.is_empty() && seen.dropped.is_empty() && seen.powers.is_empty());
     }
+}
+
+// Keep the signed row fixed while presenting a different version of its Memory record.
+fn read_stored(stored: &StoredSlate, text: String) -> crate::forms::SlateSeen {
+    use crate::{
+        forms::{ReadAnswer, ReadArgs},
+        kinds, verbs,
+    };
+    use core_pack_api::rows::{
+        memory::{RecordBody, RecordId, Source, Writer, WriterClass, record_key},
+        scope::{Place, level},
+        store::Draft,
+    };
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode, stamp};
+
+    let place = Place::whole_world(id("world"));
+    let slate = id("slate");
+    let stamp = stamp("signed");
+    let record = RecordBody {
+        text,
+        fields: Default::default(),
+        writer: Writer { id: stamp.who, class: WriterClass::Outside },
+        source: Source::ToolOutput,
+        level: level::PRIVATE,
+        occurred: None,
+    };
+    let signed = Draft::in_form(slate_key(slate), kinds::SLATE, place, stored).unwrap();
+    let words = Draft::new(record_key(RecordId(slate)), kinds::DESCRIPTION, place, encode(&record));
+    let rows = Rows([signed.stamped(&stamp), words.stamped(&stamp)].into());
+    let body = crate::body();
+    let door = BodyAlone::new(&body, call_of_a_person(place, 1, Default::default()), rows, []);
+    let output = door.call(&verbs::READ, encode(&ReadArgs::Slate { slate })).unwrap().output;
+    let ReadAnswer::Slates(seen) = proofs_host::decode(&output) else { panic!("slates") };
+    let [one] = seen.try_into().expect("one slate");
+    one
 }
 
 #[test]
@@ -281,8 +265,6 @@ fn grant_slate_form_walker_covers_every_declared_verb() {
     probe.against(&crate::declaration()).unwrap();
 }
 
-/// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
-/// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
     declaration_pin::holds(&[crate::declaration()], "0.4.0 9c4bb76ed968672f30ef728a94bff43e3a111d70655379c3614c004e0927ff6f");

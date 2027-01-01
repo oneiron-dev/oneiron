@@ -5,10 +5,11 @@
 //! re-indexes the row. Also settles unseen edits standing beside a delete (either bringing one
 //! back as a live row or letting them go while keeping the row deleted).
 
+use super::check::KindedView;
 use crate::core_body::part_b::replica_versions::{SettleVersionsArgs, SettleVersionsDone};
 use crate::view::{Reader, version_readable_by};
 use core_base::fingerprint::Id;
-use core_base::register::{Name, Refusal, Register};
+use core_base::register::Refusal;
 use core_memory::{holders_key, lineage_key};
 use core_pack::Tables;
 use core_replica::TABLE_DELETE_MARK;
@@ -18,9 +19,7 @@ use core_replica::versions_beside::{
     version_beside_row,
 };
 use core_rows::scope::{Moment, Place};
-use core_rows::store::{
-    Batch, BlobHash, Draft, Expected, KindDecl, Op, ReaderRule, Row, RowKey, Stamp, View,
-};
+use core_rows::store::{Batch, BlobHash, Draft, Expected, Op, Row, RowKey, Stamp, View};
 use core_store::Snapshot;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,71 +50,15 @@ fn bad_input(why: &str) -> Refusal {
     Refusal::new(crate::core_body::part_a::words::INPUT_UNREADABLE, why)
 }
 
-fn wrong_shape(why: &str) -> Refusal {
-    Refusal::new(core_memory::words::WRONG_SHAPE, why)
+fn wrong_kind() -> Refusal {
+    Refusal::new(
+        core_memory::words::WRONG_SHAPE,
+        "replica.settle_versions applies only to declared BothStand non-Record kinds",
+    )
 }
 
-struct KindedView<'a> {
-    inner: &'a dyn View,
-    kinds: &'a Register<KindDecl>,
-}
-
-impl View for KindedView<'_> {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        self.inner.get(key)
-    }
-
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        self.inner.scan(table, prefix)
-    }
-
-    fn seq(&self) -> u64 {
-        self.inner.seq()
-    }
-
-    fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
-        self.kinds.get(kind).map(|decl| decl.readers)
-    }
-}
-
-struct SettleOverlay<'a> {
-    before: &'a dyn View,
-    staged: BTreeMap<RowKey, Option<Row>>,
-    kinds: &'a Register<KindDecl>,
-}
-
-impl View for SettleOverlay<'_> {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        match self.staged.get(key) {
-            Some(row) => row.clone(),
-            None => self.before.get(key),
-        }
-    }
-
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        let mut out: BTreeMap<Vec<u8>, Row> = self.before.scan(table, prefix).into_iter().collect();
-        for (key, row) in &self.staged {
-            if key.table == *table && key.key.starts_with(prefix) {
-                match row {
-                    Some(r) => {
-                        out.insert(key.key.clone(), r.clone());
-                    }
-                    None => {
-                        out.remove(&key.key);
-                    }
-                }
-            }
-        }
-        out.into_iter().collect()
-    }
-
-    fn seq(&self) -> u64 {
-        self.before.seq()
-    }
-
-    fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
-        self.kinds.get(kind).map(|decl| decl.readers)
-    }
+fn companions(key: &RowKey) -> [RowKey; 2] {
+    [lineage_key(key), holders_key(key)]
 }
 
 fn delete_beside(
@@ -126,26 +69,16 @@ fn delete_beside(
 ) -> (Batch, usize) {
     let mut remaining_beside = 0;
     for (vid, (vb_key, _)) in beside_map {
-        if removed_beside.contains(vid) {
-            if let Some(outer) = before.get(vb_key) {
-                bound = bound
-                    .expect(vb_key.clone(), Expected::Version(outer.version()))
-                    .delete(vb_key.clone());
-            }
-            let lk = lineage_key(vb_key);
-            if let Some(lr) = before.get(&lk) {
-                bound = bound
-                    .expect(lk.clone(), Expected::Version(lr.version()))
-                    .delete(lk);
-            }
-            let hk = holders_key(vb_key);
-            if let Some(hr) = before.get(&hk) {
-                bound = bound
-                    .expect(hk.clone(), Expected::Version(hr.version()))
-                    .delete(hk);
-            }
-        } else {
+        if !removed_beside.contains(vid) {
             remaining_beside += 1;
+            continue;
+        }
+        for key in std::iter::once(vb_key.clone()).chain(companions(vb_key)) {
+            if let Some(old) = before.get(&key) {
+                bound = bound
+                    .expect(key.clone(), Expected::Version(old.version()))
+                    .delete(key);
+            }
         }
     }
     (bound, remaining_beside)
@@ -169,9 +102,7 @@ pub(crate) fn plan_settle_versions(
         ));
     }
     if !table_has_settleable_kind(&tables.kinds, &args.row.table) {
-        return Err(wrong_shape(
-            "replica.settle_versions applies only to declared BothStand non-Record kinds",
-        ));
+        return Err(wrong_kind());
     }
     if args.keep.is_none() && args.let_go.is_empty() {
         return Err(bad_input(
@@ -197,9 +128,7 @@ pub(crate) fn plan_settle_versions(
     if let Some(ref lrow) = live
         && !settle_kind_allowed(&tables.kinds, &args.row.table, &lrow.kind)
     {
-        return Err(wrong_shape(
-            "replica.settle_versions applies only to declared BothStand non-Record kinds",
-        ));
+        return Err(wrong_kind());
     }
     let delete_mark = delete_mark_row_here(before, &args.row);
     if let Some((ref mk, ref mrow)) = delete_mark
@@ -209,9 +138,7 @@ pub(crate) fn plan_settle_versions(
             .and_then(|m| m.kept_kind().cloned())
         && !settle_kind_allowed(&tables.kinds, &args.row.table, &k)
     {
-        return Err(wrong_shape(
-            "replica.settle_versions applies only to declared BothStand non-Record kinds",
-        ));
+        return Err(wrong_kind());
     }
     let local_state = read_local_state(before, &args.row);
     let is_deleted = !local_state.deletes.is_empty() || (live.is_none() && delete_mark.is_some());
@@ -222,36 +149,29 @@ pub(crate) fn plan_settle_versions(
         ));
     }
 
-    let lookup = |id: VersionId| -> Option<(RowKey, Row)> {
-        if let Some(ref lrow) = live
-            && live_id == Some(id)
-        {
-            return Some((args.row.clone(), lrow.clone()));
-        }
-        beside_map.get(&id).cloned()
-    };
-
-    // Every named version must stand on this machine and be readable by the caller.
-    let mut named: Vec<(VersionId, RowKey, Row)> = Vec::new();
+    let mut first = None;
+    let mut keep = None;
     for id in args.keep.into_iter().chain(let_go_set.iter().copied()) {
-        let Some((storage_key, vrow)) = lookup(id) else {
+        let (storage_key, vrow) = if let Some(row) = live.as_ref().filter(|_| live_id == Some(id)) {
+            (&args.row, row)
+        } else if let Some((key, row)) = beside_map.get(&id) {
+            (key, row)
+        } else {
             return Err(not_shown(
                 "a version named by replica.settle_versions does not stand",
             ));
         };
         if !settle_kind_allowed(&tables.kinds, &args.row.table, &vrow.kind) {
-            return Err(wrong_shape(
-                "replica.settle_versions applies only to declared BothStand non-Record kinds",
-            ));
+            return Err(wrong_kind());
         }
-        if !extra_admit(&args.row, &vrow)
+        if !extra_admit(&args.row, vrow)
             || !version_readable_by(
                 before,
                 tables,
                 readers,
                 &args.row,
-                &storage_key,
-                &vrow,
+                storage_key,
+                vrow,
                 judged_place,
             )
         {
@@ -259,11 +179,14 @@ pub(crate) fn plan_settle_versions(
                 "a version named by replica.settle_versions is not shown to this caller",
             ));
         }
-        named.push((id, storage_key, vrow));
+        first.get_or_insert(vrow);
+        if args.keep == Some(id) {
+            keep = Some((id, storage_key, vrow));
+        }
     }
 
     let mut new_when = next_moment(before, &args.row, now);
-    if let Some((_, _, first_row)) = named.first() {
+    if let Some(first_row) = first {
         let probe = Batch::new().put(Draft::new(
             args.row.clone(),
             first_row.kind.clone(),
@@ -277,12 +200,10 @@ pub(crate) fn plan_settle_versions(
     let mut use_blob_ops: Vec<Op> = Vec::new();
     let mut drop_blob_ops: Vec<Op> = Vec::new();
     let mut bound = Batch::new();
-    let mut staged: BTreeMap<RowKey, Option<Row>> = BTreeMap::new();
     let mut new_seen = local_state.to_versions_seen();
     new_seen.record(machine, new_when);
 
-    if let Some(keep_id) = args.keep {
-        let (keep_src_key, keep_row) = lookup(keep_id).expect("keep_id verified above");
+    if let Some((keep_id, keep_src_key, keep_row)) = keep {
         let new_live_row = Row::new(
             keep_row.kind.clone(),
             keep_row.place,
@@ -301,8 +222,7 @@ pub(crate) fn plan_settle_versions(
         if let Some((mk, mrow)) = delete_mark {
             bound = bound
                 .expect(mk.clone(), Expected::Version(mrow.version()))
-                .delete(mk.clone());
-            staged.insert(mk, None);
+                .delete(mk);
         }
         new_seen.deletes.clear();
 
@@ -321,21 +241,11 @@ pub(crate) fn plan_settle_versions(
                 key: vb_key.clone(),
                 row: vb_outer,
             });
-            if let Some(lin) = before.get(&lineage_key(&args.row)) {
-                let dst_lin = lineage_key(&vb_key);
-                bound = expect_as_now(bound, before, &dst_lin);
-                put_ops.push(Op::Put {
-                    key: dst_lin,
-                    row: lin,
-                });
-            }
-            if let Some(hol) = before.get(&holders_key(&args.row)) {
-                let dst_hol = holders_key(&vb_key);
-                bound = expect_as_now(bound, before, &dst_hol);
-                put_ops.push(Op::Put {
-                    key: dst_hol,
-                    row: hol,
-                });
+            for (source, key) in companions(&args.row).into_iter().zip(companions(&vb_key)) {
+                if let Some(row) = before.get(&source) {
+                    bound = expect_as_now(bound, before, &key);
+                    put_ops.push(Op::Put { key, row });
+                }
             }
             for hash in before.blobs_of_row(&args.row) {
                 use_blob_ops.push(Op::UseBlobFor {
@@ -345,48 +255,31 @@ pub(crate) fn plan_settle_versions(
             }
         }
 
-        // Put the settled live row at `args.row`.
+        let live_start = put_ops.len();
         bound = expect_as_now(bound, before, &args.row);
         put_ops.push(Op::Put {
             key: args.row.clone(),
             row: new_live_row.clone(),
         });
-        staged.insert(args.row.clone(), Some(new_live_row.clone()));
 
         // Migrate lineage, holders, and large bytes to `args.row` if the kept version came from beside.
-        if keep_src_key != args.row {
-            let dst_lin = lineage_key(&args.row);
-            if let Some(lin) = before.get(&lineage_key(&keep_src_key)) {
-                bound = expect_as_now(bound, before, &dst_lin);
-                put_ops.push(Op::Put {
-                    key: dst_lin.clone(),
-                    row: lin.clone(),
-                });
-                staged.insert(dst_lin, Some(lin));
-            } else if let Some(old_lin) = before.get(&dst_lin) {
-                bound = bound
-                    .expect(dst_lin.clone(), Expected::Version(old_lin.version()))
-                    .delete(dst_lin.clone());
-                staged.insert(dst_lin, None);
-            }
-
-            let dst_hol = holders_key(&args.row);
-            if let Some(hol) = before.get(&holders_key(&keep_src_key)) {
-                bound = expect_as_now(bound, before, &dst_hol);
-                put_ops.push(Op::Put {
-                    key: dst_hol.clone(),
-                    row: hol.clone(),
-                });
-                staged.insert(dst_hol, Some(hol));
-            } else if let Some(old_hol) = before.get(&dst_hol) {
-                bound = bound
-                    .expect(dst_hol.clone(), Expected::Version(old_hol.version()))
-                    .delete(dst_hol.clone());
-                staged.insert(dst_hol, None);
+        if keep_src_key != &args.row {
+            for (source, key) in companions(keep_src_key)
+                .into_iter()
+                .zip(companions(&args.row))
+            {
+                if let Some(row) = before.get(&source) {
+                    bound = expect_as_now(bound, before, &key);
+                    put_ops.push(Op::Put { key, row });
+                } else if let Some(old) = before.get(&key) {
+                    bound = bound
+                        .expect(key.clone(), Expected::Version(old.version()))
+                        .delete(key);
+                }
             }
 
             let keep_blobs: BTreeSet<BlobHash> =
-                before.blobs_of_row(&keep_src_key).into_iter().collect();
+                before.blobs_of_row(keep_src_key).into_iter().collect();
             let old_live_blobs: BTreeSet<BlobHash> =
                 before.blobs_of_row(&args.row).into_iter().collect();
             for hash in keep_blobs.difference(&old_live_blobs) {
@@ -403,13 +296,17 @@ pub(crate) fn plan_settle_versions(
             }
         }
 
-        // Delete every named version_beside (kept-from-beside and every let_go that was beside).
-        let mut removed_beside: BTreeSet<VersionId> = let_go_set.clone();
+        let view = KindedView {
+            inner: before,
+            kinds: &tables.kinds,
+        };
+        let index = view.reindex(&args.row, &put_ops[live_start..], &bound);
+
+        let mut removed_beside = let_go_set;
         removed_beside.insert(keep_id);
         let (mut bound, untouched) = delete_beside(before, bound, &beside_map, &removed_beside);
         let remaining_beside = untouched + usize::from(moved_old_live);
 
-        // Write or omit `replica.versions_seen`.
         let sk = seen_key(&args.row);
         if new_seen.is_implicit_for(Some(&new_live_row), remaining_beside > 0) {
             if let Some(old_seen) = before.get(&sk) {
@@ -425,21 +322,7 @@ pub(crate) fn plan_settle_versions(
             ));
         }
 
-        // Re-index `args.row` over the settled state.
-        let kinded = KindedView {
-            inner: before,
-            kinds: &tables.kinds,
-        };
-        let overlay = SettleOverlay {
-            before: &kinded,
-            staged,
-            kinds: &tables.kinds,
-        };
-        bound = bound.and(core_memory::index_arrived(
-            &overlay,
-            &args.row,
-            &tables.kinds,
-        ));
+        bound = bound.and(index);
 
         let mut gate_ops = put_ops;
         gate_ops.extend(use_blob_ops);

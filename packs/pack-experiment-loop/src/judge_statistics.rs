@@ -236,109 +236,51 @@ pub fn label_text_valid(value: &str, limit_bytes: usize) -> bool {
 mod tests {
     use super::*;
 
-    fn family(name: &str, n: u32, diverged: u32) -> Vec<DivergenceCase> {
-        (0..n)
-            .map(|i| DivergenceCase {
-                source_family: name.into(),
-                diverged: i < diverged,
-            })
-            .collect()
-    }
-
     #[test]
     fn a_new_judge_takes_over_only_within_the_noise_in_every_family() {
-        let quiet: Vec<_> = family("mail", 40, 0)
-            .into_iter()
-            .chain(family("notes", 40, 0))
-            .collect();
-        assert_eq!(
-            takeover_verdict(&quiet, Some(0.1), MIN_CASES_PER_FAMILY),
-            TakeoverVerdict::TakeOver
-        );
-        let loud: Vec<_> = family("mail", 40, 0)
-            .into_iter()
-            .chain(family("notes", 40, 10))
-            .collect();
-        assert_eq!(
-            takeover_verdict(&loud, Some(0.1), MIN_CASES_PER_FAMILY),
-            TakeoverVerdict::Hold
-        );
-        let thin: Vec<_> = family("mail", 40, 0)
-            .into_iter()
-            .chain(family("notes", 7, 0))
-            .collect();
-        assert_eq!(
-            takeover_verdict(&thin, Some(0.1), MIN_CASES_PER_FAMILY),
-            TakeoverVerdict::Unknown
-        );
-        assert_eq!(
-            takeover_verdict(&quiet, None, MIN_CASES_PER_FAMILY),
-            TakeoverVerdict::Unknown
-        );
+        use TakeoverVerdict::*;
+        for (n, diverged, noise, expected) in [
+            (40, 0, Some(0.1), TakeOver),
+            (40, 10, Some(0.1), Hold),
+            (7, 0, Some(0.1), Unknown),
+            (40, 0, None, Unknown),
+        ] {
+            let cases: Vec<_> = [("mail", 40, 0), ("notes", n, diverged)]
+                .into_iter()
+                .flat_map(|(family, count, loud)| {
+                    (0..count)
+                        .map(move |i| DivergenceCase { source_family: family.into(), diverged: i < loud })
+                })
+                .collect();
+            assert_eq!(takeover_verdict(&cases, noise, MIN_CASES_PER_FAMILY), expected);
+        }
     }
 
     #[test]
     fn the_nearer_score_or_the_only_agreeing_answer_sides_and_a_tie_does_not() {
-        let answers = [
-            JudgeShadowAnswer {
-                judge: "old@1".into(),
-                answer: JudgeAnswer::Score(0.25),
-            },
-            JudgeShadowAnswer {
-                judge: "new@2".into(),
-                answer: JudgeAnswer::Score(0.75),
-            },
-        ];
-        assert_eq!(
-            sides_with(&answers, &JudgeAnswer::Score(0.7), SCORE_AGREEMENT),
-            Some("new@2".into())
-        );
-        assert_eq!(
-            sides_with(&answers, &JudgeAnswer::Score(0.5), SCORE_AGREEMENT),
-            None
-        );
-        let yes_no = [
-            JudgeShadowAnswer {
-                judge: "old@1".into(),
-                answer: JudgeAnswer::YesNo(true),
-            },
-            JudgeShadowAnswer {
-                judge: "new@2".into(),
-                answer: JudgeAnswer::YesNo(false),
-            },
-        ];
-        assert_eq!(
-            sides_with(&yes_no, &JudgeAnswer::YesNo(false), SCORE_AGREEMENT),
-            Some("new@2".into())
-        );
-        let third = JudgeShadowAnswer {
-            judge: "old@1".into(),
-            answer: JudgeAnswer::YesNo(true),
-        };
-        assert_eq!(
-            tie_breaker_sides_with(&yes_no, &third, SCORE_AGREEMENT),
-            None,
-            "the old judge never settles"
-        );
-        assert!(answers_agree(
-            &JudgeAnswer::Score(0.5),
-            &JudgeAnswer::Score(0.6),
-            SCORE_AGREEMENT
-        ));
-        assert_eq!(
-            share_as_answer(&JudgeAnswer::YesNo(false), 0.5),
-            JudgeAnswer::YesNo(true)
-        );
+        use JudgeAnswer::{Score, YesNo};
+        let vote = |judge: &str, answer| JudgeShadowAnswer { judge: judge.into(), answer };
+        let scores = [vote("old@1", Score(0.25)), vote("new@2", Score(0.75))];
+        let votes = [vote("old@1", YesNo(true)), vote("new@2", YesNo(false))];
+        for (answers, reference, expected) in [
+            (&scores, Score(0.7), Some("new@2")),
+            (&scores, Score(0.5), None),
+            (&votes, YesNo(false), Some("new@2")),
+        ] {
+            assert_eq!(sides_with(answers, &reference, SCORE_AGREEMENT).as_deref(), expected);
+        }
+        for (judge, expected) in [("old@1", None), ("new@2", None), ("other@1", Some("old@1"))] {
+            let third = vote(judge, YesNo(true));
+            assert_eq!(tie_breaker_sides_with(&votes, &third, SCORE_AGREEMENT).as_deref(), expected);
+        }
+        assert!(answers_agree(&Score(0.5), &Score(0.6), SCORE_AGREEMENT));
+        assert_eq!(share_as_answer(&YesNo(false), 0.5), YesNo(true));
     }
 
     #[test]
     fn only_anchors_count_when_asked_for() {
         let new = Some("new@2".to_owned());
-        let cases = [
-            (&new, SettledBy::Pick),
-            (&new, SettledBy::TieBreaker),
-            (&None, SettledBy::Open),
-        ];
+        let cases = [(&new, SettledBy::Pick), (&new, SettledBy::TieBreaker), (&None, SettledBy::Open)];
         assert_eq!(count_sided(cases, "new@2", false), 2);
         assert_eq!(count_sided(cases, "new@2", true), 1);
     }
@@ -353,9 +295,7 @@ mod tests {
         assert!(!LabelRecheck::Kept { rubric: new }.recheck_due(new));
         assert!(!LabelRecheck::Replaced { rubric: old }.in_anchor());
         assert!(
-            label_text_valid("a pick", 8)
-                && !label_text_valid("  ", 8)
-                && !label_text_valid("too long", 4)
+            label_text_valid("a pick", 8) && !label_text_valid("  ", 8) && !label_text_valid("too long", 4)
         );
     }
 }

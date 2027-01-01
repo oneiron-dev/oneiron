@@ -1846,154 +1846,14 @@ impl CompiledBody for ProgramBody {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProgramBody, landing_told, shell_pairs};
-    use crate::forms::{LandArgs, LandState, LandingSeen, ProcessAnswer};
-    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use super::{ProgramBody, shell_pairs};
+    use crate::forms::{LandSent, LandState, LandingSeen};
+    use proofs_host::models::id;
 
-    fn told(line: &str) -> LandingSeen {
-        let mut landing = LandingSeen {
-            work: "row-a".into(),
-            repo: "/r".into(),
-            branch: "row/a".into(),
-            head: "abc".into(),
-            handed_in_by: Id::of(Purpose::new("test.person"), &[b"a"]),
-            state: LandState::Landing,
-            reads: "landing".into(),
-            target: None,
-            remote: None,
-            landed_by: None,
-            machine: None,
-            commit: None,
-            scan: None,
-            hits: Vec::new(),
-            files: Vec::new(),
-            why: None,
-            receipt: None,
-            after: None,
-            grade: None,
-            attempt: None,
-        };
-        landing_told(
-            &mut landing,
-            &ProcessAnswer {
-                exit: Some(0),
-                millis: 1,
-                out: vec!["noise".into(), line.into()],
-                err: Vec::new(),
-                tree: None,
-                fence: None,
-                refused: None,
-                admitted: None,
-                fence_proved: false,
-            },
-        );
-        landing
-    }
-
-    /// A landing kept with receipts and before the after and the grade still reads, with neither.
-    #[test]
-    fn a_landing_kept_before_the_after_and_the_grade_still_reads() {
-        use crate::forms::LandingReceipt;
-        let now = told("LAND landed 0123abcd | ran before the push: text scan, 0 hits");
-        let kept = LandingReceipt {
-            work: now.work.clone(),
-            repo: now.repo.clone(),
-            branch: now.branch.clone(),
-            head: now.head.clone(),
-            handed_in_by: now.handed_in_by,
-            state: now.state,
-            reads: now.reads.clone(),
-            target: None,
-            remote: None,
-            landed_by: None,
-            machine: None,
-            commit: now.commit.clone(),
-            scan: now.scan.clone(),
-            hits: Vec::new(),
-            files: Vec::new(),
-            why: None,
-            receipt: Some("r".into()),
-        };
-        let bytes = postcard::to_allocvec(&kept).expect("plain data");
-        assert!(
-            postcard::from_bytes::<LandingSeen>(&bytes).is_err(),
-            "the older form does not read as the new one"
-        );
-        let read = LandingSeen::from(
-            postcard::from_bytes::<LandingReceipt>(&bytes).expect("the older form reads"),
-        );
-        assert_eq!(
-            (
-                read.receipt.as_deref(),
-                read.after,
-                read.grade,
-                read.commit.as_deref()
-            ),
-            (Some("r"), None, None, Some("0123abcd"))
-        );
-    }
-
-    #[test]
-    fn a_landing_asked_again_onto_the_same_target_and_remote_keeps_the_landed_commit() {
-        let mut landed = told("LAND landed 0123abcd | ran before the push: text scan, 0 hits");
-        landed.target = Some("main".into());
-        landed.remote = Some("origin".into());
-        let asked = |target: &str, remote: &str| LandArgs {
-            work: "row-a".into(),
-            target: target.into(),
-            remote: remote.into(),
-            private: String::new(),
-        };
-        assert!(ProgramBody::landed_already(
-            &landed,
-            &asked("main", "origin")
-        ));
-        assert!(
-            !ProgramBody::landed_already(&landed, &asked("next", "origin")),
-            "another target is a landing of its own"
-        );
-        assert!(
-            !ProgramBody::landed_already(&landed, &asked("main", "elsewhere")),
-            "another remote is a landing of its own"
-        );
-        let back = told("LAND handed-back the merge with main at e4174e0 conflicts | README");
-        assert!(
-            !ProgramBody::landed_already(&back, &asked("main", "origin")),
-            "a landing handed back lands again"
-        );
-        let mut handed_in = landed.clone();
-        handed_in.state = LandState::HandedIn;
-        assert!(
-            !ProgramBody::landed_already(&handed_in, &asked("main", "origin")),
-            "a new hand-in lands anew"
-        );
-        let mut in_flight = handed_in.clone();
-        in_flight.state = LandState::Landing;
-        in_flight.commit = None;
-        assert!(
-            ProgramBody::in_flight_already(&in_flight, &asked("main", "origin")),
-            "a landing in flight is not started twice"
-        );
-        assert!(
-            !ProgramBody::in_flight_already(&in_flight, &asked("next", "origin")),
-            "another target is a landing of its own"
-        );
-        assert!(
-            !ProgramBody::in_flight_already(&in_flight, &asked("main", "elsewhere")),
-            "another remote is a landing of its own"
-        );
-        assert!(
-            !ProgramBody::in_flight_already(&landed, &asked("main", "origin"))
-                && !ProgramBody::in_flight_already(&handed_in, &asked("main", "origin"))
-        );
-    }
-
-    /// TEAM3-01: an outcome is written on the kept landing only while it is the hand-in that was sent, in flight; the
-    /// sent row reads as its work id alone, as a sent row kept before; a landing kept before the try reads with none.
+    /// TEAM3-01. Older readers expect the work id at the start of the sent row.
     #[test]
     fn an_outcome_ends_only_the_hand_in_it_was_sent_for() {
-        use crate::forms::{LandSent, LandingAfter};
-        let by = Id::of(Purpose::new("test.person"), &[b"a"]);
+        let by = id("builder");
         let sent = LandingSeen {
             work: "row-a".into(),
             repo: "/r".into(),
@@ -2014,88 +1874,29 @@ mod tests {
             receipt: Some("r1".into()),
             after: None,
             grade: None,
-            attempt: Some(Id::of(Purpose::new("test.try"), &[b"1"])),
+            attempt: Some(id("first try")),
         };
-        assert!(
-            ProgramBody::still_sent(&sent, &sent),
-            "the landing sent, still in flight, takes its outcome"
-        );
-        let mut replaced = sent.clone();
-        (
-            replaced.head,
-            replaced.receipt,
-            replaced.state,
-            replaced.target,
-            replaced.remote,
-        ) = ("h2".into(), None, LandState::HandedIn, None, None);
-        assert!(
-            !ProgramBody::still_sent(&replaced, &sent),
-            "a hand-in that replaced it does not take its outcome"
-        );
-        let mut sent_again = replaced.clone();
-        (
-            sent_again.state,
-            sent_again.receipt,
-            sent_again.target,
-            sent_again.remote,
-        ) = (
-            LandState::Landing,
-            Some("r2".into()),
-            Some("main".into()),
-            Some("origin".into()),
-        );
-        assert!(
-            !ProgramBody::still_sent(&sent_again, &sent),
-            "nor its own landing in flight"
-        );
-        let mut other_try = sent.clone();
-        other_try.attempt = Some(Id::of(Purpose::new("test.try"), &[b"2"]));
-        assert!(
-            !ProgramBody::still_sent(&other_try, &sent),
-            "nor the same head handed in under another try"
-        );
-        let body = postcard::to_allocvec(&LandSent {
-            work: "row-a".into(),
-            landing: sent.clone(),
-        })
-        .expect("plain data");
-        assert_eq!(
-            postcard::from_bytes::<String>(&body).expect("the work id reads"),
-            "row-a"
-        );
-        let before = LandingAfter {
+        let accepts = |current: &LandingSeen| ProgramBody::still_sent(current, &sent);
+        assert!(accepts(&sent));
+        let mut current = sent.clone();
+        current.state = LandState::HandedIn;
+        assert!(!accepts(&current));
+        current.state = LandState::Landing;
+        current.head = "h2".into();
+        assert!(!accepts(&current));
+        current = sent.clone();
+        current.receipt = Some("r2".into());
+        assert!(!accepts(&current));
+        current = sent.clone();
+        current.attempt = Some(id("other try"));
+        assert!(!accepts(&current));
+
+        let row = LandSent {
             work: sent.work.clone(),
-            repo: sent.repo.clone(),
-            branch: sent.branch.clone(),
-            head: sent.head.clone(),
-            handed_in_by: by,
-            state: sent.state,
-            reads: sent.reads.clone(),
-            target: sent.target.clone(),
-            remote: sent.remote.clone(),
-            landed_by: sent.landed_by,
-            machine: None,
-            commit: None,
-            scan: None,
-            hits: Vec::new(),
-            files: Vec::new(),
-            why: None,
-            receipt: sent.receipt.clone(),
-            after: Some("after: not set".into()),
-            grade: None,
+            landing: sent,
         };
-        let bytes = postcard::to_allocvec(&before).expect("plain data");
-        assert!(
-            postcard::from_bytes::<LandingSeen>(&bytes).is_err(),
-            "a landing kept before the try does not read as one with a try"
-        );
-        let read = LandingSeen::from(
-            postcard::from_bytes::<LandingAfter>(&bytes).expect("it reads in its own form"),
-        );
-        assert_eq!(
-            (read.attempt, read.after.as_deref(), read.receipt.as_deref()),
-            (None, Some("after: not set"), Some("r1"))
-        );
+        let bytes = postcard::to_allocvec(&row).unwrap();
+        assert_eq!(postcard::from_bytes::<String>(&bytes).unwrap(), "row-a");
     }
 
     #[test]

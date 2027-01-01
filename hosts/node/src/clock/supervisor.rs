@@ -341,90 +341,64 @@ mod tests {
     use super::*;
 
     #[test]
-    fn supervisor_directory_validation_lock_and_fingerprint_change() {
+    fn the_supervisor_locks_private_profiles_and_retries_only_changed_files() {
         let root = tempfile::Builder::new()
             .permissions(fs::Permissions::from_mode(0o700))
             .tempdir()
             .unwrap();
-
-        // Missing directory -> InvalidProfile.
-        assert_eq!(
-            validate_dir(&root.path().join("missing")),
-            Err(ClockError::InvalidProfile)
-        );
-
-        // Regular file -> InvalidProfile.
-        let file = root.path().join("not-a-dir");
-        fs::write(&file, "").unwrap();
-        assert_eq!(validate_dir(&file), Err(ClockError::InvalidProfile));
-
-        // Real 0700 directory -> valid.
-        let dir = root.path().join("profiles");
+        let at = |name: &str| root.path().join(name);
+        let dir = at("profiles");
         fs::create_dir(&dir).unwrap();
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
+        let mode =
+            |p: &Path, mode| fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+        let link = at("link");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        fs::write(at("file"), "").unwrap();
+        for path in [at("missing"), at("file"), link] {
+            assert_eq!(validate_dir(&path), Err(ClockError::InvalidProfile));
+        }
+        for bits in [0o770, 0o707] {
+            mode(&dir, bits);
+            assert_eq!(validate_dir(&dir), Err(ClockError::InvalidProfile));
+        }
+        mode(&dir, 0o700);
         let canon = validate_dir(&dir).unwrap();
         assert_eq!(canon, dir.canonicalize().unwrap());
-
-        // Symlink to directory -> InvalidProfile.
-        let link = root.path().join("profiles-link");
-        std::os::unix::fs::symlink(&dir, &link).unwrap();
-        assert_eq!(validate_dir(&link), Err(ClockError::InvalidProfile));
-
-        // Group-writable or world-writable directory -> InvalidProfile.
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o770)).unwrap();
-        assert_eq!(validate_dir(&dir), Err(ClockError::InvalidProfile));
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o707)).unwrap();
-        assert_eq!(validate_dir(&dir), Err(ClockError::InvalidProfile));
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o700)).unwrap();
-
-        // Exclusive non-blocking flock: second acquisition returns Busy; dropping releases it.
         let lock = acquire_lock(&canon).unwrap();
-        let lock_mode = fs::metadata(canon.join(LOCK_FILE))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(lock_mode, 0o600);
+        assert_eq!(
+            fs::metadata(canon.join(LOCK_FILE)).unwrap().mode() & 0o777,
+            0o600
+        );
         assert!(matches!(acquire_lock(&canon), Err(ClockError::Busy)));
         drop(lock);
-        let _lock2 = acquire_lock(&canon).unwrap();
+        let _again = acquire_lock(&canon).unwrap();
 
-        // Scanning skips dotfiles, non-.json, symlinks, and mode & 0o077 != 0 without disturbing valid files.
-        fs::write(canon.join(".tmp.json"), "{}").unwrap();
-        fs::write(canon.join("ignored.json.disabled"), "{}").unwrap();
-        let valid_path = canon.join("alpha.json");
-        fs::write(&valid_path, r#"{"v":1}"#).unwrap();
-        fs::set_permissions(&valid_path, fs::Permissions::from_mode(0o600)).unwrap();
-
-        let wide_path = canon.join("wide.json");
-        fs::write(&wide_path, "{}").unwrap();
-        fs::set_permissions(&wide_path, fs::Permissions::from_mode(0o640)).unwrap();
-
-        let sym_path = canon.join("sym.json");
-        std::os::unix::fs::symlink(&valid_path, &sym_path).unwrap();
-
-        let scan1 = scan_dir(&canon).unwrap();
-        assert_eq!(scan1.wanted.len(), 1);
-        assert!(scan1.wanted.contains_key("alpha.json"));
-        assert_eq!(scan1.skipped.get("wide.json"), Some(&"unsafe_permissions"));
-        assert_eq!(scan1.skipped.get("sym.json"), Some(&"symlink"));
-        assert!(!scan1.skipped.contains_key(".tmp.json"));
-        assert!(!scan1.skipped.contains_key("ignored.json.disabled"));
-
-        // Refusal tracks exact fingerprint and clears automatically when file content changes.
-        let fp1 = scan1.wanted["alpha.json"].fingerprint;
+        let put = |name: &str, text: &str, bits| {
+            let file = canon.join(name);
+            fs::write(&file, text).unwrap();
+            mode(&file, bits);
+        };
+        put(".tmp.json", "{}", 0o600);
+        put("ignored.json.disabled", "{}", 0o600);
+        put("wide.json", "{}", 0o640);
+        put("alpha.json", r#"{"v":1}"#, 0o600);
+        std::os::unix::fs::symlink(canon.join("alpha.json"), canon.join("sym.json")).unwrap();
+        let scan = scan_dir(&canon).unwrap();
+        assert_eq!((scan.wanted.len(), scan.skipped.len()), (1, 2));
+        assert_eq!(scan.skipped["wide.json"], "unsafe_permissions");
+        assert_eq!(scan.skipped["sym.json"], "symlink");
+        let fp = scan.wanted["alpha.json"].fingerprint;
         let mut state = TrackedState::default();
-        state.refused.insert("alpha.json".to_owned(), fp1);
-        state.retain_matching(&scan1.wanted);
-        assert!(state.is_refused("alpha.json", &fp1));
-
-        fs::write(&valid_path, r#"{"v":2}"#).unwrap();
-        fs::set_permissions(&valid_path, fs::Permissions::from_mode(0o600)).unwrap();
-        let scan2 = scan_dir(&canon).unwrap();
-        let fp2 = scan2.wanted["alpha.json"].fingerprint;
-        assert_ne!(fp1, fp2);
-        state.retain_matching(&scan2.wanted);
-        assert!(!state.is_refused("alpha.json", &fp2));
-        assert!(state.refused.is_empty());
+        state.refused.insert("alpha.json".into(), fp);
+        state.retain_matching(&scan.wanted);
+        assert!(state.is_refused("alpha.json", &fp));
+        put("alpha.json", r#"{"v":2}"#, 0o600);
+        let changed = scan_dir(&canon).unwrap().wanted;
+        assert_ne!(fp, changed["alpha.json"].fingerprint);
+        state.retain_matching(&changed);
+        assert!(
+            state.refused.is_empty()
+                && !state.is_refused("alpha.json", &changed["alpha.json"].fingerprint)
+        );
     }
 }

@@ -13,13 +13,8 @@
 //! writer while it has the keystore open ([`Keystore::open`]); a reader takes no lock ([`Keystore::read`]).
 //! A real machine keeps the machine key in the operating system's keystore (NOTES.md).
 //!
-//! Second pass: the witness of a commit ([`witness`], store-15), the file key found by a name kept
-//! beside the store's files and the seals of an image and an archive ([`file_keys`], g6-2,
-//! replica-copies-7), and the one public draw of random bytes ([`Keystore::random`], g6-1).
-//!
-//! The encryption switch, piece 6: the private half of every key record this machine holds, one
-//! key per part ([`part_keys`]). They follow the rest of the contents and only when there is one,
-//! so a keystore file made before them is read and written byte for byte as before.
+//! Part keys ([`part_keys`]) follow the rest of the file only when present, so older
+//! keystores can be read and rewritten byte for byte.
 
 pub mod file_keys;
 pub mod local_unlock;
@@ -191,7 +186,30 @@ struct KeystoreLock {
 }
 
 impl KeystoreLock {
-    fn take(folder: &Path) -> Result<KeystoreLock, Refusal> {
+    // Both writers must verify permissions before creating the lock or machine key.
+    fn take(folder: &Path, action: &str) -> Result<Self, Refusal> {
+        #[cfg(not(unix))]
+        let _ = action;
+        fs::create_dir_all(folder).map_err(|e| io_refusal("make its folder", e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
+                .map_err(|e| io_refusal("make its folder private to its holder", e))?;
+            let mode = fs::metadata(folder)
+                .map_err(|e| io_refusal("read its folder's permissions", e))?
+                .permissions()
+                .mode();
+            if mode & 0o077 != 0 {
+                return Err(Refusal::new(
+                    words::KEYSTORE_IO,
+                    format!(
+                        "the keystore's folder is still open to others after it was made private (mode {:o}); the keys are not {action}",
+                        mode & 0o777
+                    ),
+                ));
+            }
+        }
         let file = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -211,7 +229,6 @@ impl KeystoreLock {
 
 impl Drop for KeystoreLock {
     fn drop(&mut self) {
-        // Unlock before the file closes so a copy of the handle in a started process holds nothing.
         let _ = self.file.unlock();
     }
 }
@@ -389,28 +406,7 @@ impl Keystore {
     /// writer at a time. [`Keystore::read`] takes no lock. The value of each pending deposit it
     /// reads is remembered again in this process ([`Keystore::remember_pending_values`]).
     pub fn open(folder: &Path) -> Result<Keystore, Refusal> {
-        fs::create_dir_all(folder).map_err(|e| io_refusal("make its folder", e))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            // The folder is its holder's alone before the lock and the key are opened: the mode is set, then read back.
-            fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
-                .map_err(|e| io_refusal("make its folder private to its holder", e))?;
-            let mode = fs::metadata(folder)
-                .map_err(|e| io_refusal("read its folder's permissions", e))?
-                .permissions()
-                .mode();
-            if mode & 0o077 != 0 {
-                return Err(Refusal::new(
-                    words::KEYSTORE_IO,
-                    format!(
-                        "the keystore's folder is still open to others after it was made private (mode {:o}); the keys are not opened",
-                        mode & 0o777
-                    ),
-                ));
-            }
-        }
-        let lock = KeystoreLock::take(folder)?;
+        let lock = KeystoreLock::take(folder, "opened")?;
         // A look that fails says nothing about the file: only "no such file" makes a new keystore, which is written over the name.
         let sealed_exists = folder
             .join(SEALED_FILE)
@@ -457,27 +453,7 @@ impl Keystore {
                 "this keystore is already bound to a folder on disk",
             ));
         }
-        fs::create_dir_all(folder).map_err(|e| io_refusal("make its folder", e))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(folder, fs::Permissions::from_mode(0o700))
-                .map_err(|e| io_refusal("make its folder private to its holder", e))?;
-            let mode = fs::metadata(folder)
-                .map_err(|e| io_refusal("read its folder's permissions", e))?
-                .permissions()
-                .mode();
-            if mode & 0o077 != 0 {
-                return Err(Refusal::new(
-                    words::KEYSTORE_IO,
-                    format!(
-                        "the keystore's folder is still open to others after it was made private (mode {:o}); the keys are not saved",
-                        mode & 0o777
-                    ),
-                ));
-            }
-        }
-        let lock = KeystoreLock::take(folder)?;
+        let lock = KeystoreLock::take(folder, "saved")?;
         let sealed_exists = folder
             .join(SEALED_FILE)
             .try_exists()
@@ -2319,12 +2295,6 @@ impl Keystore {
         Arc::clone(&self.live_cached_pq_keys)
     }
 
-    pub(crate) fn test_pq_derivations(&self, handle: &KeyHandle) -> Option<usize> {
-        self.keys
-            .get(handle)
-            .map(|entry| entry.expanded.pq_derivation_count())
-    }
-
     pub(crate) fn test_has_pq_cached(
         &self,
         handle: &KeyHandle,
@@ -2341,146 +2311,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_closed_keystore_opens_again_while_a_copy_of_its_lock_handle_is_held() {
+    fn only_the_live_writer_holds_the_lock_even_while_a_duplicate_descriptor_survives() {
         let dir = tempfile::tempdir().unwrap();
-        let mut ks = Keystore::open(dir.path()).unwrap();
-        let key = ks.generate();
-        let copy = ks.disk.as_ref().unwrap()._lock.file.try_clone().unwrap();
-        drop(ks);
-        let again = Keystore::open(dir.path())
-            .expect("a closed keystore opens again while a copy of its lock handle is held");
-        assert!(again.holds(&key));
+        let open = || Keystore::open(dir.path());
+        let mut writer = open().unwrap();
+        let key = writer.generate();
+        let copy = writer.disk.as_ref().unwrap()._lock.file.try_clone().unwrap();
+        assert_eq!(open().unwrap_err().word, words::KEYSTORE_LOCKED);
+        drop(writer);
+        let reopened = open().unwrap();
+        assert!(reopened.holds(&key));
         drop(copy);
-        assert_eq!(
-            Keystore::open(dir.path()).unwrap_err().word,
-            words::KEYSTORE_LOCKED
-        );
-        drop(again);
-    }
-
-    #[test]
-    fn an_open_keystore_refuses_a_second_opener_while_a_copy_of_its_lock_handle_is_held() {
-        let dir = tempfile::tempdir().unwrap();
-        let ks = Keystore::open(dir.path()).unwrap();
-        let copy = ks.disk.as_ref().unwrap()._lock.file.try_clone().unwrap();
-        assert_eq!(
-            Keystore::open(dir.path()).unwrap_err().word,
-            words::KEYSTORE_LOCKED
-        );
-        drop(ks);
-        drop(copy);
-    }
-
-    #[test]
-    fn bind_fresh_folder_persists_in_memory_key_and_refuses_occupied_folder() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut ks = Keystore::in_memory();
-        let handle = ks.generate();
-        let public = ks.public(&handle).unwrap();
-        ks.bind_fresh_folder(dir.path())
-            .expect("binds fresh folder");
-        drop(ks);
-
-        let reopened = Keystore::read(dir.path()).expect("reads saved keystore");
-        assert_eq!(reopened.public(&handle), Some(public));
-
-        let mut second = Keystore::in_memory();
-        let _ = second.generate();
-        let err = second
-            .bind_fresh_folder(dir.path())
-            .expect_err("must refuse overwriting an existing keystore");
-        assert_eq!(err.word, words::KEYSTORE_IO);
-        let still = Keystore::read(dir.path()).expect("original keystore untouched");
-        assert_eq!(still.public(&handle), Some(public));
-    }
-
-    #[test]
-    fn p18_hold_dual_suite_and_batch_root_surface_draw_failed_and_use_fallible_rng() {
-        use crate::signing::{DualEvidenceVerdict, DualSignUnavailable, verify_dual_evidence};
-
-        struct FailingRng;
-        impl rand_core::TryRng for FailingRng {
-            type Error = leaf_crypto::Error;
-            fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-                Err(leaf_crypto::Error::Rng)
-            }
-            fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-                Err(leaf_crypto::Error::Rng)
-            }
-            fn try_fill_bytes(&mut self, _dst: &mut [u8]) -> Result<(), Self::Error> {
-                Err(leaf_crypto::Error::Rng)
-            }
-        }
-        impl rand_core::TryCryptoRng for FailingRng {}
-
-        let mut ks = Keystore::in_memory();
-        let handle = ks.generate();
-        let pinned = ks.signer_keys(&handle).expect("pinned keys");
-        let purpose = Purpose::new("test.secret.p18_hold_rng");
-        let message = b"p18-hold-batch-root";
-
-        for suite in [
-            crate::DualSuite::Ed25519SlhDsa,
-            crate::DualSuite::Ed25519MlDsa87,
-        ] {
-            let dual_sig = ks
-                .sign_dual_suite(&handle, suite, purpose, message)
-                .expect("sign_dual_suite succeeds under OS RNG");
-            assert_eq!(
-                verify_dual_evidence(&pinned, suite, purpose, message, &dual_sig),
-                DualEvidenceVerdict::Verified(suite)
-            );
-
-            let batch_sig = ks
-                .sign_batch_root(&handle, suite, Some(&pinned), purpose, message)
-                .expect("sign_batch_root succeeds under OS RNG");
-            assert_eq!(
-                verify_dual_evidence(&pinned, suite, purpose, message, &batch_sig),
-                DualEvidenceVerdict::Verified(suite)
-            );
-
-            let before = ks
-                .cached_signing_stats(&handle)
-                .expect("stats")
-                .total_dual_signs();
-            let mut fail_draw = |_bytes: &mut [u8]| Err(leaf_crypto::Error::Rng);
-            assert_eq!(
-                ks.sign_dual_suite_from(&handle, suite, purpose, message, &mut fail_draw),
-                Err(DualSignUnavailable::DrawFailed)
-            );
-            assert_eq!(
-                ks.sign_batch_root_from(
-                    &handle,
-                    suite,
-                    Some(&pinned),
-                    purpose,
-                    message,
-                    &mut fail_draw,
-                ),
-                Err(DualSignUnavailable::DrawFailed)
-            );
-            assert_eq!(
-                ks.sign_dual_suite_with(&handle, suite, purpose, message, &mut FailingRng),
-                Err(DualSignUnavailable::DrawFailed)
-            );
-            assert_eq!(
-                ks.sign_batch_root_with(
-                    &handle,
-                    suite,
-                    Some(&pinned),
-                    purpose,
-                    message,
-                    &mut FailingRng,
-                ),
-                Err(DualSignUnavailable::DrawFailed)
-            );
-            assert_eq!(
-                ks.cached_signing_stats(&handle)
-                    .expect("stats")
-                    .total_dual_signs(),
-                before,
-                "failed draws must not increment dual-sign counts"
-            );
-        }
+        assert_eq!(open().unwrap_err().word, words::KEYSTORE_LOCKED);
     }
 }

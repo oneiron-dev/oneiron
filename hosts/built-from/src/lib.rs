@@ -1,13 +1,7 @@
-//! What the program `oneiron` of a tree is built from, told as one stamp.
-//!
-//! The program is given its stamp as it is built (`hosts/home/build.rs`) and tells it: `oneiron built-from`, and
-//! `built_from` in the door's `status`. A proof that nobody told which program to start makes the stamp of the tree
-//! under test when it runs, and starts no program that tells another (`proofs_host::program::program`).
-//!
-//! The stamp is of content: the SHA-256 over every file the program is built from, each by its path in the tree and
-//! the digest of its bytes. No commit's name is in it and no file's time. What the program is not built from is not in
-//! it either, so a changed test or note moves no stamp and builds nothing again. The files are therefore found as the
-//! compiler finds them, by reading the sources:
+//! `hosts/home/build.rs` and `proofs_host::program::program` must agree on the
+//! sources behind `oneiron built-from` and the door's `status.built_from`.
+//! The stamp covers paths and bytes, independent of commit and file times.
+//! A missing source stops the build or proof.
 //!
 //! - the packages that the program's own leads to by a path, through any dependency but a dev-dependency, each with
 //!   its manifest; and the workspace's manifest, lock and toolchain;
@@ -17,8 +11,8 @@
 //! - what `include!`, `include_str!`, `include_bytes!` and `bindgen!` name;
 //! - a package's `build.rs`, and each file that its words name below the package or below a folder they name.
 //!
-//! A name that leads to no file is an error and never a gap: the build stops, and a proof starts nothing.
-//! `proofs/proofs-host/tests/a_proof_starts_the_trees_program_or_refuses.rs` holds the list against cargo's own.
+//! `proofs/proofs-host/tests/a_proof_starts_the_trees_program_or_refuses.rs`
+//! checks this file list against Cargo's dependency record.
 
 use ring::digest::{Context, Digest, SHA256, digest};
 use std::collections::{BTreeMap, BTreeSet};
@@ -48,7 +42,6 @@ impl Sources {
         for file in WORKSPACE {
             whole.read(Path::new(file))?;
         }
-        // The packages are read side by side: a proof waits for all of them before it starts its program.
         let packages = packages(tree)?;
         let next = AtomicUsize::new(0);
         let work = || {
@@ -58,11 +51,15 @@ impl Sources {
             }
             Ok(reader.found)
         };
-        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let threads = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(packages.len());
         let found: Vec<Result<_, String>> = std::thread::scope(|scope| {
             let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
-            let ends = workers.into_iter().map(|worker| worker.join());
-            ends.map(|end| end.expect("a reader ends")).collect()
+            workers
+                .into_iter()
+                .map(|worker| worker.join().expect("a reader ends"))
+                .collect()
         });
         for found in found {
             whole.found.extend(found?);
@@ -74,7 +71,7 @@ impl Sources {
         self.0.keys().map(PathBuf::as_path)
     }
 
-    /// The one stamp of them all, in hex.
+    /// SHA-256 over (path, NUL, SHA-256(bytes)) records in path order.
     pub fn stamp(&self) -> String {
         let mut all = Context::new(&SHA256);
         for (file, digest) in &self.0 {
@@ -98,6 +95,7 @@ fn packages(tree: &Path) -> Result<Vec<PathBuf>, String> {
     let root = manifest(Path::new(""))?;
     let shared: BTreeMap<_, _> = dependencies(&root).into_iter().collect();
     let mut packages = vec![PathBuf::from(HOME)];
+    let mut seen = BTreeSet::from([PathBuf::from(HOME)]);
     let mut next = 0;
     while let Some(package) = packages.get(next).cloned() {
         for (name, path) in dependencies(&manifest(&package)?) {
@@ -106,7 +104,7 @@ fn packages(tree: &Path) -> Result<Vec<PathBuf>, String> {
                 (None, Some(Some(path))) => lead(Path::new(""), path)?,
                 _ => continue,
             };
-            if !packages.contains(&named) {
+            if seen.insert(named.clone()) {
                 packages.push(named);
             }
         }
@@ -211,26 +209,24 @@ impl Reader<'_> {
         String::from_utf8(self.read(file)?).map_err(|why| format!("{}: {why}", file.display()))
     }
 
-    /// Reads all that the program is built from in one package.
     fn package(&mut self, package: &Path) -> Result<(), String> {
         self.package = package.to_path_buf();
         self.read(&package.join("Cargo.toml"))?;
-        self.whole_crate(package.join("src/lib.rs"))?;
+        self.walk_crate(package.join("src/lib.rs"), |_| {})?;
         if package == Path::new(HOME) {
-            self.whole_crate(package.join(PROGRAM))?;
+            self.walk_crate(package.join(PROGRAM), |_| {})?;
         }
         let script = package.join("build.rs");
         if !self.has(&script) {
             return Ok(());
         }
         let mut words = BTreeSet::new();
-        for file in self.whole_crate(script)? {
-            let source = self.source(&file)?;
-            words.extend(lex(&source).into_iter().filter_map(|token| match token {
+        self.walk_crate(script, |tokens| {
+            words.extend(tokens.iter().filter_map(|token| match token {
                 Text(word) => Some(word.to_string()),
                 _ => None,
             }));
-        }
+        })?;
         let named = |folder: &Path| -> Vec<PathBuf> {
             let named = words.iter().map(|word| lead(folder, word));
             named.filter_map(Result::ok).collect()
@@ -246,18 +242,22 @@ impl Reader<'_> {
         Ok(())
     }
 
-    /// Reads a crate from its root on, each source its modules lead to and what they include. It gives the sources.
-    fn whole_crate(&mut self, root: PathBuf) -> Result<Vec<PathBuf>, String> {
-        let (mut todo, mut done) = (vec![Source::at(root)], BTreeSet::new());
+    // Visit build-script literals in the same pass that discovers modules.
+    // Only reachable sources are inputs to this walk, including those behind include!.
+    fn walk_crate(&mut self, root: PathBuf, mut visit: impl FnMut(&[Token])) -> Result<(), String> {
+        let mut todo = vec![Source::at(root)];
+        let mut done = BTreeSet::new();
         while let Some(at) = todo.pop() {
             if done.contains(&at) {
                 continue;
             }
             let source = self.source(&at.file)?;
-            self.follow(&lex(&source), &at, &mut todo)?;
+            let tokens = lex(&source);
+            self.follow(&tokens, &at, &mut todo)?;
+            visit(&tokens);
             done.insert(at);
         }
-        Ok(done.into_iter().map(|source| source.file).collect())
+        Ok(())
     }
 
     /// Reads what a stretch of a source includes, and puts the sources of its modules into `todo`.
@@ -460,7 +460,6 @@ use Token::{Mark, Text, Word};
 fn lex(source: &str) -> Vec<Token<'_>> {
     let bytes = source.as_bytes();
     let is_word = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_' || !byte.is_ascii();
-    // Where the next `what` stands from `at` on, else the end.
     let find = |at: usize, what: char| {
         let found = source.get(at..).and_then(|rest| rest.find(what));
         found.map_or(bytes.len(), |found| at + found)

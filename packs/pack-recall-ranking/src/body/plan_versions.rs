@@ -310,13 +310,11 @@ fn index_key(id: Id) -> RowKey {
     RowKey::by_id(kinds::TABLE_PLAN_INDEX, id)
 }
 
-/// The row of the index at `id`, read, and as it stands.
 fn indexed(view: &dyn View, id: Id) -> Option<(Indexed, Row)> {
     let row = view.get(&index_key(id))?;
     Some((row.read_in_form().ok()?, row))
 }
 
-/// A row of the index at `id`, over what `is` says stands there.
 fn put_indexed(cx: &ActContext, id: Id, is: Expected, indexed: &Indexed) -> Result<Batch, Refusal> {
     let key = index_key(id);
     let row = Draft::in_form(key.clone(), kinds::PLAN_INDEX, cx.place, indexed).map_err(|e| {

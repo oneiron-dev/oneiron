@@ -1,12 +1,9 @@
 //! `<program> host update --mode/--pin/--unpin/--status`: when an engine home takes a release.
 
-#[path = "../update/mod.rs"]
-mod update;
-
+use crate::update::{Home, VERSION, chmod, refusal};
 use serde_json::json;
 use std::fs;
 use std::os::unix::fs::symlink;
-use update::{Home, VERSION, chmod, refusal};
 
 /// The mode is kept in a private file of the engine home; a pin holds everything that is offered, keeps what waits and
 /// gives back the mode before it.
@@ -15,10 +12,8 @@ fn update_mode_is_kept_in_engine_home() {
     let home = Home::new();
     assert_eq!(home.status(), json!(["automatic", null, null]));
     assert!(home.ok(&["--now"]).contains("no waiting update"));
-    home.update(&["--mode", "bogus"])
-        .output()
-        .map(|out| assert!(!out.status.success()))
-        .unwrap();
+    let bad = home.update(&["--mode", "bogus"]).output().unwrap();
+    assert!(!bad.status.success(), "{bad:?}");
     assert!(home.all().is_empty());
 
     let home = Home::with_b_waiting();
@@ -33,8 +28,13 @@ fn update_mode_is_kept_in_engine_home() {
     assert!(home.ok(&["--pin"]).contains(VERSION));
     home.ok(&["--pin"]);
     let pinned = home.all();
-    assert!(home.refused(&["--now"]).contains("pinned"));
-    assert!(refusal(home.offer("c", "").output().unwrap()).contains(VERSION));
+    let held = format!("pinned to version {VERSION}");
+    for reason in [
+        home.refused(&["--now"]),
+        refusal(home.offer("c", "").output().unwrap()),
+    ] {
+        assert!(reason.contains(&held), "{reason}");
+    }
     assert_eq!(home.all(), pinned);
     let status = home.ok(&["--status"]);
     assert!(
@@ -77,8 +77,11 @@ fn mode_and_status_refuse_dangling_links_and_files() {
     fs::write(&file, "{ damaged").unwrap();
     let before = home.all();
     for args in reads {
-        home.refused(args);
+        let reason = home.refused(args);
+        assert!(reason.contains("cannot parse"), "{reason}");
     }
+    let reason = refusal(home.offer("c", "").output().unwrap());
+    assert!(reason.contains("cannot parse"), "{reason}");
     assert_eq!(home.all(), before);
     home.ok(&["--mode", "on-press"]);
     assert_eq!(home.status()[0], "on-press");
@@ -86,15 +89,22 @@ fn mode_and_status_refuse_dangling_links_and_files() {
     home.ok(&["--unpin"]);
     assert_eq!(home.status()[0], "automatic");
 
-    for target in [None, Some("a file"), Some("a linked file")] {
+    for (linked, exists) in [(true, false), (false, true), (true, true)] {
         let home = Home::new();
         let engine = home.home.join(".oneiron");
-        match target {
-            Some("a file") => fs::write(&engine, "keep").unwrap(),
-            _ => symlink(home.home.join("target"), &engine).unwrap(),
+        if exists {
+            fs::write(
+                if linked {
+                    home.home.join("target")
+                } else {
+                    engine.clone()
+                },
+                "keep",
+            )
+            .unwrap();
         }
-        if target == Some("a linked file") {
-            fs::write(home.home.join("target"), "keep").unwrap();
+        if linked {
+            symlink(home.home.join("target"), &engine).unwrap();
         }
         let before = home.all();
         home.refused(&["--mode", "on-press"]);

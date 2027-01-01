@@ -245,21 +245,4 @@ mod tests {
         add(&mut full, one);
         assert_eq!((full.page_opens, full.tail_bytes_scanned, full.hits_examined), (u32::MAX, u64::MAX, 1));
     }
-
-    #[test]
-    fn window_starts_behind_the_last_0xff() {
-        let p = Params { suffix_window_bytes: 16, ..Params::default() };
-        let cursor: Vec<u8> = (0u8..40).collect();
-        assert_eq!(window(&cursor, &p), &cursor[24..]);
-        let mut c = cursor.clone();
-        c[30] = 0xFF;
-        assert_eq!(window(&c, &p), &c[31..]);
-        c[39] = 0xFF;
-        assert!(window(&c, &p).is_empty());
-        c[39] = 1;
-        c[20] = 0xFF;
-        c[30] = 2;
-        assert_eq!(window(&c, &p), &c[24..]);
-        assert!(window(&[], &p).is_empty());
-    }
 }

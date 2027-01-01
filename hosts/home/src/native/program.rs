@@ -146,7 +146,6 @@ pub(crate) fn run(
     Ok((ran, run.is_ok_and(|run| waits(run.state))))
 }
 
-/// What a program is written in, as code mode names it.
 pub(crate) fn written_in(language: Language) -> ProgramLanguage {
     match language {
         Language::TypeScript => ProgramLanguage::TypeScript,

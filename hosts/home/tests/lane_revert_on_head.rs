@@ -1,7 +1,7 @@
 //! Submit a mechanical inverse against today's tree, not the published tip.
 
+use crate::repo::probe;
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::hex;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::{Declaration, Version};
@@ -13,7 +13,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
-use tempfile::TempDir;
+#[path = "lane/repo.rs"]
+mod repo;
+use repo::{Repo, pin_line, run};
 
 const SOURCE: &str = "packs/pack-notes/src/declaration.rs";
 const OWN: &str = "packs/pack-notes/src/tests.rs";
@@ -71,55 +73,13 @@ outcome = client.revert(base, target, submit)
 print(json.dumps(dict(outcome=outcome, calls=calls)))
 "#;
 
-fn run(command: &mut Command) -> String {
-    let output = command.output().unwrap();
-    assert!(output.status.success(), "{command:?}: {output:?}");
-    String::from_utf8(output.stdout).unwrap()
-}
-
-struct Repo {
-    local: TempDir,
-    remote: TempDir,
-}
-
 impl Repo {
     fn seed() -> Self {
-        let r = Self {
-            local: tempfile::tempdir().unwrap(),
-            remote: tempfile::tempdir().unwrap(),
-        };
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        run(Command::new("cp")
-            .current_dir(root)
-            .args([
-                "-R",
-                "Cargo.toml",
-                "Cargo.lock",
-                "rust-toolchain.toml",
-                "core",
-                "leaves",
-                "packs",
-                "hosts",
-                "proofs",
-                "import",
-                "workspace-hack",
-            ])
-            .arg(r.local.path()));
-        r.git(&["init", "-q", "-b", "shared"]);
-        r.git(&["config", "user.name", "Fixture"]);
-        r.git(&["config", "user.email", "fixture@example.invalid"]);
+        let r = Self::workspace();
         r.write("example", "before\nother\n");
         r.write("removed", "restore this");
         r.commit();
         r
-    }
-
-    fn git(&self, args: &[&str]) -> String {
-        run(Command::new("git")
-            .current_dir(self.local.path())
-            .args(args))
-        .trim_end()
-        .to_owned()
     }
 
     fn bare(&self, args: &[&str]) -> String {
@@ -130,25 +90,13 @@ impl Repo {
         .to_owned()
     }
 
-    fn write(&self, path: &str, text: &str) {
-        fs::write(self.local.path().join(path), text).unwrap();
-    }
-
     fn insert(&self, path: &str, before: &str, addition: &str) {
-        let text = fs::read_to_string(self.local.path().join(path)).unwrap();
-        assert_eq!(text.matches(before).count(), 1);
-        self.write(path, &text.replace(before, &format!("{addition}{before}")));
-    }
-
-    fn commit(&self) -> String {
-        self.git(&["add", "-f", "."]);
-        self.git(&["commit", "-qm", "Ordinary work"]);
-        self.git(&["rev-parse", "HEAD"])
+        self.edit(path, before, &format!("{addition}{before}"));
     }
 
     fn driver(&self, case: Value) -> Value {
         let kit = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/lane");
-        let text = run(Command::new("python3")
+        let text = run(probe::command("python3")
             .current_dir(self.local.path())
             .args(["-I", "-B", "-c", DRIVER])
             .arg(kit)
@@ -181,7 +129,7 @@ impl Repo {
             self.git(&["ls-files", "-s", "-z"]),
             self.git(&["diff", "--binary"]),
             self.git(&["ls-files", "--others", "-z"]),
-            fs::read_to_string(self.local.path().join("untracked")).unwrap(),
+            self.read("untracked"),
         ]
     }
 
@@ -253,10 +201,6 @@ fn code_only(r: &Repo, base: &str, code: &str) {
     assert!(r.git(&["ls-tree", hand, "added"]).is_empty());
 }
 
-fn pin_line(d: &Declaration) -> String {
-    format!("{} {}", d.version, hex::encode(&d.content_hash().0))
-}
-
 fn version(d: &Declaration) -> String {
     let v = d.version;
     format!("Version::new({}, {}, {})", v.major, v.minor, v.patch)
@@ -285,16 +229,13 @@ fn shape(r: &Repo, base: &str, target: &str) {
     let expected = BTreeSet::from([SOURCE, OWN, COPY]);
     let raw = r.git(&["diff", "--name-only", "--no-renames", "-z", base, hand]);
     let stamped = r.bare(&["diff", "--name-only", "--no-renames", "-z", base, &tip]);
-    assert_eq!(
-        raw.split_terminator('\0').collect::<BTreeSet<_>>(),
-        expected,
-        "raw hand-in {hand} against {base}"
-    );
-    assert_eq!(
-        stamped.split_terminator('\0').collect::<BTreeSet<_>>(),
-        expected,
-        "stamped tip {tip} against {base}"
-    );
+    for (commit, files) in [(hand, raw), (tip.as_str(), stamped)] {
+        assert_eq!(
+            files.split_terminator('\0').collect::<BTreeSet<_>>(),
+            expected,
+            "commit {commit} against {base}"
+        );
+    }
     assert_eq!(r.show(hand, "example"), "landed\nlater\n");
     assert_eq!(
         run(Command::new("git")
@@ -316,10 +257,10 @@ fn shape(r: &Repo, base: &str, target: &str) {
     current.words.purposes.push(Name::new("notes.first"));
     let v = current.version;
     after.version = Version::new(v.major, v.minor + 1, 0);
-    let old = pin_line(&current);
+    let old = pin_line(std::slice::from_ref(&current));
     let pins = &call["stamp"]["caller_pins"];
     let pin = pins[COPY].as_str().unwrap();
-    assert_eq!(pin, pin_line(&after));
+    repo::holds(std::slice::from_ref(&after), pin);
     assert_eq!(*pins, json!({(COPY):pin}));
     for path in [SOURCE, OWN, COPY] {
         let raw = r.show(base, path).replace(ADD, "").replace(MARK, "");
@@ -338,7 +279,10 @@ fn shape(r: &Repo, base: &str, target: &str) {
     assert_eq!(reverse["kinds"], json!({"pack-notes":"adds"}));
     current.version = after.version;
     current.version.patch += 1;
-    assert_eq!(reverse["stamp"]["caller_pins"][COPY], pin_line(&current));
+    assert_eq!(
+        reverse["stamp"]["caller_pins"][COPY],
+        pin_line(std::slice::from_ref(&current))
+    );
 }
 
 fn refusals(r: &Repo, root: &str, base: &str, code: &str) {
@@ -381,38 +325,26 @@ fn refusals(r: &Repo, root: &str, base: &str, code: &str) {
 #[test]
 fn restored_deletion_conflicts_at_either_edge() {
     let r = Repo::seed();
-    r.write("example", "A\nB\nC\n");
-    r.commit();
-    r.write("example", "A\nC\n");
-    let deletion = r.commit();
-    r.write("example", "A\nB\nD\n");
-    let right = r.commit();
-    r.write("example", "D\nB\nC\n");
-    let left = r.commit();
-    r.write("example", "A\nB");
-    let at_end = r.commit();
-    r.write("example", "A\nD\n");
-    let adjacent = r.commit();
-    r.write("example", "A\nC\nB\n");
-    let beyond_context = r.commit();
+    let record = |path: &str, text: &str| {
+        r.write(path, text);
+        r.commit()
+    };
+    record("example", "A\nB\nC\n");
+    let deletion = record("example", "A\nC\n");
+    let restored = ["A\nB\nD\n", "D\nB\nC\n", "A\nB", "A\nD\n"].map(|text| record("example", text));
+    let beyond_context = record("example", "A\nC\nB\n");
     r.write("multi", "A\nB1\nB2\nC\n");
-    r.write("bridge", "A\nB\nB\nC\n");
-    r.commit();
-    r.write("multi", "A2\nC\n");
-    let multi_deletion = r.commit();
-    r.write("multi", "A2\nB1\nB2\nD\n");
-    let multi_restored = r.commit();
-    r.write("bridge", "A2\nB\nC\n");
-    let bridge_deletion = r.commit();
-    r.write("bridge", "A2\nB\nB\nD\n");
-    let bridge_restored = r.commit();
+    record("bridge", "A\nB\nB\nC\n");
+    let multi = record("multi", "A2\nC\n");
+    let multi_restored = record("multi", "A2\nB1\nB2\nD\n");
+    let bridge = record("bridge", "A2\nB\nC\n");
+    let bridge_restored = record("bridge", "A2\nB\nB\nD\n");
     r.prepare_queue();
-    r.conflict(&right, &deletion);
-    r.conflict(&left, &deletion);
-    r.conflict(&at_end, &deletion);
-    r.conflict(&adjacent, &deletion);
-    r.conflict(&multi_restored, &multi_deletion);
-    r.conflict(&bridge_restored, &bridge_deletion);
+    for tip in restored {
+        r.conflict(&tip, &deletion);
+    }
+    r.conflict(&multi_restored, &multi);
+    r.conflict(&bridge_restored, &bridge);
     let call = r.queued(&beyond_context, &deletion, json!({"state":"wait"}), "");
     let hand = call["hand"].as_str().unwrap();
     assert_eq!(r.show(hand, "example"), "A\nB\nC\nB\n");
@@ -488,17 +420,13 @@ fn content_inverse_keeps_later_executable_bit() {
         r.git(&["ls-tree", &edit, "--", "example"])
             .starts_with("100644 blob ")
     );
-    run(Command::new("chmod")
-        .arg("+x")
-        .arg(r.local.path().join("example")));
+    run(Command::new("chmod").arg("+x").arg(r.path("example")));
     let executable = r.commit();
     r.write("example", "landed\nlater\n");
     let later = r.commit();
     r.write("example", "landed\nlanded\n");
     let repeated = r.commit();
-    run(Command::new("chmod")
-        .arg("-x")
-        .arg(r.local.path().join("example")));
+    run(Command::new("chmod").arg("-x").arg(r.path("example")));
     let mode_undone = r.commit();
     r.prepare_queue();
     r.conflict(&mode_undone, &executable);
@@ -550,7 +478,7 @@ fn lane_piece() {
     let root = r.git(&["rev-parse", "HEAD"]);
     r.write("example", "landed\nother\n");
     r.write("added", "only this landing\n");
-    fs::remove_file(r.local.path().join("removed")).unwrap();
+    fs::remove_file(r.path("removed")).unwrap();
     let code = r.commit();
     r.insert(SOURCE, "pub const VERSION:", MARK);
     r.insert(SOURCE, "    d.kinds = declared_kinds();", ADD);

@@ -18,6 +18,7 @@ const MAX_SIGNATURES: usize = 4;
 const MAX_PROOF_LEN: usize = 64;
 const BODY_SIGNATURES: u8 = 1;
 const BODY_CHECKPOINT: u8 = 2;
+const RECORD_KINDS: &[SuiteKind] = &[SuiteKind::Signature, SuiteKind::DualSignature];
 
 /// What a signature record attests. Wire form: big-endian `u16`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -126,11 +127,7 @@ impl SignatureRecord {
 
     /// Structural checks: suite table and epoch, id bounds, the roster, lengths.
     fn validate(&self) -> Result<()> {
-        let suite = Suite::require(
-            self.suite,
-            &[SuiteKind::Signature, SuiteKind::DualSignature],
-            self.epoch,
-        )?;
+        let suite = Suite::require(self.suite, RECORD_KINDS, self.epoch)?;
         check_len("signer", self.signer.len(), 1, MAX_ID_LEN)?;
         match &self.body {
             RecordBody::Signatures(entries) => {
@@ -161,24 +158,19 @@ impl SignatureRecord {
         }
     }
 
-    /// The signed-over part: header, body tag, and for a signature list the count and
-    /// each entry's suite, key id and signature length. Only signature bytes are left
-    /// out; a checkpoint body is encoded whole.
-    fn transcript(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(128);
+    /// The bytes shared by the signed transcript and the wire record, up to
+    /// the first entry. A checkpoint reference has no entries.
+    fn put_prefix(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&VERSION.to_be_bytes());
         out.extend_from_slice(&self.suite.0.to_be_bytes());
         out.extend_from_slice(&(self.purpose as u16).to_be_bytes());
         out.extend_from_slice(&self.epoch.to_be_bytes());
-        put_lp8(&mut out, &self.signer);
+        put_lp8(out, &self.signer);
         match &self.body {
             RecordBody::Signatures(entries) => {
                 out.push(BODY_SIGNATURES);
                 out.push(u8::try_from(entries.len()).unwrap_or(u8::MAX));
-                for entry in entries {
-                    put_entry_descriptor(&mut out, entry);
-                }
             }
             RecordBody::Checkpoint(cref) => {
                 out.push(BODY_CHECKPOINT);
@@ -192,6 +184,17 @@ impl SignatureRecord {
                 }
             }
         }
+    }
+
+    /// Sign the descriptors, including lengths, without the signatures themselves.
+    fn transcript(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(128);
+        self.put_prefix(&mut out);
+        if let RecordBody::Signatures(entries) = &self.body {
+            for entry in entries {
+                put_entry_descriptor(&mut out, entry);
+            }
+        }
         out
     }
 
@@ -203,17 +206,10 @@ impl SignatureRecord {
         let mut out = Vec::with_capacity(
             128 + entries
                 .iter()
-                .map(|e| e.signature.len() + 72)
+                .map(|entry| entry.signature.len() + 72)
                 .sum::<usize>(),
         );
-        out.extend_from_slice(MAGIC);
-        out.extend_from_slice(&VERSION.to_be_bytes());
-        out.extend_from_slice(&self.suite.0.to_be_bytes());
-        out.extend_from_slice(&(self.purpose as u16).to_be_bytes());
-        out.extend_from_slice(&self.epoch.to_be_bytes());
-        put_lp8(&mut out, &self.signer);
-        out.push(BODY_SIGNATURES);
-        out.push(u8::try_from(entries.len()).unwrap_or(u8::MAX));
+        self.put_prefix(&mut out);
         for entry in entries {
             put_entry_descriptor(&mut out, entry);
             out.extend_from_slice(&entry.signature);
@@ -225,21 +221,9 @@ impl SignatureRecord {
     /// the record's suite, exact signature lengths, exact consumption. Verifies nothing.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let mut r = Reader::new(bytes);
-        if r.take(MAGIC.len(), "magic")? != MAGIC {
-            return Err(Error::BadMagic {
-                expected: "signature record",
-            });
-        }
-        let version = r.u16("version")?;
-        if version != VERSION {
-            return Err(Error::UnsupportedVersion(version));
-        }
+        r.expect_format(MAGIC, VERSION, "signature record")?;
         let suite = SuiteId(r.u16("suite")?);
-        Suite::require(
-            suite,
-            &[SuiteKind::Signature, SuiteKind::DualSignature],
-            u64::MAX,
-        )?;
+        Suite::of_kind(suite, RECORD_KINDS)?;
         let purpose = SigPurpose::from_wire(r.u16("purpose")?)?;
         let epoch = r.u64("epoch")?;
         let signer = r.lp8("signer", 1, MAX_ID_LEN)?.to_vec();
@@ -313,11 +297,11 @@ fn put_entry_descriptor(out: &mut Vec<u8>, entry: &SignatureEntry) {
 }
 
 /// The suites a record of `suite` must carry, in canonical (ascending) order.
-pub(crate) fn roster(suite: &Suite) -> Vec<SuiteId> {
+fn roster(suite: &Suite) -> &[SuiteId] {
     if suite.kind == SuiteKind::DualSignature {
-        suite.components.to_vec()
+        suite.components
     } else {
-        vec![suite.id]
+        std::slice::from_ref(&suite.id)
     }
 }
 

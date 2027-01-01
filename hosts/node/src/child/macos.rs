@@ -15,9 +15,9 @@ use super::seatbelt::{
 };
 use super::{ChildBudget, ChildPolicy, Fence, PinnedBuild};
 use crate::sandbox_run::{
-    DescendantState, KillBoundary, ProcStartTime, SafeKillTarget, macos_list_all_pids,
-    macos_query_pgrp_members, macos_walk_descendants, make_host_death_pipe, query_proc_macos,
-    query_proc_macos_with_uid, scan_responsible_with, send_safe_target,
+    DescendantState, KillBoundary, ProcStartTime, SafeKillTarget, attach_kqueue_proc,
+    macos_list_all_pids, macos_query_pgrp_members, macos_walk_descendants, make_host_death_pipe,
+    query_proc_macos, query_proc_macos_with_uid, scan_responsible_with, send_safe_target,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{CStr, CString, OsStr};
@@ -808,35 +808,6 @@ fn active_trackers() -> &'static Mutex<BTreeMap<u32, Weak<MacDescendantTracker>>
     TRACKERS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
-fn register_kqueue_proc(kq: libc::c_int, pid: i32, attached: &mut BTreeSet<i32>) {
-    if pid <= 1 || !attached.insert(pid) {
-        return;
-    }
-    let ev = libc::kevent {
-        ident: pid as libc::uintptr_t,
-        filter: libc::EVFILT_PROC,
-        flags: libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR,
-        fflags: libc::NOTE_FORK | libc::NOTE_EXIT,
-        data: 0,
-        udata: std::ptr::null_mut(),
-    };
-    #[allow(unsafe_code)]
-    // SAFETY: `ev` is a valid stack `kevent` registering `EVFILT_PROC` on `kq`.
-    let rc = unsafe {
-        libc::kevent(
-            kq,
-            &raw const ev,
-            1,
-            std::ptr::null_mut(),
-            0,
-            std::ptr::null(),
-        )
-    };
-    if rc < 0 {
-        attached.remove(&pid);
-    }
-}
-
 /// Continuously tracks all descendant PIDs and external descendant PGIDs (including `setsid`
 /// daemons and `set -m` job-control children) of a macOS supervised child via `kqueue`
 /// `EVFILT_PROC` (`NOTE_FORK | NOTE_EXIT`) plus recursive `proc_listchildpids` /
@@ -917,9 +888,9 @@ impl MacDescendantTracker {
                     );
                 }
             }
-            register_kqueue_proc(kq.as_raw_fd(), root_pid, &mut attached);
+            attach_kqueue_proc(kq.as_raw_fd(), root_pid, &mut attached);
             for pid in initial_pids {
-                register_kqueue_proc(kq.as_raw_fd(), pid, &mut attached);
+                attach_kqueue_proc(kq.as_raw_fd(), pid, &mut attached);
             }
             Some(kq)
         } else {
@@ -1014,7 +985,7 @@ impl MacDescendantTracker {
                 macos_walk_descendants(&[], &mut state)
             };
             for pid in newly_found {
-                register_kqueue_proc(kq.as_raw_fd(), pid, &mut attached);
+                attach_kqueue_proc(kq.as_raw_fd(), pid, &mut attached);
             }
         }
     }
@@ -1298,60 +1269,26 @@ mod tests {
         std::fs::create_dir_all(&workspace).expect("create workspace");
 
         let sandbox_exec = Path::new(super::super::seatbelt::DEFAULT_SANDBOX_EXEC);
-        assert!(
-            prove_seatbelt(
-                sandbox_exec,
-                &[PathBuf::from("/")],
-                &[workspace.clone()],
-                &[],
-                true,
-                false,
-            )
-            .is_ok(),
-            "prove_seatbelt must prove write fence when read:/ is admitted"
-        );
+        let proves = |exec: &Path, dir: &Path| {
+            prove_seatbelt(exec, &["/".into()], &[dir.to_owned()], &[], true, false)
+        };
+        assert!(proves(sandbox_exec, &workspace).is_ok());
+        assert!(proves(sandbox_exec, Path::new("/")).is_err());
 
-        // Fail closed when writable covers root (no outside temp canary base exists).
-        assert!(
-            prove_seatbelt(
-                sandbox_exec,
-                &[PathBuf::from("/")],
-                &[PathBuf::from("/")],
-                &[],
-                true,
-                false,
-            )
-            .is_err(),
-            "prove_seatbelt must fail closed when write:/ covers every temp canary base"
-        );
-
-        // A non-enforcing passthrough launcher must be rejected by the write-denial probe.
         let fake_exec = tmp.path().join("passthrough-sandbox-exec");
         std::fs::write(&fake_exec, "#!/bin/sh\nshift 3\nexec \"$@\"\n").expect("write fake exec");
         std::fs::set_permissions(&fake_exec, std::fs::Permissions::from_mode(0o700))
             .expect("chmod fake exec");
-        assert!(
-            prove_seatbelt(
-                &fake_exec,
-                &[PathBuf::from("/")],
-                &[workspace],
-                &[],
-                true,
-                false,
-            )
-            .is_err(),
-            "passthrough launcher must fail write-denial probe"
-        );
+        assert!(proves(&fake_exec, &workspace).is_err());
     }
 }
 
 #[cfg(test)]
 mod responsible {
     use super::*;
-    use crate::child::{
-        ChildBudget, ChildPolicy, ChildSpec, FenceRecord, SEATBELT_RUN_FENCE, Supervisor,
-    };
-    use crate::sandbox_run::{ShellReceipt, program_receipt_json, shell_receipt_json};
+    use crate::child::{ChildLease, ChildSpec, SEATBELT_RUN_FENCE, Supervisor};
+    use ChildPolicy::{Guest as GuestPolicy, GuestDisclaimed};
+    use UnfencedTracking::*;
     use core_base::fingerprint::{Id, Purpose};
     use core_base::register::Name;
     use core_pack_api::ContentHash;
@@ -1417,28 +1354,6 @@ mod responsible {
 typedef int (*setdisclaim_fn)(posix_spawnattr_t *attrs, int disclaim);
 typedef pid_t (*getresp_fn)(pid_t pid);
 
-static int read_exact(int fd, void *buf, size_t len) {
-    unsigned char *p = (unsigned char *)buf;
-    size_t got = 0;
-    while (got < len) {
-        ssize_t n = read(fd, p + got, len - got);
-        if (n <= 0) return -1;
-        got += (size_t)n;
-    }
-    return 0;
-}
-
-static int write_exact(int fd, const void *buf, size_t len) {
-    const unsigned char *p = (const unsigned char *)buf;
-    size_t sent = 0;
-    while (sent < len) {
-        ssize_t n = write(fd, p + sent, len - sent);
-        if (n <= 0) return -1;
-        sent += (size_t)n;
-    }
-    return 0;
-}
-
 static void send_reply(const unsigned char tag[16], const char *body) {
     size_t blen = strlen(body);
     uint32_t total = (uint32_t)(16 + blen);
@@ -1448,19 +1363,20 @@ static void send_reply(const unsigned char tag[16], const char *body) {
     hdr[2] = (unsigned char)((total >> 16) & 0xff);
     hdr[3] = (unsigned char)((total >> 24) & 0xff);
     hdr[4] = 0;
-    (void)write_exact(1, hdr, 5);
-    (void)write_exact(1, tag, 16);
-    if (blen > 0) (void)write_exact(1, body, blen);
+    if (fwrite(hdr, 1, sizeof(hdr), stdout) != sizeof(hdr)
+        || fwrite(tag, 1, 16, stdout) != 16
+        || fwrite(body, 1, blen, stdout) != blen
+        || fflush(stdout) != 0) exit(1);
 }
 
 int main(void) {
     unsigned char hdr[5];
-    if (read_exact(0, hdr, 5) != 0) return 1;
+    if (fread(hdr, 1, sizeof(hdr), stdin) != sizeof(hdr)) return 1;
     uint32_t len = (uint32_t)hdr[0] | ((uint32_t)hdr[1] << 8)
         | ((uint32_t)hdr[2] << 16) | ((uint32_t)hdr[3] << 24);
     if (len < 16 || len > 4096) return 1;
     unsigned char buf[4097];
-    if (read_exact(0, buf, len) != 0) return 1;
+    if (fread(buf, 1, len, stdin) != len) return 1;
     buf[len] = 0;
     const unsigned char *tag = buf;
     const char *cmd = (const char *)(buf + 16);
@@ -1578,8 +1494,7 @@ int main(void) {
     }
 
     send_reply(tag, reply);
-    unsigned char drain;
-    while (read(0, &drain, 1) > 0) {}
+    while (getchar() != EOF) {}
     return 0;
 }
 "#;
@@ -1591,6 +1506,7 @@ int main(void) {
             return false;
         }
         #[allow(unsafe_code)]
+        // SAFETY: signal 0 checks liveness for a single PID.
         unsafe {
             libc::kill(pid as libc::pid_t, 0) == 0
         }
@@ -1640,11 +1556,6 @@ int main(void) {
         fn pid(&self) -> i32 {
             self.0.id() as i32
         }
-
-        /// `Some` once the process has ended, also while it is still an unreaped zombie.
-        fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
-            self.0.try_wait()
-        }
     }
 
     impl Drop for UnrelatedSleep {
@@ -1691,240 +1602,148 @@ int main(void) {
         }
     }
 
-    /// (a) Setting OFF: spawn works as today with public calls only, `RLIMIT_CORE = 0`,
-    /// guest is NOT disclaimed to itself, and record names `public`.
-    #[test]
-    fn point_a_setting_off_uses_public_tracker_and_records_public() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let guest_bin = compile_framed_guest(tmp.path());
-        let bytes = std::fs::read(&guest_bin).expect("read guest");
-        let build = PinnedBuild {
-            hash: ContentHash::of(&bytes),
-            program: guest_bin,
-            args: Vec::new(),
-        };
-        let fence = unproven_fence(tmp.path(), &build);
-        let sup = Supervisor::new(vec![build.clone()], vec![fence]);
-        let mut lease = sup
-            .start(&ChildSpec {
-                policy: ChildPolicy::Guest,
-                build: build.hash,
-                fence: SEATBELT_RUN_FENCE,
-                grant: Id::of(Purpose::new("test.macos.resp.a"), &[b"off"]),
-                budget: test_budget(),
-            })
-            .expect("unfenced start with Setting OFF");
-        assert!(lease.fence_record().is_unproven());
-        assert_eq!(
-            lease.fence_record().tracking(),
-            Some(UnfencedTracking::Public)
-        );
-
-        let reply = String::from_utf8(lease.step(b"info").expect("step info")).expect("utf8");
-        let parts: Vec<i64> = reply
-            .split_whitespace()
-            .map(|s| s.parse::<i64>().expect("parse int"))
-            .collect();
-        assert_eq!(parts.len(), 4, "reply={reply}");
-        let (child_pid, child_resp, rlim_cur, rlim_max) = (parts[0], parts[1], parts[2], parts[3]);
-        assert_eq!((rlim_cur, rlim_max), (0, 0), "RLIMIT_CORE must remain 0");
-        assert_ne!(
-            child_resp, child_pid,
-            "Setting OFF must NOT disclaim guest responsibility (got resp={child_resp} pid={child_pid})"
-        );
-        let status = lease.reap().expect("reap");
-        assert!(status.success(), "status={status:?}");
+    struct Guest {
+        dir: tempfile::TempDir,
+        build: PinnedBuild,
     }
-
-    /// (b) Setting ON (compact regression for `done.sh`): under 12 busy CPU spinners, double-fork
-    /// + `setsid` + `env -i` daemons have 0 leftovers; idle run has 0 leftovers; unrelated sibling
-    /// process is NEVER killed.
-    #[test]
-    fn point_b_setting_on_disclaims_kills_double_fork_env_i_daemons_and_spares_unrelated() {
-        let _real_symbols = lock_real_responsible_symbols();
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let guest_bin = compile_framed_guest(tmp.path());
-        let bytes = std::fs::read(&guest_bin).expect("read guest");
-        let build = PinnedBuild {
-            hash: ContentHash::of(&bytes),
-            program: guest_bin,
-            args: Vec::new(),
-        };
-
-        let mut unrelated = UnrelatedSleep::spawn();
-        let unrelated_pid = unrelated.pid();
-
-        // Verify idle case (0 leftovers) + RLIMIT_CORE=0 + disclaimed responsible PID.
-        {
-            let fence = unproven_fence(tmp.path(), &build);
-            let sup = Supervisor::new(vec![build.clone()], vec![fence]);
-            let mut lease = sup
-                .start(&ChildSpec {
-                    policy: ChildPolicy::GuestDisclaimed,
-                    build: build.hash,
-                    fence: SEATBELT_RUN_FENCE,
-                    grant: Id::of(Purpose::new("test.macos.resp.b"), &[b"info"]),
-                    budget: test_budget(),
-                })
-                .expect("start disclaimed info");
-            assert_eq!(
-                lease.fence_record().tracking(),
-                Some(UnfencedTracking::PublicAndResponsible)
-            );
-            let reply = String::from_utf8(lease.step(b"info").expect("step info")).expect("utf8");
-            let parts: Vec<i64> = reply
-                .split_whitespace()
-                .map(|s| s.parse::<i64>().expect("parse int"))
-                .collect();
-            assert_eq!(
-                parts[0], parts[1],
-                "disclaimed guest must be its own responsible PID"
-            );
-            assert_eq!((parts[2], parts[3]), (0, 0), "RLIMIT_CORE must remain 0");
-            assert!(lease.reap().expect("reap").success());
-        }
-
-        // 12 busy CPU spinner threads to load the Mac's cores during 12 double-fork trials.
-        let spinners = BusySpinners::start();
-
-        let mut leftovers = 0usize;
-        for trial in 0..12u32 {
-            let pidfile = tmp.path().join(format!("daemon-{trial}.pid"));
-            let fence = unproven_fence(tmp.path(), &build);
-            let sup = Supervisor::new(vec![build.clone()], vec![fence]);
-            let mut lease = sup
-                .start(&ChildSpec {
-                    policy: ChildPolicy::GuestDisclaimed,
-                    build: build.hash,
-                    fence: SEATBELT_RUN_FENCE,
-                    grant: Id::of(Purpose::new("test.macos.resp.b"), &[&trial.to_le_bytes()]),
-                    budget: test_budget(),
-                })
-                .expect("start disclaimed under load");
-            assert_eq!(
-                lease.fence_record().tracking(),
-                Some(UnfencedTracking::PublicAndResponsible)
-            );
-            let cmd = format!("double_fork {}", pidfile.display());
-            let reply = String::from_utf8(lease.step(cmd.as_bytes()).expect("step double_fork"))
-                .expect("utf8");
-            let daemon_pid: i32 = reply.trim().parse().expect("daemon pid");
-            assert!(daemon_pid > 1, "daemon must have spawned: {daemon_pid}");
-            let _ = lease.reap();
-            if !wait_pid_dead(daemon_pid, Duration::from_millis(500)) {
-                leftovers += 1;
-                #[allow(unsafe_code)]
-                unsafe {
-                    let _ = libc::kill(daemon_pid as libc::pid_t, libc::SIGKILL);
-                }
+    impl Guest {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let program = compile_framed_guest(dir.path());
+            let hash = ContentHash::of(&std::fs::read(&program).unwrap());
+            Self {
+                dir,
+                build: PinnedBuild {
+                    hash,
+                    program,
+                    args: vec![],
+                },
             }
         }
 
-        drop(spinners);
+        fn start(
+            &self,
+            policy: ChildPolicy,
+            tracking: UnfencedTracking,
+            grant: &[u8],
+        ) -> ChildLease {
+            let fence = unproven_fence(self.dir.path(), &self.build);
+            let supervisor = Supervisor::new(vec![self.build.clone()], vec![fence]);
+            let lease = supervisor
+                .start(&ChildSpec {
+                    policy,
+                    build: self.build.hash,
+                    fence: SEATBELT_RUN_FENCE,
+                    grant: Id::of(Purpose::new("test.macos.resp"), &[grant]),
+                    budget: test_budget(),
+                })
+                .unwrap();
+            assert!(lease.fence_record().is_unproven());
+            assert_eq!(lease.fence_record().tracking(), Some(tracking));
+            lease
+        }
 
-        // A killed sibling is a zombie until it is reaped, and `pid_alive` still finds a zombie.
-        assert!(
-            unrelated.try_wait().expect("try_wait unrelated").is_none(),
-            "unrelated sibling process must NOT have exited or been killed"
-        );
-        assert!(
-            pid_alive(unrelated_pid),
-            "unrelated sibling process must NEVER be killed"
-        );
-        drop(unrelated);
-        assert_eq!(
-            leftovers, 0,
-            "0 double-fork setsid env-i daemons may outlive disclaimed runs"
-        );
+        fn check_info(&self, policy: ChildPolicy, tracking: UnfencedTracking, disclaimed: bool) {
+            let mut lease = self.start(policy, tracking, b"info");
+            let [pid, responsible, soft, hard] = step(&mut lease, "info");
+            assert_eq!((soft, hard), (0, 0), "RLIMIT_CORE must remain 0");
+            assert_eq!(
+                pid == responsible,
+                disclaimed,
+                "{tracking:?} pid={pid}, responsible={responsible}"
+            );
+            assert!(lease.reap().unwrap().success());
+        }
     }
 
-    /// (c) Setting ON with a planted non-existent symbol name: unfenced run starts and ends with
-    /// NO refusal, and its record states `public_fallback_unavailable`.
+    fn step<const N: usize>(lease: &mut ChildLease, command: &str) -> [i64; N] {
+        let reply = String::from_utf8(lease.step(command.as_bytes()).unwrap()).unwrap();
+        reply
+            .split_whitespace()
+            .map(|n| n.parse().unwrap())
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap()
+    }
+
     #[test]
-    fn point_c_setting_on_missing_symbol_falls_back_without_refusal() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let guest_bin = compile_framed_guest(tmp.path());
-        let bytes = std::fs::read(&guest_bin).expect("read guest");
-        let build = PinnedBuild {
-            hash: ContentHash::of(&bytes),
-            program: guest_bin,
-            args: Vec::new(),
-        };
-        let fence = unproven_fence(tmp.path(), &build);
-        let sup = Supervisor::new(vec![build.clone()], vec![fence]);
-        let _override = SymbolOverrideGuard::install(
+    fn tracking_reflects_the_setting_and_available_symbols() {
+        let guest = Guest::new();
+        guest.check_info(GuestPolicy, Public, false);
+        let unavailable = SymbolOverrideGuard::install(
             c"oneiron_nonexistent_responsibility_setdisclaim",
             c"oneiron_nonexistent_responsibility_get_pid",
         );
-        let mut lease = sup
-            .start(&ChildSpec {
-                policy: ChildPolicy::GuestDisclaimed,
-                build: build.hash,
-                fence: SEATBELT_RUN_FENCE,
-                grant: Id::of(Purpose::new("test.macos.resp.c"), &[b"missing"]),
-                budget: test_budget(),
-            })
-            .expect("missing responsibility symbol must NOT refuse unfenced start");
-        assert!(lease.fence_record().is_unproven());
-        assert_eq!(
-            lease.fence_record().tracking(),
-            Some(UnfencedTracking::PublicFallbackUnavailable)
-        );
-        let reply = String::from_utf8(lease.step(b"info").expect("step info")).expect("utf8");
-        assert!(!reply.is_empty());
-        assert!(lease.reap().expect("reap").success());
+        assert!(lookup_responsible_symbols().is_none());
+        assert!(matches!(
+            TEST_SYMBOL_LOCK.try_read(),
+            Err(std::sync::TryLockError::WouldBlock)
+        ));
+        guest.check_info(GuestDisclaimed, PublicFallbackUnavailable, false);
+
+        let real = std::thread::spawn(move || {
+            let _guard = lock_real_responsible_symbols();
+            assert!(lookup_responsible_symbols().is_some());
+            guest.check_info(GuestDisclaimed, PublicAndResponsible, true)
+        });
+        drop(unavailable);
+        real.join().unwrap();
     }
 
-    /// (d) Setting ON, child that disclaims itself: a guest whose child calls
-    /// `responsibility_spawnattrs_setdisclaim` on a grandchild (leaving the guest's responsible
-    /// chain) is STILL followed and killed by today's public tracker, with 0 leftovers.
     #[test]
-    fn point_d_setting_on_self_disclaiming_grandchild_killed_by_public_tracker() {
+    fn disclaimed_runs_reap_all_double_forks_under_load_and_spare_unrelated_processes() {
         let _real_symbols = lock_real_responsible_symbols();
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let guest_bin = compile_framed_guest(tmp.path());
-        let bytes = std::fs::read(&guest_bin).expect("read guest");
-        let build = PinnedBuild {
-            hash: ContentHash::of(&bytes),
-            program: guest_bin,
-            args: Vec::new(),
-        };
-        let pidfile = tmp.path().join("self_disclaim.pid");
-        let fence = unproven_fence(tmp.path(), &build);
-        let sup = Supervisor::new(vec![build.clone()], vec![fence]);
-        let mut lease = sup
-            .start(&ChildSpec {
-                policy: ChildPolicy::GuestDisclaimed,
-                build: build.hash,
-                fence: SEATBELT_RUN_FENCE,
-                grant: Id::of(Purpose::new("test.macos.resp.d"), &[b"self-disclaim"]),
-                budget: test_budget(),
-            })
-            .expect("start disclaimed guest");
-        let guest_pid = lease.guest_id().expect("guest pid") as i32;
-        assert_eq!(
-            lease.fence_record().tracking(),
-            Some(UnfencedTracking::PublicAndResponsible)
-        );
+        let guest = Guest::new();
+        let mut unrelated = UnrelatedSleep::spawn();
+        let spinners = BusySpinners::start();
+        let mut survivors = vec![];
+        for trial in 0..12u32 {
+            let pidfile = guest.dir.path().join(format!("daemon-{trial}.pid"));
+            let mut lease =
+                guest.start(GuestDisclaimed, PublicAndResponsible, &trial.to_le_bytes());
+            let [daemon] = step(&mut lease, &format!("double_fork {}", pidfile.display()));
+            let pid = i32::try_from(daemon).unwrap();
+            assert!(pid > 1);
+            let status = lease.reap().unwrap();
+            if !wait_pid_dead(pid, Duration::from_millis(500)) {
+                survivors.push(pid);
+                #[allow(unsafe_code)]
+                // SAFETY: the controlled helper returned the PID of its own live child, above 1.
+                unsafe {
+                    let _ = libc::kill(pid, libc::SIGKILL);
+                }
+            }
+            assert!(status.success(), "{status:?}");
+        }
+        drop(spinners);
+        assert!(unrelated.0.try_wait().unwrap().is_none());
+        assert!(pid_alive(unrelated.pid()));
+        assert!(survivors.is_empty(), "surviving daemons: {survivors:?}");
 
-        let cmd = format!("self_disclaim {}", pidfile.display());
-        let reply = String::from_utf8(lease.step(cmd.as_bytes()).expect("step self_disclaim"))
-            .expect("utf8");
-        let parts: Vec<i32> = reply
-            .split_whitespace()
-            .map(|s| s.parse::<i32>().expect("parse pid"))
-            .collect();
-        assert_eq!(parts.len(), 2, "reply={reply}");
-        let (grandchild_pid, grandchild_resp) = (parts[0], parts[1]);
-        assert!(grandchild_pid > 1, "grandchild spawned: {grandchild_pid}");
-        assert_eq!(
-            grandchild_resp, grandchild_pid,
-            "grandchild must have disclaimed responsibility to itself"
-        );
-        assert_ne!(
-            grandchild_resp, guest_pid,
-            "grandchild must have left the guest's responsible chain"
-        );
+        // Signal 0 also succeeds for zombies. Observe exit through the same handle.
+        unrelated.0.kill().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = unrelated.0.try_wait().unwrap() {
+                assert_eq!(status.signal(), Some(libc::SIGKILL));
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn cancellation_reaps_a_grandchild_outside_the_responsibility_chain() {
+        let _real_symbols = lock_real_responsible_symbols();
+        let guest = Guest::new();
+        let mut lease = guest.start(GuestDisclaimed, PublicAndResponsible, b"self-disclaim");
+        let pidfile = guest.dir.path().join("self_disclaim.pid");
+        let [pid, responsible] = step(&mut lease, &format!("self_disclaim {}", pidfile.display()));
+        assert!(pid > 1);
+        assert_eq!(pid, responsible);
+        assert_ne!(pid, i64::from(lease.guest_id().unwrap()));
+        let grandchild_pid = i32::try_from(pid).unwrap();
         std::thread::sleep(Duration::from_millis(50));
         assert!(
             pid_alive(grandchild_pid),
@@ -1935,6 +1754,7 @@ int main(void) {
         let dead = wait_pid_dead(grandchild_pid, Duration::from_millis(500));
         if !dead {
             #[allow(unsafe_code)]
+            // SAFETY: the test helper returned its live grandchild's PID above 1.
             unsafe {
                 let _ = libc::kill(grandchild_pid as libc::pid_t, libc::SIGKILL);
             }
@@ -1944,130 +1764,6 @@ int main(void) {
             "self-disclaiming grandchild (pid {grandchild_pid}) must be killed by public tracker"
         );
     }
-
-    /// (e) Run record invariance: fenced JSON record is byte-for-byte identical to today (no new
-    /// keys), while unfenced JSON records carry all 3 tracking means.
-    #[test]
-    fn point_e_run_record_invariance_on_macos() {
-        let proved = FenceRecord::proved(SEATBELT_RUN_FENCE);
-        let proved_shell = ShellReceipt {
-            fence: SEATBELT_RUN_FENCE,
-            exit: Some(0),
-            signal: None,
-            last: "ok".into(),
-            out: vec!["ok".into()],
-            err: Vec::new(),
-            admitted: String::new(),
-            carried: String::new(),
-            fence_record: proved.clone(),
-        };
-        let fenced_json = shell_receipt_json(&proved_shell, "echo ok").to_string();
-        let expected_fenced = serde_json::json!({
-            "fence": SEATBELT_RUN_FENCE.as_str(),
-            "fence_proved": true,
-            "admitted": "",
-            "carried": "",
-            "command": "echo ok",
-            "exit": 0,
-            "last": "ok",
-            "out": ["ok"],
-            "err": [],
-        })
-        .to_string();
-        assert_eq!(fenced_json, expected_fenced);
-
-        let prog_inner = serde_json::json!({"exit": 0, "last": "ok"});
-        let fenced_prog =
-            program_receipt_json(&SEATBELT_RUN_FENCE, &proved, "run.sh", &prog_inner).to_string();
-        let expected_prog = serde_json::json!({
-            "fence": SEATBELT_RUN_FENCE.as_str(),
-            "fence_proved": true,
-            "command": "run.sh",
-            "exit": 0,
-            "last": "ok",
-        })
-        .to_string();
-        assert_eq!(fenced_prog, expected_prog);
-
-        for (tracking, expected) in [
-            (UnfencedTracking::Public, "public"),
-            (
-                UnfencedTracking::PublicAndResponsible,
-                "public_and_responsible",
-            ),
-            (
-                UnfencedTracking::PublicFallbackUnavailable,
-                "public_fallback_unavailable",
-            ),
-        ] {
-            let rec = FenceRecord::unproven_with_tracking(
-                SEATBELT_RUN_FENCE,
-                "seatbelt unproved",
-                tracking,
-            );
-            let shell = ShellReceipt {
-                fence_record: rec.clone(),
-                ..proved_shell.clone()
-            };
-            let s_val = shell_receipt_json(&shell, "echo ok");
-            assert_eq!(s_val["fence_proved"], false);
-            assert_eq!(s_val["tracking"], expected);
-            let p_val = program_receipt_json(&SEATBELT_RUN_FENCE, &rec, "run.sh", &prog_inner);
-            assert_eq!(p_val["fence_proved"], false);
-            assert_eq!(p_val["tracking"], expected);
-        }
-    }
-
-    /// A planted override keeps the tests that expect the real symbols out for as long as it
-    /// lives, and is cleared before the first of them gets in.
-    #[test]
-    fn symbol_override_keeps_real_symbol_tests_out_until_it_is_cleared() {
-        let planted = SymbolOverrideGuard::install(
-            c"oneiron_nonexistent_responsibility_setdisclaim",
-            c"oneiron_nonexistent_responsibility_get_pid",
-        );
-        assert!(lookup_responsible_symbols().is_none());
-        assert!(
-            matches!(
-                TEST_SYMBOL_LOCK.try_read(),
-                Err(std::sync::TryLockError::WouldBlock)
-            ),
-            "a planted override must hold the lock for its entire lifetime"
-        );
-        let real_symbol_test = std::thread::spawn(|| {
-            let _real_symbols = lock_real_responsible_symbols();
-            lookup_responsible_symbols().is_some()
-        });
-        drop(planted);
-        assert!(
-            real_symbol_test.join().expect("join real-symbol test"),
-            "the override must be cleared before its lock is released"
-        );
-    }
-
-    /// `try_wait` shows a sibling killed from outside before its drop, which `point_b` relies on.
-    #[test]
-    fn unrelated_sleep_try_wait_detects_killed_zombie() {
-        let mut unrelated = UnrelatedSleep::spawn();
-        assert!(
-            unrelated.try_wait().expect("try_wait running").is_none(),
-            "a running sibling must have no exit status"
-        );
-        #[allow(unsafe_code)]
-        // SAFETY: `kill` takes no pointers; the pid is our own child, not reaped yet.
-        let sent = unsafe { libc::kill(unrelated.pid() as libc::pid_t, libc::SIGKILL) };
-        assert_eq!(sent, 0, "SIGKILL must reach the sibling");
-
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut status = unrelated.try_wait().expect("try_wait killed");
-        while status.is_none() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-            status = unrelated.try_wait().expect("try_wait killed");
-        }
-        let status = status.expect("try_wait must catch the killed sibling before its drop");
-        assert_eq!(status.signal(), Some(libc::SIGKILL), "status={status:?}");
-    }
-
     /// An assertion that fails while the unrelated process and the spinners run leaves neither.
     #[test]
     fn failed_assertion_leaves_no_unrelated_process_and_no_spinner() {

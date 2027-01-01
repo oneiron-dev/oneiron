@@ -108,11 +108,11 @@ fn why_not(value: &ScopeValue, row: &Shown) -> Option<Unseeable> {
     if value.admits(&row.place, row.written, row.level) {
         return None;
     }
-    let at_place: Vec<_> = value.sights.iter().filter(|s| row.place.is_inside(&s.place)).collect();
-    if at_place.is_empty() {
+    let mut at_place = value.sights.iter().filter(|s| row.place.is_inside(&s.place)).peekable();
+    if at_place.peek().is_none() {
         return Some(Unseeable::Place);
     }
-    if !at_place.iter().any(|s| s.window.contains(row.written)) {
+    if !at_place.any(|s| s.window.contains(row.written)) {
         return Some(Unseeable::Window);
     }
     Some(Unseeable::Level)
@@ -158,17 +158,22 @@ fn readers_of(destination: &Roster, contacts: &[Id], at: Moment) -> BTreeSet<Id>
     destination.members.iter().filter(|m| m.window.contains(at)).map(|m| m.who).chain(contacts.iter().copied()).collect()
 }
 
-/// What may be shown at the destination, as one scope (SP-1, SC1, SC6): the caller's scope met with
-/// the scope of every reader there, worked out from the roster at each call. It admits a row exactly
-/// when the caller may read it and [`judge_audience`] would let it be shown, so a body that reads
-/// through it finds nothing it could not show. No reader is left out of the meet: one the Gate
-/// handed no value for sees nothing, and then nothing may be shown. (What a turn may draw on while
-/// the Owner is present is [`crate::disclosure::Clamp`].)
+// Every reader participates in the meet. A missing value admits nothing (SC6).
+fn reader_values(
+    readers: BTreeSet<Id>,
+    values: &[ScopeValue],
+    at: Moment,
+) -> Vec<ScopeValue> {
+    readers.into_iter().map(|reader| {
+        values.iter().find(|v| v.reader == reader)
+            .cloned()
+            .unwrap_or_else(|| ScopeValue::nothing(reader, at))
+    }).collect()
+}
+
+/// What both the caller and every active reader may see (SP-1, SC1, SC6).
 pub fn audience_scope(caller: &ScopeValue, destination: &Roster, contacts: &[Id], values: &[ScopeValue], at: Moment) -> ScopeValue {
-    let others: Vec<ScopeValue> = readers_of(destination, contacts, at)
-        .into_iter()
-        .map(|reader| values.iter().find(|v| v.reader == reader).cloned().unwrap_or_else(|| ScopeValue::nothing(reader, at)))
-        .collect();
+    let others = reader_values(readers_of(destination, contacts, at), values, at);
     crate::reader::met_into_one(caller, &others)
 }
 
@@ -185,18 +190,11 @@ pub fn audience_scope_with_profile(
     at: Moment,
     profile: DisclosureProfile,
 ) -> Clamp {
-    let owner_id = owner.map(|o| o.reader);
-    let others: Vec<ScopeValue> = readers_of(destination, contacts, at)
-        .into_iter()
-        .filter(|reader| Some(*reader) != owner_id)
-        .map(|reader| {
-            values
-                .iter()
-                .find(|v| v.reader == reader)
-                .cloned()
-                .unwrap_or_else(|| ScopeValue::nothing(reader, at))
-        })
-        .collect();
+    let mut readers = readers_of(destination, contacts, at);
+    if let Some(owner) = owner {
+        readers.remove(&owner.reader);
+    }
+    let others = reader_values(readers, values, at);
     Clamp::with_profile(caller, owner, &others, profile)
 }
 
@@ -447,12 +445,7 @@ mod tests {
     use crate::room::RoomRoster;
     use crate::thread::PrivateThread;
     use crate::{Axis, Sight, Window, level};
-    use core_base::fingerprint::Purpose;
-
-    const P: Purpose = Purpose::new("test.scope.audience");
-    fn id(s: &str) -> Id {
-        Id::of(P, &[s.as_bytes()])
-    }
+    use crate::test_values::id;
     fn world() -> Place {
         Place::whole_world(id("world"))
     }

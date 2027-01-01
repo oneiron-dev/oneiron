@@ -45,10 +45,7 @@ const ERROR_LOG_BUFFER_SIZE_BYTES: c_int = 6;
 /// `CU_EVENT_DISABLE_TIMING` keeps none).
 const EVENT_DEFAULT: c_uint = 0;
 
-/// The calls taken from the driver: ONE table. A line is one call: the name the crate calls it by, the symbol the
-/// driver library exports, and the arguments `cuda.h` (CUDA 13.4) declares for that symbol (every call answers a
-/// `CUresult`). A call is ADDED by its line here and nowhere else: the line makes the field of `Calls`, its lookup
-/// when the library is loaded and its place in [`DRIVER_CALLS`], and no caller of another call changes.
+/// Each symbol must match the ABI in CUDA 13.4's `cuda.h`. All return a `CUresult`.
 macro_rules! driver_calls {
     ($($call:ident = $symbol:literal: fn($($argument:ty),*);)*) => {
         // Unsafe C functions by their types; they are called in `impl Library` alone.
@@ -107,7 +104,6 @@ struct Library {
     _held: libloading::Library,
 }
 
-// The one place of unsafe code in the crate: the driver's C interface. Each use says what it stands on.
 #[allow(unsafe_code)]
 impl Library {
     fn load(name: &str) -> Result<Library, Refusal> {
@@ -408,6 +404,12 @@ impl Opened {
         self.library.current(self.context)?;
         Ok(&self.library)
     }
+
+    fn settled(&self) -> Result<&Library, Refusal> {
+        let library = self.here()?;
+        library.settle()?;
+        Ok(library)
+    }
 }
 
 impl Drop for Opened {
@@ -616,6 +618,15 @@ pub struct Buffer<T: Plain> {
     of: PhantomData<T>,
 }
 
+pub(crate) fn check_copy_len(host: usize, buffer: usize) -> Result<(), Refusal> {
+    if host != buffer {
+        return Err(Refusal::Size {
+            why: "a host slice of another length than the buffer",
+        });
+    }
+    Ok(())
+}
+
 impl<T: Plain> Buffer<T> {
     /// The number of elements.
     pub fn len(&self) -> usize {
@@ -629,21 +640,13 @@ impl<T: Plain> Buffer<T> {
 
     /// Copies `host` into the buffer, after the card has done what it was asked. `host` has the buffer's length.
     pub fn write(&mut self, host: &[T]) -> Result<(), Refusal> {
-        if host.len() != self.len {
-            return Err(Refusal::Size {
-                why: "a host slice of another length than the buffer",
-            });
-        }
-        let library = self.opened.here()?;
-        library.settle()?;
-        library.to_device(self.address, host)
+        check_copy_len(host.len(), self.len)?;
+        self.opened.settled()?.to_device(self.address, host)
     }
 
     /// Copies the buffer to the host, after the card has done what it was asked.
     pub fn read(&self) -> Result<Vec<T>, Refusal> {
-        let library = self.opened.here()?;
-        library.settle()?;
-        library.to_host(self.address, self.len)
+        self.opened.settled()?.to_host(self.address, self.len)
     }
 
     /// The buffer as a kernel takes a slice: its start, then its number of elements.
@@ -659,17 +662,17 @@ impl<T: Plain> Buffer<T> {
                 why: "a part that reaches beyond its buffer",
             });
         }
-        let start = Arg {
-            word: Word::U64(self.address + (first * size_of::<T>()) as u64),
-            card: Some(self.opened.as_ref()),
-        };
-        Ok([start, Arg::u64(len as u64)])
+        Ok([self.pointer(first), Arg::u64(len as u64)])
     }
 
     /// The buffer as a kernel takes a pointer: its start alone.
     pub fn start(&self) -> Arg<'_> {
+        self.pointer(0)
+    }
+
+    fn pointer(&self, first: usize) -> Arg<'_> {
         Arg {
-            word: Word::U64(self.address),
+            word: Word::U64(self.address + (first * size_of::<T>()) as u64),
             card: Some(self.opened.as_ref()),
         }
     }
@@ -720,32 +723,24 @@ pub struct Arg<'a> {
 }
 
 impl Arg<'static> {
+    fn scalar(word: Word) -> Self {
+        Self { word, card: None }
+    }
+
     pub fn u32(number: u32) -> Arg<'static> {
-        Arg {
-            word: Word::U32(number),
-            card: None,
-        }
+        Self::scalar(Word::U32(number))
     }
 
     pub fn i32(number: i32) -> Arg<'static> {
-        Arg {
-            word: Word::I32(number),
-            card: None,
-        }
+        Self::scalar(Word::I32(number))
     }
 
     pub fn f32(number: f32) -> Arg<'static> {
-        Arg {
-            word: Word::F32(number),
-            card: None,
-        }
+        Self::scalar(Word::F32(number))
     }
 
     pub fn u64(number: u64) -> Arg<'static> {
-        Arg {
-            word: Word::U64(number),
-            card: None,
-        }
+        Self::scalar(Word::U64(number))
     }
 }
 
@@ -825,8 +820,9 @@ impl Function<'_> {
                 why: String::from("a buffer is of another card"),
             });
         }
-        let handed: Vec<usize> = args.iter().map(|arg| arg.word.size()).collect();
-        if handed != self.sizes {
+        let sizes = args.iter().map(|arg| arg.word.size());
+        if sizes.clone().ne(self.sizes.iter().copied()) {
+            let handed: Vec<_> = sizes.collect();
             return Err(Refusal::Arguments {
                 why: format!(
                     "the function takes parameters of {:?} bytes, the arguments have {:?}",
@@ -835,9 +831,7 @@ impl Function<'_> {
             });
         }
         let mut words: Vec<Word> = args.iter().map(|arg| arg.word).collect();
-        self.loaded
-            .opened
-            .here()?
+        card.here()?
             .launch(self.function, shape, stream.stream, &mut words)
     }
 }

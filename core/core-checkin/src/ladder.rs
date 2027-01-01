@@ -216,36 +216,43 @@ pub fn ladder_with_waits(
     // nor the act's power is looked at (the answer is about the payer's line, not about the act),
     // so the rung is never skipped. The payer may stand on a later rung as well, in another role.
     out.rungs.extend(values.pays.map(payers_rung));
-    let grantor: Vec<PersonId> =
-        values.spawn_parent.map(|s| PersonId(s.parent)).into_iter().chain(values.companion_of).collect();
-    let lead: Vec<PersonId> = values.seats.and_then(|s| s.lead).into_iter().collect();
-    let board: Vec<PersonId> = values.seats.map(|s| s.board.clone()).unwrap_or_default();
-    let plan: [(RungKind, Vec<PersonId>); 5] = [
-        (RungKind::Grantor, grantor),
-        (RungKind::Lead, lead),
+    let grantors: Vec<_> = values.spawn_parent
+        .map(|s| PersonId(s.parent))
+        .into_iter()
+        .chain(values.companion_of)
+        .collect();
+    let lead = values.seats.and_then(|s| s.lead);
+    let board = values.seats.map_or(&[][..], |s| s.board.as_slice());
+    let plan = [
+        (RungKind::Grantor, grantors.as_slice()),
+        (RungKind::Lead, lead.as_slice()),
         (RungKind::Board, board),
-        (RungKind::Holders, values.holders.clone()),
-        (RungKind::Owners, values.owners.clone()),
+        (RungKind::Holders, values.holders.as_slice()),
+        (RungKind::Owners, values.owners.as_slice()),
     ];
-    let mut seen: BTreeSet<PersonId> = BTreeSet::new();
+    let mut seen = BTreeSet::new();
     for (kind, named) in plan {
         if named.is_empty() {
             continue;
         }
-        let people: Vec<PersonId> = dedup(named.into_iter().filter(|p| {
-            allowed(p)
-                && !seen.contains(p)
-                && values.candidates.get(p).is_some_and(|c| may_answer(c, act, rows, defaults, chain))
-        }));
+        let mut people = Vec::new();
+        let mut agents_only = true;
+        for &person in named {
+            if !allowed(&person) || !seen.insert(person) {
+                continue;
+            }
+            let Some(candidate) = values.candidates.get(&person) else {
+                continue;
+            };
+            if may_answer(candidate, act, rows, defaults, chain) {
+                people.push(person);
+                agents_only &= candidate.actor.kind == PersonKind::Agent;
+            }
+        }
         if people.is_empty() {
             out.skipped.push(kind);
             continue;
         }
-        seen.extend(people.iter().copied());
-        // An agent rung waits `waits.agent_ms`: in force, the person rung's wait where
-        // `checkin.agent_rung_wait_ms` is not set (Design's ruling of 24 Dec, 2b;
-        // `RungWaits::in_force`).
-        let agents_only = people.iter().all(|p| values.candidates.get(p).is_some_and(|c| c.actor.kind == PersonKind::Agent));
         let waits_ms = if agents_only { waits.agent_ms } else { Some(waits.person_ms) };
         out.rungs.push(Rung { kind, people, waits_ms });
     }

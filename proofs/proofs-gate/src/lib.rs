@@ -1,17 +1,7 @@
-//! H4, twin vaults, over the real Gate (design chapter 6, "The one test: twin vaults"; the reader rule NI-1: what a
-//! reader may not read does not reach the reader and does not change what the reader gets).
-//!
-//! [`GateTwins`] is the one `impl proofs_harness::twin_vaults::Twins` over the Gate. One vault is made through
-//! `open` and `call` ([`Vault`]); its folders are copied, so every twin starts from the same bytes, keys and ids.
-//! After that the same acts go into every twin through `call` ([`GateTwins::in_every_twin`]) and hidden acts go
-//! into the woven twin only ([`GateTwins::hidden`]). [`GateTwins::ask`] is the reader's call of one verb in each
-//! twin, and [`Asked::leak`] says what the reader could tell apart.
-//!
-//! There are three twins, not two: `plain` and `control` get the same acts. An answer that differs between those
-//! two is not a leak: the bench cannot make that answer twice, and the verb is "not driven".
-//!
-//! [`scene`] is the one weave the tests of this crate read: a reader, the rows the reader may read, and the hidden
-//! acts. [`read_verbs`] is the list every test walks: it comes from the declarations.
+//! H4 compares every declared read through Gate. [`GateTwins`] starts three copies of
+//! one vault. Shared calls keep the same IDs and times across copies. Only the woven
+//! vault receives hidden acts. Differences between plain and control flag a read that
+//! cannot be reproduced even with identical histories.
 
 pub mod plots;
 pub mod scene;
@@ -59,7 +49,7 @@ impl Told {
 
     /// Every byte the caller got: the answer, then the receipt in its stored form.
     pub fn bytes(&self) -> Vec<u8> {
-        [self.answer.clone(), encode(&self.receipt)].concat()
+        postcard::to_extend(&self.receipt, self.answer.clone()).expect("a form of the bench encodes")
     }
 }
 
@@ -80,6 +70,12 @@ pub fn receipt_fields_that_differ(a: &Receipt, b: &Receipt) -> Vec<&'static str>
         ("changed", a.changed == b.changed),
         ("acts", a.acts == b.acts),
         ("outer", a.outer == b.outer),
+        ("proved", a.proved == b.proved),
+        ("made_with", a.made_with == b.made_with),
+        ("carried", a.carried == b.carried),
+        ("cost", a.cost == b.cost),
+        ("partial", a.partial == b.partial),
+        ("versions_beside", a.versions_beside == b.versions_beside),
     ];
     fields.into_iter().filter(|(_, same)| !same).map(|(name, _)| name).collect()
 }
@@ -95,9 +91,14 @@ pub struct Difference {
 
 impl fmt::Display for Difference {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let receipt = (!self.receipt.is_empty()).then(|| format!("the receipt's {}", self.receipt.join(", ")));
-        let parts: Vec<String> = self.answer.then(|| "the answer's bytes".to_string()).into_iter().chain(receipt).collect();
-        write!(f, "{}", parts.join(" and "))
+        if self.answer {
+            f.write_str("the answer's bytes")?;
+        }
+        if !self.receipt.is_empty() {
+            if self.answer { f.write_str(" and ")?; }
+            write!(f, "the receipt's {}", self.receipt.join(", "))?;
+        }
+        Ok(())
     }
 }
 
@@ -134,9 +135,8 @@ impl Asked {
     }
 }
 
-// TRIAL[seam-h4-door]: the Gate has no public door to the view a reader's read is handed (its read state and the narrowed view are made inside `call`), so this view is rebuilt from the reader's own calls and its `seq` is the host's `Gate::seq`.
-/// One twin as one reader reads it. As a `View`, every `get` and `scan` is a call of the core's own read verbs
-/// through the Gate, proved by the reader's key: what a body of the reader's would be shown, seen from outside.
+// TRIAL[seam-h4-door] Gate's narrowed view is private. Rebuild its reads through
+// the reader's own signed calls and report the host's Gate::seq.
 pub struct ReadersDoor {
     vault: RefCell<Vault>,
     devices: Rc<Keystore>,
@@ -145,13 +145,13 @@ pub struct ReadersDoor {
 }
 
 impl ReadersDoor {
-    fn act(&self, who: Who, verb: &Name, args: Vec<u8>, place: Place) -> CallAnswer {
-        self.vault.borrow_mut().act(&self.devices, who, verb, args, place)
+    fn own(&self, who: Who, verb: &Name, args: Vec<u8>, place: Place) -> CallAnswer {
+        self.vault.borrow_mut().act_of_its_own(&self.devices, who, verb, args, place)
     }
 
     /// A read of the view: a call of this vault's own, so the moments and call ids the twins share do not move.
     fn read(&self, verb: &Name, args: Vec<u8>) -> Option<Vec<u8>> {
-        match self.vault.borrow_mut().act_of_its_own(&self.devices, Who::Device(self.reader), verb, args, self.place) {
+        match self.own(Who::Device(self.reader), verb, args, self.place) {
             CallAnswer::Done { output, .. } => Some(output),
             _ => None,
         }
@@ -198,40 +198,46 @@ impl GateTwins {
 
     /// The same act in every twin.
     pub fn in_every_twin(&self, who: Who, verb: &Name, args: Vec<u8>, place: Place) -> Asked {
-        let told = |door: &ReadersDoor| Told::of(&door.act(who, verb, args.clone(), place));
-        Asked { plain: told(&self.plain), control: told(&self.control), woven: told(&self.woven) }
+        let told = |door: &ReadersDoor, input| {
+            Told::of(&door.vault.borrow_mut().act(&door.devices, who, verb, input, place))
+        };
+        Asked {
+            plain: told(&self.plain, args.clone()),
+            control: told(&self.control, args.clone()),
+            woven: told(&self.woven, args),
+        }
     }
 
     /// An act that only the woven twin gets, at a moment between two shared ones.
     pub fn hidden(&self, who: Who, verb: &Name, args: Vec<u8>, place: Place) -> CallAnswer {
-        self.woven.vault.borrow_mut().act_of_its_own(&self.woven.devices, who, verb, args, place)
+        self.woven.own(who, verb, args, place)
     }
 
-    /// A project the Owner starts in the woven twin only, in `world`, in the root project: the card, then its birth
-    /// signed with `key`, a key of a device of the Owner's own. The card's moment is read from the receipt of the
-    /// act that proposed it.
-    pub fn start_hidden_project(&self, key: &KeyHandle, owner: core_people::PersonId, name: &str, world: core_pack_api::base::fingerprint::Id) -> Result<core_project::ProjectId, String> {
-        use core_gate::core_body::part_a::project::{self as project_verbs, CardProposal, StartInput, Started};
-        use core_project::moves::{Card, CardState, NewCard, birth_of, root_id};
-        let new = NewCard { name: name.into(), goal: None, lead: None, board: vec![owner], members: Vec::new(), parents: vec![root_id(owner)], world, slice: core_project::Slice::default() };
-        let proposal = CardProposal { card: new.clone(), shown_to: owner };
-        let (card, at) = match self.hidden(Who::Owner, &project_verbs::PROPOSE, encode(&proposal), vault_place()) {
-            CallAnswer::Done { output, receipt } => (decode(&output), receipt.at),
-            other => return Err(format!("the card was not proposed: {}", String::from_utf8_lossy(&Told::of(&other).answer))),
-        };
-        let card = Card { card, shown_to: owner, proposer: owner, proposed: new, at, state: CardState::Open };
-        let signed = core_project::SignedRevision::sign(birth_of(&card), owner, &self.woven.devices, key).ok_or("the Owner's device does not sign the birth")?;
-        match self.hidden(Who::Owner, &project_verbs::START, encode(&StartInput { card: card.card, signed: Some(signed) }), vault_place()) {
-            CallAnswer::Done { output, .. } => Ok(decode::<Started>(&output).project),
-            other => Err(format!("the project was not started: {}", String::from_utf8_lossy(&Told::of(&other).answer))),
-        }
+    /// Start a signed project in the woven vault only.
+    pub fn start_hidden_project(
+        &self, key: &KeyHandle, owner: core_people::PersonId, name: &str,
+        world: core_pack_api::base::fingerprint::Id,
+    ) -> Result<core_project::ProjectId, String> {
+        vault::start_project(&self.woven.devices, key, owner, name, world, |verb, args| {
+            match self.hidden(Who::Owner, verb, args, vault_place()) {
+                CallAnswer::Done { output, receipt } => Ok((output, receipt.at)),
+                other => {
+                    let why = if verb == &core_gate::core_body::part_a::project::PROPOSE {
+                        "the card was not proposed"
+                    } else {
+                        "the project was not started"
+                    };
+                    Err(format!("{why}: {}", String::from_utf8_lossy(&Told::of(&other).answer)))
+                }
+            }
+        })
     }
 
     /// An act that the plain twin and its control get and the woven twin does not, at the moment a hidden act
     /// made next would take: for two ways to the same end (card T8: a delete here, a move out of sight there).
     pub fn in_the_plain_twins_only(&self, who: Who, verb: &Name, args: Vec<u8>, place: Place) -> CallAnswer {
-        self.control.vault.borrow_mut().act_of_its_own(&self.control.devices, who, verb, args.clone(), place);
-        self.plain.vault.borrow_mut().act_of_its_own(&self.plain.devices, who, verb, args, place)
+        self.control.own(who, verb, args.clone(), place);
+        self.plain.own(who, verb, args, place)
     }
 
     /// The reader's call of one verb in every twin.

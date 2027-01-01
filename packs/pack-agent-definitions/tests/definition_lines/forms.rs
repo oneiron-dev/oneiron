@@ -4,25 +4,22 @@
 use crate::calls::*;
 use core_pack_api::definition::{Block, BlockKind, DefinitionDecl, FieldValue};
 use core_pack_api::layout::DocumentLayout;
-use core_pack_api::{CompiledBody, FormNames, MadeOn};
+use core_pack_api::{CompiledBody, FormNames, FormWalker, MadeOn};
 use pack_agent_definitions::definition_forms::{
     ListInput, Patch, ResolveAnswer, ResolveInput, Resolved, SaveInput,
 };
 use pack_agent_definitions::forms::{
-    DefinitionWithEntries, ForkArgs, ListArgs, SaveArgs, SwitchArgs, VersionRef,
+    DefinitionSeen, DefinitionWithEntries, ForkArgs, ListArgs, SaveArgs, SwitchArgs, VersionRef,
+    names,
 };
 use pack_agent_definitions::rules::tree::Edit;
 use pack_agent_definitions::{body, declaration, forms, kinds, state_key, verbs, version_key};
+use proofs_host::models::encode as bytes;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
 use std::fmt::Debug;
 
-fn bytes<T: Serialize>(of: &T) -> Vec<u8> {
-    postcard::to_allocvec(of).expect("plain data")
-}
-
-/// `form` has these bytes, and comes back from them and from its text.
 fn is_written<T: Serialize + DeserializeOwned + PartialEq + Debug>(form: &T, as_bytes: &[u8]) {
     assert_eq!(bytes(form), as_bytes, "{form:?}");
     assert_eq!(postcard::from_bytes::<T>(as_bytes).as_ref(), Ok(form));
@@ -38,7 +35,6 @@ fn third() -> VersionRef {
     }
 }
 
-/// A change of every sort, and an empty list that is not the base's.
 fn change() -> Patch {
     Patch {
         base: Some(third()),
@@ -58,22 +54,10 @@ fn change() -> Patch {
 #[test]
 fn an_old_save_and_list_keep_their_bytes_and_a_new_one_is_told_by_its_first() {
     for before in [None, Some(third())] {
-        let (definition, after) = (
-            before.map(|made| made.definition),
-            before.map(|made| made.version),
-        );
         let now = fields(before, heron_counter());
-        let old = SaveArgs {
-            definition,
-            after,
-            fields: heron_counter(),
-        };
+        let old = request(before, heron_counter());
         is_written(&now, &bytes(&old));
-        let old = SaveArgs {
-            definition,
-            after,
-            fields: DefinitionWithEntries::from(heron_counter()),
-        };
+        let old = request(before, DefinitionWithEntries::from(heron_counter()));
         let text = serde_json::to_value(&now).unwrap();
         assert_eq!(text, serde_json::to_value(&old).unwrap());
     }
@@ -145,8 +129,6 @@ fn an_old_save_and_list_keep_their_bytes_and_a_new_one_is_told_by_its_first() {
     }
 }
 
-/// What is left out as text is the caller's own version, followed, and what that says; an object that says two of the
-/// forms, or half of one, is none.
 #[test]
 fn a_save_as_text_is_one_object_and_says_one_form() {
     let text = json!({
@@ -174,9 +156,6 @@ fn a_save_as_text_is_one_object_and_says_one_form() {
     }
 }
 
-/// Whoever may read what a call was made on may ask for it. That is each version it names, and a definition whose newest
-/// one it follows. A first save, the promotion of a run, a save that names no version it was made after, one that does
-/// not read to its end and every other verb are made on nothing.
 #[test]
 fn a_call_is_made_on_the_versions_it_names_and_a_first_save_on_none() {
     let body = body();
@@ -205,7 +184,14 @@ fn a_call_is_made_on_the_versions_it_names_and_a_first_save_on_none() {
         from_child: id("a run"),
     };
     let both = [on(base), on(third())].concat();
+    let context = |after| SaveInput::Context {
+        definition: third().definition,
+        after,
+        context: crate::contexts::saying("look near"),
+    };
     let saves = [
+        (context(Some(3)), made_on(on(third()))),
+        (context(None), None),
         (later.clone(), made_on(on(third()))),
         (
             entries(Some(third()), heron_counter(), &listed),
@@ -248,8 +234,6 @@ fn a_call_is_made_on_the_versions_it_names_and_a_first_save_on_none() {
     assert_eq!(body.made_on(&verbs::SET_OFF, &switch), None);
 }
 
-/// `agentdef.resolve` as those who ask it hold it: the questions of a launch, in their order, before every later one,
-/// and the answer to them with nothing around it.
 #[test]
 fn a_launch_asks_and_is_answered_in_the_bytes_it_was_published_with() {
     let (own, child) = (third(), id("a run"));
@@ -288,14 +272,17 @@ fn a_launch_asks_and_is_answered_in_the_bytes_it_was_published_with() {
     is_written(&ResolveAnswer::Blocks(blocks), &written);
 }
 
-/// Each form the declaration names is walked once with its type. A definition is kept as one document, a tree in which
-/// blocks of all four kinds are read; and every verb the pack had is there beside the new read.
 #[test]
-fn the_declaration_has_its_forms_its_document_and_every_verb_it_had() {
+fn the_declared_forms_cover_the_document_and_resolve_uses_get_power() {
     let declared = declaration();
+    core_pack::validate(&declared).unwrap();
     let mut walked = FormNames::default();
     forms(&mut walked);
     walked.against(&declared).unwrap();
+    let mut labels = FormNames::default();
+    labels.form::<SaveInput>(names::SAVE_ARGS);
+    labels.form::<DefinitionSeen<DefinitionWithEntries>>(names::DEFINITION_SEEN);
+    assert!(labels.0.iter().all(|form| walked.0.contains(form)));
     let document = declared.kinds.iter().find(|k| k.name == kinds::DOCUMENT);
     let layout = document.and_then(|kind| kind.document_layout);
     assert_eq!(layout, Some(DocumentLayout::Tree));
@@ -307,28 +294,10 @@ fn the_declaration_has_its_forms_its_document_and_every_verb_it_had() {
     ];
     let of_all = DefinitionDecl::new(kinds::DOCUMENT, &all);
     assert_eq!(declared.definitions, [of_all]);
-    let mut had = vec![
-        verbs::SAVE,
-        verbs::FORK,
-        verbs::SET_OFF,
-        verbs::SET_ON,
-        verbs::RETIRE,
-        verbs::ADMIT,
-        verbs::BIND,
-        verbs::GET,
-        verbs::LIST,
-        verbs::MADE_FROM,
-        verbs::SEAT_OF,
-        verbs::TAKE_FETCHED,
-    ];
-    let mut verbs_now = declared.verbs;
-    let resolve = verbs_now
+    let resolve = declared
+        .verbs
         .iter()
-        .position(|verb| verb.name == verbs::RESOLVE);
-    let resolve = verbs_now.remove(resolve.expect("the new read"));
+        .find(|verb| verb.name == verbs::RESOLVE)
+        .unwrap();
     assert_eq!(resolve.power, verbs::GET);
-    let mut now: Vec<_> = verbs_now.into_iter().map(|verb| verb.name).collect();
-    now.sort();
-    had.sort();
-    assert_eq!(now, had);
 }

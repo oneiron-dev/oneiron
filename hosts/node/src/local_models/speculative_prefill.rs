@@ -220,66 +220,43 @@ mod tests {
             ends_with_terminal_punct: true,
             ..typing
         };
-        let voice = DraftTelemetry {
-            voice_partial: true,
-            ..typing
+        let tier = |draft| SendConfidenceGate.score(&draft).tier;
+        assert_eq!(tier(typing), None);
+        let shorter = DraftTelemetry {
+            draft_chars: 11,
+            ..finished
         };
-        for (draft, expected) in [
-            (typing, None),
-            (
-                DraftTelemetry {
-                    draft_chars: 11,
-                    ..finished
-                },
-                None,
-            ),
-            (
-                DraftTelemetry {
-                    pause_ms: 400,
-                    ..typing
-                },
-                Tier1Presearch,
-            ),
-            (
-                DraftTelemetry {
-                    pasted: true,
-                    ..typing
-                },
-                Tier1Presearch,
-            ),
-            (
-                DraftTelemetry {
-                    cursor_back_edits: 1,
-                    ..typing
-                },
-                Tier1Presearch,
-            ),
-            (finished, Tier2LocalKvPrefill),
-            (
-                DraftTelemetry {
-                    pause_ms: 600,
-                    ..voice
-                },
-                Tier2LocalKvPrefill,
-            ),
-            (
-                DraftTelemetry {
-                    draft_chars: 5,
-                    pause_ms: 800,
-                    ..voice
-                },
-                None,
-            ),
-            (
-                DraftTelemetry {
-                    draft_chars: 6,
-                    pause_ms: 800,
-                    ..voice
-                },
-                Tier2LocalKvPrefill,
-            ),
+        assert_eq!(tier(shorter), None);
+        let breaks = [
+            DraftTelemetry {
+                pause_ms: 400,
+                ..typing
+            },
+            DraftTelemetry {
+                pasted: true,
+                ..typing
+            },
+            DraftTelemetry {
+                cursor_back_edits: 1,
+                ..typing
+            },
+        ];
+        for draft in breaks {
+            assert_eq!(tier(draft), Tier1Presearch, "{draft:?}");
+        }
+        assert_eq!(tier(finished), Tier2LocalKvPrefill);
+        for (draft_chars, pause_ms, expected) in [
+            (28, 600, Tier2LocalKvPrefill),
+            (5, 800, None),
+            (6, 800, Tier2LocalKvPrefill),
         ] {
-            assert_eq!(SendConfidenceGate.score(&draft).tier, expected, "{draft:?}");
+            let voice = DraftTelemetry {
+                voice_partial: true,
+                draft_chars,
+                pause_ms,
+                ..typing
+            };
+            assert_eq!(tier(voice), expected, "{voice:?}");
         }
         for recent_cps in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let score = SendConfidenceGate.score(&DraftTelemetry {

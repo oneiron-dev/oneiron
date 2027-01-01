@@ -14,10 +14,10 @@
 
 use super::super::{Call, refuse};
 use super::LeadMark;
+use super::parse_id_hex as parse_canonical_id_hex;
 use crate::forms::{WakeArgs, WakeMark};
 use crate::{kinds, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::pack_holder;
 use core_pack_api::rows::memory::{EntityBody, Newest, Seen, TABLE_ENTITY, entity_id};
@@ -208,12 +208,6 @@ fn event_due_token(id: Id) -> String {
     Id::of(EVENT_DUE, &[&id.to_stored()]).to_hex()
 }
 
-fn parse_canonical_id_hex(text: &str) -> Option<Id> {
-    let bytes: [u8; 33] = hex::decode(text)?;
-    let id = Id::from_stored(&bytes)?;
-    (id.to_hex() == text).then_some(id)
-}
-
 /// The id of the entity at `key`, when its row alone says that it can be a signal here: of the kind, at the act's
 /// exact place, by the `tools` pack's own job (`writer`).
 fn signal_id(call: &Call<'_>, writer: Id, key: &RowKey, row: &Row) -> Option<Id> {
@@ -306,17 +300,6 @@ mod tests {
             prop_assert_ne!(ta.clone(), ida.to_hex());
             if ida != idb {
                 prop_assert_ne!(ta, tb);
-            }
-        }
-
-        #[test]
-        fn canonical_id_hex_roundtrips_and_rejects_uppercase(raw in any::<[u8; 16]>()) {
-            let id = Id::of(P, &[b"occ", &raw]);
-            let lower = id.to_hex();
-            prop_assert_eq!(parse_canonical_id_hex(&lower), Some(id));
-            let upper = lower.to_ascii_uppercase();
-            if upper != lower {
-                prop_assert_eq!(parse_canonical_id_hex(&upper), None);
             }
         }
     }

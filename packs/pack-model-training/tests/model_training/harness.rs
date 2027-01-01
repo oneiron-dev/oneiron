@@ -1,16 +1,16 @@
-//! The set-up the tests share: a rooted vault with the notes pack and this pack installed by the core's verb and a
-//! tick, the places, a note put by a person, and a prepare. Everything else is `proofs-host`'s.
-
-#![allow(dead_code)]
-
+use core_gate::core_body::part_a::memory::{PutEntityInput, PutRecordInput};
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
+use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
 use core_secret::KeyHandle;
 use pack_model_training::forms::{PrepareArgs, Prepared, Seat};
 use pack_model_training::verbs;
-pub use proofs_host::{Build, Vault, done, refused};
+use crate::memory;
+pub use crate::support::installed;
+pub use proofs_host::{Build, Vault, done, models::encode as bytes, refused};
 
 const TEST: Purpose = Purpose::new("train.gate_test");
 
@@ -22,29 +22,57 @@ pub fn elsewhere() -> Place {
     Place::whole_world(Id::of(TEST, &[b"another world"]))
 }
 
-/// A rooted vault with the notes, GPU jobs and training packs installed.
-pub fn open() -> Vault {
-    crate::gpu::open_with_gpu()
+pub fn with_jobs() -> Build {
+    Build::default()
+        .with_pack(proofs_test_client::declaration(), proofs_test_client::body())
+        .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body())
 }
 
-/// The Owner holds the rights for the rows sent to the test service.
+pub fn training() -> Build {
+    with_jobs().with_pack(pack_model_training::declaration(), pack_model_training::body())
+}
+
+pub fn open() -> Vault {
+    installed(training())
+}
+
 pub fn confirm_rights(vault: &mut Vault) {
     use core_pack_api::decls::setting::Value;
     vault.put_setting(pack_model_training::keys::DATA_RIGHTS_CONFIRMED, Value::Bool(true));
 }
 
-/// A note put by the Owner (`None`) or a person, at home: the key of its record.
 pub fn note(vault: &mut Vault, who: Option<KeyHandle>, text: &str) -> RowKey {
-    let out: proofs_test_client::forms::PutOutput = vault.done_by(who, proofs_test_client::verbs::PUT, &proofs_test_client::forms::PutArgs { text: text.into() }, home());
+    let out: proofs_test_client::forms::PutOutput = vault.done_by(
+        who,
+        proofs_test_client::verbs::PUT,
+        &proofs_test_client::forms::PutArgs { text: text.into() },
+        home(),
+    );
     record_key(RecordId(out.note))
 }
 
-/// The Owner's notes, each with its own words.
+pub fn record(text: &str) -> PutRecordInput {
+    PutRecordInput {
+        source: Source::Generated,
+        ..memory::record_input([], text)
+    }
+}
+
+pub fn contact(origin: &[u8], label: &str, level: u8) -> PutEntityInput {
+    PutEntityInput {
+        level,
+        ..memory::entity(Name::new("memory.contact"), origin, label)
+    }
+}
+
 pub fn notes(vault: &mut Vault, n: usize, words: &str) -> Vec<RowKey> {
     (0..n).map(|i| note(vault, None, &format!("{words} {i}"))).collect()
 }
 
-/// The Owner prepares a run for the role `chat` from these rows, three tenths held out.
+pub fn cut_of(rows: Vec<RowKey>, held_out_permille: u16) -> PrepareArgs {
+    PrepareArgs { seat: Seat::Role { role: "chat".into() }, rows, held_out_permille }
+}
+
 pub fn prepare(vault: &mut Vault, rows: Vec<RowKey>) -> Prepared {
-    vault.owner(verbs::PREPARE, &PrepareArgs { seat: Seat::Role { role: "chat".into() }, rows, held_out_permille: 300 }, home())
+    vault.owner(verbs::PREPARE, &cut_of(rows, 300), home())
 }

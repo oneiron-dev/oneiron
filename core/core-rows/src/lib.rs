@@ -32,5 +32,8 @@ pub mod text_diff;
 pub mod time;
 pub mod words;
 
+// Stored ids in row keys and reader terms start with a rule byte and a 32-byte digest.
+const STORED_ID_BYTES: usize = 33;
+
 #[cfg(test)]
 mod wire_golden;

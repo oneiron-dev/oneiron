@@ -639,10 +639,8 @@ mod tests {
         r#""asked":2379680,"free":524288,"budget":2903968,"used":2379680,"#,
         r#""loaded_handles":[{"handle":"moon-keepsake","gpu_bytes":2379680,"cache_pages":0}]}}"#,
     );
-    /// The file the recorded answer was given by.
     const MOON: &str = "2ddea324e28250c340e778cf7e4a2c1442b3249e1a182da1cc21cbe7ae1d3495";
 
-    /// What the recorded request asked: one probe by its text, one by its ids, which a test never asks, and one task.
     fn asked() -> Asked {
         let text = |id: &str| (id.to_string(), "moon".to_string());
         Asked {
@@ -652,7 +650,6 @@ mod tests {
         }
     }
 
-    /// The recorded answer twice, given for the reference and for its export; `edit` makes the export's another.
     fn pair(edit: impl Fn(String) -> String) -> Result<Pair, (TestFailure, Vec<String>)> {
         let moon = core_pack_api::base::hex::decode(MOON).expect("a hash");
         let by = |version: Served| FINAL.replace("moon-keepsake", handle(version));
@@ -669,29 +666,19 @@ mod tests {
             one.region([259, 338]),
             r#"{"probes":[{"id":"probe-moon-free","input_encoding":"text_json","text":"moon","max_tokens":4,"temperature":0.0,"seed":0,"score_ids":[259,338]}],"tasks":[{"id":"task-moon-complete","input_encoding":"text_json","text":"moon","max_tokens":32,"temperature":0.0,"seed":0}]}"#
         );
-        let read = pair(|same| same).expect("the recorded answer");
-        assert_eq!(read.log, Vec::<String>::new());
+        let read = pair(std::convert::identity).expect("the recorded answer");
+        assert!(read.log.is_empty());
         let [reference, _] = &read.versions;
         assert_eq!(reference.frame, FINAL.replace("moon-keepsake", "reference"));
         let probe = &reference.probes[0];
         assert_eq!(probe.token_ids, [259, 338, 345, 328]);
         let lse = probe.logits.iter().map(|at| at.lse.0);
         // Read by `serde_json` alone, some of these end in another last place.
-        assert!(lse.eq([
-            5.890864971441441,
-            5.890864990133196,
-            5.890864970661143,
-            5.89086498812292
-        ]));
-        assert_eq!(
-            probe.logits[3].top_k[7],
-            (324, Exact(7.4785202741622925e-6))
-        );
+        assert!(lse.eq([5.890864971441441, 5.890864990133196, 5.890864970661143, 5.89086498812292]));
+        assert_eq!(probe.logits[3].top_k[7], (324, Exact(7.4785202741622925e-6)));
         assert_eq!(reference.tasks[0].answer, " over water.\n月夜猫。\n");
     }
 
-    /// An export with one logit another in its fourth place is the checkpoint within a thousandth and not within
-    /// nothing; one whose largest logit is another's is not the checkpoint at any tolerance.
     #[test]
     fn an_export_holds_by_its_ids_its_argmax_and_its_logits_within_the_tolerance() {
         let matched = |pair: &Pair, tolerance| {
@@ -699,42 +686,31 @@ mod tests {
             assert_eq!(deltas.len(), 1);
             (deltas[0].matched, deltas[0].positions.clone())
         };
-        let same = pair(|same| same).unwrap();
+        let same = pair(std::convert::identity).unwrap();
         assert!(matched(&same, 0).0);
-        let near = pair(|own| own.replace("[345,0.9998832941055298]", "[345,0.9995]")).unwrap();
+        let near = pair(|s| s.replace("[345,0.9998832941055298]", "[345,0.9995]")).unwrap();
         let (holds, positions) = matched(&near, 1);
         assert!(holds && !matched(&near, 0).0);
         assert_eq!(positions[2].logits, 0.9998832941055298 - 0.9995);
-        let flipped = pair(|own| own.replace("[[345,", "[[346,")).unwrap();
+        let flipped = pair(|s| s.replace("[[345,", "[[346,")).unwrap();
         let (holds, positions) = matched(&flipped, 1_000);
         assert!(!holds);
         let argmax = (positions[2].reference_argmax, positions[2].export_argmax);
         assert_eq!(argmax, (345, 346));
-        let other = pair(|own| own.replace("[259,338,345,328]", "[259,337,345,328]")).unwrap();
+        let other = pair(|s| s.replace("[259,338,345,328]", "[259,337,345,328]")).unwrap();
         let (holds, positions) = matched(&other, 1_000);
         assert_eq!((holds, positions.len()), (false, 2));
     }
 
-    /// A refused load is a failure by its kind with the worker's own numbers, and an answer of another file, or one that
-    /// leaves out what was asked, is no answer.
     #[test]
     fn what_does_not_answer_for_the_pair_is_a_typed_failure() {
         let other = Served::Reference;
         let refused = |frame: &str| {
-            let sent = [
-                (other, BlobHash([0; 32])),
-                (Served::Export, BlobHash([0; 32])),
-            ];
-            heard(vec![frame.to_string()], sent, &asked())
-                .unwrap_err()
-                .0
+            let sent = [(other, BlobHash([0; 32])), (Served::Export, BlobHash([0; 32]))];
+            heard(vec![frame.to_string()], sent, &asked()).unwrap_err().0
         };
         assert_eq!(refused(PINS), TestFailure::PinMismatch { version: other });
-        let moon = LoadedHandle {
-            handle: "moon-keepsake".into(),
-            gpu_bytes: 2_379_680,
-            cache_pages: 0,
-        };
+        let moon = LoadedHandle { handle: "moon-keepsake".into(), gpu_bytes: 2_379_680, cache_pages: 0 };
         let no_room = TestFailure::InsufficientMemory {
             version: other,
             asked: 2_379_680,
@@ -744,14 +720,14 @@ mod tests {
             loaded: vec![moon],
         };
         assert_eq!(refused(ROOM), no_room);
-        let edits: [fn(String) -> String; 3] = [
-            |own| own.replace("blake3:2d", "blake3:3d"),
-            |own| own.replace("probe-moon-tf", "probe-moon-free"),
-            |own| own.replace("\"outcome\":\"done\"", "\"outcome\":\"cancelled\""),
-        ];
-        for edit in edits {
-            let (why, heard) = pair(edit).unwrap_err();
-            assert_eq!((why, heard.len()), (not_evaluated(), 2));
+        for (needle, replacement) in [
+            ("blake3:2d", "blake3:3d"),
+            ("probe-moon-tf", "probe-moon-free"),
+            ("\"outcome\":\"done\"", "\"outcome\":\"cancelled\""),
+        ] {
+            let (why, heard) = pair(|s| s.replace(needle, replacement)).unwrap_err();
+            assert_eq!(why, TestFailure::Other { word: words::NOT_EVALUATED });
+            assert_eq!(heard.len(), 2);
         }
     }
 
@@ -759,77 +735,70 @@ mod tests {
     fn a_version_is_asked_with_what_is_known_of_a_row_and_never_with_its_answer() {
         let part = b"{\"x\":0.80,\"y\":1,\"from\":\"a note\"}\n\n{\"y\":0,\"x\":-1e-3}\n";
         let read = cases(part).expect("rows of a decision");
-        let case = |prompt: &str, yes| Case {
-            prompt: prompt.into(),
-            yes,
-        };
-        assert_eq!(
-            read,
-            [
-                (0, case("{\"x\":0.80}", true)),
-                (2, case("{\"x\":-1e-3}", false))
-            ]
-        );
-        for line in [
-            "{\"x\":1}",
-            "{\"x\":1,\"y\":2}",
-            "{\"x\":\"1\",\"y\":1}",
-            "one",
-        ] {
+        let case = |prompt: &str, yes| Case { prompt: prompt.into(), yes };
+        assert_eq!(read, [(0, case("{\"x\":0.80}", true)), (2, case("{\"x\":-1e-3}", false))]);
+        for line in ["{\"x\":1}", "{\"x\":1,\"y\":2}", "{\"x\":\"1\",\"y\":1}", "one"] {
             assert_eq!(cases(line.as_bytes()), None, "{line}");
         }
     }
 
-    fn source(n: u8) -> Id {
-        Id::of(PURPOSE_OCCURRENCE, &[&[n]])
+    fn versions(rows: &[(u8, f64)]) -> (Vec<CasePin>, Judged, Judged) {
+        let id = |n| Id::of(PURPOSE_OCCURRENCE, &[&[n]]);
+        let cases = rows
+            .iter()
+            .enumerate()
+            .map(|(at, (family, _))| CasePin { at: at as u32, occurrence: id(at as u8), family: id(*family) })
+            .collect();
+        let version = |version, sign: f64| {
+            let margins: Vec<_> = rows.iter().map(|(_, margin)| sign * margin).collect();
+            let right: Vec<_> = margins.iter().map(|&margin| margin > 0.0).collect();
+            let score = VersionScore {
+                version,
+                right: right.iter().filter(|r| **r).count() as u32,
+                accuracy: 0.0,
+                mean_margin: 0.0,
+                temperature: 1.0,
+                brier: 0.0,
+                calibration_error: 0.0,
+            };
+            Judged { answers: Vec::new(), right, margins, score }
+        };
+        (cases, version(id(100), 1.0), version(id(101), -1.0))
     }
 
     proptest! {
-        /// The law of the pair, for either metric and any margin: read the other way round, the gain is the loss, the
-        /// noise is the same and the winner is the other one.
         #[test]
         fn a_pair_read_the_other_way_round_has_the_other_winner(
-            differences in vec((0..6u8, -1.0..1.0f64), 1..24),
-            by_error in any::<bool>(),
+            rows in vec((0..6u8, -1.0..1.0f64), 1..24),
             least in proptest::option::of(0..500u32),
         ) {
-            let criterion = TestCriterion {
-                metric: if by_error { Metric::Error } else { Metric::Answers },
-                margin: least.map_or(Margin::Noise, Margin::Thousandths),
-                tolerance: 0,
-            };
-            let read = |sign: f64| {
-                let turned = differences.iter().map(|(of, d)| (source(*of), sign * d));
-                let turned: Vec<(Id, f64)> = turned.collect();
-                let (sources, gain, noise) = gain(criterion.metric, &turned);
-                let cases = turned.len() as u32;
-                Paired { cases, sources, gained: 0, lost: 0, gain, noise }
-            };
-            let (one, other) = (read(1.0), read(-1.0));
-            prop_assert_eq!((one.sources, one.gain), (other.sources, -other.gain));
-            prop_assert_eq!(one.noise, other.noise);
-            let turned = match winner(&one, &criterion) {
-                Winner::Candidate => Winner::Incumbent,
-                Winner::Incumbent => Winner::Candidate,
-                Winner::Neither => Winner::Neither,
-            };
-            prop_assert_eq!(winner(&other, &criterion), turned);
+            use Winner::*;
+            let (pins, a, b) = versions(&rows);
+            let margin = least.map_or(Margin::Noise, Margin::Thousandths);
+            for metric in [Metric::Error, Metric::Answers] {
+                let criterion = TestCriterion { metric, margin, tolerance: 0 };
+                let (one, winner) = compared(&pins, &criterion, &a, &b);
+                let (other, reverse) = compared(&pins, &criterion, &b, &a);
+                prop_assert_eq!(one.cases, rows.len() as u32);
+                prop_assert_eq!(one, Paired { gain: -other.gain, gained: other.lost, lost: other.gained, ..other });
+                prop_assert_eq!(reverse, match winner { Candidate => Incumbent, Incumbent => Candidate, Neither => Neither });
+            }
         }
 
-        /// With one case a source it is the rule of the skill `train-decision`, whose noise of `gained` and `lost`
-        /// answers is the root of their sum; a case given again under its own source changes nothing.
         #[test]
         fn answers_are_weighed_by_the_rule_of_the_skill(turns in vec(-1..=1i8, 1..40)) {
-            let mut rows: Vec<(Id, f64)> = Vec::new();
-            for (n, turn) in turns.iter().enumerate() {
-                rows.push((source(n as u8), f64::from(*turn)));
-            }
-            let count = |of: i8| turns.iter().filter(|turn| **turn == of).count() as f64;
+            let count = |of| turns.iter().filter(|&&turn| turn == of).count() as f64;
             let (gained, lost) = (count(1), count(-1));
-            let told = (turns.len() as u32, gained - lost, (gained + lost).sqrt());
-            prop_assert_eq!(gain(Metric::Answers, &rows), told);
-            rows.extend(rows.clone());
-            prop_assert_eq!(gain(Metric::Answers, &rows), told);
+            let expected = (turns.len() as u32, gained - lost, (gained + lost).sqrt());
+            let mut rows: Vec<_> = turns.iter().enumerate().map(|(n, &t)| (n as u8, f64::from(t))).collect();
+            let criterion = TestCriterion { metric: Metric::Answers, margin: Margin::Noise, tolerance: 0 };
+            for repeats in 1..=2 {
+                if repeats == 2 { rows.extend_from_within(..); }
+                let (pins, a, b) = versions(&rows);
+                let (read, _) = compared(&pins, &criterion, &a, &b);
+                prop_assert_eq!((read.sources, read.gain, read.noise), expected);
+                prop_assert_eq!((read.gained, read.lost), (gained as u32 * repeats, lost as u32 * repeats));
+            }
         }
     }
 }

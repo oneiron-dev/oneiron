@@ -3,8 +3,7 @@
 //! (never unregistered spellings, never exposing another holder's Grants to a non-Owner, and gone
 //! when the Grant is taken back).
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_decls::grant::{GrantId, Holder, owner_open_key, powers};
 use core_gate::core_body::part_b::act_switch::{PowerReason, WHO_MAY, WhoMayAnswer, WhoMayArgs};
@@ -13,7 +12,6 @@ use core_gate::core_body::part_b::machine::SET_NAME;
 use core_gate::core_body::part_b::vault::RECEIPTS;
 use core_grant::GrantState;
 use core_grant::judge::setting_key_power;
-use laboratory::*;
 
 fn named_act_grants(who_may: &WhoMayAnswer, holder: Holder) -> Vec<(GrantId, Name)> {
     let mut out = Vec::new();

@@ -89,12 +89,11 @@ impl LayoutRow {
 }
 
 /// What of a reader's layout row one frame is drawn from.
-pub(crate) struct InForce {
+pub(crate) struct InForce<'a> {
     /// The reader's own layout as the row holds it.
     pub own: Layout,
-    /// The same, or `None` for a reader who has set none and is shown the Owner's default.
-    pub layout: Option<Layout>,
-    pub views: Vec<AppliedView>,
+    use_default: bool,
+    pub views: &'a [AppliedView],
     /// This build makes the edits that waited the ones in force.
     pub applies: bool,
     /// What stood before them, for the turns that are open.
@@ -178,12 +177,18 @@ pub(crate) fn of_setting(value: Option<&Value>) -> Layout {
     if layout.validate().is_ok() { layout } else { Layout::default() }
 }
 
-/// The layout a frame renders under: the Owner's override laid, section by section, over the reader's own layout
-/// (or over the Owner's default when the reader has set none).
-pub(crate) fn rendered_under(own: Layout, laid_over: &Layout) -> Layout {
-    let mut layout = own;
-    layout.sections.extend(laid_over.sections.iter().map(|(key, section)| (key.clone(), section.clone())));
-    layout
+impl InForce<'_> {
+    /// The Owner's override participates in rendering only. Applying a staged
+    /// edit must never write the override into the reader's personal layout.
+    pub(super) fn rendered_under(&self, view: &view::View) -> Layout {
+        let mut layout = if self.use_default {
+            of_setting(view.value("layout.default"))
+        } else {
+            self.own.clone()
+        };
+        layout.sections.extend(of_setting(view.value("layout.override")).sections);
+        layout
+    }
 }
 
 fn refused(why: impl std::fmt::Debug) -> Refusal {
@@ -273,12 +278,17 @@ pub(crate) fn stage(call: &Call<'_>, asked: LayoutCall) -> Result<(LayoutStaged,
 /// What of the reader's row a frame is drawn from. A keeping build is shown the waiting edits, and applies them, at the
 /// first build of a turn other than the one they were staged in. A peek applies none; the one a model call is made with
 /// names when its turn was `opened`, and is shown those that were made before.
-pub(crate) fn in_force(row: Option<&LayoutRow>, keeps: bool, turn: &Option<RowKey>, opened: Option<Moment>) -> InForce {
+pub(crate) fn in_force<'a>(
+    row: Option<&'a LayoutRow>,
+    keeps: bool,
+    turn: &Option<RowKey>,
+    opened: Option<Moment>,
+) -> InForce<'a> {
     let Some(row) = row else {
         return InForce {
             own: Layout::default(),
-            layout: None,
-            views: Vec::new(),
+            use_default: true,
+            views: &[],
             applies: false,
             earlier: Vec::new(),
         };
@@ -299,18 +309,23 @@ pub(crate) fn in_force(row: Option<&LayoutRow>, keeps: bool, turn: &Option<RowKe
     };
     // A row that was only ever written for a view holds no layout of the reader's own.
     let of_a_view = row.staged.is_empty() && (!row.views.is_empty() || row.next.is_some());
-    let layout = (!of_a_view || !own.sections.is_empty()).then(|| own.clone());
-    let mut past = row.clone();
-    past.pass_on();
-    InForce { own, layout, views: views.clone(), applies, earlier: past.earlier }
+    let use_default = of_a_view && own.sections.is_empty();
+    let earlier = if applies {
+        let mut past = row.clone();
+        past.pass_on();
+        past.earlier
+    } else {
+        Vec::new()
+    };
+    InForce { own, use_default, views, applies, earlier }
 }
 
 /// The batch that makes the applied edits the layout in force, by the build of `frame`; a fold that just applied
 /// keeps the counts the build saw as its baseline.
-pub(crate) fn applied(call: &Call<'_>, now: InForce, seen: &BTreeMap<String, FoldCounts>, frame: Id) -> Result<Batch, Refusal> {
+pub(crate) fn applied(call: &Call<'_>, now: InForce<'_>, seen: &BTreeMap<String, FoldCounts>, frame: Id) -> Result<Batch, Refusal> {
     let InForce { own, views, earlier, .. } = now;
     let applied = own.with_fold_baselines(seen);
-    put(call, &LayoutRow { applied, applied_by: Some(frame), views, earlier, ..LayoutRow::default() })
+    put(call, &LayoutRow { applied, applied_by: Some(frame), views: views.to_vec(), earlier, ..LayoutRow::default() })
 }
 
 /// The batch that takes back what the build of `frame` applied at `place` (the frame row's own place, which is the

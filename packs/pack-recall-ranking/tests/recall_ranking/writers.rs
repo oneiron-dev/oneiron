@@ -1,45 +1,33 @@
-//! An ask for the rows of one class of writers: by who the Gate proved wrote a row and not by what the row says of
-//! itself, whatever read finds it.
-
+use crate::memory::{claim_input, entity, record_input};
 use crate::set_up::*;
 use core_gate::core_body::part_a::memory::{
     PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput, STATE_CLAIM, StateClaimInput,
 };
 use core_memory::contact::KIND_CONTACT;
 use core_memory::shapes::{KIND_CLAIM, KIND_RECORD};
-use core_pack_api::Answer;
 use core_pack_api::base::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
-use core_pack_api::rows::memory::{EntityId, Source, Stake, WriterClass};
-use core_pack_api::rows::scope::{Moment, Window, level};
+use core_pack_api::rows::memory::{Source, WriterClass};
+use core_pack_api::rows::scope::{Moment, level};
 use core_pack_api::rows::store::RowKey;
-use core_secret::KeyHandle;
 use pack_recall_ranking::arms;
 use pack_recall_ranking::forms::{ArmRow, ArmRows, AskArgs, Clock, Reply, Step, TimeWindow};
 use proofs_host::linking_pack::{KIND_NODE, PUT, WALK};
-use proofs_host::openings::at;
-use proofs_host::{Reach, Steps, Vault, decode, done};
-use serde::Serialize;
+use proofs_host::{Reach, Steps, Vault};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The kinds of the rows here. A person of the vault is a row too, and of none of them.
 const KINDS: [Name; 4] = [KIND_RECORD, KIND_CONTACT, KIND_CLAIM, KIND_NODE];
 const QUESTION: &str = "heron count";
-/// When what each of the two records tells of occurred.
+
 const OCCURRED: Moment = Moment(1_546_300_800_000);
 
-/// The rows one of the two writers wrote. Each says in its text that the other did, and the two that have fields say it
-/// in a field `writer` too.
 struct Wrote {
     record: RowKey,
     contact: RowKey,
-    /// About the Owner's contact.
     claim: RowKey,
-    /// The one with a vector.
     node: RowKey,
-    /// What the OWNER wrote from the record.
     note: RowKey,
 }
 
@@ -50,13 +38,7 @@ impl Wrote {
     }
 }
 
-/// A row put at home with the core's own verb by the Owner (`None`) or a person on the device: its key.
-fn put<T: Serialize>(vault: &mut Vault, who: Option<KeyHandle>, verb: Name, new: &T) -> RowKey {
-    let answer = vault.call(who, verb.clone(), at(home(), new), home());
-    decode(&done(answer, &verb).0)
-}
-
-/// A vault in which the Owner and an agent wrote the same rows: his, then the agent's.
+// Both writers credit the other in text and fields. Only the Gate knows who wrote what.
 fn written(steps: &Steps) -> (Vault, [Wrote; 2]) {
     let mut vault = opened_with_links_behind(steps);
     let agent = vault.let_in_agent("Scribe", Some(home()));
@@ -85,39 +67,25 @@ fn written(steps: &Steps) -> (Vault, [Wrote; 2]) {
         let fields = BTreeMap::from([("writer".to_owned(), other.to_owned())]);
         let level = level::PRIVATE;
         let record = PutRecordInput {
-            kind: KIND_RECORD,
-            text: text.clone(),
             fields: fields.clone(),
             source,
-            level,
-            written_from: Vec::new(),
-            origin: origin("record").into(),
             occurred: Some(OCCURRED),
+            ..record_input(origin("record"), &text)
         };
-        let record = put(&mut vault, who, PUT_RECORD, &record);
+        let record = at_home(&mut vault, who, PUT_RECORD, &record);
         let contact = PutEntityInput {
-            kind: KIND_CONTACT,
-            origin: origin("contact").into(),
-            label: text.clone(),
             fields,
             level,
-            written_from: Vec::new(),
+            ..entity(KIND_CONTACT, origin("contact"), &text)
         };
-        let contact = put(&mut vault, who, PUT_ENTITY, &contact);
+        let contact: RowKey = at_home(&mut vault, who, PUT_ENTITY, &contact);
         let id = Id::from_stored(&contact.key).expect("an entity's key is its id");
+        let subject = *about.get_or_insert(id);
         let claim = StateClaimInput {
-            kind: KIND_CLAIM,
-            subject: EntityId(*about.get_or_insert(id)),
-            predicate: Name::new(predicate),
-            value: text.clone(),
-            holds: Window::ALWAYS,
             source,
-            stake: Stake::Ordinary,
-            level,
-            written_from: Vec::new(),
-            origin: origin("claim").into(),
+            ..claim_input(subject, predicate, &text, origin("claim"))
         };
-        let claim = put(&mut vault, who, STATE_CLAIM, &claim);
+        let claim = at_home(&mut vault, who, STATE_CLAIM, &claim);
         let (of_node, near) = (origin("node"), embedded([1.0, 0.0]));
         let named = (of_node.as_str(), text.as_str());
         let node = node_with_vector(&mut vault, steps, who, named, (home(), level), &near);
@@ -134,7 +102,6 @@ fn written(steps: &Steps) -> (Vault, [Wrote; 2]) {
     (vault, wrote)
 }
 
-/// The next time it is asked, the read of the pack of links names these rows, as an arm.
 fn hands_in(steps: &Steps, rows: &BTreeSet<RowKey>) {
     let found = rows.iter().map(|key| ArmRow {
         key: key.clone(),
@@ -144,22 +111,13 @@ fn hands_in(steps: &Steps, rows: &BTreeSet<RowKey>) {
         rows: found.collect(),
         stopped_at_limit: false,
     };
-    let output = postcard::to_allocvec(&found).expect("plain data");
-    steps.next(WALK, move |_| {
-        Ok(Answer {
-            output,
-            ..Answer::default()
-        })
-    });
+    return_walk(steps, &found);
 }
 
 fn keys(reply: &Reply) -> Vec<RowKey> {
     reply.rows.iter().map(|row| row.key.clone()).collect()
 }
 
-/// By the class of who wrote them, whatever they say: of each read alone, of a whole ranked search as a leg, of another
-/// pack's arm, which knows of no writer and names every row, and of the efforts' own plans, the rows nearest now with
-/// them. No class named and an empty list of them are everybody's rows; a cut to one row leaves one of the class asked.
 #[test]
 fn every_read_serves_the_rows_of_the_writers_asked_for_and_no_other() {
     let steps = Steps::default();
@@ -188,27 +146,21 @@ fn every_read_serves_the_rows_of_the_writers_asked_for_and_no_other() {
         clock: Clock::Occurred,
     };
     let about = [&owner.contact];
+    let records = [one(&owner.record), one(&agent.record)];
+    let claims = [one(&owner.claim), one(&agent.claim)];
+    let by_time = |window| leg(json!({ "read": arms::TIME, "window": window }));
     let reads = [
         (
             leg(json!({ "read": arms::WORDS })),
             [owner.rows(), agent.rows()],
         ),
         (by_vector, [one(&owner.node), one(&agent.node)]),
-        (
-            leg(json!({ "read": arms::TIME, "window": window })),
-            whole.clone(),
-        ),
-        (
-            leg(json!({ "read": arms::TIME, "window": occurred })),
-            [one(&owner.record), one(&agent.record)],
-        ),
-        (
-            leg(json!({ "read": arms::WALK, "seeds": about })),
-            [one(&owner.claim), one(&agent.claim)],
-        ),
+        (by_time(window), whole.clone()),
+        (by_time(occurred), records.clone()),
+        (leg(json!({ "read": arms::WALK, "seeds": about })), claims),
         (
             leg(json!({ "read": arms::SOURCES, "seeds": notes })),
-            [one(&owner.record), one(&agent.record)],
+            records,
         ),
         (leg(json!({ "read": arms::RANKED })), whole.clone()),
         (leg(json!({ "read": WALK })), whole.clone()),
@@ -245,7 +197,6 @@ fn every_read_serves_the_rows_of_the_writers_asked_for_and_no_other() {
     }
 }
 
-/// Each next step of a search holds to the writers it was asked for: its rows, the rows behind a row, a row opened whole.
 #[test]
 fn a_step_holds_to_the_writers_of_the_ask_it_goes_on_from() {
     let (mut vault, [owner, agent]) = written(&Steps::default());

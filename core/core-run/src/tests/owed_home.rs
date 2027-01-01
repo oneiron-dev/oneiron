@@ -1,22 +1,46 @@
-//! Card T12, "one executor, behind the fence", across machines and inside one Store.
-//!
-//! Who may take: the home machine in force and no other (cards T13 and T26), whatever a machine's
-//! own copy of the lease says. The landing: a delivery expects the rows its judgement read. A
-//! let-go and a delivery compete at those rows; a let-go on a machine that is not the home is a
-//! request. Last, a property over every order of the moves on one Store: one final end, never two.
+//! One Store accepts only one final end, even with two writers and delayed commits.
 
 use super::*;
 use proptest::prelude::*;
 
-const KEY: &[u8] = b"act 1, request 0";
+pub(super) const KEY: &[u8] = b"act 1, request 0";
 const HOME: Home = Home::ThisMachine;
 
-fn owed(request_key: &[u8]) -> OwedOutcome<'_> {
-    OwedOutcome {
-        request_key,
+pub(super) fn owe(b: &mut Bench, now: u64) -> TryId {
+    let owed = OwedOutcome {
+        request_key: KEY,
         place: place(),
         named: BTreeSet::from([ma(), mb()]),
         started_under: StartedUnder { act: id("act"), grant: Some(id("the pack's grant")) },
+    };
+    b.land(owe_outcome(&b.view(), &b.here(now), owed, LEASE), 0)
+}
+
+pub(super) fn open_try(b: &Bench, machine: MachineId) -> Option<TryRow> {
+    let view = b.view();
+    let open = read_work(&view, owed_work(KEY))?.open_try()?;
+    read_try(&view, open).filter(|tr| tr.machine() == machine)
+}
+
+pub(super) fn take(b: &mut Bench, here: Here, tr: TryRow, holder: Holder) {
+    let claim = claim(&b.view(), &here, tr.id(), holder, LEASE, None);
+    if claim.is_ok_and(|batch| b.try_apply(batch, here.now.0).is_ok())
+        && let Ok(Started::Running(batch)) = start(&b.view(), &here, tr.reference(), &holder, true, None)
+    {
+        let _ = b.try_apply(batch, here.now.0);
+    }
+}
+
+pub(super) fn carry_owed(from: &Bench, to: &mut Bench, now: u64) {
+    carry(from, to, owed_work(KEY), now);
+    let entry = RowKey::new(TABLE_OUTCOME_OWED, KEY.to_vec());
+    match (from.view().get(&entry), to.view().get(&entry)) {
+        (Some(row), None) if to.work(owed_work(KEY)).outcome().is_none() => {
+            let draft = Draft::new(entry, row.kind.clone(), row.place, row.body.clone());
+            to.apply(Ok(Batch::new().put(draft)), now);
+        }
+        (None, Some(_)) => to.apply(Ok(Batch::new().delete(entry)), now),
+        _ => {}
     }
 }
 
@@ -31,25 +55,6 @@ fn times_told(b: &Bench) -> usize {
     b.view().scan(&Name::new("test.told"), &[]).len()
 }
 
-/// The owed work on machine a, its delivery running under a's first fence.
-fn delivery_running(a: &mut Bench, key: &[u8]) -> (TryId, Holder) {
-    let (t, batch) = owe_outcome(&a.view(), &a.here(0), owed(key), LEASE).expect("the outcome is owed");
-    a.apply(Ok(batch), 0);
-    let holder = worker(a.machine, "boot 1");
-    a.claim(t, holder, 1);
-    a.start(t, holder, 1);
-    (t, holder)
-}
-
-/// The work's row and the index entry travel, as Replica would carry them.
-fn carry_owed(from: &Bench, to: &mut Bench, key: &[u8], now: u64) {
-    carry(from, to, owed_work(key), now);
-    let entry = RowKey::new(TABLE_OUTCOME_OWED, key.to_vec());
-    if let (Some(row), None) = (from.view().get(&entry), to.view().get(&entry)) {
-        to.apply(Ok(Batch::new().put(Draft { key: entry, kind: row.kind.clone(), place: row.place, body: row.body.clone(), readers: None })), now);
-    }
-}
-
 fn executor_of(b: &Bench) -> (MachineId, u64) {
     let executor = b.work(owed_work(KEY)).executor().expect("the work names its executor");
     (executor.machine, executor.fence)
@@ -62,13 +67,15 @@ fn executor_of(b: &Bench) -> (MachineId, u64) {
 fn owed_work_is_taken_by_the_home_machine_and_by_no_other_whatever_its_copy_of_the_lease_says() {
     let (mut a, mut b) = (Bench::a(), Bench::b());
     let work = owed_work(KEY);
-    let (t1, on_a) = delivery_running(&mut a, KEY);
-    carry_owed(&a, &mut b, KEY, 2);
+    let t1 = owe(&mut a, 0);
+    let on_a = worker(ma(), "boot 1");
+    a.claim(t1, on_a, 1);
+    a.start(t1, on_a, 1);
+    carry_owed(&a, &mut b, 2);
     let none = MachinePart::default();
     // A caller that hands nothing is not the home.
-    assert_eq!(word(take_over(&b.view(), &b.here(500), work, &none, 0, LEASE)), words::HOME_MACHINE_ONLY);
-    let (_, batch) = take_over_as(&b.view(), &b.here(500), HOME, work, &none, 0, LEASE).expect("the home takes over");
-    b.apply(Ok(batch), 500);
+    assert_eq!(word(b.take_over(work, 500)), words::HOME_MACHINE_ONLY);
+    b.land(take_over_as(&b.view(), &b.here(500), HOME, work, &none, 0, LEASE), 500);
     for home in [Home::NotThisMachine, Home::default()] {
         assert_eq!(word(take_again_as(&a.view(), &a.here(501), home, work, LEASE)), words::HOME_MACHINE_ONLY);
         // Not under a lease that is still live on its own copy either.
@@ -124,11 +131,6 @@ impl OneStore {
     fn home(&self, m: usize) -> Home {
         if m == self.home { HOME } else { Home::NotThisMachine }
     }
-    fn open_try(&self, m: usize) -> Option<TryRow> {
-        let view = self.store.view();
-        let open = read_work(&view, owed_work(KEY))?.open_try()?;
-        read_try(&view, open).filter(|tr| tr.machine() == [ma(), mb()][m])
-    }
     fn keep(&mut self, batch: Result<Batch, Refusal>, is_a_final_end: bool) {
         if let Ok(batch) = batch {
             self.built.push((batch, is_a_final_end));
@@ -138,17 +140,12 @@ impl OneStore {
         let (view, work, none) = (self.store.view(), owed_work(KEY), MachinePart::default());
         match step {
             Move::Take(m) => {
-                let Some(tr) = self.open_try(m).filter(|tr| tr.state() == TryState::Ready) else { return };
-                let (here, holder) = (self.here(m), worker([ma(), mb()][m], "boot 1"));
-                let claimed = claim(&view, &here, tr.id(), holder, LEASE, None);
-                if claimed.is_ok_and(|batch| self.store.try_apply(batch, self.now).is_ok())
-                    && let Ok(Started::Running(batch)) = start(&self.store.view(), &here, tr.reference(), &holder, true, None)
-                {
-                    let _ = self.store.try_apply(batch, self.now);
-                }
+                let Some(tr) = open_try(&self.store, self.here(m).machine).filter(|tr| tr.state() == TryState::Ready) else { return };
+                let here = self.here(m);
+                take(&mut self.store, here, tr, worker(here.machine, "boot 1"));
             }
             Move::Deliver(m) => {
-                let Some(tr) = self.open_try(m) else { return };
+                let Some(tr) = open_try(&self.store, self.here(m).machine) else { return };
                 let holder = worker([ma(), mb()][m], "boot 1");
                 let n = self.built.len() as u8;
                 let delivery = deliver_outcome(&view, &self.here(m), self.home(m), KEY, tr.reference(), &holder);
@@ -193,8 +190,7 @@ proptest! {
         moves in proptest::collection::vec(a_move(), 0..60),
     ) {
         let mut w = OneStore { store: Bench::a(), home: 0, built: Vec::new(), final_ends: 0, now: 1 };
-        let (_, batch) = owe_outcome(&w.store.view(), &w.here(0), owed(KEY), LEASE).expect("the outcome is owed");
-        w.store.apply(Ok(batch), 0);
+        owe(&mut w.store, 1);
         for step in moves {
             w.make(step);
             prop_assert!(w.final_ends <= 1 && times_told(&w.store) <= 1, "a second final end after {step:?}");

@@ -1,18 +1,5 @@
-//! Who may name a line to pay from, judged from values the Gate hands in: the proved caller, the
-//! payers' permission, and the maxima.
-//!
-//! The trial let a caller name any line; its Grant's maximum was looked up by the line it named,
-//! so naming another payer's line found no maximum and the payer was never asked (draft.md,
-//! "Defects found in the trial core", "Money leaving"). The mend keeps two values apart:
-//! - the payers' permission: "these lines' payers have said this caller may spend from them", proved
-//!   by the Gate from Grants given by the payer (or by one above the payer) that stand now. Only
-//!   this makes another payer's line spendable;
-//! - the maxima the caller's Grants carry, line by line. A maximum only tightens a hold: no entry
-//!   of the maxima makes a line spendable, whoever wrote it (Grant's `give` and `narrow` accept a
-//!   line id without asking its payer, and the Gate's merged maxima are not the caller's own).
-//!
-//! A line of another payer without that payer's permission answers [`PayerRequest`]: the payer is
-//! asked (Check-in's ladder), and nothing is held until it answers.
+//! A Grant may cap a hold on another payer's line. The Gate separately proves
+//! the caller has permission from the line's current payer.
 
 use crate::hold::HoldRequest;
 use crate::rows::LineRow;

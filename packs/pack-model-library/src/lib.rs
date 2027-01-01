@@ -8,8 +8,6 @@ pub mod forms;
 pub mod job;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod tests_copy;
 
 pub use declaration::declaration;
 pub use forms::{Entry, PlanRevision, forms};

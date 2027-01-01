@@ -2,8 +2,7 @@
 //! machine of the Owner's, never elsewhere. It is handed the present words of a row alone; without one the word search
 //! stays whole and nothing waits in a circle.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_gate::core_body::part_a::memory::*;
@@ -15,13 +14,12 @@ use core_machine::{MachineClass, MachineId};
 use core_memory::index::{Embedder, WORK_VECTOR, encode_row_key, unnamed_space};
 use core_memory::shapes::{KIND_RECORD, RecordBody};
 use core_memory::stored::{Body, bytes};
-use core_memory::{NewRecord, Source, WriteContext, Writer, WriterClass, record_key};
+use core_memory::{Source, Writer, WriterClass, record_key};
 use core_pack_api::PortCall;
 use core_replica::{CarriedRow, MergeRule, Unit};
 use core_rows::memory::{RecordId, TABLE_RECORD};
 use core_rows::scope::level;
 use core_rows::store::*;
-use laboratory::*;
 use std::sync::{Arc, Mutex};
 
 /// An embedder that keeps the texts it was handed and answers one vector, or none.
@@ -29,6 +27,14 @@ struct Recording {
     space: Id,
     vector: Mutex<Option<Vec<f32>>>,
     seen: Mutex<Vec<String>>,
+}
+
+fn recording(space: Id) -> Arc<Recording> {
+    Arc::new(Recording {
+        space,
+        vector: Mutex::new(Some(vec![1.0, 0.0])),
+        seen: Mutex::default(),
+    })
 }
 
 impl Embedder for Recording {
@@ -67,25 +73,8 @@ fn notes() -> Pack {
         }
         let mut answer = says(&());
         if *run.verb == KEEP {
-            let writer = Writer {
-                id: run.cx.actor.id,
-                class: WriterClass::Human,
-            };
-            let cx = WriteContext {
-                writer,
-                at: run.cx.at,
-            };
-            let text: String = run.args();
-            let new = NewRecord {
-                place: run.cx.place,
-                origin: run.cx.act.to_stored().to_vec(),
-                text,
-                fields: Default::default(),
-                source: Source::UserStated,
-                level: level::PRIVATE,
-                written_from: Vec::new(),
-                occurred: None,
-            };
+            let cx = human_writer(run.cx);
+            let new = run.record(run.cx.act.to_stored().to_vec(), run.args());
             let kept = run
                 .core
                 .memory()
@@ -111,11 +100,7 @@ struct Indexed {
 
 impl Indexed {
     fn new(space: Id) -> Indexed {
-        let embedder = Arc::new(Recording {
-            space,
-            vector: Mutex::new(Some(vec![1.0, 0.0])),
-            seen: Mutex::default(),
-        });
+        let embedder = recording(space);
         let installed = embedder.clone();
         let ports = move || Ports {
             embedder: Some(installed.clone()),
@@ -149,8 +134,7 @@ impl Indexed {
 
     /// The texts handed over in a tick, after which nothing is owed that could be done.
     fn embeds(&mut self) -> Vec<String> {
-        let report = self.lab.tick();
-        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        let report = self.lab.tick_ok();
         assert!(
             !self.lab.gate.owes_work() && !report.more,
             "it does not spin"
@@ -184,7 +168,7 @@ fn index_uses_only_a_bound_embedder() {
 
     // Not bound: another embedder than the installed one, another port, a path that reaches outside, another place.
     let home = vault.at_home();
-    let another = Indexed::new(unnamed_space()).embedder;
+    let another = recording(unnamed_space());
     let link = vault.lab.model_link(home.clone(), ChannelKind::InProcess);
     assert!(!vault.lab.gate.bind_index_embedder(another, link));
     let mut other_port = home.clone();

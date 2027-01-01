@@ -1,9 +1,6 @@
 //! One native turn opened through the real start hook: everything the builder is to know, whole and in its order, in
 //! a turn of its own session, or no turn to work in.
-#[path = "../src/native/opening.rs"]
-mod opening;
-
-use opening::{Input, open};
+use crate::repeat_task_start::opening::{Input, open};
 use proofs_host::program::{Home, note, program, script, task, text, with, world};
 use serde_json::{Value, json};
 

@@ -81,96 +81,74 @@ struct SaveText {
 }
 
 impl SaveInput {
-    /// The versions that stand and that this save is made on: the one it comes after, and the base it changes. `None`:
-    /// it names neither, or a definition and not the version of it that was read.
-    pub(crate) fn made_on(&self) -> Option<Vec<VersionRef>> {
-        let (definition, after, base) = match self {
-            SaveInput::Fields(SaveArgs {
+    pub(crate) fn target(&self) -> (Option<Id>, Option<u32>) {
+        match self {
+            Self::Fields(SaveArgs {
                 definition, after, ..
             })
-            | SaveInput::Entries {
+            | Self::Partial {
                 definition, after, ..
             }
-            | SaveInput::Blocks {
+            | Self::Entries {
                 definition, after, ..
-            } => (definition, after, None),
-            SaveInput::Partial {
-                definition,
-                after,
-                template,
-                ..
-            } => (definition, after, template.base),
-            SaveInput::Context {
+            }
+            | Self::Blocks {
                 definition, after, ..
-            } => (&Some(*definition), after, None),
-            SaveInput::Promote { .. } => return None,
-        };
-        let mut on = Vec::from_iter(base);
-        if let Some(definition) = *definition {
-            let version = (*after)?;
+            } => (*definition, *after),
+            Self::Context {
+                definition, after, ..
+            } => (Some(*definition), *after),
+            Self::Promote { .. } => (None, None),
+        }
+    }
+
+    // A partial save also depends on the template it read. Neither dependency
+    // is usable if the caller named a target but omitted its version.
+    pub(crate) fn made_on(&self) -> Option<Vec<VersionRef>> {
+        let (definition, after) = self.target();
+        let mut on = Vec::new();
+        if let Self::Partial { template, .. } = self {
+            on.extend(template.base);
+        }
+        if let Some(definition) = definition {
             on.push(VersionRef {
                 definition,
-                version,
+                version: after?,
             });
         }
         (!on.is_empty()).then_some(on)
     }
 
     fn text(&self) -> SaveText {
-        let of = |definition: &Option<Id>, after: &Option<u32>| SaveText {
-            definition: *definition,
-            after: *after,
+        let (definition, after) = self.target();
+        let mut text = SaveText {
+            definition,
+            after,
             ..SaveText::default()
         };
         match self {
-            SaveInput::Fields(args) => SaveText {
-                fields: Some(args.fields.clone()),
-                ..of(&args.definition, &args.after)
-            },
-            SaveInput::Partial {
-                definition,
-                after,
-                name,
-                template,
-            } => SaveText {
-                name: Some(name.clone()),
-                template: Some(template.clone()),
-                ..of(definition, after)
-            },
-            SaveInput::Promote { name, from_child } => SaveText {
-                name: Some(name.clone()),
-                from_child: Some(*from_child),
-                ..SaveText::default()
-            },
-            SaveInput::Entries {
-                definition,
-                after,
-                fields,
-                entries,
-            } => SaveText {
-                fields: Some(fields.clone()),
-                entries: Some(entries.clone()),
-                ..of(definition, after)
-            },
-            SaveInput::Blocks {
-                definition,
-                after,
-                fields,
-                blocks,
-            } => SaveText {
-                fields: Some(fields.clone()),
-                blocks: Some(blocks.clone()),
-                ..of(definition, after)
-            },
-            SaveInput::Context {
-                definition,
-                after,
-                context,
-            } => SaveText {
-                context: Some(context.clone()),
-                ..of(&Some(*definition), after)
-            },
+            Self::Fields(args) => text.fields = Some(args.fields.clone()),
+            Self::Partial { name, template, .. } => {
+                text.name = Some(name.clone());
+                text.template = Some(template.clone());
+            }
+            Self::Promote { name, from_child } => {
+                text.name = Some(name.clone());
+                text.from_child = Some(*from_child);
+            }
+            Self::Entries {
+                fields, entries, ..
+            } => {
+                text.fields = Some(fields.clone());
+                text.entries = Some(entries.clone());
+            }
+            Self::Blocks { fields, blocks, .. } => {
+                text.fields = Some(fields.clone());
+                text.blocks = Some(blocks.clone());
+            }
+            Self::Context { context, .. } => text.context = Some(context.clone()),
         }
+        text
     }
 
     fn of_text(text: SaveText) -> Option<SaveInput> {
@@ -290,7 +268,6 @@ impl<'de> Deserialize<'de> for SaveInput {
     }
 }
 
-/// The next field of a form read from bytes.
 fn next<'de, T: Deserialize<'de>, A: SeqAccess<'de>>(seq: &mut A) -> Result<T, A::Error> {
     seq.next_element()?
         .ok_or_else(|| A::Error::custom("the form ends before its last field"))

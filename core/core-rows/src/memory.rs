@@ -5,6 +5,7 @@
 //! what is indexed, what an erase takes, what a reader is shown) stays in `core-memory`; a pack's body reaches
 //! those rules only through [`MemoryCalls`], which the Gate hands it and Memory implements.
 
+use crate::STORED_ID_BYTES;
 use crate::document::{DocumentId, DocumentRead, TextChange, Version};
 use crate::layout::{
     ContainerId, CutWritten, DocumentCut, DocumentEdits, LayoutChange, LayoutRead,
@@ -28,29 +29,24 @@ pub const MEMORY: Name = Name::new("memory");
 /// The table entities live in.
 pub const TABLE_ENTITY: Name = Name::new("memory.entity");
 
-/// The entities by the ids their field `about` names, one id a line in its stored form as hex text (a note's `about`):
-/// each entity row filed under the stored form of every such id (job oneiron-engine-perf-build-opus-20261229), kept
-/// beside the rows by the store the Gate opens, so that a list of what is about one thing reads the entities that name
-/// it and not every entity. A line that does not read as an id files nothing. No row, stored form or peer's copy
-/// carries it.
+/// Index an entity under each valid stored id in its `about` field, one lowercase hex id per line.
+/// The index is local to the store and never travels with a row.
 pub const ENTITY_BY_ABOUT: crate::store::RowIndex =
     crate::store::RowIndex { name: Name::new("memory.entity_by_about"), table: TABLE_ENTITY, keys: filed_by_about };
 
 /// The field of an entity body whose lines [`ENTITY_BY_ABOUT`] files the entity under.
 pub const ABOUT_FIELD: &str = "about";
 
-/// The bytes of a stored id.
-const STORED_ID_BYTES: usize = 33;
-
 fn filed_by_about(row: &Row) -> std::collections::BTreeSet<Vec<u8>> {
     let Some(body) = row.read::<EntityBody>() else {
         return std::collections::BTreeSet::new();
     };
-    let lines = body.fields.get(ABOUT_FIELD).map(|text| text.lines().collect::<Vec<_>>()).unwrap_or_default();
-    lines
+    body.fields.get(ABOUT_FIELD)
         .into_iter()
-        .filter_map(|line| Id::from_stored(&core_base::hex::decode::<STORED_ID_BYTES>(line)?))
-        .map(|id| id.to_stored().to_vec())
+        .flat_map(|text| text.lines())
+        .filter_map(core_base::hex::decode::<STORED_ID_BYTES>)
+        .filter(|bytes| Id::from_stored(bytes).is_some())
+        .map(Vec::from)
         .collect()
 }
 
@@ -110,7 +106,11 @@ pub fn entity_id(kind: &Name, origin: &[u8]) -> EntityId {
 /// under it, and it reaches no row; who reads such a claim is said by [`MemoryCalls::state_claim_about_record`].
 /// Three parts, so it never meets an [`entity_id`] (two parts), whatever a kind is named.
 pub fn record_subject(record: RecordId) -> EntityId {
-    EntityId::of(&[TABLE_RECORD.as_str().as_bytes(), &record.0.to_stored(), b"subject"])
+    subject(&TABLE_RECORD, &record.0.to_stored())
+}
+
+fn subject(table: &Name, key: &[u8]) -> EntityId {
+    EntityId::of(&[table.as_str().as_bytes(), key, b"subject"])
 }
 
 /// The subject a claim about the row at `key` is stated under ([`MemoryCalls::state_claim_about_record`]): a record's
@@ -121,15 +121,11 @@ pub fn record_subject(record: RecordId) -> EntityId {
 pub fn claim_subject_of(key: &RowKey) -> Option<EntityId> {
     use crate::conversation::{TABLE_MESSAGE, TABLE_TURN};
     if key.table == TABLE_RECORD {
-        return Id::from_stored(&key.key).map(|id| record_subject(RecordId(id)));
+        Id::from_stored(&key.key)?;
+    } else if key.table != TABLE_TURN && key.table != TABLE_MESSAGE {
+        return None;
     }
-    [TABLE_TURN, TABLE_MESSAGE].contains(&key.table).then(|| {
-        EntityId::of(&[
-            key.table.as_str().as_bytes(),
-            key.key.as_slice(),
-            b"subject".as_slice(),
-        ])
-    })
+    Some(subject(&key.table, &key.key))
 }
 
 /// Reads an entity by id. Narrowing to what a reader may see is done by the view the Gate gives.
@@ -466,25 +462,22 @@ impl ClaimBody {
 /// kin). The key Memory writes the operation under (`core_memory::text_ops::op_key`). It can NOT reach anything: a
 /// key is a name, and a source the act's reader is not given refuses the move that names it.
 pub fn document_op_key(entity: EntityId, op: crate::document::OpId) -> RowKey {
-    let mut k = entity.0.to_stored().to_vec();
-    k.extend_from_slice(&op.0.to_stored());
-    RowKey::new(Name::new("memory.document"), k)
+    RowKey::new(Name::new("memory.document"), [entity.0.to_stored(), op.0.to_stored()].concat())
 }
 
 /// The key of a claim: its subject first, so the claims about an entity are one prefix.
 pub fn claim_key(subject: EntityId, id: ClaimId) -> RowKey {
-    let mut k = subject.0.to_stored().to_vec();
-    k.extend_from_slice(&id.0.to_stored());
-    RowKey::new(TABLE_CLAIM, k)
+    RowKey::new(TABLE_CLAIM, [subject.0.to_stored(), id.0.to_stored()].concat())
 }
 
 /// The subject and the id of the claim at `key`, the other way round from [`claim_key`]; `None` for a key
 /// that is not a claim's. It reads the key alone: whether the claim is there is the view's to say.
 pub fn claim_of_key(key: &RowKey) -> Option<(EntityId, ClaimId)> {
-    if key.table != TABLE_CLAIM || key.key.len() != 66 {
+    if key.table != TABLE_CLAIM {
         return None;
     }
-    Some((EntityId(crate::store::subject_of_key(&key.key)?), ClaimId(Id::from_stored(&key.key[33..])?)))
+    let (subject, id) = key.key.split_at_checked(STORED_ID_BYTES)?;
+    Some((EntityId(Id::from_stored(subject)?), ClaimId(Id::from_stored(id)?)))
 }
 
 /// One claim named by its subject and its id: the input of the core's verbs on a claim that stands
@@ -1321,9 +1314,22 @@ mod tests {
     const CLAIM_KEY_BEFORE: &str = "017826ad97fffc4a367d7ad535264610fbe09b57cd2392e990e5b00bdd94fe24eb01925f9720da70e469b4d51e4a91e8a3bf8f52080ec33af9339962ca697887ebb6";
     const EDGE_KEY_BEFORE: &str = "017826ad97fffc4a367d7ad535264610fbe09b57cd2392e990e5b00bdd94fe24eb01e890eb5b03f65fe2018ac944f34a177befc5da378431578d9e37ec7394fa92d7746573742e6b6e6f7773";
 
+    fn writer() -> Writer {
+        let id = Id::of(core_base::Purpose::new("test.rows.memory"), &[b"ann"]);
+        Writer { id, class: WriterClass::Human }
+    }
+
+    fn check_body<T>(key: RowKey, value: &T, frozen: &str)
+    where
+        T: Serialize + serde::de::DeserializeOwned + PartialEq + std::fmt::Debug,
+    {
+        let row = row_written(core_base::hex::decode_vec(frozen).unwrap(), Moment(1));
+        assert_eq!(&row.read::<T>().unwrap(), value);
+        assert_eq!(Draft::of(key, row.kind, row.place, value).body, row.body);
+    }
+
     #[test]
     fn a_claim_and_an_edge_written_before_their_forms_moved_here_read_and_keep_their_bytes() {
-        let who = Id::of(core_base::fingerprint::Purpose::new("test.rows.memory"), &[b"ann"]);
         let (ann, bo, older) = (EntityId::of(&[b"ann"]), EntityId::of(&[b"bo"]), ClaimId::of(&[b"older"]));
         let claim = ClaimBody {
             subject: ann,
@@ -1331,7 +1337,7 @@ mod tests {
             value: "tea".into(),
             holds: Window { from: Some(Moment(1_764_547_200_000)), until: None },
             believed: Window { from: Some(Moment(1_764_547_200_001)), until: Some(Moment(1_764_547_200_009)) },
-            writer: Writer { id: who, class: WriterClass::Human },
+            writer: writer(),
             source: Source::UserStated,
             level: 2,
             belief: BeliefState::Replaced,
@@ -1339,21 +1345,20 @@ mod tests {
             supersedes: Some(older),
             replaced_by: Some(ClaimId::of(&[b"newer"])),
         };
-        let edge = EdgeBody { from: ann, to: bo, relation: Name::new("test.knows"), weight: 0.75, level: 1, writer: Writer { id: who, class: WriterClass::Agent } };
-        let row_of = |frozen: &str| {
-            let stamp = crate::store::Stamp { who, when: Moment(1), basis: who, machine: who };
-            Row::new(Name::new("test.kind"), Place::whole_world(who), stamp, core_base::hex::decode_vec(frozen).unwrap())
+        let edge = EdgeBody {
+            from: ann, to: bo, relation: Name::new("test.knows"), weight: 0.75, level: 1,
+            writer: Writer { class: WriterClass::Agent, ..writer() },
         };
-        assert_eq!(row_of(CLAIM_BEFORE).read::<ClaimBody>(), Some(claim.clone()), "a claim written before the move reads as the same claim");
-        assert_eq!(row_of(EDGE_BEFORE).read::<EdgeBody>(), Some(edge.clone()), "an edge written before the move reads as the same edge");
-        let written = |draft: Draft| core_base::hex::encode(&draft.body);
-        assert_eq!(written(Draft::of(claim_key(ann, older), Name::new("test.kind"), Place::whole_world(who), &claim)), CLAIM_BEFORE, "and is written again in the same bytes");
-        assert_eq!(written(Draft::of(edge_key(ann, bo, &Name::new("test.knows")), Name::new("test.kind"), Place::whole_world(who), &edge)), EDGE_BEFORE);
-        assert_eq!(core_base::hex::encode(&claim_key(ann, older).key), CLAIM_KEY_BEFORE, "a claim's key is the key it had");
-        assert_eq!(core_base::hex::encode(&edge_key(ann, bo, &Name::new("test.knows")).key), EDGE_KEY_BEFORE, "an edge's key is the key it had");
-        assert_eq!(claim_of_key(&claim_key(ann, older)), Some((ann, older)), "a claim's key reads back as its subject and its id");
-        assert_eq!(claim_of_key(&edge_key(ann, bo, &Name::new("test.knows"))), None, "an edge's key is no claim's");
-        assert!(claim.believed_at(Moment(1_764_547_200_001)) && !claim.believed_at(Moment(1_764_547_200_009)), "believed from its first moment until its close");
+        let key = claim_key(ann, older);
+        let other = edge_key(ann, bo, &edge.relation);
+        assert_eq!(core_base::hex::encode(&key.key), CLAIM_KEY_BEFORE);
+        assert_eq!(core_base::hex::encode(&other.key), EDGE_KEY_BEFORE);
+        assert_eq!(claim_of_key(&key), Some((ann, older)));
+        assert_eq!(claim_of_key(&other), None);
+        assert!(claim.believed_at(Moment(1_764_547_200_001)));
+        assert!(!claim.believed_at(Moment(1_764_547_200_009)));
+        check_body(key, &claim, CLAIM_BEFORE);
+        check_body(other, &edge, EDGE_BEFORE);
     }
 
     /// The body bytes of a record as `core-memory` wrote them until 23 Dec 2026, when a record could not yet say when
@@ -1364,11 +1369,10 @@ mod tests {
     );
 
     fn record_of(occurred: Option<Moment>) -> RecordBody {
-        let ann = Id::of(core_base::fingerprint::Purpose::new("test.rows.memory"), &[b"ann"]);
         RecordBody {
             text: "the kettle is on".into(),
             fields: [("room".into(), "kitchen".into())].into(),
-            writer: Writer { id: ann, class: WriterClass::Human },
+            writer: writer(),
             source: Source::Observed,
             level: 2,
             occurred,
@@ -1376,7 +1380,7 @@ mod tests {
     }
 
     fn row_written(body: Vec<u8>, when: Moment) -> Row {
-        let who = record_of(None).writer.id;
+        let who = writer().id;
         let stamp = crate::store::Stamp { who, when, basis: who, machine: who };
         Row::new(Name::new("test.kind"), Place::whole_world(who), stamp, body)
     }
@@ -1386,12 +1390,8 @@ mod tests {
         let said = format!("{RECORD_BEFORE}0180f8d6b5802d");
         let in_2019 = Some(Moment(1_546_300_800_000));
         for (bytes, occurred) in [(RECORD_BEFORE, None), (said.as_str(), in_2019)] {
-            let row = row_written(core_base::hex::decode_vec(bytes).unwrap(), Moment(1));
-            assert_eq!(row.read::<RecordBody>(), Some(record_of(occurred)));
             let key = record_key(RecordId::of(&[b"kettle"]));
-            let again = Draft::of(key, row.kind, row.place, &record_of(occurred));
-            let again = core_base::hex::encode(&again.body);
-            assert_eq!(again, bytes, "it is written again in the same bytes");
+            check_body(key, &record_of(occurred), bytes);
         }
     }
 

@@ -27,18 +27,15 @@ is not carried as the agent's act (G34, an open card of the Owner's): none is bu
 agent", and the pack asks no power but its own entries'. It writes no row of People, Grant or Machine and calls no
 verb of theirs.
 
-The dispatcher of the tests is a stand-in (`tests/seat_attach/stand_ins.rs`): `agent-dispatch` has not landed. It
-offers `dispatch.seat` exactly as that pack's names file writes it and reads the seat's answer as its work does (a
-refused entry is a failed try with the refusal's word). The forms stand in `forms-dispatch`, for this pack and for
-`agent-dispatch` alike; the kept lines there hold their bytes.
+The Gate tests use the `dispatch.seat` stand-in in `tests/seat_attach/stand_ins.rs` and the shared `forms-dispatch`
+types. It forwards the seat's answer, turns a refused entry into a failed try and returns held calls to the Gate.
+A parked child keeps its wake in the dispatcher's inbox until completion or failure. The attachment tests check
+this seat's lease and cursor semantics. End-to-end dispatch behavior needs the full dispatcher.
 
-## The gate (the brief, part 6)
-SEAT-PARK: "proved against a dispatcher that keeps a parked outside run alive; the published names fail it". The
-stand-in dispatcher (`tests/seat_attach/stand_ins.rs`, `OutsidePark`) reads this outside seat's `Parked` in one of
-two ways, an argument of each test: as `agent-dispatch`'s names publish it today (the run fails
-`dispatch.outside_seat_parked`), or as the mend that pack is to land (the park stays live under the try's lease).
-`s2_against_the_names_as_published_the_run_fails_at_its_first_hand_over` shows the first. Every door that hands a
-try twice runs under the second and stays NOT PASSED (SEAT-PARK) until `agent-dispatch` lands so.
+## Historical gate results (the brief, part 6)
+
+The table records the SEAT-PARK work at the time of the brief. The current stand-in has one policy for parked
+tries. It no longer takes a mode argument.
 
 | Sentence | State | Caller proved for | Test |
 | --- | --- | --- | --- |

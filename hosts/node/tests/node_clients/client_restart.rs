@@ -19,46 +19,38 @@ fn hangs_up_at(n: usize) -> StandInDoor {
     })
 }
 
-/// What one call came to, and the methods the door was told for it.
-fn call(door: &StandInDoor, verb: &str) -> (Option<Vec<u8>>, Vec<String>) {
-    let mut client = Restarting::connect(&door.door, door.key_folder()).unwrap();
-    let answer = client
-        .call(&json!({"verb": verb, "call": "named", "args_raw": "00"}).to_string())
-        .unwrap();
-    let heard = door.heard();
-    assert!(
-        heard.iter().all(|(_, params)| params["call"] == "named"),
-        "one name for every telling"
-    );
-    let line = match answer {
-        RawAnswer::Reached { line, output } => {
-            assert_eq!(output, Some(vec![]));
-            Some(line)
-        }
-        RawAnswer::NotReached { call } => {
-            assert_eq!(call, "named");
-            None
-        }
-    };
-    (line, heard.into_iter().map(|(method, _)| method).collect())
-}
-
-#[test]
-fn a_connection_known_closed_is_opened_again_before_a_write_is_sent() {
-    let (line, told) = call(&hangs_up_at(1), "memory.put_record");
-    assert!(line.unwrap().ends_with(b"}\n"), "the host's own line");
-    assert_eq!(told, ["challenge", "challenge", "call"]);
-}
-
 #[test]
 fn a_lost_reply_is_asked_for_again_only_for_a_read() {
-    let (line, told) = call(&hangs_up_at(2), "people.read");
-    assert!(line.is_some());
-    assert_eq!(told, ["challenge", "call", "challenge", "call"]);
-    assert_eq!(
-        call(&hangs_up_at(2), "memory.put_record"),
-        (None, vec!["challenge".into(), "call".into()])
-    );
+    let challenge = "challenge";
+    let call = "call";
+    let recovered = &[challenge, challenge, call][..];
+    let retried = &[challenge, call, challenge, call][..];
+    let once = &[challenge, call][..];
+    for (verb, at, expected) in [
+        ("memory.put_record", 1, recovered),
+        ("people.read", 2, retried),
+        ("memory.put_record", 2, once),
+    ] {
+        let door = hangs_up_at(at);
+        let mut client = Restarting::connect(&door.door, door.key_folder()).unwrap();
+        let request = json!({"verb":verb,"call":"named","args_raw":"00"});
+        let reply = client.call(&request.to_string()).unwrap();
+        let heard = door.heard();
+        assert!(heard.iter().all(|(_, args)| args["call"] == "named"));
+        let methods: Vec<_> = heard.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(methods, expected);
+        match reply {
+            RawAnswer::Reached { line, output } => {
+                assert_ne!(expected, once);
+                assert_eq!(output, Some(vec![]));
+                assert!(line.ends_with(b"}\n"));
+            }
+            RawAnswer::NotReached { call } => {
+                assert_eq!(expected, once);
+                assert_eq!(call, "named");
+            }
+        }
+    }
 }
 
 #[test]

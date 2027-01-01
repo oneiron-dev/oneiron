@@ -1,3 +1,6 @@
+#[path = "../laboratory/mod.rs"]
+mod laboratory;
+
 mod a_face_reads_its_file_by_what_the_file_pack_declares;
 mod a_row_at_the_logs_place_leaves_as_the_row_it_is;
 mod an_erase_leaves_no_file_with_it;

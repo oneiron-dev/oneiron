@@ -4,7 +4,8 @@
 //! with a word. And the old-fix property GA26 (what receipts and kept answers hold after an erase).
 
 use super::bench::*;
-use super::item_05_memory::{put, record};
+use super::item_05_memory::put;
+use crate::laboratory::stated_record as record;
 use crate::core_body::part_a::memory::EraseReport;
 use crate::kinds::{TABLE_CALL, TABLE_RECEIPT, TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE, TABLE_RECEIPT_OF_ARRIVAL};
 use core_rows::store::View;

@@ -1,11 +1,7 @@
-//! The three shapes of a remembered row, their ids and their keys (DESIGN.md 3.5; ARCH-0035
-//! `#primitives-title`: "Record is immutable evidence; Entity is durable identity; Claim is a
-//! bitemporal belief over evidence"), the text document of an entity, and the edges between entities.
-//!
-//! Every row carries who wrote it, when, where it sits and what it came from. Who and when are the
-//! Gate's [`core_rows::store::Stamp`]; where is the row's [`Place`], whose four keys are four fields with
-//! no default, so a write that omits one cannot be expressed; what it came from is the row's
-//! [`crate::Lineage`], kept beside the row (ARCH-0099 1.3: "In the side table, not in the row's body").
+//! Records hold immutable evidence, entities give it durable identities,
+//! and claims keep both the time a belief applies and the time it was held.
+//! The Gate stamps each write. Its place has four explicit axes. Its
+//! [`crate::Lineage`] travels in a separate row (ARCH-0099).
 
 use crate::words;
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
@@ -58,14 +54,8 @@ pub struct DocumentEdit {
     /// The number of the key of its writer's edit before it that the machine which wrote it held (need G37, the
     /// fourth reading's MED): the cause of its link in the head's line, so one writer's late edit from a second machine
     /// joins no version read before it. `None` for the writer's first edit and for an edit written before the field.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "number_if_kept")]
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::stored::legacy_tail")]
     pub follows: Option<u64>,
-}
-
-/// The reader of the last field of an edit, and of an operation's row: the number where one was written, else none.
-// TRIAL[cw-c-layout-1]: a body of Memory is positional, so an edit written before the field ENDS where the field would begin; as `crate::marks`' kind_if_kept, this reads the end of the bytes as "none". When Memory's bodies are stored forms with names, `default` alone does it.
-pub(crate) fn number_if_kept<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Option<u64>, D::Error> {
-    Ok(Option::<u64>::deserialize(reader).unwrap_or_default())
 }
 
 /// The key of an entity (the same key [`crate::entity_draft`] writes).
@@ -297,25 +287,13 @@ impl<'de> Deserialize<'de> for ValidStrMap {
     }
 }
 
-fn text_if_named<'de, D: serde::Deserializer<'de>>(
-    reader: D,
-) -> Result<Option<core_rows::document::Version>, D::Error> {
-    Ok(Option::<core_rows::document::Version>::deserialize(reader).unwrap_or_default())
-}
-
-fn moment_if_said<'de, D: serde::Deserializer<'de>>(
-    reader: D,
-) -> Result<Option<core_rows::scope::Moment>, D::Error> {
-    Ok(Option::<core_rows::scope::Moment>::deserialize(reader).unwrap_or_default())
-}
-
 #[derive(Deserialize)]
 struct EntityLevel {
     _kind: ValidName,
     _label: ValidStr,
     _fields: ValidStrMap,
     level: u8,
-    #[serde(default, deserialize_with = "text_if_named")]
+    #[serde(default, deserialize_with = "crate::stored::legacy_tail")]
     _text_version: Option<core_rows::document::Version>,
 }
 
@@ -326,7 +304,7 @@ struct RecordLevel {
     _writer: Writer,
     _source: Source,
     level: u8,
-    #[serde(default, deserialize_with = "moment_if_said")]
+    #[serde(default, deserialize_with = "crate::stored::legacy_tail")]
     _occurred: Option<core_rows::scope::Moment>,
 }
 

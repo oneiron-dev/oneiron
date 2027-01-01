@@ -3,11 +3,10 @@
 
 use core_pack_api::ContentHash;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Place;
 use host_home::linked::linked;
 use host_node::native_job::{self, BindRequest, Error, WinAuthority};
-use host_node::outside::local_scope::{LocalScope, UnitSpec};
+use host_node::outside::local_scope::UnitSpec;
 use proofs_host::program::{note, read, text, with};
 use proofs_host::seats::{Company, id};
 use serde_json::{Value, json};
@@ -18,22 +17,6 @@ fn company() -> Company {
     let c = Company::open(linked);
     c.ample();
     c
-}
-
-/// The machine's scope as the company's own port has it.
-fn scope(c: &Company) -> LocalScope {
-    LocalScope {
-        machine: read(&c.status["machine"]),
-        place: read(&c.place),
-        room: read(&c.team.room),
-        lead: read(&c.team.lead.id),
-        mirror: c.file("mirror"),
-        state: c.file("state"),
-        scratch: c.file("scratch"),
-        account: "worker-acct".into(),
-        line: read(&c.line),
-        unit: Name::new("second"),
-    }
 }
 
 /// The Owner's word on the wakes in a place: the revision a win must name.
@@ -66,7 +49,8 @@ fn bound(c: &Company, label: &str, stops: &[(Place, Id)]) -> Job {
     let selection = native_job::decode_selection(text(&ticket["rule"])).unwrap();
     let hash = |name: &str| ContentHash::of(&std::fs::read(c.file("mirror").join(name)).unwrap());
     let inputs = vec![("data/in.txt".to_string(), hash("data/in.txt"))];
-    let key = native_job::attempt_key_for(native_job::order_id_for_ticket(&read(&ticket)), 1);
+    let order_id = native_job::order_id_for_ticket(&read(&ticket));
+    let key = native_job::attempt_key_for(order_id, 1);
     let control = stops.get(1).map(|(place, _)| *place);
     let request = BindRequest {
         dispatch: read(&dispatch),
@@ -86,16 +70,13 @@ fn bound(c: &Company, label: &str, stops: &[(Place, Id)]) -> Job {
     let mut other = request.clone();
     other.spec.entry = "bin//worker".into();
     assert_eq!(
-        native_job::bind(&scope(c), &other),
+        native_job::bind(&c.scope(), &other),
         Err(Error::Invalid),
         "only one spelling is bound"
     );
-    native_job::bind(&scope(c), &request).unwrap();
+    native_job::bind(&c.scope(), &request).unwrap();
     let order = c.placed(&c.team, &ticket);
-    assert_eq!(
-        order,
-        json!(native_job::order_id_for_ticket(&read(&ticket)))
-    );
+    assert_eq!(order, json!(order_id));
     Job {
         ticket,
         order,
@@ -104,7 +85,6 @@ fn bound(c: &Company, label: &str, stops: &[(Place, Id)]) -> Job {
     }
 }
 
-/// The clock's win for the job, over these words of the Owner's.
 fn arm(c: &Company, job: &Job, stops: &[(Place, Id)]) {
     let win = WinAuthority {
         win_id: id("a win"),
@@ -115,7 +95,7 @@ fn arm(c: &Company, job: &Job, stops: &[(Place, Id)]) {
         stop_revisions: stops.to_vec(),
         active: true,
     };
-    native_job::arm(&scope(c), job.key, win).unwrap();
+    native_job::arm(&c.scope(), job.key, win).unwrap();
 }
 
 fn launches(c: &Company, key: Id) -> usize {
@@ -126,25 +106,20 @@ fn launches(c: &Company, key: Id) -> usize {
         .count()
 }
 
-/// Some passes later nothing of the order was tried, and nothing is held or spent for it.
 fn waits(c: &Company, job: &Job) {
     c.passes(5);
-    assert_eq!(
-        (c.read(&job.order)["attempts"].clone(), launches(c, job.key)),
-        (json!([]), 0)
-    );
+    assert_eq!(c.read(&job.order)["attempts"], json!([]));
+    assert_eq!(launches(c, job.key), 0);
 }
 
-/// The order ends for this reason, and nothing was launched for it.
-fn given_up(c: &Company, order: &Value, key: Id, why: &str) {
-    let state = c.until("the order's end", || {
-        let state = c.read(order)["state"]["state"].clone();
-        (!state["GivenUp"].is_null()).then_some(state)
+fn given_up(c: &Company, order: &Value, why: &str) {
+    let actual = c.until("the order's end", || {
+        let row = c.read(order);
+        row["state"]["state"]["GivenUp"]["why"]
+            .as_str()
+            .map(String::from)
     });
-    assert_eq!(
-        (&state["GivenUp"]["why"], launches(c, key)),
-        (&json!(why), 0)
-    );
+    assert_eq!(actual, why);
 }
 
 /// Unarmed it waits and costs nothing; armed it runs once, and its result counts when it names the very model that was
@@ -181,11 +156,7 @@ fn native_job() {
     c.running(&job.order);
     c.hands_in(job.key, &job.ticket, "the product", "passed");
     c.finish(job.key, 0, 1_000);
-    let state = c.until("the refusal", || {
-        let state = c.read(&job.order)["state"]["state"].clone();
-        (!state["GivenUp"].is_null()).then_some(state)
-    });
-    assert_eq!(state["GivenUp"]["why"], "gpu.output_mismatch");
+    given_up(&c, &job.order, "gpu.output_mismatch");
 
     let job = bound(&c, "a lost answer", &stops);
     c.unit.loses_the_next_answer();
@@ -232,25 +203,25 @@ fn a_native_job_runs_only_as_it_was_bound() {
     let stops = [word(&c, &c.place, "resumed")];
     let revised = |job: &Job| {
         let task = &job.ticket["target"]["task"];
-        drop(c.owner(
+        c.owner(
             "tasks.revise",
             json!({"task": task, "objective": "another one"}),
-        ));
+        );
     };
     let archived = |job: &Job| {
-        drop(c.by(
+        c.by(
             &c.team.lead,
             "notes.archive",
             json!({"note": job.ticket["target"]["request"]}),
-        ))
+        );
     };
     let input = c.file("mirror/data/in.txt");
     let changed = |_: &Job| std::fs::write(&input, "other input\n").unwrap();
     let left = |_: &Job| {
-        drop(c.owner(
+        c.owner(
             "scope.remove_from_room",
             json!({"room": c.team.room, "who": c.team.lead.id}),
-        ))
+        );
     };
     let cases: [(&str, &dyn Fn(&Job)); 4] = [
         ("a new brief", &revised),
@@ -264,7 +235,8 @@ fn a_native_job_runs_only_as_it_was_bound() {
         waits(&c, &job);
         change(&job);
         arm(&c, &job, &stops);
-        given_up(&c, &job.order, job.key, "gpu.invalid_binding");
+        given_up(&c, &job.order, "gpu.invalid_binding");
+        assert_eq!(launches(&c, job.key), 0);
         std::fs::write(&input, kept).unwrap();
     }
 }
@@ -274,7 +246,7 @@ fn a_native_job_runs_only_as_it_was_bound() {
 fn non_canonical_pin_spelling_isolated() {
     let c = company();
     bound(&c, "the native one", &[word(&c, &c.place, "resumed")]);
-    let of = |name: &str| native_job::is_native_pin(&scope(&c), name).unwrap();
+    let of = |name: &str| native_job::is_native_pin(&c.scope(), name).unwrap();
     let ordinary = |entry: &str| {
         let bytes =
             std::fs::read(c.file("mirror").join(entry.trim_end_matches(['/', '.']))).unwrap();
@@ -297,7 +269,8 @@ fn non_canonical_pin_spelling_isolated() {
     ] {
         assert!(of(entry), "{entry}");
         let (order, key) = ordinary(entry);
-        given_up(&c, &order, key, "gpu.invalid_binding");
+        given_up(&c, &order, "gpu.invalid_binding");
+        assert_eq!(launches(&c, key), 0);
     }
     for entry in ["/bin/worker", "../bin/worker", "./bin/worker", ""] {
         assert!(!of(entry), "{entry}");

@@ -1,8 +1,5 @@
-//! A training order and its machine's cards, from the lead's cut to the run it reads: the card a run's request names is
-//! the one its unit gets, a request that names none gets none, and the run says what it ran on. The machine has two
-//! cards by a stand-in of their driver's tool, and the unit's stand-in runs the staged program on this machine's own CPU.
-//! A run on a real card is `train_order_on_a_card.sh`, beside this file.
-
+//! The fake two-card driver chooses a device. The staged training program runs on CPU.
+//! See train_order_on_a_card.sh for the run on a real card.
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::{CompareRule, PlaceKind, SetBy, Sync, Value as SettingValue};
 use host_home::linked::linked;
@@ -14,6 +11,7 @@ use proofs_host::cards::CARDS;
 use proofs_host::program::{read, word};
 use proofs_host::seats::Company;
 use proofs_host::seats::trainer::Trainer;
+use proofs_host::shows;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -25,30 +23,9 @@ fn lab() -> Trainer {
     )
 }
 
-/// The claim of one card: the second of the machine, by its id.
 fn the_second_card() -> Value {
     let features = [CARDS[1].to_lowercase()];
     json!([{"kind": "gpu", "count": 1, "memory_mib": 0, "features": features, "sharing": "Exclusive"}])
-}
-
-/// The device each unit of the machine was given, in the order they were launched.
-fn given(lab: &Trainer) -> Vec<Option<String>> {
-    let launches = lab.c.unit.launches().into_iter();
-    launches.map(|plan| plan.request.bounds.device).collect()
-}
-
-#[test]
-fn a_training_order_whose_request_names_a_card_runs_in_a_unit_given_that_card() {
-    let lab = lab();
-    lab.runs("on the second card", json!({"devices": the_second_card()}));
-    assert_eq!(given(&lab), [Some("nvidia1".to_string())]);
-}
-
-#[test]
-fn a_training_order_whose_request_names_no_card_runs_in_a_unit_given_none() {
-    let lab = lab();
-    lab.runs("on no card", json!({}));
-    assert_eq!(given(&lab), [None]);
 }
 
 #[test]
@@ -57,6 +34,12 @@ fn the_runs_report_names_the_card_and_the_software_versions() {
     let tools = json!([{"name": "python3", "version": "3.13.1"}]);
     let asks = json!({"devices": the_second_card(), "tools": tools});
     let seen: RunSeen = read(&lab.taken(&lab.runs("a report", asks)));
+    let launched = lab.c.unit.launches();
+    assert_eq!(launched.len(), 1);
+    assert_eq!(
+        launched[0].request.bounds.device.as_deref(),
+        Some("nvidia1")
+    );
     let told = |text: &str| MachineText::Read(text.into());
     let report = RanOn {
         card: Some(GivenCard {
@@ -86,8 +69,6 @@ fn the_setting_says_every_unit_of_every_orderer_on_this_machine_reads_these() {
     assert_eq!(key_decl.default, SettingValue::List(Vec::new()));
     assert_eq!(key_decl.strictest, SettingValue::List(Vec::new()));
 
-    // Where Settings are shown (`setting.set` input schema): names the key and warns that every
-    // unit of every orderer on this machine reads the named paths read-only.
     let forms = Forms::of(&decl, &[], &[]);
     let schema = forms.schema(&Name::new("setting.slot_value")).unwrap();
     let says = schema["description"].as_str().unwrap();
@@ -103,13 +84,11 @@ fn the_setting_says_every_unit_of_every_orderer_on_this_machine_reads_these() {
         assert!(of_key.contains(phrase), "missing {phrase:?} in: {says}");
     }
 
-    // End-to-end through the local scope: unset hands nothing; a non-Owner (even with ordinary
-    // `setting.set`) is refused; the Owner's paths reach both card and plain units; clearing
-    // restores empty.
     let lab = lab();
     assert!(lab.c.unit.owner_readable().is_empty());
 
-    // Even with Vault-wide ordinary `setting.set`, a non-Owner cannot change this risky Setting.
+    let shared = "/opt/owner-shared";
+    let paths = json!({"List": [{"Text": shared}]});
     lab.c.owner(
         "grant.give",
         json!({
@@ -129,55 +108,33 @@ fn the_setting_says_every_unit_of_every_orderer_on_this_machine_reads_these() {
         json!({
             "key": key.as_str(),
             "place": {"Machine": lab.c.status["machine"]},
-            "value": {"List": [{"Text": "/opt/owner-shared"}]},
+            "value": paths,
         }),
     );
     assert_eq!(word(&refused), "setting.risky_needs_owner");
 
-    // Unset: `setting.read` reports Settled from Default with [] and Risky mark; plain unit launches with nothing extra.
-    let unset_read = lab.c.owner("setting.read", json!(key.as_str()));
-    assert_eq!(unset_read["standing"], json!("Settled"));
-    assert_eq!(unset_read["source"], json!("Default"));
-    assert_eq!(unset_read["value"], json!({"List": []}));
-    assert_eq!(unset_read["mark"], json!("Risky"));
+    let read = || lab.c.owner("setting.read", json!(key.as_str()));
+    shows!(read(), {"standing":"Settled","source":"Default","mark":"Risky","value":{"List":[]}});
     lab.runs("unset plain", json!({}));
-    assert_eq!(
-        lab.c.unit.launch_owner_readable(),
-        vec![Vec::<PathBuf>::new()]
-    );
-
-    // Owner names a path: `setting.read` reports Settled; both a card unit and a plain unit receive it.
-    lab.c.set_machine(
-        key.as_str(),
-        json!({"List": [{"Text": "/opt/owner-shared"}]}),
-    );
-    let set_read = lab.c.owner("setting.read", json!(key.as_str()));
-    assert_eq!(set_read["standing"], json!("Settled"));
-    assert_eq!(
-        set_read["value"],
-        json!({"List": [{"Text": "/opt/owner-shared"}]})
-    );
-    assert_eq!(set_read["mark"], json!("Risky"));
+    lab.c.set_machine(key.as_str(), paths.clone());
+    shows!(read(), {"standing":"Settled","mark":"Risky","value":paths});
     lab.runs("owner path on card", json!({"devices": the_second_card()}));
     lab.runs("owner path plain", json!({}));
-    assert_eq!(
-        lab.c.unit.launch_owner_readable(),
-        vec![
-            Vec::<PathBuf>::new(),
-            vec![PathBuf::from("/opt/owner-shared")],
-            vec![PathBuf::from("/opt/owner-shared")],
-        ]
-    );
-
-    // Owner clears the Setting: next launch returns to empty (row 1's view).
     lab.c.owner_at(
         &Value::Null,
         "setting.clear",
         json!({"key": key.as_str(), "place": {"Machine": lab.c.status["machine"]}}),
     );
     lab.runs("cleared plain", json!({}));
+    let launches = lab.c.unit.launches();
+    let devices: Vec<_> = launches
+        .iter()
+        .map(|plan| plan.request.bounds.device.as_deref())
+        .collect();
+    assert_eq!(devices, [None, Some("nvidia1"), None, None]);
+    let granted = vec![PathBuf::from(shared)];
     assert_eq!(
-        lab.c.unit.launch_owner_readable().last(),
-        Some(&Vec::<PathBuf>::new())
+        lab.c.unit.launch_owner_readable(),
+        [vec![], granted.clone(), granted, vec![]]
     );
 }

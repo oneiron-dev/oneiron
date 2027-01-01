@@ -1,24 +1,18 @@
-//! The doors the reading of the second mend found open, each proved shut: an erase that missed a row whose key
-//! is not in parts, a door that answered a body what it read in Memory's side rows, a document rewritten through
-//! the view-trusting door, an erase whose reach followed the order of two marks, and a row hung under an erased row.
-
-use super::body_moves::{Vault, card_kind, human, id, record_kind, whole};
-use super::erased_with::{PERSON, Rows, VOICEPRINT, declared, register, vault};
+use super::fixture::{Vault, card_kind, human, id, register, whole};
+use super::erased_with::{PERSON, Rows, VOICEPRINT, declared, vault};
 use core_base::register::{Name, Register};
 use core_memory::*;
-use core_rows::memory::{NewRecord, Source};
 use core_rows::scope::{Axis, Moment, Place};
 use core_rows::store::{Batch, Draft, KindDecl, Row, RowKey, Shape, View};
 use core_store::Snapshot;
 
 pub(super) fn plain(key: &RowKey) -> Draft {
-    Draft::of(key.clone(), key.table.clone(), super::body_moves::whole(), &"bytes of the pack's own".to_string())
+    Draft::of(key.clone(), key.table.clone(), whole(), &"bytes of the pack's own".to_string())
 }
 pub(super) fn put(v: &mut Vault, at: u64, key: &RowKey) {
     v.apply(&human(at), Batch::new().put(plain(key)));
 }
 
-/// A view of a body's own making: the vault's rows, and at chosen keys a row the body made up.
 pub(super) struct MadeUpView<'a>(pub &'a Snapshot, pub Vec<(RowKey, Row)>);
 
 impl View for MadeUpView<'_> {
@@ -37,19 +31,7 @@ pub(super) fn room() -> Place {
     Place { relationship: Axis::One(id("the room")), ..whole() }
 }
 pub(super) fn record_at(v: &mut Vault, place: Place, text: &str, origin: &str) -> RowKey {
-    let new = NewRecord {
-        place,
-        text: text.into(),
-        fields: Default::default(),
-        source: Source::UserStated,
-        level: 0,
-        written_from: vec![],
-        origin: origin.as_bytes().to_vec(),
-        occurred: None,
-    };
-    let (rid, batch) = put_record(&v.view(), &record_kind(), &human(10), new).expect("the record");
-    v.apply(&human(10), batch);
-    core_rows::memory::record_key(rid)
+    v.put(&human(10), super::fixture::stated(place, text, origin))
 }
 pub(super) fn card(name: &str) -> RowKey {
     RowKey::new(card_kind().table, name.as_bytes())
@@ -58,8 +40,6 @@ pub(super) fn card_draft(key: &RowKey) -> Draft {
     Draft::of(key.clone(), card_kind().name, room(), &"a card".to_string())
 }
 
-/// The kinds in force and one more pair: a kind of the person's table (`pets.pet`) that names `tags.tag`, which
-/// the person's own kind does not name.
 fn kinds_with_a_tag() -> (Register<KindDecl>, Name) {
     let tag = Name::new("tags.tag");
     let mut pet = KindDecl::new(Name::new("pets.pet"), TABLE_ENTITY, Shape::Entity { document: None });
@@ -68,15 +48,12 @@ fn kinds_with_a_tag() -> (Register<KindDecl>, Name) {
 }
 /// A machine that holds the two persons and their rows, and a tag keyed under the first person.
 fn machine_with_a_tag(tag: &Name) -> (Vault, Rows, RowKey) {
-    let (mut v, r, _, _) = vault();
+    let (mut v, r) = vault();
     let tagged = RowKey::new(tag.clone(), [r.person.key.as_slice(), b"/tag"].concat());
     put(&mut v, 12, &tagged);
     (v, r, tagged)
 }
 
-/// The promise of the field the delete's mark gained: a mark written before it (its bytes end where the field
-/// would begin) still reads, as "kind not kept"; a mark with no kind is written as those same bytes; and then,
-/// and only then, an erase of the gone row takes what every kind of its table declares.
 #[test]
 fn a_delete_mark_written_before_the_kind_was_kept_still_reads_and_every_kind_of_its_table_then_counts() {
     let (kinds, tag) = kinds_with_a_tag();

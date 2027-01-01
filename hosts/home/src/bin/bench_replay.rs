@@ -1,22 +1,16 @@
-//! `bench_replay <run.json> <fixture.json> <packs.jsonl>`: the Bench's client of a served vault.
-//! It reads a run file of `oneiron-eval.contract.v1` and the fixture file that run names, writes
-//! the fixture's sessions into an EMPTY vault with `memory.put_record`, asks each query of the run
-//! with `recall.ask`, and writes the packs file: for each query one line of JSON with the rows the
-//! vault served it (its context pack). It goes through the Owner's door (`ONEIRON_DOOR`) as any
-//! client does. It has no verb of its own and judges nothing.
+//! `bench_replay <run.json> <fixture.json> <packs.jsonl>` loads a `oneiron-eval.contract.v1`
+//! fixture through the Owner's door (`ONEIRON_DOOR`) into an empty vault. Each line holds the rows
+//! served by `recall.ask` for one query in run order. The bench judges them separately.
 //!
-//! `--queries-only` writes no session: the queries go to a vault an earlier replay filled.
-//! `--fixed-timing` writes 0 for every time. A measured time differs from run to run. With it
-//! fixed, the same answers make the same file, byte for byte.
+//! `--queries-only` reuses an earlier load. `--fixed-timing` records zero elapsed
+//! time so identical answers produce identical files.
 //!
-//! What the door has no word for is left in the fixture: a session's vector, its type number and
-//! when it was learned, which the vault says itself. When it occurred is left there too: this
-//! client does not send it. A query's vector is left with them, as it could meet no row's. So a
-//! packs file holds what the vault finds by words, and the printed line counts the vectors left
-//! out.
+//! Replay indexes the original words. It leaves occurrence times and both session
+//! and query vectors in the fixture, counts the omitted vectors, and lets the vault
+//! assign type numbers and learning times.
 //!
-//! Exit code 0: done, told in one line of JSON. 1: not done, the reason on the standard error.
-//! 2: bad usage.
+//! Exit codes are 0 on success (JSON summary), 1 on failure (reason on stderr),
+//! and 2 for bad usage.
 
 use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
 use core_pack_api::base::Id;
@@ -40,17 +34,11 @@ use std::time::Instant;
 const USAGE: &str = "usage: ONEIRON_DOOR=<keys>/door bench_replay <run.json> <fixture.json> \
     <packs.jsonl> [--queries-only] [--fixed-timing]";
 
-/// The `schemaVersion` of both files that this client reads.
 const SCHEMA_VERSION: u32 = 3;
-
-/// The kind a session is kept as.
 const RECORD: Name = Name::new("memory.record");
-
-/// The kinds of the rows every vault is made with: its first person and its root project.
-const MADE_WITH: [Name; 2] = [Name::new("people.person"), Name::new("project.project")];
-
-/// What the id of a run's world is made for.
 const WORLD: Purpose = Purpose::new("host.bench_replay.world");
+/// A fresh vault already contains its first person and root project.
+const MADE_WITH: [Name; 2] = [Name::new("people.person"), Name::new("project.project")];
 
 fn main() -> ExitCode {
     let (mut files, mut write, mut timing) = (Vec::new(), true, Timing::Measured);
@@ -82,8 +70,6 @@ fn bad_usage() -> ExitCode {
     ExitCode::from(2)
 }
 
-/// Replays the run at the door and writes its packs file, once every query is answered: the line
-/// that tells what was done.
 fn replay(
     door: PathBuf,
     run: &Path,
@@ -97,17 +83,19 @@ fn replay(
     if write {
         vault.write(&replay.sessions)?;
     }
-    let mut lines = String::new();
-    for case in &replay.cases {
+    // A failed query must leave any existing packs file intact.
+    let queries = replay.cases.len();
+    let mut lines = Vec::new();
+    for case in replay.cases {
         let line = vault.ask(case, timing)?;
-        lines += &serde_json::to_string(&line).expect("plain data");
-        lines.push('\n');
+        serde_json::to_writer(&mut lines, &line).expect("plain data");
+        lines.push(b'\n');
     }
     fs::write(packs, lines).map_err(|e| format!("{}: {e}", packs.display()))?;
     Ok(json!({
         "run": replay.run,
         "sessions": if write { replay.sessions.len() } else { 0 },
-        "queries": replay.cases.len(),
+        "queries": queries,
         "vectors_left_out": replay.vectors,
     }))
 }
@@ -150,37 +138,32 @@ struct Session {
     embedding: Option<IgnoredAny>,
 }
 
-/// Names a field of the session that holds its words.
 #[derive(Deserialize)]
 struct Words {
     field: String,
 }
 
 impl Session {
-    /// The record the vault keeps of it: its words as they were written, for the vault to index by
-    /// its own rule (the file's `value` is the old index's cut of them), its other fields beside
-    /// them, and its id as the origin the row's own id is made from.
-    fn record(&self) -> Result<PutRecordInput, String> {
-        let mut fields = self.fields.clone();
-        let mut words = Vec::new();
+    // The fixture's `value` holds the old index's tokens. Reindex the original fields in order.
+    fn into_record(mut self) -> Result<PutRecordInput, String> {
+        let mut words = Vec::with_capacity(self.text.len());
         for Words { field } in &self.text {
             let missing = || format!("the session {:?} has no field {field:?}", self.id);
-            words.push(fields.remove(field).ok_or_else(missing)?);
+            words.push(self.fields.remove(field).ok_or_else(missing)?);
         }
         Ok(PutRecordInput {
             kind: RECORD,
             text: words.join("\n"),
-            fields,
+            fields: self.fields,
             source: Source::Imported,
             level: level::PRIVATE,
             written_from: Vec::new(),
-            origin: self.id.clone().into_bytes(),
+            origin: self.id.into_bytes(),
             occurred: None,
         })
     }
 }
 
-/// One query, and how much of an answer its reader takes.
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Case {
@@ -215,23 +198,28 @@ impl Replay {
                 "the run names the fixture {fixture_id:?}, not {other:?}"
             ));
         }
-        let case = |id: &String| {
-            let found = fixture.cases.iter().find(|case| case.case_id == *id);
-            found
-                .cloned()
-                .ok_or_else(|| format!("the fixture has no case {id:?}"))
-        };
-        let cases: Vec<Case> = run.case_ids.iter().map(case).collect::<Result<_, _>>()?;
-        let sessions = fixture
-            .records
-            .iter()
-            .map(Session::record)
-            .collect::<Result<_, _>>()?;
+        // A duplicate fixture ID selects its first entry. Runs can repeat a query.
+        let mut by_id = BTreeMap::new();
+        for case in &fixture.cases {
+            by_id.entry(case.case_id.as_str()).or_insert(case);
+        }
+        let mut cases = Vec::with_capacity(run.case_ids.len());
+        for id in run.case_ids {
+            let Some(&case) = by_id.get(id.as_str()) else {
+                return Err(format!("the fixture has no case {id:?}"));
+            };
+            cases.push(case.clone());
+        }
         let of_sessions = fixture
             .records
             .iter()
             .filter(|s| s.embedding.is_some())
             .count();
+        let sessions = fixture
+            .records
+            .into_iter()
+            .map(Session::into_record)
+            .collect::<Result<_, _>>()?;
         let of_queries = cases
             .iter()
             .filter(|case| case.query_embedding.is_some())
@@ -245,13 +233,11 @@ impl Replay {
     }
 }
 
-/// A file of JSON as the type asked.
 fn read<T: DeserializeOwned>(file: &Path) -> Result<T, String> {
     let bytes = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
     serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// One line of the packs file: a query, and what the vault served it.
 #[derive(Serialize)]
 struct PackLine {
     query_id: String,
@@ -279,7 +265,6 @@ enum Timing {
     Fixed,
 }
 
-/// The vault at the Owner's door, and the world the run is written and asked in.
 struct Vault {
     door: PathBuf,
     place: Place,
@@ -317,10 +302,9 @@ impl Vault {
         Ok(())
     }
 
-    /// Asks one query: its line of the packs file.
-    fn ask(&self, case: &Case, timing: Timing) -> Result<PackLine, String> {
+    fn ask(&self, case: Case, timing: Timing) -> Result<PackLine, String> {
         let asked = AskArgs {
-            question: case.query.clone(),
+            question: case.query,
             rows: Some(case.limit),
             reader_tokens: Some(case.token_budget),
             ..AskArgs::default()
@@ -334,7 +318,7 @@ impl Vault {
             text: row.text,
         });
         Ok(PackLine {
-            query_id: case.case_id.clone(),
+            query_id: case.case_id,
             mark: reply.mark,
             served: served.collect(),
             elapsed_ms: match timing {
@@ -345,7 +329,6 @@ impl Vault {
         })
     }
 
-    /// One call that must be done: its output.
     fn call<O: DeserializeOwned>(&self, verb: &Name, args: &impl Serialize) -> Result<O, String> {
         let params = json!({"verb": verb, "place": self.place, "args": args});
         let mut answer =

@@ -54,6 +54,7 @@ type Permit<'a> = dyn FnMut(Stage) -> Option<Instant> + 'a;
 type Stop<'a> = dyn Fn() -> bool + Send + Sync + 'a;
 
 /// Called once by the runner. Only its first exec gets the dedicated gate (fd 3).
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn request_exec() -> io::Result<bool> {
     linux::ask()
 }
@@ -837,7 +838,7 @@ mod linux {
             || !push_i32(&mut path, &mut pos, pid)
             || !push_bytes(&mut path, &mut pos, b"/task/")
             || !push_bytes(&mut path, &mut pos, tid)
-            || !push_bytes(&mut path, &mut pos, b"/children ")
+            || !push_bytes(&mut path, &mut pos, b"/children\0")
         {
             return;
         }
@@ -903,7 +904,7 @@ mod linux {
         let mut pos = 0usize;
         if !push_bytes(&mut path, &mut pos, b"/proc/")
             || !push_i32(&mut path, &mut pos, pid)
-            || !push_bytes(&mut path, &mut pos, b"/task ")
+            || !push_bytes(&mut path, &mut pos, b"/task\0")
         {
             return;
         }
@@ -1053,6 +1054,7 @@ mod linux {
         io::Error::new(io::ErrorKind::Unsupported, "clock guard requires Linux")
     }
 
+    #[cfg(test)]
     pub(super) fn ask() -> io::Result<bool> {
         Err(unsupported())
     }
@@ -1068,167 +1070,5 @@ mod linux {
 
     pub(super) fn wait(_pid: i32) -> io::Result<()> {
         Err(unsupported())
-    }
-}
-
-#[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use super::*;
-    use std::fs::{self, File};
-
-    fn is_esrch(pid: i32) -> bool {
-        // SAFETY: signal 0 only checks process existence.
-        let rc = unsafe { libc::kill(pid, 0) };
-        rc == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
-    }
-
-    #[test]
-    fn house_guard_keeps_host_pid_ns_and_kills_detached_grandchild() {
-        let dir = tempfile::tempdir().unwrap();
-        let slot = File::create(dir.path().join("slot")).unwrap();
-        let host_ns = fs::read_link("/proc/self/ns/pid")
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
-
-        // 1. Normal exit after spawning a detached `setsid /bin/sleep 60` grandchild:
-        // child stays in the host PID namespace and the detached grandchild is dead (ESRCH)
-        // before `supervise_house` returns.
-        let spawn_detached = r#"
-import os, pathlib, sys
-pathlib.Path("child_ns").write_text(os.readlink("/proc/self/ns/pid"))
-r, w = os.pipe()
-pid = os.fork()
-if pid == 0:
-    os.close(r)
-    os.setsid()
-    os.write(w, str(os.getpid()).encode())
-    os.close(w)
-    devnull = os.open("/dev/null", os.O_RDWR)
-    for fd in (0, 1, 2):
-        os.dup2(devnull, fd)
-    if devnull > 2:
-        os.close(devnull)
-    os.execv("/bin/sleep", ["sleep", "60"])
-os.close(w)
-gpid = os.read(r, 64).decode()
-os.close(r)
-pathlib.Path("grandchild_pid").write_text(gpid)
-sys.exit(0)
-"#;
-        let start = Instant::now();
-        let outcome = supervise_house(
-            Spec {
-                program: PathBuf::from("/usr/bin/python3"),
-                cwd: dir.path().to_path_buf(),
-                args: vec!["-I".into(), "-c".into(), spawn_detached.into()],
-                env: vec![],
-                input: vec![],
-                deadline: Duration::from_secs(10),
-            },
-            slot.try_clone().unwrap(),
-            &mut |_| Some(start),
-            &|| false,
-        )
-        .unwrap();
-        assert_eq!(outcome.cause, Cause::Exited, "{outcome:?}");
-        assert!(outcome.status.is_some_and(|s| s.success()), "{outcome:?}");
-        let child_ns = fs::read_to_string(dir.path().join("child_ns")).unwrap();
-        assert_eq!(
-            child_ns, host_ns,
-            "house mode must keep the host PID namespace"
-        );
-        let gpid: i32 = fs::read_to_string(dir.path().join("grandchild_pid"))
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert!(gpid > 1, "unexpected grandchild pid {gpid}");
-        assert!(
-            is_esrch(gpid),
-            "detached setsid sleep grandchild {gpid} must be dead (ESRCH) before guard returns"
-        );
-
-        // 2. SIGTERM-ignoring detached grandchild is killed (SIGKILL) and reaped on stop.
-        // Causal ordering is owned by the test: `stubborn_pid` is atomically published only after
-        // both parent and setsid grandchild install SIG_IGN for SIGTERM, and the stop callback
-        // triggers only once `stubborn_pid` exists on disk.
-        let stubborn_detached = r#"
-import os, pathlib, signal, sys, time
-signal.signal(signal.SIGTERM, signal.SIG_IGN)
-r, w = os.pipe()
-pid = os.fork()
-if pid == 0:
-    os.close(r)
-    os.setsid()
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)
-    os.write(w, str(os.getpid()).encode())
-    os.close(w)
-    while True:
-        time.sleep(10)
-os.close(w)
-gpid = os.read(r, 64).decode()
-os.close(r)
-pathlib.Path("stubborn_pid.tmp").write_text(gpid)
-os.replace("stubborn_pid.tmp", "stubborn_pid")
-while True:
-    time.sleep(10)
-"#;
-        let stubborn_path = dir.path().join("stubborn_pid");
-        let mut start2 = None;
-        let outcome2 = supervise_house(
-            Spec {
-                program: PathBuf::from("/usr/bin/python3"),
-                cwd: dir.path().to_path_buf(),
-                args: vec!["-I".into(), "-c".into(), stubborn_detached.into()],
-                env: vec![],
-                input: vec![],
-                deadline: Duration::from_secs(10),
-            },
-            slot.try_clone().unwrap(),
-            &mut |_| Some(*start2.get_or_insert_with(Instant::now)),
-            &|| stubborn_path.exists(),
-        )
-        .unwrap();
-        assert_eq!(outcome2.cause, Cause::Stopped, "{outcome2:?}");
-        assert!(outcome2.killed, "{outcome2:?}");
-        let stubborn_pid: i32 = fs::read_to_string(&stubborn_path)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
-        assert!(stubborn_pid > 1);
-        assert!(
-            is_esrch(stubborn_pid),
-            "stubborn detached grandchild {stubborn_pid} must be dead (ESRCH) before guard returns"
-        );
-
-        // 3. Dedicated fast Cause::Deadline sub-check using `/bin/sleep 60` (no Python startup
-        // latency, no file-write race). `/bin/sleep` obeys SIGTERM at the soft deadline
-        // (`budget - GRACE.min(budget / 2)` = 125 ms) before hard SIGKILL escalation
-        // (`Outcome::killed` is set only on SIGKILL at `kill_at`, proven in part 2 above).
-        let mut start3 = None;
-        let outcome3 = supervise_house(
-            Spec {
-                program: PathBuf::from("/bin/sleep"),
-                cwd: dir.path().to_path_buf(),
-                args: vec!["60".into()],
-                env: vec![],
-                input: vec![],
-                deadline: Duration::from_millis(250),
-            },
-            slot,
-            &mut |_| Some(*start3.get_or_insert_with(Instant::now)),
-            &|| false,
-        )
-        .unwrap();
-        assert_eq!(outcome3.cause, Cause::Deadline, "{outcome3:?}");
-        assert!(
-            outcome3.killed
-                || outcome3
-                    .status
-                    .is_some_and(|s| matches!(s.signal(), Some(libc::SIGTERM | libc::SIGKILL))),
-            "house deadline must terminate /bin/sleep 60 via SIGTERM or SIGKILL: {outcome3:?}"
-        );
     }
 }

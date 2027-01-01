@@ -4,9 +4,9 @@
 
 use super::claim::{line_of, line_rows};
 use super::turn::{
-    PostedTurn, RoomTurns, StampedTurn, any_turn, post_target, posted_turn, turn_for_post,
+    PostedTurn, RoomTurns, StampedTurn, any_turn, message_target, post_target, posted_turn, turn_for_post,
 };
-use super::{RoomBody, encode, offer, over_bound, task};
+use super::{RoomBody, encode, offer, over_bound, roster, task};
 use crate::claim_line::{Line, PostOnALine, PostRead, SkipFor, guard_agent_post};
 use crate::forms::{CardRef, Cause, TurnPlacing, WakeArgs, Wakes};
 use crate::posture::PostureMode;
@@ -26,7 +26,6 @@ use core_pack_api::{
     HookPoint, InnerCall, READ_ROSTER, ScopeRoster, ScopeRosterQuery,
 };
 use forms_talk::{ReadThreadsArgs, ThreadsRead};
-use forms_tasks::{ByOriginArgs, ByOriginSeen};
 use std::collections::{BTreeMap, BTreeSet};
 
 enum RosterRead {
@@ -77,18 +76,7 @@ fn answered_author(
         return lookup(root).map(|answered| answered.author);
     }
     let head = row.field_in_form::<Option<TurnId>>("follows").ok().flatten();
-    let placing = TurnPlacing {
-        room: turn.room,
-        thread: turn.thread,
-        head: head.map(|id| id.0),
-        answers: Some(message),
-        addressed: Vec::new(),
-        once_for: None,
-        continues: None,
-        regenerates: None,
-        started_session: None,
-    };
-    let target = post_target(view, &row.place, &placing)?;
+    let target = message_target(view, &row.place, turn.room, turn.thread, head.map(|id| id.0), message);
     lookup(target).map(|answered| answered.author)
 }
 
@@ -103,25 +91,13 @@ fn open_holders(
     origins.extend(turn.thread);
     origins.extend(post.answers);
     origins.extend(post.once_for);
-    let mut holders = super::roster::task_holders(core, &origins).unwrap_or_default();
+    let mut holders = roster::task_holders(core, &origins).unwrap_or_default();
     // The hearing job runs at the vault. tasks.by_origin only walks the call's place
     // unless we also name the room. A later assignment must not wake an earlier turn.
-    if !row.place.is_inside(&cx.place) {
-        let args = ByOriginArgs { also: vec![row.place] };
-        let read: Result<ByOriginSeen, _> =
-            super::threads::inner_read(core, &leans_on::TASKS_BY_ORIGIN, &args);
-        if let Ok(seen) = read
-            && seen.unreadable == 0
-        {
-            holders.extend(
-                seen.tasks
-                    .into_iter()
-                    .filter(|t| t.open && origins.contains(&t.origin))
-                    .filter_map(|t| t.with)
-                    .filter(|(_, since)| *since <= post.at)
-                    .map(|(agent, _)| agent),
-            );
-        }
+    if !row.place.is_inside(&cx.place)
+        && let Some(assigned) = roster::assignments(core, &origins, vec![row.place])
+    {
+        holders.extend(assigned.filter(|(_, since)| *since <= post.at).map(|(agent, _)| agent));
     }
     holders
 }
@@ -138,19 +114,18 @@ fn watchers(
         .ok()
         .and_then(|v| v.as_bool())
         == Some(true);
-    let mode = core
-        .setting_at(&keys::POSTURE, &row.place)
-        .unwrap_or_else(|_| body.setting(cx, &keys::POSTURE));
-    let place = RoomBody::read_posture(mode, Value::Absent);
+    let mode = core.setting_at(&keys::POSTURE, &row.place).ok();
+    let mode = mode.as_ref().unwrap_or_else(|| body.setting(cx, &keys::POSTURE));
+    let place = RoomBody::read_posture(mode, &Value::Absent);
     let mut watchers = BTreeSet::new();
     for &agent in wakeable {
         let person_watch = core
             .setting_of_person(&keys::WATCH_UNNAMED, agent)
             .ok()
             .and_then(|v| v.as_bool());
-        if person_watch == Some(true) || (place_watch && person_watch != Some(false)) {
+        if person_watch.unwrap_or(place_watch) {
             let own = core.setting_of_person(&keys::POSTURE, agent).unwrap_or(Value::Absent);
-            let posture = place.stricter(RoomBody::read_posture(own, Value::Absent));
+            let posture = place.stricter(RoomBody::read_posture(&own, &Value::Absent));
             if posture.mode != PostureMode::Silent {
                 watchers.insert(agent);
             }
@@ -159,15 +134,8 @@ fn watchers(
     watchers
 }
 
-/// What the roster's read says of one heard turn's room or private thread, as plain values.
-/// Calls `scope.read_roster` through the Gate at the heard row's place: for a room turn that is the room's place;
-/// for a private-thread turn that is the thread's own place. The core answers as that turn's own writer is answered
-/// NOW (standing members with the agent mark, no label or history), and refuses if `scope.read_roster` is absent
-/// from this pack's Grant.
-// NEED[ROSTER-HOST]: `host_walk::room_host` (NOTES table line 3) still waits for subject controls (per-agent-in-room
-// `room.posture`, `room.unnamed_wake`, `room.host`), agent definitions (`enabled`/`active`/pen/upkeep), arrival
-// order, and room-to-project lookup (`project.read_seats`, `project.read_parent_chain`). Until those exist,
-// `unnamed_wake` is `Nobody` and `host` is `None`.
+// Re-read standing at the heard row's own place, including a private thread's audience.
+// NEED[ROSTER-HOST]: the roster alone cannot appoint a host or a writer's companion.
 fn room_values(
     body: &RoomBody,
     cx: &ActContext,
@@ -199,17 +167,8 @@ fn room_values(
     let Some(roster) = roster else {
         return Ok(RosterRead::Absent);
     };
-    let wakeable: BTreeSet<Id> = roster
-        .members
-        .iter()
-        .filter(|m| m.in_now && m.agent)
-        .map(|m| m.who)
-        .collect();
-    let speaker_is_human = roster
-        .members
-        .iter()
-        .find(|m| m.who == turn.author)
-        .is_none_or(|m| !m.agent);
+    let wakeable = roster::standing_agents(&roster);
+    let speaker_is_human = roster.member(&turn.author).is_none_or(|m| !m.agent);
     let named_agents: Vec<Id> = turn
         .addressed_to
         .iter()
@@ -336,7 +295,7 @@ fn post_line<'a>(
         return (PostRead::NoOnceFor, None);
     };
     let agent = &cx.actor.id;
-    let read = line_rows(view, Some(&cx.place), &turn).and_then(|rows| {
+    let read = line_rows(view, &cx.place, &turn).and_then(|rows| {
         // Sealing can change which agent holds the line only if claims compete.
         // The scope below depends on the actor's own live generations, not the seal.
         let mut claimants = rows.iter().filter(|r| !r.frees).map(|r| r.agent);
@@ -462,18 +421,15 @@ fn may_speak(
     if let Some(origin) = origin
         && task::holds(view, &cx.place, origin, agent)
     {
-        if let Some(ref mut facts) = answer {
-            facts.task_holders.insert(agent);
-            return admits(Some(facts), takes_part);
-        }
-        let facts = AnsweredTurn {
+        let facts = answer.get_or_insert_with(|| AnsweredTurn {
             in_this_room: true,
             speaker: ActorClass::Neither,
             named: Vec::new(),
-            task_holders: BTreeSet::from([agent]),
+            task_holders: BTreeSet::new(),
             claim_holder: holder,
-        };
-        return admits(Some(&facts), takes_part);
+        });
+        facts.task_holders.insert(agent);
+        return admits(Some(facts), takes_part);
     }
     false
 }
@@ -493,11 +449,10 @@ pub(crate) fn guard_speech(
         .setting(cx, &keys::CLAIM_BEFORE_SPEAKING)
         .as_bool()
         .unwrap_or(true);
-    let args = postcard::from_bytes::<ActInput>(&point.args)
-        .map(|frame| frame.args)
-        .unwrap_or_else(|_| point.args.clone());
+    let frame = postcard::from_bytes::<ActInput>(&point.args);
+    let args = frame.as_ref().map_or(point.args.as_slice(), |frame| frame.args.as_slice());
     // Both verbs' arguments begin with the whole placing.
-    let Ok((placing, _)) = postcard::take_from_bytes::<TurnPlacing>(&args) else {
+    let Ok((placing, _)) = postcard::take_from_bytes::<TurnPlacing>(args) else {
         return skip(view, SkipFor::Unreadable);
     };
     if required && placing.once_for.is_none() {

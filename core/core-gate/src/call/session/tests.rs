@@ -1,15 +1,18 @@
-//! The session lanes of live runs: which calls share a socket and go on from each other's cursor, and which never do.
-//! The book alone is driven with a clock the test hands in; the runs are those of a real vault, with the acts of a run
-//! made as the Gate makes them.
+//! Socket lifetime, cursor transfer and isolation across work, bindings and boots.
 
 use super::*;
 use crate::call::waiting::Waited;
 use crate::call::{
     FromOuter, FrozenActor, FrozenOrigin, HeldAct, WaitingAct, made_with, waiting_key,
 };
+use crate::call::{
+    nested::tests::admitted,
+    tests::{args_frame, at, req},
+};
+use crate::core_body::part_a::memory::SEARCH;
 use crate::judge::{ProvedActor, held_of, pack_holder};
 use crate::open::{OpenArgs, Start, StoreAt, plan_of, vault_place};
-use crate::types::{Fill, OnTheWay, Origin, ReceiptEnd, Times};
+use crate::types::{Fill, OnTheWay, Origin, ReceiptEnd};
 use core_base::fingerprint::Purpose;
 use core_base::register::Name;
 use core_decls::grant::Holder;
@@ -21,7 +24,6 @@ use core_run::{Asker, NewPackWork, PackTryEnd, StartedUnder, TryRef, WaitFor, Wo
 use serde::{Serialize, de::DeserializeOwned};
 
 const PACK: Name = Name::new("lanes");
-/// The pack that fills the port of [`PACK`].
 const FILLER: Name = Name::new("lanes_filler");
 const KIND: Name = Name::new("lanes.turn");
 const LEASE: u64 = 100_000_000;
@@ -38,16 +40,6 @@ fn id(label: &str) -> Id {
     Id::of(Purpose::new("test.session_lanes"), &[label.as_bytes()])
 }
 
-fn at(ms: u64) -> Times {
-    Times {
-        recording: Moment(ms),
-        authority: Moment(ms),
-    }
-}
-
-// ---- the book alone ----
-
-/// A book with a scope, a binding and a boot of its own.
 struct Desk {
     book: SessionBook,
     scope: Scope,
@@ -83,10 +75,9 @@ impl Desk {
     ) -> Ticket {
         let after = after.map(id);
         let (scope, binding, call) = (self.scope.clone(), id(binding), id(call));
-        let taken = self
-            .book
-            .reserve_at(self.boot, &scope, binding, call, ms, terms, after);
-        taken.unwrap()
+        self.book
+            .reserve_at(self.boot, &scope, binding, call, ms, terms, after)
+            .expect("usable session terms")
     }
 
     fn end(&mut self, ticket: &Ticket, cursor: Option<&str>) -> bool {
@@ -108,30 +99,37 @@ fn cursor(ticket: &Ticket) -> Option<&str> {
 
 #[test]
 fn a_socket_turns_over_and_drains() {
-    for (rotate, lifetime) in [(100, 300), (250, 400)] {
+    use proofs_harness::proptest::test_runner::TestRunner;
+    let check = |rotate, lifetime| {
         let mut desk = Desk::new();
         let terms = Terms {
             rotate,
             lifetime,
             ..PAIRED
         };
-        let first = desk.take("one", 0, terms, None);
-        assert!(desk.end(&first, Some("1")));
-        let below = desk.take("two", rotate - 1, terms, Some("one"));
-        assert_eq!((lane(&below), cursor(&below)), (lane(&first), Some("1")));
-        let next = desk.take("three", rotate, terms, None);
-        assert_ne!(
-            next.socket, first.socket,
-            "it takes no new call from its rotation"
-        );
-        assert!(desk.end(&below, None), "and its busy lane drains");
-        let last = desk.take("four", rotate + lifetime, terms, None);
+        let first = desk.take("first", 0, terms, None);
+        assert!(desk.end(&first, Some("cursor")));
+        let below = desk.take("below", rotate - 1, terms, Some("first"));
+        assert_eq!(lane(&below), lane(&first));
+        assert_eq!(cursor(&below), Some("cursor"));
+        let next = desk.take("next", rotate, terms, None);
+        assert_ne!(next.socket, first.socket);
+        assert!(desk.end(&below, None), "a rotating socket drains");
+        let last = desk.take("last", rotate + lifetime, terms, None);
         assert_ne!(last.socket, next.socket);
         assert!(
             !desk.end(&next, None),
-            "at its lifetime it goes, busy or not"
+            "a busy socket expires at its lifetime"
         );
-    }
+    };
+    check(100, 300);
+    check(250, 400);
+    TestRunner::default()
+        .run(&(1u64..60_000, 1u64..60_000), |(rotate, drain)| {
+            check(rotate, rotate + drain);
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]
@@ -175,19 +173,24 @@ fn a_lane_carries_one_call_at_a_time_and_its_cursor_goes_on_once() {
         None,
         "nothing is shared under another binding"
     );
-    let none = Terms {
-        capacity: 0,
-        ..PAIRED
-    };
-    let scope = desk.scope.clone();
-    let refused = desk
-        .book
-        .reserve_at(desk.boot, &scope, id("b"), id("c"), 0, none, None);
-    assert_eq!(refused, None);
+    for terms in [
+        Terms {
+            capacity: 0,
+            ..PAIRED
+        },
+        Terms {
+            lifetime: 0,
+            ..PAIRED
+        },
+    ] {
+        assert!(
+            desk.book
+                .reserve_at(desk.boot, &desk.scope, id("b"), id("c"), 0, terms, None)
+                .is_none()
+        );
+    }
 }
 
-/// Only the ticket of the call that holds a lane now releases it, once: not one of an earlier call on it, of a lane or
-/// a socket that is not there, of another boot, nor one that comes late from under another binding.
 #[test]
 fn a_lane_is_released_once_by_its_own_ticket() {
     let mut desk = Desk::new();
@@ -221,15 +224,12 @@ fn a_lane_is_released_once_by_its_own_ticket() {
     assert!(fresh.socket != next.socket && fresh.cursor.is_none());
     let elsewhere = Desk::new().take("fresh", 303, single, None);
     assert_ne!(elsewhere.socket, fresh.socket, "two Gates share no socket");
-    // Nothing caps how many go at once.
     let sockets = (0..300).map(|n| desk.take(&format!("{n}"), 303, single, None).socket);
     assert_eq!(
         sockets.collect::<std::collections::BTreeSet<_>>().len(),
         300
     );
 }
-
-// ---- the runs of a vault ----
 
 fn open(folder: &std::path::Path) -> Gate {
     let keys = core_secret::Keystore::open(&folder.join("keys")).unwrap();
@@ -240,14 +240,13 @@ fn open(folder: &std::path::Path) -> Gate {
         .unwrap()
 }
 
-fn write(gate: &mut Gate, what: &str, batch: Batch, ms: u64) {
+fn write(gate: &mut Gate, what: &str, batch: Batch) {
     let person = Holder::person(gate.folded.people.first_person().unwrap());
     let (call, verb) = (CallId(id(what)), Name::new("gate.trial_write"));
     let plan = plan_of(call, verb, person, Origin::Host, ReceiptEnd::Applied, batch);
-    crate::commit::commit_at(gate, plan, at(ms)).unwrap();
+    crate::commit::commit_at(gate, plan, at(NOW)).unwrap();
 }
 
-/// The pack's own work under `key`, begun by `started_by`; its try runs.
 fn enqueue(gate: &mut Gate, key: &str, started_by: &str) -> (WorkId, TryRef) {
     let new = NewPackWork {
         pack: &PACK,
@@ -264,104 +263,54 @@ fn enqueue(gate: &mut Gate, key: &str, started_by: &str) -> (WorkId, TryRef) {
         asker: Some(Asker::Person(id("ann"))),
         started_by: Some(pack_holder(&PACK)),
     };
-    let queued = core_run::enqueue_pack_work(&gate.store.snapshot(), &here(gate, NOW), new, LEASE);
-    write(gate, &format!("{key} {started_by}"), queued.unwrap(), NOW);
+    let queued = core_run::enqueue_pack_work(&gate.store.snapshot(), &here(gate), new, LEASE);
+    write(gate, &format!("{key} {started_by}"), queued.unwrap());
     let work = core_run::pack_work_id(&PACK, &KIND, key.as_bytes());
-    (work, running(gate, work, NOW))
+    (work, running(gate, work))
 }
 
-fn here(gate: &Gate, ms: u64) -> core_run::Here {
-    core_run::Here {
-        machine: MachineId(gate.machine),
-        copy: gate.copy,
-        now: Moment(ms),
-    }
+fn here(gate: &Gate) -> core_run::Here {
+    crate::open::run_here(gate, at(NOW))
 }
 
 fn worker(gate: &Gate) -> core_run::Holder {
     core_run::Holder::worker(MachineId(gate.machine), id("the worker"), gate.boot)
 }
 
-/// The open try of `work`, claimed and started by this boot's worker.
-fn running(gate: &mut Gate, work: WorkId, ms: u64) -> TryRef {
-    let open = core_run::read_work(&gate.store.snapshot(), work).and_then(|row| row.open_try());
-    let try_id = open.unwrap();
+fn running(gate: &mut Gate, work: WorkId) -> TryRef {
     let view = gate.store.snapshot();
-    let claim = core_run::claim(&view, &here(gate, ms), try_id, worker(gate), LEASE, None);
-    write(gate, &format!("claim {try_id:?}"), claim.unwrap(), ms);
-    let view = gate.store.snapshot();
-    let at_try = core_run::read_try(&view, try_id).unwrap().reference();
-    let started = core_run::start(&view, &here(gate, ms), at_try, &worker(gate), true, None);
-    let Ok(core_run::Started::Running(batch)) = started else {
-        panic!("the try runs: {started:?}")
-    };
-    write(gate, &format!("start {try_id:?}"), batch, ms);
-    core_run::read_try(&gate.store.snapshot(), try_id)
+    let id = core_run::open_try_of(&view, work).expect("ready try").id();
+    let batch = core_run::claim_and_start(&view, &here(gate), id, worker(gate), LEASE, true, None)
+        .expect("start try");
+    write(gate, &format!("start {id:?}"), batch);
+    core_run::read_try(&gate.store.snapshot(), id)
         .unwrap()
         .reference()
 }
 
-/// The running try `at_try` of `work` ends `how`.
-fn end(gate: &mut Gate, work: WorkId, at_try: TryRef, how: PackTryEnd, ms: u64) {
+fn end(gate: &mut Gate, work: WorkId, at_try: TryRef, how: PackTryEnd) {
     let view = gate.store.snapshot();
-    let ended = core_run::pack_try_ended(&view, &here(gate, ms), work, at_try, &worker(gate), how);
-    write(
-        gate,
-        &format!("end {:?}", at_try.try_id),
-        ended.unwrap(),
-        ms,
-    );
+    let ended = core_run::pack_try_ended(&view, &here(gate), work, at_try, &worker(gate), how);
+    write(gate, &format!("end {:?}", at_try.try_id), ended.unwrap());
 }
 
-/// A stand-in act as the Gate makes it, with a verb of the core's table taken as one of `owner`'s.
-fn act(
-    gate: &Gate,
-    call: &str,
-    owner: &Name,
-    origin: Origin,
-    actor: ProvedActor,
-    from_outer: FromOuter,
-) -> Flight {
-    let verb = gate.verbs.get(&Name::new("memory.search")).unwrap();
-    let mut row = verb.clone();
-    row.owner = owner.clone();
-    Flight {
-        call: CallId::of(&[call.as_bytes()]),
-        row,
-        origin,
-        actor,
-        request: id(call),
-        input: b"the same input".to_vec(),
-        place: vault_place(),
-        for_whom: None,
-        resumed: None,
-        hold: None,
-        clear: Vec::new(),
-        waited: None,
-        notes: Vec::new(),
-        from_outer,
-        heard: None,
-        hooks_floor: None,
-    }
+fn direct(gate: &Gate, call: &str) -> Flight {
+    let mut request = req(call, SEARCH, args_frame(&()), None);
+    request.place = vault_place();
+    admitted(gate, request, at(NOW))
 }
 
-/// A try of the pack's work `work`, as the tick runs it.
 fn try_of(gate: &Gate, work: WorkId, call: &str) -> Flight {
-    let origin = Origin::Work {
+    let mut f = direct(gate, call);
+    f.row.owner = PACK;
+    f.actor = ProvedActor::Pack(PACK);
+    f.origin = Origin::Work {
         pack: PACK,
         work: work.0,
     };
-    act(
-        gate,
-        call,
-        &PACK,
-        origin,
-        ProvedActor::Pack(PACK),
-        FromOuter::default(),
-    )
+    f
 }
 
-/// An act the body of `outer` called, carried as `GateCalls.
 fn inner(gate: &Gate, outer: &Flight, call: &str, fill: bool) -> Flight {
     let first = pack_holder(&PACK);
     let on_the_way = OnTheWay {
@@ -404,44 +353,29 @@ fn inner(gate: &Gate, outer: &Flight, call: &str, fill: bool) -> Flight {
         scope: run_of(gate, outer),
         ..FromOuter::default()
     };
-    let owner = if fill { FILLER } else { PACK };
-    act(gate, call, &owner, origin, actor, from_outer)
+    let mut f = direct(gate, call);
+    f.row.owner = if fill { FILLER } else { PACK };
+    f.actor = actor;
+    f.origin = origin;
+    f.from_outer = from_outer;
+    f
 }
 
-/// The act a call from outside becomes, as `admit` makes it.
-fn direct(gate: &Gate, call: &str) -> Flight {
-    let person = gate.folded.people.first_person().unwrap();
-    let proved = core_people::Proved {
-        person,
-        kind: core_people::ProofKind::OneMachine,
-        strength: core_people::Strength::HostWord,
-        owner_grade: true,
-    };
-    let actor = ProvedActor::Person(proved);
-    act(
-        gate,
-        call,
-        &core_pack::CORE,
-        Origin::Host,
-        actor,
-        FromOuter::default(),
-    )
+fn frozen(gate: &Gate, f: &Flight, scoped: bool) -> FrozenOrigin {
+    let origin = FrozenOrigin::freeze(&f.origin).calling(f.from_outer.by_pack.as_ref());
+    if scoped {
+        origin.scoped(kept(gate, f))
+    } else {
+        origin
+    }
 }
 
-/// A row as its stored bytes read back.
 fn stored<T: Serialize + DeserializeOwned>(row: &T) -> T {
     let bytes = postcard::to_allocvec(row).unwrap();
     postcard::from_bytes(&bytes).unwrap()
 }
 
-/// The fill held as `held.
 fn hold(gate: &Gate, fill: &Flight, scoped: bool) -> HeldAct {
-    let frozen = FrozenOrigin::freeze(&fill.origin).calling(fill.from_outer.by_pack.as_ref());
-    let origin = if scoped {
-        frozen.scoped(kept(gate, fill))
-    } else {
-        frozen
-    };
     stored(&HeldAct {
         id: held_of(fill.call),
         call: fill.call,
@@ -450,7 +384,7 @@ fn hold(gate: &Gate, fill: &Flight, scoped: bool) -> HeldAct {
         place: fill.place,
         actor: FrozenActor::freeze(&fill.actor),
         for_whom: None,
-        origin,
+        origin: frozen(gate, fill, scoped),
         request: fill.request,
         effect: id("the effect asked about"),
         ask: core_checkin::AskId(id("the ask")),
@@ -460,30 +394,15 @@ fn hold(gate: &Gate, fill: &Flight, scoped: bool) -> HeldAct {
     })
 }
 
-/// The held fill resumed as `resume_held_asked` makes it, from its row alone.
 fn resume(gate: &Gate, row: HeldAct) -> Flight {
-    let from_outer = FromOuter::of_row(&row.origin);
-    let mut f = act(
-        gate,
-        "the fill",
-        &FILLER,
-        row.origin.thaw(),
-        row.actor.thaw(),
-        from_outer,
-    );
-    f.call = row.call;
+    let mut verb = gate.verbs.get(&row.verb).unwrap().clone();
+    verb.owner = FILLER;
+    let mut f = Flight::from_held(&row, verb, FromOuter::of_row(&row.origin));
     f.resumed = Some((row, id("the held row's version")));
     f
 }
 
-/// The act `turn` kept waiting on the held fill `on`, as `waiting.
 fn wait(gate: &Gate, turn: &Flight, on: &HeldAct, scoped: bool) -> WaitingAct {
-    let frozen = FrozenOrigin::freeze(&turn.origin).calling(turn.from_outer.by_pack.as_ref());
-    let origin = if scoped {
-        frozen.scoped(kept(gate, turn))
-    } else {
-        frozen
-    };
     stored(&WaitingAct {
         call: turn.call,
         verb: turn.row.entry.decl.name.clone(),
@@ -492,7 +411,7 @@ fn wait(gate: &Gate, turn: &Flight, on: &HeldAct, scoped: bool) -> WaitingAct {
         at: turn.place,
         actor: FrozenActor::freeze(&turn.actor),
         for_whom: None,
-        origin,
+        origin: frozen(gate, turn, scoped),
         request: turn.request,
         inner: on.id,
         inner_dropped: None,
@@ -503,15 +422,11 @@ fn wait(gate: &Gate, turn: &Flight, on: &HeldAct, scoped: bool) -> WaitingAct {
 
 /// The waiting act run again as `run_again` makes it from its row, now that the fill it waited on is decided.
 fn run_again(gate: &Gate, row: WaitingAct) -> Flight {
-    let from_outer = FromOuter::of_row(&row.origin);
-    let mut f = act(
-        gate,
-        "the turn",
-        &PACK,
-        row.origin.thaw(),
-        row.actor.thaw(),
-        from_outer,
-    );
+    let mut f = direct(gate, "the turn");
+    f.row.owner = PACK;
+    f.origin = row.origin.thaw();
+    f.actor = row.actor.thaw();
+    f.from_outer = FromOuter::of_row(&row.origin);
     f.call = row.call;
     f.waited = Some(Waited {
         key: waiting_key(&row.inner),
@@ -540,7 +455,6 @@ fn take(gate: &mut Gate, lanes: &Scope, call: &str, after: Option<&str>) -> Opti
     )
 }
 
-/// One call sent and answered with a cursor of its own name.
 fn send(gate: &mut Gate, lanes: &Scope, call: &str, after: Option<&str>) -> Ticket {
     let ticket = take(gate, lanes, call, after).unwrap();
     assert!(SessionBook::finish(
@@ -568,17 +482,17 @@ fn run_lanes() {
     let held = hold(&gate, &fill, true);
     let waits = wait(&gate, &turn, &held, true);
     let try_waits = wait(&gate, &try_1, &held, true);
-    let old = [hold(&gate, &fill, false)].map(|row| resume(&gate, row));
+    let old = resume(&gate, hold(&gate, &fill, false));
     let old_turn = run_again(&gate, wait(&gate, &turn, &held, false));
 
     let again = PackTryEnd::TryAgain {
         not_before: Moment(NOW),
         left: Vec::new(),
     };
-    end(&mut gate, work, first, again, NOW);
-    let next = core_run::next_try(&gate.store.snapshot(), &here(&gate, NOW), work, Asker::Core);
-    write(&mut gate, "the next try", next.unwrap().1, NOW);
-    let second = running(&mut gate, work, NOW);
+    end(&mut gate, work, first, again);
+    let next = core_run::next_try(&gate.store.snapshot(), &here(&gate), work, Asker::Core);
+    write(&mut gate, "the next try", next.unwrap().1);
+    let second = running(&mut gate, work);
     let same_run = [
         try_of(&gate, work, "try 2"),
         fill,
@@ -598,7 +512,7 @@ fn run_lanes() {
         );
         last = call;
     }
-    for flight in old.iter().chain([&old_turn]) {
+    for flight in [&old, &old_turn] {
         assert_eq!(of(&gate, flight), None, "kept without its run");
     }
     // Other work of the same pack under the same act, and two calls from outside, each for itself.
@@ -619,7 +533,7 @@ fn run_lanes() {
         word: Name::new("lanes.refused"),
         not_before: Moment(NOW),
     };
-    end(&mut gate, work, second, refused, NOW);
+    end(&mut gate, work, second, refused);
     assert_eq!(of(&gate, &try_of(&gate, work, "after")), None);
     assert_eq!(take(&mut gate, &run, "after", None), None);
     assert!(SessionBook::sweep(&mut gate).contains(&asked.socket));
@@ -637,7 +551,7 @@ fn run_lanes() {
     let busy = take(&mut gate, &new, "busy", None).unwrap();
     drop(gate);
     let mut gate = open(folder.path());
-    running(&mut gate, work, NOW);
+    running(&mut gate, work);
     let lanes = of(&gate, &try_of(&gate, work, "try 4")).unwrap();
     assert!(!SessionBook::finish(&mut gate, &busy, None));
     let fresh = send(&mut gate, &lanes, "four", Some("three"));
@@ -659,11 +573,11 @@ fn a_run_that_does_not_run_holds_no_lane() {
     });
     let [paused, stopped, finished, retired, going] = &runs;
     let ann = WaitFor::Person(id("ann"));
-    let pause = core_run::park(&gate.store.snapshot(), &here(&gate, NOW), paused.1, ann);
-    write(&mut gate, "a pause", pause.unwrap(), NOW);
-    let stop = core_run::cancel(&gate.store.snapshot(), &here(&gate, NOW), stopped.0);
-    write(&mut gate, "a stop", stop.unwrap(), NOW);
-    end(&mut gate, finished.0, finished.1, PackTryEnd::Done, NOW);
+    let pause = core_run::park(&gate.store.snapshot(), &here(&gate), paused.1, ann);
+    write(&mut gate, "a pause", pause.unwrap());
+    let stop = core_run::cancel(&gate.store.snapshot(), &here(&gate), stopped.0);
+    write(&mut gate, "a stop", stop.unwrap());
+    end(&mut gate, finished.0, finished.1, PackTryEnd::Done);
     let other_binding = reserve(
         &mut gate,
         &retired.2,

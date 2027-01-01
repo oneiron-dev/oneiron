@@ -24,11 +24,10 @@ serde_json = { workspace = true }
 [dev-dependencies]
 core-gate = { workspace = true }
 core-grant = { workspace = true }
-core-machine = { workspace = true }
-core-pack = { workspace = true }
 core-vault = { workspace = true }
 pack-agent-definitions = { path = "../pack-agent-definitions" }
 pack-agent-dispatch = { path = "../pack-agent-dispatch" }
+pack-recall-ranking = { path = "../pack-recall-ranking" }
 proofs-test-client = { path = "../../proofs/proofs-test-client" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

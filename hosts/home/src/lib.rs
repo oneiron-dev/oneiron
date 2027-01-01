@@ -26,6 +26,7 @@ mod mcp_http_door;
 mod mcp_oauth;
 #[cfg(target_os = "linux")]
 mod native;
+mod owner_cli;
 pub mod pages_host;
 pub mod read_pool;
 mod resident_command;
@@ -94,26 +95,18 @@ pub fn run_with(
     {
         return pages_host::command(rest);
     }
-    if let Some(code) = resident_command::command(&args) {
-        return code;
-    }
-    if let Some(code) = mcp_books::command(&args) {
-        return code;
-    }
-    if let Some(code) = mcp_oauth::command(&args) {
-        return code;
-    }
-    if let Some(code) = session_out::command(&args) {
-        return code;
-    }
-    if let Some(code) = training::command(&args) {
-        return code;
-    }
-    if let Some(code) = seat_choice::command(&args) {
-        return code;
-    }
-    if let Some(code) = companion::command(&args) {
-        return code;
+    for handler in [
+        resident_command::command,
+        mcp_books::command,
+        mcp_oauth::command,
+        session_out::command,
+        training::command,
+        seat_choice::command,
+        companion::command,
+    ] {
+        if let Some(code) = handler(&args) {
+            return code;
+        }
     }
     if let Some(code) = host_mcp::command(&args, || linked().forms) {
         return code;

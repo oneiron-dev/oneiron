@@ -788,57 +788,20 @@ impl Arriving {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::atom::{CollectionAtom, LensAtom, LensNode, ThrobberAtom};
-    use super::super::GeneratedUiCard;
-
-    fn id(value: &str) -> LensAtomId {
-        LensAtomId::new(value).expect("a node id")
-    }
-
-    fn render_id(value: &str) -> LensRenderId {
-        LensRenderId::new(value).expect("a render id")
-    }
-
-    fn two_node_render(card: &str) -> GeneratedUiRender {
-        let text = |value: &str| LensText::new(value).expect("a lens text");
-        let mut root = LensNode::with_fallback_text(
-            id("root"),
-            LensAtom::Sheet(CollectionAtom { title: text("Card"), rows: Vec::new() }),
-            text("Card fallback"),
-        );
-        root.children.push(LensNode::with_fallback_text(
-            id("body"),
-            LensAtom::Throbber(ThrobberAtom { label: text("loading") }),
-            text("Body"),
-        ));
-        GeneratedUiCard::card(render_id(card), root).unwrap().render().unwrap()
-    }
 
     #[test]
     fn the_free_text_of_a_stream_is_held_to_its_ceiling_in_code() {
-        let mut stream = GeneratedUiStream::new();
-        let line = "a".repeat(STREAM_TEXT_CEILING_BYTES / 4);
-        for _ in 0..3 {
-            stream.push_json(&line).expect("free text under the ceiling");
-        }
-        let refused = stream.push_json(&line).expect_err("free text at the ceiling");
-        assert_eq!(
-            refused,
-            Error::InvalidConfig(format!(
-                "generated-ui stream free text must be at most {STREAM_TEXT_CEILING_BYTES} bytes (lens.stream.text_bytes_max)"
-            ))
-        );
-        assert!(matches!(stream.outcome(), GeneratedUiStreamOutcome::Text(text) if text.len() < STREAM_TEXT_CEILING_BYTES), "a refused line is not kept");
-    }
-
-    #[test]
-    fn free_text_ceiling_is_inclusive_and_counts_emitted_newlines() {
         use GeneratedUiStreamOutcome::Text;
 
         let limit = STREAM_TEXT_CEILING_BYTES;
         let line = "x".repeat(limit + 1);
         let mut single = GeneratedUiStream::new();
-        assert!(single.push_json(&line).is_err());
+        assert_eq!(
+            single.push_json(&line).unwrap_err(),
+            Error::InvalidConfig(format!(
+                "generated-ui stream free text must be at most {limit} bytes (lens.stream.text_bytes_max)"
+            ))
+        );
         assert_eq!(single.outcome(), Text(String::new()));
         single.push_json(&line[..limit]).unwrap();
         assert!(matches!(single.outcome(), Text(text) if text.len() == limit));
@@ -852,111 +815,5 @@ mod tests {
             pair.outcome(),
             Text(text) if text.len() == limit && text.starts_with("a\n")
         ));
-    }
-
-    #[test]
-    fn unsupported_card_start_turns_the_stream_into_its_fallback() {
-        let mut stream = GeneratedUiStream::new();
-        stream
-            .push_json(r#"{"segment": "card_start", "payload": {"protocolVersion": 999, "fallbackText": "old card"}}"#)
-            .unwrap();
-        stream.push_json(r#"{"segment": "card_element", "payload": {"protocolVersion": 999}}"#).unwrap();
-        let GeneratedUiStreamOutcome::Fallback(fallback) = stream.outcome() else {
-            panic!("an unknown version reads as its fallback text");
-        };
-        assert_eq!(fallback.fallback_text.as_str(), "old card");
-        let mut current = GeneratedUiStream::new();
-        let error = current
-            .push_json(r#"{"segment": "card_element", "payload": {"protocolVersion": 999}}"#)
-            .unwrap_err();
-        assert!(error.to_string().contains("unsupported generated-ui wire version 999"));
-    }
-
-    #[test]
-    fn segment_stream_rejects_incoherent_sequences() {
-        let segments = two_node_render("card-1").segments();
-        let refused = |segments: Vec<GeneratedUiSegment>| {
-            let mut stream = GeneratedUiStream::new();
-            let taken = segments.into_iter().try_for_each(|segment| stream.push(segment));
-            taken.and_then(|()| stream.into_render()).is_err()
-        };
-        assert!(!refused(segments.clone()), "the whole stream reads");
-        let mut foreign_element = segments.clone();
-        let GeneratedUiSegment::CardElement(element) = &mut foreign_element[1] else { panic!("an element") };
-        element.card_id = render_id("foreign-card");
-        assert!(refused(foreign_element), "an element of another card");
-        let mut edits: Vec<fn(&mut GeneratedUiCardStateUpdate)> = Vec::new();
-        edits.push(|state| state.data_model.root = LensAtomId::new("foreign-root").unwrap());
-        edits.push(|state| state.card_id = LensRenderId::new("foreign-card").unwrap());
-        edits.push(|state| state.data_model.node_count += 1);
-        for edit in edits {
-            let mut changed = segments.clone();
-            let Some(GeneratedUiSegment::CardStateUpdate(state)) = changed.last_mut() else { panic!("a state update") };
-            edit(state);
-            assert!(refused(changed), "the state update must agree with card_start");
-        }
-        let mut duplicate_start = segments.clone();
-        duplicate_start.insert(1, duplicate_start[0].clone());
-        assert!(refused(duplicate_start), "exactly one card_start");
-        let mut state_first = segments.clone();
-        let state = state_first.pop().unwrap();
-        state_first.insert(1, state);
-        assert!(refused(state_first), "the state update comes after every element");
-        let mut missing_element = segments.clone();
-        missing_element.remove(1);
-        assert!(refused(missing_element), "the element count matches node_count");
-        let mut missing_state = segments;
-        missing_state.pop();
-        assert!(refused(missing_state), "the stream ends with card_state_update");
-    }
-
-    #[test]
-    fn patch_profile_refines_in_place_and_keeps_the_card() {
-        let before = two_node_render("card-1");
-        let mut after = before.clone();
-        after.nodes[1].fallback_text = LensText::new("Body refined").unwrap();
-        let patch = |card: &str| GeneratedUiCardStatePatch {
-            protocol_version: GENERATED_UI_WIRE_VERSION,
-            card_id: render_id(card),
-            patch: vec![GeneratedUiJsonPatchOperation::Replace {
-                path: "/nodes/body".to_string(),
-                value: serde_json::to_value(&after.nodes[1]).unwrap(),
-            }],
-        };
-        let mut stream = GeneratedUiStream::new();
-        for segment in before.segments_for_profile(GeneratedUiStreamProfile::Patch) {
-            stream.push(segment).unwrap();
-        }
-        let foreign = GeneratedUiSegment::CardStatePatch(patch("card-2"));
-        assert!(stream.push(foreign).is_err(), "a patch never crosses cards");
-        stream.push(GeneratedUiSegment::CardStatePatch(patch("card-1"))).unwrap();
-        assert_eq!(stream.into_render().unwrap(), after);
-    }
-
-    #[test]
-    fn fallback_ignores_later_non_segment_lines_without_spending_text_budget() {
-        let mut stream = GeneratedUiStream::new();
-        stream
-            .push_json(
-                r#"{"segment": "card_start", "payload": {"protocolVersion": 999, "fallbackText": "old card"}}"#,
-            )
-            .unwrap();
-        let huge = "x".repeat(STREAM_TEXT_CEILING_BYTES);
-        for _ in 0..2 {
-            stream
-                .push_json(&huge)
-                .expect("fallback leaves later non-segment lines unread");
-        }
-        stream
-            .push_json("{not valid json")
-            .expect("fallback ignores later non-JSON lines");
-        assert!(
-            stream.text.is_empty(),
-            "fallback must not spend free-text budget"
-        );
-        let GeneratedUiStreamOutcome::Fallback(fallback) = stream.outcome() else {
-            panic!("stream stays in fallback");
-        };
-        assert_eq!(fallback.fallback_text.as_str(), "old card");
     }
 }

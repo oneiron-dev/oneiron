@@ -27,7 +27,6 @@ use std::collections::{BTreeMap, BTreeSet};
 const TALK_PACK: Name = Name::new("talk");
 const TALK_JOB_END: Name = Name::new("talk.turn.job_end");
 const PURPOSE_TALK_CONVERSATION: Purpose = Purpose::new("talk.conversation");
-const VERDICT_MAX_BYTES: usize = 256;
 
 /// `talk`'s `BoundJobEnd` by its field order: a post, then the four bound ids. The post is `talk`'s published form; no
 /// crate of forms holds the whole yet.
@@ -101,8 +100,7 @@ pub(super) fn require_issuer(call: &Call) -> Result<(Option<Id>, Id), Refusal> {
 
 fn load_bound(call: &Call, order: Id, bad_word: Name) -> Result<(OrderRow, Binding), Refusal> {
     let row = orders::order(call, order)?;
-    let bound: Binding = call
-        .row(&orders::binding_key(order))
+    let bound = orders::order_binding(call, order)
         .ok_or_else(|| refuse(bad_word.clone(), "order has no accepted return binding"))?;
     if !bound.placed
         || bound.ticket.target.place != call.cx.place
@@ -111,14 +109,6 @@ fn load_bound(call: &Call, order: Id, bad_word: Name) -> Result<(OrderRow, Bindi
         return Err(refuse(bad_word, "order return binding does not stand here"));
     }
     Ok((row, bound))
-}
-
-fn valid_verdict_shape(verdict: &str) -> bool {
-    !verdict.trim().is_empty()
-        && verdict.len() <= VERDICT_MAX_BYTES
-        && !verdict.contains('\n')
-        && !verdict.contains('\r')
-        && !verdict.bytes().any(|b| b == 0)
 }
 
 fn validate_evidence_outputs(
@@ -549,7 +539,7 @@ fn verify_verdict_for_terminal(
             let text = std::str::from_utf8(&bytes)
                 .map_err(|_| invalid("verdict output is not valid UTF-8"))?;
             let line = text.strip_suffix('\n').unwrap_or(text);
-            if !valid_verdict_shape(line) || line != verdict {
+            if !super::detached::valid_verdict_shape(line) || line != verdict {
                 return Err(invalid("verdict does not match returned verdict output"));
             }
             if super::detached::is_plan_v1(&bound.ticket.rule) {
@@ -699,7 +689,7 @@ fn finish(call: &Call) -> Result<Answer, Refusal> {
             ))
         };
     }
-    if !valid_verdict_shape(&req.verdict) {
+    if !super::detached::valid_verdict_shape(&req.verdict) {
         return Err(refuse(
             words::RESULT_INVALID,
             "verdict must be one nonempty line of at most 256 UTF-8 bytes",
@@ -851,15 +841,15 @@ fn verify_terminal_attempt(
     )
 }
 
-fn read(call: &Call) -> Result<Answer, Refusal> {
+fn reader(call: &Call, denied: &str) -> Result<(Id, Binding, Id), Refusal> {
     let OrderRef { order } = orders::exact(&call.input.args)?;
     let (_, bound) = load_bound(call, order, words::RESULT_DENIED)?;
-    let caller = orders::person(call).map_err(|_| {
-        refuse(
-            words::RESULT_DENIED,
-            "only the proved lead may read this result",
-        )
-    })?;
+    let caller = orders::person(call).map_err(|_| refuse(words::RESULT_DENIED, denied))?;
+    Ok((order, bound, caller))
+}
+
+fn read(call: &Call) -> Result<Answer, Refusal> {
+    let (order, bound, caller) = reader(call, "only the proved lead may read this result")?;
     if caller != bound.ticket.target.lead
         || call.cx.for_whom != Holder::person(caller)
         || !super::reports::legacy_bound_lead_allowed(call, order, &bound, caller, false)
@@ -892,14 +882,7 @@ fn read(call: &Call) -> Result<Answer, Refusal> {
 }
 
 fn delivery(call: &Call) -> Result<Answer, Refusal> {
-    let OrderRef { order } = orders::exact(&call.input.args)?;
-    let (_, bound) = load_bound(call, order, words::RESULT_DENIED)?;
-    let caller = orders::person(call).map_err(|_| {
-        refuse(
-            words::RESULT_DENIED,
-            "only the bound carrier may read delivery state",
-        )
-    })?;
+    let (order, bound, caller) = reader(call, "only the bound carrier may read delivery state")?;
     let nested_ok =
         !call.core.called_by_a_body() || call.core.calling_pack().as_ref() == Some(&TALK_PACK);
     if !nested_ok
@@ -959,14 +942,7 @@ fn verified_marked_turn(target: &ReturnPath, rows: &[(Vec<u8>, Vec<u8>)]) -> Opt
 }
 
 fn reconcile(call: &Call) -> Result<Answer, Refusal> {
-    let OrderRef { order } = orders::exact(&call.input.args)?;
-    let (_, bound) = load_bound(call, order, words::RESULT_DENIED)?;
-    let caller = orders::person(call).map_err(|_| {
-        refuse(
-            words::RESULT_DENIED,
-            "only the bound carrier may reconcile delivery",
-        )
-    })?;
+    let (order, bound, caller) = reader(call, "only the bound carrier may reconcile delivery")?;
     if call.core.called_by_a_body()
         || caller != bound.ticket.target.carrier
         || call.cx.for_whom != Holder::person(caller)

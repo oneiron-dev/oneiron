@@ -1,19 +1,6 @@
-//! `oneiron --as <folder> companion (--name <name> | --agent <person-id>) [--behind <person-id>]`: names the vault's
-//! companion, the agent that leads its root project, and binds it to the person behind it. `oneiron make` and
-//! `oneiron host init` take `--companion <name>`: the vault they make names its companion before the call ends.
-//!
-//! [`name_companion`] is the one step behind both. It joins acts that stand, each a call of the caller's own, and
-//! judges nothing itself. An agent of the vault is taken as it is. Where no agent in has the name, the caller invites
-//! one and accepts for it (`people.invite`, `people.accept`): that needs no pack and no saved definition, so a vault
-//! just made can do it, and it hands out no key. One revision of the root project, signed by the caller, then seats
-//! the agent. Last, `people.bind_companion` puts a person behind it: the one `--behind` names. Without that word an
-//! agent bound to nobody is bound to the caller, and one that is bound stays with its person.
-//!
-//! What a part refuses or holds ends the step with that part's word, and its one line names the parts done. The same
-//! command again goes on from there and does nothing twice.
-
-#[path = "door_batch.rs"]
-pub(crate) mod door_batch;
+//! Both `companion` and `make`/`host init --companion` run the caller's own acts.
+//! On refusal or hold, the JSON line reports partial progress. Repeating the command
+//! resumes from the vault's receipts without issuing a second key or taking over a binding.
 
 use core_gate::company_frame::CompanyFrameRequest;
 use core_gate::core_body::part_a::project::{
@@ -52,16 +39,10 @@ const MAKING_USAGE: &str = "companion.usage: `make` and `host init` take one `--
 const NO_VAULT_MADE: &str = "companion.usage: this call made no vault, so it named no companion. \
                              `oneiron --as <folder> companion` names one in a vault that stands";
 
-/// The flag of a making.
 const FLAG: &str = "--companion";
-
-/// The flag that names the person behind the companion. A making has none: its first Owner is that person.
 const BEHIND: &str = "--behind";
-
-/// How long an invitation waits for its accept, which may itself wait for a yes: 30 days.
 const WAITS_MS: u64 = 30 * 86_400_000;
 
-/// Runs `args` when they are this command's; `None` leaves them to the next one.
 pub fn command(args: &[String]) -> Option<ExitCode> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let ["--as", folder, "companion", rest @ ..] = words.as_slice() else {
@@ -79,27 +60,24 @@ pub fn command(args: &[String]) -> Option<ExitCode> {
     Some(ExitCode::from(code))
 }
 
-/// Runs `args` when they are `make` or `host init` told `--companion <name>`; `None` leaves them to the next one. The
-/// base host knows no such flag: `making` runs it on the other words, and the vault it makes names its companion while
-/// it is still open.
+/// The base host never sees `--companion`. Its callback runs while the new vault is open.
 pub fn at_the_making(
     args: &[String],
     making: impl FnOnce(&[&str]) -> ExitCode,
 ) -> Option<ExitCode> {
-    /// How the step ended in the vault this process made.
     static ENDED: OnceLock<u8> = OnceLock::new();
     let mut words: Vec<&str> = args.iter().map(String::as_str).collect();
     if !matches!(words.as_slice(), ["make", _, _, ..] | ["host", "init", ..]) {
         return None;
     }
     let at = words.iter().position(|word| *word == FLAG)?;
-    words.remove(at);
-    let name = (at < words.len()).then(|| words.remove(at).to_string());
-    let alone = !words.contains(&FLAG) && !words.contains(&"--joining");
-    let Some(name) = name.filter(|name| alone && is_a_name(name)) else {
+    let alone = !words[at + 1..].contains(&FLAG) && !words.contains(&"--joining");
+    let Some(&name) = words.get(at + 1).filter(|name| alone && is_a_name(name)) else {
         eprintln!("{MAKING_USAGE}");
         return Some(ExitCode::from(2));
     };
+    let name = name.to_owned();
+    words.drain(at..=at + 1);
     host_node::program::install_after_making(Box::new(move |host, keys| {
         let named = name_companion(Caller::of_the_made(host, keys), &Wanted::Name(&name), None);
         let _ = ENDED.set(named.ends());
@@ -116,20 +94,16 @@ pub fn at_the_making(
     Some(ExitCode::from(ended))
 }
 
-/// A blank word is no name, and a flag in the place of one says that the name was left out.
 fn is_a_name(word: &str) -> bool {
     !word.trim().is_empty() && !word.starts_with("--")
 }
 
-/// Whom the caller wants as the companion.
-pub enum Wanted<'a> {
-    /// The agent in who has this name, or else a new one.
+enum Wanted<'a> {
     Name(&'a str),
     Agent(PersonId),
 }
 
 impl<'a> Wanted<'a> {
-    /// The words after `companion`: exactly one of the two, and the person to stand behind it where they name one.
     fn read(words: &[&'a str]) -> Option<(Wanted<'a>, Option<PersonId>)> {
         let person = |id: &str| serde_json::from_value(json!(id)).ok();
         let (wanted, behind) = match words {
@@ -145,9 +119,8 @@ impl<'a> Wanted<'a> {
     }
 }
 
-/// What one run of the step did: the line it prints.
-#[derive(Serialize)]
-pub struct Named {
+#[derive(Default, Serialize)]
+struct Named {
     companion: Option<PersonId>,
     admitted: bool,
     seated: bool,
@@ -164,7 +137,6 @@ impl Named {
         serde_json::to_string(self).expect("plain data")
     }
 
-    /// Tells the standard error what stopped the step, if something did: the exit code.
     fn ends(&self) -> u8 {
         let Some(stop) = &self.stopped else {
             return 0;
@@ -174,16 +146,20 @@ impl Named {
     }
 }
 
-/// Why the step went no further.
 enum Stop {
-    /// A word of the command's own.
     Own(String),
     /// The vault could not be asked, or its answer not read.
     Unasked(String),
     /// The act of this verb waits for a yes. `rows`: what the hold wrote, its ask among them.
-    Held { verb: Name, rows: Vec<RowKey> },
+    Held {
+        verb: Name,
+        rows: Vec<RowKey>,
+    },
     /// `used`: an earlier run used the call's name, and its act got no yes or was another request.
-    Refused { refusal: Refusal, used: bool },
+    Refused {
+        refusal: Refusal,
+        used: bool,
+    },
 }
 
 impl fmt::Display for Stop {
@@ -199,22 +175,12 @@ impl fmt::Display for Stop {
     }
 }
 
-/// THE STEP. The agent that `wanted` names is the vault's companion once every part here is done: it is in the vault,
-/// it has the lead's seat of the root project and a member's, and a person is behind it: `behind`, where the call
-/// names one. `caller` is who asks for each part, or why nobody can.
-pub fn name_companion(
+fn name_companion(
     caller: Result<Caller<'_>, String>,
     wanted: &Wanted<'_>,
     behind: Option<PersonId>,
 ) -> Named {
-    let mut named = Named {
-        companion: None,
-        admitted: false,
-        seated: false,
-        behind: None,
-        bound: false,
-        stopped: None,
-    };
+    let mut named = Named::default();
     let step = caller
         .map_err(Stop::Unasked)
         .and_then(|mut caller| caller.names(wanted, behind, &mut named));
@@ -222,11 +188,9 @@ pub fn name_companion(
     named
 }
 
-/// One call as the caller: its name, its verb, the place of an act that states one, its arguments.
 type Call<'a> = dyn FnMut(&str, &Name, Option<Place>, Vec<u8>) -> Result<Vec<u8>, Stop> + 'a;
 
-/// Who names the companion: how the vault is asked as them, and the key that signs their revision.
-pub struct Caller<'a> {
+struct Caller<'a> {
     call: Box<Call<'a>>,
     root: ProjectId,
     keys: Keystore,
@@ -234,14 +198,13 @@ pub struct Caller<'a> {
 }
 
 impl<'a> Caller<'a> {
-    /// The one whose key stands in `folder`, at the door of a served vault.
     fn at_the_door(folder: &Path) -> Result<Caller<'static>, String> {
         let door = door::found_door().ok_or_else(|| {
             let var = door::DOOR_VAR;
             format!("host.no_door: set {var} to a door that `run <data> <keys>` serves")
         })?;
         let own = OwnKey::open(folder)?;
-        let first = door_batch::read_first_person_batch(&door)?;
+        let first = read_first_person(&door)?;
         Ok(Caller {
             root: root_id(first),
             keys: Keystore::read(folder).map_err(|refusal| refusal.to_string())?,
@@ -301,7 +264,6 @@ impl<'a> Caller<'a> {
         })
     }
 
-    /// The parts of the step, in their order. `named` holds each as soon as it is done.
     fn names(
         &mut self,
         wanted: &Wanted<'_>,
@@ -318,7 +280,7 @@ impl<'a> Caller<'a> {
                 )));
             }
             Wanted::Agent(id) => *id,
-            Wanted::Name(name) => match agents_of(who.clone(), name).as_slice() {
+            Wanted::Name(name) => match agents_of(&who, name).as_slice() {
                 [] => {
                     let agent = self.admits(me, name)?;
                     named.admitted = true;
@@ -341,7 +303,6 @@ impl<'a> Caller<'a> {
         self.binds(me, agent, behind, named)
     }
 
-    /// The agent leads the root project and is a member of it: whether it took a revision of this run's.
     fn seats(&mut self, me: PersonId, agent: PersonId) -> Result<bool, Stop> {
         let lead: Option<PersonId> = self.reads(&READ_ROOT_LEAD, &Nothing)?;
         if lead == Some(agent) {
@@ -366,9 +327,8 @@ impl<'a> Caller<'a> {
         Ok(true)
     }
 
-    /// The agent has its person behind it: whom the call names, or else whoever is there, or else the caller. So a
-    /// call that names nobody takes no companion from anyone. What an earlier run bound may be changed since, and its
-    /// call, told again, has its first answer and does nothing: the bind is then told anew, under the next name.
+    /// Only an explicit `--behind` can replace a binding. A replay returns the first
+    /// answer even if the binding has since changed, so re-read before reporting success.
     fn binds(
         &mut self,
         me: PersonId,
@@ -377,23 +337,22 @@ impl<'a> Caller<'a> {
         named: &mut Named,
     ) -> Result<(), Stop> {
         let part = json!(["companion", me, "bind", agent]);
-        let (mut n, mut told) = (0, false);
+        let mut n = 0;
         loop {
             let who: WhoIsIn = self.reads(&people::READ, &())?;
             named.behind = who.companion_of(&agent);
             let behind = behind.or(named.behind).unwrap_or(me);
             if named.behind == Some(behind) {
-                named.bound = told;
+                named.bound = n > 0;
                 return Ok(());
             }
             let bind = BindCompanionArgs { agent, behind };
             self.asks_from(&mut n, &part, &people::BIND_COMPANION, None, &bind)?;
-            (n, told) = (n + 1, true);
+            n += 1;
         }
     }
 
-    /// A new agent of this name: the caller's invitation, and its accept. An invitation that is over, and one whose
-    /// agent has gone since, gives way to the next.
+    /// Expired invitations and accepted agents that have since left need a new invitation.
     fn admits(&mut self, me: PersonId, name: &str) -> Result<PersonId, Stop> {
         const OVER: [Name; 3] = [INVITATION_CLOSED, INVITATION_RAN_OUT, INVITATION_UNKNOWN];
         let invite = InviteArgs {
@@ -425,8 +384,6 @@ impl<'a> Caller<'a> {
         }
     }
 
-    /// The end of the step where the vault refuses the caller the accept: the invitation is taken back, unless an
-    /// earlier run did so, and nothing half done is left.
     fn takes_back(&mut self, invitation: &InvitationArgs, mut refusal: Refusal) -> Stop {
         match self.tells(&door::fresh_name(), &people::WITHDRAW, None, invitation) {
             Ok(_) => {}
@@ -441,12 +398,9 @@ impl<'a> Caller<'a> {
         }
     }
 
-    /// A part the vault may hold, told under a name made of what it is. A run after a yes so tells the same call and
-    /// is given its answer; an act that got no yes is told anew, under the next name. So is an Owner's act that still
-    /// waits since an earlier run, once its ask is taken back: nobody may be there to answer it, and the rules in
-    /// force now judge the new one. One ask stands at a time. Nobody else may take an ask back: theirs waits on for
-    /// an answer. Only an act told under a name of this part is taken back: every other act of the caller's stands.
-    /// Start at the part's `n`th name; `n` ends at the name that has the answer.
+    /// A deterministic name recovers the original answer after approval. Retry a
+    /// refused act under the next name. Only withdraw a pending ask of this same
+    /// caller and step, and only if the vault permits it.
     fn asks_from(
         &mut self,
         n: &mut u32,
@@ -464,8 +418,7 @@ impl<'a> Caller<'a> {
                     let ask = act.ask.0.to_stored();
                     rows.iter().any(|row| row.key == ask)
                 }),
-                // A revision holds the moment it was signed at, and a bind the person its run named, so a later run may
-                // not tell the same call. An act that ended without a yes waits no more.
+                // A different signature time or bind target can change a replay's arguments.
                 Err(Stop::Refused { refusal, .. }) if refusal.word == CALL_ID_REUSED => {
                     self.told_under(&name, verb, place, &waiting)?
                 }
@@ -480,9 +433,7 @@ impl<'a> Caller<'a> {
         }
     }
 
-    /// Which of the waiting acts an earlier run told under `name`: the vault's record has the call of each act it
-    /// held. Where the record does not say, as to a caller who may not read it, the step still waits: nothing is taken
-    /// back, and nothing asked anew.
+    /// An absent or ambiguous receipt cannot authorize a withdrawal.
     fn told_under(
         &mut self,
         name: &str,
@@ -503,11 +454,11 @@ impl<'a> Caller<'a> {
             };
             let mut held = self.reads::<ReceiptsPage>(&RECEIPTS, &then)?.receipts;
             held.retain(|one| one.end == ReceiptEnd::Held && one.verb == *verb);
-            let calls: Vec<CallId> = held.iter().map(|one| one.call).collect();
-            if calls == [call] {
-                return Ok(Some(at));
+            match held.as_slice() {
+                [only] if only.call == call => return Ok(Some(at)),
+                [] => unsaid = true,
+                many => unsaid |= many.iter().any(|one| one.call == call),
             }
-            unsaid |= calls.is_empty() || calls.contains(&call);
         }
         if unsaid {
             return Err(Stop::Held {
@@ -518,7 +469,6 @@ impl<'a> Caller<'a> {
         Ok(None)
     }
 
-    /// The ask of an earlier run is taken back. Where the vault refuses the caller that, its act waits on.
     fn asks_no_more(&mut self, act: OwnHeldActSeen) -> Result<(), Stop> {
         let back = WithdrawArgs {
             ask: act.ask,
@@ -534,7 +484,6 @@ impl<'a> Caller<'a> {
         }
     }
 
-    /// What the vault lets the caller read now.
     fn reads<T: DeserializeOwned>(
         &mut self,
         verb: &Name,
@@ -556,15 +505,29 @@ impl<'a> Caller<'a> {
     }
 }
 
-/// The agents in of this name, one they have or had.
-fn agents_of(mut who: WhoIsIn, name: &str) -> Vec<PersonId> {
-    who.people.retain(|(_, kind)| *kind == PersonKind::Agent);
-    let agents: BTreeSet<PersonId> = who.people.iter().map(|(id, _)| *id).collect();
-    who.labels.retain(|(id, _)| agents.contains(id));
-    who.aliases.retain(|(id, _)| agents.contains(id));
+fn agents_of(who: &WhoIsIn, name: &str) -> Vec<PersonId> {
     let found = who.find_name(name);
-    let many = found.candidates().iter().copied();
-    found.resolved().into_iter().chain(many).collect()
+    let agents: BTreeSet<_> = who
+        .people
+        .iter()
+        .filter_map(|(id, kind)| (*kind == PersonKind::Agent).then_some(*id))
+        .collect();
+    found
+        .resolved()
+        .into_iter()
+        .chain(found.candidates().iter().copied())
+        .filter(|id| agents.contains(id))
+        .collect()
+}
+
+fn read_first_person(path: &Path) -> Result<PersonId, String> {
+    let batch = [json!({"jsonrpc": "2.0", "id": 1, "method": "status", "params": {}})];
+    let replies = door::ask_batch(path, &batch).map_err(|e| failed(path, &e))?;
+    let status = replies
+        .first()
+        .ok_or_else(|| failed(path, &"empty status batch reply"))?;
+    serde_json::from_value(status["result"]["first_person"].clone())
+        .map_err(|_| failed(path, &"the vault names no first person"))
 }
 
 fn read<T: DeserializeOwned>(verb: &Name, output: &[u8]) -> Result<T, Stop> {
@@ -572,7 +535,6 @@ fn read<T: DeserializeOwned>(verb: &Name, output: &[u8]) -> Result<T, Stop> {
         .map_err(|_| Stop::Unasked(format!("the vault's answer to {verb} does not read here")))
 }
 
-/// The door's reply to a call of `verb`.
 fn answered(verb: &Name, reply: &Value) -> Result<Vec<u8>, Stop> {
     let (result, refused) = (&reply["result"], &reply["error"]["data"]);
     if let Ok(refusal) = serde_json::from_value::<Refusal>(refused.clone()) {

@@ -117,19 +117,23 @@ fn lead_files() {
     vault.reopen();
     let mut desk = Desk { vault, lead };
 
+    // The local port requires Linux O_PATH and /proc/self/fd. It fails closed elsewhere.
+    let pinned = cfg!(all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ));
+    let expected = |text: &str| pinned.then(|| text.to_owned());
     assert_eq!(
-        desk.read("docs", "section/page", None).unwrap(),
-        "a private menu"
+        desk.read("docs", "section/page", None),
+        expected("a private menu")
     );
-    // With no cap set a page of any length comes whole.
     let long = "a private menu".repeat(5_000);
     fs::write(&page, &long).unwrap();
-    assert!(desk.read("docs", "section/page", None).unwrap() == long);
+    assert_eq!(desk.read("docs", "section/page", None), expected(&long));
     fs::write(&page, "a private menu").unwrap();
-    let edition = desk.read("tree", "edition.txt", Some(&pin));
     assert_eq!(
-        edition.unwrap(),
-        "first private edition\r\n",
+        desk.read("tree", "edition.txt", Some(&pin)),
+        expected("first private edition\r\n"),
         "the commit's own, whatever replaced it since"
     );
     for (alias, path, commit) in [
@@ -158,7 +162,10 @@ fn lead_files() {
         desk.vault.set(None, cap, Value::Int(14)),
         &Name::new("setting.set"),
     );
-    assert!(desk.read("docs", "section/page", None).is_some());
+    assert_eq!(
+        desk.read("docs", "section/page", None),
+        expected("a private menu")
+    );
     let swaps: [&dyn Fn(); 3] = [
         &|| fs::write(&page, [0xff]).unwrap(),
         &|| symlink(&outside, &page).unwrap(),

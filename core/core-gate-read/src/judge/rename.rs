@@ -18,12 +18,14 @@
 //! Neither Grants of the verbs' own powers, carried actors, machines, packs, invitees,
 //! mismatched `for_whom`, nor names/aliases can confer this authority, at call or at write.
 
-use super::{Judged, Power, ProvedActor, proposal};
+use super::{
+    Judged, Power, ProvedActor, decode_canonical, direct_self_person, registered_core_verb,
+};
 use crate::types::ReadState;
 use core_base::register::{Name, Refusal};
 use core_decls::grant::Holder;
 use core_decls::setting::Value;
-use core_grant::{Allowed, Basis, HolderPerson, Reach, Under, Verdict};
+use core_grant::{Allowed, Basis, Reach, Under, Verdict};
 use core_pack::CORE;
 use core_pack_api::{InputRead, VerbDecl};
 use core_people::PersonId;
@@ -31,7 +33,6 @@ use core_people::person::{
     EDIT_ALIASES, EditAliasesArgs, RENAME, RENAME_OTHERS, RenameArgs, SET_OWN_FACE, SetFaceArgs,
 };
 use core_scope::ParentChain;
-use serde::{Serialize, de::DeserializeOwned};
 
 /// True for the core person-identity verbs governed by the rename authority rule.
 pub(super) fn is_rename_rule_verb(verb: &Name) -> bool {
@@ -58,15 +59,13 @@ impl RenameStanding {
         for_whom: Option<Holder>,
         args: &[u8],
     ) -> Result<Self, Refusal> {
-        if !is_rename_rule_verb(&verb.name)
-            || !proposal::is_core_verb(read, verb, verb.name.clone())
-        {
+        if !is_rename_rule_verb(&verb.name) || !registered_core_verb(read, verb, &verb.name) {
             return Err(Refusal::new(
                 core_grant::words::MISSING_POWER,
                 format!("{} is only the core verb", verb.name),
             ));
         }
-        let Some(holder) = proposal::direct_self_person(read, actor, for_whom) else {
+        let Some(caller) = direct_self_person(read, actor, for_whom) else {
             return Err(Refusal::new(
                 core_grant::words::MISSING_POWER,
                 format!(
@@ -75,9 +74,7 @@ impl RenameStanding {
                 ),
             ));
         };
-        let caller = holder
-            .as_person()
-            .expect("direct_self_person yields a person holder");
+        let holder = Holder::person(caller);
         let Some(target) = decode_target_person(&verb.name, args, caller) else {
             return Err(Refusal::new(
                 super::words::INPUT_UNREADABLE,
@@ -111,7 +108,7 @@ pub(super) fn judge_call(
 ) -> Result<Power, Refusal> {
     match RenameStanding::check(read, verb, actor, for_whom, &input.args)? {
         RenameStanding::DirectSelf(holder) => {
-            super::own_grant_given_up(read, verb, holder, &input.place)
+            super::holder_itself_power(read, verb, holder, &input.place)
         }
         RenameStanding::ProvedOwner(holder) => {
             let power = super::judge_power(read, verb, actor, for_whom, &input.place)?;
@@ -339,13 +336,4 @@ fn decode_target_person(verb: &Name, args: &[u8], caller: PersonId) -> Option<Pe
     } else {
         None
     }
-}
-
-fn decode_canonical<T: Serialize + DeserializeOwned>(args: &[u8]) -> Option<T> {
-    let (decoded, rest) = postcard::take_from_bytes::<T>(args).ok()?;
-    if !rest.is_empty() {
-        return None;
-    }
-    let canonical = postcard::to_allocvec(&decoded).ok()?;
-    (canonical == args).then_some(decoded)
 }

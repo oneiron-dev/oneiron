@@ -6,6 +6,7 @@
 //! again keeps the program, the startup files, the vault and its job. Every vault of the user
 //! runs the one program, so the one updater serves them all.
 
+use super::paths::{self, ENGINE_HOME, Home};
 use super::{inspect, publish, shells};
 use crate::door::door_in;
 use crate::launchd;
@@ -19,8 +20,6 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
-/// The engine home in HOME, when none is named.
-const ENGINE_HOME: &str = ".oneiron";
 /// The vault's folder in the engine home, when none is named.
 const DEFAULT_VAULT: &str = "default";
 /// The user's own login jobs, in HOME.
@@ -32,28 +31,10 @@ const SYNCED: [&str; 2] = ["Library/Mobile Documents", "Library/CloudStorage"];
 /// as well: each stays where it is, and a link of its name in here leads to it.
 const ICLOUD_DRIVE: &str = "Library/Mobile Documents/com~apple~CloudDocs";
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Request<'a> {
-    engine: Option<&'a str>,
-    vault: Option<&'a str>,
-    no_shell_changes: bool,
-}
-
-/// The words of this form, or `None` for any other: those are the copy's, and its usage error.
-pub(super) fn parse<'a>(args: &[&'a str]) -> Option<Request<'a>> {
-    let mut request = Request::default();
-    let mut index = 0;
-    while index < args.len() {
-        match args[index] {
-            "--to" => super::take_value(args, &mut index, &mut request.engine),
-            "--path" => super::take_value(args, &mut index, &mut request.vault),
-            "--no-shell-changes" => super::take_flag(&mut index, &mut request.no_shell_changes),
-            _ => Err(()),
-        }
-        .ok()?;
-    }
-    // An engine named alone asks for one copy of the program and nothing else.
-    (request.engine.is_none() || request.vault.is_some()).then_some(request)
+    pub(super) engine: Option<&'a str>,
+    pub(super) vault: Option<&'a str>,
+    pub(super) no_shell_changes: bool,
 }
 
 /// Runs the setup. `make` makes the vault in its two folders, hands its kit to the caller and
@@ -108,7 +89,7 @@ struct Setup {
 
 impl Setup {
     fn check(request: &Request<'_>) -> Result<Self> {
-        let home = Home::of_this_user()?;
+        let home = Home::read(std::env::var_os("HOME")).map_err(Error::msg)?;
         let engine = match request.engine {
             Some(named) => absolute(named)?,
             None => home.spelled.join(ENGINE_HOME),
@@ -138,7 +119,7 @@ impl Setup {
 }
 
 fn absolute(named: &str) -> Result<PathBuf> {
-    let path = shells::resolve_engine_home(named).map_err(Error::msg)?;
+    let path = paths::resolve_engine_home(named).map_err(Error::msg)?;
     Ok(PathBuf::from(path))
 }
 
@@ -148,24 +129,12 @@ fn text(path: PathBuf) -> Result<String> {
         .map_err(|path| Error::msg(format!("{} is not valid UTF-8", path.display())))
 }
 
-/// HOME as the user spells it, and where that is.
-struct Home {
-    spelled: PathBuf,
-    real: PathBuf,
-}
-
 impl Home {
-    fn of_this_user() -> Result<Self> {
-        let home = std::env::var_os("HOME");
-        let (spelled, real) = shells::validate_home(home).map_err(Error::msg)?;
-        Ok(Self { spelled, real })
-    }
-
     /// The folder that `path` names, spelled under HOME with the links inside HOME followed. It
     /// must lie inside HOME, on HOME's own disk and in no synced folder.
     fn local(&self, path: &Path, what: &str) -> Result<PathBuf> {
-        let clean = shells::clean_absolute_path(path, what).map_err(Error::msg)?;
-        let real = shells::resolve_in_home(&self.real, &clean, what).map_err(Error::msg)?;
+        let clean = paths::clean_absolute_path(path, what).map_err(Error::msg)?;
+        let real = self.resolve(&clean, what).map_err(Error::msg)?;
         let inside = real.strip_prefix(&self.real)?;
         let named = path.display();
         ensure!(
@@ -189,7 +158,7 @@ impl Home {
     /// that folder where it stands.
     fn icloud_syncs(&self, real: &Path) -> Result<bool> {
         let drive = self.real.join(ICLOUD_DRIVE);
-        let resolve = |path: &Path| shells::resolve_in_home(&self.real, path, "folder").ok();
+        let resolve = |path: &Path| self.resolve(path, "folder").ok();
         for name in ["Desktop", "Documents"] {
             let own = resolve(&self.real.join(name));
             if !own.as_ref().is_some_and(|own| real.starts_with(own)) {
@@ -351,37 +320,6 @@ fn enrol(file: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_the_forms_that_choose_a_vault_are_read_here() {
-        let request = |engine, vault, no_shell_changes| {
-            Some(Request {
-                engine,
-                vault,
-                no_shell_changes,
-            })
-        };
-        assert_eq!(parse(&[]), request(None, None, false));
-        assert_eq!(parse(&["--no-shell-changes"]), request(None, None, true));
-        assert_eq!(parse(&["--path", "v"]), request(None, Some("v"), false));
-        assert_eq!(
-            parse(&["--path", "v", "--no-shell-changes", "--to", "e"]),
-            request(Some("e"), Some("v"), true)
-        );
-        for other in [
-            &["--to", "e"][..],
-            &["--to", "e", "--no-shell-changes"],
-            &["--path"],
-            &["--path", "--no-shell-changes"],
-            &["--path", "v", "--path", "w"],
-            &["--path", "v", "--from", "r"],
-            &["--path", "v", "--shells"],
-            &["--no-shell-changes", "--no-shell-changes"],
-            &["v"],
-        ] {
-            assert_eq!(parse(other), None, "{other:?}");
-        }
-    }
 
     #[test]
     fn a_job_is_the_same_by_what_it_starts() {

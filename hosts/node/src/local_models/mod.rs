@@ -199,17 +199,17 @@ fn ensure_local_body(
 mod tests {
     use super::*;
     use crate::child::native::{NativeLaunchSpec, NativePins};
-    use crate::child::{CHILD_ENDED, CHILD_REVOKED, PinnedBuild};
-    use core_base::fingerprint::{Id, Purpose};
+    use crate::child::{CHILD_ENDED, CHILD_REVOKED};
+    use core_base::fingerprint::Id;
     use core_base::hex;
     use core_base::register::Refusal;
     use core_gate::host::LocalPort;
     use core_pack_api::base::register::Name;
     use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
-    use core_pack_api::rows::store::{BlobHash, Row, RowKey, View, Want};
+    use core_pack_api::rows::store::{BlobHash, RowKey, Want};
     use core_pack_api::{
-        ActContext, ActInput, Answer, ArmMove, BoundEnvelope, ContentHash, CoreCalls, FarAnswer,
-        HeldAct, InnerCall, PortAnswer, PortCall, RequestFrame,
+        ActContext, Answer, ArmMove, ContentHash, FarAnswer, HeldAct, PortAnswer, PortCall,
+        RequestFrame,
     };
     use pack_local_inference::forms::slot::{
         CallKind, FailureClass, Message, ModelLimits, Part, Role, Route, SlotAnswer, SlotRequest,
@@ -226,8 +226,8 @@ mod tests {
     use std::collections::{BTreeMap, VecDeque};
     use std::fs;
     use std::path::Path;
-    use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+    use std::sync::{Arc, Mutex, mpsc};
 
     #[test]
     fn local_models_directory_and_legacy_list_both_allow_a_cache_and_named_models() {
@@ -268,401 +268,319 @@ mod tests {
         assert!(!warnings[0].contains("malformed"));
     }
 
-    struct EmptyView;
-    impl View for EmptyView {
-        fn get(&self, _key: &RowKey) -> Option<Row> {
-            None
-        }
-        fn scan(&self, _table: &Name, _prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-            Vec::new()
-        }
-        fn seq(&self) -> u64 {
-            0
-        }
-    }
-
-    struct NoCore;
-    impl CoreCalls for NoCore {
-        fn call_verb(&self, _verb: &Name, _input: &[u8]) -> InnerCall {
-            panic!("unexpected verb call")
-        }
-        fn call_port(
-            &self,
-            _call: &PortCall,
-            _request: &[u8],
-            _bound: Option<&BoundEnvelope>,
-        ) -> PortAnswer {
-            panic!("unexpected port call")
-        }
-        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
-            unreachable!()
-        }
-        fn read_blob(
-            &self,
-            _: &dyn View,
-            _: &RowKey,
-            _: &BlobHash,
-            _: core_pack_api::rows::store::ByteRange,
-        ) -> Result<Vec<u8>, Refusal> {
-            unreachable!()
-        }
-        fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
-            unreachable!()
-        }
-        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-            None
-        }
-        fn act_random(&self) -> Result<[u8; 32], Refusal> {
-            Ok([0u8; 32])
-        }
-    }
-
     fn sample_gguf(tag: &[u8]) -> Vec<u8> {
         let mut out = GGUF_V3_MAGIC.to_vec();
         out.extend_from_slice(tag);
         out
     }
 
-    fn write_release_pair(
-        dir: &Path,
-        exe_bytes: &[u8],
-        override_record: impl FnOnce(&mut JsonValue),
-    ) -> (PathBuf, PathBuf) {
+    fn release(dir: &Path, backend: &str, features: JsonValue) -> (PathBuf, PathBuf) {
         let exe = dir.join("neon-decode");
-        fs::write(&exe, exe_bytes).expect("write fake executable");
-        let sha = hex::encode(digest(&SHA256, exe_bytes).as_ref());
-        let mut record = json!({
-            "executable": "neon-decode",
-            "target": "x86_64-unknown-linux-gnu",
-            "sha256": sha,
-            "bytes": exe_bytes.len(),
-            "version": "0.1.0",
-            "features": "mini,lean,room-turn",
-            "kernel_sha256": sha,
-            "library_version": "f32/1",
-            "runtime": "neon-decode/0.1.0/test",
-            "backend": "cpu",
+        fs::write(&exe, b"binary").unwrap();
+        let sha = hex::encode(digest(&SHA256, b"binary").as_ref());
+        let record = json!({
+            "executable": "neon-decode", "target": "x86_64-unknown-linux-gnu",
+            "sha256": sha, "bytes": 6, "version": "0.1.0", "features": features,
+            "kernel_sha256": sha, "library_version": "f32/1",
+            "runtime": "neon-decode/0.1.0/test", "backend": backend
         });
-        override_record(&mut record);
-        let rec_path = dir.join("RELEASE-RECORD.json");
-        fs::write(&rec_path, serde_json::to_vec(&record).unwrap()).expect("write release record");
-        (exe, rec_path)
+        let path = dir.join("RELEASE-RECORD.json");
+        fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        (exe, path)
     }
 
-    fn test_runtime_pins() -> RuntimePins {
-        RuntimePins {
-            runtime: "neon-decode/0.1.0/mock".into(),
-            features: "mini,lean".into(),
-            backend: "cpu".into(),
-            library_version: "f32/1".into(),
-            kernel_sha256: "a".repeat(64),
-        }
+    pub(super) fn verified_runtime(backend: &str) -> VerifiedRuntime {
+        let dir = Machine::new();
+        let (exe, record) = release(dir.folder(), backend, json!("mini,lean,room-turn"));
+        VerifiedRuntime::load(&exe, &record).unwrap()
     }
 
-    fn test_verified_runtime() -> VerifiedRuntime {
-        VerifiedRuntime::for_test(
-            PinnedBuild {
-                hash: ContentHash::of(b"mock-neon-exe"),
-                program: PathBuf::from("/mock/neon-decode"),
-                args: Vec::new(),
-            },
-            test_runtime_pins(),
-        )
-    }
-
-    struct MockWorkerState {
+    struct Worker {
+        pid: u32,
         alive: AtomicBool,
-        revoked: Arc<AtomicBool>,
-        die_on_generate_calls: AtomicUsize,
+        crash: AtomicBool,
         generates: Mutex<Vec<(ContentHash, JsonValue)>>,
         on_generate: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-        pid: u32,
-        epoch: String,
-        pins: NativePins,
-        worker_json: JsonValue,
-        outbound: Mutex<VecDeque<Vec<u8>>>,
     }
 
-    struct MockChannel {
-        state: Arc<MockWorkerState>,
-    }
-
-    impl WorkerChannel for MockChannel {
-        fn send_frame(&mut self, payload: &[u8]) -> Result<(), Refusal> {
-            if self.state.revoked.load(Ordering::SeqCst) {
-                return Err(Refusal::new(CHILD_REVOKED, "revoked"));
-            }
-            if !self.state.alive.load(Ordering::SeqCst) {
-                return Err(Refusal::new(CHILD_ENDED, "worker dead"));
-            }
-            let frame: JsonValue = serde_json::from_slice(payload).expect("valid outgoing json");
-            let req_id = frame["request_id"].as_u64().unwrap();
-            let op = frame["op"].as_str().unwrap();
-            let reply = match op {
-                "hello" if self.state.pins.model == "device" => json!({
-                    "v": 1, "op": "hello", "request_id": req_id,
-                    "epoch": self.state.epoch, "body": {"mode": "device"}
-                }),
-                "hello" => json!({
-                    "v": 1,
-                    "op": "hello",
-                    "request_id": req_id,
-                    "epoch": self.state.epoch,
-                    "body": {
-                        "schema": 1,
-                        "model": self.state.pins.model,
-                        "epoch": self.state.epoch,
-                        "capabilities": { "input_encodings": ["text_json"] },
-                        "worker": self.state.worker_json,
-                    }
-                }),
-                "drain" => json!({
-                    "v": 1,
-                    "op": "drained",
-                    "request_id": req_id,
-                    "epoch": self.state.epoch,
-                    "body": { "drained": true }
-                }),
-                "shutdown" => json!({
-                    "v": 1,
-                    "op": "shutdown",
-                    "request_id": req_id,
-                    "epoch": self.state.epoch,
-                    "body": {}
-                }),
-                other => panic!("unexpected mock op {other}"),
-            };
-            self.state
-                .outbound
-                .lock()
-                .unwrap()
-                .push_back(serde_json::to_vec(&reply).unwrap());
-            Ok(())
-        }
-
-        fn send_frame_with_region(
-            &mut self,
-            payload: &[u8],
-            region_bytes: &[u8],
-        ) -> Result<(), Refusal> {
-            if self.state.revoked.load(Ordering::SeqCst) {
-                return Err(Refusal::new(CHILD_REVOKED, "revoked"));
-            }
-            if !self.state.alive.load(Ordering::SeqCst) {
-                return Err(Refusal::new(CHILD_ENDED, "worker dead"));
-            }
-            let frame: JsonValue = serde_json::from_slice(payload).expect("valid generate json");
-            let req_id = frame["request_id"].as_u64().unwrap();
-            let region: JsonValue = serde_json::from_slice(region_bytes).expect("text_json region");
-            let text = region["text"].as_str().unwrap_or("");
-            let is_probe = req_id == 2 && text.is_empty();
-            if !is_probe {
-                self.state.generates.lock().unwrap().push((
-                    ContentHash::of(text.as_bytes()),
-                    frame["body"]["params"].clone(),
-                ));
-                if let Some(on_generate) = self.state.on_generate.lock().unwrap().take() {
-                    on_generate();
-                }
-            }
-            if !is_probe && self.state.die_on_generate_calls.load(Ordering::SeqCst) > 0 {
-                self.state
-                    .die_on_generate_calls
-                    .fetch_sub(1, Ordering::SeqCst);
-                self.state.alive.store(false, Ordering::SeqCst);
-                return Err(Refusal::new(CHILD_ENDED, "simulated mid-call crash"));
-            }
-            if self.state.pins.model == "device" {
-                let refused = json!({
-                    "v": 1, "op": "refused", "request_id": req_id,
-                    "epoch": self.state.epoch, "body": {"code": "not_loaded"}
-                });
-                self.state
-                    .outbound
-                    .lock()
-                    .unwrap()
-                    .push_back(serde_json::to_vec(&refused).unwrap());
-                return Ok(());
-            }
-            let max_tokens = frame["body"]["params"]["max_tokens"].as_u64().unwrap_or(1);
-            let out_tokens = if is_probe { 1 } else { max_tokens.min(4) };
-            let content = if is_probe {
-                "ok".to_string()
-            } else {
-                format!("echo:{text}:pid={}", self.state.pid)
-            };
-            let accepted = json!({
-                "v": 1,
-                "op": "accepted",
-                "request_id": req_id,
-                "epoch": self.state.epoch,
-                "body": {}
-            });
-            let final_ev = json!({
-                "v": 1,
-                "op": "final",
-                "request_id": req_id,
-                "epoch": self.state.epoch,
-                "body": {
-                    "outcome": "done",
-                    "model": self.state.pins.model,
-                    "message": { "role": "assistant", "content": content },
-                    "finish_reason": "length",
-                    "usage": {
-                        "prompt_tokens": 2,
-                        "completion_tokens": out_tokens,
-                        "total_tokens": 2 + out_tokens,
-                        "inference_calls": [{
-                            "worker": self.state.worker_json,
-                            "output_tokens": out_tokens,
-                            "end_reason": "length",
-                            "ttft_us": 100
-                        }]
-                    }
-                }
-            });
-            self.state
-                .outbound
-                .lock()
-                .unwrap()
-                .push_back(serde_json::to_vec(&accepted).unwrap());
-            self.state
-                .outbound
-                .lock()
-                .unwrap()
-                .push_back(serde_json::to_vec(&final_ev).unwrap());
-            Ok(())
-        }
-
-        fn recv_frame(&mut self, _timeout: Duration) -> Result<Vec<u8>, Refusal> {
-            if self.state.revoked.load(Ordering::SeqCst) {
-                return Err(Refusal::new(CHILD_REVOKED, "revoked"));
-            }
-            if !self.state.alive.load(Ordering::SeqCst) {
-                return Err(Refusal::new(CHILD_ENDED, "worker dead"));
-            }
-            self.state
-                .outbound
-                .lock()
-                .unwrap()
-                .pop_front()
-                .ok_or_else(|| Refusal::new(CHILD_ENDED, "no queued frame"))
-        }
-
-        fn is_alive(&self) -> bool {
-            self.state.alive.load(Ordering::SeqCst) && !self.state.revoked.load(Ordering::SeqCst)
-        }
-
-        fn process_id(&self) -> u32 {
-            self.state.pid
-        }
-
-        fn guest_id(&self) -> Option<u32> {
-            Some(self.state.pid + 1000)
-        }
-
-        fn reap(self: Box<Self>) -> Result<(), Refusal> {
-            self.state.alive.store(false, Ordering::SeqCst);
-            Ok(())
-        }
-    }
-
-    struct MockLauncher {
-        next_pid: AtomicU32,
-        spawns: AtomicUsize,
+    #[derive(Default)]
+    pub(super) struct MockLauncher {
+        workers: Mutex<Vec<Arc<Worker>>>,
         revoked: Arc<AtomicBool>,
-        live: Mutex<Vec<Arc<MockWorkerState>>>,
-        crash_next_generate: AtomicUsize,
+        pause: Mutex<Option<Pause>>,
+    }
+
+    struct Pause {
+        entered: mpsc::Sender<()>,
+        release: mpsc::Receiver<()>,
     }
 
     impl MockLauncher {
-        fn new() -> Self {
-            Self {
-                next_pid: AtomicU32::new(100),
-                spawns: AtomicUsize::new(0),
-                revoked: Arc::new(AtomicBool::new(false)),
-                live: Mutex::new(Vec::new()),
-                crash_next_generate: AtomicUsize::new(0),
-            }
+        pub(super) fn paused_device() -> (Arc<Self>, mpsc::Receiver<()>, mpsc::Sender<()>) {
+            let (entered, started) = mpsc::channel();
+            let (resume, release) = mpsc::channel();
+            let pause = Pause { entered, release };
+            let launcher = Self {
+                pause: Mutex::new(Some(pause)),
+                ..Self::default()
+            };
+            (Arc::new(launcher), started, resume)
         }
 
-        fn kill_all_workers(&self) {
-            for worker in self.live.lock().unwrap().iter() {
-                worker.alive.store(false, Ordering::SeqCst);
-            }
+        pub(super) fn spawns(&self) -> usize {
+            self.workers.lock().unwrap().len()
         }
 
-        fn kill_pid(&self, pid: u32) {
-            for worker in self.live.lock().unwrap().iter() {
-                if worker.pid == pid {
-                    worker.alive.store(false, Ordering::SeqCst);
-                }
-            }
+        pub(super) fn generated(&self) -> usize {
+            self.workers
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|w| w.generates.lock().unwrap().len())
+                .sum()
         }
 
-        fn arm_mid_call_crash(&self, pid: u32) {
-            for worker in self.live.lock().unwrap().iter() {
-                if worker.pid == pid {
-                    worker.die_on_generate_calls.store(1, Ordering::SeqCst);
-                }
+        fn only_process(&self) -> Arc<Worker> {
+            let processes = self.workers.lock().unwrap();
+            assert_eq!(processes.len(), 1);
+            processes[0].clone()
+        }
+
+        fn by_pid(&self, pid: u32) -> Arc<Worker> {
+            let processes = self.workers.lock().unwrap();
+            processes.iter().find(|w| w.pid == pid).unwrap().clone()
+        }
+
+        fn kill_all_workers(&self) -> usize {
+            self.workers
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|worker| worker.alive.swap(false, SeqCst))
+                .count()
+        }
+
+        fn launch(&self, pins: Option<&NativePins>) -> Result<Box<dyn WorkerChannel>, Refusal> {
+            if self.revoked.load(SeqCst) {
+                return Err(Refusal::new(CHILD_REVOKED, "grant revoked"));
             }
+            let mut workers = self.workers.lock().unwrap();
+            let pid = 100 + workers.len() as u32;
+            let worker = Arc::new(Worker {
+                pid,
+                alive: AtomicBool::new(true),
+                crash: AtomicBool::new(false),
+                generates: Mutex::default(),
+                on_generate: Mutex::default(),
+            });
+            workers.push(worker.clone());
+            let epoch = format!("{pid:032x}");
+            let identity = pins.map(|pins| {
+                let mut identity = serde_json::to_value(pins).unwrap();
+                identity["backend_epoch"] = json!(epoch);
+                json!({
+                    "kind": "neon-decode", "backend": pins.backend,
+                    "identity": identity, "build_evidence": "unknown"
+                })
+            });
+            let pause = self.pause.lock().unwrap().take();
+            assert!(pause.is_none() || pins.is_none(), "expected device launch");
+            Ok(Box::new(Channel {
+                worker,
+                revoked: self.revoked.clone(),
+                epoch,
+                identity,
+                pause,
+                pending: None,
+                outbound: VecDeque::new(),
+            }))
         }
     }
 
     impl WorkerLauncher for MockLauncher {
         fn serve(
             &self,
-            _spec: &NativeLaunchSpec,
+            _: &NativeLaunchSpec,
             pins: &NativePins,
-            _model_bytes: &[u8],
+            _: &[u8],
         ) -> Result<Box<dyn WorkerChannel>, Refusal> {
-            if self.revoked.load(Ordering::SeqCst) {
-                return Err(Refusal::new(CHILD_REVOKED, "grant revoked"));
+            self.launch(Some(pins))
+        }
+
+        fn serve_device(&self, _: &NativeLaunchSpec) -> Result<Box<dyn WorkerChannel>, Refusal> {
+            self.launch(None)
+        }
+
+        fn revoke(&self, _: &Id) -> usize {
+            self.revoked.store(true, SeqCst);
+            self.kill_all_workers()
+        }
+    }
+
+    struct Channel {
+        worker: Arc<Worker>,
+        revoked: Arc<AtomicBool>,
+        epoch: String,
+        identity: Option<JsonValue>,
+        outbound: VecDeque<JsonValue>,
+        pause: Option<Pause>,
+        pending: Option<(u64, String)>,
+    }
+
+    impl Channel {
+        fn check(&self) -> Result<(), Refusal> {
+            if self.revoked.load(SeqCst) {
+                return Err(Refusal::new(CHILD_REVOKED, "revoked"));
             }
-            let pid = self.next_pid.fetch_add(1, Ordering::SeqCst);
-            self.spawns.fetch_add(1, Ordering::SeqCst);
-            let epoch = format!("{pid:032x}");
-            let mut identity = serde_json::to_value(pins).unwrap();
-            identity["backend_epoch"] = json!(epoch);
-            let worker_json = json!({
-                "kind": "neon-decode",
-                "backend": pins.backend,
-                "identity": identity,
-                "build_evidence": "unknown",
-            });
-            let die_on_gen = self.crash_next_generate.swap(0, Ordering::SeqCst);
-            let state = Arc::new(MockWorkerState {
-                alive: AtomicBool::new(true),
-                revoked: Arc::clone(&self.revoked),
-                die_on_generate_calls: AtomicUsize::new(die_on_gen),
-                generates: Mutex::default(),
-                on_generate: Mutex::default(),
-                pid,
-                epoch,
-                pins: pins.clone(),
-                worker_json,
-                outbound: Mutex::new(VecDeque::new()),
-            });
-            self.live.lock().unwrap().push(Arc::clone(&state));
-            Ok(Box::new(MockChannel { state }))
+            if !self.worker.alive.load(SeqCst) {
+                return Err(Refusal::new(CHILD_ENDED, "worker dead"));
+            }
+            Ok(())
         }
 
-        fn serve_device(&self, spec: &NativeLaunchSpec) -> Result<Box<dyn WorkerChannel>, Refusal> {
-            let mut pins = test_verified_runtime().pins_for_model(BlobHash::of(b"device"));
-            pins.model = "device".into();
-            self.serve(spec, &pins, &[])
+        fn reply(&mut self, id: u64, op: &str, seq: Option<u64>, body: JsonValue) {
+            let mut frame = json!({"v":1,"op":op,"request_id":id,"epoch":self.epoch,"body":body});
+            if let Some(seq) = seq {
+                frame["seq"] = json!(seq);
+            }
+            self.outbound.push_back(frame);
+        }
+    }
+
+    impl WorkerChannel for Channel {
+        fn send_frame(&mut self, payload: &[u8]) -> Result<(), Refusal> {
+            self.check()?;
+            let frame: JsonValue = serde_json::from_slice(payload).unwrap();
+            let id = frame["request_id"].as_u64().unwrap();
+            match frame["op"].as_str().unwrap() {
+                "hello" => {
+                    let body = match &self.identity {
+                        Some(worker) => json!({
+                            "schema": 1, "model": worker["identity"]["model"], "epoch": self.epoch,
+                            "capabilities": {"input_encodings": ["text_json"]}, "worker": worker
+                        }),
+                        None => json!({"mode":"device"}),
+                    };
+                    self.reply(id, "hello", None, body);
+                }
+                "cancel" => {
+                    assert_eq!(self.pending.take().unwrap().0, id);
+                    self.reply(id, "cancel_ack", Some(0), json!({}));
+                    self.reply(id, "released", Some(1), json!({"outcome":"cancelled"}));
+                }
+                "drain" => self.reply(id, "drained", None, json!({"drained":true})),
+                "shutdown" => self.reply(id, "shutdown", None, json!({})),
+                other => panic!("unexpected op {other}"),
+            }
+            Ok(())
         }
 
-        fn revoke(&self, _grant: &Id) -> usize {
-            self.revoked.store(true, Ordering::SeqCst);
-            let live = self.live.lock().unwrap();
-            let mut count = 0;
-            for worker in live.iter() {
-                if worker.alive.swap(false, Ordering::SeqCst) {
-                    count += 1;
+        fn send_frame_with_region(&mut self, payload: &[u8], bytes: &[u8]) -> Result<(), Refusal> {
+            self.check()?;
+            let frame: JsonValue = serde_json::from_slice(payload).unwrap();
+            assert_eq!(frame["op"], "generate");
+            let id = frame["request_id"].as_u64().unwrap();
+            let region: JsonValue = serde_json::from_slice(bytes).unwrap();
+            let text = region["text"].as_str().unwrap_or_default();
+            let probe = self.identity.is_some() && id == 2 && text.is_empty();
+            let params = &frame["body"]["params"];
+            if !probe {
+                let worker = &self.worker;
+                worker
+                    .generates
+                    .lock()
+                    .unwrap()
+                    .push((ContentHash::of(text.as_bytes()), params.clone()));
+                if let Some(hook) = worker.on_generate.lock().unwrap().take() {
+                    hook();
+                }
+                if worker.crash.swap(false, SeqCst) {
+                    worker.alive.store(false, SeqCst);
+                    return Err(Refusal::new(CHILD_ENDED, "simulated mid-call crash"));
                 }
             }
-            count
+            if let Some(pause) = &self.pause {
+                let model = frame["body"]["model"].as_str().unwrap();
+                assert!(self.pending.replace((id, model.into())).is_none());
+                pause.entered.send(()).unwrap();
+            } else if let Some(worker) = &self.identity {
+                let n = if probe {
+                    1
+                } else {
+                    params["max_tokens"].as_u64().unwrap_or(1).min(4)
+                };
+                let content = if probe {
+                    "ok".into()
+                } else {
+                    format!("echo:{text}:pid={}", self.worker.pid)
+                };
+                let body = json!({
+                    "outcome": "done", "model": worker["identity"]["model"],
+                    "message": {"role": "assistant", "content": content}, "finish_reason": "length",
+                    "usage": {
+                        "prompt_tokens": 2, "completion_tokens": n, "total_tokens": 2 + n,
+                        "inference_calls": [{"worker": worker, "output_tokens": n, "end_reason": "length", "ttft_us": 100}]
+                    }
+                });
+                self.reply(id, "accepted", None, json!({}));
+                self.reply(id, "final", None, body);
+            } else {
+                self.reply(id, "refused", None, json!({"code":"not_loaded"}));
+            }
+            Ok(())
+        }
+
+        fn frame_waits(&mut self, timeout: Duration) -> Result<bool, Refusal> {
+            self.check()?;
+            if self.outbound.is_empty() && self.pending.is_some() {
+                if self
+                    .pause
+                    .as_ref()
+                    .unwrap()
+                    .release
+                    .recv_timeout(timeout)
+                    .is_err()
+                {
+                    return Ok(false);
+                }
+                let (id, model) = self.pending.take().unwrap();
+                for (seq, op) in ["accepted", "admitted", "first_token"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    self.reply(id, op, Some(seq as u64), json!({}));
+                }
+                let body = json!({
+                    "outcome": "done", "model": model,
+                    "message": {"role": "assistant", "content": "ok"}, "finish_reason": "stop",
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "inference_calls": [{"worker": {"kind": "mock"}}]}
+                });
+                self.reply(id, "final", Some(3), body);
+            }
+            Ok(!self.outbound.is_empty())
+        }
+
+        fn recv_frame(&mut self, _: Duration) -> Result<Vec<u8>, Refusal> {
+            self.check()?;
+            let frame = self.outbound.pop_front().expect("expected a queued frame");
+            Ok(serde_json::to_vec(&frame).unwrap())
+        }
+
+        fn is_alive(&self) -> bool {
+            self.check().is_ok()
+        }
+
+        fn process_id(&self) -> u32 {
+            self.worker.pid
+        }
+
+        fn guest_id(&self) -> Option<u32> {
+            Some(self.worker.pid + 1000)
+        }
+
+        fn reap(self: Box<Self>) -> Result<(), Refusal> {
+            self.worker.alive.store(false, SeqCst);
+            Ok(())
         }
     }
 
@@ -672,7 +590,7 @@ mod tests {
         parse_model_spec(&format!("local-a={}", path.display())).unwrap()
     }
 
-    fn slot_request() -> SlotRequest {
+    pub(super) fn slot_request() -> SlotRequest {
         SlotRequest {
             kind: CallKind::Generate,
             model: "local-a".into(),
@@ -701,19 +619,48 @@ mod tests {
         }
     }
 
+    pub(super) fn serve_slot(
+        body: &LocalInferenceBody,
+        req: &SlotRequest,
+        at: u64,
+        idle: Option<i64>,
+    ) -> SlotAnswer {
+        use core_pack_api::decls::{grant::Holder, setting::Value};
+        use pack_local_inference::keys;
+        let mut settings = BTreeMap::new();
+        if let Some(secs) = idle {
+            settings.insert(keys::IDLE_STOP, Value::Bool(true));
+            settings.insert(keys::SESSION_PARK_IDLE_AFTER_SECS, Value::Int(secs));
+        }
+        let machine = id("machine");
+        let cx = ActContext {
+            act: id("act"),
+            actor: Holder::machine(machine),
+            for_whom: Holder::machine(machine),
+            place: Place::whole_world(id("home")),
+            at: Moment(at),
+            scope: ScopeValue::nothing(machine, Moment(at)),
+            settings,
+        };
+        let lab = BodyAlone::new(body, cx, Rows::default(), []);
+        let answer = lab.call(&verbs::SLOT_SERVE, encode(req)).unwrap();
+        assert!(lab.ports.borrow().is_empty() && lab.verbs.borrow().is_empty());
+        decode(&answer.output)
+    }
+
     // One GPU. A second acquisition fails while the first worker is alive, so
     // crash recovery also proves release happened before the replacement launch.
     struct TestGpu {
         busy: Arc<AtomicBool>,
         acquired: AtomicUsize,
-        released: std::sync::mpsc::Sender<()>,
+        released: mpsc::Sender<()>,
     }
 
-    struct Reservation(Arc<AtomicBool>, std::sync::mpsc::Sender<()>);
+    struct Reservation(Arc<AtomicBool>, mpsc::Sender<()>);
 
     impl Drop for Reservation {
         fn drop(&mut self) {
-            assert!(self.0.swap(false, Ordering::SeqCst));
+            assert!(self.0.swap(false, SeqCst));
             let _ = self.1.send(());
         }
     }
@@ -721,10 +668,10 @@ mod tests {
     impl GpuLeases for TestGpu {
         fn acquire(&self, bytes: u64) -> Result<GpuLease, Refusal> {
             assert_eq!(bytes, PoolSettings::default().memory_bytes);
-            if self.busy.swap(true, Ordering::SeqCst) {
+            if self.busy.swap(true, SeqCst) {
                 return Err(Refusal::new(pack_gpu_jobs::words::DEVICE_BUSY, "busy"));
             }
-            self.acquired.fetch_add(1, Ordering::SeqCst);
+            self.acquired.fetch_add(1, SeqCst);
             Ok(Box::new(Reservation(
                 self.busy.clone(),
                 self.released.clone(),
@@ -732,8 +679,8 @@ mod tests {
         }
     }
 
-    fn test_gpu() -> (Arc<TestGpu>, std::sync::mpsc::Receiver<()>) {
-        let (released, rx) = std::sync::mpsc::channel();
+    fn test_gpu() -> (Arc<TestGpu>, mpsc::Receiver<()>) {
+        let (released, rx) = mpsc::channel();
         let gpu = TestGpu {
             busy: Arc::default(),
             acquired: AtomicUsize::new(0),
@@ -747,8 +694,7 @@ mod tests {
         backend: &str,
         gpu: Option<Arc<TestGpu>>,
     ) -> LocalModelPool {
-        let mut runtime = test_verified_runtime();
-        runtime.pins.backend = backend.into();
+        let runtime = verified_runtime(backend);
         LocalModelPool::with_launcher(
             launcher.clone(),
             runtime,
@@ -789,7 +735,7 @@ mod tests {
     fn speculative_prefill_rejects_unsafe_drafts_before_admission() {
         use PrefillGuardrailError::*;
 
-        let launcher = Arc::new(MockLauncher::new());
+        let launcher = Arc::new(MockLauncher::default());
         let pool = test_pool(&launcher, "cpu", None);
         let reject = |request, error| {
             assert_eq!(
@@ -805,34 +751,21 @@ mod tests {
                 host: "remote".into(),
             },
         ] {
-            reject(
-                PrefillRequest {
-                    target,
-                    ..prefill_request()
-                },
-                CloudSpeculationDisallowed,
-            );
+            let mut request = prefill_request();
+            request.target = target;
+            reject(request, CloudSpeculationDisallowed);
         }
         assert_eq!(pool.stats(), PoolStats::default());
-        assert_eq!(launcher.spawns.load(Ordering::SeqCst), 0);
+        assert_eq!(launcher.spawns(), 0);
 
         draw(&pool).unwrap();
-        let worker = launcher.live.lock().unwrap()[0].clone();
         let before = pool.stats();
-        reject(
-            PrefillRequest {
-                read_only: false,
-                ..prefill_request()
-            },
-            WriteToolsDisallowed,
-        );
-        reject(
-            PrefillRequest {
-                write_tools_present: true,
-                ..prefill_request()
-            },
-            WriteToolsDisallowed,
-        );
+        let mut writable = prefill_request();
+        writable.read_only = false;
+        reject(writable, WriteToolsDisallowed);
+        let mut tools = prefill_request();
+        tools.write_tools_present = true;
+        reject(tools, WriteToolsDisallowed);
         for p_send in [0.749, f32::NAN, f32::INFINITY, 1.01] {
             let mut req = prefill_request();
             req.confidence.p_send = p_send;
@@ -845,39 +778,20 @@ mod tests {
             String::new(),
             "é".repeat(pool::MAX_PREFILL_PROMPT_BYTES / 2 + 1),
         ] {
-            reject(
-                PrefillRequest {
-                    prompt,
-                    ..prefill_request()
-                },
-                PromptBounds,
-            );
+            let mut request = prefill_request();
+            request.prompt = prompt;
+            reject(request, PromptBounds);
         }
-        assert_eq!(worker.generates.lock().unwrap().len(), 1);
+        assert_eq!(launcher.generated(), 1);
         assert_eq!(pool.stats(), before);
     }
 
     #[test]
-    fn speculative_prefill_never_starts_or_leases_a_cold_worker() {
-        let launcher = Arc::new(MockLauncher::new());
-        let (gpu, _) = test_gpu();
-        let pool = test_pool(&launcher, "cuda", Some(gpu.clone()));
-        assert_eq!(
-            pool.try_prefill(prefill_request()),
-            Ok(PrefillOutcome::SkippedWorkerCold)
-        );
-        let stats = pool.stats();
-        assert_eq!(stats.spawns, 0);
-        assert_eq!(stats.prefills.skipped_cold, 1);
-        assert_eq!(gpu.acquired.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
     fn speculative_prefill_warms_one_token_once_per_scope_and_exact_prompt() {
-        let launcher = Arc::new(MockLauncher::new());
+        let launcher = Arc::new(MockLauncher::default());
         let pool = test_pool(&launcher, "cpu", None);
         draw(&pool).unwrap();
-        let worker = launcher.live.lock().unwrap()[0].clone();
+        let worker = launcher.only_process();
         let mut req = prefill_request();
         let warm = PrefillOutcome::Warmed {
             prompt_bytes: req.prompt.len(),
@@ -907,50 +821,64 @@ mod tests {
     }
 
     #[test]
-    fn speculative_prefill_follows_worker_eviction_idle_unload_and_crash_recovery() {
-        let launcher = Arc::new(MockLauncher::new());
-        let pool = test_pool(&launcher, "cpu", None);
-        let hash = BlobHash::of(b"model");
-        let warm_after_draw = || {
-            draw(&pool).unwrap();
-            assert!(matches!(
-                pool.try_prefill(prefill_request()),
-                Ok(PrefillOutcome::Warmed { .. })
-            ));
-        };
-        warm_after_draw();
-        assert!(pool.evict_model(hash));
-        warm_after_draw();
-        pool.set_idle_unload_timeout(Some(Duration::ZERO));
-        pool.set_idle_unload_timeout(None);
-        warm_after_draw();
-        launcher.arm_mid_call_crash(pool.stats().worker_pids[&hash].0);
-        warm_after_draw(); // normal generation restarted the worker
-        launcher.arm_mid_call_crash(pool.stats().worker_pids[&hash].0);
-        let mut edited = prefill_request();
-        edited.prompt.push('!');
-        assert_eq!(
-            pool.try_prefill(edited),
-            Ok(PrefillOutcome::SkippedWorkerBusy)
-        );
-        assert_eq!(pool.stats().spawns, 4); // speculative calls never restart a worker
-        warm_after_draw();
-        launcher.kill_all_workers();
-        assert_eq!(
-            pool.try_prefill(prefill_request()),
-            Ok(PrefillOutcome::SkippedWorkerCold)
-        );
-        assert_eq!(pool.stats().spawns, 5);
+    fn prefill_cache_and_gpu_reservations_live_exactly_as_long_as_the_worker() {
+        use PrefillOutcome::{SkippedWorkerBusy, SkippedWorkerCold, Warmed};
+        for backend in ["cpu", "cuda"] {
+            let launcher = Arc::new(MockLauncher::default());
+            let (gpu, releases) = test_gpu();
+            let cuda = backend == "cuda";
+            let pool = test_pool(&launcher, backend, cuda.then(|| gpu.clone()));
+            let hash = BlobHash::of(b"model");
+            let prefill = || pool.try_prefill(prefill_request()).unwrap();
+            let warm = |starts: usize| {
+                draw(&pool).unwrap();
+                draw(&pool).unwrap();
+                assert!(matches!(prefill(), Warmed { .. }));
+                assert_eq!(launcher.spawns(), starts);
+                assert_eq!(gpu.busy.load(SeqCst), cuda);
+                assert_eq!(gpu.acquired.load(SeqCst), if cuda { starts } else { 0 });
+                launcher.by_pid(pool.stats().worker_pids[&hash].0)
+            };
+
+            assert_eq!(prefill(), SkippedWorkerCold);
+            let stats = pool.stats();
+            assert_eq!(stats.spawns, 0);
+            assert_eq!(stats.prefills.skipped_cold, 1);
+            assert_eq!(gpu.acquired.load(SeqCst), 0);
+
+            warm(1).crash.store(true, SeqCst);
+            warm(2);
+            assert!(pool.evict_model(hash));
+            assert!(!gpu.busy.load(SeqCst));
+            warm(3);
+            pool.set_idle_unload_timeout(Some(Duration::ZERO));
+            assert!(!gpu.busy.load(SeqCst));
+            pool.set_idle_unload_timeout(None);
+            warm(4).crash.store(true, SeqCst);
+            let mut edited = prefill_request();
+            edited.prompt.push('!');
+            assert_eq!(pool.try_prefill(edited), Ok(SkippedWorkerBusy));
+            assert_eq!(pool.stats().spawns, 4, "speculation restarted a worker");
+
+            warm(5);
+            launcher.kill_all_workers();
+            assert_eq!(prefill(), SkippedWorkerCold);
+            assert_eq!(pool.stats().spawns, 5);
+            warm(6);
+            drop(pool);
+            assert!(!gpu.busy.load(SeqCst));
+            assert_eq!(releases.try_iter().count(), if cuda { 6 } else { 0 });
+        }
     }
 
     #[test]
     fn speculative_prefill_skips_a_busy_pool_and_propagates_in_flight_revocation() {
-        let launcher = Arc::new(MockLauncher::new());
+        let launcher = Arc::new(MockLauncher::default());
         let pool = test_pool(&launcher, "cpu", None);
         draw(&pool).unwrap();
-        let worker = launcher.live.lock().unwrap()[0].clone();
-        let (sent, started) = std::sync::mpsc::channel();
-        let (resume, paused) = std::sync::mpsc::channel();
+        let worker = launcher.only_process();
+        let (sent, started) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
         *worker.on_generate.lock().unwrap() = Some(Box::new(move || {
             sent.send(()).unwrap();
             paused.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -969,7 +897,7 @@ mod tests {
             );
         });
         assert_eq!(worker.generates.lock().unwrap().len(), 2);
-        assert_eq!(launcher.spawns.load(Ordering::SeqCst), 1);
+        assert_eq!(launcher.spawns(), 1);
         assert_eq!(pool.stats().prefills.prefills_completed, 0);
         assert!(matches!(
             pool.try_prefill(prefill_request()),
@@ -980,9 +908,7 @@ mod tests {
     #[test]
     fn cuda_configuration_requires_a_provider_but_does_not_book_until_launch() {
         let machine = Machine::new();
-        let (exe, record) = write_release_pair(machine.folder(), b"binary", |r| {
-            r["backend"] = json!("cuda");
-        });
+        let (exe, record) = release(machine.folder(), "cuda", json!("mini,lean,room-turn"));
         let mut config = LocalModelsConfig {
             runtime_executable: Some(exe),
             release_record: Some(record),
@@ -996,19 +922,19 @@ mod tests {
         config.gpu_leases = Some(gpu.clone());
         assert!(install_on_opening(&mut opening, &config));
         assert!(opening.ports.local.contains_key(&MODEL_SLOT));
-        assert_eq!(gpu.acquired.load(Ordering::SeqCst), 0);
+        assert_eq!(gpu.acquired.load(SeqCst), 0);
     }
 
     #[test]
     fn cuda_admission_precedes_launch_and_cpu_never_reserves() {
-        let launcher = Arc::new(MockLauncher::new());
+        let launcher = Arc::new(MockLauncher::default());
         let (gpu, _) = test_gpu();
         let missing = test_pool(&launcher, "cuda", None);
         assert!(matches!(draw(&missing), Err(GenerateError::NotReady(_))));
-        gpu.busy.store(true, Ordering::SeqCst);
+        gpu.busy.store(true, SeqCst);
         let denied = test_pool(&launcher, "cuda", Some(gpu.clone()));
         assert!(matches!(draw(&denied), Err(GenerateError::NotReady(_))));
-        assert_eq!(launcher.spawns.load(Ordering::SeqCst), 0);
+        assert_eq!(launcher.spawns(), 0);
         let cpu = test_pool(&launcher, "cpu", Some(gpu.clone()));
         draw(&cpu).unwrap();
         let metal = test_pool(&launcher, "metal", Some(gpu.clone()));
@@ -1019,40 +945,19 @@ mod tests {
         )
         .unwrap();
         metal.talk(call, None).unwrap();
-        assert_eq!(gpu.acquired.load(Ordering::SeqCst), 0);
+        assert_eq!(gpu.acquired.load(SeqCst), 0);
     }
 
     #[test]
-    fn cuda_lease_survives_reuse_and_returns_on_crash_evict_and_shutdown() {
-        let launcher = Arc::new(MockLauncher::new());
-        let (gpu, releases) = test_gpu();
-        let pool = test_pool(&launcher, "cuda", Some(gpu.clone()));
-        let hash = BlobHash::of(b"model");
-        draw(&pool).unwrap();
-        draw(&pool).unwrap();
-        assert_eq!(gpu.acquired.load(Ordering::SeqCst), 1);
-        assert!(gpu.busy.load(Ordering::SeqCst));
-        launcher.arm_mid_call_crash(pool.stats().worker_pids[&hash].0);
-        draw(&pool).unwrap();
-        assert_eq!(gpu.acquired.load(Ordering::SeqCst), 2);
-        assert!(pool.evict_model(hash));
-        assert!(!gpu.busy.load(Ordering::SeqCst));
-        draw(&pool).unwrap();
-        drop(pool);
-        assert!(!gpu.busy.load(Ordering::SeqCst));
-        assert_eq!(releases.try_iter().count(), 3);
-    }
-
-    #[test]
-    fn cuda_lease_returns_even_on_a_quiet_crash_and_a_failed_start() {
-        let launcher = Arc::new(MockLauncher::new());
+    fn cuda_lease_returns_on_quiet_crash_idle_unload_and_revocation() {
+        let launcher = Arc::new(MockLauncher::default());
         let (gpu, releases) = test_gpu();
         let pool = test_pool(&launcher, "cuda", Some(gpu.clone()));
         draw(&pool).unwrap();
         launcher.kill_all_workers();
         // No pool command (even stats) and idle unload is disabled.
         releases.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(!gpu.busy.load(Ordering::SeqCst));
+        assert!(!gpu.busy.load(SeqCst));
         draw(&pool).unwrap();
         pool.set_idle_unload_timeout(Some(Duration::from_millis(1)));
         releases.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -1061,14 +966,14 @@ mod tests {
         pool.revoke();
         releases.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(matches!(draw(&pool), Err(GenerateError::Revoked(_))));
-        assert!(!gpu.busy.load(Ordering::SeqCst));
+        assert!(!gpu.busy.load(SeqCst));
     }
 
     #[test]
     fn device_worker_keeps_one_cuda_lease_until_stream_loss_or_stop() {
         use pack_local_inference::device_talk::{DeviceCall, Ended};
 
-        let launcher = Arc::new(MockLauncher::new());
+        let launcher = Arc::new(MockLauncher::default());
         let (gpu, releases) = test_gpu();
         let pool = test_pool(&launcher, "cuda", Some(gpu.clone()));
         pool.set_device(Box::new(|_| Ok(())));
@@ -1080,19 +985,18 @@ mod tests {
                 Ok(Ended::NotServed(_))
             ));
         }
-        assert_eq!(gpu.acquired.load(Ordering::SeqCst), 1);
-        assert!(gpu.busy.load(Ordering::SeqCst));
-        let pid = launcher.live.lock().unwrap()[0].pid;
-        launcher.arm_mid_call_crash(pid);
+        assert_eq!(gpu.acquired.load(SeqCst), 1);
+        assert!(gpu.busy.load(SeqCst));
+        launcher.only_process().crash.store(true, SeqCst);
         assert!(matches!(
             pool.talk(call.clone(), None),
             Ok(Ended::NotServed(_))
         ));
-        assert!(!gpu.busy.load(Ordering::SeqCst));
+        assert!(!gpu.busy.load(SeqCst));
         pool.talk(call, None).unwrap();
-        assert!(gpu.busy.load(Ordering::SeqCst));
+        assert!(gpu.busy.load(SeqCst));
         assert!(pool.evict(pool::WorkerKey::Device));
-        assert!(!gpu.busy.load(Ordering::SeqCst));
+        assert!(!gpu.busy.load(SeqCst));
         assert_eq!(releases.try_iter().count(), 2);
     }
 
@@ -1100,12 +1004,12 @@ mod tests {
     fn failed_device_load_returns_the_reservation() {
         use pack_local_inference::device_talk::DeviceCall;
 
-        let launcher = Arc::new(MockLauncher::new());
+        let launcher = Arc::new(MockLauncher::default());
         let (gpu, releases) = test_gpu();
         let pool = test_pool(&launcher, "cuda", Some(gpu.clone()));
         let busy = gpu.busy.clone();
         pool.set_device(Box::new(move |_| {
-            assert!(busy.load(Ordering::SeqCst));
+            assert!(busy.load(SeqCst));
             Err(Refusal::new(CHILD_ENDED, "failed load"))
         }));
         let call = DeviceCall::of(&slot_request(), InputEncoding::TextJson).unwrap();
@@ -1113,7 +1017,7 @@ mod tests {
             pool.talk(call, None),
             Err(GenerateError::NotReady(_))
         ));
-        assert!(!gpu.busy.load(Ordering::SeqCst));
+        assert!(!gpu.busy.load(SeqCst));
         assert_eq!(releases.try_iter().count(), 1);
     }
 
@@ -1129,42 +1033,63 @@ mod tests {
     }
 
     #[test]
-    fn release_verification_admits_cpu_cuda_and_metal_and_rejects_unknown_backend() {
+    fn verified_build_pins_the_executable_and_features_before_registering_a_slot() {
         let machine = Machine::new();
+        let features = json!("mini,lean,room-turn");
         for backend in ["cpu", "cuda", "metal"] {
-            let (exe, record) = write_release_pair(machine.folder(), b"binary", |r| {
-                r["backend"] = json!(backend);
-            });
+            let (exe, record) = release(machine.folder(), backend, features.clone());
             let verified = VerifiedRuntime::load(&exe, &record).unwrap();
+            assert!(verified.build.args.is_empty());
+            assert_eq!(verified.build.hash, ContentHash::of(b"binary"));
             let pins = verified.pins_for_model(BlobHash::of(b"model"));
             assert_eq!(pins.backend, backend);
+            assert_eq!(pins.features, "mini,lean,room-turn");
 
-            fs::write(&exe, b"broken").unwrap();
-            let error = VerifiedRuntime::load(&exe, &record).unwrap_err();
-            assert!(error.contains("sha256 mismatch"));
+            for (contents, reason) in [("broken", "sha256 mismatch"), ("short", "length")] {
+                fs::write(&exe, contents).unwrap();
+                let error = VerifiedRuntime::load(&exe, &record).unwrap_err();
+                assert!(error.contains(reason), "{error}");
+            }
+            let invalid = LocalModelsConfig {
+                runtime_executable: Some(exe),
+                release_record: Some(record),
+                ..Default::default()
+            };
+            let mut opening = Opening::on_this_machine(machine.data(), machine.keys());
+            assert!(!install_on_opening(&mut opening, &invalid));
+            assert!(!opening.ports.local.contains_key(&MODEL_SLOT));
         }
         for backend in ["unknown-backend", "unknown", ""] {
-            let (exe, record) = write_release_pair(machine.folder(), b"binary", |r| {
-                r["backend"] = json!(backend);
-            });
+            let (exe, record) = release(machine.folder(), backend, features.clone());
             let error = VerifiedRuntime::load(&exe, &record).unwrap_err();
             assert!(error.contains("backend") && error.contains(backend));
         }
+        let (exe, record) = release(machine.folder(), "cpu", json!(["mini", "lean"]));
+        assert!(
+            VerifiedRuntime::load(&exe, &record)
+                .unwrap_err()
+                .contains("features")
+        );
+    }
+
+    fn runtime_with(model: &LocalModelEntry) -> (LocalModelRuntime, Arc<MockLauncher>) {
+        let launcher = Arc::new(MockLauncher::default());
+        let runtime = LocalModelRuntime::with_launcher(
+            launcher.clone(),
+            verified_runtime("cpu"),
+            id("grant"),
+            vec![model.clone()],
+            PoolSettings::default(),
+        );
+        (runtime, launcher)
     }
 
     #[test]
     fn describe_models_tracks_live_pool_epoch_and_stops_advertising_after_revoke() {
         let machine = Machine::new();
         let model = model_file(&machine, &sample_gguf(b"first"));
-        let launcher = Arc::new(MockLauncher::new());
-        let runtime = LocalModelRuntime::with_launcher(
-            launcher.clone(),
-            test_verified_runtime(),
-            id("grant"),
-            vec![model.clone()],
-            PoolSettings::default(),
-        )
-        .with_device(
+        let (runtime, launcher) = runtime_with(&model);
+        let runtime = runtime.with_device(
             vec![DeviceHandle {
                 handle: "device".into(),
                 encoding: InputEncoding::TextJson,
@@ -1224,13 +1149,7 @@ mod tests {
         let machine = Machine::new();
         let bytes = sample_gguf(b"weights");
         let model = model_file(&machine, &bytes);
-        let runtime = Arc::new(LocalModelRuntime::with_launcher(
-            Arc::new(MockLauncher::new()),
-            test_verified_runtime(),
-            id("grant"),
-            vec![model.clone()],
-            PoolSettings::default(),
-        ));
+        let runtime = Arc::new(runtime_with(&model).0);
         let cache = machine.folder().join("weights");
         let body =
             LocalInferenceBody::with_weights_cache(Some(runtime.clone()), Some(cache.clone()));
@@ -1444,238 +1363,83 @@ mod tests {
     }
 
     #[test]
-    fn release_verification_pins_bytes_once_and_refuses_mismatch_or_bad_features() {
-        let dir = tempfile::tempdir().unwrap();
-        let exe_bytes = b"fake-neon-binary-bytes-0123456789";
-        let (exe, rec) = write_release_pair(dir.path(), exe_bytes, |_| {});
-        let verified = VerifiedRuntime::load(&exe, &rec).expect("valid release verifies");
-        assert!(verified.build.args.is_empty());
-        assert_eq!(verified.build.hash, ContentHash::of(exe_bytes));
-        assert_eq!(verified.pins.features, "mini,lean,room-turn");
-
-        // Hash mismatch on disk refuses verification.
-        let tampered_dir = tempfile::tempdir().unwrap();
-        let (t_exe, t_rec) = write_release_pair(tampered_dir.path(), exe_bytes, |_| {});
-        fs::write(&t_exe, b"tampered-bytes").unwrap();
-        assert!(VerifiedRuntime::load(&t_exe, &t_rec).is_err());
-
-        // `features` as JSON array (not one string) refuses verification.
-        let arr_dir = tempfile::tempdir().unwrap();
-        let (a_exe, a_rec) = write_release_pair(arr_dir.path(), exe_bytes, |r| {
-            r["features"] = json!(["mini", "lean"]);
-        });
-        assert!(VerifiedRuntime::load(&a_exe, &a_rec).is_err());
-
-        // Missing executable or release record registers NO `model.slot` port.
-        let vault_dir = tempfile::tempdir().unwrap();
-        let mut opening =
-            Opening::on_this_machine(vault_dir.path().join("data"), vault_dir.path().join("keys"));
-        let bad_cfg = LocalModelsConfig {
-            runtime_executable: Some(t_exe),
-            release_record: Some(t_rec),
-            ..Default::default()
-        };
-        assert!(!install_on_opening(&mut opening, &bad_cfg));
-        assert!(!opening.ports.local.contains_key(&MODEL_SLOT));
-    }
-
-    #[test]
     fn pool_reuses_persistent_workers_recovers_from_crash_honors_idle_setting_and_revokes() {
-        let launcher = Arc::new(MockLauncher::new());
-        let grant = Id::of(Purpose::new("test.local_models"), &[b"g1"]);
-        let pool = LocalModelPool::with_launcher(
-            launcher.clone(),
-            test_verified_runtime(),
-            grant,
-            PoolSettings::default(),
-        );
+        let launcher = Arc::new(MockLauncher::default());
 
-        let bytes_a = sample_gguf(b"model-a");
-        let hash_a = BlobHash::of(&bytes_a);
-        let bytes_b = sample_gguf(b"model-b");
-        let hash_b = BlobHash::of(&bytes_b);
+        let pool = test_pool(&launcher, "cpu", None);
+        let a = sample_gguf(b"model-a");
+        let b = sample_gguf(b"model-b");
+        let (ha, hb) = (BlobHash::of(&a), BlobHash::of(&b));
         let ask = |text: &str| TextGenerateAsk {
             text: text.into(),
-            temperature: 0.0,
-            top_k: None,
-            top_p: None,
-            max_tokens: 4,
             seed: Some(1),
+            ..generate_ask()
         };
+        let generate = |model: &[u8], text: &str| {
+            let hash = BlobHash::of(model);
+            let bytes = model.to_vec();
+            pool.generate(hash, Box::new(move || Ok(bytes.clone())), ask(text))
+        };
+        let (first, second) = (generate(&a, "a1").unwrap(), generate(&b, "b1").unwrap());
+        let stats = pool.stats();
+        assert_eq!(stats.active_workers, 2);
+        assert_eq!(launcher.spawns(), 2);
+        let (pida, pidb) = (stats.worker_pids[&ha].0, stats.worker_pids[&hb].0);
+        assert_ne!(pida, pidb);
+        for (hash, pid, started, next) in [(ha, pida, first, "a2"), (hb, pidb, second, "b2")] {
+            let marker = format!("pid={pid}");
+            assert!(started.text.contains(&marker));
+            let warm = pool
+                .generate(
+                    hash,
+                    Box::new(|| panic!("warm hit must not reload")),
+                    ask(next),
+                )
+                .unwrap();
+            assert!(warm.text.contains(&marker));
+        }
+        assert_eq!(launcher.spawns(), 2);
+        launcher.by_pid(pida).alive.store(false, SeqCst);
+        let restarted = generate(&a, "a3").unwrap();
+        let pid = pool.stats().worker_pids[&ha].0;
+        assert_ne!(pid, pida);
+        assert_eq!(pool.stats().worker_pids[&hb].0, pidb);
+        assert!(restarted.text.contains(&format!("pid={pid}")));
+        launcher.by_pid(pidb).crash.store(true, SeqCst);
+        let recovered = generate(&b, "b3").unwrap();
+        let pid = pool.stats().worker_pids[&hb].0;
+        assert_ne!(pid, pidb);
+        assert!(recovered.text.contains(&format!("pid={pid}")));
 
-        // 1. Cold calls for A and B spawn one worker each.
-        let out_a1 = pool
-            .generate(
-                hash_a,
-                Box::new({
-                    let b = bytes_a.clone();
-                    move || Ok(b.clone())
-                }),
-                ask("a1"),
-            )
-            .expect("a1");
-        let out_b1 = pool
-            .generate(
-                hash_b,
-                Box::new({
-                    let b = bytes_b.clone();
-                    move || Ok(b.clone())
-                }),
-                ask("b1"),
-            )
-            .expect("b1");
-        assert_eq!(launcher.spawns.load(Ordering::SeqCst), 2);
-        let stats1 = pool.stats();
-        assert_eq!(stats1.active_workers, 2);
-        let pid_a = stats1.worker_pids[&hash_a].0;
-        let pid_b = stats1.worker_pids[&hash_b].0;
-        assert_ne!(pid_a, pid_b);
-        assert!(out_a1.text.contains(&format!("pid={pid_a}")));
-        assert!(out_b1.text.contains(&format!("pid={pid_b}")));
-
-        // 2. Second calls reuse both already-loaded workers (ZERO extra spawns, loader not called).
-        let out_a2 = pool
-            .generate(
-                hash_a,
-                Box::new(|| panic!("warm hit must not reload bytes")),
-                ask("a2"),
-            )
-            .expect("a2");
-        let out_b2 = pool
-            .generate(
-                hash_b,
-                Box::new(|| panic!("warm hit must not reload bytes")),
-                ask("b2"),
-            )
-            .expect("b2");
-        assert_eq!(launcher.spawns.load(Ordering::SeqCst), 2);
-        assert!(out_a2.text.contains(&format!("pid={pid_a}")));
-        assert!(out_b2.text.contains(&format!("pid={pid_b}")));
-
-        // 3a. Idle crash recovery on A leaves B untouched and transparently restarts A.
-        launcher.kill_pid(pid_a);
-        let out_a3 = pool
-            .generate(
-                hash_a,
-                Box::new({
-                    let b = bytes_a.clone();
-                    move || Ok(b.clone())
-                }),
-                ask("a3"),
-            )
-            .expect("a3 after idle crash");
-        let stats3 = pool.stats();
-        let pid_a2 = stats3.worker_pids[&hash_a].0;
-        assert_ne!(pid_a2, pid_a);
-        assert_eq!(stats3.worker_pids[&hash_b].0, pid_b);
-        assert!(out_a3.text.contains(&format!("pid={pid_a2}")));
-
-        // 3b. Mid-call crash recovery on B transparently restarts B and succeeds.
-        launcher.arm_mid_call_crash(pid_b);
-        let out_b3 = pool
-            .generate(
-                hash_b,
-                Box::new({
-                    let b = bytes_b.clone();
-                    move || Ok(b.clone())
-                }),
-                ask("b3"),
-            )
-            .expect("b3 after mid-call crash");
-        let stats4 = pool.stats();
-        let pid_b2 = stats4.worker_pids[&hash_b].0;
-        assert_ne!(pid_b2, pid_b);
-        assert!(out_b3.text.contains(&format!("pid={pid_b2}")));
-
-        // 4. Idle unload timeout Setting: None keeps loaded; Some(short) evicts idle workers.
-        std::thread::sleep(Duration::from_millis(40));
+        let timeout = Duration::from_millis(20);
+        std::thread::sleep(timeout);
         assert_eq!(pool.stats().active_workers, 2);
-        pool.set_idle_unload_timeout(Some(Duration::from_millis(20)));
-        std::thread::sleep(Duration::from_millis(60));
-        assert_eq!(pool.stats().active_workers, 0);
+        pool.set_idle_unload_timeout(Some(timeout));
+        proofs_host::program::wait_for("idle eviction", || {
+            (pool.stats().active_workers == 0).then_some(())
+        });
         pool.set_idle_unload_timeout(None);
-        pool.generate(
-            hash_a,
-            Box::new({
-                let b = bytes_a.clone();
-                move || Ok(b.clone())
-            }),
-            ask("a4"),
-        )
-        .expect("a4 restarts cleanly after idle unload");
+        generate(&a, "a4").unwrap();
         assert_eq!(pool.stats().active_workers, 1);
-
-        // 5. Grant revocation passes `host.child_revoked` through cleanly with zero retry.
         assert_eq!(pool.revoke(), 1);
-        let err = pool
-            .generate(
-                hash_a,
-                Box::new({
-                    let b = bytes_a.clone();
-                    move || Ok(b.clone())
-                }),
-                ask("a5"),
-            )
-            .expect_err("revoked grant must fail");
+        let err = generate(&a, "a5").unwrap_err();
         assert!(matches!(err, GenerateError::Revoked(r) if r.word == CHILD_REVOKED));
-        launcher.kill_all_workers();
     }
 
     #[test]
     fn organ_entry_and_local_port_share_pool_and_return_slot_failure_when_missing() {
-        let dir = tempfile::tempdir().unwrap();
-        let file_a = dir.path().join("model-a.gguf");
+        let dir = Machine::new();
         let bytes_a = sample_gguf(b"shared-local-model-a");
-        fs::write(&file_a, &bytes_a).unwrap();
-        let sha_a: [u8; 32] = digest(&SHA256, &bytes_a).as_ref().try_into().unwrap();
-
-        let launcher = Arc::new(MockLauncher::new());
-        let grant = Id::of(Purpose::new("test.local_models.shared"), &[b"g2"]);
-        let runtime = Arc::new(LocalModelRuntime::with_launcher(
-            launcher.clone(),
-            test_verified_runtime(),
-            grant,
-            vec![LocalModelEntry {
-                model: "local-a".into(),
-                path: file_a.clone(),
-                expected_sha256: Some(sha_a),
-                expected_bytes: Some(bytes_a.len() as u64),
-                kinds: vec![CallKind::Generate],
-            }],
-            PoolSettings::default(),
-        ));
+        let mut entry = model_file(&dir, &bytes_a);
+        entry.expected_sha256 = Some(digest(&SHA256, &bytes_a).as_ref().try_into().unwrap());
+        entry.expected_bytes = Some(bytes_a.len() as u64);
+        let (runtime, launcher) = runtime_with(&entry);
+        let runtime = Arc::new(runtime);
         let body = LocalInferenceBody::new(Some(Arc::clone(&runtime)));
-        let cx = ActContext {
-            act: Id::of(Purpose::new("test.act"), &[b"1"]),
-            actor: core_pack_api::decls::grant::Holder::machine(Id::of(
-                Purpose::new("test.m"),
-                &[b"1"],
-            )),
-            for_whom: core_pack_api::decls::grant::Holder::machine(Id::of(
-                Purpose::new("test.m"),
-                &[b"1"],
-            )),
-            place: Place::whole_world(Id::of(Purpose::new("test.w"), &[b"1"])),
-            at: Moment(1_000),
-            settings: BTreeMap::new(),
-            scope: ScopeValue::nothing(Id::of(Purpose::new("test.m"), &[b"1"]), Moment(1_000)),
-        };
 
-        // 1. Named local model via `local.slot.serve` loads worker once.
-        let req = slot_request();
-        let input = ActInput {
-            args: postcard::to_allocvec(&req).unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        let ans = body
-            .call(&verbs::SLOT_SERVE, &cx, &EmptyView, &input, &NoCore)
-            .expect("serve succeeds");
-        let decoded: SlotAnswer = postcard::from_bytes(&ans.output).unwrap();
-        assert!(matches!(decoded, SlotAnswer::Served { .. }));
-        assert_eq!(launcher.spawns.load(Ordering::SeqCst), 1);
-
-        // 2. `model.slot.continue` with same file bytes reuses that exact loaded worker!
+        let serve = || serve_slot(&body, &slot_request(), 1_000, None);
+        assert!(matches!(serve(), SlotAnswer::Served { .. }));
+        assert_eq!(launcher.spawns(), 1);
         let cont = ContinuationRequest {
             hash: BlobHash::of(&bytes_a),
             size: bytes_a.len() as u64,
@@ -1689,24 +1453,17 @@ mod tests {
             n: 2,
         };
         let cont_raw = runtime
-            .call(
-                &Name::new("model.slot.continue"),
-                &postcard::to_allocvec(&cont).unwrap(),
-            )
+            .call(&Name::new("model.slot.continue"), &encode(&cont))
             .expect("continue succeeds");
-        let cont_reply: ContinuationReply = postcard::from_bytes(&cont_raw).unwrap();
+        let cont_reply: ContinuationReply = decode(&cont_raw);
         assert_eq!(cont_reply.branches.len(), 2);
         assert_eq!(cont_reply.branches[0].seed, 7);
         assert_eq!(cont_reply.branches[1].seed, 8);
         assert_eq!(cont_reply.branches[0].finish, BranchFinish::Length);
-        assert_eq!(launcher.spawns.load(Ordering::SeqCst), 1);
+        assert_eq!(launcher.spawns(), 1);
 
-        // 3. Missing model file returns structured `slot_failure.rs` failure (`NotSent`, `local.not_ready`).
-        fs::remove_file(&file_a).unwrap();
-        let missing_ans = body
-            .call(&verbs::SLOT_SERVE, &cx, &EmptyView, &input, &NoCore)
-            .expect("missing model answers structured SlotAnswer::Failed");
-        let missing: SlotAnswer = postcard::from_bytes(&missing_ans.output).unwrap();
+        fs::remove_file(entry.path).unwrap();
+        let missing = serve();
         assert!(matches!(
             missing,
             SlotAnswer::Failed(f) if f.class == FailureClass::NotSent && f.detail == "local.not_ready"

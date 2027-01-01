@@ -4,22 +4,9 @@
 //! instead. Message cuts can be anywhere *inside* a record, but speakers cannot share one.
 use crate::forms::{
     End, ExchangeKind, ExchangePart, ExchangeRole, ExchangeRun, MessageSeen, TurnExchange,
-    TurnRead, TurnSeen,
+    TurnSeen,
 };
 use std::collections::BTreeSet;
-
-impl TurnRead {
-    #[allow(dead_code)]
-    pub(crate) fn of(turn: Option<TurnSeen>) -> Self {
-        let exchange = turn.as_ref().and_then(project);
-        Self { turn, exchange }
-    }
-}
-
-/// Projects the inline exchange from a borrowed visible turn without cloning it.
-pub(crate) fn exchange_of(turn: &TurnSeen) -> Option<[ExchangeRun; 2]> {
-    project(turn)
-}
 
 /// Compact before cutting headers. When the page also includes exchanges, reuse that projection.
 pub(crate) fn of_page(
@@ -34,7 +21,7 @@ pub(crate) fn of_page(
         let exchange = if speech_only {
             compact_speech_only(seen)?
         } else {
-            project(seen)?
+            exchange_of(seen)?
         };
         include_exchange.then_some(TurnExchange {
             turn: seen.turn,
@@ -46,7 +33,7 @@ pub(crate) fn of_page(
 
 /// Only a complete, visible exchange can replace the page's messages. The stored turn is untouched.
 pub(crate) fn compact_speech_only(turn: &mut TurnSeen) -> Option<[ExchangeRun; 2]> {
-    let [external, mut lead] = project(turn)?;
+    let [external, mut lead] = exchange_of(turn)?;
     lead.parts
         .retain(|p| matches!(p.kind, ExchangeKind::Text | ExchangeKind::ImageRef));
     if lead.parts.is_empty() {
@@ -54,7 +41,7 @@ pub(crate) fn compact_speech_only(turn: &mut TurnSeen) -> Option<[ExchangeRun; 2
         lead.parts.push(simple(ExchangeKind::Text, ""));
     }
 
-    // project requires a message boundary between speakers. Keep each endpoint's id and marks.
+    // Speakers cannot share a message. Preserve both endpoints and their marks.
     let mut messages = std::mem::take(&mut turn.messages).into_iter();
     let mut first = messages.next().expect("external message");
     let mut last = messages.next_back().expect("lead message");
@@ -106,7 +93,7 @@ fn begins_exchange(messages: &[MessageSeen]) -> bool {
         .all(|byte| bytes.next() == Some(byte))
 }
 
-fn project(turn: &TurnSeen) -> Option<[ExchangeRun; 2]> {
+pub(crate) fn exchange_of(turn: &TurnSeen) -> Option<[ExchangeRun; 2]> {
     if turn.end != End::Complete || turn.messages.last()?.row.end != Some(End::Complete) {
         return None;
     }
@@ -228,87 +215,4 @@ fn tool(input: &mut &str, id: &str, name: Option<&str>) -> Option<ExchangePart> 
         call_id: Some(id.to_owned()),
         name: name.map(str::to_owned),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::forms::{MessageSeen, PartArgs};
-    use crate::tests::{LIMITS, ask, placing, room};
-    use crate::turn_plan::{Limits, plan_post};
-
-    fn split(question: &str, answer: &str, split_at: usize) -> TurnSeen {
-        let source = format!(
-            "[oneiron.exchange/1]\nexternal text {}:{question}",
-            question.len()
-        );
-        let mut post = ask(1, 1, 1, placing(None), &source);
-        post.parts.push(PartArgs {
-            text: format!("\nlead text {}:{answer}\nend 0:", answer.len()),
-            quote: None,
-        });
-        let limits = Limits { split_at, ..LIMITS };
-        let plan = plan_post(&room(), &post, limits).unwrap();
-        let messages = plan
-            .messages
-            .into_iter()
-            .map(|m| MessageSeen {
-                message: m.id,
-                row: m.row,
-                text: Some(m.text),
-                reactions: Vec::new(),
-            })
-            .collect();
-        TurnSeen {
-            turn: plan.turn,
-            row: plan.new_turn.unwrap(),
-            messages,
-            end: End::Complete,
-            answered: None,
-            reactions: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn literal_fields_survive_talk_splits() {
-        let answer = "🌊\nend 0:\nlead text 9:the answer";
-        for split_at in [1, 7, 1000] {
-            let [external, lead] = project(&split("the prompt", answer, split_at)).unwrap();
-            assert_eq!((external.parts, lead.parts), (vec![simple(ExchangeKind::Text, "the prompt")], vec![simple(ExchangeKind::Text, answer)]));
-        }
-    }
-
-    #[test]
-    fn no_exchange_from_one_message_or_a_cut_or_unfinished_record() {
-        let mut turn = split("q", "a", 1000);
-        turn.end = End::Incomplete;
-        assert_eq!(project(&turn), None);
-        turn.end = End::Complete;
-        let work = turn.messages[1].text.take().unwrap();
-        turn.messages[1].text = Some(work.trim_end_matches(':').to_owned());
-        assert_eq!(project(&turn), None);
-        turn.messages.pop();
-        turn.messages[0].text.as_mut().unwrap().push_str(&work);
-        turn.messages[0].row.end = Some(End::Complete);
-        assert_eq!(project(&turn), None);
-    }
-
-    #[test]
-    fn a_turn_holding_a_result_whose_call_is_not_known_gives_its_exchange() {
-        let mut turn = split("q", "a", 1000);
-        let work = [
-            "\nlead tool_call 2:c14:read2:{}",
-            "\nlead tool_result 2:c12:ok",
-            "\nlead tool_result 0:4:late\nend 0:",
-        ];
-        turn.messages[1].text = Some(work.concat());
-        let [_, lead] = project(&turn).expect("the turn's exchange");
-        let results: Vec<_> = lead
-            .parts
-            .iter()
-            .filter(|part| part.kind == ExchangeKind::ToolResult)
-            .map(|part| (part.call_id.as_deref(), part.payload.as_str()))
-            .collect();
-        assert_eq!(results, [(Some("c1"), "ok"), (None, "late")]);
-    }
 }

@@ -1,55 +1,55 @@
-//! Comparing places along a project's ancestry (card T6; SC21, SC23).
-//!
-//! A `Place` names one project or the whole, so by itself a sub-project's place is apart from its
-//! parent's. Projects form a graph, and a [`ParentChain`] is the answer to "what is this project
-//! under": the project itself at distance 0 and every ancestor. Here is the ONE comparison along
-//! it, in its two halves [`inside_along`] and [`meet_along`]; Project's slices and Setting's walk
-//! call these and write no walk of their own.
+//! A chain establishes ancestry only for its own project. Project and Setting
+//! share this comparison when a child has several parents (T6, SC21, SC23).
 // CHOICE[T6]: one comparison along the ancestry, in Scope. A place is read along a chain only when it sits in the chain's own project; a child of two parents is inside each of them, and a value set along the chain is the strictest over all of them (`stricter::strictest_along`).
 
 use crate::{Axis, ParentChain, Place};
 use core_base::fingerprint::Id;
 use std::collections::BTreeMap;
 
+// Compare by shortest path, then by value so ties agree on every machine.
+fn nearest<T: Ord>(entries: impl Iterator<Item = (u32, T)>) -> Vec<(u32, T)> {
+    let mut distances = BTreeMap::new();
+    for (distance, key) in entries {
+        let best = distances.entry(key).or_insert(distance);
+        *best = (*best).min(distance);
+    }
+    let mut ordered: Vec<_> = distances.into_iter().map(|(key, d)| (d, key)).collect();
+    ordered.sort_unstable();
+    ordered
+}
+
 impl ParentChain {
-    /// Every project on the chain once, at its shortest distance, nearest first and then by id: the
-    /// same list on every machine, whatever order the chain was put together in.
+    /// Each place once at its shortest distance, with ties ordered by place.
+    pub fn nearest_first(&self) -> Vec<Place> {
+        nearest(self.ancestors.iter().copied()).into_iter().map(|(_, place)| place).collect()
+    }
+
+    /// Each project once at its shortest distance, with ties ordered by id.
     pub fn projects(&self) -> Vec<(u32, Id)> {
-        let mut nearest: BTreeMap<Id, u32> = BTreeMap::new();
-        for (distance, place) in &self.ancestors {
-            if let Axis::One(project) = place.project {
-                let d = nearest.entry(project).or_insert(*distance);
-                *d = (*d).min(*distance);
-            }
-        }
-        let mut projects: Vec<(u32, Id)> = nearest.into_iter().map(|(p, d)| (d, p)).collect();
-        projects.sort();
-        projects
+        nearest(self.ancestors.iter().filter_map(|(distance, place)| {
+            let Axis::One(project) = place.project else { return None };
+            Some((*distance, project))
+        }))
     }
 
-    /// True when `place` sits in the chain's own project (the one at distance 0).
-    fn is_of(&self, place: &Place) -> bool {
-        matches!(place.project, Axis::One(_)) && self.ancestors.iter().any(|(d, own)| *d == 0 && own.project == place.project)
-    }
-
-    fn is_ancestor(&self, project: &Axis) -> bool {
-        self.ancestors.iter().any(|(d, a)| *d > 0 && a.project == *project)
+    fn lift(&self, low: &Place, high: &Place) -> Option<Place> {
+        let own = matches!(low.project, Axis::One(_))
+            && self.ancestors.iter().any(|(d, p)| *d == 0 && p.project == low.project);
+        let above = self.ancestors.iter().any(|(d, p)| *d > 0 && p.project == high.project);
+        (own && above).then_some(Place { project: high.project, ..*low })
     }
 }
 
-/// "Inside this sub-project and therefore inside its parents": true when `place` is inside
-/// `outer`, or sits in the chain's own project and would be inside `outer` at one of the
-/// ancestors. The other three keys are compared as they are. A place of any other project is not
-/// read along this chain: a chain proves the descent of its own project and of no other.
+/// Test containment at this place or an ancestor, keeping the other three keys.
 pub fn inside_along(place: &Place, outer: &Place, chain: &ParentChain) -> bool {
-    place.is_inside(outer) || (chain.is_of(place) && chain.is_ancestor(&outer.project) && Place { project: outer.project, ..*place }.is_inside(outer))
+    place.is_inside(outer) || chain.lift(place, outer).is_some_and(|p| p.is_inside(outer))
 }
 
 /// The stricter of two places along a chain: the plain meet, or, when one sits in the chain's own
 /// project and the other at an ancestor, the meet of the other three keys at the narrower project.
 pub fn meet_along(a: &Place, b: &Place, chain: &ParentChain) -> Option<Place> {
     let under = |low: &Place, high: &Place| {
-        let lifted = (chain.is_of(low) && chain.is_ancestor(&high.project)).then(|| Place { project: high.project, ..*low })?;
+        let lifted = chain.lift(low, high)?;
         Some(Place { project: low.project, ..lifted.stricter(high)? })
     };
     a.stricter(b).or_else(|| under(a, b)).or_else(|| under(b, a))
@@ -58,12 +58,7 @@ pub fn meet_along(a: &Place, b: &Place, chain: &ParentChain) -> Option<Place> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_base::fingerprint::Purpose;
-
-    const P: Purpose = Purpose::new("test.scope.ancestry");
-    fn id(s: &str) -> Id {
-        Id::of(P, &[s.as_bytes()])
-    }
+    use crate::test_values::id;
     fn at(project: &str) -> Place {
         Place { project: Axis::One(id(project)), ..Place::whole_world(id("world")) }
     }

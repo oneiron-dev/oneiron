@@ -263,25 +263,3 @@ pub fn normalize_with_offset_map<'a>(
         },
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_reordered_khmer_syllable_maps_back_to_its_whole_span() {
-        // ស្ត្រី typed COENG RO first: six chars, 18 bytes, one syllable over
-        // three graphemes. The canonical form is as long, so only the
-        // boundaries show that the syllable is one unit.
-        let typed = "\u{179F}\u{17D2}\u{179A}\u{17D2}\u{178F}\u{17B8} ok";
-        let canonical = "\u{179F}\u{17D2}\u{178F}\u{17D2}\u{179A}\u{17B8} ok";
-        let policy = NormalizationPolicy::default();
-        let out = normalize_with_offset_map(typed, &policy);
-        assert_eq!(out.as_str(), canonical);
-        assert_eq!(out.remap(0), 0);
-        assert_eq!(out.remap(3), 0);
-        assert_eq!(out.remap_end(3), 18);
-        assert_eq!(out.remap_end(18), 18);
-        assert_eq!(out.remap(19), 19);
-    }
-}

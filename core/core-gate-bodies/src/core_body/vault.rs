@@ -1,7 +1,5 @@
-//! Vault's verbs (DESIGN.md 3.1; step 3, 1.4; "What a bare node can do" item 1): delete the vault
-//! and erase it (guarded effects: with two or more Owners they wait out the veto window; the
-//! declaration names the effect and Check-in does the rest); hand the root on; read the vault's
-//! identity and how it is rooted.
+//! Vault deletion and erasure declare guarded effects. With multiple Owners,
+//! Check-in enforces the veto window before either operation can proceed.
 
 use super::{draft, effects, needs_root, output, read, write};
 use crate::types::{CallId, CoreAnswer, CoreFacts, CoreVerb, Receipt, ReceiptEnd, ReceiptId};
@@ -298,7 +296,7 @@ pub fn fold_receipt_walk<T>(
     let mut hi = match to.0.checked_add(1) {
         Some(t) => Some([prefix.as_slice(), &t.to_be_bytes()].concat()),
         // The end of the time index, or of this actor's keys.
-        None => (!prefix.is_empty()).then(|| record_filter::past_prefix(&prefix)).flatten(),
+        None => crate::core_body::past_prefix(&prefix),
     };
     if let Some(cursor) = after {
         advance(&mut lo, &mut hi, [prefix.as_slice(), &cursor.index_key()].concat(), newest);
@@ -365,7 +363,7 @@ fn end(cx: &ActContext, view: &dyn View, act: EndAct) -> Result<CoreAnswer, Refu
     // The ruling ERASE-WAIT: the entry of the vault's activity, in the act's own commit; it ends with the vault.
     let verb = match act { EndAct::Delete => DELETE, EndAct::Erase => ERASE };
     let batch = core_vault::end::ask(view, act, cx.at)?.and(crate::core_body::erase_entry(cx, verb, core_checkin::Erased::WholeVault, None));
-    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+    Ok(super::rows_only(batch))
 }
 
 fn delete(cx: &ActContext, view: &dyn View, _input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -611,7 +609,6 @@ mod tests {
         let e = core_vault::end::end(&bed.store.snapshot()).expect("the end row");
         assert_eq!(e.act, EndAct::Erase);
         assert_eq!(e.wait_ends.0, asked_at, "the act's moment: Check-in carried the veto window before the body ran");
-        // A second ask finds the end already asked.
         assert!(bed.run(&verb("vault.delete"), person("ann"), "delete", &()).is_err());
     }
 
@@ -627,10 +624,21 @@ mod tests {
         assert_eq!(a.acts[0].kind, core_vault::part::KIND_ROOT_HANDED_ON);
     }
 
-    /// A receipt head as the Gate stores it (its form with names), keyed by its id, with one line when it `wrote`.
-    fn stored_receipt(bed: &mut Bed, name: &str, at: u64, wrote: bool, under: Vec<core_base::fingerprint::Id>) -> Receipt {
+    fn stored_receipt(
+        bed: &mut Bed,
+        name: &str,
+        at: u64,
+        wrote: bool,
+        under: Vec<core_base::fingerprint::Id>,
+    ) -> Receipt {
+        let head = receipt(name, at, under);
+        store(bed, &head, wrote);
+        head
+    }
+
+    fn receipt(name: &str, at: u64, under: Vec<core_base::fingerprint::Id>) -> Receipt {
         let ann = Holder::person(person("ann"));
-        let receipt = Receipt {
+        Receipt {
             id: ReceiptId(id(name)),
             call: CallId(id(&format!("call {name}"))),
             verb: Name::new("notes.find"),
@@ -651,15 +659,27 @@ mod tests {
             cost: None,
             partial: false,
             versions_beside: Vec::new(),
-        };
-        let head = core_rows::store::Draft::in_form(core_rows::store::RowKey::by_id(TABLE_RECEIPT, receipt.id.0), TABLE_RECEIPT, place(), &receipt).unwrap();
+        }
+    }
+
+    fn store(bed: &mut Bed, receipt: &Receipt, wrote: bool) {
+        use core_rows::store::{Draft, RowKey};
+        let key = RowKey::by_id(TABLE_RECEIPT, receipt.id.0);
+        let head = Draft::in_form(key, TABLE_RECEIPT, receipt.place, receipt).unwrap();
         let mut batch = Batch::new().put(head);
         if wrote {
-            let line = core_rows::store::RowKey::new(TABLE_RECEIPT_LINE, [receipt.id.0.to_stored(), id("row").to_stored()].concat());
-            batch = batch.put(core_rows::store::Draft::new(line, TABLE_RECEIPT_LINE, place(), vec![0]));
+            let line = core_rows::store::RowKey::new(
+                TABLE_RECEIPT_LINE,
+                [receipt.id.0.to_stored(), id("row").to_stored()].concat(),
+            );
+            batch = batch.put(core_rows::store::Draft::new(
+                line,
+                TABLE_RECEIPT_LINE,
+                receipt.place,
+                vec![0],
+            ));
         }
         bed.apply(batch);
-        receipt
     }
 
     #[test]
@@ -678,7 +698,6 @@ mod tests {
         assert_eq!(bobs, ReceiptsPage { receipts: Vec::new(), next: None }, "anyone else is given the page of a stretch with no receipt");
     }
 
-    // Naming a Grant must not let a non-owner learn the receipts under it.
     #[test]
     fn a_non_owner_gets_an_empty_page_even_with_a_grant_filter() {
         let mut bed = Bed::with_owner("ann");
@@ -692,41 +711,38 @@ mod tests {
     }
 
     #[test]
-    fn receipts_grant_b3_place_scoped_grant_filters_and_hides_other_places() {
+    fn receipt_reach_intersects_actor_and_beneficiary_before_counting_or_listing() {
+        use core_decls::grant::GrantBasis;
+        use core_people::PersonKind;
         use core_rows::act::{Cost, MadeWith};
         use core_rows::scope::Axis;
-        use core_rows::store::{Draft, RowKey};
-
+        let [owner, reader, bob, agent, vault_reader] =
+            ["ann", "reader", "bob", "agent", "vault_reader"].map(person);
         let mut bed = Bed::with_owner("ann");
-        let reader = person("reader");
-        bed.folded
-            .people
-            .admit(reader, core_people::PersonKind::Agent);
-        bed.folded
-            .people
-            .admit(person("bob"), core_people::PersonKind::Human);
-        let world_a = place();
-        let world_b = Place::whole_world(id("other"));
+        bed.folded.people.admit(bob, PersonKind::Human);
+        for who in [reader, agent, vault_reader] {
+            bed.folded.people.admit(who, PersonKind::Agent);
+        }
+        let home = place();
+        let away = Place::whole_world(id("other"));
         let child = Place {
             facet: Axis::One(id("room")),
-            ..world_a
+            ..home
         };
-        let give = core_grant::fold::Give::new(
-            Holder::person(reader),
-            None,
-            [powers::VAULT_RECEIPTS].into(),
-            Reach::At(world_a),
-            core_grant::GrantKind::Ordinary,
-        );
-        let given = bed
-            .run(&verb("grant.give"), person("ann"), "give", &give)
-            .unwrap();
-        bed.apply(given.batch);
-        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot())
-            .0
-            .into();
-        let grant = bed.folded.grant.standing_of(&give.holder)[0].id.0;
-        let mut run = stored_receipt(&mut bed, "run", 10, false, vec![grant]);
+        let mut grant = |who, reach, label| {
+            let give = core_grant::fold::Give::new(
+                Holder::person(who),
+                None,
+                [powers::VAULT_RECEIPTS].into(),
+                reach,
+                core_grant::GrantKind::Ordinary,
+            );
+            bed.give_as(owner, label, &give);
+            bed.folded.grant.standing_of(&give.holder)[0].id
+        };
+        let local = grant(reader, Reach::At(home), "local");
+        let global = grant(vault_reader, Reach::Vault, "global");
+        let mut run = receipt("run", 10, vec![local.0]);
         run.end = ReceiptEnd::Refused;
         run.word = Some(Name::new("notes.refused"));
         run.made_with = Some(MadeWith {
@@ -735,249 +751,336 @@ mod tests {
             kit: None,
         });
         run.cost = Some(Cost::actual(Name::new("unit"), 7));
-        let mut other = stored_receipt(&mut bed, "other", 20, false, vec![grant]);
-        other.place = world_b;
-        let mut tick = stored_receipt(&mut bed, "tick", 30, false, vec![grant]);
-        tick.place = world_b;
-        tick.verb = Name::new("gate.tick");
-        let mut room = stored_receipt(&mut bed, "room", 40, false, vec![grant]);
-        room.place = child;
+        let other = Receipt {
+            place: away,
+            ..receipt("other", 20, vec![local.0])
+        };
+        let tick = Receipt {
+            place: away,
+            verb: Name::new("gate.tick"),
+            ..receipt("tick", 30, vec![local.0])
+        };
+        let room = Receipt {
+            place: child,
+            ..receipt("room", 40, vec![local.0])
+        };
         for head in [&run, &other, &tick, &room] {
-            let key = RowKey::by_id(TABLE_RECEIPT, head.id.0);
-            let draft = Draft::in_form(key, TABLE_RECEIPT, head.place, head).unwrap();
-            bed.apply(Batch::new().put(draft));
+            store(&mut bed, head, false);
         }
 
         let ask = ReceiptsScopedAsk {
             include_meta: Some(true),
-            ..ReceiptsFilterAsk::from(ReceiptsByGrantAsk {
+            ..ReceiptsFilterAsk::from(ReceiptsAsk {
                 from: Moment(0),
                 to: Moment(50),
                 after: None,
-                under: Some(grant),
             })
             .into()
         };
-        let read = |who, ask: &ReceiptsScopedAsk| -> ReceiptsMetaPage {
-            let answer = bed.run(&verb("vault.receipts"), who, "read", ask).unwrap();
+        let read = |actor, target, basis, query: &ReceiptsScopedAsk| -> ReceiptsMetaPage {
+            let mut cx = bed.cx(actor, "list");
+            cx.for_whom = Holder::person(target);
+            let facts = CoreFacts {
+                grant_basis: basis,
+                ..bed.facts()
+            };
+            let answer =
+                (verb(RECEIPTS.as_str()).run)(&cx, &bed.store.snapshot(), &frame(query), &facts)
+                    .unwrap();
+            assert!(answer.acts.is_empty() && answer.batch.is_empty());
             postcard::from_bytes(&answer.output).unwrap()
         };
-        let page = read(reader, &ask);
-        assert_eq!(page.receipts.len(), 2);
-        assert_eq!(page.receipts[0].receipt, run.id);
-        assert_eq!(page.receipts[0].verb, run.verb);
-        assert_eq!(page.receipts[0].end, ReceiptEnd::Refused);
-        assert_eq!(page.receipts[1].receipt, room.id);
-        assert_eq!(page.upkeep, Some(0));
-        let meta = page.meta.unwrap();
+        let empty = ReceiptsMetaPage {
+            receipts: vec![],
+            next: None,
+            upkeep: Some(0),
+            meta: Some(vec![]),
+        };
+        let ids =
+            |page: &ReceiptsMetaPage| page.receipts.iter().map(|r| r.receipt).collect::<Vec<_>>();
+        let outside = ReceiptsScopedAsk {
+            place: Some(away),
+            ..ask.clone()
+        };
+        let basis = bed.grant_basis(owner);
+        let everyone = read(owner, owner, basis.clone(), &ask);
+        assert_eq!(ids(&everyone), [run.id, other.id, room.id]);
+        assert_eq!(everyone.upkeep, Some(1));
+        let owners = read(owner, owner, basis, &outside);
+        assert_eq!(ids(&owners), [other.id]);
+        assert_eq!(owners.upkeep, Some(1));
+        assert_eq!(owners.meta.unwrap()[0].place, away);
+
+        for basis in [
+            GrantBasis::None,
+            GrantBasis::Explicit {
+                grant: global,
+                giver: Some(owner),
+            },
+        ] {
+            assert_eq!(read(vault_reader, owner, basis, &ask), everyone);
+        }
+        for basis in [GrantBasis::None, GrantBasis::Once { ask: id("once") }] {
+            assert_eq!(read(owner, owner, basis, &ask), empty);
+        }
+        assert_eq!(read(agent, owner, GrantBasis::None, &ask), empty);
+        let here = read(reader, owner, GrantBasis::None, &ask);
+        assert_eq!(ids(&here), [run.id, room.id]);
+        assert_eq!(here.receipts[0].verb, run.verb);
+        assert_eq!(here.receipts[0].end, ReceiptEnd::Refused);
+        assert_eq!(here.upkeep, Some(0));
+        let meta = here.meta.as_ref().unwrap();
         assert_eq!(meta.len(), 2);
-        assert_eq!(meta[0].place, world_a);
+        assert_eq!(meta[0].place, home);
         assert_eq!(meta[0].word, run.word);
         assert_eq!(meta[0].made_with, run.made_with);
         assert_eq!(meta[0].cost, run.cost);
         assert_eq!(meta[1].place, child);
-        let empty = ReceiptsMetaPage::empty(true, true);
-        assert_eq!(read(person("bob"), &ask), empty);
-        let mut on_behalf = bed.cx(reader, "for bob");
-        on_behalf.for_whom = Holder::person(person("bob"));
-        let result = receipts(
-            &on_behalf,
-            &bed.store.snapshot(),
-            &frame(&ask),
-            &bed.facts(),
+
+        for under in [None, Some(local.0)] {
+            let local_ask = ReceiptsScopedAsk {
+                under,
+                ..ask.clone()
+            };
+            assert_eq!(read(reader, reader, GrantBasis::None, &local_ask), here);
+            for (actor, target) in [(bob, bob), (reader, bob)] {
+                assert_eq!(read(actor, target, GrantBasis::None, &local_ask), empty);
+            }
+            let other_world = ReceiptsScopedAsk {
+                under,
+                ..outside.clone()
+            };
+            for target in [reader, owner] {
+                assert_eq!(read(reader, target, GrantBasis::None, &other_world), empty);
+            }
+            let inside = ReceiptsScopedAsk {
+                place: Some(child),
+                include_meta: Some(false),
+                ..local_ask
+            };
+            let narrow = read(reader, reader, GrantBasis::None, &inside);
+            assert_eq!(narrow.receipts, [here.receipts[1].clone()]);
+            assert_eq!(narrow.meta, None);
+        }
+    }
+
+    fn indexed_receipts() -> (Bed, core_store::Snapshot, core_decls::grant::GrantId) {
+        use core_rows::store::RowIndex;
+        let mut bed = Bed::with_owner("ann");
+        bed.folded
+            .people
+            .admit(person("bob"), core_people::PersonKind::Human);
+        let grant = bed.grant_basis(person("ann")).grant().unwrap();
+        bed.handle.keep_index(RowIndex {
+            name: RECEIPT_BY_TIME,
+            table: TABLE_RECEIPT,
+            keys: |row| {
+                let r = row.read_in_form::<Receipt>().unwrap();
+                let cursor = ReceiptsCursor {
+                    at: r.at,
+                    receipt: r.id,
+                };
+                [cursor.index_key()].into()
+            },
+        });
+        let empty = bed.store.snapshot();
+        let machine = Holder::machine(bed.machine);
+        for n in 0..8 {
+            let mut tick = receipt(&format!("tick-{n}"), 100 + n, vec![]);
+            tick.verb = Name::new("gate.tick");
+            tick.actor = machine;
+            tick.for_whom = machine;
+            store(&mut bed, &tick, false);
+            let under = if n % 2 == 0 { vec![grant.0] } else { vec![] };
+            let mut act = receipt(&format!("receipt-{}", 200 + n), 200 + n, under);
+            act.verb = Name::new("notes.create");
+            store(&mut bed, &act, true);
+        }
+        let mut read = receipt("read", 220, vec![]);
+        read.verb = Name::new("notes.read");
+        store(&mut bed, &read, false);
+        bed.at = 300;
+        (bed, empty, grant)
+    }
+
+    #[test]
+    fn owner_standing_is_checked_before_any_index_or_line_lookup_with_no_leak() {
+        use crate::core_body::part_a::testing::direct_basis;
+        use core_pack_api::ActInput;
+        use core_store::{Snapshot, thread_rows_read};
+        use proofs_harness::proptest::arbitrary::any;
+        use proofs_host::openings::plain;
+
+        let (bed, empty, grant) = indexed_receipts();
+        let owner = Holder::person(person("ann"));
+        let others = [
+            Holder::person(person("bob")),
+            Holder::machine(bed.machine),
+            Holder::pack(id("pack")),
+        ];
+        let full = bed.store.snapshot();
+        let run = verb(RECEIPTS.as_str()).run;
+        let call = |actor: Holder, view: &Snapshot, input: ActInput| {
+            let mut cx = bed.cx(person("ann"), "list");
+            cx.actor = actor;
+            cx.for_whom = actor;
+            cx.scope = core_rows::scope::ScopeValue::nothing(actor.id, cx.at);
+            let facts = CoreFacts {
+                grant_basis: direct_basis(&bed.folded, &actor),
+                ..bed.facts()
+            };
+            run(&cx, view, &input.encode(), &facts)
+        };
+        let answer = |actor, view: &Snapshot, ask: &ReceiptsFilterAsk| {
+            call(actor, view, plain(ask)).unwrap().output
+        };
+        let before = thread_rows_read();
+        let legacy = ReceiptsAsk {
+            from: Moment(100),
+            to: Moment(210),
+            after: None,
+        };
+        let under = ReceiptsByGrantAsk {
+            from: legacy.from,
+            to: legacy.to,
+            after: None,
+            under: Some(grant.0),
+        };
+        let newest = ReceiptsRecordAsk {
+            from: legacy.from,
+            to: legacy.to,
+            after: None,
+            under: under.under,
+            order: ReceiptsOrder::Newest,
+            size: Some(3),
+        };
+        for (frame, times) in [
+            (
+                plain(&legacy),
+                (100..108).chain(200..208).collect::<Vec<_>>(),
+            ),
+            (plain(&under), vec![200, 202, 204, 206]),
+            (plain(&newest), vec![206, 204, 202]),
+        ] {
+            let bytes = call(owner, &full, frame).unwrap().output;
+            let page: ReceiptsCountedPage = postcard::from_bytes(&bytes).unwrap();
+            assert_eq!(page.upkeep, None);
+            assert_eq!(
+                page.receipts.iter().map(|r| r.at.0).collect::<Vec<_>>(),
+                times
+            );
+            assert_eq!(
+                bytes,
+                postcard::to_allocvec(&(page.receipts, page.next)).unwrap()
+            );
+        }
+        assert!(thread_rows_read() > before);
+        let mut malformed = plain(&newest);
+        malformed.args.push(0x99);
+        let error = call(owner, &full, malformed).unwrap_err();
+        assert_eq!(error.word, super::super::words::INPUT_UNREADABLE);
+
+        let all = ReceiptsFilterAsk::from(ReceiptsAsk {
+            from: Moment(0),
+            to: Moment(1000),
+            after: None,
+        });
+        let counted = ReceiptsFilterAsk {
+            acts_only: Some(false),
+            ..all.clone()
+        };
+        let filtered = ReceiptsFilterAsk {
+            under: Some(grant.0),
+            ..all.clone()
+        };
+        let page =
+            |ask| postcard::from_bytes::<ReceiptsCountedPage>(&answer(owner, &full, ask)).unwrap();
+        assert_eq!(page(&counted).receipts.len(), 9);
+        assert_eq!(page(&counted).upkeep, Some(8));
+        assert_eq!(page(&filtered).receipts.len(), 4);
+
+        let check = |ask: &ReceiptsFilterAsk| -> Result<(), String> {
+            let expected = answer(owner, &empty, ask);
+            let page: ReceiptsCountedPage = postcard::from_bytes(&expected).unwrap();
+            if !page.receipts.is_empty()
+                || page.next.is_some()
+                || page.upkeep != ask.is_counted().then_some(0)
+            {
+                return Err(format!("nonempty owner's page on empty store {ask:?}"));
+            }
+            for actor in others {
+                let before = thread_rows_read();
+                let actual = answer(actor, &full, ask);
+                if thread_rows_read() != before {
+                    return Err(format!("receipt rows read for {actor:?} {ask:?}"));
+                }
+                if actual != expected {
+                    return Err(format!("receipt bytes disclosed for {actor:?} {ask:?}"));
+                }
+            }
+            Ok(())
+        };
+        for ask in [
+            all.clone(),
+            filtered,
+            ReceiptsFilterAsk {
+                after: Some(ReceiptsCursor {
+                    at: Moment(201),
+                    receipt: ReceiptId(id("receipt-201")),
+                }),
+                ..all.clone()
+            },
+            ReceiptsFilterAsk {
+                acts_only: Some(true),
+                size: Some(2),
+                ..all.clone()
+            },
+            ReceiptsFilterAsk {
+                order: ReceiptsOrder::Newest,
+                size: Some(2),
+                ..counted
+            },
+            ReceiptsFilterAsk {
+                actor: Some(owner),
+                non_applied: Some(true),
+                ..all.clone()
+            },
+        ] {
+            check(&ask).unwrap();
+        }
+
+        let filters = (
+            0..=220u64,
+            0..=220u64,
+            1..=20usize,
+            any::<Option<bool>>(),
+            any::<Option<bool>>(),
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+        );
+        proofs_harness::hold(
+            "receipt filters disclose neither rows nor reads",
+            filters,
+            |(a, b, size, acts_only, non_applied, mine, under, newest)| {
+                check(&ReceiptsFilterAsk {
+                    from: Moment(a.min(b)),
+                    to: Moment(a.max(b)),
+                    after: None,
+                    order: if newest {
+                        ReceiptsOrder::Newest
+                    } else {
+                        ReceiptsOrder::Oldest
+                    },
+                    size: Some(size),
+                    acts_only,
+                    non_applied,
+                    actor: mine.then_some(owner),
+                    under: under.then_some(grant.0),
+                })
+            },
         )
         .unwrap();
-        assert_eq!(result.output, output(&empty));
-        let outside = ReceiptsScopedAsk {
-            place: Some(world_b),
-            ..ask.clone()
-        };
-        assert_eq!(read(reader, &outside), empty);
-        let owners = read(person("ann"), &outside);
-        assert_eq!(owners.receipts.len(), 1);
-        assert_eq!(owners.receipts[0].receipt, other.id);
-        assert_eq!(owners.upkeep, Some(1));
-        let inside = ReceiptsScopedAsk {
-            place: Some(child),
-            include_meta: Some(false),
-            ..ask
-        };
-        let narrow = read(reader, &inside);
-        assert_eq!(narrow.receipts, [page.receipts[1].clone()]);
-        assert_eq!(narrow.meta, None);
-    }
-
-    #[test]
-    fn b3_fix_hold_agent_with_place_grant_for_owner_sees_only_its_places_receipts() {
-        use core_rows::scope::Axis;
-        use core_rows::store::{Draft, RowKey};
-
-        let mut bed = Bed::with_owner("ann");
-        let owner = Holder::person(person("ann"));
-        let reader = person("reader");
-        bed.folded
-            .people
-            .admit(reader, core_people::PersonKind::Agent);
-        let world_a = place();
-        let world_b = Place::whole_world(id("other"));
-        let child = Place {
-            facet: Axis::One(id("room")),
-            ..world_a
-        };
-        let give = core_grant::fold::Give::new(
-            Holder::person(reader),
-            None,
-            [powers::VAULT_RECEIPTS].into(),
-            Reach::At(world_a),
-            core_grant::GrantKind::Ordinary,
-        );
-        let given = bed
-            .run(&verb("grant.give"), person("ann"), "give", &give)
-            .unwrap();
-        bed.apply(given.batch);
-        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot())
-            .0
-            .into();
-
-        let in_a = stored_receipt(&mut bed, "in_a", 10, false, Vec::new());
-        let mut in_b = stored_receipt(&mut bed, "in_b", 20, false, Vec::new());
-        in_b.place = world_b;
-        let mut tick_b = stored_receipt(&mut bed, "tick_b", 30, false, Vec::new());
-        tick_b.place = world_b;
-        tick_b.verb = Name::new("gate.tick");
-        let mut in_child = stored_receipt(&mut bed, "in_child", 40, false, Vec::new());
-        in_child.place = child;
-        for head in [&in_a, &in_b, &tick_b, &in_child] {
-            let key = RowKey::by_id(TABLE_RECEIPT, head.id.0);
-            let draft = Draft::in_form(key, TABLE_RECEIPT, head.place, head).unwrap();
-            bed.apply(Batch::new().put(draft));
-        }
-
-        let ask = ReceiptsScopedAsk {
-            include_meta: Some(true),
-            ..ReceiptsFilterAsk::from(ReceiptsAsk {
-                from: Moment(0),
-                to: Moment(50),
-                after: None,
-            })
-            .into()
-        };
-        let mut cx = bed.cx(reader, "for owner");
-        cx.for_whom = owner;
-        let answer = receipts(&cx, &bed.store.snapshot(), &frame(&ask), &bed.facts()).unwrap();
-        let page: ReceiptsMetaPage = postcard::from_bytes(&answer.output).unwrap();
-        assert_eq!(page.receipts.len(), 2);
-        assert_eq!(page.receipts[0].receipt, in_a.id);
-        assert_eq!(page.receipts[1].receipt, in_child.id);
-        assert_eq!(page.upkeep, Some(0));
-        let meta = page.meta.unwrap();
-        assert_eq!(meta.len(), 2);
-        assert_eq!(meta[0].place, world_a);
-        assert_eq!(meta[1].place, child);
-
-        let outside = ReceiptsScopedAsk {
-            place: Some(world_b),
-            ..ask
-        };
-        let outside_ans =
-            receipts(&cx, &bed.store.snapshot(), &frame(&outside), &bed.facts()).unwrap();
-        let outside_page: ReceiptsMetaPage = postcard::from_bytes(&outside_ans.output).unwrap();
-        assert_eq!(outside_page, ReceiptsMetaPage::empty(true, true));
-    }
-
-    #[test]
-    fn b3_fix_hold_agent_with_vault_grant_for_owner_sees_vault_receipts_while_ungranted_gets_empty()
-    {
-        use core_rows::store::{Draft, RowKey};
-
-        let mut bed = Bed::with_owner("ann");
-        let ann = person("ann");
-        let owner = Holder::person(ann);
-        let reader = person("reader");
-        let bob = person("bob");
-        bed.folded
-            .people
-            .admit(reader, core_people::PersonKind::Agent);
-        bed.folded
-            .people
-            .admit(bob, core_people::PersonKind::Agent);
-        let world_a = place();
-        let world_b = Place::whole_world(id("other"));
-        let give = core_grant::fold::Give::new(
-            Holder::person(reader),
-            None,
-            [powers::VAULT_RECEIPTS].into(),
-            Reach::Vault,
-            core_grant::GrantKind::Ordinary,
-        );
-        let given = bed.run(&verb("grant.give"), ann, "give", &give).unwrap();
-        bed.apply(given.batch);
-        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot())
-            .0
-            .into();
-        let grant_id = bed.folded.grant.standing_of(&give.holder)[0].id;
-
-        let in_a = stored_receipt(&mut bed, "in_a", 10, false, Vec::new());
-        let mut in_b = stored_receipt(&mut bed, "in_b", 20, false, Vec::new());
-        in_b.place = world_b;
-        for head in [&in_a, &in_b] {
-            let key = RowKey::by_id(TABLE_RECEIPT, head.id.0);
-            let draft = Draft::in_form(key, TABLE_RECEIPT, head.place, head).unwrap();
-            bed.apply(Batch::new().put(draft));
-        }
-
-        let ask = ReceiptsScopedAsk {
-            include_meta: Some(true),
-            ..ReceiptsFilterAsk::from(ReceiptsAsk {
-                from: Moment(0),
-                to: Moment(50),
-                after: None,
-            })
-            .into()
-        };
-        let empty = ReceiptsMetaPage::empty(true, true);
-
-        let mut reader_cx = bed.cx(reader, "reader for owner");
-        reader_cx.for_whom = owner;
-        for basis in [
-            core_decls::grant::GrantBasis::Explicit {
-                grant: grant_id,
-                giver: Some(ann),
-            },
-            core_decls::grant::GrantBasis::None,
-        ] {
-            let facts = CoreFacts {
-                grant_basis: basis,
-                ..bed.facts()
-            };
-            let ans = receipts(&reader_cx, &bed.store.snapshot(), &frame(&ask), &facts).unwrap();
-            let page: ReceiptsMetaPage = postcard::from_bytes(&ans.output).unwrap();
-            let ids: Vec<ReceiptId> = page.receipts.iter().map(|r| r.receipt).collect();
-            assert_eq!(ids, vec![in_a.id, in_b.id]);
-            let meta = page.meta.unwrap();
-            assert_eq!(meta[0].place, world_a);
-            assert_eq!(meta[1].place, world_b);
-        }
-
-        let mut bob_cx = bed.cx(bob, "bob for owner");
-        bob_cx.for_whom = owner;
-        let bob_ans = receipts(&bob_cx, &bed.store.snapshot(), &frame(&ask), &bed.facts()).unwrap();
-        let bob_page: ReceiptsMetaPage = postcard::from_bytes(&bob_ans.output).unwrap();
-        assert_eq!(bob_page, empty);
-
-        let owner_cx = bed.cx(ann, "direct owner ungranted");
-        for basis in [
-            core_decls::grant::GrantBasis::None,
-            core_decls::grant::GrantBasis::Once { ask: id("once") },
-        ] {
-            let facts = CoreFacts {
-                grant_basis: basis,
-                ..bed.facts()
-            };
-            let ans = receipts(&owner_cx, &bed.store.snapshot(), &frame(&ask), &facts).unwrap();
-            let page: ReceiptsMetaPage = postcard::from_bytes(&ans.output).unwrap();
-            assert_eq!(page, empty);
-        }
     }
 
     #[test]

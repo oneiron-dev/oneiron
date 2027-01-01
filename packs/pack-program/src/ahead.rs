@@ -250,12 +250,12 @@ impl Rule {
 mod tests {
     use super::Rule;
     use crate::words::{NOT_HANDED_IN, REQUIRED_LIST_UNREAD};
-    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use proofs_host::models::id;
     use core_pack_api::rows::scope::Place;
     use serde_json::{Value, json};
 
     fn place(name: &str) -> Place {
-        Place::whole_world(Id::of(Purpose::new("test.place"), &[name.as_bytes()]))
+        Place::whole_world(id(name))
     }
 
     fn rule(steps: Value) -> Value {
@@ -288,58 +288,38 @@ mod tests {
     #[test]
     fn a_list_that_does_not_read_is_refused_and_never_taken_for_none() {
         let good = rule(json!([{"name":"done"}]));
+        let refused = |text: &str| {
+            let err = Rule::of(text, place("here"), place("here")).unwrap_err();
+            assert_eq!(err.word, REQUIRED_LIST_UNREAD, "{text}");
+        };
+        let invalid = |item: Value| refused(&json!([item]).to_string());
+        refused("none");
+        refused(&json!([good, good]).to_string());
         let mut unknown = good.clone();
         unknown["optional"] = json!(true);
-        let mut relative = good.clone();
-        relative["client"]["path"] = json!("day_check.py");
-        let mut digest = good.clone();
-        digest["client"]["sha256"] = json!("0".repeat(63));
-        let texts = [
-            json!([good, good]).to_string(),
-            json!([unknown]).to_string(),
-            json!([relative]).to_string(),
-            json!([digest]).to_string(),
-            json!([rule(json!([]))]).to_string(),
-            json!([rule(json!([{"name":"done"},{"name":"done"}]))]).to_string(),
-            json!([rule(json!([{"name":"guard","members":["a","a"]}]))]).to_string(),
-            json!([rule(json!([{"name":"two words"}]))]).to_string(),
-            json!([rule(json!([{"name":"names","inputs":["list"]}]))]).to_string(),
-            "none".to_string(),
-        ];
-        for text in texts {
-            let refusal = Rule::of(&text, place("here"), place("here")).unwrap_err();
-            assert_eq!(refusal.word, REQUIRED_LIST_UNREAD, "{text}");
-        }
-    }
-
-    #[test]
-    fn a_rule_faults_on_a_bad_digest_relative_paths_and_unplain_member_names() {
-        let good = rule(json!([{"name":"done"}]));
-        let mut texts = Vec::new();
-        for digest in ["A".repeat(64), "g".repeat(64), "0".repeat(65)] {
+        invalid(unknown);
+        for (field, value) in [
+            ("path", "day_check.py".into()), ("path", "relative".into()),
+            ("door", "relative".into()), ("reader", "relative".into()),
+            ("sha256", "0".repeat(63)), ("sha256", "0".repeat(65)),
+            ("sha256", "A".repeat(64)), ("sha256", "g".repeat(64)),
+        ] {
             let mut bad = good.clone();
-            bad["client"]["sha256"] = json!(digest);
-            texts.push(json!([bad]).to_string());
+            bad["client"][field] = json!(value);
+            invalid(bad);
         }
-        for field in ["path", "door", "reader"] {
-            let mut bad = good.clone();
-            bad["client"][field] = json!("relative");
-            texts.push(json!([bad]).to_string());
+        for steps in [
+            json!([]), json!([{"name":"done"},{"name":"done"}]),
+            json!([{"name":"guard","members":["a","a"]}]),
+            json!([{"name":""}]), json!([{"name":"two words"}]),
+            json!([{"name":"names","inputs":["list"]}]),
+            json!([{"name":"names","inputs":["/names\nlist"]}]),
+            json!([{"name":"done","inputs":["relative"]}]),
+        ] {
+            invalid(rule(steps));
         }
-        let mut newline = good.clone();
-        newline["steps"] = json!([{"name":"names","inputs":["/names\nlist"]}]);
-        texts.push(json!([newline]).to_string());
-        let mut relative_input = good.clone();
-        relative_input["steps"] = json!([{"name":"done","inputs":["relative"]}]);
-        texts.push(json!([relative_input]).to_string());
         for member in ["", "Two", "a/b", "a b"] {
-            let bad = rule(json!([{"name":"guard","members":[member]}]));
-            texts.push(json!([bad]).to_string());
-        }
-        texts.push(json!([rule(json!([{"name":""}]))]).to_string());
-        for text in &texts {
-            let refusal = Rule::of(text, place("here"), place("here")).unwrap_err();
-            assert_eq!(refusal.word, REQUIRED_LIST_UNREAD, "{text}");
+            invalid(rule(json!([{"name":"guard","members":[member]}])));
         }
     }
 }

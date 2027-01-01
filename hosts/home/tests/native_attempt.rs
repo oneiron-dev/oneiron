@@ -47,7 +47,6 @@ fn step(words: &str) -> Step {
     step
 }
 
-/// The Gate's receipt of the call while it waits for the provider, and once it is applied.
 fn receipt(call: CallId, end: ReceiptEnd) -> Receipt {
     let holder = core_pack_api::decls::grant::Holder::person(
         core_pack_api::decls::people::PersonId(id("B")),
@@ -144,17 +143,19 @@ fn native_attempt() {
         Some(first),
         "observed again, the same call"
     );
-    let made = end(&mut state, |_, _| ()).unwrap();
+    let delivered = end(&mut state, |_, _| ()).unwrap();
+    assert_eq!(delivered.held, judge::held_of(first));
+    assert_eq!(delivered.first, receipt(first, ReceiptEnd::Held));
+    assert_eq!(delivered.made, receipt(first, ReceiptEnd::Applied));
     assert_eq!(
-        (made.wire.as_str(), made.answer, made.first.call),
-        ("wire-second", answer(first), first)
+        (delivered.wire.as_str(), delivered.answer),
+        ("wire-second", answer(first))
     );
     assert!(
         matches!(state, State::Closed) && wait(&mut state, &step("Make a plan.")).is_none(),
         "never again"
     );
 
-    // Other words under the same name, another's receipt, a cost or another model: closed, with nothing delivered.
     let mut state = State::New;
     wait(&mut state, &step("Make a plan."));
     assert_eq!(wait(&mut state, &step("Make another.")), None);

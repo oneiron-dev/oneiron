@@ -1,25 +1,11 @@
-//! THE ORDER MACHINE of the pin line (the encryption switch's piece 11, a key's pins and line 2). Small worlds whose
-//! steps are walked in EVERY order of arrival. Each prefix of each order is the log of one machine, so every set of
-//! steps that two or three machines may hold, in every order they may get them, is among the states walked; after
-//! each arrival the log is folded again (`refold`) and must say the same. After every step, on that machine:
-//!
-//! - S1: while line 2 stands among an act's ancestors, no act that binds an owner-grade key, or gives its person the
-//!   Owner's Grant, COUNTS unless that key holds pins at it, whatever flow or machine signed it.
-//! - S2: a key's pins are the pins vouched by the act that binds it (an offer among its own parents, signed by its
-//!   own signer; for a hosted binding, by the enrolment it binds; for a landing, by the hold it lands) and no other;
-//!   two such offers with different pins pin none.
-//! - S3: every verdict on a raise is a function of the raise's own ancestry: the same as on a machine that holds
-//!   only its ancestors, and the same after a refold.
-
+//! Each arrival prefix is a machine. Compare its verdicts and pins before and after
+//! a refold, and compare every raise with a replay of just its own ancestors.
 use super::enrolment_pins::raise;
 use super::policy_line::{dual_act, root_pinned};
 use super::*;
 use core_decls::setting::{CompareRule, KeyDecl, Value};
 use core_vault::part::{KIND_SIGNER_PINNED, PinOffered, PostQuantumPins};
-use std::cell::RefCell;
 
-/// The tables of a build that declares the policy's key with Secret's order and check, and the recovery wait at no
-/// length (a way back's hold counts at once).
 fn machine_tables() -> Arc<Tables> {
     let mut core = Declaration::new(Name::new("core"), Version::new(1, 0, 0));
     let wait = KeyDecl::new(
@@ -36,59 +22,16 @@ fn machine_tables() -> Arc<Tables> {
         &core_secret::policy::supplied_rules_by_verdict(),
     )
     .expect("the core with the policy's key and the wait");
-    // The pin line's tests build what the default build keeps closed: the raise of the line is allowed here.
     tables.line_raise_allowed = true;
     Arc::new(tables)
 }
 
-/// One small world: the acts every machine holds first, the steps walked in every order, the keys watched.
 struct World {
     name: &'static str,
     tables: Arc<Tables>,
     base: Vec<SignedAct>,
     steps: Vec<(&'static str, SignedAct)>,
     keys: Vec<PublicKey>,
-}
-
-/// What a walk met: the orders of arrival walked and the states checked (one after each arrival).
-#[derive(Clone, Copy, Debug, Default)]
-struct Walked {
-    sequences: usize,
-    states: usize,
-}
-
-impl std::ops::AddAssign for Walked {
-    fn add_assign(&mut self, other: Walked) {
-        self.sequences += other.sequences;
-        self.states += other.states;
-    }
-}
-
-fn orders(n: usize) -> Vec<Vec<usize>> {
-    let mut orders: Vec<Vec<usize>> = vec![vec![]];
-    for _ in 0..n {
-        orders = orders
-            .into_iter()
-            .flat_map(|o| {
-                (0..n)
-                    .filter(|i| !o.contains(i))
-                    .map(|i| o.iter().copied().chain([i]).collect::<Vec<_>>())
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-    }
-    orders
-}
-
-/// One act arrives; every act it let out of waiting is folded too.
-fn arrive(m: &mut TestMachine, act: &SignedAct) {
-    m.take(act);
-    for _ in 0..8 {
-        if m.view().markers(&log::WORK_RETRY_HELD).is_empty() {
-            break;
-        }
-        m.tick();
-    }
 }
 
 fn raises(act: &SignedAct) -> bool {
@@ -105,6 +48,7 @@ impl World {
             .chain(self.steps.iter().map(|(_, s)| s))
             .find(|a| a.id() == *id)
     }
+
     fn name_of(&self, id: &ActId) -> String {
         self.steps
             .iter()
@@ -112,46 +56,38 @@ impl World {
             .map_or_else(|| "an act of the base".to_string(), |(n, _)| n.to_string())
     }
 
-    /// Every order of arrival of the steps, each prefix checked, then folded again and checked to read the same.
-    fn walk(&self) -> Result<Walked, String> {
-        let reference: RefCell<BTreeMap<ActId, Option<Verdict>>> = RefCell::new(BTreeMap::new());
-        let mut walked = Walked::default();
+    fn walk(&self) {
+        let mut reference = BTreeMap::new();
+        let mut states = 0;
         for order in orders(self.steps.len()) {
-            walked.sequences += 1;
             let mut m = TestMachine::new(&self.tables, false);
             m.take_all(&self.base);
-            for n in 0..order.len() {
-                arrive(&mut m, &self.steps[order[n]].1);
-                walked.states += 1;
-                let at = || {
-                    format!(
-                        "world {}, arrival order {:?}",
-                        self.name,
-                        order[..=n]
-                            .iter()
-                            .map(|i| self.steps[*i].0)
-                            .collect::<Vec<_>>()
-                    )
+            for (n, &i) in order.iter().enumerate() {
+                arrive(&mut m, &self.steps[i].1);
+                states += 1;
+                let prefix = &order[..=n];
+                let check = |m: &TestMachine, reference: &mut _| {
+                    self.sentences(m, reference)
+                        .unwrap_or_else(|e| panic!("{} {prefix:?}: {e}", self.name))
                 };
-                self.sentences(&m, &reference)
-                    .map_err(|e| format!("{e} ({})", at()))?;
+                check(&m, &mut reference);
                 let before = self.facts(&m);
-                let again = refold(&m.read(), 0).expect("the log folds again");
+                let again = refold(&m.read(), 0).unwrap();
                 m.apply(vec![again], vec![]);
-                if self.facts(&m) != before {
-                    return Err(format!(
-                        "S3: folding again changed a verdict or a pin ({})",
-                        at()
-                    ));
-                }
-                self.sentences(&m, &reference)
-                    .map_err(|e| format!("{e}, after folding again ({})", at()))?;
+                assert!(
+                    self.facts(&m) == before,
+                    "{} {prefix:?}: refolding changed a verdict or pin",
+                    self.name
+                );
+                check(&m, &mut reference);
             }
         }
-        Ok(walked)
+        assert_eq!(
+            states,
+            self.steps.len() * (1..=self.steps.len()).product::<usize>()
+        );
     }
 
-    /// The verdict of every step and the pins of every key watched.
     fn facts(
         &self,
         m: &TestMachine,
@@ -173,7 +109,7 @@ impl World {
     fn sentences(
         &self,
         m: &TestMachine,
-        reference: &RefCell<BTreeMap<ActId, Option<Verdict>>>,
+        reference: &mut BTreeMap<ActId, Option<Verdict>>,
     ) -> Result<(), String> {
         let (f, view) = (&m.folded, m.view());
         let ancestry = &f.values.ancestry;
@@ -218,15 +154,12 @@ impl World {
                 ));
             }
         }
-        // S1 for a give of the Owner's role: the person's owner-grade keys hold pins at it.
         for (name, give) in self
             .steps
             .iter()
             .filter(|(_, s)| s.body.kind == grant_kinds::GIVE && counted(&s.id()))
         {
-            let Some(g) = give.read::<Give>() else {
-                continue;
-            };
+            let g = give.read::<Give>().expect("a valid grant");
             let Some(person) = core_grant::HolderPerson::as_person(&g.holder)
                 .filter(|_| g.role == Some(core_grant::roles::OWNER))
             else {
@@ -256,13 +189,11 @@ impl World {
                 ));
             }
         }
-        // S3: a raise reads as it reads on a machine that holds only its ancestors.
         for (name, raise) in self.steps.iter().filter(|(_, s)| raises(s)) {
             let Some(here) = log::verdict(&view, &raise.id()) else {
                 continue;
             };
             let own = reference
-                .borrow_mut()
                 .entry(raise.id())
                 .or_insert_with(|| self.verdict_on_its_own_ancestry(raise))
                 .clone();
@@ -275,8 +206,6 @@ impl World {
         Ok(())
     }
 
-    /// S2's model: the pins of the offers of `key` that counted, are parents of the binding (or of the enrolment a
-    /// hosted binding binds, or of the hold a landing lands) and were signed by its signer: one set of pins, or none.
     fn pins_vouched_by_the_binding(
         &self,
         m: &TestMachine,
@@ -326,7 +255,6 @@ impl World {
         (found.len() == 1).then(|| found.remove(0))
     }
 
-    /// The verdict of `raise` on a machine that holds the base, the steps among its ancestors and itself.
     fn verdict_on_its_own_ancestry(&self, raise: &SignedAct) -> Option<Verdict> {
         let all = Ancestry::of(self.base.iter().chain(self.steps.iter().map(|(_, s)| s)));
         let mut m = TestMachine::new(&self.tables, false);
@@ -347,77 +275,33 @@ fn some(pins: &Option<PostQuantumPins>) -> &'static str {
     if pins.is_some() { "some" } else { "no" }
 }
 
-/// The enrolment of the kept key `key` for `person`, with the key's own proof of possession.
-fn enrolment_of(a: &StartA, key: &KeyHandle, person: PersonId) -> Vec<u8> {
-    let key_pub = a.s.ks.public(key).expect("a key of this test");
-    let possession =
-        a.s.ks
-            .sign(
-                key,
-                PURPOSE_KEY_POSSESSION,
-                &possession_message(Some(a.vault), person, key_pub, KeyClass::Device),
-            )
-            .expect("sign");
-    bytes(&KeyEnrolment {
-        person,
-        key: key_pub,
-        class: KeyClass::Device,
-        possession: Some(possession),
-    })
+pub(super) fn check_raise(
+    base: Vec<SignedAct>,
+    raise: SignedAct,
+    beside: SignedAct,
+    key: PublicKey,
+) {
+    World {
+        name: "line raise racing a lower policy",
+        tables: super::policy_line::policy_tables(),
+        base,
+        steps: vec![("raise", raise), ("beside", beside)],
+        keys: vec![key],
+    }
+    .walk()
 }
 
-/// S2, the second HIGH: X, who holds a recovery root here (and K's classical key, the threat pins exist for), offers
-/// pins for K and vouches for them by a hold of a way back for X's own person that names K; then the Owner's kit
-/// enrols K for the Owner with no offer of its own, on top of X's acts.
 fn an_offer_vouched_by_another_act() -> World {
     let tables = machine_tables();
-    let mut m = TestMachine::new(&tables, false);
-    let mut a = start_a(&m);
-    m.take_all(&a.acts);
+
+    let (mut m, mut a) = rooted(&tables);
     let mut base = a.acts.clone();
     let x = PersonId::of(&[b"a person who holds a recovery root"]);
-    let admitted = Admitted {
-        person: x,
-        kind: PersonKind::Human,
-        invitation: None,
-        rooting: false,
-        first: false,
-    };
-    let admit = a.s.next(
-        &m,
-        &a.owner,
-        a.vault,
-        KIND_PERSON_ADMITTED,
-        bytes(&admitted),
-    );
-    assert_eq!(m.take(&admit), FoldOutcome::Counted);
-    let (first, _, first_key) = enrolment(&mut a, x);
-    let first_key =
-        a.s.next(&m, &a.owner, a.vault, KIND_KEY_ENROLLED, first_key);
-    assert_eq!(m.take(&first_key), FoldOutcome::Counted);
-    let ((root, root_pub), (_, kit_pub)) = (a.s.key(), a.s.key());
-    let possession =
-        a.s.ks
-            .sign(
-                &root,
-                PURPOSE_KEY_POSSESSION,
-                &possession_message(Some(a.vault), x, root_pub, KeyClass::RecoveryRoot),
-            )
-            .expect("sign");
-    let set = people_acts::RecoveryRootSet {
-        person: x,
-        root: root_pub,
-        possession: Some(possession),
-        anchor: kit_pub,
-    };
-    let set = a.s.next(
-        &m,
-        &first,
-        a.vault,
-        people_acts::KIND_RECOVERY_ROOT_SET,
-        bytes(&set),
-    );
-    assert_eq!(m.take(&set), FoldOutcome::Counted);
+
+    let admit = a.admit(&mut m, x, PersonKind::Human);
+    let (first, first_key) = a.enrol(&mut m, x);
+    let (kit, set) = Kit::install(&mut a, &mut m, x, first);
+    let (root, root_pub) = (kit.root, kit.public);
     base.extend([admit, first_key, set]);
     let (k, k_pub) = a.s.key();
     let offer = PinOffered {
@@ -427,14 +311,7 @@ fn an_offer_vouched_by_another_act() -> World {
     let offer =
         a.s.next(&m, &root, a.vault, KIND_SIGNER_PINNED, bytes(&offer));
     let at = Moment(10 + a.s.seq.get(&root_pub).copied().unwrap_or(0) + 1);
-    let possession =
-        a.s.ks
-            .sign(
-                &k,
-                PURPOSE_KEY_POSSESSION,
-                &possession_message(Some(a.vault), x, k_pub, KeyClass::Device),
-            )
-            .expect("sign");
+    let possession = a.s.possession(&k, a.vault, x, KeyClass::Device);
     let settles = m
         .folded
         .machine
@@ -457,7 +334,7 @@ fn an_offer_vouched_by_another_act() -> World {
         bytes(&hold),
         vec![offer.id()],
     );
-    let enrol = enrolment_of(&a, &k, first_person());
+    let enrol = a.s.device(a.vault, first_person(), &k);
     let enrol = as_the_kit(&mut a, KIND_KEY_ENROLLED, enrol, vec![hold.id()]);
     World {
         name: "an offer vouched by another act",
@@ -472,7 +349,6 @@ fn an_offer_vouched_by_another_act() -> World {
     }
 }
 
-/// Every act `m` holds, parents first.
 fn held_in_order(m: &TestMachine) -> Vec<SignedAct> {
     let held = log::acts(&m.view());
     core_vault::fold_order(held.iter(), &BTreeSet::new())
@@ -482,46 +358,18 @@ fn held_in_order(m: &TestMachine) -> Vec<SignedAct> {
         .collect()
 }
 
-/// S1 for a give of the Owner's role: a second Owner whose kit bound a key of owner grade with no pins has the
-/// Owner's role taken back; the root raises the line (that key is no Owner's then); the root gives the role again.
 fn an_owners_grant_given_again_under_line_2() -> World {
     let tables = super::policy_line::policy_tables();
-    let mut m = TestMachine::new(&tables, false);
-    let mut a = start_a(&m);
-    m.take_all(&a.acts);
+
+    let (mut m, mut a) = rooted(&tables);
     root_pinned(&mut a, &mut m);
     let q = PersonId::of(&[b"an Owner whose key holds no pins"]);
-    let admitted = Admitted {
-        person: q,
-        kind: PersonKind::Human,
-        invitation: None,
-        rooting: false,
-        first: false,
-    };
-    let admit = a.s.next(
-        &m,
-        &a.owner,
-        a.vault,
-        KIND_PERSON_ADMITTED,
-        bytes(&admitted),
-    );
-    assert_eq!(m.take(&admit), FoldOutcome::Counted);
+
+    a.admit(&mut m, q, PersonKind::Human);
     let (key, give, _) = made_an_owner_with_an_owner_key(&mut a, &mut m, q);
     let key_pub = a.s.ks.public(&key).expect("a key of this test");
-    let take = a.s.next(
-        &m,
-        &a.owner,
-        a.vault,
-        grant_kinds::TAKE_BACK,
-        grant_payload(&TakeBack {
-            grant: GrantId::of(&[&give.id().0.to_stored()]),
-        }),
-    );
-    assert_eq!(
-        m.take(&take),
-        FoldOutcome::Counted,
-        "the Owner's role taken back"
-    );
+
+    a.submit(&mut m, grant_kinds::TAKE_BACK, revoke_grant(give.id()));
     let root = a.owner;
     let raised = dual_act(&mut a, &root, &raise(), &[], log::heads(&m.view()));
     assert_eq!(
@@ -529,15 +377,8 @@ fn an_owners_grant_given_again_under_line_2() -> World {
         FoldOutcome::Counted,
         "the raise asks no key of a person who is no Owner"
     );
-    let role = Give {
-        holder: Holder::person(q),
-        role: Some(core_grant::roles::OWNER),
-        powers: BTreeSet::new(),
-        reach: Reach::Vault,
-        kind: GrantKind::Ordinary,
-        line_maxima: BTreeMap::new(),
-        widens: None,
-    };
+
+    let role = owner_role(q);
     let again =
         a.s.next(&m, &root, a.vault, grant_kinds::GIVE, grant_payload(&role));
     World {
@@ -552,45 +393,35 @@ fn an_owners_grant_given_again_under_line_2() -> World {
 #[test]
 fn s1_the_owners_grant_is_not_given_to_a_person_with_an_unpinned_owner_key_under_line_2() {
     let world = an_owners_grant_given_again_under_line_2();
-    let again = world.steps[0].1.id();
-    let walked = world.walk().unwrap_or_else(|e| panic!("{e}"));
+
+    world.walk();
+    let again = &world.steps[0].1;
     let mut m = TestMachine::new(&world.tables, false);
     m.take_all(&world.base);
-    arrive(&mut m, &world.steps[0].1);
+    arrive(&mut m, again);
     assert_eq!(
-        log::verdict(&m.view(), &again),
+        log::verdict(&m.view(), &again.id()),
         Some(Verdict::CountsForNothing(
             core_secret::words::POLICY_LINE_OWNER_KEY_NOT_PINNED
         ))
-    );
-    eprintln!(
-        "the order machine, a give: {} sequences, {} states",
-        walked.sequences, walked.states
     );
 }
 
 #[test]
 fn s2_only_the_offer_the_binding_vouched_for_pins_in_any_order() {
-    let walked = an_offer_vouched_by_another_act()
-        .walk()
-        .unwrap_or_else(|e| panic!("{e}"));
-    eprintln!(
-        "the order machine, S2: {} sequences, {} states",
-        walked.sequences, walked.states
-    );
+    an_offer_vouched_by_another_act().walk();
 }
 
-/// An owner key bound with no pins while line 2 stands would lock the Owner out of the policy, so the binding counts for nothing.
 #[test]
 fn an_owner_key_is_not_bound_unpinned_while_line_2_stands() {
-    let (mut m, mut a, _, _) = super::enrolment_pins::raised_by_the_pinned_root();
+    let (mut m, mut a, _) = super::enrolment_pins::raised_by_the_pinned_root();
     let (key, key_pub) = a.s.key();
     let root = a.owner;
     let bind = a.s.sign(
         &root,
         a.vault,
         KIND_KEY_ENROLLED,
-        enrolment_of(&a, &key, first_person()),
+        a.s.device(a.vault, first_person(), &key),
         log::heads(&m.view()),
     );
     m.take(&bind);

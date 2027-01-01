@@ -411,58 +411,28 @@ enum NoCell {
     Nothing,
 }
 
-fn apply_floor_and_loosening(
-    active_guarded: &BTreeSet<GuardedEffect>,
-    actor_is_owner: bool,
-    base_mode: Mode,
-    own_narrowing: Option<Mode>,
-    loosening: &[&ModeRow],
-    unreadable: bool,
-) -> (Mode, Vec<ModeRowId>, bool) {
-    let mut mode = base_mode;
-    let mut floor = false;
-    let mut bypassed_by = Vec::new();
-    if !active_guarded.is_empty() && !actor_is_owner {
-        // Every active guarded effect the act reaches must be covered by an Owner's row about it.
-        let covering: Option<Vec<&ModeRow>> = active_guarded
-            .iter()
-            .map(|g| {
-                let name = g.name();
-                let rows: Vec<&ModeRow> = loosening
-                    .iter()
-                    .copied()
-                    .filter(|r| r.about == Subject::Effect(name.clone()))
-                    .collect();
-                (!rows.is_empty()).then_some(rows)
-            })
-            .collect::<Option<Vec<Vec<&ModeRow>>>>()
-            .map(|v| v.into_iter().flatten().collect());
-        match covering {
-            Some(rows) => {
-                let loose = strictest(rows.iter().map(|r| r.mode)).unwrap_or(Mode::AlwaysAsk);
-                mode = own_narrowing.map_or(loose, |n| stricter(loose, n));
-                bypassed_by = rows.iter().map(|r| r.id).collect();
-            }
-            None => {
-                mode = Mode::AlwaysAsk;
-                floor = true;
-            }
-        }
-    } else {
-        let class_rows: Vec<&ModeRow> = loosening
-            .iter()
-            .copied()
-            .filter(|r| matches!(r.about, Subject::Class(_)))
-            .collect();
-        if let Some(loose) = strictest(class_rows.iter().map(|r| r.mode)) {
-            mode = own_narrowing.map_or(loose, |n| stricter(loose, n));
-            bypassed_by = class_rows.iter().map(|r| r.id).collect();
+/// Every active effect needs an Owner row. Preserve effect order, then
+/// input order within each effect, because these row ids go in the receipt.
+fn covering_rows<'a>(
+    guarded: &BTreeSet<GuardedEffect>,
+    owner: bool,
+    loosening: &[&'a ModeRow],
+) -> Option<Vec<&'a ModeRow>> {
+    if owner || guarded.is_empty() {
+        return Some(loosening.iter().copied()
+            .filter(|row| matches!(row.about, Subject::Class(_)))
+            .collect());
+    }
+    let mut rows = Vec::new();
+    for effect in guarded {
+        let subject = Subject::Effect(effect.name());
+        let before = rows.len();
+        rows.extend(loosening.iter().copied().filter(|row| row.about == subject));
+        if rows.len() == before {
+            return None;
         }
     }
-    if unreadable {
-        mode = Mode::AlwaysAsk;
-    }
-    (mode, bypassed_by, floor)
+    Some(rows)
 }
 
 fn compose_with_off(
@@ -517,30 +487,28 @@ fn compose_with_off(
         active_guarded.remove(&GuardedEffect::WorldWideningByAgent);
     }
     let unreadable = rows.unreadable > 0;
-    let (mode, bypassed_by, floor) = apply_floor_and_loosening(
-        &active_guarded,
-        actor.is_owner,
-        base_mode,
-        own_narrowing,
-        &loosening,
-        unreadable,
-    );
-    let without_widening =
-        if !actor.is_owner && active_guarded.contains(&GuardedEffect::WorldWideningByAgent) {
-            let mut reduced = active_guarded;
-            reduced.remove(&GuardedEffect::WorldWideningByAgent);
-            let (mode, bypassed_by, floor) = apply_floor_and_loosening(
-                &reduced,
-                actor.is_owner,
-                base_mode,
-                own_narrowing,
-                &loosening,
-                unreadable,
-            );
-            Some(WithoutWidening { mode, bypassed_by, floor })
-        } else {
-            None
+    let compose = |guarded: &BTreeSet<GuardedEffect>| {
+        let Some(rows) = covering_rows(guarded, actor.is_owner, &loosening) else {
+            return (Mode::AlwaysAsk, Vec::new(), true);
         };
+        let mode = if unreadable {
+            Mode::AlwaysAsk
+        } else if let Some(loose) = strictest(rows.iter().map(|r| r.mode)) {
+            own_narrowing.map_or(loose, |n| stricter(loose, n))
+        } else {
+            base_mode
+        };
+        (mode, rows.iter().map(|r| r.id).collect(), false)
+    };
+    let (mode, bypassed_by, floor) = compose(&active_guarded);
+    let without_widening = if !actor.is_owner
+        && active_guarded.remove(&GuardedEffect::WorldWideningByAgent)
+    {
+        let (mode, bypassed_by, floor) = compose(&active_guarded);
+        Some(WithoutWidening { mode, bypassed_by, floor })
+    } else {
+        None
+    };
 
     ModeInForce {
         mode,

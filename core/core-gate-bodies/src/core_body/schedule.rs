@@ -1,18 +1,9 @@
-//! Schedule's verbs (DESIGN.md 3.14; step 3, 1.12; "What a bare node can do", item 8: "Keep what is
-//! due, fire it once on one machine"): read what is due on this copy, and ask for a run now.
+//! A run-now request makes a job due. The Gate's tick claims it once and
+//! checks the armer's current power at the firing place, as for any due job.
 //!
-//! Firing is not a verb: `tick` starts a due row and claims it as a Run (Schedule's `start`, Run's
-//! claim, then `call`). A person asks for a run now with Schedule's own move; it makes the row due,
-//! and the firing that follows is judged under the armer's power as any other.
-//!
-//! Need G22: a person arms and disarms a job its pack declares `ArmBy::Power`, while they hold that power where the
-//! job fires (`schedule.arm`, `schedule.disarm`). The row keeps the armer; each firing asks again that the armer
-//! holds it, and the firing is the pack's act under the pack's own Grant, never under the armer's other powers.
-//!
-//! The one stated exception: a job its pack declares as running its armer's program (`runs_armers_program`) fires
-//! that pinned program as the armer, through the code-mode door with nobody present, reading the armer's Grants at
-//! the firing. Only that program runs as the armer; the pack's own code at that firing (its rows, its wake) stays
-//! the pack's act under the pack's own Grant alone, and every other job fires under its pack's own Grant only.
+//! Pack code always runs under the pack's Grant. When a declaration sets
+//! `runs_armers_program`, only the pinned program runs as its armer, through
+//! the code-mode door with the armer's Grants at firing time.
 
 use super::{answer, args, inside_act_place, read_answer};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};

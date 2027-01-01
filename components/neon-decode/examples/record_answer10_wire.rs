@@ -19,104 +19,9 @@ use neon_decode::{
     ids_sha256, sha256, transport,
 };
 use serde_json::{json, Value};
-use std::{
-    env,
-    fmt::Write as FmtWrite,
-    fs::{self, File},
-    io::{BufRead, BufReader},
-    os::unix::{fs::DirBuilderExt, net::UnixStream},
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-};
-
-struct ChildGuard {
-    child: Option<Child>,
-    run_dir: PathBuf,
-}
-
-impl ChildGuard {
-    fn new(child: Child, run_dir: PathBuf) -> Self {
-        Self {
-            child: Some(child),
-            run_dir,
-        }
-    }
-
-    fn take_stdout(&mut self) -> std::process::ChildStdout {
-        self.child
-            .as_mut()
-            .expect("child already reaped")
-            .stdout
-            .take()
-            .expect("child stdout already taken")
-    }
-
-    fn wait_success(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            assert!(child.wait().unwrap().success());
-        }
-        let _ = fs::remove_dir_all(&self.run_dir);
-    }
-}
-
-impl Drop for ChildGuard {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        let _ = fs::remove_dir_all(&self.run_dir);
-    }
-}
-
-/// The executable named by its file name only: its full path would name the folder (and the
-/// home directory) it was built in. The size and SHA-256 identify it.
-fn executable_name(path: &Path) -> String {
-    path.file_name().expect("the executable path names a file").to_string_lossy().into_owned()
-}
-
-fn hex_encode(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for &b in bytes {
-        let _ = write!(&mut s, "{b:02x}");
-    }
-    s
-}
-
-fn wire_record_frame(raw: &[u8], frame: &Frame, fd_meta: Option<Value>) -> Value {
-    let payload_len = u64::from_be_bytes(raw[..8].try_into().unwrap());
-    assert_eq!(payload_len as usize, raw.len() - 8);
-    let mut rec = json!({
-        "frame_bytes": raw.len(),
-        "header_be_u64_hex": hex_encode(&raw[..8]),
-        "payload_bytes": payload_len,
-        "wire_sha256": sha256(raw),
-        "raw_hex": hex_encode(raw),
-        "json_utf8": std::str::from_utf8(&raw[8..]).unwrap(),
-        "parsed": frame,
-    });
-    if let Some(meta) = fd_meta {
-        rec["scm_rights_fd"] = meta;
-    }
-    rec
-}
-
-fn exchange_single(
-    socket: &Path,
-    req: &Frame,
-    req_fd: Option<&File>,
-    req_fd_meta: Option<Value>,
-) -> (Value, Frame, Option<File>) {
-    let raw_req = frame::encode(req).unwrap();
-    let stream = UnixStream::connect(socket).unwrap();
-    transport::send(&stream, req, req_fd).unwrap();
-    let (raw_resp, resp_frame, resp_fd) = transport::recv_raw(&stream).unwrap().unwrap();
-    let rec = json!({
-        "request": wire_record_frame(&raw_req, req, req_fd_meta),
-        "responses": [wire_record_frame(&raw_resp, &resp_frame, None)],
-    });
-    (rec, resp_frame, resp_fd)
-}
+mod recording;
+use recording::{Recording, exchange_single, executable_name, hex_encode, wire_record_frame};
+use std::{fmt::Write as FmtWrite, fs, os::unix::net::UnixStream, path::Path};
 
 fn exchange_eval(
     socket: &Path,
@@ -184,56 +89,22 @@ fn exchange_eval(
 }
 
 fn main() {
-    let args: Vec<String> = env::args().skip(1).collect();
-    let bin = args
-        .first()
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("target/release/neon-decode"));
-    let out_root = args
-        .get(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
-    assert!(bin.exists(), "neon-decode binary not found at {}", bin.display());
-
-    let wire_dir = out_root.join("recorded_wire");
-    fs::create_dir_all(&wire_dir).unwrap();
-
-    let run_dir = env::temp_dir().join(format!("nd-record-a10-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&run_dir);
-    fs::DirBuilder::new().mode(0o700).create(&run_dir).unwrap();
-    let socket = run_dir.join("worker.sock");
-
     let moon_bytes = fixture::moon();
     let moon_sha256 = sha256(&moon_bytes);
     let eos_bytes = fixture::constant(2);
     let eos_sha256 = sha256(&eos_bytes);
     let budget_bytes = (moon_bytes.len() as u64) + 512 * 1024;
 
-    let cfg_path = run_dir.join("device_config.json");
     let device_cfg = json!({
         "mode": "device",
         "gpu_budget_bytes": budget_bytes
     });
-    fs::write(&cfg_path, serde_json::to_vec_pretty(&device_cfg).unwrap()).unwrap();
+    let mut recorder = Recording::start(10, "device_config.json", &device_cfg);
+    let socket = &recorder.socket;
+    let run_dir = &recorder.run_dir;
 
-    let child = Command::new(&bin)
-        .arg("serve")
-        .arg(&cfg_path)
-        .arg(&socket)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
-    let mut guard = ChildGuard::new(child, run_dir.clone());
-    let mut ready = String::new();
-    BufReader::new(guard.take_stdout())
-        .read_line(&mut ready)
-        .unwrap();
-    assert_eq!(ready.trim(), "ready");
-
-    // (a) hello with capabilities.models and models == []
     let (rec_hello, hello_frame, hello_fd) =
-        exchange_single(&socket, &Frame::new("hello", 1, json!({})), None, None);
+        exchange_single(socket, &Frame::new("hello", 1, json!({})), None, None);
     assert!(hello_fd.is_none());
     assert_eq!(hello_frame.op, "hello");
     assert_eq!(hello_frame.body["mode"], "device");
@@ -245,9 +116,9 @@ fn main() {
     let epoch = hello_frame.epoch.clone().unwrap();
 
     // Observe pins for moon and eos via observe_only: true (does not publish handle).
-    let ro_moon_obs = transport::readonly_region(&run_dir, &moon_bytes).unwrap();
+    let ro_moon_obs = transport::readonly_region(run_dir, &moon_bytes).unwrap();
     let (_, obs_moon_frame, _) = exchange_single(
-        &socket,
+        socket,
         &Frame::new(
             "model.load",
             2,
@@ -260,9 +131,9 @@ fn main() {
     assert_eq!(obs_moon_frame.op, "model.load");
     let moon_pins = obs_moon_frame.body["identity"].clone();
 
-    let ro_eos_obs = transport::readonly_region(&run_dir, &eos_bytes).unwrap();
+    let ro_eos_obs = transport::readonly_region(run_dir, &eos_bytes).unwrap();
     let (_, obs_eos_frame, _) = exchange_single(
-        &socket,
+        socket,
         &Frame::new(
             "model.load",
             3,
@@ -279,9 +150,9 @@ fn main() {
     // failing fast on insufficient_memory.
     let mut bad_pins = eos_pins.clone();
     bad_pins["model"] = json!(format!("blake3:{}", "0".repeat(64)));
-    let ro_bad = transport::readonly_region(&run_dir, &eos_bytes).unwrap();
+    let ro_bad = transport::readonly_region(run_dir, &eos_bytes).unwrap();
     let (rec_pin_refusal, pin_refusal_frame, _) = exchange_single(
-        &socket,
+        socket,
         &Frame::new(
             "model.load",
             10,
@@ -304,9 +175,9 @@ fn main() {
     assert_eq!(pin_refusal_frame.body["code"], "pin_mismatch");
 
     // (b2) successful model.load
-    let ro_moon = transport::readonly_region(&run_dir, &moon_bytes).unwrap();
+    let ro_moon = transport::readonly_region(run_dir, &moon_bytes).unwrap();
     let (rec_load_ok, load_ok_frame, _) = exchange_single(
-        &socket,
+        socket,
         &Frame::new(
             "model.load",
             11,
@@ -330,9 +201,9 @@ fn main() {
     let loaded_worker = load_ok_frame.body["worker"].clone();
 
     // (c2) refused model.load (insufficient_memory with asked, free, loaded_handles)
-    let ro_oom = transport::readonly_region(&run_dir, &eos_bytes).unwrap();
+    let ro_oom = transport::readonly_region(run_dir, &eos_bytes).unwrap();
     let (rec_oom_refusal, oom_frame, _) = exchange_single(
-        &socket,
+        socket,
         &Frame::new(
             "model.load",
             12,
@@ -355,9 +226,8 @@ fn main() {
     assert_eq!(oom_frame.body["code"], "insufficient_memory");
     assert_eq!(oom_frame.body["asked"], eos_bytes.len() as u64);
 
-    // (d) model.list
     let (rec_list_loaded, list_frame, _) = exchange_single(
-        &socket,
+        socket,
         &Frame::new("model.list", 13, json!({})).at(&epoch),
         None,
         None,
@@ -398,10 +268,9 @@ fn main() {
         ]
     });
 
-    // (e) eval.run (top_k + score_ids + lse + teacher_force_ids + task)
     let (rec_eval_topk, eval_topk_body, topk_fd) = exchange_eval(
-        &socket,
-        &run_dir,
+        socket,
+        run_dir,
         &epoch,
         14,
         json!({
@@ -424,10 +293,9 @@ fn main() {
     );
     assert_eq!(eval_topk_body["tasks"][0]["answer"], " over water.\n月夜猫。\n");
 
-    // (f) eval.run (full via SCM_RIGHTS FD)
     let (rec_eval_full, eval_full_body, full_fd_bytes) = exchange_eval(
-        &socket,
-        &run_dir,
+        socket,
+        run_dir,
         &epoch,
         15,
         json!({
@@ -445,9 +313,8 @@ fn main() {
     assert_eq!(eval_full_body["worker"], loaded_worker);
     assert_eq!(eval_full_body["logits_sha256"], sha256(&full_bytes));
 
-    // (g) model.unload + post-unload model.list
     let (rec_unload, unload_frame, _) = exchange_single(
-        &socket,
+        socket,
         &Frame::new(
             "model.unload",
             16,
@@ -461,7 +328,7 @@ fn main() {
     assert_eq!(unload_frame.body["unloaded"], true);
 
     let (rec_list_after, list_after_frame, _) = exchange_single(
-        &socket,
+        socket,
         &Frame::new("model.list", 17, json!({})).at(&epoch),
         None,
         None,
@@ -469,15 +336,10 @@ fn main() {
     assert_eq!(list_after_frame.op, "model.list");
     assert_eq!(list_after_frame.body["models"], json!([]));
 
-    // Clean shutdown
-    let (_, shut_frame, _) = exchange_single(
-        &socket,
-        &Frame::new("shutdown", 18, json!({})).at(&epoch),
-        None,
-        None,
-    );
-    assert_eq!(shut_frame.op, "shutdown");
-    guard.wait_success();
+    recorder.shutdown(&epoch, 18);
+    let bin = &recorder.bin;
+    let wire_dir = &recorder.wire_dir;
+    let out_root = &recorder.out_root;
 
     let entries: Vec<(&str, &str, Value)> = vec![
         ("01_hello.json", "(a) hello with capabilities.models", rec_hello),
@@ -496,10 +358,10 @@ fn main() {
 
     let mut summary_items = Vec::new();
     let mut md = String::new();
-    let bin_bytes = fs::read(&bin).unwrap();
+    let bin_bytes = fs::read(bin).unwrap();
     let _ = writeln!(md, "# Recorded Wire Bytes — Engine Design Seat Answer 10 (`mode: device` + `eval.run`)");
     let _ = writeln!(md);
-    let _ = writeln!(md, "Recorded from live `AF_UNIX` + `SCM_RIGHTS` exchanges against `{}` (`{} B`, SHA-256 `{}`).", executable_name(&bin), bin_bytes.len(), sha256(&bin_bytes));
+    let _ = writeln!(md, "Recorded from live `AF_UNIX` + `SCM_RIGHTS` exchanges against `{}` (`{} B`, SHA-256 `{}`).", executable_name(bin), bin_bytes.len(), sha256(&bin_bytes));
     let _ = writeln!(md, "Startup config: `{}`.", device_cfg);
     let _ = writeln!(md);
 
@@ -552,7 +414,7 @@ fn main() {
     }
 
     let summary = json!({
-        "binary": executable_name(&bin),
+        "binary": executable_name(bin),
         "binary_bytes": bin_bytes.len(),
         "binary_sha256": sha256(&bin_bytes),
         "epoch": epoch,

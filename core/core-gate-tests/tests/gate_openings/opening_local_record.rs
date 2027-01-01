@@ -1,8 +1,7 @@
 //! The one row this machine keeps for an ask of an opening: of two requests that race on one snapshot one is kept, the
 //! next waits its time after a no, and a row that cannot be read lets nothing through.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::AskId;
 use core_gate::kinds::opening::{Binding, approve, deny, erase, join, release, reserve};
@@ -12,7 +11,6 @@ use core_people::PersonId;
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Change, Draft, Stamp, words};
 use core_store::{Store, WriteHandle};
-use laboratory::*;
 
 fn binding(ask: &str) -> Binding {
     Binding {

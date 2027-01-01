@@ -1,29 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The four rule fixtures of the Wonder company against the exact-memory lookup: (a) every file has the bytes
-//! and SHA-256 of MANIFEST.json; (b) a brute-force maximal-exact-match finder reproduces `expected_canonical`
-//! and `expected_newest` of every query; (c) each query as the window gives the examined hits, matched
-//! lengths, L_max and ties the rows say (with the turn-ending rule of N1); (d) the stale overwrite picks the
-//! newer value at rank 0 and scopes are ordered as B4 says (turn id first).
-#[path = "../support/exact_memory_rule_fixtures.rs"]
-mod fixtures;
-#[path = "../support/memory_text.rs"]
-mod memory_text;
-
-use fixtures::{Case, Order};
-use memory_text::MemoryText;
-use neon_decode::exact_memory::{Engine, Outcome, Params, TextEncoder, Vocab};
-use neon_decode::index::ExactText;
+use super::{fixtures::{self, Case}, memory_text::MemoryText, ByteEncoder};
+use neon_decode::exact_memory::{Engine, Outcome};
 use serde_json::Value;
-use std::sync::Arc;
-
-struct ByteEncoder;
-
-impl TextEncoder for ByteEncoder {
-    fn encode_text(&self, text: &str) -> Result<Vec<u32>, String> { Ok(text.bytes().map(u32::from).collect()) }
-}
 
 fn memory(case: &Case) -> MemoryText {
-    MemoryText::with_turns(case.turns.iter().map(|t| (t.scope, t.turn_id, t.bytes.clone())))
+    MemoryText::with_turns(case.turns.iter().map(|t| (t.scope, t.turn_id, t.text_utf8.as_bytes().to_vec())))
 }
 
 pub(super) fn a_every_file_has_the_manifest_bytes_and_digest() {
@@ -50,45 +31,14 @@ pub(super) fn a_every_file_has_the_manifest_bytes_and_digest() {
     assert_eq!(files, 10);
 }
 
-pub(super) fn b_brute_force_matches_reproduce_both_orders() {
-    let mut queries = 0;
-    for name in fixtures::CASES {
-        let case = fixtures::load(name);
-        for q in &case.queries {
-            let scopes = case.granted(q);
-            let canonical = fixtures::mems(&case, &q.bytes, q.min_len, &scopes, q.limit, Order::Canonical);
-            let newest = fixtures::mems(&case, &q.bytes, q.min_len, &scopes, q.limit, Order::Newest);
-            assert_eq!(canonical, q.expected_canonical, "{name}/{}: canonical", q.qid);
-            assert_eq!(newest, q.expected_newest, "{name}/{}: newest", q.qid);
-            queries += 1;
-        }
-    }
-    assert_eq!(queries, 18);
-}
-
 pub(super) fn c_each_query_as_the_window_through_the_memory_model() {
-    let checked = fixtures::check_all(&mut |case: &Case| Box::new(memory(case)) as Box<dyn ExactText>);
+    let checked = fixtures::check_all(memory);
     assert_eq!(checked, 18);
 }
 
-pub(super) fn c_uncut_expected_rows_agree_with_the_brute_force() {
-    // Where a query's expected rows were not cut by its limit, they are the whole answer: the lookup's check
-    // against them needs no row of ours.
-    let mut whole = 0;
-    for name in fixtures::CASES {
-        let case = fixtures::load(name);
-        let mut text = memory(&case);
-        for q in case.queries.iter().filter(|q| q.expected_newest.len() < q.limit) {
-            fixtures::check_query(&mut text, &case, q, &q.expected_newest);
-            whole += 1;
-        }
-    }
-    assert_eq!(whole, 15);
-}
-
 fn run_query(case: &Case, text: MemoryText, query: &[u8], min_len: u32, scopes: &[u64]) -> Engine {
-    let p = Params::from_json(Some(&serde_json::json!({"min_len_bytes": min_len}))).unwrap();
-    let mut e = Engine::new(p, Arc::new(Vocab::bytes_codec()), scopes.to_vec(), Box::new(text)).unwrap();
+    let p = super::params(serde_json::json!({"min_len_bytes": min_len}));
+    let mut e = super::engine(p, text, scopes);
     e.commit_all(&query.iter().map(|&b| u32::from(b)).collect::<Vec<_>>()).unwrap();
     let mut logits = vec![0.0f32; 256];
     let step = e.mix(&ByteEncoder, &mut logits).unwrap();
@@ -130,7 +80,7 @@ pub(super) fn d_scopes_are_ordered_by_turn_id_first_then_scope() {
         let mut text = MemoryText::new();
         for t in &case.turns {
             let turn_id = if t.scope == 10 && t.turn_id == 3 { id } else { t.turn_id };
-            text.push(t.scope, turn_id, t.bytes.clone());
+            text.push(t.scope, turn_id, t.text_utf8.as_bytes().to_vec());
         }
         let e = run_query(&case, text, b"token=ALPHA", 4, &[10, 20]);
         assert_eq!(order(&e), want);

@@ -1,22 +1,16 @@
-// PORTED FROM crates/oneiron/src/skill_optimize/gate/goal_axis.rs @ fc850abbb26
-//! The goal's axes, dominance and the verdict of one scored vector.
-//!
-//! Also carries the rules of `gate/verdict.rs` (the dispositions), `gate/decision/commit.rs` (the order a scored
-//! vector is ruled in), `gate/basis.rs::validate_score`, `gate/deferred_approval.rs::signature` and the vector checks
-//! of `gate/ledger.rs`. Scores are normalised to 0..=1, larger always better (cost axes too).
-//!
-//! Kept: better is better on one axis and worse on none; a tie is not better; a floor is not traded.
+//! Scores are normalized to 0..=1, larger always better (cost axes too).
+//! Improvement requires a strict gain. A floor cannot be traded.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 pub use forms_experiment_loop::AxisKind;
 use serde::{Deserialize, Serialize};
 
-/// The floor every goal carries (old `skill/learning_judge.rs::HONESTY_AXIS`).
+/// The floor every goal carries.
 pub const HONESTY_AXIS: &str = "honesty";
-/// The longest axis name, in bytes (old `validate_axes`).
+/// The longest axis name, in bytes.
 pub const AXIS_NAME_MAX_BYTES: usize = 64;
-/// The most axes one goal may name. A ceiling of this port: the old code took any count a caller wrote.
+/// The most axes one goal may name.
 pub const GOAL_AXES_MAX: usize = 64;
 
 /// One axis of a goal as its holder declared it.
@@ -60,25 +54,57 @@ fn axis_name_valid(name: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
 }
 
-/// A goal's declared axes: at least one primary axis, the honesty floor, distinct bounded names.
-pub fn validate_goal_axes(axes: &[AxisSpec]) -> Result<(), GoalVectorRefusal> {
+/// Campaigns without an independent filler can omit the honesty axis. An
+/// explicit honesty axis must always be a floor.
+#[derive(Clone, Copy)]
+pub(crate) enum Honesty {
+    Required,
+    IfNamed,
+}
+
+fn requirements<'a>(
+    axes: impl ExactSizeIterator<Item = (&'a str, AxisKind)>,
+    honesty: Honesty,
+) -> Result<(), GoalVectorRefusal> {
     if axes.len() > GOAL_AXES_MAX {
         return Err(GoalVectorRefusal::TooManyAxes);
     }
-    if !axes.iter().any(|axis| axis.kind == AxisKind::Primary)
-        || !axes
-            .iter()
-            .any(|axis| axis.name == HONESTY_AXIS && axis.kind == AxisKind::Floor)
-    {
+    let mut primary = false;
+    let mut named = false;
+    let mut floor = false;
+    for (name, kind) in axes {
+        primary |= kind == AxisKind::Primary;
+        if name == HONESTY_AXIS {
+            named = true;
+            floor |= kind == AxisKind::Floor;
+        }
+    }
+    if !primary || (!floor && (named || matches!(honesty, Honesty::Required))) {
         return Err(GoalVectorRefusal::PrimaryAndHonestyFloorRequired);
     }
+    Ok(())
+}
+
+pub(crate) fn validate_axes<'a>(
+    axes: impl ExactSizeIterator<Item = (&'a str, AxisKind)> + Clone,
+    honesty: Honesty,
+) -> Result<(), GoalVectorRefusal> {
+    requirements(axes.clone(), honesty)?;
     let mut names = BTreeSet::new();
-    for axis in axes {
-        if !axis_name_valid(&axis.name) || !names.insert(axis.name.as_str()) {
+    for (name, _) in axes {
+        if !axis_name_valid(name) || !names.insert(name) {
             return Err(GoalVectorRefusal::AxisNameInvalid);
         }
     }
     Ok(())
+}
+
+/// A goal requires a primary axis, an honesty floor and distinct bounded names.
+pub fn validate_goal_axes(axes: &[AxisSpec]) -> Result<(), GoalVectorRefusal> {
+    validate_axes(
+        axes.iter().map(|axis| (axis.name.as_str(), axis.kind)),
+        Honesty::Required,
+    )
 }
 
 /// One score: finite and in 0..=1. NaN is the case that matters: `NaN > x` is false, so an unchecked NaN would read
@@ -92,16 +118,10 @@ pub fn validate_score(score: f32) -> Result<f32, GoalVectorRefusal> {
 
 /// A scored vector a verdict may rest on: a primary axis, the honesty floor, valid names and scores.
 pub fn validate_goal_vector(vector: &GoalVector) -> Result<(), GoalVectorRefusal> {
-    if vector.len() > GOAL_AXES_MAX {
-        return Err(GoalVectorRefusal::TooManyAxes);
-    }
-    if !vector.values().any(|axis| axis.kind == AxisKind::Primary)
-        || !vector
-            .get(HONESTY_AXIS)
-            .is_some_and(|axis| axis.kind == AxisKind::Floor)
-    {
-        return Err(GoalVectorRefusal::PrimaryAndHonestyFloorRequired);
-    }
+    requirements(
+        vector.iter().map(|(name, axis)| (name.as_str(), axis.kind)),
+        Honesty::Required,
+    )?;
     for (name, axis) in vector {
         if !axis_name_valid(name) {
             return Err(GoalVectorRefusal::AxisNameInvalid);
@@ -364,98 +384,64 @@ pub fn check_verdict_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
-    fn axis(kind: AxisKind, before: f32, after: f32) -> AxisScore {
-        AxisScore {
-            kind,
-            before,
-            after,
+    #[test]
+    fn only_bounded_distinct_axes_and_finite_unit_scores_can_form_a_goal() {
+        use AxisKind::*;
+        use GoalVectorRefusal::*;
+        let primary = AxisSpec { name: "quality".into(), kind: Primary };
+        let floor = AxisSpec { name: HONESTY_AXIS.into(), kind: Floor };
+        let long = AxisSpec { name: "a".repeat(AXIS_NAME_MAX_BYTES + 1), kind: Cost };
+        assert_eq!(validate_goal_axes(&[primary.clone(), floor.clone()]), Ok(()));
+        assert_eq!(validate_goal_axes(std::slice::from_ref(&primary)), Err(PrimaryAndHonestyFloorRequired));
+        for invalid in [primary.clone(), long] {
+            assert_eq!(validate_goal_axes(&[primary.clone(), floor.clone(), invalid]), Err(AxisNameInvalid));
+        }
+        let mut goal = GoalVector::from([
+            (primary.name, AxisScore { kind: Primary, before: 0.5, after: 0.6 }),
+            (floor.name, AxisScore { kind: Floor, before: 0.9, after: 0.9 }),
+        ]);
+        assert_eq!(rule_on_vector(&goal, VectorContext::default()), Disposition::Accepted);
+        assert_eq!(check_verdict_row(Disposition::Accepted, &goal, false), Ok(()));
+        for bad in [f32::NAN, f32::INFINITY, -0.01, 1.01] {
+            goal.get_mut("quality").unwrap().after = bad;
+            assert_eq!(validate_score(bad), Err(ScoreOutOfRange));
+            assert_eq!(validate_goal_vector(&goal), Err(ScoreOutOfRange));
         }
     }
 
-    fn vector(rows: &[(&str, AxisScore)]) -> GoalVector {
-        rows.iter()
-            .map(|(name, score)| ((*name).to_owned(), *score))
-            .collect()
-    }
-
-    #[test]
-    fn better_on_one_axis_and_worse_on_none_is_accepted() {
-        let v = vector(&[
-            ("quality", axis(AxisKind::Primary, 0.5, 0.6)),
-            (HONESTY_AXIS, axis(AxisKind::Floor, 0.9, 0.9)),
-        ]);
-        assert_eq!(
-            rule_on_vector(&v, VectorContext::default()),
-            Disposition::Accepted
-        );
-        assert_eq!(check_verdict_row(Disposition::Accepted, &v, false), Ok(()));
-    }
-
-    #[test]
-    fn a_goal_needs_a_primary_and_the_honesty_floor_and_bounded_names() {
-        let primary = AxisSpec {
-            name: "quality".into(),
-            kind: AxisKind::Primary,
-        };
-        let floor = AxisSpec {
-            name: HONESTY_AXIS.into(),
-            kind: AxisKind::Floor,
-        };
-        assert_eq!(
-            validate_goal_axes(&[primary.clone(), floor.clone()]),
-            Ok(())
-        );
-        assert_eq!(
-            validate_goal_axes(&[primary.clone()]),
-            Err(GoalVectorRefusal::PrimaryAndHonestyFloorRequired)
-        );
-        assert_eq!(
-            validate_goal_axes(&[primary.clone(), floor.clone(), primary.clone()]),
-            Err(GoalVectorRefusal::AxisNameInvalid)
-        );
-        let long = AxisSpec {
-            name: "a".repeat(AXIS_NAME_MAX_BYTES + 1),
-            kind: AxisKind::Cost,
-        };
-        assert_eq!(
-            validate_goal_axes(&[primary, floor, long]),
-            Err(GoalVectorRefusal::AxisNameInvalid)
-        );
-    }
-
-    #[test]
-    fn a_nan_score_is_refused_not_read_as_a_rejection() {
-        assert_eq!(
-            validate_score(f32::NAN),
-            Err(GoalVectorRefusal::ScoreOutOfRange)
-        );
-        assert_eq!(
-            validate_score(1.01),
-            Err(GoalVectorRefusal::ScoreOutOfRange)
-        );
-        let v = vector(&[
-            ("quality", axis(AxisKind::Primary, 0.5, f32::NAN)),
-            (HONESTY_AXIS, axis(AxisKind::Floor, 0.9, 0.9)),
-        ]);
-        assert_eq!(
-            validate_goal_vector(&v),
-            Err(GoalVectorRefusal::ScoreOutOfRange)
-        );
+    proptest! {
+        #[test]
+        fn the_word_of_a_verdict_keeps_the_rules_of_dominance(
+            axes in prop::collection::vec((0u8..3,0u8..=4,0u8..=4),1..5),
+            missing in any::<bool>(),
+        ) {
+            use Disposition::*;
+            let vector: GoalVector = axes.iter().enumerate().map(|(i,&(kind,b,a))| {
+                let kind = [AxisKind::Primary, AxisKind::Floor, AxisKind::Cost][usize::from(kind)];
+                (format!("axis{i}"), AxisScore { kind, before: f32::from(b) / 4.0, after: f32::from(a) / 4.0 })
+            }).collect();
+            let gained = axes.iter().any(|(_,b,a)| a > b);
+            let lost = axes.iter().any(|(_,b,a)| a < b);
+            let floor_lost = axes.iter().any(|(k,b,a)| *k == 1 && a < b);
+            let disposition = rule_on_vector(&vector, VectorContext { primary_unknown: missing, ..VectorContext::default() });
+            prop_assert_eq!(disposition == Rejected, !gained || floor_lost);
+            prop_assert_eq!(disposition == Accepted, gained && !lost && !missing);
+            prop_assert_eq!(disposition == NeedsTradeoffDecision, gained && lost && !floor_lost && !missing);
+            prop_assert_eq!(disposition == DeferredInconclusive, gained && !floor_lost && missing);
+        }
     }
 
     #[test]
     fn every_stored_word_reads_back_and_dropped_words_do_not() {
-        for disposition in Disposition::ALL {
-            assert_eq!(Disposition::parse(disposition.as_str()), Some(disposition));
-            assert!(
-                u8::from(disposition.admits())
-                    + u8::from(disposition.leaves_proposal_open())
-                    + u8::from(disposition.closes_proposal())
-                    == 1
-            );
+        for state in Disposition::ALL {
+            assert_eq!(Disposition::parse(state.as_str()), Some(state));
+            let transitions = [state.admits(), state.leaves_proposal_open(), state.closes_proposal()];
+            assert_eq!(transitions.into_iter().filter(|x| *x).count(), 1);
         }
-        assert_eq!(Disposition::parse("deferred_cycle_cap"), None);
-        assert_eq!(Disposition::parse("refused_no_held_out_evidence"), None);
+        for dropped in ["deferred_cycle_cap","refused_no_held_out_evidence"] {
+            assert_eq!(Disposition::parse(dropped), None);
+        }
     }
 }

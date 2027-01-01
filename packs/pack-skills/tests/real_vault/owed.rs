@@ -1,7 +1,6 @@
 //! The tests every pack owes (the guide, part 6) and sentence 5 and the erase of sentence 6.
 
-use crate::gate::{elsewhere, get, home, installed, list, run, save_args, skill_file};
-use core_pack_api::rows::memory::TABLE_ENTITY;
+use crate::gate::{key, elsewhere, get, home, installed, list, load_record, run, save_args, skill_file, version};
 use core_pack_api::rows::store::RowKey;
 use pack_skills::forms::{FindArgs, ListArgs, LoadArgs, Loaded, Saved, SkillFound, SkillSeen, SkillState};
 use pack_skills::{PACK, kinds, receipt_words, verbs, words};
@@ -11,7 +10,6 @@ fn find(words: &str) -> FindArgs {
     FindArgs { words: words.to_owned(), page: None, task_type: None, count: None }
 }
 
-/// Sentence 5.
 #[test]
 fn a_second_reader_with_no_grant_at_the_skills_place_gets_nothing_from_list_find_or_load_for_it() {
     let mut vault = installed();
@@ -25,47 +23,44 @@ fn a_second_reader_with_no_grant_at_the_skills_place_gets_nothing_from_list_find
     let all = ListArgs::default();
     let load = LoadArgs { run: run("monday"), skill: saved.skill, hash: saved.hash.clone(), whole: true };
 
-    // No Grant at all: every verb is refused at the skill's place.
     let gus = vault.let_in("Gus", None).key;
     for answer in [vault.call_as(&gus, verbs::LIST, &all, home()), vault.call_as(&gus, verbs::FIND, &find("heron"), home()), vault.call_as(&gus, verbs::LOAD, &load, home())] {
         assert_eq!(refused(answer).word, core_grant::words::MISSING_POWER);
     }
-    // A member of another place holds the powers there: refused at the skill's place, and given nothing from her own.
     let mia = vault.let_in("Mia", Some(elsewhere())).key;
     assert_eq!(refused(vault.call_as(&mia, verbs::LIST, &all, home())).word, core_grant::words::MISSING_POWER, "her reach is not the skill's place");
-    let (bytes, _) = done(vault.call_as(&mia, verbs::LIST, &ListArgs { states: vec![SkillState::InUse, SkillState::Candidate, SkillState::Replaced], ..ListArgs::default() }, elsewhere()), &verbs::LIST);
-    assert_eq!(decode::<Vec<SkillSeen>>(&bytes), Vec::new(), "she lists none from her own place");
-    let (bytes, _) = done(vault.call_as(&mia, verbs::FIND, &find("heron"), elsewhere()), &verbs::FIND);
-    assert!(decode::<Vec<SkillFound>>(&bytes).is_empty(), "she finds none");
+    let states = vec![SkillState::InUse, SkillState::Candidate, SkillState::Replaced];
+    let args = ListArgs { states, ..Default::default() };
+    let seen: Vec<SkillSeen> = vault.done_by(Some(mia), verbs::LIST, &args, elsewhere());
+    assert!(seen.is_empty());
+    let found: Vec<SkillFound> = vault.done_by(Some(mia), verbs::FIND, &find("heron"), elsewhere());
+    assert!(found.is_empty());
     let answer = vault.call_as(&mia, verbs::LOAD, &load, elsewhere());
-    assert_eq!(crate::gate::ended(&mut vault, answer).expect_err("she loads none").word, words::NO_SUCH_SKILL, "a version out of her reach is one that is not there");
+    assert_eq!(vault.settled(answer).expect_err("she loads none").0.word, words::NO_SUCH_SKILL, "a version out of her reach is one that is not there");
     assert_eq!(list(&mut vault, &[]).len(), 1, "the Owner still sees it");
-    // And a member of the skill's own place, by the role preset: she lists, finds and loads it.
     let bea = vault.let_in("Bea", Some(home())).key;
-    let (bytes, _) = done(vault.call_as(&bea, verbs::LIST, &all, home()), &verbs::LIST);
-    assert_eq!(decode::<Vec<SkillSeen>>(&bytes).iter().map(|seen| seen.skill).collect::<Vec<_>>(), [saved.skill], "a member of the place lists it");
-    let (bytes, _) = done(vault.call_as(&bea, verbs::FIND, &find("heron"), home()), &verbs::FIND);
-    assert_eq!(decode::<Vec<SkillFound>>(&bytes).len(), 1, "and finds it");
+    let seen: Vec<SkillSeen> = vault.done_by(Some(bea), verbs::LIST, &all, home());
+    let found: Vec<SkillFound> = vault.done_by(Some(bea), verbs::FIND, &find("heron"), home());
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].skill, saved.skill);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].seen, seen[0]);
     let answer = vault.call_as(&bea, verbs::LOAD, &load, home());
-    crate::gate::ended(&mut vault, answer).expect("and loads it");
+    let (_, receipt) = vault.settled(answer).expect("and loads it");
+    assert_eq!(receipt.end, core_gate::ReceiptEnd::Applied);
 }
 
-/// Sentence 6, its erase: the Owner's erase of a version reaches its text, its state, its loads and its lineage,
-/// with the pack's body switched off.
 #[test]
 fn an_erase_of_the_skill_reaches_its_load_rows_its_state_and_its_lineage_with_the_body_switched_off() {
     let mut vault = installed();
     let with_a_file = pack_skills::forms::SaveArgs { files: vec![pack_skills::forms::FilePart { path: "notes/curlew.txt".into(), bytes: b"a curlew of a file".to_vec() }], ..save_args(skill_file("triage-inbox", "Sort the sandpiper mail first.")) };
     let saved: Saved = vault.owner(verbs::SAVE, &with_a_file, home());
     let _: Loaded = vault.owner(verbs::LOAD, &LoadArgs { run: run("monday"), skill: saved.skill, hash: saved.hash.clone(), whole: true }, home());
-    // Reads of it and a find, whose answers the Gate must not keep either.
     let _ = get(&mut vault, saved.skill);
     let _: Vec<SkillFound> = vault.owner(verbs::FIND, &find("sandpiper"), home());
     let id = saved.skill.to_stored();
     let of_the_pack = |vault: &mut proofs_host::Vault| -> Vec<String> {
-        let rows = vault.stored_rows().into_iter().filter(|(key, row)| ([kinds::STATE, kinds::LOAD_ROW, kinds::FILE].contains(&key.table) && holds(&key.key, &id)) || row.kind == kinds::LOAD).map(|(_, row)| row.kind.as_str().to_owned()).collect();
-        vault.reopen();
-        rows
+        vault.rows_and_reopen().into_iter().filter(|(key, row)| ([kinds::STATE, kinds::LOAD_ROW, kinds::FILE].contains(&key.table) && holds(&key.key, &id)) || row.kind == kinds::LOAD).map(|(_, row)| row.kind.as_str().to_owned()).collect()
     };
     let holding = |vault: &mut proofs_host::Vault, value: &[u8]| -> Vec<String> {
         let tables = vault.tables_holding(value);
@@ -81,7 +76,7 @@ fn an_erase_of_the_skill_reaches_its_load_rows_its_state_and_its_lineage_with_th
     vault.reopen();
 
     done(vault.owner_answer(core_pack::verbs::SWITCH_OFF, &PACK, core_vault::log::log_place()), &core_pack::verbs::SWITCH_OFF);
-    vault.erase(&RowKey::by_id(TABLE_ENTITY, saved.skill), home());
+    vault.erase(&key(&saved), home());
     let bytes_left = vault.large_bytes_holding(b"a curlew of a file");
     vault.reopen();
     assert!(bytes_left.is_empty(), "large bytes of the erased version's file are left: {bytes_left:?}");
@@ -99,7 +94,6 @@ fn an_erase_of_the_skill_reaches_its_load_rows_its_state_and_its_lineage_with_th
     assert!(naming.is_empty(), "rows of Memory left of the erased version, its lineage among them: {naming:?}");
 }
 
-/// Installed and used with no step by hand; then a close, a reopen and a tick: the same versions stand, once.
 #[test]
 fn after_a_close_a_reopen_and_a_tick_the_same_versions_stand_once_and_a_repeated_save_writes_nothing() {
     let mut vault = installed();
@@ -116,64 +110,36 @@ fn after_a_close_a_reopen_and_a_tick_the_same_versions_stand_once_and_a_repeated
     assert_eq!(get(&mut vault, saved.skill).seen.state, SkillState::InUse);
 }
 
-/// The undo each write declares is true: archive takes a version out of use and restore brings it back; a reject
-/// keeps the row as evidence.
 #[test]
 fn archive_and_restore_undo_each_other_and_a_rejected_candidate_is_kept_as_evidence() {
-    use pack_skills::forms::{FilePart, Moved, SaveArgs, VersionArgs};
+    use pack_skills::forms::{FilePart, Moved, SaveArgs};
     let mut vault = installed();
     let saved: Saved = vault.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest ten.")), home());
-    let version = VersionArgs {
-        skill: saved.skill,
-        replaced_by: None,
-    };
-    let archived: Moved = vault.owner(verbs::ARCHIVE, &version, home());
+    let original = version(saved.skill);
+    let archived: Moved = vault.owner(verbs::ARCHIVE, &original, home());
     assert_eq!(archived.state, SkillState::Archived);
     assert!(list(&mut vault, &[]).is_empty(), "an archived version is not in use");
-    let restored: Moved = vault.owner(verbs::RESTORE, &version, home());
+    let restored: Moved = vault.owner(verbs::RESTORE, &original, home());
     assert_eq!((restored.state, list(&mut vault, &[]).len()), (SkillState::InUse, 1));
-    assert_eq!(refused(vault.owner_answer(verbs::ADMIT, &version, home())).word, words::NOT_IN_LIFE, "a version in use is not admitted again");
-    assert_eq!(refused(vault.owner_answer(verbs::MARK_STALE, &version, home())).word, words::NOT_IN_LIFE, "a caller's word makes no version stale");
+    assert_eq!(refused(vault.owner_answer(verbs::ADMIT, &original, home())).word, words::NOT_IN_LIFE, "a version in use is not admitted again");
+    assert_eq!(refused(vault.owner_answer(verbs::MARK_STALE, &original, home())).word, words::NOT_IN_LIFE, "a caller's word makes no version stale");
 
     // The undo of a save that replaced a version: the archive gives the name back to the version it replaced.
     let later: Saved = vault.owner(verbs::SAVE, &save_args(crate::gate::skill_file_at("triage-inbox", "1.0.1", "Read the newest two.")), home());
-    let undone: Moved = vault.owner(
-        verbs::ARCHIVE,
-        &VersionArgs {
-            skill: later.skill,
-            replaced_by: None,
-        },
-        home(),
-    );
+    let undone: Moved = vault.owner(verbs::ARCHIVE, &version(later.skill), home());
     assert_eq!((undone.state, undone.other), (SkillState::Archived, Some(saved.skill)));
     assert_eq!(list(&mut vault, &[]).iter().map(|seen| seen.skill).collect::<Vec<_>>(), [saved.skill], "the earlier version is in use again");
 
-    crate::gate::hold_code(&mut vault); // a candidate by a person's save: the owner's S44 holds code only with the hold on
+    crate::gate::hold_code(&mut vault);
     let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(skill_file("sort-piles", "Run the script.")) };
     let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());
-    let rejected: Moved = vault.owner(
-        verbs::REJECT,
-        &VersionArgs {
-            skill: candidate.skill,
-            replaced_by: None,
-        },
-        home(),
-    );
+    let rejected: Moved = vault.owner(verbs::REJECT, &version(candidate.skill), home());
     assert_eq!(rejected.state, SkillState::Rejected);
     assert_eq!(get(&mut vault, candidate.skill).seen.state, SkillState::Rejected, "the row is kept");
-    let back: Moved = vault.owner(
-        verbs::RESTORE,
-        &VersionArgs {
-            skill: candidate.skill,
-            replaced_by: None,
-        },
-        home(),
-    );
+    let back: Moved = vault.owner(verbs::RESTORE, &version(candidate.skill), home());
     assert_eq!(back.state, SkillState::Candidate);
 }
 
-/// Site skills, a filter of `skills.find`: for a page, only a skill whose `site.json` names the page's exact
-/// origin is given; a skill with no `site.json` is no site skill.
 #[test]
 fn find_for_a_page_gives_only_the_site_skill_whose_site_json_names_the_exact_origin() {
     use pack_skills::forms::{FilePart, SaveArgs};
@@ -193,13 +159,8 @@ fn find_for_a_page_gives_only_the_site_skill_whose_site_json_names_the_exact_ori
     assert!(on(&mut vault, "not a page").is_empty(), "a page that does not read matches no skill");
 }
 
-/// The lead's ruling on the second mend: the row a load is looked up by is written from the version AND from the
-/// load's Record, so an erase of that ONE Record takes the row: `skills.loads` no longer answers it, no stored row
-/// names that run's load, and the same run's later load of the version meets the key the erase closed and is
-/// refused with the pack's word for an erased load. Another run's load of the version stands.
 #[test]
 fn an_erase_of_one_loads_record_takes_the_row_it_is_looked_up_by_and_that_runs_next_load_of_the_version_is_refused_as_erased() {
-    use core_pack_api::rows::memory::RecordBody;
     use pack_skills::forms::{LoadSeen, LoadsArgs};
     let mut vault = installed();
     let saved: Saved = vault.owner(verbs::SAVE, &save_args(skill_file("triage-inbox", "Read the newest ten.")), home());
@@ -209,9 +170,10 @@ fn an_erase_of_one_loads_record_takes_the_row_it_is_looked_up_by_and_that_runs_n
     let _: Loaded = vault.owner(verbs::LOAD, &LoadArgs { whole: true, ..load(monday) }, home());
     let _: Loaded = vault.owner(verbs::LOAD, &load(tuesday), home());
     let of_run = |vault: &mut proofs_host::Vault, run| -> Vec<RowKey> {
-        let records = vault.stored_rows().into_iter().filter(|(_, row)| row.kind == kinds::LOAD).filter(|(_, row)| row.read::<RecordBody>().and_then(|record| serde_json::from_slice::<LoadSeen>(&crate::gate::unhex(record.fields.get("load")?)).ok()).is_some_and(|seen| seen.run == run)).map(|(key, _)| key).collect();
-        vault.reopen();
-        records
+        vault.rows_and_reopen().into_iter()
+            .filter(|(_, row)| row.kind == kinds::LOAD && load_record(row).run == run)
+            .map(|(key, _)| key)
+            .collect()
     };
     let records = of_run(&mut vault, monday);
     assert_eq!(records.len(), 2, "monday's line and whole body: two Records");

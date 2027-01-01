@@ -5,10 +5,9 @@
 //! and all that was read is written in one commit after. A test that is stopped between the two leaves the run
 //! `Testing`, and the same call goes on from there.
 
-use super::transfer::{across, pin_and_parts};
+use super::transfer::{pin_and_parts, read_parts, result_key};
 use super::{
-    Continuation, ContinuationAuth, PART_BYTES, RunAccess, TrainBody, base, beside_run, decode,
-    done, receipt, refuse, writer,
+    Continuation, RunAccess, TrainBody, base, beside_run, decode, done, receipt, refuse, writer,
 };
 use crate::assessment::{self, Asked, Case, Judged, PURPOSE_OUTPUT, Pair, READING};
 use crate::forms::{
@@ -294,12 +293,19 @@ fn lay(
         let Some((key, parts)) = kept else {
             return refuse(words::NOT_THIS_RESULT, "a file of a version is not kept");
         };
-        let read = |part: &BlobHash, range| core.read_blob(view, &key, part, range);
-        across(&parts, PART_BYTES as u64, 0, file.bytes, read)
+        read_parts(
+            view,
+            core,
+            &key,
+            &parts,
+            ByteRange {
+                from: 0,
+                len: file.bytes,
+            },
+        )
     };
     let of_result = |file: &FilePin| {
-        let beside = [b"result/".as_slice(), file.name.as_bytes()].concat();
-        let key = beside_run(run, &beside);
+        let key = result_key(run, &file.name);
         let (_, parts) = pin_and_parts(&view.get(&key)?)?;
         Some((key, parts))
     };
@@ -732,10 +738,7 @@ impl TrainBody {
         let auth = Continuation::new(cx, verbs::PIN_TEST, &args);
         let auth = auth.consume(cx, core, &[verbs::TEST])?;
         let PinTestArgs { run, pinned } = args;
-        let (row, body) = match auth {
-            ContinuationAuth::Synchronous => Self::run_at(cx, view, run)?,
-            ContinuationAuth::ResumedHeld => RunAccess::new(cx, core).row(view, run)?,
-        };
+        let (row, body) = auth.row(&RunAccess::new(cx, core), view, run)?;
         if result_of(cx, &row, &body)? != pinned.candidate {
             return refuse(
                 words::NOT_THIS_RESULT,

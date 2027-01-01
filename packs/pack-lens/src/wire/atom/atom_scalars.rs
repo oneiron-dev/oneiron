@@ -243,31 +243,24 @@ mod tests {
         use crate::wire::atom::{LensAtom, LensTextSpan};
         use crate::wire::bounds::{WireBounds, check_wire_bounds};
 
-        let strs = |frames: Vec<LensText>| -> Vec<String> {
-            frames.into_iter().map(String::from).collect()
-        };
+        for (scalar, max) in [("a", 0), ("é", 1), ("€", 2), ("😀", 3)] {
+            assert!(LensText::try_frames(scalar, max).is_err());
+            let loose = LensText::frames(&format!("{scalar}a"), max);
+            assert!(loose.iter().map(LensText::as_str).eq([scalar, "a"]));
+        }
+        let empty = LensText::try_frames("", 0).unwrap();
+        assert_eq!(empty, [LensText::new("").unwrap()]);
 
-        assert_eq!(strs(LensText::frames("ab", 1)), vec!["a", "b"]);
-        assert_eq!(strs(LensText::try_frames("ab", 1).unwrap()), vec!["a", "b"]);
-        assert_eq!(strs(LensText::frames("abcd", 2)), vec!["ab", "cd"]);
-        assert_eq!(strs(LensText::frames("abcd", 3)), vec!["abc", "d"]);
-        assert_eq!(strs(LensText::try_frames("éa", 2).unwrap()), vec!["é", "a"]);
-        assert_eq!(strs(LensText::try_frames("€a", 3).unwrap()), vec!["€", "a"]);
-        assert_eq!(strs(LensText::try_frames("", 0).unwrap()), vec![""]);
-
-        // Single scalars wider than text_max return an error in try_frames and progress in frames.
-        assert!(LensText::try_frames("é", 1).is_err());
-        assert!(LensText::try_frames("€", 2).is_err());
-        assert!(LensText::try_frames("😀", 3).is_err());
-        assert!(LensText::try_frames("a", 0).is_err());
-        assert_eq!(strs(LensText::frames("éa", 1)), vec!["é", "a"]);
-
-        // reframe_literals and check_wire_bounds agree when lens.text_max is 1..=3.
         for (input, text_max, expected) in [
-            ("ab", 1, vec!["a", "b"]),
-            ("abcd", 2, vec!["ab", "cd"]),
-            ("abcd", 3, vec!["abc", "d"]),
+            ("ab", 1, ["a", "b"]),
+            ("abcd", 2, ["ab", "cd"]),
+            ("abcd", 3, ["abc", "d"]),
+            ("éa", 2, ["é", "a"]),
+            ("€a", 3, ["€", "a"]),
         ] {
+            let frames = LensText::try_frames(input, text_max).unwrap();
+            assert_eq!(frames, LensText::frames(input, text_max));
+            assert!(frames.iter().map(LensText::as_str).eq(expected));
             let mut json = serde_json::json!({
                 "kind": "text_block",
                 "props": { "spans": [{ "type": "literal", "value": input }] }
@@ -282,15 +275,8 @@ mod tests {
             let LensAtom::TextBlock(block) = atom else {
                 panic!("expected text_block");
             };
-            let got: Vec<&str> = block
-                .spans
-                .iter()
-                .map(|span| match span {
-                    LensTextSpan::Literal(text) => text.as_str(),
-                    LensTextSpan::Interpolation { .. } => "",
-                })
-                .collect();
-            assert_eq!(got, expected);
+            let expected: Vec<_> = frames.into_iter().map(LensTextSpan::Literal).collect();
+            assert_eq!(block.spans, expected);
         }
 
         let mut wide = serde_json::json!({

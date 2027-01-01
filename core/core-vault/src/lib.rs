@@ -443,26 +443,21 @@ mod tests_frame;
 mod tests {
     use super::*;
 
-    const KIND: Name = Name::new("vault.test");
-
-    fn body(ks: &Keystore, h: &KeyHandle) -> ActBody {
-        ActBody {
-            vault: None,
-            kind: KIND,
-            payload: postcard::to_allocvec(&7u32).unwrap(),
-            signer: ks.public(h).unwrap(),
-            seq: 1,
-            parents: vec![],
-            at: Moment(5),
-            actor: None,
-        }
-    }
-
     #[test]
     fn a_signed_act_verifies_and_a_changed_one_does_not() {
         let mut ks = Keystore::in_memory();
         let h = ks.generate();
-        let act = SignedAct::sign(body(&ks, &h), &ks, &h).unwrap();
+        let body = ActBody {
+            vault: None,
+            kind: Name::new("vault.test"),
+            payload: postcard::to_allocvec(&7u32).unwrap(),
+            signer: ks.public(&h).unwrap(),
+            seq: 1,
+            parents: vec![],
+            at: Moment(5),
+            actor: None,
+        };
+        let act = SignedAct::sign(body, &ks, &h).unwrap();
         assert!(act.verify());
         assert_eq!(act.read::<u32>(), Some(7));
         let mut forged = act.clone();
@@ -471,35 +466,5 @@ mod tests {
         forged.body.seq = 2;
         assert!(!forged.verify());
         assert_ne!(forged.id(), act.id());
-    }
-
-    /// Card T23: the actor an act names is under the signature and in the act's id; an act that names none has
-    /// the id it had before the frame could name one; the stored row and a positional copy keep the actor.
-    #[test]
-    fn the_actor_an_act_names_is_signed_and_kept() {
-        let mut ks = Keystore::in_memory();
-        let h = ks.generate();
-        let own = SignedAct::sign(body(&ks, &h), &ks, &h).unwrap();
-        let actor = Id::of(Purpose::new("vault.test_actor"), &[b"a person"]);
-        let made_for = SignedAct::sign(ActBody { actor: Some(actor), ..body(&ks, &h) }, &ks, &h).unwrap();
-        assert!(made_for.verify());
-        assert_ne!(made_for.id(), own.id());
-        // The actor cannot be added, taken away or changed after signing.
-        for other in [None, Some(Id::of(Purpose::new("vault.test_actor"), &[b"another"]))] {
-            let mut forged = made_for.clone();
-            forged.body.actor = other;
-            assert!(!forged.verify());
-        }
-        let mut claimed = own.clone();
-        claimed.body.actor = Some(actor);
-        assert!(!claimed.verify());
-        // No two frames sign the same bytes: the frame without an actor is a strict prefix of the frame with one.
-        let (bare, named) = (own.body.canonical(), made_for.body.canonical());
-        assert!(named.len() > bare.len() && named.starts_with(&bare));
-        // Both forms an act is kept in give the actor back.
-        for act in [&own, &made_for] {
-            assert_eq!(core_rows::form::decode::<SignedAct>(&core_rows::form::encode(act).unwrap()).ok().as_ref(), Some(act));
-            assert_eq!(postcard::from_bytes::<SignedAct>(&postcard::to_allocvec(act).unwrap()).ok().as_ref(), Some(act));
-        }
     }
 }

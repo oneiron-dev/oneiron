@@ -3,7 +3,7 @@
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
-use core_gate::types::{CallAnswer, CallId};
+use core_gate::types::CallId;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
@@ -72,7 +72,7 @@ fn place() -> Place {
 /// What the runs saw, over every reopen: each guest's instance, the end of each, and the word an older one was met with.
 #[derive(Default)]
 struct Saw {
-    instances: Vec<RunnerInstance>,
+    previous: Option<RunnerInstance>,
     ends: Vec<RunnerStep>,
     refused: Vec<Name>,
 }
@@ -123,26 +123,21 @@ impl CompiledBody for Body {
             panic!("{first:?}")
         };
         let mut saw = self.0.lock().unwrap();
-        if let Some(older) = saw.instances.last().copied() {
-            let import_answer = ImportAnswer::Answered { output: Vec::new() };
-            let resume = RunnerResume {
-                instance: older,
+        let resume = |instance, import_answer| {
+            let request = RunnerResume {
+                instance,
                 step,
                 import_answer,
             };
-            saw.refused
-                .extend(port(runner::RESUME, resume.encode()).err());
-        }
-        saw.instances.push(instance);
-        let read = core.call_verb(&READ, &ActInput::default().encode());
-        let import_answer = ImportAnswer::from_inner_call(read).unwrap();
-        let resume = RunnerResume {
-            instance,
-            step,
-            import_answer,
+            port(runner::RESUME, request.encode())
         };
-        saw.ends
-            .push(port(runner::RESUME, resume.encode()).unwrap());
+        if let Some(older) = saw.previous.replace(instance) {
+            let empty = ImportAnswer::Answered { output: Vec::new() };
+            saw.refused.push(resume(older, empty).unwrap_err());
+        }
+        let read = core.call_verb(&READ, &ActInput::default().encode());
+        let answer = ImportAnswer::from_inner_call(read).unwrap();
+        saw.ends.push(resume(instance, answer).unwrap());
         if saw.ends.len() == 1 {
             return Err(Refusal::new(RUN, "the first run ends refused"));
         }
@@ -177,13 +172,14 @@ fn a_rerun_never_hands_its_guest_bytes_the_gate_withholds_today() {
             frame,
             place(),
         );
-        matches!(answer, Some(CallAnswer::Done { .. }))
+        answer.expect("the machine is known")
     };
-    assert!(!run(&mut vault, "an act"));
+    let refused = proofs_host::refused(run(&mut vault, "an act"));
+    assert_eq!(refused.word, RUN);
     vault.erase(&note(), place());
-    assert!(run(&mut vault, "an act"));
+    proofs_host::done(run(&mut vault, "an act"), &RUN);
     vault.reopen();
-    assert!(run(&mut vault, "another act"));
+    proofs_host::done(run(&mut vault, "another act"), &RUN);
     let saw = saw.lock().unwrap();
     let [
         RunnerStep::Import { args, .. },

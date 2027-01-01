@@ -8,7 +8,7 @@ use super::{Call, answer, encode, numbered, part, parted, refuse};
 use crate::fleet::window::{self, Authorisation, JobOptions};
 use crate::forms::{
     Blocker, CallerKey, CancelRequest, CancelRow, DrainClearRow, MachineRef, MachineSeen,
-    NETWORK_NONE, OfferRow, OpenRow, OrderFound, OrderListed, OrderOutcome, OrderRef, OrderRow,
+    NETWORK_NONE, OpenRow, OrderFound, OrderListed, OrderOutcome, OrderRef, OrderRow,
     OrderSeen, OrderStands, OrderState, OrderStateRow, OutputAsk, OutputRow, OutputStored,
     OutputsSeen, PlaceArgs, SteerRow, Wait, WorkloadPin, WorkloadRef, WorkloadRow, WorkloadSeen,
 };
@@ -17,7 +17,6 @@ use crate::forms::{
 };
 use crate::pin::{PinBounds, check_pin_shape, check_request_shape, digest, request_within};
 use crate::{blocker, kinds, purposes, stop, verbs, words};
-use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::fingerprint::file_hash;
 use core_pack_api::base::hex;
@@ -28,7 +27,7 @@ use core_pack_api::rows::memory::{EntityBody, EntityId, TABLE_ENTITY};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Expected, RowKey};
-use core_pack_api::{ActInput, InnerCall};
+use core_pack_api::{Answer, InnerCall};
 use forms_tasks::Brief;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::BTreeMap;
@@ -370,7 +369,7 @@ pub(super) struct Binding {
     pub(super) placed: bool,
 }
 
-fn invalid() -> Refusal {
+pub(super) fn invalid() -> Refusal {
     refuse(
         words::INVALID_BINDING,
         "no valid job binding here for this caller",
@@ -531,16 +530,6 @@ fn current_brief(bytes: &[u8], seen: &DispatchSeen) -> bool {
         && file_hash(&encode(&brief)) == seen.digest
 }
 
-/// One nested read under the real caller and this pack's Grant, on the encoded frame.
-fn ask(call: &Call, verb: &Name, args: Vec<u8>) -> InnerCall {
-    let frame = ActInput {
-        args,
-        ..Default::default()
-    }
-    .encode();
-    call.core.call_verb(verb, &frame)
-}
-
 /// A held proof suspends intake. It never writes a reservation or an order.
 fn confirm(
     call: &Call,
@@ -548,7 +537,7 @@ fn confirm(
     args: Vec<u8>,
     agrees: impl FnOnce(&[u8]) -> bool,
 ) -> Result<Option<Answer>, Refusal> {
-    match ask(call, &verb, args) {
+    match call.read_verb(&verb, args) {
         InnerCall::Done(bytes) if agrees(&bytes) => Ok(None),
         InnerCall::Held(held) => Ok(Some(Answer::waiting_on(held))),
         InnerCall::Refused(r) if !r.word.is_under(&Name::new("tasks")) => Err(r),
@@ -567,7 +556,7 @@ struct RoomSeen {
 /// The return room is one `scope.make_room` made at the ticket's place, and the lead
 /// is in it now, as the lead's own `scope.read_rooms` shows; never an axis of a place.
 fn confirm_room(call: &Call, path: &ReturnPath) -> Result<Option<Answer>, Refusal> {
-    match ask(call, &Name::new("scope.read_rooms"), encode(&())) {
+    match call.read_verb(&Name::new("scope.read_rooms"), encode(&())) {
         InnerCall::Done(bytes) if room_stands(&bytes, path) => Ok(None),
         InnerCall::Held(held) => Ok(Some(Answer::waiting_on(held))),
         _ => Err(invalid()),
@@ -1330,11 +1319,8 @@ pub(crate) fn clear_drain_at(call: &Call, machine: Id, at: Moment) -> Result<Bat
     // An offer lies at the vault's level: the clear is called there, and a call at another place is refused by the
     // Gate, which holds a write to the place its act was judged at.
     let key = RowKey::by_id(kinds::OFFER, machine);
-    let offer: OfferRow = call
-        .offers()
-        .into_iter()
-        .find(|(offered, _)| *offered == machine)
-        .map(|(_, offer)| offer)
+    let offer = call
+        .offer(machine)
         .ok_or_else(|| refuse(words::NO_SUCH_MACHINE, "no machine of this id offers work"))?;
     if offer.facts.drained_since.is_none() {
         return Err(refuse(

@@ -1,12 +1,7 @@
-//! The moves of a row's life (step 3, 1.5). Each is a function of a view and values that answers
-//! with a [`Batch`]; only the Gate applies it (step 2, 4.1 rule 1). Each passes its table's `go`
-//! or `only` before it builds the batch.
-//!
-//! Since the second pass every move builds ONE `index::Upkeep` for its whole batch and joins its
-//! `finish()` last, so a batch that indexes or removes several rows of one count partition counts
-//! each of them (TRIAL[memory-index-1]). The index holds only rows that are shown (see
-//! `crate::indexing`): an archive and the first commit of an erase take a row's entries out; a
-//! restore owes them again.
+//! Only the Gate commits these batches. Validation precedes each transition.
+//! A batch shares one `index::Upkeep` across its changes to the index
+//! (TRIAL[memory-index-1]). Archive and the first erase commit
+//! remove a row from the index. Restore indexes it again.
 
 use crate::belief::{
     approval_at_birth_with, may_replace, source_fits_writer, states_beliefs,
@@ -346,13 +341,10 @@ pub fn put_entity(
     written_from: &[RowKey],
 ) -> Result<Batch, Refusal> {
     let mut ix = Upkeep::new(view);
-    let batch = put_entity_in(view, &mut ix, kind, cx, id, place, body, written_from, None)?;
+    let batch = put_entity_in(view, &mut ix, kind, cx, id, place, body, written_from)?;
     Ok(batch.and(ix.finish()))
 }
 
-/// [`put_entity`] with the batch's upkeep handed in (a contact and its first address), and with
-/// one edit of the entity's document written in the same batch (`crate::body_moves`): the edit's
-/// row and lineage, and the entity's index entry made from the document as it will read.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn put_entity_in(
     view: &dyn View,
@@ -363,7 +355,6 @@ pub(crate) fn put_entity_in(
     place: Place,
     body: &EntityBody,
     written_from: &[RowKey],
-    edit: Option<&DocumentEdit>,
 ) -> Result<Batch, Refusal> {
     put_entity_read(
         view,
@@ -374,13 +365,13 @@ pub(crate) fn put_entity_in(
         place,
         body,
         written_from,
-        edit,
+        None,
         &|from| lineage_for(view, from),
     )
 }
 
-/// [`put_entity_in`] with the lineage of the sources made by `read` (`crate::source_in_batch` reads a row of the
-/// calling pack's own plain table there).
+/// A document edit affects the index in this same batch. The provided reader
+/// can include sources from a calling pack’s own rows.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn put_entity_read(
     view: &dyn View,
@@ -501,10 +492,9 @@ fn next_edit_key(view: &dyn View, entity: EntityId, writer: Id) -> RowKey {
 /// One more edit of an entity's document in a batch, with its lineage, and the version it makes, by its last
 /// operation. `whole`: it puts the text whole ([`crate::text_ops::OperationRow::whole`]).
 ///
-/// ONE writable head (need G37) and one form (row a-text-rewritten-on-two-machines-is-kept): over an entity that
-/// stands, or whose operations came before it, the splice is written as operations at the head
-/// ([`crate::text_ops::Loaded::ops_for_splice`]), whose keys no second machine makes. The text an entity is BORN with is
-/// an edit of the old form, under the next key of that entity for its writer ([`next_edit_key`]), expected absent.
+/// Only the initial text of a new entity can use the legacy edit key.
+/// Existing entities and those whose operations arrived first require
+/// operation ids so concurrent whole-text writes keep distinct versions.
 fn with_edit(
     batch: Batch,
     view: &dyn View,
@@ -629,7 +619,7 @@ fn write_ops(
     Ok((version, batch.and(index)))
 }
 
-/// Need G37: one edit of `document` made at the version `at` (see `MemoryCalls::edit`), through the view as given:
+/// Edit `document` made at the version `at` (see `MemoryCalls::edit`), through the view as given:
 /// whether the reader is given the document whole is the door's to judge first.
 #[allow(clippy::too_many_arguments)]
 pub fn edit_text(
@@ -660,45 +650,29 @@ pub fn edit_text(
     )
 }
 
-/// The fork of `document` at the text version `at` where its kind declares a layout: opened with the layout as the line
-/// stands now, and `changes` of the text made on it (row document-fork-keeps-the-tree). `None` for a kind that declares
-/// none: its document is the text alone.
-#[allow(clippy::too_many_arguments)]
-fn fork_with_layout(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version, changes: &[TextChange], source: Source, written_from: &[RowKey]) -> Option<Result<(DocumentId, Version, Batch), Refusal>> {
-    kind.document_layout?;
-    let at = DocumentCut { text: at.clone(), layout: None };
-    let edits = DocumentEdits { text: changes.to_vec(), layout: Vec::new() };
-    let whole = crate::layout_ops::fork_cut;
-    let forked = whole(view, kind, cx, document, &at, edits, source, written_from);
-    Some(forked.map(|(fork, cut, batch)| (fork, cut.after.text, batch)))
-}
-
-/// Need G37: opens a fork of `document`'s entity at `at` (see `MemoryCalls::fork_at`), with its layout where the kind
-/// declares one ([`fork_with_layout`]).
-pub fn fork_document(view: &dyn View, kind: &KindDecl, cx: &WriteContext, document: DocumentId, at: &Version) -> Result<(DocumentId, Batch), Refusal> {
-    if let Some(forked) = fork_with_layout(view, kind, cx, document, at, &[], Source::UserStated, &[]) {
-        return forked.map(|(fork, _, batch)| (fork, batch));
-    }
-    let (row, body) = document_entity(view, kind, document.entity)?;
-    let doc = crate::text_ops::Loaded::of(view, document.entity);
-    doc.line_now(view, document).ok_or_else(no_such_row)?;
-    doc.folded_at(view, document, at)?;
-    let (fork, id, op) = crate::text_ops::fork_op(document, at, cx);
-    let (_, batch) = write_ops(
+/// Open a fork at this text version, including the current layout when declared.
+pub fn fork_document(
+    view: &dyn View,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    document: DocumentId,
+    at: &Version,
+) -> Result<(DocumentId, Batch), Refusal> {
+    let (fork, _, batch) = fork(
         view,
         kind,
         cx,
-        fork,
-        (&row, &body, &doc),
-        &[(id, op)],
-        &Lineage::default(),
+        document,
+        at,
+        Vec::new(),
+        Source::UserStated,
+        &[],
     )?;
     Ok((fork, batch))
 }
 
-/// Need G37 (the lead's line DOCED-FORK-TEXT): opens a fork of `document` at `at` and makes `changes` on it in ONE
-/// batch (see `MemoryCalls::fork_at_and_edit`): the fork's operation, then one operation per change caused by it, made
-/// on the text at `at` (the fork's own text before its first change). Refused as [`fork_document`] and [`edit_text`] are.
+/// Open and edit a fork in one batch. The new operations follow the fork's
+/// opening operation and address characters of its starting text.
 #[allow(clippy::too_many_arguments)]
 pub fn fork_and_edit(
     view: &dyn View,
@@ -711,8 +685,40 @@ pub fn fork_and_edit(
     written_from: &[RowKey],
 ) -> Result<(DocumentId, Version, Batch), Refusal> {
     source_fits_writer(cx.writer.class, source)?;
-    if let Some(forked) = fork_with_layout(view, kind, cx, document, at, &changes, source, written_from) {
-        return forked;
+    fork(view, kind, cx, document, at, changes, source, written_from)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn fork(
+    view: &dyn View,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    document: DocumentId,
+    at: &Version,
+    changes: Vec<TextChange>,
+    source: Source,
+    written_from: &[RowKey],
+) -> Result<(DocumentId, Version, Batch), Refusal> {
+    if kind.document_layout.is_some() {
+        let at = DocumentCut {
+            text: at.clone(),
+            layout: None,
+        };
+        let edits = DocumentEdits {
+            text: changes,
+            layout: Vec::new(),
+        };
+        let (fork, cut, batch) = crate::layout_ops::fork_cut(
+            view,
+            kind,
+            cx,
+            document,
+            &at,
+            edits,
+            source,
+            written_from,
+        )?;
+        return Ok((fork, cut.after.text, batch));
     }
     let (row, body) = document_entity(view, kind, document.entity)?;
     let doc = crate::text_ops::Loaded::of(view, document.entity);
@@ -733,7 +739,7 @@ pub fn fork_and_edit(
     Ok((fork, version, batch))
 }
 
-/// Need G37: brings `at` of the line `from` into the line `into` of the same entity (see `MemoryCalls::import`): the
+/// Bring `at` of the line `from` into the line `into` of the same entity (see `MemoryCalls::import`): the
 /// text alone (`crate::layout_ops::import_cut` brings both bodies).
 pub fn import_document(view: &dyn View, kind: &KindDecl, cx: &WriteContext, into: DocumentId, from: DocumentId, at: &Version) -> Result<(Version, Batch), Refusal> {
     let (row, body) = document_entity(view, kind, into.entity)?;
@@ -874,33 +880,18 @@ pub(crate) fn document_edits(
         .collect()
 }
 
-/// Every row of an entity's document, the edits of the old door, the text operations (need G37) and the layout
-/// operations (need G48), with its key: what a rule of the document judges one by one (one row not shown withholds the
-/// document).
+/// Legacy edits, text operations and layout operations of this entity.
 pub fn document_rows(view: &dyn View, entity: EntityId) -> Vec<(RowKey, Row)> {
-    let operation = |key: &RowKey| {
-        crate::text_ops::op_of_key(key).is_some()
-            || crate::layout_ops::layout_op_of_key(key).is_some()
-    };
     view.scan(&TABLE_DOCUMENT, &entity.0.to_stored())
         .into_iter()
         .map(|(k, row)| (RowKey::new(TABLE_DOCUMENT, k), row))
-        .filter(|(key, row)| {
-            crate::keys::document_key_parts(key)
-                .is_some_and(|_| row.body::<DocumentEdit>().is_some())
-                || operation(key)
-        })
+        .filter(|(key, row)| crate::keys::in_document(key, row))
         .collect()
 }
 
-/// Row hole-list-by-edit: the moment the newest row of `entity`'s document was stamped (an edit of the old door, a
-/// text or a layout operation), and (row turn-names-plan) who stamped it, through the view as given: whether the
-/// reader is given the document whole is the caller's to judge first. `None` for a document with no row.
+/// The last document stamp through the given view. The caller checks whole-document visibility.
 pub fn document_edited(view: &dyn View, entity: EntityId) -> Option<(Moment, Id)> {
-    document_rows(view, entity)
-        .into_iter()
-        .map(|(_, row)| (row.stamp.when, row.stamp.who))
-        .max_by_key(|(when, _)| *when)
+    crate::text_ops::document_edited_scanned(view, entity, None)
 }
 
 /// A splice on characters; an offset or a length past the end is cut at the end.
@@ -916,7 +907,7 @@ pub(crate) fn splice(text: &str, offset: usize, remove: usize, insert: &str) -> 
         .collect()
 }
 
-/// The document of an entity: its edits folded in order, then its text operations by the ONE fold (need G37).
+/// Current text at the head, including legacy edits.
 pub fn document_text(view: &dyn View, entity: EntityId) -> String {
     crate::text_ops::head_text(view, entity)
 }
@@ -1797,7 +1788,7 @@ pub fn delete(
 }
 
 /// [`delete`] with the declared kinds in force: the rows of the kinds the row's kind declares as
-/// erased with it go in the same batch (`crate::erased_with`, need G85), each under its own mark.
+/// erased with it go in the same batch ([`crate::erased_with`]), each under its own mark.
 ///
 /// It answers, beside the batch, the STATEMENT of what the batch takes, as [`erase_taken_with`] does: the asked
 /// row first, then every row that goes with it, each with its kind, its writer and its place. Those rows may be
@@ -1904,7 +1895,6 @@ pub(crate) fn delete_tree<'v>(
     Ok((statement, batch.and(more).and(ix.finish())))
 }
 
-/// Adds to `statement` every row `other` reaches that it does not name yet.
 fn join_reach(statement: &mut EraseStatement, other: EraseStatement) {
     for reached in other.reach {
         if !statement.reach.iter().any(|r| r.key == reached.key) {
@@ -2173,7 +2163,7 @@ pub fn erase_taken(
 }
 
 /// [`erase_taken`] with the declared kinds in force: the erase also reaches the rows of the kinds
-/// each reached row's kind declares as erased with it (`crate::erased_with`, need G85).
+/// each reached row's kind declares as erased with it ([`crate::erased_with`]).
 pub fn erase_taken_with(
     view: &dyn View,
     kinds: &Register<KindDecl>,
@@ -2416,14 +2406,14 @@ pub enum WayIn {
 /// like the row (ME-8 on the machine it arrives at).
 ///
 /// A part of an entity (an edit of its document, a claim about it, an edge from or to it) is
-/// judged by the marks of the entities it hangs from as well (third pass): it went with them, and
+/// judged by the marks of the entities it hangs from as well: it went with them, and
 /// a part written on another machine that never stood here carries no mark of its own here, so
 /// without this a late edit or claim would bring an erased entity's words back.
 ///
 /// A row of a PLAIN table (a pack's) is judged by the erase marks of the keys its key hangs on as well, by any way
 /// in: the question [`crate::kept_out_by_a_mark`] answers for a put made here, so a row keyed under an erased row
 /// that arrives after the erase is not kept. `view` is the whole view of the vault, never a body's.
-// TRIAL[memory-18]: a part written on another machine carries no mark here, so a part is judged by its entities' marks too; this refuses more than the second pass did.
+// TRIAL[memory-18]: a part written on another machine carries no mark here, so a part is judged by its entities' marks too.
 pub fn admit_way_in(view: &dyn View, key: &RowKey, way: WayIn) -> Result<(), Refusal> {
     let made_from = (key.table == crate::index::TABLE_VECTOR)
         .then(|| crate::index::decode_row_key(&key.key))

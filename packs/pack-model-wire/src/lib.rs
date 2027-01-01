@@ -46,6 +46,9 @@ pub mod speech_hosted;
 pub mod voxcpm2;
 
 #[cfg(test)]
+#[path = "../../test_slot.rs"]
+pub mod test_slot;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_entries;

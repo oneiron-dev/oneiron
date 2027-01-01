@@ -374,35 +374,25 @@ fn emit_dts_type(node: &Node<'_>, indent: &str, d: &mut String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core_gate::core_body::part_a::pack;
+    use core_pack_api::runner::GuestStep;
     use proptest::prelude::*;
-    use std::collections::BTreeSet;
+    use proofs_host::models::encode;
 
-    #[test]
-    fn the_answer_must_be_one_complete_list() {
-        assert_eq!(decode_list_verbs(&[]), Err(SurfaceError::InvalidCatalogue));
-        assert_eq!(
-            decode_list_verbs(&[0, 0]),
-            Err(SurfaceError::InvalidCatalogue)
-        );
-        assert!(decode_list_verbs(&[0]).unwrap().is_empty());
-    }
-
-    fn verb(index: u8, granted: bool, here: bool) -> CatalogVerb {
-        let name = Name::parse(&format!("notes.pad.v{index}")).unwrap();
-        CatalogVerb {
-            power: name.clone(),
-            name,
+    fn verb(raw: &str, granted: bool, here: bool) -> pack::VerbListed {
+        let name = Name::parse(raw).unwrap();
+        pack::VerbListed {
             owner: Name::new("notes"),
             input: Name::new("notes.query"),
             output: Name::new("notes.answer"),
             writes: false,
+            power: name.clone(),
+            name,
+            granted,
             effects: vec![],
             holds_on_silence: false,
-            granted,
-            not_here: (!here).then_some(NotHereListed {
-                in_force: None,
-                linked: None,
-                waits_on: None,
+            not_here: (!here).then_some(pack::NotHereListed {
+                in_force: None, linked: None, waits_on: None,
             }),
             opening: None,
             class: None,
@@ -411,263 +401,115 @@ mod tests {
         }
     }
 
+    fn check_surface(mut rows: Vec<pack::VerbListed>) {
+        let build = build_caller_surface_from_list_verbs;
+        let surface = build(&encode(&rows)).unwrap();
+        let paths: BTreeSet<_> = rows.iter().filter(|v| v.granted && v.not_here.is_none())
+            .map(|v| v.name.clone()).collect();
+        assert!(paths.iter().eq(&surface.paths));
+        assert_eq!(surface.js_globals.matches("async ").count(), paths.len());
+        let dts = &surface.declarations_dts;
+        assert_eq!(dts.matches("function ").count(), paths.len());
+        for name in &paths {
+            assert!(surface.js_globals.contains(&format!("\"{name}\"")));
+            let raw = name.as_str();
+            let leaf = raw.rsplit('.').next().unwrap();
+            let indent = match raw.matches('.').count() {
+                0 => "declare ".to_owned(),
+                depth => "  ".repeat(depth),
+            };
+            let mut declaration = format!("{indent}function {leaf}(input: unknown): Promise<unknown>;\n");
+            let branch = format!("{raw}.");
+            if paths.iter().any(|n| n.as_str().starts_with(&branch)) {
+                declaration.push_str(&format!("{indent}namespace {leaf} {{"));
+            }
+            assert!(dts.contains(&declaration), "{declaration:?} missing in {dts}");
+        }
+        rows.reverse();
+        assert_eq!(surface, build(&encode(&rows)).unwrap());
+    }
+
     proptest! {
         #[test]
         fn each_available_grant_has_one_call_and_one_declaration(
             rows in prop::collection::vec((0u8..16, any::<bool>(), any::<bool>()), 0..40)
         ) {
-            let mut expected = BTreeSet::new();
-            let mut verbs = Vec::new();
-            for (index, granted, here) in rows {
-                let entry = verb(index, granted, here);
-                if here && granted {
-                    expected.insert(entry.name.clone());
-                }
-                verbs.push(entry);
-            }
-            let surface = build_caller_surface(&verbs).unwrap();
-            let paths: Vec<_> = expected.into_iter().collect();
-            prop_assert_eq!(&surface.paths, &paths);
-            prop_assert_eq!(surface.js_globals.matches("async ").count(), paths.len());
-            prop_assert_eq!(surface.declarations_dts.matches("function ").count(), paths.len());
-            for name in paths {
-                let literal = format!("\"{name}\"");
-                let leaf = name.as_str().rsplit('.').next().unwrap();
-                let declaration = format!("function {leaf}(");
-                prop_assert!(surface.js_globals.contains(&literal));
-                prop_assert!(surface.declarations_dts.contains(&declaration));
-            }
-            verbs.reverse();
-            prop_assert_eq!(surface, build_caller_surface(&verbs).unwrap());
+            check_surface(rows.into_iter().map(|(i, grant, here)| {
+                verb(&format!("notes.pad.v{i}"), grant, here)
+            }).collect());
         }
 
         #[test]
         fn overlapping_verb_and_namespace_paths_all_bind_without_collision(
-            rows in prop::collection::vec(
-                (
-                    prop::collection::vec(
-                        prop::sample::select(&["a", "b", "c", "name", "length"]),
-                        1..=4,
-                    ),
-                    any::<bool>(),
-                ),
-                1..30,
-            )
+            rows in prop::collection::vec((
+                prop::collection::vec(prop::sample::select(&["a", "b", "c", "name", "length"]), 1..=4),
+                any::<bool>(),
+            ), 1..30)
         ) {
-            let mut expected = BTreeSet::new();
-            let mut verbs = Vec::new();
-            for (segments, granted) in rows {
-                let raw = segments.join(".");
-                let name = Name::parse(&raw).unwrap();
-                if granted {
-                    expected.insert(name.clone());
-                }
-                let mut entry = verb(0, granted, true);
-                entry.name = name.clone();
-                entry.power = name;
-                verbs.push(entry);
-            }
-            let surface = build_caller_surface(&verbs).unwrap();
-            let paths: Vec<_> = expected.iter().cloned().collect();
-            prop_assert_eq!(&surface.paths, &paths);
-            prop_assert_eq!(surface.js_globals.matches("async ").count(), paths.len());
-            prop_assert_eq!(surface.declarations_dts.matches("function ").count(), paths.len());
-            for name in &paths {
-                let literal = format!("\"{name}\"");
-                prop_assert!(surface.js_globals.contains(&literal));
-                let leaf = name.as_str().rsplit('.').next().unwrap();
-                let depth = name.as_str().matches('.').count();
-                let prefix = if depth == 0 {
-                    "declare ".to_owned()
-                } else {
-                    "  ".repeat(depth)
-                };
-                let fn_decl =
-                    format!("{prefix}function {leaf}(input: unknown): Promise<unknown>;\n");
-                prop_assert!(surface.declarations_dts.contains(&fn_decl));
-                let has_child = paths.iter().any(|other| {
-                    other
-                        .as_str()
-                        .strip_prefix(name.as_str())
-                        .is_some_and(|rest| rest.starts_with('.'))
-                });
-                if has_child {
-                    let merged = format!("{fn_decl}{prefix}namespace {leaf} {{");
-                    prop_assert!(
-                        surface.declarations_dts.contains(&merged),
-                        "expected merged function before namespace ({merged:?}) in:\n{}",
-                        surface.declarations_dts
-                    );
-                }
-            }
-            verbs.reverse();
-            prop_assert_eq!(surface, build_caller_surface(&verbs).unwrap());
+            check_surface(rows.into_iter().map(|(path, grant)| verb(&path.join("."), grant, true)).collect());
         }
-    }
-
-    fn listing(entries: &[&str]) -> Vec<u8> {
-        let make = |name: &str| {
-            let parsed = Name::parse(name).unwrap();
-            let mut entry = verb(0, true, true);
-            entry.name = parsed.clone();
-            entry.power = parsed;
-            entry
-        };
-        #[derive(serde::Serialize)]
-        struct WireVerb {
-            name: Name,
-            owner: Name,
-            input: Name,
-            output: Name,
-            writes: bool,
-            power: Name,
-            effects: Vec<Name>,
-            holds_on_silence: bool,
-            granted: bool,
-            not_here: Option<()>,
-            opening: Option<(Name, bool)>,
-            class: Option<Name>,
-            spends: bool,
-            place: PlaceFrom,
-        }
-        let wire: Vec<WireVerb> = entries
-            .iter()
-            .map(|name| {
-                let v = make(name);
-                WireVerb {
-                    name: v.name,
-                    owner: v.owner,
-                    input: v.input,
-                    output: v.output,
-                    writes: v.writes,
-                    power: v.power,
-                    effects: v.effects,
-                    holds_on_silence: v.holds_on_silence,
-                    granted: v.granted,
-                    not_here: None,
-                    opening: None,
-                    class: None,
-                    spends: false,
-                    place: v.place,
-                }
-            })
-            .collect();
-        postcard::to_allocvec(&wire).unwrap()
     }
 
     #[test]
-    fn cm5_bind_and_defaults_binds_reserved_member_segments_and_rejects_reserved_top_level() {
-        use core_pack_api::runner::GuestStep;
-        use oxc_allocator::Allocator;
-        use oxc_parser::Parser;
-        use oxc_span::SourceType;
-
-        let mut entries = vec![
-            "memory.delete",
-            "artifacts.export",
-            "lens.export",
-            "loop.try",
-            "loop.try.step-1.2",
-        ];
-        let verbs = decode_list_verbs(&listing(&entries)).unwrap();
-        let surface = build_caller_surface(&verbs).unwrap();
-        for name in &entries {
-            assert!(surface.paths.contains(&Name::parse(name).unwrap()));
+    fn the_answer_must_be_one_complete_list() {
+        assert!(decode_list_verbs(&[0]).unwrap().is_empty());
+        for bad in [&[][..], &[0, 0]] {
+            assert_eq!(decode_list_verbs(bad), Err(SurfaceError::InvalidCatalogue));
         }
+    }
 
-        let mut program = surface.js_globals.clone();
-        program.push_str(
-            r#"
+    #[test]
+    fn reserved_members_and_overlapping_names_survive_an_invalid_root() {
+        let names = [
+            "memory.delete", "artifacts.export", "lens.export", "loop.try", "loop.try.step-1.2",
+            "notes.find", "talk.session.ingest", "talk.session.ingest.keep", "tasks.ask",
+            "tasks.ask.withdraw", "tasks.cancel", "tasks.cancel.force",
+        ];
+        let mut rows = names.map(|name| verb(name, true, true)).to_vec();
+        let surface = build_caller_surface_from_list_verbs(&encode(&rows)).unwrap();
+        assert_eq!(surface.paths.len(), names.len());
+        let program = format!(r#"{}
 globalThis.__callVerb = name => name;
 const calls = [memory.delete(), artifacts.export(), lens.export(), loop.try(),
-               loop.try["step-1"]["2"]()];
+               loop.try["step-1"]["2"](), notes.find(), talk.session.ingest(),
+               talk.session.ingest.keep(), tasks.ask(), tasks.ask.withdraw(),
+               tasks.cancel(), tasks.cancel.force()];
 if (!calls.every(call => call instanceof Promise)) throw new Error("not async");
 finish((await Promise.all(calls)).join(","));
-"#,
-        );
+"#, surface.js_globals);
         let mut guest = proofs_host::javascript::guest(&program);
-        assert_eq!(
-            guest.step(None, &mut 0),
-            GuestStep::Done {
-                output: entries.join(",").into_bytes(),
-            }
-        );
+        assert_eq!(guest.step(None, &mut 0), GuestStep::Done { output: names.join(",").into_bytes() });
 
         let dts = &surface.declarations_dts;
-        let allocator = Allocator::default();
-        let parsed = Parser::new(&allocator, dts, SourceType::d_ts()).parse();
-        assert!(!parsed.diagnostics.has_errors(), "{dts}");
+        let arena = oxc_allocator::Allocator::default();
+        let parser = oxc_parser::Parser::new(&arena, dts, oxc_span::SourceType::d_ts());
+        assert!(!parser.parse().diagnostics.has_errors(), "{dts}");
         for key in ["delete", "export", "try", "step-1", "2"] {
             assert!(dts.contains(&format!("readonly \"{key}\":")), "{dts}");
             assert!(!dts.contains(&format!("function {key}(")), "{dts}");
         }
-
-        for name in ["import.git", "linux-scope.outcome", "2fa.read"] {
-            let invalid = decode_list_verbs(&listing(&[name])).unwrap();
-            let first = invalid[0].name.first_segment();
-            assert_eq!(
-                build_caller_surface(&invalid),
-                Err(SurfaceError::InvalidIdentifier(first.into()))
-            );
-            entries.push(name);
+        for (pad, leaf) in [("  ", "ask"), ("    ", "ingest")] {
+            let signature = format!("{pad}function {leaf}(input: unknown): Promise<unknown>;\n");
+            assert!(dts.contains(&format!("{signature}{pad}namespace {leaf} {{")), "{dts}");
         }
-        let bytes = listing(&entries);
-        let (js, dts, _) = guest_surface_and_placed(&bytes, IdView::Whole, None, &[], true);
-        assert_eq!(js, surface.js_globals);
-        assert_eq!(dts, Some(surface.declarations_dts));
-    }
-
-    #[test]
-    fn guest_surface_binds_overlapping_verbs_alongside_invalid_identifiers() {
-        let entries = [
-            "notes.find",
-            "talk.session.ingest",
-            "talk.session.ingest.keep",
-            "tasks.ask",
-            "tasks.ask.withdraw",
-            "tasks.cancel",
-            "tasks.cancel.force",
-            "linux-scope.outcome",
-            "import.git",
-            "loop.try",
-            "memory.delete",
-            "artifacts.export",
-        ];
-        let bytes = listing(&entries);
-        let (js, dts, _) = guest_surface_and_placed(&bytes, IdView::Model, None, &[], true);
-        let dts = dts.expect("declarations_dts emitted");
-        for kept in [
-            "notes.find",
-            "talk.session.ingest",
-            "talk.session.ingest.keep",
-            "tasks.ask",
-            "tasks.ask.withdraw",
-            "tasks.cancel",
-            "tasks.cancel.force",
-            "loop.try",
-            "memory.delete",
-            "artifacts.export",
-        ] {
-            assert!(
-                js.contains(&format!("\"{kept}\", input, \"model\"")),
-                "missing {kept} in {js}"
-            );
+        let invalid = ["import.git", "linux-scope.outcome", "2fa.read"];
+        for name in invalid {
+            let row = verb(name, true, true);
+            let first = name.split_once('.').unwrap().0;
+            assert_eq!(build_caller_surface_from_list_verbs(&encode(&vec![row.clone()])),
+                Err(SurfaceError::InvalidIdentifier(first.into())));
+            rows.push(row);
         }
-        for dropped in ["linux-scope.outcome", "import.git"] {
-            assert!(
-                !js.contains(dropped),
-                "invalid identifier {dropped} leaked into {js}"
-            );
+        for ids in [IdView::Whole, IdView::Model] {
+            let (js, types, _) = guest_surface_and_placed(&encode(&rows), ids, None, &[], true);
+            assert_eq!(types.as_ref(), Some(dts));
+            assert!(invalid.iter().all(|name| !js.contains(name)));
+            match ids {
+                IdView::Whole => assert_eq!(js, surface.js_globals),
+                IdView::Model => for name in names {
+                    assert!(js.contains(&format!("\"{name}\", input, \"model\"")), "{js}");
+                },
+            }
         }
-        assert!(
-            dts.contains("  function ask(input: unknown): Promise<unknown>;\n  namespace ask {"),
-            "{dts}"
-        );
-        assert!(
-            dts.contains(
-                "    function ingest(input: unknown): Promise<unknown>;\n    namespace ingest {"
-            ),
-            "{dts}"
-        );
     }
 }

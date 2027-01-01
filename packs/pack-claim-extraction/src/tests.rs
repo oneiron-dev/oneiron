@@ -4,6 +4,7 @@ use crate::body::owed::{RECHECK_AT_MOST, owed_key, recheck_window, state_of};
 use crate::body::reads::{per_mille, phrase_refused};
 use crate::forms::{OwedRow, OwedState, PhraseRead, SourceAt, Speaker};
 use crate::{body, declaration, keys, kinds, verbs, words};
+use core_pack_api::CompiledBody;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::setting::SetBy;
 use core_pack_api::rows::scope::Moment;
@@ -17,7 +18,7 @@ use proptest::prelude::*;
 #[test]
 fn the_declaration_holds_every_verb_its_body_ends_in_and_one_risky_key() {
     let d = declaration();
-    assert_eq!(d.pin(), declaration().pin(), "its pin is stable");
+    assert_eq!(body().pin(), d.pin());
     let names: Vec<_> = d.verbs.iter().map(|v| v.name.clone()).collect();
     for verb in [verbs::CANDIDATES, verbs::SCREEN, verbs::PHRASE_READ, verbs::OWED_PAGE, verbs::OWED_DONE, verbs::OWED_REOPEN, verbs::HINT_PUT, verbs::HINT_DROP, verbs::SWEEP] {
         assert!(names.contains(&verb), "{verb} is declared");
@@ -25,7 +26,6 @@ fn the_declaration_holds_every_verb_its_body_ends_in_and_one_risky_key() {
     let risky: Vec<_> = d.keys.iter().filter(|k| k.set_by == SetBy::Risky).map(|k| k.name.clone()).collect();
     assert_eq!(risky, vec![keys::SPEAKERS], "extract.speakers alone is risky (ruling (a))");
     assert!(d.verbs.iter().find(|v| v.name == verbs::CANDIDATES).is_some_and(|v| v.answer_not_kept), "the candidates' words are kept nowhere");
-    let _ = body();
 }
 
 /// The declaration is true: the hint drop keeps the words it deletes nowhere, so it says it is one way; a put
@@ -108,7 +108,6 @@ proptest! {
     fn two_sources_have_two_owed_keys_and_neither_begins_the_other(a in proptest::collection::vec(any::<u8>(), 0..40), b in proptest::collection::vec(any::<u8>(), 0..40)) {
         prop_assume!(a != b);
         let (ka, kb) = (owed_key(&RowKey::new(kinds::OWED, a), &[]), owed_key(&RowKey::new(kinds::OWED, b), &[]));
-        prop_assert_ne!(&ka, &kb);
         prop_assert!(!kb.key.starts_with(&ka.key) && !ka.key.starts_with(&kb.key));
     }
 
@@ -125,8 +124,8 @@ proptest! {
 
     #[test]
     fn a_score_reads_per_mille_within_0_and_1000_and_keeps_its_order(a in -2.0f32..2.0, b in -2.0f32..2.0) {
-        prop_assert!(per_mille(a) <= 1000);
-        if a <= b { prop_assert!(per_mille(a) <= per_mille(b)); }
+        let (low, high) = (per_mille(a.min(b)), per_mille(a.max(b)));
+        prop_assert!(low <= high && high <= 1000);
     }
 }
 
@@ -135,8 +134,7 @@ proptest! {
 #[test]
 fn a_frame_whose_arguments_do_not_read_exactly_as_the_verbs_form_is_not_read_before_a_hold() {
     use crate::forms::HintNamed;
-    use core_pack_api::rows::store::RowKey;
-    use core_pack_api::{ActInput, CompiledBody};
+    use core_pack_api::ActInput;
     let named = HintNamed { claim: RowKey::new(core_pack_api::rows::memory::TABLE_CLAIM, vec![1]), hint: RowKey::new(core_pack_api::rows::memory::TABLE_RECORD, vec![2]) };
     let frame = |args: Vec<u8>| ActInput { args, ..ActInput::default() }.encode();
     let body = crate::body();

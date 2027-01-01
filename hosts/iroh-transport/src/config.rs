@@ -70,6 +70,18 @@ impl Default for MeshConfig {
 }
 
 impl MeshConfig {
+    pub(crate) fn relay_tls(&self) -> Option<iroh::tls::CaTlsConfig> {
+        if self.relay_roots.is_empty() {
+            return None;
+        }
+        let roots = self
+            .relay_roots
+            .iter()
+            .cloned()
+            .map(rustls::pki_types::CertificateDer::from);
+        Some(iroh::tls::CaTlsConfig::embedded().with_extra_roots(roots))
+    }
+
     /// Refuses n0's public relays in a release build unless the development variable is `1`, and rejects invalid
     /// relay URLs or degenerate limits before the endpoint binds.
     pub fn check(&self) -> Result<(), String> {

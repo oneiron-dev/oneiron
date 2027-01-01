@@ -1,6 +1,6 @@
 //! A real project and a way to replay calls on its stored rows with a blocked seats read.
 
-use super::laboratory::{Tasks, bytes, frame, id, who};
+use super::laboratory::{Tasks, frame, who};
 use core_gate::core_body::part_a::project::READ_SEATS;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -13,35 +13,29 @@ use core_pack_api::{
 };
 use pack_tasks::forms::{Fact, FactRow};
 use pack_tasks::{kinds, purposes};
+use proofs_host::models::encode as bytes;
 use proofs_host::LetIn;
 use proofs_host::models::{BodyAlone, Rows, call_of_a_person};
 
-pub fn garden() -> (Tasks, Place, LetIn, LetIn, LetIn) {
-    let mut t = Tasks::open();
-    let place = t.v.start_project("Garden", id("world"));
-    let lead = t.v.let_in("Lee", Some(place));
-    let mira = t.v.let_in("Mira", Some(place));
-    let pip = t.v.let_in_agent("Pip", Some(place));
-    t.v.name_agent(pip.person);
+pub fn garden() -> (Tasks, LetIn, LetIn, LetIn) {
+    let (mut t, [lead, mira]) = Tasks::open()
+        .in_project("Garden")
+        .with_members(["Lee", "Mira"]);
+    let pip = t.named_agent("Pip");
     t.v.never_ask_for_reversible_work();
-    t.v.set_project_seats(place, &[mira.person, pip.person], Some(lead.person));
-    (t, place, lead, mira, pip)
+    t.v.set_project_seats(t.place, &[mira.person, pip.person], Some(lead.person));
+    (t, lead, mira, pip)
 }
 
 struct Seats<'a> {
-    answer: PortAnswer,
+    answer: InnerCall,
     memory: &'a dyn MemoryCalls,
 }
 
 impl CoreCalls for Seats<'_> {
     fn call_verb(&self, verb: &Name, _: &[u8]) -> InnerCall {
         assert_eq!(verb, &READ_SEATS);
-        match &self.answer {
-            PortAnswer::Held(held) => InnerCall::Held(*held),
-            PortAnswer::Refused(reason) => InnerCall::Refused(reason.clone()),
-            PortAnswer::Answered(rows) => InnerCall::Done(rows.clone()),
-            other => panic!("unexpected seats answer: {other:?}"),
-        }
+        self.answer.clone()
     }
 
     fn memory(&self) -> &dyn MemoryCalls {
@@ -77,9 +71,9 @@ pub struct Replay {
 }
 
 impl Replay {
-    pub fn new(t: &mut Tasks, place: Place) -> Self {
+    pub fn new(t: &mut Tasks) -> Self {
         let rows = Rows(t.v.rows_and_reopen().into_iter().collect());
-        Self { place, rows }
+        Self { place: t.place, rows }
     }
 
     pub fn call(
@@ -87,7 +81,7 @@ impl Replay {
         actor: LetIn,
         verb: Name,
         args: Vec<u8>,
-        answer: PortAnswer,
+        answer: InnerCall,
     ) -> Result<Answer, Refusal> {
         let mut cx = call_of_a_person(self.place, 1, Default::default());
         cx.actor = Holder::person(who(&actor));

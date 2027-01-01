@@ -35,21 +35,16 @@ pub(crate) fn mid(s: &str) -> MachineId {
 pub(crate) fn world(s: &str) -> Place {
     Place::whole_world(id(s))
 }
-/// Every unit set aside on this machine, in key order.
 pub(crate) fn set_aside_rows(view: &dyn View) -> Vec<(RowKey, SetAsideBody)> {
-    let read = |(k, r): (Vec<u8>, Row)| {
-        Some((RowKey::new(TABLE_SET_ASIDE, k), r.read_in_form::<SetAsideBody>().ok()?))
-    };
-    view.scan(&TABLE_SET_ASIDE, b"").into_iter().filter_map(read).collect()
+    view.scan(&TABLE_SET_ASIDE, b"")
+        .into_iter()
+        .map(|(key, row)| (RowKey::new(TABLE_SET_ASIDE, key), row.read_in_form().unwrap()))
+        .collect()
 }
 
-/// A pack's plain table that travels.
 pub(crate) const NOTE: Name = Name::new("notes.note");
-/// A pack's table of local authority: it stays on one machine.
 pub(crate) const TAG: Name = Name::new("notes.tag");
-/// A pack's immutable record in its own table.
 pub(crate) const RECEIPT: Name = Name::new("notes.receipt");
-/// A pack's kind of Memory's record (in Memory's table), indexed.
 pub(crate) const MEMO: Name = Name::new("notes.memo");
 
 pub(crate) fn memo_kind() -> KindDecl {
@@ -58,7 +53,6 @@ pub(crate) fn memo_kind() -> KindDecl {
     k
 }
 
-/// A pack's kind of Memory's entity with a text document, indexed (second pass).
 pub(crate) const PAGE: Name = Name::new("notes.page");
 
 pub(crate) fn page_kind() -> KindDecl {
@@ -80,24 +74,24 @@ pub(crate) fn pack_kinds() -> Vec<KindDecl> {
 /// The table of kinds of one machine. A machine without the pack's body still has its
 /// declaration in a full build; `knows_pack: false` is a machine the catalogue has not reached.
 pub(crate) fn register(knows_pack: bool, has_index: bool) -> Register<KindDecl> {
-    let mut b = RegisterBuilder::new("kind");
-    let mut lists = vec![
+    registered(has_index, knows_pack.then(|| ("notes", pack_kinds())))
+}
+
+pub(crate) fn registered(
+    has_index: bool,
+    packs: impl IntoIterator<Item = (&'static str, Vec<KindDecl>)>,
+) -> Register<KindDecl> {
+    let base = [
         ("store", core_rows::store::kinds()),
-        // Memory's `kinds()` holds its index kinds since Memory's second pass; a machine that keeps
-        // no index knows only the others.
         (
             "memory",
             core_memory::kinds().into_iter().filter(|k| has_index || !k.name.is_under(&Name::new("memory.index"))).collect(),
         ),
-        // Second pass: the whole notion's kinds, the copies part's included (a machine's table of
-        // kinds holds both halves; the first pass held the live part's only).
         ("replica", crate::notion::kinds()),
         ("vault", core_vault::kinds()),
     ];
-    if knows_pack {
-        lists.push(("notes", pack_kinds()));
-    }
-    for (owner, kinds) in lists {
+    let mut b = RegisterBuilder::new("kind");
+    for (owner, kinds) in base.into_iter().chain(packs) {
         for k in kinds {
             b.declare(&Name::new(owner), k.name.clone(), k).expect("a kind declared once");
         }
@@ -105,10 +99,8 @@ pub(crate) fn register(knows_pack: bool, has_index: bool) -> Register<KindDecl> 
     b.close()
 }
 
-/// The catalogue's table, as the Gate hands it (Pack's name for it; Pack sits above Replica).
 pub(crate) const CATALOGUE: Name = Name::new("pack.catalogue");
 
-/// The values the Gate would hand down, shared by the machines of one test.
 pub(crate) struct Vault {
     pub(crate) machines: MachinePart,
     pub(crate) carries: BTreeMap<MachineId, Carriage>,
@@ -131,6 +123,12 @@ pub(crate) fn record(m: MachineId, level: u8) -> MachineRecord {
 }
 
 impl Vault {
+    pub(crate) fn unindexed_pair() -> (Self, Copy, Copy) {
+        (Self::of(&["a", "b"]), Copy::new("a", true, false), Copy::new("b", true, false))
+    }
+    pub(crate) fn indexed_pair() -> (Self, Copy, Copy) {
+        (Self::of(&["a", "b"]), Copy::new("a", true, true), Copy::new("b", true, true))
+    }
     pub(crate) fn of(names: &[&str]) -> Vault {
         let mut machines = MachinePart::default();
         let mut carries = BTreeMap::new();
@@ -160,7 +158,6 @@ impl Vault {
     }
 }
 
-/// One machine's copy: its store, its one write handle, its table of kinds.
 pub(crate) struct Copy {
     pub(crate) me: MachineId,
     pub(crate) store: Store,
@@ -171,17 +168,30 @@ pub(crate) struct Copy {
 
 impl Copy {
     pub(crate) fn new(name: &str, knows_pack: bool, has_index: bool) -> Copy {
-        let (store, mut handle) = Store::open_in_memory();
-        let kinds = register(knows_pack, has_index);
-        handle.set_kinds(&kinds).expect("the table of kinds is kept");
-        let mut copy = Copy { me: mid(name), store, handle, kinds, clock: 0 };
-        // The first commit names this copy: a machine of the vault, so `copy_state` says joined
-        // (second pass: a store with no first commit sends nothing and confirms nothing).
-        copy.write(0, Batch::new().put(core_rows::store::storage_id_draft(id(&format!("storage of {name}")), world("w1"))));
+        Self::with_kinds(name, register(knows_pack, has_index))
+    }
+    pub(crate) fn with_kinds(name: &str, kinds: Register<KindDecl>) -> Copy {
+        Self::open(name, kinds, Store::open_in_memory())
+    }
+    pub(crate) fn open(name: &str, kinds: Register<KindDecl>, (store, mut handle): (Store, WriteHandle)) -> Self {
+        let clock = store.durable_seq();
+        handle.set_kinds(&kinds).unwrap();
+        let mut copy = Copy { me: mid(name), store, handle, kinds, clock };
+        if clock == 0 {
+            // An unjoined copy cannot send rows or confirm erasures.
+            let identity = core_rows::store::storage_id_draft(id(&format!("storage of {name}")), world("w1"));
+            copy.write(0, Batch::new().put(identity));
+        }
         copy
+    }
+    pub(crate) fn declared_kinds(&self) -> Vec<KindDecl> {
+        self.kinds.iter().map(|d| d.what.clone()).collect()
     }
     pub(crate) fn view(&self) -> Snapshot {
         self.store.snapshot()
+    }
+    pub(crate) fn changed_keys_since(&self, after: u64) -> BTreeSet<RowKey> {
+        self.store.feed_since(after).into_iter().map(|entry| entry.key).collect()
     }
     pub(crate) fn stamp(&self, at: u64) -> Stamp {
         Stamp { who: self.me.0, when: Moment(at), basis: id("act"), machine: self.me.0 }
@@ -190,14 +200,37 @@ impl Copy {
         let stamp = self.stamp(at);
         self.handle.apply(Change::from_batch(batch, &stamp)).expect("the batch applies");
     }
+    pub(crate) fn write_memo(&mut self, at: u64, origin: &str, text: &str) -> RowKey {
+        let (key, batch) = memo(self, at, origin, text);
+        self.write(at, batch);
+        key
+    }
+    pub(crate) fn write_derived(
+        &mut self,
+        at: u64,
+        kind: &KindDecl,
+        origin: &str,
+        text: &str,
+        from: &RowKey,
+    ) -> RowKey {
+        let new = NewRecord {
+            source: Source::Inferred,
+            written_from: vec![from.clone()],
+            ..memo_body(origin, text)
+        };
+        let (rid, batch) = put_record(&self.view(), kind, &self.cx(at), new).expect("the derived record is put");
+        self.write(at, batch);
+        core_rows::memory::record_key(rid)
+    }
     pub(crate) fn cx(&self, at: u64) -> WriteContext {
         WriteContext { writer: Writer { id: self.me.0, class: WriterClass::Human }, at: Moment(at) }
     }
-    /// The Gate's `receive` for one unit, in one commit.
-    pub(crate) fn take(&mut self, v: &Vault, from: MachineId, unit: &Unit) -> Result<(Outcome, Vec<Then>), Refusal> {
-        self.clock += 1;
-        let view = self.store.snapshot();
-        let h = Handed {
+    pub(crate) fn seed(&mut self, rows: impl IntoIterator<Item = (RowKey, Row)>) {
+        let ops = rows.into_iter().map(|(key, row)| core_rows::store::Op::Put { key, row }).collect();
+        self.handle.apply(Change { ops, expects: vec![] }).unwrap();
+    }
+    pub(crate) fn handed<'a>(&'a self, v: &'a Vault, from: MachineId) -> Handed<'a> {
+        Handed {
             this: self.me,
             from,
             machines: &v.machines,
@@ -205,13 +238,22 @@ impl Copy {
             sender_carries: &v.carries[&from],
             kinds: &self.kinds,
             under_hold: &v.under_hold,
-            sweep_owed: crate::receive::sweep_owed_for(unit, |w, k| view.owes_for(w, k)),
+            sweep_owed: false,
             protected: &v.protected,
             removed_through: &v.removed_through,
             pins: &v.pins,
             proves: crate::tests::proved_by_its_digest,
-            catalogue_table: Some(&CATALOGUE),
+            catalogue_table: None,
             at: Moment(1_000_000 + self.clock),
+        }
+    }
+    pub(crate) fn take(&mut self, v: &Vault, from: MachineId, unit: &Unit) -> Result<(Outcome, Vec<Then>), Refusal> {
+        self.clock += 1;
+        let view = self.store.snapshot();
+        let h = Handed {
+            sweep_owed: crate::receive::sweep_owed_for(unit, |w, k| view.owes_for(w, k)),
+            catalogue_table: Some(&CATALOGUE),
+            ..self.handed(v, from)
         };
         let taken = receive(&view, unit, &h)?;
         let (outcome, then) = (taken.outcome, taken.then.clone());
@@ -219,14 +261,32 @@ impl Copy {
         self.handle.apply(taken.into_change(&stamp))?;
         Ok((outcome, then))
     }
+    #[track_caller]
     pub(crate) fn take_all(&mut self, v: &Vault, from: MachineId, units: &[Unit]) {
-        for u in units {
-            let _ = self.take(v, from, u);
+        for unit in units {
+            if let Err(refusal) = self.take(v, from, unit) {
+                // A peer can resend a stale row before learning of its removal.
+                let stale = [core_memory::words::ROW_DELETED, core_memory::words::ROW_ERASED];
+                assert!(stale.contains(&refusal.word), "unexpected refusal {refusal:?}");
+            }
         }
     }
-    /// The Gate's `tick` over `memory.erase.sweep_arrived` (third pass, memory-20): Memory's
-    /// `sweep_step`, the Store compacted when it asks, the marker cleared, and then this machine's
-    /// confirmation (`confirm_here`) when the step says so. Gives how many machines confirmed.
+    pub(crate) fn miss_erase(&mut self, peer: MachineId, at: u64) {
+        for (time, by, state) in [
+            (at, BehindMove::Fill, BehindState::Behind),
+            (at + 1, BehindMove::FallBehindErase, BehindState::BehindErase),
+        ] {
+            self.write(time, move_copy(&self.view(), peer, by, state, None).unwrap());
+        }
+    }
+
+    pub(crate) fn replace_from(&mut self, peer: MachineId, units: &[Unit], at: u64) {
+        self.miss_erase(peer, at - 2);
+        let fresh = take_replacement(&self.view(), peer, &Carriage::whole_vault(), units, &BTreeSet::new()).unwrap();
+        self.handle.apply(fresh.into_change(&self.stamp(at))).unwrap();
+    }
+
+    /// Confirm the erase only after Memory finishes the sweep, including any requested compaction.
     pub(crate) fn sweep_arrived(&mut self, at: u64) -> usize {
         let mut confirmed = 0;
         for m in self.store.markers(&core_memory::words::WORK_ERASE_SWEEP_ARRIVED) {
@@ -253,9 +313,7 @@ impl Copy {
         }
         confirmed
     }
-    /// The rows that travel, of any kind, as this machine holds them. Left out: the authority log
-    /// (Vault stamps an act on each machine), lineage (sealed may differ, ME-7) and the rows this
-    /// machine writes itself on arrival (its confirmations, what it set aside).
+    /// Stamps on acts, lineage seals and local receipts can differ even after convergence.
     pub(crate) fn travelling(&self) -> BTreeMap<RowKey, Row> {
         let skip = [TABLE_ERASE_CONFIRMATION, TABLE_SET_ASIDE];
         self.view()
@@ -263,19 +321,72 @@ impl Copy {
             .filter(|(_, r)| self.kinds.get(&r.kind).is_none_or(|d| d.travels()))
             .filter(|(k, _)| !k.table.is_under(&Name::new("vault")) && !skip.contains(&k.table))
             .filter(|(k, _)| k.table != core_memory::shapes::TABLE_LINEAGE)
-            .map(|(k, r)| (k.clone(), r.clone()))
             .collect()
     }
 }
 
-pub(crate) fn row_by(machine: &str, at: u64, kind: Name, place: Place, body: &str) -> Row {
-    Row {
-        kind,
-        place,
-        stamp: Stamp { who: id(machine), when: Moment(at), basis: id("act"), machine: id(machine) },
-        body: postcard::to_allocvec(&body.to_string()).unwrap(),
-        readers: None,
+pub(crate) fn exchange(v: &Vault, from: &Copy, to: &mut Copy) {
+    let units = units_for_peer(&from.view(), &v.machines, &v.full(to.me), None);
+    to.take_all(v, from.me, &units);
+}
+
+/// The root of a test vault and the key that signs its archives.
+pub(crate) struct Owner {
+    by: Id,
+    keys: Keystore,
+    signer: core_secret::KeyHandle,
+}
+
+impl Owner {
+    pub(crate) fn new(name: &str) -> Self {
+        let mut keys = Keystore::in_memory();
+        let signer = keys.generate();
+        Self { by: id(name), keys, signer }
     }
+
+    pub(crate) fn root(src: &mut Copy) -> Self {
+        let owner = Self::new("owner");
+        let chain = core_vault::start::start_a(&owner.keys, &owner.signer, [11; 32], Moment(1)).unwrap();
+        src.write(1, chain.rooting_batch(&src.view()).unwrap());
+        owner
+    }
+
+    pub(crate) fn export(
+        self,
+        src: &Copy,
+        kinds: &[KindDecl],
+        at: u64,
+    ) -> (crate::copies::VaultArchive, core_secret::PublicKey) {
+        use crate::copies::{Fullness, NoOpenForms, TakeOut, take_out};
+        let out = TakeOut {
+            kinds,
+            open_forms: &NoOpenForms,
+            secrets: &[],
+            secrets_not_opened: &[],
+            attached: &[],
+            fullness: Fullness::ProvedFull,
+            at: Moment(at),
+            by: self.by,
+        };
+        let (archive, _) = take_out(&src.view(), &out, &self.keys, &self.signer).unwrap();
+        (archive, self.keys.public(&self.signer).unwrap())
+    }
+}
+
+pub(crate) fn row_by<T: serde::Serialize + ?Sized>(
+    machine: &str,
+    at: u64,
+    kind: Name,
+    place: Place,
+    body: &T,
+) -> Row {
+    let stamp = Stamp { who: id(machine), when: Moment(at), basis: id("act"), machine: id(machine) };
+    Row::new(kind, place, stamp, postcard::to_allocvec(&body).unwrap())
+}
+
+#[track_caller]
+pub(crate) fn unit_of<'a>(units: &'a [Unit], key: &RowKey) -> &'a Unit {
+    units.iter().find(|u| matches!(u, Unit::Row(c) if &c.key == key)).expect("the row is offered")
 }
 
 pub(crate) fn note_key(n: &str) -> RowKey {
@@ -292,8 +403,8 @@ pub(crate) fn delete_mark_unit(machine: &str, at: u64, key: &RowKey, place: Plac
     Unit::DeleteMark(MarkUnit::new(mark_key_in(TABLE_DELETE_MARK, key), mark))
 }
 
-pub(crate) fn memo(c: &Copy, at: u64, origin: &str, text: &str) -> (RowKey, Batch) {
-    let new = NewRecord {
+fn memo_body(origin: &str, text: &str) -> NewRecord {
+    NewRecord {
         place: world("w1"),
         text: text.into(),
         fields: BTreeMap::new(),
@@ -302,7 +413,11 @@ pub(crate) fn memo(c: &Copy, at: u64, origin: &str, text: &str) -> (RowKey, Batc
         written_from: Vec::new(),
         origin: origin.as_bytes().to_vec(),
         occurred: None,
-    };
+    }
+}
+
+pub(crate) fn memo(c: &Copy, at: u64, origin: &str, text: &str) -> (RowKey, Batch) {
+    let new = memo_body(origin, text);
     let (rid, batch) = put_record(&c.view(), &memo_kind(), &c.cx(at), new).expect("the record is put");
     (core_rows::memory::record_key(rid), batch)
 }
@@ -322,10 +437,6 @@ pub(crate) fn permutations(n: usize) -> Vec<Vec<usize>> {
     out
 }
 
-// ---------------------------------------------------------------------------------------------
-// The tables and the declarations
-// ---------------------------------------------------------------------------------------------
-
 #[test]
 fn the_tables_of_the_live_part_have_no_faults() {
     assert!(ARRIVAL_LIFE.faults(INVARIANTS).is_empty(), "{:?}", ARRIVAL_LIFE.faults(INVARIANTS));
@@ -342,7 +453,6 @@ fn the_tables_of_the_live_part_have_no_faults() {
     }
     let local: Vec<_> = kinds().into_iter().filter(|k| !k.travels()).map(|k| k.name).collect();
     assert_eq!(local, [KIND_ERASE_CARRY, KIND_SET_ASIDE, KIND_CONFLICT, KIND_PEER], "most of Replica's rows stay on one machine");
-    // Every row is declared once beside the other notions' kinds.
     let _ = register(true, true);
 }
 
@@ -356,8 +466,7 @@ fn a_unit_has_a_versioned_encoding() {
     other[0] = 2;
     assert_eq!(decode(&other).unwrap_err().word, words::UNIT_FORMAT);
     assert_eq!(decode(&[1, 250, 250]).unwrap_err().word, words::UNIT_UNREADABLE);
-    // A row that names readers goes under a number a build from before does not read (it reads 1 to 3), so that build
-    // refuses it by the same word as above and never lands the row open (the served floor, run 1).
+    // Versions 1–3 cannot encode readers. Old peers must refuse a restricted row.
     use crate::unit::{UNIT_FORMAT_NAMES_ACTOR, UNIT_FORMAT_NAMES_READERS, UNIT_FORMAT_USES_BYTES, UNIT_FORMAT_VERSION};
     assert!(![UNIT_FORMAT_VERSION, UNIT_FORMAT_NAMES_ACTOR, UNIT_FORMAT_USES_BYTES].contains(&UNIT_FORMAT_NAMES_READERS));
     let Unit::Row(c) = u else { unreachable!() };
@@ -380,13 +489,8 @@ fn the_merge_rule_is_one_small_rule_per_shape() {
     assert_eq!(rule(&MEMO, &TABLE_RECORD), MergeRule::LaterStamp, "Memory's records take a redaction in place");
     assert_eq!(rule(&core_memory::shapes::KIND_ERASE_MARK, &TABLE_MARK), MergeRule::StrongerMark);
     assert_eq!(rule(&KIND_DELETE_MARK, &TABLE_DELETE_MARK), MergeRule::StrongerMark);
-    // A kind this machine does not know: the rule the unit carries.
     assert_eq!(rule_for(None, &Name::new("x.y"), MergeRule::ByIdentity), MergeRule::ByIdentity);
 }
-
-// ---------------------------------------------------------------------------------------------
-// RP-1, RP-5: form and signature, never content or standing
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn rp_1_an_arriving_row_is_checked_for_form_and_not_for_content() {
@@ -395,21 +499,15 @@ fn rp_1_an_arriving_row_is_checked_for_form_and_not_for_content() {
     // Written by someone no Grant knows: the rules for content are not run again on it.
     let u = Unit::Row(CarriedRow::new(note_key("n1"), row_by("nobody", 10, NOTE, world("w1"), "x"), MergeRule::LaterStamp, Vec::new()));
     assert_eq!(b.take(&v, mid("a"), &u).unwrap().0, Outcome::Applied);
-    // Bad form: the digest is not the digest of what it carries. Set aside, never applied.
     let Unit::Row(mut bad) = note_unit("a", 11, "n2", "y") else { unreachable!() };
     bad.row.body = postcard::to_allocvec(&"changed in transit".to_string()).unwrap();
     assert_eq!(b.take(&v, mid("a"), &Unit::Row(bad)).unwrap().0, Outcome::SetAside);
     assert!(b.view().get(&note_key("n2")).is_none());
     assert_eq!(set_aside_rows(&b.view())[0].1.why, words::DIGEST_MISMATCH);
-    // A row of a known kind in another table is bad form too.
     let wrong = Unit::Row(CarriedRow::new(RowKey::new(RECEIPT, b"r".to_vec()), row_by("a", 12, NOTE, world("w1"), "z"), MergeRule::LaterStamp, Vec::new()));
     assert_eq!(b.take(&v, mid("a"), &wrong).unwrap().0, Outcome::SetAside);
 }
 
-/// Property RP14 of brief 16 (the old engine's fixes): work waits until its exact prerequisite is
-/// here, and independent work is not blocked by it. An act whose parent has not arrived waits; a
-/// row that needs nothing of it lands at once; when the parent arrives, a retry of the waiting act
-/// is owed, and it lands.
 #[test]
 fn rp14_work_waits_for_its_exact_prerequisite_and_independent_work_goes_on() {
     let v = Vault::of(&["a", "b"]);
@@ -431,10 +529,6 @@ fn rp14_work_waits_for_its_exact_prerequisite_and_independent_work_goes_on() {
     assert_eq!(taken.then, vec![Then::Fold(second.id())]);
 }
 
-// ---------------------------------------------------------------------------------------------
-// RP-2: any order, twice, the same rows and the same marks
-// ---------------------------------------------------------------------------------------------
-
 pub(crate) fn thread_units() -> (Unit, Unit) {
     let starter = Actor { who: id("ana"), kind: ActorKind::Human };
     let start = PrivateThread::start(id("t1"), id("room"), world("w1"), &starter, Moment(1)).unwrap().roster;
@@ -451,26 +545,19 @@ pub(crate) fn thread_units() -> (Unit, Unit) {
     )
 }
 
-// ---------------------------------------------------------------------------------------------
-// RP-3: a delete outranks any later change; a protected row keeps its row
-// ---------------------------------------------------------------------------------------------
-
 #[test]
 fn rp_3_a_hard_delete_outranks_any_later_change_that_arrives() {
     let v = Vault::of(&["a", "b", "c"]);
     let mark = delete_mark_unit("a", 20, &note_key("n1"), world("w1"));
     let later_change = note_unit("a", 99, "n1", "written later elsewhere");
-    // The mark first, then a change stamped later: refused.
     let mut b = Copy::new("b", true, false);
     assert_eq!(b.take(&v, mid("a"), &mark).unwrap().0, Outcome::Applied);
     assert_eq!(b.take(&v, mid("a"), &later_change).unwrap_err().word, core_memory::words::ROW_DELETED);
-    // The change first, then the mark: the row goes, the mark stays.
     let mut c = Copy::new("c", true, false);
     c.take(&v, mid("a"), &later_change).unwrap();
     c.take(&v, mid("a"), &mark).unwrap();
     assert!(c.view().get(&note_key("n1")).is_none());
     assert_eq!(b.travelling(), c.travelling());
-    // The local move writes the mark with the delete.
     let mut a = Copy::new("a", true, true);
     a.write(1, Batch::new().put(Draft::of(note_key("n9"), NOTE, world("w1"), &"x".to_string())));
     let batch = mark_delete(&a.view(), &note_key("n9"), Moment(2)).unwrap();
@@ -492,17 +579,12 @@ fn rp_3_a_delete_mark_for_a_row_the_engine_protects_is_kept_as_evidence() {
     assert_eq!(set_aside_rows(&b.view())[0].1.why, words::ROW_PROTECTED, "it is kept aside as evidence");
 }
 
-// ---------------------------------------------------------------------------------------------
-// Step 3, 1.19, rank 1: late arrivals against delete and erase on two machines not alike
-// ---------------------------------------------------------------------------------------------
-
 #[test]
 fn the_first_proof_an_erased_row_never_comes_back_on_two_machines_not_alike() {
     let v = Vault::of(&["a", "b", "c"]);
     // A has the pack's declaration and the indexes; B has neither; C is an old copy that was away.
     let mut a = Copy::new("a", true, true);
-    let (memo_key, batch) = memo(&a, 10, "m1", "words to be erased");
-    a.write(10, batch);
+    let memo_key = a.write_memo(10, "m1", "words to be erased");
     a.write(11, Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &"kept".to_string())));
     assert!(!a.view().scan(&index::TABLE_ROW, b"").is_empty(), "A indexes the record");
 
@@ -514,7 +596,6 @@ fn the_first_proof_an_erased_row_never_comes_back_on_two_machines_not_alike() {
     assert!(b.view().get(&memo_key).is_some(), "B carries a row of a kind it does not know");
     assert!(b.store.shown().get(&memo_key).is_none(), "and shows it to nobody");
 
-    // A erases the record: two commits, then the marker that lets Replica carry it on.
     let (_, first) = erase_begin(&a.view(), &a.cx(30), &memo_key).unwrap();
     a.write(30, first);
     let second = purge(&a.view(), &a.cx(31), &memo_key).unwrap();
@@ -531,7 +612,6 @@ fn the_first_proof_an_erased_row_never_comes_back_on_two_machines_not_alike() {
     assert!(!erase_units.is_empty());
     assert!(erase_units.iter().all(|u| matches!(u, Unit::EraseMark(_))));
 
-    // B takes the erase: the bytes go, the mark stays, B confirms.
     let mut thens = Vec::new();
     for u in &erase_units {
         thens.extend(b.take(&v, mid("a"), u).unwrap().1);
@@ -540,7 +620,6 @@ fn the_first_proof_an_erased_row_never_comes_back_on_two_machines_not_alike() {
     assert!(thens.contains(&Then::RetireKeys(memo_key.clone())));
     assert!(core_memory::mark_of(&b.view(), &memo_key).is_some_and(|m| matches!(m, core_memory::Mark::Erased { .. })));
 
-    // The late arrival: C's old copy, sent to B and back to A, never brings the row back.
     let late = units_for_peer(&c.view(), &v.machines, &v.full(mid("b")), None);
     let late_memo: Vec<&Unit> = late.iter().filter(|u| matches!(u, Unit::Row(r) if r.key == memo_key)).collect();
     assert_eq!(late_memo.len(), 1);
@@ -550,7 +629,6 @@ fn the_first_proof_an_erased_row_never_comes_back_on_two_machines_not_alike() {
     a.take_all(&v, mid("c"), &late);
     assert!(b.view().get(&memo_key).is_none() && a.view().get(&memo_key).is_none());
 
-    // Another machine like B, in the other order: the erase first, then the old copy, then the rest.
     let mut b2 = Copy::new("b", false, false);
     b2.take_all(&v, mid("a"), &erase_units);
     b2.take_all(&v, mid("c"), &late);
@@ -562,8 +640,7 @@ fn the_first_proof_an_erased_row_never_comes_back_on_two_machines_not_alike() {
         assert_eq!(a.travelling().get(k), b.travelling().get(k), "A and B hold the same {k:?}");
     }
 
-    // ME-6: complete in the vault only when every machine that held the bytes confirmed. B held
-    // them: it confirms once it has swept its old carriers (memory-20), not in the arriving commit.
+    // ME-6 requires confirmation from every holder, after its sweep completes.
     assert!(!carry_progress(&a.view(), &memo_key).unwrap().complete);
     assert!(crate::holding::confirmations(&b.view(), &memo_key).is_empty(), "B has not swept yet");
     assert_eq!(b.sweep_arrived(36), 1, "B confirms after its sweep");
@@ -587,7 +664,6 @@ fn the_first_proof_an_erased_row_never_comes_back_on_two_machines_not_alike() {
     let progress = carry_progress(&a.view(), &memo_key).unwrap();
     assert_eq!(progress.holders, BTreeSet::from([mid("a"), mid("b"), mid("c")]));
     assert!(progress.complete);
-    // Memory's case takes the confirmations one commit at a time.
     let mut n = 0;
     while let Some(batch) = next_memory_confirmation(&a.view(), &a.cx(50 + n), &memo_key).unwrap() {
         a.write(50 + n, batch);
@@ -597,26 +673,20 @@ fn the_first_proof_an_erased_row_never_comes_back_on_two_machines_not_alike() {
     assert_eq!(presence(&a.view(), &memo_key), Some(PresenceState::ErasedCompleteInVault));
 }
 
-// ---------------------------------------------------------------------------------------------
-// RP-4, RP-14: a machine behind an erase
-// ---------------------------------------------------------------------------------------------
-
 #[test]
 fn rp_4_a_machine_behind_an_erase_gets_a_fresh_state_and_never_what_was_erased() {
     let mut v = Vault::of(&["a", "b"]);
     v.machines.set_home(mid("a"));
     let mut a = Copy::new("a", true, true);
-    let (memo_key, batch) = memo(&a, 10, "m1", "erased while B was away");
-    a.write(10, batch);
+    let memo_key = a.write_memo(10, "m1", "erased while B was away");
     for (n, at) in [("n1", 11), ("n2", 12)] {
         a.write(at, Batch::new().put(Draft::of(note_key(n), NOTE, world("w1"), &format!("{n} on a"))));
     }
     let mut b = Copy::new("b", true, false);
-    b.take_all(&v, mid("a"), &units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None));
+    exchange(&v, &a, &mut b);
     let fill = move_copy(&b.view(), mid("a"), BehindMove::Fill, BehindState::Behind, None).unwrap();
     b.write(13, fill);
 
-    // B is away. A erases the record and rewrites n2; B writes n1 (later), n2 (earlier) and n3.
     let (_, first) = erase_begin(&a.view(), &a.cx(30), &memo_key).unwrap();
     a.write(30, first);
     let second = purge(&a.view(), &a.cx(31), &memo_key).unwrap();
@@ -630,7 +700,6 @@ fn rp_4_a_machine_behind_an_erase_gets_a_fresh_state_and_never_what_was_erased()
     let behind = move_copy(&b.view(), mid("a"), BehindMove::FallBehindErase, BehindState::BehindErase, None).unwrap();
     b.write(57, behind);
 
-    // Only the home machine sends a fresh state, and what was erased is not in it.
     assert_eq!(fresh_state_for(&b.view(), mid("b"), &v.machines, &v.full(mid("a")), None).unwrap_err().word, words::NOT_HOME);
     let fresh = fresh_state_for(&a.view(), mid("a"), &v.machines, &v.full(mid("b")), None).unwrap();
     assert!(!fresh.iter().any(|u| matches!(u, Unit::Row(r) if r.key == memo_key)), "never sent what was erased");
@@ -645,65 +714,56 @@ fn rp_4_a_machine_behind_an_erase_gets_a_fresh_state_and_never_what_was_erased()
     assert_eq!(view.get(&note_key("n2")).unwrap().read::<String>().unwrap(), "n2 on a, later");
     assert!(view.get(&note_key("n3")).is_some(), "a new write of its own is carried over");
     assert_eq!(peer_copy(&view, mid("a")).state, StoredBehind::Behind);
-    rp_14_check(&view);
+    assert_conflict(&view, "n2 on b, earlier than a's");
 }
 
-/// RP-14: the write that gave way is kept on the machine that made it, for its writer.
-fn rp_14_check(view: &Snapshot) {
-    let conflicts: Vec<crate::behind::Conflict> = view.scan(&TABLE_CONFLICT, b"").into_iter().filter_map(|(_, r)| r.read_in_form().ok()).collect();
-    assert_eq!(conflicts.len(), 1);
-    assert_eq!(conflicts[0].key, note_key("n2"));
-    assert_eq!(conflicts[0].row.read::<String>().unwrap(), "n2 on b, earlier than a's");
+#[track_caller]
+fn assert_conflict(view: &Snapshot, expected: &str) {
+    let entries = view.scan(&TABLE_CONFLICT, b"");
+    assert_eq!(entries.len(), 1);
+    let conflict: crate::behind::Conflict = entries[0].1.read_in_form().unwrap();
+    assert_eq!(conflict.key, note_key("n2"));
+    assert_eq!(conflict.row.read::<String>().unwrap(), expected);
 }
 
 #[test]
 fn rp_14_a_write_that_gives_way_when_a_part_is_replaced_is_kept_for_its_writer() {
-    // Shown inside the test of RP-4, where the part is replaced; here the table's row itself.
-    assert!(BEHIND_LIFE.allows(BehindState::BehindErase, BehindMove::TakeReplacement));
-    assert!(!BEHIND_LIFE.allows(BehindState::Behind, BehindMove::TakeReplacement), "only a copy behind an erase is replaced");
+    let mut b = Copy::new("b", true, true);
+    let peer = mid("a");
+    let grant = Carriage::whole_vault();
+    b.write(1, move_copy(&b.view(), peer, BehindMove::Fill, BehindState::Behind, None).unwrap());
+    assert!(take_replacement(&b.view(), peer, &grant, &[], &BTreeSet::new()).is_err());
+    b.write(2, move_copy(&b.view(), peer, BehindMove::FallBehindErase, BehindState::BehindErase, None).unwrap());
+    assert!(take_replacement(&b.view(), peer, &grant, &[], &BTreeSet::new()).is_ok());
 }
 
-// The writer's own held write must survive in the conflict copy, not vanish beside its holders list.
+#[track_caller]
+fn replace_unsent(companions: Batch) {
+    let mut b = Copy::new("b", true, true);
+    let key = note_key("n2");
+    let local = Draft::of(key.clone(), NOTE, world("w1"), &"mine, earlier");
+    b.write(10, Batch::new().put(local).and(companions));
+    b.miss_erase(mid("a"), 11);
+    let units = [note_unit("a", 20, "n2", "theirs, later")];
+    let unsent = BTreeSet::from([key.clone()]);
+    let fresh = take_replacement(&b.view(), mid("a"), &Carriage::whole_vault(), &units, &unsent).unwrap();
+    b.handle.apply(fresh.into_change(&b.stamp(30))).unwrap();
+    assert_eq!(b.view().get(&key).unwrap().read::<String>().unwrap(), "theirs, later");
+    assert_conflict(&b.view(), "mine, earlier");
+}
+
 #[test]
 fn rp_14_a_held_write_that_gives_way_when_a_part_is_replaced_is_kept_for_its_writer() {
-    use core_memory::holders_key;
     use core_rows::memory::{Holders, KIND_HOLDERS};
-    let mut b = Copy::new("b", true, true);
-    let key = note_key("n2");
-    b.write(10, Batch::new()
-        .put(Draft::of(key.clone(), NOTE, world("w1"), &"mine, earlier".to_string()))
-        .put(Draft::of(holders_key(&key), KIND_HOLDERS, world("w1"), &Holders::of_writer(id("ann")))));
-    b.write(11, move_copy(&b.view(), mid("a"), BehindMove::Fill, BehindState::Behind, None).unwrap());
-    b.write(12, move_copy(&b.view(), mid("a"), BehindMove::FallBehindErase, BehindState::BehindErase, None).unwrap());
-    let taken = take_replacement(&b.view(), mid("a"), &Carriage::whole_vault(), &vec![note_unit("a", 20, "n2", "theirs, later")], &BTreeSet::from([key.clone()])).unwrap();
-    b.handle.apply(taken.into_change(&b.stamp(30))).unwrap();
-    assert_eq!(b.view().get(&key).unwrap().read::<String>().unwrap(), "theirs, later", "the part is replaced");
-    let conflicts: Vec<crate::behind::Conflict> = b.view().scan(&TABLE_CONFLICT, b"").into_iter().filter_map(|(_, r)| r.read_in_form().ok()).collect();
-    assert_eq!(conflicts.len(), 1, "the held write that gave way is kept");
-    assert_eq!(conflicts[0].key, key);
-    assert_eq!(conflicts[0].row.read::<String>().unwrap(), "mine, earlier", "and shown to its writer");
+    let key = core_memory::holders_key(&note_key("n2"));
+    let holders = Draft::of(key, KIND_HOLDERS, world("w1"), &Holders::of_writer(id("ann")));
+    replace_unsent(Batch::new().put(holders));
 }
 
-// Guards against a giving-way unsent write vanishing instead of being kept for its writer.
 #[test]
 fn rp_14_an_unsent_write_that_gives_way_is_kept_for_its_writer() {
-    let mut b = Copy::new("b", true, true);
-    let key = note_key("n2");
-    b.write(10, Batch::new().put(Draft::of(key.clone(), NOTE, world("w1"), &"mine, earlier".to_string())));
-    b.write(11, move_copy(&b.view(), mid("a"), BehindMove::Fill, BehindState::Behind, None).unwrap());
-    b.write(12, move_copy(&b.view(), mid("a"), BehindMove::FallBehindErase, BehindState::BehindErase, None).unwrap());
-    let taken = take_replacement(&b.view(), mid("a"), &Carriage::whole_vault(), &vec![note_unit("a", 20, "n2", "theirs, later")], &BTreeSet::from([key.clone()])).unwrap();
-    b.handle.apply(taken.into_change(&b.stamp(30))).unwrap();
-    assert_eq!(b.view().get(&key).unwrap().read::<String>().unwrap(), "theirs, later", "the part is replaced");
-    let conflicts: Vec<crate::behind::Conflict> = b.view().scan(&TABLE_CONFLICT, b"").into_iter().filter_map(|(_, r)| r.read_in_form().ok()).collect();
-    assert_eq!(conflicts.len(), 1, "the write that gave way is kept");
-    assert_eq!(conflicts[0].key, key);
-    assert_eq!(conflicts[0].row.read::<String>().unwrap(), "mine, earlier", "and shown to its writer");
+    replace_unsent(Batch::new());
 }
-
-// ---------------------------------------------------------------------------------------------
-// RP-6, RP-7: what a peer is sent, decided by the machine that sends
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn follow_worlds_places_selects_only_matching_project_and_respects_window_guard() {
@@ -843,15 +903,12 @@ fn rp_6_a_machine_is_sent_only_what_its_grant_admits() {
     for u in &sent {
         assert!(b.take(&narrow, mid("a"), u).is_ok(), "{u:?}");
     }
-    // A Grant taken back: nothing new.
     wants.level = Level::FullCopy;
     wants.carriage = Carriage::of(&core_grant::GrantPart::default(), mid("b"));
     assert!(wants.carriage.is_nothing());
     assert!(units_for_peer(&a.view(), &v.machines, &wants, None).is_empty());
-    // A machine removed: nothing.
     v.machines.remove(&mid("b"));
     assert!(units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None).is_empty());
-    // The receiving side checks its own carriage too.
     let mut v2 = Vault::of(&["a", "b"]);
     v2.carries.insert(mid("b"), Carriage::at(&[world("w2")]));
     let mut b = Copy::new("b", true, false);
@@ -861,7 +918,6 @@ fn rp_6_a_machine_is_sent_only_what_its_grant_admits() {
     assert_eq!(b.take(&v2, mid("a"), &note_unit("a", 1, "n", "x")).unwrap_err().word, words::SENDER_MAY_NOT_CARRY);
 }
 
-// A machine whose grant was taken back must receive no new acts, catalogue rows or other rows.
 #[test]
 fn rp_6_a_machine_whose_grant_was_taken_back_is_sent_nothing_new() {
     let v = Vault::of(&["a", "b"]);
@@ -928,7 +984,7 @@ fn rp_7_dropping_a_local_copy_is_never_a_delete() {
     let mut a = Copy::new("a", true, true);
     a.write(10, Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &"x".to_string())));
     let mut b = Copy::new("b", true, false);
-    b.take_all(&v, mid("a"), &units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None));
+    exchange(&v, &a, &mut b);
     let evicted = eviction(&b.view(), &[note_key("n1")]);
     b.write(20, evicted);
     assert!(b.view().get(&note_key("n1")).is_none());
@@ -939,7 +995,6 @@ fn rp_7_dropping_a_local_copy_is_never_a_delete() {
     assert!(a.view().get(&note_key("n1")).is_some(), "the peer keeps its row");
 }
 
-// Guards against dropping this machine's copy deleting the peer's own row for good.
 #[test]
 fn rp_7_dropping_a_local_copy_writes_no_travelling_delete_mark() {
     let v = Vault::of(&["a", "b"]);
@@ -951,10 +1006,6 @@ fn rp_7_dropping_a_local_copy_writes_no_travelling_delete_mark() {
     let sent = units_for_peer(&b.view(), &v.machines, &v.full(mid("a")), None);
     assert!(!sent.iter().any(|u| matches!(u, Unit::DeleteMark(_) | Unit::EraseMark(_))), "no delete travels to the peer");
 }
-
-// ---------------------------------------------------------------------------------------------
-// RP-10, RP-11, RP-13
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn rp_10_two_payloads_under_one_identity_are_set_aside_and_never_merged() {
@@ -972,9 +1023,7 @@ fn rp_10_two_payloads_under_one_identity_are_set_aside_and_never_merged() {
     let aside = |c: &Copy| set_aside_rows(&c.view()).into_iter().map(|(_, b)| (b.key, b.row)).collect::<Vec<_>>();
     assert_eq!(aside(&x), aside(&y), "and the same one is set aside");
     assert_eq!(set_aside_rows(&x.view())[0].1.why, words::TWO_PAYLOADS_ONE_IDENTITY);
-    // An exact repeat is unchanged.
     assert_eq!(x.take(&v, mid("a"), &one).unwrap().0, Outcome::Unchanged);
-    // A person re-links the other: it stands, the one it replaced is set aside in its turn.
     let (aside_key, body) = set_aside_rows(&x.view()).remove(0);
     let taken = relink(&x.view(), &aside_key).unwrap();
     x.handle.apply(taken.into_change(&x.stamp(9))).unwrap();
@@ -990,8 +1039,7 @@ fn rp_10_two_payloads_under_one_identity_are_set_aside_and_never_merged() {
 fn rp_11_a_machine_says_caught_up_only_after_both_sides_compared() {
     let v = Vault::of(&["a", "b"]);
     let mut a = Copy::new("a", true, true);
-    let (_, batch) = memo(&a, 10, "m1", "words");
-    a.write(10, batch);
+    a.write_memo(10, "m1", "words");
     a.write(11, Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &"x".to_string())));
     let mut b = Copy::new("b", false, false);
     let fill = move_copy(&b.view(), mid("a"), BehindMove::Fill, BehindState::Behind, None).unwrap();
@@ -1001,17 +1049,13 @@ fn rp_11_a_machine_says_caught_up_only_after_both_sides_compared() {
     let not_yet = exchanged(&b.view(), mid("a"), digest_b(&b), digest_a(), Moment(2)).unwrap();
     b.write(2, not_yet);
     assert_eq!(caught_up(&b.view(), mid("a")).unwrap_err().word, words::NOT_COMPARED);
-    b.take_all(&v, mid("a"), &units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None));
+    exchange(&v, &a, &mut b);
     assert_eq!(digest_b(&b), digest_a(), "after the exchange both hold the same, a kind B does not know included");
     let done = exchanged(&b.view(), mid("a"), digest_b(&b), digest_a(), Moment(3)).unwrap();
     b.write(3, done);
     assert!(caught_up(&b.view(), mid("a")).is_ok());
     assert_eq!(peer_copy(&b.view(), mid("a")).compared_at, Some(Moment(3)));
 }
-
-// ---------------------------------------------------------------------------------------------
-// The refusals of step 2's table
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn a_row_of_local_authority_is_never_replaced_or_removed_by_a_peer() {
@@ -1048,8 +1092,7 @@ fn a_replayed_purge_under_a_hold_is_refused() {
     assert!(b.view().get(&note_key("n1")).is_none());
 }
 
-/// The rule the tests hand Replica for a catalogue row's pins: the row's own digest is among them (Pack's rule, which
-/// reads the row, is the Gate's to hand).
+/// The Gate normally supplies Pack's catalogue verifier.
 pub(crate) fn proved_by_its_digest(_: &RowKey, row: &Row, pins: &BTreeSet<[u8; 32]>) -> bool {
     pins.contains(&core_base::fingerprint::file_hash(&row.body))
 }
@@ -1070,10 +1113,6 @@ fn a_catalogue_row_is_proved_by_its_digest_and_builds_the_tables_again() {
     assert_eq!(b.take(&v, mid("a"), &Unit::Catalogue(good.clone())).unwrap(), (Outcome::Applied, vec![Then::RebuildTables]));
     assert_eq!(b.take(&v, mid("a"), &Unit::Catalogue(good)).unwrap(), (Outcome::Unchanged, vec![]));
 }
-
-// ---------------------------------------------------------------------------------------------
-// What each machine holds; the path; the predicted level
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn who_else_holds_counts_an_unreachable_machine_and_a_saved_copy_as_unknown() {
@@ -1143,7 +1182,6 @@ fn the_predicted_level_asks_memorys_graph_walk() {
     assert!(predict(&a.view(), &nothing, &[e1.0], 3, 10).iter().all(|k| k != &core_memory::entity_key(e2)), "what the machine may not hold is not predicted");
 }
 
-// Guards: a removed machine's rows landing as live content after its power was taken back.
 #[test]
 fn a_row_from_a_machine_not_in_the_vault_is_refused() {
     let mut v = Vault::of(&["a", "b", "c"]);
@@ -1159,6 +1197,41 @@ mod replay_properties {
     use crate::versions_beside::{KeyState, join_states, winner_and_beside};
     use proptest::prelude::*;
     use proptest::test_runner::RngSeed;
+
+    fn replay_notes(writes: &[(&str, u64)], order: &[usize]) {
+        let v = Vault::of(&["here", "a", "b", "c", "d"]);
+        let mut c = Copy::new("here", true, false);
+        let mut winner = None;
+        let mut sent = Vec::new();
+        for &i in order {
+            let (m, at) = writes[i];
+            let unit = note_unit(m, at, "n1", &format!("{m}-{at}"));
+            let candidate = (at, id(m), m);
+            let newer = Some(candidate) > winner;
+            winner = winner.max(Some(candidate));
+            let outcome = c.take(&v, mid(m), &unit).unwrap().0;
+            assert_eq!(outcome, if newer { Outcome::Applied } else { Outcome::Unchanged });
+            assert_eq!(c.take(&v, mid(m), &unit).unwrap(), (Outcome::Unchanged, vec![]));
+            let (time, _, source) = winner.unwrap();
+            let expected = row_by(source, time, NOTE, world("w1"), &format!("{source}-{time}"));
+            assert_eq!(c.view().get(&note_key("n1")), Some(expected));
+            sent.push((mid(m), unit));
+        }
+        let before = c.travelling();
+        for (from, unit) in sent.into_iter().rev() {
+            assert_eq!(c.take(&v, from, &unit).unwrap(), (Outcome::Unchanged, vec![]));
+        }
+        assert_eq!(c.travelling(), before);
+    }
+
+    #[test]
+    fn latest_write_survives_replay_in_reverse_including_ties() {
+        for writes in [vec![("a", 10), ("a", 30), ("a", 20)], vec![("a", 10), ("b", 10)]] {
+            for order in permutations(writes.len()) {
+                replay_notes(&writes, &order);
+            }
+        }
+    }
 
     proptest! {
         #![proptest_config(ProptestConfig {
@@ -1250,22 +1323,10 @@ mod replay_properties {
             times in prop::array::uniform4(1u64..6),
             order in prop::collection::vec(0usize..4, 1..10),
         ) {
-            let v = Vault::of(&["here", "a", "b", "c", "d"]);
-            let mut c = Copy::new("here", true, false);
-            let machines = ["a", "b", "c", "d"];
-            let mut winner = None;
-            for i in order.into_iter().chain(0..4) {
-                let m = machines[i];
-                let unit = note_unit(m, times[i], "n1", m);
-                let candidate = (times[i], id(m), m);
-                let newer = Some(candidate) > winner;
-                winner = winner.max(Some(candidate));
-                let outcome = c.take(&v, mid(m), &unit).unwrap().0;
-                prop_assert_eq!(outcome, if newer { Outcome::Applied } else { Outcome::Unchanged });
-                prop_assert_eq!(c.take(&v, mid(m), &unit).unwrap().0, Outcome::Unchanged);
-                let (at, _, source) = winner.unwrap();
-                prop_assert_eq!(c.view().get(&note_key("n1")), Some(row_by(source, at, NOTE, world("w1"), source)));
-            }
+            let writes: Vec<_> = ["a", "b", "c", "d"].into_iter().zip(times).collect();
+            let mut order = order;
+            order.extend(0..4);
+            replay_notes(&writes, &order);
         }
 
         #[test]

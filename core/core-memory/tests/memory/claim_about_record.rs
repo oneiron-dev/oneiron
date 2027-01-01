@@ -1,7 +1,4 @@
-//! Need CHAN-R3: a claim whose subject is a RECORD (a reaction is a claim about a turn), stated through Memory's
-//! door `MemoryCalls::state_claim_about_record`: only a reader of the record states it and reads it.
-
-use super::body_moves::{Vault, human, id, whole, word};
+use super::fixture::{Vault, human, id, whole, word};
 use core_base::register::Name;
 use core_memory::narrowed::ScopedMemory;
 use core_memory::*;
@@ -18,14 +15,9 @@ fn door(floor: u8) -> ScopedMemory<'static> {
     ScopedMemory::for_reader(ReaderScope::sealed(ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: whole(), window: Window::ALWAYS, floor }] }))
 }
 fn reaction(origin: &str) -> NewClaim {
-    NewClaim { subject: EntityId::of(&[b"set by the move"]), predicate: Name::new("test.reaction.mark"), value: "thumbs up".into(), holds: Window::ALWAYS, place: whole(), source: Source::UserStated, stake: Stake::Ordinary, level: 0, written_from: vec![], origin: origin.as_bytes().to_vec() }
+    super::fixture::new_claim(EntityId::of(&[b"set by the move"]), "test.reaction.mark", "thumbs up", origin)
 }
 
-/// A record a claim may be about is also a TURN of a conversation, or one later MESSAGE of it. A reader of both states
-/// two claims about the turn and one about the message: each stands under the subject of its own row
-/// (`claim_subject_of`), two entries about one row are two claims, and each is read by a reader of its row alone. The
-/// one word answers a reader the turn is not shown to, a key where no turn stands, and a row that is no record (the
-/// conversation itself).
 #[test]
 fn a_claim_is_stated_about_a_turn_or_one_message_of_it_and_only_by_a_reader_of_it() {
     let mut v = Vault::new();

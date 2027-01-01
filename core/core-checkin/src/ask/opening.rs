@@ -16,12 +16,9 @@ use core_people::{PersonId, PersonKind};
 use core_rows::store::{Batch, View};
 use std::collections::{BTreeMap, BTreeSet};
 
-// Legacy private reach tags: read-only compatibility for asks stored before `AskRow::power_ask`.
+// The old open wrapper also uses this reach tag as the placeholder for an unspecified power.
 const LEGACY_OPENING: Name = Name::new("checkin.opening");
 const LEGACY_PROGRAM: Name = Name::new("checkin.opening_program");
-/// Placeholder power name used only when the legacy `opening::open` wrapper is called without a
-/// target power (e.g. unit tests predating `open_for_power`).
-const LEGACY_OPENING_POWER: Name = Name::new("checkin.opening");
 
 pub(super) fn tagged(act: &Act) -> bool {
     act.reaches.contains(&LEGACY_OPENING) || act.reaches.contains(&LEGACY_PROGRAM)
@@ -87,7 +84,7 @@ pub fn open(
         });
     }
     let power = PowerAsk {
-        power: LEGACY_OPENING_POWER,
+        power: LEGACY_OPENING,
         cause: if program {
             RiskCause::ProgramOwnProof
         } else {

@@ -1,8 +1,7 @@
 //! Everybody who is in may ask the Owner for an opening, in their own name, with no Grant: the ask stands on the person
 //! alone. That standing is no power for anything else.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::words::{OPENING_CALLER_INELIGIBLE, OPENING_KEY_INVALID, OPENING_REQUEST_WAITS};
 use core_decls::grant::powers;
@@ -13,7 +12,6 @@ use core_gate_read::opening::{OpeningRequest, REQUEST_OPENING};
 use core_grant::fold::TakeBack;
 use core_grant::words::MISSING_POWER;
 use core_people::PersonKind;
-use laboratory::*;
 
 fn vault() -> Lab {
     let mut door = door_declaration();
@@ -36,7 +34,7 @@ fn opening_proposal_standing() {
     let scribe = lab.join("Scribe", &invited, secret);
     for who in [&bob, &scribe] {
         let (_, waits) = lab.asks_opening(who, &WRITE, None);
-        let act = core_gate::call::read_held(&lab.rows(), &waits).unwrap().0;
+        let act = lab.pending(waits);
         assert!(act.under.is_empty(), "no Grant gives it");
         lab.give(who.holder(), &[powers::READ]);
         let verbs: Vec<VerbListed> = lab.read(who, LIST_VERBS, &Nothing);

@@ -1,9 +1,5 @@
-//! The fork's life: `fork`, `rewrite`, `accept`, `undo_accept`, `reject`, `withdraw`, `reopen` (PORT of the old
-//! `crates/oneiron/src/entity_doc/forks.rs`, lines 368 to 474 and 680 to 791). The rules are `fork_settlement`'s;
-//! the fork's line and the merge are the core's (`fork_at`, `import_batch`); the fork's row holds its state.
-//!
-//! Who may settle is judged before this body runs: an accept with no power is held and Check-in asks; the asker's
-//! own answer is refused by the core. The body also refuses verdicts from the opener's run tree.
+//! Memory owns the fork's line and merge. The pack records its lifecycle
+//! and refuses verdicts from the opener's automated work or descendants.
 
 use super::edit::{changed_runs, changes_to, sources_fit};
 use super::{
@@ -44,10 +40,20 @@ impl From<SettleRefusal> for Refused {
     }
 }
 
-/// The version of the line's layout as it stands: `None` where the entity's kind has none (and no row is read), or the
-/// line is a fork opened before layouts were forked.
-fn layout_of(act: &Act, kind: &KindDecl, document: DocumentId) -> Result<Option<Version>, Refusal> {
-    act.memory.layout_now(act.view, kind, document)
+impl Act<'_> {
+    pub(super) fn opened_fork(&self, fork: DocumentId, base: DocumentCut, proposal: Id, rewrite: bool) -> ForkRow {
+        ForkRow {
+            fork,
+            base: base.text,
+            proposal,
+            opener: self.cx.actor,
+            rewrite,
+            state: ForkState::Open,
+            opened_at: self.cx.at,
+            reopened: None,
+            layout_base: base.layout,
+        }
+    }
 }
 
 /// Opens a fork of `head`, the line an entity's document is changed on ([`Act::home`]), at the version `base` was read
@@ -59,88 +65,51 @@ pub(super) fn open_fork(act: &Act, (place, kind): (&Place, &KindDecl), (head, ba
         return Err(over_bound("the proposal's reason"));
     }
     let stands = (head, base, layout.as_ref());
-    let first = preset::open_first(act, kind, stands, (proposal, reason.clone()), rewrite)?;
-    if let Some(opened) = first {
+    if let Some(opened) = preset::open_first(act, kind, stands, (proposal, reason.clone()), rewrite)? {
         return Ok(opened);
     }
     let writer = act.writer();
     let entity = head.entity;
     let layout = match layout {
-        None => layout_of(act, kind, head)?,
+        None => act.memory.layout_now(act.view, kind, head)?,
         named => named,
     };
-    // A fork of a document with a layout is one move of the core's for both bodies; of the text alone, the one it was.
-    let laid_out = |layout: Version, changes, written_from: &[RowKey]| {
+    // An equal rewrite opens a fork without attributing the base text to this writer.
+    let write = rewrite.filter(|(text, _)| whole_text_says_new(text, &base.text));
+    let (changes, written_from) = if let Some((text, sources)) = write {
+        let (changes, copied) = changes_to(base, text);
+        let mut from = sources.to_vec();
+        if let Some(range) = copied {
+            from.extend(sources_of_words(act, entity, &base.places[range])?);
+            from.sort();
+            from.dedup();
+        }
+        (changes, from)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let (fork, layout_base, batch) = if let Some(layout) = layout {
         let at = DocumentCut { text: base.version.clone(), layout: Some(layout) };
         let edits = DocumentEdits { text: changes, layout: Vec::new() };
         let (fork, written, batch) = act.memory.fork_at_cut(
-            act.view,
-            kind,
-            &writer,
-            head,
-            &at,
-            edits,
-            act.source(),
-            written_from,
+            act.view, kind, &writer, head, &at, edits, act.source(), &written_from,
         )?;
-        Ok::<_, Refusal>((fork, written.before.layout, batch))
-    };
-    let (fork, layout_base, mut batch) = match rewrite.filter(|(text, _)| whole_text_says_new(text, &base.text)) {
-        // A rewrite opens its fork WITH its whole new text, in one move of the core's: one change against the
-        // base's read, naming the rows its writer read (FIX 7790). A rewrite equal to its base says nothing new:
-        // the fork opens and no text is written on it (FIX 1227).
-        // Past the diff's bound the whole text replaces the base's changed span in one change: the base's words in
-        // that span are written again, so the change is also written from THEIR rows.
-        Some((text, sources)) => {
-            let (changes, copied) = changes_to(base, text);
-            let mut written_from = sources.to_vec();
-            if let Some((start, end)) = copied {
-                written_from.extend(sources_of_words(act, entity, &base.places[start..end])?);
-                written_from.sort();
-                written_from.dedup();
-            }
-            match layout {
-                Some(layout) => laid_out(layout, changes, &written_from)?,
-                None => {
-                    let (fork, _, batch) = act.memory.fork_at_and_edit(
-                        act.view,
-                        kind,
-                        &writer,
-                        head,
-                        &base.version,
-                        changes,
-                        act.source(),
-                        &written_from,
-                    )?;
-                    (fork, None, batch)
-                }
-            }
-        }
-        None => match layout {
-            Some(layout) => laid_out(layout, Vec::new(), &[])?,
-            None => {
-                let at = &base.version;
-                let (fork, batch) = act.memory.fork_at(act.view, kind, &writer, head, at)?;
-                (fork, None, batch)
-            }
-        },
+        (fork, written.before.layout, batch)
+    } else if write.is_some() {
+        let (fork, _, batch) = act.memory.fork_at_and_edit(
+            act.view, kind, &writer, head, &base.version, changes, act.source(), &written_from,
+        )?;
+        (fork, None, batch)
+    } else {
+        let (fork, batch) = act.memory.fork_at(act.view, kind, &writer, head, &base.version)?;
+        (fork, None, batch)
     };
     let put = |row: &ProposalRow| act.put_proposal(place, entity, row);
     let (proposal, started) = proposal_of(act, entity, proposal, reason, put)?;
-    batch = batch.and(started);
-    let row = ForkRow {
-        fork,
-        base: base.version.clone(),
-        proposal,
-        opener: act.cx.actor,
-        rewrite: rewrite.is_some(),
-        state: ForkState::Open,
-        opened_at: act.cx.at,
-        reopened: None,
-        layout_base,
-    };
-    batch = batch.and(act.put_fork(place, &row)?);
-    Ok((row, batch))
+    let at = DocumentCut { text: base.version.clone(), layout: layout_base };
+    let row = act.opened_fork(fork, at, proposal, rewrite.is_some());
+    let kept = act.put_fork(place, &row)?;
+    Ok((row, batch.and(started).and(kept)))
 }
 
 /// The proposal a new fork of `entity`'s document is of: one named by its id, or one started here, whose row `put` writes.
@@ -251,9 +220,9 @@ pub(super) fn verdict_is_not_the_openers(act: &Act, fork: &ForkRow) -> Result<()
 /// The rows the words at `places` were written from: the sources of each operation that wrote one of them. A copy
 /// of those words must name the same rows. A pack-made copy requires visible operation
 /// rows and sources. Only Memory's `take_back` can also trace old-door text.
-pub(super) fn sources_of_words(act: &Act, entity: EntityId, places: &[core_pack_api::document::CharId]) -> Result<Vec<RowKey>, Refusal> {
+pub(super) fn sources_of_words(act: &Act, entity: EntityId, places: &[CharId]) -> Result<Vec<RowKey>, Refusal> {
     let not_named = || Refusal::new(words::RESTORED_TEXT_SOURCES_NOT_SHOWN, "the words this act would write again were written by an operation, or from rows, it is not shown: their copy would not go with an erase of them; write them again with documents.edit, naming the rows they come from");
-    let ops: std::collections::BTreeSet<_> = places.iter().map(|place| place.op).collect();
+    let ops: BTreeSet<_> = places.iter().map(|place| place.op).collect();
     let mut sources: Vec<RowKey> = Vec::new();
     for op in ops {
         let key = document_op_key(entity, op);
@@ -472,7 +441,7 @@ pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
     let head = act.text(head_line, None)?;
     // The head is what its text and its layout are, and so is a fork's base: a switch asks that BOTH stand as they did.
     // A fork with no layout of its own (opened before layouts were forked) stands for the empty one there.
-    let head_layout = layout_of(act, &kind, head_line)?;
+    let head_layout = act.memory.layout_now(act.view, &kind, head_line)?;
     let laid_out = head_layout.is_some();
     let cut = |text: &Version, layout: &Option<Version>| DocumentCut {
         text: text.clone(),
@@ -582,7 +551,7 @@ pub(super) fn undo_accept(act: &Act, args: UndoAcceptArgs) -> Result<Answer, Ref
     let (place, kind) = act.entity(args.entity)?;
     let head = act.text(head_line, None)?;
     let layout_moved = match &moved.layout {
-        Some(layout) => layout_of(act, &kind, head_line)?.as_ref() != Some(&layout.after),
+        Some(layout) => act.memory.layout_now(act.view, &kind, head_line)?.as_ref() != Some(&layout.after),
         None => false,
     };
     if head.version != moved.after || layout_moved {

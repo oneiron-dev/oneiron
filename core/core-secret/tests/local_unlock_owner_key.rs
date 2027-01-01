@@ -84,10 +84,13 @@ fn save_never_adds_the_bound_key_to_an_existing_folder() {
     signs(&keys, &handle, public);
 }
 
-// The other unsupported combination: a counter but no sealed-bytes store.
-struct AuthOnly(MemoryKeystore);
+// Devices that can count attempts but cannot persist the wrapped owner key.
+struct Device {
+    counter: MemoryKeystore,
+    sealed: Option<StoresNothing>,
+}
 
-impl DeviceKeystore for AuthOnly {
+impl DeviceKeystore for Device {
     fn get(&self, _: &KeystoreSlot) -> leaf_keystore::Result<Option<Zeroizing<[u8; 32]>>> {
         panic!("must not read ordinary slots")
     }
@@ -101,11 +104,15 @@ impl DeviceKeystore for AuthOnly {
     }
 
     fn locality(&self) -> KeystoreLocality {
-        self.0.locality()
+        self.counter.locality()
+    }
+
+    fn sealed_bytes(&self) -> Option<&dyn SealedBytesStore> {
+        self.sealed.as_ref().map(|s| s as &dyn SealedBytesStore)
     }
 
     fn auth_bound_secret(&self) -> Option<&dyn AuthBoundSecretStore> {
-        self.0.auth_bound_secret()
+        self.counter.auth_bound_secret()
     }
 }
 
@@ -126,7 +133,10 @@ fn empty_secret_or_either_missing_capability_writes_nothing() {
         keys.reopen_local_unlock_owner_key(&device, &handle, PIN),
         Err(LocalUnlockError::MissingKey)
     );
-    let auth_only = AuthOnly(device);
+    let auth_only = Device {
+        counter: device,
+        sealed: None,
+    };
     let plain = MemoryKeystore::new();
     for unsupported in [&plain as &dyn DeviceKeystore, &auth_only] {
         assert_eq!(
@@ -138,7 +148,7 @@ fn empty_secret_or_either_missing_capability_writes_nothing() {
             Err(LocalUnlockError::Unsupported)
         );
     }
-    assert!(!auth_only.0.holds_auth_bound().unwrap());
+    assert!(!auth_only.counter.holds_auth_bound().unwrap());
     assert!(
         plain
             .get_sealed(&SealedBytesName::DevicePinKey)
@@ -149,7 +159,7 @@ fn empty_secret_or_either_missing_capability_writes_nothing() {
 }
 
 /// A device that keeps the counted secret and fails to store the sealed key.
-struct StoresNothing(MemoryKeystore);
+struct StoresNothing;
 
 impl SealedBytesStore for StoresNothing {
     fn get_sealed(&self, _: &SealedBytesName) -> leaf_keystore::Result<Option<Vec<u8>>> {
@@ -167,38 +177,16 @@ impl SealedBytesStore for StoresNothing {
     }
 }
 
-impl DeviceKeystore for StoresNothing {
-    fn get(&self, slot: &KeystoreSlot) -> leaf_keystore::Result<Option<Zeroizing<[u8; 32]>>> {
-        self.0.get(slot)
-    }
-
-    fn create(&self, slot: &KeystoreSlot, secret: &[u8; 32]) -> leaf_keystore::Result<()> {
-        self.0.create(slot, secret)
-    }
-
-    fn delete(&self, slot: &KeystoreSlot) -> leaf_keystore::Result<()> {
-        self.0.delete(slot)
-    }
-
-    fn locality(&self) -> KeystoreLocality {
-        self.0.locality()
-    }
-
-    fn sealed_bytes(&self) -> Option<&dyn SealedBytesStore> {
-        Some(self)
-    }
-
-    fn auth_bound_secret(&self) -> Option<&dyn AuthBoundSecretStore> {
-        self.0.auth_bound_secret()
-    }
-}
-
 #[test]
 fn a_key_the_device_did_not_store_is_never_named() {
     let mut keys = Keystore::in_memory();
-    let device = StoresNothing(MemoryKeystore::with_counted_auth_bound(3, 60));
-    assert!(
-        keys.bind_new_owner_key_to_local_unlock(&device, PIN)
-            .is_err()
+    let device = Device {
+        counter: MemoryKeystore::with_counted_auth_bound(3, 60),
+        sealed: Some(StoresNothing),
+    };
+    assert_eq!(
+        keys.bind_new_owner_key_to_local_unlock(&device, PIN),
+        Err(LocalUnlockError::Damaged)
     );
+    assert!(!device.counter.holds_auth_bound().unwrap());
 }

@@ -820,66 +820,23 @@ mod tests {
     #[test]
     fn the_flags_of_the_iroh_path_read_into_its_options_and_a_wrong_one_is_refused() {
         let mut options = IrohOptions::default();
-        assert!(
-            options
-                .read_flag("--iroh-listen", "127.0.0.1:0")
-                .unwrap()
-                .is_ok()
-        );
-        assert!(
-            options
-                .read_flag("--iroh-listen", "127.0.0.2:0")
-                .unwrap()
-                .is_err(),
-            "one address of each family"
-        );
-        assert!(
-            options
-                .read_flag("--iroh-listen", "[::1]:0")
-                .unwrap()
-                .is_ok()
-        );
-        assert_eq!(options.config.listen.len(), 2);
-        assert!(
-            options
-                .read_flag("--iroh-relay", "https://relay.example.org")
-                .unwrap()
-                .is_ok()
-        );
-        assert!(
-            options
-                .read_flag("--iroh-relay", "https://relay2.example.org")
-                .unwrap()
-                .is_ok()
-        );
-        assert_eq!(
-            options.config.relay,
-            RelayChoice::Private(vec![
-                "https://relay.example.org".into(),
-                "https://relay2.example.org".into()
-            ])
-        );
-        assert!(options.read_flag("--iroh", "relay-only").unwrap().is_ok());
+        for (value, accepted) in [
+            ("127.0.0.1:0", true),
+            ("127.0.0.2:0", false),
+            ("[::1]:0", true),
+        ] {
+            let result = options.read_flag("--iroh-listen", value).unwrap();
+            assert_eq!(result.is_ok(), accepted, "{value}: {result:?}");
+        }
+        let listeners = ["127.0.0.1:0", "[::1]:0"].map(|addr| addr.parse::<SocketAddr>().unwrap());
+        assert_eq!(options.config.listen, listeners);
+        options.read_flag("--iroh", "relay-only").unwrap().unwrap();
         assert!(!options.direct_paths);
         assert!(options.read_flag("--iroh", "sideways").unwrap().is_err());
-        assert!(
-            options
-                .read_flag("--iroh-relay", "relay.example.org")
-                .unwrap()
-                .is_err(),
-            "a relay is named by its URL"
-        );
-        assert!(
-            options
-                .read_flag("--iroh-peer", "oneiron-peer1:nonsense")
-                .unwrap()
-                .is_err()
-        );
-        assert!(
-            options.read_flag("--peer", "x=y").is_none(),
-            "the door's flags are not the iroh path's"
-        );
-        assert!(options.read_flag("--iroh", "off").unwrap().is_ok());
+        let bad = options.read_flag("--iroh-peer", "oneiron-peer1:nonsense");
+        assert!(bad.unwrap().is_err());
+        assert!(options.read_flag("--peer", "x=y").is_none());
+        options.read_flag("--iroh", "off").unwrap().unwrap();
         assert!(options.off);
     }
 
@@ -902,107 +859,79 @@ mod tests {
 
     #[test]
     fn write_private_uses_atomic_0600_temp_files_and_refuses_oversized_ticket_files() {
+        use std::fs;
         use std::os::unix::fs::PermissionsExt;
-        let dir =
-            std::env::temp_dir().join(format!("oneiron-iroh-private-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
 
-        let target = dir.join(TICKET_FILE);
-        write_private(&target, b"first\n").unwrap();
-        assert_eq!(
-            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        assert_eq!(std::fs::read(&target).unwrap(), b"first\n");
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join(TICKET_FILE);
+        let write = |bytes: &[u8]| {
+            write_private(&target, bytes).unwrap();
+            let mode = fs::metadata(&target).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+            assert_eq!(fs::read(&target).unwrap(), bytes);
+        };
+        write(b"first\n");
+        let previous = fs::File::open(&target).unwrap();
+        write(b"second\n");
+        assert_eq!(std::io::read_to_string(previous).unwrap(), "first\n");
+        let mut entries = fs::read_dir(dir.path()).unwrap();
+        assert_eq!(entries.next().unwrap().unwrap().path(), target);
+        assert!(entries.next().is_none());
 
-        write_private(&target, b"second\n").unwrap();
-        assert_eq!(
-            std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-        assert_eq!(std::fs::read(&target).unwrap(), b"second\n");
-        let entries: Vec<_> = std::fs::read_dir(&dir)
+        let huge = dir.path().join("huge-ticket");
+        fs::write(&huge, vec![b'a'; LONGEST_TICKET + 1024]).unwrap();
+        let value = format!("@{}", huge.display());
+        let error = IrohOptions::default()
+            .read_flag("--iroh-peer", &value)
             .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(
-            entries.len(),
-            1,
-            "no temporary files left behind: {entries:?}"
-        );
-
-        let huge = dir.join("huge-ticket");
-        std::fs::write(&huge, vec![b'a'; LONGEST_TICKET + 1024]).unwrap();
-        let mut options = IrohOptions::default();
-        assert!(
-            options
-                .read_flag("--iroh-peer", &format!("@{}", huge.display()))
-                .unwrap()
-                .is_err()
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
+            .unwrap_err();
+        assert!(error.contains("file exceeds"), "{error}");
     }
 
     #[test]
     fn relay_flags_reject_mode_mixing_http_and_invalid_roots() {
+        const PRIVATE: &str = "https://relay.example.org";
+        const SECOND: &str = "https://relay2.example.org";
+        const PUBLIC: &str = "public-for-development";
         let mut opts = IrohOptions::default();
-        assert!(
-            opts.read_flag("--iroh-relay", "http://relay.example.org")
-                .unwrap()
-                .is_err()
-        );
-        assert!(
-            opts.read_flag("--iroh-relay", "https://relay.example.org")
-                .unwrap()
-                .is_ok()
-        );
-        assert!(
-            opts.read_flag("--iroh-relay", "https://relay.example.org:443/")
-                .unwrap()
-                .is_err(),
-            "duplicate normalized origin must be refused"
-        );
-        assert!(
-            opts.read_flag("--iroh-relay", "public-for-development")
-                .unwrap()
-                .is_err(),
-            "cannot mix private and public relay modes"
-        );
+        for (value, accepted) in [
+            ("http://relay.example.org", false),
+            (PRIVATE, true),
+            ("https://relay.example.org:443/", false),
+            (PUBLIC, false),
+            ("relay.example.org", false),
+        ] {
+            let result = opts.read_flag("--iroh-relay", value).unwrap();
+            assert_eq!(result.is_ok(), accepted, "{value}: {result:?}");
+        }
         assert_eq!(
             opts.config.relay,
-            RelayChoice::Private(vec!["https://relay.example.org".into()])
+            RelayChoice::Private(vec![PRIVATE.into()])
+        );
+        opts.read_flag("--iroh-relay", SECOND).unwrap().unwrap();
+        assert_eq!(
+            opts.config.relay,
+            RelayChoice::Private(vec![PRIVATE.into(), SECOND.into()])
         );
 
-        let mut pub_opts = IrohOptions::default();
-        assert!(
-            pub_opts
-                .read_flag("--iroh-relay", "public-for-development")
-                .unwrap()
-                .is_ok()
-        );
-        assert!(
-            pub_opts
-                .read_flag("--iroh-relay", "https://relay.example.org")
-                .unwrap()
-                .is_err(),
-            "cannot add private relay after public mode"
-        );
+        let mut public = IrohOptions::default();
+        public.read_flag("--iroh-relay", PUBLIC).unwrap().unwrap();
+        assert!(public.read_flag("--iroh-relay", PRIVATE).unwrap().is_err());
+        assert_eq!(public.config.relay, RelayChoice::PublicForDevelopment);
 
-        let machine = proofs_host::Machine::new();
-        let dir = machine.folder();
-
-        let bad_der = dir.join("bad.der");
-        std::fs::write(&bad_der, [0x30u8, 0x03, 0x01, 0x02, 0x03]).unwrap();
-        assert!(read_roots(&bad_der).is_err());
-
-        let bad_pem = dir.join("bad.pem");
-        std::fs::write(
-            &bad_pem,
-            b"-----BEGIN CERTIFICATE-----\nnot-valid-base64!!!\n-----END CERTIFICATE-----\n",
-        )
-        .unwrap();
-        assert!(read_roots(&bad_pem).is_err());
+        let dir = tempfile::tempdir().unwrap();
+        let pem = b"-----BEGIN CERTIFICATE-----\nnot-valid-base64!!!\n-----END CERTIFICATE-----\n";
+        for (name, bytes) in [
+            ("bad.der", &[0x30, 0x03, 1, 2, 3][..]),
+            ("bad.pem", pem.as_slice()),
+        ] {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let result = opts
+                .read_flag("--iroh-relay-root", path.to_str().unwrap())
+                .unwrap();
+            assert!(result.is_err(), "{name}");
+            assert!(opts.config.relay_roots.is_empty());
+        }
     }
 }

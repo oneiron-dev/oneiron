@@ -6,8 +6,8 @@
 //! no word of the reply, so the person's next start names the lost turn. A post whose answer never
 //! came may stand: it is no refusal, and it is not told again.
 use super::{
-    Handed, Hook, NOT_KEPT_WHOLE, POST, RACED, RetryLine, UNREAD, current_seat, late_end::EndLimit,
-    live_import, said, text_of, whole_text,
+    Handed, Hook, HookPlacing, NOT_KEPT_WHOLE, POST, RACED, RetryLine, UNREAD, current_seat,
+    late_end::EndLimit, live_import, placed_parts_args, said, text_of, whole_text,
 };
 use crate::door::PATH_SILENT;
 use serde_json::Value;
@@ -144,15 +144,11 @@ impl Hook {
         let mut wrote = wrote;
         if let Some(open) = open {
             let closing = handed.recording(Some(&whole_text(open)), wrote, &seat);
-            match self.post_continue(
-                room,
-                target_thread,
-                head,
-                &open["turn"],
-                &closing,
-                end,
-                host_ended,
-            ) {
+            let place = self
+                .placing
+                .continuation(target_thread, head, &open["turn"]);
+            let args = placed_parts_args(room, place, &closing, end, host_ended);
+            match EndPost::from_raw(self.call_raw(POST, &args)) {
                 // Only losing the open turn is a reason to post separately. A refusal
                 // of the work itself must not be retried as a smaller recording.
                 EndPost::Refused(word) if lost_the_open_turn(word, target_thread) => {
@@ -207,7 +203,11 @@ impl Hook {
         };
         // 58 characters: a start that reads only a header's first 60 of a message names it whole.
         let notice = [format!("{UNREAD}{NOT_KEPT_WHOLE}")];
-        let posted = self.post_continue_notice(room, target_thread, head, &open["turn"], &notice);
+        // The fixed host notice carries no user answers or addressees.
+        let empty = HookPlacing::default();
+        let place = empty.continuation(target_thread, head, &open["turn"]);
+        let args = placed_parts_args(room, place, &notice, "Incomplete", true);
+        let posted = EndPost::from_raw(self.call_raw(POST, &args));
         let marked = match &posted {
             EndPost::Kept(_) => "its end is marked not kept for the next start",
             EndPost::Refused(_) => "the line that marks its end not kept is refused too",

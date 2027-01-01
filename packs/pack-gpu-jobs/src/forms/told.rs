@@ -7,9 +7,8 @@ pub use forms_gpu::told::latest;
 #[cfg(test)]
 mod tests {
     use crate::forms::{
-        AttemptPhase, AttemptRow, End, Limits, NETWORK_NONE, OrderClass, OrderRow, OrderSeen,
-        OrderState, OrderStateRow, OrderStatusSeen, ReportState, Request, StatusPhase, Wait,
-        Wishes,
+        AttemptPhase, AttemptRow, End, OrderRow, OrderSeen, OrderState, OrderStateRow,
+        OrderStatusSeen, ReportState, Request, StatusPhase,
     };
     use crate::words;
     use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -125,18 +124,9 @@ mod tests {
             order: id("order"),
             row: OrderRow {
                 workload: id("workload"),
-                request: Request::default(),
                 cutoff_ms: None,
-                limits: Limits::default(),
-                wishes: Wishes::default(),
-                class: OrderClass::Normal,
-                wait: Wait::Open,
-                retry_on: Vec::new(),
-                rent_from: None,
-                after: None,
-                output_to: None,
-                network: NETWORK_NONE,
                 placed_at: Moment(1),
+                ..crate::fit::fixtures::order(Request::default())
             },
             state: OrderStateRow {
                 state: OrderState::Placed { n: 2 },

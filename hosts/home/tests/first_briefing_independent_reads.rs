@@ -1,5 +1,5 @@
-//! A start reads its parts beside each other: each part is whole or named as missing, one that is refused hides no
-//! other and is not replaced by an empty one, and the turn is opened once whatever is posted meanwhile.
+//! A refused start read leaves independent sections and their privacy checks intact.
+use crate::kept::words;
 use host_node::{door, hook};
 use proofs_host::program::{Home, Seat, note, with, word};
 use proofs_host::seats::{at_a_door, id};
@@ -15,14 +15,10 @@ struct Scene {
 fn scene() -> Scene {
     let home = Home::with(&["notes", "talk", "tasks"]);
     home.never_ask();
-    let [lead, other] = ["lead", "other"].map(|label| {
-        let seat = home.seat(label);
-        home.member(&seat);
-        seat
-    });
+    let [lead, other] = crate::project::members(&home, ["lead", "other"]);
     let room = home.room(&[&lead, &other]);
     for kind in ["plan", "decision", "result"] {
-        home.owner("notes.kind.register", json!({"kind": kind, "name": kind, "level": "vault", "extraction": "allowed", "retention": "durable", "archive_after_days": null}));
+        home.notes_of(kind, kind);
     }
     Scene {
         home,
@@ -47,19 +43,6 @@ impl Scene {
     }
 }
 
-/// The words hold each of these parts, a `/` between two, and none of those.
-#[track_caller]
-fn has(words: &str, these: &str, none: &str) {
-    assert!(
-        these.split('/').all(|part| words.contains(part)),
-        "{these}: {words}"
-    );
-    assert!(
-        !none.split('/').any(|part| words.contains(part)),
-        "{none}: {words}"
-    );
-}
-
 #[test]
 fn same_state_same_lists_scores_text_opening_and_every_receipt() {
     let s = scene();
@@ -75,14 +58,24 @@ fn same_state_same_lists_scores_text_opening_and_every_receipt() {
     ] {
         s.note(kind, title, tags);
     }
-    let words = "for my eyes alone, a tie";
-    let private = note("observation", "tie private", words, &[]);
+    let private_text = "for my eyes alone, a tie";
+    let private = note("observation", "tie private", private_text, &[]);
     let own = json!({"source": "Generated", "overrides": {"extraction": null, "level": "writer_only", "retention": null, "archive_after_days": null}});
     s.home.by(&s.other, "notes.create", with(&private, own));
     let shown = s.home.briefing(&s.lead, &s.room, "now", "tie");
     assert!(!shown.starts_with(hook::PARTIAL), "{shown}");
-    let there = "content of north/a new decision/a new result/tie alpha/tie bravo";
-    has(&shown, there, "private/unrelated noise/an old decision");
+    let there = [
+        "content of north",
+        "a new decision",
+        "a new result",
+        "tie alpha",
+        "tie bravo",
+    ];
+    words(
+        &shown,
+        &there,
+        &["private", "unrelated noise", "an old decision"],
+    );
     assert_eq!(s.openings(), 2);
 }
 
@@ -144,11 +137,11 @@ fn cut_before_filter_and_failed_reads_do_not_disclose_or_replace_other_parts() {
     let shown = String::from_utf8(out.stdout).unwrap();
     let first = shown.lines().next().unwrap();
     assert!(first.starts_with(hook::PARTIAL), "{shown}");
-    has(first, "decision", "result");
-    has(
+    words(first, &["decision"], &["result"]);
+    words(
         &shown,
-        "still here/visible 15",
-        "past the cut/under refusal",
+        &["still here", "visible 15"],
+        &["past the cut", "under refusal"],
     );
     assert_eq!((raced, s.openings()), (true, 1));
 
@@ -160,6 +153,6 @@ fn cut_before_filter_and_failed_reads_do_not_disclose_or_replace_other_parts() {
     let why = String::from_utf8(out.stderr).unwrap();
     assert!(out.status.success() && out.stdout.is_empty(), "{why}");
     assert_eq!(why.lines().count(), 1, "{why}");
-    has(&why, "oneiron hook:", "still here");
+    words(&why, &["oneiron hook:"], &["still here"]);
     assert_eq!(s.openings(), 1);
 }

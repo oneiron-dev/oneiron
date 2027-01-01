@@ -25,7 +25,6 @@ impl Desk {
         self.kit.by(&self.lead, "tasks.get", json!({"task":task}))["state"].take()
     }
 
-    /// A request of the lead's about one task, `later` than the one before.
     fn frame(&self, later: u64, task: &Value, input: Value) -> Value {
         self.now.set(self.now.get() + later);
         let input = with(&input, json!({"now":self.now.get(), "task":task}));
@@ -57,7 +56,6 @@ impl Desk {
         self.told(&self.frame(later, task, input), &[])
     }
 
-    /// The lines held for the receiver, as she reads them.
     fn held(&self) -> Vec<Value> {
         let all = json!({"kind":null, "tag":null, "about":null, "count":null});
         let notes = self.kit.by(&self.nyx, "notes.list", all);

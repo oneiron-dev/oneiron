@@ -228,7 +228,6 @@ fn lines(path: &Path) -> impl Iterator<Item = Vec<u8>> {
         .filter(|line| !line.trim_ascii().is_empty())
 }
 
-/// The session a Claude Code log's lines say they are of.
 fn claude_session(path: &Path) -> Option<String> {
     lines(path)
         .filter_map(|line| serde_json::from_slice::<Value>(&line).ok())
@@ -252,7 +251,6 @@ fn codex_thread(path: &Path) -> Option<(String, Option<String>)> {
     Some((id, parent))
 }
 
-/// The text at `pointer` in a record, when it holds one.
 fn text(record: &Value, pointer: &str) -> Option<String> {
     let text = record.pointer(pointer)?.as_str()?;
     (!text.is_empty()).then(|| text.to_owned())

@@ -15,21 +15,22 @@
 //! Every refusal is a typed [`Error`]. No error, `Debug` or `Display` output carries
 //! key bytes or plaintext; secret types zeroize on drop.
 
-/// The crate's own tests name it as a caller does.
 #[cfg(test)]
 extern crate self as leaf_crypto;
 
-mod catalogue;
-mod codec;
-/// The tests that seal to stand-in parts and open them: inside the crate, where
-/// alone a stand-in that a list's seal and open take can be made.
+// Only the crate's test build accepts stand-in capsule providers.
 #[cfg(test)]
 mod capsule_parts_tests;
+mod catalogue;
+mod codec;
 mod envelope;
 mod error;
 mod keys;
 mod nonce;
 mod record;
+#[cfg(test)]
+#[path = "../tests/shared/replay.rs"]
+mod replay;
 #[cfg(all(
     test,
     any(target_arch = "x86_64", target_arch = "aarch64"),

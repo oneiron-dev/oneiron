@@ -3,11 +3,7 @@
 //! as in `native_web_tools.rs`, and the same work done by a menu of one action a step stands beside it.
 #![cfg(target_os = "linux")]
 
-#[path = "../src/inference.rs"]
-mod inference;
-#[allow(dead_code)]
-#[path = "../src/native/mod.rs"]
-mod native;
+use crate::{inference, native};
 
 use core_gate::Ports;
 use host_home::linked;
@@ -19,21 +15,18 @@ use serde_json::{Value, json};
 use std::process::ExitCode;
 use std::sync::{Arc, LazyLock};
 
-/// The model of this machine, in the one test that asks one.
 static HERE: LazyLock<TextServer> = LazyLock::new(TextServer::default);
 
-fn ports(ports: &mut Ports) {
+pub(super) fn ports(ports: &mut Ports) {
     inference::configure_ports(ports);
     native::ports::configure_ports(ports);
 }
 
-/// `oneiron run`, with other units than this machine's.
 pub(super) fn serves(units: Units, vault: [&str; 2], flags: &[&str]) -> ExitCode {
     let quote = native::ports::quote;
     serve_with_units("oneiron", linked::linked, ports, quote, units, vault, flags)
 }
 
-/// The same, with a pack more: the model of this machine.
 fn serves_a_model(units: Units, vault: [&str; 2], flags: &[&str]) -> ExitCode {
     fn linked() -> Linked {
         let mut linked = linked::linked();
@@ -45,12 +38,10 @@ fn serves_a_model(units: Units, vault: [&str; 2], flags: &[&str]) -> ExitCode {
     serve_with_units("oneiron", linked, ports, quote, units, vault, flags)
 }
 
-/// A turn of a resident whose replies are programs.
 fn begun() -> Turn {
     NativeSeat::by_programs(serves, &[]).begins()
 }
 
-/// Takes the task, keeps the plan, makes the one change and starts the check of it.
 fn builds() -> String {
     let edit = json!({"before": BEFORE, "after": AFTER});
     format!(
@@ -62,12 +53,10 @@ fn builds() -> String {
     )
 }
 
-/// Hands the checked commit in and ends the turn.
-const CLOSES: &str = "\
+pub(super) const CLOSES: &str = "\
     await program.builder.hand_in({ text: 'The pears are green and the check says so.' });
     await program.builder.end({ text: 'Done: the pears are green.' });";
 
-/// What `act` is refused with, or that it was served.
 const WORD: &str = "\
     const word = async (act) => {
         try {
@@ -80,13 +69,10 @@ const WORD: &str = "\
     };
 ";
 
-/// The words of each observation that an ask tells.
 fn observed(told: &str) -> Vec<&str> {
     told.split("\nOBSERVED: ").skip(1).collect()
 }
 
-/// The verbs of the calls that `programs` made in all, each with what its act came to: of the receipts of the vault,
-/// those of a call from inside a run of the resident's own.
 fn receipts(turn: &Turn) -> Vec<(String, Value)> {
     let all = turn.seat.home.receipts();
     let runs: Vec<&Value> = all
@@ -94,25 +80,20 @@ fn receipts(turn: &Turn) -> Vec<(String, Value)> {
         .filter(|receipt| receipt["verb"] == "codemode.execute")
         .map(|receipt| &receipt["call"])
         .collect();
-    let of_a_program = |receipt: &&Value| {
-        let verb = text(&receipt["verb"]);
-        runs.contains(&&receipt["outer"]) && verb.starts_with("program.builder.")
-    };
-    let of_a_program = all.iter().filter(of_a_program);
-    let told = of_a_program.map(|receipt| {
-        let verb = text(&receipt["verb"]).trim_start_matches("program.builder.");
-        (verb.to_owned(), receipt["end"].clone())
-    });
-    told.collect()
+    all.iter()
+        .filter(|r| runs.contains(&&r["outer"]))
+        .filter_map(|r| {
+            let verb = text(&r["verb"]).strip_prefix("program.builder.")?;
+            Some((verb.to_owned(), r["end"].clone()))
+        })
+        .collect()
 }
 
-/// How many acts of this verb were done.
 fn done(turn: &Turn, verb: &str) -> usize {
     let done = (verb.to_owned(), json!("Applied"));
     receipts(turn).iter().filter(|act| **act == done).count()
 }
 
-/// What a turn ended on, and what it left, with the ids that are its own vault's alone written as what they name.
 fn ended_on(ended: &Ended) -> [String; 3] {
     let product = ended.product.to_string();
     [&ended.said, &product, &ended.change].map(|text| {
@@ -122,9 +103,6 @@ fn ended_on(ended: &Ended) -> [String; 3] {
     })
 }
 
-/// (a), (f): one reply takes the task, plans, edits and starts the check, four calls with a receipt each. The next one
-/// reads what the check came to, hands in and ends. The turn ends on what the same work ends on where the model picks
-/// one action a step.
 #[test]
 fn one_reply_builds_and_the_next_one_closes_as_a_menu_does() {
     let mut turn = begun();
@@ -163,8 +141,6 @@ fn one_reply_builds_and_the_next_one_closes_as_a_menu_does() {
     assert_eq!(said, format!("Done: the pears are green.\n{proof}"));
 }
 
-/// (b), (d): an edit before the claim and a hand-in before a passed check are refused, each by its own word, which the
-/// program catches; the calls around them are served, and nothing is handed in.
 #[test]
 fn a_call_out_of_order_is_refused_and_its_program_goes_on() {
     let mut turn = begun();
@@ -204,8 +180,6 @@ fn a_call_out_of_order_is_refused_and_its_program_goes_on() {
     assert_eq!(turn.ends().asks, 3);
 }
 
-/// (c): the next program is told of a red check, mends the change and checks again, and the turn ends whole on the one
-/// commit that came of both.
 #[test]
 fn a_red_check_is_mended_by_the_next_program() {
     let mut turn = begun();
@@ -234,8 +208,6 @@ fn a_red_check_is_mended_by_the_next_program() {
     );
 }
 
-/// (e): the check runs for longer than a program may. Its call returns all the same, the program ends in its time, and
-/// what the check came to is told with the next ask.
 #[test]
 fn a_check_outlasts_the_program_that_started_it() {
     const PROGRAM_MS: u64 = 6_000;
@@ -262,9 +234,6 @@ fn a_check_outlasts_the_program_that_started_it() {
     assert_eq!(turn.ends().asks, 3);
 }
 
-/// (h): a reply that begins with a model's thoughts starts nothing, nor does an act that a program hands back in place
-/// of calling it; the next ask says why, and the row is built all the same. The contract says what the runtime has not,
-/// and names no verb.
 #[test]
 fn thoughts_and_acts_handed_back_start_nothing() {
     let mut turn = begun();
@@ -275,6 +244,18 @@ fn thoughts_and_acts_handed_back_start_nothing() {
         1
     );
     assert!(!ask.system.contains("program.builder."), "{}", ask.system);
+    for example in [
+        r#"{before:"", after:JSON.stringify(change)}"#,
+        "delete_file",
+        "edit_batch",
+        "create_file",
+    ] {
+        assert!(
+            ask.system.contains(example),
+            "missing {example}: {}",
+            ask.system
+        );
+    }
     assert_eq!(ask.beside.get("tools"), None);
     assert_eq!(ask.beside.get("chat_template_kwargs"), None);
     turn.says(&format!(
@@ -311,7 +292,6 @@ fn thoughts_and_acts_handed_back_start_nothing() {
     assert_eq!(turn.ends().asks, 4);
 }
 
-/// (h): a model of this machine is asked not to think before it answers, unless the resident's definition lets it.
 #[test]
 fn a_model_of_this_machine_thinks_only_where_the_definition_says_so() {
     let thinks = |dials: &[(&str, &str)]| {

@@ -37,7 +37,6 @@ proofs-test-client = { path = "../../proofs/proofs-test-client" }
 proptest = { workspace = true }
 # The real packs of `tests/input_place.rs`: a turn in a room, and a note whose document is edited.
 pack-notes = { path = "../pack-notes" }
-pack-talk = { path = "../pack-talk" }
 # The Owner's own open of a sealed row in `owner_sovereign_opens_a_sealed_row`.
 core-secret = { workspace = true }
 # The door, the fence and the MCP server whose `help` tool a program's `help(...)` is held against (`tests/help.rs`).

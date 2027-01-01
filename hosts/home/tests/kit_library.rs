@@ -1,52 +1,9 @@
-//! The kit's library: an enrolled lead reads shared Notes and exported memory files. The policy is read
-//! again for every read and comes before any match, count or look-up; what is withheld, missing or
-//! outside reads alike; and both audit files take a line that quotes nothing.
-use proofs_host::kit::{Kit, Reply, cases, put};
+//! The library must recheck both policy and access when a read is released.
+use proofs_host::kit::{Kit, cases, put};
 use proofs_host::program::{Seat, with};
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
-
-struct Library {
-    kit: Kit,
-    lead: Seat,
-    folder: PathBuf,
-    profile: Value,
-}
-
-impl Library {
-    /// A read of an op about one note, `during` done while the host decides.
-    fn told(&self, seat: &Seat, op: &str, note: &Value, input: Value, during: impl Fn()) -> Reply {
-        let room = &self.profile["room"];
-        let frame = self
-            .kit
-            .frame(&self.lead, room, "read", note, json!({}), input);
-        let audits = || {
-            let read = |name| fs::read_to_string(self.folder.join(name)).unwrap_or_default();
-            ["audit-house", "audit-lead"].map(read)
-        };
-        let before = audits();
-        let reply = self
-            .kit
-            .heard(self.kit.command(seat, op, &self.profile), &frame, |_| {
-                during();
-                format!("{}\n", frame["revision"])
-            });
-        // Served or refused, a read leaves its line in both files; neither it nor the reply quotes.
-        let after = audits();
-        assert!(after[0].len() > before[0].len() && after[1].len() > before[1].len());
-        for word in ["SECRET-LINE", "secret", "Payroll", "orbit", ".md", "dock"] {
-            assert!(!after.concat().contains(word), "{word}");
-        }
-        assert!(!reply.refs.to_string().contains("SECRET-LINE"));
-        reply
-    }
-
-    fn policy(&self, policy: &Value) {
-        fs::write(self.folder.join("policy.json"), policy.to_string()).unwrap();
-    }
-}
 
 #[test]
 fn kit_piece() {
@@ -79,21 +36,42 @@ fn kit_piece() {
         fs::write(folder.join(name), words).unwrap();
     }
     symlink(folder.join("far.md"), exports.join("link.md")).unwrap();
+    let audit_paths = ["audit-house", "audit-lead"].map(|name| folder.join(name));
+    let policy_path = folder.join("policy.json");
     let profile = json!({"vault":kit.status["vault"], "place":kit.place, "room":room, "lead":lead.id, "reader":reader.id,
-        "writer":writer.id, "exports":exports, "policy":folder.join("policy.json"),
-        "audits":[folder.join("audit-house"), folder.join("audit-lead")]});
+        "writer":writer.id, "exports":exports, "policy":policy_path, "audits":audit_paths});
     let policy = json!({"never_serve":["secret.md", "Payroll"], "exceptions":{"secret.md":[second.id], "Payroll":[lead.id]},
         "exclude_lines":["SECRET-LINE"]});
-    let mut library = Library {
-        kit,
-        lead,
-        folder,
-        profile,
+    let set_policy = |value: &Value| fs::write(&policy_path, value.to_string()).unwrap();
+    set_policy(&policy);
+    let frame =
+        |note: &Value, input: Value| kit.frame(&lead, &room, "read", note, json!({}), input);
+    let audited = |seat: &Seat, profile: &Value, op: &str, frame: &Value, during: &dyn Fn()| {
+        let audits = || {
+            audit_paths
+                .each_ref()
+                .map(|path| fs::read_to_string(path).unwrap_or_default())
+        };
+        let before = audits();
+        let reply = kit.heard(kit.command(seat, op, profile), frame, |_| {
+            during();
+            format!("{}\n", frame["revision"])
+        });
+        let after = audits();
+        for (old, new) in before.iter().zip(&after) {
+            assert!(new.len() > old.len());
+        }
+        let logs = after.concat();
+        for word in ["SECRET-LINE", "secret", "Payroll", "orbit", ".md", "dock"] {
+            assert!(!logs.contains(word), "{word}");
+        }
+        assert!(!reply.refs.to_string().contains("SECRET-LINE"));
+        reply
     };
-    library.policy(&policy);
-    let read = |op: &str, note: &Value, input: Value| library.told(&reader, op, note, input, || ());
+    let read = |op: &str, note: &Value, input: Value| {
+        audited(&reader, &profile, op, &frame(note, input), &|| ())
+    };
 
-    // What an enrolled lead is served: the clean text of the shared Note and of the exported files.
     let opened = read("open", &handbook, json!({})).is("done");
     assert_eq!(opened.refs[0]["text"], "dock at bay two\nundock after it\n");
     let guide = read("read_memory", &handbook, json!({"path":"guide.md"})).is("done");
@@ -101,7 +79,7 @@ fn kit_piece() {
         guide.refs[0]["text"],
         "orbit burn at dawn\norbit fuel check\n"
     );
-    // Whole words, all of them, in any case, in the clean text alone.
+    // Search matches every whole word, case-insensitively, on visible lines.
     for [query, found] in cases(json!([["ORBIT", [{"path":"crew.md"}, {"path":"guide.md"}]],
         ["fuel orbit", [{"path":"guide.md"}]], ["reserve", []], ["far", []]]))
     {
@@ -112,7 +90,7 @@ fn kit_piece() {
             found
         );
     }
-    // Withheld, missing, outside or linked: one answer, and the host is not asked.
+    // Withheld and missing files must be indistinguishable before release.
     for name in [
         "nothing.md",
         "secret.md",
@@ -129,59 +107,38 @@ fn kit_piece() {
     let more = json!({"query":"orbit", "exports":"/"});
     read("search_memory", &handbook, more).because("refused", "invalid-request");
 
-    // A read is worked out again after the release: what changed meanwhile is seen.
-    let during = |op, input, act: &dyn Fn()| library.told(&reader, op, &handbook, input, act);
+    let during = |op: &str, input, act: &dyn Fn()| {
+        audited(&reader, &profile, op, &frame(&handbook, input), act)
+    };
     let stricter = put(&policy, "/never_serve", json!(["Handbook"]));
-    during("open", json!({}), &|| library.policy(&stricter)).because("refused", "not-found");
-    library.policy(&policy);
+    during("open", json!({}), &|| set_policy(&stricter)).because("refused", "not-found");
+    set_policy(&policy);
     let swap = || {
         fs::remove_file(exports.join("guide.md")).unwrap();
         symlink("../far.md", exports.join("guide.md")).unwrap();
     };
     during("read_memory", json!({"path":"guide.md"}), &swap).because("refused", "not-found");
-    // A policy that is missing or not whole serves nothing at all.
+
     for bad in [json!({}), put(&policy, "/exclude_lines", json!([""]))] {
-        library.policy(&bad);
+        set_policy(&bad);
         let reply = read("search_memory", &handbook, json!({"query":"orbit"}));
         assert_eq!(reply.because("refused", "policy-unavailable").gos, 0);
     }
-    library.policy(&policy);
+    set_policy(&policy);
 
-    // An exception lifts a name for the reader the door proves, not for one a profile only names.
-    library.profile["reader"] = second.id.clone();
-    let secret = json!({"path":"secret.md"});
-    library
-        .told(&second, "read_memory", &handbook, secret.clone(), || ())
-        .is("done");
-    let forged = library.told(&reader, "read_memory", &handbook, secret, || ());
+    // An exception follows the authenticated reader, even when the profile names someone else.
+    let profile = put(&profile, "/reader", second.id.clone());
+    let secret = frame(&handbook, json!({"path":"secret.md"}));
+    audited(&second, &profile, "read_memory", &secret, &|| ()).is("done");
+    let forged = audited(&reader, &profile, "read_memory", &secret, &|| ());
     assert_eq!(forged.because("refused", "not-authorized").gos, 0);
-    // Nor is a read served that one audit file does not take, or whose reader lost their Grant meanwhile.
-    let half = with(
-        &library.profile,
-        json!({"audits":[library.folder.join("audit-house"), library.folder]}),
-    );
-    let frame = library.kit.frame(
-        &library.lead,
-        &half["room"],
-        "read",
-        &handbook,
-        json!({}),
-        json!({}),
-    );
-    library
-        .kit
-        .run(&second, "open", &half, &frame)
+
+    let half = with(&profile, json!({"audits":[audit_paths[0], folder]}));
+    let open = frame(&handbook, json!({}));
+    kit.run(&second, "open", &half, &open)
         .because("refused", "audit-unavailable");
-    library
-        .kit
-        .answered(&second, "open", &library.profile, &frame, &["stop"])
+    kit.answered(&second, "open", &profile, &open, &["stop"])
         .because("refused", "stopped");
-    let revoke = || library.kit.revoke(&second);
-    assert_eq!(
-        library
-            .told(&second, "open", &handbook, json!({}), revoke)
-            .is("refused")
-            .gos,
-        1
-    );
+    let revoked = audited(&second, &profile, "open", &open, &|| kit.revoke(&second));
+    assert_eq!(revoked.is("refused").gos, 1);
 }

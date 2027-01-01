@@ -1,6 +1,3 @@
-//! Tests of People: one per invariant that can be shown inside this crate, the three starts, and
-//! the way back in. The second pass's tests are in [`second`].
-
 mod second;
 mod settled;
 mod sign_in;
@@ -48,7 +45,6 @@ fn word<T: std::fmt::Debug>(r: Result<T, Refusal>) -> core_base::register::Name 
     r.unwrap_err().word
 }
 
-/// Keys, signing and the vault's id for one test.
 struct World {
     ks: Keystore,
     vault: VaultId,
@@ -95,7 +91,6 @@ impl World {
         kit_add_second(&mut body, &second);
         SignedAct::sign(body, &self.ks, h).unwrap()
     }
-    /// The kit's second key of the recovery root `root`: made here, held by this world.
     fn kit(&mut self, root: PublicKey) -> PublicKey {
         let (ah, ak) = self.key();
         self.kits.insert(root, ah);
@@ -121,7 +116,6 @@ impl World {
     }
 }
 
-/// One vault under test: a store, People's part and the first person.
 struct Vault {
     w: World,
     store: Store,
@@ -132,7 +126,6 @@ struct Vault {
 }
 
 impl Vault {
-    /// The first commit, the same in all three starts.
     fn first_commit() -> Vault {
         let (store, mut wh) = Store::open_in_memory();
         let first = PersonId::of(&[b"first"]);
@@ -155,34 +148,38 @@ impl Vault {
         fold_act(&mut self.part, &act, h)?;
         Ok(act)
     }
-    /// The settling machine `here` signs, with `by`, every act of the hold's end at `at`, and
-    /// they are folded in order: the values the Gate hands are `h` with that machine as signer.
+    /// The settling machine signs the end and every act of its landing.
     fn settle(&mut self, by: &KeyHandle, hold: core_vault::ActId, at: u64, h: &Handed) -> Result<usize, Refusal> {
         let h = Handed { signer_machine: Some(machine("here")), ..*h };
         let acts = settle_hold(&self.part, hold, Moment(at))?;
         // The end first; each act of its landing names the end among its parents.
         let mut end = None;
-        for d in &acts {
-            let act = self.w.sign_after(by, d.clone(), end.into_iter().collect(), at);
+        let count = acts.len();
+        for draft in acts {
+            let act = self.w.sign_after(by, draft, end.into_iter().collect(), at);
             fold_act(&mut self.part, &act, &h)?;
-            end = end.or(Some(act.id()));
+            end.get_or_insert_with(|| act.id());
         }
-        Ok(acts.len())
+        Ok(count)
     }
-    /// Folds an act of the printed kit whose authority key is `root`.
     fn fold_kit(&mut self, root: &KeyHandle, draft: ActDraft, h: &Handed) -> Result<SignedAct, Refusal> {
         let act = self.w.sign_kit_on(root, draft, vec![], h.now.0);
         fold_act(&mut self.part, &act, h)?;
         Ok(act)
     }
-    /// Invites a person on `machine("here")`, signs the admission with `inviter_key`, accepts.
-    fn invite_and_accept(&mut self, inviter_key: &KeyHandle, inviter: PersonId, kind: PersonKind) -> PersonId {
-        let nonce = self.w.next_nonce();
+    fn invitation(&mut self, inviter_key: &KeyHandle, kind: PersonKind) -> InvitationId {
         let rooted = self.rooting != Rooting::None;
-        let d = invite(&self.part, inviter, kind, "someone", machine("here"), Moment(10), 1_000, nonce, rooted).unwrap();
-        let id = d.invitation.id;
-        let signed = d.admission.clone().map(|a| self.w.sign(inviter_key, a, 10));
-        apply(&mut self.wh, d.batch(signed, place()).unwrap()).unwrap();
+        let draft = invite(&self.part, self.first, kind, "someone", machine("here"),
+                           Moment(10), 100, self.w.next_nonce(), rooted).unwrap();
+        let id = draft.invitation.id;
+        assert_eq!(draft.admission.is_some(), rooted);
+        let signed = draft.admission.clone().map(|a| self.w.sign(inviter_key, a, 10));
+        apply(&mut self.wh, draft.batch(signed, place()).unwrap()).unwrap();
+        id
+    }
+
+    fn invite_and_accept(&mut self, inviter_key: &KeyHandle, kind: PersonKind) -> PersonId {
+        let id = self.invitation(inviter_key, kind);
         let acc = accept(&self.store.snapshot(), &id, machine("here"), Moment(20), place()).unwrap();
         apply(&mut self.wh, acc.batch).unwrap();
         if let Some(adm) = acc.admission {
@@ -225,8 +222,7 @@ fn start_b() -> (Vault, KeyHandle) {
     (v, hh)
 }
 
-/// The three acts of the owner's first key on our host: the enrolment our host signs, then the
-/// binding and the recovery root the new key signs. With them the device key and the recovery root.
+/// On a hosted vault the host enrolls the first key before it signs its own binding and recovery root.
 fn first_owner_key_acts(v: &mut Vault) -> (KeyHandle, KeyHandle, [ActDraft; 3]) {
     let (dh, dk) = v.w.key();
     let (rh, rk) = v.w.key();
@@ -238,15 +234,13 @@ fn first_owner_key_acts(v: &mut Vault) -> (KeyHandle, KeyHandle, [ActDraft; 3]) 
     (dh, rh, [enrol, binding_draft(v.first, dk), root])
 }
 
-/// "Switch back to web sign-in", as an owner key signs it: it speaks for every owner key `part`
-/// holds.
+/// The switch covers exactly the owner keys seen by its signer.
 fn switch_back(part: &PeoplePart) -> ActDraft {
     let saw = part.roster.iter().filter(|(_, r)| r.owner_grade).map(|(k, _)| *k).collect();
     ActDraft::of(KIND_SIGN_IN_SWITCH, &SignInSwitch { saw })
 }
 
-/// On a start-B vault, the owner's first key: our host enrols, the key binds itself and sets the
-/// recovery root, in one commit. Returns the device key and the recovery root.
+/// The first owner key on a hosted vault lands in one commit.
 fn first_owner_key_on_host(v: &mut Vault, host: &KeyHandle) -> (KeyHandle, KeyHandle) {
     let (dh, rh, [enrol, bind, root]) = first_owner_key_acts(v);
     let h = v.as_owner();
@@ -258,7 +252,11 @@ fn first_owner_key_on_host(v: &mut Vault, host: &KeyHandle) -> (KeyHandle, KeyHa
 }
 
 impl Vault {
-    /// A key for `person`, vouched for by `voucher` (a key of the person or a holder of the power).
+    fn member_with_device(&mut self, by: &KeyHandle, h: &Handed) -> (PersonId, KeyHandle, PublicKey) {
+        let person = self.invite_and_accept(by, PersonKind::Human);
+        let (key, public) = self.enrol(by, person, KeyClass::Device, h).unwrap();
+        (person, key, public)
+    }
     fn enrol(&mut self, voucher: &KeyHandle, person: PersonId, class: KeyClass, h: &Handed) -> Result<(KeyHandle, PublicKey), Refusal> {
         let (nh, nk) = self.w.key();
         let poss = self.w.possession(&nh, person, class);
@@ -268,7 +266,6 @@ impl Vault {
     }
 }
 
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn the_tables_have_no_faults() {
@@ -297,7 +294,6 @@ fn kinds_words_act_kinds_and_purposes_are_declared_once() {
     }
 }
 
-// Guards a restore putting back person rows that would revive a put-out person.
 #[test]
 fn va_8_a_restore_never_rolls_back_person_standing_rows() {
     let decl = kinds().into_iter().find(|k| k.name == KIND_PERSON).expect("the person kind is declared");
@@ -307,13 +303,12 @@ fn va_8_a_restore_never_rolls_back_person_standing_rows() {
 #[test]
 fn pe_1_one_roster_for_humans_and_agents_one_record_per_person() {
     let (mut v, oh, _) = start_a();
-    let human = v.invite_and_accept(&oh, v.first, PersonKind::Human);
-    let agent = v.invite_and_accept(&oh, v.first, PersonKind::Agent);
+    let human = v.invite_and_accept(&oh, PersonKind::Human);
+    let agent = v.invite_and_accept(&oh, PersonKind::Agent);
     assert_eq!(v.part.everyone_in().len(), 3);
     assert_eq!(v.part.kind(&human), Some(PersonKind::Human));
     assert_eq!(v.part.kind(&agent), Some(PersonKind::Agent));
     assert_eq!(read_person(&v.store.snapshot(), &agent).unwrap().kind, PersonKind::Agent);
-    // The same person admitted again is refused: one record per person.
     let again = ActDraft::of(KIND_PERSON_ADMITTED, &Admitted { person: agent, kind: PersonKind::Agent, invitation: None, rooting: false, first: false });
     let h = v.with_power();
     assert_eq!(word(v.fold(&oh, again, &h)), words::ALREADY_ON_ROSTER);
@@ -322,7 +317,7 @@ fn pe_1_one_roster_for_humans_and_agents_one_record_per_person() {
 #[test]
 fn pe_2_leaving_ends_access_and_keeps_the_record() {
     let (mut v, oh, _) = start_a();
-    let agent = v.invite_and_accept(&oh, v.first, PersonKind::Agent);
+    let agent = v.invite_and_accept(&oh, PersonKind::Agent);
     let h = v.with_power();
     let (ah, _) = v.enrol(&oh, agent, KeyClass::Device, &h).unwrap();
     let ch = challenge(1);
@@ -344,34 +339,22 @@ fn pe_2_leaving_ends_access_and_keeps_the_record() {
 #[test]
 fn pe_4_an_invitation_is_accepted_at_most_once_and_never_after_withdraw_or_end() {
     let (mut v, oh, _) = start_a();
-    let mk = |v: &mut Vault, oh: &KeyHandle| -> InvitationId {
-        let nonce = v.w.next_nonce();
-        let d = invite(&v.part, v.first, PersonKind::Human, "x", machine("here"), Moment(10), 100, nonce, true).unwrap();
-        let id = d.invitation.id;
-        let signed = v.w.sign(oh, d.admission.clone().unwrap(), 10);
-        apply(&mut v.wh, d.batch(Some(signed), place()).unwrap()).unwrap();
-        id
-    };
-    // Accepted once; the second accept is refused, and a second accept made from the same view is stale.
-    let one = mk(&mut v, &oh);
+    let one = v.invitation(&oh, PersonKind::Human);
     let view = v.store.snapshot();
     let a1 = accept(&view, &one, machine("here"), Moment(20), place()).unwrap();
     let a2 = accept(&view, &one, machine("here"), Moment(20), place()).unwrap();
     apply(&mut v.wh, a1.batch).unwrap();
     assert_eq!(apply(&mut v.wh, a2.batch).unwrap_err().word, store_words::STALE);
     assert_eq!(word(accept(&v.store.snapshot(), &one, machine("here"), Moment(21), place())), words::INVITATION_CLOSED);
-    // Withdrawn: never accepted after.
-    let two = mk(&mut v, &oh);
+    let two = v.invitation(&oh, PersonKind::Human);
     apply(&mut v.wh, withdraw(&v.store.snapshot(), &two, place()).unwrap()).unwrap();
     assert_eq!(word(accept(&v.store.snapshot(), &two, machine("here"), Moment(20), place())), words::INVITATION_CLOSED);
-    // Past its end: refused even before the run-out has fired; the run-out waits for the end.
-    let three = mk(&mut v, &oh);
+    let three = v.invitation(&oh, PersonKind::Human);
     assert_eq!(word(accept(&v.store.snapshot(), &three, machine("here"), Moment(110), place())), words::INVITATION_RAN_OUT);
     assert_eq!(word(run_out(&v.store.snapshot(), &three, Moment(50), place())), words::INVITATION_NOT_OVER);
     apply(&mut v.wh, run_out(&v.store.snapshot(), &three, Moment(110), place()).unwrap()).unwrap();
     let (inv, _) = read_invitation(&v.store.snapshot(), &three).unwrap();
     assert_eq!(inv.state, invitation::InvitationState::RanOut);
-    // A signed admission that is not the invitation's is not carried.
     let nonce = v.w.next_nonce();
     let d = invite(&v.part, v.first, PersonKind::Human, "y", machine("here"), Moment(10), 100, nonce, true).unwrap();
     let wrong = ActDraft::of(KIND_PERSON_ADMITTED, &Admitted { person: v.first, kind: PersonKind::Human, invitation: None, rooting: false, first: false });
@@ -379,15 +362,10 @@ fn pe_4_an_invitation_is_accepted_at_most_once_and_never_after_withdraw_or_end()
     assert_eq!(word(d.batch(Some(wrong), place())), words::ADMISSION_MISMATCH);
 }
 
-// Guards against a holder accepting an invitation on a machine other than the one it names.
 #[test]
 fn pe_5_an_invitation_is_admitted_only_on_the_machine_it_names() {
     let (mut v, oh, _) = start_a();
-    let nonce = v.w.next_nonce();
-    let d = invite(&v.part, v.first, PersonKind::Agent, "x", machine("here"), Moment(10), 100, nonce, true).unwrap();
-    let id = d.invitation.id;
-    let signed = v.w.sign(&oh, d.admission.clone().unwrap(), 10);
-    apply(&mut v.wh, d.batch(Some(signed), place()).unwrap()).unwrap();
+    let id = v.invitation(&oh, PersonKind::Agent);
     assert_eq!(word(accept(&v.store.snapshot(), &id, machine("elsewhere"), Moment(20), place())), words::WRONG_MACHINE);
     assert!(accept(&v.store.snapshot(), &id, machine("here"), Moment(20), place()).is_ok(), "the named machine admits it");
 }
@@ -402,7 +380,6 @@ fn pe_7_once_an_owner_key_was_held_a_sign_in_alone_no_longer_vouches() {
     assert_eq!(proved.owner_grade().unwrap_err().word, words::NOT_OWNER_GRADE, "it still proves for use");
     let h = v.as_owner();
     assert_eq!(word(v.enrol(&hh, v.first, KeyClass::Device, &h)), words::HOST_ALONE);
-    // The switch back is made with an owner key, never by our host.
     let switch = switch_back(&v.part);
     assert_eq!(word(v.fold(&hh, switch.clone(), &h)), words::NOT_AN_OWNER_KEY);
     v.fold(&dh, switch, &h).unwrap();
@@ -413,7 +390,6 @@ fn pe_7_once_an_owner_key_was_held_a_sign_in_alone_no_longer_vouches() {
     assert!(!prove(&v.part, &v.rooting, &ch, &v.w.sign_in(&hh, v.first, &ch)).unwrap().owner_grade);
 }
 
-// Guards a switch turning sign-in vouching on for an owner key it never saw.
 #[test]
 fn pe_7_the_switch_speaks_only_for_the_owner_keys_it_saw() {
     let (mut v, hh) = start_b();
@@ -448,7 +424,6 @@ fn pe_10_a_passkey_is_limited() {
     let h = v.as_owner();
     let (ph, pk) = v.enrol(&oh, v.first, KeyClass::Passkey, &h).unwrap();
     assert!(v.part.key_record(&pk).unwrap().limited);
-    // The passkey vouches for the next device, which is then limited too.
     let (lh, lk) = v.enrol(&ph, v.first, KeyClass::Device, &h).unwrap();
     assert!(v.part.key_record(&lk).unwrap().limited);
     assert_eq!(word(v.enrol(&lh, v.first, KeyClass::Device, &h)), words::LIMITED_KEY);
@@ -462,50 +437,55 @@ fn pe_10_a_passkey_is_limited() {
     let proved = prove(&v.part, &v.rooting, &ch, &v.w.key_proof(&ph, &ch)).unwrap();
     assert_eq!(proved.strength, Strength::LimitedKey);
     assert_eq!(proved.at_least(Strength::Key).unwrap_err().word, words::PROOF_TOO_WEAK);
-    // A passkey removes itself.
     v.fold(&ph, remove_key(&v.part, v.first, pk).unwrap(), &h).unwrap();
 }
 
 #[test]
 fn pe_11_only_an_owner_key_removes_an_owner_key() {
     let (mut v, oh, _) = start_a();
-    let member = v.invite_and_accept(&oh, v.first, PersonKind::Human);
-    let (mh, _) = v.enrol(&oh, member, KeyClass::Device, &v.with_power()).unwrap();
+    let (_, mh, _) = v.member_with_device(&oh, &v.with_power());
     let owner_key = v.part.keys_of(&v.first).into_iter().find(|k| v.part.key_record(k).unwrap().class == KeyClass::Device).unwrap();
     let with_power = v.with_power();
     assert_eq!(word(v.fold(&mh, remove_key(&v.part, v.first, owner_key).unwrap(), &with_power)), words::NOT_AN_OWNER_KEY);
-    // On our host, the host never removes an owner key once it was held.
     let (mut b, hh) = start_b();
-    let (_, _) = first_owner_key_on_host(&mut b, &hh);
-    let dk = b.part.keys_of(&b.first).into_iter().find(|k| b.part.key_record(k).unwrap().class == KeyClass::Device).unwrap();
+    let (device, _) = first_owner_key_on_host(&mut b, &hh);
+    let dk = b.w.ks.public(&device).unwrap();
     let h = b.as_owner();
     assert_eq!(word(b.fold(&hh, remove_key(&b.part, b.first, dk).unwrap(), &h)), words::HOST_ALONE);
 }
 
+fn hosted_with_kit() -> (Vault, KeyHandle, KeyHandle) {
+    let (mut vault, host) = start_b();
+    let (device, recovery) = first_owner_key_on_host(&mut vault, &host);
+    (vault, device, recovery)
+}
+
+fn way_back_ask(v: &mut Vault, remove: Vec<PublicKey>) -> WayBackAsk {
+    let (new, new_key) = v.w.key();
+    let class = KeyClass::Device;
+    let possession = v.w.possession(&new, v.first, class);
+    WayBackAsk { person: v.first, new_key, class, possession, remove }
+}
+
 #[test]
 fn va_5_a_cancel_of_the_wait_is_final() {
-    let (mut v, hh) = start_b();
-    let (dh, rh) = first_owner_key_on_host(&mut v, &hh);
-    let (nh, nk) = v.w.key();
-    let poss = v.w.possession(&nh, v.first, KeyClass::Device);
-    let ask = WayBackAsk { person: v.first, new_key: nk, class: KeyClass::Device, possession: poss, remove: vec![] };
+    let (mut v, dh, rh) = hosted_with_kit();
+    let ask = way_back_ask(&mut v, vec![]);
+    let nk = ask.new_key;
     let start = open_hold(&v.part, ask, Moment(100), 1_000, machine("here")).unwrap();
     assert_eq!(start.due, Moment(1_100));
     assert_eq!(start.ask, vec![v.w.ks.public(&dh).unwrap()], "the other keys of the owner are asked");
     let h = Handed { now: Moment(100), recovery_wait: Some(1_000), ..v.as_owner() };
     let hold = v.fold(&rh, start.act, &h).unwrap().id();
-    // A request to cancel is a key of the person's; it changes no standing by itself.
     let (stranger, _) = v.w.key();
     assert_eq!(word(v.fold(&stranger, cancel_way_back(&v.part, hold).unwrap(), &h)), words::NO_VOUCHER);
     let before = v.part.clone();
     v.fold(&dh, cancel_way_back(&v.part, hold).unwrap(), &h).unwrap();
     assert_eq!(v.part.hold(&hold).unwrap().state, WayBackState::Waiting);
     assert_eq!(v.part.ended_since(&before), vec![]);
-    // The settling machine answers it with the hold's one end: cancelled, before the wait is over.
     let (mh, _) = v.w.key();
     assert_eq!(v.settle(&mh, hold, 200, &h).unwrap(), 1);
     assert_eq!(v.part.hold(&hold).unwrap().state, WayBackState::Cancelled);
-    // Final: no second end, no landing after it, at any time; a later request is too late.
     assert_eq!(word(v.settle(&mh, hold, 2_000, &h)), words::HOLD_NOT_WAITING);
     let landing = ActDraft::of(KIND_WAY_BACK_ENDED, &WayBackEnd { hold, how: HowEnded::Landed });
     let late = Handed { now: Moment(2_000), signer_machine: Some(machine("here")), ..v.as_owner() };
@@ -516,20 +496,17 @@ fn va_5_a_cancel_of_the_wait_is_final() {
 
 #[test]
 fn the_way_back_by_sign_in_lands_after_the_wait() {
-    let (mut v, hh) = start_b();
-    let (dh, rh) = first_owner_key_on_host(&mut v, &hh);
+    let (mut v, dh, rh) = hosted_with_kit();
     let lost = v.w.ks.public(&dh).unwrap();
-    let (nh, nk) = v.w.key();
-    let poss = v.w.possession(&nh, v.first, KeyClass::Device);
-    let ask = WayBackAsk { person: v.first, new_key: nk, class: KeyClass::Device, possession: poss, remove: vec![lost] };
+    let ask = way_back_ask(&mut v, vec![lost]);
+    let nk = ask.new_key;
     let start = open_hold(&v.part, ask, Moment(100), 1_000, machine("here")).unwrap();
     let h = Handed { now: Moment(100), recovery_wait: Some(1_000), ..v.as_owner() };
     let hold = v.fold(&rh, start.act, &h).unwrap().id();
     assert_eq!(word(settle_hold(&v.part, hold, Moment(500))), words::WAIT_NOT_OVER);
     let (mh, _) = v.w.key();
     let landed = || ActDraft::of(KIND_WAY_BACK_ENDED, &WayBackEnd { hold, how: HowEnded::Landed });
-    // The end is judged by ITS stamp against the end the hold names. The reader's clock is not
-    // asked: the same signed bytes get the same verdict whatever `now` the reading machine has.
+    // Same signed bytes, same verdict regardless of the reading machine's clock.
     let early = v.w.sign(&mh, landed(), 500);
     let on_time = v.w.sign(&mh, landed(), 1_100);
     for reader_now in [0, 500, 1_100, 9_000_000] {
@@ -539,11 +516,9 @@ fn the_way_back_by_sign_in_lands_after_the_wait() {
         fold_act(&mut p, &on_time, &here).unwrap();
         assert_eq!(p.hold(&hold).unwrap().state, WayBackState::Landed);
     }
-    // Not the settling machine: refused. A machine of the vault that the hold does not name too.
     let elsewhere = Handed { signer_is_machine: true, signer_machine: Some(machine("there")), ..v.as_owner() };
     assert_eq!(fold_act(&mut v.part.clone(), &on_time, &elsewhere).unwrap_err().word, words::NO_VOUCHER);
     assert_eq!(fold_act(&mut v.part.clone(), &on_time, &v.as_owner()).unwrap_err().word, words::NO_VOUCHER);
-    // The landing: the end, the enrolment and the removal, each an act of its own.
     assert_eq!(v.settle(&mh, hold, 1_100, &v.as_owner()).unwrap(), 3);
     assert_eq!(v.part.person_of_key(&nk), Some(v.first));
     assert_eq!(v.part.person_of_key(&lost), None);
@@ -582,7 +557,7 @@ fn start_b_first_person_holds_no_key_and_proves_by_sign_in() {
 fn start_c_one_machine_owner_proves_from_rows_and_the_rooting_signs_the_rows() {
     let mut v = Vault::first_commit();
     let (oh, ok) = v.w.key();
-    let agent = v.invite_and_accept(&oh, v.first, PersonKind::Agent);
+    let agent = v.invite_and_accept(&oh, PersonKind::Agent);
     assert_eq!(v.part.everyone_in().len(), 2, "with no root the part is made from rows");
     let ch = challenge(10);
     let proved = prove(&v.part, &Rooting::None, &ch, &Presented::OneMachine).unwrap();
@@ -592,7 +567,6 @@ fn start_c_one_machine_owner_proves_from_rows_and_the_rooting_signs_the_rows() {
     let no_root = Handed::new(Rooting::None, Moment(0));
     let draft = enrol_key(&v.part, v.first, ok, KeyClass::Device, None).unwrap();
     assert_eq!(word(v.fold(&oh, draft, &no_root)), words::NO_ROOT);
-    // Rooting it later: the owner's key signs one admission per row, then binds itself.
     let (rh, rk) = v.w.key();
     v.rooting = Rooting::SelfHosted { root: ok };
     let poss = v.w.possession(&rh, v.first, KeyClass::RecoveryRoot);
@@ -608,7 +582,6 @@ fn start_c_one_machine_owner_proves_from_rows_and_the_rooting_signs_the_rows() {
 }
 
 impl Vault {
-    /// The part as the rows give it, for the rooting of a vault that had none.
     fn first_commit_part(v: &Vault) -> PeoplePart {
         part_from_rows(&v.store.snapshot())
     }
@@ -637,7 +610,6 @@ fn a_refused_act_leaves_the_part_unchanged() {
     assert_eq!(v.part, before);
 }
 
-// Guards against a commit removing the last Owner's keys and recovery root, locking the Owner out for good.
 #[test]
 fn a_commit_that_leaves_no_owner_with_a_way_to_own_is_refused() {
     let (mut v, oh, rh) = start_a();
@@ -650,14 +622,16 @@ fn a_commit_that_leaves_no_owner_with_a_way_to_own_is_refused() {
     assert_eq!(word(check_commit(&v.part, &v.rooting, &[v.first])), words::NO_WAY_TO_OWN);
 }
 
-// Guards against an admin enrolling a further bound key for a person who already holds keys, speaking for them.
 #[test]
 fn a_power_holder_vouches_for_a_new_key_only_for_a_person_with_no_key() {
     let (mut v, oh, _) = start_a();
-    let second = v.invite_and_accept(&oh, v.first, PersonKind::Human);
     let owner_with_power = Handed { power: Power::Holds, ..v.as_owner() };
-    v.enrol(&oh, second, KeyClass::Device, &owner_with_power).unwrap();
+    let (second, _, _) = v.member_with_device(&oh, &owner_with_power);
     assert_eq!(word(v.enrol(&oh, second, KeyClass::Device, &owner_with_power)), words::NO_VOUCHER);
+}
+
+fn remove(person: PersonId) -> ActDraft {
+    ActDraft::of(KIND_PERSON_PUT_OUT, &PutOut { person, how: PutOutHow::Remove })
 }
 
 mod team_rotation;

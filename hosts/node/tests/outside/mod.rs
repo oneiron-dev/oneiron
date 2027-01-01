@@ -5,14 +5,14 @@
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_gate::core_body::part_b::secret::{
-    LendArgs, PutArgs, PutDone, RevealArgs, RotateArgs, USE, UseArgs,
+    LEND, LendArgs, PutArgs, PutDone, REVEAL, RevealArgs, RotateArgs, USE, UseArgs,
 };
 use core_gate::effect::words::{REQUEST_NOT_DECLARED, SEND_OUTCOME_UNKNOWN};
 use core_gate::effect::{IntentOutcome, IntentRow, LookUp, OutsidePort, SendOutcome};
 use core_gate::tick::TickBudget;
 use core_gate::types::{CallAnswer, Receipt, ReceiptEnd};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::secret::{Destination as At, RequestClass, RequestShape};
+use core_pack_api::decls::secret::{RequestClass, RequestShape};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{Answer as Done, *};
 use core_rows::scope::{Moment, Place};
@@ -22,7 +22,7 @@ use core_secret::{LendRecord, SecretId, words};
 use core_vault::log::log_place;
 use host_node::outside::{Address, CERTIFICATE_REFUSED, NO_TLS_SESSION, Reached, Resolver};
 use proofs_harness::recording::Taken;
-use proofs_host::{Answer, Authority, Build, Route, Service, Vault, decode, holds, refused};
+use proofs_host::{Answer, Authority, Build, Route, Service, Vault, decode, done, holds, refused};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -38,7 +38,6 @@ const MARK: Name = Name::new("wire.mark");
 const FETCH: Name = Name::new("wire.fetch");
 const SEND: Name = Name::new("wire.send");
 const ASK: Name = Name::new("wire.ask");
-/// Hands its caller's `secret.use` to the core's verb.
 const NESTED: Name = Name::new("wire.nested");
 const OUTCOME: Name = Name::new("wire.outcome");
 const BEFORE_USE: Name = Name::new("wire.before_use");
@@ -100,11 +99,19 @@ fn mark(what: &str) -> RowKey {
     RowKey::new(MARK, what.as_bytes().to_vec())
 }
 
-struct Body;
+enum Body {
+    Installed,
+    // A different pin would wrongly accept even a failed lookup.
+    AnotherPin,
+}
 
 impl CompiledBody for Body {
     fn pin(&self) -> Pin {
-        wire().pin()
+        let mut pin = wire().pin();
+        if matches!(self, Self::AnotherPin) {
+            pin.version = Version::new(9, 0, 0);
+        }
+        pin
     }
     fn call(
         &self,
@@ -114,6 +121,10 @@ impl CompiledBody for Body {
         input: &[u8],
         core: &dyn CoreCalls,
     ) -> Result<Done, Refusal> {
+        assert!(
+            matches!(self, Self::Installed),
+            "{name} ran under the wrong pin"
+        );
         let put =
             |what, value: &Vec<u8>| Batch::new().put(Draft::of(mark(what), MARK, cx.place, value));
         if *name == NESTED {
@@ -157,7 +168,6 @@ impl CompiledBody for Body {
             other => panic!("{other:?}"),
         }
     }
-    /// A use of a login for "/rewrite-me" is led to another path.
     fn hook(
         &self,
         _: &Name,
@@ -165,6 +175,10 @@ impl CompiledBody for Body {
         _: &dyn View,
         point: &HookPoint,
     ) -> Result<Vec<HookOutcome>, Refusal> {
+        assert!(
+            matches!(self, Self::Installed),
+            "hook ran under the wrong pin"
+        );
         let mut frame: ActInput = decode(&point.args);
         let mut args: UseArgs = decode(&frame.args);
         if args.request.path != "/rewrite-me" {
@@ -175,46 +189,11 @@ impl CompiledBody for Body {
         Ok(vec![HookOutcome::Rewrite(frame.encode())])
     }
     fn read_look_up(&self, _: &Name, answer: &FarAnswer) -> LookUpVerdict {
-        if answer.status == 200 {
+        if matches!(self, Self::AnotherPin) || answer.status == 200 {
             LookUpVerdict::Taken(answer.clone())
         } else {
             LookUpVerdict::CannotTell
         }
-    }
-}
-
-/// A body of the same pack under a pin this vault never took: it reads every answer as "taken".
-struct AnotherPin;
-
-impl CompiledBody for AnotherPin {
-    fn pin(&self) -> Pin {
-        let version = Version::new(9, 0, 0);
-        Pin {
-            version,
-            ..wire().pin()
-        }
-    }
-    fn call(
-        &self,
-        verb: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &[u8],
-        _: &dyn CoreCalls,
-    ) -> Result<Done, Refusal> {
-        panic!("{verb}")
-    }
-    fn hook(
-        &self,
-        hook: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        panic!("{hook}")
-    }
-    fn read_look_up(&self, _: &Name, answer: &FarAnswer) -> LookUpVerdict {
-        LookUpVerdict::Taken(answer.clone())
     }
 }
 
@@ -223,15 +202,12 @@ fn place() -> Place {
 }
 
 fn opened(build: Build) -> Vault {
-    let mut vault = Vault::open(build.with_pack(wire(), Body));
+    let mut vault = Vault::open(build.with_pack(wire(), Body::Installed));
     vault.install(&wire());
     vault
 }
 
-type Login = (SecretId, Id, String);
-
-/// The Owner keeps a login bound to `host` for each of the verbs above.
-fn keep(vault: &mut Vault, host: &str, placement: Placement, value: &[u8]) -> Login {
+fn keep(vault: &mut Vault, host: &str, placement: Placement, value: &[u8]) -> LoginUse {
     let account = Id::of(Purpose::new("test.host.account"), &[host.as_bytes()]);
     let destination = Destination {
         host: host.into(),
@@ -250,85 +226,75 @@ fn keep(vault: &mut Vault, host: &str, placement: Placement, value: &[u8]) -> Lo
         value: value.to_vec(),
     };
     let kept: PutDone = vault.owner(Name::new("secret.put"), &put, log_place());
-    (kept.secret, account, host.into())
+    LoginUse {
+        login: kept.secret.0,
+        account,
+        destination,
+    }
 }
 
-fn request(host: &str, method: &str, path: &str, login: Option<&Login>) -> RequestFrame {
-    let login = login.map(|(login, account, host)| LoginUse {
-        login: login.0,
-        account: *account,
-        destination: At {
-            host: host.clone(),
-            subdomains: false,
-        },
-    });
-    let (host, method, path) = (host.into(), method.into(), path.into());
-    let body = b"a private row".to_vec();
+fn request(host: &str, method: &str, path: &str, login: Option<&LoginUse>) -> RequestFrame {
     RequestFrame {
-        host,
-        method,
-        path,
-        body,
-        login,
+        host: host.into(),
+        method: method.into(),
+        path: path.into(),
+        body: b"a private row".to_vec(),
+        login: login.cloned(),
         ..RequestFrame::default()
     }
 }
 
-/// The Owner calls a verb of the pack with a request.
 fn act(vault: &mut Vault, verb: Name, request: &RequestFrame) -> CallAnswer {
     vault.owner_answer(verb, &request.encode(), place())
 }
 
-/// The core's own use of a login: `POST` to the mail service at `path`.
-fn use_of(login: &Login, path: &str) -> UseArgs {
-    let (host, method, path) = (MAIL.into(), "POST".into(), path.into());
-    let destination = Destination {
-        host: login.2.clone(),
-        subdomains: false,
-    };
-    let binding = Binding {
-        account: login.1,
-        destination,
-        purpose: USE,
-    };
+fn use_of(login: &LoginUse, path: &str) -> UseArgs {
     UseArgs {
-        secret: login.0,
-        binding,
-        request: OutsideRequest { host, method, path },
+        secret: SecretId(login.login),
+        binding: Binding {
+            account: login.account,
+            destination: login.destination.clone(),
+            purpose: USE,
+        },
+        request: OutsideRequest {
+            host: MAIL.into(),
+            method: "POST".into(),
+            path: path.into(),
+        },
     }
 }
 
 fn journalled(answer: CallAnswer) {
-    let end = match &answer {
-        CallAnswer::Done { receipt, .. } => receipt.end,
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(end, ReceiptEnd::IntentWritten);
+    assert!(
+        matches!(&answer,CallAnswer::Done{receipt,..} if receipt.end == ReceiptEnd::IntentWritten),
+        "{answer:?}"
+    );
 }
 
-/// What the intents of the closed vault keep of their outcomes: the far side's answer, or why there is none.
-fn outcomes(vault: &mut Vault) -> Vec<Result<FarAnswer, String>> {
-    let rows = vault
+fn outcomes(vault: &mut Vault) -> (Vec<FarAnswer>, Vec<(Name, String)>) {
+    let (mut sent, mut failed) = (vec![], vec![]);
+    let intents = vault
         .stored_rows()
         .into_iter()
-        .filter(|(key, _)| key.table.as_str() == "gate.intent");
-    let outcomes = rows.filter_map(|(_, row)| row.read_in_form::<IntentRow>().unwrap().outcome);
-    let told = outcomes.map(|outcome| match outcome {
-        IntentOutcome::Sent { answer } => Ok(FarAnswer::read(&answer).unwrap()),
-        IntentOutcome::Failed { why, word, .. } => Err(format!("{word}: {why}")),
-        other => Err(format!("{other:?}")),
-    });
-    told.collect()
+        .filter(|(key, _)| key.table == core_gate::kinds::TABLE_INTENT);
+    for (_, row) in intents {
+        match row.read_in_form::<IntentRow>().unwrap().outcome {
+            Some(IntentOutcome::Sent { answer }) => sent.push(FarAnswer::read(&answer).unwrap()),
+            Some(IntentOutcome::Failed { word, why, .. }) => failed.push((word, why)),
+            Some(IntentOutcome::NotConfirmed) => panic!("unexpected unconfirmed intent"),
+            None => {}
+        }
+    }
+    (sent, failed)
 }
 
-/// A login leaves only in a request the pack declared, to the host its binding names, whoever asks for it; the far
-/// side's answer comes back with its named headers and without the login; an effect leaves once, after its commit, and
-/// the pack hears its outcome once, across a reopen.
 #[test]
 fn an_effect_that_names_a_login_leaves_only_to_the_destination_its_binding_names() {
-    let said = String::from_utf8_lossy(ACCESS).into_owned();
+    let said = std::str::from_utf8(ACCESS).unwrap();
     let head = format!(
-        "HTTP/1.1 429 Slow\r\nRetry-After: 30\r\nSet-Cookie: a-cookie\r\nLocation: /next?echo={said}\r\nX-RateLimit-{said}: 1\r\nServer: made-up\r\nContent-Length: 9\r\n\r\nslow down"
+        "HTTP/1.1 429 Slow\r\n\
+        Retry-After: 30\r\nSet-Cookie: a-cookie\r\nLocation: /next?echo={said}\r\n\
+        X-RateLimit-{said}: 1\r\nServer: made-up\r\nContent-Length: 9\r\n\r\nslow down"
     );
     let slow = Route::new("GET", "/messages", move |_| {
         Answer::as_written(head.clone())
@@ -351,19 +317,15 @@ fn an_effect_that_names_a_login_leaves_only_to_the_destination_its_binding_names
         query: vec![("q".into(), "is new".into())],
         ..request(MAIL, "GET", "/messages", Some(&to_mail))
     };
-    let output = proofs_host::done(act(&mut vault, FETCH, &fetch), &FETCH).0;
+    let output = done(act(&mut vault, FETCH, &fetch), &FETCH).0;
     let answer = FarAnswer::read(&output).unwrap();
     assert_eq!(
         (answer.status, answer.body.as_slice()),
         (429, &b"slow down"[..])
     );
-    let headers: Vec<_> = answer
-        .headers
-        .iter()
-        .map(|(name, _)| name.as_str())
-        .collect();
-    assert_eq!(headers.len(), 2, "{headers:?}");
-    assert!(answer.header("retry-after") == Some("30") && answer.header("location").is_some());
+    assert_eq!(answer.headers.len(), 2, "{answer:?}");
+    assert_eq!(answer.header("retry-after"), Some("30"));
+    assert!(answer.header("location").is_some());
     assert!(!holds(&output, ACCESS));
     let seen = mail.seen().remove(0);
     assert_eq!(
@@ -384,7 +346,10 @@ fn an_effect_that_names_a_login_leaves_only_to_the_destination_its_binding_names
     let rewritten = refused(vault.owner_answer(USE, &use_of(&to_mail, "/rewrite-me"), log_place()));
     assert_eq!(rewritten.word, core_gate::words::HOOK_REWROTE_OUT_OF_REACH);
     // Refused before the send: a binding the value does not have, and a host the binding does not name.
-    let forged = (to_mail.0, to_mail.1, OTHER.to_owned());
+    let forged = LoginUse {
+        destination: to_other.destination.clone(),
+        ..to_mail.clone()
+    };
     for (host, path, login) in [(OTHER, "/in", &forged), (MAIL, "/send", &to_other)] {
         journalled(act(
             &mut vault,
@@ -406,22 +371,17 @@ fn an_effect_that_names_a_login_leaves_only_to_the_destination_its_binding_names
     vault.ticks_and_refusals(5);
     assert_eq!((mail.seen().len(), other.seen().len()), (2, 0));
     assert_eq!(mail.seen()[1].body, b"a private row");
-    let outcomes = outcomes(&mut vault);
-    let sent: Vec<_> = outcomes.iter().flatten().collect();
+    let (sent, failed) = outcomes(&mut vault);
     assert_eq!(
         sent,
-        [&FarAnswer {
+        [FarAnswer {
             status: 202,
             ..FarAnswer::default()
         }]
     );
+    assert_eq!(failed.len(), 2, "{failed:?}");
     for word in [words::BINDING_NOT_ON_RECORD, words::WRONG_DESTINATION] {
-        assert!(
-            outcomes.iter().any(|told| told
-                .as_ref()
-                .is_err_and(|why| why.starts_with(word.as_str()))),
-            "{outcomes:?}"
-        );
+        assert!(failed.iter().any(|(w, _)| *w == word), "{failed:?}");
     }
     let marks = vault.rows_of::<Vec<u8>>(&MARK);
     let heard = marks.iter().filter_map(|mark| FarAnswer::read(mark));
@@ -431,8 +391,6 @@ fn an_effect_that_names_a_login_leaves_only_to_the_destination_its_binding_names
     );
 }
 
-/// A login that renews itself buys a short-lived value with the kept one, at the issuer alone; it buys again when the
-/// value is refused and when the Owner rotates the login. No row and no answer holds either value.
 #[test]
 fn a_forced_renewal_leaves_neither_value_in_a_row_in_the_bodys_answer_or_in_a_receipt() {
     let issued = std::sync::atomic::AtomicUsize::new(1);
@@ -464,24 +422,24 @@ fn a_forced_renewal_leaves_neither_value_in_a_row_in_the_bodys_answer_or_in_a_re
         path: "/token".into(),
     };
     let login = keep(&mut vault, MAIL, placement, REFRESH);
-    let mut fetch = |vault: &mut Vault| {
+    let fetch = |vault: &mut Vault| {
         let answer = act(
             vault,
             FETCH,
             &request(MAIL, "GET", "/messages", Some(&login)),
         );
         let told = format!("{answer:?}");
-        let output = proofs_host::done(answer, &FETCH).0;
+        let output = done(answer, &FETCH).0;
         assert_eq!(FarAnswer::read(&output).unwrap().status, 200);
         assert!(!holds(&output, b"stand-in-") && !told.contains("stand-in-"));
     };
     fetch(&mut vault);
     let rotate = RotateArgs {
-        secret: login.0,
+        secret: SecretId(login.login),
         value: b"stand-in-refresh-0002".to_vec(),
     };
     let verb = Name::new("secret.rotate");
-    proofs_host::done(
+    done(
         vault.owner_answer(verb.clone(), &rotate, log_place()),
         &verb,
     );
@@ -507,8 +465,6 @@ fn a_forced_renewal_leaves_neither_value_in_a_row_in_the_bodys_answer_or_in_a_re
     assert!(vault.tables_holding(b"stand-in-").is_empty());
 }
 
-/// The bytes of a lend reach the sandbox and those of a reveal the recipient the opener handed in, and nothing else;
-/// after its cutoff a lend ends, and its clean-up is owed until the sandbox has seen it done.
 #[test]
 fn a_lends_bytes_reach_the_sandbox_only_and_its_clean_up_is_seen_done_through_it() {
     let (sandbox, recipient) = (Taken::default(), Taken::default());
@@ -517,7 +473,7 @@ fn a_lends_bytes_reach_the_sandbox_only_and_its_clean_up_is_seen_done_through_it
         opening.ports.sandbox = Some(Box::new(lent.clone()));
         opening.ports.reveal_recipient = Some(Box::new(revealed.clone()));
     }));
-    let secret = keep(&mut vault, MAIL, Placement::BearerHeader, ACCESS).0;
+    let secret = SecretId(keep(&mut vault, MAIL, Placement::BearerHeader, ACCESS).login);
     let id = |what: &str| Id::of(Purpose::new("test.host.outside"), &[what.as_bytes()]);
     let (yes, until) = (id("the Owner's yes"), Moment(vault.now() + 50_000));
     let (holder, target) = (id("the holder"), LendTarget::Sandbox(id("the sandbox")));
@@ -533,16 +489,8 @@ fn a_lends_bytes_reach_the_sandbox_only_and_its_clean_up_is_seen_done_through_it
         why: "the Owner reads it".into(),
         basis: RevealBasis::OwnerYes(yes),
     };
-    let lent = proofs_host::done(
-        vault.owner_answer(Name::new("secret.lend"), &lend, log_place()),
-        &USE,
-    )
-    .0;
-    let revealed = proofs_host::done(
-        vault.owner_answer(Name::new("secret.reveal"), &reveal, log_place()),
-        &USE,
-    )
-    .0;
+    let lent = done(vault.owner_answer(LEND, &lend, log_place()), &LEND).0;
+    let revealed = done(vault.owner_answer(REVEAL, &reveal, log_place()), &REVEAL).0;
     assert_eq!(
         (sandbox.bytes(), recipient.bytes()),
         (vec![ACCESS.to_vec()], vec![ACCESS.to_vec()])
@@ -569,8 +517,6 @@ fn a_lends_bytes_reach_the_sandbox_only_and_its_clean_up_is_seen_done_through_it
     assert_eq!(sandbox.bytes().len(), 1);
 }
 
-/// An act that waits for the answer of its send is run again with it, also after a stop between the two; a second machine
-/// that holds the intent sends nothing, and no store keeps a word of the request or of the answer.
 #[test]
 fn t5_a_second_machine_that_receives_the_intent_sends_nothing_and_holds_only_its_digest_and_its_status()
  {
@@ -611,7 +557,6 @@ fn t5_a_second_machine_that_receives_the_intent_sends_nothing_and_holds_only_its
     }
 }
 
-/// A port whose send stops the process, as a machine that loses power after the request left.
 struct StopsAtTheSend;
 
 impl OutsidePort for StopsAtTheSend {
@@ -623,10 +568,10 @@ impl OutsidePort for StopsAtTheSend {
     }
 }
 
-/// A send of this vault that a stop left without an outcome, its look-up kept with it.
 fn stopped_at_the_send(service: &Service) -> Vault {
-    let mut build = Build::default().reaching(MAIL, service);
-    build.outside.insert(WIRE, Arc::new(StopsAtTheSend));
+    let build = Build::default()
+        .reaching(MAIL, service)
+        .with_outside(WIRE, Arc::new(StopsAtTheSend));
     let mut vault = opened(build);
     vault.keep_what_was_sent();
     let look_up = LookUpFrame {
@@ -641,13 +586,14 @@ fn stopped_at_the_send(service: &Service) -> Vault {
     };
     journalled(act(&mut vault, SEND, &send));
     let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| vault.ticks(1)));
-    assert!(stopped.is_err());
+    assert_eq!(
+        stopped.unwrap_err().downcast_ref::<&str>(),
+        Some(&"the machine stopped")
+    );
     vault.build.outside.clear();
     vault
 }
 
-/// A send that a stop left without an outcome is not sent again: the pack's own question, kept with the request, is asked
-/// after the reopen, and its answer is the outcome.
 #[test]
 fn a_look_up_of_the_packs_own_is_asked_after_a_stop_and_a_reopen() {
     let found = Route::new("GET", "/messages", |_| Answer::new(200, "found"));
@@ -667,18 +613,16 @@ fn a_look_up_of_the_packs_own_is_asked_after_a_stop_and_a_reopen() {
         body: b"found".to_vec(),
         ..FarAnswer::default()
     };
-    assert_eq!(outcomes(&mut vault), [Ok(found)]);
+    assert_eq!(outcomes(&mut vault), (vec![found], vec![]));
 }
 
-/// The answer is read by the body that sent, where it runs, and by no other: neither a body of another pin, first in the
-/// build, nor the body of a pack that was switched off meanwhile. Then nobody can tell, and the Owner is asked.
 #[test]
 fn a_look_up_is_read_by_the_body_that_sent_alone() {
     for (status, switched_off) in [(503, false), (200, true)] {
         let answer = Route::new("GET", "/messages", move |_| Answer::new(status, "words"));
         let service = Service::start(vec![answer]);
         let mut vault = stopped_at_the_send(&service);
-        vault.build.bodies.insert(0, Arc::new(AnotherPin));
+        vault.build.bodies.insert(0, Arc::new(Body::AnotherPin));
         vault.reopen();
         if switched_off {
             let off = Name::new("pack.switch_off");
@@ -691,14 +635,13 @@ fn a_look_up_is_read_by_the_body_that_sent_alone() {
         };
         assert!(receipts.iter().any(asked), "{receipts:?}");
         assert!(service.seen().iter().all(|seen| seen.method == "GET"));
-        assert_eq!(outcomes(&mut vault), []);
+        assert_eq!(outcomes(&mut vault), (vec![], vec![]));
     }
 }
 
-/// The notice marker survives a failed chat delivery, not a successful one.
 #[test]
 fn b5_notifier_and_secret_hands_ask_reaches_owner_sink_and_retries_on_failure() {
-    use core_gate::core_body::part_b::secret::REVEAL;
+    use core_checkin::port::Notifier;
     use core_pack_api::decls::grant::Holder;
     use host_node::ask_notifier::{AskNotifier, AskSink};
     use proofs_host::{CheckinNotice, NoticeDelivery, WORK_NOTICE};
@@ -772,14 +715,27 @@ fn b5_notifier_and_secret_hands_ask_reaches_owner_sink_and_retries_on_failure() 
         (ask.ask, ask.rung, ask.effect)
     );
     assert_eq!(notice.class, ask.class);
+    assert_eq!(notifier.recent(), [notice.clone()]);
     assert_eq!(notifier.drain(), [notice.clone()]);
+    assert!(notifier.recent().is_empty());
     let sent = postcard::to_allocvec(notice).unwrap();
     assert!(!holds(&sent, ACCESS) && !holds(&sent, reveal.why.as_bytes()));
+
+    let local = AskNotifier::new();
+    let mut notice = notice.clone();
+    for rung in 0..=256 {
+        notice.rung = rung;
+        assert_eq!(local.send(&notice), NoticeDelivery::Sent);
+    }
+    let recent = local.recent();
+    assert!(recent.iter().map(|n| n.rung).eq(1..=256));
+    assert_eq!(local.drain(), recent);
+    assert!(local.recent().is_empty());
 }
 
 #[test]
 fn b5_notifier_and_secret_hands_default_host_lends_cleans_up_and_reveals_with_zero_output_leak() {
-    use core_gate::core_body::part_b::secret::{LEND, LendMade, REVEAL};
+    use core_gate::core_body::part_b::secret::LendMade;
     use core_secret::custody::{TABLE_LEND, WORK_LEND_CLEANUP};
     use std::fs;
 
@@ -791,7 +747,7 @@ fn b5_notifier_and_secret_hands_default_host_lends_cleans_up_and_reveals_with_ze
     let path = vault.machine.keys().join("lent-secrets/login");
     let until = Moment(vault.now() + 50_000);
     let checked = |answer, verb: Name| {
-        let (output, receipt) = proofs_host::done(answer, &verb);
+        let (output, receipt) = done(answer, &verb);
         assert!(!holds(&output, ACCESS));
         assert!(!holds(&postcard::to_allocvec(&receipt).unwrap(), ACCESS));
         output
@@ -855,9 +811,6 @@ fn b5_notifier_and_secret_hands_default_host_lends_cleans_up_and_reveals_with_ze
     assert!(vault.tables_holding(ACCESS).is_empty());
 }
 
-/// A login leaves over TLS to the name it is for, or in the clear to this machine alone. Each far side below is refused
-/// for its own reason, reads no request and is not tried again; a name is resolved when the request leaves, and an answer
-/// in chunks is kept whole.
 #[test]
 fn a_certificate_of_an_unknown_authority_for_another_name_or_out_of_its_time_fails_the_send_and_no_byte_of_the_request_leaves()
  {
@@ -901,18 +854,16 @@ fn a_certificate_of_an_unknown_authority_for_another_name_or_out_of_its_time_fai
     vault.build.network.resolver = Resolver::Fixed([(MAIL.into(), addresses)].into());
     let beyond = Address::Fixed("192.0.2.1:443".parse().unwrap());
     let resolved = |service: &Service| Address::ResolvedAtPort(service.address().port());
-    let mut led: Vec<_> = far_sides
+    let led = far_sides
         .iter()
         .map(|(_, service)| (resolved(service), true))
-        .collect();
-    led.extend([(beyond, false), (resolved(&good), true)]);
+        .chain([(beyond, false), (resolved(&good), true)]);
     for (address, over_tls) in led {
-        let (look_up, leaves_in_the_clear_beyond_this_machine) = (None, false);
         let reached = Reached {
             address,
-            look_up,
+            look_up: None,
             over_tls,
-            leaves_in_the_clear_beyond_this_machine,
+            leaves_in_the_clear_beyond_this_machine: false,
         };
         vault.build.network.leads_to = [(MAIL.into(), reached)].into();
         vault.build.network.deadline = Duration::from_secs(2);
@@ -920,21 +871,21 @@ fn a_certificate_of_an_unknown_authority_for_another_name_or_out_of_its_time_fai
         journalled(vault.owner_answer(USE, &use_of(&login, "/send"), log_place()));
         vault.ticks(3);
     }
-    let outcomes = outcomes(&mut vault);
-    let whys: Vec<_> = outcomes
-        .iter()
-        .filter_map(|told| told.as_ref().err())
-        .collect();
+    let (sent, failed) = outcomes(&mut vault);
+    let mut whys: Vec<_> = failed.into_iter().map(|(_, why)| why).collect();
     assert_eq!(whys.len(), far_sides.len() + 1, "{whys:?}");
-    assert!(
-        whys.iter().any(|why| why.contains("`over_tls`")),
-        "{whys:?}"
+    assert_eq!(
+        whys.iter()
+            .filter(|why| why.contains(CERTIFICATE_REFUSED))
+            .count(),
+        4
     );
     for (reason, service) in &far_sides {
-        assert!(
-            whys.iter().any(|why| why.contains(reason)),
-            "{reason}: {whys:?}"
-        );
+        let i = whys
+            .iter()
+            .position(|why| why.contains(reason))
+            .unwrap_or_else(|| panic!("{reason}: {whys:?}"));
+        whys.swap_remove(i);
         let heard = service.heard_without_a_session();
         assert!(service.seen().is_empty() && heard.len() <= 1);
         assert!(
@@ -943,18 +894,16 @@ fn a_certificate_of_an_unknown_authority_for_another_name_or_out_of_its_time_fai
                 .any(|heard| holds(heard, ACCESS) || holds(heard, b"/send"))
         );
     }
-    assert_eq!(
-        whys.iter()
-            .filter(|why| why.contains(CERTIFICATE_REFUSED))
-            .count(),
-        4
+    assert!(
+        matches!(&whys[..], [why] if why.contains("`over_tls`")),
+        "{whys:?}"
     );
     let queued = FarAnswer {
         status: 200,
         body: b"queued".to_vec(),
         ..FarAnswer::default()
     };
-    assert_eq!(outcomes.iter().flatten().collect::<Vec<_>>(), [&queued]);
+    assert_eq!(sent, [queued]);
     assert_eq!(
         (good.seen().len(), good.seen()[0].header("host")),
         (1, Some(MAIL))

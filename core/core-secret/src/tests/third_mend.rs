@@ -1,15 +1,7 @@
-//! The third mend of Secret (the reading of the second mend): the lines on what goes back from outside and on a
-//! deposit's rollback, each with the test that shows it.
+//! Malformed frames must stop the reader before it requests further input.
 
 use super::*;
 
-fn owner_puts(placement: Placement) -> PutAsk {
-    PutAsk { place: world_place(), bindings: vec![binding()], placement, paid: false, by: PutBy::Owner(id("owner")), now: Moment(10) }
-}
-
-/// MED (`codec.rs:108`): a stored envelope that arrives in pieces (a list of numbers, hex text) is judged frame by
-/// frame as it is read, and refused at its first bad frame: what stands after that frame is never asked for, so
-/// it is never materialized. A whole one reads as the binary form reads it.
 #[test]
 fn a_stored_envelope_that_arrives_in_pieces_is_refused_at_its_first_bad_frame() {
     use serde::Deserialize;

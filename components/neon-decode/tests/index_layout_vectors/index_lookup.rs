@@ -10,7 +10,6 @@ use neon_decode::index::{
         SEG_HEAD8, SEG_TAG8,
     },
     writer::{write_tail, SegmentOptions, SegmentWriter},
-    xxh64::Xxh64,
     AnchorHit, ExactText, FileKind, Generation, GenerationEntry, IndexError, LookupStats, Mapping, OpenedFile,
     BackWindowRule, PageCache, Reader, ReaderTuning, Segment, TailIndexMode,
 };
@@ -18,52 +17,11 @@ use std::{sync::Arc, time::Duration};
 
 const PAGE: usize = 16384;
 
-fn map(bytes: Vec<u8>) -> Arc<Mapping> {
-    Arc::new(Mapping::from_vec(bytes))
-}
+use super::{brute_force, le32, map, put32, reseal, tuples, Laid};
 
-fn le32(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
-}
-
-/// One turn as laid: its scope, id, the global offset of its first byte, its bytes.
-#[derive(Clone, Debug)]
-struct Laid {
-    scope: u64,
-    turn_id: u64,
-    global: u64,
-    bytes: Vec<u8>,
-}
-
-type Tuple = (u64, u64, u32, u64);
-
-/// Every occurrence of `cue` in the turns of the granted scopes, in the order (turn_id, scope, off) descending.
-fn brute_force(turns: &[Laid], scopes: &[u64], cue: &[u8]) -> Vec<Tuple> {
-    let mut out = Vec::new();
-    for t in turns.iter().filter(|t| scopes.contains(&t.scope)) {
-        if t.bytes.len() < cue.len() {
-            continue;
-        }
-        for off in 0..=t.bytes.len() - cue.len() {
-            if &t.bytes[off..off + cue.len()] == cue {
-                out.push((t.scope, t.turn_id, off as u32, t.global + off as u64));
-            }
-        }
-    }
-    out.sort_by(|a, b| (b.1, b.0, b.2).cmp(&(a.1, a.0, a.2)));
-    out
-}
-
-fn tuples(hits: &[AnchorHit]) -> Vec<Tuple> {
-    hits.iter().map(|h| (h.scope, h.turn_id, h.off, h.global_off)).collect()
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Form {
-    Dense,
-    PackedLz4,
-    PackedPlain,
-}
+#[path = "../support/index_files.rs"]
+mod index_files;
+use index_files::{check_stats_sums, finish, Form, FORMS};
 
 /// Lays `turns` (`(turn_id, bytes)`) as one segment of `scope` at `base` from relative offset `start`, and gives
 /// its generation entries in `form`.
@@ -79,20 +37,7 @@ fn segment_entries(scope: u64, base: u64, start: u32, span: u32, turns: &[(u64, 
         };
         laid.push(Laid { scope, turn_id: *id, global: base + u64::from(rel), bytes: bytes.clone() });
     }
-    let built = writer.build().unwrap();
-    let open = |kind, bytes| GenerationEntry { scope, base, file: OpenedFile::open(kind, map(bytes)).unwrap() };
-    match form {
-        Form::Dense => {
-            let (segment, text) = built.dense_pair();
-            let mut out = vec![open(FileKind::Segment, segment)];
-            if built.header().n_pages > 0 {
-                out.push(open(FileKind::Text, text));
-            }
-            out
-        }
-        Form::PackedLz4 => vec![open(FileKind::Segment, built.packed_part(CODEC_LZ4).unwrap().file)],
-        Form::PackedPlain => vec![open(FileKind::Segment, built.packed_part(CODEC_PLAIN).unwrap().file)],
-    }
+    finish(writer, scope, base, form)
 }
 
 fn tail_entry(scope: u64, base: u64, turns: &[(u64, Vec<u8>)], laid: &mut Vec<Laid>) -> GenerationEntry {
@@ -139,7 +84,7 @@ pub(super) fn a_turn_ending_on_the_last_byte_of_the_last_stored_page() {
         assert_eq!(start + last.len(), end, "the turn's last byte is byte 16383 of page {}", pages - 1);
         let turns = vec![(1u64, first), (2u64, last)];
         let mut results = Vec::new();
-        for form in [Form::Dense, Form::PackedLz4, Form::PackedPlain] {
+        for &form in FORMS {
             let mut laid = Vec::new();
             let entries = segment_entries(3, 0, 0, (pages + 2) * PAGE as u32, &turns, SegmentOptions::default(), form,
                 &mut laid);
@@ -167,26 +112,14 @@ pub(super) fn a_turn_ending_on_the_last_byte_of_the_last_stored_page() {
             r.anchor_hits(&[3], b"trailing_marker!", 1, &mut ending).unwrap();
             assert_eq!(ending[0].off + 16, ending[0].turn_len, "the occurrence ends its turn and is taken");
         }
-        let per_form = results.len() / 3;
-        assert_eq!(results[..per_form], results[per_form..2 * per_form]);
-        assert_eq!(results[..per_form], results[2 * per_form..]);
+        assert_eq!(results.len(), 4 * FORMS.len());
+        for group in results.chunks_exact(4).skip(1) {
+            assert_eq!(group, &results[..4]);
+        }
     }
 }
 
-/// A deterministic generator of test text.
-struct Rng(u64);
-
-impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0
-    }
-    fn below(&mut self, n: usize) -> usize {
-        (self.next() % n as u64) as usize
-    }
-}
+use super::xorshift::Rng;
 
 #[derive(Clone, Copy, Debug)]
 enum Corpus {
@@ -294,17 +227,9 @@ const TUNINGS: [ReaderTuning; 6] = [
         proved_first: true, ..ReaderTuning::PLANS_AS_WRITTEN },
 ];
 
-/// Every page open is counted under one purpose, and every probed segment under one plan.
 fn check_counters(stats: &LookupStats, label: &str) {
-    assert_eq!(stats.page_opens, stats.range_opens_miss + stats.range_opens_found + stats.verify_opens_before_anchor
-        + stats.verify_opens_past_depth + stats.bytes_opens, "{label}: {stats:?}");
-    assert_eq!(stats.segments_probed + stats.tails_by_index, stats.plans_one_probe + stats.plans_shifts
-        + stats.plans_none + stats.plans_back_window, "{label}: {stats:?}");
-    if stats.tails_by_index > 0 && stats.tail_bytes_scanned > 0 {
-        panic!("{label}: a tail was scanned although the lookup went through tail indexes: {stats:?}");
-    }
-    assert!(stats.segments_empty_without_pages >= stats.plans_none, "{label}: {stats:?}");
-    assert!(stats.segments_empty_without_pages <= stats.segments_probed + stats.tails_by_index, "{label}: {stats:?}");
+    check_stats_sums(stats, label);
+    assert!(stats.tails_by_index == 0 || stats.tail_bytes_scanned == 0, "{label}: {stats:?}");
 }
 
 /// The whole answer and a bounded one, with the plans as written and with the page-open reductions: the same
@@ -314,16 +239,15 @@ fn check_lookup(r: &mut Reader, laid: &[Laid], scopes: &[u64], cue: &[u8], exact
     -> (LookupStats, LookupStats) {
     let all = brute_force(laid, scopes, cue);
     let mut out = Vec::new();
-    let mut runs = Vec::new();
     let mut answers = Vec::new();
-    for tuning in [ReaderTuning::PLANS_AS_WRITTEN, TUNINGS[5], ReaderTuning::default()] {
+    let [_, forced, default] = [ReaderTuning::PLANS_AS_WRITTEN, TUNINGS[5], ReaderTuning::default()].map(|tuning| {
         r.set_tuning(tuning);
         let stats = r.anchor_hits(scopes, cue, usize::MAX, &mut out).unwrap();
         check_counters(&stats, label);
         assert_eq!(stats.hits_examined as usize, out.len());
         answers.push(tuples(&out));
-        runs.push(stats);
-    }
+        stats
+    });
     assert!(answers.windows(2).all(|w| w[0] == w[1]), "{label}: the reductions change the hits of cue {cue:?}");
     let got = answers.pop().unwrap();
     if exact {
@@ -346,7 +270,7 @@ fn check_lookup(r: &mut Reader, laid: &[Laid], scopes: &[u64], cue: &[u8], exact
         check_counters(&read, label);
     }
     r.set_tuning(ReaderTuning::default());
-    (runs[2], runs[1])
+    (default, forced)
 }
 
 /// The lookup equals a plain scan over the turns for random cues: forms A (LZ4, plain) and B and the tail;
@@ -417,9 +341,7 @@ pub(super) fn an_older_segment_waits_until_its_bound_leads() {
             (next_id, body)
         }).collect();
         let span = span_for(&turns, 0);
-        for form in [Form::PackedLz4] {
-            entries.extend(segment_entries(6, base, 0, span, &turns, SegmentOptions::default(), form, &mut laid));
-        }
+        entries.extend(segment_entries(6, base, 0, span, &turns, SegmentOptions::default(), Form::PackedLz4, &mut laid));
         base += u64::from(span);
     }
     let all = brute_force(&laid, &[6], b"the deferred marker");
@@ -473,8 +395,7 @@ pub(super) fn the_back_window_answers_a_rare_cue_with_a_common_suffix() {
             let all = brute_force(&laid, &[3], &cue);
             assert!(!all.is_empty() && all.len() < 64 && span as usize / PAGE > 100, "round {round}: {} occurrences",
                 all.len());
-            let mut counts = Vec::new();
-            for tuning in [ReaderTuning::PLANS_AS_WRITTEN, ReaderTuning::default()] {
+            let [before, after] = [ReaderTuning::PLANS_AS_WRITTEN, ReaderTuning::default()].map(|tuning| {
                 let cache = PageCache::new(4096);
                 let mut r = reader(entries.clone(), &cache);
                 r.set_tuning(tuning);
@@ -482,9 +403,8 @@ pub(super) fn the_back_window_answers_a_rare_cue_with_a_common_suffix() {
                 let stats = r.anchor_hits(&[3], &cue, usize::MAX, &mut out).unwrap();
                 check_counters(&stats, "back window");
                 assert_eq!(tuples(&out), all, "round {round} {form:?} {tuning:?}");
-                counts.push(stats);
-            }
-            let (before, after) = (counts[0], counts[1]);
+                stats
+            });
             assert_eq!(after.plans_back_window, 1, "round {round} {form:?}: {after:?}");
             assert!(after.candidates_checked * 4 < before.candidates_checked, "round {round} {form:?}: {before:?} {after:?}");
             if form == Form::PackedLz4 {
@@ -611,71 +531,61 @@ pub(super) fn a_tail_answers_alike_through_its_index_and_by_the_scan() {
     assert_eq!(indexed, cues.iter().filter(|c| c.len() >= 3).count() * 6);
 }
 
-/// Answer 29 N1 and the B2 case of the letter of 02:05: 50,000 turns that all end with the same 16-byte footer.
-/// The lookup takes the 256 learned last, turn-ending ones included, and stops there.
-pub(super) fn fifty_thousand_turn_ending_footers_stop_at_the_bound() {
-    const FOOTER: &[u8; 16] = b"\n</tool_response";
+const FOOTER: &[u8; 16] = b"\n</tool_response";
+
+fn footer_turns() -> Vec<(u64, Vec<u8>)> {
     let mut rng = Rng(42);
-    let turns: Vec<(u64, Vec<u8>)> = (1..=50_000u64).map(|id| {
+    (1..=50_000u64).map(|id| {
         let len = 20 + rng.below(60);
         let mut body = turn_text(&mut rng, Corpus::Ascii, len);
         body.extend_from_slice(FOOTER);
         (id, body)
-    }).collect();
+    }).collect()
+}
+
+/// Answer 29 N1. Only the lookup is timed. Drop the reader (and potentially the whole index) afterwards.
+fn footer_lookup(mut reader: Reader, laid: &[Laid]) -> LookupStats {
+    let (out, stats, _reader) = within(Duration::from_secs(60), move || {
+        let mut out = Vec::new();
+        let stats = reader.anchor_hits(&[1], FOOTER, 256, &mut out).unwrap();
+        (out, stats, reader)
+    });
+    assert_eq!(tuples(&out), brute_force(laid, &[1], FOOTER)[..256]);
+    assert_eq!(stats.hits_examined, 256);
+    for (i, hit) in out.iter().enumerate() {
+        assert_eq!((hit.turn_id, hit.off + 16), (50_000 - i as u64, hit.turn_len));
+    }
+    stats
+}
+
+pub(super) fn fifty_thousand_turn_ending_footers_stop_at_the_bound() {
+    let turns = footer_turns();
     let span = span_for(&turns, 0);
     for form in [Form::PackedLz4, Form::Dense] {
         let mut laid = Vec::new();
         let entries = segment_entries(1, 0, 0, span, &turns, SegmentOptions::default(), form, &mut laid);
-        let cache = PageCache::new(1024);
-        let r = reader(entries, &cache);
-        let (out, stats, r) = within(Duration::from_secs(60), move || {
-            let mut r = r;
-            let mut out = Vec::new();
-            let stats = r.anchor_hits(&[1], FOOTER, 256, &mut out).unwrap();
-            (out, stats, r)
-        });
-        assert_eq!(out.len(), 256);
-        assert_eq!(stats.hits_examined, 256);
-        for (i, hit) in out.iter().enumerate() {
-            assert_eq!((hit.turn_id, hit.off + 16), (50_000 - i as u64, hit.turn_len), "{form:?}: hit {i}");
-        }
-        assert_eq!(tuples(&out), brute_force(&laid, &[1], FOOTER)[..256]);
+        let stats = footer_lookup(reader(entries, &PageCache::new(1024)), &laid);
         assert!(stats.probes <= 4, "{form:?}: {stats:?}");
         assert!(stats.segments_probed == 1, "{form:?}: {stats:?}");
         if form == Form::PackedLz4 {
             assert!(stats.page_opens <= 256, "{form:?}: page opens stay bounded: {stats:?}");
         }
         eprintln!("{form:?}: {stats:?} over {} pages", span as usize / PAGE);
-        drop(r);
     }
 }
 
 /// The same 50,000 footers in a tail (a stream of 4.6 MB): through its derived index and by the scan, the 256
 /// learned last, and bounded work in both modes.
 pub(super) fn fifty_thousand_turn_ending_footers_in_a_tail_stop_at_the_bound() {
-    const FOOTER: &[u8; 16] = b"\n</tool_response";
-    let mut rng = Rng(42);
-    let turns: Vec<(u64, Vec<u8>)> = (1..=50_000u64).map(|id| {
-        let len = 20 + rng.below(60);
-        let mut body = turn_text(&mut rng, Corpus::Ascii, len);
-        body.extend_from_slice(FOOTER);
-        (id, body)
-    }).collect();
+    let turns = footer_turns();
     let mut laid = Vec::new();
     let entry = tail_entry(1, 0, &turns, &mut laid);
-    let expected = brute_force(&laid, &[1], FOOTER)[..256].to_vec();
     let generation = Arc::new(Generation::build(vec![entry], PageCache::new(64)).unwrap());
     assert!(generation.derived_bytes() > 0);
     for mode in [TailIndexMode::Attach, TailIndexMode::Off] {
         let mut r = Reader::new(generation.clone());
         r.set_tail_index(mode);
-        let (out, stats) = within(Duration::from_secs(60), move || {
-            let mut out = Vec::new();
-            let stats = r.anchor_hits(&[1], FOOTER, 256, &mut out).unwrap();
-            (out, stats)
-        });
-        assert_eq!(tuples(&out), expected, "{mode:?}");
-        assert!(out.iter().all(|hit| hit.off + 16 == hit.turn_len));
+        let stats = footer_lookup(r, &laid);
         assert_eq!(stats.page_opens, 0, "{mode:?}: {stats:?}");
         match mode {
             TailIndexMode::Attach => {
@@ -717,8 +627,8 @@ pub(super) fn opened_pages_are_cached_evicted_and_wiped() {
             assert_eq!(out.len(), 16);
             totals.page_opens += stats.page_opens;
             totals.page_hits += stats.page_hits;
-            for hit in out.clone() {
-                let read = r.turn_bytes(&hit, 0, 16, &mut bytes).unwrap();
+            for hit in &out {
+                let read = r.turn_bytes(hit, 0, 16, &mut bytes).unwrap();
                 assert_eq!(bytes, format!("part {part:02} page {:02} ", hit.turn_id % 100 - 1).as_bytes());
                 totals.page_opens += read.page_opens;
                 totals.page_hits += read.page_hits;
@@ -734,8 +644,8 @@ pub(super) fn opened_pages_are_cached_evicted_and_wiped() {
         // Least recently used first: the pages of part 0 went first under capacity 1024, and are cold again.
         let before = cache.stats().opens;
         r.anchor_hits(&[69], b"part 69 page ", 16, &mut out).unwrap();
-        for hit in out.clone() {
-            r.turn_bytes(&hit, 0, 4, &mut bytes).unwrap();
+        for hit in &out {
+            r.turn_bytes(hit, 0, 4, &mut bytes).unwrap();
         }
         assert_eq!(cache.stats().opens, before, "the most recent part is still cached");
         let oldest = laid_hit(&mut r, 0);
@@ -802,38 +712,6 @@ pub(super) fn a_dropped_segment_purges_its_opened_pages() {
     assert!(weak.upgrade().is_none());
 }
 
-/// Writes the digest of items 1 to 13 (14a to 14c with bit 5) over the bytes as they stand.
-fn reseal(b: &mut [u8]) {
-    let flags = le32(b, 12);
-    let (pages, turns, anchors, blocks) =
-        (le32(b, 44) as usize, le32(b, 48) as usize, le32(b, 52) as usize, le32(b, 72) as usize);
-    let a64 = |x: usize| (x + 63) & !63;
-    let mut ranges = Vec::new();
-    let mut at = 128;
-    for (present, len) in [(true, 16 * pages), (true, 16 * turns), (true, 4 * anchors), (flags & 2 != 0, 4 * blocks),
-        (flags & 1 != 0, 12 * blocks), (flags & 4 != 0, 4 * anchors), (flags & 8 != 0, 8 * anchors),
-        (flags & 0x10 != 0, anchors)] {
-        if present {
-            ranges.push((at, len));
-            at = a64(at + len);
-        }
-    }
-    if flags & 0x20 != 0 {
-        let payload = u64::from_le_bytes(b[at + 8..at + 16].try_into().unwrap()) as usize;
-        ranges.push((at, 16 + 16 * pages));
-        ranges.push((a64(at + 16 + 16 * pages), payload));
-    }
-    let mut x = Xxh64::new();
-    for (s, e) in [(16, 24), (24, 32), (12, 16), (8, 12), (32, 112)] {
-        x.update(&b[s..e]);
-    }
-    for (s, len) in ranges {
-        x.update(&b[s..s + len]);
-    }
-    let d = x.finish();
-    b[112..120].copy_from_slice(&d.to_le_bytes());
-}
-
 /// Files that pass `Segment::open` but whose index or text is inconsistent underneath: the lookup never
 /// panics, never hangs and never reads out of bounds; a page that does not open is `Corrupt`.
 pub(super) fn inconsistent_files_give_corrupt_or_some_answer_never_a_panic() {
@@ -856,71 +734,48 @@ pub(super) fn inconsistent_files_give_corrupt_or_some_answer_never_a_panic() {
     let payload = layout.packed_payload(built.header().n_pages) as usize;
     let cues: Vec<Vec<u8>> = (0..12).map(|_| random_cue(&mut rng, &laid, 3)).filter(|c| !c.contains(&0xFF)).collect();
 
-    // A payload byte changed and the digest written again: the page does not open, or opens to another hash.
-    let mut bad_payload = packed.clone();
-    bad_payload[payload + 40] ^= 0x5A;
-    reseal(&mut bad_payload);
-    let seg = Segment::open(map(bad_payload)).unwrap();
-    let generation = Generation::build(vec![GenerationEntry { scope: 4, base: 0, file: OpenedFile::Segment(Arc::new(seg)) }],
-        PageCache::new(16)).unwrap();
-    let mut r = Reader::new(Arc::new(generation));
-    let mut out = Vec::new();
-    let mut corrupt = 0;
-    for cue in &cues {
-        match r.anchor_hits(&[4], cue, 16, &mut out) {
-            Err(IndexError::Corrupt(_)) => corrupt += 1,
-            Ok(_) => {}
-            Err(other) => panic!("{other:?}"),
-        }
-    }
-    assert!(corrupt > 0, "a page whose stored bytes changed is refused at read time");
-
-    // The same in a plain packed part (codec 0), whose pages are read in place: refused at read time, and again
-    // on the next read, in place and through the cache alike.
-    let mut bad_plain = built.packed_part(CODEC_PLAIN).unwrap().file;
-    bad_plain[payload + 40] ^= 0x5A;
-    reseal(&mut bad_plain);
-    let seg = Segment::open(map(bad_plain)).unwrap();
-    let generation = Generation::build(vec![GenerationEntry { scope: 4, base: 0, file: OpenedFile::Segment(Arc::new(seg)) }],
-        PageCache::new(16)).unwrap();
-    let mut r = Reader::new(Arc::new(generation));
-    for tuning in [ReaderTuning::default(), ReaderTuning::PLANS_AS_WRITTEN] {
-        r.set_tuning(tuning);
-        let mut refused = [0, 0];
-        for pass in refused.iter_mut() {
-            for cue in &cues {
-                match r.anchor_hits(&[4], cue, 16, &mut out) {
-                    Err(IndexError::Corrupt(_)) => *pass += 1,
-                    Ok(_) => {}
-                    Err(other) => panic!("{other:?}"),
+    // A changed page must still fail on reread, including after an in-place read.
+    for codec in [CODEC_LZ4, CODEC_PLAIN] {
+        let mut bad = built.packed_part(codec).unwrap().file;
+        bad[payload + 40] ^= 0x5A;
+        reseal(&mut bad);
+        let mut r = reader(vec![super::entry(4, 0, FileKind::Segment, bad)], &PageCache::new(16));
+        let mut out = Vec::new();
+        for tuning in [ReaderTuning::default(), ReaderTuning::PLANS_AS_WRITTEN] {
+            r.set_tuning(tuning);
+            let [first, second] = [(); 2].map(|_| {
+                let mut refused = 0;
+                for cue in &cues {
+                    match r.anchor_hits(&[4], cue, 16, &mut out) {
+                        Err(IndexError::Corrupt(_)) => refused += 1,
+                        Ok(_) => {}
+                        Err(other) => panic!("{other:?}"),
+                    }
                 }
-            }
+                refused
+            });
+            assert!(first > 0 && first == second, "{tuning:?}: changed codec {codec} page: {first}, {second}");
         }
-        assert!(refused[0] > 0 && refused[0] == refused[1], "{tuning:?}: a changed plain page: {refused:?}");
     }
 
-    // Random changes in anchors[], tag8[], fence[], turn_tab and the dense text, with blkmax and the digest kept
-    // consistent so that the file still opens.
+    // Keep blkmax and the digest consistent so random changes reach the reader.
     let (dense_seg, dense_text) = built.dense_pair();
     let n_anchors = built.header().n_anchors as usize;
     let block = built.header().block as usize;
+    let anchor = |i| layout.anchors as usize + 4 * i;
     let mut opened_ok = 0;
     for round in 0..120 {
         let (mut seg_bytes, mut text) = (if round % 2 == 0 { packed.clone() } else { dense_seg.clone() }, dense_text.clone());
         for _ in 0..1 + rng.below(6) {
             match rng.below(5) {
                 0 => {
-                    let i = rng.below(n_anchors);
-                    let at = layout.anchors as usize + 4 * i;
-                    let v = rng.below(span as usize) as u32;
-                    seg_bytes[at..at + 4].copy_from_slice(&v.to_le_bytes());
+                    put32(&mut seg_bytes, anchor(rng.below(n_anchors)), rng.below(span as usize) as u32);
                 }
                 1 => {
-                    let (i, j) = (rng.below(n_anchors), rng.below(n_anchors));
-                    let (ai, aj) = (layout.anchors as usize + 4 * i, layout.anchors as usize + 4 * j);
-                    let (x, y) = (le32(&seg_bytes, ai), le32(&seg_bytes, aj));
-                    seg_bytes[ai..ai + 4].copy_from_slice(&y.to_le_bytes());
-                    seg_bytes[aj..aj + 4].copy_from_slice(&x.to_le_bytes());
+                    let (a, b) = (anchor(rng.below(n_anchors)), anchor(rng.below(n_anchors)));
+                    for byte in 0..4 {
+                        seg_bytes.swap(a + byte, b + byte);
+                    }
                 }
                 2 => {
                     let at = layout.tag8.unwrap() as usize + rng.below(n_anchors);
@@ -936,12 +791,11 @@ pub(super) fn inconsistent_files_give_corrupt_or_some_answer_never_a_panic() {
                 }
             }
         }
-        // Keep blkmax[] the largest anchor of its block.
         let blkmax = layout.blkmax.unwrap() as usize;
         for b in 0..built.header().n_blocks as usize {
             let max = (b * block..((b + 1) * block).min(n_anchors))
-                .map(|i| le32(&seg_bytes, layout.anchors as usize + 4 * i)).max().unwrap();
-            seg_bytes[blkmax + 4 * b..blkmax + 4 * b + 4].copy_from_slice(&max.to_le_bytes());
+                .map(|i| le32(&seg_bytes, anchor(i))).max().unwrap();
+            put32(&mut seg_bytes, blkmax + 4 * b, max);
         }
         assert!(v21 <= seg_bytes.len());
         reseal(&mut seg_bytes);
@@ -950,9 +804,9 @@ pub(super) fn inconsistent_files_give_corrupt_or_some_answer_never_a_panic() {
         opened_ok += 1;
         let mut entries = vec![GenerationEntry { scope: 4, base: 0, file: OpenedFile::Segment(Arc::new(seg)) }];
         if !packed_form {
-            entries.push(GenerationEntry { scope: 4, base: 0, file: OpenedFile::open(FileKind::Text, map(text)).unwrap() });
+            entries.push(super::entry(4, 0, FileKind::Text, text));
         }
-        let r = Reader::new(Arc::new(Generation::build(entries, PageCache::new(8)).unwrap()));
+        let r = reader(entries, &PageCache::new(8));
         let cues = cues.clone();
         within(Duration::from_secs(60), move || {
             let mut r = r;
@@ -987,16 +841,13 @@ pub(super) fn turn_bytes_stays_inside_the_hit_s_own_turn() {
     r.anchor_hits(&[1], b"alpha", 8, &mut out).unwrap();
     assert_eq!(out.iter().map(|h| (h.turn_id, h.off)).collect::<Vec<_>>(), vec![(4, 0), (3, 16), (1, 0)]);
     let mut bytes = Vec::new();
-    r.turn_bytes(&out[0], 6, 100, &mut bytes).unwrap();
-    assert_eq!(bytes, b"in the tail");
-    r.turn_bytes(&out[1], 16, 100, &mut bytes).unwrap();
-    assert_eq!(bytes, b"alpha", "never the sentinel or the next turn");
-    r.turn_bytes(&out[2], 5, 100, &mut bytes).unwrap();
-    assert_eq!(bytes, b" turn");
-    r.turn_bytes(&out[2], 10, 100, &mut bytes).unwrap();
-    assert!(bytes.is_empty());
-    r.turn_bytes(&out[2], 3, 0, &mut bytes).unwrap();
-    assert!(bytes.is_empty());
+    for (i, offset, count, suffix) in [
+        (0, 6, 100, b"in the tail".as_slice()), (1, 16, 100, b"alpha"), (2, 5, 100, b" turn"),
+        (2, 10, 100, b""), (2, 3, 0, b""),
+    ] {
+        r.turn_bytes(&out[i], offset, count, &mut bytes).unwrap();
+        assert_eq!(bytes, suffix);
+    }
     // The last segment turn is cached. A matching start does not validate forged metadata.
     let hit = out[2];
     for bad in [
@@ -1009,15 +860,15 @@ pub(super) fn turn_bytes_stays_inside_the_hit_s_own_turn() {
     }
     r.turn_bytes(&hit, 0, 5, &mut bytes).unwrap();
     assert_eq!(bytes, b"alpha");
-    let mut forged = out[1];
-    forged.turn_rel_start += 1;
-    assert!(matches!(r.turn_bytes(&forged, 0, 4, &mut bytes), Err(IndexError::Invalid(_))));
-    forged = out[1];
-    forged.source = 99;
-    assert!(matches!(r.turn_bytes(&forged, 0, 4, &mut bytes), Err(IndexError::Invalid(_))));
-    forged = out[1];
-    forged.turn_len += 1;
-    assert!(matches!(r.turn_bytes(&forged, 0, 4, &mut bytes), Err(IndexError::Invalid(_))));
+    let hit = out[1];
+    for bad in [
+        AnchorHit { turn_rel_start: hit.turn_rel_start + 1, ..hit },
+        AnchorHit { source: 99, ..hit },
+        AnchorHit { turn_len: hit.turn_len + 1, ..hit },
+    ] {
+        assert!(matches!(r.turn_bytes(&bad, 0, 4, &mut bytes), Err(IndexError::Invalid(_))));
+        assert!(bytes.is_empty());
+    }
     // An empty generation is valid and answers nothing.
     let mut empty = Reader::new(Arc::new(Generation::empty(cache.clone())));
     assert_eq!(empty.anchor_hits(&[1], b"alpha", 8, &mut out).unwrap(), LookupStats::default());

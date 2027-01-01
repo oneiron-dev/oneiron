@@ -13,21 +13,29 @@ use std::cell::{Cell, RefCell};
 const ROWS: usize = ROWS_A_LOOK + 12;
 
 /// A snapshot read by an act whose time is over once it has looked at the clock `left` times.
-struct Ends<'a> {
+pub(super) struct Ends<'a> {
     store: &'a Snapshot,
-    left: Cell<usize>,
-    cut: Cell<bool>,
-    /// The sums it was handed to keep for the next search.
+    limit: usize,
+    looks: Cell<usize>,
     kept: RefCell<Vec<Vec<u8>>>,
 }
-
+impl<'a> Ends<'a> {
+    pub(super) fn new(store: &'a Snapshot, limit: usize) -> Self {
+        Self {
+            store,
+            limit,
+            looks: Cell::default(),
+            kept: RefCell::default(),
+        }
+    }
+    pub(super) fn cut(&self) -> bool {
+        self.looks.get() > self.limit
+    }
+}
 impl View for Ends<'_> {
     fn past_deadline(&self) -> bool {
-        match self.left.get() {
-            0 => self.cut.set(true),
-            left => self.left.set(left - 1),
-        }
-        self.cut.get()
+        self.looks.set(self.looks.get() + 1);
+        self.cut()
     }
     fn word_index(&self) -> Option<&dyn core_rows::words::WordIndex> {
         self.store.word_index()
@@ -46,7 +54,27 @@ impl View for Ends<'_> {
     }
 }
 
-/// The key of each thing a read found, and its weight.
+pub(super) fn cuts<T: std::fmt::Debug + PartialEq>(
+    store: &Snapshot,
+    whole: &T,
+    run: impl Fn(&Ends<'_>) -> T,
+) -> Vec<T> {
+    let clock = Ends::new(store, usize::MAX);
+    assert_eq!(run(&clock), *whole);
+    let mut cuts = Vec::new();
+    for limit in 0..=clock.looks.get() {
+        let view = Ends::new(store, limit);
+        let found = run(&view);
+        assert_eq!(view.cut(), limit < clock.looks.get());
+        if view.cut() {
+            cuts.push(found)
+        } else {
+            assert_eq!(found, *whole);
+        }
+    }
+    cuts
+}
+
 type Found = Vec<(Vec<u8>, f32)>;
 
 fn rows_of(hits: Vec<Hit>) -> Found {
@@ -62,33 +90,16 @@ fn cut_at_every_look(
     read: impl Fn(&Ends<'_>) -> Found,
 ) -> Vec<Found> {
     let given: BTreeSet<&Vec<u8>> = whole.iter().map(|(row, _)| row).collect();
-    let mut cut = Vec::new();
-    loop {
-        let view = Ends {
-            store,
-            left: Cell::new(cut.len()),
-            cut: Cell::new(false),
-            kept: RefCell::default(),
-        };
-        let found = read(&view);
-        if !view.cut.get() {
-            assert_eq!(
-                &found, whole,
-                "a read no look cuts gives what one without a deadline gives"
-            );
-            return cut;
-        }
-        let known = |(row, _): &(Vec<u8>, f32)| given.contains(row);
+    let cut = cuts(store, whole, read);
+    for (look, found) in cut.iter().enumerate() {
         assert!(
-            found.iter().all(known),
-            "cut at look {}: a row the whole has not",
-            cut.len()
+            found.iter().all(|(key, _)| given.contains(key)),
+            "unknown result at cutoff {look}"
         );
-        cut.push(found);
     }
+    cut
 }
 
-/// Some look finds a part of `whole`: more than nothing, and less than all.
 fn finds_a_part(cut: &[Found], whole: &Found) -> bool {
     cut.iter()
         .any(|some| !some.is_empty() && some.len() < whole.len())

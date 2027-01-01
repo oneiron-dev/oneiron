@@ -1,0 +1,13 @@
+source = "user_presence/timing.rs"
+root = "timing::within_window"
+lemmas = ["Lemmas", "Calls"]
+
+[[fault]]
+name = "wall clock expires a millisecond late"
+before = "now.wall_ms - at.wall_ms < LIMIT_MS"
+after = "now.wall_ms - at.wall_ms <= LIMIT_MS"
+
+[[fault]]
+name = "monotonic rollback accepted"
+before = "at.monotonic_ms <= now.monotonic_ms"
+after = "true"

@@ -1,9 +1,7 @@
 //! Which waiting order gets a card next, by what its lane has used of its allowance, which orders run on one card
 //! together, and what the read of a waiting order says of both.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_gate::core_body::part_a::setting::{READ, ValueInForce};
 use core_pack::words::ROUTE_HALTED;
 use core_pack_api::Answer;
@@ -12,7 +10,6 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Axis, Place};
 use core_vault::log::log_place;
-use laboratory::*;
 use pack_gpu_jobs::forms::{AttemptPhase, DeviceClaim, OrderStands, PassReport, Sharing};
 use pack_gpu_jobs::rank::{ALONE, BY_SHARE, FIRST_COME, FIT, RANK_RULE, SHARE_RULE};
 use pack_gpu_jobs::{declaration, jobs, keys, ports, words};
@@ -20,7 +17,6 @@ use pack_lane_economy::forms::{LaneSeen, Nothing, ProposeArgs, Proposed};
 use pack_lane_economy::{keys as lane_keys, verbs as lane_verbs};
 use proofs_host::{Steered, Steps, Vault};
 
-/// One machine that serves, with one card of 24,000 MiB.
 struct OneCard {
     vault: Vault,
     scope: Scope,
@@ -28,7 +24,6 @@ struct OneCard {
 }
 
 impl OneCard {
-    /// In a vault that has the lane economy beside the pack.
     fn open() -> OneCard {
         let lanes = pack_lane_economy::declaration();
         OneCard::of(vault_with(lanes, pack_lane_economy::body()))
@@ -46,22 +41,17 @@ impl OneCard {
         }
     }
 
-    /// An order at `at` that takes `memory_mib` of the card, alone or beside others. It runs or waits when this ends.
     fn order(&mut self, tag: &str, at: Place, memory_mib: u64, sharing: Sharing) -> Id {
         let mut pinned = pin(tag);
         pinned.request.devices = vec![DeviceClaim {
-            kind: Name::new("gpu"),
-            count: 1,
-            memory_mib,
-            features: Vec::new(),
             sharing,
+            ..exclusive_gpu(memory_mib)
         }];
         let order = order(&mut self.vault, &pinned, at, |_| {});
         passes(&mut self.vault, 2);
         order
     }
 
-    /// The run of the order ends well after so long, and the card goes to whoever is next.
     fn end(&mut self, order: Id, seconds: u64) {
         let key = key_of(&seen(&mut self.vault, order), 1);
         let occupied_ms = seconds * 1_000;
@@ -76,13 +66,11 @@ impl OneCard {
         last.is_some_and(|(_, attempt)| attempt.phase == AttemptPhase::Running)
     }
 
-    /// Asserts which of the orders stands behind which, and by which rule.
     #[track_caller]
     fn waits(&mut self, order: Id, behind: Id, rule: Name) {
         self.waits_for(order, behind, rule, None);
     }
 
-    /// The same with the word the lane economy's port ended with, where it gave no answer.
     #[track_caller]
     fn waits_for(&mut self, order: Id, behind: Id, rule: Name, why: Option<Name>) {
         let expected = OrderStands {
@@ -94,7 +82,6 @@ impl OneCard {
         assert!(!self.runs(order));
     }
 
-    /// The same two projects, and in each an order that waits ([`OneCard::both_wait`]).
     fn two_projects_wait(&mut self, allowances: Option<[i64; 2]>) -> [Id; 3] {
         let places = two_projects(&mut self.vault, allowances);
         self.both_wait(places)
@@ -114,7 +101,6 @@ impl OneCard {
     }
 }
 
-/// Two projects, and in `allowances` what each may use in a day, where that is set at all.
 fn two_projects(vault: &mut Vault, allowances: Option<[i64; 2]>) -> [Place; 2] {
     let places =
         ["one project", "another project"].map(|name| vault.start_project(name, world().world));
@@ -139,21 +125,15 @@ fn the_lane_with_the_smaller_used_part_of_its_allowance_is_served_first() {
     let [has_it, first, later] = one.two_projects_wait(FAR_AND_NEAR);
     one.waits(later, has_it, ALONE);
     one.waits(first, later, BY_SHARE);
+    // A placing pass run by a person sees the same order as a scheduled one.
+    let _: PassReport = one.vault.owner(jobs::LOOP_PLACE, &(), world());
+    one.waits(first, later, BY_SHARE);
     one.end(has_it, 60);
     assert!(one.runs(later));
     one.waits(first, later, ALONE);
     let why = &seen(&mut one.vault, later).placements[0].1.ranked.why;
     let used = format!("{SHARE_RULE}: its lane has used 1200000 ms of 100000 s; {RANK_RULE}");
     assert!(why.starts_with(&used), "{why}");
-}
-
-/// Guards against a pass that a person calls and that serves first come: the Gate lets it name no place but its own.
-#[test]
-fn a_pass_called_by_hand_serves_the_lanes_by_share_too() {
-    let mut one = OneCard::open();
-    let [_, first, later] = one.two_projects_wait(FAR_AND_NEAR);
-    let _: PassReport = one.vault.owner(jobs::LOOP_PLACE, &(), world());
-    one.waits(first, later, BY_SHARE);
 }
 
 #[test]
@@ -188,50 +168,43 @@ fn an_alone_order_waits_for_an_empty_card_then_holds_it() {
 }
 
 #[test]
-fn with_the_setting_on_first_come_the_order_turns_around() {
-    let mut one = OneCard::open();
-    let first_come = Value::Name(FIRST_COME);
-    one.vault.put_setting(keys::RANK_RULE, first_come);
-    let [has_it, first, later] = one.two_projects_wait(FAR_AND_NEAR);
-    one.waits(first, has_it, ALONE);
-    one.waits(later, first, FIRST_COME);
-    one.end(has_it, 60);
-    assert!(one.runs(first));
-    one.waits(later, first, ALONE);
-}
-
-#[test]
-fn one_lane_with_no_allowance_is_served_as_today() {
-    let mut one = OneCard::open();
-    let [has_it, first, later] = one.two_projects_wait(None);
-    one.waits(first, has_it, ALONE);
-    one.waits(later, first, BY_SHARE);
-    one.end(has_it, 60);
-    assert!(one.runs(first));
-    let why = &seen(&mut one.vault, first).placements[0].1.ranked.why;
-    assert!(why.starts_with(RANK_RULE), "{why}");
-}
-
-#[test]
-fn the_rule_is_one_declaration_a_program_reads() {
-    let rules = declaration().keys.into_iter();
-    let rules: Vec<_> = rules
+fn first_come_and_unmetered_lanes_serve_the_oldest_waiter() {
+    let rules = declaration()
+        .keys
+        .into_iter()
         .filter(|key| key.name.as_str().starts_with("gpu.rank.rule"))
-        .map(|key| (key.name, key.default))
-        .collect();
-    assert_eq!(rules, [(keys::RANK_RULE, Value::Name(BY_SHARE))]);
-
-    let mut one = OneCard::open();
-    let [.., first, later] = one.two_projects_wait(None);
-    for word in [BY_SHARE, FIRST_COME] {
-        if word != BY_SHARE {
-            let value = Value::Name(word.clone());
-            one.vault.put_setting(keys::RANK_RULE, value);
+        .map(|key| (key.name, key.default));
+    assert_eq!(
+        rules.collect::<Vec<_>>(),
+        [(keys::RANK_RULE, Value::Name(BY_SHARE))]
+    );
+    for (allowances, rule) in [
+        (None, BY_SHARE),
+        (FAR_AND_NEAR, FIRST_COME),
+        (None, FIRST_COME),
+    ] {
+        let mut one = OneCard::open();
+        let first_come = Value::Name(FIRST_COME);
+        if allowances.is_some() {
+            one.vault.put_setting(keys::RANK_RULE, first_come.clone());
+        }
+        let [has_it, first, later] = one.two_projects_wait(allowances);
+        if allowances.is_none() && rule == FIRST_COME {
+            one.waits(later, first, BY_SHARE);
+            one.vault.put_setting(keys::RANK_RULE, first_come);
             passes(&mut one.vault, 1);
         }
         let read: ValueInForce = one.vault.owner(READ, &keys::RANK_RULE, log_place());
-        assert_eq!(read.value, Value::Name(word.clone()));
-        one.waits(later, first, word);
+        assert_eq!(read.value, Value::Name(rule.clone()));
+        one.waits(first, has_it, ALONE);
+        one.waits(later, first, rule.clone());
+        one.end(has_it, 60);
+        assert!(one.runs(first));
+        one.waits(later, first, ALONE);
+        if rule == BY_SHARE {
+            let why = &seen(&mut one.vault, first).placements[0].1.ranked.why;
+            assert!(why.starts_with(RANK_RULE), "{why}");
+        }
     }
 }
 

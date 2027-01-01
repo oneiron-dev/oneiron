@@ -298,12 +298,13 @@ mod bind_de {
         VariantAccess, Visitor,
     };
     use std::fmt;
-    use std::marker::PhantomData;
 
     const BIND_VARIANTS: &[&str] = &["Role", "Purpose", "Scoped", "OnDevice"];
     const SCOPED_FIELDS: &[&str] = &["role", "models"];
     const ON_DEVICE_DEPTH_ERR: &str = "nested Bind::OnDevice exceeds maximum depth";
 
+    #[derive(serde::Deserialize)]
+    #[serde(variant_identifier)]
     enum BindVariant {
         Role,
         Purpose,
@@ -311,126 +312,13 @@ mod bind_de {
         OnDevice,
     }
 
-    struct BindVariantVisitor;
-
-    impl Visitor<'_> for BindVariantVisitor {
-        type Value = BindVariant;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("variant identifier")
-        }
-
-        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
-        where
-            E: de::Error,
-        {
-            match value {
-                0 => Ok(BindVariant::Role),
-                1 => Ok(BindVariant::Purpose),
-                2 => Ok(BindVariant::Scoped),
-                3 => Ok(BindVariant::OnDevice),
-                _ => Err(de::Error::invalid_value(
-                    de::Unexpected::Unsigned(value),
-                    &"variant index 0 <= i < 4",
-                )),
-            }
-        }
-
-        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-        where
-            E: de::Error,
-        {
-            match value {
-                "Role" => Ok(BindVariant::Role),
-                "Purpose" => Ok(BindVariant::Purpose),
-                "Scoped" => Ok(BindVariant::Scoped),
-                "OnDevice" => Ok(BindVariant::OnDevice),
-                _ => Err(de::Error::unknown_variant(value, BIND_VARIANTS)),
-            }
-        }
-
-        fn visit_bytes<E>(self, value: &[u8]) -> Result<Self::Value, E>
-        where
-            E: de::Error,
-        {
-            match value {
-                b"Role" => Ok(BindVariant::Role),
-                b"Purpose" => Ok(BindVariant::Purpose),
-                b"Scoped" => Ok(BindVariant::Scoped),
-                b"OnDevice" => Ok(BindVariant::OnDevice),
-                _ => {
-                    let value = String::from_utf8_lossy(value);
-                    Err(de::Error::unknown_variant(&value, BIND_VARIANTS))
-                }
-            }
-        }
-    }
-
-    impl<'de> Deserialize<'de> for BindVariant {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: Deserializer<'de>,
-        {
-            deserializer.deserialize_identifier(BindVariantVisitor)
-        }
-    }
-
+    #[derive(serde::Deserialize)]
+    #[serde(field_identifier, rename_all = "lowercase")]
     enum ScopedField {
         Role,
         Models,
+        #[serde(other)]
         Ignore,
-    }
-
-    struct ScopedFieldVisitor;
-
-    impl Visitor<'_> for ScopedFieldVisitor {
-        type Value = ScopedField;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("field identifier")
-        }
-
-        fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
-        where
-            E: de::Error,
-        {
-            match value {
-                0 => Ok(ScopedField::Role),
-                1 => Ok(ScopedField::Models),
-                _ => Ok(ScopedField::Ignore),
-            }
-        }
-
-        fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
-        where
-            E: de::Error,
-        {
-            match value {
-                "role" => Ok(ScopedField::Role),
-                "models" => Ok(ScopedField::Models),
-                _ => Ok(ScopedField::Ignore),
-            }
-        }
-
-        fn visit_bytes<E>(self, value: &[u8]) -> Result<Self::Value, E>
-        where
-            E: de::Error,
-        {
-            match value {
-                b"role" => Ok(ScopedField::Role),
-                b"models" => Ok(ScopedField::Models),
-                _ => Ok(ScopedField::Ignore),
-            }
-        }
-    }
-
-    impl<'de> Deserialize<'de> for ScopedField {
-        fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-        where
-            D: Deserializer<'de>,
-        {
-            deserializer.deserialize_identifier(ScopedFieldVisitor)
-        }
     }
 
     struct ScopedVisitor;
@@ -486,21 +374,17 @@ mod bind_de {
         }
     }
 
-    /// Type-level remaining `Bind::OnDevice` depth budget: statically non-recursive (at most 3
-    /// frames: `Depth2 -> Depth1 -> Depth0`), rejecting a third nested `OnDevice` without
-    /// recursing.
+    // Two wrappers are decodable for wire compatibility. Routing rejects even a
+    // double wrapper. Stop at the third tag before reading its payload.
+    struct Depth0;
+    struct BindLayer<L>(L);
+
     trait OnDeviceDepth<'de> {
-        fn decode_on_device<V>(access: V) -> Result<Bind, V::Error>
-        where
-            V: VariantAccess<'de>;
+        fn decode_on_device<V: VariantAccess<'de>>(self, access: V) -> Result<Bind, V::Error>;
     }
 
-    struct Depth0;
-    struct Depth1;
-    struct Depth2;
-
     impl<'de> OnDeviceDepth<'de> for Depth0 {
-        fn decode_on_device<V>(_access: V) -> Result<Bind, V::Error>
+        fn decode_on_device<V>(self, _access: V) -> Result<Bind, V::Error>
         where
             V: VariantAccess<'de>,
         {
@@ -508,27 +392,12 @@ mod bind_de {
         }
     }
 
-    impl<'de> OnDeviceDepth<'de> for Depth1 {
-        fn decode_on_device<V>(access: V) -> Result<Bind, V::Error>
-        where
-            V: VariantAccess<'de>,
-        {
-            let inner = access.newtype_variant_seed(BindLayer::<Depth0>(PhantomData))?;
+    impl<'de, L: OnDeviceDepth<'de>> OnDeviceDepth<'de> for BindLayer<L> {
+        fn decode_on_device<V: VariantAccess<'de>>(self, access: V) -> Result<Bind, V::Error> {
+            let inner = access.newtype_variant_seed(self)?;
             Ok(Bind::OnDevice(Box::new(inner)))
         }
     }
-
-    impl<'de> OnDeviceDepth<'de> for Depth2 {
-        fn decode_on_device<V>(access: V) -> Result<Bind, V::Error>
-        where
-            V: VariantAccess<'de>,
-        {
-            let inner = access.newtype_variant_seed(BindLayer::<Depth1>(PhantomData))?;
-            Ok(Bind::OnDevice(Box::new(inner)))
-        }
-    }
-
-    struct BindLayer<L>(PhantomData<L>);
 
     impl<'de, L: OnDeviceDepth<'de>> Visitor<'de> for BindLayer<L> {
         type Value = Bind;
@@ -546,7 +415,7 @@ mod bind_de {
                 BindVariant::Role => access.newtype_variant::<String>().map(Bind::Role),
                 BindVariant::Purpose => access.newtype_variant::<String>().map(Bind::Purpose),
                 BindVariant::Scoped => access.struct_variant(SCOPED_FIELDS, ScopedVisitor),
-                BindVariant::OnDevice => L::decode_on_device(access),
+                BindVariant::OnDevice => self.0.decode_on_device(access),
             }
         }
     }
@@ -567,7 +436,8 @@ mod bind_de {
         where
             D: Deserializer<'de>,
         {
-            BindLayer::<Depth2>(PhantomData).deserialize(deserializer)
+            let base = BindLayer(Depth0);
+            BindLayer(BindLayer(base)).deserialize(deserializer)
         }
     }
 }
@@ -1053,12 +923,10 @@ pub fn is_literal_loopback_endpoint(endpoint: &str) -> bool {
     let Ok(addr) = endpoint.parse::<core::net::SocketAddr>() else {
         return false;
     };
+    use core::net::{IpAddr, Ipv4Addr, Ipv6Addr};
     let literal_loopback = matches!(
         addr.ip(),
-        core::net::IpAddr::V4(ip) if ip == core::net::Ipv4Addr::LOCALHOST
-    ) || matches!(
-        addr.ip(),
-        core::net::IpAddr::V6(ip) if ip == core::net::Ipv6Addr::LOCALHOST
+        IpAddr::V4(Ipv4Addr::LOCALHOST) | IpAddr::V6(Ipv6Addr::LOCALHOST)
     );
     literal_loopback && addr.port() != 0 && addr.to_string() == endpoint
 }
@@ -1094,17 +962,9 @@ pub fn route_locality(
     }
 }
 
-/// G109: whether a `wire_chat` provider row is attested by the vault's settled, risky Setting
-/// `wire_chat.servers` to reach a literal loopback endpoint (`127.0.0.1:<port>` or `[::1]:<port>`)
-/// explicitly marked `"on_device": true`, with matching host+port, normalized base path, and
-/// login/account handles.
-///
-/// Fails strictly closed (`false`) if the filler is not `wire_chat`, the provider name is empty,
-/// the host is not a literal loopback endpoint, `servers` is missing/not settled/not a Vault row/
-/// not marked risky/not a map, no entry matches `provider_name`, the entry (or any present
-/// route-keyed override) fails strict [`core_pack_api::outside::named::Endpoint::parse`], omits
-/// `"on_device"` or sets `"on_device": false`, the parsed endpoint's host is not literal loopback,
-/// or any of host+port, base path, or login+account disagrees.
+/// Only the vault's settled, risky `wire_chat.servers` setting can attest a loopback
+/// provider. Both its entry and any route override must opt in and match the endpoint,
+/// normalized base path and login/account handles (G109).
 pub fn is_attested_wire_chat_loopback(
     filler: &Name,
     provider_name: &str,
@@ -1124,16 +984,11 @@ pub fn is_attested_wire_chat_loopback(
     {
         return false;
     }
-    let Some(host) = provider_host else {
+    let (Some(host), Some(in_force)) = (provider_host, servers) else {
         return false;
     };
-    if !is_literal_loopback_endpoint(host) {
-        return false;
-    }
-    let Some(in_force) = servers else {
-        return false;
-    };
-    if in_force.key != WIRE_CHAT_SERVERS_KEY
+    if !is_literal_loopback_endpoint(host)
+        || in_force.key != WIRE_CHAT_SERVERS_KEY
         || in_force.source != Source::Row(SettingPlace::Vault)
         || in_force.standing != SlotStanding::Settled
         || in_force.mark != Some(SetBy::Risky)
@@ -1156,28 +1011,14 @@ pub fn is_attested_wire_chat_loopback(
             && base == endpoint.base
             && provider_login == endpoint.login.zip(endpoint.account)
     };
-    let Some(provider_entry) = map.get(provider_name) else {
-        return false;
-    };
-    if !matches_entry(provider_entry) {
-        return false;
-    }
-    if let Some(route_entry) = offer_route_name.and_then(|name| map.get(name))
-        && !matches_entry(route_entry)
-    {
-        return false;
-    }
-    true
+    map.get(provider_name).is_some_and(matches_entry)
+        && offer_route_name
+            .and_then(|name| map.get(name))
+            .is_none_or(matches_entry)
 }
 
-/// G109 (good defaults B11, 28 Dec 2026): whether a call bound as `shown` says (what `model.offers` answers for the
-/// call's bind and kind, read in the act that sends it) is served on this machine only. True when at least one offer
-/// can serve and EVERY offer that can is [`Locality::OnDevice`]: either its provider's row names
-/// no host (an in-process filler, not `wire_chat`), or its `wire_chat` provider names a literal loopback
-/// endpoint (`127.0.0.1:<port>` or `[::1]:<port>`) explicitly attested with `"on_device": true` in
-/// a matching entry of the vault's settled risky Setting `wire_chat.servers`. Any unattested,
-/// relay/proxy loopback, non-loopback, or mixed binding proves nothing, and an empty binding proves
-/// nothing.
+/// The binding must have at least one able offer. An unable offer may later
+/// recover, so only a route refusal rules it out as a possible remote destination.
 pub fn served_on_this_machine_only(shown: &OffersShown) -> bool {
     !shown.able.is_empty()
         && shown
@@ -1201,112 +1042,86 @@ pub fn may_hand_to_model(band: u8, on_this_machine_only: bool) -> bool {
 #[cfg(test)]
 mod home_only_tests {
     use super::*;
+    use Locality::{OnDevice, OwnServer, ThirdParty};
+    use core_pack_api::base::fingerprint::Purpose;
+    use core_pack_api::decls::setting::{
+        SetBy, SettingPlace, SlotStanding, Source, Value, ValueInForce,
+    };
     use core_pack_api::rows::scope::level;
 
-    fn able(offer: &str, locality: Locality) -> OfferAble {
-        OfferAble {
-            offer: offer.into(),
-            model: "m".into(),
-            provider: "p".into(),
-            locality,
-            paid: PaidBy::Free,
-        }
-    }
-
-    fn shown(able: Vec<OfferAble>) -> OffersShown {
+    fn shown(able: &[Locality], unable: &[Unable]) -> OffersShown {
         OffersShown {
             role: "extraction".into(),
-            able,
-            unable: Vec::new(),
+            able: able
+                .iter()
+                .enumerate()
+                .map(|(i, &locality)| OfferAble {
+                    offer: format!("model-{i}"),
+                    model: "m".into(),
+                    provider: "p".into(),
+                    locality,
+                    paid: PaidBy::Free,
+                })
+                .collect(),
+            unable: unable
+                .iter()
+                .enumerate()
+                .map(|(i, why)| PassedOver {
+                    offer: format!("cloud-{i}"),
+                    why: why.clone(),
+                })
+                .collect(),
         }
     }
 
-    /// B11: a binding is served on this machine only when it can serve and every offer that can runs here; one cloud or
-    /// own-server offer beside a local one, or no offer at all, proves nothing.
     #[test]
     fn only_a_binding_whose_every_able_offer_runs_here_is_served_on_this_machine() {
-        assert!(served_on_this_machine_only(&shown(vec![able(
-            "here",
-            Locality::OnDevice
-        )])));
-        assert!(served_on_this_machine_only(&shown(vec![
-            able("a", Locality::OnDevice),
-            able("b", Locality::OnDevice)
-        ])));
-        assert!(
-            !served_on_this_machine_only(&shown(Vec::new())),
-            "an empty binding proves nothing"
-        );
-        assert!(!served_on_this_machine_only(&shown(vec![able(
-            "cloud",
-            Locality::ThirdParty
-        )])));
-        assert!(
-            !served_on_this_machine_only(&shown(vec![able("own", Locality::OwnServer)])),
-            "an own server is not proved"
-        );
-        assert!(
-            !served_on_this_machine_only(&shown(vec![
-                able("here", Locality::OnDevice),
-                able("cloud", Locality::ThirdParty)
-            ])),
-            "one cloud offer the walk may fall to"
-        );
+        for (able, expected) in [
+            (&[][..], false),
+            (&[OnDevice], true),
+            (&[OnDevice, OnDevice], true),
+            (&[OwnServer], false),
+            (&[ThirdParty], false),
+            (&[OnDevice, ThirdParty], false),
+            (&[ThirdParty, OnDevice], false),
+            (&[OwnServer, OnDevice], false),
+        ] {
+            assert_eq!(
+                served_on_this_machine_only(&shown(able, &[])),
+                expected,
+                "{able:?}"
+            );
+        }
     }
 
-    /// B11, the negative half: without a binding served on this machine, private and unstamped words are never handed
-    /// to a model; restricted and sealed words never are, wherever the model runs; public words always may be.
     #[test]
     fn private_and_unstamped_words_go_to_a_model_on_this_machine_alone() {
-        for band in [
-            level::PRIVATE,
-            level::UNSTAMPED,
-            level::RESTRICTED,
-            level::SEALED,
-        ] {
-            assert!(
-                !may_hand_to_model(band, false),
-                "band {band} refused off this machine"
-            );
+        for band in u8::MIN..=u8::MAX {
+            let (remote, local) = match band {
+                level::PUBLIC => (true, true),
+                level::PRIVATE | level::UNSTAMPED => (false, true),
+                _ => (false, false),
+            };
+            assert_eq!(may_hand_to_model(band, false), remote, "remote band {band}");
+            assert_eq!(may_hand_to_model(band, true), local, "local band {band}");
         }
-        for band in [level::PRIVATE, level::UNSTAMPED] {
-            assert!(
-                may_hand_to_model(band, true),
-                "band {band} handed to a model on this machine"
-            );
-        }
-        for band in [level::RESTRICTED, level::SEALED] {
-            assert!(
-                !may_hand_to_model(band, true),
-                "band {band} refused even on this machine"
-            );
-        }
-        assert!(may_hand_to_model(level::PUBLIC, false) && may_hand_to_model(level::PUBLIC, true));
     }
 
     #[test]
     fn literal_loopback_endpoint_accepts_only_canonical_ipv4_and_ipv6_loopback_with_nonzero_port() {
-        for good in [
-            "127.0.0.1:1",
-            "127.0.0.1:80",
-            "127.0.0.1:11434",
-            "127.0.0.1:65535",
-            "[::1]:1",
-            "[::1]:8080",
-            "[::1]:65535",
-        ] {
-            assert!(is_literal_loopback_endpoint(good), "should accept {good}");
+        for host in ["127.0.0.1", "[::1]"] {
+            for port in [1, 80, 8080, 11434, 65535] {
+                assert!(is_literal_loopback_endpoint(&format!("{host}:{port}")));
+            }
+            for bad in ["0", "08080", "65536"] {
+                assert!(!is_literal_loopback_endpoint(&format!("{host}:{bad}")));
+            }
         }
         for bad in [
             "",
             "127.0.0.1",
             "[::1]",
             "::1:8080",
-            "127.0.0.1:0",
-            "[::1]:0",
-            "127.0.0.1:08080",
-            "[::1]:08080",
-            "127.0.0.1:65536",
             "[0:0:0:0:0:0:0:1]:8080",
             "[::ffff:127.0.0.1]:8080",
             "[::1%lo]:8080",
@@ -1334,707 +1149,313 @@ mod home_only_tests {
         }
     }
 
+    fn endpoint(url: &str, flag: Option<Value>, auth: Option<(Id, Id)>) -> Value {
+        let mut fields = BTreeMap::from([
+            ("url".into(), Value::Text(url.into())),
+            ("transport".into(), Value::Text("json".into())),
+        ]);
+        if let Some(flag) = flag {
+            fields.insert("on_device".into(), flag);
+        }
+        if let Some((login, account)) = auth {
+            fields.insert("login".into(), Value::Text(login.to_hex()));
+            fields.insert("account".into(), Value::Text(account.to_hex()));
+        }
+        Value::Map(fields)
+    }
+
+    fn servers<const N: usize>(entries: [(&str, Value); N]) -> ValueInForce {
+        ValueInForce {
+            key: WIRE_CHAT_SERVERS_KEY,
+            value: Value::Map(entries.into_iter().map(|(k, v)| (k.into(), v)).collect()),
+            source: Source::Row(SettingPlace::Vault),
+            standing: SlotStanding::Settled,
+            mark: Some(SetBy::Risky),
+        }
+    }
+
     #[test]
     fn attested_wire_chat_loopback_requires_settled_risky_vault_entry_matching_host_path_and_login()
     {
-        use core_pack_api::base::fingerprint::Purpose;
-        use core_pack_api::decls::setting::{
-            SetBy, SettingPlace, SlotStanding, Source, Value, ValueInForce,
-        };
-
-        let wire_chat = Name::new(WIRE_CHAT_PACK);
-        let other_filler = Name::new("other_wire");
+        let wire = Name::new(WIRE_CHAT_PACK);
         let login = Id::of(Purpose::new("test.g109.login"), &[b"l"]);
         let account = Id::of(Purpose::new("test.g109.account"), &[b"a"]);
-
-        let entry = |url: &str, with_login: bool, on_device: bool| {
-            let mut map = BTreeMap::from([
-                ("url".to_string(), Value::Text(url.to_string())),
-                ("transport".to_string(), Value::Text("json".to_string())),
-            ]);
-            if with_login {
-                map.insert("login".to_string(), Value::Text(login.to_hex()));
-                map.insert("account".to_string(), Value::Text(account.to_hex()));
-            }
-            if on_device {
-                map.insert("on_device".to_string(), Value::Bool(true));
-            }
-            Value::Map(map)
-        };
-        let vif = |entries: Vec<(&str, Value)>,
-                   source: Source,
-                   standing: SlotStanding,
-                   mark: Option<SetBy>| ValueInForce {
-            key: WIRE_CHAT_SERVERS_KEY,
-            value: Value::Map(
-                entries
-                    .into_iter()
-                    .map(|(k, v)| (k.to_string(), v))
-                    .collect(),
+        let auth = Some((login, account));
+        let local = |url| endpoint(url, Some(Value::Bool(true)), None);
+        let settled = servers([
+            ("v4", local("http://127.0.0.1:11434/v1")),
+            ("v6", local("http://[::1]:11435/v1/")),
+            ("root", local("http://127.0.0.1:11436")),
+            (
+                "authed",
+                endpoint("http://127.0.0.1:11437/v1", Some(Value::Bool(true)), auth),
             ),
-            source,
-            standing,
-            mark,
-        };
-
-        let settled = vif(
-            vec![
-                ("v4", entry("http://127.0.0.1:11434/v1", false, true)),
-                ("v6", entry("http://[::1]:11435/v1/", false, true)),
-                ("root", entry("http://127.0.0.1:11436", false, true)),
-                ("authed", entry("http://127.0.0.1:11437/v1", true, true)),
-                ("alt127", entry("http://127.0.0.2:11438/v1", false, true)),
-                (
-                    "localname",
-                    entry("https://localhost:11439/v1", false, true),
-                ),
-            ],
-            Source::Row(SettingPlace::Vault),
-            SlotStanding::Settled,
-            Some(SetBy::Risky),
-        );
-
-        // Positive cases: IPv4, IPv6, trailing-slash normalization, root base, matching login.
-        assert!(is_attested_wire_chat_loopback(
-            &wire_chat,
-            "v4",
-            None,
-            Some("127.0.0.1:11434"),
-            "/v1",
-            None,
-            Some(&settled),
-        ));
-        assert!(is_attested_wire_chat_loopback(
-            &wire_chat,
-            "v6",
-            None,
-            Some("[::1]:11435"),
-            "/v1",
-            None,
-            Some(&settled),
-        ));
-        assert!(is_attested_wire_chat_loopback(
-            &wire_chat,
-            "root",
-            None,
-            Some("127.0.0.1:11436"),
-            "/",
-            None,
-            Some(&settled),
-        ));
-        assert!(is_attested_wire_chat_loopback(
-            &wire_chat,
-            "authed",
-            None,
-            Some("127.0.0.1:11437"),
-            "/v1",
-            Some((login, account)),
-            Some(&settled),
-        ));
-
-        // Non-wire_chat filler, missing servers, wrong port/path/login, non-127.0.0.1, localhost.
-        assert!(!is_attested_wire_chat_loopback(
-            &other_filler,
-            "v4",
-            None,
-            Some("127.0.0.1:11434"),
-            "/v1",
-            None,
-            Some(&settled),
-        ));
-        assert!(!is_attested_wire_chat_loopback(
-            &wire_chat,
-            "v4",
-            None,
-            Some("127.0.0.1:11434"),
-            "/v1",
-            None,
-            None,
-        ));
-        assert!(!is_attested_wire_chat_loopback(
-            &wire_chat,
-            "v4",
-            None,
-            Some("127.0.0.1:19999"),
-            "/v1",
-            None,
-            Some(&settled),
-        ));
-        assert!(!is_attested_wire_chat_loopback(
-            &wire_chat,
-            "v4",
-            None,
-            Some("127.0.0.1:11434"),
-            "/v2",
-            None,
-            Some(&settled),
-        ));
-        assert!(!is_attested_wire_chat_loopback(
-            &wire_chat,
-            "authed",
-            None,
-            Some("127.0.0.1:11437"),
-            "/v1",
-            None,
-            Some(&settled),
-        ));
-        assert!(!is_attested_wire_chat_loopback(
-            &wire_chat,
-            "alt127",
-            None,
-            Some("127.0.0.2:11438"),
-            "/v1",
-            None,
-            Some(&settled),
-        ));
-        assert!(!is_attested_wire_chat_loopback(
-            &wire_chat,
-            "localname",
-            None,
-            Some("localhost:11439"),
-            "/v1",
-            None,
-            Some(&settled),
-        ));
-
-        // Every non-Settled standing, non-Vault source, and non-Risky mark fails closed.
-        for bad_standing in [
-            SlotStanding::Empty,
-            SlotStanding::Pending,
-            SlotStanding::Held,
-            SlotStanding::Conflict,
-            SlotStanding::Unreadable,
+            ("alt127", local("http://127.0.0.2:11438/v1")),
+            ("localname", local("https://localhost:11439/v1")),
+            (
+                "override",
+                endpoint("https://cloud.example.com:443/v1", None, None),
+            ),
+        ]);
+        let v4 = "127.0.0.1:11434";
+        let locked = "127.0.0.1:11437";
+        for (name, host, base, login, allowed) in [
+            ("v4", v4, "/v1", None, true),
+            ("v6", "[::1]:11435", "/v1", None, true),
+            ("root", "127.0.0.1:11436", "/", None, true),
+            ("authed", locked, "/v1", auth, true),
+            ("authed", locked, "/v1", None, false),
+            ("authed", locked, "/v1", Some((account, login)), false),
+            ("authed", locked, "/v1", Some((account, account)), false),
+            ("authed", locked, "/v1", Some((login, login)), false),
+            ("v4", "127.0.0.1:19999", "/v1", None, false),
+            ("v4", v4, "/v2", None, false),
+            ("alt127", "127.0.0.2:11438", "/v1", None, false),
+            ("localname", "localhost:11439", "/v1", None, false),
+            ("unknown", v4, "/v1", None, false),
+            ("", v4, "/v1", None, false),
         ] {
-            let s = vif(
-                vec![("v4", entry("http://127.0.0.1:11434/v1", false, true))],
-                Source::Row(SettingPlace::Vault),
-                bad_standing,
-                Some(SetBy::Risky),
+            let approved = is_attested_wire_chat_loopback(
+                &wire,
+                name,
+                None,
+                Some(host),
+                base,
+                login,
+                Some(&settled),
             );
-            assert!(
-                !is_attested_wire_chat_loopback(
-                    &wire_chat,
-                    "v4",
-                    None,
-                    Some("127.0.0.1:11434"),
-                    "/v1",
-                    None,
-                    Some(&s),
-                ),
-                "standing {bad_standing:?} must fail closed"
-            );
+            assert_eq!(approved, allowed, "{name} {host}{base} {login:?}");
         }
-        for bad_mark in [None, Some(SetBy::Normal)] {
-            let s = vif(
-                vec![("v4", entry("http://127.0.0.1:11434/v1", false, true))],
-                Source::Row(SettingPlace::Vault),
-                SlotStanding::Settled,
-                bad_mark,
-            );
-            assert!(
-                !is_attested_wire_chat_loopback(
-                    &wire_chat,
-                    "v4",
-                    None,
-                    Some("127.0.0.1:11434"),
-                    "/v1",
-                    None,
-                    Some(&s),
-                ),
-                "mark {bad_mark:?} must fail closed"
-            );
+        let matches = |filler: &Name, route: Option<&str>, s: Option<&ValueInForce>| {
+            is_attested_wire_chat_loopback(filler, "v4", route, Some(v4), "/v1", None, s)
+        };
+        assert!(!matches(&Name::new("other_wire"), None, Some(&settled)));
+        assert!(!matches(&wire, None, None));
+        assert!(!matches(&wire, Some("override"), Some(&settled)));
+        assert!(matches(&wire, Some("other"), Some(&settled)));
+
+        use SlotStanding::*;
+        for standing in [Empty, Pending, Held, Conflict, Unreadable] {
+            let invalid = ValueInForce {
+                standing,
+                ..settled.clone()
+            };
+            assert!(!matches(&wire, None, Some(&invalid)), "{standing:?}");
         }
-        let default_source = vif(
-            vec![("v4", entry("http://127.0.0.1:11434/v1", false, true))],
-            Source::Default,
-            SlotStanding::Settled,
-            Some(SetBy::Risky),
-        );
-        assert!(!is_attested_wire_chat_loopback(
-            &wire_chat,
-            "v4",
-            None,
-            Some("127.0.0.1:11434"),
-            "/v1",
-            None,
-            Some(&default_source),
-        ));
-        // Route-keyed override in `wire_chat.servers` pointing off-loopback must fail closed.
-        let route_override = vif(
-            vec![
-                ("v4", entry("http://127.0.0.1:11434/v1", false, true)),
-                (
-                    "model.route.offer-hijack",
-                    entry("https://cloud.example.com:443/v1", false, false),
-                ),
-            ],
-            Source::Row(SettingPlace::Vault),
-            SlotStanding::Settled,
-            Some(SetBy::Risky),
-        );
-        assert!(!is_attested_wire_chat_loopback(
-            &wire_chat,
-            "v4",
-            Some("model.route.offer-hijack"),
-            Some("127.0.0.1:11434"),
-            "/v1",
-            None,
-            Some(&route_override),
-        ));
-        assert!(is_attested_wire_chat_loopback(
-            &wire_chat,
-            "v4",
-            Some("model.route.offer-other"),
-            Some("127.0.0.1:11434"),
-            "/v1",
-            None,
-            Some(&route_override),
-        ));
+        for mark in [None, Some(SetBy::Normal)] {
+            let invalid = ValueInForce {
+                mark,
+                ..settled.clone()
+            };
+            assert!(!matches(&wire, None, Some(&invalid)), "{mark:?}");
+        }
+        for invalid in [
+            ValueInForce {
+                source: Source::Default,
+                ..settled.clone()
+            },
+            ValueInForce {
+                key: Name::new("wrong.key"),
+                ..settled.clone()
+            },
+            ValueInForce {
+                value: Value::Bool(true),
+                ..settled
+            },
+        ] {
+            assert!(!matches(&wire, None, Some(&invalid)));
+        }
     }
 
     #[test]
     fn unattested_loopback_relay_without_on_device_flag_fails_closed() {
-        use core_pack_api::decls::setting::{
-            SetBy, SettingPlace, SlotStanding, Source, Value, ValueInForce,
-        };
-
-        let wire_chat = Name::new(WIRE_CHAT_PACK);
-        let entry = |url: &str, on_device: Option<Value>| {
-            let mut map = BTreeMap::from([
-                ("url".to_string(), Value::Text(url.to_string())),
-                ("transport".to_string(), Value::Text("json".to_string())),
-            ]);
-            if let Some(flag) = on_device {
-                map.insert("on_device".to_string(), flag);
-            }
-            Value::Map(map)
-        };
-        let servers = ValueInForce {
-            key: WIRE_CHAT_SERVERS_KEY,
-            value: Value::Map(BTreeMap::from([
-                (
-                    "relay-v4-omitted".to_string(),
-                    entry("http://127.0.0.1:18100/v1", None),
-                ),
-                (
-                    "relay-v6-omitted".to_string(),
-                    entry("http://[::1]:18101/v1", None),
-                ),
-                (
-                    "relay-v4-false".to_string(),
-                    entry("http://127.0.0.1:18102/v1", Some(Value::Bool(false))),
-                ),
-                (
-                    "relay-v6-false".to_string(),
-                    entry("http://[::1]:18103/v1", Some(Value::Bool(false))),
-                ),
-                (
-                    "relay-text-true".to_string(),
-                    entry(
-                        "http://127.0.0.1:18104/v1",
-                        Some(Value::Text("true".into())),
-                    ),
-                ),
-                (
-                    "relay-int-one".to_string(),
-                    entry("http://127.0.0.1:18105/v1", Some(Value::Int(1))),
-                ),
-                (
-                    "relay-list-true".to_string(),
-                    entry(
-                        "http://127.0.0.1:18106/v1",
-                        Some(Value::List(vec![Value::Bool(true)])),
-                    ),
-                ),
-                (
-                    "attested-local".to_string(),
-                    entry("http://127.0.0.1:11434/v1", Some(Value::Bool(true))),
-                ),
-                (
-                    "model.route.override-omitted".to_string(),
-                    entry("http://127.0.0.1:11434/v1", None),
-                ),
-                (
-                    "model.route.override-false".to_string(),
-                    entry("http://127.0.0.1:11434/v1", Some(Value::Bool(false))),
-                ),
-                (
-                    "model.route.override-attested".to_string(),
-                    entry("http://127.0.0.1:11434/v1", Some(Value::Bool(true))),
-                ),
-            ])),
-            source: Source::Row(SettingPlace::Vault),
-            standing: SlotStanding::Settled,
-            mark: Some(SetBy::Risky),
-        };
-
-        for (provider, host) in [
-            ("relay-v4-omitted", "127.0.0.1:18100"),
-            ("relay-v6-omitted", "[::1]:18101"),
-            ("relay-v4-false", "127.0.0.1:18102"),
-            ("relay-v6-false", "[::1]:18103"),
-            ("relay-text-true", "127.0.0.1:18104"),
-            ("relay-int-one", "127.0.0.1:18105"),
-            ("relay-list-true", "127.0.0.1:18106"),
-        ] {
-            assert!(
-                !is_attested_wire_chat_loopback(
-                    &wire_chat,
-                    provider,
-                    None,
-                    Some(host),
-                    "/v1",
-                    None,
-                    Some(&servers),
-                ),
-                "{provider} ({host}) must fail closed without on_device: true"
-            );
-        }
-
-        // Unattested route-keyed overrides fail closed even when the provider entry is attested
-        // and the override points to the exact same loopback URL.
-        for route in [
-            "",
-            "model.route.override-omitted",
-            "model.route.override-false",
-        ] {
-            assert!(
-                !is_attested_wire_chat_loopback(
-                    &wire_chat,
-                    "attested-local",
-                    Some(route),
-                    Some("127.0.0.1:11434"),
-                    "/v1",
-                    None,
-                    Some(&servers),
-                ),
-                "route override {route} must fail closed"
-            );
-        }
-
+        let wire = Name::new(WIRE_CHAT_PACK);
         assert_eq!(
             route_locality(&Name::new("local"), "local", "", None, "", None, None),
-            Locality::OnDevice
+            OnDevice
         );
-        assert_eq!(
-            route_locality(
-                &wire_chat,
-                "attested-local",
-                "model.route.ok",
-                None,
-                "/v1",
-                None,
-                Some(&servers),
-            ),
-            Locality::ThirdParty
-        );
-        assert_eq!(
-            route_locality(
-                &wire_chat,
-                "attested-local",
-                "",
-                Some("127.0.0.1:11434"),
-                "/v1",
-                None,
-                Some(&servers),
-            ),
-            Locality::ThirdParty
-        );
-        assert_eq!(
-            route_locality(
-                &wire_chat,
-                "attested-local",
-                "model.route.override-attested",
-                Some("127.0.0.1:11434"),
-                "/v1",
-                None,
-                Some(&servers),
-            ),
-            Locality::OnDevice
-        );
-        // Positive controls: attested provider without override or with attested route override.
-        assert!(is_attested_wire_chat_loopback(
-            &wire_chat,
-            "attested-local",
-            None,
-            Some("127.0.0.1:11434"),
-            "/v1",
-            None,
-            Some(&servers),
-        ));
-        assert!(is_attested_wire_chat_loopback(
-            &wire_chat,
-            "attested-local",
-            Some("model.route.override-attested"),
-            Some("127.0.0.1:11434"),
-            "/v1",
-            None,
-            Some(&servers),
-        ));
+
+        let route = "model.route.override";
+        for host in ["127.0.0.1:11434", "[::1]:11435"] {
+            let url = format!("http://{host}/v1");
+            let entry = |flag| endpoint(&url, flag, None);
+            for (flag, allowed) in [
+                (None, false),
+                (Some(Value::Bool(false)), false),
+                (Some(Value::Text("true".into())), false),
+                (Some(Value::Int(1)), false),
+                (Some(Value::List(vec![Value::Bool(true)])), false),
+                (Some(Value::Bool(true)), true),
+            ] {
+                let candidate = entry(flag);
+                let servers = servers([
+                    ("direct", candidate.clone()),
+                    ("attested", entry(Some(Value::Bool(true)))),
+                    (route, candidate),
+                ]);
+                let attested = |name, route| {
+                    is_attested_wire_chat_loopback(
+                        &wire,
+                        name,
+                        route,
+                        Some(host),
+                        "/v1",
+                        None,
+                        Some(&servers),
+                    )
+                };
+                assert!(attested("attested", None));
+                assert_eq!(attested("direct", None), allowed);
+                assert_eq!(attested("attested", Some(route)), allowed);
+                assert!(!attested("attested", Some("")));
+                let locality = |route, host| {
+                    route_locality(&wire, "attested", route, host, "/v1", None, Some(&servers))
+                };
+                assert_eq!(
+                    locality(route, Some(host)),
+                    if allowed { OnDevice } else { ThirdParty }
+                );
+                assert_eq!(locality("", Some(host)), ThirdParty);
+                assert_eq!(locality("model.route.ok", None), ThirdParty);
+            }
+        }
     }
 
-    /// G109 defense in depth: any non-`RouteRefused` entry in `shown.unable` (such as a cooling cloud offer beside a
-    /// local offer) fails closed, while `RouteRefused` entries (such as a role locked with `model.roles.local_only`)
-    /// stay admitted when an `OnDevice` offer is able. Also checks `Bind` on-device helpers and nested rejection.
     #[test]
     fn resting_or_unable_offer_in_shown_unable_fails_closed_unless_route_refused() {
-        let with_unable = |able: Vec<OfferAble>, unable: Vec<PassedOver>| OffersShown {
-            role: "extraction".into(),
-            able,
-            unable,
-        };
-        let passed = |offer: &str, why: Unable| PassedOver {
-            offer: offer.into(),
+        let refused = Unable::Failed(FailureClass::RouteRefused);
+        let cooling = |why| Unable::Cooling {
+            until: Moment(1_000),
             why,
         };
-        let local = || vec![able("here", Locality::OnDevice)];
-
-        assert!(served_on_this_machine_only(&with_unable(
-            local(),
-            vec![passed("cloud", Unable::Failed(FailureClass::RouteRefused),)],
+        let local = |reasons: &[Unable]| served_on_this_machine_only(&shown(&[OnDevice], reasons));
+        assert!(local(std::slice::from_ref(&refused)));
+        assert!(!served_on_this_machine_only(&shown(
+            &[],
+            std::slice::from_ref(&refused)
         )));
-        assert!(
-            !served_on_this_machine_only(&with_unable(
-                Vec::new(),
-                vec![passed("cloud", Unable::Failed(FailureClass::RouteRefused),)],
-            )),
-            "empty able still fails closed"
-        );
-        for non_route_refused in [
-            Unable::Cooling {
-                until: Moment(1_000),
-                why: CooldownWhy::RateWindow,
-            },
-            Unable::Cooling {
-                until: Moment(1_000),
-                why: CooldownWhy::Unhealthy,
-            },
+        for reason in [
+            cooling(CooldownWhy::RateWindow),
+            cooling(CooldownWhy::Unhealthy),
             Unable::NotReadyHere,
             Unable::OutsideAgent,
             Unable::PaidNotCarried,
             Unable::Failed(FailureClass::RateLimited),
             Unable::Failed(FailureClass::ServerError),
+            Unable::NotInCatalogue,
+            Unable::Unpaid,
+            Unable::AnswerKept,
         ] {
-            assert!(
-                !served_on_this_machine_only(&with_unable(
-                    local(),
-                    vec![passed("cloud", non_route_refused.clone())],
-                )),
-                "unable {non_route_refused:?} must fail closed"
-            );
+            assert!(!local(std::slice::from_ref(&reason)), "{reason:?}");
+            assert!(!local(&[refused.clone(), reason]));
         }
-        assert!(
-            !served_on_this_machine_only(&with_unable(
-                local(),
-                vec![
-                    passed("cloud-locked", Unable::Failed(FailureClass::RouteRefused)),
-                    passed(
-                        "cloud-cooling",
-                        Unable::Cooling {
-                            until: Moment(1_000),
-                            why: CooldownWhy::RateWindow,
-                        },
-                    ),
-                ],
-            )),
-            "one resting offer beside a RouteRefused one must fail closed"
-        );
-
-        let base = Bind::Purpose("extraction".into());
-        assert!(!base.is_on_device());
-        assert_eq!(base.peel_on_device(), Some((&base, false)));
-        let wrapped = base.clone().on_device();
-        assert!(wrapped.is_on_device());
-        assert_eq!(wrapped.clone().on_device(), wrapped);
-        assert_eq!(wrapped.peel_on_device(), Some((&base, true)));
-        let double = Bind::OnDevice(Box::new(wrapped));
-        assert!(double.is_on_device());
-        assert_eq!(double.peel_on_device(), None);
     }
 }
 
 #[test]
 fn bind_on_device_deserialize_rejects_deep_nesting_without_stack_overflow() {
-    // 1. Wire compatibility: depth-0 variants, depth-1 OnDevice, and depth-2 OnDevice(OnDevice(...))
-    //    round-trip identically in postcard and serde_json with exact expected postcard tag bytes.
     let role = Bind::Role("chat".into());
-    let purpose = Bind::Purpose("extraction".into());
     let scoped = Bind::Scoped {
         role: "chat".into(),
         models: vec!["m1".into(), "m2".into()],
     };
-    let depth1_role = Bind::OnDevice(Box::new(role.clone()));
-    let depth1_purpose = Bind::OnDevice(Box::new(purpose.clone()));
-    let depth1_scoped = Bind::OnDevice(Box::new(scoped.clone()));
-    let depth2_role = Bind::OnDevice(Box::new(depth1_role.clone()));
-    let depth2_scoped = Bind::OnDevice(Box::new(depth1_scoped.clone()));
-
-    let cases: [(&str, &Bind, &[u8], &str); 8] = [
+    let cases: [(Bind, &[u8], &str); 3] = [
+        (role.clone(), b"\x00\x04chat", r#"{"Role":"chat"}"#),
         (
-            "Role",
-            &role,
-            &[0x00, 4, b'c', b'h', b'a', b't'],
-            r#"{"Role":"chat"}"#,
-        ),
-        (
-            "Purpose",
-            &purpose,
-            &[
-                0x01, 10, b'e', b'x', b't', b'r', b'a', b'c', b't', b'i', b'o', b'n',
-            ],
+            Bind::Purpose("extraction".into()),
+            b"\x01\x0aextraction",
             r#"{"Purpose":"extraction"}"#,
         ),
         (
-            "Scoped",
-            &scoped,
-            &[
-                0x02, 4, b'c', b'h', b'a', b't', 2, 2, b'm', b'1', 2, b'm', b'2',
-            ],
+            scoped.clone(),
+            b"\x02\x04chat\x02\x02m1\x02m2",
             r#"{"Scoped":{"role":"chat","models":["m1","m2"]}}"#,
         ),
-        (
-            "depth-1 OnDevice(Role)",
-            &depth1_role,
-            &[0x03, 0x00, 4, b'c', b'h', b'a', b't'],
-            r#"{"OnDevice":{"Role":"chat"}}"#,
-        ),
-        (
-            "depth-1 OnDevice(Purpose)",
-            &depth1_purpose,
-            &[
-                0x03, 0x01, 10, b'e', b'x', b't', b'r', b'a', b'c', b't', b'i', b'o', b'n',
-            ],
-            r#"{"OnDevice":{"Purpose":"extraction"}}"#,
-        ),
-        (
-            "depth-1 OnDevice(Scoped)",
-            &depth1_scoped,
-            &[
-                0x03, 0x02, 4, b'c', b'h', b'a', b't', 2, 2, b'm', b'1', 2, b'm', b'2',
-            ],
-            r#"{"OnDevice":{"Scoped":{"role":"chat","models":["m1","m2"]}}}"#,
-        ),
-        (
-            "depth-2 OnDevice(OnDevice(Role))",
-            &depth2_role,
-            &[0x03, 0x03, 0x00, 4, b'c', b'h', b'a', b't'],
-            r#"{"OnDevice":{"OnDevice":{"Role":"chat"}}}"#,
-        ),
-        (
-            "depth-2 OnDevice(OnDevice(Scoped))",
-            &depth2_scoped,
-            &[
-                0x03, 0x03, 0x02, 4, b'c', b'h', b'a', b't', 2, 2, b'm', b'1', 2, b'm', b'2',
-            ],
-            r#"{"OnDevice":{"OnDevice":{"Scoped":{"role":"chat","models":["m1","m2"]}}}}"#,
-        ),
     ];
-
-    for (label, value, expected_bytes, expected_json) in cases {
-        let encoded = postcard::to_allocvec(value).unwrap();
-        assert_eq!(
-            encoded.as_slice(),
-            expected_bytes,
-            "{label}: postcard bytes"
-        );
-        let decoded: Bind = postcard::from_bytes(&encoded).unwrap();
-        assert_eq!(&decoded, value, "{label}: postcard round-trip");
-
-        let json = serde_json::to_string(value).unwrap();
-        assert_eq!(json, expected_json, "{label}: json text");
-        let from_json: Bind = serde_json::from_str(&json).unwrap();
-        assert_eq!(&from_json, value, "{label}: json round-trip");
+    for (base, bytes, json) in cases {
+        let once = base.clone().on_device();
+        assert_eq!(once.clone().on_device(), once);
+        let double = Bind::OnDevice(Box::new(once.clone()));
+        assert_eq!(base.peel_on_device(), Some((&base, false)));
+        assert_eq!(once.peel_on_device(), Some((&base, true)));
+        assert_eq!(double.peel_on_device(), None);
+        let mut expected = bytes.to_vec();
+        let mut text = json.to_owned();
+        for (depth, bind) in [&base, &once, &double].into_iter().enumerate() {
+            assert_eq!(bind.is_on_device(), depth > 0);
+            assert_eq!(postcard::to_allocvec(bind).unwrap(), expected);
+            assert_eq!(&postcard::from_bytes::<Bind>(&expected).unwrap(), bind);
+            assert_eq!(serde_json::to_string(bind).unwrap(), text);
+            assert_eq!(&serde_json::from_str::<Bind>(&text).unwrap(), bind);
+            expected.insert(0, 3);
+            text = format!(r#"{{"OnDevice":{text}}}"#);
+        }
+        assert!(postcard::from_bytes::<Bind>(&expected).is_err());
+        assert!(serde_json::from_str::<Bind>(&text).is_err());
+    }
+    let reordered = r#"{"Scoped":{"models":["m1","m2"],"extra":1,"role":"chat"}}"#;
+    assert_eq!(serde_json::from_str::<Bind>(reordered).unwrap(), scoped);
+    for invalid in [
+        r#"{"Scoped":{"role":"chat"}}"#,
+        r#"{"Scoped":{"role":"a","role":"b","models":[]}}"#,
+        r#"{"Other":"chat"}"#,
+    ] {
+        assert!(serde_json::from_str::<Bind>(invalid).is_err());
     }
 
-    // Also verify JSON field reordering and ignored unknown fields on Bind::Scoped.
-    let reordered: Bind =
-        serde_json::from_str(r#"{"Scoped":{"models":["m1","m2"],"extra":1,"role":"chat"}}"#)
-            .unwrap();
-    assert_eq!(reordered, scoped);
-
-    // 2. Crafted depth-3 postcard payload is cleanly rejected.
-    let depth3_postcard = [3u8, 3, 3, 0, 4, b'c', b'h', b'a', b't'];
-    assert!(
-        postcard::from_bytes::<Bind>(&depth3_postcard).is_err(),
-        "depth-3 Bind::OnDevice postcard payload must be rejected"
-    );
-
-    // 3. Crafted 100,000-deep postcard payloads (standalone Bind, OffersAsked, CallAsked)
-    //    are cleanly rejected in O(1) stack space, even on a small 256 KiB thread stack.
-    let offers_tail = postcard::to_allocvec(&OffersAsked {
+    let offers = OffersAsked {
         bind: role.clone(),
         kind: CallKind::Generate,
-    })
-    .unwrap();
-    let call_tail = postcard::to_allocvec(&CallAsked {
+    };
+    let call = CallAsked {
         bind: role.clone(),
-        messages: Vec::new(),
-        tools: Vec::new(),
+        messages: vec![],
+        tools: vec![],
         params: BTreeMap::new(),
         schema: None,
         deadline: None,
         nobody_waits: false,
         voice: None,
-    })
-    .unwrap();
-    let bind_tail = postcard::to_allocvec(&role).unwrap();
-
-    let mut deep_bind = vec![0x03u8; 100_000];
-    deep_bind.extend_from_slice(&bind_tail);
-    let mut deep_offers = vec![0x03u8; 100_000];
-    deep_offers.extend_from_slice(&offers_tail);
-    let mut deep_call = vec![0x03u8; 100_000];
-    deep_call.extend_from_slice(&call_tail);
-
-    // Depth-2 embedded in OffersAsked and CallAsked still decodes cleanly so routing can refuse it.
-    let mut depth2_offers = vec![0x03u8, 0x03];
-    depth2_offers.extend_from_slice(&offers_tail);
-    let decoded_offers: OffersAsked = postcard::from_bytes(&depth2_offers).unwrap();
-    assert_eq!(decoded_offers.bind, depth2_role);
-    let mut depth2_call = vec![0x03u8, 0x03];
-    depth2_call.extend_from_slice(&call_tail);
-    let decoded_call: CallAsked = postcard::from_bytes(&depth2_call).unwrap();
-    assert_eq!(decoded_call.bind, depth2_role);
-
-    // 4. Crafted deeply nested JSON payloads (depth 3 and deeply nested) are cleanly rejected.
-    let depth3_json = r#"{"OnDevice":{"OnDevice":{"OnDevice":{"Role":"chat"}}}}"#;
-    let deep_json = format!(
-        "{}{}{}",
-        r#"{"OnDevice":"#.repeat(10_000),
-        r#"{"Role":"chat"}"#,
-        "}".repeat(10_000)
+    };
+    let double = Bind::OnDevice(Box::new(role.clone().on_device()));
+    fn nested<T: serde::Serialize>(value: &T, depth: usize) -> Vec<u8> {
+        let mut bytes = vec![3; depth];
+        bytes.extend(postcard::to_allocvec(value).unwrap());
+        bytes
+    }
+    assert_eq!(
+        postcard::from_bytes::<OffersAsked>(&nested(&offers, 2))
+            .unwrap()
+            .bind,
+        double
+    );
+    assert_eq!(
+        postcard::from_bytes::<CallAsked>(&nested(&call, 2))
+            .unwrap()
+            .bind,
+        double
     );
 
     std::thread::Builder::new()
-        .name("bind-de-small-stack".into())
         .stack_size(256 * 1024)
         .spawn(move || {
-            assert!(
-                postcard::from_bytes::<Bind>(&deep_bind).is_err(),
-                "100,000-deep Bind postcard payload must be rejected"
-            );
-            assert!(
-                postcard::from_bytes::<OffersAsked>(&deep_offers).is_err(),
-                "100,000-deep OffersAsked postcard payload must be rejected"
-            );
-            assert!(
-                postcard::from_bytes::<CallAsked>(&deep_call).is_err(),
-                "100,000-deep CallAsked postcard payload must be rejected"
-            );
-
-            let err3 = serde_json::from_str::<Bind>(depth3_json).unwrap_err();
-            assert!(
-                err3.to_string()
-                    .contains("nested Bind::OnDevice exceeds maximum depth"),
-                "unexpected depth-3 JSON error: {err3}"
-            );
-            let err_deep = serde_json::from_str::<Bind>(&deep_json).unwrap_err();
-            assert!(
-                err_deep
-                    .to_string()
-                    .contains("nested Bind::OnDevice exceeds maximum depth"),
-                "unexpected deep JSON error: {err_deep}"
-            );
+            assert!(postcard::from_bytes::<Bind>(&nested(&role, 100_000)).is_err());
+            assert!(postcard::from_bytes::<OffersAsked>(&nested(&offers, 100_000)).is_err());
+            assert!(postcard::from_bytes::<CallAsked>(&nested(&call, 100_000)).is_err());
+            for depth in [3, 10_000] {
+                let text = format!(
+                    "{}{}{}",
+                    r#"{"OnDevice":"#.repeat(depth),
+                    r#"{"Role":"chat"}"#,
+                    "}".repeat(depth)
+                );
+                let err = serde_json::from_str::<Bind>(&text).unwrap_err();
+                assert!(
+                    err.to_string()
+                        .contains("nested Bind::OnDevice exceeds maximum depth"),
+                    "{err}"
+                );
+            }
         })
         .unwrap()
         .join()

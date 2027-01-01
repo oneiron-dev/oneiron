@@ -102,7 +102,7 @@ pub(crate) struct Version {
     pub state: StateRow,
     /// The state its own row holds.
     pub stored: SkillState,
-    /// The tier of its NAME at its place: a person's mark on any version of the name there ([`fold_tier`]).
+    /// The tier of its NAME at its place: a person's mark on any version of the name there ([`settle`]).
     /// `meta.protected` is only the copy this version took at its birth.
     pub tier: Option<bool>,
 }
@@ -133,13 +133,15 @@ impl Version {
         }
     }
     pub fn surface(&self) -> CapabilitySurface {
-        surface_of(&self.meta.needs)
+        let needs = &self.meta.needs;
+        let set = |list: &[String]| list.iter().cloned().collect();
+        CapabilitySurface {
+            bins: set(&needs.bins),
+            env: set(&needs.env),
+            mcp: set(&needs.mcp),
+            allowed_tools: set(&needs.allowed_tools),
+        }
     }
-}
-
-pub(crate) fn surface_of(needs: &Needs) -> CapabilitySurface {
-    let set = |list: &[String]| list.iter().cloned().collect();
-    CapabilitySurface { bins: set(&needs.bins), env: set(&needs.env), mcp: set(&needs.mcp), allowed_tools: set(&needs.allowed_tools) }
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -192,33 +194,17 @@ pub(crate) fn visible_at(row_place: &Place, call_place: &Place) -> bool {
     row_place.is_inside(call_place) || call_place.is_inside(row_place)
 }
 
-/// The files of a version, as `view` gives them inside `place`, in key order: each with its number.
-pub(crate) fn files_at(view: &dyn View, place: &Place, id: Id) -> Vec<(u32, crate::forms::FileRow)> {
-    files_matching(view, id, |row| row.place.is_inside(place))
-}
-
 pub(crate) fn files_visible_at(
     view: &dyn View,
     place: &Place,
     id: Id,
-) -> Vec<(u32, crate::forms::FileRow)> {
-    if *place == Place::whole_world(place.world) {
-        return files_at(view, place, id);
-    }
-    files_matching(view, id, |row| visible_at(&row.place, place))
-}
-
-fn files_matching(
-    view: &dyn View,
-    id: Id,
-    matches: impl Fn(&Row) -> bool,
 ) -> Vec<(u32, crate::forms::FileRow)> {
     view.scan(
         &kinds::FILE,
         &[id.to_stored().as_slice(), b"/file/"].concat(),
     )
     .into_iter()
-    .filter(|(_, row)| matches(row))
+    .filter(|(_, row)| visible_at(&row.place, place))
     .filter_map(|(key, row)| {
         Some((
             u32::from_be_bytes(key.get(key.len().checked_sub(4)?..)?.try_into().ok()?),
@@ -263,13 +249,13 @@ impl Act<'_> {
 
     /// The value in force of a key; one that does not read counts as the key's strictest, one not handed in as
     /// its default.
-    fn setting(&self, key: &Name) -> Option<Value> {
+    fn setting(&self, key: &Name) -> Option<&Value> {
         let decl = self.decl.keys.iter().find(|decl| &decl.name == key)?;
         Some(match self.cx.settings.get(key) {
-            Some(Value::Absent) if decl.absent.is_some() => Value::Absent,
-            Some(value) if core_pack_api::decls::setting::ValueType::of(value) == decl.value_type => value.clone(),
-            Some(_) => decl.strictest.clone(),
-            None => decl.default.clone(),
+            Some(value @ Value::Absent) if decl.absent.is_some() => value,
+            Some(value) if core_pack_api::decls::setting::ValueType::of(value) == decl.value_type => value,
+            Some(_) => &decl.strictest,
+            None => &decl.default,
         })
     }
 
@@ -277,15 +263,11 @@ impl Act<'_> {
         self.setting(key).and_then(|value| value.as_bool()).unwrap_or(false)
     }
 
-    pub fn int(&self, key: &Name) -> usize {
-        self.setting(key).and_then(|value| value.as_int()).map_or(0, |n| usize::try_from(n.max(0)).unwrap_or(usize::MAX))
-    }
-
-    /// A bound of the pack's: its number, or any size while it is not set.
     pub fn bound(&self, key: &Name) -> usize {
         match self.setting(key) {
             Some(Value::Absent) => usize::MAX,
-            _ => self.int(key),
+            Some(value) => value.as_int().map_or(0, |n| usize::try_from(n.max(0)).unwrap_or(usize::MAX)),
+            None => 0,
         }
     }
 
@@ -299,23 +281,18 @@ impl Act<'_> {
             .filter(|row| visible_at(&row.place, &self.cx.place))
     }
 
-    /// A version by its id, as this act's view gives it and inside the call's place.
-    pub fn version(&self, id: Id) -> Option<Version> {
-        version_at(self.view, &self.cx.place, id)
-    }
-
-    /// A version by its id as its own rows hold it, with no look at the other versions of its name: for a check
-    /// that it is shown, and for what a version says of itself (its parent, its origin).
+    // Reading parent links and origins needs only this version's rows.
     pub fn stored_visible(&self, id: Id) -> Option<Version> {
-        stored_version_visible_at(self.view, &self.cx.place, id)
+        read_version(self.view, id, |at| visible_at(at, &self.cx.place))
     }
 
     pub fn version_visible(&self, id: Id) -> Option<Version> {
-        version_visible_at(self, id)
+        self.stored_visible(id)?;
+        self.versions_visible().into_iter().find(|v| v.id == id)
     }
 
     pub fn versions_visible(&self) -> Vec<Version> {
-        versions_visible_at(self.view, &self.cx.place)
+        settled_versions(self.view, |at| visible_at(at, &self.cx.place))
     }
 
     /// The proved writer of this act and its moment, for every row the act writes.
@@ -336,33 +313,15 @@ impl Act<'_> {
     pub fn in_a_persons_act(&self) -> bool {
         self.memory().writer().is_some_and(|writer| writer.class == WriterClass::Human)
     }
-
-    /// Every version this act's view gives inside the call's place, in key order.
-    pub fn versions(&self) -> Vec<Version> {
-        versions_at(self.view, &self.cx.place)
-    }
 }
 
-/// A version by its id, as `view` gives it and inside `place`. A version out of reach, one that is not there and
-/// a row of another kind answer the same: `None`.
-pub(crate) fn version_at(view: &dyn View, place: &Place, id: Id) -> Option<Version> {
-    // A version that is not shown answers before the scan. Where it stands and the tier of its name are read over
-    // every version of its name at the place.
-    stored_version_at(view, place, id)?;
-    versions_at(view, place).into_iter().find(|settled| settled.id == id)
-}
-
-fn stored_version_at(view: &dyn View, place: &Place, id: Id) -> Option<Version> {
-    read_version(view, id, |at| at.is_inside(place))
-}
-
-fn version_visible_at(act: &Act, id: Id) -> Option<Version> {
-    act.stored_visible(id)?;
-    act.versions_visible().into_iter().find(|v| v.id == id)
-}
-
-fn stored_version_visible_at(view: &dyn View, place: &Place, id: Id) -> Option<Version> {
-    read_version(view, id, |at| visible_at(at, place))
+// Life changes only reach rows inside the call's place. Fail before a scan when
+// the requested version or its state row isn't visible there.
+fn peers_at(view: &dyn View, place: &Place, id: Id) -> Option<(Version, Vec<Version>)> {
+    read_version(view, id, |at| at.is_inside(place))?;
+    let mut versions = versions_at(view, place);
+    let index = versions.iter().position(|v| v.id == id)?;
+    Some((versions.remove(index), versions))
 }
 
 fn read_version(view: &dyn View, id: Id, includes: impl Fn(&Place) -> bool) -> Option<Version> {
@@ -381,62 +340,47 @@ fn read_version(view: &dyn View, id: Id, includes: impl Fn(&Place) -> bool) -> O
 /// Every version `view` gives inside `place`, in key order: one state row stands for each version, and its key
 /// begins with the version's stored id.
 pub(crate) fn versions_at(view: &dyn View, place: &Place) -> Vec<Version> {
-    settled_versions(view, |id| stored_version_at(view, place, id))
+    settled_versions(view, |at| at.is_inside(place))
 }
 
-pub(crate) fn versions_visible_at(view: &dyn View, place: &Place) -> Vec<Version> {
-    settled_versions(view, |id| stored_version_visible_at(view, place, id))
-}
-
-fn settled_versions(view: &dyn View, read: impl Fn(Id) -> Option<Version>) -> Vec<Version> {
-    let mut versions: Vec<Version> = view
+fn settled_versions(view: &dyn View, includes: impl Fn(&Place) -> bool) -> Vec<Version> {
+    let mut versions: Vec<_> = view
         .scan(&kinds::STATE, &[])
         .into_iter()
-        .filter_map(|(key, _)| read(Id::from_stored(key.get(..STORED_ID_BYTES)?)?))
+        .filter_map(|(key, _)| {
+            let id = Id::from_stored(key.get(..STORED_ID_BYTES)?)?;
+            read_version(view, id, &includes)
+        })
         .collect();
     settle(&mut versions);
-    fold_tier(&mut versions);
     versions
 }
 
-/// A name's tier is a person's mark on ANY version of the name at the place, and no later version clears it: every
-/// version of the name reads the same tier, whenever it was born (a candidate born before the mark is protected).
-fn fold_tier(versions: &mut [Version]) {
-    let mut marks: std::collections::BTreeMap<String, Vec<(Place, bool)>> = std::collections::BTreeMap::new();
-    for version in versions.iter() {
-        if let Some(mark) = version.meta.protected {
-            marks.entry(version.name.clone()).or_default().push((version.row.place, mark));
-        }
-    }
-    for version in versions.iter_mut() {
-        version.tier = marks.get(&version.name).and_then(|at| at.iter().filter(|(place, _)| place == &version.row.place).map(|(_, mark)| *mark).max());
-    }
-}
-
-/// A name has ONE version in use at a place. When the rows hold more (two machines each brought another version
-/// into use before they met), none of the newcomers is in use: each reads as a candidate, and the version they
-/// all replaced, the one both machines saw, reads as in use again. The same rows give the same answer on every
-/// machine; the next admit or save by a person writes it down ([`write`]'s step back of the rivals).
-// CHOICE[skills-9]: when two machines each admitted another candidate, the version both saw stays in use and both
-// newcomers are candidates.
+// CHOICE[skills-9]: Concurrent admits become candidates. Only the replaced version
+// they all saw can stay in use. Protection applies to every version at this place.
 fn settle(versions: &mut [Version]) {
-    let tied = |a: &Version, b: &Version| a.name == b.name && a.row.place == b.row.place;
-    let in_use: Vec<usize> = (0..versions.len()).filter(|at| versions[*at].stored == SkillState::InUse).collect();
-    let mut settled: Vec<(usize, SkillState)> = Vec::new();
-    for &at in &in_use {
-        let rivals: Vec<usize> = in_use.iter().copied().filter(|other| tied(&versions[at], &versions[*other])).collect();
-        if rivals.len() < 2 {
-            continue;
-        }
-        settled.push((at, SkillState::Candidate));
-        let earlier = versions[at].state.earlier;
-        if earlier.is_some() && rivals.iter().all(|rival| versions[*rival].state.earlier == earlier) {
-            let both_saw = (0..versions.len()).find(|seen| Some(versions[*seen].id) == earlier && versions[*seen].stored == SkillState::Replaced && tied(&versions[at], &versions[*seen]));
-            settled.extend(both_saw.map(|seen| (seen, SkillState::InUse)));
-        }
+    let mut groups = std::collections::HashMap::new();
+    for version in versions {
+        let key = (version.name.clone(), version.row.place);
+        groups.entry(key).or_insert_with(Vec::new).push(version);
     }
-    for (at, state) in settled {
-        versions[at].state.state = state;
+    for mut group in groups.into_values() {
+        let tier = group.iter().filter_map(|v| v.meta.protected).max();
+        let mut heads = group.iter().filter(|v| v.stored == SkillState::InUse).peekable();
+        let first = heads.next().and_then(|v| v.state.earlier);
+        let conflict = heads.peek().is_some();
+        let earlier = first.filter(|id| conflict && heads.all(|v| v.state.earlier == Some(*id)));
+        for v in &mut group {
+            v.tier = tier;
+            if conflict && v.stored == SkillState::InUse {
+                v.state.state = SkillState::Candidate;
+            }
+        }
+        if let Some(id) = earlier
+            && let Some(v) = group.iter_mut().find(|v| v.id == id && v.stored == SkillState::Replaced)
+        {
+            v.state.state = SkillState::InUse;
+        }
     }
 }
 

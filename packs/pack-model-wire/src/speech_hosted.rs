@@ -352,8 +352,11 @@ pub fn is_verified(wire: HostedWire, body: &Value) -> bool {
 mod tests {
     use super::*;
 
-    fn wav(rate: u32, samples: &[u8]) -> Clip {
-        Clip { media_type: "audio/wav".into(), audio: pcm16_wav(rate, 1, samples).unwrap(), words: String::new() }
+    fn wav(samples: &[u8]) -> Clip {
+        let reply = WireReply { status: 200, headers: &[], body: samples };
+        let Part::Audio { data, media_type } = parse_speech(HostedWire::Cartesia, reply).unwrap() else { panic!() };
+        let audio = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+        Clip { media_type, audio, words: String::new() }
     }
 
     #[test]
@@ -376,26 +379,23 @@ mod tests {
     }
 
     #[test]
-    fn a_truncated_data_chunk_cannot_join_even_when_it_ends_on_a_whole_frame() {
-        let mut clips = [wav(PCM_RATE, &[1, 2]), wav(PCM_RATE, &[3, 4, 5, 6])];
-        assert!(joined_wav(&clips).is_some());
-
-        let audio = &mut clips[1].audio;
-        audio.truncate(audio.len() - 2);
-        assert!(pcm16_clip(audio).is_none());
-        assert!(joined_wav(&clips).is_none());
-    }
-
-    #[test]
     fn cartesia_clones_from_one_joined_clip_and_elevenlabs_from_all_fix_1567() {
-        let clips = [wav(16_000, &[1, 2]), wav(16_000, &[3, 4])];
-        let request = clone_request(HostedWire::Cartesia, "n", "en", "m", &clips).unwrap();
-        let body = String::from_utf8_lossy(&request.body);
-        assert_eq!(body.matches("filename=").count(), 1);
-        assert!(request.body.windows(4).any(|w| w == [1, 2, 3, 4]));
-        // Clips at two rates do not join: the first goes alone.
-        let mixed = [wav(16_000, &[1, 2]), wav(24_000, &[3, 4])];
-        assert!(!clone_request(HostedWire::Cartesia, "n", "en", "m", &mixed).unwrap().body.windows(4).any(|w| w == [1, 2, 3, 4]));
+        let clips = [wav(&[1, 2]), wav(&[3, 4, 5, 6])];
+        let sent = |parts: &[Clip]| clone_request(HostedWire::Cartesia, "n", "en", "m", parts).unwrap().body;
+        let joined = sent(&clips);
+        assert_eq!(String::from_utf8_lossy(&joined).matches("filename=").count(), 1);
+        assert!(joined.windows(6).any(|w| w == [1, 2, 3, 4, 5, 6]));
+
+        // An incompatible rate or a truncated second clip must leave the first clip intact.
+        let first = sent(&clips[..1]);
+        let mut bad = clips.clone();
+        bad[1].audio[24..28].copy_from_slice(&16_000u32.to_le_bytes());
+        bad[1].audio[28..32].copy_from_slice(&32_000u32.to_le_bytes());
+        assert_eq!(sent(&bad), first);
+        let mut bad = clips.clone();
+        let shorter = bad[1].audio.len() - 2;
+        bad[1].audio.truncate(shorter);
+        assert_eq!(sent(&bad), first);
         assert!(clone_request(HostedWire::Cartesia, "n", " ", "m", &clips).is_err());
         let request = clone_request(HostedWire::ElevenLabs, "n", "", "m", &clips).unwrap();
         assert_eq!(String::from_utf8_lossy(&request.body).matches("filename=").count(), 2);

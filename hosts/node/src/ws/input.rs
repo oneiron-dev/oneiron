@@ -580,45 +580,17 @@ impl<S: Read + Write> Wire<S> {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
-    use crate::ws::Limits;
+
+    use crate::ws::tests::{Peer, frame, pair, theirs};
     use host_door_client::ws::{Frame as ClientFrame, rpc::Inbox};
     use proptest::collection::vec;
     use proptest::prelude::*;
-    use std::num::NonZeroUsize;
     use std::os::unix::net::UnixStream;
-    use std::time::Duration;
-    use tungstenite::WebSocket;
-    use tungstenite::protocol::Role;
 
-    type Peer = WebSocket<UnixStream>;
-
-    /// One real Linux socket pair, admitted at both ends. A read that finds nothing is `WouldBlock`
-    /// at the server's end, so one thread holds a call open and still serves what comes after it.
-    fn pair() -> (Peer, Wire<UnixStream>) {
-        let (client, server) = UnixStream::pair().unwrap();
-        client
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-        server.set_nonblocking(true).unwrap();
-        let limits = Limits {
-            decoded: Some(1024),
-            threshold: 1024,
-            chunk: NonZeroUsize::new(64).unwrap(),
-        };
-        let server = WebSocket::from_raw_socket(server, Role::Server, None);
-        let client = WebSocket::from_raw_socket(client, Role::Client, None);
-        (client, Wire::new(server, limits, Vec::new()))
-    }
-
-    /// The envelope as the door client holds it: the peer writes and reads with its codec.
-    fn theirs(frame: &Frame) -> ClientFrame {
-        ClientFrame {
-            kind: frame.kind.clone(),
-            id: frame.id,
-            seq: frame.seq,
-            last: frame.last,
-            payload: frame.payload.clone(),
-        }
+    fn ready() -> (Peer, Wire<UnixStream>) {
+        let (peer, wire) = pair(1024, 64, &[]);
+        wire.stream().set_nonblocking(true).unwrap();
+        (peer, wire)
     }
 
     fn send(client: &mut Peer, frame: &Frame) {
@@ -635,7 +607,6 @@ mod tests {
         }
     }
 
-    /// Hands the stand-in Gate every call that has arrived, until nothing is left to read.
     fn serve(wire: &mut Wire<UnixStream>, gate: &mut Vec<Frame>) {
         loop {
             match wire.next_rpc() {
@@ -649,36 +620,23 @@ mod tests {
 
     #[test]
     fn ws_server_ping_never_enters_the_gate_public() {
-        let (mut client, mut wire) = pair();
+        let (mut client, mut wire) = ready();
         let mut waiting = Inbox::default();
         waiting.begin(7).unwrap();
-        let call = Frame {
-            kind: "rpc.request".into(),
-            id: 7,
-            payload: b"slow".to_vec(),
-            ..Frame::default()
-        };
+        let call = frame("rpc.request", 7, 0, None, b"slow");
         send(&mut client, &call);
-        // The Gate takes the call, and its answer is held back.
         let mut gate = Vec::new();
         serve(&mut wire, &mut gate);
         assert_eq!(gate, [call.clone()]);
 
         // In all but its kind this ping is the final answer to the held call.
-        let ping = Frame {
-            kind: "ping".into(),
-            id: 7,
-            seq: 0,
-            last: Some(true),
-            payload: vec![0x00, 0xff, 0x0a, 0x80],
-        };
+        let ping = frame("ping", 7, 0, Some(true), &[0x00, 0xff, 0x0a, 0x80]);
         send(&mut client, &ping);
         serve(&mut wire, &mut gate);
         let echo = read(&mut client).unwrap();
         assert_eq!(echo, theirs(&ping));
         assert_eq!(waiting.accept(echo).unwrap(), None);
 
-        // Only the call's own answer completes it, and the Gate was called once in all.
         wire.reply(7, b"late").unwrap();
         let answer = read(&mut client).unwrap();
         assert_eq!(waiting.accept(answer).unwrap(), Some((7, b"late".to_vec())));
@@ -705,10 +663,9 @@ mod tests {
     }
 
     proptest! {
-        // In any order and under any ids: calls alone go up, pings alone come back, each as sent.
         #[test]
         fn calls_alone_go_up_and_pings_alone_come_back(sent in vec(envelopes(), 0..12)) {
-            let (mut client, mut wire) = pair();
+            let (mut client, mut wire) = ready();
             for frame in &sent {
                 send(&mut client, frame);
             }

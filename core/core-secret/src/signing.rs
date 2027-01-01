@@ -719,11 +719,6 @@ impl ExpandedSigningCache {
     }
 
     #[cfg(test)]
-    pub(crate) fn pq_derivation_count(&self) -> usize {
-        self.pq_derivations.load(Ordering::SeqCst)
-    }
-
-    #[cfg(test)]
     pub(crate) fn has_pq_cached(&self, key: PqCacheKey) -> bool {
         self.pq_slot(key).get().is_some()
     }

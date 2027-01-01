@@ -1,7 +1,6 @@
-//! Versions through the base host: sentences 3, 7 (third part) and 8 (first and second part) of the gate, and what
-//! every pack owes: a close and a reopen with the same result once, and an erase that reaches everything.
+//! Version compatibility, visibility and paging through the Gate.
 
-use crate::set_up::{bound, file, home, notes_read, propose, propose_answer, section, tree, vault, words};
+use crate::set_up::{bound, file, home, notes_read, propose, section, tree, vault, words};
 use core_grant::Reach;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
@@ -10,7 +9,7 @@ use pack_lens::forms::{
     VersionArgs, Withdrawn,
 };
 use pack_lens::{keys, verbs, words as lens_words};
-use proofs_host::{decode, done, refused};
+use proofs_host::refused;
 
 #[test]
 fn a_checked_file_of_an_older_kit_answers_its_own_pair_beside_the_pair_of_the_installed_pack() {
@@ -23,15 +22,12 @@ fn a_checked_file_of_an_older_kit_answers_its_own_pair_beside_the_pair_of_the_in
     let older = LensFile { tree: now.tree.replacen(&format!("\"kit_version\":{}", current.kit_version()), &format!("\"kit_version\":{older_kit}"), 1), ..now.clone() };
     assert_ne!(older.tree, now.tree, "the tree's JSON states its kit");
     let (of_now, of_older): (Checked, Checked) = (vault.owner(verbs::CHECK, &now, home()), vault.owner(verbs::CHECK, &older, home()));
-    // The first pair is the file's own; the second is the installed pack's, whatever the file states.
     assert_eq!((of_older.kit_version, of_older.apps_contract_version), (older_kit, current.apps_contract_version()));
     assert_eq!((of_older.current_kit_version, of_older.current_apps_contract_version), (current.kit_version(), current.apps_contract_version()));
     assert_ne!(of_older.kit_version, of_older.current_kit_version, "an older file's kit is not the installed one");
     assert_eq!((of_now.kit_version, of_now.apps_contract_version), (of_now.current_kit_version, of_now.current_apps_contract_version), "a file of this build carries the installed pair");
     assert_eq!((of_now.current_kit_version, of_now.current_apps_contract_version), (of_older.current_kit_version, of_older.current_apps_contract_version));
-    // What the two pairs are for: the older file is checked and is not proposed anew; a regeneration targets the
-    // second pair.
-    assert_eq!(refused(propose_answer(&mut vault, None, home(), &older)).word, pack_lens::words::TREE_REFUSED);
+    assert_eq!(refused(vault.call_at(None, verbs::PROPOSE, &older, home())).word, pack_lens::words::TREE_REFUSED);
     propose(&mut vault, home(), &now);
 }
 
@@ -56,7 +52,6 @@ fn a_withdrawn_version_is_archived_it_is_listed_and_drawn_no_more_and_its_rows_a
     assert_eq!(withdrawn.version, proposed.version);
     assert!(list(&mut vault).versions.is_empty(), "a withdrawn version is not listed");
     assert_eq!(refused(vault.owner_answer(verbs::EXPORT, &ExportArgs { version: proposed.version, with_intent: true }, home())).word, lens_words::NO_SUCH);
-    // Archived, not deleted: Memory keeps its rows.
     let kept = vault.tables_holding(b"zanzibar-quince-lantern");
     assert!(kept.iter().any(|table| table.starts_with("memory.")), "the archived version's rows are kept: {kept:?}");
 }
@@ -77,7 +72,7 @@ fn a_text_and_a_token_of_any_length_are_proposed_until_the_owner_sets_a_longest_
     ] {
         propose(&mut vault, home(), &lens);
         vault.put_setting(key.clone(), Value::Int(most));
-        let refusal = refused(propose_answer(&mut vault, None, home(), &lens));
+        let refusal = refused(vault.call_at(None, verbs::PROPOSE, &lens, home()));
         assert_eq!(refusal.word, lens_words::OVER_BOUND);
         assert!(refusal.why.contains(key.as_str()), "{refusal}");
     }
@@ -99,24 +94,19 @@ fn after_a_close_a_reopen_and_a_tick_a_version_is_there_once_with_the_same_finge
 #[test]
 fn lens_slots_honors_its_page_setting_and_explicit_lens_list_grant() {
     let mut vault = vault();
-    let first_tree = tree(section("root", "Alpha", vec![words("a", "first")]));
-    let first_file = file("alpha", first_tree, Vec::new(), Vec::new());
-    let first = propose(&mut vault, home(), &first_file);
-    vault.machine.later(1_000);
-    let second_tree = tree(section("root", "Beta", vec![words("b", "second")]));
-    let second_file = file("beta", second_tree, Vec::new(), Vec::new());
-    let second = propose(&mut vault, home(), &second_file);
-
-    let first_entry = ListedSlot {
-        pack: first_file.slot.pack.clone(),
-        view: first_file.slot.view.clone(),
-        version: first.version,
+    let mut publish = |view: &str| {
+        let source = file(view, tree(words("root", view)), vec![], vec![]);
+        let version = propose(&mut vault, home(), &source).version;
+        vault.machine.later(1_000);
+        let entry = ListedSlot {
+            pack: source.slot.pack.clone(),
+            view: source.slot.view.clone(),
+            version,
+        };
+        (source.slot, entry)
     };
-    let second_entry = ListedSlot {
-        pack: second_file.slot.pack.clone(),
-        view: second_file.slot.view.clone(),
-        version: second.version,
-    };
+    let (slot, first_entry) = publish("alpha");
+    let (_, second_entry) = publish("beta");
 
     let read_power = core_pack_api::decls::grant::powers::READ;
 
@@ -124,16 +114,14 @@ fn lens_slots_honors_its_page_setting_and_explicit_lens_list_grant() {
     // no Scope (L1) and returns nothing, matching `lens.list`.
     let no_scope = vault.let_in("NoScope", None);
     vault.give(Holder::person(no_scope.person), None, &[verbs::LIST], Reach::At(home()));
-    let ans = vault.call_as(&no_scope.key, verbs::SLOTS, &SlotsArgs::default(), home());
-    let blind: ListedSlots = decode(&done(ans, &verbs::SLOTS).0);
+    let blind: ListedSlots = vault.done_by(Some(no_scope.key), verbs::SLOTS, &SlotsArgs::default(), home());
     assert!(blind.slots.is_empty() && !blind.more);
 
     // An explicit Grant holding `lens.list` and `memory.read` (no role preset) sees the slots.
     let lister = vault.let_in("Lister", None);
     let powers = [verbs::LIST, read_power.clone()];
     vault.give(Holder::person(lister.person), None, &powers, Reach::At(home()));
-    let ans = vault.call_as(&lister.key, verbs::SLOTS, &SlotsArgs::default(), home());
-    let listed: ListedSlots = decode(&done(ans, &verbs::SLOTS).0);
+    let listed: ListedSlots = vault.done_by(Some(lister.key), verbs::SLOTS, &SlotsArgs::default(), home());
     assert_eq!(listed.slots, [second_entry.clone(), first_entry.clone()]);
     assert!(!listed.more);
 
@@ -141,7 +129,7 @@ fn lens_slots_honors_its_page_setting_and_explicit_lens_list_grant() {
     let renderer = vault.let_in("Renderer", None);
     let powers = [verbs::RENDER, read_power];
     vault.give(Holder::person(renderer.person), None, &powers, Reach::At(home()));
-    let list_args = ListArgs { slot: first_file.slot.clone(), after: None, count: None };
+    let list_args = ListArgs { slot, after: None, count: None };
     let list_word = refused(vault.call_as(&renderer.key, verbs::LIST, &list_args, home())).word;
     let slots_ans = vault.call_as(&renderer.key, verbs::SLOTS, &SlotsArgs::default(), home());
     let slots_word = refused(slots_ans).word;
@@ -155,7 +143,7 @@ fn lens_slots_honors_its_page_setting_and_explicit_lens_list_grant() {
         let page1: ListedSlots = vault.owner(verbs::SLOTS, &args1, home());
         assert_eq!(page1.slots, [second_entry.clone()]);
         assert!(page1.more);
-        let args2 = SlotsArgs { after: Some(second.version), count };
+        let args2 = SlotsArgs { after: Some(second_entry.version), count };
         let page2: ListedSlots = vault.owner(verbs::SLOTS, &args2, home());
         assert_eq!(page2.slots, [first_entry.clone()]);
         assert!(!page2.more);

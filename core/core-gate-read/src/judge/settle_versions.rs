@@ -10,7 +10,6 @@ use crate::view::{Reader, version_readable_by};
 use core_base::register::{Name, Refusal};
 use core_decls::grant::{Holder, powers};
 use core_grant::Reach;
-use core_pack::CORE;
 use core_pack_api::{InputRead, VerbDecl};
 use core_replica::versions_beside::{
     SettleVersionsArgs, VersionBeside, VersionId, delete_mark_row_here, settle_kind_allowed,
@@ -48,20 +47,11 @@ fn power_that_wrote(read: &ReadState, version: &Row) -> Name {
     powers::WORK
 }
 
-fn is_core_settle_verb(read: &ReadState, verb: &VerbDecl) -> bool {
-    if verb.name != SETTLE_VERSIONS || verb.power != powers::WORK {
-        return false;
-    }
-    let in_verbs = read
-        .verbs
-        .get(&verb.name)
-        .is_some_and(|row| row.owner == CORE && row.entry.decl == *verb);
-    let in_tables = read
-        .tables
-        .verbs
-        .declared(&verb.name)
-        .is_some_and(|d| d.owner == CORE && d.what.decl == *verb);
-    in_verbs && in_tables
+fn wrong_shape() -> Refusal {
+    Refusal::new(
+        core_memory::words::WRONG_SHAPE,
+        "replica.settle_versions applies only to declared BothStand non-Record kinds",
+    )
 }
 
 pub(super) fn judge_call(
@@ -71,7 +61,7 @@ pub(super) fn judge_call(
     for_whom: Option<Holder>,
     input: &InputRead,
 ) -> Result<Power, Refusal> {
-    if !is_core_settle_verb(read, verb) {
+    if verb.name != SETTLE_VERSIONS || !super::registered_core_verb(read, verb, &powers::WORK) {
         return super::judge_power(read, verb, actor, for_whom, &input.place);
     }
     let args: SettleVersionsArgs = postcard::from_bytes(&input.args).map_err(|_| {
@@ -87,18 +77,12 @@ pub(super) fn judge_call(
         ));
     }
     if !table_has_settleable_kind(&read.tables.kinds, &args.row.table) {
-        return Err(Refusal::new(
-            core_memory::words::WRONG_SHAPE,
-            "replica.settle_versions applies only to declared BothStand non-Record kinds",
-        ));
+        return Err(wrong_shape());
     }
     if let Some(live) = read.snapshot.get(&args.row)
         && !settle_kind_allowed(&read.tables.kinds, &args.row.table, &live.kind)
     {
-        return Err(Refusal::new(
-            core_memory::words::WRONG_SHAPE,
-            "replica.settle_versions applies only to declared BothStand non-Record kinds",
-        ));
+        return Err(wrong_shape());
     }
     let standing_delete = delete_mark_row_here(&read.snapshot, &args.row);
     if let Some((ref mk, ref mrow)) = standing_delete
@@ -108,58 +92,39 @@ pub(super) fn judge_call(
             .and_then(|m| m.kept_kind().cloned())
         && !settle_kind_allowed(&read.tables.kinds, &args.row.table, &k)
     {
-        return Err(Refusal::new(
-            core_memory::words::WRONG_SHAPE,
-            "replica.settle_versions applies only to declared BothStand non-Record kinds",
-        ));
+        return Err(wrong_shape());
     }
-    let named_ids: Vec<VersionId> = args
-        .keep
-        .into_iter()
-        .chain(args.let_go.iter().copied())
-        .collect();
-    if named_ids.is_empty() {
-        return super::judge_power(read, verb, actor, for_whom, &input.place);
-    }
-
-    let mut found: Vec<(RowKey, Row)> = Vec::with_capacity(named_ids.len());
-    for id in named_ids {
+    let mut found = Vec::with_capacity(args.let_go.len() + usize::from(args.keep.is_some()));
+    for id in args.keep.into_iter().chain(args.let_go) {
         let Some((storage_key, version_row)) = find_version(read, &args.row, id) else {
             return super::judge_power(read, verb, actor, for_whom, &input.place);
         };
         if !settle_kind_allowed(&read.tables.kinds, &args.row.table, &version_row.kind) {
-            return Err(Refusal::new(
-                core_memory::words::WRONG_SHAPE,
-                "replica.settle_versions applies only to declared BothStand non-Record kinds",
-            ));
+            return Err(wrong_shape());
         }
         found.push((storage_key, version_row));
     }
 
     // The row's place is the kept version's place (or the first let-go version's when keeping a delete).
-    let row_place = found[0].1.place;
-    let holders = super::holders_of(actor, for_whom);
-    let readers: Vec<Reader> = holders
-        .iter()
-        .filter_map(|h| super::reader_at(read, h, &row_place))
-        .collect();
-    if readers.len() != holders.len() {
+    let Some((_, first)) = found.first() else {
         return super::judge_power(read, verb, actor, for_whom, &input.place);
-    }
+    };
+    let row_place = first.place;
+    let holders = super::holders_of(actor, for_whom);
+    let Some(readers) = holders
+        .iter()
+        .map(|h| super::reader_at(read, h, &row_place))
+        .collect::<Option<Vec<Reader>>>()
+    else {
+        return super::judge_power(read, verb, actor, for_whom, &input.place);
+    };
 
-    // Collect distinct candidate powers from the receipts of the kept version, any let-go version,
-    // and any standing delete mark (falling back to `memory.write` where a receipt is not here).
-    let mut candidate_powers: Vec<Name> = Vec::new();
-    for (_, vrow) in &found {
-        let p = power_that_wrote(read, vrow);
-        if !candidate_powers.contains(&p) {
-            candidate_powers.push(p);
-        }
-    }
-    if let Some((_, mrow)) = standing_delete {
-        let p = power_that_wrote(read, &mrow);
-        if !candidate_powers.contains(&p) {
-            candidate_powers.push(p);
+    // Preserve candidate order. The first success or, failing that, the final refusal wins.
+    let mut candidate_powers = Vec::new();
+    for (_, version) in found.iter().chain(standing_delete.iter()) {
+        let name = power_that_wrote(read, version);
+        if !candidate_powers.contains(&name) {
+            candidate_powers.push(name);
         }
     }
 

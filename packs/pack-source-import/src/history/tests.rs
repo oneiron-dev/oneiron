@@ -51,7 +51,6 @@ fn a_chatgpt_regeneration_without_a_time_does_not_take_the_first_answers_place()
     assert_eq!((branch.kind, branch.parent.as_deref()), (HistoryThreadKind::Branch, Some("c-1")));
 }
 
-/// A document that is not an export's layout is refused, never landed as nothing.
 #[test]
 fn an_export_without_conversations_is_refused() {
     let refused = decode_claude_export(r#"{"projects": []}"#, MAX_RECORD_BYTES).expect_err("no conversations");
@@ -84,7 +83,6 @@ fn a_codex_item_without_an_event_keeps_its_own_words() {
     assert!(conversations[0].messages.iter().all(|message| !message.native_id.is_empty()));
 }
 
-/// A hook's transcript that is neither reader's is refused with its count of lines; an empty one holds nothing.
 #[test]
 fn a_hook_transcript_of_neither_reader_is_refused_with_its_line_count() {
     assert_eq!(decode_hook_transcript("\n  \n", &file("t"), MAX_RECORD_BYTES), Ok(Vec::new()));
@@ -148,7 +146,6 @@ fn each_history_that_states_the_model_of_a_reply_hands_it_on_with_the_reply_and_
 #[test]
 fn claude_code_inline_sidechain_queue_does_not_steal_main_prompt() {
     let log = [
-        // Main enqueues a prompt while busy.
         r#"{"type":"queue-operation","operation":"enqueue","content":"Main follow-up","timestamp":"2026-09-20T10:00:01Z"}"#,
         // Sidechain dequeues with an empty sidechain queue: must NOT steal main's queued prompt.
         r#"{"type":"queue-operation","operation":"dequeue","isSidechain":true,"agentId":"helper-a","timestamp":"2026-09-20T10:00:02Z"}"#,
@@ -160,7 +157,6 @@ fn claude_code_inline_sidechain_queue_does_not_steal_main_prompt() {
         r#"{"type":"queue-operation","operation":"enqueue","content":"Sidechain copied","isSidechain":true,"agentId":"helper-a","timestamp":"2026-09-20T10:00:06Z"}"#,
         r#"{"type":"queue-operation","operation":"dequeue","isSidechain":true,"agentId":"helper-a","timestamp":"2026-09-20T10:00:07Z"}"#,
         r#"{"type":"user","uuid":"u-side-copy","isSidechain":true,"agentId":"helper-a","timestamp":"2026-09-20T10:00:08Z","message":{"role":"user","content":"Sidechain copied"}}"#,
-        // Main now dequeues its own prompt.
         r#"{"type":"queue-operation","operation":"dequeue","timestamp":"2026-09-20T10:00:09Z"}"#,
     ]
     .join("

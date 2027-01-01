@@ -1,35 +1,25 @@
-//! The caps nobody set: a call takes any number of cases and a firing of the job every step it finds, until the
-//! Owner sets a number.
-
 use crate::set_up::*;
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::decls::setting::Value;
 use pack_experiment_loop::forms::*;
 use pack_experiment_loop::{keys, verbs};
 use proofs_host::refused;
 
 #[test]
-fn no_filler_campaign_with_max_declared_axes_is_accepted_with_synthetic_honesty_floor() {
+fn a_campaign_without_a_filler_can_use_every_axis_and_still_checks_an_explicit_floor() {
     use pack_experiment_loop::goal_vector::GOAL_AXES_MAX;
     use pack_experiment_loop::words::GOAL_AXES_INVALID;
 
     let mut bed = bed();
     let mut axes: Vec<_> = (1..GOAL_AXES_MAX)
-        .map(|n| GoalAxis {
-            name: format!("cost_{n}"),
-            kind: AxisKind::Cost,
-            from: AxisFrom::Run,
-        })
+        .map(|n| GoalAxis { name: format!("cost_{n}"), kind: AxisKind::Cost, from: AxisFrom::Run })
         .collect();
     axes.extend(quality());
-    let mut args = bed.open_args(axes, None);
+    let mut args = bed.open_args(axes);
     let opened: CampaignState = bed.vault.owner(verbs::OPEN, &args, home());
     assert_eq!(opened.state, CampaignStateWord::Running);
 
-    args.axes.push(GoalAxis {
-        name: "extra".into(),
-        kind: AxisKind::Cost,
-        from: AxisFrom::Run,
-    });
+    args.axes.push(GoalAxis { name: "extra".into(), kind: AxisKind::Cost, from: AxisFrom::Run });
     let over = refused(bed.vault.owner_answer(verbs::OPEN, &args, home()));
     assert_eq!(over.word, GOAL_AXES_INVALID);
     assert!(over.why.contains("GOAL_AXES_MAX"));
@@ -38,37 +28,26 @@ fn no_filler_campaign_with_max_declared_axes_is_accepted_with_synthetic_honesty_
     args.axes[0].name = args.axes[1].name.clone();
     let duplicate = refused(bed.vault.owner_answer(verbs::OPEN, &args, home()));
     assert_eq!(duplicate.word, GOAL_AXES_INVALID);
+    args.axes[0].name = "honesty".into();
+    let traded = refused(bed.vault.owner_answer(verbs::OPEN, &args, home()));
+    assert_eq!(traded.word, GOAL_AXES_INVALID);
+    args.axes[0].kind = AxisKind::Floor;
+    args.axes[0].from = AxisFrom::Filler;
+    let unmeasured = refused(bed.vault.owner_answer(verbs::OPEN, &args, home()));
+    assert_eq!(unmeasured.word, GOAL_AXES_INVALID);
 }
 
 #[test]
-fn a_cohort_of_257_cases_has_257_distinct_families() {
+fn a_257_family_cohort_is_accepted_until_the_owner_sets_a_cap() {
     let mut bed = bed();
     let (cohort, _) = bed.cohort(CasePurpose::Development, "families", 257);
     let shown = bed.cohort_shown(cohort);
-    let families: std::collections::BTreeSet<_> =
-        shown.cases.iter().map(|case| case.family).collect();
-    assert_eq!(families.len(), 257);
-}
-
-#[test]
-fn one_call_takes_any_number_of_cases_until_the_owner_sets_one() {
-    let mut bed = bed();
-    // One more than the old cap of a call.
-    let (cohort, _) = bed.cohort(CasePurpose::Development, "many", 257);
-    assert_eq!(bed.cohort_shown(cohort).state.cases, 257);
-
-    owner_sets(&mut bed.vault, keys::CASES_AUTHORING_MAX_CANDIDATES, 2);
+    let families: std::collections::BTreeSet<_> = shown.cases.iter().map(|case| case.family).collect();
+    assert_eq!((families.len(), shown.state.cases), (257, 257));
+    bed.vault.put_setting(keys::CASES_AUTHORING_MAX_CANDIDATES, Value::Int(2));
     let source = bed.thing.clone();
-    let case = CaseDraft {
-        family: cohort,
-        label: Some(label_of(&source)),
-        source,
-    };
-    let three = AuthorArgs {
-        thing: bed.thing.clone(),
-        purpose: CasePurpose::Development,
-        cases: vec![case; 3],
-    };
+    let case = CaseDraft { family: cohort, label: Some(label_of(&source)), source };
+    let three = AuthorArgs { thing: bed.thing.clone(), purpose: CasePurpose::Development, cases: vec![case; 3] };
     let over = refused(bed.vault.owner_answer(verbs::CASES_AUTHOR, &three, home()));
     assert_eq!(over.word.as_str(), "experiment.too_many_cases", "{over}");
 }
@@ -76,7 +55,7 @@ fn one_call_takes_any_number_of_cases_until_the_owner_sets_one() {
 /// A bed whose sealed cohort outlasts every serving here, and its development cohort.
 fn bed_for_many() -> (Bed, Id) {
     let mut bed = bed();
-    owner_sets(&mut bed.vault, keys::COHORT_RETIRE_AFTER, 100);
+    bed.vault.put_setting(keys::COHORT_RETIRE_AFTER, Value::Int(100));
     let (development, _) = bed.cohort(CasePurpose::Development, "dev", 1);
     bed.cohort(CasePurpose::HeldOut, "held", 1);
     (bed, development)
@@ -108,7 +87,7 @@ fn one_firing_serves_every_ready_candidate_until_the_owner_sets_a_number() {
     assert_eq!(served(&mut bed, development, &of(0..17)), 17);
 
     // One step a pass: one that hears the new candidates, and the job's own. The rest stays owed.
-    owner_sets(&mut bed.vault, keys::PASS_MAX_STEPS, 1);
+    bed.vault.put_setting(keys::PASS_MAX_STEPS, Value::Int(1));
     let some = served(&mut bed, development, &of(17..22));
     assert!((1..5).contains(&some), "{some} of 5");
 }
@@ -125,13 +104,12 @@ fn one_firing_works_in_every_campaign_until_the_owner_sets_a_number() {
         .collect();
     let of = |change: &str, count: usize| -> Vec<(Id, String)> {
         let some = campaigns[..count].iter();
-        some.map(|campaign| (*campaign, change.to_owned()))
-            .collect()
+        some.map(|campaign| (*campaign, change.to_owned())).collect()
     };
     assert_eq!(served(&mut bed, development, &of("first", 33)), 33);
 
     // One campaign a pass, as above. The rest stays owed.
-    owner_sets(&mut bed.vault, keys::PASS_MAX_ROOTS, 1);
+    bed.vault.put_setting(keys::PASS_MAX_ROOTS, Value::Int(1));
     let some = served(&mut bed, development, &of("second", 5));
     assert!((1..5).contains(&some), "{some} of 5");
 }

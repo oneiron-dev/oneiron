@@ -4,14 +4,18 @@
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::grant::pack_holder;
 use pack_program::bench::plan_placement;
-use pack_program::forms::{JobAsked, ProcessAnswer, RunAsked, RunRead, RunSeen, StartSeen, State};
+use pack_program::forms::{JobAsked, RunAsked, RunRead, RunSeen, StartSeen, State};
 use pack_program::{HOST, PACK, PATH, body, declaration, verbs};
 use pack_talk::forms::{ReadRoomArgs, RoomPage, TurnMark};
 use pack_talk::verbs::READ_ROOM;
 use proofs_host::{Answer, Build, LetIn, Route, Service, Steered, Steps, Vault, log_place};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
-/// A resident in its room, on a machine where every program ends at once with exit 0.
+fn completed() -> Vec<u8> {
+    let end = serde_json::json!({"exit": 0, "millis": 1, "out": ["done"], "err": []});
+    serde_json::to_vec(&end).unwrap()
+}
+
 struct Home {
     vault: Vault,
     steps: Steps,
@@ -23,18 +27,7 @@ struct Home {
 impl Home {
     fn new() -> Home {
         let programs = Service::start(vec![Route::new("POST", PATH, |_| {
-            let ended = ProcessAnswer {
-                exit: Some(0),
-                millis: 1,
-                out: vec!["done".into()],
-                err: Vec::new(),
-                tree: None,
-                fence: None,
-                refused: None,
-                admitted: None,
-                fence_proved: false,
-            };
-            Answer::new(200, serde_json::to_vec(&ended).expect("plain data"))
+            Answer::new(200, completed())
         })]);
         let steps = Steps::default();
         let build = Build::default()
@@ -46,18 +39,12 @@ impl Home {
         vault.install(&declaration());
         let resident = vault.let_in("resident", Some(log_place()));
         let room = vault.make_room(log_place(), &[resident.person]);
-        Home {
-            vault,
-            steps,
-            resident,
-            room,
-            programs,
-        }
+        Home { vault, steps, resident, room, programs }
     }
 
-    fn start(&mut self, work: &str) -> StartSeen {
+    fn start(&mut self) -> StartSeen {
         let asked = RunAsked {
-            work: work.into(),
+            work: "long".into(),
             worktree: "/wt".into(),
             command: "make".into(),
             expect: String::new(),
@@ -69,20 +56,12 @@ impl Home {
             .done_by(resident, verbs::RUN, &asked, log_place())
     }
 
-    /// How the run stands, and what its end could not do.
-    fn read(&mut self, work: &str) -> (State, Vec<String>) {
-        let asked = RunRead {
-            work: work.into(),
-            output: None,
-        };
-        let resident = Some(self.resident.key);
-        let seen: RunSeen = self
-            .vault
-            .done_by(resident, verbs::READ, &asked, log_place());
-        (seen.state, seen.job.expect("a kept job").undone)
+    fn read(&mut self) -> (State, Vec<String>) {
+        let asked = RunRead { work: "long".into(), output: None };
+        let seen: RunSeen = self.vault.done_by(Some(self.resident.key), verbs::READ, &asked, log_place());
+        (seen.state, seen.job.unwrap().undone)
     }
 
-    /// Whom each job end in the room wakes, the first first.
     fn wakes(&mut self) -> Vec<Vec<Id>> {
         let asked = ReadRoomArgs {
             room: self.room,
@@ -105,20 +84,20 @@ impl Home {
 fn an_end_told_again_after_a_stop_wakes_the_starter_once() {
     let mut home = Home::new();
     home.vault.never_ask_for_reversible_work();
-    home.start("long");
+    assert_eq!(home.start().state, State::Running);
     home.steps.next(verbs::OUTCOME, |call| {
         call.answer()?;
         resume_unwind(Box::new("the home stopped"))
     });
     let stopped = catch_unwind(AssertUnwindSafe(|| home.vault.ticks(8)));
-    assert!(stopped.is_err());
+    assert_eq!(stopped.unwrap_err().downcast_ref::<&str>(), Some(&"the home stopped"));
     home.vault.reopen();
     let once = [[home.resident.person.0]];
-    assert_eq!(home.read("long").0, State::Running);
+    assert_eq!(home.read().0, State::Running);
     assert_eq!(home.wakes(), once);
 
     home.vault.ticks(8);
-    assert_eq!(home.read("long"), (State::Ended, Vec::new()));
+    assert_eq!(home.read(), (State::Ended, Vec::new()));
     assert_eq!(home.wakes(), once);
 }
 
@@ -128,11 +107,11 @@ fn what_an_end_asks_the_owner_for_is_done_at_his_yes() {
     let mut home = Home::new();
     home.vault
         .always_ask_for_reversible_work_of(pack_holder(&PACK).id);
-    home.start("long");
+    assert_eq!(home.start().state, State::Running);
     home.vault.ticks(8);
     let waits = "program.not_answered: the call waits for the Owner's yes";
     assert_eq!(
-        home.read("long"),
+        home.read(),
         (State::Ended, vec![format!("not woken: {waits}")])
     );
     assert!(home.wakes().is_empty());
@@ -189,19 +168,17 @@ mod build_bench {
     use pack_program::{PORT, PORT_DIGEST, PORT_OUTPUT, PORT_RUN, keys};
     use proofs_host::models::{Rows, call_of_a_person, encode, id, stamp};
     use proofs_host::{decode, frame, shows};
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
 
     const MEMORY: i64 = 256 << 20;
 
     #[derive(Default)]
     struct Bench {
-        blink: Cell<&'static str>,
-        /// The key the host says of the worktree's clippy configuration; none: the worktree holds no cargo workspace.
-        clippy_config: Cell<Option<&'static str>>,
-        spawns: Cell<u32>,
+        blink: &'static str,
+        clippy_config: Option<&'static str>,
+        rows: Rows,
         log: String,
         stored: RefCell<Option<(cache::ReapiDigest, cache::Kept)>>,
-        /// The steps whose key was asked for, and the requests the host was sent, the first first.
         keyed: RefCell<Vec<cache::Step>>,
         sent: RefCell<Vec<serde_json::Value>>,
     }
@@ -228,8 +205,8 @@ mod build_bench {
             assert_eq!(call.port, PORT);
             let op = &call.operation;
             if op == &PORT_DIGEST {
-                let mut tools = vec![("cargo_blink", self.blink.get())];
-                let config = self.clippy_config.get();
+                let mut tools = vec![("cargo_blink", self.blink)];
+                let config = self.clippy_config;
                 tools.extend(config.map(|key| ("clippy_config_key", key)));
                 return PortAnswer::Answered(encode(&(tools, vec![([5u8; 32], 42u64)])));
             }
@@ -248,15 +225,8 @@ mod build_bench {
             assert_eq!(run["admission"]["program.run.memory_bytes"], MEMORY);
             assert!(run.get("program.run.memory_bytes").is_none());
             self.sent.borrow_mut().push(run);
-            self.spawns.set(self.spawns.get() + 1);
-            PortAnswer::Journalled(RequestKey {
-                act: if self.spawns.get() == 1 {
-                    id("first")
-                } else {
-                    id("third")
-                },
-                number: 0,
-            })
+            let act = if self.sent.borrow().len() == 1 { id("first") } else { id("third") };
+            PortAnswer::Journalled(RequestKey { act, number: 0 })
         }
 
         fn call_verb(&self, verb: &Name, bytes: &[u8]) -> InnerCall {
@@ -270,12 +240,8 @@ mod build_bench {
                 self.keyed.borrow_mut().push(step);
                 encode(&digest)
             } else if verb == &cache::LOOKUP {
-                let (asked, _, _, log): (
-                    cache::ReapiDigest,
-                    Option<Id>,
-                    Option<()>,
-                    Option<Stretch>,
-                ) = decode(args);
+                type Query = (cache::ReapiDigest, Option<Id>, Option<()>, Option<Stretch>);
+                let (asked, _, _, log): Query = decode(args);
                 let stored = self.stored.borrow();
                 let found = match stored.as_ref() {
                     Some((digest, kept)) if *digest == asked => {
@@ -340,157 +306,107 @@ mod build_bench {
         }
     }
 
-    #[test]
-    fn build_bench_c4_kept_job_caches_full_log_serves_second_run_and_invalidates_on_toolchain_change()
-     {
-        let bench = Bench {
-            blink: Cell::new("0.4.0"),
-            spawns: Cell::new(0),
-            log: format!("clean\n{}done\n", "compiling\n".repeat(7000)),
-            stored: RefCell::default(),
-            ..Bench::default()
-        };
-        let mut rows = Rows::default();
-        let mut call = |verb: Name, label: &str, args| {
+    impl Bench {
+        fn call(&mut self, verb: Name, label: &str, args: &impl serde::Serialize) -> Vec<u8> {
             let mut cx = call_of_a_person(log_place(), 1, Default::default());
             cx.act = id(label);
-            cx.settings
-                .insert(keys::RUN_MEMORY_BYTES, Value::Int(MEMORY));
-            let answer = body()
-                .call(&verb, &cx, &rows, &frame(args), &bench)
-                .unwrap();
+            cx.settings.insert(keys::RUN_MEMORY_BYTES, Value::Int(MEMORY));
+            let answer = body().call(&verb, &cx, &self.rows, &frame(encode(args)), self).unwrap();
             for want in answer.batch.wants {
-                let Want::Put(draft) = want else {
-                    panic!("a run only puts rows")
-                };
+                let Want::Put(draft) = want else { panic!("a run only puts rows") };
                 let (key, row) = draft.stamped(&stamp(label));
-                rows.0.insert(key, row);
+                self.rows.0.insert(key, row);
             }
             answer.output
-        };
-        let run = RunAsked {
-            work: "build".into(),
-            worktree: "/wt".into(),
-            command: "make clean all".into(),
-            expect: "done".into(),
-            env: vec![],
-            job: Some(JobAsked {
-                inputs: vec!["Makefile".into()],
-            }),
-        };
-        let first: StartSeen = decode(&call(verbs::RUN, "first", encode(&run)));
-        assert_eq!(first.state, State::Running);
-        assert_eq!(bench.spawns.get(), 1);
-        let end = serde_json::json!({"exit": 0, "millis": 1, "out": ["done"], "err": []});
-        let far = FarAnswer {
-            status: 200,
-            body: serde_json::to_vec(&end).unwrap(),
-            ..FarAnswer::default()
-        };
-        let outcome = OutcomeTold {
-            act: id("first"),
-            request: 0,
-            port: PORT,
-            outcome: OutsideOutcome::Sent {
-                answer: far.encode(),
-            },
-        };
-        call(verbs::OUTCOME, "end", encode(&outcome));
-        let mut read = String::new();
-        while read.len() < bench.log.len() {
-            let asked = RunRead {
-                work: run.work.clone(),
-                output: Some(Stretch {
-                    from: read.len() as u64,
-                    len: 64 << 10,
-                }),
-            };
-            let seen: RunSeen = decode(&call(verbs::READ, "read", encode(&asked)));
-            assert_eq!(seen.state, State::Ended);
-            let piece = seen.job.unwrap().output.unwrap();
-            assert!(!piece.text.is_empty());
-            read.push_str(&piece.text);
-            assert_eq!(piece.next, read.len() as u64);
         }
-        assert_eq!(read, bench.log);
-        let second: StartSeen = decode(&call(verbs::RUN, "second", encode(&run)));
-        let served = second.job.unwrap().served.unwrap();
-        assert_eq!(served.run, id("first"));
-        assert_eq!(served.last_lines, bench.log.lines().collect::<Vec<_>>());
-        assert_eq!(bench.spawns.get(), 1);
-        bench.blink.set("0.4.1");
-        let third: StartSeen = decode(&call(verbs::RUN, "third", encode(&run)));
-        assert_eq!(third.state, State::Running);
-        assert_eq!(bench.spawns.get(), 2);
+
+        fn start(&mut self, label: &str, args: &RunAsked) -> StartSeen {
+            decode(&self.call(verbs::RUN, label, args))
+        }
+
+        fn finish(&mut self) {
+            let far = FarAnswer { status: 200, body: completed(), ..FarAnswer::default() };
+            let told = OutcomeTold {
+                act: id("first"), request: 0, port: PORT, outcome: OutsideOutcome::Sent { answer: far.encode() },
+            };
+            self.call(verbs::OUTCOME, "end", &told);
+        }
+
+        fn read_log(&mut self) -> String {
+            let mut read = String::new();
+            while read.len() < self.log.len() {
+                let output = Some(Stretch { from: read.len() as u64, len: 64 << 10 });
+                let asked = RunRead { work: "build".into(), output };
+                let seen: RunSeen = decode(&self.call(verbs::READ, "read", &asked));
+                assert_eq!(seen.state, State::Ended);
+                let piece = seen.job.unwrap().output.unwrap();
+                assert!(!piece.text.is_empty());
+                read.push_str(&piece.text);
+                assert_eq!(piece.next, read.len() as u64);
+            }
+            read
+        }
+    }
+
+    fn job(command: &str, input: &str, env: &[(String, String)]) -> RunAsked {
+        RunAsked {
+            work: "build".into(), worktree: "/wt".into(), command: command.into(), expect: "done".into(),
+            env: env.to_vec(), job: Some(JobAsked { inputs: vec![input.into()] }),
+        }
+    }
+
+    #[test]
+    fn a_cache_hit_serves_the_complete_log_until_toolchain_or_clippy_config_changes() {
+        for (command, config) in [("make clean all", None), ("cargo clippy --no-deps -p pack-a", Some("a0"))] {
+            let mut bench = Bench {
+                blink: "0.4.0",
+                clippy_config: config,
+                log: format!("clean\n{}done\n", "compiling\n".repeat(7000)),
+                ..Bench::default()
+            };
+            let run = job(command, "Makefile", &[]);
+            let first = bench.start("first", &run);
+            assert_eq!(first.state, State::Running);
+            assert!(first.job.unwrap().served.is_none());
+            assert_eq!(bench.sent.borrow().len(), 1);
+            bench.finish();
+            assert_eq!(bench.read_log(), bench.log);
+            let second = bench.start("second", &run);
+            let served = second.job.unwrap().served.unwrap();
+            assert_eq!(served.run, id("first"));
+            assert_eq!(served.last_lines, bench.log.lines().collect::<Vec<_>>());
+            assert_eq!(bench.sent.borrow().len(), 1);
+            if config.is_some() {
+                bench.clippy_config = Some("a1");
+            } else {
+                bench.blink = "0.4.1";
+            }
+            let third = bench.start("third", &run);
+            assert_eq!(third.state, State::Running);
+            assert!(third.job.unwrap().served.is_none());
+            assert_eq!(bench.sent.borrow().len(), 2);
+        }
     }
 
     fn pair(name: &str, value: &str) -> (String, String) {
         (name.to_string(), value.to_string())
     }
 
-    /// Kept runs over the same inputs in the same environment: what the host was sent for each command, and its step.
-    fn kept_runs(
-        commands: &[&str],
-        env: &[(String, String)],
-    ) -> (Vec<serde_json::Value>, Vec<cache::Step>) {
-        let bench = Bench::default();
+    fn kept_runs(commands: &[&str], env: &[(String, String)]) -> (Vec<serde_json::Value>, Vec<cache::Step>) {
+        let mut bench = Bench::default();
         for command in commands {
-            kept_run(&bench, command, env);
+            let run = job(command, "hosts/node/src/lib.rs", env);
+            assert_eq!(bench.start(command, &run).state, State::Running);
         }
-        (bench.sent.take(), bench.keyed.take())
+        assert_eq!(bench.sent.borrow().len(), commands.len());
+        assert_eq!(bench.keyed.borrow().len(), commands.len());
+        (bench.sent.into_inner(), bench.keyed.into_inner())
     }
 
-    fn kept_run(bench: &Bench, command: &str, env: &[(String, String)]) -> StartSeen {
-        let run = RunAsked {
-            work: "build".into(),
-            worktree: "/wt".into(),
-            command: command.to_string(),
-            expect: String::new(),
-            env: env.to_vec(),
-            job: Some(JobAsked {
-                inputs: vec!["hosts/node/src/lib.rs".into()],
-            }),
-        };
-        let mut cx = call_of_a_person(log_place(), 1, Default::default());
-        cx.settings
-            .insert(keys::RUN_MEMORY_BYTES, Value::Int(MEMORY));
-        let asked = frame(encode(&run));
-        let answer = body()
-            .call(&verbs::RUN, &cx, &Rows::default(), &asked, bench)
-            .unwrap();
-        decode(&answer.output)
-    }
-
-    /// The host says another key when a `clippy.toml` comes, goes or changes, though no such file is an input of the
-    /// step. What was kept under the key before answers no run then: it starts.
-    #[test]
-    fn bench_cache_a_kept_clippy_step_is_served_until_the_host_says_a_new_clippy_config_key() {
-        let bench = Bench::default();
-        let run = |config| {
-            bench.clippy_config.set(Some(config));
-            let seen = kept_run(&bench, "cargo clippy --no-deps -p pack-a", &[]);
-            let served = seen.job.expect("a kept job").served;
-            (served.map(|run| run.run), bench.spawns.get())
-        };
-        assert_eq!(run("a0"), (None, 1));
-        let step = key(&bench.keyed.borrow()[0]);
-        let kept = cache::Kept {
-            result: id("result"),
-            outputs: vec![],
-            exit_code: 0,
-            log: vec![],
-            log_bytes: 0,
-            run: id("first"),
-            run_tree: id("first"),
-            fence: Fence {
-                name: "none".into(),
-                proved: false,
-            },
-            bytes: None,
-        };
-        bench.stored.replace(Some((step, kept)));
-        assert_eq!(run("a0"), (Some(id("first")), 1));
-        assert_eq!(run("a1"), (None, 2));
+    fn distinct(one: &cache::Step, other: &cache::Step) {
+        assert_ne!(key(one), key(other));
+        let same_words = cache::Step { argv: other.argv.clone(), ..one.clone() };
+        assert_ne!(key(&same_words), key(other));
     }
 
     /// A kept `cargo clippy` of a heavy crate and a kept test of it.
@@ -530,18 +446,9 @@ mod build_bench {
             }
         }
         assert_eq!(clippy.inputs, test.inputs);
-        assert_ne!(key(clippy), key(test));
-        // Not by the words of their commands alone.
-        let same_words = cache::Step {
-            argv: test.argv.clone(),
-            ..clippy.clone()
-        };
-        assert_ne!(key(&same_words), key(test));
+        distinct(clippy, test);
     }
 
-    /// Two kept runs of `cargo clippy --no-deps` that lint two packages have no target folder, no selection and no step
-    /// in common. One that lints them in turn has a third of each, and asks for a clean folder in the place of a
-    /// selection.
     #[test]
     fn bench_cache_kept_clippy_runs_of_two_packages_share_no_target_dir_no_selection_and_no_step() {
         let of_a = "cargo clippy --no-deps -p pack-a";
@@ -579,12 +486,7 @@ mod build_bench {
             let (one, other) = (&steps[one], &steps[other]);
             assert_ne!(one.env[0], other.env[0]);
             assert_ne!(said(one), said(other));
-            // Not by the words of their commands alone.
-            let same_words = cache::Step {
-                argv: other.argv.clone(),
-                ..one.clone()
-            };
-            assert_ne!(key(&same_words), key(other));
+            distinct(one, other);
         }
     }
 }

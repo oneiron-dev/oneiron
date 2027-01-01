@@ -36,7 +36,6 @@ fn rests(on: &str) -> RestsOn {
     }
 }
 
-/// The change to `new` staged beside the branch `target`, which rested on `over`.
 fn staged(target: u8, over: &str, new: &str) -> Staged {
     Staged {
         target: line(Some(target)),
@@ -59,8 +58,6 @@ fn words_of_a_release() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    /// A change is staged once for a branch and a file: it is owed while the branch rests on another file, and never
-    /// again once it was staged, whatever was staged beside it, for another branch or of another file.
     #[test]
     fn a_change_is_owed_until_it_is_staged_and_only_for_its_own_branch_and_file(
         on in words_of_a_release(),
@@ -79,8 +76,6 @@ proptest! {
         prop_assert!(!owes_update(target, &rests(&on), &kept, &file(&new)));
     }
 
-    /// A staged change is the one to settle while its file is the one in force and its branch rests on the file it was
-    /// made over: a later file, and an accept that moved the branch, each end it.
     #[test]
     fn a_staged_change_is_current_until_another_file_comes_or_its_branch_moves(
         over in words_of_a_release(),
@@ -92,8 +87,6 @@ proptest! {
         prop_assert_eq!(current, new == in_force && over == rests_on);
     }
 
-    /// The branch's words win over every file, also where they are empty, and only where there is no branch does the
-    /// file speak; with neither there is no text, which is not an empty one.
     #[test]
     fn a_branch_wins_over_the_file_and_only_absence_falls_through(
         shipped in prop::option::of("[ -~]{0,40}"),
@@ -142,7 +135,6 @@ proptest! {
     }
 }
 
-/// What the cells of a text's head say reads back as it was kept, and a cell that does not read refuses.
 #[test]
 fn what_a_vault_keeps_of_a_text_reads_back_from_its_cells() {
     let kept = [staged(1, "old", "new"), staged(2, "old", "new")];

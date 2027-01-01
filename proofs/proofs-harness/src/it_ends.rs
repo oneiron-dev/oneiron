@@ -1,5 +1,4 @@
-//! H8 It ends: a loop with a measure ends within it; a loop with none is declared and shown on the wait list
-//! (design chapter 7, "Everything ends"). Nothing here adds a cap, an expiry or a count.
+//! H8 requires a decreasing measure or a declared wait with an idempotent stop.
 
 use crate::{Held, claim, hold};
 use core_pack_api::base::register::Name;
@@ -20,11 +19,12 @@ pub trait Measured {
 
 /// Every turn lowers the measure, so the loop ends within the measure it started with.
 pub fn within_its_measure<L: Measured>() -> Held {
-    hold(H8, L::states(), |start| {
-        let mut state = start;
+    hold(H8, L::states(), |mut state| {
+        let mut measure = L::measure(&state);
         while let Some(next) = L::turn(&state) {
-            claim(L::measure(&next) < L::measure(&state), "a turn of the loop did not lower its measure")?;
-            state = next;
+            let remaining = L::measure(&next);
+            claim(remaining < measure, "a turn of the loop did not lower its measure")?;
+            (state, measure) = (next, remaining);
         }
         Ok(())
     })

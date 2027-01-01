@@ -2,8 +2,7 @@
 //! of the caller whether a Grant (ordinary or act power) gives it here and whether its body is here (live `owner_open`
 //! keys are retired from `opening`).
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_checkin::classes::REVERSIBLE_WORK;
 use core_decls::grant::powers;
@@ -15,7 +14,6 @@ use core_pack_api::{
     Access, Callers, MoneyOut, PayerLine, PortDecl, PortOperation, Quote, Reach, VerbDecl,
 };
 use core_rows::scope::Place;
-use laboratory::*;
 use std::collections::BTreeMap;
 
 const PROBE: Name = Name::new("probe");
@@ -47,7 +45,7 @@ fn probe_pack() -> Pack {
 type Listed = BTreeMap<Name, VerbListed>;
 
 fn listed(lab: &mut Lab, who: Option<&Device>, place: Place) -> Listed {
-    let rows: Vec<VerbListed> = decode(&done(lab.call_at(who, LIST_VERBS, &Nothing, place)).0);
+    let rows: Vec<VerbListed> = lab.read_at(who, LIST_VERBS, &Nothing, place);
     assert!(rows.is_sorted_by_key(|v| &v.name));
     rows.into_iter().map(|v| (v.name.clone(), v)).collect()
 }

@@ -1,54 +1,37 @@
 //! `company_view`: the week's exported learnings for one reader, projected into a folder nobody can change; an export
 //! that is not approved for this reader, not whole, or not only what may leave its company gives no view at all.
 
-use proofs_host::program::{fed, said, with};
+use proofs_host::program::{said, with};
+use ring::digest::{SHA256, digest};
 use serde_json::{Value, json};
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 const SOURCE: &str = "export/approved/cedar";
 
-fn mode(path: &Path, bits: u32) {
-    fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap();
-}
+#[path = "../support/readonly.rs"]
+mod readonly;
+use readonly::{Root, folders, mode};
 
-/// Every folder from `root` down.
-fn folders(root: &Path, bits: u32) {
-    mode(root, bits);
-    for item in fs::read_dir(root)
-        .unwrap()
-        .flatten()
-        .filter(|item| item.file_type().unwrap().is_dir())
-    {
-        folders(&item.path(), bits);
-    }
-}
-
-/// Writes a file nobody may change and gives its SHA-256.
 fn put(path: &Path, text: &str) -> String {
-    let _ = fs::remove_file(path);
+    if path.try_exists().unwrap() {
+        fs::remove_file(path).unwrap();
+    }
     fs::write(path, text).unwrap();
     mode(path, 0o400);
-    said(fed(&mut Command::new("sha256sum"), text.as_bytes()))[..64].to_owned()
+    core_base::hex::encode(digest(&SHA256, text.as_bytes()).as_ref())
 }
 
-/// An export of three entries of the company cedar for the reader iris, not yet approved.
 struct Export {
-    home: tempfile::TempDir,
+    home: Root,
     manifest: Value,
-}
-
-impl Drop for Export {
-    fn drop(&mut self) {
-        folders(self.home.path(), 0o700);
-    }
 }
 
 impl Export {
     fn new() -> Export {
-        let home = tempfile::tempdir().unwrap();
+        let home = Root::new();
         let source = home.path().join(SOURCE);
         fs::create_dir_all(source.join("weekly")).unwrap();
         fs::create_dir(home.path().join("views")).unwrap();
@@ -79,7 +62,6 @@ impl Export {
         }
     }
 
-    /// Approves the export as it stands, with these fields of the approval changed.
     fn seal(&self, changes: Value) {
         let home = self.home.path();
         let digest = put(
@@ -105,6 +87,13 @@ impl Export {
         view.arg(home.join("views").join(name)).output().unwrap()
     }
 
+    fn reject_entry(mut self, change: Value) {
+        let entry = &mut self.manifest["entries"][0];
+        *entry = with(entry, change.clone());
+        self.seal(json!({}));
+        self.refused(&change.to_string());
+    }
+
     fn refused(&self, why: &str) {
         assert!(!self.run("denied").status.success(), "{why}");
         assert_eq!(
@@ -117,19 +106,16 @@ impl Export {
     }
 }
 
-/// The files of a view, which are all read-only.
 fn contents(root: &Path) -> Vec<(PathBuf, String)> {
-    let mut files = vec![];
-    for entry in fs::read_dir(root).unwrap().flatten() {
-        assert!(entry.metadata().unwrap().permissions().readonly());
-        if entry.file_type().unwrap().is_dir() {
-            files.extend(contents(&entry.path()));
-        } else {
-            files.push((entry.path(), fs::read_to_string(entry.path()).unwrap()));
-        }
-    }
-    files.sort();
-    files
+    readonly::contents(root)
+        .into_iter()
+        .filter_map(|(path, (kind, mode, bytes))| {
+            assert_eq!(mode & 0o222, 0, "{path:?}");
+            assert!(!kind.is_symlink(), "{path:?}");
+            kind.is_file()
+                .then(|| (path, String::from_utf8(bytes).unwrap()))
+        })
+        .collect()
 }
 
 #[test]
@@ -195,10 +181,7 @@ fn an_export_that_may_not_leave_gives_no_view() {
         json!({"path": "weekly//FOR.md"}),
         json!({"path": "weekly/../weekly/FOR.md"}),
     ] {
-        let mut export = Export::new();
-        export.manifest["entries"][0] = with(&export.manifest["entries"][0], change.clone());
-        export.seal(json!({}));
-        export.refused(&change.to_string());
+        Export::new().reject_entry(change);
     }
     // A name that says what a file is for keeps it in, wherever it lies; so does a key in its text.
     let key = "# Approved title\n-----BEGIN PUBLIC KEY-----\nfixture\n-----END PUBLIC KEY-----\n";
@@ -214,18 +197,11 @@ fn an_export_that_may_not_leave_gives_no_view() {
         (".config/x.md", "# Title\n"),
         ("weekly/FOR.md", key),
     ] {
-        let mut export = Export::new();
+        let export = Export::new();
         let file = export.home.path().join(SOURCE).join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let sum = put(&file, text);
-        export.manifest["entries"][0] = with(
-            &export.manifest["entries"][0],
-            json!({"path": path, "sha256": sum}),
-        );
-        export.seal(json!({}));
-        export.refused(path);
+        export.reject_entry(json!({"path":path, "sha256":put(&file,text)}));
     }
-    // A file somebody could still change, and one that lies elsewhere.
     let export = Export::new();
     export.seal(json!({}));
     let root = export.home.path();
@@ -236,9 +212,10 @@ fn an_export_that_may_not_leave_gives_no_view() {
         (SOURCE, 0o700, 0o500),
         (&file, 0o600, 0o400),
     ] {
-        mode(&root.join(name), open);
+        let file = root.join(name);
+        mode(&file, open);
         export.refused(name);
-        mode(&root.join(name), closed);
+        mode(&file, closed);
     }
     fs::hard_link(root.join(&file), root.join("alias")).unwrap();
     export.refused("a second name of the file");

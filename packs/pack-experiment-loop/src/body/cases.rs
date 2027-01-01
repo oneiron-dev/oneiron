@@ -619,12 +619,8 @@ pub(crate) fn get(call: &Call, of: CohortRef) -> Result<CohortShown, Refusal> {
     })
 }
 
-/// The assessor's read of a cut's audit: what it computed, across the seal too, and every flagged pair whose two
-/// sources the caller reads. The Gate judged the power; the body refuses the two the seal is kept from: the one
-/// who cut this cohort (she chose the probe) and the writer of a candidate for its thing, unless Owner access is open
-/// for this call (`CoreCalls::owner_access`). Neutral assessors do not consult Owner access.
-
-/// Pure pre-judgement power selector for `experiment.cases.audit`.
+/// The cutter and candidate writers (including their run lineages) must
+/// exercise the act power. The selected power binds the cohort version.
 pub(crate) fn select_audit_power(
     cx: &core_pack_api::ActContext,
     view: &dyn core_pack_api::rows::store::View,
@@ -647,7 +643,7 @@ pub(crate) fn select_audit_power(
     let actor = cx.actor.id;
     let excluded = cohort.cut_by == actor
         || pick.actor_in_lineage_of(cohort.cut_by)
-        || super::campaign::wrote_a_candidate_for_view(cx, view, pick, &cohort.thing, actor)?;
+        || super::campaign::wrote_a_candidate_for_view(cx, view, pick, &cohort.thing)?;
     if excluded {
         Ok(PowerRequirement::act_power_bound(bound))
     } else {
@@ -660,7 +656,7 @@ pub(crate) fn audit(call: &Call, of: CohortRef) -> Result<CutAuditShown, Refusal
     let actor = call.cx.actor.id;
     let excluded = cohort.cut_by == actor
         || call.core.actor_in_lineage_of(cohort.cut_by)
-        || super::campaign::wrote_a_candidate_for(call, &cohort.thing, actor)?;
+        || super::campaign::wrote_a_candidate_for(call, &cohort.thing)?;
     if excluded && !call.core.grant_basis().is_granted() {
         return Err(Refusal::new(
             words::AUDIT_IS_THE_ASSESSORS,

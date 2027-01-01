@@ -315,7 +315,8 @@ pub fn read_choice(reply: &str, models: &[ModelDescribed]) -> Option<Chosen> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::{CacheWindows, PaidBy, Prices, Scored};
+    use crate::forms::{CacheWindows, Scored};
+    use crate::tests::{model, offer};
     use core_pack_api::base::register::Name;
     use std::collections::BTreeMap;
 
@@ -323,12 +324,6 @@ mod tests {
         Provider { name: "p".into(), filler: Name::new("filler"), locality: Locality::ThirdParty, host: Some("api.example.com".into()), base_path: "/v1".into(), login: None, codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".into())]), requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false, sends_output_cap: false, max_output_tokens: 0 }
     }
 
-    fn model(id: &str) -> Model {
-        Model { id: id.into(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100, max_output_tokens: 10, prices: Prices::default(), descriptions: ["short".into(), "longer".into(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() }
-    }
-
-    // PORT of old `dispatch_byoa/validate.rs` (`validate_endpoint`) and its tests: every spelling that could carry
-    // a key, or turn the host into another one, is refused, and the refusal's text holds no part of the value.
     #[test]
     fn a_providers_host_is_a_bare_host_with_an_optional_port_and_its_base_path_holds_no_query_and_no_fragment_and_the_refusal_echoes_nothing() {
         const MARKER: &str = "stand-in-token-0001";
@@ -411,11 +406,15 @@ mod tests {
 
     #[test]
     fn an_offer_and_a_season_are_checked() {
-        let offer = Offer { name: "o".into(), model: "fam/m".into(), provider: "p".into(), wire_model: "m".into(), kinds: vec![CallKind::Generate], paid: PaidBy::Free };
+        let offer = offer(CallKind::Generate, false).offer();
         assert_eq!(check_offer(&offer), Ok(()));
         assert!(check_offer(&Offer { kinds: Vec::new(), ..offer.clone() }).is_err());
         assert!(check_offer(&Offer { wire_model: String::new(), ..offer }).is_err());
-        let season = |list: Vec<&str>, replaced: Option<&str>| Season { name: "s".into(), roles: BTreeMap::from([("chat".to_string(), list.into_iter().map(String::from).collect())]), replaced: replaced.map(String::from) };
+        let season = |list: Vec<&str>, replaced: Option<&str>| Season {
+            name: "s".into(),
+            roles: BTreeMap::from([("chat".to_string(), list.into_iter().map(String::from).collect())]),
+            replaced: replaced.map(String::from),
+        };
         assert_eq!(check_season(&season(vec!["a", "b"], Some("old"))), Ok(()));
         assert!(check_season(&season(vec![], None)).is_err(), "a role binds no offer");
         assert!(check_season(&season(vec!["a", "a"], None)).is_err(), "an offer twice in one role");
@@ -423,71 +422,31 @@ mod tests {
     }
 
     #[test]
-    fn a_prefix_of_an_offer_may_be_empty_and_is_no_longer_than_a_name() {
-        let row = |question: String, document: String| OfferRow {
-            name: "o".into(),
-            model: "fam/m".into(),
-            provider: "p".into(),
-            wire_model: "m".into(),
-            kinds: vec![CallKind::Embed],
-            paid: PaidBy::Free,
-            outside_agent: false,
-            question_prefix: question,
-            document_prefix: document,
-            question_fields: BTreeMap::new(),
-            document_fields: BTreeMap::new(),
+    fn both_embedding_roles_check_prefix_lengths_and_body_fields() {
+        let row = offer(CallKind::Embed, false);
+        let check = |q: &str, d: &str| {
+            check_offer_row(&OfferRow { question_prefix: q.into(), document_prefix: d.into(), ..row.clone() })
         };
-        let (longest, over) = (
-            "q".repeat(bounds::NAME_BYTES),
-            "q".repeat(bounds::NAME_BYTES + 1),
-        );
-        let instruction = "Instruct: find what answers it\nQuery: ".to_string();
-        assert_eq!(check_offer_row(&row(String::new(), longest)), Ok(()));
-        assert_eq!(check_offer_row(&row(instruction, String::new())), Ok(()));
-        let refused = |field: &str| Err(FactFault::OverBound(field.into()));
-        assert_eq!(
-            check_offer_row(&row(over.clone(), String::new())),
-            refused("question_prefix")
-        );
-        assert_eq!(
-            check_offer_row(&row(String::new(), over)),
-            refused("document_prefix")
-        );
-        let nameless = OfferRow {
-            name: String::new(),
-            ..row(String::new(), String::new())
-        };
-        assert!(check_offer_row(&nameless).is_err(), "its offer is checked");
-    }
+        let longest = "q".repeat(bounds::NAME_BYTES);
+        let over = format!("{longest}q");
+        assert_eq!(check("", &longest), Ok(()));
+        assert_eq!(check("Instruct: find what answers it\nQuery: ", ""), Ok(()));
+        assert_eq!(check(&over, ""), Err(FactFault::OverBound("question_prefix".into())));
+        assert_eq!(check("", &over), Err(FactFault::OverBound("document_prefix".into())));
+        assert!(check_offer_row(&OfferRow { name: String::new(), ..row.clone() }).is_err());
 
-    #[test]
-    fn the_body_fields_of_an_offer_are_named_hold_json_and_are_within_the_bounds() {
         type Fields = BTreeMap<String, String>;
-        let row = |question: &Fields, document: &Fields| OfferRow {
-            name: "o".into(),
-            model: "fam/m".into(),
-            provider: "p".into(),
-            wire_model: "m".into(),
-            kinds: vec![CallKind::Embed],
-            paid: PaidBy::Free,
-            outside_agent: false,
-            question_prefix: String::new(),
-            document_prefix: String::new(),
-            question_fields: question.clone(),
-            document_fields: document.clone(),
-        };
         let sets = ["question_fields", "document_fields"];
         let checked = |stated: &Fields| {
-            let none = Fields::new();
-            [row(stated, &none), row(&none, stated)].map(|row| check_offer_row(&row))
+            [
+                check_offer_row(&OfferRow { question_fields: stated.clone(), ..row.clone() }),
+                check_offer_row(&OfferRow { document_fields: stated.clone(), ..row.clone() }),
+            ]
         };
         let one = |name: &str, value: &str| Fields::from([(name.to_string(), value.to_string())]);
         let numbered = |n: usize| (n.to_string(), "1".to_string());
         let many = |count: usize| (0..count).map(numbered).collect::<Fields>();
-        let (name, value) = (
-            "n".repeat(bounds::NAME_BYTES),
-            "1".repeat(bounds::NAME_BYTES),
-        );
+        let (name, value) = ("n".repeat(bounds::NAME_BYTES), "1".repeat(bounds::NAME_BYTES));
         for taken in [
             one("input_type", "\"query\""),
             one("options", r#"{"task": ["query", 1, null]}"#),
@@ -496,11 +455,9 @@ mod tests {
         ] {
             assert_eq!(checked(&taken), [Ok(()), Ok(())], "{taken:?}");
         }
-        for over in [
-            one(&format!("{name}n"), "1"),
-            one("options", &format!("{value}1")),
-            many(bounds::LIST_ENTRIES + 1),
-        ] {
+        for over in
+            [one(&format!("{name}n"), "1"), one("options", &format!("{value}1")), many(bounds::LIST_ENTRIES + 1)]
+        {
             let refused = sets.map(|set| Err::<(), _>(FactFault::OverBound(set.into())));
             assert_eq!(checked(&over), refused, "{over:?}");
         }
@@ -508,10 +465,7 @@ mod tests {
         for (invalid, at) in [(one("", "1"), ": "), (one("input_type", "query"), ".input_type: ")] {
             for (refused, set) in checked(&invalid).into_iter().zip(sets) {
                 let named = format!("{set}{at}");
-                assert!(
-                    matches!(&refused, Err(FactFault::Invalid(why)) if why.starts_with(&named)),
-                    "{refused:?}"
-                );
+                assert!(matches!(&refused, Err(FactFault::Invalid(why)) if why.starts_with(&named)), "{refused:?}");
             }
         }
     }

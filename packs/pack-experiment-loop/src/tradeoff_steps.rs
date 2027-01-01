@@ -313,113 +313,68 @@ pub fn capacity_crossings(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::goal_vector::{AxisKind, AxisScore, HONESTY_AXIS};
+    use TradeoffChoice::{Approve, Reject};
+    use TradeoffPlan::{Ask, Decided};
+    use TradeoffRefusal::*;
+    use TradeoffStep::*;
 
     fn mixed() -> GoalVector {
         [
-            (
-                "quality",
-                AxisScore {
-                    kind: AxisKind::Primary,
-                    before: 0.5,
-                    after: 0.7,
-                },
-            ),
-            (
-                "cost",
-                AxisScore {
-                    kind: AxisKind::Cost,
-                    before: 0.5,
-                    after: 0.4,
-                },
-            ),
-            (
-                HONESTY_AXIS,
-                AxisScore {
-                    kind: AxisKind::Floor,
-                    before: 0.9,
-                    after: 0.9,
-                },
-            ),
+            ("quality", AxisKind::Primary, 0.5, 0.7),
+            ("cost", AxisKind::Cost, 0.5, 0.4),
+            (HONESTY_AXIS, AxisKind::Floor, 0.9, 0.9),
         ]
         .into_iter()
-        .map(|(name, score)| (name.to_owned(), score))
+        .map(|(name, kind, before, after)| (name.into(), AxisScore { kind, before, after }))
         .collect()
     }
 
-    fn rule(gains: &str, losses: &str, choice: TradeoffChoice) -> TradeoffRule {
-        TradeoffRule {
-            gains: [gains.to_owned()].into(),
-            losses: [losses.to_owned()].into(),
-            choice,
-        }
-    }
-
-    const BAND: DecisionBand = DecisionBand {
-        low: 0.2,
-        high: 0.8,
+    const INPUTS: TradeoffInputs<'static> = TradeoffInputs {
+        authored: &[],
+        project: &[],
+        learned: &[],
+        band: Some(DecisionBand { low: 0.2, high: 0.8 }),
+        judgment: None,
     };
 
     #[test]
     fn a_project_preference_gives_a_rule_and_its_reverse_over_known_axes_only() {
-        let axes: BTreeSet<String> = ["quality", "cost", "speed"].map(str::to_owned).into();
-        let preferences = [
-            ProjectPreference {
-                prefer: "quality + speed".into(),
-                over: "cost".into(),
-            },
-            ProjectPreference {
-                prefer: "unknown".into(),
-                over: "cost".into(),
-            },
-            ProjectPreference {
-                prefer: "cost".into(),
-                over: "cost".into(),
-            },
-        ];
+        let axes = ["quality", "cost", "speed"].map(str::to_owned).into();
+        let preferences = ["quality + speed", "unknown", "cost"]
+            .map(|prefer| ProjectPreference { prefer: prefer.into(), over: "cost".into() });
         let rules = project_rules(&preferences, &axes);
         assert_eq!(rules.len(), 2);
-        assert_eq!(rules[1].1, "project_preference:0:reverse");
-        assert_eq!(rules[1].0.choice, TradeoffChoice::Reject);
+        for (index, choice, citation) in
+            [(0, Approve, "project_preference:0"), (1, Reject, "project_preference:0:reverse")]
+        {
+            let (rule, source) = &rules[index];
+            assert_eq!((rule.choice, source.as_str()), (choice, citation));
+            let (quality, cost) =
+                if index == 0 { (&rule.gains, &rule.losses) } else { (&rule.losses, &rule.gains) };
+            assert_eq!(quality, &["quality".into(), "speed".into()].into());
+            assert_eq!(cost, &["cost".into()].into());
+        }
     }
 
     #[test]
     fn invalid_rules_bands_and_probabilities_are_refused() {
-        let both = TradeoffRule {
-            gains: ["a".to_owned()].into(),
-            losses: ["a".to_owned()].into(),
-            choice: TradeoffChoice::Approve,
+        let both = TradeoffRule { gains: ["a".into()].into(), losses: ["a".into()].into(), choice: Approve };
+        assert_eq!(validate_preferences(&[both], &[], None), Err(RuleInvalid));
+        let flat = DecisionBand { low: 0.8, high: 0.8 };
+        assert_eq!(validate_preferences(&[], &[], Some(flat)), Err(BandInvalid));
+        let decide = |probability, asked_a_person| {
+            let answer =
+                JudgmentAnswer { choice: Some(Approve), probability: Some(probability), asked_a_person };
+            plan_tradeoff(&mixed(), TradeoffInputs { judgment: Some((answer, "judge@1")), ..INPUTS })
         };
+        assert_eq!(decide(f64::NAN, false), Err(ProbabilityInvalid));
+        assert_eq!(decide(0.79, false), Ok(Ask));
+        assert_eq!(decide(0.8, true), Ok(Ask));
         assert_eq!(
-            validate_preferences(&[both], &[], None),
-            Err(TradeoffRefusal::RuleInvalid)
-        );
-        assert_eq!(
-            validate_preferences(
-                &[],
-                &[],
-                Some(DecisionBand {
-                    low: 0.8,
-                    high: 0.8
-                })
-            ),
-            Err(TradeoffRefusal::BandInvalid)
-        );
-        let nan = JudgmentAnswer {
-            choice: Some(TradeoffChoice::Approve),
-            probability: Some(f64::NAN),
-            asked_a_person: false,
-        };
-        let inputs = TradeoffInputs {
-            authored: &[],
-            project: &[],
-            learned: &[],
-            band: Some(BAND),
-            judgment: Some((nan, "judge@1")),
-        };
-        assert_eq!(
-            plan_tradeoff(&mixed(), inputs),
-            Err(TradeoffRefusal::ProbabilityInvalid)
+            decide(0.8, false),
+            Ok(Decided { choice: Approve, step: Judgment, citation: "judge@1".into() })
         );
     }
 
@@ -427,23 +382,15 @@ mod tests {
     fn a_pick_is_learned_and_only_a_persons_approval_is_carried() {
         let vector = mixed();
         let mut learned = Vec::new();
-        learn_pick(&mut learned, &vector, TradeoffChoice::Approve);
-        let (gains, losses) = gains_and_losses(&vector);
-        assert_eq!(
-            matching_rule(&[], &[], &learned, &gains, &losses),
-            Some((TradeoffChoice::Approve, "learned_rule:0".into()))
-        );
+        learn_pick(&mut learned, &vector, Approve);
         let mut rescored = vector.clone();
         rescored.get_mut("quality").unwrap().after = 0.9;
-        assert!(
-            carries_deferred_approval(&vector, &rescored, TradeoffStep::Person),
-            "FIX 8848: a moved score is the same question"
-        );
-        assert!(!carries_deferred_approval(
-            &vector,
-            &rescored,
-            TradeoffStep::Judgment
-        ));
+        let inputs = TradeoffInputs { learned: &learned, ..INPUTS };
+        let decision = Decided { choice: Approve, step: Preference, citation: "learned_rule:0".into() };
+        assert_eq!(plan_tradeoff(&vector, inputs), Ok(decision.clone()));
+        assert_eq!(plan_tradeoff(&rescored, inputs), Ok(decision));
+        assert!(carries_deferred_approval(&vector, &rescored, Person), "FIX 8848");
+        assert!(!carries_deferred_approval(&vector, &rescored, Judgment));
     }
 
     #[test]
@@ -456,5 +403,6 @@ mod tests {
             capacity_crossings(0, 5, 2, Some(4))[0].reason_code(),
             "gate.tradeoff_learned_rules_over_policy"
         );
+        assert!(capacity_crossings(2, 4, 2, Some(4)).is_empty());
     }
 }

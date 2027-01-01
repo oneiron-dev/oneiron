@@ -1,5 +1,4 @@
-//! The body: one entry per verb. It writes nothing itself: it answers output bytes and a batch of the rows it wants
-//! changed. Every power was judged before it runs; it asks nobody.
+//! The Gate judges powers. Reads and writes use the current viewer even on cache hits.
 
 mod artifacts;
 mod cards;
@@ -10,8 +9,6 @@ mod render;
 mod stand_in_tests;
 mod take;
 mod versions;
-#[cfg(test)]
-pub(crate) use versions::page_slots;
 
 use crate::declaration::declaration;
 use crate::forms::{CardPhase, LensFile, ThemeProjection};
@@ -36,26 +33,27 @@ use std::sync::{Arc, RwLock};
 
 const CACHE_CAP: usize = 64;
 
-pub(super) struct CachedTheme {
+struct CachedTheme {
     pub public: ThemeProjection,
     pub private: Option<PrivateTheme>,
     pub digest: BlobHash,
 }
 
-pub(super) struct CachedLens {
+struct CachedLens {
     pub card: GeneratedUiCard,
     pub fingerprint: Id,
     pub has_execution: bool,
 }
 
 #[derive(Clone)]
-pub(super) struct CachedRender {
+struct CachedRender {
     pub lowered: u32,
     pub render: String,
     pub render_hash: BlobHash,
 }
 
-pub(super) struct CachedCardRead {
+#[derive(Clone)]
+struct CachedCardRead {
     pub phase: CardPhase,
     pub render: String,
     pub fingerprint: Option<Id>,
@@ -63,7 +61,8 @@ pub(super) struct CachedCardRead {
     pub etag: String,
 }
 
-pub(super) fn etag_matches(header: &str, etag: &str) -> bool {
+fn etag_matches(header: Option<&str>, etag: &str) -> bool {
+    let Some(header) = header else { return false };
     header.split(',').any(|raw| {
         let token = raw.trim();
         let token = token.strip_prefix("W/").unwrap_or(token);
@@ -97,19 +96,41 @@ pub(super) fn limits_digest(limits: &LensLimits) -> BlobHash {
     BlobHash::of(&bytes)
 }
 
-fn cache_get<V>(cache: &RwLock<HashMap<BlobHash, Arc<V>>>, key: &BlobHash) -> Option<Arc<V>> {
-    cache.read().ok()?.get(key).cloned()
+struct Cache<T>(RwLock<HashMap<BlobHash, Arc<T>>>);
+
+impl<T> Default for Cache<T> {
+    fn default() -> Self {
+        Self(RwLock::new(HashMap::new()))
+    }
 }
 
-fn cache_put<V>(cache: &RwLock<HashMap<BlobHash, Arc<V>>>, key: BlobHash, value: V) -> Arc<V> {
-    let arc = Arc::new(value);
-    if let Ok(mut guard) = cache.write() {
-        if guard.len() >= CACHE_CAP && !guard.contains_key(&key) {
-            guard.clear();
-        }
-        guard.insert(key, Arc::clone(&arc));
+impl<T> Cache<T> {
+    fn get(&self, key: &BlobHash) -> Option<Arc<T>> {
+        self.0.read().ok()?.get(key).cloned()
     }
-    arc
+
+    fn insert(&self, key: BlobHash, value: T) -> Arc<T> {
+        let value = Arc::new(value);
+        if let Ok(mut cache) = self.0.write() {
+            if cache.len() >= CACHE_CAP && !cache.contains_key(&key) {
+                cache.clear();
+            }
+            cache.insert(key, Arc::clone(&value));
+        }
+        value
+    }
+
+    // Rendering and host callbacks must run outside the lock.
+    fn get_or_try_insert<E>(
+        &self,
+        key: BlobHash,
+        build: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Arc<T>, E> {
+        if let Some(hit) = self.get(&key) {
+            return Ok(hit);
+        }
+        Ok(self.insert(key, build()?))
+    }
 }
 
 /// The compiled body of the lens pack.
@@ -118,11 +139,11 @@ pub struct LensBody {
     pin: Pin,
     authority: Box<dyn Fn(&ActContext) -> ExecutionAuthority + Send + Sync>,
     themes: crate::wire::generated_ui::ThemeProvider,
-    file_cache: RwLock<HashMap<BlobHash, Arc<LensFile>>>,
-    theme_cache: RwLock<HashMap<BlobHash, Arc<CachedTheme>>>,
-    checked_cache: RwLock<HashMap<BlobHash, Arc<CachedLens>>>,
-    render_cache: RwLock<HashMap<BlobHash, Arc<CachedRender>>>,
-    card_cache: RwLock<HashMap<BlobHash, Arc<CachedCardRead>>>,
+    file_cache: Cache<LensFile>,
+    theme_cache: Cache<CachedTheme>,
+    checked_cache: Cache<CachedLens>,
+    render_cache: Cache<CachedRender>,
+    card_cache: Cache<CachedCardRead>,
 }
 
 impl LensBody {
@@ -133,59 +154,23 @@ impl LensBody {
             decl,
             authority: Box::new(|_| ExecutionAuthority::default()),
             themes: Default::default(),
-            file_cache: RwLock::new(HashMap::new()),
-            theme_cache: RwLock::new(HashMap::new()),
-            checked_cache: RwLock::new(HashMap::new()),
-            render_cache: RwLock::new(HashMap::new()),
-            card_cache: RwLock::new(HashMap::new()),
+            file_cache: Cache::default(),
+            theme_cache: Cache::default(),
+            checked_cache: Cache::default(),
+            render_cache: Cache::default(),
+            card_cache: Cache::default(),
         }
     }
 
     pub fn with_theme_provider(mut self, provider: crate::wire::generated_ui::ThemeProvider) -> Self {
         self.themes = provider;
-        self.theme_cache = RwLock::new(HashMap::new());
-        self.render_cache = RwLock::new(HashMap::new());
-        self.card_cache = RwLock::new(HashMap::new());
+        self.theme_cache = Cache::default();
+        self.render_cache = Cache::default();
+        self.card_cache = Cache::default();
         self
     }
 
-    pub(super) fn cached_file(&self, hash: &BlobHash) -> Option<Arc<LensFile>> {
-        cache_get(&self.file_cache, hash)
-    }
-
-    pub(super) fn cache_file(&self, hash: BlobHash, file: LensFile) -> Arc<LensFile> {
-        cache_put(&self.file_cache, hash, file)
-    }
-
-    pub(super) fn cached_lens(&self, key: &BlobHash) -> Option<Arc<CachedLens>> {
-        cache_get(&self.checked_cache, key)
-    }
-
-    pub(super) fn cache_lens(&self, key: BlobHash, checked: CachedLens) -> Arc<CachedLens> {
-        cache_put(&self.checked_cache, key, checked)
-    }
-
-    pub(super) fn cached_render(&self, key: &BlobHash) -> Option<Arc<CachedRender>> {
-        cache_get(&self.render_cache, key)
-    }
-
-    pub(super) fn cache_render(&self, key: BlobHash, rendered: CachedRender) -> Arc<CachedRender> {
-        cache_put(&self.render_cache, key, rendered)
-    }
-
-    pub(super) fn cached_card_read(&self, key: &BlobHash) -> Option<Arc<CachedCardRead>> {
-        cache_get(&self.card_cache, key)
-    }
-
-    pub(super) fn cache_card_read(
-        &self,
-        key: BlobHash,
-        read: CachedCardRead,
-    ) -> Arc<CachedCardRead> {
-        cache_put(&self.card_cache, key, read)
-    }
-
-    pub(super) fn resolve_theme_cached(
+    fn resolve_theme_cached(
         &self,
         settings: &SettingsInForce,
         at: Moment,
@@ -195,32 +180,17 @@ impl LensBody {
             .themes
             .cache_key(settings, at, viewer)
             .map_err(render::tree_refused)?;
-        if let Some(cached) = cache_get(&self.theme_cache, &key) {
-            return Ok(cached);
-        }
-        let (public, private) = self
-            .themes
-            .resolve_parts(settings, at, viewer)
-            .map_err(render::tree_refused)?;
-        let pub_bytes = serde_json::to_vec(&public).map_err(render::tree_refused)?;
-        let priv_bytes = match &private {
-            Some(p) => serde_json::to_vec(p).map_err(render::tree_refused)?,
-            None => Vec::new(),
-        };
-        let mut digest_in = Vec::with_capacity(pub_bytes.len() + priv_bytes.len() + 1);
-        digest_in.extend_from_slice(&pub_bytes);
-        digest_in.push(u8::from(private.is_some()));
-        digest_in.extend_from_slice(&priv_bytes);
-        let digest = BlobHash::of(&digest_in);
-        Ok(cache_put(
-            &self.theme_cache,
-            key,
-            CachedTheme {
-                public,
-                private,
-                digest,
-            },
-        ))
+        self.theme_cache.get_or_try_insert(key, || {
+            let resolved = self.themes.resolve_native(settings, at, viewer)
+                .map_err(render::tree_refused)?;
+            let (public, private) = (resolved.public, resolved.private);
+            let mut bytes = serde_json::to_vec(&public).map_err(render::tree_refused)?;
+            bytes.push(u8::from(private.is_some()));
+            if let Some(part) = &private {
+                serde_json::to_writer(&mut bytes, part).map_err(render::tree_refused)?;
+            }
+            Ok(CachedTheme { public, private, digest: BlobHash::of(&bytes) })
+        })
     }
 
     /// The host supplies current installed Grants and byte provenance for the
@@ -345,40 +315,24 @@ impl CompiledBody for LensBody {
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        if name == &verbs::RENDER {
-            self.render(cx, view, core, self.args(name, cx, input)?)
-        } else if name == &verbs::ACTION_RESOLVE {
-            self.action_resolve(cx, view, core, self.args(name, cx, input)?)
-        } else if name == &verbs::REF_MAKE {
-            self.ref_make(cx, view, core, self.args(name, cx, input)?)
-        } else if name == &verbs::REF_RESOLVE {
-            self.ref_resolve(cx, view, core, self.args(name, cx, input)?)
-        } else if name == &verbs::CHECK {
-            self.check(cx, self.args(name, cx, input)?)
-        } else if name == &verbs::LIST {
-            self.list(cx, view, core, self.args(name, cx, input)?)
-        } else if name == &verbs::SLOTS {
-            self.slots(cx, view, core, self.args(name, cx, input)?)
-        } else if name == &verbs::EXPORT {
-            self.export(cx, view, core, self.args(name, cx, input)?)
-        } else if name == &verbs::PROPOSE {
-            self.propose(cx, view, core, self.args(name, cx, input)?)
-        } else if name == &verbs::WITHDRAW {
-            self.withdraw(cx, view, core, self.args(name, cx, input)?)
-        } else if name == &verbs::CARD_EMIT {
-            self.card_emit(cx, view, core, self.args(name, cx, input)?)
-        } else if name == &verbs::CARD_PATCH {
-            self.card_patch(cx, view, core, self.args(name, cx, input)?)
-        } else if name == &verbs::CARD_RESPOND {
-            self.card_respond(cx, view, core, self.args(name, cx, input)?)
-        } else if name == &verbs::CARD_ARCHIVE {
-            self.card_archive(cx, view, core, self.args(name, cx, input)?)
-        } else if name == &verbs::CARD_READ {
-            self.card_read(cx, view, core, self.args(name, cx, input)?)
-        } else if name == &fills::TAKE_FETCHED {
-            self.take_fetched(cx, view, core, self.args(name, cx, input)?)
-        } else {
-            self.fill_artifact(name, cx, view, input, core)
+        match name {
+            n if n == &verbs::RENDER => self.render(cx, view, core, self.args(name, cx, input)?),
+            n if n == &verbs::ACTION_RESOLVE => self.action_resolve(cx, view, core, self.args(name, cx, input)?),
+            n if n == &verbs::REF_MAKE => self.ref_make(cx, view, core, self.args(name, cx, input)?),
+            n if n == &verbs::REF_RESOLVE => self.ref_resolve(cx, view, core, self.args(name, cx, input)?),
+            n if n == &verbs::CHECK => self.check(cx, self.args(name, cx, input)?),
+            n if n == &verbs::LIST => self.list(cx, view, core, self.args(name, cx, input)?),
+            n if n == &verbs::SLOTS => self.slots(cx, view, core, self.args(name, cx, input)?),
+            n if n == &verbs::EXPORT => self.export(cx, view, core, self.args(name, cx, input)?),
+            n if n == &verbs::PROPOSE => self.propose(cx, view, core, self.args(name, cx, input)?),
+            n if n == &verbs::WITHDRAW => self.withdraw(cx, view, core, self.args(name, cx, input)?),
+            n if n == &verbs::CARD_EMIT => self.card_emit(cx, view, core, self.args(name, cx, input)?),
+            n if n == &verbs::CARD_PATCH => self.card_patch(cx, view, core, self.args(name, cx, input)?),
+            n if n == &verbs::CARD_RESPOND => self.card_respond(cx, view, core, self.args(name, cx, input)?),
+            n if n == &verbs::CARD_ARCHIVE => self.card_archive(cx, view, core, self.args(name, cx, input)?),
+            n if n == &verbs::CARD_READ => self.card_read(cx, view, self.args(name, cx, input)?),
+            n if n == &fills::TAKE_FETCHED => self.take_fetched(cx, view, core, self.args(name, cx, input)?),
+            _ => self.fill_artifact(name, cx, view, input, core),
         }
     }
 

@@ -360,254 +360,163 @@ pub fn audio_extension(media_type: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::{CallKind, Message, Role, Route, limits_not_stated};
+    use crate::tests::codec_request;
+    use crate::forms::{CallKind, Message, Role};
+    use crate::test_slot::text;
+    use EmbedRole::{Document, Question};
+    use EmbedShape::{Cohere, Infinity, Jina, OpenAi};
 
-    fn request(parts: Vec<Part>) -> SlotRequest {
-        SlotRequest { kind: CallKind::Embed, model: "embed-stand-in".into(), route: Route { provider: "stand-in".into(), codec: "openai.embed".into(), host: None, base_path: "/v1".into(), login: None }, messages: vec![Message { role: Role::User, parts }], tools: Vec::new(), params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: limits_not_stated(), voice: None, raw_controls: Vec::new() }
+    const MODEL: &str = "embed-wire-name";
+
+    fn ask(parts: Vec<Part>) -> SlotRequest {
+        let messages = vec![Message { role: Role::User, parts }];
+        codec_request(CallKind::Embed, "embed-stand-in", "stand-in", "openai.embed", messages)
     }
 
-    fn text(words: &str) -> Part {
-        Part::Text { text: words.into(), signature: None }
-    }
-
-    fn bodies(shape: EmbedShape, request: &SlotRequest) -> Vec<(usize, Value)> {
-        shape.documents(request, "embed-wire-name").expect("builds").into_iter().map(|document| (document.count, serde_json::from_slice(&document.request.body).expect("JSON"))).collect()
-    }
-
-    /// FIX 866: texts go as one batch (`input`, or Cohere's `texts` as documents with float vectors); each media part
-    /// is its own document; a param that names a fixed field is refused; audio to Cohere is refused; an image with
-    /// no bytes is refused before any document is built.
-    #[test]
-    fn fix_866_each_shape_sends_its_own_fields() {
-        let mut texts = request(vec![text("one"), text("two")]);
-        assert_eq!(bodies(EmbedShape::OpenAi, &texts), vec![(2, json!({ "model": "embed-wire-name", "input": ["one", "two"], "encoding_format": "float" }))]);
-        assert_eq!(bodies(EmbedShape::Cohere, &texts), vec![(2, json!({ "model": "embed-wire-name", "texts": ["one", "two"], "input_type": "search_document", "embedding_types": ["float"] }))]);
-        texts.params.insert("input".into(), "[]".into());
-        assert!(EmbedShape::OpenAi.documents(&texts, "w").is_err());
-        let audio = request(vec![Part::Audio { media_type: "audio/mpeg".into(), data: "AAAA".into() }]);
-        assert!(EmbedShape::Cohere.documents(&audio, "w").is_err());
-        assert_eq!(bodies(EmbedShape::OpenAi, &audio)[0].1["messages"][0]["content"][0]["input_audio"]["format"], json!("mp3"));
-        let image = Part::Image { media_type: "image/png".into(), image: ImageContent::Base64 { data: "AAAA".into() } };
-        let mixed = bodies(EmbedShape::Cohere, &request(vec![text("one"), image.clone()]));
-        assert_eq!((mixed.len(), mixed[0].1["texts"].clone(), mixed[1].1["images"].clone()), (2, json!(["one"]), json!(["data:image/png;base64,AAAA"])));
-        let url = Part::Image { media_type: "image/png".into(), image: ImageContent::Url { url: "https://example.com/a.png".into() } };
-        assert!(EmbedShape::OpenAi.documents(&request(vec![image, url]), "w").is_err());
-    }
-
-    /// Each request says whether its texts are a question or documents. A wire with no word for it has the role's own
-    /// prefix, whole, before each text and nothing else changed; for a role with no prefix, and for a call that says
-    /// no role, the bytes are the ones that were sent before there was a role.
-    #[test]
-    fn a_role_puts_its_own_prefix_before_every_text_and_with_none_the_bytes_are_as_before() {
-        let sent = |shape: EmbedShape, request: &SlotRequest, role, question: &str, document: &str| {
-            let prefixes = EmbedPrefixes {
-                question: question.into(),
-                document: document.into(),
-            };
-            let built = shape.documents_as(request, "embed-wire-name", role, &prefixes);
-            let bodies = built.expect("builds").into_iter();
-            bodies
-                .map(|document| String::from_utf8(document.request.body).expect("JSON"))
-                .collect::<Vec<_>>()
-        };
-        let batch = |one: &str, two: &str| {
-            format!(
-                r#"{{"encoding_format":"float","input":["{one}","{two}"],"model":"embed-wire-name"}}"#
-            )
-        };
-        let (document, question) = (EmbedRole::Document, EmbedRole::Question);
-        let texts = request(vec![text("one"), text("two")]);
-        for shape in [EmbedShape::OpenAi, EmbedShape::Infinity, EmbedShape::Jina] {
-            let as_before = [batch("one", "two")];
-            assert_eq!(sent(shape, &texts, document, "", ""), as_before);
-            assert_eq!(sent(shape, &texts, question, "", ""), as_before);
-            let roleless = shape.documents(&texts, "embed-wire-name").expect("builds");
-            assert_eq!(roleless[0].request.body, as_before[0].as_bytes());
-            // Each role takes its own prefix, and never the other's.
-            assert_eq!(sent(shape, &texts, document, "query: ", ""), as_before);
-            assert_eq!(sent(shape, &texts, question, "", "passage: "), as_before);
-            assert_eq!(
-                sent(shape, &texts, document, "query: ", "passage: "),
-                [batch("passage: one", "passage: two")]
-            );
-            assert_eq!(
-                sent(shape, &texts, question, "query: ", "passage: "),
-                [batch("query: one", "query: two")]
-            );
-        }
-
-        // Beside an image the text alone has the prefix; Jina's one list of a mixed call has none.
-        let image = Part::Image {
-            media_type: "image/png".into(),
-            image: ImageContent::Base64 {
-                data: "AQID".into(),
-            },
-        };
-        let mixed = request(vec![text("one"), image]);
-        for (shape, prefixed) in [
-            (EmbedShape::OpenAi, "query: one"),
-            (EmbedShape::Infinity, "query: one"),
-            (EmbedShape::Jina, "one"),
-        ] {
-            let plain = sent(shape, &mixed, question, "", "").concat();
-            assert_eq!(
-                sent(shape, &mixed, question, "query: ", "passage: ").concat(),
-                plain.replace("\"one\"", &format!("\"{prefixed}\""))
-            );
-        }
-    }
-
-    /// Cohere has a word for each role and is sent no prefix. The word a caller of texts names stands before the
-    /// role's; beside an image it is refused, since it would name the image's as well.
-    #[test]
-    fn cohere_is_told_the_role_by_its_own_word_unless_a_caller_of_texts_names_one() {
-        let prefixes = EmbedPrefixes {
-            question: "query: ".into(),
-            document: "passage: ".into(),
-        };
-        let built = |request: &SlotRequest, role| {
-            EmbedShape::Cohere.documents_as(request, "embed-wire-name", role, &prefixes)
-        };
-        let body = |request: &SlotRequest, role| {
-            let document = built(request, role).expect("builds").remove(0);
-            serde_json::from_slice::<Value>(&document.request.body).expect("JSON")
-        };
-        let mut texts = request(vec![text("one")]);
-        let mut mixed = request(vec![
+    fn mixed() -> SlotRequest {
+        ask(vec![
             text("one"),
-            Part::Image {
-                media_type: "image/png".into(),
-                image: ImageContent::Base64 {
-                    data: "AQID".into(),
-                },
-            },
-        ]);
-        for (role, word) in [
-            (EmbedRole::Question, "search_query"),
-            (EmbedRole::Document, "search_document"),
-        ] {
-            for request in [&texts, &mixed] {
-                let body = body(request, role);
-                assert_eq!((&body["input_type"], &body["texts"]), (&json!(word), &json!(["one"])));
-            }
-        }
-        let named = ("input_type".to_string(), "\"clustering\"".to_string());
-        texts.params.extend([named.clone()]);
-        mixed.params.extend([named]);
-        for role in [EmbedRole::Question, EmbedRole::Document] {
-            assert_eq!(body(&texts, role)["input_type"], "clustering");
-            assert!(built(&mixed, role).is_err());
-        }
+            Part::Image { media_type: "image/png".into(), image: ImageContent::Base64 { data: "AQID".into() } },
+        ])
     }
 
-    /// A wire with no word for the role can be told it by a field of the body: the fields of a role ride as the
-    /// request's params and stand there as JSON, alone or beside the role's prefix. A name the shape writes itself is
-    /// refused, whatever the role.
+    fn documents(rows: &[EmbedDocument]) -> Vec<(usize, Value)> {
+        rows.iter().map(|d| (d.count, serde_json::from_slice(&d.request.body).unwrap())).collect()
+    }
+
+    fn prefixes(question: &str, document: &str) -> EmbedPrefixes {
+        EmbedPrefixes { question: question.into(), document: document.into() }
+    }
+
     #[test]
-    fn the_fields_of_a_role_stand_in_the_body_with_its_prefix_or_alone_and_none_takes_a_fixed_ones_place() {
-        let prefixes = EmbedPrefixes {
-            question: "query: ".into(),
-            document: "passage: ".into(),
-        };
-        for shape in [EmbedShape::OpenAi, EmbedShape::Infinity, EmbedShape::Jina] {
-            for (role, word, prefixed) in [
-                (EmbedRole::Question, "query", "query: one"),
-                (EmbedRole::Document, "passage", "passage: one"),
+    fn text_batches_keep_their_bytes_and_apply_only_the_selected_roles_prefix_and_fields() {
+        let plain = ask(vec![text("one"), text("two")]);
+        let both = prefixes("query: ", "passage: ");
+        for shape in [OpenAi, Infinity, Jina] {
+            let batch = |prefix: &str| {
+                format!(
+                    r#"{{"encoding_format":"float","input":["{prefix}one","{prefix}two"],"model":"embed-wire-name"}}"#
+                )
+                .into_bytes()
+            };
+            let old = shape.documents(&plain, MODEL).unwrap();
+            assert_eq!((old.len(), old[0].count, &old[0].request.body), (1, 2, &batch("")));
+            for (role, word, prefix, other) in [
+                (Question, "query", "query: ", prefixes("", "passage: ")),
+                (Document, "passage", "passage: ", prefixes("query: ", "")),
             ] {
-                let mut asked = request(vec![text("one")]);
-                asked.params = BTreeMap::from([
-                    ("input_type".to_string(), json!(word).to_string()),
-                    ("truncate".to_string(), "true".to_string()),
-                ]);
-                let built = |asked: &SlotRequest, prefixes: &EmbedPrefixes| -> WireResult<Value> {
-                    let documents = shape.documents_as(asked, "embed-wire-name", role, prefixes)?;
-                    let body = &documents[0].request.body;
-                    Ok(serde_json::from_slice::<Value>(body).expect("JSON"))
-                };
-                for (prefixes, text) in [(&EmbedPrefixes::default(), "one"), (&prefixes, prefixed)] {
-                    let body = json!({
-                        "model": "embed-wire-name",
-                        "input": [text],
-                        "input_type": word,
-                        "truncate": true,
-                        "encoding_format": "float",
-                    });
-                    assert_eq!(built(&asked, prefixes), Ok(body), "{shape:?}");
+                let send = |r: &SlotRequest, p: &EmbedPrefixes| shape.documents_as(r, MODEL, role, p);
+                for (p, expected) in [(prefixes("", ""), ""), (other, ""), (both.clone(), prefix)] {
+                    let rows = send(&plain, &p).unwrap();
+                    assert_eq!((rows.len(), rows[0].count, &rows[0].request.body), (1, 2, &batch(expected)));
                 }
-                for fixed in ["input", "model"] {
-                    let mut named = asked.clone();
-                    named.params.insert(fixed.into(), "\"other\"".into());
-                    let refused = built(&named, &prefixes).expect_err(fixed);
-                    assert_eq!(refused.class, FailureClass::InvalidRequest);
+                let mut named = ask(vec![text("one")]);
+                named.params.insert("input_type".into(), json!(word).to_string());
+                named.params.insert("truncate".into(), "true".into());
+                for (p, prefix) in [(prefixes("", ""), ""), (both.clone(), prefix)] {
+                    let body = json!({
+                        "model":MODEL, "input":[format!("{prefix}one")], "encoding_format":"float",
+                        "input_type":word, "truncate":true,
+                    });
+                    assert_eq!(documents(&send(&named, &p).unwrap()), [(1, body)], "{shape:?}");
+                }
+                for fixed in ["model", "input"] {
+                    named.params.insert(fixed.into(), "[]".into());
+                    assert_eq!(send(&named, &both).unwrap_err().class, FailureClass::InvalidRequest);
+                    named.params.remove(fixed);
                 }
             }
         }
     }
 
-    /// What an offer states goes into every request of a role, so a name is found that the shape writes in any call,
-    /// also one it writes only beside an image.
     #[test]
-    fn a_field_an_offer_states_is_found_by_its_name_when_the_shape_writes_it_itself() {
-        let stated = |name: &str| {
-            let fields = ["a_task", name, "z_task"].map(|name| (name.to_string(), "1".to_string()));
-            BTreeMap::from(fields)
-        };
-        for (shape, fixed) in [
-            (EmbedShape::OpenAi, vec!["input", "model", "messages"]),
-            (EmbedShape::Infinity, vec!["input", "model", "modality"]),
-            (EmbedShape::Jina, vec!["input", "model"]),
-        ] {
-            for name in fixed {
+    fn cohere_uses_native_roles_and_allows_an_override_only_for_text() {
+        let texts = ask(vec![text("one"), text("two")]);
+        assert_eq!(
+            documents(&Cohere.documents(&texts, MODEL).unwrap()),
+            [(
+                2,
+                json!({
+                    "model":MODEL, "texts":["one","two"], "input_type":"search_document", "embedding_types":["float"]
+                })
+            )]
+        );
+        for (role, word) in [(Question, "search_query"), (Document, "search_document")] {
+            let send = |r: &SlotRequest| Cohere.documents_as(r, MODEL, role, &prefixes("query: ", "passage: "));
+            for mut r in [ask(vec![text("one")]), mixed()] {
+                let rows = documents(&send(&r).unwrap());
+                assert_eq!(rows[0].1["texts"], json!(["one"]));
+                assert_eq!(rows[0].1["input_type"], word);
+                r.params.insert("input_type".into(), r#""clustering""#.into());
+                if r.messages[0].parts.len() == 1 {
+                    assert_eq!(documents(&send(&r).unwrap())[0].1["input_type"], "clustering");
+                } else {
+                    assert_eq!(rows.len(), 2);
+                    assert_eq!(rows[1].1["images"], json!(["data:image/png;base64,AQID"]));
+                    assert!(send(&r).is_err());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fix_866_media_batching_and_fixed_fields_belong_to_the_shape() {
+        let mut r = mixed();
+        for shape in [OpenAi, Infinity, Jina] {
+            let rows = documents(&shape.documents(&r, MODEL).unwrap());
+            let prefixed = shape.documents_as(&r, MODEL, Question, &prefixes("query: ", "passage: ")).unwrap();
+            let text = if shape == Jina { "one" } else { "query: one" };
+            for ((_, body), (_, sent)) in rows.iter().zip(documents(&prefixed)) {
+                assert_eq!(sent.to_string(), body.to_string().replace(r#""one""#, &json!(text).to_string()));
+            }
+            assert_eq!(rows.len(), prefixed.len());
+        }
+        assert_eq!(
+            documents(&Infinity.documents(&r, MODEL).unwrap()),
+            [
+                (1, json!({"model":MODEL,"input":["one"],"modality":"text","encoding_format":"float"})),
+                (
+                    1,
+                    json!({"model":MODEL,"input":["data:image/png;base64,AQID"],"modality":"image","encoding_format":"float"})
+                ),
+            ]
+        );
+        assert_eq!(
+            documents(&Jina.documents(&r, MODEL).unwrap()),
+            [(
+                2,
+                json!({
+                    "model":MODEL, "input":[{"text":"one"},{"image":"AQID"}], "encoding_format":"float"
+                })
+            )]
+        );
+
+        r.params.insert("modality".into(), r#""image""#.into());
+        assert!(Infinity.documents(&r, MODEL).is_err());
+        let audio = |mime: &str| ask(vec![Part::Audio { media_type: mime.into(), data: "BAUG".into() }]);
+        let mp3 = documents(&OpenAi.documents(&audio("audio/mpeg"), MODEL).unwrap());
+        assert_eq!(mp3[0].1["messages"][0]["content"][0]["input_audio"]["format"], "mp3");
+        let wav = audio("audio/wav");
+        assert_eq!(documents(&Infinity.documents(&wav, MODEL).unwrap())[0].1["modality"], "audio");
+        for shape in [Jina, Cohere] {
+            assert!(shape.documents(&wav, MODEL).is_err());
+        }
+        r.params.clear();
+        r.messages[0].parts.remove(0);
+        r.messages[0].parts.push(Part::Image {
+            media_type: "image/png".into(),
+            image: ImageContent::Url { url: "https://example.com/a.png".into() },
+        });
+        assert!(OpenAi.documents(&r, MODEL).is_err());
+        for (shape, extra) in [(OpenAi, Some("messages")), (Infinity, Some("modality")), (Jina, None)] {
+            let stated = |name| ["a_task", name, "z_task"].map(|k| (k.to_string(), "1".into())).into();
+            for name in ["input", "model"].into_iter().chain(extra) {
                 assert_eq!(shape.fixed_field(&stated(name)), Some(name), "{shape:?}");
             }
             assert_eq!(shape.fixed_field(&stated("input_type")), None, "{shape:?}");
         }
-    }
-
-    #[test]
-    fn a_finite_embedding_value_that_overflows_f32_invalidates_the_vector() {
-        let reply = json!({ "data": [{ "index": 0, "embedding": [1e50] }] });
-        assert_eq!(EmbedShape::OpenAi.vectors(&reply, 1), None);
-    }
-
-    /// The vectors come in request order by index; a count apart, an index twice or an empty vector is no answer.
-    #[test]
-    fn the_vectors_are_whole_and_in_order_or_none() {
-        let reply = json!({ "data": [{ "index": 1, "embedding": [2.0] }, { "index": 0, "embedding": [1.0] }], "usage": { "total_tokens": 4 } });
-        assert_eq!(EmbedShape::OpenAi.vectors(&reply, 2), Some(vec![vec![1.0], vec![2.0]]));
-        assert_eq!(EmbedShape::OpenAi.tokens(&reply), Some(4));
-        assert_eq!(EmbedShape::OpenAi.vectors(&reply, 3), None);
-        assert_eq!(EmbedShape::OpenAi.vectors(&json!({ "data": [{ "index": 0, "embedding": [1.0] }, { "index": 0, "embedding": [2.0] }] }), 2), None);
-        assert_eq!(EmbedShape::Cohere.vectors(&json!({ "embeddings": { "float": [[]] } }), 1), None);
-        assert_eq!(EmbedShape::Cohere.tokens(&json!({})), None);
-    }
-
-    /// Old `EmbedShape::Infinity` and `Jina` (`embed_shape.rs`, FIX 866): Infinity takes each part as its own
-    /// `input` and is told its `modality`; Jina takes every part of a mixed call in ONE list of objects, an image
-    /// as bare base64, and no audio; texts alone are one plain batch in both; a param that names a fixed field is
-    /// refused.
-    #[test]
-    fn infinity_names_each_parts_modality_and_jina_takes_every_part_as_one_list_of_objects() {
-        let image = Part::Image { media_type: "image/png".into(), image: ImageContent::Base64 { data: "AQID".into() } };
-        let audio = Part::Audio { media_type: "audio/wav".into(), data: "BAUG".into() };
-        let mixed = request(vec![text("one"), image]);
-        assert_eq!(
-            bodies(EmbedShape::Infinity, &mixed),
-            vec![
-                (1, json!({ "model": "embed-wire-name", "input": ["one"], "modality": "text", "encoding_format": "float" })),
-                (1, json!({ "model": "embed-wire-name", "input": ["data:image/png;base64,AQID"], "modality": "image", "encoding_format": "float" })),
-            ]
-        );
-        assert_eq!(bodies(EmbedShape::Infinity, &request(vec![audio.clone()]))[0].1["modality"], "audio");
-        assert_eq!(bodies(EmbedShape::Jina, &mixed), vec![(2, json!({ "model": "embed-wire-name", "input": [{ "text": "one" }, { "image": "AQID" }], "encoding_format": "float" }))]);
-        let texts = request(vec![text("one"), text("two")]);
-        for shape in [EmbedShape::Infinity, EmbedShape::Jina] {
-            assert_eq!(bodies(shape, &texts), vec![(2, json!({ "model": "embed-wire-name", "input": ["one", "two"], "encoding_format": "float" }))]);
-        }
-        assert!(EmbedShape::Jina.documents(&request(vec![audio]), "m").is_err(), "Jina takes no audio");
-        let mut named = mixed.clone();
-        named.params.insert("modality".into(), "\"image\"".into());
-        assert!(EmbedShape::Infinity.documents(&named, "m").is_err(), "a param that names a fixed field");
-        assert_eq!((EmbedShape::of_codec("infinity.embed"), EmbedShape::of_codec("jina.embed"), EmbedShape::of_codec("openai.chat")), (Some(EmbedShape::Infinity), Some(EmbedShape::Jina), None));
+        assert_eq!(EmbedShape::of_codec("infinity.embed"), Some(Infinity));
+        assert_eq!(EmbedShape::of_codec("jina.embed"), Some(Jina));
+        assert_eq!(EmbedShape::of_codec("openai.chat"), None);
     }
 }

@@ -32,18 +32,20 @@ fn main() -> ExitCode {
     ExitCode::FAILURE
 }
 
-#[cfg(target_os = "linux")]
-use host_node::clock::handoff;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[path = "../clock/handoff/credentials.rs"]
+mod credentials;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod receiver {
-    use super::handoff::{
-        Acceptance, Binding, Fault, ItemKey, Outcome, Reply, Request, Status, source_revision,
-    };
+    use super::credentials::peer_uid;
     use core_base::fingerprint::{Id, Purpose};
     use core_base::hex;
     use core_base::register::Name;
     use core_rows::scope::{Moment, Place, Relation};
+    use host_node::clock::handoff::{
+        Acceptance, Binding, Fault, ItemKey, Outcome, Reply, Request, Status, source_revision,
+    };
     use serde::de::DeserializeOwned;
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
@@ -52,7 +54,6 @@ mod receiver {
     use std::ffi::OsString;
     use std::fs::{self, File, OpenOptions, Permissions};
     use std::io::{self, BufRead, BufReader, Read, Write};
-    use std::os::fd::AsRawFd;
     use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::path::{Path, PathBuf};
@@ -1246,35 +1247,6 @@ mod receiver {
         (raw == json!(request)).then_some(request)
     }
 
-    #[cfg(target_os = "macos")]
-    fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
-        let (mut uid, mut gid) = (0, 0);
-        // SAFETY: the socket is live and both outputs are writable.
-        if unsafe { libc::getpeereid(stream.as_raw_fd(), &mut uid, &mut gid) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(uid)
-    }
-
-    #[cfg(target_os = "linux")]
-    fn peer_uid(stream: &UnixStream) -> io::Result<u32> {
-        unsafe extern "C" {
-            fn getsockopt(fd: i32, level: i32, opt: i32, value: *mut u32, len: *mut u32) -> i32;
-        }
-        const SOL_SOCKET: i32 = 1;
-        const SO_PEERCRED: i32 = 17;
-        let mut cred = [0u32; 3];
-        let mut len = size_of_val(&cred) as u32;
-        let fd = stream.as_raw_fd();
-        // SAFETY: a live descriptor; Linux's ucred is pid, uid and gid, one 32-bit word each.
-        let rc =
-            unsafe { getsockopt(fd, SOL_SOCKET, SO_PEERCRED, cred.as_mut_ptr(), &raw mut len) };
-        if rc != 0 || len as usize != size_of_val(&cred) {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(cred[1])
-    }
-
     pub fn main() -> ExitCode {
         let args: Vec<String> = env::args().skip(1).collect();
         let Some(receiver) = Receiver::launch() else {
@@ -1421,93 +1393,5 @@ mod receiver {
                 assert_eq!(shelf.receipts().is_ok(), counts);
             }
         }
-    }
-}
-
-// The foreground clock is Linux-only. On macOS use just its wire types and source
-// fingerprint (src/clock/handoff.rs), without pulling in the controller.
-#[cfg(target_os = "macos")]
-mod handoff {
-    use core_base::Id;
-    use core_rows::scope::{Moment, Place};
-    use serde::{Deserialize, Serialize};
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct ItemKey {
-        pub vault: Id,
-        pub place: Place,
-        pub room: Id,
-        pub kind: String,
-        pub item: Id,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Binding {
-        pub key: ItemKey,
-        pub asker: Id,
-        pub source: [u8; 32],
-        pub messages: Vec<Id>,
-        pub lead: Id,
-        pub carrier: Id,
-        pub handler: Id,
-        pub rule: Id,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Acceptance {
-        pub binding: Binding,
-        pub receipt: Id,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Status {
-        Done,
-        Failed,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Outcome {
-        pub accepted: Acceptance,
-        pub answer: Id,
-        pub status: Status,
-        pub text: String,
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Request {
-        Lookup(ItemKey),
-        Accept { binding: Binding, text: String },
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Reply {
-        Missing,
-        Accepted(Acceptance),
-        Finished(Outcome),
-        Refused(Fault),
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Fault {
-        Mismatch,
-        Denied,
-        Paused,
-        NoReceiver,
-        Unavailable,
-        Unknown,
-    }
-
-    /// Fingerprint the full A1 source, independently of the Owner rule.
-    pub fn source_revision(
-        item: Id,
-        kind: &str,
-        at: Moment,
-        asker: Id,
-        text: &str,
-        messages: &[Id],
-    ) -> [u8; 32] {
-        let bytes = postcard::to_allocvec(&(item, kind, at, asker, text, messages))
-            .expect("source fields are plain postcard data");
-        core_base::fingerprint::file_hash(&bytes)
     }
 }

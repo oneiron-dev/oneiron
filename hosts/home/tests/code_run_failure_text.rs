@@ -1,71 +1,57 @@
-//! What a failed program said: a member's code that ends on an uncaught error ends `Failed`, and the run's
-//! output is the error's own text, all of it however long it is. A resume answers it again,
-//! after a stop of the host too, and there is no result to read. Any other end says what it did before.
-use proofs_host::kit::Kit;
-use proofs_host::program::{Seat, note, output, read, with, word};
+use crate::code::{Desk, program};
+use crate::typed_program_preparation::apple_launcher;
+use proofs_host::program::{Home, note, output, with, word};
 use serde_json::{Value, json};
 
-struct Desk {
-    kit: Kit,
-    member: Seat,
+fn desk() -> Desk {
+    let home = Home::with(&["notes", "codemode"]);
+    home.set("codemode.outside_code.review", json!({"Bool":false}));
+    let seat = home.seat("member");
+    let powers = [
+        "codemode.execute",
+        "codemode.resume",
+        "codemode.result.read",
+        "memory.read",
+        "notes.create",
+        "notes.find",
+    ];
+    home.give(seat.holder(), &powers);
+    Desk { home, seat }
 }
 
-impl Desk {
-    fn new() -> Desk {
-        let kit = Kit::new("code", &["notes", "codemode"]);
-        kit.set("codemode.outside_code.review", json!({"Bool":false}));
-        let member = kit.seat("member");
-        let powers = [
-            "codemode.execute",
-            "codemode.resume",
-            "codemode.result.read",
-            "memory.read",
-            "notes.create",
-            "notes.find",
-        ];
-        kit.give(member.holder(), &powers);
-        Desk { kit, member }
-    }
-
-    /// One run of the member's: its answer and what it said.
-    fn run(&self, language: &str, code: &str, imports: &[&str]) -> (Value, String) {
-        let run = json!({"code":code, "input":[], "imports":imports, "source":"Vault", "framed":[], "language":language});
-        said(self.kit.by(&self.member, "codemode.execute", run))
-    }
-
-    fn resume(&self, run: &Value) -> (Value, String) {
-        said(
-            self.kit
-                .by(&self.member, "codemode.resume", json!({"run":run["run"]})),
-        )
-    }
-}
-
-fn said(run: Value) -> (Value, String) {
-    let words = String::from_utf8(read(&run["output"])).unwrap();
-    (run, words)
+fn result(desk: &Desk, run: &Value) -> Value {
+    let args = json!({"run":run["run"],"from":0,"len":1000});
+    desk.home
+        .call_as(&desk.seat, &desk.home.place, "codemode.result.read", args)
 }
 
 #[test]
 fn a_members_python_says_why_it_failed_and_its_resume_says_it_again() {
-    let mut desk = Desk::new();
-    let (first, words) = desk.run("python", "1/0", &[]);
+    let mut desk = desk();
+    let (first, words) = desk.run(program("1/0", "python", &[]));
     if words.is_empty() {
-        // A host that admits no Python runner starts no Python program, and its run says nothing.
-        assert_eq!(
-            first["state"],
-            json!({"Failed":{"word":"host.fence_not_proved"}})
-        );
+        // On macOS the sealed system Python can load and trap before the first call.
+        let word = if apple_launcher() {
+            "host.code_guest_trapped"
+        } else {
+            "host.fence_not_proved"
+        };
+        assert_eq!(first["state"], json!({"Failed":{"word":word}}));
+        assert_eq!(first["calls"], 0);
+        if apple_launcher() {
+            desk.home.restart();
+            let again = desk.resume(&first);
+            assert_eq!(again["output"], json!([]));
+            assert_eq!(again["state"], first["state"]);
+            assert_eq!(again["calls"], 0);
+        }
         return;
     }
     let long = "f".repeat(20_000);
-    let mut failures = vec![];
+    assert_eq!(words, "ZeroDivisionError: division by zero");
+    assert_eq!(word(&result(&desk, &first)), "codemode.no_result");
+    let mut failures = vec![first];
     for (code, imports, said) in [
-        (
-            "1/0".into(),
-            vec![],
-            "ZeroDivisionError: division by zero".into(),
-        ),
         (
             "import json\njson.loads('')".into(),
             vec!["json.loads"],
@@ -88,21 +74,14 @@ fn a_members_python_says_why_it_failed_and_its_resume_says_it_again() {
             format!("TypeError: {long}() missing 1 required positional argument: 'a'"),
         ),
     ] {
-        let (run, words) = desk.run("python", &code, &imports);
-        assert_eq!((&run["state"], words), (&first["state"], said));
-        let result = json!({"run":run["run"], "from":0, "len":1000});
-        let none = desk.kit.call_as(
-            &desk.member,
-            &desk.kit.place,
-            "codemode.result.read",
-            result,
-        );
-        assert_eq!(word(&none), "codemode.no_result");
+        let (run, words) = desk.run(program(&code, "python", &imports));
+        assert_eq!((&run["state"], words), (&failures[0]["state"], said));
+        assert_eq!(word(&result(&desk, &run)), "codemode.no_result");
         failures.push(run);
     }
-    desk.kit.home.restart();
+    desk.home.restart();
     for run in &failures {
-        let (again, _) = desk.resume(run);
+        let again = desk.resume(run);
         assert_eq!(
             (&again["state"], &again["output"]),
             (&run["state"], &run["output"])
@@ -112,8 +91,8 @@ fn a_members_python_says_why_it_failed_and_its_resume_says_it_again() {
 
 #[test]
 fn a_run_that_finishes_is_held_or_runs_out_ends_in_the_bytes_it_did() {
-    let desk = Desk::new();
-    let runs = |code: &str, imports: &[&str]| desk.run("javascript", code, imports);
+    let desk = desk();
+    let runs = |code: &str, imports: &[&str]| desk.run(program(code, "javascript", imports));
     let (finished, words) = runs("console.log('no'); finish('forty-two');", &[]);
     assert_eq!(
         (&finished["state"], &*words),
@@ -127,7 +106,7 @@ fn a_run_that_finishes_is_held_or_runs_out_ends_in_the_bytes_it_did() {
         (&budget["state"], &*words),
         (&json!({"Failed":{"word":"machine.code_guest.budget"}}), "")
     );
-    desk.kit.always_ask_about("notes.rows");
+    desk.home.always_ask_about("notes.rows");
     let pear = with(
         &note(
             "observation",
@@ -143,15 +122,11 @@ fn a_run_that_finishes_is_held_or_runs_out_ends_in_the_bytes_it_did() {
         (&held["state"], &*words),
         (&json!({"EndedOnHeld":{"held":null}}), "")
     );
-    desk.kit.set("codemode.run_deadline_ms", json!({"Int":1}));
+    desk.home.set("codemode.run_deadline_ms", json!({"Int":1}));
     let (late, words) = runs("finish('late');", &[]);
     assert_eq!((&late["state"], &*words), (&json!("Expired"), ""));
-    let result = json!({"run":finished["run"], "from":0, "len":1000});
-    let result = desk.kit.call_as(
-        &desk.member,
-        &desk.kit.place,
-        "codemode.result.read",
-        result,
+    assert_eq!(
+        output(result(&desk, &finished))["bytes"],
+        finished["output"]
     );
-    assert!(output(result)["bytes"].is_array());
 }

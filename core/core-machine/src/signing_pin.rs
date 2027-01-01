@@ -88,29 +88,24 @@ impl MachinePart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{PLAIN, World, word};
-    use core_grant::Reach;
+    use crate::tests::{World, word};
 
     /// The promise: a machine that pinned its key is judged by that pin, and its dual signature verifies under
     /// it. The doors: a pin signed by another key than the machine's, a proof made for another vault, a second
     /// pin of another key that saw the first; and two different pins made apart leave no trusted pin.
     #[test]
     fn a_machine_pins_the_key_its_receipts_are_signed_with_and_no_other_key_pins_for_it() {
-        let mut w = World::start_a();
+        let (mut w, laptop, laptop_key) = World::paired();
         let owner = w.owner_key.clone();
-        let (laptop, laptop_key, _) = w.pair(1, Reach::Vault, None, None);
         assert!(w.part.signing_keys_of(&laptop).is_none(), "no pin yet");
         let draft = signing_pin_draft(&w.ks, &laptop_key, w.vault).expect("the key is kept here");
 
-        let by_the_owner = w.sign_next(&owner, draft.clone());
-        assert_eq!(word(w.fold(&by_the_owner, PLAIN)), words::SIGNER_NOT_ALLOWED);
+        assert_eq!(word(w.submit(&owner, draft.clone())), words::SIGNER_NOT_ALLOWED);
         let other_vault = signing_pin_draft(&w.ks, &laptop_key, VaultId(MachineId::of(&[b"another vault"]).0)).unwrap();
-        let wrong = w.sign_next(&laptop_key, other_vault);
-        assert_eq!(word(w.fold(&wrong, PLAIN)), words::BAD_SIGNATURE);
+        assert_eq!(word(w.submit(&laptop_key, other_vault)), words::BAD_SIGNATURE);
         assert!(w.part.signing_keys_of(&laptop).is_none());
 
-        let pin = w.sign_next(&laptop_key, draft);
-        w.fold(&pin, PLAIN).unwrap();
+        let pin = w.submit(&laptop_key, draft).unwrap();
         let pinned = w.part.signing_keys_of(&laptop).expect("pinned");
         assert_eq!(pinned.lattice, w.ks.signer_keys(&laptop_key).unwrap().lattice);
         let signed = w.ks.sign_for_use(&laptop_key, SignatureUse::Receipt, PURPOSE_SIGNING_PIN, b"a receipt's head").unwrap();

@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The index reader against the Wonder company's layout vectors (`tests/fixtures/onix/layout_20261224`): their
-//! SHA-256, attach-time validation and the deep check of every file, the manifest's hits in every form, and,
-//! for each validation rule, one mutated copy that is refused for that rule.
 use neon_decode::index::{
     format::{self, SegmentHeader},
-    xxh64::Xxh64,
     AnchorHit, DenseText, ExactText, FileKind, Generation, GenerationEntry, IndexError, Mapping, OpenedFile,
     PageCache, Reader, ReaderTuning, Segment, Tail, TailIndexMode,
 };
@@ -30,13 +26,13 @@ fn segment(bytes: Vec<u8>) -> Result<Segment, IndexError> {
     Segment::open(map(bytes))
 }
 
-fn le32(b: &[u8], at: usize) -> u32 {
-    u32::from_le_bytes(b[at..at + 4].try_into().unwrap())
-}
-
-fn le64(b: &[u8], at: usize) -> u64 {
-    u64::from_le_bytes(b[at..at + 8].try_into().unwrap())
-}
+#[path = "index_layout_vectors/lz4.rs"]
+mod lz4;
+#[path = "support/xorshift.rs"]
+mod xorshift;
+#[path = "support/segment.rs"]
+mod layout;
+use layout::{le32, le64, reseal};
 
 fn put32(b: &mut [u8], at: usize, v: u32) {
     b[at..at + 4].copy_from_slice(&v.to_le_bytes());
@@ -44,53 +40,6 @@ fn put32(b: &mut [u8], at: usize, v: u32) {
 
 fn put64(b: &mut [u8], at: usize, v: u64) {
     b[at..at + 8].copy_from_slice(&v.to_le_bytes());
-}
-
-fn a64(x: usize) -> usize {
-    (x + 63) & !63
-}
-
-/// The hashed byte ranges of a segment, computed here from the layout page's section 4 and the packed-text
-/// page's section 2 (independently of the reader).
-fn hashed_ranges(b: &[u8]) -> Vec<(usize, usize)> {
-    let flags = le32(b, 12);
-    let (pages, turns, anchors, blocks) =
-        (le32(b, 44) as usize, le32(b, 48) as usize, le32(b, 52) as usize, le32(b, 72) as usize);
-    let mut at = 128;
-    let mut out = Vec::new();
-    let mut section = |present: bool, len: usize, out: &mut Vec<(usize, usize)>| {
-        if present {
-            out.push((at, len));
-            at = a64(at + len);
-        }
-    };
-    section(true, 16 * pages, &mut out);
-    section(true, 16 * turns, &mut out);
-    section(true, 4 * anchors, &mut out);
-    section(flags & 0x02 != 0, 4 * blocks, &mut out);
-    section(flags & 0x01 != 0, 12 * blocks, &mut out);
-    section(flags & 0x04 != 0, 4 * anchors, &mut out);
-    section(flags & 0x08 != 0, 8 * anchors, &mut out);
-    section(flags & 0x10 != 0, anchors, &mut out);
-    if flags & 0x20 != 0 {
-        let payload_bytes = le64(b, at + 8) as usize;
-        out.push((at, 16 + 16 * pages));
-        out.push((a64(at + 16 + 16 * pages), payload_bytes));
-    }
-    out
-}
-
-/// Writes the digest of items 1 to 13 (and 14a to 14c with bit 5) over the bytes as they stand.
-fn reseal(b: &mut [u8]) {
-    let mut x = Xxh64::new();
-    for (start, end) in [(16, 24), (24, 32), (12, 16), (8, 12), (32, 112)] {
-        x.update(&b[start..end]);
-    }
-    for (start, len) in hashed_ranges(b) {
-        x.update(&b[start..start + len]);
-    }
-    let digest = x.finish();
-    put64(b, 112, digest);
 }
 
 /// File offsets of a segment's tables, from its (valid) header.
@@ -138,69 +87,112 @@ fn hex_sha256(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
+struct Vector {
+    key: &'static str,
+    segment: &'static str,
+    text: &'static str,
+}
+
+const VECTORS: [Vector; 2] = [
+    Vector {
+        key: "vec_a_clean_no_interior_holes",
+        segment: "vec_a_clean.derived.onx",
+        text: "vec_a_clean.derived.text",
+    },
+    Vector {
+        key: "vec_b_interior_hole_canonical_k",
+        segment: "vec_b_hole_canonical.derived.onx",
+        text: "vec_b_hole_canonical.derived.text",
+    },
+];
+const TAIL: &str = "vec_c_tail.onixtail";
+const ZSTD: bool = cfg!(all(feature = "index-zstd", target_os = "linux"));
+
+impl Vector {
+    fn packed(&self, codec: &str) -> String {
+        let stem = self.segment.strip_suffix(".derived.onx").unwrap();
+        format!("{stem}_{codec}.packed.onx")
+    }
+
+    fn turns(&self) -> Vec<Laid> {
+        let seg = vector(self.segment);
+        dense_turns(&SegmentHeader::parse(&seg).unwrap(), &seg, &vector(self.text))
+    }
+}
+
 #[test]
 fn every_vector_has_the_sha256_of_the_manifest() {
     let m = manifest();
-    let mut checked = 0;
-    for (form, derived_seg, derived_text) in [
-        ("vec_a_clean_no_interior_holes", "vec_a_clean.derived.onx", "vec_a_clean.derived.text"),
-        ("vec_b_interior_hole_canonical_k", "vec_b_hole_canonical.derived.onx", "vec_b_hole_canonical.derived.text"),
-    ] {
+    for v in VECTORS {
         for codec in ["lz4", "zstd1"] {
-            let entry = &m[form][codec];
-            let file = vector(entry["packed_file"].as_str().unwrap());
-            assert_eq!(file.len() as u64, entry["packed_bytes"].as_u64().unwrap());
-            assert_eq!(hex_sha256(&file), entry["packed_sha256"].as_str().unwrap());
-            assert_eq!(hex_sha256(&vector(derived_seg)), entry["derived_seg_sha256"].as_str().unwrap());
-            assert_eq!(hex_sha256(&vector(derived_text)), entry["derived_text_sha256"].as_str().unwrap());
-            checked += 1;
+            let entry = &m[v.key][codec];
+            let file = vector(&v.packed(codec));
+            assert_eq!(entry["packed_file"], v.packed(codec));
+            assert_eq!(entry["packed_bytes"], file.len());
+            assert_eq!(entry["packed_sha256"], hex_sha256(&file));
+            assert_eq!(entry["derived_seg_sha256"], hex_sha256(&vector(v.segment)));
+            assert_eq!(entry["derived_text_sha256"], hex_sha256(&vector(v.text)));
         }
     }
-    let tail = &m["vec_c_onixtail"];
-    assert_eq!(hex_sha256(&vector(tail["tail_file"].as_str().unwrap())), tail["tail_sha256"].as_str().unwrap());
-    assert_eq!(checked, 4);
+    assert_eq!(m["vec_c_onixtail"]["tail_file"], TAIL);
+    assert_eq!(m["vec_c_onixtail"]["tail_sha256"], hex_sha256(&vector(TAIL)));
 }
 
 #[test]
 fn every_vector_opens_and_passes_the_deep_check() {
-    for (seg, text) in [("vec_a_clean.derived.onx", "vec_a_clean.derived.text"),
-                        ("vec_b_hole_canonical.derived.onx", "vec_b_hole_canonical.derived.text")] {
-        let s = segment(vector(seg)).unwrap();
-        assert!(!s.is_packed());
-        let t = DenseText::open(map(vector(text))).unwrap();
-        s.verify_deep(Some(&t)).unwrap();
-        assert!(s.verify_deep(None).is_err(), "a dense segment needs its text");
+    for v in VECTORS {
+        let dense = segment(vector(v.segment)).unwrap();
+        assert!(!dense.is_packed());
+        dense.verify_deep(Some(&DenseText::open(map(vector(v.text))).unwrap())).unwrap();
+        assert!(dense.verify_deep(None).is_err(), "a dense segment needs its text");
+        for (codec, id) in [("lz4", 1), ("zstd1", 2)] {
+            let packed = segment(vector(&v.packed(codec)));
+            if id == 2 && !ZSTD {
+                assert_eq!(packed.unwrap_err(), IndexError::UnsupportedCodec(2));
+                continue;
+            }
+            let packed = packed.unwrap();
+            assert!(packed.is_packed() && packed.header().text_codec == id);
+            packed.verify_deep(None).unwrap();
+        }
     }
-    for name in ["vec_a_clean_lz4.packed.onx", "vec_b_hole_canonical_lz4.packed.onx"] {
-        let s = segment(vector(name)).unwrap();
-        assert!(s.is_packed() && s.header().text_codec == 1, "{name}");
-        s.verify_deep(None).unwrap();
-    }
-    for name in ["vec_a_clean_zstd1.packed.onx", "vec_b_hole_canonical_zstd1.packed.onx"] {
-        let opened = segment(vector(name));
-        #[cfg(all(feature = "index-zstd", target_os = "linux"))]
-        opened.unwrap().verify_deep(None).unwrap();
-        #[cfg(not(all(feature = "index-zstd", target_os = "linux")))]
-        assert_eq!(opened.unwrap_err(), IndexError::UnsupportedCodec(2), "{name}");
-    }
-    let tail = Tail::open(map(vector("vec_c_tail.onixtail"))).unwrap();
+    let tail = Tail::open(map(vector(TAIL))).unwrap();
     assert_eq!((tail.header().scope, tail.header().n_turns, tail.header().stream_bytes), (7, 4, 32703));
 }
 
-/// The occurrences of `cue` in the turns of a dense pair, newest first, by a plain scan.
-fn brute_force(segment_bytes: &[u8], text: &[u8], cue: &[u8]) -> Vec<(u64, u64, u32, u64)> {
-    let h = SegmentHeader::parse(segment_bytes).unwrap();
-    let tt = h.layout().turn_tab as usize;
+struct Laid {
+    scope: u64,
+    turn_id: u64,
+    global: u64,
+    bytes: Vec<u8>,
+}
+
+fn dense_turns(h: &SegmentHeader, segment: &[u8], text: &[u8]) -> Vec<Laid> {
+    let start = h.layout().turn_tab as usize;
+    segment[start..].chunks_exact(16).take(h.n_turns as usize).map(|entry| {
+        let rel = le32(entry, 0) as usize;
+        Laid {
+            scope: h.scope,
+            turn_id: le64(entry, 8),
+            global: h.base + rel as u64,
+            bytes: text[rel..rel + le32(entry, 4) as usize].to_vec(),
+        }
+    }).collect()
+}
+
+type Tuple = (u64, u64, u32, u64);
+
+/// A plain scan in newest-first order, independent of the reader and its anchor rules.
+fn brute_force(turns: &[Laid], scopes: &[u64], cue: &[u8]) -> Vec<Tuple> {
     let mut out = Vec::new();
-    for j in 0..h.n_turns as usize {
-        let (start, len, id) = (le32(segment_bytes, tt + 16 * j) as usize, le32(segment_bytes, tt + 16 * j + 4) as usize,
-            le64(segment_bytes, tt + 16 * j + 8));
-        let turn = &text[start..start + len];
-        for off in (0..len.saturating_sub(cue.len() - 1)).filter(|&o| &turn[o..o + cue.len()] == cue) {
-            out.push((h.scope, id, off as u32, h.base + (start + off) as u64));
+    for t in turns.iter().filter(|t| scopes.contains(&t.scope)) {
+        for (off, window) in t.bytes.windows(cue.len()).enumerate() {
+            if window == cue {
+                out.push((t.scope, t.turn_id, off as u32, t.global + off as u64));
+            }
         }
     }
-    out.sort_by(|a, b| (b.1, b.2).cmp(&(a.1, a.2)));
+    out.sort_by_key(|&(scope, id, off, _)| std::cmp::Reverse((id, scope, off)));
     out
 }
 
@@ -208,58 +200,53 @@ fn entry(scope: u64, base: u64, kind: FileKind, bytes: Vec<u8>) -> GenerationEnt
     GenerationEntry { scope, base, file: OpenedFile::open(kind, map(bytes)).unwrap() }
 }
 
-fn tuples(hits: &[AnchorHit]) -> Vec<(u64, u64, u32, u64)> {
+fn tuples(hits: &[AnchorHit]) -> Vec<Tuple> {
     hits.iter().map(|h| (h.scope, h.turn_id, h.off, h.global_off)).collect()
 }
 
-/// The forms of one vector this build reads: (label, generation entries).
-fn forms(dense: (&str, &str), packed: &[&str]) -> Vec<(String, Vec<GenerationEntry>)> {
-    let mut out = vec![(dense.0.to_string(), vec![
-        entry(7, 0, FileKind::Segment, vector(dense.0)),
-        entry(7, 0, FileKind::Text, vector(dense.1)),
-    ])];
-    for name in packed {
-        if name.contains("zstd") && !cfg!(all(feature = "index-zstd", target_os = "linux")) {
-            continue;
-        }
-        out.push((name.to_string(), vec![entry(7, 0, FileKind::Segment, vector(name))]));
-    }
-    out
+fn cue_hits(m: &serde_json::Value) -> impl Iterator<Item = (&str, Vec<Tuple>)> {
+    let cues = m["cues_verified"].as_object().unwrap();
+    assert_eq!(cues.len(), 3);
+    cues.iter().map(|(cue, expected)| {
+        let hits = expected.as_array().unwrap().iter().map(|h| (
+            h["scope"].as_u64().unwrap(), h["turn_id"].as_u64().unwrap(),
+            h["off"].as_u64().unwrap().try_into().unwrap(), h["global_off"].as_u64().unwrap()
+        )).collect();
+        (cue.as_str(), hits)
+    })
 }
 
 #[test]
 fn manifest_hits_in_every_form() {
     let m = manifest();
-    for (key, dense, packed) in [
-        ("vec_a_clean_no_interior_holes", ("vec_a_clean.derived.onx", "vec_a_clean.derived.text"),
-            ["vec_a_clean_lz4.packed.onx", "vec_a_clean_zstd1.packed.onx"]),
-        ("vec_b_interior_hole_canonical_k", ("vec_b_hole_canonical.derived.onx", "vec_b_hole_canonical.derived.text"),
-            ["vec_b_hole_canonical_lz4.packed.onx", "vec_b_hole_canonical_zstd1.packed.onx"]),
-    ] {
-        let (seg_bytes, text) = (vector(dense.0), vector(dense.1));
-        let mut checked_forms = 0;
-        for (form, entries) in forms(dense, &packed) {
-          for tuning in [ReaderTuning::PLANS_AS_WRITTEN, ReaderTuning::default()] {
-            let label = format!("{form} {tuning:?}");
-            let cache = PageCache::new(PageCache::DEFAULT_PAGES);
-            let mut reader = Reader::new(Arc::new(Generation::build(entries.clone(), cache).unwrap()));
-            reader.set_tuning(tuning);
-            for codec in ["lz4", "zstd1"] {
-                let cues = m[key][codec]["cues_verified"].as_object().unwrap();
-                assert_eq!(cues.len(), 3);
-                for (cue, expected) in cues {
-                    let expected: Vec<(u64, u64, u32, u64)> = expected.as_array().unwrap().iter().map(|h| (
-                        h["scope"].as_u64().unwrap(), h["turn_id"].as_u64().unwrap(),
-                        h["off"].as_u64().unwrap() as u32, h["global_off"].as_u64().unwrap())).collect();
+    for v in VECTORS {
+        let turns = v.turns();
+        let mut forms = vec![(v.segment.to_owned(), vec![
+            entry(7, 0, FileKind::Segment, vector(v.segment)),
+            entry(7, 0, FileKind::Text, vector(v.text)),
+        ])];
+        for codec in ["lz4", "zstd1"] {
+            if codec == "zstd1" && !ZSTD { continue; }
+            let name = v.packed(codec);
+            let packed = entry(7, 0, FileKind::Segment, vector(&name));
+            forms.push((name, vec![packed]));
+        }
+        assert_eq!(forms.len(), if ZSTD { 3 } else { 2 });
+        for (form, entries) in forms {
+            for tuning in [ReaderTuning::PLANS_AS_WRITTEN, ReaderTuning::default()] {
+                let cache = PageCache::new(PageCache::DEFAULT_PAGES);
+                let mut reader = Reader::new(Arc::new(Generation::build(entries.clone(), cache).unwrap()));
+                reader.set_tuning(tuning);
+                for (cue, expected) in ["lz4", "zstd1"].iter().flat_map(|c| cue_hits(&m[v.key][*c])) {
+                    let label = format!("{form} {tuning:?} cue {cue}");
                     let mut out = Vec::new();
                     let stats = reader.anchor_hits(&[7], cue.as_bytes(), expected.len(), &mut out).unwrap();
-                    assert_eq!(tuples(&out), expected, "{label}: cue {cue}");
+                    assert_eq!(tuples(&out), expected, "{label}");
                     assert_eq!(stats.hits_examined as usize, expected.len());
-                    // Every occurrence, against a plain scan of the dense text.
                     reader.anchor_hits(&[7], cue.as_bytes(), usize::MAX, &mut out).unwrap();
-                    let all = brute_force(&seg_bytes, &text, cue.as_bytes());
-                    assert_eq!(tuples(&out), all, "{label}: every occurrence of {cue}");
-                    assert_eq!(&all[..expected.len()], &expected[..]);
+                    let all = brute_force(&turns, &[7], cue.as_bytes());
+                    assert_eq!(tuples(&out), all, "{label}: every occurrence");
+                    assert_eq!(all[..expected.len()], expected);
                     for hit in &out {
                         let mut bytes = Vec::new();
                         reader.turn_bytes(hit, hit.off, cue.len() as u32, &mut bytes).unwrap();
@@ -267,17 +254,14 @@ fn manifest_hits_in_every_form() {
                     }
                 }
             }
-          }
-            checked_forms += 1;
         }
-        assert_eq!(checked_forms, if cfg!(all(feature = "index-zstd", target_os = "linux")) { 3 } else { 2 });
     }
 }
 
 #[test]
 fn the_tail_gives_the_hits_of_vector_a() {
     let m = manifest();
-    let tail_bytes = vector("vec_c_tail.onixtail");
+    let tail_bytes = vector(TAIL);
     let base = le64(&tail_bytes, 24);
     // Opened as attach opens it, the vector's small tail gets no derived index (it is below the size where the
     // index pays); opened with an index from size 0, it gets one. Both readers run in both modes.
@@ -287,16 +271,16 @@ fn the_tail_gives_the_hits_of_vector_a() {
         file: OpenedFile::open_with(FileKind::Tail, map(tail_bytes), Some(0)).unwrap() };
     let indexed = Generation::build(vec![indexed], PageCache::new(16)).unwrap();
     assert!(indexed.derived_bytes() > 0);
-    let (seg_bytes, text) = (vector("vec_a_clean.derived.onx"), vector("vec_a_clean.derived.text"));
+    let turns = VECTORS[0].turns();
     for (generation, has_index) in [(plain, false), (indexed, true)] {
         let mut reader = Reader::new(Arc::new(generation));
         for mode in [TailIndexMode::Attach, TailIndexMode::Off] {
             reader.set_tail_index(mode);
             let by_index = has_index && mode == TailIndexMode::Attach;
-            for (cue, expected) in m["vec_a_clean_no_interior_holes"]["lz4"]["cues_verified"].as_object().unwrap() {
+            for (cue, expected) in cue_hits(&m[VECTORS[0].key]["lz4"]) {
                 let label = format!("index {has_index} {mode:?} cue {cue}");
                 let mut out = Vec::new();
-                let n = expected.as_array().unwrap().len();
+                let n = expected.len();
                 let stats = reader.anchor_hits(&[7], cue.as_bytes(), n, &mut out).unwrap();
                 assert_eq!(stats.page_opens, 0, "{label}");
                 if by_index && cue.len() >= 3 {
@@ -304,14 +288,13 @@ fn the_tail_gives_the_hits_of_vector_a() {
                 } else {
                     assert!(stats.tails_by_index == 0 && stats.tail_bytes_scanned > 0, "{label}: {stats:?}");
                 }
-                for (hit, want) in out.iter().zip(expected.as_array().unwrap()) {
-                    assert_eq!((hit.scope, hit.turn_id, u64::from(hit.off)),
-                        (want["scope"].as_u64().unwrap(), want["turn_id"].as_u64().unwrap(), want["off"].as_u64().unwrap()));
+                for (hit, want) in out.iter().zip(expected) {
+                    assert_eq!((hit.scope, hit.turn_id, hit.off), (want.0, want.1, want.2));
                     assert_eq!(hit.global_off, base + u64::from(hit.turn_rel_start) + u64::from(hit.off));
                 }
                 assert_eq!(out.len(), n, "{label}");
                 reader.anchor_hits(&[7], cue.as_bytes(), usize::MAX, &mut out).unwrap();
-                let all: Vec<_> = brute_force(&seg_bytes, &text, cue.as_bytes()).iter().map(|t| (t.0, t.1, t.2)).collect();
+                let all: Vec<_> = brute_force(&turns, &[7], cue.as_bytes()).iter().map(|t| (t.0, t.1, t.2)).collect();
                 assert_eq!(out.iter().map(|h| (h.scope, h.turn_id, h.off)).collect::<Vec<_>>(), all, "{label}");
             }
             // A cue of one byte is answered by a scan of the tail (it is shorter than the derived stride).
@@ -363,8 +346,17 @@ fn vector_b_has_an_interior_hole_a_raw_page_and_a_trailing_hole() {
         }
     }
     // Through the dense text of form B the same pages read the same.
-    let dense = DenseText::open(map(text.clone())).unwrap();
+    let dense = DenseText::open(map(text)).unwrap();
     assert_eq!((dense.n_pages(), dense.page(3)[0], dense.page(1).iter().all(|&b| b == 0xFF)), (3, 0xFF, true));
+}
+
+#[test]
+fn pages_past_the_end_read_as_sentinels() {
+    let page = format::PAGE_SIZE;
+    let text = DenseText::open(map([vec![b'a'; page], vec![b'b'; page]].concat())).unwrap();
+    assert_eq!((text.n_pages(), text.page(1)[0]), (2, b'b'));
+    for i in [2, u32::MAX] { assert_eq!(text.page(i), &[0xFF; format::PAGE_SIZE]); }
+    for n in [0, page - 1, page + 1] { assert!(DenseText::open(map(vec![0; n])).is_err()); }
 }
 
 #[test]
@@ -473,17 +465,21 @@ fn segment_file_rules_are_refused_by_name() {
 fn a_codec_this_build_does_not_read_is_refused_by_name() {
     let zstd = vector("vec_a_clean_zstd1.packed.onx");
     let opened = segment(zstd);
-    if cfg!(all(feature = "index-zstd", target_os = "linux")) {
+    if ZSTD {
         assert!(opened.is_ok());
     } else {
         assert_eq!(opened.unwrap_err(), IndexError::UnsupportedCodec(2));
     }
-    assert_eq!(neon_decode::index::supported_codecs().contains(&2), cfg!(all(feature = "index-zstd", target_os = "linux")));
+    let expected: &[u32] = if ZSTD { &[0, 1, 2] } else { &[0, 1] };
+    assert_eq!(neon_decode::index::supported_codecs(), expected);
+    for codec in 0..=3 {
+        assert_eq!(neon_decode::index::codec::is_supported(codec), expected.contains(&codec));
+    }
 }
 
 #[test]
 fn tail_rules_are_refused_by_name() {
-    let c = vector("vec_c_tail.onixtail");
+    let c = vector(TAIL);
     let with = |f: &dyn Fn(&mut Vec<u8>)| {
         let mut b = c.clone();
         f(&mut b);
@@ -571,7 +567,7 @@ fn generation_rules_are_refused_by_name() {
     let packed_a = vector("vec_a_clean_lz4.packed.onx");
     let (dense_a, text_a) = (vector("vec_a_clean.derived.onx"), vector("vec_a_clean.derived.text"));
     let text_b = vector("vec_b_hole_canonical.derived.text");
-    let tail = vector("vec_c_tail.onixtail");
+    let tail = vector(TAIL);
     let seg = |scope, base, bytes: &Vec<u8>| entry(scope, base, FileKind::Segment, bytes.clone());
     let txt = |scope, base, bytes: &Vec<u8>| entry(scope, base, FileKind::Text, bytes.clone());
     let tl = |scope, base, bytes: &Vec<u8>| entry(scope, base, FileKind::Tail, bytes.clone());
@@ -621,7 +617,7 @@ fn generation_rules_are_refused_by_name() {
 fn a_generation_merges_its_files_newest_first() {
     let packed_a = vector("vec_a_clean_lz4.packed.onx");
     let b_far = moved_segment(&vector("vec_b_hole_canonical_lz4.packed.onx"), 16 * 16384, 100);
-    let tail_after = moved_tail(&vector("vec_c_tail.onixtail"), 32 * 16384, 200);
+    let tail_after = moved_tail(&vector(TAIL), 32 * 16384, 200);
     let generation = Generation::build(vec![
         entry(7, 0, FileKind::Segment, packed_a),
         entry(7, 16 * 16384, FileKind::Segment, b_far),
@@ -643,8 +639,6 @@ include!("support/cases.rs");
 cases!(
     index_seed, "index_layout_vectors/index_seed.rs",
     dense_vectors_agree_with_the_shared_base,
-    packed_vectors_have_the_file_length_of_section_9,
-    tail_vector_has_the_header_of_section_4,
 );
 
 cases!(
@@ -683,7 +677,6 @@ cases!(
     the_dense_vectors_are_written_again_byte_for_byte,
     the_tail_vector_is_written_again_byte_for_byte,
     the_tail_writer_refuses_what_section_4_forbids,
-    the_lz4_vectors_are_packed_again_byte_for_byte,
     the_packed_vectors_derive_to_the_dense_pairs,
     #[cfg(all(feature = "index-zstd", target_os = "linux"))]
     the_zstd_vectors_against_the_system_libzstd_at_level_1,

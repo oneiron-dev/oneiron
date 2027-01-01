@@ -1,29 +1,24 @@
-//! The word index: the rule from text to terms, one posting per (term, row), one word document
-//! per row, the shared counts of a partition, and BM25 over what the reader may see.
-//!
-//! The counts are kept per partition (a table of indexed rows, a place, a level, and the marks of
-//! the rows' sources), not per table (TRIAL[memory-index-2]). Since the fourth pass (gate-j7c-1)
-//! no partition has a shared count row: each row's word document is its count (one document, its
-//! length), keyed by the partition and then the row, and the corpus is summed at read time over
-//! the documents the reader may see. So the corpus a reader is scored against is exactly the rows
-//! it may see, derived rows included (step 2, 3.7 and 5.2 R4), and no writer has to read and
-//! expect a row that the rows of other writers share.
-//!
-//! The Store also totals these per-row contributions in memory. `impact` uses
-//! those totals only for whole facets; a full read below remains independent
-//! of that order and those counts.
+//! BM25 counts only visible documents, including derived rows. Each word
+//! document contributes one length to a partition defined by table, place,
+//! level and source marks (TRIAL[memory-index-2]). This avoids a count row
+//! shared by unrelated writers. The packed index can reuse Store totals
+//! for a fully visible facet. The scan here is independent of those totals.
 
-use crate::stored::Body;
-use super::{IndexedRow, Narrowing, TABLE_POSTING, table_prefix};
+use super::{IndexedRow, JudgedEntry, Narrowing, TABLE_POSTING, table_prefix};
 use crate::lineage::SourceMark;
-use leaf_analyzer::analyzer::{AnalyzerChannel, AnalyzerContext, MultilingualAnalyzer};
+use crate::stored::Body;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_rows::memory::WordCorpusStats;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Row, RowKey, View};
+use core_rows::words::{Corpus, Impact};
+use leaf_analyzer::analyzer::{AnalyzerChannel, AnalyzerContext, MultilingualAnalyzer, Token};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::hash::Hash;
 
 /// The purpose of a term's fingerprint, the first part of a posting's key.
 pub const PURPOSE_TERM: Purpose = Purpose::new("memory.index.term");
@@ -56,11 +51,6 @@ pub const CHANNELS: [ChannelRule; 4] = [
 /// A count for each channel of [`CHANNELS`].
 pub type ByChannel = core_rows::words::ByChannel;
 
-/// The slot of an analyzer channel in [`CHANNELS`]: the analyzer's own field number, for the channels scored here.
-fn channel_of(channel: AnalyzerChannel) -> Option<usize> {
-    Some(usize::from(channel.field_id())).filter(|slot| *slot < CHANNELS.len())
-}
-
 /// One posting: a term in one row. Carries the row's lengths, so scoring reads no other entry.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Posting {
@@ -78,13 +68,13 @@ pub struct WordDocument {
     pub length: ByChannel,
 }
 
-impl super::JudgedEntry for Posting {
+impl JudgedEntry for Posting {
     fn of(&self) -> &IndexedRow {
         &self.of
     }
 }
 
-impl super::JudgedEntry for WordDocument {
+impl JudgedEntry for WordDocument {
     fn of(&self) -> &IndexedRow {
         &self.of
     }
@@ -97,9 +87,8 @@ impl WordDocument {
     }
 }
 
-/// The counts of one partition: how many word documents it holds and their total length. Since
-/// the fourth pass a value summed at read time ([`counts_in`]), never written by Memory's upkeep;
-/// the table [`super::TABLE_COUNT`] stays declared and empty.
+/// Partition totals are computed at read time. The legacy [`super::TABLE_COUNT`]
+/// table stays declared and empty.
 // TRIAL[memory-index-2]: counts per (table, place, level), not per table, so a narrowed corpus stays exact.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WordCount {
@@ -114,12 +103,28 @@ pub struct WordCount {
     pub length: u64,
 }
 
-/// The analyzer of the word index: the workspace's multilingual analyzer in its portable lanes,
-/// which read no dictionary and no file, so every machine cuts the same text into the same terms
-/// (ME28). A host that has dictionaries hands a fuller analyzer in with its manifest's hash; that
-/// port is not built.
-// TRIAL[memory-index-7]: the analyzer is the portable one for every vault; an analyzer with dictionaries is a port the host would fill, with its manifest's hash kept beside the index.
+// TRIAL[memory-index-7]: portable analysis keeps terms identical on every machine,
+// independent of local dictionaries (ME28).
 static ANALYZER: std::sync::LazyLock<MultilingualAnalyzer> = std::sync::LazyLock::new(MultilingualAnalyzer::portable);
+
+fn tokens(text: &str) -> impl Iterator<Item = Token> {
+    let mut tokens = Vec::new();
+    ANALYZER.analyze(text, &AnalyzerContext::for_index(), &mut tokens);
+    tokens.into_iter()
+}
+
+fn indexed_tokens(text: &str) -> impl Iterator<Item = (usize, Token)> {
+    tokens(text).filter_map(|token| {
+        let channel = usize::from(token.channel.field_id());
+        (channel < CHANNELS.len()).then_some((channel, token))
+    })
+}
+
+/// BM25 sums in lexical term order, independent of fingerprint order.
+pub(super) fn query_terms(text: &str) -> impl ExactSizeIterator<Item = Id> {
+    let terms: BTreeSet<_> = indexed_tokens(text).map(|(_, token)| token.term).collect();
+    terms.into_iter().map(|term| term_id(&term))
+}
 
 // PORTED FROM crates/oneiron/src/store/text_index/index.rs @ fc850abbb26
 /// The word rule, version 2: the terms of a text are the multilingual analyzer's surface tokens
@@ -127,20 +132,18 @@ static ANALYZER: std::sync::LazyLock<MultilingualAnalyzer> = std::sync::LazyLock
 /// same rule cuts a row's text and a query's words. A change of this rule changes matching and
 /// means every word index is made again.
 pub fn tokenise(text: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    ANALYZER.analyze(text, &AnalyzerContext::for_index(), &mut tokens);
-    tokens.into_iter().filter(|t| matches!(t.channel, AnalyzerChannel::Surface | AnalyzerChannel::CjkNgram)).map(|t| t.term.into()).collect()
+    tokens(text)
+        .filter(|t| matches!(t.channel, AnalyzerChannel::Surface | AnalyzerChannel::CjkNgram))
+        .map(|t| t.term.into())
+        .collect()
 }
 
 /// The text as the word index holds it: each term with how often it stands in each channel, and
 /// the text's length in each channel (the analyzer says which of its tokens count in a length).
 /// The same rule reads a row's text and a query's words.
 pub fn channel_terms(text: &str) -> (BTreeMap<String, ByChannel>, ByChannel) {
-    let mut tokens = Vec::new();
-    ANALYZER.analyze(text, &AnalyzerContext::for_index(), &mut tokens);
     let (mut terms, mut length) = (BTreeMap::new(), ByChannel::default());
-    for token in tokens {
-        let Some(c) = channel_of(token.channel) else { continue };
+    for (c, token) in indexed_tokens(text) {
         let counts: &mut ByChannel = terms.entry(String::from(token.term)).or_default();
         counts[c] = counts[c].saturating_add(1);
         length[c] = length[c].saturating_add(u32::from(token.length_increment));
@@ -202,8 +205,6 @@ pub(super) fn scan_by_table(view: &dyn View, table: &Name, prefix: &[u8], tables
     tables.iter().all(|t| view.scan_in_time(table, &[prefix, table_prefix(t).as_slice()].concat(), each))
 }
 
-use core_rows::words::{Corpus, Impact};
-
 pub(super) fn add_document(corpus: &mut Corpus, length: ByChannel) {
     corpus.documents = corpus.documents.saturating_add(1);
     for (c, n) in length.into_iter().enumerate() {
@@ -244,80 +245,99 @@ pub(super) fn contribution(p: Impact, idf: f64, mean: &[f64; 4]) -> f64 {
     idf * (BM25_K1 + 1.0) * weighed / (BM25_K1 + weighed)
 }
 
-/// The corpus the reader may see in `tables`, summed over the word documents the narrowing admits
-/// (each document is the count of its one row, so no count of a row the reader may not see is
-/// ever read; behind a view the Gate narrowed, every document it gives).
-///
-/// Behind a view the Gate narrowed the sum is the view's to keep ([`View::kept`]): it is summed again only when a
-/// table it was read from has changed, or for other readers. A sum over the places a query names is that query's own
-/// and is not kept.
-// TRIAL[memory-25]: no shared count row; the corpus scans the word documents of the queried tables on a search by a scope value, and behind a narrowed view on the first search after a change to a table the sum read (cost in NOTES.md, fourth pass).
-fn corpus(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>) -> Corpus {
-    let what = matches!(narrowing, Narrowing::View).then(|| {
-        let mut what = b"memory.index.words.corpus".to_vec();
-        for table in tables {
-            what.push(0);
-            what.extend_from_slice(table.as_str().as_bytes());
-        }
-        what
-    });
-    if let Some(kept) = what.as_ref().and_then(|what| view.kept(what)).and_then(|sum| postcard::from_bytes(&sum).ok()) {
-        return kept;
+pub(super) fn corpus_key<N: Borrow<Name>>(tables: &BTreeSet<N>) -> Vec<u8> {
+    let mut key = b"memory.index.words.corpus".to_vec();
+    for table in tables {
+        let name: &Name = table.borrow();
+        key.push(0);
+        key.extend_from_slice(name.as_str().as_bytes());
     }
-    let mut corpus = Corpus::default();
-    let mut whole = true;
-    let documents = |take: &mut dyn FnMut(WordDocument) -> bool| {
-        whole = scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables, &mut |row| {
-            if let Some(doc) = row.body::<WordDocument>() {
-                take(doc);
-            }
-        });
-    };
-    // Each is judged as it is read, the rows they are of asked for ahead turn by turn where the judgement reads them.
-    super::judge_entries(view, narrowing, documents, |doc: WordDocument, admitted| {
-        if admitted {
-            add_document(&mut corpus, doc.length);
-        }
-    });
-    // The sum of a part is no sum to keep: the next search would be scored by it.
-    if let Some(what) = what.filter(|_| whole) {
-        view.keep(&what, &postcard::to_allocvec(&corpus).expect("a corpus encodes"));
-    }
-    corpus
+    key
 }
 
-/// The counts of every partition of `tables` (empty: every table) that the view gives, summed at
-/// read time from its word documents (fourth pass): what the shared count rows held before, for a
-/// caller or a test that reads counts. Behind a narrowed view, only the rows it gives are counted.
+struct WordScan<'a> {
+    view: &'a dyn View,
+    narrowing: Narrowing<'a>,
+    tables: &'a BTreeSet<Name>,
+}
+
+impl WordScan<'_> {
+    fn admitted<T: JudgedEntry + Serialize + DeserializeOwned>(
+        &self,
+        table: &Name,
+        prefix: &[u8],
+        mut each: impl FnMut(T),
+    ) -> bool {
+        let mut whole = true;
+        let entries = |take: &mut dyn FnMut(T) -> bool| {
+            whole = scan_by_table(self.view, table, prefix, self.tables, &mut |row| {
+                if let Some(entry) = row.body::<T>() {
+                    take(entry);
+                }
+            });
+        };
+        super::judge_entries(self.view, self.narrowing, entries, |entry, admitted| {
+            if admitted {
+                each(entry);
+            }
+        });
+        whole
+    }
+
+    fn documents(&self, each: impl FnMut(WordDocument)) -> bool {
+        self.admitted(&super::TABLE_DOCUMENT, &[], each)
+    }
+
+    /// Scores can use the admitted prefix of a scan. A frequency needs the complete scan.
+    fn postings(&self, term: &Id, each: impl FnMut(Posting)) -> bool {
+        self.admitted(&TABLE_POSTING, &term.to_stored(), each)
+    }
+
+    // TRIAL[memory-25]: only a complete, unrestricted sum for the narrowed view
+    // can be reused. A scope or an explicit set of places changes the corpus.
+    fn corpus(&self) -> Corpus {
+        let key = matches!(self.narrowing, Narrowing::View).then(|| corpus_key(self.tables));
+        if let Some(kept) = key
+            .as_ref()
+            .and_then(|key| self.view.kept(key))
+            .and_then(|sum| postcard::from_bytes(&sum).ok())
+        {
+            return kept;
+        }
+        let mut corpus = Corpus::default();
+        let whole = self.documents(|doc| add_document(&mut corpus, doc.length));
+        if let Some(key) = key.filter(|_| whole) {
+            self.view.keep(&key, &postcard::to_allocvec(&corpus).expect("a corpus encodes"));
+        }
+        corpus
+    }
+}
+
+/// Partition counts over the rows this view gives, for all tables when `tables` is empty.
 pub fn counts_in(view: &dyn View, tables: &BTreeSet<Name>) -> Vec<WordCount> {
-    let mut by_partition: BTreeMap<Vec<u8>, WordCount> = BTreeMap::new();
-    scan_by_table(view, &super::TABLE_DOCUMENT, &[], tables, &mut |row| {
-        let Some(doc) = row.body::<WordDocument>() else { return };
-        let of = &doc.of;
-        let count = by_partition.entry(partition_key_of(of)).or_insert_with(|| WordCount {
-            table: of.row.table.clone(),
+    let scan = WordScan { view, narrowing: Narrowing::View, tables };
+    let mut by_partition = BTreeMap::new();
+    scan.documents(|doc| {
+        let length = doc.total();
+        let of = doc.of;
+        let count = by_partition.entry(partition_key_of(&of)).or_insert(WordCount {
+            table: of.row.table,
             place: of.place,
             level: of.level,
-            sources: of.sources.clone(),
+            sources: of.sources,
             documents: 0,
             length: 0,
         });
         count.documents = count.documents.saturating_add(1);
-        count.length = count.length.saturating_add(doc.total());
+        count.length = count.length.saturating_add(length);
     });
     by_partition.into_values().collect()
 }
 
 // PORTED FROM crates/oneiron/src/bm25/scoring.rs @ fc850abbb26
-/// Adds the word score (BM25F) of every admitted row that holds a term of `text` to `scores`: for
-/// each term, one sum over the channels it stands in (each channel's frequency by its weight, over
-/// its own length normalisation), then one saturation, times the term's weight in the corpus.
-///
-/// Every number is taken over admitted entries only: the document count and each channel's mean
-/// length ([`corpus`]), and each term's document frequency (its admitted postings). Terms are taken
-/// in their sorted order, each once, so the sum is the same on every run. Past the act's deadline no
-/// posting is read any more: the scores are those of the postings read by then. Each row's score
-/// stands in `scores` with the moment it was written, the last posting of it that scored.
+/// BM25F saturates the weighted channel sum once per term. On a deadline
+/// the admitted postings so far still score. The last scoring posting
+/// supplies the moment used to break ties.
 pub(super) fn score(
     view: &dyn View,
     narrowing: Narrowing<'_>,
@@ -325,32 +345,19 @@ pub(super) fn score(
     text: &str,
     scores: &mut BTreeMap<RowKey, (f64, Moment)>,
 ) {
-    let terms = channel_terms(text).0;
-    if terms.is_empty() {
+    let terms = query_terms(text);
+    if terms.len() == 0 {
         return;
     }
-    let corpus = corpus(view, narrowing, tables);
-    // A channel's mean length is over the documents that have text in it; a channel no document
-    // has takes no length normalisation.
+    let scan = WordScan { view, narrowing, tables };
+    let corpus = scan.corpus();
     let mean = means(&corpus);
-    // Only what scoring needs survives until a term's document frequency is known: the row, its
-    // written moment and its two counts (the rest of a posting, its sources above all, is dropped
-    // as it is read). One buffer serves every term.
+    // Source marks may dwarf the score inputs for a common term.
     let mut postings: Vec<(RowKey, Moment, Impact)> = Vec::new();
-    for term in terms.keys() {
-        let term = term_id(term).to_stored();
-        let scanned = |take: &mut dyn FnMut(Posting) -> bool| {
-            scan_by_table(view, &TABLE_POSTING, &term, tables, &mut |row| {
-                if let Some(posting) = row.body::<Posting>() {
-                    take(posting);
-                }
-            });
-        };
-        super::judge_entries(view, narrowing, scanned, |posting: Posting, admitted| {
-            if admitted {
-                let Posting { of: IndexedRow { row, written, .. }, frequency, length } = posting;
-                postings.push((row, written, Impact { frequency, length }));
-            }
+    for term in terms {
+        scan.postings(&term, |posting| {
+            let Posting { of, frequency, length } = posting;
+            postings.push((of.row, of.written, Impact { frequency, length }));
         });
         if postings.is_empty() {
             continue;
@@ -367,67 +374,82 @@ pub(super) fn score(
     }
 }
 
-/// Maximum number of unique normalized terms counted by one [`corpus_stats`] call.
-const MAX_CORPUS_STATS_TERMS: usize = 256;
-
-/// Distinct admitted rows holding a posting for one analyzed `term` under `narrowing` and `tables`.
-/// Returns `(rows, whole)` where `whole` is false if the act's deadline cut the scan.
-fn term_admitted_rows(
-    view: &dyn View,
-    narrowing: Narrowing<'_>,
-    tables: &BTreeSet<Name>,
-    term: &str,
-) -> (HashSet<RowKey>, bool) {
-    let prefix = term_id(term).to_stored();
-    let mut whole = true;
-    let mut rows = HashSet::new();
-    let scanned = |take: &mut dyn FnMut(Posting) -> bool| {
-        whole = scan_by_table(view, &TABLE_POSTING, &prefix, tables, &mut |row| {
-            if let Some(posting) = row.body::<Posting>() {
-                take(posting);
-            }
-        });
-    };
-    super::judge_entries(view, narrowing, scanned, |posting: Posting, admitted| {
-        if admitted {
-            rows.insert(posting.of.row);
-        }
-    });
-    (rows, whole)
+pub(super) enum Term<'a> {
+    Exact(&'a str),
+    All(BTreeSet<String>),
 }
 
-/// Counts admitted postings for a single analyzed `term` without allocating a set of every matching `RowKey`
-/// (`TABLE_POSTING` holds at most one posting per `(term, row)`).
-fn term_admitted_count(
-    view: &dyn View,
-    narrowing: Narrowing<'_>,
-    tables: &BTreeSet<Name>,
-    term: &str,
-) -> (u64, bool) {
-    let prefix = term_id(term).to_stored();
-    let mut whole = true;
-    let mut count = 0_u64;
-    let scanned = |take: &mut dyn FnMut(Posting) -> bool| {
-        whole = scan_by_table(view, &TABLE_POSTING, &prefix, tables, &mut |row| {
-            if let Some(posting) = row.body::<Posting>() {
-                take(posting);
+impl Term<'_> {
+    /// A posting is unique per (term, row). For compound terms, intersect by row
+    /// even when an older index splits a row across multiple documents.
+    pub(super) fn count<K: Eq + Hash>(
+        self,
+        view: &dyn View,
+        mut postings: impl FnMut(&Id, &mut dyn FnMut(K)) -> Option<()>,
+    ) -> Option<u64> {
+        let parts = match self {
+            Term::Exact(word) => {
+                let mut df = 0u64;
+                postings(&term_id(word), &mut |_| df = df.saturating_add(1))?;
+                return Some(df);
             }
-        });
-    };
-    super::judge_entries(view, narrowing, scanned, |_posting: Posting, admitted| {
-        if admitted {
-            count = count.saturating_add(1);
+            Term::All(parts) => parts,
+        };
+        let mut rows: Option<HashSet<K>> = None;
+        for part in parts {
+            if rows.is_some() && view.past_deadline() {
+                return None;
+            }
+            let mut next = HashSet::new();
+            postings(&term_id(&part), &mut |row| {
+                if rows.as_ref().is_none_or(|previous| previous.contains(&row)) {
+                    next.insert(row);
+                }
+            })?;
+            if next.is_empty() {
+                return Some(0);
+            }
+            rows = Some(next);
         }
-    });
-    (count, whole)
+        Some(rows.map_or(0, |rows| rows.len() as u64))
+    }
 }
 
-/// Visibility-narrowed corpus document count (`documents`) and per-term document frequencies
-/// (`term_df`).
-///
-/// Reuses [`corpus`] (preserving [`View::kept`] caching under `Narrowing::View`) when `inside`
-/// is empty. When `inside` is non-empty, applies [`Narrowing::Inside`] so only entries inside
-/// `inside` count and narrowed counts are never read from or written to [`View::kept`].
+/// Limit in request order, then answer in key order. A cut scan invalidates
+/// the current frequency and leaves all earlier, complete frequencies intact.
+pub(super) fn term_frequencies(
+    view: &dyn View,
+    terms: &[String],
+    mut count: impl FnMut(Term<'_>) -> Option<u64>,
+) -> BTreeMap<String, u64> {
+    const MAX_CORPUS_STATS_TERMS: usize = 256;
+    let mut keys = BTreeSet::new();
+    for term in terms {
+        let key = term.trim().to_lowercase();
+        if !key.is_empty() && keys.insert(key) && keys.len() == MAX_CORPUS_STATS_TERMS {
+            break;
+        }
+    }
+    let mut term_df = BTreeMap::new();
+    for key in keys {
+        if view.past_deadline() {
+            break;
+        }
+        let tokens = tokenise(&key);
+        let df = if tokens.is_empty() {
+            Some(0)
+        } else if tokens.contains(&key) {
+            count(Term::Exact(&key))
+        } else {
+            count(Term::All(tokens.into_iter().collect()))
+        };
+        let Some(df) = df else { break };
+        term_df.insert(key, df);
+    }
+    term_df
+}
+
+/// Apply the same place restriction to the corpus and all posting scans.
 pub(crate) fn corpus_stats(
     view: &dyn View,
     narrowing: Narrowing<'_>,
@@ -435,59 +457,12 @@ pub(crate) fn corpus_stats(
     inside: &[Place],
     terms: &[String],
 ) -> WordCorpusStats {
-    let effective = narrowing.inside(inside);
-    let documents = corpus(view, effective, tables).documents;
-
-    let mut unique_terms: BTreeSet<String> = BTreeSet::new();
-    for term in terms {
-        let normalized = term.trim().to_lowercase();
-        if normalized.is_empty() {
-            continue;
-        }
-        if !unique_terms.contains(&normalized) {
-            if unique_terms.len() >= MAX_CORPUS_STATS_TERMS {
-                break;
-            }
-            unique_terms.insert(normalized);
-        }
-    }
-
-    let mut term_df = BTreeMap::new();
-    for key in unique_terms {
-        if view.past_deadline() {
-            break;
-        }
-        let tokens = tokenise(&key);
-        if tokens.is_empty() {
-            term_df.insert(key, 0);
-            continue;
-        }
-        let (df, whole) = if tokens.iter().any(|t| t == &key) {
-            term_admitted_count(view, effective, tables, &key)
-        } else {
-            let parts: BTreeSet<&str> = tokens.iter().map(String::as_str).collect();
-            let mut iter = parts.into_iter();
-            let first = iter.next().expect("non-empty tokens");
-            let (mut rows, mut whole) = term_admitted_rows(view, effective, tables, first);
-            for part in iter {
-                if rows.is_empty() || !whole {
-                    break;
-                }
-                if view.past_deadline() {
-                    whole = false;
-                    break;
-                }
-                let (next, w) = term_admitted_rows(view, effective, tables, part);
-                rows.retain(|row| next.contains(row));
-                whole = w;
-            }
-            (rows.len() as u64, whole)
-        };
-        if !whole {
-            break;
-        }
-        term_df.insert(key, df);
-    }
-
+    let scan = WordScan { view, narrowing: narrowing.inside(inside), tables };
+    let documents = scan.corpus().documents;
+    let term_df = term_frequencies(view, terms, |term| {
+        term.count(view, |id, add| {
+            scan.postings(id, |posting| add(posting.of.row)).then_some(())
+        })
+    });
     WordCorpusStats { documents, term_df }
 }

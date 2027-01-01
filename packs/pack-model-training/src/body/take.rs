@@ -193,8 +193,8 @@ impl TrainBody {
                 };
                 body.checkpoint = Some(pure::checkpoint_digest(&pin));
                 for file in &files {
-                    let beside = [b"result/".as_slice(), file.1.name.as_bytes()].concat();
-                    batch = file.put(batch, beside_run(run, &beside), kinds::RESULT, row.place);
+                    let key = super::transfer::result_key(run, &file.1.name);
+                    batch = file.put(batch, key, kinds::RESULT, row.place);
                 }
                 // Not `Returned`: the pack has not replayed the pinned probes itself (`train.test` does), so the custody
                 // is not proved and nothing binds from this run.

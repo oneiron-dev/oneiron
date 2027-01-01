@@ -1,10 +1,7 @@
-//! The keys of Memory's side rows, of its parts and of its markers, both ways (third pass;
-//! gate-g3-2, replica-4). Every layout another crate had to re-derive is here: the Gate's view
-//! decoded side-row keys and the entity of a document edit itself, Replica read a mark key back
-//! itself, and both decoded an erase marker's key with postcard.
+//! Memory's side rows, document parts and erase markers.
 //!
-//! Each inverse fails closed: it answers only when the forward function, given the answer, makes
-//! the same key again, so a change of a layout makes the read answer `None`, never another row.
+//! Every inverse checks the forward encoding. Rejecting noncanonical keys
+//! prevents a changed layout from identifying the wrong row.
 
 use crate::marks::{archive_key, mark_key, swept_key};
 use crate::shapes::{TABLE_ARCHIVED, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_ERASE_SWEPT, TABLE_LINEAGE, TABLE_MARK, key_bytes, key_from_bytes};
@@ -29,7 +26,7 @@ fn about(key: &RowKey, table: &Name, forward: fn(&RowKey) -> RowKey) -> Option<R
 }
 
 /// The row a redaction, delete or erase mark stands for, from the mark's key: the inverse of
-/// [`mark_key_of`] (replica-4).
+/// [`mark_key_of`].
 pub fn row_of_mark_key(key: &RowKey) -> Option<RowKey> {
     about(key, &TABLE_MARK, mark_key)
 }
@@ -45,7 +42,7 @@ pub fn row_of_archive_key(key: &RowKey) -> Option<RowKey> {
 }
 
 /// The row a side row of Memory is about: a lineage row, a mark, an archive mark, or the record
-/// of an erase's sweep on this machine (gate-g3-2). `None` for any other row.
+/// of an erase's sweep on this machine. `None` for any other row.
 pub fn row_of_side_key(key: &RowKey) -> Option<RowKey> {
     row_of_mark_key(key)
         .or_else(|| row_of_lineage_key(key))
@@ -62,14 +59,14 @@ pub fn erase_marker_key(asked: &RowKey) -> Vec<u8> {
 }
 
 /// The row an erase's marker names, the row the erase was asked for: the inverse of
-/// [`erase_marker_key`] (the Gate's `tick` and Replica's `carry_erase` decoded it themselves).
+/// [`erase_marker_key`].
 pub fn row_of_erase_marker(marker_key: &[u8]) -> Option<RowKey> {
     let row = key_from_bytes(marker_key)?;
     (erase_marker_key(&row) == marker_key).then_some(row)
 }
 
 /// The entity, the number and the writer of one edit of a document, from the edit's key: the
-/// inverse of [`document_key`] (the Gate's view took the first 33 bytes itself).
+/// inverse of [`document_key`].
 pub fn document_key_parts(key: &RowKey) -> Option<(EntityId, u64, Id)> {
     if key.table != TABLE_DOCUMENT || key.key.len() != ID_LEN + 8 + ID_LEN {
         return None;
@@ -80,26 +77,33 @@ pub fn document_key_parts(key: &RowKey) -> Option<(EntityId, u64, Id)> {
     (document_key(entity, number, writer) == *key).then_some((entity, number, writer))
 }
 
-/// The entity a document edit, a text operation (need G37) or a layout operation (need G48) belongs to, from its key.
+/// Entity named by a legacy edit, text operation or layout operation key.
 pub fn entity_of_document_key(key: &RowKey) -> Option<EntityId> {
     let operation = || crate::text_ops::op_of_key(key).or_else(|| crate::layout_ops::layout_op_of_key(key));
     document_key_parts(key).map(|(entity, _, _)| entity).or_else(|| operation().map(|(entity, _)| entity))
 }
 
-/// The entity of a row of `memory.document` that READS as a row of its document, each by the form its key names: an
-/// edit of the old door, a text operation (need G37), a layout operation (need G48). THE one test of a document row
-/// by its body: what judges, levels or indexes a document row asks here. `None` for any other row (a body of another
-/// form, the emptied body of an erase that has begun). It reads no other row and widens no reader's view.
+/// Visibility and last-edit checks must include operation keys even when their bodies
+/// no longer decode. A legacy edit needs both its key and its body.
+pub(crate) fn in_document(key: &RowKey, row: &core_rows::store::Row) -> bool {
+    use crate::stored::Body;
+    crate::text_ops::op_of_key(key).is_some()
+        || crate::layout_ops::layout_op_of_key(key).is_some()
+        || (document_key_parts(key).is_some() && row.body::<crate::shapes::DocumentEdit>().is_some())
+}
+
+/// Require a decodable body of the form named by the key. Erased or
+/// malformed rows must never supply a level or an index entry.
 pub fn entity_of_document_row(key: &RowKey, row: &core_rows::store::Row) -> Option<EntityId> {
     use crate::stored::Body;
-    let reads = if document_key_parts(key).is_some() {
-        row.body::<crate::shapes::DocumentEdit>().is_some()
-    } else if crate::text_ops::op_of_key(key).is_some() {
-        row.body::<crate::text_ops::OpRow>().is_some()
+    if let Some((of, _, _)) = document_key_parts(key) {
+        row.body::<crate::shapes::DocumentEdit>().map(|_| of)
+    } else if let Some((of, _)) = crate::text_ops::op_of_key(key) {
+        row.body::<crate::text_ops::OpRow>().map(|_| of)
     } else {
-        row.body::<crate::layout_ops::LayoutOpRow>().is_some()
-    };
-    entity_of_document_key(key).filter(|_| reads)
+        let (of, _) = crate::layout_ops::layout_op_of_key(key)?;
+        row.body::<crate::layout_ops::LayoutOpRow>().map(|_| of)
+    }
 }
 
 /// The entities a part hangs from, from the part's key: an edit's entity, a claim's subject, an

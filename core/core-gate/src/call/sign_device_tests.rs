@@ -4,7 +4,7 @@
 
 use super::*;
 use core_rows::scope::Moment;
-use core_secret::{Keystore, SignatureUse, SignerKeys};
+use core_secret::{Keystore, SignatureUse};
 use core_setting::{SettingActPayload, SettingPlace, SlotWrite};
 
 // Guards against a format-1 device act being counted for a policy use its pins never vouched for.

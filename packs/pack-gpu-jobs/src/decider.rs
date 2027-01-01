@@ -2,9 +2,6 @@
 //! A decider for a slot: a model that may choose among the lawful options the default rule ranked. It is asked
 //! only when a slot lists two or more lawful options; an answer that is one of them inside the deadline is the
 //! decision, and anything else is the default rule's pick. How often it is asked is bounded by a Setting.
-//!
-//! Ported from the old `crates/oneiron/src/work_order/decider.rs` and `work_order/decider/setting_keys.rs`: values
-//! in, values out. The call of the filler and the read of the clock are the body's.
 
 use std::collections::BTreeMap;
 
@@ -16,7 +13,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 
-/// The option of the place slot that picks no machine. Old: `PLACE_WAIT`.
+/// The option of the place slot that picks no machine.
 pub const PLACE_WAIT: &str = "wait";
 
 /// The reason of a decider's pick where it gave none, or gave one that is not told.
@@ -26,7 +23,7 @@ pub(crate) const PICKED: &str = "the decider the owner named picked it";
 /// The old `PLACE_WAIT_REASK_MS_MAX`.
 const PLACE_WAIT_REASK_MS_MAX: u64 = 3_600_000;
 
-/// The Settings a decider is asked under, read. Old: `SlotPolicy` of `decider/setting_keys.rs`.
+/// The Settings a decider is asked under, read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SlotPolicy {
     /// The pack that fills `gpu.decide` (`gpu.decide.filled_by`); `None`: the default rule decides every slot.
@@ -51,7 +48,7 @@ impl SlotPolicy {
     }
 }
 
-/// True when the place slot may list "wait" for an order that waits by `wait` at `now`. Old: `may_wait`.
+/// True when the place slot may list "wait" for an order that waits by `wait` at `now`.
 pub fn may_wait(wait: Wait, now: Moment) -> bool {
     match wait {
         Wait::No => false,
@@ -62,7 +59,7 @@ pub fn may_wait(wait: Wait, now: Moment) -> bool {
 
 /// The question for a decider about `slot`, from the default rule's decision `rule` and one phrase of facts for
 /// each of its options; `None` when the rule lists fewer than two options. The options keep the rule's order; an
-/// option with no phrase shows none. Old: `SlotAsk` and its `question`; `decide_slot`'s first test.
+/// option with no phrase shows none.
 pub fn ask_for(slot: Name, rule: &Decision, facts: &[(String, String)], policy: &SlotPolicy) -> Option<SlotAsk> {
     if rule.options.len() < 2 {
         return None;
@@ -72,7 +69,7 @@ pub fn ask_for(slot: Name, rule: &Decision, facts: &[(String, String)], policy: 
     Some(SlotAsk { question: question(&slot).to_owned(), slot, options, default: rule.pick.clone(), deadline_ms: policy.deadline_ms })
 }
 
-/// The question a slot puts to its decider. Old: `SlotAsk::question`.
+/// The question a slot puts to its decider.
 pub fn question(slot: &Name) -> &'static str {
     if slot == &crate::forms::slots::RANK {
         "Which of these waiting orders should start first? Each option is an order's id; its facts say what the default rule knows of it."
@@ -86,7 +83,7 @@ pub fn question(slot: &Name) -> &'static str {
 /// The decision of a slot: the filler's `answer` when its pick is one of `ask`'s options, by `filler` with its
 /// reason; else the default rule's `rule` with its options, its pick and its `by` unchanged (an answer outside the
 /// options, an abstention, a failure or silence keeps the rule's pick), and a reason that says a decider was asked
-/// and how it missed. Old: `DeciderReply`, `SlotDecision::by_decider`, `kept` with its miss.
+/// and how it missed.
 pub fn decided(ask: &SlotAsk, rule: Decision, answer: Option<&SlotAnswer>, filler: &Name) -> Decision {
     match answer {
         Some(answer) if ask.options.iter().any(|option| option.id == answer.pick) => Decision {

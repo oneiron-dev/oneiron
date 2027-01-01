@@ -1,4 +1,8 @@
+#[path = "../laboratory/mod.rs"]
+mod laboratory;
+
 mod company_order_steer;
+mod disk_leases;
 mod fleet_credit_with_a_fixed_end;
 mod fleet_each_place_and_load;
 mod fleet_notes_and_measured_history;

@@ -1,18 +1,17 @@
 //! Two private threads of one room at one place: each is judged by its own audience, found by its
 //! own id, in the values a reader's scope is made from and in the fold of the signed acts.
 
-use crate::acts::{RosterActs, Rosters};
 use crate::audience::{Shown, judge_audience};
 use crate::log::History;
 use crate::reader::{Proved, reader_scope};
 use crate::roles::RoomRoles;
 use crate::room::{Changed, RoomRoster};
-use crate::test_values::{human, id, person};
+use crate::test_values::{human, id};
 use crate::thread::{PrivateThread, ThreadSight, sights_in_thread};
 use crate::{Axis, Moment, Place, ScopeValueRules, VaultStanding, level, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_rows::act::{ActParts, FoldRule, ParentRef, VaultRef};
+use core_rows::act::{ActParts, ParentRef, VaultRef};
 use std::collections::BTreeSet;
 
 fn world() -> Place {

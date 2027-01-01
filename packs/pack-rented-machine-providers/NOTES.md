@@ -170,25 +170,19 @@ refresh form (`grant_type`, `refresh_token`, `client_id`, `client_secret`, form-
   and a call at another place (`a_call_at_another_place_does_not_reach_the_account_or_the_provider`).
 - An erase reaches everything: this pack keeps no content (see below); no erase test is written for rows of ids.
 
-## The stand-in, and where each shape is from (line by line)
-Every shape is from GCE's public reference for `compute/v1`; the old code has no provider adapter ("No backend ships
-in the engine", old `crates/oneiron/src/gpu_job/connector.rs`).
-- The project is matched: the stand-in holds the boxes of one project; a path under another project answers an empty
-  listing or 404 (every `compute/v1` path names its project).
-- `instances.insert`: answers a `compute#operation` with `clientOperationId` = the `requestId`, `insertTime` and
-  `startTime`; a repeat of a known `requestId` answers that operation and does nothing again; 409 `alreadyExists`;
-  403 `quotaExceeded`. It applies the create at once (RUNNING) and lists the operation DONE with its `endTime`.
-- `instances.get`: the Instance (`zone`, `machineType`, `status`, `labels`) in its own zone only; 404 `notFound`.
-- `instances.delete`: an Operation; a known `requestId` again: that operation, nothing done; a delete can fail (DONE
-  with `error.errors[].code`, the box stands); 404 for no box.
-- `instances.aggregatedList`: `items` by zone; GCE's `filter` by name or by a label (`labels.<key> = "<value>"`).
-- `zoneOperations.aggregatedList` (filter by `clientOperationId`): `status` PENDING, RUNNING or DONE, `error`,
-  `insertTime`, `endTime`.
-- The issuer: Google's token endpoint's refresh form only (`grant_type`, `refresh_token`, `client_id`,
-  `client_secret`, form-encoded).
-- NOT YET as the provider does (the earlier MED 11 and 13, in part): the stand-in keys boxes by name alone (not by
-  project and zone), lists one zone with no page and never answers in part (the pack's reading of `unreachables` and
-  `nextPageToken` is proved in pure tests), and never validates the insert's body.
+## GCE loopback coverage
+
+The Gate tests in `tests/gate` run without a real cloud account. They seed the instances and completed create
+operations used for recovery, then exercise the provider through the Gate. These scenarios have no payment hold for
+creating an instance. Tests assert that no insert reaches the stand-in, which refuses an unexpected POST.
+
+- `instances.get` checks the project and zone. It returns the instance, including its labels and status, or a
+  404 for a missing box.
+- `instances.delete` records the request ID, removes the instance and returns a running operation. A repeat
+  returns the recorded operation. The operation listing reports completion and the time used for billing.
+- Aggregated reads select operations by client operation ID and instances by name or label. The stand-in serves
+  one zone and one page. Tests in `src/tests.rs` cover partial listings, unusable responses and provider errors.
+- A separate issuer checks the refresh form. Only the short-lived value goes to the compute endpoint.
 
 ## Old lines
 | Piece | Old | New |

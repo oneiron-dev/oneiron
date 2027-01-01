@@ -1,28 +1,10 @@
-//! A resident on Oneiron's own native seat ([`NativeSeat`]), and one whole turn of it: from a wake of its own, inside
-//! the approved order of another lead, through the asks of its model and the calls it makes between them, to its
-//! verified end. A test names the pack and the powers its resident looks about with, says what it looks at, and reads
-//! what its model was told of that:
+//! The resident takes a wake inside another lead's approved order. The installed job and
+//! clock programs run against a served vault. Only the model and unit manager are stand-ins.
 //!
-//! ```text
-//! let seat = NativeSeat::open(serves, "web", "web.search web.fetch", &[("api.tavily.com", &tavily)]);
-//! let told = seat.turn(&[json!({"op": "web.search", "query": "where do night herons roost"})]);
-//! ```
-//!
-//! A resident whose replies are programs ([`NativeSeat::by_programs`]) is woken for the same work, and the test answers
-//! its model ask by ask ([`Turn`]):
-//!
-//! ```text
-//! let mut turn = NativeSeat::by_programs(serves, &[]).begins();
-//! let ask = turn.asked();
-//! turn.says("await program.builder.claim(null);");
-//! ```
-//!
-//! What runs is what is installed: `oneiron job authorize` and `oneiron host clock PROFILE`, against a served vault. Two
-//! things stand in: the far side of the model's wire (or a model of this machine, [`TextServer`]), whose asks wait
-//! until the test answers them, and this machine's service manager ([`Unit`]). No pack is named here but by the words
-//! of its verbs, as in the module above.
+//! For menu replies use [`NativeSeat::open`]. For programs, drive each model exchange on [`Turn`].
 
 use super::clock::Clock;
+use super::remote::{Remote, stream};
 use super::{CARRIER, Team, Unit, id, private, scope_of, unit_files, unit_spec};
 use crate::models::text_server::{self, TextServer};
 use crate::native::{protected, record};
@@ -40,7 +22,7 @@ use host_node::door;
 use host_node::native_job;
 use host_node::outside::local_scope::LocalScope;
 use host_node::program::Units;
-use proofs_outside_service::{Answer, Route, Service};
+use proofs_outside_service::{Answer, Seen, Service};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
@@ -49,7 +31,7 @@ use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -57,7 +39,6 @@ use std::time::Duration;
 /// ports and its quote, told the vault's two folders and the flags of `run`.
 pub type Serves = fn(Units, [&str; 2], &[&str]) -> ExitCode;
 
-/// The packs a native seat stands on.
 const PACKS: &str =
     "talk notes tasks model wire_chat budget linux-scope gpu agentdef program codemode";
 
@@ -86,7 +67,6 @@ const LONGEST: u64 = 600;
 const COMPUTE: u64 = 2 * LONGEST;
 const ASKS: u64 = 64;
 
-/// The one model there is, behind the offer `alpha` ([`Home::offers_with`]).
 const MODEL: &str = "fam/alpha-1";
 
 /// How often this machine looks after its orders, in milliseconds: often enough for a test, and seldom enough that the
@@ -102,15 +82,11 @@ const CHECK: &str = "#!/bin/sh\ngrep -qx 'pears are green' src/pears.txt && echo
 const EXPECT: &str = "pears ok";
 const BRANCH: &str = "row";
 
-/// The resident of a vault served by this process, its order's lead beside it in a world of their own.
 pub struct NativeSeat {
-    /// The vault's home: its place is the resident's own world.
     pub home: Home,
     pub resident: Seat,
-    /// Who takes the resident's wakes, and the room of both.
     carrier: Seat,
     room: Value,
-    /// What the clock is told of the resident.
     known: Value,
     /// The lead of the order and its carrier: their world is the scope's place.
     team: Team,
@@ -120,7 +96,6 @@ pub struct NativeSeat {
     model: Model,
     /// The check of the task: a script of the shell that ends on `pears ok`.
     pub check: String,
-    /// The stand-in for this machine's service manager, which shows the order's unit.
     unit: Arc<Unit>,
     host: Option<JoinHandle<ExitCode>>,
 }
@@ -135,22 +110,11 @@ impl Drop for NativeSeat {
     }
 }
 
-/// The model of a seat, and what a test hears of it and says for it.
 enum Model {
-    Far(Far),
-    /// A model of this machine, which the vault holds as a pack.
+    Far(Remote<Value>),
     Here(TextServer),
 }
 
-/// The far side of a model that takes text alone: an ask that offers it tools is refused, and any other waits until the
-/// test answers it.
-struct Far {
-    says: Sender<String>,
-    asks: Receiver<Value>,
-    service: Service,
-}
-
-/// One ask of the model.
 pub struct Ask {
     /// What stands above every ask of the turn: the resident's own words, and the contract of its answers.
     pub system: String,
@@ -160,24 +124,12 @@ pub struct Ask {
     pub beside: Value,
 }
 
-impl Far {
-    fn start() -> Far {
-        let ((heard, asks), (says, answers)) = (mpsc::channel(), mpsc::channel::<String>());
-        let route = Route::new("POST", "/team/v1/chat/completions", move |ask| {
-            let ask: Value = serde_json::from_slice(&ask.body).expect("an ask is JSON");
-            if ask.get("tools").is_some() {
-                return Answer::new(400, "this model takes no tools");
-            }
-            let _ = heard.send(ask);
-            let said = answers.recv();
-            said.map_or_else(|_| Answer::new(500, ""), |said| streamed(&said))
-        });
-        Far {
-            says,
-            asks,
-            service: Service::start(vec![route]),
-        }
+fn text_request(seen: &Seen) -> Result<Value, Answer> {
+    let ask: Value = serde_json::from_slice(&seen.body).expect("an ask is JSON");
+    if ask.get("tools").is_some() {
+        return Err(Answer::new(400, "this model takes no tools"));
     }
+    Ok(ask)
 }
 
 impl Model {
@@ -190,12 +142,11 @@ impl Model {
 
     fn says(&self, words: &str) {
         match self {
-            Model::Far(far) => far.says.send(words.to_owned()).expect("the model listens"),
+            Model::Far(far) => far.says.send(streamed(words)).expect("the model listens"),
             Model::Here(server) => server.says(words),
         }
     }
 
-    /// An ask that waits is answered by nobody any more, and the host need not wait for it.
     fn falls_silent(&mut self) {
         match self {
             Model::Far(far) => far.says = mpsc::channel().0,
@@ -239,7 +190,6 @@ fn here(ask: SlotRequest) -> Ask {
     }
 }
 
-/// What a seat is made with.
 struct Making<'a> {
     packs: &'a str,
     /// Its powers in its own world, and in the world of the lead that orders.
@@ -249,7 +199,6 @@ struct Making<'a> {
     reach: &'a [(&'a str, &'a Service)],
     /// `None`: its model is another machine's.
     here: Option<&'a TextServer>,
-    /// How many asks of the model the Owner lets it make.
     asks: u64,
 }
 
@@ -326,7 +275,7 @@ impl NativeSeat {
                 Model::Here(server.clone())
             }
             None => {
-                let far = Far::start();
+                let far = Remote::start("/team/v1/chat/completions", text_request, Answer::new(500, ""));
                 let at = far.service.address().to_string();
                 offers(&home, another_machine(&home, &at));
                 Model::Far(far)
@@ -335,14 +284,9 @@ impl NativeSeat {
         let scope = scope_of(&home, &home.status["machine"], &team, &compute);
         let ordered = go_on(&home);
 
-        // The resident's own world.
         home.place = world();
         home.plans();
-        let result = json!({
-            "kind": "result", "name": "Result", "level": "vault", "extraction": "allowed",
-            "retention": "durable", "archive_after_days": null,
-        });
-        home.owner("notes.kind.register", result);
+        home.notes_of("result", "Result");
         let carrier = home.seat("carrier-cedar");
         let room = home.room(&[&carrier]);
         home.grant_of(&carrier, CARRIER, json!({}));
@@ -353,7 +297,7 @@ impl NativeSeat {
         for seat in [&resident, &carrier] {
             record("cedar", seat, &room, &home.place);
         }
-        holds_turns_to(&home, LONGEST);
+        home.wake_limits_with_deadline(1, 16, LONGEST);
         let stops = [ordered, go_on(&home)];
 
         home.put(&unit_files());
@@ -392,10 +336,9 @@ impl NativeSeat {
     /// The Owner holds each turn of the resident's to `deadline_s` seconds from now on; its order and unit take as long as
     /// before.
     pub fn holds_turns_to(&self, deadline_s: u64) {
-        holds_turns_to(&self.home, deadline_s);
+        self.home.wake_limits_with_deadline(1, 16, deadline_s);
     }
 
-    /// What `act` does in the world of the lead that orders.
     pub fn ordering<T>(&mut self, act: impl FnOnce(&NativeSeat) -> T) -> T {
         let own = std::mem::replace(&mut self.home.place, json!(self.scope.place));
         let done = act(self);
@@ -560,9 +503,7 @@ pub struct Turn {
     asks: usize,
 }
 
-/// What a turn that ended whole came to.
 pub struct Ended {
-    /// How often it asked its model.
     pub asks: usize,
     pub turn: String,
     pub task: String,
@@ -576,7 +517,6 @@ pub struct Ended {
 }
 
 impl Turn {
-    /// The next ask of the model, once it came.
     pub fn asked(&mut self) -> Ask {
         self.asks += 1;
         let NativeSeat { home, model, .. } = &self.seat;
@@ -585,7 +525,6 @@ impl Turn {
         })
     }
 
-    /// What the model says to it.
     pub fn says(&self, words: &str) {
         self.seat.model.says(words);
     }
@@ -604,12 +543,10 @@ impl Turn {
         })
     }
 
-    /// The turn as the room has it now.
     fn in_the_room(&self) -> Value {
         self.seat.home.turns(&self.seat.room, 1)["turns"][0].take()
     }
 
-    /// What was said in it last.
     pub fn said(&self) -> String {
         said_last(&self.in_the_room())
     }
@@ -692,7 +629,6 @@ impl Turn {
     }
 }
 
-/// The end that the clock's journal keeps of the first turn it started, once it keeps one.
 fn end_kept(home: &Home) -> Option<Value> {
     let start = home.clock_events("start").into_iter().next()?;
     let mut ends = home.clock_events("end").into_iter();
@@ -704,7 +640,6 @@ fn said_last(turn: &Value) -> String {
     text(&messages.expect("words of the turn")["text"]).to_owned()
 }
 
-/// Waits until `there` gives a value, for as long as the clock is at the turn.
 fn until<T>(clock: &mut Clock, home: &Home, what: &str, mut there: impl FnMut() -> Option<T>) -> T {
     let log = home.file("clock.log");
     clock.until_within(Duration::from_secs(LONGEST), what, || {
@@ -737,7 +672,6 @@ fn ordering_world(home: &Home, asks: u64) -> (Team, Value, Value) {
     (team, compute, credit)
 }
 
-/// The one model there is, on a plan of this `provider`'s.
 fn offers(home: &Home, provider: Value) {
     let window = json!({"context_tokens": 200_000, "abilities": ["Streaming"]});
     home.offers_with("alpha", "Plan", provider, window);
@@ -752,7 +686,6 @@ fn login(home: &Home, host: &str, purpose: &str) -> Value {
     json!({"login": login, "account": account})
 }
 
-/// A provider at `model`, asked over the network.
 fn another_machine(home: &Home, model: &str) -> Value {
     let login = login(home, model, "wire_chat.serve");
     let server = json!({"url": format!("http://{model}/team/v1"), "transport": "sse"});
@@ -773,14 +706,6 @@ fn this_machine(home: &Home) -> Value {
         "login": login(home, "this-machine.invalid", "text-server.serve"),
         "codecs": {"Generate": "local"}, "sends_output_cap": true,
     })
-}
-
-/// The Owner holds each turn of a lead of the home's world to `deadline_s` seconds, and lets it be woken once a second
-/// and sixteen times an hour.
-fn holds_turns_to(home: &Home, deadline_s: u64) {
-    let limits = json!({"gap_s": 1, "per_hour": 16, "deadline_s": deadline_s});
-    let clocks = json!({ (text(&home.place["world"])): limits });
-    home.set("talk.wake.clock", tagged(&clocks));
 }
 
 /// The Owner lets the wakes of the home's world go on: the place, and the note that says so.
@@ -856,7 +781,6 @@ fn served(
     host
 }
 
-/// A private folder of the home's.
 fn folder(home: &Home, name: &str) -> PathBuf {
     let path = home.file(name);
     fs::create_dir_all(&path).expect("a folder");
@@ -881,7 +805,6 @@ fn fixture(root: &Path, check: &str) -> (PathBuf, String) {
     (work, base)
 }
 
-/// What git says in this folder.
 fn git(folder: &Path, args: &[&str]) -> String {
     let mut git = Command::new("git");
     git.env_clear().env("PATH", "/usr/bin:/bin");
@@ -897,13 +820,5 @@ fn streamed(said: &str) -> Answer {
         json!({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
         json!({"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 5}}),
     ];
-    let events: String = events.map(|event| format!("data: {event}\n\n")).concat();
-    let body = format!("{events}data: [DONE]\n\n");
-    let head = [
-        "HTTP/1.1 200 OK",
-        "Content-Type: text/event-stream",
-        "Connection: close",
-        &format!("Content-Length: {}", body.len()),
-    ];
-    Answer::as_written(format!("{}\r\n\r\n{body}", head.join("\r\n")))
+    stream(events, "data: [DONE]\n\n")
 }

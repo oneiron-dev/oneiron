@@ -1,30 +1,23 @@
-//! Call each operator through the Gate, with the same place and audience rules as a search.
-
-use crate::set_up::{elsewhere, home, opened, opened_with_links, record, record_at};
-use core_pack_api::ActInput;
+use crate::set_up::{
+    elsewhere, home, indexed_records, node_path, opened, opened_with_links, record, record_at,
+};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::RowKey;
-use core_secret::KeyHandle;
 use pack_recall_ranking::forms::{
     OpCandidate, OpDiffuseArgs, OpDiversifyArgs, OpExpandArgs, OpExpandReply, OpItemsReply,
     OpRerankArgs,
 };
 use pack_recall_ranking::verbs::{OP_DIFFUSE, OP_DIVERSIFY, OP_EXPAND, OP_RERANK};
 use proofs_host::linking_pack::{held_node, link, node};
-use proofs_host::{Vault, decode, done};
+use proofs_host::{LetIn, Vault, decode, done};
 
 fn call(
     vault: &mut Vault,
-    who: Option<KeyHandle>,
+    who: Option<LetIn>,
     verb: Name,
     args: &impl serde::Serialize,
 ) -> Vec<u8> {
-    let frame = ActInput {
-        place: Some(home()),
-        args: postcard::to_allocvec(args).unwrap(),
-        ..ActInput::default()
-    };
-    let (output, receipt) = done(vault.call(who, verb.clone(), frame, home()), &verb);
+    let (output, receipt) = done(vault.call_at(who, verb.clone(), args, home()), &verb);
     assert!(receipt.changed.is_empty());
     output
 }
@@ -46,7 +39,7 @@ fn op_rerank_reorders_candidates_by_query_and_drops_out_of_grant_keys() {
     let high = record(&mut vault, "high", "the stables closed early");
     let near = record(&mut vault, "near", "a heron in the blue sky");
     let hit = record(&mut vault, "hit", "A Blue Heron at the weir");
-    let who = Some(vault.let_in("reader", Some(home())).key);
+    let who = Some(vault.let_in("reader", Some(home())));
     let mut args = OpRerankArgs {
         query: "blue heron".into(),
         candidates: vec![
@@ -58,8 +51,7 @@ fn op_rerank_reorders_candidates_by_query_and_drops_out_of_grant_keys() {
     };
     let plain: OpItemsReply = decode(&call(&mut vault, who, OP_RERANK, &args));
     assert_eq!(keys(&plain), [&hit, &near, &high]);
-    assert!(plain.items[0].score_ppm > plain.items[1].score_ppm);
-    assert!(plain.items[1].score_ppm > plain.items[2].score_ppm);
+    assert!(plain.items.is_sorted_by(|a, b| a.score_ppm > b.score_ppm));
     let private = record_at(
         &mut vault,
         "secret",
@@ -78,12 +70,8 @@ fn op_rerank_reorders_candidates_by_query_and_drops_out_of_grant_keys() {
 #[test]
 fn op_diffuse_propagates_mass_across_visible_edges_and_blocks_private_neighbors() {
     let mut vault = opened_with_links();
-    let a = node(&mut vault, "a", "mill", home());
-    let b = node(&mut vault, "b", "stream", home());
-    let c = node(&mut vault, "c", "lake", home());
-    link(&mut vault, &a, &b, home());
-    link(&mut vault, &b, &c, home());
-    let who = Some(vault.let_in("reader", Some(home())).key);
+    let [a, b, c] = node_path(&mut vault, [("a", "mill"), ("b", "stream"), ("c", "lake")]);
+    let who = Some(vault.let_in("reader", Some(home())));
     let mut args = OpDiffuseArgs {
         seeds: vec![candidate(&a, 1_000_000)],
         steps: Some(1),
@@ -128,7 +116,7 @@ fn op_diversify_reduces_near_duplicate_redundancy_via_mmr() {
     let near = record(&mut vault, "b", "The blue heron on the river bank");
     let other = record(&mut vault, "c", "wetland birds feeding habits");
     let hidden = record_at(&mut vault, "d", "wetland birds feeding habits", elsewhere());
-    let who = Some(vault.let_in("reader", Some(home())).key);
+    let who = Some(vault.let_in("reader", Some(home())));
     let mut args = OpDiversifyArgs {
         candidates: vec![
             candidate(&hidden, 1_000_000),
@@ -156,14 +144,13 @@ fn op_expand_returns_full_text_respects_token_budget_and_skips_unreadable() {
     let mut vault = opened_with_links();
     let full = "A long record about the heron. ".repeat(80);
     let note = record(&mut vault, "note", &full);
-    let a = node(&mut vault, "a", "river", home());
-    let b = node(&mut vault, "b", "mill pond", home());
-    let c = node(&mut vault, "c", "weir", home());
+    let [a, b, _] = node_path(
+        &mut vault,
+        [("a", "river"), ("b", "mill pond"), ("c", "weir")],
+    );
     let hidden = node(&mut vault, "private", "secret", elsewhere());
-    link(&mut vault, &a, &b, home());
-    link(&mut vault, &b, &c, home());
     link(&mut vault, &a, &hidden, home());
-    let who = Some(vault.let_in("reader", Some(home())).key);
+    let who = Some(vault.let_in("reader", Some(home())));
     let mut args = OpExpandArgs {
         keys: vec![hidden, a.clone(), note.clone()],
         ..Default::default()
@@ -182,16 +169,13 @@ fn op_expand_returns_full_text_respects_token_budget_and_skips_unreadable() {
     let count = |s: &str| tiktoken_rs::o200k_base_singleton().count_ordinary(s) as u32;
     let first = count("river") + count("mill pond");
     assert_eq!(more.total_tokens, first + count(&full));
-    args.max_tokens = Some(first);
-    let cut: OpExpandReply = decode(&call(&mut vault, who, OP_EXPAND, &args));
-    assert_eq!(cut.items, more.items[..1]);
-    assert!(cut.truncated);
-    assert_eq!(cut.total_tokens, first);
-    args.max_tokens = Some(count("river"));
-    let tight: OpExpandReply = decode(&call(&mut vault, who, OP_EXPAND, &args));
-    assert!(tight.truncated);
-    assert_eq!(tight.items, plain.items[..1]);
-    assert_eq!(tight.total_tokens, count("river"));
+    for (budget, expected) in [(first, more), (count("river"), plain)] {
+        args.max_tokens = Some(budget);
+        let reply: OpExpandReply = decode(&call(&mut vault, who, OP_EXPAND, &args));
+        assert_eq!(reply.items, expected.items[..1]);
+        assert!(reply.truncated);
+        assert_eq!(reply.total_tokens, budget);
+    }
 }
 
 #[test]
@@ -203,11 +187,12 @@ fn op_pipeline_composition_diffuse_rerank_diversify_expand_is_deterministic() {
     link(&mut vault, &a, &c, home());
     link(&mut vault, &a, &b, home());
     let candidates = |bytes: &[u8]| {
-        let reply: OpItemsReply = decode(bytes);
-        reply
-            .items
-            .into_iter()
-            .map(|i| candidate(&i.key, i.score_ppm))
+        let rows = decode::<OpItemsReply>(bytes).items;
+        rows.into_iter()
+            .map(|i| OpCandidate {
+                key: i.key,
+                score_ppm: i.score_ppm,
+            })
             .collect()
     };
     let mut run = || {
@@ -248,6 +233,44 @@ fn op_pipeline_composition_diffuse_rerank_diversify_expand_is_deterministic() {
 }
 
 #[test]
+fn item_limits_keep_the_requested_prefix_in_all_three_operators() {
+    let mut vault = opened();
+    let rows = indexed_records(&mut vault, 257, |_| "heron");
+    let candidates: Vec<_> = rows.iter().rev().map(|key| candidate(key, 1)).collect();
+    let mut ranked = OpRerankArgs {
+        candidates: candidates.clone(),
+        ..Default::default()
+    };
+    let mut heated = OpDiffuseArgs {
+        seeds: candidates.clone(),
+        ..Default::default()
+    };
+    let mut diverse = OpDiversifyArgs {
+        candidates,
+        lambda_milli: Some(1000),
+        limit: None,
+    };
+    let by_key: Vec<_> = rows.iter().collect();
+    let by_input: Vec<_> = rows.iter().rev().collect();
+    for (limit, n) in [
+        (None, 20),
+        (Some(0), 0),
+        (Some(255), 255),
+        (Some(256), 256),
+        (Some(u32::MAX), 256),
+    ] {
+        (ranked.limit, heated.limit, diverse.limit) = (limit, limit, limit);
+        for (bytes, order) in [
+            (call(&mut vault, None, OP_RERANK, &ranked), &by_key),
+            (call(&mut vault, None, OP_DIFFUSE, &heated), &by_key),
+            (call(&mut vault, None, OP_DIVERSIFY, &diverse), &by_input),
+        ] {
+            assert_eq!(keys(&decode(&bytes)), order[..n], "{limit:?}");
+        }
+    }
+}
+
+#[test]
 fn op_bounds_clamp_excessive_steps_and_empty_inputs_cleanly() {
     let mut vault = opened_with_links();
     for empty in [
@@ -259,9 +282,7 @@ fn op_bounds_clamp_excessive_steps_and_empty_inputs_cleanly() {
     }
     let empty = call(&mut vault, None, OP_EXPAND, &OpExpandArgs::default());
     assert_eq!(decode::<OpExpandReply>(&empty), OpExpandReply::default());
-    let a = node(&mut vault, "a", "start", home());
-    let b = node(&mut vault, "b", "end", home());
-    link(&mut vault, &a, &b, home());
+    let [a, b] = node_path(&mut vault, [("a", "start"), ("b", "end")]);
     link(&mut vault, &b, &a, home());
     let mut args = OpDiffuseArgs {
         seeds: vec![candidate(&a, u32::MAX)],

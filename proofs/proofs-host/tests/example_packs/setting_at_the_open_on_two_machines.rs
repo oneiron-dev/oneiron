@@ -3,10 +3,10 @@
 
 use super::library::{self, body_of};
 use core_gate::core_body::part_a::setting::{READ, ValueInForce};
-use core_setting::{SettingPlace, ValueRow, value_row_key};
+use core_pack_api::Version;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::Version;
+use core_setting::{SettingPlace, ValueRow, value_row_key};
 use proofs_host::{Build, Vault};
 
 /// A key a later build of the `library` pack declares: a cap whose default is 4, kept at the vault and travelling.
@@ -16,7 +16,9 @@ const RENEWALS: Name = Name::new("library.renewals_cap");
 fn later_library() -> Build {
     let mut d = library::declaration();
     d.version = Version::new(0, 2, 0);
-    d.keys.push(KeyDecl::new(RENEWALS, Value::Int(4), Value::Int(0), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault]));
+    d.keys.push(
+        KeyDecl::new(RENEWALS, Value::Int(4), Value::Int(0), CompareRule::SmallerIsStricter).at(&[PlaceKind::Vault]),
+    );
     Build::default().with_pack(d.clone(), body_of(d))
 }
 
@@ -30,15 +32,13 @@ fn in_force(vault: &mut Vault) -> Value {
 /// are its machine's, which holds no Grant to read). The vault is closed for the look and opened again.
 fn row_at_vault(vault: &mut Vault) -> Option<ValueRow> {
     let key = value_row_key(&RENEWALS, &SettingPlace::Vault);
-    let row = vault.stored_rows().into_iter().find(|(k, _)| *k == key).map(|(_, row)| row.read().expect("a row of setting.value reads"));
-    vault.reopen();
-    row
+    vault
+        .rows_and_reopen()
+        .into_iter()
+        .find(|(k, _)| *k == key)
+        .map(|(_, row)| row.read().expect("a row of setting.value reads"))
 }
 
-/// The door: `Gate::open` of the second machine of a vault, under a build that learned a pack's key. The promise
-/// (SG-1, Setting's rows at the open): the Owner's signed value of that key, set on the first machine and taken in
-/// by the second while its build did not know the key, is in force on the second from its first open under the
-/// build that declares it, as on the first, and the open's one commit writes nothing more at a second open.
 #[test]
 fn a_signed_value_of_a_key_the_second_machines_build_learns_later_is_in_force_there_from_its_next_open() {
     let mut first = super::memory_from_a_body::vault();
@@ -52,8 +52,11 @@ fn a_signed_value_of_a_key_the_second_machines_build_learns_later_is_in_force_th
     first.exchange_with(&mut second);
     second.build = later_library();
     second.reopen();
-    assert_eq!(row_at_vault(&mut second), Some(set_there), "on the second machine, from its first open under the later build");
-    let rows = second.stored_rows();
-    second.reopen();
+    assert_eq!(
+        row_at_vault(&mut second),
+        Some(set_there),
+        "on the second machine, from its first open under the later build"
+    );
+    let rows = second.rows_and_reopen();
     assert_eq!(second.stored_rows(), rows, "a later open under the same build writes nothing more");
 }

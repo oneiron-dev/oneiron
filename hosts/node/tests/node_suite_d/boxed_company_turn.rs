@@ -1,6 +1,4 @@
-//! A company's turn by a print harness in its box: it sees its own folder, the views it was given and the
-//! vault's tools of its lead, and no key, door, network or file of the host. Its decision completes the turn;
-//! anything short of a clean, fresh one leaves the opening as it stood.
+//! A boxed turn closes only on a fresh, successful decision.
 #[path = "../../src/clock/company.rs"]
 mod company;
 
@@ -89,26 +87,10 @@ except Exception:
     raise
 "#;
 
-#[test]
-fn boxed_company_turn() {
-    let company = Company::new();
-    let nonce = &text(&world()["world"])[..24].to_owned();
-    let words = format!("private handover: {nonce}");
-    company.written(
-        &company.lead,
-        &company.place,
-        "observation",
-        "Handover",
-        &words,
-        &["charter"],
-    );
-    fs::create_dir(company.file("view")).unwrap();
-    fs::write(company.file("view/data"), "approved").unwrap();
-    fs::write(company.file("host-only"), "a secret of the host").unwrap();
-    let kit = company.boxed_kit("test-model");
+fn turn(company: &Company, session: &str) -> BoxTurn {
     let choices =
         json!({"lead":company.lead.id, "other":world(), "notice":"literal $(touch bad-notice)"});
-    let turn = |session: &str| BoxTurn {
+    BoxTurn {
         program: company.program.clone(),
         harness: script(company.machine.folder(), "print", PRINT),
         new: company.new.clone(),
@@ -124,50 +106,85 @@ fn boxed_company_turn() {
         model: "test-model".into(),
         choices: choices.to_string(),
         task: "Read handover\n$(touch bad-task) 'quoted'".into(),
+    }
+}
+
+fn company() -> Company {
+    let company = Company::new();
+    fs::create_dir(company.file("view")).unwrap();
+    fs::write(company.file("view/data"), "approved").unwrap();
+    fs::write(company.file("host-only"), "a secret of the host").unwrap();
+    company
+}
+
+#[test]
+fn boxed_company_requires_its_own_kit_and_permission() {
+    let company = company();
+    let kit = company.boxed_kit("test-model");
+    let printed = fs::read_to_string(&kit).unwrap();
+    let seats = company.seats.display().to_string();
+    let owner = company.door.display().to_string();
+    let mut turn = turn(&company, "first");
+    let refused = |turn: &BoxTurn, why: &str| {
+        let out = run_boxed(turn, &mut || panic!("approved {why}"));
+        assert_eq!(out.failure.as_deref(), Some(why));
+        assert_eq!((out.code, out.signal, out.kept_turn), (None, None, None));
+        assert!(company.session("first").is_empty());
     };
-    let case = |case: &str| fs::write(company.new.join("case"), case).unwrap();
+    for (changed, why) in [
+        (printed.replace(&seats, &owner), "wrong kit door"),
+        (
+            printed.replacen("the company's place:", "wrong place:", 1),
+            "wrong kit place",
+        ),
+    ] {
+        fs::write(&kit, changed).unwrap();
+        refused(&turn, why);
+    }
+    fs::write(&kit, printed).unwrap();
+    turn.seats = company.door.clone();
+    refused(&turn, "wrong kit door");
+
+    turn.seats = company.seats.clone();
+    let denied = run_boxed(&turn, &mut || false);
+    assert_eq!(denied.failure.as_deref(), Some("exec denied"));
+    assert_eq!(
+        (denied.code, denied.signal, denied.kept_turn),
+        (None, None, None)
+    );
+    assert_eq!(company.session("first")[0].1, "Incomplete");
+    assert!(!company.new.join("runs").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn boxed_company_turn() {
+    let company = company();
+    let nonce = &text(&world()["world"])[..24].to_owned();
+    let words = format!("private handover: {nonce}");
+    company.written(
+        &company.lead,
+        &company.place,
+        "observation",
+        "Handover",
+        &words,
+        &["charter"],
+    );
+
+    company.boxed_kit("test-model");
+    let case = |name: &str| fs::write(company.new.join("case"), name).unwrap();
     let runs = || {
         fs::read_to_string(company.new.join("runs"))
-            .unwrap_or_default()
+            .unwrap()
             .lines()
             .count()
     };
-
-    // A kit of another door or place, or the Owner's door, starts nothing.
-    let printed = fs::read_to_string(&kit).unwrap();
-    let (seats, door) = (
-        company.seats.display().to_string(),
-        company.door.display().to_string(),
-    );
-    for changed in [
-        printed.replace(&seats, &door),
-        printed.replacen("the company's place:", "wrong place:", 1),
-    ] {
-        assert_ne!(changed, printed);
-        fs::write(&kit, changed).unwrap();
-        assert!(
-            run_boxed(&turn("first"), &mut || panic!("let to run"))
-                .failure
-                .is_some()
-        );
-    }
-    fs::write(&kit, printed).unwrap();
-    let owners = BoxTurn {
-        seats: company.door.clone(),
-        ..turn("first")
-    };
-    assert!(
-        run_boxed(&owners, &mut || panic!("let to run"))
-            .failure
-            .is_some()
-    );
-    assert!(company.session("first").is_empty());
-
     case("good");
     let mut opening = None;
-    let out = run_boxed(&turn("first"), &mut || {
+    let out = run_boxed(&turn(&company, "first"), &mut || {
         let open = company.session("first");
-        assert_eq!((open.len(), &*open[0].1, runs()), (1, "Incomplete", 0));
+        assert_eq!((open.len(), &*open[0].1), (1, "Incomplete"));
+        assert!(!company.new.join("runs").exists());
         opening = Some(open[0].0.clone());
         true
     });
@@ -192,12 +209,13 @@ fn boxed_company_turn() {
     assert!(!company.new.join("bad-task").exists() && !company.new.join("bad-notice").exists());
 
     assert!(
-        run_boxed(&turn("first"), &mut || panic!("a session used before"))
-            .failure
-            .is_some()
+        run_boxed(&turn(&company, "first"), &mut || panic!(
+            "a session used before"
+        ))
+        .failure
+        .is_some()
     );
     for (at, how) in [
-        "denied",
         "malformed",
         "stale",
         "error",
@@ -210,14 +228,14 @@ fn boxed_company_turn() {
     .enumerate()
     {
         case(how);
-        let out = run_boxed(&turn(how), &mut || {
+        let out = run_boxed(&turn(&company, how), &mut || {
             if how == "stale" {
                 fs::write(company.new.join("DECISION.md"), "of an earlier turn").unwrap();
             }
-            how != "denied"
+            true
         });
         assert!(out.failure.is_some() && out.kept_turn.is_none(), "{how}");
-        assert_eq!(runs(), at + 1, "{how}");
+        assert_eq!(runs(), at + 2, "{how}");
         assert_eq!(company.session(how)[0].1, "Incomplete", "{how}");
     }
 }

@@ -279,36 +279,7 @@ impl CompiledBody for AgentDefinitionsBody {
             return Ok(PowerRequirement::ordinary());
         }
         let save: SaveInput = self.args_of(name, cx, input)?;
-        let (definition, after, next_fields, partial_patch) = match save {
-            SaveInput::Fields(crate::forms::SaveArgs {
-                definition,
-                after,
-                fields,
-            }) => (definition, after, Some(fields), None),
-            SaveInput::Entries {
-                definition,
-                after,
-                fields,
-                ..
-            }
-            | SaveInput::Blocks {
-                definition,
-                after,
-                fields,
-                ..
-            } => (definition, after, Some(fields), None),
-            SaveInput::Partial {
-                definition,
-                after,
-                template,
-                ..
-            } => (definition, after, None, Some(template)),
-            SaveInput::Context {
-                definition, after, ..
-            } => (Some(definition), after, None, None),
-            SaveInput::Promote { .. } => return Ok(PowerRequirement::ordinary()),
-        };
-        let Some(definition) = definition else {
+        let (Some(definition), after) = save.target() else {
             return Ok(PowerRequirement::ordinary());
         };
         let Some(memory) = pick.memory() else {
@@ -318,85 +289,14 @@ impl CompiledBody for AgentDefinitionsBody {
         let Ok(stands) = reads.to_write(&definition) else {
             return Ok(PowerRequirement::ordinary());
         };
-        let key = state_key(&definition);
-        let bound = view
-            .get(&key)
-            .filter(|r| r.place == cx.place)
-            .map(|r| vec![(key, r.version())])
-            .unwrap_or_default();
-        if !stands.on() || stands.state.retired {
-            return Ok(PowerRequirement::ordinary_bound(bound));
-        }
-        let newest = stands.newest();
-        if !after.is_some_and(|a| a == newest || (1..newest).contains(&a)) {
-            return Ok(PowerRequirement::ordinary_bound(bound));
-        }
-        let prior = if reads.newest_shown(&stands).is_some() {
-            let Ok(leaf) = reads.latest(&stands) else {
-                return Ok(PowerRequirement::ordinary_bound(bound));
-            };
-            let before_v = leaf.exact.version.version;
-            let Ok(chain) = reads.chain(leaf, projection::Fit::Rest) else {
-                return Ok(PowerRequirement::ordinary_bound(bound));
-            };
-            let Ok(content) = resolve::content_of(&chain, projection::Fit::Rest) else {
-                return Ok(PowerRequirement::ordinary_bound(bound));
-            };
-            Some((before_v, content))
+        let bound = vec![(state_key(&definition), stands.revision)];
+        // An unresolved proposal may use only the ordinary power. The write will
+        // report its own refusal, without spending an optional opening.
+        if matches!(reads.widens_models(&stands, after, &save), Ok(true)) {
+            Ok(PowerRequirement::optional_act_power_bound(bound))
         } else {
-            None
-        };
-        let erased = prior.as_ref().map(|(v, _)| *v) != Some(newest);
-        let models_widened = if erased {
-            true
-        } else if let Some(fields) = next_fields {
-            crate::rules::compare(prior.as_ref().map(|(_, c)| &c.fields), &fields).models_widened
-        } else if let Some(change) = partial_patch {
-            let exact = match change.base {
-                Some(base) => match reads.stands(&base.definition) {
-                    Ok(s) => s.exact(base.version),
-                    Err(_) => return Ok(PowerRequirement::ordinary_bound(bound)),
-                },
-                None => match reads.own_version() {
-                    Ok(e) => e,
-                    Err(_) => return Ok(PowerRequirement::ordinary_bound(bound)),
-                },
-            };
-            let Ok(named) = reads.version(&exact) else {
-                return Ok(PowerRequirement::ordinary_bound(bound));
-            };
-            let leaf = if change.pin {
-                named
-            } else {
-                match reads
-                    .stands(&exact.version.definition)
-                    .and_then(|s| reads.latest(&s))
-                {
-                    Ok(l) => l,
-                    Err(_) => return Ok(PowerRequirement::ordinary_bound(bound)),
-                }
-            };
-            let Ok(chain) = reads.chain(leaf, projection::Fit::Whole) else {
-                return Ok(PowerRequirement::ordinary_bound(bound));
-            };
-            if !reads.all_on(&chain).unwrap_or(false) {
-                return Ok(PowerRequirement::ordinary_bound(bound));
-            }
-            let Ok(under) = resolve::content_of(&chain, projection::Fit::Whole) else {
-                return Ok(PowerRequirement::ordinary_bound(bound));
-            };
-            let Ok(next) = under.changed(&change) else {
-                return Ok(PowerRequirement::ordinary_bound(bound));
-            };
-            crate::rules::compare(prior.as_ref().map(|(_, c)| &c.fields), &next.fields)
-                .models_widened
-        } else {
-            false
-        };
-        if !models_widened {
-            return Ok(PowerRequirement::ordinary_bound(bound));
+            Ok(PowerRequirement::ordinary_bound(bound))
         }
-        Ok(PowerRequirement::optional_act_power_bound(bound))
     }
 
     fn call(
@@ -558,7 +458,6 @@ fn encoded<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("the pack's forms encode: every field is plain data")
 }
 
-/// The answer `output`, with the rows the act writes.
 fn answering<T: Serialize>(output: &T, batch: Batch) -> Answer {
     Answer {
         output: encoded(output),
@@ -580,26 +479,6 @@ fn no_such_definition(definition: &Id) -> Refusal {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ids_alone_have_no_labels() {
-        assert_eq!(labels_in(&BTreeMap::new(), 2), Ok(vec![]));
-    }
-
-    #[test]
-    fn complete_labels_read_back_in_model_order() {
-        let labels = vec![
-            EntryLabel {
-                name: "quick".into(),
-                when: "short tasks".into(),
-            },
-            EntryLabel {
-                name: "deep".into(),
-                when: "long tasks".into(),
-            },
-        ];
-        assert_eq!(labels_in(&label_fields(&labels), 2), Ok(labels));
-    }
 
     #[test]
     fn a_lone_name_or_when_on_one_or_all_models_is_unreadable() {

@@ -595,9 +595,10 @@ impl<'de> serde::de::Visitor<'de> for EntryReader {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{PreparedQuery, StoredVector, VectorEncoding, from_half, to_half};
     use leaf_analyzer::distance::cosine_similarity;
-    use proptest::prelude::*;
+    use proptest::{prop_assert, prop_assert_eq, proptest};
+    use proptest::prelude::prop;
 
     #[test]
     fn binary16_rounds_ties_to_even_clamps_finite_overflow_and_preserves_specials() {

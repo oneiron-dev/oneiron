@@ -200,7 +200,6 @@ fn role_for(core: &dyn CoreCalls, seat: &Seat) -> Result<String, Stop> {
     Ok(role)
 }
 
-/// Whether the caller's choice may take the run's seat.
 fn may_take_the_seat(view: &dyn View, body: &RunRow, bind: &BindArgs) -> Result<(), Refusal> {
     if body.checkpoint != Some(bind.checkpoint) {
         return refuse(words::NOT_THIS_RESULT, "the run holds no such result");
@@ -543,7 +542,6 @@ impl TrainBody {
         Err(Stop::Refused(why))
     }
 
-    /// The batch that writes a run in this state, with its binding.
     fn put_seat(&self, row: &Row, run: Id, body: &RunRow, binding: &Binding) -> Batch {
         let beside = beside_run(run, b"binding");
         let binding = Draft::in_form(beside, kinds::BINDING, row.place, binding);

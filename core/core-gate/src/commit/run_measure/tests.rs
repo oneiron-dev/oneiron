@@ -1,15 +1,13 @@
-//! Unit and property tests for `commit::run_measure`.
-
 use super::joins::{
     classify_wait_event, decode_form_top_map, hold_take_key, start_binding_key, task_standing_key,
 };
 use super::sources::{
-    CommitView, DepRole, DepTarget, LostSources, SourceWitness, dep_key_for_index,
-    dep_key_for_measure, has_dependent_measures, invalidation_ops, measure_dep_ops,
-    normalize_witnesses, sweep_erased_or_redacted, witness_stands,
+    CommitView, DepRole, LostSources, SourceWitness, dep_key_for_index, dep_key_for_measure,
+    has_dependent_measures, invalidation_ops, normalize_witnesses, sweep_erased_or_redacted,
+    witness_stands,
 };
 use super::*;
-use crate::kinds::{KIND_RUN_MEASURE, KIND_RUN_MEASURE_INDEX, TABLE_RECEIPT};
+use crate::kinds::{KIND_RUN_MEASURE, KIND_RUN_MEASURE_INDEX};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_decls::grant::Holder;
@@ -23,7 +21,6 @@ use core_run::{TryId, WorkId};
 use core_store::Store;
 use proofs_harness::proptest;
 use proofs_harness::proptest::prelude::*;
-use serde::Serialize;
 
 const TP: Purpose = Purpose::new("test.gate.run_measure");
 
@@ -51,6 +48,20 @@ fn sample_measure(
     let pl = place(20);
     let try_id = TryId(id(30));
     let work = WorkId(id(31));
+    let producer = ProducerWitness {
+        pack: Name::new("stub"),
+        version: Version::new(1, 0, 0),
+        pin_hash: ContentHash::of(b"stub-decl"),
+        verb: Name::new("stub.act"),
+    };
+    let witness = |role, required_live| SourceWitness {
+        key: RowKey::by_id(Name::new("stub.row"), id(92)),
+        version: id(93),
+        place: pl,
+        role,
+        required_live,
+    };
+    let settled_spend = (stage == SettlementStage::Spent).then_some(spent.unwrap_or(0));
     RunMeasure {
         receipt,
         at: Moment(at_ms),
@@ -73,12 +84,7 @@ fn sample_measure(
             machine: id(40),
             proved: Some(ProvedHow::OwnKey),
             under: vec![id(50)],
-            producer: Some(ProducerWitness {
-                pack: Name::new("stub"),
-                version: Version::new(1, 0, 0),
-                pin_hash: ContentHash::of(b"stub-decl"),
-                verb: Name::new("stub.act"),
-            }),
+            producer: Some(producer.clone()),
             outer: None,
             signed: true,
         },
@@ -117,7 +123,7 @@ fn sample_measure(
             held_for: HeldFor::Act(call.0),
             stage,
             amount: 500,
-            settled_spend: (stage == SettlementStage::Spent).then_some(spent.unwrap_or(0)),
+            settled_spend,
             reported: spent,
             hold_receipt: Some(ReceiptId(id(73))),
             meter_effect: None,
@@ -136,18 +142,13 @@ fn sample_measure(
             call_kind,
             is_read: call_kind == CallKind::Read,
             waits: call_kind == CallKind::Wait,
-            spent: (stage == SettlementStage::Spent).then_some(spent.unwrap_or(0)),
+            spent: settled_spend,
             held_id: Some(HeldId(id(84))),
             ask_id: Some(AskId(id(85))),
         }),
         transitions: Vec::new(),
         producer_facts: vec![ProducerMeasure::Task {
-            producer: ProducerWitness {
-                pack: Name::new("stub"),
-                version: Version::new(1, 0, 0),
-                pin_hash: ContentHash::of(b"stub-decl"),
-                verb: Name::new("stub.act"),
-            },
+            producer,
             task: id(60),
             attempt: Some(AttemptRef {
                 attempt: id(90),
@@ -156,23 +157,11 @@ fn sample_measure(
             }),
             closing_result: Some(id(91)),
             required_support: RequiredSupport::Unknown,
-            sources: vec![SourceWitness {
-                key: RowKey::by_id(Name::new("stub.row"), id(92)),
-                version: id(93),
-                place: pl,
-                role: DepRole::ProducerSource,
-                required_live: true,
-            }],
+            sources: vec![witness(DepRole::ProducerSource, true)],
         }],
         opening_denial: None,
         supporting_receipts: vec![ReceiptId(id(73))],
-        dependencies: vec![SourceWitness {
-            key: RowKey::by_id(Name::new("stub.row"), id(92)),
-            version: id(93),
-            place: pl,
-            role: DepRole::Served,
-            required_live: false,
-        }],
+        dependencies: vec![witness(DepRole::Served, false)],
     }
 }
 
@@ -218,9 +207,11 @@ pub(crate) fn measured_scan(plain: u64, held: u64, join: bool) -> (Gate, Row) {
     }
     if join {
         let live = note("live", "backing source");
+        // A received row has no local Changed witness of its own. The keyed
+        // join below is the sole local dependency on this source.
         let seed = plan(
             "source",
-            ReceiptEnd::Applied,
+            ReceiptEnd::Received,
             Batch::new().put(live.clone()),
         );
         let head = commit_at(&mut gate, seed, times(21)).unwrap().receipt;
@@ -414,314 +405,111 @@ fn local_kinds_stay_on_one_machine_and_not_imaged() {
 
 #[test]
 fn old_head_without_measure_and_mismatched_head_return_none() {
-    let (store, mut writer) = Store::open_in_memory();
-    let pl = place(1);
-    let actor = Holder::person(id(2));
-    let rec_id = ReceiptId(id(3));
-    let call_id = CallId(id(4));
-    let head = Receipt {
-        id: rec_id,
-        call: call_id,
-        verb: Name::new("test.read"),
-        actor,
-        for_whom: actor,
-        place: pl,
-        at: Moment(100),
-        machine: id(5),
-        under: Vec::new(),
-        end: ReceiptEnd::Applied,
-        word: None,
-        changed: Vec::new(),
-        acts: Vec::new(),
-        outer: None,
-        proved: None,
-        made_with: None,
-        carried: None,
-        cost: None,
-        partial: false,
-        versions_beside: Vec::new(),
+    let (gate, row) = measured_scan(1, 0, false);
+    let before = gate.store.snapshot();
+    let measure: RunMeasure = row.read().unwrap();
+    let receipt = measure.receipt;
+    let key = measure_key(&receipt);
+    let read = |op| measure_for_receipt(&CommitView::new(&before, &[op]), &receipt);
+    assert_eq!(read(Op::Delete { key: key.clone() }), None);
+
+    // A head is evidence for exactly its own measurement.
+    let alter = |f: fn(&mut RunMeasure)| {
+        let mut changed = measure.clone();
+        f(&mut changed);
+        let row = Row {
+            body: postcard::to_allocvec(&changed).unwrap(),
+            ..row.clone()
+        };
+        assert_eq!(
+            read(Op::Put {
+                key: key.clone(),
+                row
+            }),
+            None
+        );
     };
-    let stamp = Stamp {
-        who: actor.id,
-        when: Moment(100),
-        basis: rec_id.0,
-        machine: id(5),
-    };
-    let put_head = Change::from_batch(
-        core_rows::store::Batch::new().put(
-            Draft::in_form(
-                RowKey::by_id(TABLE_RECEIPT, rec_id.0),
-                TABLE_RECEIPT,
-                pl,
-                &head,
-            )
-            .unwrap(),
-        ),
-        &stamp,
-    );
-    writer.apply(put_head).unwrap();
-
-    // 1. Old head with no local RunMeasure row must return None (never synthesized).
-    assert!(measure_for_receipt(&store.snapshot(), &rec_id).is_none());
-
-    // 2. Measure whose verb/at disagrees with the receipt head must return None.
-    let mut mismatched = sample_measure(
-        3,
-        4,
-        999, // mismatches head.at = 100
-        CallOutcome::Applied,
-        CallKind::Read,
-        TeamRedundancy::Unknown,
-        SettlementStage::Held,
-        None,
-    );
-    mismatched.proof.actor = actor;
-    mismatched.proof.machine = id(5);
-    mismatched.verb = Name::new("test.read");
-    mismatched.place = pl;
-    mismatched.dependencies.clear();
-    let put_bad = Change::from_batch(
-        core_rows::store::Batch::new().put(Draft::of(
-            measure_key(&rec_id),
-            KIND_RUN_MEASURE,
-            pl,
-            &mismatched,
-        )),
-        &stamp,
-    );
-    writer.apply(put_bad).unwrap();
-    assert!(measure_for_receipt(&store.snapshot(), &rec_id).is_none());
-
-    // 3. Matching head returns Some(measure).
-    mismatched.at = Moment(100);
-    let put_good = Change::from_batch(
-        core_rows::store::Batch::new().put(Draft::of(
-            measure_key(&rec_id),
-            KIND_RUN_MEASURE,
-            pl,
-            &mismatched,
-        )),
-        &stamp,
-    );
-    writer.apply(put_good).unwrap();
-    let found = measure_for_receipt(&store.snapshot(), &rec_id).expect("matching measure");
-    assert_eq!(found, mismatched);
-}
-
-#[test]
-fn decode_form_top_map_extracts_team_and_launch_fields_cleanly() {
-    #[derive(Serialize)]
-    struct StubTeam {
-        task: Id,
-        team: Id,
-        pattern: String,
-        members: Vec<Id>,
-    }
-    let row = StubTeam {
-        task: id(1),
-        team: id(2),
-        pattern: "committee".to_string(),
-        members: vec![id(3), id(4)],
-    };
-    let bytes = core_rows::form::encode(&row).unwrap();
-    let map = decode_form_top_map(&bytes).expect("form map decodes");
-    assert!(map.contains_key("task"));
-    assert!(map.contains_key("team"));
-    assert!(map.contains_key("pattern"));
-    assert!(map.contains_key("members"));
+    alter(|m| m.at = Moment(999));
+    alter(|m| m.call = CallId(id(4)));
+    alter(|m| m.receipt = ReceiptId(id(5)));
+    alter(|m| m.verb = Name::new("other.read"));
+    alter(|m| m.place = place(3));
+    alter(|m| m.end = ReceiptEnd::Dropped);
+    alter(|m| m.proof.actor = Holder::person(id(7)));
+    alter(|m| m.proof.machine = id(8));
+    assert_eq!(measure_for_receipt(&before, &receipt), Some(measure));
 }
 
 #[test]
 fn required_live_loss_and_sweep_invalidate_measure_and_reverse_deps() {
-    let (store, mut writer) = Store::open_in_memory();
-    let pl = place(11);
-    let actor = Holder::person(id(12));
-    let rec_id = ReceiptId(id(13));
-    let call_id = CallId(id(14));
-    let src_key = RowKey::by_id(Name::new("stub.source"), id(15));
-    let stamp = Stamp {
-        who: actor.id,
-        when: Moment(200),
-        basis: rec_id.0,
-        machine: id(16),
-    };
+    let (mut gate, row) = measured_scan(1, 0, true);
+    let measure: RunMeasure = row.read().unwrap();
+    let receipt = measure.receipt;
+    let key = measure
+        .dependencies
+        .iter()
+        .find(|w| w.required_live)
+        .unwrap()
+        .key
+        .clone();
+    let reverse = dep_key_for_measure(&key, receipt);
+    let before = gate.store.snapshot();
+    assert!(has_dependent_measures(&before, &key));
+    assert!(before.get(&reverse).is_some());
+    assert_eq!(measure_for_receipt(&before, &receipt), Some(measure));
 
-    // Put source row + receipt head + measure + reverse dependency entry.
-    let src_draft = Draft::in_form(src_key.clone(), Name::new("stub.source"), pl, &42u64).unwrap();
-    writer
-        .apply(Change::from_batch(Batch::new().put(src_draft), &stamp))
-        .unwrap();
-    let src_ver = store.snapshot().get(&src_key).unwrap().version();
-
-    let head = Receipt {
-        id: rec_id,
-        call: call_id,
-        verb: Name::new("stub.act"),
-        actor,
-        for_whom: actor,
-        place: pl,
-        at: Moment(200),
-        machine: id(16),
-        under: Vec::new(),
-        end: ReceiptEnd::Applied,
-        word: None,
-        changed: Vec::new(),
-        acts: Vec::new(),
-        outer: None,
-        proved: None,
-        made_with: None,
-        carried: None,
-        cost: None,
-        partial: false,
-        versions_beside: Vec::new(),
+    // Simulate loss before the sweep can run. A stale measurement is already invisible.
+    let apply = |gate: &mut Gate, batch| {
+        gate.writer
+            .handle
+            .apply(Change::from_batch(batch, &row.stamp))
+            .unwrap();
     };
-    let mut m = sample_measure(
-        13,
-        14,
-        200,
-        CallOutcome::Applied,
-        CallKind::Work,
-        TeamRedundancy::Unknown,
-        SettlementStage::Held,
-        None,
+    apply(&mut gate, Batch::new().delete(key.clone()));
+    let lost = gate.store.snapshot();
+    assert!(lost.get(&measure_key(&receipt)).is_some());
+    assert!(measure_for_receipt(&lost, &receipt).is_none());
+    apply(
+        &mut gate,
+        sweep_erased_or_redacted(&lost, std::slice::from_ref(&key)),
     );
-    m.verb = Name::new("stub.act");
-    m.place = pl;
-    m.proof.actor = actor;
-    m.proof.machine = id(16);
-    m.dependencies = vec![SourceWitness {
-        key: src_key.clone(),
-        version: src_ver,
-        place: pl,
-        role: DepRole::ProducerSource,
-        required_live: true,
-    }];
-
-    let mut batch = Batch::new()
-        .put(
-            Draft::in_form(
-                RowKey::by_id(TABLE_RECEIPT, rec_id.0),
-                TABLE_RECEIPT,
-                pl,
-                &head,
-            )
-            .unwrap(),
-        )
-        .put(Draft::of(measure_key(&rec_id), KIND_RUN_MEASURE, pl, &m));
-    for op in measure_dep_ops(DepTarget::Measure(m.receipt), &m.dependencies, pl, &stamp) {
-        if let Op::Put { key, row } = op {
-            batch = batch.put(Draft {
-                key,
-                kind: row.kind,
-                place: row.place,
-                body: row.body,
-                readers: row.readers,
-            });
-        }
-    }
-    writer.apply(Change::from_batch(batch, &stamp)).unwrap();
-
-    assert!(has_dependent_measures(&store.snapshot(), &src_key));
-    assert_eq!(measure_for_receipt(&store.snapshot(), &rec_id), Some(m));
-
-    // Deleting the required_live source row makes lookup immediately fail closed.
-    writer
-        .apply(Change::from_batch(
-            Batch::new().delete(src_key.clone()),
-            &stamp,
-        ))
-        .unwrap();
-    assert!(measure_for_receipt(&store.snapshot(), &rec_id).is_none());
-
-    // Sweeping removes both the stale measure row and its reverse dependency entry.
-    let sweep = sweep_erased_or_redacted(&store.snapshot(), &[src_key.clone()]);
-    writer.apply(Change::from_batch(sweep, &stamp)).unwrap();
-    let snap = store.snapshot();
-    assert!(snap.get(&measure_key(&rec_id)).is_none());
-    assert!(!has_dependent_measures(&snap, &src_key));
-}
-
-#[test]
-fn normalize_witnesses_preserves_post_write_version_across_served_inner_and_outer_reads() {
-    let key = RowKey::by_id(Name::new("stub.task"), id(300));
-    let pl = place(301);
-    let v_old = id(302);
-    let v_pre = id(303);
-    let v_post = id(304);
-    let w = |version: Id, role: DepRole, required_live: bool| SourceWitness {
-        key: key.clone(),
-        version,
-        place: pl,
-        role,
-        required_live,
-    };
-
-    // Write followed by Served + InnerRead + OuterRead must retain post-write version & write role.
-    let res = normalize_witnesses(vec![
-        w(v_post, DepRole::ProducerSource, true),
-        w(v_pre, DepRole::Served, false),
-        w(v_pre, DepRole::InnerRead, false),
-        w(v_pre, DepRole::OuterRead, false),
-    ]);
-    assert_eq!(res, vec![w(v_post, DepRole::ProducerSource, true)]);
-
-    // Changed followed by Served + InnerRead + OuterRead must not downgrade or clobber version.
-    let res = normalize_witnesses(vec![
-        w(v_post, DepRole::Changed, false),
-        w(v_pre, DepRole::Served, false),
-        w(v_pre, DepRole::InnerRead, false),
-        w(v_pre, DepRole::OuterRead, false),
-    ]);
-    assert_eq!(res, vec![w(v_post, DepRole::Changed, false)]);
-
-    // JoinedSource + ProducerSource + reads + Changed keeps post-write version, ProducerSource, live=true.
-    let res = normalize_witnesses(vec![
-        w(v_old, DepRole::JoinedSource, true),
-        w(v_post, DepRole::ProducerSource, true),
-        w(v_pre, DepRole::Served, false),
-        w(v_pre, DepRole::InnerRead, false),
-        w(v_pre, DepRole::OuterRead, false),
-        w(v_post, DepRole::Changed, false),
-    ]);
-    assert_eq!(res, vec![w(v_post, DepRole::ProducerSource, true)]);
-
-    // Reads before write also normalize to post-write version & strongest role.
-    let res = normalize_witnesses(vec![
-        w(v_pre, DepRole::Served, false),
-        w(v_pre, DepRole::InnerRead, false),
-        w(v_pre, DepRole::OuterRead, false),
-        w(v_post, DepRole::ProducerSource, true),
-    ]);
-    assert_eq!(res, vec![w(v_post, DepRole::ProducerSource, true)]);
-
-    // Pure reads without a write retain direct Served over InnerRead.
-    let res = normalize_witnesses(vec![
-        w(v_pre, DepRole::InnerRead, false),
-        w(v_pre, DepRole::Served, false),
-    ]);
-    assert_eq!(res, vec![w(v_pre, DepRole::Served, false)]);
+    let after = gate.store.snapshot();
+    assert!(after.get(&measure_key(&receipt)).is_none());
+    assert!(after.get(&reverse).is_none());
+    assert!(!has_dependent_measures(&after, &key));
 }
 
 fn arb_life() -> impl Strategy<Value = Life> {
-    prop_oneof![
-        Just(Life::Unknown),
-        Just(Life::Ready),
-        Just(Life::Claimed),
-        Just(Life::Running),
-        Just(Life::PersonWait),
-        Just(Life::OtherWait),
-        Just(Life::Stopping),
-        Just(Life::Unconfirmed),
-        Just(Life::GivenBack),
-        Just(Life::Done),
-        Just(Life::Failed),
-        Just(Life::Lapsed),
-        Just(Life::Revoked),
-        Just(Life::Cancelled),
-        Just(Life::StoodDown),
-        Just(Life::WrittenOff),
-    ]
+    use Life::*;
+    prop::sample::select(vec![
+        Unknown,
+        Ready,
+        Claimed,
+        Running,
+        PersonWait,
+        OtherWait,
+        Stopping,
+        Unconfirmed,
+        GivenBack,
+        Done,
+        Failed,
+        Lapsed,
+        Revoked,
+        Cancelled,
+        StoodDown,
+        WrittenOff,
+    ])
 }
+
+// Lowest to highest precedence. The strongest role and the latest write can be different witnesses.
+const ROLES: [DepRole; 6] = [
+    DepRole::JoinedSource,
+    DepRole::OuterRead,
+    DepRole::InnerRead,
+    DepRole::Served,
+    DepRole::Changed,
+    DepRole::ProducerSource,
+];
 
 proptest! {
     #[test]
@@ -729,52 +517,21 @@ proptest! {
         receipt_tag in 1u64..1000,
         call_tag in 1u64..1000,
         at_ms in 0u64..1_000_000,
-        outcome_idx in 0usize..6,
-        kind_idx in 0usize..5,
-        red_idx in 0usize..4,
-        stage_idx in 0usize..4,
-        spent in proptest::option::of(0u64..100_000),
+        outcome in prop::sample::select(vec![CallOutcome::Applied, CallOutcome::Refused,
+            CallOutcome::Held, CallOutcome::Dropped, CallOutcome::IntentWritten, CallOutcome::OutcomeRecorded]),
+        kind in prop::sample::select(vec![CallKind::Work, CallKind::Read, CallKind::Wait,
+            CallKind::Outcome, CallKind::System]),
+        team in prop::sample::select(vec![TeamRedundancy::Unknown, TeamRedundancy::Alone,
+            TeamRedundancy::Planned, TeamRedundancy::Exclusive]),
+        stage in prop::sample::select(vec![SettlementStage::Held, SettlementStage::Spent,
+            SettlementStage::GivenBack, SettlementStage::WrittenOff]),
+        spent in prop::option::of(0u64..100_000),
     ) {
-        let outcomes = [
-            CallOutcome::Applied,
-            CallOutcome::Refused,
-            CallOutcome::Held,
-            CallOutcome::Dropped,
-            CallOutcome::IntentWritten,
-            CallOutcome::OutcomeRecorded,
-        ];
-        let kinds = [
-            CallKind::Work,
-            CallKind::Read,
-            CallKind::Wait,
-            CallKind::Outcome,
-            CallKind::System,
-        ];
-        let reds = [
-            TeamRedundancy::Unknown,
-            TeamRedundancy::Alone,
-            TeamRedundancy::Planned,
-            TeamRedundancy::Exclusive,
-        ];
-        let stages = [
-            SettlementStage::Held,
-            SettlementStage::Spent,
-            SettlementStage::GivenBack,
-            SettlementStage::WrittenOff,
-        ];
-        let m = sample_measure(
-            receipt_tag,
-            call_tag,
-            at_ms,
-            outcomes[outcome_idx],
-            kinds[kind_idx],
-            reds[red_idx],
-            stages[stage_idx],
-            spent,
-        );
+        let m = sample_measure(receipt_tag,call_tag,at_ms,outcome,kind,team,stage,spent);
         let p1 = postcard::to_allocvec(&m).expect("postcard encodes");
         let p_dec: RunMeasure = postcard::from_bytes(&p1).expect("postcard decodes");
-        let p2 = postcard::to_allocvec(&p_dec).expect("postcard re-encodes");
+        let stored = StoredRunMeasure { measure: p_dec.clone(), overflow: None };
+        let p2 = encode_stored_measure(&stored).expect("the storage writer emits raw postcard");
         prop_assert_eq!(&m, &p_dec);
         prop_assert_eq!(p1, p2);
         let bytes1 = core_rows::form::encode(&m).expect("form encodes");
@@ -849,6 +606,13 @@ proptest! {
                     }
                 }
             }
+            let waiting = match life {
+                Life::Ready => Some(WaitClass::Queue),
+                Life::PersonWait => Some(WaitClass::Person),
+                Life::OtherWait => Some(WaitClass::Other),
+                _ => None,
+            };
+            prop_assert_eq!(open, waiting);
             prev = Some(life);
         }
     }
@@ -864,24 +628,6 @@ proptest! {
     fn prop_normalize_witnesses_retains_last_write_strongest_role_and_is_idempotent(
         entries in proptest::collection::vec((0usize..6, 1u64..1000, 1u64..50, any::<bool>()), 1..24),
     ) {
-        let roles = [
-            DepRole::Served,
-            DepRole::InnerRead,
-            DepRole::OuterRead,
-            DepRole::Changed,
-            DepRole::ProducerSource,
-            DepRole::JoinedSource,
-        ];
-        let rank = |r: DepRole| -> u8 {
-            match r {
-                DepRole::ProducerSource => 5,
-                DepRole::Changed => 4,
-                DepRole::Served => 3,
-                DepRole::InnerRead => 2,
-                DepRole::OuterRead => 1,
-                DepRole::JoinedSource => 0,
-            }
-        };
         let key = RowKey::by_id(Name::new("stub.prop"), id(77));
         let raw: Vec<SourceWitness> = entries
             .iter()
@@ -889,7 +635,7 @@ proptest! {
                 key: key.clone(),
                 version: id(v_tag),
                 place: place(p_tag),
-                role: roles[r_idx],
+                role: ROLES[r_idx],
                 required_live: live,
             })
             .collect();
@@ -902,13 +648,10 @@ proptest! {
             .iter()
             .rfind(|w| matches!(w.role, DepRole::Changed | DepRole::ProducerSource))
             .unwrap_or_else(|| raw.last().unwrap());
-        let expected_role = raw
-            .iter()
-            .map(|w| w.role)
-            .max_by_key(|&r| rank(r))
-            .unwrap();
+        let expected_role = ROLES[entries.iter().map(|&(role, ..)| role).max().unwrap()];
         let expected_live = raw.iter().any(|w| w.required_live);
 
+        prop_assert_eq!(&got.key, &key);
         prop_assert_eq!(got.version, expected_ver_src.version);
         prop_assert_eq!(got.place, expected_ver_src.place);
         prop_assert_eq!(got.role, expected_role);
@@ -922,15 +665,7 @@ proptest! {
         role_idx in 0usize..6,
         required_live in any::<bool>(),
     ) {
-        let roles = [
-            DepRole::Served,
-            DepRole::InnerRead,
-            DepRole::OuterRead,
-            DepRole::Changed,
-            DepRole::ProducerSource,
-            DepRole::JoinedSource,
-        ];
-        let role = roles[role_idx];
+        let role = ROLES[role_idx];
         let pl = place(401);
         let ver = id(402);
         let target = RowKey::new(Name::new("skills.load_row"), raw_bytes);

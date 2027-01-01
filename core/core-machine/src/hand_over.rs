@@ -52,7 +52,7 @@ mod tests {
     use super::*;
     use crate::acts::{KIND_REMOVED, Removal, RemovalReason};
     use crate::pairing::{LinkAnswer, receiving_key_draft};
-    use crate::tests::{PLAIN, World, word};
+    use crate::tests::{World, word};
     use core_grant::Reach;
     use core_people::ActDraft;
 
@@ -65,19 +65,17 @@ mod tests {
         // Nothing can be sealed for a machine that has stated no receiving key.
         assert_eq!(word(w.part.next_home(&b)), words::NO_RECEIVING_KEY);
         let receives = core_secret::Keystore::in_memory().receiving_key().unwrap();
-        let stated = w.sign_next(&b_key, receiving_key_draft(b, receives.clone()));
-        w.fold(&stated, PLAIN).unwrap();
+        w.submit(&b_key, receiving_key_draft(b, receives.clone())).unwrap();
         let sealed_for = w.part.next_home(&b).unwrap();
         assert_eq!((sealed_for.machine, sealed_for.key, &sealed_for.receives), (b, w.public(&b_key), &receives));
         assert_eq!((sealed_for.owner, sealed_for.class), (w.owner, MachineClass::Yours));
         // The Owner changes what B is for: the image was sealed for another profile.
         let owner_key = w.owner_key.clone();
-        let changed = w.sign_next(&owner_key, World::profile(b, w.owner, MachineClass::Work, 2));
-        w.fold(&changed, PLAIN).unwrap();
+        w.submit(&owner_key, World::profile(b, w.owner, MachineClass::Work, 2)).unwrap();
         assert_ne!(w.part.next_home(&b).unwrap(), sealed_for);
         // Then B is removed before the adopt.
         let end = w.sign_next(&owner_key, ActDraft::of(KIND_REMOVED, &Removal { machine: b, reason: RemovalReason::ByOwner }));
-        w.fold(&end, PLAIN).unwrap();
+        w.fold(&end).unwrap();
         assert_eq!(word(w.part.next_home(&b)), words::REMOVED);
         // A machine with no answer of an Owner's is not handed the home.
         let (c, _, _) = w.pair(2, Reach::Vault, None, None);
@@ -91,8 +89,7 @@ mod tests {
         let yours = Some(LinkAnswer { owner: w.owner, class: MachineClass::Yours });
         let (b, b_key, _) = w.pair(1, Reach::Vault, yours, None);
         let receives = core_secret::Keystore::in_memory().receiving_key().unwrap();
-        let stated = w.sign_next(&b_key, receiving_key_draft(b, receives));
-        w.fold(&stated, PLAIN).unwrap();
+        let stated = w.submit(&b_key, receiving_key_draft(b, receives)).unwrap();
         w.part.next_home(&b).unwrap();
         w.part.hold_end(b, stated.id());
         assert_eq!(word(w.part.next_home(&b)), words::REMOVED);

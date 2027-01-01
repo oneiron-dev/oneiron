@@ -1,15 +1,20 @@
-//! One armed house clock runs the shipped boxed lead kit, and Claude's as before. Only the harness is a
-//! stand-in. A finished turn is one opening completed with the words of both; what a harness left undone is
-//! not tried again, but a refusal for capacity is, once, from its reset on; and a stop ends all it started.
+//! Installed boxed kits run under the Linux clock. macOS must refuse before touching a wake.
 use proofs_host::kit::Company;
-use proofs_host::program::{note, now_ms, said, script, text, wait_for, with};
+use proofs_host::native::json_lines;
+#[cfg(target_os = "linux")]
+use proofs_host::program::{now_ms, said, wait_for};
+use proofs_host::program::{script, text, with};
 use serde_json::{Value, json};
-use std::fs;
 use std::os::unix::fs::symlink;
-use std::process::{Child, Command, Stdio};
+#[cfg(target_os = "linux")]
+use std::{
+    fs,
+    process::{Child, Command, Stdio},
+};
 
-/// What a shell or a second parse would change.
+#[cfg(target_os = "linux")]
 const ORDER: &str = "check the ledger; $(touch ordered) 'as is' \"";
+#[cfg(target_os = "linux")]
 const ANSWER: &str = "an answer in the room";
 const CLAUDE: &str = r#"#!/usr/bin/python3 -I
 import json, pathlib, sys
@@ -35,7 +40,6 @@ for line in sys.stdin.buffer:
 server.stdin.close()
 sys.exit(server.wait())
 "#;
-/// The print harness in its box. `plan` says what else it does before it writes its report.
 const PRINT: &str = r#"#!/usr/bin/python3 -I
 import json, os, pathlib, signal, subprocess, sys, time
 plan, brief = json.load(open('plan')), sys.stdin.read()
@@ -60,10 +64,13 @@ sys.exit(plan.get('code', 0))
 struct Clock {
     company: Company,
     conversation: String,
+    #[cfg(target_os = "linux")]
     running: Option<Child>,
+    #[cfg(target_os = "linux")]
     ended: usize,
 }
 
+#[cfg(target_os = "linux")]
 impl Drop for Clock {
     fn drop(&mut self) {
         if let Some(mut clock) = self.running.take() {
@@ -86,7 +93,9 @@ impl Clock {
         let clock = Clock {
             company,
             conversation,
+            #[cfg(target_os = "linux")]
             running: None,
+            #[cfg(target_os = "linux")]
             ended: 0,
         };
         clock.limits(50);
@@ -99,13 +108,9 @@ impl Clock {
     }
 
     fn limits(&self, per_hour: usize) {
-        let world = text(&self.company.place["world"]);
-        let limits =
-            json!({"gap_s":{"Int":1}, "per_hour":{"Int":per_hour}, "deadline_s":{"Int":60}});
         self.company
-            .set("talk.wake.clock", json!({"Map":{(world):{"Map":limits}}}));
+            .wake_limits_with_deadline(1, per_hour as u64, 60);
     }
-
     fn profile(&self, name: &str, change: Value) {
         let own = &self.company;
         let entries = json!([{"name":"usual", "when":"ordinary work", "args":["--model", "model-one"]},
@@ -116,6 +121,19 @@ impl Clock {
         own.private(name, &with(&profile, change).to_string());
     }
 
+    fn say(&self, words: &str) {
+        let to_lead = json!([{"Person":self.company.lead.id}]);
+        let turn = self.company.post(&self.company.room, words, to_lead);
+        self.company.owner("talk.turn.post", turn);
+    }
+
+    fn runs(&self) -> Vec<Value> {
+        json_lines(&self.company.file("runs"))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Clock {
     fn command(&self, profile: &str) -> Command {
         let mut command = self.company.program();
         command
@@ -127,7 +145,6 @@ impl Clock {
         command
     }
 
-    /// The clock running this profile, in place of the one that runs.
     fn start(&mut self, profile: &str) {
         self.stop();
         self.running = Some(self.command(profile).stdout(Stdio::null()).spawn().unwrap());
@@ -146,13 +163,9 @@ impl Clock {
     }
 
     fn control(&self, title: &str) {
-        self.company.owner(
-            "notes.create",
-            note("observation", title, "", &["wake-pause"]),
-        );
+        self.company.note("observation", title, "", &["wake-pause"]);
     }
 
-    /// The lead's own timer, due now, for one entry of its list.
     fn timer(&self, entry: &str) {
         let (own, words) = (&self.company, format!("the next wake's reason: {ORDER}"));
         let tags = ["wake", &format!("wake-entry:{entry}")];
@@ -166,13 +179,6 @@ impl Clock {
         );
     }
 
-    fn say(&self, words: &str) {
-        let to_lead = json!([{"Person":self.company.lead.id}]);
-        let turn = self.company.post(&self.company.room, words, to_lead);
-        self.company.owner("talk.turn.post", turn);
-    }
-
-    /// What the boxed harness does at its next runs.
     fn plan(&self, plan: Value) {
         fs::write(self.company.new.join("plan"), plan.to_string()).unwrap();
     }
@@ -181,24 +187,12 @@ impl Clock {
         self.plan(json!({"child":true, "decision":decision, "report":{"status":"SUCCESS"}}));
     }
 
-    fn lines(&self, path: std::path::PathBuf) -> Vec<Value> {
-        let words = fs::read_to_string(path).unwrap_or_default();
-        words
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
-    }
-
     fn events(&self) -> Vec<Value> {
         let (own, world) = (&self.company, text(&self.company.place["world"]));
         let journal = own
             .file("home/.oneiron/clock")
             .join(text(&own.status["vault"]));
-        self.lines(journal.join(world).join("events.jsonl"))
-    }
-
-    fn runs(&self) -> Vec<Value> {
-        self.lines(self.company.file("runs"))
+        json_lines(&journal.join(world).join("events.jsonl"))
     }
 
     /// The next attempt that took a wake to end, once nothing it started is left on the host: the kinds of its
@@ -231,9 +225,8 @@ impl Clock {
         assert_eq!(left, 0, "a child outlived its turn");
         let mut events = self.events();
         events.retain(|event| event["session"] == end["session"]);
-        let mut turns = self.company.session(text(&end["session"]));
-        assert_eq!(turns.len(), 1, "one opening a turn");
-        let (_, end, words) = turns.remove(0);
+        let turns = self.company.session(text(&end["session"]));
+        let [(_, end, words)]: [(_, _, _); 1] = turns.try_into().expect("one opening per turn");
         (events, end, words)
     }
 
@@ -254,6 +247,7 @@ impl Clock {
     }
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn kit_piece() {
     let mut clock = Clock::new();
@@ -313,11 +307,7 @@ fn kit_piece() {
     // Refused for capacity, the input is held through a fresh process and run once from the reset on; the
     // refused start counts for no limit.
     clock.stop();
-    let starts = clock
-        .events()
-        .iter()
-        .filter(|event| event["kind"] == "start")
-        .count();
+    let starts = clock.company.clock_events("start").len();
     clock.limits(starts + 1);
     let reset = now_ms() / 1000 + 10;
     clock.plan(json!({"report":{"status":"quota_spent", "resets_at":[1, reset]}, "code":1}));
@@ -360,6 +350,7 @@ fn kit_piece() {
 
 /// Work needs no tool: a harness that wrote in its workspace before it called the provider full may have done all that was
 /// asked, so its input is not held. It never runs again, from the reset on either, and its start fills the hour.
+#[cfg(target_os = "linux")]
 #[test]
 fn work_in_the_workspace_is_no_refusal() {
     let mut clock = Clock::new();
@@ -382,4 +373,31 @@ fn work_in_the_workspace_is_no_refusal() {
     let ledger = fs::read_to_string(clock.company.new.join("ledger")).unwrap();
     assert_eq!(ledger, "One total.\n");
     clock.stop();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_boxed_turn_cannot_run_its_harness() {
+    use host_node::clock::{ClockError, read_profile};
+    let clock = Clock::new();
+    let company = &clock.company;
+    let team = proofs_host::seats::Team {
+        lead: company.lead.clone(),
+        carrier: company.carrier.clone(),
+        room: company.room.clone(),
+        grant: String::new(),
+    };
+    company.wakes("resumed");
+    clock.say("Which total stands?");
+    for name in ["claudes", "boxed"] {
+        let profile = company.file(name);
+        read_profile(&profile).unwrap();
+        crate::home::house_clock_refused(company, &team, &profile);
+    }
+    assert!(clock.runs().is_empty());
+    clock.profile("other", json!({"harness_protocol":"gemini"}));
+    assert!(matches!(
+        read_profile(&company.file("other")),
+        Err(ClockError::InvalidProfile)
+    ));
 }

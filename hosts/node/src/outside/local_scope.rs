@@ -21,6 +21,7 @@ use crate::outside::job_journal::{
     self, Environment, Facts, Journal, Probe, Record, Request as JournalRequest, Resource,
     State as JournalState, UnitManager,
 };
+use crate::outside::machine_switch;
 use crate::outside::peaks::CardWatch;
 use core_base::fingerprint::{FileHasher, Id, Purpose};
 use core_base::register::{Name, Refusal};
@@ -42,8 +43,7 @@ use core_memory::shapes::{TABLE_ARCHIVED, TABLE_MARK};
 use core_pack_api::decls::grant::{GrantBasis, Holder, HolderKind};
 use core_pack_api::decls::setting::{AtPlace, SetBy, SettingPlace, SlotStanding, Value};
 use core_pack_api::{
-    ActContext, ActInput, ContentHash, FarAnswer, READ_ROSTER, RequestKey, ScopeRoster,
-    ScopeRosterQuery,
+    ActContext, ActInput, ContentHash, FarAnswer, READ_ROSTER, ScopeRoster, ScopeRosterQuery,
 };
 use core_people::PersonId;
 use core_rows::memory::{EntityBody, TABLE_ENTITY};
@@ -51,6 +51,7 @@ use core_rows::scope::{Moment, Place, Window};
 use core_rows::store::{BlobHash, Row, RowKey, View};
 use core_schedule::{DueKey, DueRow};
 use core_secret::{KeyHandle, Keystore, PublicKey, PurposeSigner};
+use core_setting::{RowValue, ValueRow};
 use host_job_unit::{
     Backend, Bounds, Cause, End as UnitEnd, Error as UnitError, JobControl, Request as UnitRequest,
 };
@@ -1355,12 +1356,7 @@ impl LocalScopePort {
         Ok(ask)
     }
 
-    fn handle_describe(&self, payload: &[u8]) -> SendOutcome {
-        if decode_exact::<()>(payload).is_none() {
-            return SendOutcome::Failed {
-                why: "describe expects unit payload".into(),
-            };
-        }
+    fn handle_describe(&self) -> Result<Vec<u8>, String> {
         // Asked with nothing locked: a card's tool may take its time.
         let now = self.clock.now().authority;
         let node = self.node.as_ref();
@@ -1369,11 +1365,7 @@ impl LocalScopePort {
         let warm = self.scope.warm_inputs();
         let drain = self.scope.drained_since();
         let mut guard = self.lock_runtime();
-        let Some(rt) = guard.as_mut() else {
-            return SendOutcome::Failed {
-                why: "local scope is not bound".into(),
-            };
-        };
+        let rt = guard.as_mut().ok_or("local scope is not bound")?;
         if recover_missing_attempts(rt) {
             let _ = rt.durable.save(&self.scope.state);
         }
@@ -1417,9 +1409,7 @@ impl LocalScopePort {
             ready: matches!(drain, Ok(None)) && host_ready,
             drained_since: drain.ok().flatten(),
         };
-        SendOutcome::Sent {
-            answer: far_answer(200, encode(&facts)),
-        }
+        Ok(far_answer(200, encode(&facts)))
     }
 
     /// The card this launch names, as the machine lists it now, and what its unit will run on. The error says what the
@@ -1452,77 +1442,157 @@ impl LocalScopePort {
         Ok((card, Some(ran_on)))
     }
 
-    fn handle_launch(&self, wire: &WireRequest) -> SendOutcome {
-        let req_key = RequestKey {
-            act: wire.act,
-            number: u32::from(wire.number),
-        };
-        let Some(ask) = decode_exact::<ScopeLaunch>(&wire.payload) else {
-            return SendOutcome::Failed {
-                why: "malformed ScopeLaunch payload".into(),
-            };
-        };
-        let mut guard = self.lock_runtime();
-        let Some(rt) = guard.as_mut() else {
-            return SendOutcome::Failed {
-                why: "local scope is not bound".into(),
-            };
-        };
-        if let Some(saved) = rt.durable.by_request.get(&(req_key.act, req_key.number)) {
-            return SendOutcome::Sent {
-                answer: saved.clone(),
-            };
-        }
-        let receipt_key = (ask.key, "launch".to_string(), wire.act);
-        if let Some(saved) = rt.durable.receipts.get(&receipt_key) {
-            return SendOutcome::Sent {
-                answer: saved.clone(),
-            };
+    /// Only an uncertain journal start leaves a valid request without an answer.
+    fn post(&self, wire: &WireRequest) -> Result<Option<Vec<u8>>, String> {
+        enum Change {
+            Launch(Box<ScopeLaunch>),
+            Stop(StopKind),
+            Signal(Signal),
+            Forget,
         }
 
-        // Idempotency: if this attempt key already exists in the durable journal, never start a
-        // second unit; observe and answer its real state.
-        if let Ok(Some(existing)) = job_journal::committed(&rt.journal_dir, ask.key) {
-            let _ = recover_missing_attempt(rt, ask.key);
-            let state = observe_scope_state(
-                rt,
-                self.backend.as_ref(),
-                &self.scope.state,
-                &self.scope.mirror,
-                &self.scope.scratch,
-                ask.key,
-                Some(&existing),
-            );
-            let ans = far_answer(200, encode(&state));
-            rt.durable.receipts.insert(receipt_key, ans.clone());
-            rt.durable
+        let payload = &wire.payload;
+        let unknown = || format!("unknown local scope path {}", wire.path);
+        let op = wire.path.strip_prefix("/scope/").ok_or_else(unknown)?;
+        let (key, change) = match op {
+            "describe" => {
+                decode_exact::<()>(payload).ok_or("describe expects unit payload")?;
+                return self.handle_describe().map(Some);
+            }
+            "output" => {
+                let ask = decode_exact(payload).ok_or("malformed ScopeOutputAsk payload")?;
+                return Ok(Some(self.handle_output(ask)));
+            }
+            "look_up" => {
+                let ScopeKey { key } = decode_exact(payload).ok_or("malformed ScopeKey payload")?;
+                return self.handle_look_up(key).map(Some);
+            }
+            "launch" => {
+                let ask: ScopeLaunch =
+                    decode_exact(payload).ok_or("malformed ScopeLaunch payload")?;
+                (ask.key, Change::Launch(Box::new(ask)))
+            }
+            "stop" => {
+                let ScopeStop { key, kind } =
+                    decode_exact(payload).ok_or("malformed ScopeStop payload")?;
+                (key, Change::Stop(kind.unwrap_or_default()))
+            }
+            "signal" => {
+                let ScopeSignal { key, signal } =
+                    decode_exact(payload).ok_or("malformed ScopeSignal payload")?;
+                (key, Change::Signal(signal))
+            }
+            "forget" => {
+                let ScopeKey { key } = decode_exact(payload).ok_or("malformed ScopeKey payload")?;
+                (key, Change::Forget)
+            }
+            _ => return Err(unknown()),
+        };
+
+        let mut guard = self.lock_runtime();
+        let rt = guard.as_mut().ok_or("local scope is not bound")?;
+        let request = (wire.act, u32::from(wire.number));
+        let receipt = (key, op.to_owned(), wire.act);
+        // An early forget may have seen a running unit. A repeat must check for its end again.
+        let saved = match change {
+            Change::Launch(_) => rt
+                .durable
                 .by_request
-                .insert((req_key.act, req_key.number), ans.clone());
-            let _ = rt.durable.save(&self.scope.state);
-            return SendOutcome::Sent { answer: ans };
+                .get(&request)
+                .or_else(|| rt.durable.receipts.get(&receipt)),
+            Change::Stop(_) | Change::Signal(_) => rt.durable.receipts.get(&receipt),
+            Change::Forget => None,
+        };
+        if let Some(answer) = saved {
+            return Ok(Some(answer.clone()));
+        }
+
+        let state = match change {
+            Change::Launch(ask) => {
+                let Some(state) = self.handle_launch(rt, *ask)? else {
+                    return Ok(None);
+                };
+                state
+            }
+            Change::Stop(kind) => self.handle_stop(rt, key, kind),
+            Change::Signal(signal) => self.handle_signal(rt, key, wire.act, signal)?,
+            Change::Forget => self.handle_forget(rt, key),
+        };
+        let answer = far_answer(200, encode(&state));
+        rt.durable.by_request.insert(request, answer.clone());
+        rt.durable.receipts.insert(receipt, answer.clone());
+        // A failure to publish cannot undo the job action.
+        let _ = rt.durable.save(&self.scope.state);
+        Ok(Some(answer))
+    }
+
+    fn receipt(&self, rt: &mut Runtime, wire: &WireRequest) -> Option<Vec<u8>> {
+        if wire.method != "GET" || wire.path != "/scope/receipt" {
+            return None;
+        }
+        let query = |name: &str| {
+            wire.query
+                .iter()
+                .find(|(k, _)| k == name)
+                .map(|(_, v)| v.as_str())
+        };
+        let (key_hex, op, act_hex) = (query("key")?, query("op")?, query("act")?);
+        if act_hex != wire.act.to_hex() {
+            return None;
+        }
+        let key = Id::from_stored(&core_base::hex::decode::<33>(key_hex)?)?;
+        let receipt = (key, op.to_owned(), wire.act);
+        if let Some(answer) = rt.durable.receipts.get(&receipt) {
+            return Some(answer.clone());
+        }
+        if op != "launch" {
+            return None;
+        }
+        let state = self.committed_launch(rt, key)?;
+        if !matches!(
+            state,
+            ScopeState::Running { .. } | ScopeState::Stopping | ScopeState::Ended { .. }
+        ) {
+            return None;
+        }
+        // A receipt probe carries no original request number.
+        let answer = far_answer(200, encode(&state));
+        rt.durable.receipts.insert(receipt, answer.clone());
+        let _ = rt.durable.save(&self.scope.state);
+        Some(answer)
+    }
+
+    fn committed_launch(&self, rt: &mut Runtime, key: Id) -> Option<ScopeState> {
+        let Ok(Some(record)) = job_journal::committed(&rt.journal_dir, key) else {
+            return None;
+        };
+        let _ = recover_missing_attempt(rt, key);
+        Some(self.observe_scope_state(rt, key, Some(&record)))
+    }
+
+    fn handle_launch(
+        &self,
+        rt: &mut Runtime,
+        ask: ScopeLaunch,
+    ) -> Result<Option<ScopeState>, String> {
+        if let Some(state) = self.committed_launch(rt, ask.key) {
+            return Ok(Some(state));
         }
 
         let now = self.clock.now().authority;
         if !rt.facts.valid_bindings.contains(&ask.key) {
-            return SendOutcome::Failed {
-                why: "launch binding does not satisfy local constraints".into(),
-            };
+            return Err("launch binding does not satisfy local constraints".into());
         }
         let unit = self.asked_of_the_unit(&ask).and_then(|unit_ask| {
             let placement = rt.facts.placements.get(&ask.key);
             let validated = validate_launch_inputs(&self.scope, &unit_ask, now, placement)?;
             Ok((unit_ask.args, validated))
         });
-        let Ok((args, validated)) = unit else {
-            return SendOutcome::Failed {
-                why: "launch failed local validation".into(),
-            };
-        };
-        let Some(generation) = rt.facts.line_generation else {
-            return SendOutcome::Failed {
-                why: "local scope line is not open".into(),
-            };
-        };
+        let (args, validated) = unit.map_err(|_| "launch failed local validation")?;
+        let generation = rt
+            .facts
+            .line_generation
+            .ok_or("local scope line is not open")?;
         if !rt.facts.execution_on
             || !rt.facts.filled_by_linux_scope
             || !rt.facts.network_empty
@@ -1530,9 +1600,7 @@ impl LocalScopePort {
             || !rt.facts.room_valid
             || rt.facts.cancelled_orders.contains(&validated.order)
         {
-            return SendOutcome::Failed {
-                why: "local scope authority or order state no longer permits start".into(),
-            };
+            return Err("local scope authority or order state no longer permits start".into());
         }
         match crate::native_job::check_launch(
             &self.scope,
@@ -1550,24 +1618,18 @@ impl LocalScopePort {
             crate::native_job::LaunchGuard::NotNative | crate::native_job::LaunchGuard::Allow => {}
             crate::native_job::LaunchGuard::Hold(why)
             | crate::native_job::LaunchGuard::Refuse(why) => {
-                return SendOutcome::Failed { why: why.into() };
+                return Err(why.into());
             }
         }
         let detached_exp = if let Some(ticket) = rt.facts.detached_tickets.get(&ask.key) {
             if !rt.facts.detached_valid.contains(&ask.key) {
-                return SendOutcome::Failed {
-                    why: "detached worker selection no longer stands at launch".into(),
-                };
+                return Err("detached worker selection no longer stands at launch".into());
             }
             let Some(product) = crate::detached::product_from_filename(&ticket.deliverable) else {
-                return SendOutcome::Failed {
-                    why: "detached worker deliverable invalid".into(),
-                };
+                return Err("detached worker deliverable invalid".into());
             };
             if !detached_launch_matches_ticket(&ask, &validated.spec, ticket) {
-                return SendOutcome::Failed {
-                    why: "detached worker launch does not match frozen ticket manifest".into(),
-                };
+                return Err("detached worker launch does not match frozen ticket manifest".into());
             }
             Some(DetachedExpectation {
                 ticket: ticket.ticket,
@@ -1581,30 +1643,18 @@ impl LocalScopePort {
             None
         };
 
-        let (card, ran_on) = match self.read_for(&ask) {
-            Ok(read) => read,
-            Err(why) => return SendOutcome::Failed { why: why.into() },
-        };
-
+        let (card, ran_on) = self.read_for(&ask)?;
         let scratch_dir = self.scope.scratch.join(ask.key.to_hex());
-        if let Err(e) = ensure_protected_dir(&scratch_dir) {
-            return SendOutcome::Failed {
-                why: format!("cannot prepare scratch directory: {e}"),
-            };
-        }
-        // A new attempt of a run that keeps checkpoints is shown the last whole one of its order.
-        let shown = training::before_launch(
+        ensure_protected_dir(&scratch_dir)
+            .map_err(|e| format!("cannot prepare scratch directory: {e}"))?;
+        training::before_launch(
             &self.scope.state,
             &scratch_dir,
             validated.order,
             ask.key,
             &ask,
-        );
-        if let Err(e) = shown {
-            return SendOutcome::Failed {
-                why: format!("cannot show the run's last checkpoint: {e}"),
-            };
-        }
+        )
+        .map_err(|e| format!("cannot show the run's last checkpoint: {e}"))?;
 
         let journal_req = JournalRequest {
             key: ask.key,
@@ -1691,22 +1741,20 @@ impl LocalScopePort {
                 .receipts
                 .insert(ran_on_key(ask.key), encode(&ran_on));
         }
+        let meta = AttemptMeta {
+            order: validated.order,
+            attempt: validated.attempt,
+            cutoff_at: validated.effective_cutoff,
+            outputs: ask.outputs,
+            observed_end: None,
+            settlement_receipt: None,
+            forgotten: false,
+            detached: detached_exp,
+            verified_outcome: None,
+        };
         match started {
             Ok(_) | Err(job_journal::Error::Barred) => {
-                rt.durable.attempts.insert(
-                    ask.key,
-                    AttemptMeta {
-                        order: validated.order,
-                        attempt: validated.attempt,
-                        cutoff_at: validated.effective_cutoff,
-                        outputs: ask.outputs.clone(),
-                        observed_end: None,
-                        settlement_receipt: None,
-                        forgotten: false,
-                        detached: detached_exp.clone(),
-                        verified_outcome: None,
-                    },
-                );
+                rt.durable.attempts.insert(ask.key, meta);
                 let state = if started.is_ok() {
                     ScopeState::Running {
                         cutoff_at: Some(validated.effective_cutoff),
@@ -1714,67 +1762,24 @@ impl LocalScopePort {
                 } else {
                     // Barred, or failed by the host: its end is recorded, at no length, with the
                     // word or with what the host said.
-                    observe_scope_state(
-                        rt,
-                        self.backend.as_ref(),
-                        &self.scope.state,
-                        &self.scope.mirror,
-                        &self.scope.scratch,
-                        ask.key,
-                        None,
-                    )
+                    self.observe_scope_state(rt, ask.key, None)
                 };
-                let ans = far_answer(200, encode(&state));
-                rt.durable.receipts.insert(receipt_key, ans.clone());
-                rt.durable
-                    .by_request
-                    .insert((req_key.act, req_key.number), ans.clone());
-                let _ = rt.durable.save(&self.scope.state);
-                SendOutcome::Sent { answer: ans }
+                Ok(Some(state))
             }
             Err(job_journal::Error::Uncertain) => {
-                rt.durable.attempts.entry(ask.key).or_insert(AttemptMeta {
-                    order: validated.order,
-                    attempt: validated.attempt,
-                    cutoff_at: validated.effective_cutoff,
-                    outputs: ask.outputs.clone(),
-                    observed_end: None,
-                    settlement_receipt: None,
-                    forgotten: false,
-                    detached: detached_exp,
-                    verified_outcome: None,
-                });
+                rt.durable.attempts.entry(ask.key).or_insert(meta);
                 let _ = rt.durable.save(&self.scope.state);
-                SendOutcome::Unknown
+                Ok(None)
             }
-            Err(err) => SendOutcome::Failed {
-                why: format!("local job journal refused start: {err:?}"),
-            },
+            Err(err) => Err(format!("local job journal refused start: {err:?}")),
         }
     }
 
-    fn handle_look_up(&self, payload: &[u8]) -> SendOutcome {
-        let Some(ScopeKey { key }) = decode_exact::<ScopeKey>(payload) else {
-            return SendOutcome::Failed {
-                why: "malformed ScopeKey payload".into(),
-            };
-        };
+    fn handle_look_up(&self, key: Id) -> Result<Vec<u8>, String> {
         let mut guard = self.lock_runtime();
-        let Some(rt) = guard.as_mut() else {
-            return SendOutcome::Failed {
-                why: "local scope is not bound".into(),
-            };
-        };
+        let rt = guard.as_mut().ok_or("local scope is not bound")?;
         let _ = recover_missing_attempt(rt, key);
-        let state = observe_scope_state(
-            rt,
-            self.backend.as_ref(),
-            &self.scope.state,
-            &self.scope.mirror,
-            &self.scope.scratch,
-            key,
-            None,
-        );
+        let state = self.observe_scope_state(rt, key, None);
         let _ = rt.durable.save(&self.scope.state);
         // While a trainer's attempt runs, each whole checkpoint it wrote is kept here by its hash, and the scope looks
         // whether the attempt holds its card alone.
@@ -1803,45 +1808,15 @@ impl LocalScopePort {
             so_far,
             said: rt.job_control.failed(key).ok().flatten(),
         };
-        SendOutcome::Sent {
-            answer: far_answer(200, encode(&seen)),
-        }
+        Ok(far_answer(200, encode(&seen)))
     }
 
-    fn handle_stop(&self, wire: &WireRequest) -> SendOutcome {
-        let req_key = RequestKey {
-            act: wire.act,
-            number: u32::from(wire.number),
-        };
-        let Some(ScopeStop { key, kind }) = decode_exact::<ScopeStop>(&wire.payload) else {
-            return SendOutcome::Failed {
-                why: "malformed ScopeStop payload".into(),
-            };
-        };
-        let kind = kind.unwrap_or_default();
-        let mut guard = self.lock_runtime();
-        let Some(rt) = guard.as_mut() else {
-            return SendOutcome::Failed {
-                why: "local scope is not bound".into(),
-            };
-        };
-        let receipt_key = (key, "stop".to_string(), wire.act);
-        if let Some(saved) = rt.durable.receipts.get(&receipt_key) {
-            return SendOutcome::Sent {
-                answer: saved.clone(),
-            };
-        }
+    fn handle_stop(&self, rt: &mut Runtime, key: Id, kind: StopKind) -> ScopeState {
         let _ = recover_missing_attempt(rt, key);
-        let state = match job_journal::committed(&rt.journal_dir, key) {
-            Ok(Some(record)) if record.state == JournalState::Closed => observe_scope_state(
-                rt,
-                self.backend.as_ref(),
-                &self.scope.state,
-                &self.scope.mirror,
-                &self.scope.scratch,
-                key,
-                Some(&record),
-            ),
+        match job_journal::committed(&rt.journal_dir, key) {
+            Ok(Some(record)) if record.state == JournalState::Closed => {
+                self.observe_scope_state(rt, key, Some(&record))
+            }
             Ok(Some(record)) => {
                 let (backend, clock) = (self.backend.as_ref(), self.clock.as_ref());
                 match put_stop(rt, backend, clock, &record, kind) {
@@ -1851,145 +1826,61 @@ impl LocalScopePort {
             }
             Ok(None) => ScopeState::NotKnown,
             Err(_) => ScopeState::CannotTell,
-        };
-        let ans = far_answer(200, encode(&state));
-        rt.durable.receipts.insert(receipt_key, ans.clone());
-        rt.durable
-            .by_request
-            .insert((req_key.act, req_key.number), ans.clone());
-        let _ = rt.durable.save(&self.scope.state);
-        SendOutcome::Sent { answer: ans }
+        }
     }
 
-    fn handle_signal(&self, wire: &WireRequest) -> SendOutcome {
-        let req_key = RequestKey {
-            act: wire.act,
-            number: u32::from(wire.number),
-        };
-        let Some(ScopeSignal { key, signal }) = decode_exact::<ScopeSignal>(&wire.payload) else {
-            return SendOutcome::Failed {
-                why: "malformed ScopeSignal payload".into(),
-            };
-        };
-        let mut guard = self.lock_runtime();
-        let Some(rt) = guard.as_mut() else {
-            return SendOutcome::Failed {
-                why: "local scope is not bound".into(),
-            };
-        };
-        let receipt_key = (key, "signal".to_string(), wire.act);
-        if let Some(saved) = rt.durable.receipts.get(&receipt_key) {
-            return SendOutcome::Sent {
-                answer: saved.clone(),
-            };
-        }
+    fn handle_signal(
+        &self,
+        rt: &mut Runtime,
+        key: Id,
+        act: Id,
+        signal: Signal,
+    ) -> Result<ScopeState, String> {
         let _ = recover_missing_attempt(rt, key);
-        let committed = job_journal::committed(&rt.journal_dir, key);
-        let state = match &committed {
-            Ok(Some(record)) => observe_scope_state(
-                rt,
-                self.backend.as_ref(),
-                &self.scope.state,
-                &self.scope.mirror,
-                &self.scope.scratch,
-                key,
-                Some(record),
-            ),
-            Ok(None) => ScopeState::NotKnown,
-            Err(_) => ScopeState::CannotTell,
+        let record = match job_journal::committed(&rt.journal_dir, key) {
+            Ok(Some(record)) => record,
+            Ok(None) => return Ok(ScopeState::NotKnown),
+            Err(_) => return Ok(ScopeState::CannotTell),
         };
         // Observing the unit can itself close a previously running journal entry.
-        if let Ok(Some(record)) = committed
-            && record.state != JournalState::Closed
+        let state = self.observe_scope_state(rt, key, Some(&record));
+        if record.state != JournalState::Closed
             && !matches!(state, ScopeState::Ended { .. } | ScopeState::NotKnown)
         {
             let scratch = self.scope.scratch.join(key.to_hex());
             let at = self.clock.now().authority;
-            if let Err(e) = deliver_signal(&scratch, wire.act, at, signal) {
-                return SendOutcome::Failed {
-                    why: format!("cannot deliver local scope signal: {e}"),
-                };
-            }
-            rt.durable.signals.insert((key, wire.act), (at, signal));
+            deliver_signal(&scratch, act, at, signal)
+                .map_err(|e| format!("cannot deliver local scope signal: {e}"))?;
+            rt.durable.signals.insert((key, act), (at, signal));
         }
-        let ans = far_answer(200, encode(&state));
-        rt.durable.receipts.insert(receipt_key, ans.clone());
-        rt.durable
-            .by_request
-            .insert((req_key.act, req_key.number), ans.clone());
-        let _ = rt.durable.save(&self.scope.state);
-        SendOutcome::Sent { answer: ans }
+        Ok(state)
     }
 
-    fn handle_forget(&self, wire: &WireRequest) -> SendOutcome {
-        let req_key = RequestKey {
-            act: wire.act,
-            number: u32::from(wire.number),
-        };
-        let Some(ScopeKey { key }) = decode_exact::<ScopeKey>(&wire.payload) else {
-            return SendOutcome::Failed {
-                why: "malformed ScopeKey payload".into(),
-            };
-        };
-        let mut guard = self.lock_runtime();
-        let Some(rt) = guard.as_mut() else {
-            return SendOutcome::Failed {
-                why: "local scope is not bound".into(),
-            };
-        };
+    fn handle_forget(&self, rt: &mut Runtime, key: Id) -> ScopeState {
         let _ = recover_missing_attempt(rt, key);
-        let state = if let Some(meta) = rt.durable.attempts.get_mut(&key) {
-            if meta.observed_end.is_some() {
-                meta.forgotten = true;
-                rt.stops.remove(&key);
-                let scratch = self.scope.scratch.join(key.to_hex());
-                let _ = fs::remove_dir_all(&scratch);
-                ScopeState::NotKnown
-            } else {
-                observe_scope_state(
-                    rt,
-                    self.backend.as_ref(),
-                    &self.scope.state,
-                    &self.scope.mirror,
-                    &self.scope.scratch,
-                    key,
-                    None,
-                )
-            }
-        } else {
-            ScopeState::NotKnown
+        let Some(meta) = rt.durable.attempts.get_mut(&key) else {
+            return ScopeState::NotKnown;
         };
-        let ans = far_answer(200, encode(&state));
-        rt.durable
-            .receipts
-            .insert((key, "forget".to_string(), wire.act), ans.clone());
-        rt.durable
-            .by_request
-            .insert((req_key.act, req_key.number), ans.clone());
-        let _ = rt.durable.save(&self.scope.state);
-        SendOutcome::Sent { answer: ans }
+        if meta.observed_end.is_some() {
+            meta.forgotten = true;
+            rt.stops.remove(&key);
+            let scratch = self.scope.scratch.join(key.to_hex());
+            let _ = fs::remove_dir_all(&scratch);
+            ScopeState::NotKnown
+        } else {
+            self.observe_scope_state(rt, key, None)
+        }
     }
 
-    fn handle_output(&self, payload: &[u8]) -> SendOutcome {
-        let Some(ask) = decode_exact::<ScopeOutputAsk>(payload) else {
-            return SendOutcome::Failed {
-                why: "malformed ScopeOutputAsk payload".into(),
-            };
-        };
+    fn handle_output(&self, ask: ScopeOutputAsk) -> Vec<u8> {
         let rel = Path::new(&ask.name);
         if !is_plain(rel) {
-            return SendOutcome::Sent {
-                answer: far_answer(404, Vec::new()),
-            };
+            return far_answer(404, Vec::new());
         }
         let base = self.scope.scratch.join(ask.key.to_hex());
         match read_regular_slice(&base, rel, ask.from, ask.len) {
-            Some(bytes) => SendOutcome::Sent {
-                answer: far_answer(200, bytes),
-            },
-            None => SendOutcome::Sent {
-                answer: far_answer(404, Vec::new()),
-            },
+            Some(bytes) => far_answer(200, bytes),
+            None => far_answer(404, Vec::new()),
         }
     }
 }
@@ -2077,17 +1968,10 @@ impl OutsidePort for LocalScopePort {
                     .into(),
             };
         }
-        match wire.path.as_str() {
-            "/scope/describe" => self.handle_describe(&wire.payload),
-            "/scope/launch" => self.handle_launch(&wire),
-            "/scope/look_up" => self.handle_look_up(&wire.payload),
-            "/scope/stop" => self.handle_stop(&wire),
-            "/scope/signal" => self.handle_signal(&wire),
-            "/scope/forget" => self.handle_forget(&wire),
-            "/scope/output" => self.handle_output(&wire.payload),
-            _ => SendOutcome::Failed {
-                why: format!("unknown local scope path {}", wire.path),
-            },
+        match self.post(&wire) {
+            Ok(Some(answer)) => SendOutcome::Sent { answer },
+            Ok(None) => SendOutcome::Unknown,
+            Err(why) => SendOutcome::Failed { why },
         }
     }
 
@@ -2103,66 +1987,15 @@ impl OutsidePort for LocalScopePort {
             return LookUp::CannotTell;
         };
         if wire.is_look_up {
-            if wire.method != "GET" || wire.path != "/scope/receipt" {
-                return LookUp::CannotTell;
-            }
-            let query_of = |name: &str| {
-                wire.query
-                    .iter()
-                    .find(|(k, _)| k == name)
-                    .map(|(_, v)| v.as_str())
-            };
-            let (Some(key_hex), Some(op), Some(act_hex)) =
-                (query_of("key"), query_of("op"), query_of("act"))
-            else {
-                return LookUp::CannotTell;
-            };
-            if act_hex != wire.act.to_hex() {
-                return LookUp::CannotTell;
-            }
-            let Some(key_bytes) = core_base::hex::decode::<33>(key_hex) else {
-                return LookUp::CannotTell;
-            };
-            let Some(key) = Id::from_stored(&key_bytes) else {
-                return LookUp::CannotTell;
-            };
-            if let Some(saved) = rt.durable.receipts.get(&(key, op.to_string(), wire.act)) {
-                return LookUp::Answered {
-                    answer: saved.clone(),
-                };
-            }
-            if op == "launch"
-                && let Ok(Some(record)) = job_journal::committed(&rt.journal_dir, key)
-            {
-                let _ = recover_missing_attempt(rt, key);
-                let state = observe_scope_state(
-                    rt,
-                    self.backend.as_ref(),
-                    &self.scope.state,
-                    &self.scope.mirror,
-                    &self.scope.scratch,
-                    key,
-                    Some(&record),
-                );
-                if matches!(
-                    state,
-                    ScopeState::Running { .. } | ScopeState::Stopping | ScopeState::Ended { .. }
-                ) {
-                    let ans = far_answer(200, encode(&state));
-                    rt.durable
-                        .receipts
-                        .insert((key, op.to_string(), wire.act), ans.clone());
-                    let _ = rt.durable.save(&self.scope.state);
-                    return LookUp::Answered { answer: ans };
-                }
-            }
-            return LookUp::CannotTell;
+            return self
+                .receipt(rt, &wire)
+                .map_or(LookUp::CannotTell, |answer| LookUp::Answered { answer });
         }
-        let req_key = RequestKey {
-            act: wire.act,
-            number: u32::from(wire.number),
-        };
-        match rt.durable.by_request.get(&(req_key.act, req_key.number)) {
+        match rt
+            .durable
+            .by_request
+            .get(&(wire.act, u32::from(wire.number)))
+        {
             Some(saved) => LookUp::Sent {
                 answer: saved.clone(),
             },
@@ -3259,13 +3092,13 @@ fn detached_launch_matches_ticket(ask: &ScopeLaunch, spec: &UnitSpec, ticket: &J
 }
 
 fn scan_detached_outputs(
-    mirror_root: &Path,
-    scratch_root: &Path,
+    scope: &LocalScope,
     key: Id,
     exp: &DetachedExpectation,
-    expected_model: Option<&str>,
 ) -> Option<(Vec<ScopeOutput>, String, String)> {
-    // Verify pinned mirror entry and inputs are still intact (not stale).
+    let expected_model = crate::native_job::expected_model_for(&scope.state, key).ok()?;
+    let handed = crate::native_job::handed_for(&scope.state, key).ok()?;
+    let mirror_root = &scope.mirror;
     if read_regular_hash(mirror_root, Path::new(&exp.entry)) != Some(exp.entry_pin) {
         return None;
     }
@@ -3274,7 +3107,7 @@ fn scan_detached_outputs(
             return None;
         }
     }
-    let base = scratch_root.join(key.to_hex());
+    let base = scope.scratch.join(key.to_hex());
     let base_meta = fs::symlink_metadata(&base).ok()?;
     if base_meta.file_type().is_symlink() || !base_meta.is_dir() {
         return None;
@@ -3298,6 +3131,8 @@ fn scan_detached_outputs(
     if completion.ticket != exp.ticket
         || completion.product != exp.product
         || completion.digest != prod_digest
+        // A native turn can only publish the product handed to the host.
+        || handed.is_some_and(|digest| digest != prod_digest)
         || completion.reported_model.trim().is_empty()
         || expected_model.is_some_and(|want| completion.reported_model != want)
     {
@@ -3376,148 +3211,107 @@ fn completed_checkpoint(scratch: &Path, key: Id) -> Option<CheckpointSeen> {
     serde_json::from_slice(&bytes).ok()
 }
 
-fn observe_scope_state(
-    rt: &mut Runtime,
-    backend: &dyn Backend,
-    state_root: &Path,
-    mirror_root: &Path,
-    scratch_root: &Path,
-    key: Id,
-    fallback_record: Option<&Record>,
-) -> ScopeState {
-    if let Some(meta) = rt.durable.attempts.get(&key)
-        && meta.forgotten
-    {
-        return ScopeState::NotKnown;
-    }
-    let manager = LocalUnitManager {
-        job_control: &rt.job_control,
-        backend,
-        now: Moment(0),
-        launch_req: None,
-    };
-    let status = rt.journal.status(key, &manager);
-    let observed_end = match rt.job_control.end(key) {
-        Ok(Some(end)) => Some(ObservedEnd::from(&end)),
-        _ => rt
-            .durable
-            .attempts
-            .get(&key)
-            .and_then(|m| m.observed_end.clone()),
-    };
-    if let Some(end) = observed_end {
-        let (declared, detached) = rt
-            .durable
-            .attempts
-            .get(&key)
-            .map(|m| (m.outputs.clone(), m.detached.clone()))
-            .unwrap_or_default();
-        if let Some(meta) = rt.durable.attempts.get_mut(&key) {
-            meta.observed_end = Some(end.clone());
+impl LocalScopePort {
+    fn observe_scope_state(
+        &self,
+        rt: &mut Runtime,
+        key: Id,
+        fallback_record: Option<&Record>,
+    ) -> ScopeState {
+        if let Some(meta) = rt.durable.attempts.get(&key)
+            && meta.forgotten
+        {
+            return ScopeState::NotKnown;
         }
-        // A unit that never ran, barred or failed by its host, left nothing to look for.
-        if matches!(end.cause, StoredCause::Barred | StoredCause::Failed) {
-            let mut end = end.to_gpu_end();
-            if let Ok(Some(word)) = rt.job_control.barred(key) {
-                end.cause = word;
+        let manager = LocalUnitManager {
+            job_control: &rt.job_control,
+            backend: self.backend.as_ref(),
+            now: Moment(0),
+            launch_req: None,
+        };
+        let status = rt.journal.status(key, &manager);
+        let observed_end = match rt.job_control.end(key) {
+            Ok(Some(end)) => Some(ObservedEnd::from(&end)),
+            _ => rt
+                .durable
+                .attempts
+                .get(&key)
+                .and_then(|m| m.observed_end.clone()),
+        };
+        if let Some(end) = observed_end {
+            let mut meta = rt.durable.attempts.get_mut(&key);
+            if let Some(meta) = meta.as_mut() {
+                meta.observed_end = Some(end.clone());
             }
-            return ScopeState::Ended {
-                end,
-                outputs: Vec::new(),
-            };
-        }
-        if let Some(exp) = detached {
-            if end.cause == StoredCause::Exited && end.exit == Some(0) {
-                let expected = crate::native_job::expected_model_for(state_root, key)
-                    .and_then(|model| Ok((model, crate::native_job::handed_for(state_root, key)?)));
-                let (expected_model, handed) = match expected {
-                    Ok(expected) => expected,
-                    Err(_) => {
-                        if let Some(meta) = rt.durable.attempts.get_mut(&key) {
-                            meta.verified_outcome = None;
-                        }
-                        return ScopeState::Ended {
-                            end: GpuEnd {
-                                cause: gpu_words::OUTPUT_MISMATCH,
-                                occupied_ms: end.empty.0.saturating_sub(end.start.0),
-                                exit: end.exit,
-                                checkpoint: None,
-                            },
-                            outputs: Vec::new(),
-                        };
-                    }
-                };
-                return match scan_detached_outputs(
-                    mirror_root,
-                    scratch_root,
-                    key,
-                    &exp,
-                    expected_model.as_deref(),
-                )
-                // A native turn's product is what its host kept as handed in, and nothing else.
-                .filter(|(outputs, ..)| {
-                    handed.is_none_or(|digest| {
-                        outputs
-                            .first()
-                            .is_some_and(|product| product.hash == BlobHash(digest))
-                    })
-                }) {
-                    Some((outputs, verdict_line, reported_model)) => {
-                        if let Some(meta) = rt.durable.attempts.get_mut(&key) {
-                            meta.verified_outcome = Some((verdict_line, reported_model));
-                        }
-                        ScopeState::Ended {
-                            end: end.to_gpu_end(),
-                            outputs,
-                        }
-                    }
-                    None => {
-                        if let Some(meta) = rt.durable.attempts.get_mut(&key) {
-                            meta.verified_outcome = None;
-                        }
-                        ScopeState::Ended {
-                            end: GpuEnd {
-                                cause: gpu_words::OUTPUT_MISMATCH,
-                                occupied_ms: end.empty.0.saturating_sub(end.start.0),
-                                exit: end.exit,
-                                checkpoint: None,
-                            },
-                            outputs: Vec::new(),
-                        }
-                    }
-                };
-            }
-            return ScopeState::Ended {
-                end: end.to_gpu_end(),
-                outputs: Vec::new(),
-            };
-        }
-        // A trainer's attempt that keeps checkpoints has its last whole ones kept, and its end names the latest.
-        let checkpoint = training::at_end(state_root, scratch_root, key);
-        let outputs = collect_existing_outputs(scratch_root, key, &declared);
-        let mut end = end.to_gpu_end();
-        end.checkpoint = end.checkpoint.or(checkpoint);
-        return ScopeState::Ended { end, outputs };
-    }
-    match status {
-        Ok(Some(record)) => match record.state {
-            JournalState::Intent | JournalState::Running => ScopeState::Running {
-                cutoff_at: Some(record.request.cutoff),
-            },
-            JournalState::Stopping => ScopeState::Stopping,
-            JournalState::Uncertain => ScopeState::CannotTell,
-            JournalState::Closed => ScopeState::CannotTell,
-        },
-        Ok(None) => match fallback_record {
-            Some(r) if r.state == JournalState::Stopping => ScopeState::Stopping,
-            Some(r) if matches!(r.state, JournalState::Intent | JournalState::Running) => {
-                ScopeState::Running {
-                    cutoff_at: Some(r.request.cutoff),
+            // A unit that never ran, barred or failed by its host, left nothing to look for.
+            if matches!(end.cause, StoredCause::Barred | StoredCause::Failed) {
+                let mut end = end.to_gpu_end();
+                if let Ok(Some(word)) = rt.job_control.barred(key) {
+                    end.cause = word;
                 }
+                return ScopeState::Ended {
+                    end,
+                    outputs: Vec::new(),
+                };
             }
-            _ => ScopeState::NotKnown,
-        },
-        Err(_) => ScopeState::CannotTell,
+            if let Some(meta) = meta.as_mut()
+                && let Some(exp) = &meta.detached
+            {
+                if end.cause == StoredCause::Exited && end.exit == Some(0) {
+                    return match scan_detached_outputs(&self.scope, key, exp) {
+                        Some((outputs, verdict_line, reported_model)) => {
+                            meta.verified_outcome = Some((verdict_line, reported_model));
+                            ScopeState::Ended {
+                                end: end.to_gpu_end(),
+                                outputs,
+                            }
+                        }
+                        None => {
+                            meta.verified_outcome = None;
+                            ScopeState::Ended {
+                                end: GpuEnd {
+                                    cause: gpu_words::OUTPUT_MISMATCH,
+                                    occupied_ms: end.empty.0.saturating_sub(end.start.0),
+                                    exit: end.exit,
+                                    checkpoint: None,
+                                },
+                                outputs: Vec::new(),
+                            }
+                        }
+                    };
+                }
+                return ScopeState::Ended {
+                    end: end.to_gpu_end(),
+                    outputs: Vec::new(),
+                };
+            }
+            // A trainer's attempt that keeps checkpoints has its last whole ones kept, and its end names the latest.
+            let checkpoint = training::at_end(&self.scope.state, &self.scope.scratch, key);
+            let declared = meta.map(|m| m.outputs.as_slice()).unwrap_or_default();
+            let outputs = collect_existing_outputs(&self.scope.scratch, key, declared);
+            let mut end = end.to_gpu_end();
+            end.checkpoint = end.checkpoint.or(checkpoint);
+            return ScopeState::Ended { end, outputs };
+        }
+        match status {
+            Ok(Some(record)) => match record.state {
+                JournalState::Intent | JournalState::Running => ScopeState::Running {
+                    cutoff_at: Some(record.request.cutoff),
+                },
+                JournalState::Stopping => ScopeState::Stopping,
+                JournalState::Uncertain | JournalState::Closed => ScopeState::CannotTell,
+            },
+            Ok(None) => match fallback_record {
+                Some(r) if r.state == JournalState::Stopping => ScopeState::Stopping,
+                Some(r) if matches!(r.state, JournalState::Intent | JournalState::Running) => {
+                    ScopeState::Running {
+                        cutoff_at: Some(r.request.cutoff),
+                    }
+                }
+                _ => ScopeState::NotKnown,
+            },
+            Err(_) => ScopeState::CannotTell,
+        }
     }
 }
 
@@ -3712,17 +3506,14 @@ fn collect_vault_facts(read: &ReadState, scope: &LocalScope, machine: Id) -> Vau
         .get(&gpu_keys::MACHINE_EXECUTION)
         .and_then(Value::as_name)
         .is_some_and(|n| n.as_str() == "on")
-        && execution_set_by_owner_or_paired_switch(read, &owners, machine);
+        && Execution::Snapshot(read, &owners)
+            .authorized_slot(machine)
+            .is_some();
     let filled_by_linux_scope = gpu
         .get(&gpu_keys::SCOPE_FILLED_BY)
         .and_then(Value::as_text)
         .is_some_and(|t| t == PROVIDER_NAME)
-        && setting_set_by_owner_at_machine_or_vault(
-            view,
-            &owners,
-            &gpu_keys::SCOPE_FILLED_BY,
-            machine,
-        );
+        && owner_setting_row(view, &owners, &gpu_keys::SCOPE_FILLED_BY, Some(machine)).is_some();
     let network_empty = gpu
         .get(&gpu_keys::MACHINE_NETWORK)
         .and_then(Value::as_list)
@@ -3991,32 +3782,28 @@ fn held_here(rt: &Runtime) -> measure::Held {
 }
 
 fn setting_row_key(key: &Name, machine: Option<Id>) -> RowKey {
-    let mut bytes = key.as_str().as_bytes().to_vec();
-    bytes.push(0);
-    match machine {
-        None => bytes.push(0), // SettingPlace::Vault
-        Some(id) => {
-            bytes.push(3); // SettingPlace::Machine(id)
-            bytes.extend_from_slice(&id.to_stored());
-        }
+    let place = machine.map_or(SettingPlace::Vault, SettingPlace::Machine);
+    core_setting::value_row_key(key, &place)
+}
+
+fn settled_value(row: &Row) -> Option<Value> {
+    let stored: ValueRow = row.read()?;
+    match stored.value {
+        RowValue::Set(value) if stored.standing == SlotStanding::Settled => Some(value),
+        _ => None,
     }
-    RowKey::new(Name::new("setting.value"), bytes)
 }
 
-#[derive(Deserialize)]
-struct StoredSettingValueRow {
-    #[allow(dead_code)]
-    key: Name,
-    #[allow(dead_code)]
-    place: SettingPlace,
-    value: StoredRowValue,
-    standing: SlotStanding,
-}
-
-#[derive(Deserialize)]
-enum StoredRowValue {
-    Set(Value),
-    Unreadable,
+fn owner_setting_row(
+    view: &dyn View,
+    owners: &[PersonId],
+    key: &Name,
+    machine: Option<Id>,
+) -> Option<Row> {
+    let row = machine
+        .and_then(|id| view.get(&setting_row_key(key, Some(id))))
+        .or_else(|| view.get(&setting_row_key(key, None)))?;
+    is_direct_owner_write(view, &row, |id| owners.contains(&PersonId(id))).then_some(row)
 }
 
 fn read_owner_setting_value(
@@ -4025,48 +3812,11 @@ fn read_owner_setting_value(
     key: &Name,
     machine: Option<Id>,
 ) -> Option<Value> {
-    let row = view.get(&setting_row_key(key, machine))?;
-    if !is_direct_owner_write(view, owners, &row) {
-        return None;
-    }
-    let stored: StoredSettingValueRow = row.read()?;
-    if stored.standing != SlotStanding::Settled {
-        return None;
-    }
-    match stored.value {
-        StoredRowValue::Set(v) => Some(v),
-        StoredRowValue::Unreadable => None,
-    }
+    settled_value(&owner_setting_row(view, owners, key, machine)?)
 }
 
-fn read_owner_machine_or_vault_setting(
-    view: &dyn View,
-    owners: &[PersonId],
-    key: &Name,
-    machine: Id,
-) -> Option<Value> {
-    if view.get(&setting_row_key(key, Some(machine))).is_some() {
-        read_owner_setting_value(view, owners, key, Some(machine))
-    } else {
-        read_owner_setting_value(view, owners, key, None)
-    }
-}
-
-fn setting_set_by_owner_at_machine_or_vault(
-    view: &dyn View,
-    owners: &[PersonId],
-    key: &Name,
-    machine: Id,
-) -> bool {
-    let row = view
-        .get(&setting_row_key(key, Some(machine)))
-        .or_else(|| view.get(&setting_row_key(key, None)));
-    row.is_some_and(|row| is_direct_owner_write(view, owners, &row))
-}
-
-fn is_direct_owner_write(view: &dyn View, owners: &[PersonId], row: &Row) -> bool {
-    let writer = PersonId(row.stamp.who);
-    if !owners.contains(&writer) {
+fn is_direct_owner_write(view: &dyn View, row: &Row, owner: impl Fn(Id) -> bool) -> bool {
+    if !owner(row.stamp.who) {
         return false;
     }
     let Some(receipt) = commit::read_receipt(view, &ReceiptId(row.stamp.basis)) else {
@@ -4076,318 +3826,209 @@ fn is_direct_owner_write(view: &dyn View, owners: &[PersonId], row: &Row) -> boo
         && receipt.carried.is_none()
         && receipt.actor.kind == HolderKind::Person
         && receipt.actor.id == row.stamp.who
-        && owners.contains(&PersonId(receipt.actor.id))
 }
 
-/// Returns `true` when `row` is `machine`'s own settled `gpu.machine.execution` slot written
-/// by `machine` itself AND paired with both a direct person-signed `gpu.machine.switch` request
-/// (by Owner or holder of a vault-level Owner Grant naming `setting.key.gpu.machine.execution`)
-/// AND `machine`'s direct `gpu.machine.switch_ack` bound to that exact `setting.set` act (Rule A).
-/// A machine acting alone returns `false`.
-fn is_paired_machine_execution_write(
-    read: &ReadState,
-    owners: &[PersonId],
-    machine: Id,
-    row: &Row,
-) -> bool {
-    let view: &dyn View = &read.snapshot;
-    if read
-        .folded
-        .setting
-        .mark(&gpu_keys::MACHINE_EXECUTION)
-        .unwrap_or(SetBy::Risky)
-        != SetBy::Risky
-    {
-        return false;
-    }
-    let Some(stored) = row.read::<StoredSettingValueRow>() else {
-        return false;
-    };
-    if stored.key != gpu_keys::MACHINE_EXECUTION
-        || stored.place != SettingPlace::Machine(machine)
-        || stored.standing != SlotStanding::Settled
-    {
-        return false;
-    }
-    let StoredRowValue::Set(Value::Name(ref val_name)) = stored.value else {
-        return false;
-    };
-    let Some(mode) = gpu_switch::SwitchMode::from_setting_name(val_name.as_str()) else {
-        return false;
-    };
-
-    let heads = read.folded.setting.heads(&core_setting::SlotId {
-        key: gpu_keys::MACHINE_EXECUTION,
-        place: SettingPlace::Machine(machine),
-    });
-    let [setting_act] = heads.as_slice() else {
-        return false;
-    };
-    let Some(signed) = core_vault::log::act(view, &core_vault::ActId(*setting_act)) else {
-        return false;
-    };
-    let target_machine = MachineId(machine);
-    if signed.body.actor.is_some()
-        || read.folded.machine.machine_of_key(&signed.body.signer) != Some(target_machine)
-        || !read.folded.machine.stood_for(
-            &target_machine,
-            &signed.id(),
-            &signed.body.parents,
-            read.folded.ancestry(),
-        )
-    {
-        return false;
-    }
-    let Some(payload) = core_setting::SettingActPayload::decode(&signed.body.payload) else {
-        return false;
-    };
-    let expected_bytes = core_setting::encode_value(&Value::Name(val_name.clone()));
-    let act_writes_slot = payload.writes.iter().any(|w| {
-        w.key == gpu_keys::MACHINE_EXECUTION
-            && w.place == SettingPlace::Machine(machine)
-            && matches!(&w.value, core_setting::Written::Set(bytes) if *bytes == expected_bytes)
-    });
-    if !act_writes_slot {
-        return false;
-    }
-
-    let Some((_, req, _)) = crate::outside::machine_switch::verified_request(read, owners, machine)
-    else {
-        return false;
-    };
-    if req.mode != mode {
-        return false;
-    }
-    let Some(ack) = crate::outside::machine_switch::verified_ack(view, machine, &req) else {
-        return false;
-    };
-    ack.setting_act == *setting_act
+/// A snapshot verifies a machine signer against the folded ancestry. A live Gate
+/// provides that evidence directly. Both must apply the same slot and ack rules.
+#[derive(Clone, Copy)]
+enum Execution<'a> {
+    Snapshot(&'a ReadState, &'a [PersonId]),
+    Live(&'a Gate, &'a dyn View),
 }
 
-/// The default of `gpu.machine.execution` that this vault accepted: what counts where nobody set the key, neither at
-/// the machine nor at the vault. An older vault holds the older default until it takes the new one.
+enum ExecutionSlot {
+    Default,
+    Set(Row),
+}
+
+impl<'a> Execution<'a> {
+    fn view(self) -> &'a dyn View {
+        match self {
+            Self::Snapshot(read, _) => &read.snapshot,
+            Self::Live(_, view) => view,
+        }
+    }
+
+    fn may_request(self, person: Id, place: Place, at: Moment) -> bool {
+        match self {
+            Self::Snapshot(read, owners) => {
+                machine_switch::may_request(read, owners, person, place, at)
+            }
+            Self::Live(gate, _) => gate.person_may_change_risky_setting(
+                person,
+                &gpu_keys::MACHINE_EXECUTION,
+                place,
+                at,
+            ),
+        }
+    }
+
+    fn machine_write(self, machine: Id) -> Option<(Id, core_vault::SignedAct)> {
+        let place = SettingPlace::Machine(machine);
+        match self {
+            Self::Live(gate, view) => {
+                let (act, who) =
+                    gate.setting_slot_signed_act(&gpu_keys::MACHINE_EXECUTION, place)?;
+                if who != Holder::machine(machine) {
+                    return None;
+                }
+                Some((act, core_vault::log::act(view, &core_vault::ActId(act))?))
+            }
+            Self::Snapshot(read, _) => {
+                let heads = read.folded.setting.heads(&core_setting::SlotId {
+                    key: gpu_keys::MACHINE_EXECUTION,
+                    place,
+                });
+                let [head] = heads.as_slice() else {
+                    return None;
+                };
+                let signed = core_vault::log::act(&read.snapshot, &core_vault::ActId(*head))?;
+                let target = MachineId(machine);
+                if signed.body.actor.is_some()
+                    || read.folded.machine.machine_of_key(&signed.body.signer) != Some(target)
+                    || !read.folded.machine.stood_for(
+                        &target,
+                        &signed.id(),
+                        &signed.body.parents,
+                        read.folded.ancestry(),
+                    )
+                {
+                    return None;
+                }
+                Some((*head, signed))
+            }
+        }
+    }
+
+    /// A machine's own write requires a direct person request and the machine's ack
+    /// of that exact setting act. A matching mode from another revision is insufficient.
+    fn is_paired_machine_execution_write(self, machine: Id, row: &Row) -> bool {
+        let mark = match self {
+            Self::Snapshot(read, _) => read.folded.setting.mark(&gpu_keys::MACHINE_EXECUTION),
+            Self::Live(gate, _) => gate.setting_mark(&gpu_keys::MACHINE_EXECUTION),
+        };
+        if mark.unwrap_or(SetBy::Risky) != SetBy::Risky {
+            return false;
+        }
+        let Some(stored) = row.read::<ValueRow>() else {
+            return false;
+        };
+        if stored.key != gpu_keys::MACHINE_EXECUTION
+            || stored.place != SettingPlace::Machine(machine)
+            || stored.standing != SlotStanding::Settled
+        {
+            return false;
+        }
+        let RowValue::Set(Value::Name(name)) = stored.value else {
+            return false;
+        };
+        let Some(mode) = gpu_switch::SwitchMode::from_setting_name(name.as_str()) else {
+            return false;
+        };
+        let Some((ref setting_act, signed)) = self.machine_write(machine) else {
+            return false;
+        };
+        let Some(payload) = core_setting::SettingActPayload::decode(&signed.body.payload) else {
+            return false;
+        };
+        let expected = core_setting::encode_value(&Value::Name(name));
+        if !payload.writes.iter().any(|w| {
+            w.key == gpu_keys::MACHINE_EXECUTION
+                && w.place == SettingPlace::Machine(machine)
+                && matches!(&w.value, core_setting::Written::Set(bytes) if *bytes == expected)
+        }) {
+            return false;
+        }
+        let view = self.view();
+        let Some((_, req, _)) =
+            machine_switch::verified_request_with(view, machine, |person, place, at| {
+                self.may_request(person, place, at)
+            })
+        else {
+            return false;
+        };
+        if req.mode != mode {
+            return false;
+        }
+        let Some(ack) = machine_switch::verified_ack(view, machine, &req) else {
+            return false;
+        };
+        ack.setting_act == *setting_act
+    }
+
+    /// The machine row shadows the vault slot, even if unreadable or unauthorized.
+    /// Missing both rows admits the default this vault accepted, never the current build's.
+    fn authorized_slot(self, machine: Id) -> Option<ExecutionSlot> {
+        let view = self.view();
+        if machine_switch::pending_switch_fences_with(
+            view,
+            machine,
+            |person, place, at| self.may_request(person, place, at),
+            || match self {
+                Self::Live(gate, _) => {
+                    machine_switch::live_person_setting_act_on_gate(gate, machine)
+                }
+                Self::Snapshot(read, _) => machine_switch::live_person_setting_act(read, machine),
+            },
+        ) {
+            return None;
+        }
+        let owner = |id| match self {
+            Self::Snapshot(_, owners) => owners.contains(&PersonId(id)),
+            Self::Live(gate, _) => gate.is_owner_person(id),
+        };
+        let key = &gpu_keys::MACHINE_EXECUTION;
+        if let Some(row) = view.get(&setting_row_key(key, Some(machine))) {
+            return (is_direct_owner_write(view, &row, owner)
+                || self.is_paired_machine_execution_write(machine, &row))
+            .then_some(ExecutionSlot::Set(row));
+        }
+        match view.get(&setting_row_key(key, None)) {
+            Some(row) => {
+                is_direct_owner_write(view, &row, owner).then_some(ExecutionSlot::Set(row))
+            }
+            None => Some(ExecutionSlot::Default),
+        }
+    }
+
+    fn on(self, machine: Id) -> bool {
+        let value = match self.authorized_slot(machine) {
+            Some(ExecutionSlot::Set(row)) => settled_value(&row),
+            Some(ExecutionSlot::Default) => accepted_execution(self.view()),
+            None => None,
+        };
+        value.is_some_and(|v| v.as_name().is_some_and(|n| n.as_str() == "on"))
+    }
+}
+
 fn accepted_execution(view: &dyn View) -> Option<Value> {
     let key = core_setting::default_row_key(&gpu_keys::MACHINE_EXECUTION);
     let row: core_setting::DefaultRow = view.get(&key)?.read()?;
     (row.key == gpu_keys::MACHINE_EXECUTION).then_some(row.value)
 }
 
-fn read_execution_setting_value(
-    read: &ReadState,
-    owners: &[PersonId],
-    machine: Id,
-) -> Option<Value> {
-    if crate::outside::machine_switch::pending_switch_fences(read, owners, machine) {
-        return None;
-    }
-    let view: &dyn View = &read.snapshot;
-    if let Some(row) = view.get(&setting_row_key(
-        &gpu_keys::MACHINE_EXECUTION,
-        Some(machine),
-    )) {
-        if !is_direct_owner_write(view, owners, &row)
-            && !is_paired_machine_execution_write(read, owners, machine, &row)
-        {
-            return None;
-        }
-        let stored: StoredSettingValueRow = row.read()?;
-        if stored.standing != SlotStanding::Settled {
-            return None;
-        }
-        return match stored.value {
-            StoredRowValue::Set(v) => Some(v),
-            StoredRowValue::Unreadable => None,
-        };
-    }
-    let vault = setting_row_key(&gpu_keys::MACHINE_EXECUTION, None);
-    if view.get(&vault).is_none() {
-        return accepted_execution(view);
-    }
-    read_owner_setting_value(view, owners, &gpu_keys::MACHINE_EXECUTION, None)
-}
-
-/// Whether the value in force of `gpu.machine.execution` counts: an Owner's own, one of a paired switch, or the
-/// default where nobody set the key; and no pending switch fences the machine.
-fn execution_set_by_owner_or_paired_switch(
-    read: &ReadState,
-    owners: &[PersonId],
-    machine: Id,
-) -> bool {
-    if crate::outside::machine_switch::pending_switch_fences(read, owners, machine) {
-        return false;
-    }
-    let view: &dyn View = &read.snapshot;
-    if let Some(row) = view.get(&setting_row_key(
-        &gpu_keys::MACHINE_EXECUTION,
-        Some(machine),
-    )) {
-        return is_direct_owner_write(view, owners, &row)
-            || is_paired_machine_execution_write(read, owners, machine, &row);
-    }
-    view.get(&setting_row_key(&gpu_keys::MACHINE_EXECUTION, None))
-        .is_none_or(|row| is_direct_owner_write(view, owners, &row))
-}
-
-fn is_direct_owner_write_on_gate(gate: &Gate, view: &dyn View, row: &Row) -> bool {
-    if !gate.is_owner_person(row.stamp.who) {
-        return false;
-    }
-    let Some(receipt) = commit::read_receipt(view, &ReceiptId(row.stamp.basis)) else {
-        return false;
-    };
-    receipt.outer.is_none()
-        && receipt.carried.is_none()
-        && receipt.actor.kind == HolderKind::Person
-        && receipt.actor.id == row.stamp.who
-        && gate.is_owner_person(receipt.actor.id)
-}
-
-fn is_paired_machine_execution_write_on_gate(
-    gate: &Gate,
-    view: &dyn View,
-    machine: Id,
-    row: &Row,
-) -> bool {
-    if gate
-        .setting_mark(&gpu_keys::MACHINE_EXECUTION)
-        .unwrap_or(SetBy::Risky)
-        != SetBy::Risky
-    {
-        return false;
-    }
-    let Some(stored) = row.read::<StoredSettingValueRow>() else {
-        return false;
-    };
-    if stored.key != gpu_keys::MACHINE_EXECUTION
-        || stored.place != SettingPlace::Machine(machine)
-        || stored.standing != SlotStanding::Settled
-    {
-        return false;
-    }
-    let StoredRowValue::Set(Value::Name(ref val_name)) = stored.value else {
-        return false;
-    };
-    let Some(mode) = gpu_switch::SwitchMode::from_setting_name(val_name.as_str()) else {
-        return false;
-    };
-    let Some((setting_act, who)) =
-        gate.setting_slot_signed_act(&gpu_keys::MACHINE_EXECUTION, SettingPlace::Machine(machine))
-    else {
-        return false;
-    };
-    if who != Holder::machine(machine) {
-        return false;
-    }
-    let Some(signed) = core_vault::log::act(view, &core_vault::ActId(setting_act)) else {
-        return false;
-    };
-    let Some(payload) = core_setting::SettingActPayload::decode(&signed.body.payload) else {
-        return false;
-    };
-    let expected_bytes = core_setting::encode_value(&Value::Name(val_name.clone()));
-    let act_writes_slot = payload.writes.iter().any(|w| {
-        w.key == gpu_keys::MACHINE_EXECUTION
-            && w.place == SettingPlace::Machine(machine)
-            && matches!(&w.value, core_setting::Written::Set(bytes) if *bytes == expected_bytes)
-    });
-    if !act_writes_slot {
-        return false;
-    }
-    let Some((_, req, _)) = crate::outside::machine_switch::verified_request_with(
-        view,
-        machine,
-        |person, place, at| {
-            gate.person_may_change_risky_setting(person, &gpu_keys::MACHINE_EXECUTION, place, at)
-        },
-    ) else {
-        return false;
-    };
-    if req.mode != mode {
-        return false;
-    }
-    let Some(ack) = crate::outside::machine_switch::verified_ack(view, machine, &req) else {
-        return false;
-    };
-    ack.setting_act == setting_act
-}
-
-/// Checks whether `machine`'s `gpu.machine.execution` Setting on `gate` stands as `"on"`
-/// under either a direct Owner write or Rule A's paired-machine switch proof, or by the
-/// vault's accepted default where nobody set the key, with no pending switch fence standing.
+/// True when execution is enabled by a direct Owner write, an acknowledged
+/// switch or the accepted default and no pending switch fences the machine.
 pub fn execution_on_authorized(gate: &Gate, machine: Id) -> bool {
-    let snapshot = gate.store_snapshot();
-    let view: &dyn View = &snapshot;
-    if crate::outside::machine_switch::pending_switch_fences_with(
-        view,
-        machine,
-        |person, place, at| {
-            gate.person_may_change_risky_setting(person, &gpu_keys::MACHINE_EXECUTION, place, at)
-        },
-        || crate::outside::machine_switch::live_person_setting_act_on_gate(gate, machine),
-    ) {
-        return false;
-    }
-    let value = if let Some(row) = view.get(&setting_row_key(
-        &gpu_keys::MACHINE_EXECUTION,
-        Some(machine),
-    )) {
-        if !is_direct_owner_write_on_gate(gate, view, &row)
-            && !is_paired_machine_execution_write_on_gate(gate, view, machine, &row)
-        {
-            return false;
-        }
-        let Some(stored) = row.read::<StoredSettingValueRow>() else {
-            return false;
-        };
-        if stored.standing != SlotStanding::Settled {
-            return false;
-        }
-        match stored.value {
-            StoredRowValue::Set(v) => Some(v),
-            StoredRowValue::Unreadable => None,
-        }
-    } else if let Some(row) = view.get(&setting_row_key(&gpu_keys::MACHINE_EXECUTION, None)) {
-        if !is_direct_owner_write_on_gate(gate, view, &row) {
-            return false;
-        }
-        let Some(stored) = row.read::<StoredSettingValueRow>() else {
-            return false;
-        };
-        if stored.standing != SlotStanding::Settled {
-            return false;
-        }
-        match stored.value {
-            StoredRowValue::Set(v) => Some(v),
-            StoredRowValue::Unreadable => None,
-        }
-    } else {
-        accepted_execution(view)
-    };
-    value
-        .and_then(|v| v.as_name().cloned())
-        .is_some_and(|n| n.as_str() == "on")
+    Execution::Live(gate, &gate.store_snapshot()).on(machine)
 }
 
 fn owner_settings_active(read: &ReadState, owners: &[PersonId], machine: Id, place: Place) -> bool {
     let view: &dyn View = &read.snapshot;
-    let exec_ok = read_execution_setting_value(read, owners, machine)
-        .and_then(|v| v.as_name().cloned())
-        .is_some_and(|n| n.as_str() == "on");
+    let exec_ok = Execution::Snapshot(read, owners).on(machine);
     let filler_ok =
-        read_owner_machine_or_vault_setting(view, owners, &gpu_keys::SCOPE_FILLED_BY, machine)
-            .and_then(|v| v.as_text().map(str::to_owned))
-            .is_some_and(|t| t == PROVIDER_NAME);
+        read_owner_setting_value(view, owners, &gpu_keys::SCOPE_FILLED_BY, Some(machine))
+            .is_some_and(|v| v.as_text() == Some(PROVIDER_NAME));
     let net_ok = [Some(machine), None].into_iter().all(|slot| {
         view.get(&setting_row_key(&gpu_keys::MACHINE_NETWORK, slot))
-            .and_then(|r| r.read::<StoredSettingValueRow>())
+            .and_then(|r| r.read::<ValueRow>())
             .is_none_or(|s| match s.value {
-                StoredRowValue::Set(Value::List(l)) => l.is_empty(),
-                StoredRowValue::Set(Value::Absent) => true,
+                RowValue::Set(Value::List(l)) => l.is_empty(),
+                RowValue::Set(Value::Absent) => true,
                 _ => false,
             })
     });
-    let wake_ok = read_owner_setting_value(view, owners, &Name::new("talk.wake.clock"), None)
-        .is_some_and(|v| valid_wake_clock_value(&v, place));
+    let wake_ok = k1_wake_clock_setting_ok(read, owners, place);
     exec_ok && filler_ok && net_ok && wake_ok
 }
 
@@ -4834,7 +4475,7 @@ fn read_mem_total_mib() -> Option<u64> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::outside) mod tests {
     mod telemetry;
 
     use super::*;
@@ -4845,6 +4486,10 @@ mod tests {
     use proofs_host::cards::{CARDS, two_cards};
     use proofs_host::seats::Unit;
     use std::process::Command;
+
+    use proofs_host::Machine;
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn small_and_unknown_thread_counts_are_not_rounded_up() {
@@ -4870,14 +4515,7 @@ mod tests {
             });
             assert!(matches, "scratch space differs from statvfs for {path:?}");
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_unmeasurable_scratch_does_not_offer_disk_space() {
-        let machine = proofs_host::Machine::new();
-        let invalid = machine.folder().join("bad\0path");
-        assert_eq!(host_capacity(&invalid).2, 0);
+        assert_eq!(host_capacity(&root.join("bad\0path")).2, 0);
     }
 
     fn tid(label: &str) -> Id {
@@ -4898,52 +4536,6 @@ mod tests {
         assert!(!three("/w/mirror", "/w/state", "/w/mirror"));
     }
 
-    /// The attempts of a state as version 1 first wrote them, and as it wrote them with the detached job of each.
-    fn states() -> (LegacyDurableStateV1, DurableState) {
-        let end = ObservedEnd {
-            key: tid("a"),
-            unit: "unit".into(),
-            start: Moment(1_000),
-            empty: Moment(5_000),
-            cause: StoredCause::Exited,
-            exit: Some(0),
-            release: tid("release"),
-        };
-        let legacy = |attempt, observed_end: Option<ObservedEnd>, forgotten| LegacyAttemptMetaV1 {
-            order: tid("order"),
-            attempt,
-            cutoff_at: Moment(20_000),
-            outputs: vec!["RESULT".into()],
-            settlement_receipt: observed_end.as_ref().map(|_| tid("settled")),
-            observed_end,
-            forgotten,
-        };
-        let old = LegacyDurableStateV1 {
-            version: RECEIPTS_VERSION_V1,
-            receipts: BTreeMap::from([((tid("a"), "launch".into(), tid("act")), vec![9, 8])]),
-            by_request: BTreeMap::from([((tid("act"), 3), vec![7, 6])]),
-            attempts: BTreeMap::from([
-                (tid("a"), legacy(1, Some(end), false)),
-                (tid("b"), legacy(2, None, true)),
-            ]),
-        };
-        let mut detached = DurableState::from(old.clone());
-        detached.version = RECEIPTS_VERSION_V1;
-        for attempt in detached.attempts.values_mut() {
-            attempt.detached = Some(DetachedExpectation {
-                ticket: tid("ticket"),
-                product: crate::detached::Product::Review,
-                deliverable: "REVIEW".into(),
-                entry: "bin/review".into(),
-                entry_pin: ContentHash::of(b"review"),
-                inputs: vec![("in/doc.md".into(), ContentHash::of(b"doc"))],
-            });
-            attempt.verified_outcome = Some(("passed".into(), "fam/alpha-1".into()));
-        }
-        (old, detached)
-    }
-
-    /// Writes `value` as the receipts of the folder, under its checksum, and reads them.
     fn loaded<T: Serialize>(dir: &Path, value: &T) -> Result<DurableState, Refusal> {
         let body = encode(value);
         fs::write(
@@ -4979,88 +4571,118 @@ mod tests {
         assert!(!runs(Place::whole_world(tid("another world"))));
     }
 
-    /// Receipts of both layouts of version 1 are read whole, and are of today's version once saved.
+    // The old postcard layouts are positional. Keep their field order independent
+    // of the production migration and of the current attempts' trailing fields.
+    fn seven_fields(state: &DurableState, version: u32) -> impl Serialize + '_ {
+        let attempts: BTreeMap<_, _> = state
+            .attempts
+            .iter()
+            .map(|(key, a)| {
+                let old = (
+                    a.order,
+                    a.attempt,
+                    a.cutoff_at,
+                    &a.outputs,
+                    &a.observed_end,
+                    a.settlement_receipt,
+                    a.forgotten,
+                );
+                (key, old)
+            })
+            .collect();
+        (version, &state.receipts, &state.by_request, attempts)
+    }
+
     #[test]
-    fn legacy_v1_seven_field_receipts_load_and_round_trip_with_detached() {
-        let folder = tempfile::tempdir().unwrap();
-        let (old, detached) = states();
-        let mut one = old.clone();
-        one.attempts.remove(&tid("b"));
-        for legacy in [
-            LegacyDurableStateV1 {
-                attempts: BTreeMap::new(),
-                ..old.clone()
-            },
-            one,
-            old,
+    fn receipts_preserve_every_field_across_old_layouts_and_refuse_corruption() {
+        let dir = Machine::new();
+        let at = dir.folder();
+        let end = ObservedEnd {
+            key: tid("a"),
+            unit: "unit".into(),
+            start: Moment(1_000),
+            empty: Moment(5_000),
+            cause: StoredCause::Exited,
+            exit: Some(0),
+            release: tid("release"),
+        };
+        let attempt = |attempt, observed_end: Option<ObservedEnd>, forgotten| AttemptMeta {
+            order: tid("order"),
+            attempt,
+            cutoff_at: Moment(20_000),
+            outputs: vec!["RESULT".into()],
+            settlement_receipt: observed_end.as_ref().map(|_| tid("settled")),
+            observed_end,
+            forgotten,
+            detached: None,
+            verified_outcome: None,
+        };
+        let mut state = DurableState {
+            receipts: BTreeMap::from([((tid("a"), "launch".into(), tid("act")), vec![9, 8])]),
+            by_request: BTreeMap::from([((tid("act"), 3), vec![7, 6])]),
+            ..DurableState::default()
+        };
+        let check = |expected: &DurableState, read: DurableState| {
+            assert_eq!(&read, expected);
+            assert_eq!(read.version, RECEIPTS_VERSION);
+            read.save(at).unwrap();
+            assert_eq!(DurableState::load(at).unwrap(), read);
+        };
+        for next in [
+            None,
+            Some((tid("a"), attempt(1, Some(end), false))),
+            Some((tid("b"), attempt(2, None, true))),
         ] {
-            let read = loaded(folder.path(), &legacy).unwrap();
-            assert_eq!(
-                (&read, read.version),
-                (&DurableState::from(legacy), RECEIPTS_VERSION)
-            );
-            read.save(folder.path()).unwrap();
-            assert_eq!(DurableState::load(folder.path()).unwrap(), read);
+            state.attempts.extend(next);
+            check(&state, loaded(at, &seven_fields(&state, 1)).unwrap());
         }
-        let read = loaded(folder.path(), &detached).unwrap();
-        assert_eq!(
-            read,
-            DurableState {
-                version: RECEIPTS_VERSION,
-                ..detached
-            }
-        );
-    }
+        assert!(loaded(at, &seven_fields(&state, RECEIPTS_VERSION)).is_err());
+        for attempt in state.attempts.values_mut() {
+            attempt.detached = Some(DetachedExpectation {
+                ticket: tid("ticket"),
+                product: crate::detached::Product::Review,
+                deliverable: "REVIEW".into(),
+                entry: "bin/review".into(),
+                entry_pin: ContentHash::of(b"review"),
+                inputs: vec![("in/doc.md".into(), ContentHash::of(b"doc"))],
+            });
+            attempt.verified_outcome = Some(("passed".into(), "fam/alpha-1".into()));
+        }
 
-    /// Receipts of an unknown version, of today's version in the old layout, and with a byte changed or missing are refused.
-    #[test]
-    fn existing_v1_nine_field_receipts_load_and_reject_corrupt_or_unknown_versions() {
-        let folder = tempfile::tempdir().unwrap();
-        let (old, detached) = states();
-        let refused = loaded(
-            folder.path(),
-            &DurableState {
-                version: 99,
-                ..detached.clone()
-            },
-        )
-        .unwrap_err();
+        for version in [1u32, 2] {
+            let old = (version, &state.receipts, &state.by_request, &state.attempts);
+            check(&state, loaded(at, &old).unwrap());
+        }
+        let mut transitional = state.clone();
+        transitional.version = 1;
+        check(&state, loaded(at, &transitional).unwrap());
+        transitional.version = 99;
+        let refusal = loaded(at, &transitional).unwrap_err();
         assert!(
-            refused
+            refusal
                 .why
-                .contains("unsupported local-scope receipts version 99"),
-            "{refused:?}"
+                .contains("unsupported local-scope receipts version 99")
         );
-        assert!(
-            loaded(
-                folder.path(),
-                &LegacyDurableStateV1 {
-                    version: RECEIPTS_VERSION,
-                    ..old
-                }
-            )
-            .is_err()
-        );
-        loaded(folder.path(), &detached).unwrap();
-        let mut raw = fs::read(DurableState::path(folder.path())).unwrap();
+        state.save(at).unwrap();
+        let path = at.join("receipts.bin");
+        let mut raw = fs::read(&path).unwrap();
         raw[0] ^= 0xff;
-        for raw in [&raw[..], &raw[..10]] {
-            fs::write(DurableState::path(folder.path()), raw).unwrap();
-            assert!(DurableState::load(folder.path()).is_err());
+        for bytes in [&raw[..], &raw[..10]] {
+            fs::write(&path, bytes).unwrap();
+            assert!(DurableState::load(at).is_err());
         }
     }
 
-    /// A unit that keeps what it is asked, takes it or refuses it, and never gets empty.
     #[derive(Default)]
     struct AskedUnit {
         asked: Mutex<Vec<&'static str>>,
-        refuses: std::cell::Cell<bool>,
+        refuses: AtomicBool,
     }
 
     impl AskedUnit {
         fn ask(&self, what: &'static str) -> Result<(), UnitError> {
             self.asked.lock().expect("one thread").push(what);
-            if self.refuses.get() {
+            if self.refuses.load(Ordering::SeqCst) {
                 Err(UnitError::Unknown)
             } else {
                 Ok(())
@@ -5101,17 +4723,6 @@ mod tests {
         }
     }
 
-    struct At(u64);
-
-    impl Clock for At {
-        fn now(&self) -> core_gate::types::Times {
-            core_gate::types::Times {
-                recording: Moment(self.0),
-                authority: Moment(self.0),
-            }
-        }
-    }
-
     const GRACE_MS: u64 = 5_000;
 
     fn unit_spec() -> UnitSpec {
@@ -5124,326 +4735,70 @@ mod tests {
         }
     }
 
-    /// One unit that runs, with the journals the local scope keeps of it below `root`.
-    fn running_unit(root: &Path, unit: &AskedUnit) -> (Runtime, Record) {
-        let dir = |name: &str| {
-            let dir = root.join(name);
-            ensure_protected_dir(&dir).expect("a folder of its own");
-            dir
-        };
-        let mirror = dir("mirror");
-        fs::write(mirror.join("run.sh"), b"run").expect("an entry");
-        let machine = MachineId(tid("machine"));
-        let (key, starter) = (tid("unit"), tid("starter"));
-        let spec = unit_spec();
-        let request = JournalRequest {
-            key,
-            issuer: machine,
-            generation: 1,
-            order: tid("order"),
-            attempt: 1,
-            pin: spec.pin,
-            starter,
+    pub(in crate::outside) fn descriptor(root: &Path, machine: Id, place: Place) -> LocalScope {
+        LocalScope {
             machine,
-            resource: Resource::Cpu,
-            threads: 1,
-            memory_bytes: 1,
-            disk_bytes: 1,
-            entry: mirror.join(&spec.entry),
-            args: Vec::new(),
-            valid_from: Moment(0),
-            expires: Moment(u64::MAX / 2),
-            cutoff: Moment(u64::MAX / 2),
-        };
-        let unit_request = UnitRequest {
-            key,
-            entry: PathBuf::from(&spec.entry),
-            mirror,
-            pin: spec.pin,
-            args: Vec::new(),
-            inputs: Vec::new(),
-            scratch: dir("scratch"),
-            outputs: Vec::new(),
+            place,
+            room: tid("room"),
+            lead: tid("lead"),
+            mirror: root.join("mirror"),
+            state: root.join("state"),
+            scratch: root.join("scratch"),
             account: "worker".into(),
-            bounds: Bounds {
-                memory_bytes: 1,
-                tasks: 1,
-                disk_bytes: 1,
-                device: None,
-                maximum_ms: 10 * GRACE_MS,
-                grace_ms: GRACE_MS,
-            },
-        };
-        let journal_dir = dir("journal");
-        let (start_signer, stop_signer) = open_or_create_signers(&dir("signer")).expect("signers");
-        let rt = Runtime {
-            machine,
-            journal: Journal::init(&journal_dir, machine).expect("a journal"),
-            journal_dir,
-            job_control: JobControl::open(&dir("units")).expect("unit control"),
-            start_signer,
-            stop_signer,
-            durable: DurableState::default(),
-            facts: VaultFacts {
-                execution_on: true,
-                filled_by_linux_scope: true,
-                network_empty: true,
-                k1_resumed: true,
-                wake_clock: None,
-                room_valid: true,
-                line_generation: None,
-                cancelled_orders: BTreeSet::new(),
-                stops_due: BTreeMap::new(),
-                placements: BTreeMap::new(),
-                valid_bindings: BTreeSet::new(),
-                placement_outputs: BTreeMap::new(),
-                on_a_box: BTreeSet::new(),
-                placement_specs: BTreeMap::from([(key, spec)]),
-                detached_tickets: BTreeMap::new(),
-                detached_valid: BTreeSet::new(),
-                native_vault_valid: BTreeSet::new(),
-                resumed_notes: BTreeMap::new(),
-                before_send_failed: BTreeSet::new(),
-                marks: EffectiveMarks::defaults(),
-                measured: false,
-            },
-            reports: Reports {
-                membership: 1,
-                boot: 1,
-                seq: 0,
-                last: None,
-                next: None,
-            },
-            stops: BTreeMap::new(),
-            so_far: BTreeMap::new(),
-        };
-        let env = LocalEnv {
-            now: Moment(0),
-            machine,
-            signer: rt.start_signer.public(),
-            generation: 1,
-            starter,
-            enabled: true,
-            paused: false,
-            scratch: &rt.journal_dir,
-        };
-        let manager = LocalUnitManager {
-            job_control: &rt.job_control,
-            backend: unit,
-            now: Moment(0),
-            launch_req: Some((&unit_request, &|| Ok(()))),
-        };
-        let signature = rt.start_signer.sign(&encode(&request));
-        let started = rt.journal.start(&request, &signature, &env, &manager);
-        let record = started.expect("the unit runs");
-        (rt, record)
-    }
-
-    /// Within the job's grace a graceful stop is asked of the unit once, however often it is put. Past it the unit is
-    /// killed, and the stop that ended it is still a graceful one.
-    #[test]
-    fn a_graceful_stop_is_put_as_a_kill_once_the_grace_has_passed() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let unit = AskedUnit::default();
-        let (mut rt, record) = running_unit(root.path(), &unit);
-        for (at, asked) in [
-            (1_000, vec!["stop"]),
-            (5_999, vec!["stop"]),
-            (6_000, vec!["stop", "kill"]),
-            (10_999, vec!["stop", "kill"]),
-            (11_000, vec!["stop", "kill", "kill"]),
-        ] {
-            put_stop(&mut rt, &unit, &At(at), &record, StopKind::Graceful).expect("it is taken");
-            assert_eq!(unit.asked(), asked, "at {at}");
-        }
-        assert_eq!(rt.stops[&record.key].kind, StopKind::Graceful);
-    }
-
-    /// A force kills the unit at once, also in the grace of a graceful stop, and once. A kill the unit refused is no
-    /// stop it took: it is asked again. What is put after a force asks nothing of the unit until the grace has passed
-    /// with the unit still there.
-    #[test]
-    fn a_force_stop_is_put_over_a_graceful_one_until_the_unit_takes_it() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let unit = AskedUnit::default();
-        let (mut rt, record) = running_unit(root.path(), &unit);
-        let (graceful, force) = (StopKind::Graceful, StopKind::Force);
-        let put = |rt: &mut Runtime, at, kind| put_stop(rt, &unit, &At(at), &record, kind);
-        put(&mut rt, 1_000, graceful).expect("it is taken");
-        unit.refuses.set(true);
-        assert!(put(&mut rt, 1_001, force).is_err());
-        assert_eq!(rt.stops[&record.key].kind, graceful);
-        unit.refuses.set(false);
-        put(&mut rt, 1_002, force).expect("it is taken");
-        assert_eq!(unit.asked(), ["stop", "kill", "kill"]);
-        for kind in [graceful, force] {
-            put(&mut rt, 6_001, kind).expect("nothing is left to ask");
-        }
-        assert_eq!(unit.asked().len(), 3);
-        put(&mut rt, 6_002, graceful).expect("it is taken");
-        assert_eq!(unit.asked(), ["stop", "kill", "kill", "kill"]);
-        assert_eq!(rt.stops[&record.key].kind, force);
-    }
-
-    /// A unit that is still live: it takes what it is asked and never ends.
-    struct StillLive;
-
-    impl Backend for StillLive {
-        fn isolate(&self, _: &host_job_unit::Plan) -> Result<(), UnitError> {
-            Ok(())
-        }
-
-        fn arm(&self, _: &host_job_unit::Plan, _: &Path) -> Result<(), UnitError> {
-            Ok(())
-        }
-
-        fn exec(&self, _: &host_job_unit::Plan) -> Result<(), UnitError> {
-            Ok(())
-        }
-
-        fn observe(
-            &self,
-            _: &host_job_unit::Plan,
-        ) -> Result<host_job_unit::Observation, UnitError> {
-            Ok(host_job_unit::Observation::Live)
-        }
-
-        fn stop(&self, _: &host_job_unit::Plan) -> Result<(), UnitError> {
-            Ok(())
-        }
-
-        fn kill(&self, _: &host_job_unit::Plan) -> Result<(), UnitError> {
-            Ok(())
+            line: tid("line"),
+            unit: Name::new("second"),
         }
     }
 
-    /// A forget before the end was seen must not wipe the scratch holding the only copy of the outputs.
-    #[test]
-    fn forget_before_the_end_keeps_scratch_and_after_it_wipes() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let unit = AskedUnit::default();
-        let (mut rt, record) = running_unit(root.path(), &unit);
-        let key = record.key;
-        let scratch_root = root.path().join("forget-scratch");
-        let scratch = scratch_root.join(key.to_hex());
-        fs::create_dir_all(&scratch).unwrap();
-        fs::write(scratch.join("RESULT"), b"the only copy").unwrap();
-        rt.durable.attempts.insert(
-            key,
-            AttemptMeta {
-                order: tid("order"),
-                attempt: 1,
-                cutoff_at: Moment(20_000),
-                outputs: vec!["RESULT".into()],
-                observed_end: None,
-                settlement_receipt: None,
-                forgotten: false,
-                detached: None,
-                verified_outcome: None,
-            },
-        );
-        let state = root.path().join("state");
-        fs::create_dir_all(&state).unwrap();
-        let port = LocalScopePort {
-            scope: LocalScope {
-                machine: tid("machine"),
-                place: Place::whole_world(tid("world")),
-                room: tid("room"),
-                lead: tid("lead"),
-                mirror: root.path().join("mirror"),
-                state,
-                scratch: scratch_root,
-                account: "worker".into(),
-                line: tid("line"),
-                unit: Name::new("second"),
-            },
-            backend: Arc::new(StillLive),
-            clock: Arc::new(At(0)),
-            node: None,
-            runtime: Mutex::new(Some(rt)),
-        };
-        let forget = |number: u16| {
-            let wire = WireRequest {
-                act: tid("forget-act"),
-                number,
-                destination: HOST_PORT.into(),
-                method: "POST".into(),
-                path: "/scope/forget".into(),
-                query: Vec::new(),
-                headers: Vec::new(),
-                header: None,
-                payload: encode(&ScopeKey { key }),
-                is_look_up: false,
-                within_ms: None,
-            };
-            port.handle_forget(&wire)
-        };
-        assert!(matches!(forget(0), SendOutcome::Sent { .. }));
-        assert_eq!(
-            fs::read(scratch.join("RESULT")).unwrap(),
-            b"the only copy",
-            "the scratch is kept until the end was observed"
-        );
-        {
-            let guard = port.lock_runtime();
-            let meta = &guard.as_ref().unwrap().durable.attempts[&key];
-            assert!(!meta.forgotten, "not forgotten before its end was observed");
-            assert!(meta.observed_end.is_none());
-        }
-        port.lock_runtime()
-            .as_mut()
-            .unwrap()
-            .durable
-            .attempts
-            .get_mut(&key)
-            .unwrap()
-            .observed_end = Some(ObservedEnd {
-            key,
-            unit: "unit".into(),
-            start: Moment(1_000),
-            empty: Moment(5_000),
-            cause: StoredCause::Exited,
-            exit: Some(0),
-            release: tid("release"),
-        });
-        assert!(matches!(forget(1), SendOutcome::Sent { .. }));
-        assert!(
-            !scratch.exists(),
-            "after its end was observed, the scratch is wiped"
-        );
-        let guard = port.lock_runtime();
-        assert!(guard.as_ref().unwrap().durable.attempts[&key].forgotten);
-    }
-
-    /// The scope of a machine whose programs `start` starts, its folders below `root`, and the stand-in of its units.
+    // Bind to an actual vault and journal. The placement, cards and unit processes are supplied by the test.
     fn scope_on(
-        root: &Path,
+        machine: &Machine,
         start: impl Fn(&str) -> Command + Send + Sync + 'static,
     ) -> (LocalScopePort, Arc<Unit>) {
-        let (mut rt, _) = running_unit(root, &AskedUnit::default());
-        rt.facts.line_generation = Some(1);
+        let root = machine.folder();
+        let id = machine.open().gate().machine();
+        let scope = descriptor(root, id, core_vault::log::log_place());
+        for dir in [&scope.mirror, &scope.state, &scope.scratch] {
+            ensure_protected_dir(dir).unwrap();
+        }
+        fs::write(scope.mirror.join("run.sh"), b"run").unwrap();
         let unit = Arc::new(Unit::default());
-        let port = LocalScopePort {
-            scope: LocalScope {
-                machine: tid("machine"),
-                place: Place::whole_world(tid("world")),
-                room: tid("room"),
-                lead: tid("lead"),
-                mirror: root.join("mirror"),
-                state: root.join("state"),
-                scratch: root.join("scratch"),
-                account: "worker".into(),
-                line: tid("line"),
-                unit: Name::new("second"),
-            },
-            backend: unit.clone(),
-            clock: Arc::new(At(1_000)),
-            node: Some(measure::Node::at(root).with_programs(start)),
-            runtime: Mutex::new(Some(rt)),
-        };
+        let node = measure::Node::at(root).with_programs(start);
+        let mut opening = machine.opening();
+        let clock = opening.clock.clone();
+        let port = Arc::new(LocalScopePort::new(scope, unit.clone(), clock, Some(node)));
+        opening
+            .ports
+            .outside
+            .insert(Name::new(HOST_PORT), port.clone());
+        drop(proofs_host::open(opening));
+        let port = Arc::into_inner(port).expect("the host released the scope");
+        {
+            let mut guard = port.lock_runtime();
+            let facts = &mut guard.as_mut().unwrap().facts;
+            facts.execution_on = true;
+            facts.filled_by_linux_scope = true;
+            facts.network_empty = true;
+            facts.k1_resumed = true;
+            facts.room_valid = true;
+            facts.line_generation = Some(1);
+            facts.marks = EffectiveMarks::defaults();
+        }
         (port, unit)
     }
 
+    fn journal(port: &LocalScopePort) -> Journal {
+        Journal::open(
+            &port.scope.state.join("journal"),
+            MachineId(port.scope.machine),
+        )
+        .unwrap()
+    }
+
+    fn post(port: &LocalScopePort, act: Id, op: &str, body: &impl Serialize) -> SendOutcome {
+        let request = crate::outside::post(act, HOST_PORT, &format!("/scope/{op}"), encode(body));
+        port.send(act, &encode(&request))
+    }
     fn answered<T: DeserializeOwned>(sent: SendOutcome) -> T {
         let SendOutcome::Sent { answer } = &sent else {
             panic!("it is answered: {sent:?}")
@@ -5453,33 +4808,15 @@ mod tests {
     }
 
     fn offer_of(port: &LocalScopePort) -> ScopeFacts {
-        answered(port.handle_describe(&encode(&())))
+        answered(post(port, tid("describe"), "describe", &()))
     }
 
-    /// The launch of the attempt `key`, which was placed on `cards` and claims as many.
-    fn launch(port: &LocalScopePort, key: Id, cards: &[&str]) -> SendOutcome {
-        launch_beside(port, key, cards, (Sharing::Exclusive, 0))
+    fn lookup(port: &LocalScopePort, key: Id) -> ScopeLookedUp {
+        answered(post(port, tid("lookup"), "look_up", &ScopeKey { key }))
     }
 
-    /// The same, which has each of the cards alone or shares it, and states what it takes of its memory.
-    fn launch_beside(
-        port: &LocalScopePort,
-        key: Id,
-        cards: &[&str],
-        (sharing, memory_mib): (Sharing, u64),
-    ) -> SendOutcome {
-        if let Some(rt) = port.lock_runtime().as_mut() {
-            rt.facts.placements.insert(key, (tid("order"), 1, None));
-            rt.facts.valid_bindings.insert(key);
-        }
-        let claim = DeviceClaim {
-            kind: Name::new("gpu"),
-            count: 1,
-            memory_mib,
-            features: Vec::new(),
-            sharing,
-        };
-        let ask = ScopeLaunch {
+    fn request_for(key: Id) -> ScopeLaunch {
+        ScopeLaunch {
             key,
             scope_form: UNIT,
             spec: encode(&unit_spec()),
@@ -5488,38 +4825,177 @@ mod tests {
                 threads: 1,
                 memory_mib: 1,
                 disk_mib: 1,
-                devices: vec![claim; cards.len()],
                 ..Request::default()
             },
-            devices: cards.iter().map(|card| card.to_string()).collect(),
+            devices: Vec::new(),
             cutoff_at: Some(Moment(60_000)),
             require: Vec::new(),
             network: NETWORK_NONE,
             outputs: Vec::new(),
+        }
+    }
+
+    fn placed(port: &LocalScopePort, order: Id, attempt: u16, ask: ScopeLaunch) -> SendOutcome {
+        let key = ask.key;
+        {
+            let mut guard = port.lock_runtime();
+            let facts = &mut guard.as_mut().unwrap().facts;
+            facts.placements.insert(key, (order, attempt, None));
+            facts.valid_bindings.insert(key);
+            if ask.scope_form == UNIT {
+                facts.placement_specs.insert(key, unit_spec());
+            }
+        }
+        post(port, key, "launch", &ask)
+    }
+    fn launch(port: &LocalScopePort, key: Id, cards: &[&str]) -> SendOutcome {
+        launch_beside(port, key, cards, (Sharing::Exclusive, 0))
+    }
+
+    fn launch_beside(
+        port: &LocalScopePort,
+        key: Id,
+        cards: &[&str],
+        (sharing, memory_mib): (Sharing, u64),
+    ) -> SendOutcome {
+        let claim = DeviceClaim {
+            kind: Name::new("gpu"),
+            count: 1,
+            memory_mib,
+            features: Vec::new(),
+            sharing,
         };
-        port.handle_launch(&WireRequest {
-            act: key,
-            number: 0,
-            destination: HOST_PORT.into(),
-            method: "POST".into(),
-            path: "/scope/launch".into(),
-            query: Vec::new(),
-            headers: Vec::new(),
-            header: None,
-            payload: encode(&ask),
-            is_look_up: false,
-            within_ms: None,
-        })
+
+        let mut ask = request_for(key);
+        ask.request.devices = vec![claim; cards.len()];
+        ask.devices = cards.iter().map(|card| card.to_string()).collect();
+        placed(port, tid("order"), 1, ask)
+    }
+
+    #[test]
+    fn recovered_launch_receipt_does_not_answer_an_unrelated_request_number() {
+        let machine = Machine::new();
+        let (port, _) = scope_on(&machine, two_cards());
+        let key = tid("live");
+        let act = tid("reconcile");
+        let mut probe = crate::outside::post(act, HOST_PORT, "/scope/receipt", vec![]);
+        probe.is_look_up = true;
+        probe.method = "GET".into();
+        probe.query = vec![
+            ("key".into(), key.to_hex()),
+            ("op".into(), "launch".into()),
+            ("act".into(), act.to_hex()),
+        ];
+        assert_eq!(port.look_up(act, &encode(&probe)), LookUp::CannotTell);
+        let started: ScopeState = answered(launch(&port, key, &[]));
+        assert!(matches!(started, ScopeState::Running { .. }));
+        let recovered = port.look_up(act, &encode(&probe));
+        assert!(matches!(recovered, LookUp::Answered { .. }));
+        assert_eq!(port.look_up(act, &encode(&probe)), recovered);
+        probe.query[2].1 = key.to_hex();
+        assert_eq!(port.look_up(act, &encode(&probe)), LookUp::CannotTell);
+        let fresh = crate::outside::post(act, HOST_PORT, "/scope/launch", vec![]);
+        assert_eq!(port.look_up(act, &encode(&fresh)), LookUp::CannotTell);
+    }
+
+    #[test]
+    fn a_stop_escalates_only_after_grace_or_an_accepted_force() {
+        use StopKind::{Force, Graceful};
+        for force in [false, true] {
+            let machine = Machine::new();
+            let (mut port, _) = scope_on(&machine, two_cards());
+            let unit = Arc::new(AskedUnit::default());
+            port.backend = unit.clone();
+            let key = tid("unit");
+            let started: ScopeState = answered(launch(&port, key, &[]));
+            assert!(matches!(started, ScopeState::Running { .. }));
+            let stop = |at, kind, ok| {
+                machine.at(at);
+                let act = tid(&format!("stop-{at}-{kind:?}"));
+                let stop = ScopeStop {
+                    key,
+                    kind: Some(kind),
+                };
+                let state: ScopeState = answered(post(&port, act, "stop", &stop));
+                assert_eq!(
+                    state,
+                    if ok {
+                        ScopeState::Stopping
+                    } else {
+                        ScopeState::CannotTell
+                    }
+                );
+            };
+            let told = || lookup(&port, key).told.unwrap().stop.unwrap();
+            stop(1_000, Graceful, true);
+            assert_eq!(unit.asked(), ["stop"]);
+            if force {
+                unit.refuses.store(true, Ordering::SeqCst);
+                stop(1_001, Force, false);
+                assert_eq!(told(), Graceful);
+                unit.refuses.store(false, Ordering::SeqCst);
+                stop(1_002, Force, true);
+                assert_eq!(unit.asked(), ["stop", "kill", "kill"]);
+                for kind in [Graceful, Force] {
+                    stop(6_001, kind, true);
+                }
+                assert_eq!(unit.asked().len(), 3);
+                stop(6_002, Graceful, true);
+                assert_eq!(unit.asked(), ["stop", "kill", "kill", "kill"]);
+                assert_eq!(told(), Force);
+            } else {
+                for (at, asked) in [
+                    (5_999, vec!["stop"]),
+                    (6_000, vec!["stop", "kill"]),
+                    (10_999, vec!["stop", "kill"]),
+                    (11_000, vec!["stop", "kill", "kill"]),
+                ] {
+                    stop(at, Graceful, true);
+                    assert_eq!(unit.asked(), asked, "at {at}");
+                }
+                assert_eq!(told(), Graceful);
+            }
+        }
+    }
+
+    #[test]
+    fn forget_before_the_end_keeps_scratch_and_after_it_wipes() {
+        let machine = Machine::new();
+        let (port, unit) = scope_on(&machine, two_cards());
+        let key = tid("forget");
+        let mut ask = request_for(key);
+        ask.outputs.push("RESULT".into());
+        let running: ScopeState = answered(placed(&port, tid("order"), 1, ask));
+        assert!(matches!(running, ScopeState::Running { .. }));
+        let scratch = port.scope.scratch.join(key.to_hex());
+        fs::write(scratch.join("RESULT"), b"the only copy").unwrap();
+        let forget =
+            |act| answered::<ScopeState>(post(&port, tid(act), "forget", &ScopeKey { key }));
+        assert_eq!(forget("early"), running);
+        assert_eq!(fs::read(scratch.join("RESULT")).unwrap(), b"the only copy");
+        let saved = || {
+            DurableState::load(&port.scope.state)
+                .unwrap()
+                .attempts
+                .remove(&key)
+                .unwrap()
+        };
+        let live = saved();
+        assert!(!live.forgotten && live.observed_end.is_none());
+        unit.end(key, Cause::Exited, Some(0), 4_000);
+        assert!(matches!(lookup(&port, key).state, ScopeState::Ended { .. }));
+        assert_eq!(forget("late"), ScopeState::NotKnown);
+        assert!(!scratch.exists());
+        assert!(saved().forgotten);
     }
 
     #[test]
     fn local_models_cuda_lease_and_gpu_jobs_exclude_each_other() {
         use crate::local_models::GpuLeases;
 
-        let machine = proofs_host::Machine::new();
-        let (port, unit) = scope_on(machine.folder(), two_cards());
-        let journal =
-            Journal::open(&machine.folder().join("journal"), MachineId(tid("machine"))).unwrap();
+        let machine = Machine::new();
+        let (port, unit) = scope_on(&machine, two_cards());
+        let journal = journal(&port);
         port.lock_runtime().as_mut().unwrap().facts.marks = EffectiveMarks::unproved();
         assert!(port.acquire(4 * MIB).is_err());
         port.lock_runtime().as_mut().unwrap().facts.marks = EffectiveMarks::defaults();
@@ -5546,9 +5022,9 @@ mod tests {
     }
 
     #[test]
-    fn the_scope_offers_the_cards_of_its_machine() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let (port, _) = scope_on(root.path(), two_cards());
+    fn an_attempt_placed_on_a_card_launches_its_unit_with_that_card() {
+        let root = Machine::new();
+        let (port, unit) = scope_on(&root, two_cards());
         let card = |id: &str| DeviceFacts {
             id: id.into(),
             kind: Name::new("gpu"),
@@ -5559,23 +5035,9 @@ mod tests {
         };
         assert_eq!(offer_of(&port).devices, CARDS.map(card));
 
-        let root = tempfile::tempdir().expect("tempdir");
-        let no_tool = root.path().join("no-tool");
-        let (port, _) = scope_on(root.path(), move |_| Command::new(&no_tool));
-        assert!(
-            offer_of(&port).devices.is_empty(),
-            "a machine with no card tool"
-        );
-    }
-
-    /// Guards against a unit on another card than its attempt was placed on, and against a second job on that card.
-    #[test]
-    fn an_attempt_placed_on_a_card_launches_its_unit_with_that_card() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let (port, unit) = scope_on(root.path(), two_cards());
         let elsewhere = launch(&port, tid("elsewhere"), &["GPU-of-another-machine"]);
         assert!(matches!(elsewhere, SendOutcome::Failed { .. }));
-        let scratch = fs::read_dir(root.path().join("scratch")).expect("the scratch");
+        let scratch = fs::read_dir(root.folder().join("scratch")).expect("the scratch");
         assert_eq!(scratch.count(), 0, "refused before anything is made");
 
         let key = tid("on the second card");
@@ -5584,22 +5046,26 @@ mod tests {
         assert_eq!(state, ScopeState::Running { cutoff_at });
         let again = launch(&port, tid("on the same card"), &CARDS[1..]);
         assert!(matches!(again, SendOutcome::Failed { .. }), "{again:?}");
-        let given = unit.launches();
-        let given = given
-            .iter()
-            .map(|plan| plan.request.bounds.device.as_deref());
-        assert_eq!(given.collect::<Vec<_>>(), [Some("nvidia1")]);
+        let launched = unit.launches();
+        assert_eq!(launched.len(), 1);
+        assert_eq!(
+            launched[0].request.bounds.device.as_deref(),
+            Some("nvidia1")
+        );
         let held = offer_of(&port).devices.into_iter();
         let held: Vec<_> = held.map(|card| (card.held_by, card.busy_until)).collect();
         assert_eq!(held, [(None, None), (Some(key), cutoff_at)]);
+
+        let bare = Machine::new();
+        let no_tool = bare.folder().join("no-tool");
+        let (unavailable, _) = scope_on(&bare, move |_| Command::new(&no_tool));
+        assert!(offer_of(&unavailable).devices.is_empty());
     }
 
-    /// Guards against a second job turned away from a card that both share and fit on, and against one more there that
-    /// does not fit or has its card alone.
     #[test]
     fn attempts_that_share_a_card_run_there_together_while_what_they_state_fits() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let (port, unit) = scope_on(root.path(), two_cards());
+        let root = Machine::new();
+        let (port, unit) = scope_on(&root, two_cards());
         let on_one_card =
             |tag, sharing, mib| launch_beside(&port, tid(tag), &CARDS[1..], (sharing, mib));
         for tag in ["first", "second"] {
@@ -5611,37 +5077,25 @@ mod tests {
             let refused = matches!(sent, SendOutcome::Failed { .. });
             assert!(refused, "{tag}: {sent:?}");
         }
-        let given = unit.launches();
-        let given = given
-            .iter()
-            .map(|plan| plan.request.bounds.device.as_deref());
-        assert_eq!(given.collect::<Vec<_>>(), [Some("nvidia1"); 2]);
-    }
-
-    fn scope_wire(act: Id, path: &str, payload: Vec<u8>) -> WireRequest {
-        WireRequest {
-            act,
-            number: 0,
-            destination: HOST_PORT.into(),
-            method: "POST".into(),
-            path: path.into(),
-            query: Vec::new(),
-            headers: Vec::new(),
-            header: None,
-            payload,
-            is_look_up: false,
-            within_ms: None,
+        let launched = unit.launches();
+        assert_eq!(launched.len(), 2);
+        for plan in launched {
+            assert_eq!(plan.request.bounds.device.as_deref(), Some("nvidia1"));
         }
     }
 
     #[test]
     fn local_scope_handle_signal_delivers_checkpoint_and_warning_to_live_unit() {
-        let root = tempfile::tempdir().unwrap();
-        let (port, unit) = scope_on(root.path(), two_cards());
-        ensure_protected_dir(&port.scope.state).unwrap();
+        let root = Machine::new();
+        let (port, unit) = scope_on(&root, two_cards());
         let key = tid("signalled");
         let running: ScopeState = answered(launch(&port, key, &[]));
         assert!(matches!(running, ScopeState::Running { .. }));
+
+        let [plan] = &unit.launches()[..] else {
+            panic!("one unit")
+        };
+        assert_eq!(plan.request.bounds.device, None);
 
         // A running attempt may have been launched before signals were recorded.
         let saved = DurableState::load(&port.scope.state).unwrap();
@@ -5655,10 +5109,7 @@ mod tests {
         assert_eq!(restored.attempts, old.attempts);
         port.lock_runtime().as_mut().unwrap().durable = restored;
 
-        let send = |key, act, signal| {
-            let payload = encode(&ScopeSignal { key, signal });
-            port.handle_signal(&scope_wire(act, "/scope/signal", payload))
-        };
+        let send = |key, act, signal| post(&port, act, "signal", &ScopeSignal { key, signal });
         let control = |key: Id| {
             port.scope
                 .scratch
@@ -5707,7 +5158,7 @@ mod tests {
         assert!(!control(unknown).exists());
 
         unit.end(key, Cause::Exited, Some(0), 10);
-        let closed: ScopeLookedUp = answered(port.handle_look_up(&encode(&ScopeKey { key })));
+        let closed: ScopeLookedUp = lookup(&port, key);
         assert!(matches!(closed.state, ScopeState::Ended { .. }));
         fs::remove_file(control(key)).unwrap();
         assert_eq!(send(key, checkpoint, Signal::Checkpoint(75)), first);
@@ -5718,15 +5169,12 @@ mod tests {
 
     #[test]
     fn local_scope_handle_look_up_reports_complete_checkpoint_in_scope_told() {
-        let root = tempfile::tempdir().unwrap();
-        let (port, _) = scope_on(root.path(), two_cards());
+        let root = Machine::new();
+        let (port, _) = scope_on(&root, two_cards());
         let key = tid("resumable");
         let running: ScopeState = answered(launch(&port, key, &[]));
         assert!(matches!(running, ScopeState::Running { .. }));
-        let told = || {
-            let seen: ScopeLookedUp = answered(port.handle_look_up(&encode(&ScopeKey { key })));
-            seen.told
-        };
+        let told = || lookup(&port, key).told;
         assert_eq!(told(), None);
         let marker = port
             .scope
@@ -5748,12 +5196,13 @@ mod tests {
         );
 
         let stop = Some(StopKind::Graceful);
-        let wire = scope_wire(
+
+        let stopping: ScopeState = answered(post(
+            &port,
             tid("stop"),
-            "/scope/stop",
-            encode(&ScopeStop { key, kind: stop }),
-        );
-        let stopping: ScopeState = answered(port.handle_stop(&wire));
+            "stop",
+            &ScopeStop { key, kind: stop },
+        ));
         assert_eq!(stopping, ScopeState::Stopping);
         assert_eq!(told(), Some(ScopeTold { stop, checkpoint }));
         for partial in [r#"{"at":1000}"#, r#"{"digest":["#] {
@@ -5771,14 +5220,14 @@ mod tests {
     /// Guards against a run whose only copy goes with its box: what it writes is told as it stands, before its end.
     #[test]
     fn what_a_unit_on_a_rented_box_has_written_is_told_while_it_runs() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let (port, _) = scope_on(root.path(), two_cards());
+        let root = Machine::new();
+        let (port, _) = scope_on(&root, two_cards());
         let key = tid("on a box");
         let _runs: ScopeState = answered(launch(&port, key, &[]));
-        let scratch = root.path().join("scratch").join(key.to_hex());
+        let scratch = root.folder().join("scratch").join(key.to_hex());
         let writes = |text: &str| fs::write(scratch.join("log"), text).expect("the log");
         let told = || {
-            let seen: ScopeLookedUp = answered(port.handle_look_up(&encode(&ScopeKey { key })));
+            let seen = lookup(&port, key);
             assert!(matches!(seen.state, ScopeState::Running { .. }));
             seen.so_far
         };
@@ -5805,19 +5254,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_attempt_whose_request_names_no_card_launches_its_unit_with_none() {
-        let root = tempfile::tempdir().expect("tempdir");
-        let (port, unit) = scope_on(root.path(), two_cards());
-        let _runs: ScopeState = answered(launch(&port, tid("no card"), &[]));
-        let [plan] = &unit.launches()[..] else {
-            panic!("one unit")
-        };
-        assert_eq!(plan.request.bounds.device, None);
-    }
-
-    /// The tick leaves a resumable job the time for its checkpoint. A job that no loop told of it within the window
-    /// of a silent machine and its own grace is stopped as it is.
     #[test]
     fn the_tick_leaves_a_resumable_job_the_time_for_its_checkpoint() {
         let due = |cancel: &CancelRow, resumable, now| {
@@ -5954,866 +5390,440 @@ mod tests {
     }
 
     // Guards against a workload symlink in scratch leading the host read outside it.
+
     #[test]
     fn scope_output_slice_does_not_follow_a_symlink_out_of_scratch() {
-        let root = tempfile::tempdir().unwrap();
-        let base = root.path().join("scratch");
-        let outside = root.path().join("outside");
-        std::fs::create_dir(&base).unwrap();
-        std::fs::create_dir(&outside).unwrap();
-        std::fs::write(outside.join("secret"), b"kept").unwrap();
-        std::fs::write(base.join("plain"), b"plain bytes").unwrap();
-        std::os::unix::fs::symlink(outside.join("secret"), base.join("link")).unwrap();
-        std::os::unix::fs::symlink(&outside, base.join("linkdir")).unwrap();
-        assert_eq!(
-            read_regular_slice(&base, Path::new("plain"), 0, 5).as_deref(),
-            Some(&b"plain"[..])
-        );
-        assert_eq!(read_regular_slice(&base, Path::new("link"), 0, 4), None);
-        assert_eq!(
-            read_regular_slice(&base, Path::new("linkdir/secret"), 0, 4),
-            None
-        );
-    }
-
-    fn trainer_launch_with_checkpoints(key: Id, checkpoints: Vec<String>) -> ScopeLaunch {
-        use pack_model_training::forms::{
-            Base, CheckpointPin, Destination, FileKind, FilePin, Layout, OnDisk, PinnedPlan,
-            PinnedVersion, ProbePlan, StartPlan, TrainerSpec, gpu,
-        };
-        let version = |label: &str, ch: &str| PinnedVersion {
-            version: tid(label),
-            hash: ch.repeat(64),
-        };
-        let plan = StartPlan {
-            argv: vec!["python3".into(), "train.py".into()],
-            settings: b"{}".to_vec(),
-            base: Base::Scratch,
-            layout: Layout {
-                nodes: 1,
-                processes: 1,
-                rows: "rows.jsonl".into(),
-                settings: "settings.json".into(),
-                base: None,
-            },
-            resources: gpu::Request {
-                threads: 1,
-                memory_mib: 64,
-                disk_mib: 64,
-                devices: Vec::new(),
-                tools: Vec::new(),
-                whole_machine: false,
-            },
-            placement: Vec::new(),
-            destination: Destination::Here,
-            evaluation: ProbePlan {
-                harness: "count/exact@1".into(),
-                settings: Vec::new(),
-                cases: Vec::new(),
-            },
-            writes: vec![(FileKind::Weights, "out.bin".into())],
-        };
-        let pinned = PinnedPlan {
-            skill: version("skill", "a"),
-            program: version("program", "b"),
-            entry: FilePin {
-                name: "train.py".into(),
-                bytes: 4,
-                hash: BlobHash::of(b"pass"),
-            },
-            plan,
-        };
-        let spec = TrainerSpec {
-            spec: tid("trainer-spec"),
-            training: (BlobHash::of(b"rows"), tid("rows-record")),
-            base: CheckpointPin {
-                model: String::new(),
-                files: Vec::new(),
-            },
-            recipe: "a".repeat(64),
-            plan: Some(pinned),
-            on_disk: Some(OnDisk {
-                data: None,
-                checkpoints,
-            }),
-        };
-        ScopeLaunch {
-            key,
-            scope_form: TRAINER_SCOPE,
-            spec: encode(&spec),
-            args: Vec::new(),
-            request: Request {
-                threads: 1,
-                memory_mib: 1,
-                disk_mib: 1,
-                ..Request::default()
-            },
-            devices: Vec::new(),
-            cutoff_at: Some(Moment(60_000)),
-            require: Vec::new(),
-            network: NETWORK_NONE,
-            outputs: Vec::new(),
+        let machine = Machine::new();
+        let (port, _) = scope_on(&machine, two_cards());
+        let key = tid("output");
+        let state: ScopeState = answered(launch(&port, key, &[]));
+        assert!(matches!(state, ScopeState::Running { .. }));
+        let base = port.scope.scratch.join(key.to_hex());
+        let outside = machine.folder().join("outside");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("secret"), b"kept").unwrap();
+        fs::write(base.join("plain"), b"plain bytes").unwrap();
+        symlink(outside.join("secret"), base.join("link")).unwrap();
+        symlink(&outside, base.join("linkdir")).unwrap();
+        for (name, len, status, bytes) in [
+            ("plain", 5, 200, &b"plain"[..]),
+            ("link", 4, 404, &[]),
+            ("linkdir/secret", 4, 404, &[]),
+        ] {
+            let ask = ScopeOutputAsk {
+                key,
+                name: name.into(),
+                from: 0,
+                len,
+            };
+            let SendOutcome::Sent { answer } = post(&port, tid(name), "output", &ask) else {
+                panic!("expected output response")
+            };
+            let reply = FarAnswer::read(&answer).unwrap();
+            assert_eq!(
+                (reply.status, reply.body.as_slice()),
+                (status, bytes),
+                "{name}"
+            );
         }
     }
 
-    // Guards against a symlinked folder on a checkpoint path leading checkpoint keeping outside
-    // scratch or changing an outside file's mode.
+    const CHECKPOINT: &str = "ck/state.ckpt";
+
+    struct Trainer {
+        machine: Machine,
+        port: LocalScopePort,
+        unit: Arc<Unit>,
+        spec: Vec<u8>,
+    }
+
+    impl Trainer {
+        fn new(names: &[&str]) -> Self {
+            use pack_model_training::forms::{
+                Base, CheckpointPin, Destination, FileKind, FilePin, Layout, OnDisk, PinnedPlan,
+                PinnedVersion, ProbePlan, StartPlan, TrainerSpec,
+            };
+
+            use pack_skills::forms::FilePart;
+            let machine = Machine::new();
+            let (port, unit) = scope_on(&machine, two_cards());
+            let entry = FilePart {
+                path: "train.py".into(),
+                bytes: b"pass".to_vec(),
+            };
+            let text = "training";
+            let program = pack_skills::content_hash(text, std::slice::from_ref(&entry));
+            let plan = StartPlan {
+                argv: vec!["python3".into(), "train.py".into()],
+                settings: b"{}".to_vec(),
+                base: Base::Scratch,
+                layout: Layout {
+                    nodes: 1,
+                    processes: 1,
+                    rows: "rows.jsonl".into(),
+                    settings: "settings.json".into(),
+                    base: None,
+                },
+
+                resources: Request {
+                    threads: 1,
+                    memory_mib: 64,
+                    disk_mib: 64,
+                    ..Request::default()
+                },
+                placement: Vec::new(),
+                destination: Destination::Here,
+                evaluation: ProbePlan {
+                    harness: "count/exact@1".into(),
+                    settings: Vec::new(),
+                    cases: Vec::new(),
+                },
+                writes: vec![(FileKind::Weights, "out.bin".into())],
+            };
+            let pinned = PinnedPlan {
+                skill: PinnedVersion {
+                    version: tid("skill"),
+                    hash: "a".repeat(64),
+                },
+                program: PinnedVersion {
+                    version: tid("program"),
+                    hash: program,
+                },
+                entry: FilePin {
+                    name: entry.path.clone(),
+                    bytes: entry.bytes.len() as u64,
+                    hash: BlobHash::of(&entry.bytes),
+                },
+                plan,
+            };
+            let disk = OnDisk {
+                data: None,
+                checkpoints: names.iter().map(|name| name.to_string()).collect(),
+            };
+            let rows = BlobHash::of(b"rows");
+            let spec = pack_model_training::pure::spec_of_built(&rows, &pinned, Some(&disk), &[]);
+            let stage = port.scope.mirror.join(training::stage(spec));
+            let run = stage.join(training::FOLDER);
+            fs::create_dir_all(&run).unwrap();
+            fs::write(stage.join(training::ENTRY), training::START).unwrap();
+            fs::write(run.join("SKILL.md"), text).unwrap();
+            fs::write(run.join(entry.path), entry.bytes).unwrap();
+            fs::write(run.join(&pinned.plan.layout.rows), b"rows").unwrap();
+            fs::write(
+                run.join(&pinned.plan.layout.settings),
+                &pinned.plan.settings,
+            )
+            .unwrap();
+            let spec = encode(&TrainerSpec {
+                spec,
+                training: (rows, tid("rows-record")),
+                base: CheckpointPin {
+                    model: String::new(),
+                    files: Vec::new(),
+                },
+                recipe: "a".repeat(64),
+                plan: Some(pinned),
+
+                on_disk: Some(disk),
+            });
+            Self {
+                machine,
+                port,
+                unit,
+                spec,
+            }
+        }
+
+        fn run(&self, order: &str, n: u16) -> PathBuf {
+            let key = tid(&format!("{order}-{n}"));
+            let ask = ScopeLaunch {
+                scope_form: TRAINER_SCOPE,
+                spec: self.spec.clone(),
+                ..request_for(key)
+            };
+            let state: ScopeState = answered(placed(&self.port, tid(order), n, ask));
+            assert!(matches!(state, ScopeState::Running { .. }), "{state:?}");
+            self.port.scope.scratch.join(key.to_hex())
+        }
+
+        fn first(&self) -> PathBuf {
+            let scratch = self.run("a", 1);
+            fs::create_dir_all(scratch.join("ck")).unwrap();
+            scratch.join(CHECKPOINT)
+        }
+
+        fn observe(&self, order: &str) {
+            let state = lookup(&self.port, tid(&format!("{order}-1"))).state;
+            assert!(matches!(state, ScopeState::Running { .. }), "{state:?}");
+        }
+
+        fn kept(&self, bytes: &[u8]) -> PathBuf {
+            training::kept_at(&self.port.scope.state, &BlobHash::of(bytes))
+        }
+
+        fn count(&self) -> usize {
+            let root = self.port.scope.state.join("train-kept/by-hash");
+            if !root.exists() {
+                return 0;
+            }
+            fs::read_dir(root).unwrap().count()
+        }
+
+        fn withheld(&self, n: u16) -> PathBuf {
+            let scratch = self.run("a", n);
+            let scope = &self.port.scope;
+            let kept = training::keep(&scope.state, &scope.scratch, tid(&format!("a-{n}")));
+            assert_eq!(kept, Some(training::Kept::default()), "attempt {n}");
+            assert!(!scratch.join(CHECKPOINT).exists());
+            scratch
+        }
+    }
+
+    fn mode(path: &Path, bits: u32) {
+        fs::set_permissions(path, fs::Permissions::from_mode(bits)).unwrap();
+    }
+
+    fn write_file(path: &Path, bytes: &[u8], bits: u32) {
+        fs::write(path, bytes).unwrap();
+        mode(path, bits);
+    }
+
+    fn checked_file(path: &Path, bytes: &[u8], bits: u32) -> (u64, u64) {
+        let meta = fs::symlink_metadata(path).unwrap();
+        assert!(meta.is_file(), "{path:?}");
+        assert_eq!(meta.mode() & 0o777, bits, "{path:?}");
+        assert_eq!(meta.nlink(), 1, "{path:?}");
+        assert_eq!(fs::read(path).unwrap(), bytes, "{path:?}");
+        (meta.dev(), meta.ino())
+    }
+
+    fn append(path: &Path, bytes: &[u8]) {
+        let mut file = fs::OpenOptions::new().append(true).open(path).unwrap();
+        file.write_all(bytes).unwrap();
+        file.flush().unwrap();
+    }
+
+    fn overwrite_preserving_time(path: &Path, bytes: &[u8]) {
+        let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        let before = file.metadata().unwrap();
+        file.write_all(bytes).unwrap();
+        file.flush().unwrap();
+        file.set_modified(before.modified().unwrap()).unwrap();
+        let mark = |m: &fs::Metadata| (m.dev(), m.ino(), m.len(), m.mtime(), m.mtime_nsec());
+        assert_eq!(mark(&fs::symlink_metadata(path).unwrap()), mark(&before));
+    }
+
     #[test]
     fn a_checkpoint_reached_through_a_symlinked_folder_is_not_kept_and_the_outside_file_keeps_its_mode()
      {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-        let root = tempfile::tempdir().expect("tempdir");
-        let (port, _) = scope_on(root.path(), two_cards());
-        let outside = root.path().join("outside");
-        fs::create_dir_all(&outside).unwrap();
-        let outside_file = outside.join("secret.ckpt");
+        let trainer = Trainer::new(&["ck/secret.ckpt", "link.ckpt"]);
+        let outside = trainer.machine.folder().join("outside");
+        fs::create_dir(&outside).unwrap();
+        let file = outside.join("secret.ckpt");
         let secret = b"private-key-material";
-        fs::write(&outside_file, secret).unwrap();
-        fs::set_permissions(&outside_file, fs::Permissions::from_mode(0o600)).unwrap();
-
-        let order = tid("symlink-ckpt-order");
-        let attempt1 = tid("symlink-ckpt-attempt-1");
-        let attempt2 = tid("symlink-ckpt-attempt-2");
-        let _runs: ScopeState = answered(launch(&port, attempt1, &[]));
-        let scratch1 = port.scope.scratch.join(attempt1.to_hex());
-        let ask1 = trainer_launch_with_checkpoints(
-            attempt1,
-            vec!["ck/secret.ckpt".into(), "link.ckpt".into()],
-        );
-        training::before_launch(&port.scope.state, &scratch1, order, attempt1, &ask1).unwrap();
-
-        std::os::unix::fs::symlink(&outside, scratch1.join("ck")).unwrap();
-        std::os::unix::fs::symlink(&outside_file, scratch1.join("link.ckpt")).unwrap();
-
-        let seen: ScopeLookedUp =
-            answered(port.handle_look_up(&encode(&ScopeKey { key: attempt1 })));
-        assert!(matches!(seen.state, ScopeState::Running { .. }));
-        assert_eq!(
-            training::at_end(&port.scope.state, &port.scope.scratch, attempt1),
-            None,
-            "nothing is kept at look-up or at end"
-        );
-        assert!(
-            !training::kept_at(&port.scope.state, &BlobHash::of(secret)).exists(),
-            "outside file is never kept by hash"
-        );
-        let by_hash = port.scope.state.join("train-kept").join("by-hash");
-        if by_hash.exists() {
-            assert_eq!(fs::read_dir(&by_hash).unwrap().count(), 0);
+        write_file(&file, secret, 0o600);
+        let scratch = trainer.run("a", 1);
+        symlink(&outside, scratch.join("ck")).unwrap();
+        symlink(&file, scratch.join("link.ckpt")).unwrap();
+        trainer.observe("a");
+        let key = tid("a-1");
+        trainer.unit.end(key, Cause::Exited, Some(0), 10);
+        let ScopeState::Ended { end, .. } = lookup(&trainer.port, key).state else {
+            panic!("expected end")
+        };
+        assert_eq!(end.checkpoint, None);
+        assert!(!trainer.kept(secret).exists());
+        assert_eq!(trainer.count(), 0);
+        checked_file(&file, secret, 0o600);
+        let next = trainer.withheld(2);
+        for name in ["ck/secret.ckpt", "ck", "link.ckpt"] {
+            assert!(!next.join(name).exists(), "{name}");
         }
-
-        let meta = fs::symlink_metadata(&outside_file).unwrap();
-        assert_eq!(meta.mode() & 0o777, 0o600, "outside file keeps its mode");
-        assert_eq!(meta.nlink(), 1, "outside file was not linked");
-        assert_eq!(
-            fs::read(&outside_file).unwrap(),
-            secret,
-            "outside file keeps its bytes"
-        );
-
-        let scratch2 = port.scope.scratch.join(attempt2.to_hex());
-        fs::create_dir_all(&scratch2).unwrap();
-        let ask2 = trainer_launch_with_checkpoints(
-            attempt2,
-            vec!["ck/secret.ckpt".into(), "link.ckpt".into()],
-        );
-        training::before_launch(&port.scope.state, &scratch2, order, attempt2, &ask2).unwrap();
-        assert!(!scratch2.join("ck/secret.ckpt").exists());
-        assert!(!scratch2.join("ck").exists());
-        assert!(!scratch2.join("link.ckpt").exists());
-        assert_eq!(
-            training::keep(&port.scope.state, &port.scope.scratch, attempt2),
-            Some(training::Kept::default()),
-            "nothing is shown to the next attempt"
-        );
     }
 
     #[test]
     fn a_checkpoint_kept_and_unchanged_is_not_read_again_at_a_look_up() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-        use std::time::Duration;
-
-        let root = tempfile::tempdir().expect("tempdir");
-        let (port, _) = scope_on(root.path(), two_cards());
-        let order = tid("cached-ckpt-order");
-        let attempt1 = tid("cached-ckpt-attempt-1");
-        let attempt2 = tid("cached-ckpt-attempt-2");
-        let _runs: ScopeState = answered(launch(&port, attempt1, &[]));
-        let scratch1 = port.scope.scratch.join(attempt1.to_hex());
-        let ask1 = trainer_launch_with_checkpoints(attempt1, vec!["ck/state.ckpt".into()]);
-        training::before_launch(&port.scope.state, &scratch1, order, attempt1, &ask1).unwrap();
-
-        fs::create_dir_all(scratch1.join("ck")).unwrap();
-        let ckpt = scratch1.join("ck/state.ckpt");
+        let trainer = Trainer::new(&[CHECKPOINT]);
+        let file = trainer.first();
         let first = b"checkpoint-0001-bytes";
         let second = b"checkpoint-0002-bytes";
         let third = b"checkpoint-0003-longer-bytes";
-        fs::write(&ckpt, first).unwrap();
-        fs::set_permissions(&ckpt, fs::Permissions::from_mode(0o600)).unwrap();
+        write_file(&file, first, 0o600);
+        trainer.observe("a");
+        checked_file(&file, first, 0o600);
+        let kept = trainer.kept(first);
+        checked_file(&kept, first, 0o444);
+        overwrite_preserving_time(&file, second);
+        trainer.observe("a");
+        assert!(!trainer.kept(second).exists(), "same inode, size and mtime");
+        checked_file(&kept, first, 0o444);
 
-        let look_up = || {
-            let seen: ScopeLookedUp =
-                answered(port.handle_look_up(&encode(&ScopeKey { key: attempt1 })));
-            assert!(matches!(seen.state, ScopeState::Running { .. }));
-        };
-
-        look_up();
-        let hash1 = BlobHash::of(first);
-        assert_eq!(
-            fs::read(training::kept_at(&port.scope.state, &hash1)).unwrap(),
-            first
-        );
-        let meta1 = fs::symlink_metadata(&ckpt).unwrap();
-        assert_eq!(
-            meta1.mode() & 0o777,
-            0o600,
-            "keeping never changes the unit inode's mode"
-        );
-        let orig_mtime = meta1.modified().unwrap();
-
-        // Mutate the file in place with the same length and restore its modified time: a look-up
-        // that compares length and modified time before reading will not read it again.
-        let mut f = fs::OpenOptions::new().write(true).open(&ckpt).unwrap();
-        f.write_all(second).unwrap();
-        f.flush().unwrap();
-        f.set_modified(orig_mtime).unwrap();
-        drop(f);
-        let meta_same = fs::symlink_metadata(&ckpt).unwrap();
-        assert_eq!(
-            (
-                meta_same.dev(),
-                meta_same.ino(),
-                meta_same.len(),
-                meta_same.mtime(),
-                meta_same.mtime_nsec(),
-            ),
-            (
-                meta1.dev(),
-                meta1.ino(),
-                meta1.len(),
-                meta1.mtime(),
-                meta1.mtime_nsec(),
-            ),
-        );
-
-        look_up();
-        let hash2 = BlobHash::of(second);
-        assert!(
-            !training::kept_at(&port.scope.state, &hash2).exists(),
-            "unchanged length and modified time must not be read again"
-        );
-        assert_eq!(
-            fs::read(training::kept_at(&port.scope.state, &hash1)).unwrap(),
-            first,
-            "first kept checkpoint keeps its bytes after the second is written in place"
-        );
-
-        // Once the modified time advances, the next look-up reads and keeps the updated bytes.
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&ckpt)
-            .unwrap()
-            .set_modified(orig_mtime + Duration::from_secs(2))
-            .unwrap();
-        look_up();
-        assert_eq!(
-            fs::read(training::kept_at(&port.scope.state, &hash2)).unwrap(),
-            second
-        );
-        assert_eq!(
-            fs::read(training::kept_at(&port.scope.state, &hash1)).unwrap(),
-            first,
-            "first kept checkpoint still holds its bytes after the second is kept"
-        );
-
-        // Replacing the checkpoint with a new length is also read and kept, and shown read-only to
-        // the next attempt without changing attempt 1's inode mode.
-        let beside = scratch1.join("ck/state.ckpt.tmp");
-        fs::write(&beside, third).unwrap();
-        fs::set_permissions(&beside, fs::Permissions::from_mode(0o600)).unwrap();
-        fs::rename(&beside, &ckpt).unwrap();
-        look_up();
-        let hash3 = BlobHash::of(third);
-        assert_eq!(
-            fs::read(training::kept_at(&port.scope.state, &hash3)).unwrap(),
-            third
-        );
-        assert_eq!(fs::symlink_metadata(&ckpt).unwrap().mode() & 0o777, 0o600);
-
-        let scratch2 = port.scope.scratch.join(attempt2.to_hex());
-        fs::create_dir_all(&scratch2).unwrap();
-        let ask2 = trainer_launch_with_checkpoints(attempt2, vec!["ck/state.ckpt".into()]);
-        training::before_launch(&port.scope.state, &scratch2, order, attempt2, &ask2).unwrap();
-        let shown2 = scratch2.join("ck/state.ckpt");
-        assert_eq!(fs::read(&shown2).unwrap(), third);
-        assert_eq!(
-            fs::symlink_metadata(&shown2).unwrap().mode() & 0o777,
-            0o444,
-            "shown checkpoint is read-only"
-        );
-        assert_eq!(
-            fs::symlink_metadata(&ckpt).unwrap().mode() & 0o777,
-            0o600,
-            "attempt 1's inode keeps its mode"
-        );
+        let changed = fs::OpenOptions::new().write(true).open(&file).unwrap();
+        let later =
+            changed.metadata().unwrap().modified().unwrap() + std::time::Duration::from_secs(2);
+        changed.set_modified(later).unwrap();
+        drop(changed);
+        trainer.observe("a");
+        checked_file(&kept, first, 0o444);
+        checked_file(&trainer.kept(second), second, 0o444);
+        let beside = file.with_extension("tmp");
+        write_file(&beside, third, 0o600);
+        fs::rename(beside, &file).unwrap();
+        trainer.observe("a");
+        checked_file(&trainer.kept(third), third, 0o444);
+        checked_file(&file, third, 0o600);
+        checked_file(&trainer.run("a", 2).join(CHECKPOINT), third, 0o444);
+        checked_file(&file, third, 0o600);
     }
 
-    // Guards against a unit's in-place checkpoint write mutating or corrupting a kept checkpoint
-    // in `by-hash/`.
     #[test]
     fn a_kept_checkpoint_keeps_its_bytes_after_its_unit_writes_the_next_one_in_place() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-        let root = tempfile::tempdir().expect("tempdir");
-        let (port, _) = scope_on(root.path(), two_cards());
-        let order = tid("in-place-ckpt-order");
-        let attempt1 = tid("in-place-ckpt-attempt-1");
-        let attempt2 = tid("in-place-ckpt-attempt-2");
-        let _runs: ScopeState = answered(launch(&port, attempt1, &[]));
-        let scratch1 = port.scope.scratch.join(attempt1.to_hex());
-        let ask1 = trainer_launch_with_checkpoints(attempt1, vec!["ck/state.ckpt".into()]);
-        training::before_launch(&port.scope.state, &scratch1, order, attempt1, &ask1).unwrap();
-
-        fs::create_dir_all(scratch1.join("ck")).unwrap();
-        let ckpt = scratch1.join("ck/state.ckpt");
+        let trainer = Trainer::new(&[CHECKPOINT]);
+        let file = trainer.first();
         let first = b"checkpoint-first-whole-bytes";
         let second = b"checkpoint-second-overwritten-in-place-longer";
-        fs::write(&ckpt, first).unwrap();
-        fs::set_permissions(&ckpt, fs::Permissions::from_mode(0o600)).unwrap();
-
-        let look_up = || {
-            let seen: ScopeLookedUp =
-                answered(port.handle_look_up(&encode(&ScopeKey { key: attempt1 })));
-            assert!(matches!(seen.state, ScopeState::Running { .. }));
-        };
-
-        look_up();
-        let hash1 = BlobHash::of(first);
-        let kept1 = training::kept_at(&port.scope.state, &hash1);
-        let ckpt_meta1 = fs::symlink_metadata(&ckpt).unwrap();
-        let kept1_meta = fs::symlink_metadata(&kept1).unwrap();
-        assert_eq!(fs::read(&kept1).unwrap(), first);
-        assert_eq!(kept1_meta.mode() & 0o777, 0o444, "kept file is read-only");
-        assert_eq!(kept1_meta.nlink(), 1, "kept file is not hard-linked");
-        assert_ne!(
-            (kept1_meta.dev(), kept1_meta.ino()),
-            (ckpt_meta1.dev(), ckpt_meta1.ino()),
-            "kept file is a fresh host-made inode, not the unit's inode"
-        );
-        assert_eq!(ckpt_meta1.mode() & 0o777, 0o600);
-        assert_eq!(ckpt_meta1.nlink(), 1);
-
-        // Overwrite the unit's checkpoint in place without replacing the inode.
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(&ckpt)
-            .unwrap();
-        f.write_all(second).unwrap();
-        f.flush().unwrap();
-        drop(f);
-        assert_eq!(
-            fs::read(&kept1).unwrap(),
-            first,
-            "first kept checkpoint keeps its bytes immediately after in-place write"
-        );
-
-        look_up();
-        let hash2 = BlobHash::of(second);
-        let kept2 = training::kept_at(&port.scope.state, &hash2);
-        let kept2_meta = fs::symlink_metadata(&kept2).unwrap();
-        assert_eq!(fs::read(&kept1).unwrap(), first);
-        assert_eq!(fs::read(&kept2).unwrap(), second);
-        assert_eq!(kept2_meta.mode() & 0o777, 0o444);
-        assert_eq!(kept2_meta.nlink(), 1);
-        assert_ne!(
-            (kept2_meta.dev(), kept2_meta.ino()),
-            (kept1_meta.dev(), kept1_meta.ino())
-        );
-        assert_ne!(
-            (kept2_meta.dev(), kept2_meta.ino()),
-            (ckpt_meta1.dev(), ckpt_meta1.ino())
-        );
-
-        // Even truncating and deleting the unit's checkpoint leaves both kept checkpoints intact.
-        fs::OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .open(&ckpt)
-            .unwrap();
-        fs::remove_file(&ckpt).unwrap();
-        assert_eq!(fs::read(&kept1).unwrap(), first);
-        assert_eq!(fs::read(&kept2).unwrap(), second);
-
-        let scratch2 = port.scope.scratch.join(attempt2.to_hex());
-        fs::create_dir_all(&scratch2).unwrap();
-        let ask2 = trainer_launch_with_checkpoints(attempt2, vec!["ck/state.ckpt".into()]);
-        training::before_launch(&port.scope.state, &scratch2, order, attempt2, &ask2).unwrap();
-        assert_eq!(fs::read(scratch2.join("ck/state.ckpt")).unwrap(), second);
+        write_file(&file, first, 0o600);
+        trainer.observe("a");
+        let original = checked_file(&file, first, 0o600);
+        let one = trainer.kept(first);
+        let first_inode = checked_file(&one, first, 0o444);
+        assert_ne!(first_inode, original);
+        fs::write(&file, second).unwrap();
+        assert_eq!(checked_file(&file, second, 0o600), original);
+        checked_file(&one, first, 0o444);
+        trainer.observe("a");
+        checked_file(&one, first, 0o444);
+        let two = trainer.kept(second);
+        let second_inode = checked_file(&two, second, 0o444);
+        assert_ne!(second_inode, first_inode);
+        assert_ne!(second_inode, original);
+        fs::write(&file, b"").unwrap();
+        fs::remove_file(&file).unwrap();
+        checked_file(&one, first, 0o444);
+        checked_file(&two, second, 0o444);
+        checked_file(&trainer.run("a", 2).join(CHECKPOINT), second, 0o444);
     }
 
-    // Guards against `before_launch` linking `by-hash/` into a unit's scratch or marking an
-    // unverified, unbounded, writable, or shared kept file as shown.
     #[test]
     fn a_checkpoint_shown_to_the_next_attempt_is_a_checked_copy_and_no_link_into_the_store() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let trainer = Trainer::new(&[CHECKPOINT]);
+        let file = trainer.first();
+        let bytes = b"checkpoint-bytes-for-next-attempt";
+        write_file(&file, bytes, 0o444);
+        trainer.observe("a");
+        let kept = trainer.kept(bytes);
+        let shown = trainer.run("a", 2).join(CHECKPOINT);
+        let inodes = [&file, &kept, &shown].map(|path| checked_file(path, bytes, 0o444));
+        assert_eq!(BTreeSet::from(inodes).len(), 3);
 
-        let root = tempfile::tempdir().expect("tempdir");
-        let (port, _) = scope_on(root.path(), two_cards());
-        let order = tid("shown-copy-order");
-        let attempt1 = tid("shown-copy-attempt-1");
-        let _runs: ScopeState = answered(launch(&port, attempt1, &[]));
-        let scratch1 = port.scope.scratch.join(attempt1.to_hex());
-        let ask1 = trainer_launch_with_checkpoints(attempt1, vec!["ck/state.ckpt".into()]);
-        training::before_launch(&port.scope.state, &scratch1, order, attempt1, &ask1).unwrap();
-
-        fs::create_dir_all(scratch1.join("ck")).unwrap();
-        let ckpt1 = scratch1.join("ck/state.ckpt");
-        let first = b"checkpoint-bytes-for-next-attempt";
-        fs::write(&ckpt1, first).unwrap();
-        // Even if the unit creates its checkpoint mode 0444, neither store nor before_launch links.
-        fs::set_permissions(&ckpt1, fs::Permissions::from_mode(0o444)).unwrap();
-
-        let seen: ScopeLookedUp =
-            answered(port.handle_look_up(&encode(&ScopeKey { key: attempt1 })));
-        assert!(matches!(seen.state, ScopeState::Running { .. }));
-
-        let hash1 = BlobHash::of(first);
-        let kept = training::kept_at(&port.scope.state, &hash1);
-        let ckpt1_meta = fs::symlink_metadata(&ckpt1).unwrap();
-        let kept_meta = fs::symlink_metadata(&kept).unwrap();
-        assert_eq!(kept_meta.mode() & 0o777, 0o444);
-        assert_eq!(kept_meta.nlink(), 1);
-        assert_ne!(
-            (kept_meta.dev(), kept_meta.ino()),
-            (ckpt1_meta.dev(), ckpt1_meta.ino())
+        mode(&shown, 0o600);
+        fs::write(&shown, b"tampered-inside-attempt-2").unwrap();
+        checked_file(&kept, bytes, 0o444);
+        checked_file(&file, bytes, 0o444);
+        mode(&kept, 0o600);
+        write_file(
+            &kept,
+            b"checkpoint-bytes-for-next-attempt-with-extra-bytes",
+            0o444,
         );
-
-        let launch_next = |label: &str| {
-            let attempt = tid(label);
-            let scratch = port.scope.scratch.join(attempt.to_hex());
-            fs::create_dir_all(&scratch).unwrap();
-            let ask = trainer_launch_with_checkpoints(attempt, vec!["ck/state.ckpt".into()]);
-            training::before_launch(&port.scope.state, &scratch, order, attempt, &ask).unwrap();
-            (attempt, scratch)
-        };
-
-        // Attempt 2 receives a fresh read-only copy with its own inode.
-        let (_, scratch2) = launch_next("shown-copy-attempt-2");
-        let shown2 = scratch2.join("ck/state.ckpt");
-        let shown2_meta = fs::symlink_metadata(&shown2).unwrap();
-        assert_eq!(fs::read(&shown2).unwrap(), first);
-        assert_eq!(shown2_meta.mode() & 0o777, 0o444);
-        assert_eq!(shown2_meta.nlink(), 1);
-        assert_ne!(
-            (shown2_meta.dev(), shown2_meta.ino()),
-            (kept_meta.dev(), kept_meta.ino()),
-            "shown checkpoint is a copy, never a link into the store"
-        );
-        assert_ne!(
-            (shown2_meta.dev(), shown2_meta.ino()),
-            (ckpt1_meta.dev(), ckpt1_meta.ino()),
-            "shown checkpoint is never linked to attempt 1"
-        );
-
-        // Attempt 2 chmod-ing and overwriting its shown copy cannot touch the store or attempt 1.
-        fs::set_permissions(&shown2, fs::Permissions::from_mode(0o600)).unwrap();
-        fs::write(&shown2, b"tampered-inside-attempt-2").unwrap();
-        assert_eq!(fs::read(&kept).unwrap(), first);
-        assert_eq!(fs::symlink_metadata(&kept).unwrap().mode() & 0o777, 0o444);
-        assert_eq!(fs::read(&ckpt1).unwrap(), first);
-
-        // A store file whose bytes or length no longer match the pin is never shown.
-        fs::set_permissions(&kept, fs::Permissions::from_mode(0o600)).unwrap();
-        fs::write(&kept, b"checkpoint-bytes-for-next-attempt-with-extra-bytes").unwrap();
-        fs::set_permissions(&kept, fs::Permissions::from_mode(0o444)).unwrap();
-        let (attempt3, scratch3) = launch_next("shown-copy-attempt-3");
-        assert!(!scratch3.join("ck/state.ckpt").exists());
-        assert!(!scratch3.join("ck").exists());
-        assert_eq!(
-            training::keep(&port.scope.state, &port.scope.scratch, attempt3),
-            Some(training::Kept::default()),
-            "mismatched store file is not marked shown"
-        );
-
-        // Restore valid kept bytes, then mutate the store file mid-copy during before_launch:
-        // the bounded copy and destination check reject it and leave nothing shown or staged.
-        fs::set_permissions(&kept, fs::Permissions::from_mode(0o600)).unwrap();
-        fs::write(&kept, first).unwrap();
-        fs::set_permissions(&kept, fs::Permissions::from_mode(0o444)).unwrap();
-        let kept_for_hook = kept.clone();
+        assert!(!trainer.withheld(3).join("ck").exists());
+        mode(&kept, 0o600);
+        write_file(&kept, bytes, 0o444);
+        let growing = kept.clone();
         let _hook = training::on_next_copy("ckpt", move || {
-            fs::set_permissions(&kept_for_hook, fs::Permissions::from_mode(0o600)).unwrap();
-            let mut f = fs::OpenOptions::new()
-                .append(true)
-                .open(&kept_for_hook)
-                .unwrap();
-            f.write_all(b"-grew-under-copy").unwrap();
-            f.flush().unwrap();
-            fs::set_permissions(&kept_for_hook, fs::Permissions::from_mode(0o444)).unwrap();
+            mode(&growing, 0o600);
+            append(&growing, b"-grew-under-copy");
+            mode(&growing, 0o444);
         });
-        let (attempt4, scratch4) = launch_next("shown-copy-attempt-4");
-        assert!(!scratch4.join("ck/state.ckpt").exists());
+        let partial = trainer.withheld(4).join("ck");
         assert_eq!(
-            fs::read_dir(scratch4.join("ck")).unwrap().count(),
+            fs::read_dir(partial).unwrap().count(),
             0,
-            "rejected copy leaves no staged temp file in scratch"
+            "no staged temp file"
         );
-        assert_eq!(
-            training::keep(&port.scope.state, &port.scope.scratch, attempt4),
-            Some(training::Kept::default()),
-            "copy changed mid-flight is not marked shown"
-        );
-
-        // Restore valid bytes, then verify writable (0600) or hard-linked (nlink > 1) store entries
-        // are refused by open_kept and never shown.
-        fs::set_permissions(&kept, fs::Permissions::from_mode(0o600)).unwrap();
-        fs::write(&kept, first).unwrap();
-        let (attempt5, scratch5) = launch_next("shown-copy-attempt-5");
-        assert!(!scratch5.join("ck/state.ckpt").exists());
-        assert_eq!(
-            training::keep(&port.scope.state, &port.scope.scratch, attempt5),
-            Some(training::Kept::default()),
-            "writable store file is refused"
-        );
-
-        fs::set_permissions(&kept, fs::Permissions::from_mode(0o444)).unwrap();
-        let alias = root.path().join("kept-alias");
+        mode(&kept, 0o600);
+        fs::write(&kept, bytes).unwrap();
+        trainer.withheld(5);
+        mode(&kept, 0o444);
+        let alias = trainer.machine.folder().join("kept-alias");
         fs::hard_link(&kept, &alias).unwrap();
-        let (attempt6, scratch6) = launch_next("shown-copy-attempt-6");
-        assert!(!scratch6.join("ck/state.ckpt").exists());
-        assert_eq!(
-            training::keep(&port.scope.state, &port.scope.scratch, attempt6),
-            Some(training::Kept::default()),
-            "hard-linked store file is refused"
-        );
-        fs::remove_file(&alias).unwrap();
-
-        let (_, scratch7) = launch_next("shown-copy-attempt-7");
-        assert_eq!(fs::read(scratch7.join("ck/state.ckpt")).unwrap(), first);
+        trainer.withheld(6);
+        fs::remove_file(alias).unwrap();
+        checked_file(&trainer.run("a", 7).join(CHECKPOINT), bytes, 0o444);
     }
 
-    // Guards against keeping a torn checkpoint that changes while being read or copied; it must be
-    // skipped at that look and kept whole at a later look.
     #[test]
     fn a_checkpoint_caught_while_it_is_written_is_kept_at_a_later_look_and_never_torn() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-        let root = tempfile::tempdir().expect("tempdir");
-        let (port, _) = scope_on(root.path(), two_cards());
-        let order = tid("torn-ckpt-order");
-        let attempt1 = tid("torn-ckpt-attempt-1");
-        let _runs: ScopeState = answered(launch(&port, attempt1, &[]));
-        let scratch1 = port.scope.scratch.join(attempt1.to_hex());
-        let ask1 = trainer_launch_with_checkpoints(attempt1, vec!["ck/state.ckpt".into()]);
-        training::before_launch(&port.scope.state, &scratch1, order, attempt1, &ask1).unwrap();
-
-        fs::create_dir_all(scratch1.join("ck")).unwrap();
-        let ckpt = scratch1.join("ck/state.ckpt");
-        let by_hash = port.scope.state.join("train-kept").join("by-hash");
-        let by_hash_count = || {
-            if !by_hash.exists() {
-                0
-            } else {
-                fs::read_dir(&by_hash).unwrap().count()
-            }
-        };
-        let look_up = || {
-            let seen: ScopeLookedUp =
-                answered(port.handle_look_up(&encode(&ScopeKey { key: attempt1 })));
-            assert!(matches!(seen.state, ScopeState::Running { .. }));
+        let trainer = Trainer::new(&[CHECKPOINT]);
+        let file = trainer.first();
+        let retry = |old: &[u8], complete: &[u8], before| {
+            trainer.observe("a");
+            assert_eq!(trainer.count(), before);
+            assert!(!trainer.kept(old).exists());
+            assert!(!trainer.kept(complete).exists());
+            trainer.observe("a");
+            checked_file(&trainer.kept(complete), complete, 0o444);
+            assert!(!trainer.kept(old).exists());
+            assert_eq!(trainer.count(), before + 1);
         };
 
-        // 1. Checkpoint grows while being copied into by-hash: not kept at that look, kept whole
-        // at the next look.
-        let partial = b"half-written-checkpoint";
-        let rest = b"-and-the-rest-of-it";
-        let mut whole = partial.to_vec();
-        whole.extend_from_slice(rest);
-        fs::write(&ckpt, partial).unwrap();
-        let ckpt_a = ckpt.clone();
-        let _hook_a = training::on_next_copy("kept", move || {
-            let mut f = fs::OpenOptions::new().append(true).open(&ckpt_a).unwrap();
-            f.write_all(rest).unwrap();
-            f.flush().unwrap();
-        });
-        look_up();
-        assert_eq!(by_hash_count(), 0, "growing checkpoint is never kept torn");
-        assert!(!training::kept_at(&port.scope.state, &BlobHash::of(partial)).exists());
-        assert!(!training::kept_at(&port.scope.state, &BlobHash::of(&whole)).exists());
+        fs::write(&file, b"half-written").unwrap();
+        let source = file.clone();
+        let _grow = training::on_next_copy("kept", move || append(&source, b"-rest"));
+        retry(b"half-written", b"half-written-rest", 0);
 
-        look_up();
-        let hash_whole = BlobHash::of(&whole);
-        let kept_whole = training::kept_at(&port.scope.state, &hash_whole);
-        assert_eq!(fs::read(&kept_whole).unwrap(), whole);
-        assert_eq!(
-            fs::symlink_metadata(&kept_whole).unwrap().mode() & 0o777,
-            0o444
-        );
-        assert_eq!(fs::symlink_metadata(&kept_whole).unwrap().nlink(), 1);
-        assert_eq!(
-            by_hash_count(),
-            1,
-            "only the whole checkpoint is in by-hash"
-        );
+        let (first, second) = (b"same-length-version-1", b"same-length-version-2");
+        fs::write(&file, first).unwrap();
+        let source = file.clone();
+        let _replace =
+            training::on_next_copy("kept", move || overwrite_preserving_time(&source, second));
+        retry(first, second, 1);
 
-        // 2. Checkpoint overwritten in place with the same length (and restored mtime) under the
-        // copy: destination hash disagrees with pin, so not kept at that look and kept at the next.
-        let v1 = b"same-length-ckpt-version-1";
-        let v2 = b"same-length-ckpt-version-2";
-        fs::write(&ckpt, v1).unwrap();
-        let v1_mtime = fs::symlink_metadata(&ckpt).unwrap().modified().unwrap();
-        let ckpt_b = ckpt.clone();
-        let _hook_b = training::on_next_copy("kept", move || {
-            let mut f = fs::OpenOptions::new().write(true).open(&ckpt_b).unwrap();
-            f.write_all(v2).unwrap();
-            f.flush().unwrap();
-            f.set_modified(v1_mtime).unwrap();
-        });
-        look_up();
-        assert!(
-            !training::kept_at(&port.scope.state, &BlobHash::of(v1)).exists(),
-            "stale hash is not kept with overwritten bytes"
-        );
-        assert!(
-            !training::kept_at(&port.scope.state, &BlobHash::of(v2)).exists(),
-            "in-flight overwrite is not kept at that look"
-        );
-        assert_eq!(by_hash_count(), 1);
-
-        look_up();
-        let hash_v2 = BlobHash::of(v2);
-        let kept_v2 = training::kept_at(&port.scope.state, &hash_v2);
-        assert_eq!(fs::read(&kept_v2).unwrap(), v2);
-        assert_eq!(
-            fs::symlink_metadata(&kept_v2).unwrap().mode() & 0o777,
-            0o444
-        );
-        assert_eq!(fs::symlink_metadata(&kept_v2).unwrap().nlink(), 1);
-        assert!(!training::kept_at(&port.scope.state, &BlobHash::of(v1)).exists());
-        assert_eq!(by_hash_count(), 2);
-
-        // 3. Checkpoint changes while open_whole hashes it: not kept at that look, kept whole next.
-        let c1 = b"open-whole-partial-1";
-        let c1_rest = b"-completed";
-        let mut c1_whole = c1.to_vec();
-        c1_whole.extend_from_slice(c1_rest);
-        fs::write(&ckpt, c1).unwrap();
-        let ckpt_c = ckpt.clone();
-        let _hook_c = training::on_next_open_whole(move || {
-            let mut f = fs::OpenOptions::new().append(true).open(&ckpt_c).unwrap();
-            f.write_all(c1_rest).unwrap();
-            f.flush().unwrap();
-        });
-        look_up();
-        assert!(!training::kept_at(&port.scope.state, &BlobHash::of(c1)).exists());
-        assert!(!training::kept_at(&port.scope.state, &BlobHash::of(&c1_whole)).exists());
-        assert_eq!(by_hash_count(), 2);
-
-        look_up();
-        let kept_c1 = training::kept_at(&port.scope.state, &BlobHash::of(&c1_whole));
-        assert_eq!(fs::read(&kept_c1).unwrap(), c1_whole);
-        assert_eq!(by_hash_count(), 3);
+        fs::write(&file, b"partial").unwrap();
+        let _open = training::on_next_open_whole(move || append(&file, b"-completed"));
+        retry(b"partial", b"partial-completed", 2);
     }
 
-    // Guards against two orders with equal checkpoints sharing a unit inode or reaching each
-    // other's kept or shown files; they share one host-owned read-only entry in `by-hash/`.
     #[test]
     fn two_orders_with_equal_checkpoints_share_one_read_only_kept_file_and_reach_neither_others_scratch()
      {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
-
-        let root = tempfile::tempdir().expect("tempdir");
-        let (port, _) = scope_on(root.path(), two_cards());
-        let order_a = tid("equal-ckpt-order-a");
-        let order_b = tid("equal-ckpt-order-b");
-        let a1 = tid("equal-ckpt-a-1");
-        let b1 = tid("equal-ckpt-b-1");
-        let a2 = tid("equal-ckpt-a-2");
-        let b2 = tid("equal-ckpt-b-2");
-        let names = vec!["ck/state.ckpt".into(), "ck/ro.ckpt".into()];
-
-        let _runs_a: ScopeState = answered(launch(&port, a1, &[]));
-        let _runs_b: ScopeState = answered(launch(&port, b1, &[]));
-        let scratch_a1 = port.scope.scratch.join(a1.to_hex());
-        let scratch_b1 = port.scope.scratch.join(b1.to_hex());
-        training::before_launch(
-            &port.scope.state,
-            &scratch_a1,
-            order_a,
-            a1,
-            &trainer_launch_with_checkpoints(a1, names.clone()),
-        )
-        .unwrap();
-        training::before_launch(
-            &port.scope.state,
-            &scratch_b1,
-            order_b,
-            b1,
-            &trainer_launch_with_checkpoints(b1, names.clone()),
-        )
-        .unwrap();
-
-        let shared = b"equal-checkpoint-bytes-across-two-orders";
-        let shared_ro = b"equal-readonly-checkpoint-bytes-across-orders";
-        for scratch in [&scratch_a1, &scratch_b1] {
+        let trainer = Trainer::new(&[CHECKPOINT, "ck/ro.ckpt"]);
+        let files = [
+            (CHECKPOINT, &b"shared bytes"[..], 0o600),
+            ("ck/ro.ckpt", b"read only", 0o444),
+        ];
+        let make = |order| {
+            let scratch = trainer.run(order, 1);
             fs::create_dir_all(scratch.join("ck")).unwrap();
-            fs::write(scratch.join("ck/state.ckpt"), shared).unwrap();
-            fs::set_permissions(
-                scratch.join("ck/state.ckpt"),
-                fs::Permissions::from_mode(0o600),
-            )
-            .unwrap();
-            fs::write(scratch.join("ck/ro.ckpt"), shared_ro).unwrap();
-            fs::set_permissions(
-                scratch.join("ck/ro.ckpt"),
-                fs::Permissions::from_mode(0o444),
-            )
-            .unwrap();
-        }
-
-        let look_up = |key: Id| {
-            let seen: ScopeLookedUp = answered(port.handle_look_up(&encode(&ScopeKey { key })));
-            assert!(matches!(seen.state, ScopeState::Running { .. }));
+            for (name, bytes, mode) in files {
+                write_file(&scratch.join(name), bytes, mode);
+            }
+            scratch
         };
-        let ino_of = |p: &Path| {
-            let m = fs::symlink_metadata(p).unwrap();
-            (m.dev(), m.ino())
+        let (a, b) = (make("a"), make("b"));
+        let ids = || files.map(|(_, bytes, _)| checked_file(&trainer.kept(bytes), bytes, 0o444));
+        trainer.observe("a");
+        let original = ids();
+        trainer.observe("b");
+        assert_eq!(ids(), original);
+        assert_eq!(trainer.count(), 2);
+        let isolate = |a: &Path, b: &Path, resumed: bool| {
+            for ((name, bytes, initial), kept) in files.into_iter().zip(original) {
+                let bits = if resumed { 0o444 } else { initial };
+                let (left, right) = (a.join(name), b.join(name));
+                let first = checked_file(&left, bytes, bits);
+                let second = checked_file(&right, bytes, bits);
+                assert_eq!(BTreeSet::from([kept, first, second]).len(), 3);
+                mode(&left, 0o600);
+                fs::write(&left, b"order a changed").unwrap();
+                assert_eq!(checked_file(&right, bytes, bits), second);
+                assert_eq!(checked_file(&trainer.kept(bytes), bytes, 0o444), kept);
+            }
         };
-
-        look_up(a1);
-        let kept_state = training::kept_at(&port.scope.state, &BlobHash::of(shared));
-        let kept_ro = training::kept_at(&port.scope.state, &BlobHash::of(shared_ro));
-        let kept_state_id = ino_of(&kept_state);
-        let kept_ro_id = ino_of(&kept_ro);
-        assert_eq!(
-            fs::symlink_metadata(&kept_state).unwrap().mode() & 0o777,
-            0o444
-        );
-        assert_eq!(fs::symlink_metadata(&kept_state).unwrap().nlink(), 1);
-        assert_eq!(
-            fs::symlink_metadata(&kept_ro).unwrap().mode() & 0o777,
-            0o444
-        );
-        assert_eq!(fs::symlink_metadata(&kept_ro).unwrap().nlink(), 1);
-
-        look_up(b1);
-        assert_eq!(
-            ino_of(&kept_state),
-            kept_state_id,
-            "equal checkpoints across orders share one read-only kept file"
-        );
-        assert_eq!(
-            ino_of(&kept_ro),
-            kept_ro_id,
-            "equal read-only checkpoints across orders share one read-only kept file"
-        );
-        assert_eq!(
-            fs::read_dir(port.scope.state.join("train-kept/by-hash"))
-                .unwrap()
-                .count(),
-            2
-        );
-        for (name, kept_id) in [("ck/state.ckpt", kept_state_id), ("ck/ro.ckpt", kept_ro_id)] {
-            let a1_id = ino_of(&scratch_a1.join(name));
-            let b1_id = ino_of(&scratch_b1.join(name));
-            assert_ne!(a1_id, kept_id);
-            assert_ne!(b1_id, kept_id);
-            assert_ne!(a1_id, b1_id);
-            assert_eq!(
-                fs::symlink_metadata(scratch_a1.join(name)).unwrap().nlink(),
-                1
-            );
-            assert_eq!(
-                fs::symlink_metadata(scratch_b1.join(name)).unwrap().nlink(),
-                1
-            );
-        }
-
-        // Order A mutating its own scratch files touches neither the store nor Order B's scratch.
-        fs::set_permissions(
-            scratch_a1.join("ck/ro.ckpt"),
-            fs::Permissions::from_mode(0o600),
-        )
-        .unwrap();
-        fs::write(scratch_a1.join("ck/state.ckpt"), b"order-a-poison").unwrap();
-        fs::write(scratch_a1.join("ck/ro.ckpt"), b"order-a-ro-poison").unwrap();
-        assert_eq!(fs::read(&kept_state).unwrap(), shared);
-        assert_eq!(fs::read(&kept_ro).unwrap(), shared_ro);
-        assert_eq!(fs::read(scratch_b1.join("ck/state.ckpt")).unwrap(), shared);
-        assert_eq!(fs::read(scratch_b1.join("ck/ro.ckpt")).unwrap(), shared_ro);
-
-        // Retries of both orders receive distinct fresh read-only copies.
-        let scratch_a2 = port.scope.scratch.join(a2.to_hex());
-        let scratch_b2 = port.scope.scratch.join(b2.to_hex());
-        fs::create_dir_all(&scratch_a2).unwrap();
-        fs::create_dir_all(&scratch_b2).unwrap();
-        training::before_launch(
-            &port.scope.state,
-            &scratch_a2,
-            order_a,
-            a2,
-            &trainer_launch_with_checkpoints(a2, names.clone()),
-        )
-        .unwrap();
-        training::before_launch(
-            &port.scope.state,
-            &scratch_b2,
-            order_b,
-            b2,
-            &trainer_launch_with_checkpoints(b2, names),
-        )
-        .unwrap();
-
-        for (name, bytes, kept_id) in [
-            ("ck/state.ckpt", shared.as_slice(), kept_state_id),
-            ("ck/ro.ckpt", shared_ro.as_slice(), kept_ro_id),
-        ] {
-            let shown_a2 = scratch_a2.join(name);
-            let shown_b2 = scratch_b2.join(name);
-            assert_eq!(fs::read(&shown_a2).unwrap(), bytes);
-            assert_eq!(fs::read(&shown_b2).unwrap(), bytes);
-            assert_eq!(
-                fs::symlink_metadata(&shown_a2).unwrap().mode() & 0o777,
-                0o444
-            );
-            assert_eq!(
-                fs::symlink_metadata(&shown_b2).unwrap().mode() & 0o777,
-                0o444
-            );
-            assert_eq!(fs::symlink_metadata(&shown_a2).unwrap().nlink(), 1);
-            assert_eq!(fs::symlink_metadata(&shown_b2).unwrap().nlink(), 1);
-            assert_ne!(ino_of(&shown_a2), kept_id);
-            assert_ne!(ino_of(&shown_b2), kept_id);
-            assert_ne!(ino_of(&shown_a2), ino_of(&shown_b2));
-        }
-
-        // Order A's retry chmod-ing and overwriting its shown files reaches neither store nor B's retry.
-        for name in ["ck/state.ckpt", "ck/ro.ckpt"] {
-            let shown_a2 = scratch_a2.join(name);
-            fs::set_permissions(&shown_a2, fs::Permissions::from_mode(0o600)).unwrap();
-            fs::write(&shown_a2, b"order-a2-poison").unwrap();
-        }
-        assert_eq!(fs::read(&kept_state).unwrap(), shared);
-        assert_eq!(fs::read(&kept_ro).unwrap(), shared_ro);
-        assert_eq!(fs::read(scratch_b2.join("ck/state.ckpt")).unwrap(), shared);
-        assert_eq!(fs::read(scratch_b2.join("ck/ro.ckpt")).unwrap(), shared_ro);
-        assert_eq!(
-            fs::symlink_metadata(scratch_b2.join("ck/state.ckpt"))
-                .unwrap()
-                .mode()
-                & 0o777,
-            0o444
-        );
-        assert_eq!(
-            fs::symlink_metadata(scratch_b2.join("ck/ro.ckpt"))
-                .unwrap()
-                .mode()
-                & 0o777,
-            0o444
-        );
+        isolate(&a, &b, false);
+        isolate(&trainer.run("a", 2), &trainer.run("b", 2), true);
     }
+
     /// Records what the launch-path facts say after every vault change, as the Gate hands
     /// each change to the ports that observe the vault.
     struct ExecutionProbe {
@@ -6840,7 +5850,6 @@ mod tests {
         }
     }
 
-    // Guards against a machine turning execution on by itself under cover of an earlier switch's ack.
     #[test]
     fn a_machine_switch_ack_counts_only_for_the_setting_act_it_acknowledged() {
         use core_gate::core_body::part_a::setting::{SET, SlotValue};
@@ -6853,18 +5862,8 @@ mod tests {
 
         let place = core_vault::log::log_place();
         let seen = Arc::new(Mutex::new(false));
-        let probe_scope = LocalScope {
-            machine: tid("machine"),
-            place,
-            room: tid("room"),
-            lead: tid("lead"),
-            mirror: PathBuf::from("/mirror"),
-            state: PathBuf::from("/state"),
-            scratch: PathBuf::from("/scratch"),
-            account: "test".into(),
-            line: tid("line"),
-            unit: UNIT,
-        };
+
+        let probe_scope = descriptor(Path::new("/"), tid("machine"), place);
         let probe = Arc::new(ExecutionProbe {
             scope: probe_scope,
             seen: seen.clone(),

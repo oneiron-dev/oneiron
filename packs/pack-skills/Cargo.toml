@@ -30,8 +30,6 @@ url = "=2.5.9"
 core-gate = { workspace = true }
 core-grant = { workspace = true }
 core-pack = { workspace = true }
-core-people = { workspace = true }
-core-setting = { workspace = true }
 core-vault = { workspace = true }
 # The real context board: the entry that fills its port `board.section` is proved against it.
 pack-context-board = { path = "../pack-context-board" }

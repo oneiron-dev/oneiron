@@ -51,12 +51,7 @@ impl<S: Socket> Wire<S> {
                         wrote = true;
                         if route.over {
                             self.tx.flush()?;
-                            let policy = CloseFrame {
-                                code: CloseCode::Policy,
-                                reason: "".into(),
-                            };
-                            // Queues the close and flushes it before it returns.
-                            return self.tx.socket.close(Some(policy)).map_err(socket_error);
+                            return self.send_policy_close().map_err(socket_error);
                         }
                     }
                     Ok(None) => break,
@@ -71,24 +66,26 @@ impl<S: Socket> Wire<S> {
             if wrote {
                 self.tx.flush()?;
             }
-            match self.input(&mut nonblocking)? {
-                Input::Call(call) => route.submit(call, &mut queue)?,
+            match self.poll_input(&mut nonblocking, Self::next_rpc)? {
+                Input::Frame(call) => route.submit(call, &mut queue)?,
                 Input::Nothing => route.wait(self.tx.socket.get_ref().as_raw_fd())?,
                 Input::Closed => return Ok(()),
             }
         }
     }
 
-    /// What the peer sent, as far as it is here. The read does not wait, not even for the rest of
-    /// a message that has begun: an answer may be ready first.
-    fn input(&mut self, nonblocking: &mut bool) -> io::Result<Input> {
+    // A partial message must not block an answer that is ready to send.
+    pub(super) fn poll_input<F>(
+        &mut self,
+        nonblocking: &mut bool,
+        read: impl FnOnce(&mut Self) -> io::Result<Option<F>>,
+    ) -> io::Result<Input<F>> {
         if !*nonblocking {
             self.tx.socket.get_ref().nonblocking(true)?;
             *nonblocking = true;
         }
-        let call = self.next_rpc();
-        match call {
-            Ok(Some(call)) => return Ok(Input::Call(call)),
+        match read(self) {
+            Ok(Some(frame)) => return Ok(Input::Frame(frame)),
             Ok(None) => {
                 self.tx.socket.get_ref().nonblocking(false)?;
                 *nonblocking = false;
@@ -122,10 +119,17 @@ impl<S: Socket> Wire<S> {
             Err(error) => Err(socket_error(error)),
         }
     }
+
+    pub(super) fn send_policy_close(&mut self) -> Result<(), Error> {
+        self.tx.socket.close(Some(CloseFrame {
+            code: CloseCode::Policy,
+            reason: "".into(),
+        }))
+    }
 }
 
-enum Input {
-    Call(Frame),
+pub(super) enum Input<F> {
+    Frame(F),
     /// No whole message yet.
     Nothing,
     Closed,
@@ -183,6 +187,7 @@ impl Answer {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn into_parts(self) -> (Vec<u8>, bool) {
         (self.bytes, self.last)
     }
@@ -202,6 +207,71 @@ impl From<Vec<u8>> for Answer {
     }
 }
 
+/// A sender queues its message before arming the wake. Concurrent sends need only one byte.
+pub(super) struct Waker {
+    stream: UnixStream,
+    armed: AtomicBool,
+}
+
+impl Waker {
+    pub(super) fn pair() -> io::Result<(UnixStream, Self)> {
+        let (wake, stream) = UnixStream::pair()?;
+        wake.set_nonblocking(true)?;
+        stream.set_nonblocking(true)?;
+        Ok((
+            wake,
+            Self {
+                stream,
+                armed: AtomicBool::new(false),
+            },
+        ))
+    }
+
+    pub(super) fn notify(&self) -> io::Result<()> {
+        if self.armed.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        match (&self.stream).write(&[0]) {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            written => written.map(|_| ()),
+        }
+    }
+
+    // Clear before draining. A racing send then arms another wake even if we consume its byte.
+    pub(super) fn take(&self, wake: &UnixStream) -> bool {
+        if !self.armed.swap(false, Ordering::SeqCst) {
+            return false;
+        }
+        drain(wake);
+        true
+    }
+}
+
+fn drain(mut wake: &UnixStream) {
+    while let Ok(1..) = wake.read(&mut [0; 64]) {}
+}
+
+#[allow(unsafe_code)]
+pub(super) fn wait_for_input(socket: RawFd, wake: &UnixStream) -> io::Result<()> {
+    let mut fds = [socket, wake.as_raw_fd()].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    // SAFETY: both descriptors are borrowed from live sockets, and the initialized array
+    // remains writable for the entire call.
+    while unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
+    }
+    if fds[1].revents != 0 {
+        drain(wake);
+    }
+    Ok(())
+}
+
 /// The end of one call: its id and its answer, or none when its [`Complete`] was dropped.
 type Done = (u64, Option<Answer>);
 
@@ -219,26 +289,19 @@ pub(super) struct Route {
 /// Where the calls of one connection end: each end, then a coalesced byte that wakes the pump.
 struct Back {
     done: mpsc::Sender<Done>,
-    waker: UnixStream,
-    woken: AtomicBool,
+    waker: Waker,
 }
 
 impl Route {
     pub(super) fn new() -> io::Result<Self> {
         let (send, done) = mpsc::channel();
-        let (wake, waker) = UnixStream::pair()?;
-        wake.set_nonblocking(true)?;
-        waker.set_nonblocking(true)?;
+        let (wake, waker) = Waker::pair()?;
         Ok(Self {
             pending: HashSet::new(),
             done,
             buffered: None,
             wake,
-            back: Arc::new(Back {
-                done: send,
-                waker,
-                woken: AtomicBool::new(false),
-            }),
+            back: Arc::new(Back { done: send, waker }),
             over: false,
         })
     }
@@ -275,10 +338,8 @@ impl Route {
     }
 
     /// Waits until the socket has something to read or a call ended.
-    #[allow(unsafe_code)] // one call of the C library on an array this function holds
     fn wait(&mut self, socket: RawFd) -> io::Result<()> {
-        while self.back.woken.swap(false, Ordering::SeqCst) {
-            while self.wake.read(&mut [0; 64]).is_ok() {}
+        while self.back.waker.take(&self.wake) {
             if self.buffered.is_some() {
                 return Ok(());
             }
@@ -287,23 +348,7 @@ impl Route {
                 return Ok(());
             }
         }
-        let mut fds = [socket, self.wake.as_raw_fd()].map(|fd| libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        });
-        // SAFETY: `fds` holds two initialized entries and lives across the call.
-        while unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
-            }
-        }
-        // Each end was sent before its byte, so `ready` finds every one of them.
-        if fds[1].revents != 0 {
-            while self.wake.read(&mut [0; 64]).is_ok() {}
-        }
-        Ok(())
+        wait_for_input(socket, &self.wake)
     }
 }
 
@@ -321,15 +366,7 @@ impl Reply {
             .upgrade()
             .ok_or_else(closed)?;
         back.done.send((self.id, answer)).map_err(|_| closed())?;
-        if !back.woken.swap(true, Ordering::SeqCst) {
-            match (&back.waker).write(&[0]) {
-                // So many bytes wait there that the pump wakes without this one.
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
-                woken => woken.map(|_| ()),
-            }
-        } else {
-            Ok(())
-        }
+        back.waker.notify()
     }
 }
 
@@ -342,83 +379,36 @@ impl Drop for Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ws::Limits;
-    use host_door_client::ws::Frame as ClientFrame;
+
+    use crate::ws::tests::{Peer, envelope, pair, receive, send};
     use proptest::prelude::*;
     use std::collections::BTreeMap;
-    use std::num::NonZeroUsize;
     use std::thread::{self, JoinHandle};
     use std::time::Duration;
     use tungstenite::error::ProtocolError;
-    use tungstenite::protocol::Role;
     use tungstenite::protocol::frame::Frame as Fragment;
     use tungstenite::protocol::frame::coding::{Data, OpCode};
-    use tungstenite::{Message, WebSocket};
 
-    type Peer = WebSocket<UnixStream>;
-    type Calls = mpsc::Receiver<(Vec<u8>, Complete)>;
+    use tungstenite::Message;
+    type Calls = mpsc::Receiver<(Vec<u8>, Complete<Answer>)>;
 
-    /// How long a test waits for what a broken pump never sends.
     const WAIT: Duration = Duration::from_secs(10);
-
-    /// One real socket pair, both ends admitted here: no listener and no authenticator.
-    fn pair() -> (Peer, Wire<UnixStream>) {
-        let (client, server) = UnixStream::pair().unwrap();
-        client.set_read_timeout(Some(WAIT)).unwrap();
-        let limits = Limits {
-            decoded: Some(1024),
-            threshold: 1024,
-            chunk: NonZeroUsize::new(64).unwrap(),
-        };
-        let client = WebSocket::from_raw_socket(client, Role::Client, None);
-        let server = WebSocket::from_raw_socket(server, Role::Server, None);
-        (client, Wire::new(server, limits, Vec::new()))
-    }
-
-    /// The pump on its own thread. The test stands in for the host's loop: it takes the calls and
-    /// ends each when it likes.
     fn serve(mut wire: Wire<UnixStream>) -> (Calls, JoinHandle<io::Result<()>>) {
         let (send, calls) = mpsc::channel();
         let queue = move |call, complete| send.send((call, complete)).map_err(|_| closed());
         (calls, thread::spawn(move || wire.pump_queued(queue)))
     }
 
-    /// An envelope as the door client writes it.
-    fn envelope(kind: &str, id: u64, payload: &[u8]) -> Vec<u8> {
-        let frame = ClientFrame {
-            kind: kind.into(),
-            id,
-            seq: 0,
-            last: None,
-            payload: payload.to_vec(),
-        };
-        frame.encode().unwrap()
-    }
-
-    fn send(client: &mut Peer, kind: &str, id: u64, payload: &[u8]) {
-        let bytes = envelope(kind, id, payload);
-        client.send(Message::binary(bytes)).unwrap();
-    }
-
-    /// The next message the client reads is the whole answer to the call `id`.
-    fn answered(client: &mut Peer, id: u64, payload: &[u8]) {
-        let message = client.read().unwrap();
-        let Message::Binary(bytes) = message else {
-            panic!("expected a binary answer, got {message:?}");
-        };
-        let expected = ClientFrame {
-            kind: "rpc.response".into(),
-            id,
-            seq: 0,
-            last: Some(true),
-            payload: payload.to_vec(),
-        };
-        assert_eq!(ClientFrame::decode(&bytes).unwrap(), expected);
+    fn answered(peer: &mut Peer, id: u64, bytes: &[u8]) {
+        let frame = receive(peer);
+        assert_eq!(frame.kind, "rpc.response");
+        assert_eq!((frame.id, frame.seq, frame.last), (id, 0, Some(true)));
+        assert_eq!(frame.payload, bytes);
     }
 
     #[test]
     fn ws_server_route_overlapping_replies_by_id_public() {
-        let (mut client, wire) = pair();
+        let (mut client, wire) = pair(1024, 64, &[]);
         let (calls, server) = serve(wire);
 
         send(&mut client, "rpc.request", 71, b"slow");
@@ -430,11 +420,9 @@ mod tests {
         let (fast, finish_fast) = calls.recv_timeout(WAIT).unwrap();
         assert_eq!(fast, b"fast");
 
-        // Both calls are pending on the one connection. The second answer is read before the first
-        // is given.
-        finish_fast(b"to fast".to_vec()).unwrap();
+        finish_fast(b"to fast".to_vec().into()).unwrap();
         answered(&mut client, 12, b"to fast");
-        finish_slow(b"to slow".to_vec()).unwrap();
+        finish_slow(b"to slow".to_vec().into()).unwrap();
         answered(&mut client, 71, b"to slow");
 
         // An answered id is free again, and a call still pending at the close has no way back.
@@ -444,12 +432,12 @@ mod tests {
         client.close(None).unwrap();
         assert!(matches!(client.read().unwrap(), Message::Close(_)));
         server.join().unwrap().unwrap();
-        assert!(finish_open(b"late".to_vec()).is_err());
+        assert!(finish_open(b"late".to_vec().into()).is_err());
     }
 
     #[test]
     fn an_answer_goes_out_while_the_peer_is_inside_its_next_message() {
-        let (mut client, wire) = pair();
+        let (mut client, wire) = pair(1024, 64, &[]);
         let (calls, _server) = serve(wire);
         send(&mut client, "rpc.request", 1, b"one");
         let (_, finish) = calls.recv_timeout(WAIT).unwrap();
@@ -463,7 +451,7 @@ mod tests {
         // The pong shows that the pump has read this far before the answer is given.
         client.send(Message::Ping(vec![9].into())).unwrap();
         assert_eq!(client.read().unwrap(), Message::Pong(vec![9].into()));
-        finish(b"to one".to_vec()).unwrap();
+        finish(b"to one".to_vec().into()).unwrap();
         answered(&mut client, 1, b"to one");
 
         client.send(part(tail, Data::Continue, true)).unwrap();
@@ -472,7 +460,7 @@ mod tests {
 
     #[test]
     fn a_pong_that_found_the_socket_full_goes_out_once_the_peer_reads() {
-        let (mut client, mut wire) = pair();
+        let (mut client, mut wire) = pair(1024, 64, &[]);
         let event = Frame {
             kind: "event".into(),
             payload: vec![0; 512],
@@ -498,7 +486,7 @@ mod tests {
 
     #[test]
     fn a_call_dropped_unanswered_ends_the_connection() {
-        let (mut client, wire) = pair();
+        let (mut client, wire) = pair(1024, 64, &[]);
         let (calls, server) = serve(wire);
         send(&mut client, "rpc.request", 1, b"");
         drop(calls.recv_timeout(WAIT).unwrap());
@@ -512,7 +500,7 @@ mod tests {
 
     #[test]
     fn buffered_answer_flushes_before_dropped_call_ends_connection() {
-        let (mut client, mut wire) = pair();
+        let (mut client, mut wire) = pair(1024, 64, &[]);
         let server = thread::spawn(move || {
             let mut first: Option<Complete> = None;
             wire.pump_queued(move |payload, complete: Complete| {
@@ -541,17 +529,10 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 
-    /// Behind the connection's last answer comes the close. What was answered before it goes out
-    /// before it, and a call that is still open has no way back.
     #[test]
     fn the_last_answer_goes_out_and_the_connection_is_closed_behind_it() {
-        let (mut client, mut wire) = pair();
-        let (send_on, calls) = mpsc::channel();
-        let server = thread::spawn(move || {
-            wire.pump_queued(|call, complete: Complete<Answer>| {
-                send_on.send((call, complete)).map_err(|_| closed())
-            })
-        });
+        let (mut client, wire) = pair(1024, 64, &[]);
+        let (calls, server) = serve(wire);
         for id in [1, 2, 3] {
             send(&mut client, "rpc.request", id, b"");
         }
@@ -572,7 +553,7 @@ mod tests {
     /// that the reply to its close finds nobody is no fault of the connection.
     #[test]
     fn a_peer_that_closes_and_leaves_at_once_has_closed_the_connection() {
-        let (mut client, wire) = pair();
+        let (mut client, wire) = pair(1024, 64, &[]);
         client.close(None).unwrap();
         drop(client);
         let (_calls, server) = serve(wire);

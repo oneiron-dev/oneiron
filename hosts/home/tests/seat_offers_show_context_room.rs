@@ -1,48 +1,27 @@
-//! The context rooms `model.offers` tells a seat are the rooms its own sends are made with (row
-//! `seat-offers-show-context-room`).
-//!
-//! One holder at one place, through the real `oneiron` program and the real home packs: the holder
-//! reads `model.offers` for the role its seat asks for, then `dispatch.advance` enters the real `loop`
-//! seat, whose walk hands a `SlotRequest` to the filler of each offer it attempts. Offer by offer and
-//! in order, the room in the request the filler heard is the room the holder was told.
-//!
-//! The role is bound to what a wrong figure would trip over: a smaller model that is not ready on this
-//! machine stands FIRST, two offers name one model, one model's row states no room, and one model has
-//! a second row nearer the holder. The first offers attempted fail, so a later one answers.
-
-mod seat_window_support;
-
-use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::hex;
-use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::rows::scope::{Axis, Place};
-use core_pack_api::rows::store::{Row, View};
-use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
+//! The room shown by `model.offers` must match what the slot actually receives, even
+//! across failed attempts, two names for one model, and a nearer row at the desk.
+use core_pack_api::base::{hex, register::Name};
+use core_pack_api::rows::{
+    scope::{Axis, Place},
+    store::Row,
 };
 use host_node::Host;
-use pack_agent_dispatch::forms::{Advance, Advanced, Cause, SeatEnd, WakeArgs};
+use pack_agent_dispatch::forms::SeatEnd;
 use pack_agent_dispatch::verbs as dispatch_verbs;
 use pack_agent_loop::outside::MODEL_ROLE;
+
+use crate::seat_window_support::{
+    AgentSeat, DoorSession, SEAT_PACKS, SeatWindowVault, count_table, room::Room, scan_table,
+    scripted_catalogue, test_id,
+};
 use pack_model_routing::forms::{
-    Bind, Bound, CacheWindows, CallKind, Failure, FailureClass, Finish, Locality, Model, ModelHere,
-    Offer, OffersAsked, OffersShown, OffersShownOnRoutes, OffersWithContexts, PaidBy, Part,
-    PassedOver, Prices, Provider, ROUTE_NAME_PREFIX, Season, SlotAnswer, SlotDescribed,
-    SlotRequestOnRoute, Terminal, Unable, names,
+    Bind, Bound, CallKind, FailureClass, Model, Offer, OffersAsked, OffersShown,
+    OffersShownOnRoutes, OffersWithContexts, PaidBy, PassedOver, Provider, Season, Unable,
 };
-use pack_model_routing::{kinds as model_kinds, port, verbs as model_verbs};
-use seat_window_support::{
-    AgentSeat, DoorSession, SeatWindowVault, accepted_fact_key, count_table, scan_table, test_id,
-};
-use serde::Serialize;
+use pack_model_routing::{kinds as model_kinds, verbs as model_verbs};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-
-/// The provider of the offers that are reached at a host, and the one of this machine's own models.
 const HOSTED: &str = "rooms-hosted";
 const ON_THIS_MACHINE: &str = "rooms-here";
 
@@ -71,139 +50,6 @@ const ROOMS: [(&str, u64); 4] = [
 
 /// The room of the second row of `family/mid`, put at the desk: nearer the holder, so the one in force.
 const MID_AT_THE_DESK: u64 = 32_000;
-
-const ROOM_SLOT: Name = Name::new("room_slot");
-const DESCRIBE: Name = Name::new("room_slot.describe");
-const SERVE: Name = Name::new("room_slot.serve");
-const REQUEST_HEARD: Name = Name::new("room_slot.request_heard");
-const UNREADABLE: Name = Name::new("room_slot.unreadable");
-
-/// The filler of `model.slot` behind every offer here. Of each request it is handed it keeps the offer
-/// the route names and the room in the request's limits; it fails at the offers it is told to.
-#[derive(Clone, Default)]
-struct RoomSlot {
-    heard: Arc<Mutex<Vec<(String, u64)>>>,
-    failing: Arc<Mutex<BTreeMap<String, FailureClass>>>,
-}
-
-impl RoomSlot {
-    fn fails_at(&self, offers: &[(&str, FailureClass)]) {
-        let failing = offers.iter().map(|(offer, why)| (offer.to_string(), *why));
-        *self.failing.lock().expect("failing lock") = failing.collect();
-    }
-
-    /// The offers attempted since the last look, in order, each with the room its request carried.
-    fn take_heard(&self) -> Vec<(String, u64)> {
-        std::mem::take(&mut self.heard.lock().expect("heard lock"))
-    }
-
-    fn declaration() -> Declaration {
-        let mut d = Declaration::new(ROOM_SLOT, Version::new(0, 1, 0));
-        d.body = BodyForm::Compiled;
-        d.effects = vec![EffectDecl {
-            name: REQUEST_HEARD,
-            guarded: false,
-        }];
-        let describe = VerbDecl::read(DESCRIBE, names::NOTHING, names::SLOT_DESCRIBED)
-            .filling(port::SLOT, port::DESCRIBE);
-        let mut serve = VerbDecl::write(
-            SERVE,
-            names::SLOT_REQUEST,
-            names::SLOT_ANSWER,
-            REVERSIBLE_WORK,
-            Undo::Unstated,
-            &[REQUEST_HEARD],
-        )
-        .filling(port::SLOT, port::SERVE);
-        // The seat's call is off the record: only a filler whose answer the Gate keeps nowhere is asked.
-        serve.answer_not_kept = true;
-        d.verbs = vec![describe, serve];
-        d.ports_filled = vec![port::SLOT];
-        d.grant_asked.powers = [DESCRIBE, SERVE].into_iter().collect();
-        d.words.error_words = vec![UNREADABLE];
-        d
-    }
-}
-
-impl CompiledBody for RoomSlot {
-    fn pin(&self) -> Pin {
-        RoomSlot::declaration().pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        input: &[u8],
-        _: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let unreadable = |_| Refusal::new(UNREADABLE, "the input is not the port's form");
-        let args = postcard::from_bytes::<ActInput>(input)
-            .map_err(unreadable)?
-            .args;
-        if name == &DESCRIBE {
-            // The one model of this machine's own is known here and not loaded.
-            let attic = ModelHere {
-                model: ATTIC.to_owned(),
-                ready: false,
-                kinds: vec![CallKind::Generate],
-            };
-            return Ok(answered(&SlotDescribed {
-                models: vec![attic],
-                serve_keeps_no_answer: true,
-            }));
-        }
-        let SlotRequestOnRoute {
-            request,
-            route_name,
-        } = postcard::from_bytes(&args).map_err(unreadable)?;
-        let offer = route_name
-            .strip_prefix(ROUTE_NAME_PREFIX)
-            .expect("the route names its offer");
-        let fails = self
-            .failing
-            .lock()
-            .expect("failing lock")
-            .get(offer)
-            .copied();
-        let heard = (offer.to_owned(), request.limits.context_tokens);
-        self.heard.lock().expect("heard lock").push(heard);
-        let served = || SlotAnswer::Served {
-            // No program is in it: the step closes unreadable and the run parks for its next step.
-            parts: vec![Part::Text {
-                text: "```".to_owned(),
-                signature: None,
-            }],
-            terminal: Terminal {
-                finish: Finish::Stop,
-                usage: None,
-                model_answered: None,
-                partial: None,
-            },
-        };
-        let answer = fails.map_or_else(served, |why| SlotAnswer::Failed(Failure::of(why)));
-        Ok(answered(&answer))
-    }
-
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
-
-fn answered(form: &impl Serialize) -> Answer {
-    Answer {
-        output: postcard::to_allocvec(form).expect("plain data"),
-        ..Answer::default()
-    }
-}
-
 /// A form read whole: no byte stands after it.
 fn whole<T: DeserializeOwned>(bytes: &[u8]) -> T {
     let (form, after) = postcard::take_from_bytes(bytes).expect("the bytes read as the form");
@@ -214,24 +60,10 @@ fn whole<T: DeserializeOwned>(bytes: &[u8]) -> T {
 fn model(id: &str, room: u64) -> Model {
     Model {
         id: id.to_owned(),
-        kinds: vec![CallKind::Generate],
-        takes_images: false,
-        takes_audio: false,
         context_tokens: room,
-        max_output_tokens: 1_000,
-        prices: Prices::default(),
-        descriptions: [
-            "a model".to_owned(),
-            String::new(),
-            String::new(),
-            String::new(),
-        ],
-        scores: Vec::new(),
-        retires_at: None,
-        abilities: Vec::new(),
+        ..scripted_catalogue().1
     }
 }
-
 /// The catalogue, put by the Owner: everything at the house, and one model's nearer row at the desk.
 fn put_the_catalogue(door: &DoorSession<'_>, house: Place, desk: Place) {
     let put = |verb: Name, place: Place, row: Value| {
@@ -240,17 +72,8 @@ fn put_the_catalogue(door: &DoorSession<'_>, house: Place, desk: Place) {
     for (name, host) in [(HOSTED, Some("rooms.invalid")), (ON_THIS_MACHINE, None)] {
         let provider = Provider {
             name: name.to_owned(),
-            filler: ROOM_SLOT,
-            locality: Locality::ThirdParty,
             host: host.map(str::to_owned),
-            base_path: "/v1".to_owned(),
-            login: None,
-            codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_owned())]),
-            requests_a_minute: 0,
-            cache: CacheWindows::default(),
-            prepaid: false,
-            sends_output_cap: false,
-            max_output_tokens: 0,
+            ..scripted_catalogue().0
         };
         put(model_verbs::PROVIDER_PUT, house, json!(provider));
     }
@@ -337,58 +160,28 @@ fn offered_rooms_match_the_real_attempts() {
         relationship: Axis::One(test_id("offered-rooms-desk")),
         ..house
     };
-    let slot = RoomSlot::default();
-    let mut opening = vault.build_opening();
-    opening.compiled.push(RoomSlot::declaration());
-    opening.bodies.push(Arc::new(slot.clone()));
-    let mut host = proofs_host::open(opening);
 
+    let slot = &vault.slot;
+    slot.offline(ATTIC);
+    slot.push_text_reply("```");
+    slot.push_text_reply("```");
+    let mut host = vault.open();
     let (holder, task, attempt) = vault.serve(&mut host, |door| {
-        door.install_objective_28_packs();
-        door.install_pack(ROOM_SLOT.as_str());
+        door.install(SEAT_PACKS);
         put_the_catalogue(door, house, desk);
         let powers = [dispatch_verbs::WAKE, dispatch_verbs::ADVANCE];
         let holder = door.enrol_agent("offered-rooms", house, &powers);
-        let made = door.owner_call_done("scope.make_room", Some(desk), Value::Null);
-        let room: Id = serde_json::from_value(made["output"].clone()).expect("room id");
-        door.owner_call_done(
-            "scope.add_to_room",
-            Some(desk),
-            json!({"room": room, "who": holder.person, "history": "Full", "role": null}),
-        );
+        Room::new(door, desk).add(door, &holder, "Full");
         let task = door.create_and_assign_task(desk, "Measure", "Fit the room.", holder.person);
         let taken = door.agent_take_task(&holder, desk, task);
         (holder, task, taken.attempt.expect("the first attempt"))
     });
-    let cause = Cause {
-        kind: Name::new("tasks.fact"),
-        row: accepted_fact_key(&host, task, attempt),
+    let cause = vault.wake_task(&mut host, &holder, desk, task, attempt);
+    let advance = |door: &DoorSession<'_>, expected| {
+        let name = format!("offered-rooms-{expected}");
+        door.advance_task(&holder, desk, &cause, expected, &name)
     };
-    let advance = |door: &DoorSession<'_>, expected: u64| -> Advanced {
-        let args = Advance {
-            cause: cause.clone(),
-            expected,
-        };
-        let call = format!("offered-rooms-{expected}");
-        let reply = door.cli_advance_stdin(&holder, desk, &args, Some(&call));
-        assert!(reply.is_done(), "advance {expected} failed: {reply:?}");
-        reply.decode_output()
-    };
-
-    // The holder's run opens its first step. Nothing was sent.
-    vault.serve(&mut host, |door| {
-        let wake = WakeArgs {
-            agent: holder.person,
-            cause: cause.clone(),
-            line: None,
-            class: None,
-            job: None,
-            from: None,
-        };
-        let woken = door.cli_wake_raw(&holder, desk, &wake);
-        assert!(woken.is_done(), "dispatch.wake failed: {woken:?}");
-        advance(door, 0);
-    });
+    vault.serve(&mut host, |door| advance(door, 0));
     assert_eq!(slot.take_heard(), []);
 
     // Told before the send: a room for each offer that can be tried and none for the small one that

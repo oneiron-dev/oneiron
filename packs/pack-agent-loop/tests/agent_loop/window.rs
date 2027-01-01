@@ -7,9 +7,7 @@ use pack_agent_loop::body::run::WIRE_TEACHING;
 use pack_agent_loop::body::window::WAKE_GRAMMAR;
 use pack_agent_loop::declaration::LANGUAGE_DEFAULT;
 use pack_agent_loop::forms::{Message, Part, Role, Window, WindowPartName};
-use pack_agent_loop::model_request::{
-    framed_console, framed_program, system_prompt, turn_instruction,
-};
+use pack_agent_loop::model_request::{system_prompt, turn_instruction};
 use pack_agent_loop::steps::{Half, step_key};
 use pack_context_board::forms::{PinArgs, Pinned};
 use pack_context_board::verbs::PIN_PUT;
@@ -48,14 +46,11 @@ fn board_change_keeps_prefix_and_kept_steps_byte_identical() {
         user(&format!("Task:\n{ASKS}")),
         user(&format!("Memories:\n- {KNOWN}")),
     );
-    let step = |n| {
-        let healed = "executor LLM response kept wire packaging after healing";
-        [
-            (Role::Assistant, framed_program("")),
-            user(&framed_console(n, "")),
-            user(healed),
-        ]
-    };
+    let step = [
+        (Role::Assistant, "<exec>\n\n</exec>".into()),
+        user("Console after durable step 0:\n<console>\n\n</console>"),
+        user("executor LLM response kept wire packaging after healing"),
+    ];
     let kept = |run: &pack_agent_loop::forms::SeatRun, n| {
         [Half::Opened, Half::Closed].map(|half| step_key(&run.id, n, half))
     };
@@ -79,7 +74,7 @@ fn board_change_keeps_prefix_and_kept_steps_byte_identical() {
     );
     l.drive(&mut run);
     let next = l.window(&run);
-    let expected = [&[system, task][..], &step(0), &[memories, turn(1)]].concat();
+    let expected = [&[system, task][..], &step, &[memories, turn(1)]].concat();
     assert_eq!(said(&next.messages), expected);
     assert_eq!(
         parts(&next),
@@ -112,29 +107,7 @@ fn board_change_keeps_prefix_and_kept_steps_byte_identical() {
     assert_eq!(sent, [bytes(&opening.messages), bytes(&after.messages)]);
 }
 
-/// A person pins a note, with no word of why: the window of the agent's next call holds the note, and so does the
-/// request that is sent.
-#[test]
-fn the_words_of_a_pinned_note_are_in_the_window_of_the_next_call() {
-    let note = "Never open the sluice on a Friday. Ask Mira first, she has the key.";
-    let mut l = Loop::open(goes_on);
-    let cause = l.message("wakes", ASKS);
-    let mut run = woken_by(&cause);
-    let (row, reason) = (l.message("pinned", note), String::new());
-    let _: Pinned = l.v.owner(PIN_PUT, &PinArgs { row, reason }, home());
-
-    let board = |messages: &[Message]| {
-        let mut words = said(messages).into_iter().map(|(_, words)| words);
-        words.find(|words| words.contains("PINS")).expect("a board")
-    };
-    let window = board(&l.window(&run).messages);
-    assert!(window.contains(note), "{window}");
-    l.drive(&mut run);
-    assert_eq!(board(&l.sent()[0].messages), window);
-}
-
-/// The opening try journals the step without a preview. The sending try must see even a
-/// memory that arrived after the step opened, both on a cold start and with a retained log.
+/// A memory can arrive after the step opened.
 #[test]
 fn model_step_peeks_board_and_asks_recall_once_with_identical_digest_and_request() {
     let mut l = Loop::open(goes_on);
@@ -146,6 +119,13 @@ fn model_step_peeks_board_and_asks_recall_once_with_identical_digest_and_request
         reason: String::new(),
     };
     let _: Pinned = l.v.owner(PIN_PUT, &pin, home());
+
+    let opening = said(&l.window(&run).messages);
+    let board = opening
+        .iter()
+        .find(|(_, text)| text.contains("PINS"))
+        .unwrap();
+    assert!(board.1.contains(note));
 
     let update = "the invoices of account 7731 are also in the red folder";
     for (step, memory) in [KNOWN, update].into_iter().enumerate() {
@@ -165,7 +145,14 @@ fn model_step_peeks_board_and_asks_recall_once_with_identical_digest_and_request
         let messages = &sent[step].messages;
         assert_eq!(bytes(messages), bytes(&full.messages));
         let words = said(messages);
-        assert!(words.iter().any(|(_, text)| text.contains(note)));
+        let sent_board = words
+            .iter()
+            .find(|(_, text)| text.contains("PINS"))
+            .unwrap();
+        assert!(sent_board.1.contains(note));
+        if step == 0 {
+            assert_eq!(sent_board, board);
+        }
         assert!(words.iter().any(|(_, text)| text.contains(memory)));
 
         let carry = l.watched_try(&mut run);

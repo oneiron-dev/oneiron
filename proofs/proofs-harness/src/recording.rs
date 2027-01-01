@@ -1,43 +1,47 @@
-//! Not a harness: the two helpers that the tests of more than one crate need, each written once. A sandbox and a
-//! recipient that record the bytes they are handed ([`Taken`]), and the search of a value in bytes ([`holds`]).
+//! Recording endpoints shared by sandbox and secret-recipient tests.
 
 use core_base::register::Refusal;
 use core_secret::custody::{RevealRecipient, Sandbox};
 use core_secret::{LendRecord, SecretId};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-/// True when `value` (never empty) stands somewhere in `bytes`: a test asks it of a row, an answer or a file to
-/// prove that a secret's bytes are there, or are not.
+/// Search a row, response or file for the nonempty `value`.
 pub fn holds(bytes: &[u8], value: &[u8]) -> bool {
     bytes.windows(value.len()).any(|w| w == value)
 }
 
-/// The sandbox and the recipient of a test: the bytes each was handed, in order, whether the sandbox has seen an
-/// ended lend's clean-up done, and how often it was asked. A clone shares all three: a test keeps one and fills the
-/// Gate's port with the other.
+#[derive(Default)]
+struct Record {
+    bytes: Vec<Vec<u8>>,
+    cleaned_up: bool,
+    asked: usize,
+}
+
+/// Give one clone to the Gate and inspect deliveries and cleanup checks through another.
 #[derive(Clone, Default)]
 pub struct Taken {
-    bytes: Arc<Mutex<Vec<Vec<u8>>>>,
-    cleaned_up: Arc<AtomicBool>,
-    asked: Arc<AtomicUsize>,
+    record: Arc<Mutex<Record>>,
 }
 
 impl Taken {
-    /// The bytes handed over so far.
+    fn record(&self) -> MutexGuard<'_, Record> {
+        self.record.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub fn bytes(&self) -> Vec<Vec<u8>> {
-        self.bytes.lock().unwrap_or_else(PoisonError::into_inner).clone()
+        self.record().bytes.clone()
     }
-    /// From now on the sandbox says that an ended lend's clean-up is seen done.
+
     pub fn see_cleanup_done(&self) {
-        self.cleaned_up.store(true, Ordering::SeqCst);
+        self.record().cleaned_up = true;
     }
-    /// How often the sandbox was asked whether a clean-up is seen done.
+
     pub fn asked_about_cleanup(&self) -> usize {
-        self.asked.load(Ordering::SeqCst)
+        self.record().asked
     }
+
     fn take(&self, bytes: &[u8]) -> Result<(), Refusal> {
-        self.bytes.lock().unwrap_or_else(PoisonError::into_inner).push(bytes.to_vec());
+        self.record().bytes.push(bytes.to_vec());
         Ok(())
     }
 }
@@ -47,8 +51,9 @@ impl Sandbox for Taken {
         self.take(bytes)
     }
     fn cleanup_seen_done(&mut self, _lend: &LendRecord) -> bool {
-        self.asked.fetch_add(1, Ordering::SeqCst);
-        self.cleaned_up.load(Ordering::SeqCst)
+        let mut record = self.record();
+        record.asked += 1;
+        record.cleaned_up
     }
 }
 

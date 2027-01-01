@@ -1,15 +1,13 @@
-//! Standing Lean trees through the Gate, including what the cut upload still contains.
-
 use crate::fixtures::{
-    TEST, attach, document, documents_of, home, installed, read, run, upload, zip_of,
+    attach, desk, document, documents_of, home, installed, only_document, read, request, run,
+    upload, zip_of,
 };
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
-use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
 use pack_source_import::forms::{
-    Adapter, Attach, BatchNamed, Counts, Format, LeftOutWhy, Planned, Ran, Read, ReadAnswer, Run,
+    Adapter, Attach, BatchNamed, Counts, Format, LeftOutWhy, Planned, Ran, Read, ReadAnswer,
     SegmentSeen, SourceStated, Undone, UploadPut, Uploaded,
 };
 use pack_source_import::normalized::cut_lean_module;
@@ -27,15 +25,6 @@ fn commit(digit: &str, files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new_append(Cursor::new(zip_of(files, &[]))).unwrap();
     writer.set_comment(digit.repeat(40));
     writer.finish().unwrap().into_inner()
-}
-
-fn request(source: Id, upload: Id) -> Run {
-    Run {
-        source,
-        upload: Some(upload),
-        file_stem: None,
-        lose_unlanded: false,
-    }
 }
 
 fn only_readme_kept(vault: &mut Vault, upload: Id, absent: &[&str]) {
@@ -70,7 +59,7 @@ fn lean_corpus_plan_publishes_exact_declarations_and_keeps_only_the_readme() {
         ],
     );
     let handed = upload(&mut vault, &archive);
-    let args = request(source, handed);
+    let args = request(source, Some(handed), None);
     let plan: Planned = vault.owner(verbs::PLAN, &args, home());
     let ran: Ran = vault.owner(verbs::RUN, &args, home());
     assert!(plan.complete && ran.complete);
@@ -211,7 +200,7 @@ fn lean_corpus_refusal_leaves_the_whole_standing_snapshot_untouched() {
         ),
         (commit("b", &[README]), words::EXPORT_UNREADABLE),
     ] {
-        let args = request(source, upload(&mut vault, &archive));
+        let args = request(source, Some(upload(&mut vault, &archive)), None);
         let result = vault.owner_answer(verbs::RUN, &args, home());
         assert_eq!(refused(result).word, word);
         assert_eq!(read(&mut vault, batches.clone()), before);
@@ -225,11 +214,11 @@ fn lean_corpus_erase_fences_the_normalized_path_and_the_kept_upload() {
     let source = attach(&mut vault, LEAN, true);
     let first = commit("a", &[("Math/Basic.lean", BASIC.as_bytes())]);
     let one = run(&mut vault, source, &first, None);
-    let erased = documents_of(&mut vault, one.batch)[0];
+    let erased = only_document(&mut vault, one.batch);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, erased), home());
     let again = commit("b", &[(r"Math\Basic.lean", BASIC.as_bytes()), README]);
     let handed = upload(&mut vault, &again);
-    let ran: Ran = vault.owner(verbs::RUN, &request(source, handed), home());
+    let ran: Ran = vault.owner(verbs::RUN, &request(source, Some(handed), None), home());
     assert_eq!(
         ran.counts,
         Counts {
@@ -248,10 +237,6 @@ fn lean_corpus_erase_fences_the_normalized_path_and_the_kept_upload() {
 #[test]
 fn lean_corpus_documents_stay_inside_the_sources_sub_place() {
     let mut vault = installed();
-    let desk = |name: &[u8]| Place {
-        facet: Axis::One(Id::of(TEST, &[name])),
-        ..home()
-    };
     let (here, sibling) = (desk(b"algebra"), desk(b"geometry"));
     let source: SourceStated = vault.owner(
         verbs::SOURCE_ATTACH,
@@ -263,7 +248,7 @@ fn lean_corpus_documents_stay_inside_the_sources_sub_place() {
     );
     let bytes = commit("a", &[("Math/Basic.lean", BASIC.as_bytes())]);
     let handed: Uploaded = vault.owner(verbs::UPLOAD_PUT, &UploadPut { bytes }, here);
-    let args = request(source.source, handed.upload);
+    let args = request(source.source, Some(handed.upload), None);
     let ran: Ran = vault.owner(verbs::RUN, &args, home());
     let ReadAnswer::Items(items) =
         vault.owner(verbs::READ, &Read::Items { batch: ran.batch }, here)

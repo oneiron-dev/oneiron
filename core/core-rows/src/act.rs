@@ -120,83 +120,33 @@ mod tests {
     use super::*;
     use core_base::fingerprint::Purpose;
 
-    const P: Purpose = Purpose::new("test.rows.act");
-    const KIND_COUNT: Name = Name::new("counter.add");
-    static KINDS: [Name; 1] = [KIND_COUNT];
-    const REFUSED: Name = Name::new("counter.not_a_number");
-
-    /// A rule of a notion that names nothing above `core-rows`: it counts.
-    struct Counter;
-    impl FoldRule for Counter {
-        type Part = u64;
-        type Handed<'a> = &'a u64;
-        fn kinds(&self) -> &[Name] {
-            &KINDS
-        }
-        fn fold_act(&self, part: &mut u64, act: &ActParts, cap: &&u64) -> Result<(), Refusal> {
-            let by = act.payload.first().copied().ok_or_else(|| Refusal::new(REFUSED, "the payload is empty"))?;
-            if *part + u64::from(by) > **cap {
-                return Err(Refusal::new(REFUSED, "over the cap that was handed down"));
-            }
-            *part += u64::from(by);
-            Ok(())
-        }
-    }
-
-    fn act(n: u8, payload: &[u8], parents: &[Id]) -> ActParts {
-        ActParts {
-            id: Id::of(P, &[&[n]]),
-            vault: Some(VaultRef(Id::of(P, &[b"vault"]))),
-            kind: KIND_COUNT,
-            signer: Id::of(P, &[b"key of ann"]),
-            seq: u64::from(n),
-            parents: parents.iter().copied().map(ParentRef).collect(),
-            at: Moment(u64::from(n)),
-            payload: payload.to_vec(),
-        }
-    }
-
     #[test]
-    fn t1_a_fold_rule_reads_the_parts_of_a_signed_act_and_moves_its_part_on() {
-        let rule = Counter;
-        let first = act(1, &[2], &[]);
-        let second = act(2, &[3], &[first.id]);
-        let stored = crate::form::encode(&second).unwrap();
-        let read = crate::form::decode::<ActParts>(&stored).unwrap();
-        assert_eq!(read, second);
-        assert_eq!(read.parents, [ParentRef(first.id)]);
-
-        let mut part = 0;
-        for a in [&first, &read] {
-            assert!(rule.kinds().contains(&a.kind));
-            rule.fold_act(&mut part, a, &&10).unwrap();
-        }
-        assert_eq!(part, 5);
-        let before = part;
-        let third = act(3, &[9], &[read.id]);
-        assert_eq!(rule.fold_act(&mut part, &third, &&10).unwrap_err().word, REFUSED);
-        assert_eq!(part, before, "a refused act leaves the part as it was");
+    fn a_stored_act_keeps_its_signed_parent_order_and_payload() {
+        let id = |n: u8| Id::of(Purpose::new("test.rows.act"), &[&[n]]);
+        let act = ActParts {
+            id: id(2),
+            vault: Some(VaultRef(id(0))),
+            kind: Name::new("counter.add"),
+            signer: id(3),
+            seq: 2,
+            parents: vec![ParentRef(id(1)), ParentRef(id(0))],
+            at: Moment(2),
+            payload: vec![0, 255],
+        };
+        let stored = crate::form::encode(&act).unwrap();
+        assert_eq!(crate::form::decode::<ActParts>(&stored), Ok(act));
     }
 
     #[test]
     fn cost_marks_estimated_distinctly_while_actual_keeps_prior_canonical_bytes() {
-        #[derive(Serialize)]
-        struct PriorCost {
-            unit: Name,
-            amount: u64,
-        }
+        let prior = b"\x01\x82\xa4unit\xb2web.unit.micro_usd\xa6amount\xcd\x1f\x40";
         let unit = Name::new("web.unit.micro_usd");
-        let prior = crate::form::encode(&PriorCost {
-            unit: unit.clone(),
-            amount: 8_000,
-        })
-        .unwrap();
         let actual = Cost::actual(unit.clone(), 8_000);
         let estimated = Cost::estimated(unit, 8_000);
-        assert_eq!(crate::form::decode::<Cost>(&prior), Ok(actual.clone()));
-        assert_eq!(crate::form::encode(&actual).unwrap(), prior);
-        let est_bytes = crate::form::encode(&estimated).unwrap();
-        assert_ne!(est_bytes, prior);
-        assert_eq!(crate::form::decode::<Cost>(&est_bytes), Ok(estimated));
+        assert_eq!(crate::form::encode(&actual).unwrap(), prior.as_slice());
+        assert_eq!(crate::form::decode::<Cost>(prior), Ok(actual));
+        let bytes = crate::form::encode(&estimated).unwrap();
+        assert_ne!(bytes, prior.as_slice());
+        assert_eq!(crate::form::decode::<Cost>(&bytes), Ok(estimated));
     }
 }

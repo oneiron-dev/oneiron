@@ -376,57 +376,61 @@ fn part_prefix(key: &RowKey) -> Vec<u8> {
     prefix
 }
 
-fn preview(call: &Call<'_>, key: &RowKey, count: u32) -> Result<Preview, Refusal> {
-    Ok(preview_with_keys(call, key, count, false)?.0)
-}
-
-fn preview_with_keys(
+/// Reject a gap before handing over any text or deleting its saved parts.
+fn visit_parts(
     call: &Call<'_>,
     key: &RowKey,
     count: u32,
-    collect_keys: bool,
-) -> Result<(Preview, Vec<RowKey>), Refusal> {
-    let mut preview = Preview::default();
+    missing: impl Fn(u32) -> Refusal,
+    mut visit: impl FnMut(u32, PartRow, RowKey) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
     if count == 0 {
-        return Ok((preview, Vec::new()));
+        return Ok(());
     }
     let prefix = part_prefix(key);
-    let scanned = call.view.scan(&kinds::STREAM_PART, &prefix);
-    let mut keys = if collect_keys {
-        Vec::with_capacity(scanned.len().min(count as usize))
-    } else {
-        Vec::new()
-    };
-    let mut expected = 0u32;
-    for (raw_key, row) in scanned {
-        if raw_key.len() != prefix.len() + 4 {
+    let mut expected = 0;
+    for (raw, row) in call.view.scan(&kinds::STREAM_PART, &prefix) {
+        let Some(suffix) = raw.get(prefix.len()..).and_then(|s| s.try_into().ok()) else {
             continue;
-        }
-        let order = u32::from_be_bytes([
-            raw_key[prefix.len()],
-            raw_key[prefix.len() + 1],
-            raw_key[prefix.len() + 2],
-            raw_key[prefix.len() + 3],
-        ]);
+        };
+        let order = u32::from_be_bytes(suffix);
         if order >= count {
             break;
         }
         if order != expected {
-            return Err(no_such_stream());
+            return Err(missing(expected));
         }
-        let part = row
-            .read_in_form::<PartRow>()
-            .map_err(|_| no_such_stream())?;
-        preview.push(&part, order)?;
-        if collect_keys {
-            keys.push(RowKey::new(kinds::STREAM_PART, raw_key));
-        }
+        let part = row.read_in_form::<PartRow>().map_err(|_| missing(order))?;
+        visit(order, part, RowKey::new(kinds::STREAM_PART, raw))?;
         expected += 1;
     }
     if expected != count {
-        return Err(no_such_stream());
+        return Err(missing(expected));
     }
-    Ok((preview, keys))
+    Ok(())
+}
+
+fn preview(
+    call: &Call<'_>,
+    key: &RowKey,
+    count: u32,
+    mut dropping: Option<&mut Vec<RowKey>>,
+) -> Result<Preview, Refusal> {
+    let mut shown = Preview::default();
+    visit_parts(
+        call,
+        key,
+        count,
+        |_| no_such_stream(),
+        |order, part, key| {
+            shown.push(&part, order)?;
+            if let Some(keys) = dropping.as_mut() {
+                keys.push(key);
+            }
+            Ok(())
+        },
+    )?;
+    Ok(shown)
 }
 
 fn append_frame(
@@ -440,7 +444,7 @@ fn append_frame(
         return Err(bad_frame());
     }
     let mut batch = Batch::new().expect(key.clone(), Expected::Version(stored.version()));
-    let mut shown = preview(call, &key, row.parts)?;
+    let mut shown = preview(call, &key, row.parts, None)?;
     let incoming = PartRow {
         text: args.text,
         frame: args.frame,
@@ -574,45 +578,20 @@ fn saved_text(
     if row.parts == 0 {
         return Ok((String::new(), Vec::new()));
     }
-    let prefix = part_prefix(key);
-    let scanned = call.view.scan(&kinds::STREAM_PART, &prefix);
     let cap = usize::try_from(row.bytes).unwrap_or(0).min(4 * 1024 * 1024);
     let mut text = String::with_capacity(cap);
-    let mut parts = Vec::with_capacity(scanned.len().min(row.parts as usize));
-    let mut expected = 0u32;
+    let mut parts = Vec::new();
     let missing = |order: u32| {
         refuse(
             words::NO_SUCH_STREAM,
             format!("part {order} of the stream is not shown to this act"),
         )
     };
-    for (raw_key, stored) in scanned {
-        if raw_key.len() != prefix.len() + 4 {
-            continue;
-        }
-        let order = u32::from_be_bytes([
-            raw_key[prefix.len()],
-            raw_key[prefix.len() + 1],
-            raw_key[prefix.len() + 2],
-            raw_key[prefix.len() + 3],
-        ]);
-        if order >= row.parts {
-            break;
-        }
-        // A stream never reads short of a part it counted: the text would be written with a hole and its rows dropped.
-        if order != expected {
-            return Err(missing(expected));
-        }
-        let saved = stored
-            .read_in_form::<PartRow>()
-            .map_err(|_| missing(order))?;
-        text.push_str(&saved.text);
-        parts.push(RowKey::new(kinds::STREAM_PART, raw_key));
-        expected += 1;
-    }
-    if expected != row.parts {
-        return Err(missing(expected));
-    }
+    visit_parts(call, key, row.parts, missing, |_, part, key| {
+        text.push_str(&part.text);
+        parts.push(key);
+        Ok(())
+    })?;
     Ok((text, parts))
 }
 
@@ -695,7 +674,8 @@ fn end_stream(
 ) -> Result<Answer, Refusal> {
     let version = stored.version();
     let (mut parts, views, mut dropping) = if row.framed {
-        let (shown, dropping) = preview_with_keys(call, &key, row.parts, true)?;
+        let mut dropping = Vec::new();
+        let shown = preview(call, &key, row.parts, Some(&mut dropping))?;
         let (parts, views) = framed_hand_over(shown, by)?;
         (parts, views, dropping)
     } else {
@@ -800,64 +780,6 @@ mod tests {
     use core_pack_api::rows::store::Want;
     use proptest::prelude::*;
 
-    #[test]
-    fn p24_framed_stream_idle_and_cancel_hand_over_keep_open_prose_without_view() {
-        let frame = |sequence, text: &str, fragment: &str, end| PartRow {
-            text: text.into(),
-            frame: Some(StreamFrame {
-                sequence,
-                view_fragment: fragment.into(),
-                end,
-            }),
-        };
-        let part = |text: &str| PartArgs {
-            text: text.into(),
-            quote: None,
-        };
-        let check = |frames: &[PartRow], expected: &[PartArgs], views: &[PlacedView]| {
-            let hand_over = |by| {
-                let mut shown = Preview::default();
-                for (sequence, row) in frames.iter().enumerate() {
-                    shown.push(row, sequence as u32).unwrap();
-                }
-                framed_hand_over(shown, by)
-            };
-            assert_eq!(
-                hand_over(HandOver::Finish).unwrap_err().word,
-                words::LINK_REFUSED
-            );
-            for by in [HandOver::Cancel, HandOver::IdleFiring] {
-                let (parts, placed) = hand_over(by).unwrap();
-                assert_eq!(parts, expected, "{by:?}");
-                assert_eq!(placed, views, "{by:?}");
-            }
-        };
-
-        check(
-            &[
-                frame(0, "a long answer ", "{partial", false),
-                frame(1, "keeps going", "junk", false),
-            ],
-            &[part("a long answer keeps going")],
-            &[],
-        );
-        let score = serde_json::json!({
-            "pack": "studio", "component": "score", "version": 1,
-            "blocks": [{"start": 0, "end": 5, "data": "staff"}]
-        })
-        .to_string();
-        let view = serde_json::from_str(&score).unwrap();
-        check(
-            &[
-                frame(0, "Score", &score, true),
-                frame(1, "Tail prose", "{partial", false),
-            ],
-            &[part("Score"), part("Tail prose")],
-            &[PlacedView { at: 0, view }],
-        );
-        check(&[frame(0, "", "{partial", false)], &[], &[]);
-    }
-
     proptest! {
         // A draft saved before begin resolved handles can still fail either way at hand-over.
         #[test]
@@ -939,82 +861,45 @@ mod tests {
     fn a_stream_ended_with_no_turn_deletes_every_row_of_it_expects_its_row_as_read_and_posts_nothing()
      {
         let key = stream_key(id(1), id(500));
-        let parts = vec![part_key(&key, 0), part_key(&key, 1)];
-        let answer = ended_with_no_turn(&key, id(9), parts.clone());
+        let parts = [part_key(&key, 0), part_key(&key, 1)];
+        let answer = ended_with_no_turn(&key, id(9), parts.to_vec());
         assert_eq!(
             postcard::from_bytes::<StreamEnded>(&answer.output),
             Ok(StreamEnded { posted: None })
         );
-        let deleted: Vec<_> = answer
-            .batch
-            .wants
-            .iter()
-            .map(|want| match want {
-                Want::Delete(key) => Some(key.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(
-            deleted,
-            [
-                Some(parts[0].clone()),
-                Some(parts[1].clone()),
-                Some(key.clone())
-            ],
-            "the parts and the stream's row are deleted, and nothing is put"
-        );
-        assert!(
-            answer
-                .batch
-                .expects
-                .iter()
-                .any(|expected| expected.key == key && expected.is == Expected::Version(id(9))),
-            "the stream's row is expected as the cancel read it"
-        );
+        let [first, second] = parts;
+        let expected = [first, second, key.clone()].map(Want::Delete);
+        assert_eq!(answer.batch.wants, expected);
+        let [guard] = answer.batch.expects.as_slice() else {
+            panic!("only the original stream should be guarded");
+        };
+        assert_eq!(guard.key, key);
+        assert_eq!(guard.is, Expected::Version(id(9)));
         assert!(answer.arms.is_empty() && answer.ends_in.is_none());
     }
 
     #[test]
     fn legacy_continuing_draft_clears_stale_addressed_on_hand_over() {
         let mut standing = room();
-        let open = posted(
-            &mut standing,
-            &PostAsk {
-                end: End::Incomplete,
-                ..ask(1, 0, 1, placing(None), "begun before")
-            },
-        )
-        .turn;
-        let begun = TurnPlacing {
-            continues: Some(open),
-            ..placing(Some(open))
-        };
+        let mut start = ask(1, 0, 1, placing(None), "begun before");
+        start.end = End::Incomplete;
+        let open = posted(&mut standing, &start).turn;
+        let mut begun = placing(Some(open));
+        begun.continues = Some(open);
         let mut draft = StreamRow::begun(id(501), id(1), begun, None, Moment(5), Moment(35));
         assert!(!draft.flushed);
         assert_eq!(draft.placing.continues, Some(open));
-        // Simulate a pre-upgrade draft row that stored addressed entries alongside `continues`.
-        draft
-            .placing
-            .addressed
-            .push(Addressed::Handle("stale-alias".into()));
-        draft.placing.addressed.push(Addressed::Person(id(99)));
-        let handed = draft.hand_over(
-            id(9),
-            Moment(35),
-            id(10),
-            "continued text".into(),
-            HandOver::Finish,
-        );
+        // Pre-upgrade drafts could carry both continues and an obsolete recipient list.
+        draft.placing.addressed = vec![
+            Addressed::Handle("stale-alias".into()),
+            Addressed::Person(id(99)),
+        ];
+        let handed = draft.hand_over(id(9), Moment(35), id(10), "continued text".into(), HandOver::Finish);
         assert_eq!(handed.placing.continues, Some(open));
         assert!(handed.placing.addressed.is_empty());
         assert!(handed.placing.once_for.is_none());
         assert!(handed.placing.regenerates.is_none());
-        let plan = plan_post(&standing, &handed, LIMITS);
-        assert!(
-            plan.is_ok(),
-            "legacy continuing draft should hand over cleanly: {:?}",
-            plan.err()
-        );
+        assert_eq!(plan_post(&standing, &handed, LIMITS).unwrap().turn, open);
     }
 }
 

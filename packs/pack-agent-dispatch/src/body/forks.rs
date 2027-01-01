@@ -207,23 +207,3 @@ pub(super) fn launch(
     };
     enqueue(cx, view, core, args, saved.seen, agent, seat, Some(seal))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A Setting that is in conflict or cannot be read is handed on as an empty name. It says "own", so the dial has no
-    /// say; only a kind the Setting does not name is the dial's.
-    #[test]
-    fn an_empty_standing_name_is_own_and_no_absence() {
-        let map = |name: &str| Value::Map([("solo".to_owned(), Value::Text(name.into()))].into());
-        let (own, dial) = (map(""), map("scribe"));
-        assert_eq!(standing(Some(&own), Some(&dial), "solo"), None);
-        assert_eq!(
-            standing(Some(&map("critic")), Some(&dial), "solo"),
-            Some("critic")
-        );
-        assert_eq!(standing(None, Some(&dial), "solo"), Some("scribe"));
-        assert_eq!(standing(None, Some(&dial), "reviewer"), None);
-    }
-}

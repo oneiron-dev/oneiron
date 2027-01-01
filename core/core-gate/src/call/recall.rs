@@ -237,36 +237,11 @@ fn lookup(
         }
     };
     let out = BodyOut {
-        output,
-        exact_grants: None,
-        batch: Batch::new(),
-        acts: Vec::new(),
-        outside: Vec::new(),
-        bound: Batch::new(),
-        gate_ops: Vec::new(),
-        shown: view.shown(),
-        sources: view.sources(),
         served: view.served(),
         weighed: view.weighed(),
-        read_inside: Vec::new(),
-        asked: Vec::new(),
-        after: hands::After::Nothing,
-        staged: Default::default(),
-        read_bytes: false,
-        arms: Vec::new(),
-        work: Vec::new(),
-        work_about: Vec::new(),
-        logged_from: Vec::new(),
-        next: Default::default(),
         made: view.made_by_memory(),
-        ends_in: None,
-        named: Default::default(),
-        paid: Default::default(),
-        floor: view.served_floor(),
-        held_from_helper: false,
-        run_facts: Vec::new(),
         searched: view.was_searched(),
-        partial: false,
+        ..hands::plain(output, Batch::new(), &view)
     };
     Ok(Lookup { out, document })
 }

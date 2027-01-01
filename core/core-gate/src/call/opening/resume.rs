@@ -17,8 +17,8 @@ use crate::call::held::{
 };
 use crate::call::nested::opening as nested_opening;
 use crate::call::{
-    AskedToRead, Flight, FromOuter, Stage, Waits, go_on, here, judge_flight, nested, pins, refuse,
-    run_cut, seed_spent, session, spent_proof, unstored,
+    AskedToRead, Flight, FromOuter, Stage, Waits, drop_changed_bound_rows, go_on, here,
+    judge_flight, nested, pins, refuse, run_cut, seed_spent, spent_proof, unstored,
 };
 use crate::core_body::part_b::opening_request::OpeningOutcome;
 use crate::judge::{self, Judged, ProvedActor};
@@ -304,51 +304,18 @@ pub(crate) fn resume_opening(
     times: Times,
     asked: &mut Vec<AskedToRead>,
 ) -> CallAnswer {
-    let mut from_outer = FromOuter::of_row(&row.origin);
-    let actor = row.actor.thaw();
-    let pending_cut = run_cut::read_pending_launch(
-        &read.snapshot,
+    let mut flight = Flight::from_held(&row, verb.clone(), FromOuter::of_row(&row.origin));
+    flight.resumed = Some((row.clone(), version));
+    flight.clear = clear.clone();
+    // An opening must restore the work's pending launch even when the origin carries a cut.
+    if let Err(r) = flight.from_outer.restore_launch(
+        read,
+        flight.from_outer.scope,
         row.call,
         row.request,
         &row.verb,
-        actor.holder(),
-    );
-    let scoped_cut_lost = matches!(
-        from_outer.scope,
-        Some(session::RunScope::Work { work, .. })
-            if run_cut::prior_cut_for_work(&read.snapshot, core_run::WorkId(work))
-                .map_or(true, |p| p.is_some())
-    );
-    let resume_cut_err = match pending_cut {
-        Ok(Some(pending)) => {
-            from_outer.launch_cut = Some(pending.cut);
-            from_outer.launch_hold_ceiling = Some(pending.hold_ceiling);
-            from_outer.original_launch_place = Some(pending.launch_place);
-            None
-        }
-        Ok(None) if scoped_cut_lost => Some(run_cut::run_narrowed()),
-        Ok(None) => None,
-        Err(r) => Some(r),
-    };
-    let mut flight = Flight {
-        call: row.call,
-        row: verb.clone(),
-        origin: row.origin.thaw(),
-        actor,
-        request: row.request,
-        input: row.input.clone(),
-        place: row.place,
-        for_whom: row.for_whom,
-        resumed: Some((row.clone(), version)),
-        hold: None,
-        clear: clear.clone(),
-        waited: None,
-        notes: Vec::new(),
-        from_outer,
-        heard: None,
-        hooks_floor: None,
-    };
-    if let Some(r) = resume_cut_err {
+        flight.actor.holder(),
+    ) {
         return refuse(gate, &flight, None, r, Stage::Judging, times);
     }
 
@@ -428,7 +395,6 @@ pub(crate) fn resume_opening(
                 gate,
                 read,
                 flight,
-                &row,
                 &verb,
                 &slot,
                 &meta,
@@ -627,7 +593,7 @@ fn resume_key_only(
         Err(r) => return refuse(gate, &flight, None, r, Stage::Write, times),
     };
     if !bound_rows_stand(read, &flight, row, &judged) {
-        return drop_changed_bound_rows(gate, row, times);
+        return drop_changed_bound_rows(gate, row.id, times);
     }
     let effect = judge::effect_of(
         flight.call,
@@ -733,7 +699,6 @@ fn resume_direct_read(
     gate: &mut Gate,
     read: &ReadState,
     flight: Flight,
-    row: &HeldAct,
     verb: &VerbRow,
     slot: &crate::kinds::opening::Binding,
     meta: &ResolvedPowerHold,
@@ -857,7 +822,7 @@ fn resume_attached(
         }
     };
     if !bound_rows_stand(read, &flight, row, &judged) {
-        return drop_changed_bound_rows(gate, row, times);
+        return drop_changed_bound_rows(gate, row.id, times);
     }
     if judged.input.place != row.place
         || normalize_reach(judged.power.reach) != normalize_reach(slot.reach)
@@ -973,20 +938,6 @@ fn bound_rows_stand(read: &ReadState, flight: &Flight, row: &HeldAct, judged: &J
     let callee_view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
     row.origin.named_rows_stand(&caller_view, &callee_view)
 }
-
-fn drop_changed_bound_rows(gate: &mut Gate, row: &HeldAct, times: Times) -> CallAnswer {
-    let refusal = nested::bound_row_changed();
-    match crate::call::drop_held_clearing(gate, row.id, refusal.word.clone(), Vec::new(), times) {
-        Ok(receipt) => CallAnswer::Refused {
-            refusal,
-            receipt: Some(receipt),
-        },
-        Err(r) => unstored(r),
-    }
-}
-
-#[allow(dead_code)]
-fn _check_imports(_: &Judged, _: &ProvedActor) {}
 
 #[allow(clippy::too_many_arguments)]
 fn recheck_program_opening(

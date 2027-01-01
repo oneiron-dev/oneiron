@@ -149,3 +149,42 @@ fn a_word_a_build_does_not_know_is_refused() {
     let ranked = postcard::to_allocvec(&ranked).expect("plain data");
     assert!(postcard::from_bytes::<RankedBefore>(&ranked).is_err());
 }
+#[test]
+fn the_last_cut_of_the_first_fixed_exit_sets_the_limit() {
+    use forms::{Decision, Next, Operation, Plan, Process, ProgramStep, Round};
+    let fixed = |next, rows| Round {
+        gather: vec![],
+        process: Process::Fixed(Decision {
+            operations: vec![
+                Operation::Cut { rows: Some(9) },
+                Operation::Cut { rows },
+                Operation::Floors,
+            ],
+            next,
+        }),
+    };
+    for rows in [Some(0), Some(12), Some(u32::MAX), None] {
+        let mut plan = Plan {
+            name: "limits".into(),
+            rounds: vec![
+                fixed(Next::Again { gather: None }, Some(3)),
+                fixed(Next::Return, rows),
+                fixed(Next::Nothing, Some(7)),
+            ],
+        };
+        plan.check().unwrap();
+        assert_eq!(plan.rows(), rows);
+        plan.rounds[0].process = Process::Program(ProgramStep {
+            code: "run".into(),
+            calls: vec![],
+            values: BTreeMap::new(),
+        });
+        assert!(plan.end().is_none());
+        assert_eq!(plan.rows(), None);
+        plan.rounds[1] = fixed(Next::NoExactHit, rows);
+        assert_eq!(
+            plan.check().unwrap_err(),
+            "round 2: a fixed process cannot know that no row holds what was asked for"
+        );
+    }
+}

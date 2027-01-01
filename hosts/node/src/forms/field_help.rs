@@ -1,6 +1,4 @@
-//! What to give a field, for tools that show the served schema. The words go on the field itself,
-//! even when it is optional. The type the door reads stays as it was.
-
+//! Serve descriptions and audit stale paths with the same traversal of the linked schemas.
 use super::{Forms, form_name};
 use core_base::register::Name;
 use serde_json::Value;
@@ -8,36 +6,60 @@ use serde_json::Value;
 mod table;
 pub use table::FIELD_DOCS;
 
-/// A form name and the words for each field. Paths follow [`super::FormUnits`]; the empty path
-/// names the form itself.
+/// A form name and descriptions by field. Paths follow [`super::FormUnits`].
+/// An empty path describes the form itself.
 pub type FormFieldDocs = (&'static str, &'static [(&'static str, &'static str)]);
 
-pub(super) fn annotated(form: &Name, mut schema: Value) -> Value {
-    if let Ok(row) = FIELD_DOCS.binary_search_by_key(&form.as_str(), |(form, _)| *form) {
-        for (field, doc) in FIELD_DOCS[row].1 {
-            say(&mut schema, field, doc);
-        }
-    }
-    schema
+pub(super) struct Notes<'a> {
+    pub table: &'a [FormFieldDocs],
+    pub say: fn(&mut Value, &str, &str) -> usize,
 }
 
-/// Say `doc` at every match and count them. Only a named field or tuple position consumes a path
-/// component: options, choices, lists and maps can all stand between two names.
-fn say(schema: &mut Value, field: &str, doc: &str) -> usize {
-    let Value::Object(words) = schema else {
+impl Notes<'_> {
+    pub(super) fn annotate(&self, form: &Name, schema: &mut Value) {
+        if let Ok(row) = self
+            .table
+            .binary_search_by_key(&form.as_str(), |(name, _)| *name)
+        {
+            for (field, doc) in self.table[row].1 {
+                (self.say)(schema, field, doc);
+            }
+        }
+    }
+
+    pub(super) fn unmatched(&self, forms: &Forms) -> Vec<String> {
+        let mut dead = Vec::new();
+        for (form, notes) in self.table {
+            let mut schema = form_name(form)
+                .and_then(|name| forms.type_schema(&name))
+                .cloned()
+                .unwrap_or_default();
+            for (field, doc) in *notes {
+                if (self.say)(&mut schema, field, doc) == 0 {
+                    dead.push(format!("{form} {field}"));
+                }
+            }
+        }
+        dead
+    }
+}
+
+/// Only a named field or tuple position consumes a path component. Choices,
+/// arrays and maps can intervene between any two components.
+pub(super) fn visit(
+    schema: &mut Value,
+    field: &str,
+    apply: &impl Fn(&mut Value) -> usize,
+) -> usize {
+    let Some(words) = schema.as_object_mut() else {
         return 0;
     };
-    if field.is_empty() {
-        if let Some(Value::String(existing)) = words.get_mut("description") {
-            existing.push_str("; ");
-            existing.push_str(doc);
-        } else {
-            words.insert("description".into(), Value::from(doc));
-        }
-        return 1;
-    }
     let (name, rest) = field.split_once('.').unwrap_or((field, ""));
-    let named = |node: Option<&mut Value>| node.map_or(0, |node| say(node, rest, doc));
+    let named = |node: Option<&mut Value>| match node {
+        Some(node) if rest.is_empty() => apply(node),
+        Some(node) => visit(node, rest, apply),
+        None => 0,
+    };
     words
         .iter_mut()
         .map(|(word, within)| match (word.as_str(), within) {
@@ -46,29 +68,43 @@ fn say(schema: &mut Value, field: &str, doc: &str) -> usize {
                 named(name.parse::<usize>().ok().and_then(|at| places.get_mut(at)))
             }
             ("anyOf" | "oneOf", Value::Array(kinds)) => {
-                kinds.iter_mut().map(|kind| say(kind, field, doc)).sum()
+                kinds.iter_mut().map(|kind| visit(kind, field, apply)).sum()
             }
-            ("items" | "additionalProperties", within) => say(within, field, doc),
+            ("items" | "additionalProperties", within) => visit(within, field, apply),
             _ => 0,
         })
         .sum()
 }
 
+pub(super) const HELP: Notes<'static> = Notes {
+    table: FIELD_DOCS,
+    say,
+};
+
+fn say(schema: &mut Value, field: &str, doc: &str) -> usize {
+    let append = |node: &mut Value| {
+        let Some(words) = node.as_object_mut() else {
+            return 0;
+        };
+        if let Some(Value::String(existing)) = words.get_mut("description") {
+            existing.push_str("; ");
+            existing.push_str(doc);
+        } else {
+            words.insert("description".into(), Value::from(doc));
+        }
+        1
+    };
+    if field.is_empty() {
+        append(schema)
+    } else {
+        visit(schema, field, &append)
+    }
+}
+
 impl Forms {
     /// The form and field of each note that reaches no node, including forms not walked here.
     pub fn dead_field_docs(&self, docs: &[FormFieldDocs]) -> Vec<String> {
-        let mut dead = Vec::new();
-        for (form, notes) in docs {
-            let mut schema = form_name(form)
-                .and_then(|form| self.type_schema(&form))
-                .cloned()
-                .unwrap_or_default();
-            for (field, doc) in *notes {
-                if say(&mut schema, field, doc) == 0 {
-                    dead.push(format!("{form} {field}"));
-                }
-            }
-        }
+        let mut dead = Notes { table: docs, say }.unmatched(self);
         dead.sort_unstable();
         dead
     }

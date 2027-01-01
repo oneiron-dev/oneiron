@@ -7,12 +7,12 @@ public import Decisions
 namespace Proof
 open Trusted.MirAst Trusted.MirSemantics Anneal.MirWp Spec
 
-abbrev state : EnumTy := match Captured.ty_4 with
-  | .enum e => e
+abbrev state : EnumTy := match Captured.body_0.locals with
+  | _ :: .enum e :: _ => e
   | _ => ⟨0, .isize, true, .zeroSized, []⟩
 
-abbrev err : EnumTy := match Captured.ty_1 with
-  | .enum e => e
+abbrev err : EnumTy := match Captured.body_0.locals with
+  | .adtEnum _ [.struct_ _ [.bool], .struct_ _ [.enum e]] :: _ => e
   | _ => ⟨0, .isize, true, .zeroSized, []⟩
 
 set_option maxHeartbeats 3000000 in

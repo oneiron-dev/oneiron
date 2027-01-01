@@ -1,8 +1,4 @@
-//! `dispatch.spawn` with no definition: a run starts its own exact resident once more, for a role or with one change.
-//!
-//! Every launch is forwarded by a run that is already under way in a project, through the production Gate, the real
-//! dispatch, the real agent-definitions and the scripted seat of `runs`. A desk keeps what the choice of each launch was
-//! asked by and answered (`fork_spawn/definitions.rs`).
+//! Gate behavior of unnamed, role and one-shot forks.
 
 #[path = "fork_spawn/bench.rs"]
 mod bench;
@@ -12,9 +8,8 @@ mod bounds;
 mod context;
 #[path = "fork_spawn/definitions.rs"]
 mod definitions;
-#[allow(dead_code, reason = "the harness of `runs`, shared whole")]
 #[path = "runs/seat.rs"]
-mod seat;
+pub mod seat;
 #[path = "fork_spawn/substitution.rs"]
 mod substitution;
 #[path = "fork_spawn/wire.rs"]
@@ -33,14 +28,11 @@ use pack_agent_dispatch::verbs::SPAWN;
 use pack_agent_dispatch::{kinds, words};
 use pack_notes::verbs::{ARCHIVE, CREATE};
 use pack_tasks::keys::FORK_TEMPLATE;
-use seat::{create_note, definition_fields, receipts_for};
+use seat::{Receipts, create_note, definition_fields, step};
 
 const APPLIED: (ReceiptEnd, Option<String>) = (ReceiptEnd::Applied, None);
 const NARROWED: &str = "gate.run_narrowed";
 
-/// The packs of `runs` and nothing else. A run that is under way in a project starts itself again without naming a
-/// definition: the same resident and version, under the run that asked, and its act lands. Nobody admits anybody. A
-/// role that nobody saved a definition for starts nothing, and says so.
 #[test]
 fn a_fork_of_its_own_is_the_callers_exact_resident() {
     let mut bench = Bench::today(lead(&[CREATE]));
@@ -72,18 +64,15 @@ fn a_fork_of_its_own_is_the_callers_exact_resident() {
     let made: Vec<MadeSeen> = bench.vault.owner(saved::MADE_FROM, &args, place);
     assert_eq!(made.len(), 1, "one resident, admitted once: {made:?}");
     assert!(bench.vault.open_asks().is_empty());
-    let admissions = receipts_for(&mut bench.vault, &saved::ADMIT);
+    let effects = Receipts::read(&bench.vault.stored_rows());
+    let admissions = effects.get(&saved::ADMIT);
     let admitted = admissions.iter().filter(|r| r.end == ReceiptEnd::Applied);
     assert_eq!(admitted.count(), 1);
 }
 
-/// A role and a change are two launches beside the plain one. Each child writes the note it may write. The plain fork
-/// archives as its caller may; the role and the change leave that power out, and a power the role names beyond the
-/// admission is none. What each was started with is read back to the letter by the child and, after the role was saved
-/// again and the vault opened again, by the run that launched it.
 #[test]
 fn a_role_and_a_change_start_with_less_power_and_leave_a_trace() {
-    let mut bench = Bench::with_the_read(lead(&[CREATE, ARCHIVE]));
+    let mut bench = Bench::under(lead(&[CREATE, ARCHIVE]), None);
     let place = bench.place;
     // The lead was never given the power of `agentdef.set_off`.
     let critic = bench.save("critic", &[saved::GET, CREATE, saved::SET_OFF]);
@@ -162,10 +151,6 @@ fn a_role_and_a_change_start_with_less_power_and_leave_a_trace() {
     assert_eq!(bench.desk.chosen().len(), 3, "a trace chooses nothing");
 }
 
-/// The change, then the template, then the Setting of the kind, then the dial of the caller's own definition, then its
-/// own. A standing name nobody saved a definition under stops no spawn and lets no later choice in: the caller's own is
-/// started. The caller's own word for such a name is refused. A launch from a named definition asks neither the Setting
-/// nor the dial.
 #[test]
 fn the_first_choice_that_is_there_is_taken() {
     let dial = DialValue {
@@ -181,7 +166,9 @@ fn the_first_choice_that_is_there_is_taken() {
         dials: vec![dial],
         ..lead(&[CREATE])
     };
-    let mut bench = Bench::with_the_read(fields);
+    let steering = proofs_host::Steps::default();
+    let dispatch = proofs_host::Steered::new(pack_agent_dispatch::body(), steering.clone());
+    let mut bench = Bench::with_dispatch(dispatch, proofs_host::Build::default(), fields, None);
     for name in ["critic", "scribe", "poet"] {
         bench.save(name, &[CREATE]);
     }
@@ -223,13 +210,26 @@ fn the_first_choice_that_is_there_is_taken() {
         assert_eq!(first.agent, bench.agent, "{key}");
     }
     assert!(bench.tries(bench.child("nobody")).is_empty());
+
+    // Give Dispatch a conflicted Setting. The Gate still sees the dial's "scribe".
+    steering.next(SPAWN, |call| {
+        let mut cx = call.cx.clone();
+        cx.settings.insert(FORK_TEMPLATE, map(&[("editor", "")]));
+        let mut call = call;
+        call.cx = &cx;
+        call.answer()
+    });
+    bench.go(vec![bench.fork(("editor", None, None), "conflict")]);
+    expected.push((None, None));
+    assert_eq!(bench.desk.choices(), expected);
+    assert_eq!(bench.desk.chosen().last().unwrap().chain, [bench.lead]);
+    assert_eq!(bench.refused(&SPAWN, NARROWED), 1);
+    assert!(bench.tries(bench.child("conflict")).is_empty());
 }
 
-/// The same launch again, after the Setting and the role moved and the vault was opened again: the same child, no
-/// choice made, nothing queued. Other terms under its key are refused as they always were.
 #[test]
 fn a_repeat_takes_the_choice_that_was_recorded() {
-    let mut bench = Bench::with_the_read(lead(&[CREATE]));
+    let mut bench = Bench::under(lead(&[CREATE]), None);
     let critic = bench.save("critic", &[saved::GET, CREATE]);
     bench.save("scribe", &[saved::GET, CREATE]);
     bench.set(&[("reviewer", "critic")]);

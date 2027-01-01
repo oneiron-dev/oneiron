@@ -35,7 +35,7 @@ const PURPOSE_TURN: Purpose = Purpose::new("board.frame.turn");
 /// are made from their words; so Memory's lineage row of a folded frame still names them, and an erase of any of
 /// them still takes it.)
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct KeptFrame {
+pub(crate) struct KeptFrame<F = Frame> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<RowKey>,
     pub folded: bool,
@@ -43,7 +43,7 @@ pub(crate) struct KeptFrame {
     /// read): with the step's turn, the sources the row names. Keys, no content; a fold drops them from the row and
     /// still names them as the folded row's sources ([`sources`]).
     pub served: Vec<RowKey>,
-    pub frame: Frame,
+    pub frame: F,
     /// The reader's layout row as it stood before this build made its waiting edits the layout in force: what a
     /// drop of the frame puts back. `None`: the build applied no edit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,21 +53,21 @@ pub(crate) struct KeptFrame {
 /// [`KeptFrame`] as its row holds it: with what was said of the view it was drawn from, the record of why it is as it
 /// is above all. A frame kept before views has none, and neither has a folded one.
 #[derive(Serialize, Deserialize)]
-struct Stored {
+struct Stored<F = Frame, V = FrameMore> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<RowKey>,
     folded: bool,
     served: Vec<RowKey>,
-    frame: Frame,
+    frame: F,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     layout_before: Option<LayoutRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    view: Option<FrameMore>,
+    view: Option<V>,
 }
 
 /// A frame row as it reads: the frame, and what was said of its view.
 fn stored(row: &Row) -> Option<(KeptFrame, Option<FrameMore>)> {
-    let Stored { turn, folded, served, frame, layout_before, view } = row.read_in_form().ok()?;
+    let Stored { turn, folded, served, frame, layout_before, view }: Stored = row.read_in_form().ok()?;
     Some((KeptFrame { turn, folded, served, frame, layout_before }, view))
 }
 
@@ -174,13 +174,20 @@ fn shown(frame: &Frame) -> Vec<RowKey> {
 
 /// The rows a frame row is written from: every row its build was served and the step's turn. Taken from the frame
 /// as built: the folded row holds no served key and is still written from them.
-fn sources(built: &KeptFrame) -> Vec<RowKey> {
+fn sources<F>(built: &KeptFrame<F>) -> Vec<RowKey> {
     built.served.iter().cloned().chain(built.turn.clone()).collect::<BTreeSet<_>>().into_iter().collect()
 }
 
 /// The batch that puts the frame row `kept` at `key`, written from `sources`, with its lineage, by Memory's move.
 /// A put again replaces the row's sources: every put names all of them.
-fn put_at(call: &Call<'_>, key: RowKey, kept: KeptFrame, view: Option<FrameMore>, sources: &[RowKey], place: Place) -> Result<Batch, Refusal> {
+fn put_at(
+    call: &Call<'_>,
+    key: RowKey,
+    kept: KeptFrame<impl Serialize>,
+    view: Option<&FrameMore>,
+    sources: &[RowKey],
+    place: Place,
+) -> Result<Batch, Refusal> {
     let KeptFrame { turn, folded, served, frame, layout_before } = kept;
     let stored = Stored { turn, folded, served, frame, layout_before, view };
     let draft = Draft::in_form(key, kinds::FRAME, place, &stored)
@@ -189,7 +196,7 @@ fn put_at(call: &Call<'_>, key: RowKey, kept: KeptFrame, view: Option<FrameMore>
 }
 
 /// The batch that keeps the frame a build made for `run`, at the call's place.
-pub(crate) fn put(call: &Call<'_>, run: Id, frame: Id, kept: KeptFrame, view: FrameMore) -> Result<Batch, Refusal> {
+pub(crate) fn put(call: &Call<'_>, run: Id, frame: Id, kept: KeptFrame<&Frame>, view: &FrameMore) -> Result<Batch, Refusal> {
     let (key, sources) = (key(call, run, frame, kept.turn.as_ref()), sources(&kept));
     put_at(call, key, kept, Some(view), &sources, call.cx.place)
 }
@@ -294,12 +301,11 @@ pub(crate) fn expand(call: &Call<'_>, asked: ExpandArgs) -> Result<Expanded, Ref
         return Err(Refusal::new(words::STALE_FRAME, "the line is of an older frame than the reader's last"));
     }
     let lines = kept.frame.sections.into_iter().flat_map(|section| section.lines);
-    let of_row = lines.filter(|line| line.row.as_ref() == Some(&asked.row));
-    let lines: Vec<FrameLine> = of_row.collect();
-    let is_a_part = |line: &FrameLine| line.pinned && line.verbs.contains(&verbs::EXPAND);
-    let part = lines.iter().any(is_a_part);
-    let whole = part.then(|| assembly::whole_pin(call, &asked.row)).flatten();
-    let line = whole.or_else(|| lines.into_iter().next());
+    let mut of_row = lines.filter(|line| line.row.as_ref() == Some(&asked.row));
+    let first = of_row.next();
+    let expandable = |line: &FrameLine| line.pinned && line.verbs.contains(&verbs::EXPAND);
+    let part = first.as_ref().is_some_and(expandable) || of_row.any(|line| expandable(&line));
+    let line = if part { assembly::whole_pin(call, &asked.row).or(first) } else { first };
     let line = line.filter(|_| call.view.get(&asked.row).is_some()).ok_or_else(|| Refusal::new(words::SOURCE_HIDDEN, "the frame shows no such row to today's reader"))?;
     Ok(Expanded { line })
 }

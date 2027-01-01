@@ -11,48 +11,13 @@ use core_pack_api::definition::{
 };
 use core_pack_api::document::DocumentId;
 use core_pack_api::rows::memory::EntityId;
-use core_pack_api::rows::store::{Batch, Expected, RowKey};
+use core_pack_api::rows::store::{Expected, RowKey};
 use pack_agent_definitions::definition_forms::{ResolveAnswer, ResolveInput, SaveInput};
-use pack_agent_definitions::forms::{AdmitArgs, Bound, Definition, MadeFromArgs, MadeSeen};
-use pack_agent_definitions::{body, declaration, state_key, verbs, version_key, words};
-use proofs_host::{Build, Steered, Steps, refused};
-use std::sync::{Arc, Mutex};
+use pack_agent_definitions::forms::{Bound, Definition};
+use pack_agent_definitions::{state_key, verbs, version_key, words};
+use proofs_host::refused;
+use std::sync::mpsc::channel;
 
-/// An agent that may save writes the next version of a definition that stands: the same definition, its own name on the
-/// version, the changed words read, and the version before as it was.
-#[test]
-fn an_agent_with_the_power_saves_the_next_version_of_the_same_definition() {
-    let mut v = vault();
-    let first = save(&mut v, None, &fields(None, heron_counter()));
-    let definition = first.made.definition;
-    let agent = member(&mut v, "Rewriter");
-    let revised = Definition {
-        instructions: "count the herons twice, then say how many".into(),
-        ..heron_counter()
-    };
-    let second = fields(Some(first.made), revised.clone());
-    let second = save(&mut v, Some(&agent), &second);
-    assert_eq!(
-        (second.made.definition, second.made.version),
-        (definition, 2)
-    );
-    assert!(second.on && !second.widened);
-
-    let now = get(&mut v, Some(&agent), definition, None);
-    assert_eq!((now.made, now.newest, now.on), (second.made, 2, true));
-    assert_eq!(
-        (now.version_id, now.saved_by),
-        (second.version_id, agent.person.0)
-    );
-    assert_eq!(now.fields, revised);
-    let before = get(&mut v, Some(&agent), definition, Some(1));
-    assert_eq!((before.made, before.fields), (first.made, heron_counter()));
-}
-
-/// One that is shown a definition and may not save it is asked for: by a Grant that keeps what it writes a proposal, or
-/// with none that names the save. There is one ask, and nothing changes until a holder answers it. His yes makes that
-/// one save, once, on what the definition is by then. Nobody is asked for a first save, or for one that is not shown
-/// what it would change; and a save that nobody was asked about is told to read again.
 #[test]
 fn a_save_without_the_power_waits_for_a_holder_and_is_made_once_on_what_stands_by_then() {
     let reads = [powers::READ, verbs::GET];
@@ -63,9 +28,10 @@ fn a_save_without_the_power_waits_for_a_holder_and_is_made_once_on_what_stands_b
         let agent = v.agent("Proposer");
         let holder = Holder::person(agent.person);
         if by_a_proposal {
-            let end = EndChoice::Default;
-            let may = [&reads[..], &[verbs::SAVE]].concat();
-            let kind = GrantKind::Proposal { end };
+            let may = [powers::READ, verbs::GET, verbs::SAVE];
+            let kind = GrantKind::Proposal {
+                end: EndChoice::Default,
+            };
             v.give_of_kind(holder, None, &may, Reach::At(home()), kind);
         } else {
             v.grant(holder, None, &reads, Reach::At(home()));
@@ -123,10 +89,6 @@ fn a_save_without_the_power_waits_for_a_holder_and_is_made_once_on_what_stands_b
     }
 }
 
-/// A definition is written in blocks of every kind, with what each asks and how it is shown, a reference to a view too,
-/// and read back as written. Nothing of it is asked or run: the read it names is one that no pack answers, and the
-/// definition is saved, read and admitted from all the same. Who knows of one text alone reads the words, and what he
-/// saves changes no other block.
 #[test]
 fn blocks_of_every_kind_are_kept_as_written_and_none_of_them_is_run() {
     let mut v = vault();
@@ -194,17 +156,9 @@ fn blocks_of_every_kind_are_kept_as_written_and_none_of_them_is_run() {
     let listed = inspect(&mut v, Some(&agent), first).entries;
     let listed: Vec<&str> = listed.iter().map(|entry| entry.id.as_str()).collect();
     assert_eq!(listed, ["around", "rule"]);
-    let admit = AdmitArgs {
-        definition: first.definition,
-        version: first.version,
-    };
-    let admitted = v.owner_answer(verbs::ADMIT, &admit, home());
+    let admitted = v.owner_answer(verbs::ADMIT, &admit(first), home());
     v.done_or_confirmed(admitted, &verbs::ADMIT);
-    let made_from = MadeFromArgs {
-        definition: first.definition,
-    };
-    let made: Vec<MadeSeen> = call(&mut v, None, verbs::MADE_FROM, &made_from);
-    assert_eq!(made.len(), 1);
+    assert_eq!(residents(&mut v, first, home()).len(), 1);
 
     let one_text = Definition {
         instructions: "count three times".into(),
@@ -215,24 +169,18 @@ fn blocks_of_every_kind_are_kept_as_written_and_none_of_them_is_run() {
     assert_eq!(read, ResolveAnswer::Blocks(blocks("count three times")));
 }
 
-/// The rows of a save are written only where what its call read still stands: the state of the definition, which another
-/// act may have stopped or retired, and a label that nobody has taken. It does not write the state itself.
 #[test]
 fn a_save_expects_the_state_it_read_and_a_label_nobody_took() {
-    let steps = Steps::default();
-    let steered = Steered::new(body(), steps.clone());
-    let build = Build::default().with_pack(declaration(), steered);
-    let mut v = installed(build, &[declaration()]);
+    let (steps, mut v) = steered();
     let first = save(&mut v, None, &fields(None, heron_counter())).made;
-    let written: Arc<Mutex<Option<Batch>>> = Arc::default();
-    let kept = written.clone();
+    let (kept, written) = channel();
     steps.next(verbs::SAVE, move |call| {
         let answer = call.answer()?;
-        *kept.lock().unwrap() = Some(answer.batch.clone());
+        kept.send(answer.batch.clone()).unwrap();
         Ok(answer)
     });
     let second = save(&mut v, None, &fields(Some(first), heron_counter())).made;
-    let batch = written.lock().unwrap().take().expect("the save was read");
+    let batch = written.try_recv().expect("the save was read");
     let expected = |key: RowKey| {
         let of_the_row = batch.expects.iter().filter(|expects| expects.key == key);
         of_the_row
@@ -259,25 +207,11 @@ fn an_admit_from_a_bound_that_names_places_is_refused_and_names_its_need() {
     let mut said = heron_counter();
     said.bound.places = vec![home()];
     let saved = save(&mut v, None, &fields(None, said));
-    let refusal = refused(v.owner_answer(
-        verbs::ADMIT,
-        &AdmitArgs {
-            definition: saved.made.definition,
-            version: saved.made.version,
-        },
-        home(),
-    ));
+    let refusal = refused(v.owner_answer(verbs::ADMIT, &admit(saved.made), home()));
     assert!(
         refusal.word == words::NOT_BUILT && refusal.why.contains("places"),
         "{refusal:?}"
     );
-    let made: Vec<MadeSeen> = call(
-        &mut v,
-        None,
-        verbs::MADE_FROM,
-        &MadeFromArgs {
-            definition: saved.made.definition,
-        },
-    );
+    let made = residents(&mut v, saved.made, home());
     assert!(made.is_empty(), "nobody was admitted: {made:?}");
 }

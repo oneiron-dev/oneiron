@@ -1,0 +1,558 @@
+//! Reads project the document frontier beside the stable version of the stored entity.
+use super::kinds::{register, register_observation, registered, set};
+use super::laboratory::*;
+use core_gate::core_body::part_a::memory::{
+    self, DocumentAt, DocumentReadForm, DocumentSeen, SearchHit, SearchQuery, SeenRow,
+};
+use core_gate::types::{CallId, CallReq};
+use core_pack_api::VerbMark;
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::Value;
+use core_pack_api::document::{DocumentId, OpId, Version};
+use core_pack_api::rows::memory::{EntityBody, EntityId, TABLE_ENTITY};
+use core_pack_api::rows::scope::level;
+use core_pack_api::rows::store::{Row, RowKey, View};
+use pack_notes::forms::*;
+use pack_notes::note_kinds::{Extraction, Level};
+use pack_notes::{keys, verbs};
+use proofs_host::{decode, done, models::encode, openings::plain};
+use serde_json::json;
+
+// This word survives every edit. A changed match set must not be necessary for a refresh.
+const TERM: &str = "willow";
+const BIRTH: &str = "willow before";
+const FIRST: &str = "willow middle";
+const LAST: &str = "willow latest";
+
+fn query(word: &str) -> SearchQuery {
+    SearchQuery {
+        words: Some(word.into()),
+        vector: None,
+        tables: vec![TABLE_ENTITY],
+        limit: 0,
+        inside: vec![],
+    }
+}
+
+fn create(n: &mut Notes) -> (Id, OpId) {
+    let made = n.create(None, &note("observation", "State", BIRTH));
+    (made.note, made.pin.expect("one birth operation"))
+}
+
+fn edit(n: &mut Notes, who: Who, note: Id, text: &str) -> OpId {
+    let wrote = n.edit(who, note, text);
+    assert_eq!(wrote.note, note);
+    wrote.pin.unwrap()
+}
+
+fn request(note: Id, at: Option<Version>) -> DocumentAt {
+    DocumentAt {
+        document: DocumentId::head(EntityId(note)),
+        at,
+    }
+}
+
+fn read(n: &mut Notes, who: Who, note: Id, at: Option<Version>) -> DocumentSeen {
+    let seen: Option<DocumentSeen> = n.call(who, memory::READ_DOCUMENT_AT, &request(note, at));
+    let seen = seen.expect("complete accessible document");
+    assert!(seen.waiting.is_empty() && seen.skipped.is_empty());
+    assert_eq!(seen.pin, seen.version.pin());
+    seen
+}
+
+fn version(row: &Row) -> Option<Version> {
+    row.read::<EntityBody>()
+        .expect("typed entity body")
+        .text_version
+}
+
+fn stored(n: &mut Notes, note: Id) -> Row {
+    n.v.host().gate().store_snapshot().get(&key(note)).unwrap()
+}
+
+fn check_memory(n: &mut Notes, who: Who, note: Id, word: &str, expected: &Version) {
+    let row: Option<SeenRow> = n.call(who, memory::READ_ROW, &key(note));
+    let row = row.unwrap();
+    assert_eq!(row.key, key(note));
+    let hits: Vec<SearchHit> = n.call(who, memory::SEARCH, &query(word));
+    let matches: Vec<_> = hits
+        .into_iter()
+        .filter(|h| h.key == row.key)
+        .map(|h| h.row)
+        .collect();
+    assert_eq!(matches, std::slice::from_ref(&row.row));
+    assert!(row.row.readers.is_none());
+    assert_eq!(version(&row.row).as_ref(), Some(expected));
+    let body =
+        n.v.host()
+            .forms()
+            .open_body(&row.row.kind, &row.row.body)
+            .unwrap();
+    assert_eq!(body["text_version"], json!(expected));
+}
+
+fn check_notes(n: &mut Notes, who: Who, note: Id, expected: &Version) {
+    let edited = ListArgs {
+        order: Some(ListOrder::Edited),
+        ..Default::default()
+    };
+    for rows in [
+        n.matches(who, TERM),
+        n.list(who, &ListArgs::default()),
+        n.list(who, &edited),
+    ] {
+        let item = rows.into_iter().find(|s| s.note == note).unwrap();
+        assert_eq!(item.key, key(note));
+        assert_eq!(item.version.as_ref(), Some(expected));
+        assert_eq!(item.pin, expected.pin());
+    }
+}
+
+#[test]
+fn edits_update_reads_and_preserve_the_entity_and_pinned_citations() {
+    let mut n = Notes::open();
+    let (id, birth) = create(&mut n);
+    let original = stored(&mut n, id);
+    assert_eq!(version(&original), Some(Version::of([birth])));
+    let other = n.create(None, &note("observation", "Another", "willow unchanged"));
+    let untouched = Version::of([other.pin.unwrap()]);
+    let mut previous = birth;
+    let [middle, latest] = [FIRST, LAST].map(|text| {
+        let pin = edit(&mut n, None, id, text);
+        assert_ne!(pin, previous);
+        previous = pin;
+        let current = read(&mut n, None, id, None);
+        assert_eq!(current.text, text);
+        assert_eq!(current.version, Version::of([pin]));
+        assert_eq!(stored(&mut n, id), original);
+        check_notes(&mut n, None, id, &current.version);
+        check_memory(&mut n, None, id, TERM, &current.version);
+        check_memory(&mut n, None, other.note, TERM, &untouched);
+        pin
+    });
+    assert_eq!(edit(&mut n, None, id, LAST), latest, "no-op");
+    n.v.reopen();
+    check_memory(&mut n, None, id, "latest", &Version::of([latest]));
+    assert_eq!(stored(&mut n, id), original);
+    for (pin, text) in [(birth, BIRTH), (middle, FIRST)] {
+        let args: DocumentReadForm = serde_json::from_value(json!({
+            "document":DocumentId::head(EntityId(id)), "at":pin.0.to_hex()
+        }))
+        .unwrap();
+        let seen: Option<DocumentSeen> = n.call(None, memory::READ_DOCUMENT_AT, &args);
+        let seen = seen.unwrap();
+        assert_eq!(seen.text, text);
+        assert_eq!(seen.version, Version::of([pin]));
+        assert_eq!(seen.pin, Some(pin));
+    }
+    let missing = request(
+        id,
+        Some(Version::of([OpId(super::laboratory::id("never written"))])),
+    );
+    let miss: Option<DocumentSeen> = n.call(None, memory::READ_DOCUMENT_AT, &missing);
+    assert!(miss.is_none());
+    let live = read(&mut n, None, id, None);
+    assert_eq!(live.text, LAST);
+    assert_eq!(live.pin, Some(latest));
+    check_notes(&mut n, None, id, &live.version);
+}
+
+#[test]
+fn concurrent_notes_edits_keep_both_heads_until_a_causally_later_edit() {
+    let mut a = Notes::open();
+    let writer = Some(a.member("Robin"));
+    let (note, birth) = create(&mut a);
+    let mut b = a.peer();
+    // The paired machine's default signer isn't the owner; use a real member device.
+    assert_eq!(read(&mut b, writer, note, None).pin, Some(birth));
+    let left = edit(&mut a, None, note, "north willow before");
+    assert_eq!(read(&mut b, writer, note, None).pin, Some(birth));
+    let right = edit(&mut b, writer, note, "willow before south");
+    assert_eq!(read(&mut a, None, note, None).pin, Some(left));
+    assert_ne!(left, right);
+    a.v.exchange_with(&mut b.v);
+    let joined = Version::of([left, right]);
+    assert_eq!(joined, Version::of([right, left, right]));
+    assert_eq!(joined.heads.len(), 2);
+    assert_eq!(joined.pin(), None);
+    assert_eq!(Version::default().pin(), None);
+    assert_eq!(Version::of([left, left]).pin(), Some(left));
+    let pin: Version = serde_json::from_value(json!(left.0.to_hex())).unwrap();
+    assert_eq!(pin, Version::of([left]));
+    for (n, who) in [(&mut a, None), (&mut b, writer)] {
+        let live = read(n, who, note, None);
+        assert_eq!(live.text, "north willow before south");
+        assert_eq!(live.version, joined);
+        assert_eq!(live.pin, None);
+        assert_eq!(
+            read(n, who, note, Some(Version::of([right]))).text,
+            "willow before south"
+        );
+        assert_eq!(
+            read(n, who, note, Some(Version::of([left]))).text,
+            "north willow before"
+        );
+        check_notes(n, who, note, &joined);
+        check_memory(n, who, note, TERM, &joined);
+    }
+    let multi = a.for_review().pop().expect("concurrent edit");
+    assert_eq!(multi.version.as_ref(), Some(&joined));
+    assert_eq!(multi.pin, None);
+    assert_eq!(multi.row_version, Some(stored(&mut a, note).version()));
+    assert!(json!(multi).get("pin").is_none());
+    let next = edit(&mut a, None, note, LAST);
+    let single = a.for_review().pop().expect("resolved edit");
+    assert_eq!(single.pin, Some(next));
+    // A missing pin must not consume the row version or the next review.
+    let bytes = postcard::to_allocvec(&[&multi, &single][..]).unwrap();
+    assert_eq!(decode::<Vec<NoteForReview>>(&bytes), [multi, single]);
+    a.v.exchange_with(&mut b.v);
+    let live = read(&mut b, writer, note, None);
+    assert_eq!(live.pin, Some(next));
+    assert_eq!(live.text, LAST);
+    assert_eq!(
+        read(&mut b, writer, note, Some(joined)).text,
+        "north willow before south"
+    );
+    check_memory(&mut b, writer, note, TERM, &live.version);
+}
+
+fn denied(n: &mut Notes, who: Who, note: Id, pin: OpId) {
+    let mut refusal = |target| {
+        let args = request(target, None);
+        n.refusal(who, memory::READ_DOCUMENT_AT, &args)
+    };
+    let absent = refusal(id("absent"));
+    assert_eq!(absent.word, Name::new("memory.not_shown"));
+    assert_eq!(
+        refusal(note),
+        absent,
+        "same word AND explanation; no hidden text"
+    );
+    let pinned: Option<DocumentSeen> = n.call(
+        who,
+        memory::READ_DOCUMENT_AT,
+        &request(note, Some(Version::of([pin]))),
+    );
+    assert!(pinned.is_none(), "a citation grants no read");
+}
+
+#[test]
+fn a_locked_source_is_absent_across_read_surfaces_for_another_member() {
+    let mut n = Notes::open();
+    let alice = Some(n.member("Alice"));
+    let bob = Some(n.member("Bob"));
+    let secret = "hyacinth";
+    let source = n.create(alice, &locked("diary", "Private", secret));
+    let note = source.note;
+    let pin = edit(&mut n, alice, note, "hyacinth revised");
+    assert_eq!(read(&mut n, alice, note, None).pin, Some(pin));
+    denied(&mut n, bob, note, source.pin.unwrap());
+    let row: Option<SeenRow> = n.call(bob, memory::READ_ROW, &key(note));
+    assert!(row.is_none());
+    let hits: Vec<SearchHit> = n.call(bob, memory::SEARCH, &query(secret));
+    assert!(hits.is_empty());
+    assert!(n.found(bob, secret).is_empty());
+    assert!(!n.listed(bob).contains(&note));
+}
+
+// Unlike notes.edit, these two Memory writes use PlaceFrom::Input.
+#[test]
+fn a_new_edit_from_an_inaccessible_source_invalidates_a_previously_good_pin() {
+    let mut n = Notes::open();
+    let reader = Some(n.member("Reader"));
+    let (note, old) = create(&mut n);
+    assert_eq!(read(&mut n, reader, note, None).pin, Some(old));
+    check_memory(&mut n, reader, note, TERM, &Version::of([old]));
+    let secret = "amaranth";
+    let source = n.source(secret, level::SEALED, b"tk1/source");
+    let hidden: Option<SeenRow> = n.call(reader, memory::READ_ROW, &source);
+    assert!(hidden.is_none(), "fixture must have an inaccessible source");
+    n.replace_from(note, old, source, &format!("{TERM} {secret}"));
+    let current = read(&mut n, None, note, None);
+    assert!(current.text.contains(secret));
+    assert_ne!(current.pin, Some(old));
+    denied(&mut n, reader, note, old);
+    let row: Option<SeenRow> = n.call(reader, memory::READ_ROW, &key(note));
+    if let Some(row) = row {
+        assert_eq!(
+            version(&row.row),
+            None,
+            "no fallback to the still-stored birth pin"
+        );
+    }
+    let list = n.list(reader, &ListArgs::default());
+    for seen in list.iter().filter(|s| s.note == note) {
+        assert!(seen.version.is_none() && seen.pin.is_none());
+    }
+    for word in [secret, TERM] {
+        let hits: Vec<SearchHit> = n.call(reader, memory::SEARCH, &query(word));
+        assert!(!hits.iter().any(|h| h.key == key(note)), "no derived match");
+        let found: Vec<NoteFound> = n.call(reader, verbs::FIND, &find(word));
+        assert!(
+            !found
+                .iter()
+                .any(|h| h.note.note == note || h.excerpt.contains(secret))
+        );
+    }
+}
+
+#[test]
+fn brief_review_and_archive_share_the_edited_frontier_and_stable_row_version() {
+    let mut n = Notes::open();
+    let mut skip = note("observation", "Unshared", "not for review");
+    skip.overrides.extraction = Some(Extraction::Never);
+    let excluded = n.write(None, &skip);
+    n.status(None, verbs::SEAL, excluded);
+    let id = n.write(None, &note("observation", "Depth", "one metre"));
+    let bea = n.member("Bea");
+    let reads = [
+        (verbs::BRIEF_VIEW, plain(&named(id))),
+        (verbs::KINDS, plain(&Nothing {})),
+    ];
+    let outputs = compare_reads(&mut n, Some(bea), &reads);
+    let view: RelayBriefView = decode(&outputs[0]);
+    let kinds: Vec<KindSeen> = decode(&outputs[1]);
+    assert_eq!(view.view.note.note, id);
+    assert!(kinds.iter().any(|kind| kind.kind == view.view.note.kind));
+
+    let head = edit(&mut n, None, id, "two metres");
+    let stored = stored(&mut n, id);
+    let answer = n.answer(None, verbs::BRIEF_VIEW, &named(id));
+    let bytes = done(answer, &verbs::BRIEF_VIEW).0;
+    let brief: RelayBriefView = decode(&bytes);
+    assert_eq!(brief.row_version, Some(stored.version()));
+    assert_eq!(brief.view.version, Some(Version::of([head])));
+    assert_eq!(brief.view.note.pin, Some(head));
+    let prefix: BriefView = decode(&bytes);
+    assert_eq!(prefix.text, "two metres");
+    assert_eq!(prefix.version, brief.view.version);
+
+    let mut legacy = json!(brief);
+    assert_eq!(legacy["row_version"], json!(stored.version()));
+    legacy.as_object_mut().unwrap().remove("row_version");
+    let older: RelayBriefView = serde_json::from_value(legacy).unwrap();
+    assert_eq!(older.row_version, None);
+    let previous = encode(&(&brief.view, &brief.relay, &brief.carry));
+    assert_eq!(decode::<RelayBriefView>(&previous).row_version, None);
+
+    let next = n.for_review();
+    let [item] = next.as_slice() else {
+        panic!("only the extractable note belongs in review");
+    };
+    assert_eq!(item.note, id);
+    assert_eq!(item.version, brief.view.version);
+    assert_eq!(item.pin, brief.view.note.pin);
+    assert_eq!(item.row_version, brief.row_version);
+    assert_eq!(item.row_version, Some(stored.version()));
+    let wire = json!(next);
+    assert_eq!(wire[0]["version"], json!(brief.view.version.unwrap()));
+    assert_eq!(wire[0]["pin"], json!(brief.view.note.pin.unwrap()));
+    assert_eq!(wire[0]["row_version"], json!(stored.version()));
+
+    n.status(None, verbs::ARCHIVE, id);
+    let archived: RelayBriefView = n.call(None, verbs::ARCHIVED_VIEW, &named(id));
+    assert_eq!(archived.row_version, Some(stored.version()));
+}
+
+fn compare_reads(
+    n: &mut Notes,
+    who: Who,
+    calls: &[(Name, core_pack_api::ActInput)],
+) -> Vec<Vec<u8>> {
+    let requests: Vec<_> = calls
+        .iter()
+        .map(|(verb, input)| n.read_request(who, verb, input))
+        .collect();
+    let answers = n.v.host().recall_reads(&requests, &|_, _| || {}).unwrap();
+    assert_eq!(answers.len(), calls.len());
+    calls
+        .iter()
+        .zip(answers)
+        .map(|((verb, input), answer)| {
+            let output = done(answer, verb).0;
+            let single =
+                n.v.call(who.map(|w| w.key), verb.clone(), input.clone(), n.at);
+            assert_eq!(output, done(single, verb).0, "{who:?} {verb}");
+            output
+        })
+        .collect()
+}
+
+#[test]
+fn parallel_recall_reads_match_gate_for_registered_custom_and_shipped_kinds() {
+    let marks = pack_notes::declaration().verb_marks;
+    assert!(!marks.iter().any(|(verb, _)| verb == &verbs::ARCHIVED_VIEW));
+    let mut n = Notes::open();
+    let bea = n.member("Bea");
+    n.grant(bea, &[verbs::REVIEW_NEXT]);
+    register(&mut n, "memo");
+    register_observation(&mut n);
+    // The unsealed memo needs its row to allow extraction. Observation ships at relationship.
+    let kinds: Vec<KindSeen> = n.call(None, verbs::KINDS, &Nothing {});
+    for (name, key, value) in [
+        ("memo", keys::KIND_EXTRACTION, "allowed"),
+        ("observation", keys::KIND_LEVEL, "vault"),
+    ] {
+        let row = registered(&kinds, name);
+        set(&mut n, row, key, Value::Text(value.into()));
+    }
+    let ids = [
+        n.write(None, &note("memo", "Width", "one metre")),
+        n.write(None, &note("observation", "Depth", "two metres")),
+    ];
+    let mut calls = vec![
+        (verbs::KINDS, plain(&Nothing {})),
+        (verbs::REVIEW_NEXT, plain(&ReviewNextArgs::default())),
+    ];
+    for id in ids {
+        calls.push((verbs::BRIEF_VIEW, plain(&named(id))));
+        calls.push((verbs::CITATIONS, plain(&named(id))));
+    }
+
+    for (verb, _) in &calls {
+        assert!(marks.contains(&(verb.clone(), VerbMark::ReadBeside)));
+    }
+    for who in [Some(bea), None] {
+        let outputs = compare_reads(&mut n, who, &calls);
+        let listed: Vec<KindSeen> = decode(&outputs[0]);
+        for name in ["memo", "observation"] {
+            let kind = listed.iter().find(|k| k.kind == name).unwrap();
+            assert!(kind.key.is_some());
+            assert_eq!(kind.level, Level::Vault);
+            assert_eq!(kind.extraction, Extraction::Allowed);
+        }
+        let next: Vec<NoteForReview> = decode(&outputs[1]);
+        assert_eq!(next.iter().map(|item| item.note).collect::<Vec<_>>(), ids);
+        for (id, views) in ids.into_iter().zip(outputs[2..].chunks_exact(2)) {
+            for output in views {
+                let brief: RelayBriefView = decode(output);
+                assert_eq!(brief.view.note.note, id);
+            }
+        }
+    }
+}
+
+mod subscriptions {
+    use super::*;
+    use core_gate::Gate;
+    use core_gate::call::{ReadDeps, SubscriptionEval};
+    use proofs_host::frame;
+
+    fn write(gate: &mut Gate, ms: u64, verb: Name, args: Vec<u8>) -> Vec<u8> {
+        let at = times(ms);
+        let call = CallId::of(&[b"tk1", &ms.to_be_bytes()]);
+        let req = CallReq {
+            call,
+            verb: verb.clone(),
+            input: frame(args),
+            place: home(),
+            for_whom: None,
+            presented: gate.present_signing_key(call, at).unwrap(),
+        };
+        done(gate.call(req, at), &verb).0
+    }
+
+    fn projection(verb: &Name, bytes: &[u8]) -> Vec<(RowKey, Option<Version>)> {
+        if *verb == memory::READ_ROW {
+            return decode::<Option<SeenRow>>(bytes)
+                .into_iter()
+                .map(|r| (r.key, version(&r.row)))
+                .collect();
+        }
+        if *verb == memory::SEARCH {
+            return decode::<Vec<SearchHit>>(bytes)
+                .into_iter()
+                .map(|r| (r.key, version(&r.row)))
+                .collect();
+        }
+        let rows: Vec<NoteSeen> = if *verb == verbs::LIST {
+            decode(bytes)
+        } else {
+            assert_eq!(*verb, verbs::FIND);
+            decode::<Vec<NoteFound>>(bytes)
+                .into_iter()
+                .map(|h| h.note)
+                .collect()
+        };
+        rows.into_iter()
+            .map(|r| {
+                assert_eq!(r.key, key(r.note));
+                assert_eq!(r.pin, r.version.as_ref().and_then(Version::pin));
+                (r.key, r.version)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn document_edits_wake_all_four_reads_and_change_their_payloads() {
+        let mut n = Notes::open();
+        let (note, birth) = create(&mut n);
+        n.v.with_subscriber(None, |gate, owner, bound| {
+            let start = bound.recording.0;
+            let mut watches = [
+                (memory::READ_ROW, encode(&key(note))),
+                (memory::SEARCH, encode(&query(TERM))),
+                (verbs::LIST, encode(&ListArgs::default())),
+                (verbs::FIND, encode(&find(TERM))),
+            ]
+            .map(|(verb, args)| (verb, frame(args), ReadDeps::default(), None));
+            let mut refresh = |gate: &mut Gate, ms, pin: Option<OpId>, change: Option<_>| {
+                let expected: Vec<_> = pin
+                    .into_iter()
+                    .map(|p| (key(note), Some(Version::of([p]))))
+                    .collect();
+                if let Some(before) = change {
+                    let feed = gate.feed_items_since(before);
+                    if let Some(pin) = pin {
+                        assert!(feed.iter().all(|f| f.entry.key != key(note)));
+                        let op = RowKey::new(
+                            Name::new("memory.document"),
+                            [note.to_stored(), pin.0.to_stored()].concat(),
+                        );
+                        let item = feed.iter().find(|f| f.entry.key == op).unwrap();
+                        for (verb, _, deps, _) in &watches {
+                            assert!(deps.matches_item(item), "{verb} missed edit");
+                        }
+                    } else {
+                        for (verb, _, deps, _) in &watches {
+                            assert!(deps.matches_any(&feed), "{verb} missed archive");
+                        }
+                    }
+                }
+                for (verb, input, deps, last) in &mut watches {
+                    let seq = gate.seq();
+                    let eval =
+                        gate.eval_subscription_read(owner, verb, input.clone(), home(), times(ms));
+                    assert_eq!(gate.seq(), seq, "subscriptions never commit");
+                    let SubscriptionEval::Done {
+                        output,
+                        partial: false,
+                        deps: next,
+                    } = eval
+                    else {
+                        panic!("{verb} incomplete read: {eval:?}");
+                    };
+                    assert_eq!(projection(verb, &output), expected, "{verb}");
+                    assert_ne!(last.as_ref(), Some(&output), "{verb} would deduplicate");
+                    *last = Some(output);
+                    *deps = next;
+                }
+            };
+            refresh(gate, start + 10, Some(birth), None);
+            for (ms, text) in [(start + 20, FIRST), (start + 40, LAST)] {
+                let seq = gate.seq();
+                let args = encode(&EditArgs {
+                    note,
+                    text: text.into(),
+                });
+                let wrote: Edited = decode(&write(gate, ms, verbs::EDIT, args));
+                refresh(gate, ms + 1, Some(wrote.pin.unwrap()), Some(seq));
+            }
+            let seq = gate.seq();
+            write(gate, start + 70, verbs::ARCHIVE, encode(&named(note)));
+            refresh(gate, start + 71, None, Some(seq));
+        });
+    }
+}

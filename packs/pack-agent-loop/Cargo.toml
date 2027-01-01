@@ -39,5 +39,6 @@ pack-model-routing = { path = "../pack-model-routing" }
 pack-recall-ranking = { path = "../pack-recall-ranking" }
 pack-agent-definitions = { path = "../pack-agent-definitions" }
 pack-context-board = { path = "../pack-context-board" }
+pack-talk = { path = "../pack-talk" }
 core-gate = { workspace = true }
 proptest = { workspace = true }

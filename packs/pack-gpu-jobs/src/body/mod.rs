@@ -28,14 +28,17 @@ pub(crate) use results::{call_fact, home_identity};
 pub(crate) use waits::{proved_starts, waits_of};
 
 use crate::declaration::declaration;
-use crate::forms::{AttemptRow, OrderRef, OrderState, OrderStateRow, PlacementRow};
+use crate::forms::{AttemptRow, End, OpenRow, OrderRef, OrderState, OrderStateRow, PlacementRow};
 use crate::{fleet, jobs, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::form;
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View, Want};
-use core_pack_api::{ActContext, Answer, BoundEnvelope, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead, Pin, PortAnswer, PortCall, read_input};
+use core_pack_api::{
+    ActContext, ActInput, Answer, BoundEnvelope, CompiledBody, CoreCalls, Declaration, HookOutcome,
+    HookPoint, InnerCall, InputRead, Pin, PortAnswer, PortCall, read_input,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -99,6 +102,15 @@ pub(crate) fn parted(key: &[u8]) -> Option<(Id, &[u8])> {
     Some((Id::from_stored(id)?, rest.strip_prefix(b"/")?))
 }
 
+fn ended_at_zero(cause: Name) -> End {
+    End {
+        cause,
+        occupied_ms: 0,
+        exit: None,
+        checkpoint: None,
+    }
+}
+
 impl Call<'_> {
     /// The arguments of the call, as the verb's form.
     pub fn args<T: DeserializeOwned>(&self) -> Result<T, Refusal> {
@@ -147,11 +159,26 @@ impl Call<'_> {
     }
 
     /// Bind a decision to a row even when the other writer alone changes that row.
-    fn expect_as_read(&self, batch: Batch, key: RowKey) -> Batch {
+    pub(crate) fn expect_as_read(&self, batch: Batch, key: RowKey) -> Batch {
         let is = self.view.get(&key).map_or(Expected::Absent, |row| {
             Expected::Version(row.version())
         });
         batch.expect(key, is)
+    }
+
+    pub(crate) fn expect_all(&self, batch: Batch, keys: impl IntoIterator<Item = RowKey>) -> Batch {
+        keys.into_iter()
+            .fold(batch, |batch, key| self.expect_as_read(batch, key))
+    }
+
+    /// A nested read under the caller and this pack's Grant at the current place.
+    fn read_verb(&self, verb: &Name, args: Vec<u8>) -> InnerCall {
+        let frame = ActInput {
+            args,
+            ..Default::default()
+        }
+        .encode();
+        self.core.call_verb(verb, &frame)
     }
 
     pub fn setting(&self, key: &Name) -> Option<&Value> {
@@ -222,6 +249,21 @@ impl Call<'_> {
             Some(stands) if self.own => call.at(stands.place),
             _ => call,
         }
+    }
+
+    pub(crate) fn open_order_ids(&self) -> impl Iterator<Item = Id> {
+        self.rows::<OpenRow>(&kinds::OPEN, &[])
+            .into_iter()
+            .filter_map(|(key, _)| Some(parted(&key)?.0))
+    }
+
+    // A retry elsewhere supersedes this machine's earlier placement, so
+    // select the latest placement before filtering by machine.
+    fn latest_placements_on(&self, machine: Id) -> impl Iterator<Item = (Id, u16, PlacementRow)> {
+        self.open_order_ids().filter_map(move |id| {
+            let (n, placement) = self.placements(id).pop()?;
+            (placement.machine == machine).then_some((id, n, placement))
+        })
     }
 
     /// The placements and the attempts of an order, by their number.

@@ -4,32 +4,27 @@
 //! real FedBody. The shipped declaration and body are tested separately, without the fixture.
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::grant::{GuestPower, PactParty, PactShare, PactTerms};
 use core_pack_api::rows::memory::{TABLE_ENTITY, entity_draft};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Expected, KindDecl, Shape, View};
 use core_pack_api::{
-    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
-    Pin, Undo, VerbDecl, Version,
+    ActContext, ActInput, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, Pin, Undo,
+    VerbDecl,
 };
 use core_vault::log::log_place;
 use pack_vault_federation::delivery_ledger::{
     Delivery, guest_actor_id, guest_entity_body, parse_guest_entity, project_delivery_origin,
 };
-use pack_vault_federation::forms::{
-    GuestActorSeen, GuestOrigin, InviteAnswer, InviteRef, LinkAnswer, LinkArgs, OfferAnswer,
-    OfferArgs, ReadAnswer, names,
-};
+use pack_vault_federation::forms::{GuestActorSeen, GuestOrigin, ReadAnswer, names};
 use pack_vault_federation::{EFFECT_ROWS, FedBody, body, declaration, kinds, verbs};
 use proofs_host::{Build, Vault};
 
 type Admitted = Delivery<Place, Id, Id>;
 const DELIVER: Name = Name::new("fed.fixture.deliver");
 
-fn fixture_declaration() -> Declaration {
+fn vault() -> Vault {
     let mut fixture = declaration();
     fixture.kinds.push(KindDecl::new(
         kinds::GUEST_ACTOR,
@@ -44,14 +39,23 @@ fn fixture_declaration() -> Declaration {
         Undo::Unstated,
         &[EFFECT_ROWS],
     ));
-    fixture
+    let deliveries = WithDeliveries {
+        pin: fixture.pin(),
+        fed: body(),
+    };
+    let mut vault = Vault::open(Build::default().with_pack(fixture.clone(), deliveries));
+    vault.install(&fixture);
+    vault
 }
 
-struct WithDeliveries(FedBody);
+struct WithDeliveries {
+    pin: Pin,
+    fed: FedBody,
+}
 
 impl CompiledBody for WithDeliveries {
     fn pin(&self) -> Pin {
-        fixture_declaration().pin()
+        self.pin.clone()
     }
 
     fn call(
@@ -63,7 +67,7 @@ impl CompiledBody for WithDeliveries {
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
         if *name != DELIVER {
-            return self.0.call(name, cx, view, input, core);
+            return self.fed.call(name, cx, view, input, core);
         }
         let frame: ActInput = postcard::from_bytes(input).unwrap();
         let (delivery, label): (Admitted, String) = postcard::from_bytes(&frame.args).unwrap();
@@ -81,7 +85,7 @@ impl CompiledBody for WithDeliveries {
 
     fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
         if *verb != DELIVER {
-            return self.0.reads_input(verb, input);
+            return self.fed.reads_input(verb, input);
         }
         postcard::from_bytes::<ActInput>(input)
             .is_ok_and(|frame| postcard::from_bytes::<(Admitted, String)>(&frame.args).is_ok())
@@ -94,15 +98,8 @@ impl CompiledBody for WithDeliveries {
         view: &dyn View,
         point: &HookPoint,
     ) -> Result<Vec<HookOutcome>, Refusal> {
-        self.0.hook(hook, cx, view, point)
+        self.fed.hook(hook, cx, view, point)
     }
-}
-
-fn vault() -> Vault {
-    let mut vault =
-        Vault::open(Build::default().with_pack(fixture_declaration(), WithDeliveries(body())));
-    vault.install(&fixture_declaration());
-    vault
 }
 
 fn id(name: &str) -> Id {
@@ -119,10 +116,6 @@ fn delivery(source: Id, place: Place) -> Admitted {
         digest: [7; 32],
         place,
     }
-}
-
-fn deliver(vault: &mut Vault, d: &Admitted) {
-    let (): () = vault.owner(DELIVER, &(d, "Sam"), d.place);
 }
 
 fn expected(d: &Admitted) -> GuestActorSeen {
@@ -146,49 +139,6 @@ fn read(vault: &mut Vault, place: Place) -> ReadAnswer {
     vault.owner(verbs::READ, &(), place)
 }
 
-#[test]
-fn shipped_pin_and_the_three_original_read_fields_stay_intact() {
-    let pin = declaration().pin();
-    assert_eq!(pin, body().pin());
-    assert_eq!(pin.version, Version::new(0, 5, 0));
-    assert_eq!(
-        hex::encode(&pin.hash.0),
-        "a4de0b7bd9c9526d3a957f1577316f01a477fdad3200482a0c796904cf3f1aa2"
-    );
-    let mut v = Vault::open(Build::default().with_pack(declaration(), body()));
-    v.install(&declaration());
-    let place = v.start_project("garden", log_place().world);
-    let share = PactShare {
-        place,
-        powers: [GuestPower::Read].into(),
-    };
-    let party = |vault| PactParty {
-        vault,
-        key: Vec::new(),
-    };
-    let terms = PactTerms::new(
-        id("opening"),
-        1,
-        (party(id("east")), [share].into()),
-        (party(id("west")), Default::default()),
-    );
-    let made: OfferAnswer = v.owner(verbs::OFFER_MAKE, &OfferArgs { terms }, log_place());
-    let invite = InviteRef { link: id("invite") };
-    let invited: InviteAnswer = v.owner(verbs::INVITE_MAKE, &invite, log_place());
-    let link = LinkArgs {
-        here: v.let_in("Sam", Some(log_place())).person.0,
-        vault: id("east"),
-        there: id("Sam there"),
-    };
-    let put: LinkAnswer = v.owner(verbs::LINK_PUT, &link, log_place());
-    let shown = read(&mut v, log_place());
-    assert_eq!(shown.offers[0].offer, made.offer);
-    assert_eq!(shown.invites[0].link, invited.link);
-    assert_eq!(shown.links[0].persons, link);
-    assert_eq!(shown.links[0].state, put.state);
-    assert!(shown.guests.is_empty());
-}
-
 /// Who made a delivery is kept as its facts say, one guest for each vault, epoch and record, and shown at its place.
 #[test]
 fn a_guest_is_the_facts_of_a_delivery_and_is_shown_at_its_place() {
@@ -203,7 +153,7 @@ fn a_guest_is_the_facts_of_a_delivery_and_is_shown_at_its_place() {
     let west = delivery(id("west"), garden);
     let elsewhere = delivery(id("east"), orchard);
     for d in [&east, &later, &west] {
-        deliver(&mut v, d);
+        let (): () = v.owner(DELIVER, &(d, "Sam"), d.place);
     }
     v.reopen();
     let mut here = [&east, &later, &west].map(expected).to_vec();

@@ -11,12 +11,10 @@ use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
 use core_vault::log::log_place;
 use pack_agent_definitions::forms::{Definition, GetArgs};
-use pack_agent_definitions::{PACK, body, declaration, kinds, verbs, version_key, words};
-use proofs_host::{Build, Steered, Steps, Vault, done, refused};
+use pack_agent_definitions::{PACK, body, kinds, verbs, version_key, words};
+use proofs_host::{Vault, done, refused};
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex};
 
-/// What the core's own search finds for the Owner at home.
 fn found(v: &mut Vault, words: &str) -> Vec<SearchHit> {
     let query = SearchQuery {
         words: Some(words.into()),
@@ -28,16 +26,14 @@ fn found(v: &mut Vault, words: &str) -> Vec<SearchHit> {
     v.owner(SEARCH, &query, home())
 }
 
-/// With the pack off, what a definition says is still found by its words and in the Owner's export, stands in no table
-/// of the pack, and goes from every row with the version that says it: what it calls its models too. That holds for a
-/// definition of a document as for one from before; and with the pack on, a copy made of the export reads the same
-/// definition.
 #[test]
 fn a_definitions_words_are_found_exported_and_erased_with_the_pack_off() {
     for from_before in [false, true] {
         let (earlier, mut v) = Earlier::vault();
         let person = v.let_in("a member", Some(home()));
-        let named = calling(heron_counter(), &["reason", "tally"]);
+        let mut fields_to_save = heron_counter();
+        fields_to_save.models = vec!["fixture-ink".into(), "fixture-oak".into()];
+        let named = calling(fields_to_save, &["run_2.0-fast", "tally"]);
         let made = if from_before {
             earlier.save(&mut v, None, named.clone())
         } else {
@@ -56,17 +52,24 @@ fn a_definitions_words_are_found_exported_and_erased_with_the_pack_off() {
         }
         // The export gives the bytes of every row as hex.
         let words = hex::encode(WORDS.as_bytes());
-        let mut files = v.archive().into_values();
-        let has = |file: Vec<u8>| {
-            file.windows(words.len())
-                .any(|part| part == words.as_bytes())
-        };
-        assert!(files.any(has));
+        let archive = v.archive();
+        assert!(
+            archive
+                .values()
+                .any(|file| proofs_host::holds(file, words.as_bytes()))
+        );
         let tables = v.tables_holding(WORDS.as_bytes());
         assert!(!tables.is_empty());
         assert!(tables.iter().all(|table| !table.starts_with(PACK.as_str())));
+        let guidance = "Whenever they tally";
+        let labels = v.tables_holding(guidance.as_bytes());
+        assert!(!labels.is_empty());
+        assert!(
+            labels
+                .iter()
+                .all(|row| row.starts_with(TABLE_ENTITY.as_str()))
+        );
         v.reopen();
-
         v.erase(&version_key(&made), home());
         for word in ["herons", "tally"] {
             assert!(found(&mut v, word).is_empty(), "{word}");
@@ -78,7 +81,9 @@ fn a_definitions_words_are_found_exported_and_erased_with_the_pack_off() {
             "Heron counter",
             "Counts birds",
             "naturalist",
-            "Whenever they tally",
+            guidance,
+            "run_2.0-fast",
+            "fixture-ink",
             "camera",
             in_a_cell.as_str(),
         ];
@@ -89,14 +94,9 @@ fn a_definitions_words_are_found_exported_and_erased_with_the_pack_off() {
     }
 }
 
-/// A run that reads nothing but what it was given is given these rows of a definition: its document, and what each save
-/// of it calls its models. Those of another definition are not among them.
 #[test]
 fn the_words_of_a_definition_stand_in_its_document_and_in_what_its_saves_call_its_models() {
-    let steps = Steps::default();
-    let steered = Steered::new(body(), steps.clone());
-    let build = Build::default().with_pack(declaration(), steered);
-    let mut v = installed(build, &[declaration()]);
+    let (steps, mut v) = steered();
     let first = calling(heron_counter(), &["plan", "count"]);
     let first = save(&mut v, None, &fields(None, first)).made;
     let second = calling(heron_counter(), &["plan", "tally"]);
@@ -110,29 +110,21 @@ fn the_words_of_a_definition_stand_in_its_document_and_in_what_its_saves_call_it
     let other = calling(heron_counter(), &["reason", "guess"]);
     save(&mut v, None, &fields(None, other));
 
-    let named = Arc::<Mutex<BTreeSet<RowKey>>>::default();
-    let kept = named.clone();
+    let (send, recv) = std::sync::mpsc::channel();
     steps.next(verbs::GET, move |call| {
         let words = body().words_of(call.view, first.definition);
-        kept.lock().unwrap().extend(words);
+        send.send(words.into_iter().collect::<BTreeSet<_>>())
+            .unwrap();
         call.answer()
     });
     get(&mut v, None, first.definition, None);
-    assert_eq!(*named.lock().unwrap(), of_it);
+    assert_eq!(recv.try_recv().unwrap(), of_it);
 }
 
-/// The erase of the newest version leaves the one before it, read as it was; the erased label is not given again, and
-/// as nobody knows what models it named, a member's next save is off until a holder switches it on. The words of a
-/// version are in those after it, so the erase of the first takes them all.
 #[test]
 fn an_erase_takes_the_words_of_a_version_and_of_those_after_it() {
     let mut v = vault();
-    v.set_role_power(
-        &verbs::SAVE,
-        core_pack_api::decls::grant::roles::MEMBER,
-        core_grant::Reach::Vault,
-        false,
-    );
+    restrict_model_changes(&mut v);
     let agent = member(&mut v, "Rewriter");
     let as_first = calling(heron_counter(), &["plan", "count"]);
     let first = save(&mut v, None, &fields(None, as_first.clone())).made;
@@ -141,7 +133,20 @@ fn an_erase_takes_the_words_of_a_version_and_of_those_after_it() {
         ..heron_counter()
     };
     let swans = calling(swans, &["plan", "tally"]);
-    let second = save(&mut v, Some(&agent), &fields(Some(first), swans)).made;
+    let saved = save(&mut v, Some(&agent), &fields(Some(first), swans.clone()));
+    let second = saved.made;
+    assert_eq!((second.definition, second.version), (first.definition, 2));
+    assert!(saved.on && !saved.widened);
+    let live = get_named(&mut v, Some(&agent), first.definition, None);
+    assert_eq!((live.made, live.newest, live.on), (second, 2, true));
+    assert_eq!(
+        (live.version_id, live.saved_by),
+        (saved.version_id, agent.person.0)
+    );
+    assert_eq!(live.fields, swans);
+    let old = get_named(&mut v, Some(&agent), first.definition, Some(1));
+    assert_eq!((old.made, &old.fields), (first, &as_first));
+
     v.erase(&version_key(&second), home());
     let now = get_named(&mut v, Some(&agent), first.definition, None);
     assert_eq!((now.made, now.newest, now.on), (first, 2, true));

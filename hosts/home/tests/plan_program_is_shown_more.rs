@@ -1,26 +1,15 @@
-//! A step of a plan names what more its program is shown (`Process::ProgramShownMore`): the vectors of the rows, how alike
-//! they are and how they are linked, in vaults the program serves with an embedder of their own. Only an order reaches a
-//! reply, so a program here says what it was shown in the scores it gives its rows ([`said`]).
-
+use crate::recall::{TALK, alone, claim, contact, guest_runs, id_of, percentiles, phases};
 use core_memory::index::{StoredVector as EncodedVector, VectorEncoding};
 use core_pack_api::base::fingerprint::{Id, file_hash};
-use core_pack_api::base::hex;
 use pack_recall_ranking::forms::StoredVector;
 use proofs_host::embedder;
 use proofs_host::joined::Joined;
 use proofs_host::models::id;
-use proofs_host::program::{Home, read, wait_for, with, world};
+use proofs_host::program::{Home, read, wait_for, with};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 const PACKS: [&str; 3] = ["codemode", "recall", embedder::PACK];
-
-/// The tests of this file go one after another, so that none works beside the one that measures.
-fn alone() -> MutexGuard<'static, ()> {
-    static ALONE: Mutex<()> = Mutex::new(());
-    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// A served vault with an embedder of its own, whose vectors hold `width` numbers.
 fn embedding(width: usize, env: &[(&str, &str)]) -> Home {
@@ -34,14 +23,6 @@ fn record(words: &str) -> Value {
     json!({
         "kind": "memory.record", "text": words, "fields": {}, "source": "Observed", "level": 0,
         "written_from": [], "origin": id(words).to_hex().into_bytes(),
-    })
-}
-
-/// A contact: its label is found by its words, and the vault keeps no vector of it.
-fn contact(label: &str) -> Value {
-    json!({
-        "kind": "memory.contact", "label": label, "fields": {}, "level": 0, "written_from": [],
-        "origin": id(label).to_hex().into_bytes(),
     })
 }
 
@@ -59,14 +40,11 @@ fn answered(home: &Home, ask: &Value, legs: &[&str], step: Value) -> Value {
     reply
 }
 
-/// The step that names `more` for its program.
 fn naming(more: Value) -> impl Fn(Value) -> Value {
     move |program| json!({"ProgramShownMore": {"more": more, "program": program}})
 }
 
-/// What an expression comes to in the program of an ask by the words, a text of ASCII letters, and the reply, whose rows
-/// stand as the program was told them. The program reads its `input` as `told`. The text comes in the scores of its rows,
-/// three letters in each, over as many asks as that takes.
+// Only scores reach the caller. Three ASCII bytes fit exactly in an f32 significand.
 fn said(
     home: &Home,
     ask: &Value,
@@ -100,7 +78,6 @@ finish(JSON.stringify({{ operations: [{{ Order: {{ rows }} }}], next: "Return" }
     }
 }
 
-/// How alike two vectors are.
 fn cosine(one: &[f32], other: &[f32]) -> f64 {
     let product = |one: &[f32], other: &[f32]| -> f64 {
         let parts = one.iter().zip(other);
@@ -109,16 +86,7 @@ fn cosine(one: &[f32], other: &[f32]) -> f64 {
     product(one, other) / (product(one, one) * product(other, other)).sqrt()
 }
 
-/// The words of the paragraphs, or of the questions, of the talk `unicode_v3` was tested by.
-fn talk(of: &str) -> Vec<String> {
-    let talk = include_str!("fixtures/unicode_v3_talk.json");
-    let talk: Value = serde_json::from_str(talk).expect("the talk reads");
-    read(&talk[of])
-}
-
-/// A program whose step names nothing is told what it was told before a step could name anything, to the byte: the whole
-/// of each row or a part of it. So is one whose step says that it names nothing. A plan of the steps there were before is
-/// kept as it was, and reads back.
+// Existing saved plans pin JSON field order and float spelling.
 #[test]
 fn a_plan_that_names_nothing_keeps_its_input_and_its_bytes() {
     let _alone = alone();
@@ -194,8 +162,6 @@ fn a_plan_that_names_nothing_keeps_its_input_and_its_bytes() {
     assert_eq!(seen["plans"][0]["plan"], plan);
 }
 
-/// The matrix a program is shown holds the cosine of every two rows that have a vector, and of the question and each, as
-/// the vectors of the reply give them; and it says which row has none.
 #[test]
 fn similarities_equal_the_cosines_of_the_stored_vectors() {
     #[derive(Deserialize)]
@@ -218,8 +184,23 @@ fn similarities_equal_the_cosines_of_the_stored_vectors() {
     for words in rows {
         home.owner("memory.put_record", record(words));
     }
-    let contact = home.owner("memory.put_entity", contact("heron keeper"));
     let space = home.embedded(5);
+    let more = json!([
+        {"name": "links", "rows": 1}, {"name": "vectors", "rows": 2},
+        {"name": "similarities", "rows": 3},
+    ]);
+    let numbers = "JSON.stringify([
+      told.rows.length,
+      told.links.map(({ n }) => n),
+      told.vectors.rows.map(({ n }) => n),
+      told.similarities.rows,
+      told.similarities.pairs.map((row) => row.length),
+    ])";
+    let ask = json!({"question": "heron"});
+    let (told, _) = said(&home, &ask, naming(more), numbers);
+    assert_eq!(told, "[5,[0],[0,1],[0,1,2],[2,1,0]]");
+
+    let contact = home.owner("memory.put_entity", contact("heron keeper"));
     let question: Vec<f32> = (0..12).map(|n| 0.5 - n as f32 / 8.0).collect();
     let ask = json!({
         "question": "heron", "vector": question, "vector_space": space, "include_vectors": true,
@@ -249,9 +230,6 @@ fn similarities_equal_the_cosines_of_the_stored_vectors() {
     }
 }
 
-/// The vector a program is shown of a row is the one the reply gives, in its space, and none where the vault keeps none.
-/// The question's, where the ask hands none in, is what the vault's own embedder makes of its words: in the same space, and
-/// matching the stored vector of the row with the same words under Memory's `f16` storage encoding.
 #[test]
 fn the_vector_shown_is_the_one_the_reply_gives() {
     #[derive(Deserialize)]
@@ -280,12 +258,12 @@ fn the_vector_shown_is_the_one_the_reply_gives() {
         Some((serde_json::from_str(&told).ok()?, reply))
     });
     let kept: Vec<Option<StoredVector>> = read(&reply["vectors"]);
-    let shown = told.rows.into_iter().zip(0..).map(|(row, n)| {
-        assert_eq!(row.n, n);
-        let shown = row.vector.zip(row.space);
-        shown.map(|(vector, space)| StoredVector { vector, space })
-    });
-    assert_eq!(shown.collect::<Vec<_>>(), kept);
+    assert_eq!(told.rows.len(), kept.len());
+    for (n, (row, stored)) in told.rows.into_iter().zip(&kept).enumerate() {
+        assert_eq!(row.n as usize, n);
+        assert_eq!(row.vector.as_ref(), stored.as_ref().map(|s| &s.vector));
+        assert_eq!(row.space, stored.as_ref().map(|s| s.space));
+    }
     let rows = reply["rows"].as_array().expect("rows");
     let of_the_same = rows.iter().zip(&kept).find(|(row, _)| row["key"] == same);
     let (_, of_the_same) = of_the_same.expect("the row with the question's words");
@@ -297,129 +275,52 @@ fn the_vector_shown_is_the_one_the_reply_gives() {
     );
 }
 
-/// An entry that says a number of rows is of the first so many of those the program is shown.
 #[test]
-fn an_entry_that_says_rows_is_of_the_first_so_many() {
+fn a_program_reranks_vector_hits_by_mean_pair_similarity() {
     let _alone = alone();
-    let home = embedding(4, &[]);
-    for n in 0..5 {
-        home.owner("memory.put_record", record(&format!("heron {n}")));
-    }
-    home.embedded(5);
-    let more = json!([
-        {"name": "links", "rows": 1}, {"name": "vectors", "rows": 2},
-        {"name": "similarities", "rows": 3},
-    ]);
-    let numbers = "JSON.stringify([
-      told.rows.length,
-      told.links.map(({ n }) => n),
-      told.vectors.rows.map(({ n }) => n),
-      told.similarities.rows,
-      told.similarities.pairs.map((row) => row.length),
-    ])";
-    let ask = json!({"question": "heron"});
-    let (told, _) = said(&home, &ask, naming(more), numbers);
-    assert_eq!(told, "[5,[0],[0,1],[0,1,2],[2,1,0]]");
-}
-
-/// Most alike to the question first, then each time the row that is least alike to those picked.
-const GREEDY: &str = r#"const { rows, question, pairs } = JSON.parse(input).similarities;
-const alike = (a, b) => (a < b ? pairs[a][b - a - 1] : pairs[b][a - b - 1]);
-const picked = [];
-const score = (row) => {
-  if (picked.length === 0) return -question[row];
-  return Math.max(...picked.map((other) => alike(row, other)));
-};
-let rest = rows.map((_, at) => at);
-while (rest.length > 0) {
-  const next = rest.reduce((best, row) => (score(row) < score(best) ? row : best));
-  picked.push(next);
-  rest = rest.filter((row) => row !== next);
-}
-const order = picked.map((at, place) => ({ row: rows[at], score: rows.length - place }));
-finish(JSON.stringify({ operations: [{ Order: { rows: order } }], next: "Return" }));"#;
-
-/// The same pick, reckoned from the vectors themselves: the places of `rows` in its order.
-fn greedy(question: &[f32], rows: &[Vec<f32>]) -> Vec<usize> {
-    let mut picked: Vec<usize> = Vec::new();
-    let mut rest: Vec<usize> = (0..rows.len()).collect();
-    while !rest.is_empty() {
-        let score = |row: usize| {
-            let to_picked = picked.iter().map(|at| cosine(&rows[row], &rows[*at]));
-            let nearest = to_picked.max_by(f64::total_cmp);
-            nearest.unwrap_or_else(|| -cosine(question, &rows[row]))
-        };
-        let best = (0..rest.len()).min_by(|a, b| score(rest[*a]).total_cmp(&score(rest[*b])));
-        picked.push(rest.remove(best.expect("a row is left")));
-    }
-    picked
-}
-
-/// The rows of these words are served as the pick orders them.
-fn a_greedy_pick_orders(paragraphs: &[String], question: &str) {
-    let _alone = alone();
-    let home = embedding(256, &[]);
-    // A reply gives no vector of a question: the vault keeps the same one of a row with its words, in a world apart.
-    let apart = world();
-    home.owner_at(&apart, "memory.put_record", record(question));
-    for words in paragraphs {
-        home.owner("memory.put_record", record(words));
-    }
-    home.embedded(paragraphs.len() as u64 + 1);
-    let step = naming(json!([{"name": "similarities"}]))(json!({"code": GREEDY}));
-    let served = |inside: &Value, rows: usize| -> Vec<Vec<f32>> {
-        let ask = json!({"question": question, "inside": [inside], "include_vectors": true});
-        // An ask whose question got no vector in time finds nothing by it: it is asked again.
-        let reply = wait_for("the rows by the question's vector", || {
+    for (paragraphs, question) in [
+        (&TALK.english, &TALK.questions[0]),
+        (&TALK.japanese, &TALK.questions[1]),
+    ] {
+        let home = embedding(256, &[]);
+        for words in paragraphs {
+            home.owner("memory.put_record", record(words));
+        }
+        home.embedded(paragraphs.len() as u64);
+        let code = r#"const { rows, pairs, unit } = JSON.parse(input).similarities;
+            const order = rows.map(row => ({ row, score: 0 }));
+            pairs.forEach((pair, a) => pair.forEach((value, offset) => {
+                const score = value * unit / (rows.length - 1);
+                order[a].score += score;
+                order[a + offset + 1].score += score;
+            }));
+            order.sort((a, b) => a.score - b.score);
+            finish(JSON.stringify({ operations: [{ Order: { rows: order } }], next: "Return" }));"#;
+        let step = naming(json!([{"name": "similarities"}]))(json!({"code": code}));
+        let ask = json!({"question": question, "inside": [home.place], "include_vectors": true});
+        let reply = wait_for("all vector hits", || {
             let reply = answered(&home, &ask, &["vector"], step.clone());
-            let served = reply["rows"].as_array().map_or(0, Vec::len);
-            (served == rows).then_some(reply)
+            (reply["rows"].as_array()?.len() == paragraphs.len()).then_some(reply)
         });
+        let rows = reply["rows"].as_array().unwrap();
+        let scores = rows.iter().map(|row| row["score"].as_f64().unwrap());
+        assert!(scores.clone().is_sorted());
         let kept: Vec<StoredVector> = read(&reply["vectors"]);
-        kept.into_iter().map(|kept| kept.vector).collect()
-    };
-    let question = served(&apart, 1).remove(0);
-    let rows = served(&home.place, paragraphs.len());
-    let as_served: Vec<usize> = (0..rows.len()).collect();
-    assert_eq!(greedy(&question, &rows), as_served);
-    let by_the_question = |a: &usize, b: &usize| {
-        let [a, b] = [a, b].map(|row| cosine(&question, &rows[*row]));
-        b.total_cmp(&a)
-    };
-    let mut without_the_matrix = as_served.clone();
-    without_the_matrix.sort_by(by_the_question);
-    assert_ne!(without_the_matrix, as_served);
+        assert_eq!(kept.len(), paragraphs.len());
+        for (n, score) in scores.enumerate() {
+            let other = kept.iter().enumerate().filter(|(i, _)| *i != n);
+            let sum: f64 = other.map(|(_, v)| cosine(&kept[n].vector, &v.vector)).sum();
+            let expected = sum / (kept.len() - 1) as f64;
+            assert!(
+                (score - expected).abs() < 1e-4,
+                "{n}: {score} vs {expected}"
+            );
+        }
+        assert_ne!(rows[0]["score"], rows.last().unwrap()["score"]);
+    }
 }
 
-#[test]
-fn a_program_orders_by_a_greedy_pick_over_the_matrix() {
-    a_greedy_pick_orders(&talk("english"), &talk("questions")[0]);
-}
-
-#[test]
-fn a_greedy_pick_over_the_matrix_orders_japanese_rows() {
-    a_greedy_pick_orders(&talk("japanese"), &talk("questions")[1]);
-}
-
-/// The id at the end of a key, in hex: an entity's own, a claim's behind its subject's.
-fn id_of(key: &Value) -> String {
-    let key: Vec<u8> = read(&key["key"]);
-    hex::encode(&key[key.len() - 33..])
-}
-
-/// A person's claim about the entity at `subject`.
-fn claim(subject: &Value, predicate: &str, says: &str) -> Value {
-    json!({
-        "kind": "memory.claim", "subject": id_of(subject), "predicate": predicate, "value": says,
-        "holds": {"from": null, "until": null}, "source": "UserStated", "stake": "Ordinary",
-        "level": 0, "written_from": [], "origin": id(says).to_hex().into_bytes(),
-    })
-}
-
-/// A program is shown which claim supersedes which, what a row was written from and which claims are about one thing, each
-/// by the numbers of the rows it is shown. A row the asker is not given stands nowhere in its input: a claim that was
-/// replaced, and one of another place than those asked. Of a claim that was replaced and of its replacement the asker is
-/// given both only where another machine, which had not heard of the replacement, stated the first once more.
+// Two machines can retain both versions when one reasserts the claim while cut off.
 #[test]
 fn links_show_supersedes_written_from_and_subject_and_nothing_withheld() {
     let _alone = alone();
@@ -528,11 +429,7 @@ fn links_show_supersedes_written_from_and_subject_and_nothing_withheld() {
     assert_eq!(links, json!([nothing(0), nothing(1)]));
 }
 
-/// What the middle step that names `similarities` over eighty rows takes, and what the same step takes with nothing named.
-/// The bar, in release at most 5 ms more, is not asserted here: one run on a busy machine answers it neither way, so the
-/// row's done command judges it by the median of five. A step is what the host says of it (`host.guest`): its input made,
-/// the vectors read and compared there too, and its program run. Both plans read by the words and by the vector, so the
-/// embedder is asked for the question's vector before either step.
+// Release tooling compares the median overhead outside the busy debug run.
 #[test]
 fn similarities_named_stay_within_the_speed_bar() {
     const ROWS: usize = 80;
@@ -540,7 +437,7 @@ fn similarities_named_stay_within_the_speed_bar() {
     const ASKS: usize = 100;
     let _alone = alone();
     let mut home = embedding(1_024, &[("ONEIRON_STEP_PROFILE", "1")]);
-    let paragraphs = talk("english");
+    let paragraphs = &TALK.english;
     for n in 0..ROWS {
         let words = format!("Heron {n}. {}", paragraphs[n % paragraphs.len()]);
         home.owner("memory.put_record", record(&words));
@@ -572,24 +469,22 @@ finish(JSON.stringify({ operations: [{ Order: { rows: order } }], next: "Return"
     home.stop();
 
     let log = std::fs::read_to_string(home.file("host.log")).expect("host.log");
-    let steps = log.lines();
-    let steps = steps.filter_map(|line| line.strip_prefix("host.guest: recall.ask runs=1 "));
-    let took = |record: &str| -> f64 {
-        let us = |phase: &str| {
-            let mut phases = record.split(' ').filter_map(|told| told.split_once('='));
-            let (_, us) = phases.find(|(name, _)| *name == phase).expect("its time");
-            us.parse::<f64>().expect("microseconds")
-        };
-        (us("view_call") + us("pack_input")) / 1_000.0
-    };
-    let took: Vec<f64> = steps.map(took).collect();
+    let took: Vec<_> = guest_runs(&log)
+        .map(|record| {
+            let time = |phase: &str| {
+                phases(record)
+                    .find(|(name, _)| *name == phase)
+                    .expect("its time")
+                    .1
+            };
+            time("view_call") + time("pack_input")
+        })
+        .collect();
     assert_eq!(took.len(), order.len(), "one step in each ask");
     let p50 = |which: usize| {
         let its = order.iter().zip(&took).skip(2 * WARMUP);
         let its = its.filter(|(asked, _)| **asked == which);
-        let mut its: Vec<f64> = its.map(|(_, ms)| *ms).collect();
-        its.sort_by(f64::total_cmp);
-        its[its.len() / 2]
+        percentiles(its.map(|(_, ms)| *ms).collect()).0
     };
     let (nothing, named) = (p50(0), p50(1));
     println!("nothing named      p50 {nothing:.2} ms");

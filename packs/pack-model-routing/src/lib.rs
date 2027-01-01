@@ -17,6 +17,7 @@ pub mod forms;
 pub mod cache_usage;
 pub mod cache_warmth;
 pub mod call_deadline;
+#[path = "../../continuation.rs"]
 pub mod continuation;
 pub mod cooldown;
 pub mod job_offer;
@@ -26,6 +27,9 @@ pub mod quote;
 pub mod role_binding;
 pub mod schema_fit;
 
+#[cfg(test)]
+#[path = "../../test_slot.rs"]
+pub mod test_slot;
 #[cfg(test)]
 mod tests;
 

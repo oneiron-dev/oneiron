@@ -17,7 +17,7 @@
 
 use super::{Held, Read, ReadAsk, Sight, StandingTurn, page_refused, seen_by};
 use crate::body::carrier::requests_named;
-use crate::body::{Call, done};
+use crate::body::{Call, REQUEST_ANSWER, done};
 use crate::forms::{End, Message, RoomAfter, RoomFrom, RoomOrder, Turn, TurnMark};
 use crate::kept_forms::{
     conversation_of, conversation_row_key, conversation_row_key_in, message_ended_of, message_of,
@@ -27,7 +27,7 @@ use crate::kinds;
 use crate::turn_plan::{PostPlan, WrittenOn};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::conversation::{ConversationId, TABLE_MESSAGE};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View, Want};
@@ -81,7 +81,7 @@ pub(super) fn participants_marker_key(room: Id) -> RowKey {
 }
 
 fn participant_prefix(room: Id, root: Id) -> Vec<u8> {
-    [family(room, PARTICIPANT).as_slice(), &root.to_stored()].concat()
+    link_prefix(room, PARTICIPANT, root)
 }
 
 pub(super) fn participant_key(room: Id, root: Id, author: Id) -> RowKey {
@@ -103,6 +103,27 @@ pub(super) fn participant_row(
     turn_id: Id,
 ) -> Result<Draft, Refusal> {
     naming(participant_key(room, root, author).key, place, turn_id)
+}
+
+/// Completeness is established once per family, in the same commit as its rows.
+fn mark_complete(batch: Batch, marker: RowKey, place: Place, label: &[u8]) -> Batch {
+    let kind = marker.table.clone();
+    batch
+        .expect(marker.clone(), Expected::Absent)
+        .put(Draft::new(marker, kind, place, label.to_vec()))
+}
+
+fn shown_turns<'a>(
+    call: &'a Call<'_>,
+    read: &'a Read,
+    conv: ConversationId,
+) -> impl Iterator<Item = (Place, &'a StandingTurn)> {
+    read.standing.turns.iter().filter_map(move |turn| {
+        if read.standing.unseen.contains(&turn.id) {
+            return None;
+        }
+        Some((read.turn_place(call, conv, turn.id)?, turn))
+    })
 }
 
 /// The first public thread post covers all threads in the room. Its own reply may
@@ -146,15 +167,12 @@ pub(super) fn complete_participants(
             batch = add_once(&mut standing, batch, draft);
         }
     }
-    let marker = participants_marker_key(room);
-    Ok(batch
-        .expect(marker.clone(), Expected::Absent)
-        .put(Draft::new(
-            marker,
-            kinds::ROOM_INDEX,
-            place,
-            Vec::from(*b"indexed by participant"),
-        )))
+    Ok(mark_complete(
+        batch,
+        participants_marker_key(room),
+        place,
+        b"indexed by participant",
+    ))
 }
 
 fn link_prefix(room: Id, f: u8, of: Id) -> Vec<u8> {
@@ -204,32 +222,19 @@ pub(super) fn complete_links(
         .flat_map(|f| call.view.scan(&kinds::ROOM_INDEX, &family_in(conv, f)))
         .map(|(key, _)| key)
         .collect();
-    for turn in read
-        .standing
-        .turns
-        .iter()
-        .filter(|t| !read.standing.unseen.contains(&t.id))
-    {
-        let Some(at) = read.turn_place(call, conv, turn.id) else {
-            continue;
-        };
+    for (at, turn) in shown_turns(call, read, conv) {
         for draft in link_rows(room, at, &turn.row, turn.id)? {
             if !standing.contains(&draft.key.key) {
                 batch = batch.put(draft);
             }
         }
     }
-    Ok(batch
-        .expect(
-            links_marker_key(room),
-            core_pack_api::rows::store::Expected::Absent,
-        )
-        .put(Draft::new(
-            links_marker_key(room),
-            kinds::ROOM_INDEX,
-            place,
-            Vec::from(*b"indexed by link"),
-        )))
+    Ok(mark_complete(
+        batch,
+        links_marker_key(room),
+        place,
+        b"indexed by link",
+    ))
 }
 
 fn family(room: Id, f: u8) -> Vec<u8> {
@@ -337,10 +342,7 @@ pub(super) fn place_turn_rows(
 /// Every place `outer` such that `place.is_inside(&outer)` (at most 8 places across the 3 axes).
 fn covering_places(place: Place) -> Vec<Place> {
     use core_pack_api::rows::scope::Axis;
-    let choices = |axis: Axis| match axis {
-        Axis::Whole => vec![Axis::Whole],
-        Axis::One(id) => vec![Axis::One(id), Axis::Whole],
-    };
+    let choices = |axis| std::iter::once(axis).chain((axis != Axis::Whole).then_some(Axis::Whole));
     let mut out = Vec::new();
     for facet in choices(place.facet) {
         for relationship in choices(place.relationship) {
@@ -373,20 +375,9 @@ pub(super) fn complete_by_place(
     mut batch: Batch,
 ) -> Result<Batch, Refusal> {
     let conv = conversation_of(room);
-    let mut turns_with_place = Vec::new();
+    let turns_with_place: Vec<_> = shown_turns(call, read, conv).collect();
     let mut places = BTreeSet::from([place]);
-    for turn in read
-        .standing
-        .turns
-        .iter()
-        .filter(|t| !read.standing.unseen.contains(&t.id))
-    {
-        let Some(at) = read.turn_place(call, conv, turn.id) else {
-            continue;
-        };
-        places.insert(at);
-        turns_with_place.push((at, turn));
-    }
+    places.extend(turns_with_place.iter().map(|(at, _)| *at));
     // Check only the places this act is indexing (never scan another disjoint place, such as a
     // private thread's family under `by_place_base(room)`).
     let mut standing: BTreeSet<Vec<u8>> = BTreeSet::new();
@@ -410,17 +401,12 @@ pub(super) fn complete_by_place(
             batch = add_once(&mut standing, batch, draft);
         }
     }
-    Ok(batch
-        .expect(
-            place_marker_key(room),
-            core_pack_api::rows::store::Expected::Absent,
-        )
-        .put(Draft::new(
-            place_marker_key(room),
-            kinds::ROOM_BY_PLACE,
-            place,
-            Vec::from(*b"indexed by place"),
-        )))
+    Ok(mark_complete(
+        batch,
+        place_marker_key(room),
+        place,
+        b"indexed by place",
+    ))
 }
 
 /// The moment and the turn of a row in a family kept oldest first, from what follows the family's prefix in its key
@@ -588,7 +574,7 @@ pub(in crate::body) fn turn_of_message(call: &Call<'_>, room: Id, message: Id) -
 /// The families a read walks: the room's one (an index written before the index by place), or one for each place
 /// that holds the act's place.
 struct Families {
-    kind: core_pack_api::base::register::Name,
+    kind: Name,
     bases: Vec<Vec<u8>>,
 }
 
@@ -643,20 +629,55 @@ impl Families {
     }
 }
 
-/// One family's rows from a cursor, read in windows that double.
-struct Run {
-    prefix: Vec<u8>,
+/// Range reads include the lower bound. Resume strictly past the last raw key,
+/// even when every row in a window was hidden or malformed.
+struct IndexScan {
     cursor: Vec<u8>,
     end: Vec<u8>,
     window: usize,
+}
+
+impl IndexScan {
+    fn new(cursor: Vec<u8>, end: Vec<u8>, window: usize) -> Self {
+        Self {
+            cursor,
+            end,
+            window: window.max(1),
+        }
+    }
+
+    fn next_page(&mut self, view: &dyn View, kind: &Name) -> Option<Vec<(Vec<u8>, Row)>> {
+        if self.window == 0 {
+            return None;
+        }
+        let rows = view.scan_range(kind, &self.cursor, Some(&self.end), self.window);
+        if rows.len() < self.window {
+            self.window = 0;
+        } else if let Some((last, _)) = rows.last() {
+            self.cursor.clone_from(last);
+            self.cursor.push(0);
+            self.window = self.window.saturating_mul(2);
+        }
+        Some(rows)
+    }
+
+    fn turn_ids(mut self, view: &dyn View) -> impl Iterator<Item = Id> {
+        std::iter::from_fn(move || self.next_page(view, &kinds::ROOM_INDEX))
+            .flatten()
+            .filter_map(|(_, row)| row.read())
+    }
+}
+
+struct Run {
+    prefix_len: usize,
+    scan: IndexScan,
     held: std::collections::VecDeque<(Vec<u8>, Id)>,
-    ended: bool,
 }
 
 /// The rows of every family a read walks, merged in the families' order (each row's moment, then its turn).
 struct Merged<'a, 'c> {
     call: &'a Call<'c>,
-    kind: core_pack_api::base::register::Name,
+    kind: Name,
     runs: Vec<Run>,
 }
 
@@ -674,17 +695,17 @@ impl<'a, 'c> Merged<'a, 'c> {
             .iter()
             .map(|base| {
                 let prefix = [base.as_slice(), &[f], b"/"].concat();
-                let cursor = after.map_or_else(
-                    || prefix.clone(),
-                    |suffix| [prefix.as_slice(), suffix, &[0]].concat(),
-                );
+                let prefix_len = prefix.len();
+                let mut cursor = prefix;
+                if let Some(suffix) = after {
+                    cursor.extend_from_slice(suffix);
+                    cursor.push(0);
+                }
+                let end = [base.as_slice(), &[f], b"0"].concat();
                 Run {
-                    end: [base.as_slice(), &[f], b"0"].concat(),
-                    prefix,
-                    cursor,
-                    window: window.max(1),
+                    prefix_len,
+                    scan: IndexScan::new(cursor, end, window),
                     held: Default::default(),
-                    ended: false,
                 }
             })
             .collect();
@@ -695,37 +716,17 @@ impl<'a, 'c> Merged<'a, 'c> {
         }
     }
 
-    fn fill(&mut self, at: usize) {
-        let run = &mut self.runs[at];
-        while run.held.is_empty() && !run.ended {
-            let rows =
-                self.call
-                    .view
-                    .scan_range(&self.kind, &run.cursor, Some(&run.end), run.window);
-            run.ended = rows.len() < run.window;
-            if let Some((last_key, _)) = rows.last() {
-                run.cursor.clear();
-                run.cursor.reserve(last_key.len() + 1);
-                run.cursor.extend_from_slice(last_key);
-                run.cursor.push(0);
-            }
-            for (key, row) in rows {
-                let (Some(suffix), Ok(id)) = (
-                    key.get(run.prefix.len()..),
-                    postcard::from_bytes::<Id>(&row.body),
-                ) else {
-                    continue;
-                };
-                run.held.push_back((suffix.to_vec(), id));
-            }
-            run.window = run.window.saturating_mul(2);
-        }
-    }
-
-    /// The next row in order: its suffix (moment, then turn) and the turn it names.
+    /// The next suffix (moment, then turn) and the turn it names.
     fn next(&mut self) -> Option<(Vec<u8>, Id)> {
-        for at in 0..self.runs.len() {
-            self.fill(at);
+        for run in &mut self.runs {
+            while run.held.is_empty() {
+                let Some(rows) = run.scan.next_page(self.call.view, &self.kind) else {
+                    break;
+                };
+                run.held.extend(rows.into_iter().filter_map(|(key, row)| {
+                    Some((key.get(run.prefix_len..)?.to_vec(), row.read::<Id>()?))
+                }));
+            }
         }
         let at = (0..self.runs.len())
             .filter(|at| !self.runs[*at].held.is_empty())
@@ -802,15 +803,7 @@ pub(super) fn complete(
             batch.put(draft)
         }
     };
-    for turn in read
-        .standing
-        .turns
-        .iter()
-        .filter(|t| !read.standing.unseen.contains(&t.id))
-    {
-        let Some(at) = read.turn_place(call, conv, turn.id) else {
-            continue;
-        };
+    for (at, turn) in shown_turns(call, read, conv) {
         for draft in turn_rows(room, at, turn.row.at, turn.id, turn.row.session)? {
             batch = add(batch, draft);
         }
@@ -821,17 +814,13 @@ pub(super) fn complete(
         };
         batch = add(batch, message_row(room, at, *id, message.turn)?);
     }
-    Ok(batch
-        .expect(
-            marker_key(room),
-            core_pack_api::rows::store::Expected::Absent,
-        )
-        .put(Draft::new(
-            marker_key(room),
-            kinds::ROOM_INDEX,
-            place,
-            Vec::from(*b"indexed"),
-        )))
+    Ok(mark_complete(batch, marker_key(room), place, b"indexed"))
+}
+
+#[derive(Clone, Copy)]
+enum Link {
+    RepliesTo(Id),
+    InThread(Id),
 }
 
 /// What a read by the index is shown, by point reads, each read once.
@@ -868,30 +857,18 @@ impl<'a, 'c> Points<'a, 'c> {
         }
     }
 
-    fn family_key(&self, f: u8) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.base_key.len() + 3);
-        out.extend_from_slice(&self.base_key);
-        out.push(b'/');
-        out.push(f);
-        out.push(b'/');
-        out
-    }
-
-    fn link_prefix_cached(&self, f: u8, of: Id) -> Vec<u8> {
-        let mut out = Vec::with_capacity(self.base_key.len() + 3 + 33);
-        out.extend_from_slice(&self.base_key);
-        out.push(b'/');
-        out.push(f);
-        out.push(b'/');
-        out.extend_from_slice(&of.to_stored());
-        out
+    fn family_key(&self, family: u8, of: Id) -> Vec<u8> {
+        [
+            self.base_key.as_slice(),
+            &[b'/', family, b'/'],
+            &of.to_stored(),
+        ]
+        .concat()
     }
 
     fn turn_of_message_cached(&self, message: Id) -> Option<Id> {
-        let mut key = self.family_key(MESSAGE);
-        key.extend_from_slice(&message.to_stored());
-        let row = self.call.view.get(&RowKey::new(kinds::ROOM_INDEX, key))?;
-        postcard::from_bytes(&row.body).ok()
+        let key = RowKey::new(kinds::ROOM_INDEX, self.family_key(MESSAGE, message));
+        self.call.view.get(&key)?.read()
     }
 
     fn families(&self) -> &Families {
@@ -928,22 +905,21 @@ impl<'a, 'c> Points<'a, 'c> {
         shown
     }
 
-    /// Confirms whether `id` is a shown turn of thread `anchor` without decoding `TurnBody`
-    /// or populating the full `turns` cache for off-page turns.
+    /// Off-page turns need no text decode or cache entry.
+    fn thread_row(&self, id: Id, anchor: Id) -> Option<Row> {
+        use core_pack_api::rows::conversation::TurnId;
+        let row = self.kept(&turn_row_key_in(self.conv, id))?;
+        let thread = row.field_in_form::<Option<TurnId>>("thread").ok()?;
+        (thread == Some(TurnId(anchor)) && turn_kept(&row)?.room == self.room).then_some(row)
+    }
+
     fn turn_in_thread(&self, id: Id, anchor: Id) -> bool {
         if let Some(held) = self.turns.borrow().get(&id) {
             return held.as_ref().is_some_and(|(t, _)| t.thread == Some(anchor));
         }
-        self.kept(&turn_row_key_in(self.conv, id))
-            .is_some_and(|row| {
-                row.field_in_form::<Option<core_pack_api::rows::conversation::TurnId>>("thread")
-                    .ok()
-                    == Some(Some(core_pack_api::rows::conversation::TurnId(anchor)))
-                    && turn_kept(&row).is_some_and(|k| k.room == self.room)
-            })
+        self.thread_row(id, anchor).is_some()
     }
 
-    /// Returns the moment of a shown turn of thread `anchor` without decoding `TurnBody`.
     fn turn_thread_at(&self, id: Id, anchor: Id) -> Option<Moment> {
         if let Some(held) = self.turns.borrow().get(&id) {
             return held
@@ -951,16 +927,7 @@ impl<'a, 'c> Points<'a, 'c> {
                 .filter(|(t, _)| t.thread == Some(anchor))
                 .map(|(t, _)| t.at);
         }
-        let row = self.kept(&turn_row_key_in(self.conv, id))?;
-        let matches = row
-            .field_in_form::<Option<core_pack_api::rows::conversation::TurnId>>("thread")
-            .ok()
-            == Some(Some(core_pack_api::rows::conversation::TurnId(anchor)))
-            && turn_kept(&row).is_some_and(|k| k.room == self.room);
-        if !matches {
-            return None;
-        }
-        row.field_in_form::<Moment>("at").ok()
+        self.thread_row(id, anchor)?.field_in_form("at").ok()
     }
 
     fn turn(&self, id: Id) -> Option<Turn> {
@@ -981,9 +948,7 @@ impl<'a, 'c> Points<'a, 'c> {
     /// (a turn that carries the head on follows it, so it is no older). An unreadable head row is read as none.
     fn head(&self) -> Option<Id> {
         let row = self.call.view.get(&crate::turn_plan::head_key(self.room));
-        let named = row
-            .as_ref()
-            .and_then(|row| postcard::from_bytes::<Id>(&row.body).ok());
+        let named = row.as_ref().and_then(|row| row.read::<Id>());
         if row.is_some() && named.is_none() {
             return None;
         }
@@ -1043,9 +1008,7 @@ impl<'a, 'c> Points<'a, 'c> {
     /// head move find the head so too (row m3-room-page-stops-at-the-room-head).
     fn head_by_parent(&self) -> Option<Id> {
         let row = self.call.view.get(&crate::turn_plan::head_key(self.room));
-        let named = row
-            .as_ref()
-            .and_then(|row| postcard::from_bytes::<Id>(&row.body).ok());
+        let named = row.as_ref().and_then(|row| row.read::<Id>());
         let (Some(row), Some(named)) = (row.as_ref(), named) else {
             return if row.is_some() {
                 self.head()
@@ -1066,9 +1029,9 @@ impl<'a, 'c> Points<'a, 'c> {
             let next = self
                 .call
                 .view
-                .scan(&kinds::ROOM_INDEX, &self.link_prefix_cached(PARENT, at))
+                .scan(&kinds::ROOM_INDEX, &self.family_key(PARENT, at))
                 .into_iter()
-                .filter_map(|(_, row)| postcard::from_bytes::<Id>(&row.body).ok())
+                .filter_map(|(_, row)| row.read::<Id>())
                 .filter_map(|id| self.turn_written(id).map(|(turn, on)| (id, turn, on)))
                 .filter(|(_, turn, on)| {
                     turn.at >= floor
@@ -1123,9 +1086,9 @@ impl<'a, 'c> Points<'a, 'c> {
             for (_, row) in self
                 .call
                 .view
-                .scan(&kinds::ROOM_INDEX, &self.link_prefix_cached(PARENT, id))
+                .scan(&kinds::ROOM_INDEX, &self.family_key(PARENT, id))
             {
-                let Ok(child) = postcard::from_bytes::<Id>(&row.body) else {
+                let Some(child) = row.read::<Id>() else {
                     continue;
                 };
                 let Some(turn) = self.turn(child) else {
@@ -1170,129 +1133,84 @@ impl<'a, 'c> Points<'a, 'c> {
         out
     }
 
-    /// Walks up to `want` confirmed shown turns of `THREAD` or `PARENT` of `of`,
-    /// starting strictly after `after_suffix` (or from the start when `None`).
-    fn walk_linked(
-        &self,
-        f: u8,
-        of: Id,
-        after_suffix: Option<&[u8]>,
-        want: usize,
-    ) -> Vec<(Id, Turn)> {
-        let prefix = self.link_prefix_cached(f, of);
-        let Some(end) = super::house_access::prefix_upper_bound(&prefix) else {
-            return Vec::new();
-        };
-        let mut cursor = match after_suffix {
-            Some(suffix) => [prefix.as_slice(), suffix, &[0]].concat(),
-            None => prefix,
-        };
-        let mut window = want.max(1);
-        let mut out: Vec<(Id, Turn)> = Vec::new();
-        while out.len() < want {
-            let rows = self
-                .call
-                .view
-                .scan_range(&kinds::ROOM_INDEX, &cursor, Some(&end), window);
-            let ended = rows.len() < window;
-            if let Some((last_key, _)) = rows.last() {
-                cursor.clear();
-                cursor.reserve(last_key.len() + 1);
-                cursor.extend_from_slice(last_key);
-                cursor.push(0);
-            }
-            for (_, row) in rows {
-                let Ok(id) = postcard::from_bytes::<Id>(&row.body) else {
-                    continue;
-                };
-                if out.last().is_some_and(|(prev, _)| *prev == id) {
-                    continue;
-                }
-                let Some(turn) = self.turn(id) else {
-                    continue;
-                };
-                let matches = if f == THREAD {
-                    turn.thread == Some(of)
-                } else {
-                    turn.follows == Some(of)
-                };
-                if matches {
-                    out.push((id, turn));
-                    if out.len() == want {
-                        break;
-                    }
-                }
-            }
-            if ended {
-                break;
-            }
-            window = window.saturating_mul(2);
+    fn reply_at(&self, id: Id, parent: Id) -> Option<Moment> {
+        if !self.ensure_turn(id) {
+            return None;
         }
-        out
+        let turns = self.turns.borrow();
+        let (turn, _) = turns.get(&id)?.as_ref()?;
+        (turn.follows == Some(parent)).then_some(turn.at)
     }
 
-    /// Walks up to `want` confirmed shown turn ids of `THREAD` of `anchor` without decoding
-    /// full `TurnBody` rows.
-    fn walk_linked_thread_ids(
+    /// Both the visible row and its link index must confirm a cursor. A missing
+    /// root gives an empty first page, but cannot validate a continuation.
+    fn linked_page(
         &self,
-        anchor: Id,
-        after_suffix: Option<&[u8]>,
-        want: usize,
-    ) -> Vec<Id> {
-        let prefix = self.link_prefix_cached(THREAD, anchor);
-        let Some(end) = super::house_access::prefix_upper_bound(&prefix) else {
-            return Vec::new();
+        link: Link,
+        after: Option<Id>,
+        rows: usize,
+    ) -> Result<(Vec<Id>, Option<Id>), Refusal> {
+        let invalid = || page_refused(crate::room_pages::PageRefused::CursorNotInList);
+        let (family, root) = match link {
+            Link::RepliesTo(id) => (PARENT, id),
+            Link::InThread(id) => (THREAD, id),
         };
-        let mut cursor = match after_suffix {
-            Some(suffix) => [prefix.as_slice(), suffix, &[0]].concat(),
-            None => prefix,
-        };
-        let mut window = want.max(1);
-        let mut out: Vec<Id> = Vec::new();
-        while out.len() < want {
-            let rows = self
-                .call
-                .view
-                .scan_range(&kinds::ROOM_INDEX, &cursor, Some(&end), window);
-            let ended = rows.len() < window;
-            if let Some((last_key, _)) = rows.last() {
-                cursor.clear();
-                cursor.reserve(last_key.len() + 1);
-                cursor.extend_from_slice(last_key);
-                cursor.push(0);
-            }
-            for (_, row) in rows {
-                let Ok(id) = postcard::from_bytes::<Id>(&row.body) else {
-                    continue;
-                };
-                if out.last().is_some_and(|prev| *prev == id) {
-                    continue;
-                }
-                if self.turn_in_thread(id, anchor) {
-                    out.push(id);
-                    if out.len() == want {
-                        break;
-                    }
-                }
-            }
-            if ended {
-                break;
-            }
-            window = window.saturating_mul(2);
+        if !self.ensure_turn(root) {
+            return if after.is_some() {
+                Err(invalid())
+            } else {
+                Ok((Vec::new(), None))
+            };
         }
-        out
+        let mut cursor = self.family_key(family, root);
+        let Some(end) = super::prefix_upper_bound(&cursor) else {
+            return Ok((Vec::new(), None));
+        };
+        if let Some(id) = after {
+            let at = match link {
+                Link::RepliesTo(parent) => self.reply_at(id, parent),
+                Link::InThread(anchor) => self.turn_thread_at(id, anchor),
+            }
+            .ok_or_else(invalid)?;
+            cursor.extend_from_slice(&time_suffix(OLDEST, at, id));
+            let key = RowKey::new(kinds::ROOM_INDEX, cursor);
+            self.call.view.get(&key).ok_or_else(invalid)?;
+            cursor = key.key;
+            cursor.push(0);
+        }
+
+        let rows = rows.max(1);
+        let scan = IndexScan::new(cursor, end, rows.saturating_add(1));
+        let mut page = Vec::new();
+        for id in scan.turn_ids(self.call.view) {
+            if page.last() == Some(&id) {
+                continue;
+            }
+            let shown = match link {
+                Link::RepliesTo(parent) => self.reply_at(id, parent).is_some(),
+                Link::InThread(anchor) => self.turn_in_thread(id, anchor),
+            };
+            if shown {
+                if page.len() == rows {
+                    let next = page.last().copied();
+                    return Ok((page, next));
+                }
+                page.push(id);
+            }
+        }
+        Ok((page, None))
     }
 
     /// Candidate replies in time order. The key must name the same turn as the value;
     /// only a point read can tell whether that turn is shown in this thread.
     fn thread_candidates(&self, anchor: Id) -> impl DoubleEndedIterator<Item = (Moment, Id)> {
-        let prefix = self.link_prefix_cached(THREAD, anchor);
+        let prefix = self.family_key(THREAD, anchor);
         self.call
             .view
             .scan(&kinds::ROOM_INDEX, &prefix)
             .into_iter()
             .filter_map(move |(key, row)| {
-                let id = postcard::from_bytes::<Id>(&row.body).ok()?;
+                let id = row.read::<Id>()?;
                 let (at, key_id) = of_time_suffix(key.get(prefix.len()..)?)?;
                 (key_id == id).then_some((at, id))
             })
@@ -1350,18 +1268,7 @@ impl<'a, 'c> Points<'a, 'c> {
         cache: &mut BTreeMap<Id, Option<String>>,
     ) -> crate::forms::QuoteStrip {
         let text = cache.entry(quote.message).or_insert_with(|| {
-            let key = RowKey::new(
-                kinds::ROOM_INDEX,
-                [
-                    self.family_key(MESSAGE).as_slice(),
-                    &quote.message.to_stored(),
-                ]
-                .concat(),
-            );
-            self.call
-                .view
-                .get(&key)
-                .and_then(|row| postcard::from_bytes::<Id>(&row.body).ok())
+            self.turn_of_message_cached(quote.message)
                 .and_then(|turn| self.kept(&message_row_key_in(self.conv, turn, quote.message)))
                 .and_then(|row| message_of(&row).map(|(_, text, _)| text))
         });
@@ -1447,12 +1354,7 @@ impl Sight for Points<'_, '_> {
             return *held;
         }
         // The index locates a message; only its kept row under that turn proves membership.
-        let key = RowKey::new(
-            kinds::ROOM_INDEX,
-            [self.family_key(MESSAGE).as_slice(), &id.to_stored()].concat(),
-        );
-        let shown = self.call.view.get(&key).and_then(|index| {
-            let turn = postcard::from_bytes::<Id>(&index.body).ok()?;
+        let shown = self.turn_of_message_cached(*id).and_then(|turn| {
             // A trunk answer or quote can point into an unopened thread. As in
             // the whole-room projection, do not open that message even for a link.
             if self.roots_only && self.turn(turn)?.thread.is_some() {
@@ -1469,43 +1371,20 @@ impl Sight for Points<'_, '_> {
         if let Some(held) = self.sessions.borrow().get(id) {
             return *held;
         }
-        let from = [self.family_key(SESSION).as_slice(), &id.to_stored()].concat();
+        let from = self.family_key(SESSION, *id);
         let mut end = from.clone();
         end.push(0xff);
-        let (mut cursor, mut window, mut shown) = (from, 1usize, false);
-        while !shown {
-            let rows = self
-                .call
-                .view
-                .scan_range(&kinds::ROOM_INDEX, &cursor, Some(&end), window);
-            let ended = rows.len() < window;
-            if let Some((last_key, _)) = rows.last() {
-                cursor.clear();
-                cursor.reserve(last_key.len() + 1);
-                cursor.extend_from_slice(last_key);
-                cursor.push(0);
-            }
-            for (_, row) in &rows {
-                let Ok(turn) = postcard::from_bytes::<Id>(&row.body) else {
-                    continue;
-                };
-                if self.ensure_turn(turn)
+        let shown = IndexScan::new(from, end, 1)
+            .turn_ids(self.call.view)
+            .any(|turn| {
+                self.ensure_turn(turn)
                     && self
                         .turns
                         .borrow()
                         .get(&turn)
-                        .and_then(|held| held.as_ref())
+                        .and_then(Option::as_ref)
                         .is_some_and(|(t, _)| t.session == *id)
-                {
-                    shown = true;
-                    break;
-                }
-            }
-            if ended {
-                break;
-            }
-            window = window.saturating_mul(2);
-        }
+            });
         self.sessions.borrow_mut().insert(*id, shown);
         shown
     }
@@ -1766,57 +1645,14 @@ pub(super) fn read(
             )
         }
         ReadAsk::Replies(args) => {
-            let (found, more) = if points.ensure_turn(args.turn) {
-                let after_suffix = match args.after {
-                    None => None,
-                    Some(after_id) => {
-                        let Some(after_turn) = points
-                            .turn(after_id)
-                            .filter(|t| t.follows == Some(args.turn))
-                        else {
-                            return Some(Err(page_refused(
-                                crate::room_pages::PageRefused::CursorNotInList,
-                            )));
-                        };
-                        let suffix = time_suffix(OLDEST, after_turn.at, after_id);
-                        let key = RowKey::new(
-                            kinds::ROOM_INDEX,
-                            [
-                                points.link_prefix_cached(PARENT, args.turn).as_slice(),
-                                suffix.as_slice(),
-                            ]
-                            .concat(),
-                        );
-                        if call.view.get(&key).is_none() {
-                            return Some(Err(page_refused(
-                                crate::room_pages::PageRefused::CursorNotInList,
-                            )));
-                        }
-                        Some(suffix)
-                    }
+            let (ids, next_after) =
+                match points.linked_page(Link::RepliesTo(args.turn), args.after, rows) {
+                    Ok(page) => page,
+                    Err(error) => return Some(Err(error)),
                 };
-                let rows = rows.max(1);
-                let mut found = points.walk_linked(
-                    PARENT,
-                    args.turn,
-                    after_suffix.as_ref().map(<[u8; 41]>::as_slice),
-                    rows.saturating_add(1),
-                );
-                let more = found.len() > rows;
-                found.truncate(rows);
-                (found, more)
-            } else {
-                if args.after.is_some() {
-                    return Some(Err(page_refused(
-                        crate::room_pages::PageRefused::CursorNotInList,
-                    )));
-                }
-                (Vec::new(), false)
-            };
-            let next_after = more.then(|| found.last().map(|(id, _)| *id)).flatten();
-            let page: Vec<StandingTurn> = found
+            let page: Vec<StandingTurn> = ids
                 .into_iter()
-                .map(|(id, turn)| points.standing(id, turn, &mut texts))
+                .filter_map(|id| Some(points.standing(id, points.turn(id)?, &mut texts)))
                 .collect();
             let mut replies: Vec<_> = page.iter().map(|t| seen_by(&points, &texts, t)).collect();
             let turn_files = super::finish_turns(call, &mut replies);
@@ -1850,50 +1686,11 @@ pub(super) fn read(
         }
         ReadAsk::TurnModels(args) => {
             let thread = args.thread?;
-            let (found, more) = if points.ensure_turn(thread) {
-                let after_suffix = match args.after {
-                    None => None,
-                    Some(after_id) => {
-                        let Some(after_at) = points.turn_thread_at(after_id, thread) else {
-                            return Some(Err(page_refused(
-                                crate::room_pages::PageRefused::CursorNotInList,
-                            )));
-                        };
-                        let suffix = time_suffix(OLDEST, after_at, after_id);
-                        let key = RowKey::new(
-                            kinds::ROOM_INDEX,
-                            [
-                                points.link_prefix_cached(THREAD, thread).as_slice(),
-                                suffix.as_slice(),
-                            ]
-                            .concat(),
-                        );
-                        if call.view.get(&key).is_none() {
-                            return Some(Err(page_refused(
-                                crate::room_pages::PageRefused::CursorNotInList,
-                            )));
-                        }
-                        Some(suffix)
-                    }
+            let (found, next_after) =
+                match points.linked_page(Link::InThread(thread), args.after, rows) {
+                    Ok(page) => page,
+                    Err(error) => return Some(Err(error)),
                 };
-                let rows = rows.max(1);
-                let mut found = points.walk_linked_thread_ids(
-                    thread,
-                    after_suffix.as_ref().map(<[u8; 41]>::as_slice),
-                    rows.saturating_add(1),
-                );
-                let more = found.len() > rows;
-                found.truncate(rows);
-                (found, more)
-            } else {
-                if args.after.is_some() {
-                    return Some(Err(page_refused(
-                        crate::room_pages::PageRefused::CursorNotInList,
-                    )));
-                }
-                (Vec::new(), false)
-            };
-            let next_after = more.then(|| found.last().copied()).flatten();
             let turns: Vec<_> = found
                 .into_iter()
                 .map(|id| crate::forms::TurnModel {
@@ -2062,7 +1859,7 @@ fn once_answers(call: &Call<'_>, room: Id, asked: Id) -> Vec<Option<Id>> {
     call.view
         .scan(&kinds::ROOM_INDEX, &link_prefix(room, ONCE, asked))
         .into_iter()
-        .map(|(_, row)| postcard::from_bytes::<Id>(&row.body).ok())
+        .map(|(_, row)| row.read::<Id>())
         .collect()
 }
 
@@ -2099,10 +1896,10 @@ pub(super) fn thread_tip(call: &Call<'_>, room: Id, anchor: Id) -> Option<Option
         return None;
     }
     let points = Points::new(call, room);
-    let prefix = points.link_prefix_cached(THREAD, anchor);
+    let prefix = points.family_key(THREAD, anchor);
     let rows = call.view.scan(&kinds::ROOM_INDEX, &prefix);
     for (key, row) in rows.iter().rev() {
-        let Ok(id) = postcard::from_bytes::<Id>(&row.body) else {
+        let Some(id) = row.read::<Id>() else {
             continue;
         };
         let Some(turn) = points.turn(id) else {
@@ -2329,7 +2126,7 @@ pub(super) fn head_move_marks(
     let held = |parent: Id| {
         call.view
             .get(&crate::turn_plan::line_key(room, parent))
-            .and_then(|row| postcard::from_bytes::<Id>(&row.body).ok())
+            .and_then(|row| row.read::<Id>())
     };
     let marks = to_path
         .windows(2)
@@ -2534,7 +2331,6 @@ pub(super) fn asks_marker_key(room: Id) -> RowKey {
 
 const ASKS_AND_JOB_ENDS_MARKER: &[u8] = b"indexed by ask and job end";
 
-/// Whether `room` already holds the current ask+job-end index marker.
 pub(super) fn asks_marker_current(call: &Call<'_>, room: Id) -> bool {
     call.view
         .get(&asks_marker_key(room))
@@ -2597,8 +2393,6 @@ fn direct_answer(ask: &Turn, author: Id, to: &[Id], mark: Option<TurnMark>, end:
         && to == [ask.author]
         && ask.addressed_to.contains(&author)
 }
-
-const REQUEST_ANSWER: &str = "answer to request ";
 
 /// All the pieces of a post share one answer link. Follow the planned link, not the input
 /// (a stream can drop it), to the shown turn that actually holds that message.
@@ -2693,15 +2487,7 @@ fn complete_asks(
         .map(|(key, _)| key)
         .collect();
     standing.extend(skip);
-    for turn in read
-        .standing
-        .turns
-        .iter()
-        .filter(|t| !read.standing.unseen.contains(&t.id))
-    {
-        let Some(at) = read.turn_place(call, conv, turn.id) else {
-            continue;
-        };
+    for (at, turn) in shown_turns(call, read, conv) {
         for draft in ask_rows(room, at, &turn.row, turn.id)? {
             batch = add_once(&mut standing, batch, draft);
         }
@@ -2718,9 +2504,7 @@ fn complete_asks(
     let existing = call.view.get(&marker);
     let expected = existing
         .as_ref()
-        .map_or(core_pack_api::rows::store::Expected::Absent, |row| {
-            core_pack_api::rows::store::Expected::Version(row.version())
-        });
+        .map_or(Expected::Absent, |row| Expected::Version(row.version()));
     let marker_place = existing.map_or(place, |row| row.place);
     Ok(batch.expect(marker.clone(), expected).put(Draft::new(
         marker,
@@ -2779,18 +2563,6 @@ pub(in crate::body) fn turn_message_rows(
         .into_iter()
         .filter_map(|(key, row)| Some((crate::kept_forms::own_id(&key)?, row)))
         .collect()
-}
-
-fn decode_turn_messages(turn_id: Id, rows: Vec<(Id, Row)>) -> Vec<(u32, Id, String, Option<End>)> {
-    let mut msgs: Vec<_> = rows
-        .into_iter()
-        .filter_map(|(mid, row)| {
-            let (message, text, _) = message_of(&row)?;
-            (message.turn == turn_id).then_some((message.order, mid, text, message.end))
-        })
-        .collect();
-    msgs.sort_by_key(|(order, id, _, _)| (*order, *id));
-    msgs
 }
 
 fn effective_end_of(turn_end: End, msgs: &[(u32, Id, String, Option<End>)]) -> End {
@@ -2900,7 +2672,7 @@ pub(crate) fn asks_by_index(call: &Call<'_>, room: Id, detailed: bool) -> Option
         {
             continue;
         }
-        let full = decode_turn_messages(id, rows);
+        let full = super::decode_turn_messages(id, rows);
         let effective_end = effective_end_of(turn.end, &full);
         let messages = full.into_iter().map(|(o, mid, t, _)| (o, mid, t)).collect();
         asks.push(IndexedAsk {
@@ -2953,7 +2725,7 @@ fn indexed_job_ends(call: &Call<'_>, room: Id, conv: ConversationId) -> Option<V
     let mut seen = BTreeSet::new();
     let mut out = Vec::new();
     for (_, row) in call.view.scan(&kinds::ROOM_INDEX, &prefix) {
-        let Ok(id) = postcard::from_bytes::<Id>(&row.body) else {
+        let Some(id) = row.read::<Id>() else {
             continue;
         };
         if !seen.insert(id) {
@@ -2972,7 +2744,7 @@ fn indexed_job_ends(call: &Call<'_>, room: Id, conv: ConversationId) -> Option<V
         if turn.room != room || turn.mark != Some(TurnMark::JobEnd) {
             continue;
         }
-        let msgs = decode_turn_messages(id, turn_message_rows(call, conv, id));
+        let msgs = super::decode_turn_messages(id, turn_message_rows(call, conv, id));
         let effective_end = effective_end_of(turn.end, &msgs);
         let first = msgs.iter().find(|(order, ..)| *order == 0);
         out.push(IndexedJobEnd {

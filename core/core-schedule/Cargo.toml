@@ -18,4 +18,3 @@ serde = { workspace = true }
 [dev-dependencies]
 core-store = { workspace = true }
 proptest = { workspace = true }
-tempfile = { workspace = true }

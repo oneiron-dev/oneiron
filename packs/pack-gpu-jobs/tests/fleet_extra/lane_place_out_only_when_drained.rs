@@ -1,25 +1,18 @@
 //! `gpu.machine.admission`: what a lane may start on a machine now, and what still stands on it. A machine leaves
 //! when it drains, its scope said so under the present Setting, and nothing it ran, owes or rents is open.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
 use core_gate::core_body::part_b::machine::{self, MachineArgs, MachineSeen, ShowLinkArgs};
 use core_gate::open::Start;
 use core_grant::Reach;
-use core_line::{LineId, Unit, UnitClass};
 use core_machine::TemporaryUse;
-use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
-use laboratory::*;
-use pack_gpu_jobs::declaration::UNIT_OF_PAYER;
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{jobs, keys, verbs, words};
 use proofs_host::{Host, Machine, Vault, done, refused};
-use std::process::Command;
 
 const ROLE: &str = "training";
 const FILE: (&str, &[u8]) = ("result", b"finished");
@@ -27,14 +20,12 @@ type Pass = core_pack_api::base::register::Name;
 const SERVE: Pass = jobs::LOOP_SERVE;
 const PLACE: Pass = jobs::LOOP_PLACE;
 
-/// Home, and a machine that joined it for a while: the Owner's calls run its passes.
 struct Lane {
     v: Vault,
     scope: Scope,
     m: Id,
-    peer: Option<Host>,
+    peer: Host,
     _folder: Machine,
-    line: Option<LineId>,
 }
 
 impl Lane {
@@ -56,19 +47,15 @@ impl Lane {
         let offer = v.owner(machine::SHOW_LINK, &link, at);
         let m: Id = v.owner(machine::REDEEM, &peer.answer_pairing(&offer).unwrap(), at);
         scope.known().home = Some(m);
-        let peer = Some(peer);
-        let (_folder, line) = (folder, None);
         Lane {
             v,
             scope,
             m,
             peer,
-            _folder,
-            line,
+            _folder: folder,
         }
     }
 
-    /// The lane's role is open on the machine, which serves.
     fn working() -> (Lane, Id) {
         let mut lane = Lane::open(false, None);
         serving(&mut lane.v);
@@ -139,7 +126,6 @@ impl Lane {
         placed.order
     }
 
-    /// An order the placing pass gave the machine, and the key it would run under.
     fn placed(&mut self, workload: Id, change: impl FnOnce(&mut PlaceArgs)) -> (Id, Id) {
         let order = self.order(workload, change);
         assert_eq!(self.pass(PLACE).placed, [(order, 1, self.m)]);
@@ -155,7 +141,6 @@ impl Lane {
         drained(&told)
     }
 
-    /// The run under `key` ends with its file, which stays owed until the machine gives it.
     fn ends(&mut self, order: Id, key: Id) {
         self.scope.known().refuses.insert("output");
         let how = end(words::EXITED, Some(0), 77);
@@ -175,96 +160,35 @@ impl Lane {
         assert_eq!(self.open_work(), [0; 4]);
     }
 
-    /// An order whose box is rented on the Owner's line.
     fn rent(&mut self, workload: Id) -> Id {
-        let owner = self.v.owner_person();
-        let unit = Unit::new(UnitClass::Cash, UNIT_OF_PAYER);
-        let line = match self.line {
-            Some(line) => line,
-            None => self.v.open_line_with_cap(owner, unit, world(), 1_000_000),
-        };
-        self.line = Some(line);
-        let account = format!("{STAND_IN}/{}", id("account").to_hex());
-        let lines = Value::List(vec![Value::Text(line.0.to_hex())]);
-        self.v
-            .put_setting(keys::RENT_ACCOUNTS, Value::Map([(account, lines)].into()));
+        let line = rent::line(&mut self.v, world(), 1_000_000);
+        let account = id("account");
+        rent::accounts(&mut self.v, &[line], &[account]);
         let order = self.order(workload, |o| {
             (o.rent_from, o.cutoff_ms) = (Some(line.0), Some(600_000));
         });
-        let args = RentArgs {
-            order,
-            n: 1,
-            provider: STAND_IN,
-            account: id("account"),
-            class: String::new(),
-            region: String::new(),
-        };
-        let quote: BoxQuote = self.v.owner(verbs::BOX_QUOTE, &args, world());
-        let told = ActInput {
-            payer: Some(line.0),
-            amount: Some(quote.amount),
-            ..frame(bytes(&args))
-        };
+        let args = rent::first(order, account, "", "");
         done(
-            self.v.owner_frame(verbs::BOX_RENT, told, world()),
+            rent::at_quote(&mut self.v, world(), &args, line),
             &verbs::BOX_RENT,
         );
         order
-    }
-
-    /// What the provider tells of its boxes that are not gone.
-    fn boxes(&self, state: RentState, term: Option<(bool, u64, Moment)>) {
-        for one in self.scope.known().boxes.values_mut() {
-            if !matches!(one.state, RentState::Gone { .. }) {
-                (one.state, one.term) = (state.clone(), term);
-            }
-        }
-    }
-
-    fn up(&self, term: Option<(bool, u64, Moment)>) {
-        let (resource, rate, machine) = ("box-1".into(), RATE, Some(self.m));
-        self.boxes(
-            RentState::Up {
-                resource,
-                rate,
-                machine,
-            },
-            term,
-        );
     }
 
     fn expiry(&mut self) -> Option<(u64, Moment)> {
         let told = self.told().expiry;
         told.map(|told| (told.revision, told.expires_at))
     }
-
-    fn close(mut self) {
-        self.peer.take().unwrap().close();
-    }
 }
 
-/// What the tool that retires a machine makes of the answer.
 fn drained(a: &LaneAdmission) -> bool {
-    let check = "from runpy import run_path; from sys import argv; import json; \
-        print(run_path('../../tools/lane/day_retire.py')['drained'](json.loads(argv[1])))";
-    let hex = |id: Option<Id>| id.map_or("null".into(), |id| format!("\"{}\"", id.to_hex()));
-    let told = format!(
-        r#"{{"draining":{},"epoch":{},"ack":{},"allowed":{:?},"blockers":[],"active":{},"unconfirmed":{},"outputs_pending":{},"accounting_pending":{}}}"#,
-        a.draining,
-        hex(a.epoch),
-        hex(a.ack),
-        a.allowed.iter().map(Id::to_hex).collect::<Vec<_>>(),
-        a.active,
-        a.unconfirmed,
-        a.outputs_pending,
-        a.accounting_pending,
-    );
-    let out = Command::new("python3")
-        .args(["-I", "-B", "-c", check, &told])
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    out.stdout == b"True\n"
+    const CHECK: &str = "
+import json, sys
+from runpy import run_path
+drained = run_path('../../tools/lane/day_retire.py')['drained']
+print(json.dumps(drained(json.load(sys.stdin))))
+";
+    lane_script(CHECK, a)
 }
 
 /// The lane's list is what the Owner entered and the machine can take now: its role, its room, its scope. The Owner
@@ -339,11 +263,9 @@ fn lane_piece() {
     l.placed(full, |_| {});
     l.placed(full, |_| {});
     assert_eq!(l.pass(SERVE).launched.len(), 1);
-    l.close();
+    l.peer.close();
 }
 
-/// With nothing set the lane takes every role and every pinned workload, and has an epoch that a ticket can name. What
-/// the Owner sets closes it: a list without the workload, a list without the role, execution off.
 #[test]
 fn a_lane_nobody_closed_takes_every_role_and_every_pinned_workload() {
     let mut l = Lane::open(false, None);
@@ -365,7 +287,7 @@ fn a_lane_nobody_closed_takes_every_role_and_every_pinned_workload() {
     switch(&mut l.v, "off");
     let off = l.told();
     assert!(off.blockers.contains(&words::EXECUTION_OFF) && off.epoch != open.epoch);
-    l.close();
+    l.peer.close();
 }
 
 /// A drain starts nothing and forgets nothing: a key whose start was cut off is looked up, by the lane's orders and
@@ -435,7 +357,7 @@ fn drain_resolves_interrupted_and_legacy_keys_before_end() {
     l.v.done_or_confirmed(removed, &machine::REMOVE);
     let left: Vec<MachineSeen> = l.v.owner(machine::READ, &(), at);
     assert!(left.iter().all(|one| one.machine.0 != m));
-    l.close();
+    l.peer.close();
 }
 
 /// A rented machine is billed until its provider says the box is gone. Its term is the newest confirmed one, read
@@ -448,26 +370,19 @@ fn letting_go_preserves_confirmed_term_observer() {
         let workload = l.pin("on a box", 1);
         let order = l.rent(workload);
         assert_eq!(l.open_work()[3], 1, "asked for, not up yet");
-        l.boxes(RentState::Gone { billed_ms: None }, None);
+        l.scope
+            .rental(|one| one.state = RentState::Gone { billed_ms: None });
         l.pass(PLACE);
         assert_eq!(l.open_work()[3], 1, "not seen before its create is told");
-        l.scope
-            .known()
-            .boxes
-            .values_mut()
-            .for_each(|one| one.state = RentState::Asked);
-        l.up(None);
+        let up = rent::up("box-1", Some(l.m));
+        l.scope.rental(|one| one.state = up.clone());
         passes(&mut l.v, 1);
         assert_eq!((l.open_work()[3], l.expiry()), (1, None));
         let (long, short) = (Moment(l.v.now() + 500_000), Moment(l.v.now() + 200_000));
         let waits = RentState::Refused {
             word: words::NO_SCOPE,
         };
-        l.scope
-            .known()
-            .boxes
-            .values_mut()
-            .for_each(|one| one.down_answers.push_back(waits.clone()));
+        l.scope.rental(|one| one.down_answers.push_back(waits));
         cancel(&mut l.v, order);
         passes(&mut l.v, 1);
         for (term, told) in [
@@ -477,25 +392,26 @@ fn letting_go_preserves_confirmed_term_observer() {
             ((true, 2, long), (3, short)),
             ((true, 3, long), (3, short)),
         ] {
-            l.up(Some(term));
+            l.scope.rental(|one| {
+                assert!(!matches!(one.state, RentState::Gone { .. }));
+                one.state = up.clone();
+                one.term = Some(term);
+            });
             passes(&mut l.v, 1);
             assert_eq!((l.expiry(), l.open_work()[3]), (Some(told), 1));
         }
-        let downs = |l: &Lane| -> usize {
-            let known = l.scope.known();
-            known.boxes.values().map(|one| one.downs.len()).sum()
-        };
+        let downs = |l: &Lane| l.scope.rental(|one| one.downs.len());
         assert_eq!(downs(&l), usize::from(asks.is_none()));
         if asks.is_some() {
             let (_, no) = l.v.confirm_every_open_ask();
             assert!(no.is_empty() && downs(&l) == 1, "{no:?}");
         }
-        l.boxes(
-            RentState::Gone {
+        l.scope.rental(|one| {
+            one.state = RentState::Gone {
                 billed_ms: Some(10_000),
-            },
-            None,
-        );
+            };
+            one.term = None;
+        });
         passes(&mut l.v, 2);
         assert_eq!((l.open_work()[3], l.expiry()), (0, None));
         let key_label = key_label(id("untracked"));
@@ -519,6 +435,6 @@ fn letting_go_preserves_confirmed_term_observer() {
             passes(&mut l.v, 1);
             assert_eq!(l.open_work()[3], billed);
         }
-        l.close();
+        l.peer.close();
     }
 }

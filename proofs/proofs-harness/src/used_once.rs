@@ -1,9 +1,4 @@
-//! H3 Used once: one Store, several takers: at most one taker and one outcome. The eight users of the shape
-//! (design chapter 5, "Shapes that are built once"): a try's claim, a one-time pass, a hold, the settlement of
-//! an ask, an invitation, a pairing link, a call already made, a reply slot.
-//!
-//! This is the property test on the calls, in every order a run generates. The model check of takers at once
-//! comes after gate G1 and joins by the same trait.
+//! H3 checks that successful calls have a single taker and outcome across retries.
 
 use crate::{Held, claim, hold};
 use proptest::collection::vec;
@@ -30,16 +25,11 @@ pub trait UsedOnce {
 pub fn at_most_one<U: UsedOnce>() -> Held {
     hold(H3, vec(U::takers(), 1..12), |calls| {
         let mut held = U::fresh();
-        let mut first: Option<(U::Taker, U::Outcome)> = None;
-        for taker in &calls {
-            let Some(outcome) = U::take(&mut held, taker) else { continue };
-            match &first {
-                None => first = Some((taker.clone(), outcome)),
-                Some((winner, told)) => {
-                    claim(winner == taker, "a second taker took what was taken")?;
-                    claim(told == &outcome, "the taker was told another outcome the second time")?;
-                }
-            }
+        let mut wins = calls.iter().filter_map(|t| U::take(&mut held, t).map(|outcome| (t, outcome)));
+        let Some((winner, first)) = wins.next() else { return Ok(()) };
+        for (taker, told) in wins {
+            claim(winner == taker, "a second taker took what was taken")?;
+            claim(first == told, "the taker was told another outcome the second time")?;
         }
         Ok(())
     })

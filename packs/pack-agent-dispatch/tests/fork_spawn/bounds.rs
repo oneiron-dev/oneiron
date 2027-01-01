@@ -2,7 +2,7 @@
 
 use crate::bench::*;
 use crate::definitions::{Asked, Patch, RESOLVE, Resolved, bytes, read};
-use crate::seat::{create_note, definition_fields, elsewhere, home, start_child};
+use crate::seat::{create_note, definition_fields, elsewhere, home, start_child, step};
 use crate::{APPLIED, NARROWED};
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
@@ -19,7 +19,6 @@ use pack_agent_dispatch::{child_id, words};
 use pack_notes::verbs::{ARCHIVE, CREATE};
 use proofs_host::{decode, done, refused};
 
-/// The caller has only its role in the project. The named resident has its own, independent admission.
 fn spawn_by_role(bench: &mut Bench, role: Name, narrowing: Option<Narrowing>) -> Id {
     let place = bench.place;
     let caller = bench.vault.let_in_agent(role.as_str(), None);
@@ -55,8 +54,6 @@ fn default_spawn_b14_delegate_agent_spawns_within_own_grant_without_extra_grant(
     }
 }
 
-/// The resident was admitted with `agentdef.set_on`, but its launcher was not. Asking for that
-/// power and the whole world still leaves the child only the shared power in the project.
 #[test]
 fn default_spawn_b14_spawned_child_cannot_exceed_parent_grant() {
     let verbs = vec![CREATE, saved::SET_ON];
@@ -85,9 +82,6 @@ fn default_spawn_b14_spawned_child_cannot_exceed_parent_grant() {
     assert_eq!(bench.refused(&CREATE, NARROWED), 1);
 }
 
-/// A child of the kind `function` is given its prompt and its definition, and no other row of Memory: it archives the
-/// note it was handed, and the note beside it is not there for it, nor for a run under it. Any other fork reads as its
-/// caller does.
 #[test]
 fn a_function_reads_its_inputs_and_nothing_else() {
     let mut bench = Bench::today(lead(&[CREATE, ARCHIVE]));
@@ -129,10 +123,6 @@ fn a_function_reads_its_inputs_and_nothing_else() {
     );
 }
 
-/// Four launches that ask for more than their caller has. The base is followed to a newer version that nobody admitted
-/// (its words, not its powers), pinned to the older one, or stronger than the admission; an empty list of powers is
-/// none. The child is the admitted resident every time, and it does what the admission, the caller's own cut and the
-/// change all leave.
 #[test]
 fn a_fork_is_no_stronger_than_its_admission_its_caller_or_its_change() {
     let own = [CREATE, ARCHIVE];
@@ -196,6 +186,7 @@ fn a_fork_is_no_stronger_than_its_admission_its_caller_or_its_change() {
     assert_eq!(bench.ends(&SPAWN), vec![APPLIED; launches.len()]);
     let titles = bench.titles();
     let chosen = bench.desk.chosen();
+    assert_eq!(chosen.len(), launches.len());
     for ((key, _, from, writes), chosen) in launches.iter().zip(&chosen) {
         let first = bench.tries(bench.child(key)).swap_remove(0);
         let start = first.child.expect("a child's start");
@@ -214,12 +205,9 @@ fn a_fork_is_no_stronger_than_its_admission_its_caller_or_its_change() {
     assert_eq!(bench.refused(&saved::SET_OFF, NARROWED), 4);
 }
 
-/// Today's refusals stand, in their own words: a definition that is off, a newest version nobody admitted, a
-/// definition that only proposes. A run whose definition has a newer version still starts itself, as the version it was
-/// admitted as; the old start by name is what it was.
 #[test]
 fn todays_refusals_stand_and_a_newer_version_adds_none() {
-    let mut bench = Bench::with_the_read(lead(&[CREATE]));
+    let mut bench = Bench::under(lead(&[CREATE]), None);
     let named = |version, prompt: &RowKey, key| SpawnArgs {
         definition: bench.lead.definition,
         version,
@@ -277,13 +265,9 @@ fn todays_refusals_stand_and_a_newer_version_adds_none() {
     assert_eq!(bench.table("gate.run_fork"), []);
 }
 
-/// A trace is for the child and for whoever launched it, where the launch was or around it. The Owner launches the
-/// lead's definition by name with one change: he reads what it was started with there and in the world around the
-/// project, not elsewhere, and what the run launched is not his to read. A start from before there was anything to
-/// record says so.
 #[test]
 fn a_trace_is_for_its_launcher_and_where_the_launch_was() {
-    let mut bench = Bench::with_the_read(lead(&[CREATE]));
+    let mut bench = Bench::under(lead(&[CREATE]), None);
     let place = bench.place;
     let launch = unnamed(("solo", None, Some(added(WORDS))), &bench.prompt, "his");
     let anchor = (bench.lead.definition, Some(bench.lead.version));
@@ -306,19 +290,13 @@ fn a_trace_is_for_its_launcher_and_where_the_launch_was() {
         NARROWED
     );
     let (its, run) = (child_id(&bench.agent, &id("its")), bench.run);
-    let mut asks = |child: Id, at: Place| {
-        let args = Asked::Run { child };
-        bench.vault.owner_answer(RESOLVE, &args, at)
-    };
     assert_eq!(refused(asks(its, place)).word.as_str(), NARROWED);
     assert_eq!(traced(asks(run, place)), None);
 }
 
-/// The one copy of a change goes with a row it was made from: with the prompt of its launch, or with the version it
-/// changed. The launch beside it keeps its own.
 #[test]
 fn a_change_is_erased_with_what_it_was_made_from() {
-    let mut bench = Bench::with_the_read(lead(&[CREATE]));
+    let mut bench = Bench::under(lead(&[CREATE]), None);
     let place = bench.place;
     let critic = bench.save("critic", &[CREATE]);
     let input = create_note(&mut bench.vault, "Input", "count these", place);

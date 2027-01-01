@@ -1,52 +1,14 @@
-//! Notion 15: **Replica** (DESIGN.md 3.13; step 2, 5.1 row 15 and seams 2, 8, 11; step 3, 1.13).
+//! What a copy of the vault holds and how it takes in changes from other copies.
 //!
-//! The one decision it hides: what a copy of the vault holds, and what it takes in from another
-//! copy.
+//! Live peers exchange [units](unit) through [receive]. The sender enforces the peer's
+//! grant and [residence] level. A receiver joins concurrent writes, applies local erases,
+//! and commits each row with its readers, lineage and large [bytes].
 //!
-//! Two builders: `src/copies/` (every way a copy is taken out and comes back: the saved image,
-//! the vault archive, the sealed copy for a legal order, the join of a restored copy, the
-//! hand-over of the home machine) has its own builder; everything else here (what arrives from a
-//! live peer, what each machine holds, a copy that is behind, carrying an erase on) has another.
+//! [Saved copies](copies) have separate entry points for images and archives. An image
+//! restored into empty storage cannot send or claim work until it joins the vault.
 //!
-//! The live part, by module:
-//! - [`unit`]: what travels between two copies, as one enum with a versioned encoding: a row with
-//!   its key and stamp, a signed act, a delete mark, an erase mark, a catalogue row, each with its
-//!   signature or its proof by digest. A row of a kind this machine does not know is carried
-//!   untouched (DESIGN.md 4.1);
-//! - [`receive`]: the pure function the Gate's `receive` calls for each arriving unit: step 2's
-//!   table of 4.4, "what arrives / what it makes this machine do / the check it passes first";
-//! - [`merge`]: how two copies agree on a row changed on both, one small explicit rule per shape;
-//! - [`holding`]: which machine holds what, who else holds some bytes before an erase, and
-//!   carrying an erase on to every machine that held them;
-//! - [`behind`]: a copy that is behind (step 3's table), what a peer may be sent (RP-6, decided by
-//!   the machine that sends), and the fresh state for a machine behind an erase (RP-4);
-//! - [`path`]: the port between machines, its driver in memory, a retry as a due row of the
-//!   Schedule, and the prediction of the fifth level of the dial by Memory's graph walk;
-//! - [`life`]: step 3's two tables of the live part as `Life` statics, and [`INVARIANTS`].
-//!
-//! Second pass (one builder, both halves; `NOTES.md`, "Second pass"):
-//! - [`notion`]: the ONE list of each sort for the whole crate (kinds, words, purposes, markers of
-//!   owed work, jobs, act kinds, RP-1 to RP-16), joined from the halves' own lists;
-//! - [`residence`]: the ONE table of the residence dial ([`RESIDENCE_LEVELS`]), read by both halves;
-//! - `reach` (inside the crate): what a mark that comes in does on THIS machine, and what keeps a
-//!   row out by every way in; the removal of rows in one batch under one index upkeep.
-//!
-//! Third pass (one builder; `NOTES.md`, "Third pass"): an arriving erase and delete are Memory's
-//! moves; one power for holding (`machine.hold`); the jobs declare "may be taken again"; a
-//! machine's own word of what it follows ([`Follows`]), read by `units_for_peer`; the protected
-//! tables ([`protected_tables`]); RP-13's cut as an ancestry verdict ([`receive_with_cuts`]); the
-//! one switch of replica-19 ([`DELETED_SINCE_THE_COPY`]); the archive's fullness, files and
-//! secrets (`copies::export_fullness`, `copies::attached_files`, `BroughtIn::custody`).
-//!
-//! Second core wave: [`bytes`], large bytes that travel with the row that uses them (need G3): the
-//! sender names the uses in the row's unit, the receiver gathers what it lacks piece by piece and
-//! lands the row with its bytes in one commit ([`receive_with_bytes`]).
-//!
-//! Nothing here reads a clock, starts work or holds a write handle: every move answers with what
-//! the Gate commits (step 2, 4.1).
-//!
-//! FIXED SURFACE (other crates are built against it; extend, do not break): [`CopyState`]; and,
-//! since the Gate is built against them, every public name of both halves.
+//! Every operation returns values or a batch for the Gate. Replica neither reads the clock
+//! nor opens a write handle.
 
 use core_base::fingerprint::Purpose;
 use core_base::register::Name;
@@ -110,8 +72,6 @@ mod merge_ring_tests;
 #[cfg(test)]
 mod opened_one_row_tests;
 #[cfg(test)]
-mod lineage_of_two_writes_tests;
-#[cfg(test)]
 mod lineage_follows_its_row_tests;
 #[cfg(test)]
 mod a_row_that_left_without_its_lineage_tests;
@@ -149,13 +109,7 @@ pub use versions_beside::{
     KIND_VERSION_BESIDE, KIND_VERSIONS_SEEN, SettleVersionsArgs, TABLE_VERSION_BESIDE, TABLE_VERSIONS_SEEN, VersionBeside, VersionId, VersionsSeen,
 };
 
-// What Run and the Gate must know of this copy (seam 11) is a plain value of `core-rows`; named here for the crates
-// that hold Replica's rules.
 pub use core_rows::replica::CopyState;
-
-// ---------------------------------------------------------------------------------------------
-// Replica's own tables and kinds
-// ---------------------------------------------------------------------------------------------
 
 /// Per machine, what it holds: its level, the places its Grant admits, when it last compared.
 pub const TABLE_HOLDING: Name = Name::new("replica.holding");

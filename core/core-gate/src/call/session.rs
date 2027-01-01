@@ -1,34 +1,26 @@
-//! Row gate-run-session-lanes: the session lanes that the sends of one live run share.
+//! Session lanes belong to one Gate instance and boot. A work shares its lanes across
+//! tries and nested sends only while it runs under the same starting act. A direct call
+//! owns its lanes until it and all its continuations end. A run identifies reusable
+//! connections, never authority. Only the Gate can carry a run across a hold or wait.
 //!
-//! The run of a send is named at the Gate alone ([`run_of`]). For a try of a pack's work or a job's
-//! firing it is the live work and the act that work stands started under, read from the work's row
-//! now; for an act a body called, the run the Gate handed down from the act whose body called it
-//! (`FromOuter::scope`); for a call from outside any work, that call alone. Nothing a request
-//! carries names it: not the intent's own work, a single try, the pack, a URL, a model, a prompt or
-//! the caller. So two lookalike works share nothing, and a work asked again under a new act shares
-//! nothing with the same work before. A held or waiting act keeps its run in its frozen origin
-//! (`FrozenOrigin::Scoped`) and goes on in it only while the work still stands live under that act;
-//! a row written before keeps none and shares no lane. A run is a key and nothing more: it reaches
-//! no row, no verb and no Grant, and `Flight::run_of_act` and `made_with` are as they were.
-//!
-//! [`SessionBook`] is memory of this open Gate only, keyed by this boot ([`Scope`]): no row, no
-//! I/O, no clock and no timer of its own. A broker hands it the moment and the terms of each send
-//! ([`Terms`]); it hands back a lane on a socket ([`Ticket`]) and, at each [`SessionBook::sweep`],
-//! the sockets to close. A lane is handed again once it is free: two sends of one run reserve the
-//! same session lane, the second going on from the cursor the first left there.
-#![cfg_attr(
-    not(test),
-    allow(dead_code, reason = "the seam a broker reserves its lanes by")
-)]
+//! The broker supplies the clock, binding revision and socket terms. It closes the
+//! generations returned by a sweep. Reopening the Gate discards all live streams and
+//! permissions to resend.
 
 use super::Flight;
 use crate::Gate;
+use crate::effect::{
+    IntentKey,
+    duplex::{DuplexEndRecord, PendingDuplex},
+    rows::Pending,
+};
 use crate::types::{CallId, Origin};
 use core_base::fingerprint::Id;
 use core_decls::grant::Holder;
 use core_rows::scope::Place;
 use core_rows::store::View;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(test)]
@@ -51,7 +43,7 @@ pub enum RunScope {
 
 /// The key of a reservation: the run, the proved actor, and the place the send is for. The Gate
 /// instance and boot live on [`SessionBook`], and the broker supplies the opaque binding revision
-/// beside this scope at each [`SessionBook::reserve`], never inside it.
+/// beside this scope at each [`reserve`], never inside it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Scope {
     run: RunScope,
@@ -75,12 +67,10 @@ pub(crate) struct Terms {
 }
 
 impl Terms {
-    /// Terms a socket can be opened under: capacity for one lane at least, and a lifetime.
     fn hold(&self) -> bool {
         self.capacity > 0 && self.lifetime > 0
     }
 
-    /// How many lanes one socket carries, each busy with one call at a time.
     fn lanes(&self) -> usize {
         if self.correlated {
             usize::from(self.capacity)
@@ -89,7 +79,6 @@ impl Terms {
         }
     }
 
-    /// The age from which a socket takes no new call: its rotation, its lifetime at the latest.
     fn turn(&self) -> u64 {
         self.rotate.min(self.lifetime)
     }
@@ -105,8 +94,6 @@ pub(crate) struct Ticket {
     reservation: u64,
 }
 
-/// The session lanes of this open Gate.
-#[derive(Debug)]
 pub(crate) struct SessionBook {
     /// Unique to this open Gate instance: generations of another instance never collide.
     instance: u64,
@@ -123,6 +110,13 @@ pub(crate) struct SessionBook {
     sockets: Vec<Socket>,
     /// The generations of the sockets retired since the last sweep, for the carrier to close.
     retired: Vec<u64>,
+    pub(crate) named: BTreeMap<IntentKey, Pending>,
+    pub(crate) duplex: BTreeMap<IntentKey, PendingDuplex>,
+    // The meter calls proved_unsent synchronously. Keep the issuer's exact refusal.
+    pub(crate) denied: Option<(IntentKey, core_base::register::Name)>,
+    // Persisted atomically in handover when meter::named::finish calls proved_unsent.
+    pub(crate) duplex_end: Option<(IntentKey, DuplexEndRecord)>,
+    pub(crate) recovered: bool,
 }
 
 impl Default for SessionBook {
@@ -135,6 +129,11 @@ impl Default for SessionBook {
             reservations: 0,
             sockets: Vec::new(),
             retired: Vec::new(),
+            named: BTreeMap::new(),
+            duplex: BTreeMap::new(),
+            denied: None,
+            duplex_end: None,
+            recovered: false,
         }
     }
 }
@@ -167,18 +166,15 @@ impl Socket {
         self.seen_ms.saturating_sub(self.opened_ms)
     }
 
-    /// It takes new calls now: younger than its rotation.
     fn takes(&self) -> bool {
         self.age() < self.terms.turn()
     }
 
-    /// It is done with: at its lifetime, or past its rotation with no lane busy.
     fn spent(&self) -> bool {
         let idle = self.lanes.iter().all(|lane| lane.busy.is_none());
         self.age() >= self.terms.lifetime || (!self.takes() && idle)
     }
 
-    /// The free lane the call `from` last ended on.
     fn lane_of(&self, from: &Id) -> Option<usize> {
         let ended = |lane: &Lane| matches!(&lane.left, Some((by, _)) if by == from);
         self.lanes
@@ -190,17 +186,16 @@ impl Socket {
     /// continuation whose named predecessor was not found here), prefer a clean idle lane or a new
     /// lane within capacity before overwriting another call's waiting cursor.
     fn free_lane(&self, keep_cursors: bool) -> Option<usize> {
-        let no_cursor = self
-            .lanes
-            .iter()
-            .position(|lane| lane.busy.is_none() && !matches!(&lane.left, Some((_, Some(_)))));
+        let any_free = || self.lanes.iter().position(|lane| lane.busy.is_none());
         let more = (self.lanes.len() < self.terms.lanes()).then_some(self.lanes.len());
-        let any_free = self.lanes.iter().position(|lane| lane.busy.is_none());
-        if keep_cursors {
-            no_cursor.or(more).or(any_free)
-        } else {
-            any_free.or(more)
+        if !keep_cursors {
+            return any_free().or(more);
         }
+        self.lanes
+            .iter()
+            .position(|lane| lane.busy.is_none() && !matches!(&lane.left, Some((_, Some(_)))))
+            .or(more)
+            .or_else(any_free)
     }
 
     /// `call` takes the lane `at` under `reservation`: it is handed the cursor left there when it
@@ -230,7 +225,6 @@ impl Socket {
         })
     }
 
-    /// What the call `call` left on a lane here goes: no call goes on from it any more.
     fn forget(&mut self, call: &Id) {
         for lane in &mut self.lanes {
             if matches!(&lane.left, Some((by, _)) if by == call) {
@@ -241,41 +235,6 @@ impl Socket {
 }
 
 impl SessionBook {
-    /// A lane for the call `call_id` of `scope` under the opaque broker-supplied
-    /// `binding_revision` at `now_ms` under `terms`, going on from the call `predecessor` when one
-    /// is named. A call goes on a socket of this Gate instance and boot, scope, binding revision
-    /// and terms that still takes calls: on the lane its predecessor ended on while that lane is
-    /// free (the same session lane), else on a free lane of the youngest such socket; at capacity,
-    /// or with sends that are not correlated, it takes another socket. Only the first call that
-    /// names the predecessor is handed its cursor, and only on the lane it was left on, never
-    /// across scopes, binding revisions or Gate boots. `None`: a run that no longer runs
-    /// ([`runs`]) or terms that hold no lane.
-    pub(crate) fn reserve(
-        gate: &mut Gate,
-        scope: &Scope,
-        binding_revision: Id,
-        call_id: Id,
-        now_ms: u64,
-        terms: Terms,
-        predecessor: Option<Id>,
-    ) -> Option<Ticket> {
-        let boot = gate.boot;
-        if !runs(&gate.store.snapshot(), &scope.run) {
-            gate.sessions.advance(boot, now_ms);
-            gate.sessions.retire_run(boot, scope.run);
-            return None;
-        }
-        gate.sessions.reserve_at(
-            boot,
-            scope,
-            binding_revision,
-            call_id,
-            now_ms,
-            terms,
-            predecessor,
-        )
-    }
-
     /// The end of the reservation `ticket`: its lane is free, and `cursor` waits on it for the one
     /// call that goes on from this one. False, and nothing changes, for a ticket the book
     /// does not hold busy: of another boot, of a socket retired or replaced since (including an old
@@ -287,9 +246,7 @@ impl SessionBook {
             .finish_at(boot, ticket, cursor, |run| runs(&view, run))
     }
 
-    /// Every socket of the run of `scope` is retired (the run stopped, paused or completed),
-    /// whatever its actor, place or binding revision: a late release of one of its lanes finds
-    /// nothing.
+    #[cfg(test)]
     pub(crate) fn retire(gate: &mut Gate, scope: &Scope) {
         let boot = gate.boot;
         gate.sessions.retire_run(boot, scope.run);
@@ -304,8 +261,6 @@ impl SessionBook {
         gate.sessions.sweep_at(boot, |run| runs(&view, run))
     }
 
-    /// Aligns the book to `boot`, advances every open socket's seen clock to at least `now_ms`,
-    /// and retires sockets that are now spent.
     fn advance(&mut self, boot: Id, now_ms: u64) {
         self.align(boot);
         for socket in &mut self.sockets {
@@ -345,9 +300,6 @@ impl SessionBook {
         ticket
     }
 
-    /// Where a call of `scope` and `binding_revision` under `terms` goes on a socket that still
-    /// takes calls: the free lane `from` ended on, else a free lane of the youngest socket with
-    /// one.
     fn lane_for(
         &self,
         scope: &Scope,
@@ -361,22 +313,20 @@ impl SessionBook {
                 && s.terms == terms
                 && s.takes()
         };
-        let open: Vec<(usize, &Socket)> = self
+        let mut open = self
             .sockets
             .iter()
             .enumerate()
             .rev()
-            .filter(|(_, s)| fits(s))
-            .collect();
-        let same = from.and_then(|from| {
-            open.iter()
-                .find_map(|(on, s)| Some((*on, s.lane_of(from)?)))
-        });
-        let keep_cursors = from.is_some();
-        same.or_else(|| {
-            open.iter()
-                .find_map(|(on, s)| Some((*on, s.free_lane(keep_cursors)?)))
-        })
+            .filter(|(_, s)| fits(s));
+        if let Some(from) = from
+            && let Some(same) = open
+                .clone()
+                .find_map(|(on, s)| Some((on, s.lane_of(from)?)))
+        {
+            return Some(same);
+        }
+        open.find_map(|(on, s)| Some((on, s.free_lane(from.is_some())?)))
     }
 
     fn finish_at(
@@ -422,16 +372,18 @@ impl SessionBook {
     }
 
     fn sweep_at(&mut self, boot: Id, runs: impl Fn(&RunScope) -> bool) -> Vec<u64> {
+        self.drain_retired(boot, |s| s.spent() || !runs(&s.key.run))
+    }
+
+    fn drain_retired(&mut self, boot: Id, retire: impl Fn(&Socket) -> bool) -> Vec<u64> {
         self.align(boot);
-        self.retire_where(|s| s.spent() || !runs(&s.key.run));
+        self.retire_where(retire);
         let mut gone = std::mem::take(&mut self.retired);
         gone.sort_unstable();
         gone.dedup();
         gone
     }
 
-    /// What the call `call` left on a lane of `scope` and `binding_revision` goes: no call goes on
-    /// from it any more.
     fn forget_in(&mut self, scope: &Scope, binding_revision: Id, call: &Id) {
         for socket in self
             .sockets
@@ -442,7 +394,6 @@ impl SessionBook {
         }
     }
 
-    /// A new socket of `key` and `binding_revision` under `terms`, opened at `now_ms`.
     fn open(&mut self, key: &Scope, binding_revision: Id, terms: Terms, now_ms: u64) -> usize {
         let generation = self.salt.wrapping_add(self.opened);
         self.opened += 1;
@@ -470,10 +421,13 @@ impl SessionBook {
     }
 
     fn retire_where(&mut self, gone: impl Fn(&Socket) -> bool) {
-        let all = std::mem::take(&mut self.sockets);
-        let (out, kept): (Vec<Socket>, Vec<Socket>) = all.into_iter().partition(|s| gone(s));
-        self.sockets = kept;
-        self.retired.extend(out.into_iter().map(|s| s.generation));
+        self.sockets.retain(|socket| {
+            let retire = gone(socket);
+            if retire {
+                self.retired.push(socket.generation);
+            }
+            !retire
+        });
     }
 }
 
@@ -490,7 +444,8 @@ fn salt_of(boot: &Id, instance: u64) -> u64 {
 
 /// The scope of a send that the act `flight` makes for `place`: the act's run ([`run_of`]), its
 /// proved actor and `place`. `None` for an act of no run: its sends share no lane.
-pub(crate) fn scope(gate: &Gate, flight: &Flight, place: Place) -> Option<Scope> {
+#[cfg(test)]
+fn scope(gate: &Gate, flight: &Flight, place: Place) -> Option<Scope> {
     let run = run_of(gate, flight)?;
     Some(Scope {
         run,
@@ -499,8 +454,8 @@ pub(crate) fn scope(gate: &Gate, flight: &Flight, place: Place) -> Option<Scope>
     })
 }
 
-/// A lane for the call `call_id` of `scope` under `binding_revision`, as [`SessionBook::reserve`]
-/// hands it.
+/// Prefer the predecessor's lane, then the youngest compatible socket with capacity.
+/// Only one continuation can take a cursor, under the original binding and scope.
 pub(crate) fn reserve(
     gate: &mut Gate,
     scope: &Scope,
@@ -510,8 +465,14 @@ pub(crate) fn reserve(
     terms: Terms,
     predecessor: Option<Id>,
 ) -> Option<Ticket> {
-    SessionBook::reserve(
-        gate,
+    let boot = gate.boot;
+    if !runs(&gate.store.snapshot(), &scope.run) {
+        gate.sessions.advance(boot, now_ms);
+        gate.sessions.retire_run(boot, scope.run);
+        return None;
+    }
+    gate.sessions.reserve_at(
+        boot,
         scope,
         binding_revision,
         call_id,
@@ -571,12 +532,13 @@ pub(crate) fn retire_direct(
     call: CallId,
     answer: &crate::types::CallAnswer,
 ) {
+    let Some(run) = run else { return };
     let view = gate.store.snapshot();
     let held = crate::judge::held_of(call);
     let open = matches!(answer, crate::types::CallAnswer::Held { .. })
         || super::read_held(&view, &held).is_some()
         || super::read_waiting(&view, &held).is_some();
-    if let Some(run) = run.filter(|_| !open) {
+    if !open {
         let boot = gate.boot;
         gate.sessions.retire_run(boot, run);
         crate::effect::duplex::close_retired_on_ports(gate);
@@ -586,12 +548,12 @@ pub(crate) fn retire_direct(
 /// A held act of a direct call that was dropped without resuming retires its run's lanes once no
 /// outer waiting act still waits on it.
 pub(crate) fn retire_dropped_direct(gate: &mut Gate, origin: &super::FrozenOrigin, call: CallId) {
-    let run = origin
-        .scope()
-        .filter(|run| matches!(run, RunScope::Direct { .. }));
+    let Some(run @ RunScope::Direct { .. }) = origin.scope() else {
+        return;
+    };
     let waited =
         super::read_waiting(&gate.store.snapshot(), &crate::judge::held_of(call)).is_some();
-    if let Some(run) = run.filter(|_| !waited) {
+    if !waited {
         let boot = gate.boot;
         gate.sessions.retire_run(boot, run);
         crate::effect::duplex::close_retired_on_ports(gate);
@@ -662,35 +624,18 @@ pub(crate) fn advance_and_sweep(gate: &mut Gate, now_ms: u64) -> Vec<u64> {
 
 /// Immediately retires one socket generation (e.g. after disconnect, error, or abort).
 pub(crate) fn retire_generation(gate: &mut Gate, generation: u64) -> Vec<u64> {
-    let boot = gate.boot;
-    gate.sessions.align(boot);
-    gate.sessions.retire_where(|s| s.generation == generation);
-    let mut gone = std::mem::take(&mut gate.sessions.retired);
-    gone.sort_unstable();
-    gone.dedup();
-    gone
+    gate.sessions
+        .drain_retired(gate.boot, |s| s.generation == generation)
 }
 
 /// Retires every socket of `scope` (same run, actor, and place) without touching other scopes.
 pub(crate) fn retire_scope(gate: &mut Gate, scope: &Scope) -> Vec<u64> {
-    let boot = gate.boot;
-    gate.sessions.align(boot);
-    gate.sessions.retire_where(|s| s.key == *scope);
-    let mut gone = std::mem::take(&mut gate.sessions.retired);
-    gone.sort_unstable();
-    gone.dedup();
-    gone
+    gate.sessions.drain_retired(gate.boot, |s| s.key == *scope)
 }
 
 /// Retires every open socket generation on Gate shutdown.
 pub(crate) fn retire_all(gate: &mut Gate) -> Vec<u64> {
-    let boot = gate.boot;
-    gate.sessions.align(boot);
-    gate.sessions.retire_where(|_| true);
-    let mut gone = std::mem::take(&mut gate.sessions.retired);
-    gone.sort_unstable();
-    gone.dedup();
-    gone
+    gate.sessions.drain_retired(gate.boot, |_| true)
 }
 
 /// True while `generation` is still held open in this Gate's `SessionBook`.

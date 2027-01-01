@@ -1,5 +1,6 @@
+use crate::terminal::check_end;
 use pack_model_wire::chat::{ChatStream, parse_response};
-use pack_model_wire::forms::{FailureClass, Finish, Role, StreamEvent, Terminal, Usage};
+use pack_model_wire::forms::{FailureClass, Finish, Terminal, Usage};
 use serde_json::{Value, json};
 
 fn compare(whole: Value, chunks: impl IntoIterator<Item = Value>) -> Terminal {
@@ -13,18 +14,10 @@ fn compare(whole: Value, chunks: impl IntoIterator<Item = Value>) -> Terminal {
     let eof = stream.finish_eof().unwrap();
     assert_eq!(eof.is_empty(), expected.usage.is_some());
     events.extend(eof);
-    let Some(StreamEvent::Done { message, terminal }) = events.pop() else {
-        panic!("expected a final Done");
-    };
-    assert!(!events.iter().any(|e| matches!(e, StreamEvent::Done { .. })));
-    assert_eq!(message.role, Role::Assistant);
-    assert_eq!(message.parts, parts);
-    assert_eq!(terminal, expected);
-
     let late = json!({"model": "late", "choices": [{"delta": {"content": "extra"}}]});
     assert!(stream.push_chunk(late).unwrap().is_empty());
     assert!(stream.finish_eof().unwrap().is_empty());
-    terminal
+    check_end(&events, parts, expected)
 }
 
 #[test]
@@ -48,16 +41,26 @@ fn an_echo_on_the_trailer_supersedes_the_earlier_one_and_zero_is_reported() {
 fn fragmented_tool_call_at_eof_has_no_invented_usage_or_echo() {
     let call = json!({"id": "c1", "function": {"name": "look", "arguments": r#"{"n":1}"#}});
     let whole = json!({
-        "choices": [{"message": {"tool_calls": [call]}, "finish_reason": "tool_calls"}]
+        "choices": [{"message": {"content": "hi", "tool_calls": [call]}, "finish_reason": "tool_calls"}]
     });
     let start = json!({
         "index": 0, "id": "c1", "function": {"name": "look", "arguments": r#"{"n":"#}
     });
-    let end = json!({"index": 0, "function": {"arguments": "1}"}});
+    let end = json!({"index": 0, "id": "c1", "function": {"name": "look", "arguments": "1}"}});
     let chunks = [
+        json!({"choices": [{"index": 0, "delta": {"content": "hi"}}]}),
         json!({"choices": [{"delta": {"tool_calls": [start]}}]}),
         json!({"choices": [{"delta": {"tool_calls": [end]}, "finish_reason": "tool_calls"}]}),
     ];
+    for (id, name) in [("c2", "look"), ("c1", "erase")] {
+        let mut stream = ChatStream::new();
+        stream.push_chunk(chunks[1].clone()).unwrap();
+        let mut changed = chunks[2].clone();
+        let tool = &mut changed["choices"][0]["delta"]["tool_calls"][0];
+        tool["id"] = json!(id);
+        tool["function"]["name"] = json!(name);
+        assert_eq!(stream.push_chunk(changed).unwrap_err().class, FailureClass::InvalidRequest);
+    }
     let terminal = compare(whole, chunks);
     assert_eq!(terminal.finish, Finish::ToolCalls);
     assert_eq!(terminal.usage, None);
@@ -66,14 +69,21 @@ fn fragmented_tool_call_at_eof_has_no_invented_usage_or_echo() {
 
 #[test]
 fn provider_errors_and_incomplete_tool_headers_still_fail() {
+    let second = json!({"choices": [{"index": 1, "delta": {}}]});
+    assert!(ChatStream::new().push_chunk(second).is_err());
     let error = json!({"error": {"code": "rate_limit_error"}});
     let failure = ChatStream::new().push_chunk(error).unwrap_err();
     assert_eq!(failure.class, FailureClass::RateLimited);
 
-    let mut stream = ChatStream::new();
-    let tool = json!({"index": 0, "function": {"name": "look", "arguments": "{}"}});
-    let choice = json!({"delta": {"tool_calls": [tool]}, "finish_reason": "tool_calls"});
-    stream.push_chunk(json!({"choices": [choice]})).unwrap();
-    let failure = stream.finish_eof().unwrap_err();
-    assert_eq!(failure.class, FailureClass::InvalidRequest);
+    for function in [
+        json!({"name": "look", "arguments": "{}"}),
+        json!({"arguments":"{}"}),
+    ] {
+        let mut stream = ChatStream::new();
+        let tool = json!({"index": 0, "function": function});
+        let choice = json!({"delta": {"tool_calls": [tool]}, "finish_reason": "tool_calls"});
+        stream.push_chunk(json!({"choices": [choice]})).unwrap();
+        let failure = stream.finish_eof().unwrap_err();
+        assert_eq!(failure.class, FailureClass::InvalidRequest);
+    }
 }

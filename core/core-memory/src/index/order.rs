@@ -1,14 +1,8 @@
-//! Row hole-list-index: the order of an entity table's rows by time, kept by the upkeep when a row is written,
-//! edited or taken out, so that "the newest N at a place" reads N entries and N rows, whatever the vault holds.
-//!
-//! An entry is keyed so that one range read from a prefix gives the newest first:
+//! Newest-first range keys encode
 //! `place ++ [0 by first version | 1 by newest version] ++ facet ++ 0 ++ (u64::MAX - moment) ++ encoded row key`.
-//! A row has entries under every place that holds its own (an axis it names, or that axis whole: at most eight), so
-//! a read at a place reaches every row inside it, as `Filter::inside` selects them; and under its facets: none (""),
-//! the entity's field `kind` (a note's kind), so a list of one kind reads that kind alone, its row's kind, and each
-//! line of its field `tags` (row m3-notes-reads-flat-in-old-vault: a list of one tag reads that tag alone). Each entry carries
-//! the [`IndexedRow`] (the reader's cut comes before any row is read); the per-row list of entry keys
-//! ([`TABLE_ORDER_ROW`]) is how an edit or an erase reaches them from the row key alone (ME-8).
+//! Each row files under its enclosing places (at most eight) and its facets,
+//! including kind and tags. [`IndexedRow`] permits filtering before loading
+//! content. [`TABLE_ORDER_ROW`] tracks all keys to remove on edits and erasure.
 
 use super::{IndexDoc, IndexedRow, encode_row_key};
 use core_base::register::Name;

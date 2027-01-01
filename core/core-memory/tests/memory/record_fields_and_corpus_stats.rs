@@ -1,82 +1,211 @@
-//! Allowlisted `RecordBody.fields` indexing (`RECORD_INDEXED_FIELDS`, `record_words`) and
-//! visibility-narrowed word corpus statistics (`word_corpus_stats` / `MemoryCalls::word_corpus_stats`).
-
-use super::body_moves::{Vault, everyone, human, id, record_kind, whole};
-use super::erased_with::register;
+use super::fixture::{Vault, everyone, human, id, record_kind, register, stated, whole};
 use core_base::register::Name;
 use core_memory::index::{TABLE_DOCUMENT, TABLE_POSTING, TABLE_ROW, TABLE_TEXT, TextEntry};
 use core_memory::indexing::{RECORD_INDEXED_FIELDS, record_words};
 use core_memory::narrowed::{NarrowedMemory, ScopeSeal, ScopedMemory};
 use core_memory::shapes::TABLE_RECORD;
 use core_memory::*;
-use core_rows::memory::{MemoryCalls, Query};
-use core_rows::scope::{Axis, Moment, Place, Window, level};
+use core_rows::memory::MemoryCalls;
+use core_rows::scope::{Place, level};
 use core_rows::store::{Row, RowKey, View};
-use core_scope::{ScopeValue, Sight};
+use core_rows::words::WordIndex;
 use core_store::Snapshot;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
-fn put_rec(
-    v: &mut Vault,
-    at: u64,
-    place: Place,
-    text: &str,
-    fields: &[(&str, &str)],
-    level_val: u8,
-    written_from: Vec<RowKey>,
-    origin: &str,
-) -> RowKey {
-    let fields: BTreeMap<String, String> = fields
-        .iter()
-        .map(|(k, val)| ((*k).to_string(), (*val).to_string()))
-        .collect();
-    let new = NewRecord {
-        place,
-        text: text.into(),
-        fields,
-        source: Source::UserStated,
-        level: level_val,
-        written_from,
-        origin: origin.as_bytes().to_vec(),
-        occurred: None,
+fn record(text: &str, fields: &[(&str, &str)]) -> NewRecord {
+    NewRecord {
+        fields: fields.iter().map(|&(k, v)| (k.into(), v.into())).collect(),
+        ..stated(whole(), text, "")
+    }
+}
+
+fn put(v: &mut Vault, at: u64, mut new: NewRecord) -> RowKey {
+    new.origin = format!("act-{at}").into_bytes();
+    v.put(&human(at), new)
+}
+
+fn search(v: &Vault, query: &str, expected: Option<&RowKey>) {
+    let found = v.word_rows(&everyone(), query, Some(TABLE_RECORD), 20);
+    assert!(found.iter().eq(expected), "{query}");
+}
+
+#[test]
+fn searchable_fields_survive_redaction_but_never_enter_vector_text() {
+    let allowed = [
+        ("title", "Fence-first"),
+        ("label", "RulingLabel"),
+        ("name", "AtlasSpec"),
+        ("doc_id", "H2"),
+        ("qualified_id", "ADR-0042"),
+        ("doc_kind", "ruling"),
+        ("project", "Atlas"),
+        ("world", "HomeWorld"),
+        ("status", "active"),
+    ];
+    let excluded = [
+        ("metadata", "zxcvblob"),
+        ("turn", "deadbeef"),
+        ("compressed", "base64payloadxyz"),
+    ];
+    assert_eq!(RECORD_INDEXED_FIELDS, &allowed.map(|(name, _)| name));
+    let mut v = Vault::new();
+    let fields = [allowed.as_slice(), excluded.as_slice()].concat();
+    let key = put(&mut v, 10, record("plain summary body", &fields));
+    let body: RecordBody = v.view().get(&key).unwrap().body().unwrap();
+    assert_eq!(
+        record_words(&body),
+        "plain summary body Fence-first RulingLabel AtlasSpec H2 ADR-0042 ruling Atlas HomeWorld active"
+    );
+    let vectors = v.view().scan(&TABLE_TEXT, &[]);
+    assert_eq!(vectors.len(), 1);
+    assert_eq!(
+        vectors[0].1.body::<TextEntry>().unwrap().text,
+        "plain summary body"
+    );
+
+    let check_fields = |v: &Vault| {
+        for (_, term) in allowed {
+            search(v, term, Some(&key));
+        }
+        for (_, term) in excluded {
+            search(v, term, None);
+        }
     };
-    let (rid, batch) =
-        put_record(&v.view(), &record_kind(), &human(at), new).expect("the record is put");
-    v.apply(&human(at), batch);
-    record_key(rid)
-}
+    check_fields(&v);
+    search(&v, "summary", Some(&key));
 
-fn found_records(v: &Vault, scope: &ScopeValue, words: &str) -> Vec<RowKey> {
-    plain_search(
+    let before = v.view();
+    assert!(!before.scan(&TABLE_POSTING, &[]).is_empty());
+    v.apply(&human(11), archive(&v.view(), &human(11), &key).unwrap());
+    assert!(v.view().scan(&TABLE_POSTING, &[]).is_empty());
+    v.apply(&human(12), restore(&v.view(), &key).unwrap());
+    let kinds = register(vec![record_kind()]);
+    v.apply(&human(13), index_arrived(&v.view(), &key, &kinds));
+
+    let after = v.view();
+    for table in [TABLE_POSTING, TABLE_DOCUMENT, TABLE_ROW, TABLE_TEXT] {
+        let rows = |snap: &Snapshot| {
+            snap.scan(&table, &[])
+                .into_iter()
+                .map(|(k, r)| (k, r.kind, r.place, r.body))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(rows(&before), rows(&after), "{table:?}");
+    }
+    check_fields(&v);
+
+    let empty = record("", &[("doc_id", "S1"), ("metadata", "ignoredblob")]);
+    let second = put(&mut v, 15, empty);
+    search(&v, "S1", Some(&second));
+    search(&v, "ignoredblob", None);
+
+    let edit = redact(
         &v.view(),
-        scope,
-        &Query {
-            words: Some(words.into()),
-            tables: vec![TABLE_RECORD],
-            limit: 20,
-            ..Query::default()
-        },
+        &record_kind(),
+        &human(20),
+        &key,
+        "scrubbed note".into(),
     )
-    .into_iter()
-    .map(|f| f.hit.row)
-    .collect()
+    .unwrap();
+    v.apply(&human(20), edit);
+    check_fields(&v);
+    search(&v, "summary", None);
+    search(&v, "scrubbed", Some(&key));
 }
 
-fn terms(words: &[&str]) -> Vec<String> {
-    words.iter().map(|s| (*s).to_string()).collect()
+fn counts<const N: usize>(documents: u64, query: &[String; N], df: [u64; N]) -> WordCorpusStats {
+    WordCorpusStats {
+        documents,
+        term_df: query.iter().map(|s| s.to_lowercase()).zip(df).collect(),
+    }
 }
 
-fn index_rows_snapshot(view: &dyn View, table: &Name) -> Vec<(Vec<u8>, Name, Place, Vec<u8>)> {
-    view.scan(table, &[])
-        .into_iter()
-        .map(|(k, r)| (k, r.kind, r.place, r.body))
-        .collect()
+#[test]
+fn hidden_sealed_archived_and_derived_rows_never_change_the_readers_corpus() {
+    let mut v = Vault::new();
+    let hidden_world = Place::whole_world(id("hidden-world"));
+    let h2 = &[("doc_id", "H2")];
+    let visible = record("fence notes", &[("doc_id", "H2"), ("project", "Atlas")]);
+    let source = put(&mut v, 10, visible);
+    put(&mut v, 11, record("atlas summary", &[("doc_id", "S1")]));
+
+    let reader = everyone();
+    let scoped = ScopedMemory::for_reader(ReaderScope::sealed(reader.clone()));
+    let query = [
+        "Atlas",
+        "fence",
+        "H2",
+        "s1",
+        "secretword",
+        "sealedword",
+        "archivedword",
+        "derivedhidden",
+        "derivedsealed",
+    ]
+    .map(String::from);
+    let check = |v: &Vault| {
+        let view = v.view();
+        let expected = counts(2, &query, [2, 1, 1, 1, 0, 0, 0, 0, 0]);
+        assert_eq!(
+            word_corpus_stats(&view, &reader, &[TABLE_RECORD], &[], &query),
+            expected
+        );
+        assert_eq!(
+            scoped
+                .word_corpus_stats(&view, &[TABLE_RECORD], &[], &query)
+                .unwrap(),
+            expected
+        );
+    };
+    check(&v);
+
+    let mut hidden = record("atlas fence secretword", h2);
+    hidden.place = hidden_world;
+    let other = put(&mut v, 20, hidden);
+    check(&v);
+    let mut sealed = record("atlas sealedword", h2);
+    sealed.level = level::SEALED;
+    put(&mut v, 21, sealed);
+    check(&v);
+    let archived = put(&mut v, 22, record("atlas archivedword", h2));
+    v.apply(
+        &human(23),
+        archive(&v.view(), &human(23), &archived).unwrap(),
+    );
+    check(&v);
+    let mut derived = record("atlas derivedhidden", h2);
+    derived.written_from = vec![other.clone()];
+    put(&mut v, 24, derived);
+    check(&v);
+
+    let mut extra = record("hidden origin", &[]);
+    extra.place = hidden_world;
+    let second = put(&mut v, 25, extra);
+    let mut mixed = record("atlas derivedsealed", &[]);
+    mixed.written_from = vec![source, second.clone()];
+    let child = put(&mut v, 26, mixed);
+    check(&v);
+    let batch = redact(
+        &v.view(),
+        &record_kind(),
+        &human(27),
+        &second,
+        "redacted".into(),
+    )
+    .unwrap();
+    v.apply(&human(27), batch);
+    assert_eq!(presence(&v.view(), &child), Some(PresenceState::Sealed));
+    check(&v);
+    v.apply(
+        &human(28),
+        delete(&v.view(), &human(28), &other, DeleteCause::Asked).unwrap(),
+    );
+    check(&v);
 }
 
-/// A `View` over `Snapshot` that records `View::kept` / `View::keep` cache traffic and
-/// `View::weighs` audit calls so tests verify both cache non-poisoning and audit parity.
 struct SpyView<'a> {
+    packed: Option<&'a dyn WordIndex>,
     inner: &'a Snapshot,
     cache: RefCell<BTreeMap<Vec<u8>, Vec<u8>>>,
     kept_hits: Cell<usize>,
@@ -86,9 +215,16 @@ struct SpyView<'a> {
 }
 
 impl<'a> SpyView<'a> {
+    fn packed(inner: &'a Snapshot) -> Self {
+        Self {
+            packed: Some(inner.word_index().unwrap()),
+            ..Self::new(inner)
+        }
+    }
     fn new(inner: &'a Snapshot) -> Self {
         Self {
             inner,
+            packed: None,
             cache: RefCell::new(BTreeMap::new()),
             kept_hits: Cell::new(0),
             keep_writes: Cell::new(0),
@@ -99,10 +235,20 @@ impl<'a> SpyView<'a> {
 }
 
 impl View for SpyView<'_> {
+    fn kind_of(&self, kind: &Name) -> Option<core_rows::store::ReaderRule> {
+        self.inner.kind_of(kind)
+    }
+    fn word_index(&self) -> Option<&dyn WordIndex> {
+        self.packed
+    }
     fn get(&self, key: &RowKey) -> Option<Row> {
         self.inner.get(key)
     }
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        // Packed reads may consult witnesses, but never scan documents or postings.
+        if self.packed.is_some() {
+            assert!(*table != TABLE_DOCUMENT && *table != TABLE_POSTING);
+        }
         self.inner.scan(table, prefix)
     }
     fn seq(&self) -> u64 {
@@ -137,803 +283,311 @@ impl View for SpyView<'_> {
 }
 
 #[test]
-fn record_allowlisted_fields_are_searchable_while_non_allowlisted_fields_are_not() {
-    assert_eq!(
-        RECORD_INDEXED_FIELDS,
-        &[
-            "title",
-            "label",
-            "name",
-            "doc_id",
-            "qualified_id",
-            "doc_kind",
-            "project",
-            "world",
-            "status",
-        ]
-    );
-
+fn narrowing_ignores_the_full_corpus_cache_and_cannot_poison_it() {
+    use super::vectors::room;
+    let (a, b) = (room("proj-a"), room("proj-b"));
     let mut v = Vault::new();
-    let rec = put_rec(
-        &mut v,
-        10,
-        whole(),
-        "plain summary body",
-        &[
-            ("title", "Fence-first"),
-            ("label", "RulingLabel"),
-            ("name", "AtlasSpec"),
-            ("doc_id", "H2"),
-            ("qualified_id", "ADR-0042"),
-            ("doc_kind", "ruling"),
-            ("project", "Atlas"),
-            ("world", "HomeWorld"),
-            ("status", "active"),
-            ("metadata", "zxcvblob"),
-            ("turn", "deadbeef"),
-            ("compressed", "base64payloadxyz"),
-        ],
-        0,
-        vec![],
-        "act-10/rec-1",
-    );
-
-    let row = v.view().get(&rec).expect("stored record");
-    let body: RecordBody = row.body().expect("record body");
-    assert_eq!(
-        record_words(&body),
-        "plain summary body Fence-first RulingLabel AtlasSpec H2 ADR-0042 ruling Atlas HomeWorld active"
-    );
-
-    // Vector text entry stays strictly `body.text` (matching Gate `matches_live_content`).
-    let text_rows = v.view().scan(&TABLE_TEXT, &[]);
-    assert_eq!(text_rows.len(), 1);
-    let text_entry: TextEntry = text_rows[0].1.body().expect("text entry");
-    assert_eq!(text_entry.text, "plain summary body");
-
-    let reader = everyone();
-    for query in [
-        "H2",
-        "Fence-first",
-        "Atlas",
-        "ADR-0042",
-        "RulingLabel",
-        "AtlasSpec",
-        "ruling",
-        "HomeWorld",
-        "active",
-        "summary",
+    for (at, place, text, field) in [
+        (10, a, "atlas alpha note", ("doc_id", "H2")),
+        (11, a, "alpha second", ("title", "Fence-first")),
+        (12, b, "beta note", ("project", "Atlas")),
     ] {
-        assert_eq!(
-            found_records(&v, &reader, query),
-            vec![rec.clone()],
-            "record must be found by allowlisted field / text `{query}`"
-        );
+        let mut new = record(text, &[field]);
+        new.place = place;
+        put(&mut v, at, new);
     }
-
-    for secret in ["zxcvblob", "deadbeef", "base64payloadxyz"] {
-        assert!(
-            found_records(&v, &reader, secret).is_empty(),
-            "non-allowlisted field `{secret}` must not be indexed"
-        );
-    }
-
-    // A record with empty body.text is still searchable by its allowlisted identity fields.
-    let empty_text_rec = put_rec(
-        &mut v,
-        15,
-        whole(),
-        "",
-        &[("doc_id", "S1"), ("metadata", "ignoredblob")],
-        0,
-        vec![],
-        "act-15/rec-empty",
-    );
-    assert_eq!(found_records(&v, &reader, "S1"), vec![empty_text_rec]);
-    assert!(found_records(&v, &reader, "ignoredblob").is_empty());
-
-    // Redacting body.text removes old body terms while keeping allowlisted fields searchable.
-    let redacted = redact(
-        &v.view(),
-        &record_kind(),
-        &human(20),
-        &rec,
-        "scrubbed note".into(),
-    )
-    .expect("record redacted");
-    v.apply(&human(20), redacted);
-    assert!(found_records(&v, &reader, "summary").is_empty());
-    assert_eq!(found_records(&v, &reader, "scrubbed"), vec![rec.clone()]);
-    assert_eq!(found_records(&v, &reader, "H2"), vec![rec.clone()]);
-    assert_eq!(found_records(&v, &reader, "Atlas"), vec![rec]);
-    assert!(found_records(&v, &reader, "zxcvblob").is_empty());
-}
-
-#[test]
-fn put_record_and_index_arrived_produce_identical_postings() {
-    let mut v = Vault::new();
-    let rec = put_rec(
-        &mut v,
-        10,
-        whole(),
-        "body alpha text",
-        &[
-            ("doc_id", "H2"),
-            ("title", "Fence-first"),
-            ("project", "Atlas"),
-            ("qualified_id", "ADR-0042"),
-            ("metadata", "zxcvblob"),
-            ("turn", "deadbeef"),
-        ],
-        0,
-        vec![],
-        "act-10/parity",
-    );
-
-    let put_postings = index_rows_snapshot(&v.view(), &TABLE_POSTING);
-    let put_docs = index_rows_snapshot(&v.view(), &TABLE_DOCUMENT);
-    let put_rows = index_rows_snapshot(&v.view(), &TABLE_ROW);
-    let put_text = index_rows_snapshot(&v.view(), &TABLE_TEXT);
-    assert!(!put_postings.is_empty(), "put_record must emit postings");
-
-    // Archive removes all index entries; restore + index_arrived rebuilds them from stored_doc.
-    let arch = archive(&v.view(), &human(20), &rec).expect("archived");
-    v.apply(&human(20), arch);
-    assert!(
-        index_rows_snapshot(&v.view(), &TABLE_POSTING).is_empty(),
-        "archiving removes postings"
-    );
-
-    let rest = restore(&v.view(), &rec).expect("restored");
-    v.apply(&human(30), rest);
-    let reg = register(vec![record_kind()]);
-    let arrived = index_arrived(&v.view(), &rec, &reg);
-    v.apply(&human(40), arrived);
-
-    assert_eq!(
-        index_rows_snapshot(&v.view(), &TABLE_POSTING),
-        put_postings,
-        "index_arrived must produce identical TABLE_POSTING entries to put_record"
-    );
-    assert_eq!(
-        index_rows_snapshot(&v.view(), &TABLE_DOCUMENT),
-        put_docs,
-        "index_arrived must produce identical TABLE_DOCUMENT entries to put_record"
-    );
-    assert_eq!(
-        index_rows_snapshot(&v.view(), &TABLE_ROW),
-        put_rows,
-        "index_arrived must produce identical TABLE_ROW entries to put_record"
-    );
-    assert_eq!(
-        index_rows_snapshot(&v.view(), &TABLE_TEXT),
-        put_text,
-        "index_arrived must produce identical TABLE_TEXT entries to put_record"
-    );
-}
-
-#[test]
-fn word_corpus_stats_strict_view_non_interference() {
-    let visible_place = whole();
-    let hidden_place = Place::whole_world(id("hidden-world"));
-
-    let mut v = Vault::new();
-    let vis1 = put_rec(
-        &mut v,
-        10,
-        visible_place,
-        "fence notes",
-        &[("doc_id", "H2"), ("project", "Atlas")],
-        0,
-        vec![],
-        "act-10/vis1",
-    );
-    let _vis2 = put_rec(
-        &mut v,
-        11,
-        visible_place,
-        "atlas summary",
-        &[("doc_id", "S1")],
-        0,
-        vec![],
-        "act-11/vis2",
-    );
-
-    // Reader sees `visible_place` up to RESTRICTED (cannot see SEALED or `hidden_place`).
-    let reader = ScopeValue {
-        reader: id("observer"),
-        at: Moment(1000),
-        sights: vec![Sight {
-            place: visible_place,
-            window: Window::ALWAYS,
-            floor: level::RESTRICTED,
-        }],
+    let snapshot = v.view();
+    let spy = SpyView::new(&snapshot);
+    let query = ["atlas", "alpha", "beta", "H2", "fence"].map(String::from);
+    let full = counts(3, &query, [2, 2, 1, 1, 1]);
+    let first = counts(2, &query, [1, 2, 0, 1, 1]);
+    let second = counts(1, &query, [1, 0, 1, 0, 0]);
+    let narrow = |inside: &[Place]| {
+        let got = NarrowedMemory
+            .word_corpus_stats(&spy, &[TABLE_RECORD], inside, &query)
+            .unwrap();
+        assert_eq!(spy.weigh_depth.get(), 0);
+        got
     };
-    let door = ScopedMemory::for_reader(ReaderScope::sealed(reader.clone()));
-    let query_terms = terms(&[
-        "Atlas",
-        "fence",
-        "H2",
-        "s1",
-        "secretword",
-        "sealedword",
-        "archivedword",
-        "derivedhidden",
-        "derivedsealed",
-    ]);
-
-    let measure = |v: &Vault| {
-        let view = v.view();
-        let direct = word_corpus_stats(&view, &reader, &[TABLE_RECORD], &[], &query_terms);
-        let via_door = door
-            .word_corpus_stats(&view, &[TABLE_RECORD], &[], &query_terms)
-            .expect("ScopedMemory provides word_corpus_stats");
-        assert_eq!(direct, via_door);
-        direct
-    };
-
-    let baseline = measure(&v);
-    assert_eq!(baseline.documents, 2);
-    assert_eq!(baseline.term_df.get("atlas"), Some(&2));
-    assert_eq!(baseline.term_df.get("fence"), Some(&1));
-    assert_eq!(baseline.term_df.get("h2"), Some(&1));
-    assert_eq!(baseline.term_df.get("s1"), Some(&1));
-    assert_eq!(baseline.term_df.get("secretword"), Some(&0));
-    assert_eq!(baseline.term_df.get("sealedword"), Some(&0));
-    assert_eq!(baseline.term_df.get("archivedword"), Some(&0));
-    assert_eq!(baseline.term_df.get("derivedhidden"), Some(&0));
-    assert_eq!(baseline.term_df.get("derivedsealed"), Some(&0));
-
-    // 1. Add a hidden row in an unreadable place.
-    let hidden = put_rec(
-        &mut v,
-        20,
-        hidden_place,
-        "atlas fence secretword",
-        &[("doc_id", "H2")],
-        0,
-        vec![],
-        "act-20/hidden",
-    );
-    assert_eq!(
-        measure(&v),
-        baseline,
-        "hidden-place row must not change stats"
-    );
-
-    // 2. Add a sealed row inside the reader's visible place.
-    let _sealed = put_rec(
-        &mut v,
-        21,
-        visible_place,
-        "atlas sealedword",
-        &[("doc_id", "H2")],
-        level::SEALED,
-        vec![],
-        "act-21/sealed",
-    );
-    assert_eq!(measure(&v), baseline, "sealed row must not change stats");
-
-    // 3. Add a visible row and archive it.
-    let archived = put_rec(
-        &mut v,
-        22,
-        visible_place,
-        "atlas archivedword",
-        &[("doc_id", "H2")],
-        0,
-        vec![],
-        "act-22/arch",
-    );
-    let arch_batch = archive(&v.view(), &human(23), &archived).expect("archived");
-    v.apply(&human(23), arch_batch);
-    assert_eq!(measure(&v), baseline, "archived row must not change stats");
-
-    // 4. Add a derived row in the visible place whose source is in the hidden place.
-    let _derived_from_hidden = put_rec(
-        &mut v,
-        24,
-        visible_place,
-        "atlas derivedhidden",
-        &[("doc_id", "H2")],
-        0,
-        vec![hidden.clone()],
-        "act-24/derived-hidden",
-    );
-    assert_eq!(
-        measure(&v),
-        baseline,
-        "derived row with hidden source must not change stats"
-    );
-
-    // 5. Add a derived row from a visible row, then redact a separate source to seal its derived child.
-    let extra_src = put_rec(
-        &mut v,
-        25,
-        hidden_place,
-        "hidden origin",
-        &[],
-        0,
-        vec![],
-        "act-25/hidden-src",
-    );
-    let _derived_multi = put_rec(
-        &mut v,
-        26,
-        visible_place,
-        "atlas derivedsealed",
-        &[],
-        0,
-        vec![vis1, extra_src.clone()],
-        "act-26/derived-multi",
-    );
-    let red = redact(
-        &v.view(),
-        &record_kind(),
-        &human(27),
-        &extra_src,
-        "redacted".into(),
-    )
-    .expect("redacted hidden source");
-    v.apply(&human(27), red);
-    assert_eq!(
-        measure(&v),
-        baseline,
-        "sealed derived row must not change stats"
-    );
-
-    // 6. Delete a hidden row.
-    let del = delete(&v.view(), &human(28), &hidden, DeleteCause::Asked).expect("deleted");
-    v.apply(&human(28), del);
-    assert_eq!(
-        measure(&v),
-        baseline,
-        "deleting a hidden row must not change stats"
-    );
-}
-
-#[test]
-fn word_corpus_stats_respects_inside_narrowing() {
-    let world = whole().world;
-    let proj_a = Place {
-        world,
-        facet: Axis::Whole,
-        relationship: Axis::Whole,
-        project: Axis::One(id("proj-a")),
-    };
-    let proj_b = Place {
-        world,
-        facet: Axis::Whole,
-        relationship: Axis::Whole,
-        project: Axis::One(id("proj-b")),
-    };
-
-    let mut v = Vault::new();
-    put_rec(
-        &mut v,
-        10,
-        proj_a,
-        "atlas alpha note",
-        &[("doc_id", "H2")],
-        0,
-        vec![],
-        "act-10/a1",
-    );
-    put_rec(
-        &mut v,
-        11,
-        proj_a,
-        "alpha second",
-        &[("title", "Fence-first")],
-        0,
-        vec![],
-        "act-11/a2",
-    );
-    put_rec(
-        &mut v,
-        12,
-        proj_b,
-        "beta note",
-        &[("project", "Atlas")],
-        0,
-        vec![],
-        "act-12/b1",
-    );
-
-    let snap = v.view();
-    let spy = SpyView::new(&snap);
-    let query_terms = terms(&["atlas", "alpha", "beta", "H2", "fence"]);
-
-    // 1. Narrowed call BEFORE any un-narrowed call must NOT write to View::kept.
-    let stats_a = NarrowedMemory
-        .word_corpus_stats(&spy, &[TABLE_RECORD], &[proj_a], &query_terms)
-        .expect("NarrowedMemory provides word_corpus_stats");
-    assert_eq!(stats_a.documents, 2);
-    assert_eq!(stats_a.term_df.get("atlas"), Some(&1));
-    assert_eq!(stats_a.term_df.get("alpha"), Some(&2));
-    assert_eq!(stats_a.term_df.get("beta"), Some(&0));
-    assert_eq!(stats_a.term_df.get("h2"), Some(&1));
-    assert_eq!(stats_a.term_df.get("fence"), Some(&1));
-    assert_eq!(
-        spy.keep_writes.get(),
-        0,
-        "inside-narrowed call must never cache into View::kept"
-    );
+    assert_eq!(narrow(&[a]), first);
+    assert_eq!(spy.keep_writes.get(), 0);
     assert!(spy.cache.borrow().is_empty());
-    assert!(
-        spy.weigh_begins.get() > 0,
-        "word_corpus_stats must call weighs(true)"
-    );
-    assert_eq!(
-        spy.weigh_depth.get(),
-        0,
-        "weighs(true)/(false) must balance"
-    );
-
-    // 2. Subsequent un-narrowed call sees the full visible corpus (not poisoned by step 1)
-    //    and populates View::kept.
-    let stats_all = NarrowedMemory
-        .word_corpus_stats(&spy, &[TABLE_RECORD], &[], &query_terms)
-        .expect("NarrowedMemory provides word_corpus_stats");
-    assert_eq!(stats_all.documents, 3);
-    assert_eq!(stats_all.term_df.get("atlas"), Some(&2));
-    assert_eq!(stats_all.term_df.get("alpha"), Some(&2));
-    assert_eq!(stats_all.term_df.get("beta"), Some(&1));
-    assert_eq!(stats_all.term_df.get("h2"), Some(&1));
-    assert_eq!(stats_all.term_df.get("fence"), Some(&1));
-    assert_eq!(spy.keep_writes.get(), 1, "un-narrowed call caches corpus");
-
-    // 3. Narrowed call AFTER View::kept is populated must ignore cached whole-corpus count
-    //    and must not overwrite the cache.
-    let stats_b = NarrowedMemory
-        .word_corpus_stats(&spy, &[TABLE_RECORD], &[proj_b], &query_terms)
-        .expect("NarrowedMemory provides word_corpus_stats");
-    assert_eq!(stats_b.documents, 1);
-    assert_eq!(stats_b.term_df.get("atlas"), Some(&1));
-    assert_eq!(stats_b.term_df.get("alpha"), Some(&0));
-    assert_eq!(stats_b.term_df.get("beta"), Some(&1));
-    assert_eq!(stats_b.term_df.get("h2"), Some(&0));
-    assert_eq!(stats_b.term_df.get("fence"), Some(&0));
+    assert!(spy.weigh_begins.get() > 0);
+    assert_eq!(narrow(&[]), full);
+    assert_eq!(spy.keep_writes.get(), 1);
+    assert_eq!(narrow(&[b]), second);
     assert_eq!(spy.keep_writes.get(), 1);
     assert_eq!(spy.kept_hits.get(), 0);
+    assert_eq!(narrow(&[]), full);
+    assert!(spy.kept_hits.get() >= 1);
 
-    // 4. Another un-narrowed call reuses the cached View::kept entry cleanly.
-    let stats_all_again = NarrowedMemory
-        .word_corpus_stats(&spy, &[TABLE_RECORD], &[], &query_terms)
-        .expect("NarrowedMemory provides word_corpus_stats");
-    assert_eq!(stats_all_again, stats_all);
-    assert!(
-        spy.kept_hits.get() >= 1,
-        "un-narrowed call reuses View::kept"
-    );
-
-    // 5. ScopedMemory agrees with NarrowedMemory on every inside slice and honors term cap (<= 256).
     let scoped = ScopedMemory::for_reader(ReaderScope::sealed(everyone()));
-    assert_eq!(
-        scoped
-            .word_corpus_stats(&spy, &[TABLE_RECORD], &[proj_a], &query_terms)
-            .unwrap(),
-        stats_a
-    );
-    assert_eq!(
-        scoped
-            .word_corpus_stats(&spy, &[TABLE_RECORD], &[proj_b], &query_terms)
-            .unwrap(),
-        stats_b
-    );
-    assert_eq!(
-        scoped
-            .word_corpus_stats(&spy, &[TABLE_RECORD], &[], &query_terms)
-            .unwrap(),
-        stats_all
-    );
-
-    let many_terms: Vec<String> = (0..300).map(|i| format!("term{i}")).collect();
+    for (inside, expected) in [(&[a][..], first), (&[b], second), (&[], full)] {
+        assert_eq!(
+            scoped
+                .word_corpus_stats(&spy, &[TABLE_RECORD], inside, &query)
+                .unwrap(),
+            expected
+        );
+    }
+    let many: Vec<_> = (0..300).map(|i| format!("term{i}")).collect();
     let capped = scoped
-        .word_corpus_stats(&spy, &[TABLE_RECORD], &[], &many_terms)
+        .word_corpus_stats(&spy, &[TABLE_RECORD], &[], &many)
         .unwrap();
-    assert_eq!(capped.documents, 3);
-    assert_eq!(capped.term_df.len(), 256, "unique terms are capped at 256");
+    assert_eq!((capped.documents, capped.term_df.len()), (3, 256));
     assert_eq!(spy.weigh_depth.get(), 0);
 }
 
-/// A deterministic `View` over `Snapshot` that controls `View::past_deadline` and
-/// `View::scan_in_time` directly by `TABLE_POSTING` scan count (zero wall-clock sleeps).
 struct DeadlineView<'a> {
     inner: &'a Snapshot,
+    scan: usize,
+    rows_before_cut: Option<usize>,
     posting_scans: Cell<usize>,
-    cut_posting_scan: Option<(usize, usize)>,
-    deadline_after_posting_scans: Option<usize>,
     cut: Cell<bool>,
 }
 
-impl<'a> DeadlineView<'a> {
-    fn cut_on_posting_scan(inner: &'a Snapshot, scan_num: usize, max_rows: usize) -> Self {
-        Self {
-            inner,
-            posting_scans: Cell::new(0),
-            cut_posting_scan: Some((scan_num, max_rows)),
-            deadline_after_posting_scans: None,
-            cut: Cell::new(false),
-        }
-    }
-
-    fn deadline_after_posting_scans(inner: &'a Snapshot, scans: usize) -> Self {
-        Self {
-            inner,
-            posting_scans: Cell::new(0),
-            cut_posting_scan: None,
-            deadline_after_posting_scans: Some(scans),
-            cut: Cell::new(false),
-        }
-    }
-}
-
 impl View for DeadlineView<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.inner.get(key)
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.inner.scan(table, prefix)
+    }
+    fn seq(&self) -> u64 {
+        self.inner.seq()
+    }
     fn past_deadline(&self) -> bool {
-        if self
-            .deadline_after_posting_scans
-            .is_some_and(|after| self.posting_scans.get() >= after)
-        {
+        if self.rows_before_cut.is_none() && self.posting_scans.get() >= self.scan {
             self.cut.set(true);
         }
         self.cut.get()
     }
-
     fn scan_in_time(&self, table: &Name, prefix: &[u8], each: &mut dyn FnMut(Row)) -> bool {
+        let rows = self.inner.scan(table, prefix);
         if *table == TABLE_POSTING {
-            let scan_num = self.posting_scans.get() + 1;
-            self.posting_scans.set(scan_num);
-            let rows = self.inner.scan(table, prefix);
-            if let Some(max_rows) = self
-                .cut_posting_scan
-                .and_then(|(cut_at, max_rows)| (scan_num == cut_at).then_some(max_rows))
+            let n = self.posting_scans.get() + 1;
+            self.posting_scans.set(n);
+            if n == self.scan
+                && let Some(limit) = self.rows_before_cut
             {
-                for (_, row) in rows.into_iter().take(max_rows) {
+                for (_, row) in rows.into_iter().take(limit) {
                     each(row);
                 }
                 self.cut.set(true);
                 return false;
             }
-            for (_, row) in rows {
-                each(row);
-            }
-            return true;
         }
-        for (_, row) in self.inner.scan(table, prefix) {
+        for (_, row) in rows {
             each(row);
         }
         true
     }
+}
 
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        self.inner.get(key)
-    }
-
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        self.inner.scan(table, prefix)
-    }
-
-    fn seq(&self) -> u64 {
-        self.inner.seq()
+#[test]
+fn interrupted_word_statistics_include_only_complete_terms() {
+    let no_fields: &[(&str, &str)] = &[];
+    let during: &[Option<usize>] = &[Some(0), Some(1)];
+    let title: &[(&str, &str)] = &[("title", "Fence-first")];
+    let between: &[Option<usize>] = &[None];
+    let cases = [
+        (
+            ["alpha beta gamma", "alpha beta gamma", "beta gamma"],
+            no_fields,
+            ["alpha", "beta", "gamma"],
+            [2, 3, 3],
+            2,
+            during,
+        ),
+        (
+            ["alpha fence only", "fence alone", "first zeta"],
+            no_fields,
+            ["alpha", "fence-first", "zeta"],
+            [1, 0, 1],
+            2,
+            between,
+        ),
+        (
+            ["alpha note", "middle note", "zeta note"],
+            title,
+            ["alpha", "fence-first", "zeta"],
+            [1, 3, 1],
+            3,
+            during,
+        ),
+    ];
+    for (texts, fields, query, df, scan, cuts) in cases {
+        let mut vault = Vault::new();
+        for (i, text) in texts.into_iter().enumerate() {
+            put(&mut vault, i as u64 + 10, record(text, fields));
+        }
+        let snapshot = vault.view();
+        let reader = everyone();
+        let words = query.map(String::from);
+        let stats =
+            |view: &dyn View| word_corpus_stats(view, &reader, &[TABLE_RECORD], &[], &words);
+        assert_eq!(stats(&snapshot), counts(3, &words, df));
+        for &cut in cuts {
+            let interrupted = || DeadlineView {
+                inner: &snapshot,
+                scan,
+                rows_before_cut: cut,
+                posting_scans: Cell::new(0),
+                cut: Cell::new(false),
+            };
+            let scoped = interrupted();
+            let narrowed = interrupted();
+            let got = stats(&scoped);
+            assert_eq!(got.documents, 3);
+            assert_eq!(got.term_df.len(), 1);
+            assert_eq!(got.term_df.get("alpha"), Some(&df[0]));
+            assert_eq!(
+                NarrowedMemory
+                    .word_corpus_stats(&narrowed, &[TABLE_RECORD], &[], &words)
+                    .unwrap(),
+                got
+            );
+            for view in [scoped, narrowed] {
+                assert!(view.cut.get());
+                assert_eq!(view.posting_scans.get(), scan);
+            }
+        }
     }
 }
 
 #[test]
-fn word_corpus_stats_omits_single_token_term_when_scan_cut_by_deadline() {
+fn corpus_stats_by_facet_match_the_scan_and_ignore_hidden_and_removed_rows() {
+    use super::fixture::{reader, sight};
+    use super::vectors::{NOTE, all, doc, room};
+    use core_memory::index::corpus_stats;
+    use core_rows::memory::{Holders, KIND_HOLDERS};
+    use core_rows::readers::Readers;
+    use core_rows::scope::Moment;
+    use core_rows::store::{Batch, Draft, KindDecl, Shape};
+
+    const LETTER: Name = Name::new("test.letter");
+    let (a, b) = (room("a"), room("b"));
+    let indexed = |v: &mut Vault, table, label, place, at, text| {
+        let mut d = doc(label, place, text);
+        d.row.table = table;
+        d.written = Moment(at);
+        v.store_index(&d);
+        d.row
+    };
     let mut v = Vault::new();
-    put_rec(
-        &mut v,
-        10,
-        whole(),
-        "alpha beta gamma",
-        &[],
-        0,
-        vec![],
-        "act-10/d1",
-    );
-    put_rec(
-        &mut v,
-        11,
-        whole(),
-        "alpha beta gamma",
-        &[],
-        0,
-        vec![],
-        "act-11/d2",
-    );
-    put_rec(
-        &mut v,
-        12,
-        whole(),
-        "beta gamma",
-        &[],
-        0,
-        vec![],
-        "act-12/d3",
-    );
+    for (table, label, place, at, text) in [
+        (NOTE, "one", a, 30, "river mill"),
+        (NOTE, "two", b, 10, "river upstream"),
+        (LETTER, "three", a, 40, "river"),
+        (LETTER, "four", b, 50, "mill"),
+    ] {
+        indexed(&mut v, table, label, place, at, text);
+    }
+    let expected = [
+        "river",
+        "!!!",
+        "river mill",
+        "mill mill",
+        "upstream",
+        "secret",
+    ]
+    .map(String::from);
+    let mut terms = expected.to_vec();
+    terms.extend([" River ", "  "].map(String::from));
+    let full = all();
+    let recent = reader(vec![core_scope::Sight {
+        floor: 1,
+        ..sight(whole(), Some(20), None)
+    }]);
+    let public = v.view();
+    let before = corpus_stats(&SpyView::packed(&public), &full, &[], &[], &terms);
+    assert_eq!(before, counts(4, &expected, [3, 0, 1, 2, 1, 0]));
 
+    let secret = "secret river mill";
+    let restricted = indexed(&mut v, NOTE, "restricted", a, 30, secret);
+    let held = indexed(&mut v, NOTE, "held", a, 30, secret);
+    let guarded =
+        Draft::new(restricted, NOTE, a, vec![]).with_readers(Some(Readers::named([id("alice")])));
+    let holders = Draft::of(
+        holders_key(&held),
+        KIND_HOLDERS,
+        a,
+        &Holders::of_writer(id("bob")),
+    );
+    v.apply(&human(1), Batch::new().put(guarded).put(holders));
+    let mut kind = KindDecl::new(NOTE, TABLE_RECORD, Shape::Record);
+    kind.indexed.words = true;
+    let cx = human(1);
+    for origin in ["archive", "delete"] {
+        let mut new = record(secret, &[]);
+        new.origin = origin.as_bytes().to_vec();
+        new.place = a;
+        let (rid, writes) = put_record(&v.view(), &kind, &cx, new).unwrap();
+        v.apply(&cx, writes);
+        let key = record_key(rid);
+        let removed = if origin == "archive" {
+            archive(&v.view(), &cx, &key)
+        } else {
+            delete(&v.view(), &cx, &key, DeleteCause::Asked)
+        };
+        v.apply(&cx, removed.unwrap());
+    }
     let snap = v.view();
-    let reader = everyone();
-    let query_terms = terms(&["alpha", "beta", "gamma"]);
+    for scope in [&full, &recent] {
+        for tables in [vec![], vec![NOTE], vec![LETTER]] {
+            for inside in [vec![], vec![a], vec![b]] {
+                let read = |v: &SpyView<'_>| corpus_stats(v, scope, &tables, &inside, &terms);
+                let packed = read(&SpyView::packed(&snap));
+                assert_eq!(packed, read(&SpyView::new(&snap)));
+                assert_eq!(packed, read(&SpyView::new(&public)));
+                assert_eq!(packed.term_df["secret"], 0);
+            }
+        }
+    }
+    assert_eq!(
+        corpus_stats(&SpyView::packed(&snap), &full, &[], &[], &terms),
+        before
+    );
+}
 
-    // Baseline without deadline confirms all three terms have exact counts.
-    let baseline = word_corpus_stats(&snap, &reader, &[TABLE_RECORD], &[], &query_terms);
-    assert_eq!(baseline.documents, 3);
-    assert_eq!(baseline.term_df.get("alpha"), Some(&2));
-    assert_eq!(baseline.term_df.get("beta"), Some(&3));
-    assert_eq!(baseline.term_df.get("gamma"), Some(&3));
+#[test]
+fn a_missing_word_document_never_zeroes_the_remaining_postings() {
+    use super::vectors::{all, doc, room};
+    use core_memory::index::{IndexedRow, document_key, encode_row_key};
+    use core_rows::memory::Query;
+    use core_rows::store::Batch;
 
-    // Cut the second posting scan ("beta") mid-scan at both 0 and 1 rows.
-    for max_rows in [0, 1] {
-        let scoped_view = DeadlineView::cut_on_posting_scan(&snap, 2, max_rows);
-        let scoped = word_corpus_stats(&scoped_view, &reader, &[TABLE_RECORD], &[], &query_terms);
-        assert_eq!(scoped.documents, 3);
-        assert_eq!(
-            scoped.term_df.get("alpha"),
-            Some(&2),
-            "prior completed term must stay exact"
-        );
+    let mut v = Vault::new();
+    let first = doc("a", room("a"), "river stones");
+    let second = doc("b", room("a"), "river reeds");
+    v.store_index(&first);
+    v.store_index(&second);
+    let lost = document_key(&IndexedRow::of(&first), &encode_row_key(&first.row));
+    v.apply(&human(1), Batch::new().delete(lost));
+    let query = Query {
+        words: Some("river".into()),
+        limit: 10,
+        ..Default::default()
+    };
+    let hits = index::search(&v.view(), &all(), &query);
+    assert_eq!(hits.len(), 2);
+    for row in [first.row, second.row] {
         assert!(
-            !scoped.term_df.contains_key("beta"),
-            "single-token term cut at {max_rows} rows must be omitted, not recorded as partial"
+            hits.iter()
+                .any(|h| h.row == row && h.score.is_finite() && h.score > 0.)
         );
-        assert!(
-            !scoped.term_df.contains_key("gamma"),
-            "subsequent term after deadline cut must be omitted"
-        );
-        assert_eq!(scoped.term_df.len(), 1);
-        assert!(scoped_view.cut.get());
-        assert_eq!(scoped_view.posting_scans.get(), 2);
-
-        let narrowed_view = DeadlineView::cut_on_posting_scan(&snap, 2, max_rows);
-        let narrowed = NarrowedMemory
-            .word_corpus_stats(&narrowed_view, &[TABLE_RECORD], &[], &query_terms)
-            .expect("NarrowedMemory provides word_corpus_stats");
-        assert_eq!(narrowed, scoped);
-        assert!(narrowed_view.cut.get());
-        assert_eq!(narrowed_view.posting_scans.get(), 2);
     }
 }
 
 #[test]
-fn word_corpus_stats_omits_multi_token_term_when_deadline_fires_between_parts() {
+fn words_inside_unspaced_japanese_text_rank_the_matching_row_first() {
+    let river = "今日は川へ行きました";
+    assert!(index::tokenise(river).len() > 3);
     let mut v = Vault::new();
-    // "fence" matches two documents that do NOT contain "first", and "first" matches a
-    // third document that does NOT contain "fence", so true DF("fence-first") == 0.
-    put_rec(
-        &mut v,
-        10,
-        whole(),
-        "alpha fence only",
-        &[],
-        0,
-        vec![],
-        "act-10/d1",
-    );
-    put_rec(
-        &mut v,
-        11,
-        whole(),
-        "fence alone",
-        &[],
-        0,
-        vec![],
-        "act-11/d2",
-    );
-    put_rec(
-        &mut v,
-        12,
-        whole(),
-        "first zeta",
-        &[],
-        0,
-        vec![],
-        "act-12/d3",
-    );
-
-    let snap = v.view();
-    let reader = everyone();
-    let query_terms = terms(&["alpha", "fence-first", "zeta"]);
-
-    // Baseline without deadline confirms true DF("fence-first") is 0.
-    let baseline = word_corpus_stats(&snap, &reader, &[TABLE_RECORD], &[], &query_terms);
-    assert_eq!(baseline.documents, 3);
-    assert_eq!(baseline.term_df.get("alpha"), Some(&1));
-    assert_eq!(baseline.term_df.get("fence-first"), Some(&0));
-    assert_eq!(baseline.term_df.get("zeta"), Some(&1));
-
-    // Scan 1 completes "alpha"; scan 2 completes the first part ("fence") of "fence-first"
-    // with 2 rows, then past_deadline() fires before scanning the second part ("first").
-    let scoped_view = DeadlineView::deadline_after_posting_scans(&snap, 2);
-    let scoped = word_corpus_stats(&scoped_view, &reader, &[TABLE_RECORD], &[], &query_terms);
-    assert_eq!(scoped.documents, 3);
-    assert_eq!(scoped.term_df.get("alpha"), Some(&1));
-    assert!(
-        !scoped.term_df.contains_key("fence-first"),
-        "multi-token term cut between parts must be omitted, never recorded as first part's count"
-    );
-    assert!(!scoped.term_df.contains_key("zeta"));
-    assert_eq!(scoped.term_df.len(), 1);
-    assert!(scoped_view.cut.get());
-    assert_eq!(scoped_view.posting_scans.get(), 2);
-
-    let narrowed_view = DeadlineView::deadline_after_posting_scans(&snap, 2);
-    let narrowed = NarrowedMemory
-        .word_corpus_stats(&narrowed_view, &[TABLE_RECORD], &[], &query_terms)
-        .expect("NarrowedMemory provides word_corpus_stats");
-    assert_eq!(narrowed, scoped);
-    assert!(narrowed_view.cut.get());
-    assert_eq!(narrowed_view.posting_scans.get(), 2);
-}
-
-#[test]
-fn word_corpus_stats_omits_multi_token_term_when_second_part_scan_is_cut() {
-    let mut v = Vault::new();
-    // All three documents hold both "fence" and "first", so true DF("fence-first") == 3.
-    put_rec(
-        &mut v,
-        10,
-        whole(),
-        "alpha note",
-        &[("title", "Fence-first")],
-        0,
-        vec![],
-        "act-10/d1",
-    );
-    put_rec(
-        &mut v,
-        11,
-        whole(),
-        "middle note",
-        &[("title", "Fence-first")],
-        0,
-        vec![],
-        "act-11/d2",
-    );
-    put_rec(
-        &mut v,
-        12,
-        whole(),
-        "zeta note",
-        &[("title", "Fence-first")],
-        0,
-        vec![],
-        "act-12/d3",
-    );
-
-    let snap = v.view();
-    let reader = everyone();
-    let query_terms = terms(&["alpha", "fence-first", "zeta"]);
-
-    // Baseline without deadline confirms true DF("fence-first") is 3.
-    let baseline = word_corpus_stats(&snap, &reader, &[TABLE_RECORD], &[], &query_terms);
-    assert_eq!(baseline.documents, 3);
-    assert_eq!(baseline.term_df.get("alpha"), Some(&1));
-    assert_eq!(baseline.term_df.get("fence-first"), Some(&3));
-    assert_eq!(baseline.term_df.get("zeta"), Some(&1));
-
-    // Scan 1 completes "alpha"; scan 2 completes "fence" (3 rows); scan 3 cuts "first" mid-scan.
-    for max_rows in [0, 1] {
-        let scoped_view = DeadlineView::cut_on_posting_scan(&snap, 3, max_rows);
-        let scoped = word_corpus_stats(&scoped_view, &reader, &[TABLE_RECORD], &[], &query_terms);
-        assert_eq!(scoped.documents, 3);
-        assert_eq!(scoped.term_df.get("alpha"), Some(&1));
-        assert!(
-            !scoped.term_df.contains_key("fence-first"),
-            "multi-token term whose second part was cut at {max_rows} rows must be omitted"
-        );
-        assert!(!scoped.term_df.contains_key("zeta"));
-        assert_eq!(scoped.term_df.len(), 1);
-        assert!(scoped_view.cut.get());
-        assert_eq!(scoped_view.posting_scans.get(), 3);
-
-        let narrowed_view = DeadlineView::cut_on_posting_scan(&snap, 3, max_rows);
-        let narrowed = NarrowedMemory
-            .word_corpus_stats(&narrowed_view, &[TABLE_RECORD], &[], &query_terms)
-            .expect("NarrowedMemory provides word_corpus_stats");
-        assert_eq!(narrowed, scoped);
-        assert!(narrowed_view.cut.get());
-        assert_eq!(narrowed_view.posting_scans.get(), 3);
-    }
+    let first = put(&mut v, 100, record(river, &[]));
+    let second = put(&mut v, 101, record("明日は山に登ります", &[]));
+    let found = |words| v.word_rows(&everyone(), words, None, 10);
+    assert_eq!(found("行きました").first(), Some(&first));
+    assert_eq!(found("登ります").first(), Some(&second));
+    assert!(found("海").is_empty());
 }

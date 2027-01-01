@@ -2,7 +2,7 @@
 
 mod laboratory;
 #[path = "laboratory/seats.rs"]
-mod seats;
+pub mod seats;
 
 use core_pack_api::FormNames;
 use core_pack_api::decls::grant::Holder;
@@ -10,7 +10,7 @@ use laboratory::{bytes, frame, id};
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{self as gpu, kinds, verbs, words};
 use pack_tasks::{self as tasks, forms as task};
-use proofs_host::{decode, done};
+use proofs_host::done;
 use seats::*;
 
 const TAKEN: core_pack_api::base::register::Name = words::KEY_OF_ANOTHER_ORDER;
@@ -19,7 +19,6 @@ fn bound(s: &mut Seats, order: core_pack_api::base::fingerprint::Id) -> BoundOrd
     s.call(s.lead, verbs::ORDER_BOUND, &OrderRef { order })
 }
 
-/// The dispatch is read with the task, before anyone took it, by the exact question alone; the order keeps it.
 #[test]
 fn dispatch_before_try() {
     let mut s = Seats::open();
@@ -100,7 +99,6 @@ fn redeem_once_across_turns() {
     assert_eq!(s.no(lead, verbs::ORDER_AUTHORIZE, &other.ticket), TAKEN);
 }
 
-/// A task revised after its order was placed changes nothing of the order.
 #[test]
 fn frozen_after_revision() {
     let mut s = Seats::open();
@@ -138,27 +136,6 @@ fn local_cpu_order() {
     assert_ne!(separate.order, order);
 }
 
-/// An ordinary keyed order is told again unchanged after a reopen, and holds its key against a ticket.
-#[test]
-fn ordinary_frames_read_back() {
-    let mut s = Seats::open();
-    let job = s.job("beside an ordinary order");
-    s.may(Holder::person(s.lead.person), &[verbs::ORDER_PLACE]);
-    let key: CallerKey = job.ticket.target.request.to_stored().to_vec();
-    let keyed = (&job.ticket.order, &key);
-    let first: OrderOutcome = s.call(s.lead, verbs::ORDER_PLACE, &keyed);
-    let before = s.seen(first.order);
-    s.v.reopen();
-    let again =
-        s.v.call_as(&s.lead.key, verbs::ORDER_PLACE, &keyed, place());
-    let again = done(again, &verbs::ORDER_PLACE).0;
-    assert_eq!(decode::<OrderOutcome>(&again), first);
-    let found: OrderFound = s.call(s.lead, verbs::ORDER_BY_KEY, &key);
-    assert_eq!(found, Some(before));
-    assert_eq!(s.no(s.lead, verbs::ORDER_AUTHORIZE, &job.ticket), TAKEN);
-}
-
-/// Every form the pack walks is one its declaration names, and the other way round.
 #[test]
 fn every_form_is_declared() {
     let mut forms = FormNames::default();

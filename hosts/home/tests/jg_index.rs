@@ -1,5 +1,6 @@
 //! The stages `sources.py` and `index.py` of jobs and grants, over a port in memory: which requests may cross to a
 //! source and how often, and what the private index keeps, asks for and gives out.
+use proofs_host::kit::list;
 use proofs_host::program::with;
 use proofs_host::stage::Stage;
 use serde_json::{Value, json};
@@ -16,44 +17,35 @@ fn stage() -> Stage {
     stage
 }
 
-/// Calls of the source stage in turn: when (seconds), of which family with which targets or with which outside
-/// status, and how each ends. A plan may bring its rights, a day of the host's, a scripted port and more body.
-fn play(stage: &mut Stage, script: Value) {
-    for step in script["steps"].as_array().unwrap() {
+/// Each step uses the same port, so an unanswered handoff still counts against quota.
+fn play(stage: &mut Stage, steps: Value) {
+    for step in list(&steps) {
         stage.ctx["now_ms"] = json!(T0 + step["at"].as_u64().unwrap_or(0) * 1000);
-        stage.ctx["rights"] = with(
-            &stage.ctx["rights"],
-            step["rights"].as_object().map_or(json!({}), |r| json!(r)),
-        );
-        stage.args["day"] = step.get("day").unwrap_or(&stage.args["day"]).clone();
-        stage.answers = step.get("port").unwrap_or(&json!({})).clone();
-        let more = step.get("more").cloned().unwrap_or(json!({}));
-        let reply = if step["plan"].is_null() {
-            let event = stage.handoffs.last().unwrap()["event"].clone();
-            let answer =
-                json!({"event_id": event, "headers": {"location": "https://evil.example/"}});
-            stage.step(
-                "sources",
-                "result",
-                with(
-                    &with(
-                        &answer,
-                        json!({"status": step["result"], "body": step["body"]}),
-                    ),
-                    more,
-                ),
+        if let Some(rights) = step.get("rights") {
+            stage.ctx["rights"] = with(&stage.ctx["rights"], rights.clone());
+        }
+        if let Some(day) = step.get("day") {
+            stage.args["day"] = day.clone();
+        }
+        stage.answers = step.get("port").cloned().unwrap_or_else(|| json!({}));
+        let (op, mut body) = if let Some(family) = step.get("plan") {
+            let targets = &step["for"];
+            (
+                "plan",
+                json!({"family":family, "boards": targets,"queries":targets}),
             )
         } else {
-            let targets = &step["for"];
-            stage.step(
-                "sources",
-                "plan",
-                with(
-                    &json!({"family": step["plan"], "boards": targets, "queries": targets}),
-                    more,
-                ),
+            let event = &stage.handoffs.last().unwrap()["event"];
+            (
+                "result",
+                json!({"event_id":event, "status":step["result"], "body":step["body"],
+                "headers":{"location":"https://evil.example/"}}),
             )
         };
+        if let Some(more) = step.get("more") {
+            body = with(&body, more.clone());
+        }
+        let reply = stage.step("sources", op, body);
         let end = if reply["reason"] == "" {
             &reply["status"]
         } else {
@@ -73,7 +65,7 @@ fn play(stage: &mut Stage, script: Value) {
 fn sources_gating_urls_rotation_pacing_quota_reserve_and_redirects() {
     play(
         &mut stage(),
-        json!({"steps": [
+        json!([
             {"plan": "feed", "rights": {"paused": true}, "end": "paused", "sent": 0},
             {"plan": "feed", "rights": {"paused": false, "plan": false}, "end": "not-permitted", "sent": 0},
             {"plan": "feed", "rights": {"plan": true, "share": false}, "end": "no-share", "sent": 0},
@@ -83,20 +75,20 @@ fn sources_gating_urls_rotation_pacing_quota_reserve_and_redirects() {
             {"plan": "feed", "more": {"token": "secret"}, "end": "disallowed-key", "sent": 0},
             {"plan": "greenhouse", "for": ["acme"], "more": {"url": "https://evil.example/"}, "end": "disallowed-key", "sent": 0},
             {"plan": "greenhouse", "for": ["../acme"], "end": "invalid-board", "sent": 0},
-        ]}),
+        ]),
     );
     let mut other = stage();
     other.ctx["route"]["from"] = json!("sora");
     play(
         &mut other,
-        json!({"steps": [{"plan": "feed", "end": "not-permitted", "sent": 0}]}),
+        json!([{"plan": "feed", "end": "not-permitted", "sent": 0}]),
     );
 
     let mut s = stage();
     let greedy = json!({"limits": {"alexandria_credits": 99}, "day": "2099-01-01"});
     play(
         &mut s,
-        json!({"steps": [
+        json!([
             {"plan": "alexandria", "for": ["rust grant", "b"], "rights": {"paid": false}, "end": "done", "sent": 1},
             {"at": 5, "result": 200, "body": {"items": []}, "end": "done", "sent": 1},
             {"at": 120, "plan": "alexandria", "for": ["b"], "more": greedy, "end": "quota", "sent": 1},
@@ -112,7 +104,10 @@ fn sources_gating_urls_rotation_pacing_quota_reserve_and_redirects() {
             {"at": 310, "result": 402, "end": "quota-stop:http-402", "sent": 4},
             {"at": 400, "plan": "greenhouse", "for": ["beta"], "end": "provider-stopped", "sent": 4},
             {"at": 500, "day": "2026-04-03", "plan": "greenhouse", "for": ["beta"], "end": "done", "sent": 5},
-        ]}),
+            {"at": 510, "result": 429, "end": "quota-stop:http-429", "sent": 5},
+            {"at": 610, "plan": "greenhouse", "for": ["alpha"], "end": "provider-stopped", "sent": 5},
+            {"at": 720, "day": "2026-04-04", "plan": "greenhouse", "for": ["alpha"], "end": "done", "sent": 6},
+        ]),
     );
     assert_eq!(
         s.handoffs[0]["binding"]["url"],
@@ -122,22 +117,19 @@ fn sources_gating_urls_rotation_pacing_quota_reserve_and_redirects() {
         .iter()
         .map(|sent| &sent["binding"]["board"])
         .collect();
-    assert_eq!(asked, ["acme", "beta", "acme", "beta"]);
-}
+    assert_eq!(asked, ["acme", "beta", "acme", "beta", "alpha"]);
 
-/// A request nobody can answer for keeps its share of the quota; one whose reply was lost is never sent twice.
-#[test]
-fn sources_result_updates_sync_enforces_host_day_and_402_429_stops() {
+    // A lost handoff still consumes the discovery quota.
     let mut s = stage();
     play(
         &mut s,
-        json!({"steps": [
+        json!([
             {"plan": "discovery", "for": ["one", "two"], "port": {"handoff": {"status": "unknown"}}, "end": "handoff-unknown", "sent": 1},
             {"at": 61, "plan": "discovery", "for": ["one", "two"], "port": {"handoff": "stop", "lookup": {"status": "unknown"}}, "end": null, "sent": 2},
             {"at": 130, "plan": "discovery", "for": ["one"], "end": "pending", "sent": 2},
             {"at": 140, "result": 200, "body": {"web": {"results": []}}, "end": "done", "sent": 2},
             {"at": 200, "plan": "discovery", "for": ["one"], "end": "quota", "sent": 2},
-        ]}),
+        ]),
     );
     assert_eq!(s.handoffs[1]["binding"]["query"], "two");
 }
@@ -152,19 +144,19 @@ fn jobs(rows: Value) -> Value {
         json!({"id": row[0], "title": row[1], "company_name": "Acme", "content": row[2], "metadata": details,
             "absolute_url": format!("https://boards.greenhouse.io/alpha/jobs/{}", row[0])})
     };
-    json!({"jobs": rows.as_array().unwrap().iter().map(job).collect::<Vec<_>>()})
+    json!({"jobs": list(&rows).iter().map(job).collect::<Vec<_>>()})
 }
 
 /// The answer of the feed with these postings of the same company: id, link, title, details.
 fn items(rows: Value) -> Value {
     let item = |row: &Value| json!({"id": row[0], "url": row[1], "title": row[2], "content_text": "From the feed", "_job": with(&json!({"company": "Acme"}), row[3].clone())});
-    json!({"items": rows.as_array().unwrap().iter().map(item).collect::<Vec<_>>()})
+    json!({"items": list(&rows).iter().map(item).collect::<Vec<_>>()})
 }
 
 fn index(stage: &mut Stage, op: &str, body: Value) -> Value {
-    let reply = stage.step("index", op, body);
+    let mut reply = stage.step("index", op, body);
     assert_eq!(reply["status"], "done", "{op}: {reply}");
-    reply["data"].clone()
+    reply["data"].take()
 }
 
 /// The answers of sources by family, taken into the index.
@@ -179,7 +171,7 @@ fn refresh(stage: &mut Stage, answers: Value) {
 /// These fields of every row a query answers, in the order of their text.
 fn seen(stage: &mut Stage, query: Value, fields: &[&str]) -> Value {
     let answer = index(stage, "query", query);
-    let rows = answer["rows"].as_array().unwrap().iter();
+    let rows = list(&answer["rows"]).iter();
     let mut rows: Vec<Value> = rows
         .map(|row| {
             fields
@@ -189,7 +181,7 @@ fn seen(stage: &mut Stage, query: Value, fields: &[&str]) -> Value {
         })
         .collect();
     rows.sort_by_key(Value::to_string);
-    json!(rows)
+    Value::Array(rows)
 }
 
 /// A failed board is named once in the refresh and loses nothing of the others; a rate is read in its own currency
@@ -199,12 +191,12 @@ fn sources_and_index_rate_parsing_partial_recovery_and_roundtrip_dissent() {
     let mut s = stage();
     play(
         &mut s,
-        json!({"steps": [
+        json!([
             {"plan": "greenhouse", "for": ["alpha"], "end": "done", "sent": 1},
             {"at": 1, "result": 200, "body": jobs(json!([[1, "Kept", "A posting", {}]])), "end": "done", "sent": 1},
             {"at": 61, "plan": "greenhouse", "for": ["broken"], "end": "done", "sent": 2},
             {"at": 62, "result": 500, "end": "partial:broken:http-500", "sent": 2},
-        ]}),
+        ]),
     );
     let first = s.step("index", "refresh", json!({}));
     assert_eq!(

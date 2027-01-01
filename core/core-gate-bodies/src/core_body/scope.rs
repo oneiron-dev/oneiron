@@ -1,12 +1,6 @@
-//! Scope's verbs (DESIGN.md 3.11; step 3, 1.1): make a room; add to it, set a role in it, remove
-//! from it, leave it, archive it, restore it; start a private thread in a room, add to it, remove
-//! from it, leave it; give a contact its scope.
-//!
-//! Scope sits below the Store and cannot name it: it gives row bodies and pure moves, and its rows
-//! are written HERE (Scope's notes, "For the lead"): one row per room in `scope.room`, one per
-//! thread in `scope.thread`, one per contact in `scope.contact`, each the roster after the move.
-//! Who may move inside a room is the room's own roles (Scope's), read from the roster; the actor's
-//! kind (human or agent) is People's answer, handed to Scope as a value. An agent never adds itself.
+//! Scope supplies pure roster moves. The Gate stores one resulting roster
+//! per room, thread or contact. The room's roles govern membership changes.
+//! People supplies the actor's kind, so an agent cannot add itself.
 // OPEN[S1-Q1]: under A how talk behaves is the talk pack's and it calls these verbs; under B they stay as they are.
 
 use super::{answer, args, inside_act_place, person_of, read_answer, words};
@@ -28,8 +22,8 @@ use core_scope::description::{self, Description, Kind};
 pub use core_scope::log::History;
 use core_scope::log::RoomStatus;
 use core_scope::roles::RoomRoles;
-use core_scope::room::{Changed, RoomRoster, RoomState};
-use core_scope::thread::{PrivateThread, ThreadState};
+use core_scope::room::{Changed, RoomMoveRefusal, RoomRoster, RoomState};
+use core_scope::thread::{PrivateThread, ThreadMoveRefusal, ThreadState};
 use core_scope::{
     Actor, ActorKind, Roster, ScopeValueRules, Sight, TABLE_CONTACT, TABLE_RELEASE, TABLE_ROOM,
     TABLE_THREAD, VaultStanding,
@@ -37,9 +31,7 @@ use core_scope::{
 use serde::de::{self, IntoDeserializer, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// The effect of a move on a room's or a thread's roster.
 pub const EFFECT_ROSTER: Name = Name::new("scope.roster");
-/// The effect of giving an outside reader its scope.
 pub const EFFECT_CONTACT_SCOPE: Name = Name::new("scope.contact_scope");
 
 /// The purposes of the ids of a room and a thread: made from the act that makes them, so a repeat
@@ -83,13 +75,6 @@ const F_ROSTER_SEEN: Name = Name::new("scope.roster_seen");
 const F_ROOMS_SEEN: Name = Name::new("scope.rooms_seen");
 const F_RELEASE_INPUT: Name = Name::new("scope.release_input");
 const F_RELEASE_OUTPUT: Name = Name::new("scope.release_output");
-
-#[cfg(test)]
-#[path = "scope_one_room_tests.rs"]
-mod scope_one_room_tests;
-#[cfg(test)]
-#[path = "scope_owner_tests.rs"]
-mod scope_owner_tests;
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     vec![
@@ -175,7 +160,6 @@ pub(crate) fn kinds() -> Vec<KindDecl> {
         .collect()
 }
 
-/// The kind of the rows of one of Scope's tables, as Scope names it.
 fn kind_of(table: &Name) -> Name {
     core_scope::body_kinds()
         .into_iter()
@@ -183,10 +167,6 @@ fn kind_of(table: &Name) -> Name {
         .map(|k| k.kind)
         .expect("Scope names one kind for each table")
 }
-
-// ---------------------------------------------------------------------------------------------
-// The declarations
-// ---------------------------------------------------------------------------------------------
 
 /// A move on a roster, at the place its frame names (the roster's own place), under the power to
 /// do reversible work: who may move inside a room is the room's roles, Scope's.
@@ -362,10 +342,6 @@ fn release_decl() -> VerbDecl {
         )
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// The forms
-// ---------------------------------------------------------------------------------------------
 
 /// The input of a verb that takes nothing but its frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -676,10 +652,6 @@ pub struct ReleaseOutput {
     pub presence_notice: bool,
 }
 
-// ---------------------------------------------------------------------------------------------
-// The rows, written here from Scope's pure moves
-// ---------------------------------------------------------------------------------------------
-
 /// The batch that writes a roster row, expecting the row exactly as it was read (or absent).
 fn put_row(
     found: Option<&Row>,
@@ -705,7 +677,6 @@ fn no_roster(what: &str) -> Refusal {
     Refusal::new(words::NO_SUCH_ROSTER, format!("no such {what}"))
 }
 
-/// A room's roster, inside the act's place.
 fn read_room(view: &dyn View, cx: &ActContext, room: Id) -> Result<(Row, RoomRoster), Refusal> {
     let row = view.get(&room_key(room)).ok_or_else(|| no_roster("room"))?;
     let roster = RoomRoster::from_bytes(&row.body)?;
@@ -869,13 +840,6 @@ fn actor(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<Actor, Refusal> {
     })
 }
 
-/// Whether the proved mover stands as an Owner of the vault, the implicit owner of every room, judged as the fold of
-/// Scope's signed acts judges it (`core-gate-read`, `fold_scope` with `owner_grade_at`): an Owner by Grant's answer AND
-/// proved at owner grade by the key that signs the act (`CoreFacts::signer`: this machine's key when it speaks for the
-/// mover, else the key on the mover's own device; People's `whom_signer_proves`: an owner key or the first Owner's
-/// sign-in, never a device key or a limited key). With no root nothing is signed and no fold judges the move: Grant's
-/// answer stands alone. A line written on a standing the fold rebuilds otherwise (Outside against Roster) would count
-/// for nothing; an Owner whom no key here signs for stands as anyone else, and the Gate refuses the act's drafts.
 fn proved_signer(
     facts: &CoreFacts<'_>,
     person: core_people::PersonId,
@@ -889,59 +853,6 @@ fn proved_signer(
     .filter(|s| s.person == person)
 }
 
-/// The mover's vault standing together with whether an Owner opening would actually open this call.
-/// An `Owner` standing can never be `eligible_closed`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CheckedStanding {
-    Owner,
-    Admin { eligible_closed: bool },
-    Other { eligible_closed: bool },
-}
-
-impl CheckedStanding {
-    fn standing(self) -> VaultStanding {
-        match self {
-            Self::Owner => VaultStanding::Owner,
-            Self::Admin { .. } => VaultStanding::Admin,
-            Self::Other { .. } => VaultStanding::Other,
-        }
-    }
-
-    fn eligible_closed(self) -> bool {
-        match self {
-            Self::Owner => false,
-            Self::Admin { eligible_closed } | Self::Other { eligible_closed } => eligible_closed,
-        }
-    }
-
-    fn deny_if_eligible(self, _facts: &CoreFacts<'_>, refusal: Refusal) -> Refusal {
-        let _ = self.eligible_closed();
-        refusal
-    }
-}
-
-fn map_room_move(
-    _checked: CheckedStanding,
-    _facts: &CoreFacts<'_>,
-    err: core_scope::room::RoomMoveRefusal,
-) -> Refusal {
-    match err {
-        core_scope::room::RoomMoveRefusal::Authority(r)
-        | core_scope::room::RoomMoveRefusal::Other(r) => r,
-    }
-}
-
-fn map_thread_move(
-    _checked: CheckedStanding,
-    _facts: &CoreFacts<'_>,
-    err: core_scope::thread::ThreadMoveRefusal,
-) -> Refusal {
-    match err {
-        core_scope::thread::ThreadMoveRefusal::Authority(r)
-        | core_scope::thread::ThreadMoveRefusal::Other(r) => r,
-    }
-}
-
 fn read_standing(facts: &CoreFacts<'_>) -> VaultStanding {
     if facts.grant_basis().is_granted() {
         VaultStanding::Owner
@@ -950,71 +861,35 @@ fn read_standing(facts: &CoreFacts<'_>) -> VaultStanding {
     }
 }
 
-fn standing_for_proved(
-    proved: core_people::SignerProves,
-    facts: &CoreFacts<'_>,
-) -> CheckedStanding {
-    let (can_direct, can_open) = (proved.owner_grade(), proved.how().more_than_a_sign_in());
-    if !can_direct && !can_open {
-        return CheckedStanding::Other {
-            eligible_closed: false,
-        };
-    }
-    match facts.grant_basis() {
-        core_decls::grant::GrantBasis::Owner { .. } => {
-            if can_direct {
-                CheckedStanding::Owner
-            } else {
-                CheckedStanding::Other {
-                    eligible_closed: false,
-                }
-            }
-        }
-        core_decls::grant::GrantBasis::Role { .. }
-        | core_decls::grant::GrantBasis::Explicit { .. }
-        | core_decls::grant::GrantBasis::LegacyOpening { .. }
-        | core_decls::grant::GrantBasis::Once { .. } => {
-            if can_open {
-                CheckedStanding::Owner
-            } else {
-                CheckedStanding::Other {
-                    eligible_closed: false,
-                }
-            }
-        }
-        core_decls::grant::GrantBasis::None => CheckedStanding::Other {
-            eligible_closed: can_open,
-        },
-    }
-}
-
-fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> CheckedStanding {
+// Match the fold's signer checks. A direct owner needs an owner-grade key, a delegated
+// power needs more than sign-in. An unrooted move has no signature to check.
+fn owner_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> VaultStanding {
+    use core_decls::grant::GrantBasis;
     let Some(person) = cx.actor.as_person() else {
-        return CheckedStanding::Other {
-            eligible_closed: false,
-        };
+        return VaultStanding::Other;
     };
     if !facts.folded.rooted {
-        return if facts.grant_basis().is_granted() {
-            CheckedStanding::Owner
-        } else {
-            CheckedStanding::Other {
-                eligible_closed: true,
-            }
-        };
+        return read_standing(facts);
     }
-    proved_signer(facts, person).map_or(
-        CheckedStanding::Other {
-            eligible_closed: false,
-        },
-        |proved| standing_for_proved(proved, facts),
-    )
+    let Some(proved) = proved_signer(facts, person) else {
+        return VaultStanding::Other;
+    };
+    let authorized = match facts.grant_basis() {
+        GrantBasis::Owner { .. } => proved.owner_grade(),
+        GrantBasis::Role { .. }
+        | GrantBasis::Explicit { .. }
+        | GrantBasis::LegacyOpening { .. }
+        | GrantBasis::Once { .. } => proved.how().more_than_a_sign_in(),
+        GrantBasis::None => false,
+    };
+    if authorized {
+        VaultStanding::Owner
+    } else {
+        VaultStanding::Other
+    }
 }
 
-/// The mover's proved standing in the vault, for a private thread's people (design chapter 6: "anyone in the thread or
-/// the Owner or an Admin may add or remove people"): an Owner by Grant's answer; an Admin when Grant's judgement on use
-/// says a Grant of the Admin role over the whole vault gives the mover one of that role's powers now. So a Grant that ran
-/// out, was narrowed or taken back, and a Delegate whose parent Grant has ended, make no Admin.
+// An expired, narrowed or revoked grant (including its delegates) must confer no standing.
 // TRIAL[join-admin-1]: Grant has no judgement of a role on use; asked power by power of the Admin role, and Grant names the first Grant that gives a power, so an Admin whose every power an earlier Grant of theirs also gives is not seen as one.
 fn is_vault_admin(cx: &ActContext, facts: &CoreFacts<'_>) -> bool {
     let (f, table) = (facts.folded, facts.folded.role_table());
@@ -1047,30 +922,19 @@ fn is_vault_admin(cx: &ActContext, facts: &CoreFacts<'_>) -> bool {
         .is_some_and(|powers| powers.iter().any(given_now))
 }
 
-fn vault_standing(cx: &ActContext, facts: &CoreFacts<'_>) -> CheckedStanding {
-    owner_standing(cx, facts)
-}
-
-fn vault_standing_for_add(
+fn standing_for_add(
     cx: &ActContext,
     facts: &CoreFacts<'_>,
     history: History,
-) -> CheckedStanding {
-    let owner = owner_standing(cx, facts);
-    if owner == CheckedStanding::Owner {
-        return owner;
+    standing: VaultStanding,
+) -> VaultStanding {
+    if standing != VaultStanding::Owner && history == History::FromNow && is_vault_admin(cx, facts)
+    {
+        VaultStanding::Admin
+    } else {
+        standing
     }
-    if history == History::FromNow && is_vault_admin(cx, facts) {
-        return CheckedStanding::Admin {
-            eligible_closed: owner.eligible_closed(),
-        };
-    }
-    owner
 }
-
-// ---------------------------------------------------------------------------------------------
-// The bodies
-// ---------------------------------------------------------------------------------------------
 
 /// A room at the act's place, with the shipped room roles; its maker is its first member. The
 /// room's id is the fingerprint of its making (`RoomRoster::make_at`), which the fold of
@@ -1124,25 +988,34 @@ fn make_room(
     })
 }
 
+fn link_refusal() -> Refusal {
+    Refusal::new(
+        core_scope::words::NOT_THE_OWNER,
+        "a room is linked only in a rooted vault, by a person (not an agent) who holds scope.power.link_room_project: every Owner, or anyone an Owner gave it to",
+    )
+}
+
+fn link_request(
+    cx: &ActContext,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<LinkRoomProject, Refusal> {
+    let pair = args(&link_room_project_decl(), cx, input)?;
+    if !facts.folded.rooted || actor(cx, facts)?.kind != ActorKind::Human {
+        return Err(link_refusal());
+    }
+    Ok(pair)
+}
+
 fn link_room_project(
     cx: &ActContext,
     view: &dyn View,
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    let pair: LinkRoomProject = args(&link_room_project_decl(), cx, input)?;
-    let not_the_owner = || {
-        Refusal::new(
-            core_scope::words::NOT_THE_OWNER,
-            "a room is linked only in a rooted vault, by a person (not an agent) who holds scope.power.link_room_project: every Owner, or anyone an Owner gave it to",
-        )
-    };
-    if !facts.folded.rooted || actor(cx, facts)?.kind != ActorKind::Human {
-        return Err(not_the_owner());
-    }
-    let checked = owner_standing(cx, facts);
-    if checked.standing() != VaultStanding::Owner {
-        return Err(checked.deny_if_eligible(facts, not_the_owner()));
+    let pair = link_request(cx, input, facts)?;
+    if owner_standing(cx, facts) != VaultStanding::Owner {
+        return Err(link_refusal());
     }
     read_room(view, cx, pair.room)?;
     if core_project::read_in_force(view, core_project::ProjectId(pair.project))
@@ -1218,6 +1091,32 @@ pub(crate) fn add_reaches(
     }))
 }
 
+impl RoomAdd {
+    fn apply(
+        self,
+        roster: &RoomRoster,
+        mover: &Actor,
+        standing: VaultStanding,
+        at: Moment,
+        facts: &CoreFacts<'_>,
+    ) -> Result<Changed<RoomRoster>, RoomMoveRefusal> {
+        let add = if let_back_in(facts, self.who) {
+            RoomRoster::add_let_back_in_checked
+        } else {
+            RoomRoster::add_by_checked
+        };
+        add(
+            roster,
+            mover,
+            standing,
+            self.who,
+            self.history,
+            self.role,
+            at,
+        )
+    }
+}
+
 fn add_to_room(
     cx: &ActContext,
     view: &dyn View,
@@ -1227,13 +1126,10 @@ fn add_to_room(
     let a: RoomAdd = args(&add_to_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
     let mover = actor(cx, facts)?;
-    let checked = owner_standing(cx, facts);
-    let standing = checked.standing();
-    let changed = match let_back_in(facts, a.who) {
-        true => roster.add_let_back_in_checked(&mover, standing, a.who, a.history, a.role, cx.at),
-        false => roster.add_by_checked(&mover, standing, a.who, a.history, a.role, cx.at),
-    }
-    .map_err(|err| map_room_move(checked, facts, err))?;
+    let standing = owner_standing(cx, facts);
+    let changed = a
+        .apply(&roster, &mover, standing, cx.at, facts)
+        .map_err(RoomMoveRefusal::into_refusal)?;
     Ok(write_room(facts, Some(&row), &changed))
 }
 
@@ -1246,10 +1142,10 @@ fn set_room_role(
     let a: RoomRole = args(&set_room_role_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
     let mover = actor(cx, facts)?;
-    let checked = owner_standing(cx, facts);
+    let standing = owner_standing(cx, facts);
     let changed = roster
-        .set_role_by_checked(&mover, checked.standing(), a.who, a.role, cx.at)
-        .map_err(|err| map_room_move(checked, facts, err))?;
+        .set_role_by_checked(&mover, standing, a.who, a.role, cx.at)
+        .map_err(RoomMoveRefusal::into_refusal)?;
     Ok(write_room(facts, Some(&row), &changed))
 }
 
@@ -1262,12 +1158,12 @@ fn remove_from_room(
     let a: RoomMember = args(&remove_from_room_decl(), cx, input)?;
     let (row, roster) = read_room(view, cx, a.room)?;
     let mover = actor(cx, facts)?;
-    let checked = owner_standing(cx, facts);
+    let standing = owner_standing(cx, facts);
     let implicit =
         core_gate_read::folded::is_house_room_agent(roster.place(), a.who, &facts.folded.people);
     let changed = roster
-        .remove_by_checked_with_implicit(&mover, checked.standing(), a.who, implicit, cx.at)
-        .map_err(|err| map_room_move(checked, facts, err))?;
+        .remove_by_checked_with_implicit(&mover, standing, a.who, implicit, cx.at)
+        .map_err(RoomMoveRefusal::into_refusal)?;
     Ok(write_room(facts, Some(&row), &changed))
 }
 
@@ -1303,7 +1199,7 @@ fn set_room_status(
     let room: Id = args(decl, cx, input)?;
     let (row, roster) = read_room(view, cx, room)?;
     let mover = actor(cx, facts)?;
-    let standing = owner_standing(cx, facts).standing();
+    let standing = owner_standing(cx, facts);
     let changed = roster.set_status_by(&mover, standing, status)?;
     Ok(changed.map_or_else(
         || answer(&roster.roster(), Batch::new()),
@@ -1340,11 +1236,9 @@ fn start_thread_standing(
     implicit_member: bool,
     cx: &ActContext,
     facts: &CoreFacts<'_>,
-) -> CheckedStanding {
+) -> VaultStanding {
     if room.state_of_with_implicit(&starter.who, implicit_member) == RoomState::In {
-        CheckedStanding::Other {
-            eligible_closed: false,
-        }
+        VaultStanding::Other
     } else {
         owner_standing(cx, facts)
     }
@@ -1365,16 +1259,16 @@ fn start_thread(
         starter.who,
         &facts.folded.people,
     );
-    let checked = start_thread_standing(&room_roster, &starter, implicit, cx, facts);
+    let standing = start_thread_standing(&room_roster, &starter, implicit, cx, facts);
     let started = PrivateThread::start_in_checked_with_implicit(
         &room_roster,
         cx.place,
         &starter,
-        checked.standing(),
+        standing,
         implicit,
         cx.at,
     )
-    .map_err(|err| map_thread_move(checked, facts, err))?;
+    .map_err(ThreadMoveRefusal::into_refusal)?;
     let thread = started.roster.thread();
     if view.get(&thread_key(thread)).is_some() {
         return Ok(answer(&thread, Batch::new()));
@@ -1386,6 +1280,24 @@ fn start_thread(
     })
 }
 
+impl ThreadAdd {
+    fn apply(
+        self,
+        roster: &PrivateThread,
+        mover: &Actor,
+        standing: VaultStanding,
+        at: Moment,
+        facts: &CoreFacts<'_>,
+    ) -> Result<Changed<PrivateThread>, ThreadMoveRefusal> {
+        let add = if let_back_in(facts, self.who) {
+            PrivateThread::add_let_back_in_checked
+        } else {
+            PrivateThread::add_by_checked
+        };
+        add(roster, mover, standing, self.who, self.history, at)
+    }
+}
+
 fn add_to_thread(
     cx: &ActContext,
     view: &dyn View,
@@ -1395,15 +1307,10 @@ fn add_to_thread(
     let a: ThreadAdd = args(&add_to_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, a.thread)?;
     let mover = actor(cx, facts)?;
-    // The vault standing, in the thread or not, as the fold judges the signed line (`owner_standing`): a line written
-    // on another standing (Outside against Roster) would count for nothing.
-    let checked = vault_standing_for_add(cx, facts, a.history);
-    let standing = checked.standing();
-    let changed = match let_back_in(facts, a.who) {
-        true => roster.add_let_back_in_checked(&mover, standing, a.who, a.history, cx.at),
-        false => roster.add_by_checked(&mover, standing, a.who, a.history, cx.at),
-    }
-    .map_err(|err| map_thread_move(checked, facts, err))?;
+    let standing = standing_for_add(cx, facts, a.history, owner_standing(cx, facts));
+    let changed = a
+        .apply(&roster, &mover, standing, cx.at, facts)
+        .map_err(ThreadMoveRefusal::into_refusal)?;
     write_thread(facts, &row, &changed, &mover, standing)
 }
 
@@ -1416,13 +1323,10 @@ fn remove_from_thread(
     let a: ThreadMember = args(&remove_from_thread_decl(), cx, input)?;
     let (row, roster) = read_thread(view, cx, a.thread)?;
     let mover = actor(cx, facts)?;
-    // The vault standing, in the thread or not, as the fold judges the signed line (`owner_standing`): a line written
-    // on another standing (Outside against Roster) would count for nothing.
-    let checked = vault_standing(cx, facts);
-    let standing = checked.standing();
+    let standing = owner_standing(cx, facts);
     let changed = roster
         .remove_by_checked(&mover, standing, a.who, cx.at)
-        .map_err(|err| map_thread_move(checked, facts, err))?;
+        .map_err(ThreadMoveRefusal::into_refusal)?;
     write_thread(facts, &row, &changed, &mover, standing)
 }
 
@@ -1493,8 +1397,7 @@ fn give_contact_scope(
             "giving contact sights outside the judged act place requires vault-wide authority",
         ));
     }
-    let checked = owner_standing(cx, facts);
-    let is_owner = checked.standing() == VaultStanding::Owner;
+    let is_owner = owner_standing(cx, facts) == VaultStanding::Owner;
     let given = ContactScope::give(
         a.contact,
         a.sights,
@@ -1503,8 +1406,7 @@ fn give_contact_scope(
             is_owner,
         },
         cx.at,
-    )
-    .map_err(|r| checked.deny_if_eligible(facts, r))?;
+    )?;
     let batch = put_row(
         found.as_ref(),
         key,
@@ -2052,30 +1954,15 @@ fn sink_present_readers(
         .collect()
 }
 
-fn release(
+// The caller binds a derivative to the declared placement and time. Check both against
+// the stored source and its lineage before passing those same dependencies to Scope.
+fn check_release_sources(
     cx: &ActContext,
     view: &dyn View,
-    input: &[u8],
-    facts: &CoreFacts<'_>,
-) -> Result<CoreAnswer, Refusal> {
-    use core_scope::placement::{Placement, ReleaseAuthority, ReleaseRecord, SourceDependency};
-
-    let req: ReleaseInput = args(&release_decl(), cx, input)?;
-    let (person, _kind) = person_of(cx, facts)?;
-    if !req.sink.is_inside(&cx.place) {
-        return Err(Refusal::new(
-            core_scope::words::RELEASE_UNAUTHORIZED,
-            "release target sink sits outside the judged act place",
-        ));
-    }
-
-    let is_owner = matches!(
-        facts.grant_basis,
-        core_decls::grant::GrantBasis::Owner { .. }
-    );
-    let profile = active_disclosure_profile(view, facts);
-
-    // Verify EVERY declared source against the store: never trust caller-fabricated place/written/band.
+    person: Id,
+    authority: core_scope::placement::ReleaseAuthority,
+    sources: &[core_scope::placement::SourceDependency],
+) -> Result<(), Refusal> {
     let on_roster = |of: Id, who: Id, written: Moment| {
         let room_bytes = view.get(&room_key(of)).map(|r| r.body);
         let thread_bytes = view.get(&thread_key(of)).map(|r| r.body);
@@ -2093,8 +1980,7 @@ fn release(
             "declared source is not authorized for release",
         )
     };
-    let mut verified_sources = Vec::with_capacity(req.sources.len());
-    for src in &req.sources {
+    for src in sources {
         let Some(row) = view.get(&src.source_key) else {
             return Err(source_denied());
         };
@@ -2139,17 +2025,17 @@ fn release(
             }
         }
         let row_written = row.stamp.when;
-        let store_placement = Placement {
+        let store_placement = core_scope::placement::Placement {
             place: row.place,
             band: effective_level,
         };
         if !cx.scope.admits(&row.place, row_written, effective_level) {
             return Err(source_denied());
         }
-        if !is_owner {
+        if authority != core_scope::placement::ReleaseAuthority::Owner {
             if !core_scope::row_readers::field_admits(
                 &cx.scope,
-                Some(person.0),
+                Some(person),
                 row.readers.as_ref(),
                 core_scope::row_readers::HeldAt {
                     place: row.place,
@@ -2160,7 +2046,7 @@ fn release(
                 return Err(source_denied());
             }
             if let Some(holders) = core_memory::holders_of(view, &src.source_key)
-                && !holders.names_person(person.0)
+                && !holders.names_person(person)
             {
                 return Err(source_denied());
             }
@@ -2173,18 +2059,26 @@ fn release(
         if src.placement != store_placement || src.written != row_written {
             return Err(source_denied());
         }
-        verified_sources.push(SourceDependency {
-            source_key: src.source_key.clone(),
-            source_id: src.source_id,
-            content_hash: src.content_hash,
-            placement: store_placement,
-            written: row_written,
-        });
     }
+    Ok(())
+}
 
-    let present_readers = sink_present_readers(
-        view, &req.sink, &cx.place, person.0, &cx.scope, cx.at, facts,
-    );
+fn release(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    use core_scope::placement::{ReleaseAuthority, ReleaseRecord};
+
+    let req: ReleaseInput = args(&release_decl(), cx, input)?;
+    let (person, _) = person_of(cx, facts)?;
+    if !req.sink.is_inside(&cx.place) {
+        return Err(Refusal::new(
+            core_scope::words::RELEASE_UNAUTHORIZED,
+            "release target sink sits outside the judged act place",
+        ));
+    }
 
     let authority = match facts.grant_basis {
         core_decls::grant::GrantBasis::Owner { .. } => ReleaseAuthority::Owner,
@@ -2195,8 +2089,14 @@ fn release(
         | core_decls::grant::GrantBasis::None => ReleaseAuthority::None,
     };
 
+    let profile = active_disclosure_profile(view, facts);
+    check_release_sources(cx, view, person.0, authority, &req.sources)?;
+    let present_readers = sink_present_readers(
+        view, &req.sink, &cx.place, person.0, &cx.scope, cx.at, facts,
+    );
+
     let decision = core_scope::placement::judge_release(
-        &verified_sources,
+        &req.sources,
         &req.derivative,
         req.sink,
         req.preview,
@@ -2217,7 +2117,7 @@ fn release(
             bound_digest: decision.bound_digest,
             sink: decision.sink,
             target_band: decision.target_band,
-            sources: verified_sources,
+            sources: req.sources,
             disclosure_profile: decision.disclosure_profile,
             presence_notice: decision.presence_notice,
         };
@@ -2304,13 +2204,7 @@ pub fn select_scope_power(
         return Ok(PowerRequirement::optional_act_power());
     }
     if *verb == LINK_ROOM_PROJECT {
-        let pair: LinkRoomProject = args(&link_room_project_decl(), cx, input)?;
-        if !facts.folded.rooted || actor(cx, facts)?.kind != ActorKind::Human {
-            return Err(Refusal::new(
-                core_scope::words::NOT_THE_OWNER,
-                "a room is linked only in a rooted vault, by a person (not an agent) who holds scope.power.link_room_project: every Owner, or anyone an Owner gave it to",
-            ));
-        }
+        let pair = link_request(cx, input, facts)?;
         let mut bound = Vec::new();
         if let Some(row) = view.get(&room_key(pair.room)) {
             bound.push((room_key(pair.room), row.version()));
@@ -2334,74 +2228,46 @@ pub fn select_scope_power(
         }
         return Ok(PowerRequirement::act_power_bound(bound));
     }
+    let room_power = |id, row: &Row, moved| {
+        let bound = vec![(room_key(id), row.version())];
+        match moved {
+            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
+            Err(RoomMoveRefusal::Authority(_)) => Ok(PowerRequirement::act_power_bound(bound)),
+            Err(RoomMoveRefusal::Other(r)) => Err(r),
+        }
+    };
     if *verb == ADD_TO_ROOM {
         let a: RoomAdd = args(&add_to_room_decl(), cx, input)?;
         let (row, roster) = read_room(view, cx, a.room)?;
         let mover = actor(cx, facts)?;
-        let bound = vec![(room_key(a.room), row.version())];
-        let res = match let_back_in(facts, a.who) {
-            true => roster.add_let_back_in_checked(
-                &mover,
-                VaultStanding::Other,
-                a.who,
-                a.history,
-                a.role,
-                cx.at,
-            ),
-            false => roster.add_by_checked(
-                &mover,
-                VaultStanding::Other,
-                a.who,
-                a.history,
-                a.role,
-                cx.at,
-            ),
-        };
-        return match res {
-            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
-            Err(core_scope::room::RoomMoveRefusal::Authority(_)) => {
-                Ok(PowerRequirement::act_power_bound(bound))
-            }
-            Err(core_scope::room::RoomMoveRefusal::Other(r)) => Err(r),
-        };
+        let room = a.room;
+        let moved = a.apply(&roster, &mover, VaultStanding::Other, cx.at, facts);
+        return room_power(room, &row, moved);
     }
     if *verb == SET_ROOM_ROLE {
         let a: RoomRole = args(&set_room_role_decl(), cx, input)?;
         let (row, roster) = read_room(view, cx, a.room)?;
         let mover = actor(cx, facts)?;
-        let bound = vec![(room_key(a.room), row.version())];
-        return match roster.set_role_by_checked(&mover, VaultStanding::Other, a.who, a.role, cx.at)
-        {
-            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
-            Err(core_scope::room::RoomMoveRefusal::Authority(_)) => {
-                Ok(PowerRequirement::act_power_bound(bound))
-            }
-            Err(core_scope::room::RoomMoveRefusal::Other(r)) => Err(r),
-        };
+        let moved = roster.set_role_by_checked(&mover, VaultStanding::Other, a.who, a.role, cx.at);
+        return room_power(a.room, &row, moved);
     }
     if *verb == REMOVE_FROM_ROOM {
         let a: RoomMember = args(&remove_from_room_decl(), cx, input)?;
         let (row, roster) = read_room(view, cx, a.room)?;
         let mover = actor(cx, facts)?;
-        let bound = vec![(room_key(a.room), row.version())];
         let implicit = core_gate_read::folded::is_house_room_agent(
             roster.place(),
             a.who,
             &facts.folded.people,
         );
-        return match roster.remove_by_checked_with_implicit(
+        let moved = roster.remove_by_checked_with_implicit(
             &mover,
             VaultStanding::Other,
             a.who,
             implicit,
             cx.at,
-        ) {
-            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
-            Err(core_scope::room::RoomMoveRefusal::Authority(_)) => {
-                Ok(PowerRequirement::act_power_bound(bound))
-            }
-            Err(core_scope::room::RoomMoveRefusal::Other(r)) => Err(r),
-        };
+        );
+        return room_power(a.room, &row, moved);
     }
     if *verb == START_THREAD {
         let room: Id = args(&start_thread_decl(), cx, input)?;
@@ -2423,69 +2289,57 @@ pub fn select_scope_power(
             bound,
         ));
     }
+    let thread_power = |id, row: &Row, moved| {
+        let bound = vec![(thread_key(id), row.version())];
+        match moved {
+            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
+            Err(ThreadMoveRefusal::Authority(_)) => Ok(PowerRequirement::act_power_bound(bound)),
+            Err(ThreadMoveRefusal::Other(r)) => Err(r),
+        }
+    };
     if *verb == ADD_TO_THREAD {
         let a: ThreadAdd = args(&add_to_thread_decl(), cx, input)?;
         let (row, roster) = read_thread(view, cx, a.thread)?;
         let mover = actor(cx, facts)?;
-        let bound = vec![(thread_key(a.thread), row.version())];
-        let base_standing = if a.history == History::FromNow && is_vault_admin(cx, facts) {
-            VaultStanding::Admin
-        } else {
-            VaultStanding::Other
-        };
-        let res = match let_back_in(facts, a.who) {
-            true => roster.add_let_back_in_checked(&mover, base_standing, a.who, a.history, cx.at),
-            false => roster.add_by_checked(&mover, base_standing, a.who, a.history, cx.at),
-        };
-        return match res {
-            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
-            Err(core_scope::thread::ThreadMoveRefusal::Authority(_)) => {
-                Ok(PowerRequirement::act_power_bound(bound))
-            }
-            Err(core_scope::thread::ThreadMoveRefusal::Other(r)) => Err(r),
-        };
+        let standing = standing_for_add(cx, facts, a.history, VaultStanding::Other);
+        let moved = a.apply(&roster, &mover, standing, cx.at, facts);
+        return thread_power(a.thread, &row, moved);
     }
     if *verb == REMOVE_FROM_THREAD {
         let a: ThreadMember = args(&remove_from_thread_decl(), cx, input)?;
         let (row, roster) = read_thread(view, cx, a.thread)?;
         let mover = actor(cx, facts)?;
-        let bound = vec![(thread_key(a.thread), row.version())];
-        return match roster.remove_by_checked(&mover, VaultStanding::Other, a.who, cx.at) {
-            Ok(_) => Ok(PowerRequirement::ordinary_bound(bound)),
-            Err(core_scope::thread::ThreadMoveRefusal::Authority(_)) => {
-                Ok(PowerRequirement::act_power_bound(bound))
-            }
-            Err(core_scope::thread::ThreadMoveRefusal::Other(r)) => Err(r),
-        };
+        let moved = roster.remove_by_checked(&mover, VaultStanding::Other, a.who, cx.at);
+        return thread_power(a.thread, &row, moved);
     }
     Ok(PowerRequirement::act_power())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::testing::{Bench, id, output, world};
+    use super::super::testing::{Bench, core_declaration, id, output, registered, world};
     use super::*;
+    use core_decls::grant::{GrantBasis, GrantId, Holder, Reach};
+    use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+    use core_people::PersonId;
     use core_people::PersonKind;
     use core_rows::scope::{Axis, Place, Window};
+    use core_rows::scope::{ScopeValue, level};
     use core_scope::ScopeValueRules;
-
-    fn roster_of(answer: &CoreAnswer) -> Roster {
-        match output(answer) {
-            ThreadSeen::Roster(roster) => roster,
-            outside => panic!("a mover in the thread is answered its roster, not {outside:?}"),
-        }
-    }
+    use core_scope::placement::{DerivativeSpec, Placement, ReleaseRecord, SourceDependency};
+    use std::collections::BTreeSet;
 
     fn room_place() -> Place {
-        Place {
-            relationship: Axis::One(id("kitchen talk")),
-            ..world()
-        }
+        relationship("kitchen talk")
     }
 
-    fn stored_room(b: &Bench, room: Id) -> RoomRoster {
-        RoomRoster::from_bytes(&b.view().get(&room_key(room)).expect("the room's row").body)
-            .expect("the row reads")
+    fn add_member(room: Id, who: Id, history: History) -> RoomAdd {
+        RoomAdd {
+            room,
+            who,
+            history,
+            role: None,
+        }
     }
 
     #[test]
@@ -2494,2295 +2348,1175 @@ mod tests {
         let ana = b.person("ana", PersonKind::Human);
         let dreamer = b.person("dreamer", PersonKind::Agent);
         let bob = b.person("bob", PersonKind::Human);
-        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
+        let place = room_place();
+        let room = b.room(ana, place);
         assert_eq!(
             room,
-            RoomRoster::id_of(&room_place(), &RoomRoles::shipped(), &ana.id, b.now()),
-            "the room's id is the fingerprint of its making"
+            RoomRoster::id_of(&place, &RoomRoles::shipped(), &ana.id, b.now())
         );
-        assert_eq!(
-            stored_room(&b, room).roster().members.len(),
-            1,
-            "the maker is its first member"
-        );
-        assert_eq!(b.view().get(&room_key(room)).unwrap().place, room_place());
-
-        let add = RoomAdd {
-            room,
-            who: dreamer.id,
-            history: History::FromNow,
-            role: None,
-        };
-        let roster: Roster = output(&b.call(&ADD_TO_ROOM, ana, room_place(), &add).unwrap());
-        assert!(roster.member(&dreamer.id).is_some());
-        assert_eq!(
-            stored_room(&b, room).roster(),
-            roster,
-            "the row holds the roster the answer shows"
-        );
+        assert_eq!(b.stored_room(room).roster().members.len(), 1);
+        let row = b.view().get(&RowKey::by_id(TABLE_ROOM, room)).unwrap();
+        assert_eq!(row.place, place);
+        let added = b.join_room(ana, place, room, dreamer, History::FromNow);
+        assert!(added.member(&dreamer.id).is_some());
+        assert_eq!(b.stored_room(room).roster(), added);
 
         let role = RoomRole {
             room,
             who: dreamer.id,
             role: core_scope::roles::ADMIN,
         };
-        b.call(&SET_ROOM_ROLE, ana, room_place(), &role).unwrap();
-        assert_eq!(
-            stored_room(&b, room).role_of(&dreamer.id),
-            Some(core_scope::roles::ADMIN)
-        );
-
-        let add_bob = RoomAdd {
-            room,
-            who: bob.id,
-            history: History::Full,
-            role: None,
-        };
-        b.call(&ADD_TO_ROOM, dreamer, room_place(), &add_bob)
-            .unwrap();
-        b.call(
-            &REMOVE_FROM_ROOM,
-            ana,
-            room_place(),
-            &RoomMember { room, who: bob.id },
-        )
-        .unwrap();
-        assert_eq!(stored_room(&b, room).state_of(&bob.id), RoomState::Out);
-        b.call(&LEAVE_ROOM, dreamer, room_place(), &room).unwrap();
-        assert_eq!(stored_room(&b, room).state_of(&dreamer.id), RoomState::Out);
+        b.call(&SET_ROOM_ROLE, ana, place, &role).unwrap();
+        assert_eq!(b.stored_room(room).role_of(&dreamer.id), Some(role.role));
+        b.join_room(dreamer, place, room, bob, History::Full);
+        let member = RoomMember { room, who: bob.id };
+        b.call(&REMOVE_FROM_ROOM, ana, place, &member).unwrap();
+        assert_eq!(b.stored_room(room).state_of(&bob.id), RoomState::Out);
+        b.call(&LEAVE_ROOM, dreamer, place, &room).unwrap();
+        assert_eq!(b.stored_room(room).state_of(&dreamer.id), RoomState::Out);
     }
 
     #[test]
     fn a_private_thread_is_started_in_a_room_and_its_audience_moves() {
+        use core_scope::words::{NOT_A_MEMBER, THREAD_PLACE_IN_ROOM};
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
         let bob = b.person("bob", PersonKind::Human);
         let cat = b.person("cat", PersonKind::Human);
-        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
-        // A place inside the room's would show the thread to the room: Scope's checked start refuses it.
-        let inside_the_room = Place {
-            facet: Axis::One(id("a private word")),
-            ..room_place()
-        };
-        assert_eq!(
-            b.call(&START_THREAD, ana, inside_the_room, &room)
-                .unwrap_err()
-                .word,
-            core_scope::words::THREAD_PLACE_IN_ROOM
-        );
-        let thread_place = Place {
-            relationship: Axis::One(id("a private word")),
-            ..world()
-        };
-        assert_eq!(
-            b.call(&START_THREAD, bob, thread_place, &room)
-                .unwrap_err()
-                .word,
-            core_scope::words::NOT_A_MEMBER
-        );
-        let thread: Id = output(&b.call(&START_THREAD, ana, thread_place, &room).unwrap());
+        let parent = b.room(ana, room_place());
+        let inside = facet(room_place(), "private");
+        let place = relationship("private");
+        for (who, at, word) in [
+            (ana, inside, THREAD_PLACE_IN_ROOM),
+            (bob, place, NOT_A_MEMBER),
+        ] {
+            let r = b.call(&START_THREAD, who, at, &parent).unwrap_err();
+            assert_eq!(r.word, word);
+        }
+        let thread = b.thread(ana, place, parent);
         assert_eq!(
             thread,
-            PrivateThread::id_of(&room, &thread_place, &ana.id, b.now()),
-            "the thread's id is the fingerprint of its start"
+            PrivateThread::id_of(&parent, &place, &ana.id, b.now())
         );
-        let roster = roster_of(
-            &b.call(
-                &ADD_TO_THREAD,
-                ana,
-                thread_place,
-                &ThreadAdd {
-                    thread,
-                    who: bob.id,
-                    history: History::FromNow,
-                },
-            )
-            .unwrap(),
-        );
-        assert!(roster.member(&bob.id).is_some());
-        // Anyone in the thread adds people, the starter or not; someone outside it with no standing in the vault does not.
-        let by_an_outsider = ThreadAdd {
+        let seen = b.join_thread(ana, place, thread, bob, History::FromNow);
+        assert!(roster_of(seen).member(&bob.id).is_some());
+
+        let add = ThreadAdd {
             thread,
             who: cat.id,
             history: History::FromNow,
         };
-        assert_eq!(
-            b.call(&ADD_TO_THREAD, cat, thread_place, &by_an_outsider)
-                .unwrap_err()
-                .word,
-            core_scope::words::NOT_A_MEMBER
-        );
-        let by_a_member = ThreadAdd {
+        let denied = b.call(&ADD_TO_THREAD, cat, place, &add).unwrap_err();
+        assert_eq!(denied.word, NOT_A_MEMBER);
+        let seen = b.join_thread(bob, place, thread, cat, History::Full);
+        assert!(roster_of(seen).member(&cat.id).is_some());
+        b.call(&LEAVE_THREAD, bob, place, &thread).unwrap();
+        let remove = ThreadMember {
             thread,
             who: cat.id,
-            history: History::Full,
         };
-        let roster = roster_of(
-            &b.call(&ADD_TO_THREAD, bob, thread_place, &by_a_member)
-                .unwrap(),
-        );
-        assert!(
-            roster.member(&cat.id).is_some(),
-            "the member is not the starter"
-        );
-        b.call(&LEAVE_THREAD, bob, thread_place, &thread).unwrap();
-        // Someone who left is outside again: they change the thread's people no more.
-        let after_leaving = b.call(
-            &REMOVE_FROM_THREAD,
-            bob,
-            thread_place,
-            &ThreadMember {
-                thread,
-                who: cat.id,
-            },
-        );
-        assert_eq!(
-            after_leaving.unwrap_err().word,
-            core_scope::words::NOT_A_MEMBER
-        );
-        let roster = roster_of(
-            &b.call(
-                &REMOVE_FROM_THREAD,
-                ana,
-                thread_place,
-                &ThreadMember {
-                    thread,
-                    who: cat.id,
-                },
-            )
-            .unwrap(),
-        );
-        assert_eq!(
-            roster.members.iter().map(|m| m.who).collect::<Vec<_>>(),
-            vec![ana.id]
-        );
-        let stored =
-            PrivateThread::from_bytes(&b.view().get(&thread_key(thread)).unwrap().body).unwrap();
+        let denied = b
+            .call(&REMOVE_FROM_THREAD, bob, place, &remove)
+            .unwrap_err();
+        assert_eq!(denied.word, NOT_A_MEMBER);
+        let roster = roster_of(b.ask(&REMOVE_FROM_THREAD, ana, place, &remove));
+        assert_eq!(roster.members.len(), 1);
+        assert_eq!(roster.members[0].who, ana.id);
+        let row = b.view().get(&RowKey::by_id(TABLE_THREAD, thread)).unwrap();
+        let stored = PrivateThread::from_bytes(&row.body).unwrap();
         assert_eq!(stored.roster(), roster);
-        assert_eq!(stored.room(), room);
+        assert_eq!(stored.room(), parent);
     }
 
-    /// In a rooted vault a roster's change leaves the body as Scope's signed act, which the Gate's
-    /// commit signs and the fold writes out; the body writes no row beside it.
+    fn roster_of(seen: ThreadSeen) -> Roster {
+        let ThreadSeen::Roster(roster) = seen else {
+            panic!("member denied a roster")
+        };
+        roster
+    }
+
     #[test]
     fn in_a_rooted_vault_a_rosters_change_is_one_draft_of_scopes_kind_and_no_row() {
+        use crate::core_body::signed_tests::single;
+        use core_scope::acts::{ACT_ROOM_LINE, ACT_ROOM_MADE, ACT_THREAD_STARTED};
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
         let bob = b.person("bob", PersonKind::Human);
-        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
+        let place = room_place();
+        let room = b.room(ana, place);
         b.folded.rooted = true;
-        let kinds = |a: &CoreAnswer| a.acts.iter().map(|d| d.kind.clone()).collect::<Vec<_>>();
-        let made = b
-            .call(
-                &MAKE_ROOM,
-                ana,
-                Place {
-                    relationship: Axis::One(id("another room")),
-                    ..world()
-                },
-                &Nothing,
-            )
-            .unwrap();
-        assert!(made.batch.is_empty());
-        assert_eq!(kinds(&made), vec![core_scope::acts::ACT_ROOM_MADE]);
-        let added = b
-            .call(
-                &ADD_TO_ROOM,
-                ana,
-                room_place(),
-                &RoomAdd {
-                    room,
-                    who: bob.id,
-                    history: History::Full,
-                    role: None,
-                },
-            )
-            .unwrap();
-        assert!(added.batch.is_empty());
-        assert_eq!(kinds(&added), vec![core_scope::acts::ACT_ROOM_LINE]);
-        let started = b
-            .call(
-                &START_THREAD,
-                ana,
-                Place {
-                    relationship: Axis::One(id("a private word")),
-                    ..world()
-                },
-                &room,
-            )
-            .unwrap();
-        assert!(started.batch.is_empty());
-        assert_eq!(kinds(&started), vec![core_scope::acts::ACT_THREAD_STARTED]);
+        let other = relationship("another room");
+        let private = relationship("private");
+        let add = add_member(room, bob.id, History::Full);
+        let made = b.call(&MAKE_ROOM, ana, other, &Nothing).unwrap();
+        let added = b.call(&ADD_TO_ROOM, ana, place, &add).unwrap();
+        let started = b.call(&START_THREAD, ana, private, &room).unwrap();
+        for (response, expected) in [
+            (made, ACT_ROOM_MADE),
+            (added, ACT_ROOM_LINE),
+            (started, ACT_THREAD_STARTED),
+        ] {
+            assert!(response.batch.is_empty());
+            assert_eq!(single(response).kind, expected);
+        }
+    }
+
+    fn use_device(b: &mut Bench, who: Holder) {
+        let mut keys = core_secret::Keystore::in_memory();
+        let key = keys.generate();
+        let signer = keys.public(&key).unwrap();
+        b.folded.people.bind_key(PersonId(who.id), signer);
+        b.folded.rooted = true;
+        b.signer = Some(signer);
+    }
+
+    #[test]
+    fn a_device_key_can_read_an_outside_roster_but_cannot_change_contact_sights() {
+        let (mut b, owner) = Bench::new().with_owner();
+        let ana = b.person("ana", PersonKind::Human);
+        let room = b.room(ana, world());
+        let query = roster_query(room, false);
+        for actor in [Holder::machine(id("device")), Holder::pack(id("pack"))] {
+            let seen: Option<ScopeRoster> = b.ask(&READ_ROSTER, actor, world(), &query);
+            assert_eq!(seen, None);
+        }
+        let roster = |b: &mut Bench| {
+            let seen: Option<ScopeRoster> = b.ask(&READ_ROSTER, owner, world(), &query);
+            let members = seen.unwrap().members;
+            assert_eq!(members.len(), 1);
+            assert_eq!(members[0].who, ana.id);
+        };
+        roster(&mut b);
+        let clear = ContactSights {
+            contact: id("hana"),
+            sights: Vec::new(),
+        };
+        let denied = b
+            .call(&GIVE_CONTACT_SCOPE, ana, world(), &clear)
+            .unwrap_err();
+        assert_eq!(denied.word, core_scope::words::NOT_THE_OWNER);
+        use_device(&mut b, owner);
+        roster(&mut b);
+        let refused = b
+            .call(&GIVE_CONTACT_SCOPE, owner, world(), &clear)
+            .unwrap_err();
+        assert_eq!(refused.word, core_scope::words::NOT_THE_OWNER);
+        b.folded.rooted = false;
+        b.call(&GIVE_CONTACT_SCOPE, owner, world(), &clear).unwrap();
     }
 
     #[test]
     fn only_the_owner_gives_a_contact_its_scope() {
-        let mut b = Bench::new();
-        let ana = b.person("ana", PersonKind::Human);
+        let (mut b, owner) = Bench::new().with_owner();
         let dreamer = b.person("dreamer", PersonKind::Agent);
-        b.owner(ana);
-        let sights = ContactSights {
-            contact: id("hana"),
-            sights: vec![Sight {
-                place: room_place(),
-                window: Window::ALWAYS,
-                floor: 1,
-            }],
+        let contact = id("hana");
+        let sight = Sight {
+            place: room_place(),
+            window: Window::ALWAYS,
+            floor: 1,
         };
-        assert_eq!(
-            b.call(&GIVE_CONTACT_SCOPE, dreamer, world(), &sights)
-                .unwrap_err()
-                .word,
-            core_scope::words::NOT_THE_OWNER
-        );
-        let given: ContactScope =
-            output(&b.call(&GIVE_CONTACT_SCOPE, ana, world(), &sights).unwrap());
-        let stored = ContactScope::from_bytes(
-            &b.view()
-                .get(&RowKey::by_id(TABLE_CONTACT, id("hana")))
-                .unwrap()
-                .body,
-        )
-        .unwrap();
+        let sights = ContactSights {
+            contact,
+            sights: vec![sight],
+        };
+        let refusal = b
+            .call(&GIVE_CONTACT_SCOPE, dreamer, world(), &sights)
+            .unwrap_err();
+        assert_eq!(refusal.word, core_scope::words::NOT_THE_OWNER);
+        let given: ContactScope = b.ask(&GIVE_CONTACT_SCOPE, owner, world(), &sights);
+        let row = b
+            .view()
+            .get(&RowKey::by_id(TABLE_CONTACT, contact))
+            .unwrap();
+        let stored = ContactScope::from_bytes(&row.body).unwrap();
         assert_eq!(stored, given);
-        let value =
-            core_scope::contact::contact_scope_value(id("hana"), Some(&stored), b.now(), &[]);
+        let value = core_scope::contact::contact_scope_value(contact, Some(&stored), b.now(), &[]);
         assert!(value.admits(&room_place(), b.now(), 1));
     }
 
     #[test]
     fn the_same_act_makes_the_same_room_once() {
-        let mut b = Bench::new();
+        let (mut b, owner) = Bench::new().with_owner();
         let ana = b.person("ana", PersonKind::Human);
-        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
-        assert_eq!(kinds().len(), 4);
-        assert!(
-            kinds().iter().all(|k| k.travels()),
-            "Scope's rows travel: their logs merge"
+        let core = core_declaration();
+        for table in [TABLE_ROOM, TABLE_THREAD, TABLE_CONTACT, TABLE_RELEASE] {
+            let kind = core.kinds.iter().find(|k| k.table == table).unwrap();
+            assert!(kind.travels());
+        }
+
+        let first = b.room(owner, world());
+        b.n -= 1; // Replay the maker's act, including its stamp.
+        let place = format!(
+            r#"{{"world":"{}","facet":"Whole","relationship":"Whole","project":"Whole"}}"#,
+            world().world.to_hex()
         );
-        // A different act makes a different room: at another place, as a place holds one room (q43).
-        assert_eq!(
-            b.call(&MAKE_ROOM, ana, room_place(), &Nothing)
-                .unwrap_err()
-                .word,
-            core_scope::words::PLACE_HAS_A_ROOM
-        );
-        let other: Id = output(&b.call(&MAKE_ROOM, ana, world(), &Nothing).unwrap());
-        assert_ne!(room, other);
+        for who in [owner, ana] {
+            let r = b.call(&MAKE_ROOM, who, world(), &Nothing).unwrap_err();
+            assert_eq!(r.word, core_scope::words::PLACE_HAS_A_ROOM);
+            for part in [&first.to_hex(), &place, "draw a place"] {
+                assert!(r.why.contains(part), "{}", r.why);
+            }
+            assert_eq!(b.view().scan(&TABLE_ROOM, b"").len(), 1);
+        }
+        let second = b.room(ana, room_place());
+        assert_ne!(first, second);
+        assert_eq!(b.view().scan(&TABLE_ROOM, b"").len(), 2);
+        let stored = b.stored_room(second);
+        assert_eq!(stored.room(), second);
+        assert_eq!(stored.place(), &room_place());
+        let denied = b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap_err();
+        assert_eq!(denied.word, core_scope::words::PLACE_HAS_A_ROOM);
+        assert_ne!(second, b.room(ana, relationship("next")));
     }
 
-    /// The door before a world widens (card T15, Check-in's rule for an add of someone else): an agent's add that
-    /// shows the newcomer the earlier history reaches the widening of a world, in a room and in a thread, so the
-    /// door holds it for an ask; an agent's add from now on and a person's add with the history reach nothing more.
     #[test]
     fn an_agents_add_with_the_earlier_history_reaches_the_widening_of_a_world() {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
-        let dreamer = b.person("dreamer", PersonKind::Agent);
-        let bob = b.person("bob", PersonKind::Human);
-        let to_room = |history| RoomAdd {
-            room: id("a room"),
-            who: bob.id,
-            history,
-            role: None,
-        };
-        let to_thread = |history| ThreadAdd {
-            thread: id("a thread"),
-            who: bob.id,
-            history,
-        };
-        assert_eq!(
-            b.reaches(&ADD_TO_ROOM, dreamer, room_place(), &to_room(History::Full)),
-            vec![guarded::WORLD_WIDENING]
-        );
-        assert_eq!(
-            b.reaches(
-                &ADD_TO_THREAD,
-                dreamer,
-                room_place(),
-                &to_thread(History::Full)
-            ),
-            vec![guarded::WORLD_WIDENING]
-        );
-        assert!(
-            b.reaches(
-                &ADD_TO_ROOM,
-                dreamer,
-                room_place(),
-                &to_room(History::FromNow)
-            )
-            .is_empty(),
-            "from now on"
-        );
-        assert!(
-            b.reaches(&ADD_TO_ROOM, ana, room_place(), &to_room(History::Full))
-                .is_empty(),
-            "a person's add"
-        );
-        assert!(
-            b.reaches(&ADD_TO_THREAD, ana, room_place(), &to_thread(History::Full))
-                .is_empty(),
-            "a person's add"
-        );
-    }
-
-    #[test]
-    fn hearing_entry_read_roster_answers_standing_members_only_and_none_outside_stretch() {
-        use core_decls::grant::Holder;
-        use core_gate_read::types::{HeardRoster, HeardRow};
-        use core_pack_api::ActInput;
-        use core_rows::conversation::TABLE_TURN;
-
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
-        let ana = b.person("ana", PersonKind::Human);
-        let bob = b.person("bob", PersonKind::Human);
-        let dreamer = b.person("dreamer", PersonKind::Agent);
-        let outsider = b.person("outsider", PersonKind::Human);
-        // Give ana and dreamer real labels in People's table so we prove labels stay `None`.
-        for (who, label) in [(ana, "Ana"), (dreamer, "Dreamer")] {
-            let row = core_people::person::PersonRow {
-                person: who.as_person().unwrap(),
-                kind: if who == dreamer {
-                    PersonKind::Agent
-                } else {
-                    PersonKind::Human
-                },
-                standing: core_people::Standing::In,
-                label: label.to_string(),
-                first: false,
-                face: None,
+        let agent = b.person("dreamer", PersonKind::Agent);
+        let who = b.person("bob", PersonKind::Human).id;
+        for (by, history, expected) in [
+            (agent, History::Full, vec![guarded::WORLD_WIDENING]),
+            (agent, History::FromNow, vec![]),
+            (ana, History::Full, vec![]),
+        ] {
+            let room = add_member(id("room"), who, history);
+            let thread = ThreadAdd {
+                thread: id("thread"),
+                who,
+                history,
             };
-            let draft = core_people::person::person_draft(&row, world());
-            b.apply(owner.id, Batch::new().put(draft)).unwrap();
+            assert_eq!(b.reaches(&ADD_TO_ROOM, by, room_place(), &room), expected);
+            assert_eq!(
+                b.reaches(&ADD_TO_THREAD, by, room_place(), &thread),
+                expected
+            );
         }
-        let room1: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
-        let room2_place = Place {
-            relationship: Axis::One(id("other room")),
-            ..world()
-        };
-        let room2: Id = output(&b.call(&MAKE_ROOM, owner, room2_place, &Nothing).unwrap());
-        let add_bob = RoomAdd {
-            room: room1,
-            who: bob.id,
-            history: History::Full,
-            role: None,
-        };
-        b.call(&ADD_TO_ROOM, ana, room_place(), &add_bob).unwrap();
-        let add_dreamer = RoomAdd {
-            room: room1,
-            who: dreamer.id,
-            history: History::FromNow,
-            role: None,
-        };
-        b.call(&ADD_TO_ROOM, ana, room_place(), &add_dreamer)
-            .unwrap();
-        // Bob leaves room1 before the entry runs.
-        b.call(&LEAVE_ROOM, bob, room_place(), &room1).unwrap();
-
-        let thread_place = Place {
-            relationship: Axis::One(id("private word")),
-            ..world()
-        };
-        let thread: Id = output(&b.call(&START_THREAD, ana, thread_place, &room1).unwrap());
-        let add_pt = ThreadAdd {
-            thread,
-            who: dreamer.id,
-            history: History::Full,
-        };
-        b.call(&ADD_TO_THREAD, ana, thread_place, &add_pt).unwrap();
-
-        let pack_actor = Holder::pack(id("room"));
-        let ask_heard = |b: &Bench,
-                         place: Place,
-                         query: ScopeRosterQuery,
-                         heard: Option<&[HeardRow]>|
-         -> Option<ScopeRoster> {
-            let settings = [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())]
-                .into_iter()
-                .collect();
-            let cx = ActContext {
-                actor: pack_actor,
-                for_whom: pack_actor,
-                place,
-                settings,
-                at: b.now(),
-                act: id("heard act"),
-                scope: core_rows::scope::ScopeValue::nothing(pack_actor.id, b.now()),
-            };
-            let input = ActInput {
-                args: postcard::to_allocvec(&query).unwrap(),
-                ..ActInput::default()
-            }
-            .encode();
-            let facts = CoreFacts {
-                heard_rows: heard,
-                ..b.facts()
-            };
-            let ans = read_roster(&cx, &b.view(), &input, &facts).expect("read_roster succeeds");
-            output(&ans)
-        };
-        let now = b.now();
-        let heard_row = |writer: Id, roster: HeardRoster| HeardRow {
-            key: RowKey::by_id(TABLE_TURN, id("turn")),
-            basis: id("basis"),
-            writer,
-            writer_reader: core_gate_read::view::Reader::Value(
-                core_rows::scope::ScopeValue::nothing(writer, now),
-            ),
-            roster,
-        };
-
-        // 1. Non-entry pack act (`heard_rows: None`): answers None.
-        let q_room1 = ScopeRosterQuery {
-            of: room1,
-            within: Window::ALWAYS,
-            labels: true,
-        };
-        assert_eq!(ask_heard(&b, room_place(), q_room1, None), None);
-
-        // 2. Hearing entry with ana's turn in room1: standing members only (ana human, dreamer agent),
-        // bob (who left) excluded, no label even with labels:true, no role, no stretches!
-        let stretch_room1 = [heard_row(ana.id, HeardRoster::Room(room1))];
-        let seen =
-            ask_heard(&b, room_place(), q_room1, Some(&stretch_room1)).expect("room1 roster");
-        assert!(!seen.private_thread);
-        let summary: Vec<(Id, bool, bool)> = seen
-            .members
-            .iter()
-            .map(|m| (m.who, m.agent, m.in_now))
-            .collect();
-        let mut expected = vec![(ana.id, false, true), (dreamer.id, true, true)];
-        expected.sort_by_key(|(who, _, _)| *who);
-        assert_eq!(summary, expected);
-        assert!(
-            seen.members
-                .iter()
-                .all(|m| m.label.is_none() && m.role.is_none() && m.stretches.is_empty())
-        );
-
-        // 3. Room not in stretch (room2) answers None.
-        let q_room2 = ScopeRosterQuery {
-            of: room2,
-            within: Window::ALWAYS,
-            labels: false,
-        };
-        assert_eq!(ask_heard(&b, world(), q_room2, Some(&stretch_room1)), None);
-
-        // 4. Turn whose author left room1 (bob) answers None.
-        let stretch_bob_left = [heard_row(bob.id, HeardRoster::Room(room1))];
-        assert_eq!(
-            ask_heard(&b, room_place(), q_room1, Some(&stretch_bob_left)),
-            None
-        );
-
-        // 5. Private-thread turn by ana: querying `of: room1` at `thread_place` or `of: thread` gives
-        // thread's standing members ONLY (private_thread: true); querying `of: room1` at `room_place`
-        // or `world()` gives None (cannot widen from a private-thread turn to the room roster!).
-        let pt_roster = HeardRoster::Threads {
-            room: Some(room1),
-            threads: vec![thread],
-            place: thread_place,
-        };
-        let stretch_pt = [heard_row(ana.id, pt_roster.clone())];
-        let pt_via_room = ask_heard(&b, thread_place, q_room1, Some(&stretch_pt))
-            .expect("thread via room at thread_place");
-        assert!(pt_via_room.private_thread);
-        assert_eq!(pt_via_room.members.len(), 2);
-        assert!(
-            pt_via_room
-                .members
-                .iter()
-                .all(|m| m.label.is_none() && m.role.is_none() && m.stretches.is_empty())
-        );
-        let q_thread = ScopeRosterQuery {
-            of: thread,
-            within: Window::ALWAYS,
-            labels: true,
-        };
-        let pt_direct =
-            ask_heard(&b, thread_place, q_thread, Some(&stretch_pt)).expect("thread direct");
-        assert!(pt_direct.private_thread);
-        assert_eq!(pt_direct.members, pt_via_room.members);
-        assert_eq!(
-            ask_heard(&b, room_place(), q_room1, Some(&stretch_pt)),
-            None
-        );
-        assert_eq!(ask_heard(&b, world(), q_room1, Some(&stretch_pt)), None);
-
-        // 6. Owner outside private thread: answers None both for direct call and in stretch.
-        let direct_owner_pt: Option<ScopeRoster> =
-            output(&b.call(&READ_ROSTER, owner, thread_place, &q_room1).unwrap());
-        assert_eq!(
-            direct_owner_pt, None,
-            "Owner outside private thread gets None via room id"
-        );
-        let direct_owner_pt_id: Option<ScopeRoster> = output(
-            &b.call(&READ_ROSTER, owner, thread_place, &q_thread)
-                .unwrap(),
-        );
-        assert_eq!(
-            direct_owner_pt_id, None,
-            "Owner outside private thread gets None via thread id"
-        );
-        let direct_outsider_pt: Option<ScopeRoster> = output(
-            &b.call(&READ_ROSTER, outsider, thread_place, &q_room1)
-                .unwrap(),
-        );
-        assert_eq!(direct_outsider_pt, None);
-        let stretch_owner_outside_pt = [heard_row(owner.id, pt_roster)];
-        assert_eq!(
-            ask_heard(&b, thread_place, q_room1, Some(&stretch_owner_outside_pt)),
-            None
-        );
-        assert_eq!(
-            ask_heard(&b, thread_place, q_thread, Some(&stretch_owner_outside_pt)),
-            None
-        );
     }
 
-    // A mover judged at another place must not move this room's roster.
     #[test]
     fn a_move_on_a_room_outside_the_acts_place_is_refused() {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
         let bob = b.person("bob", PersonKind::Human);
-        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
-        let elsewhere = Place {
-            relationship: Axis::One(id("another place")),
-            ..world()
-        };
-        let add = RoomAdd {
-            room,
-            who: bob.id,
-            history: History::FromNow,
-            role: None,
-        };
-        assert_eq!(
-            b.call(&ADD_TO_ROOM, ana, elsewhere, &add).unwrap_err().word,
-            words::OUTSIDE_THE_PLACE,
-            "a move judged outside the room's place is refused"
-        );
-        let roster: Roster = output(&b.call(&ADD_TO_ROOM, ana, room_place(), &add).unwrap());
-        assert!(
-            roster.member(&bob.id).is_some(),
-            "the same move at the room's place lands"
-        );
+        let room = b.room(ana, room_place());
+        let elsewhere = relationship("another place");
+        let add = add_member(room, bob.id, History::FromNow);
+        let refused = b.call(&ADD_TO_ROOM, ana, elsewhere, &add).unwrap_err();
+        assert_eq!(refused.word, words::OUTSIDE_THE_PLACE);
+        let roster: Roster = b.ask(&ADD_TO_ROOM, ana, room_place(), &add);
+        assert!(roster.member(&bob.id).is_some());
     }
 
-    #[test]
-    fn roster_read_hands_aliases_only_with_labels_and_skips_unreadable_rows() {
-        use core_pack_api::ActInput;
-        use core_rows::memory::TABLE_ENTITY;
-        use std::cell::RefCell;
-
-        struct RecordingView<V> {
-            inner: V,
-            entity_reads: RefCell<Vec<RowKey>>,
+    fn relationship(name: &str) -> Place {
+        Place {
+            relationship: Axis::One(id(name)),
+            ..world()
         }
-        impl<V: View> View for RecordingView<V> {
-            fn get(&self, key: &RowKey) -> Option<Row> {
-                if key.table == TABLE_ENTITY {
-                    self.entity_reads.borrow_mut().push(key.clone());
-                }
-                self.inner.get(key)
-            }
-            fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-                if *table == TABLE_ENTITY {
-                    self.entity_reads
-                        .borrow_mut()
-                        .push(RowKey::new(table.clone(), prefix.to_vec()));
-                }
-                self.inner.scan(table, prefix)
-            }
-            fn scan_range(
-                &self,
-                table: &Name,
-                from: &[u8],
-                to: Option<&[u8]>,
-                limit: usize,
-            ) -> Vec<(Vec<u8>, Row)> {
-                if *table == TABLE_ENTITY {
-                    self.entity_reads
-                        .borrow_mut()
-                        .push(RowKey::new(table.clone(), from.to_vec()));
-                }
-                self.inner.scan_range(table, from, to, limit)
-            }
-            fn seq(&self) -> u64 {
-                self.inner.seq()
-            }
+    }
+
+    fn facet(parent: Place, name: &str) -> Place {
+        Place {
+            facet: Axis::One(id(name)),
+            ..parent
+        }
+    }
+
+    impl Bench {
+        pub(crate) fn stored_room(&self, room: Id) -> RoomRoster {
+            let row = self.view().get(&RowKey::by_id(TABLE_ROOM, room)).unwrap();
+            RoomRoster::from_bytes(&row.body).unwrap()
         }
 
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
-        let ana = b.person("ana", PersonKind::Human);
-        let corrupt = b.person("corrupt", PersonKind::Human);
+        pub(crate) fn room(&mut self, who: Holder, place: Place) -> Id {
+            self.ask(&MAKE_ROOM, who, place, &Nothing)
+        }
 
-        let ana_row = core_people::person::PersonRow {
-            person: ana.as_person().unwrap(),
-            kind: PersonKind::Human,
+        fn thread(&mut self, who: Holder, place: Place, room: Id) -> Id {
+            self.ask(&START_THREAD, who, place, &room)
+        }
+
+        pub(crate) fn join_room(
+            &mut self,
+            by: Holder,
+            place: Place,
+            room: Id,
+            member: Holder,
+            history: History,
+        ) -> Roster {
+            self.ask(
+                &ADD_TO_ROOM,
+                by,
+                place,
+                &add_member(room, member.id, history),
+            )
+        }
+
+        fn join_thread(
+            &mut self,
+            by: Holder,
+            place: Place,
+            thread: Id,
+            member: Holder,
+            history: History,
+        ) -> ThreadSeen {
+            let add = ThreadAdd {
+                thread,
+                who: member.id,
+                history,
+            };
+            self.ask(&ADD_TO_THREAD, by, place, &add)
+        }
+    }
+
+    fn label(b: &mut Bench, who: Holder, label: &str, aliases: &[String]) {
+        use core_people::person::{PersonRow, edit_aliases, person_draft};
+        let person = who.as_person().unwrap();
+        let row = PersonRow {
+            person,
+            kind: b.folded.people.kind(&person).unwrap(),
             standing: core_people::Standing::In,
-            label: "Ariadne".into(),
+            label: label.into(),
             first: false,
             face: None,
         };
-        b.apply(
-            owner.id,
-            Batch::new().put(core_people::person::person_draft(&ana_row, world())),
-        )
-        .unwrap();
-        let add_alias = core_people::person::edit_aliases(
-            &b.view(),
-            &b.facts().folded.people,
-            ana.as_person().unwrap(),
-            &["Ari".into()],
-            &[],
-            world(),
-        )
-        .unwrap();
-        b.apply(owner.id, add_alias).unwrap();
-
-        // Corrupt People row for `corrupt`: must yield neither label nor alias.
-        let bad_draft = core_rows::store::Draft {
-            key: RowKey::by_id(TABLE_ENTITY, corrupt.id),
-            kind: core_people::person::KIND_PERSON,
-            place: world(),
-            body: b"corrupt-person-body".to_vec(),
-            readers: None,
-        };
-        b.apply(owner.id, Batch::new().put(bad_draft)).unwrap();
-
-        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
-        b.call(
-            &ADD_TO_ROOM,
-            ana,
-            room_place(),
-            &RoomAdd {
-                room,
-                who: corrupt.id,
-                history: History::Full,
-                role: None,
-            },
-        )
-        .unwrap();
-
-        let cx = ActContext {
-            actor: ana,
-            for_whom: ana,
-            place: room_place(),
-            settings: [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())]
-                .into_iter()
-                .collect(),
-            at: b.now(),
-            act: id("roster probe"),
-            scope: core_rows::scope::ScopeValue::nothing(ana.id, b.now()),
-        };
-
-        // labels: false must read zero People rows and hand back empty aliases.
-        let rec_no_labels = RecordingView {
-            inner: b.view(),
-            entity_reads: RefCell::new(Vec::new()),
-        };
-        let q_no_labels = ActInput {
-            args: postcard::to_allocvec(&ScopeRosterQuery {
-                of: room,
-                within: Window::ALWAYS,
-                labels: false,
-            })
-            .unwrap(),
-            ..ActInput::default()
+        b.apply(who.id, Batch::new().put(person_draft(&row, world())))
+            .unwrap();
+        if !aliases.is_empty() {
+            let edit =
+                edit_aliases(&b.view(), &b.folded.people, person, aliases, &[], world()).unwrap();
+            b.apply(who.id, edit).unwrap();
         }
-        .encode();
-        let ans_no_labels: Option<ScopeRoster> =
-            output(&read_roster(&cx, &rec_no_labels, &q_no_labels, &b.facts()).unwrap());
-        let roster_no_labels = ans_no_labels.expect("roster seen");
-        assert!(rec_no_labels.entity_reads.borrow().is_empty());
-        assert!(roster_no_labels.aliases.is_empty());
-        assert!(roster_no_labels.members.iter().all(|m| m.label.is_none()));
+    }
 
-        // labels: true hands back Ariadne's label and alias, and nothing for the corrupt row.
-        let rec_labels = RecordingView {
-            inner: b.view(),
-            entity_reads: RefCell::new(Vec::new()),
-        };
-        let q_labels = ActInput {
-            args: postcard::to_allocvec(&ScopeRosterQuery {
-                of: room,
-                within: Window::ALWAYS,
-                labels: true,
-            })
-            .unwrap(),
-            ..ActInput::default()
+    fn roster_query(of: Id, labels: bool) -> ScopeRosterQuery {
+        ScopeRosterQuery {
+            of,
+            within: Window::ALWAYS,
+            labels,
         }
-        .encode();
-        let ans_labels: Option<ScopeRoster> =
-            output(&read_roster(&cx, &rec_labels, &q_labels, &b.facts()).unwrap());
-        let roster_labels = ans_labels.expect("roster with labels");
-        assert_eq!(
-            roster_labels.member(&ana.id).unwrap().label.as_deref(),
-            Some("Ariadne")
-        );
-        assert_eq!(roster_labels.aliases, vec![(ana.id, "Ari".to_string())]);
-        assert_eq!(roster_labels.member(&corrupt.id).unwrap().label, None);
-        assert_eq!(roster_labels.aliases_of(&corrupt.id).count(), 0);
     }
 
     #[test]
-    fn read_roster_labels_reads_no_entity_view_and_skips_non_members_and_put_out() {
-        use core_decls::grant::Holder;
-        use core_pack_api::ActInput;
+    fn hearing_entry_read_roster_answers_standing_members_only_and_none_outside_stretch() {
+        use core_gate_read::types::{HeardRoster, HeardRow};
+        use core_gate_read::view::Reader;
+        use core_rows::conversation::TABLE_TURN;
+        let (mut b, owner) = Bench::new().with_owner();
+        let ana = b.person("ana", PersonKind::Human);
+        let bob = b.person("bob", PersonKind::Human);
+        let dreamer = b.person("dreamer", PersonKind::Agent);
+        let outsider = b.person("outsider", PersonKind::Human);
+        label(&mut b, ana, "Ana", &[]);
+        label(&mut b, dreamer, "Dreamer", &[]);
+        let first = b.room(ana, room_place());
+        let second = b.room(owner, relationship("other room"));
+        b.join_room(ana, room_place(), first, bob, History::Full);
+        b.join_room(ana, room_place(), first, dreamer, History::FromNow);
+        b.call(&LEAVE_ROOM, bob, room_place(), &first).unwrap();
+        let private = relationship("private word");
+        let thread_id = b.thread(ana, private, first);
+        b.join_thread(ana, private, thread_id, dreamer, History::Full);
+        let verb = registered(&READ_ROSTER);
+        let pack = Holder::pack(id("room"));
+        let ask = |place: Place,
+                   query: ScopeRosterQuery,
+                   heard: Option<&[HeardRow]>|
+         -> Option<ScopeRoster> {
+            let (frame, mut cx) =
+                b.framed(&verb, pack, place, postcard::to_allocvec(&query).unwrap());
+            cx.scope = ScopeValue::nothing(pack.id, b.now());
+            let facts = CoreFacts {
+                heard_rows: heard,
+                ..b.facts()
+            };
+            output(&(verb.run)(&cx, &b.view(), &frame, &facts).unwrap())
+        };
+        let heard = |writer, roster| {
+            [HeardRow {
+                key: RowKey::by_id(TABLE_TURN, id("turn")),
+                basis: id("basis"),
+                writer,
+                writer_reader: Reader::Value(ScopeValue::nothing(writer, b.now())),
+                roster,
+            }]
+        };
+        let seen = |roster: &ScopeRoster, private: bool| {
+            assert_eq!(roster.private_thread, private);
+            let members = roster
+                .members
+                .iter()
+                .map(|m| (m.who, m.agent, m.in_now))
+                .collect::<Vec<_>>();
+            let mut expected = vec![(ana.id, false, true), (dreamer.id, true, true)];
+            expected.sort();
+            assert_eq!(members, expected);
+            assert!(
+                roster
+                    .members
+                    .iter()
+                    .all(|m| m.label.is_none() && m.role.is_none() && m.stretches.is_empty())
+            );
+            assert!(roster.aliases.is_empty());
+        };
+        let first_query = roster_query(first, true);
+        let stretch = heard(ana.id, HeardRoster::Room(first));
+        seen(
+            &ask(room_place(), first_query, Some(&stretch)).unwrap(),
+            false,
+        );
+        assert_eq!(ask(room_place(), first_query, None), None);
+        assert_eq!(
+            ask(world(), roster_query(second, false), Some(&stretch)),
+            None
+        );
+        let left = heard(bob.id, HeardRoster::Room(first));
+        assert_eq!(ask(room_place(), first_query, Some(&left)), None);
+
+        let threads = HeardRoster::Threads {
+            room: Some(first),
+            threads: vec![thread_id],
+            place: private,
+        };
+        let inside = heard(ana.id, threads.clone());
+        let outside = heard(owner.id, threads);
+        for query in [first_query, roster_query(thread_id, true)] {
+            seen(&ask(private, query, Some(&inside)).unwrap(), true);
+            assert_eq!(ask(private, query, Some(&outside)), None);
+        }
+        for place in [room_place(), world()] {
+            assert_eq!(ask(place, first_query, Some(&inside)), None);
+        }
+        for who in [owner, outsider] {
+            for query in [first_query, roster_query(thread_id, true)] {
+                let direct: Option<ScopeRoster> = b.ask(&READ_ROSTER, who, private, &query);
+                assert!(direct.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn labels_and_aliases_are_requested_only_for_current_members_outside_the_entity_view() {
         use core_rows::memory::TABLE_ENTITY;
         use std::cell::RefCell;
 
-        struct RecordingView<V> {
-            inner: V,
-            entity_reads: RefCell<Vec<RowKey>>,
-        }
-        impl<V: View> View for RecordingView<V> {
-            fn get(&self, key: &RowKey) -> Option<Row> {
-                if key.table == TABLE_ENTITY {
-                    self.entity_reads.borrow_mut().push(key.clone());
-                }
-                self.inner.get(key)
-            }
-            fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-                if *table == TABLE_ENTITY {
-                    self.entity_reads
-                        .borrow_mut()
-                        .push(RowKey::new(table.clone(), prefix.to_vec()));
-                }
-                self.inner.scan(table, prefix)
-            }
-            fn scan_range(
-                &self,
-                table: &Name,
-                from: &[u8],
-                to: Option<&[u8]>,
-                limit: usize,
-            ) -> Vec<(Vec<u8>, Row)> {
-                if *table == TABLE_ENTITY {
-                    self.entity_reads
-                        .borrow_mut()
-                        .push(RowKey::new(table.clone(), from.to_vec()));
-                }
-                self.inner.scan_range(table, from, to, limit)
-            }
-            fn seq(&self) -> u64 {
-                self.inner.seq()
-            }
-        }
-
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
+        let (mut b, owner) = Bench::new().with_owner();
         let ana = b.person("ana", PersonKind::Human);
-        let put_out = b.person("put_out", PersonKind::Human);
+        let former = b.person("former", PersonKind::Human);
         let outsider = b.person("outsider", PersonKind::Human);
+        let corrupt = b.person("corrupt", PersonKind::Human);
+        label(&mut b, ana, "Ariadne", &["Ari".into()]);
+        label(&mut b, former, "Former", &["OldName".into()]);
+        label(&mut b, outsider, "Outsider", &["OutAlias".into()]);
+        let bad = Draft::new(
+            RowKey::by_id(TABLE_ENTITY, corrupt.id),
+            core_people::person::KIND_PERSON,
+            world(),
+            b"corrupt-person-body".to_vec(),
+        );
+        b.apply(owner.id, Batch::new().put(bad)).unwrap();
 
-        let put_person = |b: &mut Bench, who: Holder, label: &str, alias: &str| {
-            let pid = who.as_person().unwrap();
-            let row = core_people::person::PersonRow {
-                person: pid,
-                kind: PersonKind::Human,
-                standing: core_people::Standing::In,
-                label: label.into(),
-                first: false,
-                face: None,
-            };
-            b.apply(
-                owner.id,
-                Batch::new().put(core_people::person::person_draft(&row, world())),
-            )
-            .unwrap();
-            let add_alias = core_people::person::edit_aliases(
-                &b.view(),
-                &b.facts().folded.people,
-                pid,
-                &[alias.into()],
-                &[],
-                world(),
-            )
-            .unwrap();
-            b.apply(owner.id, add_alias).unwrap();
-        };
-        put_person(&mut b, ana, "Ariadne", "Ari");
-        put_person(&mut b, put_out, "Former", "OldName");
-        put_person(&mut b, outsider, "Outsider", "OutAlias");
-
-        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
-        b.call(
-            &ADD_TO_ROOM,
-            ana,
-            room_place(),
-            &RoomAdd {
-                room,
-                who: put_out.id,
-                history: History::Full,
-                role: None,
-            },
-        )
-        .unwrap();
-        let thread_place = Place {
-            relationship: Axis::One(id("private labels thread")),
-            ..world()
-        };
-        let thread: Id = output(&b.call(&START_THREAD, ana, thread_place, &room).unwrap());
-        b.call(
-            &ADD_TO_THREAD,
-            ana,
-            thread_place,
-            &ThreadAdd {
-                thread,
-                who: put_out.id,
-                history: History::Full,
-            },
-        )
-        .unwrap();
-
-        // Put `put_out` out of the vault while leaving their person row + alias stored.
-        b.folded.people.put_out(&put_out.as_person().unwrap());
-
-        for (at, of, expected_private) in [
-            (room_place(), room, false),
-            (thread_place, room, true),
-            (thread_place, thread, true),
-        ] {
-            let cx = ActContext {
-                actor: ana,
-                for_whom: ana,
-                place: at,
-                settings: [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())]
-                    .into_iter()
-                    .collect(),
-                at: b.now(),
-                act: id("roster labels isolation probe"),
-                scope: core_rows::scope::ScopeValue::nothing(ana.id, b.now()),
-            };
-            let rec = RecordingView {
-                inner: b.view(),
-                entity_reads: RefCell::new(Vec::new()),
-            };
-            let queried = RefCell::new(Vec::new());
-            let base = b.facts();
-            let lookup = |person: &core_people::PersonId| {
-                queried.borrow_mut().push(*person);
-                (base.person_labels_of)(person)
-            };
-            let facts = CoreFacts {
-                person_labels_of: &lookup,
-                ..base
-            };
-            let input = ActInput {
-                args: postcard::to_allocvec(&ScopeRosterQuery {
-                    of,
-                    within: Window::ALWAYS,
-                    labels: true,
-                })
-                .unwrap(),
-                ..ActInput::default()
+        let place = room_place();
+        let room_id = b.room(ana, place);
+        for who in [former, corrupt] {
+            b.join_room(ana, place, room_id, who, History::Full);
+        }
+        let private = relationship("private labels thread");
+        let thread_id = b.thread(ana, private, room_id);
+        b.join_thread(ana, private, thread_id, former, History::Full);
+        b.folded.people.put_out(&former.as_person().unwrap());
+        let verb = registered(&READ_ROSTER);
+        let mut view = b.view();
+        view.note_reads();
+        for (at, of) in [(place, room_id), (private, room_id), (private, thread_id)] {
+            for labels in [false, true] {
+                let queried = RefCell::new(Vec::new());
+                let base = b.facts();
+                let lookup = |person: &PersonId| {
+                    queried.borrow_mut().push(person.0);
+                    (base.person_labels_of)(person)
+                };
+                let facts = CoreFacts {
+                    person_labels_of: &lookup,
+                    ..base
+                };
+                let query = roster_query(of, labels);
+                let (frame, mut cx) =
+                    b.framed(&verb, ana, at, postcard::to_allocvec(&query).unwrap());
+                cx.scope = ScopeValue::nothing(ana.id, b.now());
+                let ans = (verb.run)(&cx, &view, &frame, &facts).unwrap();
+                let roster = output::<Option<ScopeRoster>>(&ans).unwrap();
+                assert_eq!(roster.private_thread, at == private);
+                let mut expected = Vec::new();
+                if labels {
+                    expected.push(ana.id);
+                    if at == place {
+                        expected.push(corrupt.id);
+                    }
+                    assert_eq!(
+                        roster.member(&ana.id).unwrap().label.as_deref(),
+                        Some("Ariadne")
+                    );
+                    assert_eq!(roster.aliases, vec![(ana.id, "Ari".into())]);
+                } else {
+                    assert!(roster.aliases.is_empty());
+                    assert!(roster.members.iter().all(|m| m.label.is_none()));
+                }
+                expected.sort();
+                assert_eq!(*queried.borrow(), expected);
+                if at == place {
+                    assert!(roster.member(&corrupt.id).unwrap().label.is_none());
+                    assert_eq!(roster.aliases_of(&corrupt.id).count(), 0);
+                }
+                let departed = roster.member(&former.id).unwrap();
+                assert!(!departed.in_now && departed.label.is_none());
+                assert!(roster.member(&outsider.id).is_none());
+                for who in [former, outsider] {
+                    assert_eq!(roster.aliases_of(&who.id).count(), 0);
+                }
             }
-            .encode();
-            let roster: ScopeRoster =
-                output::<Option<ScopeRoster>>(&read_roster(&cx, &rec, &input, &facts).unwrap())
-                    .expect("roster seen");
-            assert_eq!(roster.private_thread, expected_private);
-            assert!(
-                rec.entity_reads.borrow().is_empty(),
-                "labels: true must never read TABLE_ENTITY through view"
-            );
-            assert_eq!(
-                *queried.borrow(),
-                vec![ana.as_person().unwrap()],
-                "person_labels_of must only be called for proved in-vault members in seen"
-            );
-            assert_eq!(
-                roster.member(&ana.id).unwrap().label.as_deref(),
-                Some("Ariadne")
-            );
-            assert_eq!(roster.aliases, vec![(ana.id, "Ari".to_string())]);
-            let departed = roster
-                .member(&put_out.id)
-                .expect("put-out member history kept");
-            assert!(!departed.in_now);
-            assert_eq!(departed.label, None);
-            assert_eq!(roster.aliases_of(&put_out.id).count(), 0);
-            assert!(roster.member(&outsider.id).is_none());
-            assert_eq!(roster.aliases_of(&outsider.id).count(), 0);
+        }
+        assert!(!view.reads_noted().unwrap().contains(&TABLE_ENTITY));
+    }
+
+    fn release_bench() -> (Bench, Holder) {
+        let mut declaration = core_declaration();
+        let default = Value::Text("meet_all_readers".into());
+        declaration.keys.push(
+            KeyDecl::new(
+                core_scope::KEY_DISCLOSURE_PROFILE,
+                default.clone(),
+                default,
+                CompareRule::NotComparable,
+            )
+            .at(&[PlaceKind::Vault])
+            .risky(),
+        );
+        let (mut b, owner) = Bench::of(&declaration).with_owner();
+        b.scope = Some(b.visible_to(owner, world(), level::SEALED));
+        (b, owner)
+    }
+
+    fn opt_in(b: &mut Bench, owner: Holder) {
+        let set = core_setting::set(
+            &b.view(),
+            &b.tables.keys,
+            &core_scope::KEY_DISCLOSURE_PROFILE,
+            core_setting::SettingPlace::Vault,
+            Value::Text("owner_present_tier_b".into()),
+        )
+        .unwrap();
+        b.apply(owner.id, set).unwrap();
+    }
+
+    fn source(
+        b: &mut Bench,
+        writer: Holder,
+        tag: &str,
+        place: Place,
+        band: u8,
+    ) -> SourceDependency {
+        use super::super::memory::PUT_RECORD;
+        use super::super::testing::record_input;
+        use core_rows::memory::Source;
+        let mut record = record_input(&format!("source-{tag}"), Source::UserStated);
+        record.level = band;
+        let source_key: RowKey = b.ask(&PUT_RECORD, writer, place, &record);
+        let row = b.view().get(&source_key).unwrap();
+        SourceDependency {
+            source_id: Id::from_stored(&source_key.key).unwrap(),
+            source_key,
+            content_hash: row.version(),
+            placement: Placement { place, band },
+            written: row.stamp.when,
         }
     }
 
-    #[test]
-    fn p10_verb_output_placement_defaults_to_caller_home_unstamped_and_scope_release_binds_derivative()
-     {
-        use core_decls::grant::{GrantBasis, GrantId, Holder};
-        use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-        use core_memory::shapes::{KIND_RECORD, TABLE_RECORD};
-        use core_pack_api::{Declaration, OutputPlacement, VerbDecl, Version};
-        use core_rows::memory::{RecordBody, Source, Writer, WriterClass};
-        use core_rows::scope::{Axis, Place, ScopeValue, level};
-        use core_scope::placement::{
-            DerivativeSpec, Placement, ReleaseRecord, SourceDependency, VerbOutputTarget,
-            may_auto_echo_to_room, resolve_verb_output_placement,
-        };
-        use std::collections::BTreeMap;
+    fn preview(src: &SourceDependency, sink: Place) -> ReleaseInput {
+        let derivative = DerivativeSpec::bind(id("release"), id("digest"), vec![src.clone()], sink);
+        ReleaseInput {
+            sources: vec![src.clone()],
+            derivative,
+            sink,
+            preview: true,
+        }
+    }
 
-        // 0. `scope.release` requires `powers::SHARE_OWN` and `classes::OUTBOUND_SEND`, and
-        //    `TABLE_RELEASE` / `KIND_RELEASE` are declared in `core_scope::body_kinds()`.
-        let decl = release_decl();
+    fn role(giver: Option<Holder>) -> GrantBasis {
+        GrantBasis::Role {
+            role: core_decls::grant::roles::MEMBER,
+            membership_grant: GrantId(id("role")),
+            giver: giver.map(|who| PersonId(who.id)),
+            from_default: giver.is_some(),
+        }
+    }
+
+    fn explicit(giver: Option<Holder>) -> GrantBasis {
+        GrantBasis::Explicit {
+            grant: GrantId(id("explicit")),
+            giver: giver.map(|who| PersonId(who.id)),
+        }
+    }
+
+    fn invoke(
+        b: &mut Bench,
+        who: Holder,
+        basis: GrantBasis,
+        req: &ReleaseInput,
+    ) -> Result<ReleaseOutput, Refusal> {
+        let answer = b.call_raw_as(
+            &RELEASE,
+            who,
+            world(),
+            postcard::to_allocvec(req).unwrap(),
+            basis,
+        )?;
+        Ok(output(&answer))
+    }
+
+    fn denied(result: Result<ReleaseOutput, Refusal>) {
+        assert_eq!(
+            result.unwrap_err().word,
+            core_scope::words::RELEASE_UNAUTHORIZED
+        );
+    }
+
+    #[test]
+    fn preview_and_publish_bind_the_sources_content_and_sink() {
+        use core_scope::placement::{
+            VerbOutputTarget, may_auto_echo_to_room, resolve_verb_output_placement,
+        };
+        let decl = registered(&RELEASE).decl;
         assert_eq!(decl.power, powers::SHARE_OWN);
-        assert!(matches!(
-            decl.access,
-            core_pack_api::Access::Write { ref class, .. } if *class == classes::OUTBOUND_SEND
-        ));
+        assert!(
+            matches!(decl.access, core_pack_api::Access::Write { class, .. } if class == classes::OUTBOUND_SEND)
+        );
         assert!(
             core_scope::body_kinds()
                 .iter()
                 .any(|k| k.table == TABLE_RELEASE && k.kind == core_scope::KIND_RELEASE)
         );
 
-        // 1. Omitted & unknown VerbDecl output placement default safely to caller Home at UNSTAMPED,
-        //    preserving legacy serialized bytes and Declaration pins bit-for-bit.
-        let mut legacy = Declaration::new(Name::new("tools"), Version::new(0, 1, 0));
-        let plain_verb = VerbDecl::read(
-            Name::new("tools.fetch"),
-            Name::new("tools.in"),
-            Name::new("tools.out"),
-        );
-        assert_eq!(plain_verb.output_placement, None);
-        assert_eq!(
-            plain_verb.effective_output_placement(),
-            OutputPlacement::CallerHome {
-                band: level::UNSTAMPED,
-            }
-        );
-        legacy.verbs.push(plain_verb);
-        let legacy_bytes = legacy.encode();
-        assert!(
-            !legacy_bytes
-                .windows(b"output_placement".len())
-                .any(|w| w == b"output_placement"),
-            "omitted output_placement must keep legacy declaration bytes untouched"
-        );
-        let decoded = Declaration::decode(&legacy_bytes).expect("legacy bytes decode");
-        assert_eq!(decoded.pin(), legacy.pin());
-        assert_eq!(
-            OutputPlacement::from_tag("unrecognized_future_placement").effective(),
-            OutputPlacement::CallerHome {
-                band: level::UNSTAMPED,
-            }
-        );
-
-        // 2. Personal tool output defaults to caller Home at UNSTAMPED and MUST NOT auto-echo into a mixed room.
-        let caller_home = Place {
-            facet: Axis::One(id("ana-home")),
-            ..world()
-        };
-        let mixed_room_place = room_place();
-        let resolved_omitted = resolve_verb_output_placement(None, caller_home, None, &[]);
-        assert_eq!(
-            resolved_omitted,
-            Placement {
-                place: caller_home,
-                band: level::UNSTAMPED,
-            }
-        );
-        let resolved_act = resolve_verb_output_placement(
-            Some(VerbOutputTarget::ProducingAct),
-            caller_home,
-            Some(Placement {
-                place: mixed_room_place,
-                band: level::PRIVATE,
-            }),
-            &[],
-        );
-        assert_eq!(resolved_act.place, mixed_room_place);
-        assert_eq!(resolved_act.band, level::PRIVATE);
-
-        let mut bench_decl = super::super::testing::core_declaration();
-        bench_decl.keys.push(
-            KeyDecl::new(
-                core_scope::KEY_DISCLOSURE_PROFILE,
-                Value::Text("meet_all_readers".into()),
-                Value::Text("meet_all_readers".into()),
-                CompareRule::NotComparable,
-            )
-            .at(&[PlaceKind::Vault])
-            .risky(),
-        );
-        let mut b = Bench::of(&bench_decl);
-        let ana = b.person("ana", PersonKind::Human);
+        let (mut b, owner) = release_bench();
         let member = b.person("member", PersonKind::Agent);
         let guest = b.person("guest", PersonKind::Human);
-        b.owner(ana);
-
-        let room: Id = output(&b.call(&MAKE_ROOM, ana, mixed_room_place, &Nothing).unwrap());
-        for who in [member.id, guest.id] {
-            b.call(
-                &ADD_TO_ROOM,
-                ana,
-                mixed_room_place,
-                &RoomAdd {
-                    room,
-                    who,
-                    history: History::Full,
-                    role: None,
-                },
-            )
-            .unwrap();
+        let sink = room_place();
+        let mixed = b.room(owner, sink);
+        for who in [member, guest] {
+            b.join_room(owner, sink, mixed, who, History::Full);
         }
+        let home = facet(world(), "home");
+        let note = source(&mut b, owner, "note", home, level::PRIVATE);
+        let tool = source(&mut b, owner, "tool", home, level::UNSTAMPED);
+        let restricted = source(&mut b, owner, "restricted", home, level::RESTRICTED);
+        let sealed = source(&mut b, owner, "sealed", home, level::SEALED);
 
-        // Write real stored source rows (PRIVATE, RESTRICTED, UNSTAMPED, and SEALED) into the store.
-        let write_record =
-            |b: &mut Bench, tag: &str, place: Place, band: u8, writer_id: Id| -> SourceDependency {
-                let rec_id = id(tag);
-                let key = RowKey::by_id(TABLE_RECORD, rec_id);
-                let body = postcard::to_allocvec(&RecordBody {
-                    text: format!("source-{tag}"),
-                    fields: BTreeMap::new(),
-                    writer: Writer {
-                        id: writer_id,
-                        class: WriterClass::Human,
-                    },
-                    source: Source::UserStated,
-                    level: band,
-                    occurred: None,
-                })
-                .expect("record encodes");
-                b.apply(
-                    writer_id,
-                    Batch::new().put(Draft::new(key.clone(), KIND_RECORD, place, body)),
-                )
-                .expect("source row writes");
-                let stored = b.view().get(&key).expect("stored source exists");
-                SourceDependency {
-                    source_key: key,
-                    source_id: rec_id,
-                    content_hash: stored.version(),
-                    placement: Placement { place, band },
-                    written: stored.stamp.when,
-                }
-            };
-
-        let src_personal = write_record(
-            &mut b,
-            "personal-note-1",
-            caller_home,
-            level::PRIVATE,
-            ana.id,
-        );
-        let src_tool = write_record(
-            &mut b,
-            "tool-output-1",
-            caller_home,
-            level::UNSTAMPED,
-            ana.id,
-        );
-        let src_restricted = write_record(
-            &mut b,
-            "personal-restricted",
-            caller_home,
-            level::RESTRICTED,
-            ana.id,
-        );
-        let src_sealed = write_record(
-            &mut b,
-            "personal-sealed",
-            caller_home,
-            level::SEALED,
-            ana.id,
-        );
-
-        let ana_scope = ScopeValue {
-            reader: ana.id,
-            at: b.now(),
-            sights: vec![Sight {
-                place: world(),
-                window: Window::ALWAYS,
-                floor: level::SEALED,
-            }],
-        };
-        let member_wide_scope = ScopeValue {
-            reader: member.id,
-            at: b.now(),
-            sights: vec![Sight {
-                place: world(),
-                window: Window::ALWAYS,
-                floor: level::SEALED,
-            }],
-        };
+        let owner_scope = b.visible_to(owner, world(), level::SEALED);
         let guest_scope = ScopeValue {
             reader: guest.id,
             at: b.now(),
-            sights: stored_room(&b, room).sights_of(&guest.id),
+            sights: b.stored_room(mixed).sights_of(&guest.id),
         };
-        assert!(
-            !may_auto_echo_to_room(
-                resolved_omitted,
-                &[(resolved_omitted, src_tool.written)],
-                mixed_room_place,
-                &[ana_scope.clone(), guest_scope.clone()],
-                b.now(),
-            ),
-            "personal tool output at caller Home must NEVER auto-echo into a mixed room"
-        );
-        assert!(
-            !may_auto_echo_to_room(
-                Placement {
-                    place: world(),
-                    band: level::UNSTAMPED,
-                },
-                &[],
-                mixed_room_place,
-                &[ana_scope.clone()],
-                b.now(),
-            ),
-            "wider world-placed output must NEVER auto-echo into a narrower room"
-        );
-        assert!(
-            !may_auto_echo_to_room(
-                Placement {
-                    place: mixed_room_place,
-                    band: level::UNSTAMPED,
-                },
-                &[(resolved_omitted, src_tool.written)],
-                mixed_room_place,
-                &[ana_scope.clone()],
-                b.now(),
-            ),
-            "room-placed output backed by personal Home source must NEVER auto-echo into a room"
-        );
-
-        // 3. Source dependencies propagate transitively into derivatives and bind to the exact sink.
-        let intermediate = DerivativeSpec::bind(
-            id("draft-summary"),
-            id("draft-summary-hash"),
-            vec![src_personal.clone()],
-            caller_home,
-        );
-        let bound_derivative = DerivativeSpec::derive_from_parents(
-            id("clean-release-summary"),
-            id("clean-release-summary-hash"),
-            &[&intermediate],
-            std::slice::from_ref(&src_tool),
-            mixed_room_place,
-        );
-        assert_eq!(bound_derivative.sources.len(), 2);
-        assert!(bound_derivative.sources.contains(&src_personal));
-        assert!(bound_derivative.sources.contains(&src_tool));
-
-        let call_with_basis = |b: &mut Bench,
-                               actor: Holder,
-                               place: Place,
-                               req: &ReleaseInput,
-                               grant_basis: GrantBasis|
-         -> Result<CoreAnswer, Refusal> {
-            let v = CoreVerb {
-                decl: release_decl(),
-                run: release,
-            };
-            let args = postcard::to_allocvec(req).expect("req encodes");
-            let (frame, cx) = b.framed(&v, actor, place, args);
-            let snap = b.store.snapshot();
-            let live_held_of =
-                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
-            let facts = CoreFacts {
-                grant_basis,
-                live_held_of: &live_held_of,
-                ..b.facts()
-            };
-            let out = release(&cx, &snap, &frame, &facts)?;
-            b.apply(actor.id, out.batch.clone())?;
-            Ok(out)
+        let readers = [owner_scope.clone(), guest_scope.clone()];
+        let deps = [(tool.placement, tool.written)];
+        let auto_echo = |output, sources: &[_], audience: &[_]| {
+            may_auto_echo_to_room(output, sources, sink, audience, b.now())
         };
+        let default = resolve_verb_output_placement(None, home, None, &[]);
+        assert_eq!(default, tool.placement);
+        assert!(!auto_echo(default, &deps, &readers));
+        let outside = Placement {
+            place: world(),
+            ..default
+        };
+        let inside = Placement {
+            place: sink,
+            ..default
+        };
+        assert!(!auto_echo(outside, &[], &readers[..1]));
+        assert!(!auto_echo(inside, &deps, &readers[..1]));
+        let act = Placement {
+            place: sink,
+            band: level::PRIVATE,
+        };
+        let target = Some(VerbOutputTarget::ProducingAct);
+        let output = resolve_verb_output_placement(target, home, Some(act), &[]);
+        assert_eq!(output, act);
+        assert!(auto_echo(output, &[], &readers[..1]));
 
-        // 4. `scope.release` preview writes zero rows (`published == false`) while authorized
-        //    execute writes the durable `TABLE_RELEASE` row (`published == true`) readable from store.
-        b.scope = Some(ana_scope.clone());
-        let seq_before = b.view().seq();
-
-        let preview_req = ReleaseInput {
-            sources: vec![src_personal.clone(), src_tool.clone()],
-            derivative: bound_derivative.clone(),
-            sink: mixed_room_place,
+        let parent = preview(&note, home).derivative;
+        let derivative = DerivativeSpec::derive_from_parents(
+            id("bound"),
+            id("summary"),
+            &[&parent],
+            std::slice::from_ref(&tool),
+            sink,
+        );
+        let mut req = ReleaseInput {
+            sources: vec![note.clone(), tool],
+            derivative,
+            sink,
             preview: true,
         };
-        let preview_out: ReleaseOutput = output(
-            &b.call(&RELEASE, ana, world(), &preview_req)
-                .expect("authorized Owner preview succeeds on bound derivative"),
-        );
-        assert!(preview_out.preview);
-        assert!(preview_out.permitted);
-        assert!(!preview_out.published, "preview must not publish");
-        assert_eq!(preview_out.sink, mixed_room_place);
-        assert_eq!(preview_out.bound_digest, bound_derivative.binding_digest);
-        assert_eq!(preview_out.source_count, 2);
-        assert_eq!(
-            b.view().seq(),
-            seq_before,
-            "preview must not mutate the store"
-        );
+        assert_eq!(req.derivative.sources.len(), 2);
         assert!(
-            b.view()
-                .get(&RowKey::by_id(
-                    TABLE_RELEASE,
-                    bound_derivative.derivative_id
-                ))
-                .is_none(),
-            "preview must write zero TABLE_RELEASE rows"
+            req.sources
+                .iter()
+                .all(|src| req.derivative.sources.contains(src))
         );
+        let key = RowKey::by_id(TABLE_RELEASE, req.derivative.derivative_id);
+        let basis = b.grant_basis(&owner);
+        b.scope = Some(owner_scope.clone());
+        let before = b.view().seq();
+        let answer = invoke(&mut b, owner, basis.clone(), &req).unwrap();
+        assert!(answer.preview && answer.permitted && !answer.published);
+        assert_eq!(answer.sink, sink);
+        assert_eq!(answer.bound_digest, req.derivative.binding_digest);
+        assert_eq!(answer.source_count, 2);
+        assert_eq!(b.view().seq(), before);
+        assert!(b.view().get(&key).is_none());
 
-        let exec_req = ReleaseInput {
-            preview: false,
-            ..preview_req.clone()
-        };
-        let exec_out: ReleaseOutput = output(
-            &b.call(&RELEASE, ana, world(), &exec_req)
-                .expect("authorized Owner execute succeeds on bound derivative"),
-        );
-        assert!(!exec_out.preview);
-        assert!(exec_out.permitted);
-        assert!(exec_out.published);
-        assert_eq!(exec_out.bound_digest, bound_derivative.binding_digest);
-        let release_row = b
-            .view()
-            .get(&RowKey::by_id(
-                TABLE_RELEASE,
-                bound_derivative.derivative_id,
-            ))
-            .expect("published TABLE_RELEASE row must exist in store");
-        assert_eq!(release_row.kind, core_scope::KIND_RELEASE);
-        assert_eq!(release_row.place, mixed_room_place);
-        let decoded_record: ReleaseRecord = release_row
-            .read()
-            .expect("stored ReleaseRecord must decode cleanly");
-        assert_eq!(decoded_record.derivative_id, bound_derivative.derivative_id);
-        assert_eq!(decoded_record.bound_digest, bound_derivative.binding_digest);
-        assert_eq!(decoded_record.sink, mixed_room_place);
-        assert_eq!(decoded_record.target_band, exec_out.target_band);
-        assert_eq!(decoded_record.sources.len(), 2);
+        req.preview = false;
+        let answer = invoke(&mut b, owner, basis.clone(), &req).unwrap();
+        assert!(answer.published && answer.permitted && !answer.preview);
+        assert_eq!(answer.bound_digest, req.derivative.binding_digest);
+        let stored = b.view().get(&key).unwrap();
+        assert_eq!(stored.kind, core_scope::KIND_RELEASE);
+        assert_eq!(stored.place, sink);
+        let record: ReleaseRecord = stored.read().unwrap();
+        assert_eq!(record.derivative_id, req.derivative.derivative_id);
+        assert_eq!(record.bound_digest, req.derivative.binding_digest);
+        assert_eq!(record.content_hash, req.derivative.content_hash);
+        assert_eq!(record.sink, sink);
+        assert_eq!(record.target_band, answer.target_band);
+        assert_eq!(record.sources, req.sources);
 
-        // 5. Non-Owner room member/agent who CAN read personal PRIVATE/RESTRICTED sources is REFUSED
-        //    under ordinary `GrantBasis::Role` (no self-asserted consent bypass!).
-        b.scope = Some(member_wide_scope.clone());
-        let role_basis = GrantBasis::Role {
-            role: core_grant::roles::MEMBER,
-            membership_grant: GrantId::of(&[b"member-role-grant"]),
-            giver: Some(core_people::PersonId(ana.id)),
-            from_default: true,
-        };
-        let restricted_deriv = DerivativeSpec::bind(
-            id("member-restricted-release"),
-            id("member-restricted-hash"),
-            vec![src_restricted.clone()],
-            mixed_room_place,
-        );
-        let member_restricted_req = ReleaseInput {
-            sources: vec![src_restricted.clone()],
-            derivative: restricted_deriv,
-            sink: mixed_room_place,
-            preview: false,
-        };
-        for req in [&exec_req, &member_restricted_req] {
-            let err_role = call_with_basis(&mut b, member, world(), req, role_basis.clone())
-                .expect_err(
-                    "ordinary Role membership must NOT self-approve cross-boundary release",
-                );
-            assert_eq!(err_role.word, core_scope::words::RELEASE_UNAUTHORIZED);
+        let mut changed = req.clone();
+        changed.derivative.content_hash = id("different");
+        let mut missing = req.clone();
+        missing.sources.remove(0);
+        let mut redirected = req.clone();
+        redirected.sink = relationship("different");
+        for invalid in [changed, missing, redirected] {
+            let err = invoke(&mut b, owner, basis.clone(), &invalid).unwrap_err();
+            assert_eq!(err.word, core_scope::words::RELEASE_UNBOUND_DERIVATIVE);
         }
-
-        // Explicit non-Role Gate-verified Grant CAN release non-SEALED personal source,
-        // while `level::SEALED` remains strictly Owner-only (even with Explicit Grant and Owner present).
-        let explicit_basis = GrantBasis::Explicit {
-            grant: GrantId::of(&[b"explicit-share-own"]),
-            giver: Some(core_people::PersonId(ana.id)),
-        };
-        let explicit_ok: ReleaseOutput = output(
-            &call_with_basis(
-                &mut b,
-                member,
-                world(),
-                &member_restricted_req,
-                explicit_basis.clone(),
-            )
-            .expect("explicit non-Role SHARE_OWN grant may release non-SEALED source"),
-        );
-        assert!(explicit_ok.published);
-
-        let sealed_deriv = DerivativeSpec::bind(
-            id("sealed-release"),
-            id("sealed-release-hash"),
-            vec![src_sealed.clone()],
-            mixed_room_place,
-        );
-        let sealed_req = ReleaseInput {
-            sources: vec![src_sealed.clone()],
-            derivative: sealed_deriv,
-            sink: mixed_room_place,
-            preview: false,
-        };
-        let err_sealed_explicit =
-            call_with_basis(&mut b, member, world(), &sealed_req, explicit_basis).expect_err(
-                "level::SEALED must remain Owner-only even with explicit Grant and Owner present",
-            );
-        assert_eq!(
-            err_sealed_explicit.word,
-            core_scope::words::RELEASE_UNAUTHORIZED
-        );
-
-        // 6. Forged `SourceDependency` (fabricated `place`/`band` with recomputed `binding_digest`)
-        //    is REFUSED against `view`!
-        let forged_src = SourceDependency {
-            source_key: src_personal.source_key.clone(),
-            source_id: src_personal.source_id,
-            content_hash: src_personal.content_hash,
-            placement: Placement {
-                place: mixed_room_place,
-                band: level::UNSTAMPED,
-            },
-            written: src_personal.written,
-        };
-        let forged_deriv = DerivativeSpec::bind(
-            id("forged-deriv"),
-            id("forged-hash"),
-            vec![forged_src.clone()],
-            mixed_room_place,
-        );
-        let err_forged = call_with_basis(
-            &mut b,
-            member,
-            world(),
-            &ReleaseInput {
-                sources: vec![forged_src],
-                derivative: forged_deriv,
-                sink: mixed_room_place,
-                preview: false,
-            },
-            role_basis.clone(),
-        )
-        .expect_err("forged SourceDependency disagreeing with stored row must be refused");
-        assert_eq!(err_forged.word, core_scope::words::RELEASE_UNAUTHORIZED);
-
-        // Missing source key in store is also refused.
-        let missing_src = SourceDependency {
-            source_key: RowKey::by_id(TABLE_RECORD, id("nonexistent-source")),
-            source_id: id("nonexistent-source"),
-            content_hash: id("missing-hash"),
-            placement: Placement {
-                place: mixed_room_place,
-                band: level::UNSTAMPED,
-            },
-            written: Moment(1),
-        };
-        let missing_deriv = DerivativeSpec::bind(
-            id("missing-deriv"),
-            id("missing-hash"),
-            vec![missing_src.clone()],
-            mixed_room_place,
-        );
-        b.scope = Some(ana_scope.clone());
-        let err_missing = b
-            .call(
-                &RELEASE,
-                ana,
-                world(),
-                &ReleaseInput {
-                    sources: vec![missing_src],
-                    derivative: missing_deriv,
-                    sink: mixed_room_place,
-                    preview: false,
-                },
-            )
-            .expect_err("missing source row in store must be refused");
-        assert_eq!(err_missing.word, core_scope::words::RELEASE_UNAUTHORIZED);
-
-        // 7. Tampered content hash, dropped source, or wrong sink fails with `scope.release_unbound_derivative`.
-        let mut tampered_content = bound_derivative.clone();
-        tampered_content.content_hash = id("tampered-payload-hash");
-        let err_tampered = b
-            .call(
-                &RELEASE,
-                ana,
-                world(),
-                &ReleaseInput {
-                    derivative: tampered_content,
-                    ..exec_req.clone()
-                },
-            )
-            .expect_err("tampered derivative must fail");
-        assert_eq!(
-            err_tampered.word,
-            core_scope::words::RELEASE_UNBOUND_DERIVATIVE
-        );
-
-        let err_dropped_source = b
-            .call(
-                &RELEASE,
-                ana,
-                world(),
-                &ReleaseInput {
-                    sources: vec![src_tool.clone()],
-                    ..exec_req.clone()
-                },
-            )
-            .expect_err("omitted source must fail");
-        assert_eq!(
-            err_dropped_source.word,
-            core_scope::words::RELEASE_UNBOUND_DERIVATIVE
-        );
-
-        let other_sink = Place {
-            relationship: Axis::One(id("other-mixed-room")),
-            ..world()
-        };
-        let err_wrong_sink = b
-            .call(
-                &RELEASE,
-                ana,
-                world(),
-                &ReleaseInput {
-                    sink: other_sink,
-                    ..exec_req.clone()
-                },
-            )
-            .expect_err("wrong sink must fail binding check");
-        assert_eq!(
-            err_wrong_sink.word,
-            core_scope::words::RELEASE_UNBOUND_DERIVATIVE
-        );
-
-        // 8. Private-thread sinks (`TABLE_THREAD`) and present Owners are accurately included in the clamp:
-        //    (a) Private thread with Owner + Guest under `owner_present_tier_b` sets `presence_notice == true`.
-        //    (b) Non-Owner room/thread where NO Owner is present never claims `presence_notice == true`
-        //        even when an absent Owner calls `scope.release`, and clamps non-Owner readers accurately.
-        let thread_place = Place {
-            relationship: Axis::One(id("private-sink-thread")),
-            ..world()
-        };
-        let thread_id: Id = output(
-            &b.call(&START_THREAD, ana, thread_place, &room)
-                .expect("start private thread"),
-        );
-        b.call(
-            &ADD_TO_THREAD,
-            ana,
-            thread_place,
-            &ThreadAdd {
-                thread: thread_id,
-                who: guest.id,
-                history: History::FromNow,
-            },
-        )
-        .expect("add guest to private thread");
-
-        // Enable `owner_present_tier_b` at vault to observe Owner presence in the clamp accurately.
-        let opt_in_batch = core_setting::set(
-            &b.store.snapshot(),
-            &b.tables.keys,
-            &core_scope::KEY_DISCLOSURE_PROFILE,
-            core_setting::SettingPlace::Vault,
-            core_decls::setting::Value::Text("owner_present_tier_b".into()),
-        )
-        .expect("set owner_present_tier_b");
-        b.apply(ana.id, opt_in_batch).expect("apply opt-in profile");
-
-        // Present Owner in private thread: Tier B source produces `presence_notice == true`.
-        let thread_deriv = DerivativeSpec::bind(
-            id("thread-release"),
-            id("thread-release-hash"),
-            vec![src_personal.clone()],
-            thread_place,
-        );
-        b.scope = Some(ana_scope.clone());
-        let thread_out: ReleaseOutput = output(
-            &b.call(
-                &RELEASE,
-                ana,
-                world(),
-                &ReleaseInput {
-                    sources: vec![src_personal.clone()],
-                    derivative: thread_deriv,
-                    sink: thread_place,
-                    preview: true,
-                },
-            )
-            .expect("Owner preview into private thread succeeds"),
-        );
-        assert!(
-            thread_out.presence_notice,
-            "present Owner + Guest in private thread under owner_present_tier_b must set presence_notice"
-        );
-
-        // Private thread with NO Owner present (Owner leaves): absent Owner calling release must NOT
-        // claim Owner presence (`presence_notice == false`), and Role member trying same-place release
-        // of a pre-join thread source that Guest cannot read is refused!
-        let src_in_thread = write_record(
-            &mut b,
-            "thread-pre-join",
-            thread_place,
-            level::PRIVATE,
-            ana.id,
-        );
-        let newcomer = b.person("thread-newcomer", PersonKind::Human);
-        b.call(
-            &ADD_TO_THREAD,
-            ana,
-            thread_place,
-            &ThreadAdd {
-                thread: thread_id,
-                who: newcomer.id,
-                history: History::FromNow,
-            },
-        )
-        .expect("add newcomer FromNow after src_in_thread");
-        b.call(
-            &ADD_TO_THREAD,
-            ana,
-            thread_place,
-            &ThreadAdd {
-                thread: thread_id,
-                who: member.id,
-                history: History::Full,
-            },
-        )
-        .expect("add member Full");
-        b.call(&LEAVE_THREAD, ana, thread_place, &thread_id)
-            .expect("Owner leaves thread");
-
-        let no_owner_deriv = DerivativeSpec::bind(
-            id("no-owner-thread-release"),
-            id("no-owner-thread-hash"),
-            vec![src_in_thread.clone()],
-            thread_place,
-        );
-        let absent_owner_out: ReleaseOutput = output(
-            &b.call(
-                &RELEASE,
-                ana,
-                world(),
-                &ReleaseInput {
-                    sources: vec![src_in_thread.clone()],
-                    derivative: no_owner_deriv.clone(),
-                    sink: thread_place,
-                    preview: true,
-                },
-            )
-            .expect("absent Owner still has Owner authority for release"),
-        );
-        assert!(
-            !absent_owner_out.presence_notice,
-            "absent Owner must NOT be treated as present at sink"
-        );
-
-        b.scope = Some(member_wide_scope);
-        let err_thread_clamped = call_with_basis(
-            &mut b,
-            member,
-            world(),
-            &ReleaseInput {
-                sources: vec![src_in_thread],
-                derivative: no_owner_deriv,
-                sink: thread_place,
-                preview: false,
-            },
-            role_basis,
-        )
-        .expect_err(
-            "private-thread readers (newcomer FromNow) must clamp Role member's same-place release",
-        );
-        assert_eq!(
-            err_thread_clamped.word,
-            core_scope::words::RELEASE_UNAUTHORIZED
-        );
-
-        // Owner actor WITHOUT Gate-proved Owner/Explicit `grant_basis` (e.g. nested pack without
-        // `scope.power.release`) MUST NOT bypass via `core_grant::is_owner`!
-        b.scope = Some(ana_scope.clone());
-        let err_owner_no_basis = call_with_basis(&mut b, ana, world(), &exec_req, GrantBasis::None)
-            .expect_err("Owner actor without GrantBasis::Owner/Explicit must be refused");
-        assert_eq!(
-            err_owner_no_basis.word,
-            core_scope::words::RELEASE_UNAUTHORIZED
-        );
-
-        // Guest lacking read access to personal source is also refused.
+        denied(invoke(&mut b, owner, GrantBasis::None, &req));
         b.scope = Some(guest_scope);
-        let err_unauth_caller = b
-            .call(&RELEASE, guest, world(), &exec_req)
-            .expect_err("guest lacking source read/release authority must fail");
+        denied(invoke(&mut b, guest, GrantBasis::None, &req));
+
+        b.scope = Some(b.visible_to(member, world(), level::SEALED));
+        let publish = |src: &SourceDependency| ReleaseInput {
+            preview: false,
+            ..preview(src, sink)
+        };
+        let mut forged = note;
+        forged.placement = Placement {
+            place: sink,
+            band: level::UNSTAMPED,
+        };
+        for request in [&req, &publish(&restricted), &publish(&forged)] {
+            denied(invoke(&mut b, member, role(Some(owner)), request));
+        }
+        let grant = explicit(Some(owner));
+        assert!(
+            invoke(&mut b, member, grant.clone(), &publish(&restricted))
+                .unwrap()
+                .published
+        );
+        denied(invoke(&mut b, member, grant, &publish(&sealed)));
+    }
+
+    #[test]
+    fn a_present_owner_notice_stops_after_leaving_and_a_late_joiner_clamps_release() {
+        let (mut b, owner) = release_bench();
+        let guest = b.person("guest", PersonKind::Human);
+        let newcomer = b.person("newcomer", PersonKind::Human);
+        let member = b.person("member", PersonKind::Agent);
+        let home = source(
+            &mut b,
+            owner,
+            "home",
+            facet(world(), "home"),
+            level::PRIVATE,
+        );
+        let parent = b.room(owner, room_place());
+        for who in [guest, member] {
+            b.join_room(owner, room_place(), parent, who, History::Full);
+        }
+        let sink = relationship("private");
+        let t = b.thread(owner, sink, parent);
+        b.join_thread(owner, sink, t, guest, History::FromNow);
+        opt_in(&mut b, owner);
+        let basis = b.grant_basis(&owner);
+        assert!(
+            invoke(&mut b, owner, basis.clone(), &preview(&home, sink))
+                .unwrap()
+                .presence_notice
+        );
+
+        let message = source(&mut b, owner, "thread", sink, level::PRIVATE);
+        b.join_thread(owner, sink, t, newcomer, History::FromNow);
+        b.join_thread(owner, sink, t, member, History::Full);
+        b.call(&LEAVE_THREAD, owner, sink, &t).unwrap();
+        let mut req = preview(&message, sink);
+        assert!(!invoke(&mut b, owner, basis, &req).unwrap().presence_notice);
+        b.scope = Some(b.visible_to(member, world(), level::SEALED));
+        req.preview = false;
+        denied(invoke(&mut b, member, role(Some(owner)), &req));
+    }
+
+    fn project(b: &mut Bench, owner: Holder, tag: &str, others: &[Holder]) -> (Id, Place) {
+        use core_project::{ProjectId, Seats};
+        let project = ProjectId(id(tag));
+        let lead = PersonId(owner.id);
+        let seats = Seats {
+            lead: Some(lead),
+            board: vec![lead],
+            parents: vec![],
+            members: std::iter::once(lead)
+                .chain(others.iter().map(|who| PersonId(who.id)))
+                .collect(),
+        };
+        let (place, rows) = super::super::testing::project_birth(
+            &b.view(),
+            &b.folded,
+            lead,
+            project,
+            world().world,
+            seats,
+        );
+        b.apply(owner.id, rows).unwrap();
+        (project.0, place)
+    }
+
+    fn select(
+        b: &Bench,
+        verb: &Name,
+        actor: Holder,
+        place: Place,
+        args: &impl Serialize,
+    ) -> core_pack_api::PowerRequirement {
+        let (frame, cx) = b.framed(
+            &registered(verb),
+            actor,
+            place,
+            postcard::to_allocvec(args).unwrap(),
+        );
+        select_scope_power(verb, &cx, &b.view(), &frame, &b.facts()).unwrap()
+    }
+
+    #[test]
+    fn a_link_checks_both_places_and_thread_power_is_bound_to_the_room() {
+        use core_pack_api::PowerRequirement;
+        let (mut b, owner) = release_bench();
+        let helper = b.person("helper", PersonKind::Human);
+        let outside = relationship("outside");
+        let place = room_place();
+        let here = b.room(owner, place);
+        let (project, _) = project(&mut b, owner, "project", &[helper]);
+        let pair = LinkRoomProject {
+            room: here,
+            project,
+        };
+        use_device(&mut b, helper);
+        b.scope = None;
+        let mut link = |at| {
+            b.call_raw_as(
+                &LINK_ROOM_PROJECT,
+                helper,
+                at,
+                postcard::to_allocvec(&pair).unwrap(),
+                explicit(None),
+            )
+        };
         assert_eq!(
-            err_unauth_caller.word,
-            core_scope::words::RELEASE_UNAUTHORIZED
+            link(place).unwrap_err().word,
+            core_project::words::UNKNOWN_PROJECT
+        );
+        let linked = link(world()).unwrap();
+        assert_eq!(linked.acts.len(), 1);
+        assert_eq!(linked.acts[0].kind, core_scope::acts::ACT_ROOM_LINKED);
+
+        b.folded.rooted = false;
+        b.signer = None;
+        let key = RowKey::by_id(TABLE_ROOM, here);
+        let bound = vec![(key.clone(), b.view().get(&key).unwrap().version())];
+        assert_eq!(
+            select(&b, &START_THREAD, owner, outside, &here),
+            PowerRequirement::ordinary_bound(bound.clone())
+        );
+        assert_eq!(
+            select(&b, &START_THREAD, helper, outside, &here),
+            PowerRequirement::act_power_at(Reach::At(place), bound)
         );
     }
 
     #[test]
-    fn contact_scope_outside_place_requires_vault_authority_and_release_checks_lineage_and_archive()
-    {
-        use core_decls::grant::{GrantBasis, GrantId, Holder, Reach};
-        use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-        use core_memory::holders::holders_key;
-        use core_memory::lineage::{Lineage, SealCause, SourceMark, lineage_key};
-        use core_memory::marks::{ArchiveMark, Mark, archive_key_of, mark_key_of};
-        use core_memory::shapes::{
-            KIND_ARCHIVE_MARK, KIND_DELETE_MARK, KIND_LINEAGE, KIND_RECORD, KIND_REDACTION_MARK,
-            TABLE_RECORD,
-        };
+    fn granting_and_clearing_out_of_place_contact_sights_require_vault_authority() {
         use core_pack_api::PowerRequirement;
-        use core_people::{PersonId, PersonKind};
-        use core_project::{ProjectId, Revision, RevisionKind, Seats, SignedRevision, Slice};
-        use core_rows::conversation::{ConversationId, SessionId, TABLE_TURN, TurnBody};
-        use core_rows::memory::{Holders, KIND_HOLDERS, RecordBody, Source, Writer, WriterClass};
-        use core_rows::scope::{Axis, Place, ScopeValue, level};
-        use core_scope::placement::{DerivativeSpec, Placement, SourceDependency};
-        use std::collections::{BTreeMap, BTreeSet};
-
-        let mut bench_decl = super::super::testing::core_declaration();
-        bench_decl.keys.push(
-            KeyDecl::new(
-                core_scope::KEY_DISCLOSURE_PROFILE,
-                Value::Text("meet_all_readers".into()),
-                Value::Text("meet_all_readers".into()),
-                CompareRule::NotComparable,
-            )
-            .at(&[PlaceKind::Vault])
-            .risky(),
-        );
-        let mut b = Bench::of(&bench_decl);
-        let owner = b.person("owner", PersonKind::Human);
+        let (mut b, owner) = release_bench();
+        b.scope = None;
         let helper = b.person("helper", PersonKind::Human);
-        let outsider = b.person("outsider", PersonKind::Human);
-        let proj_member = b.person("proj-member", PersonKind::Human);
-        let out_member = b.person("out-member", PersonKind::Human);
-        b.owner(owner);
-        b.folded.people.put_out(&PersonId(out_member.id));
-
-        let place_a = Place {
-            relationship: Axis::One(id("hardening-place-a")),
-            ..world()
-        };
-        let place_b = Place {
-            relationship: Axis::One(id("hardening-place-b")),
-            ..world()
-        };
-        let sink_sub = Place {
-            relationship: Axis::One(id("hardening-place-a")),
-            facet: Axis::One(id("hardening-sink-sub")),
-            ..world()
-        };
-
-        // 1. `link_room_project`: project outside `cx.place` is refused with UNKNOWN_PROJECT.
-        let room_a: Id = output(&b.call(&MAKE_ROOM, owner, place_a, &Nothing).unwrap());
-        let proj_outside = ProjectId::of(&[b"hardening-proj-outside"]);
-        let proj_outside_place = Place {
-            project: Axis::One(proj_outside.0),
-            ..world()
-        };
-        let rev_out = SignedRevision::unsigned(
-            Revision {
-                project: proj_outside,
-                kind: RevisionKind::Birth,
-                follows: None,
-                seats: core_project::normalized(&Seats {
-                    lead: Some(PersonId(owner.id)),
-                    board: vec![PersonId(owner.id)],
-                    members: vec![
-                        PersonId(owner.id),
-                        PersonId(proj_member.id),
-                        PersonId(out_member.id),
-                    ],
-                    parents: vec![],
-                }),
-                goal: None,
-                home_room: id("hardening-proj-out-home"),
-                place: proj_outside_place,
-                slice: Slice::whole(),
-                at: Moment(1),
-            },
-            PersonId(owner.id),
-        );
-        b.apply(
-            owner.id,
-            Batch::new().put(Draft::of(
-                core_project::read::revision_key(proj_outside, rev_out.id()),
-                core_project::KIND_REVISION,
-                proj_outside_place,
-                &rev_out,
-            )),
-        )
-        .unwrap();
-        let handed = core_project::Handed::new(&b.folded.people, [PersonId(owner.id)], false);
-        let refresh = core_project::moves::refresh(&b.view(), proj_outside, &handed).unwrap();
-        b.apply(owner.id, refresh).unwrap();
-
-        let explicit_basis = GrantBasis::Explicit {
-            grant: GrantId(id("explicit-grant")),
-            giver: None,
-        };
-        let owner_basis = GrantBasis::Owner {
-            grant: GrantId(id("owner-grant")),
-        };
-        b.folded.rooted = true;
-        let mut ks = core_secret::Keystore::in_memory();
-        let hh = ks.generate();
-        let helper_pub = ks.public(&hh).unwrap();
-        b.folded.people.bind_key(PersonId(helper.id), helper_pub);
-        b.signer = Some(helper_pub);
-        let call_link = |b: &mut Bench, at_place: Place, pair: &LinkRoomProject| {
-            let v = CoreVerb {
-                decl: link_room_project_decl(),
-                run: link_room_project,
-            };
-            let args_bytes = postcard::to_allocvec(pair).unwrap();
-            let (frame, cx) = b.framed(&v, helper, at_place, args_bytes);
-            let snap = b.store.snapshot();
-            let live_held_of =
-                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
-            let facts = CoreFacts {
-                grant_basis: explicit_basis.clone(),
-                live_held_of: &live_held_of,
-                ..b.facts()
-            };
-            link_room_project(&cx, &snap, &frame, &facts)
-        };
-
-        let link_pair = LinkRoomProject {
-            room: room_a,
-            project: proj_outside.0,
-        };
-        let err_proj_outside = call_link(&mut b, place_a, &link_pair)
-            .expect_err("project outside act place must be refused");
-        assert_eq!(err_proj_outside.word, core_project::words::UNKNOWN_PROJECT);
-
-        // Linking at `world()` (which covers both `place_a` and `proj_outside_place`) succeeds.
-        call_link(&mut b, world(), &link_pair).expect("project inside act place succeeds");
-        b.folded.rooted = false;
-        b.signer = None;
-
-        // 2. `start_thread` power selector binds authority to the room's place for non-members.
-        let select_power = |b: &Bench,
-                            verb: &Name,
-                            decl: &VerbDecl,
-                            actor: Holder,
-                            at_place: Place,
-                            args_bytes: Vec<u8>| {
-            let v = CoreVerb {
-                decl: decl.clone(),
-                run: start_thread,
-            };
-            let (frame, cx) = b.framed(&v, actor, at_place, args_bytes);
-            let snap = b.store.snapshot();
-            let live_held_of =
-                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
-            let facts = CoreFacts {
-                live_held_of: &live_held_of,
-                ..b.facts()
-            };
-            select_scope_power(verb, &cx, &snap, &frame, &facts).unwrap()
-        };
-        let room_a_row = b.view().get(&room_key(room_a)).unwrap();
-        let req_member = select_power(
-            &b,
-            &START_THREAD,
-            &start_thread_decl(),
-            owner,
-            place_b,
-            postcard::to_allocvec(&room_a).unwrap(),
-        );
-        assert_eq!(
-            req_member,
-            PowerRequirement::ordinary_bound(vec![(room_key(room_a), room_a_row.version())])
-        );
-        let req_non_member = select_power(
-            &b,
-            &START_THREAD,
-            &start_thread_decl(),
-            outsider,
-            place_b,
-            postcard::to_allocvec(&room_a).unwrap(),
-        );
-        assert_eq!(
-            req_non_member,
-            PowerRequirement::act_power_at(
-                Reach::At(place_a),
-                vec![(room_key(room_a), room_a_row.version())],
-            )
-        );
-
-        // 3. `give_contact_scope`: selector AND body enforce vault-wide authority for sights outside `cx.place`
-        //    (both requested sights and existing stored sights).
-        let call_give_contact = |b: &mut Bench,
-                                 actor: Holder,
-                                 at_place: Place,
-                                 sights: &ContactSights,
-                                 grant_basis: &GrantBasis|
-         -> Result<CoreAnswer, Refusal> {
-            let v = CoreVerb {
-                decl: give_contact_scope_decl(),
-                run: give_contact_scope,
-            };
-            let args_bytes = postcard::to_allocvec(sights).unwrap();
-            let (frame, cx) = b.framed(&v, actor, at_place, args_bytes);
-            let snap = b.store.snapshot();
-            let live_held_of =
-                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
-            let facts = CoreFacts {
-                grant_basis: grant_basis.clone(),
-                live_held_of: &live_held_of,
-                ..b.facts()
-            };
-            let out = give_contact_scope(&cx, &snap, &frame, &facts)?;
-            b.apply(actor.id, out.batch.clone())?;
-            Ok(out)
-        };
-        let contact_id = id("hardening-contact");
-        let contact_key = RowKey::by_id(TABLE_CONTACT, contact_id);
-
-        let inside_sights = ContactSights {
-            contact: contact_id,
+        let place = room_place();
+        let contact = id("contact");
+        let give = |place| ContactSights {
+            contact,
             sights: vec![Sight {
-                place: sink_sub,
+                place,
                 window: Window::ALWAYS,
                 floor: level::PRIVATE,
             }],
         };
-        assert_eq!(
-            select_power(
-                &b,
-                &GIVE_CONTACT_SCOPE,
-                &give_contact_scope_decl(),
-                helper,
-                place_a,
-                postcard::to_allocvec(&inside_sights).unwrap(),
-            ),
-            PowerRequirement::act_power_bound(vec![])
-        );
-
-        let outside_sights = ContactSights {
-            contact: contact_id,
-            sights: vec![Sight {
-                place: place_b,
-                window: Window::ALWAYS,
-                floor: level::PRIVATE,
-            }],
-        };
-        assert_eq!(
-            select_power(
-                &b,
-                &GIVE_CONTACT_SCOPE,
-                &give_contact_scope_decl(),
-                helper,
-                place_a,
-                postcard::to_allocvec(&outside_sights).unwrap(),
-            ),
-            PowerRequirement::act_power_at(Reach::Vault, vec![])
-        );
-        let err_contact_req =
-            call_give_contact(&mut b, helper, place_a, &outside_sights, &explicit_basis)
-                .expect_err("non-owner explicit basis cannot give out-of-place contact sights");
-        assert_eq!(err_contact_req.word, core_scope::words::NOT_THE_OWNER);
-        assert!(err_contact_req.why.contains(
-            "giving contact sights outside the judged act place requires vault-wide authority"
-        ));
-
-        // Owner writes the out-of-place contact sights.
-        call_give_contact(&mut b, owner, place_a, &outside_sights, &owner_basis)
-            .expect("owner basis may write out-of-place contact sights");
-        let stored_contact = b.view().get(&contact_key).unwrap();
-
-        // Attempting to overwrite that existing out-of-place contact from `place_a` with empty/inside sights
-        // STILL requires `Reach::Vault` (binding existing version) and refuses non-owner explicit basis!
-        let clear_sights = ContactSights {
-            contact: contact_id,
+        let inside = give(facet(place, "inside"));
+        let outside = give(relationship("outside"));
+        let clear = ContactSights {
+            contact,
             sights: vec![],
         };
+        let required = |b: &Bench, sights: &ContactSights| {
+            select(b, &GIVE_CONTACT_SCOPE, helper, place, sights)
+        };
         assert_eq!(
-            select_power(
-                &b,
-                &GIVE_CONTACT_SCOPE,
-                &give_contact_scope_decl(),
-                helper,
-                place_a,
-                postcard::to_allocvec(&clear_sights).unwrap(),
-            ),
-            PowerRequirement::act_power_at(
-                Reach::Vault,
-                vec![(contact_key.clone(), stored_contact.version())],
-            )
+            required(&b, &inside),
+            PowerRequirement::act_power_bound(vec![])
         );
-        let err_contact_existing =
-            call_give_contact(&mut b, helper, place_a, &clear_sights, &explicit_basis).expect_err(
-                "existing out-of-place contact sights also require vault-wide authority",
-            );
-        assert_eq!(err_contact_existing.word, core_scope::words::NOT_THE_OWNER);
+        assert_eq!(
+            required(&b, &outside),
+            PowerRequirement::act_power_at(Reach::Vault, vec![])
+        );
 
-        // 4. `release`: uniform error wording, mark/archive rejection, lineage checks, holders/kept_readers,
-        //    and covering rooms/threads/projects in `sink_present_readers`.
-        let write_rec =
-            |b: &mut Bench, tag: &str, place: Place, band: u8, writer: Id| -> SourceDependency {
-                let rec_id = id(tag);
-                let key = RowKey::by_id(TABLE_RECORD, rec_id);
-                let body = postcard::to_allocvec(&RecordBody {
-                    text: format!("rec-{tag}"),
-                    fields: BTreeMap::new(),
-                    writer: Writer {
-                        id: writer,
-                        class: WriterClass::Human,
-                    },
-                    source: Source::UserStated,
-                    level: band,
-                    occurred: None,
-                })
-                .unwrap();
-                b.apply(
-                    writer,
-                    Batch::new().put(Draft::new(key.clone(), KIND_RECORD, place, body)),
+        for sights in [&outside, &clear] {
+            let err = b
+                .call_raw_as(
+                    &GIVE_CONTACT_SCOPE,
+                    helper,
+                    place,
+                    postcard::to_allocvec(sights).unwrap(),
+                    explicit(None),
                 )
-                .unwrap();
-                let stored = b.view().get(&key).unwrap();
-                SourceDependency {
-                    source_key: key,
-                    source_id: rec_id,
-                    content_hash: stored.version(),
-                    placement: Placement { place, band },
-                    written: stored.stamp.when,
-                }
-            };
-        let call_release = |b: &mut Bench,
-                            actor: Holder,
-                            at_place: Place,
-                            req: &ReleaseInput,
-                            grant_basis: &GrantBasis|
-         -> Result<CoreAnswer, Refusal> {
-            let v = CoreVerb {
-                decl: release_decl(),
-                run: release,
-            };
-            let args_bytes = postcard::to_allocvec(req).unwrap();
-            let (frame, cx) = b.framed(&v, actor, at_place, args_bytes);
-            let snap = b.store.snapshot();
-            let live_held_of =
-                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
-            let facts = CoreFacts {
-                grant_basis: grant_basis.clone(),
-                live_held_of: &live_held_of,
-                ..b.facts()
-            };
-            let out = release(&cx, &snap, &frame, &facts)?;
-            b.apply(actor.id, out.batch.clone())?;
-            Ok(out)
-        };
-        let assert_uniform_denied = |res: Result<CoreAnswer, Refusal>, label: &str| {
-            let err = res.expect_err(label);
-            assert_eq!(err.word, core_scope::words::RELEASE_UNAUTHORIZED, "{label}");
+                .unwrap_err();
+            assert_eq!(err.word, core_scope::words::NOT_THE_OWNER);
             assert_eq!(
-                err.why, "declared source is not authorized for release",
-                "uniform denial wording for {label}"
+                err.why,
+                "giving contact sights outside the judged act place requires vault-wide authority"
             );
-        };
+            b.call(&GIVE_CONTACT_SCOPE, owner, place, sights).unwrap();
+            if !sights.sights.is_empty() {
+                let key = RowKey::by_id(TABLE_CONTACT, contact);
+                let existing = b.view().get(&key).unwrap();
+                assert_eq!(
+                    required(&b, &clear),
+                    PowerRequirement::act_power_at(Reach::Vault, vec![(key, existing.version())])
+                );
+            }
+        }
+    }
 
-        let owner_scope = ScopeValue {
-            reader: owner.id,
-            at: b.now(),
-            sights: vec![Sight {
-                place: world(),
-                window: Window::ALWAYS,
-                floor: level::SEALED,
-            }],
-        };
-        let helper_scope = ScopeValue {
-            reader: helper.id,
-            at: b.now(),
-            sights: vec![Sight {
-                place: world(),
-                window: Window::ALWAYS,
-                floor: level::RESTRICTED,
-            }],
-        };
-        let rel_req = |src: SourceDependency, sink: Place| ReleaseInput {
-            derivative: DerivativeSpec::bind(
-                id("hardening-deriv"),
-                id("hardening-deriv-hash"),
-                vec![src.clone()],
-                sink,
-            ),
-            sources: vec![src],
-            sink,
-            preview: true,
-        };
+    #[test]
+    fn project_notices_count_only_current_people_in_the_covering_project() {
+        let (mut b, owner) = release_bench();
+        let active = b.person("active", PersonKind::Human);
+        let former = b.person("former", PersonKind::Human);
+        b.folded.people.put_out(&PersonId(former.id));
+        opt_in(&mut b, owner);
+        let basis = b.grant_basis(&owner);
+        for (tag, members, notice) in [
+            ("active", vec![active, former], true),
+            ("former", vec![former], false),
+        ] {
+            let (_, parent) = project(&mut b, owner, tag, &members);
+            let sink = facet(parent, "subproject");
+            let src = source(&mut b, owner, tag, sink, level::PRIVATE);
+            let req = preview(&src, sink);
+            let out = invoke(&mut b, owner, basis.clone(), &req).unwrap();
+            assert!(out.permitted);
+            assert_eq!(out.presence_notice, notice);
+            if notice {
+                b.folded.people.put_out(&PersonId(active.id));
+                assert!(
+                    !invoke(&mut b, owner, basis.clone(), &req)
+                        .unwrap()
+                        .presence_notice
+                );
+            }
+        }
+    }
 
-        // 4a. Archived source is refused with uniform wording.
-        let src_archived = write_rec(&mut b, "archived-src", place_a, level::PRIVATE, owner.id);
-        b.apply(
-            owner.id,
-            Batch::new().put(Draft::of(
-                archive_key_of(&src_archived.source_key),
-                KIND_ARCHIVE_MARK,
-                place_a,
-                &ArchiveMark { at: b.now() },
-            )),
-        )
-        .unwrap();
-        b.scope = Some(owner_scope.clone());
-        assert_uniform_denied(
-            call_release(
-                &mut b,
-                owner,
-                world(),
-                &rel_req(src_archived, place_a),
-                &owner_basis,
-            ),
-            "archived source",
-        );
+    fn source_refused(result: Result<ReleaseOutput, Refusal>) {
+        let err = result.unwrap_err();
+        assert_eq!(err.word, core_scope::words::RELEASE_UNAUTHORIZED);
+        assert_eq!(err.why, "declared source is not authorized for release");
+    }
 
-        // 4b. Marked sources are refused with uniform wording by the `mark_state` check
-        //     (both match `store_placement` so only `mark_state != None` catches them):
-        //     (1) `MarkState::ManualDelete` (`KIND_DELETE_MARK`, `by_retention: false`)
-        //         does not elevate `stored_row_level`.
-        let src_manual_del = write_rec(&mut b, "manual-del-src", place_a, level::PRIVATE, owner.id);
-        b.apply(
-            owner.id,
-            Batch::new().put(Draft::of(
-                mark_key_of(&src_manual_del.source_key),
-                KIND_DELETE_MARK,
-                world(),
-                &Mark::Deleted {
-                    at: b.now(),
-                    by_retention: false,
-                    parts: vec![],
-                    kind: None,
-                },
-            )),
-        )
-        .unwrap();
-        assert_uniform_denied(
-            call_release(
-                &mut b,
-                owner,
-                world(),
-                &rel_req(src_manual_del, place_a),
-                &owner_basis,
-            ),
-            "manually deleted (marked) source",
-        );
-
-        //     (2) `MarkState::Redacted` elevates `stored_row_level` to `SEALED`; Owner
-        //         declaring `band: level::SEALED` still fails solely on `mark_state`.
-        let src_marked = write_rec(&mut b, "marked-src", place_a, level::PRIVATE, owner.id);
-        b.apply(
-            owner.id,
-            Batch::new().put(Draft::of(
-                mark_key_of(&src_marked.source_key),
+    #[test]
+    fn inaccessible_sources_and_ancestors_receive_the_same_denial() {
+        use core_memory::lineage::{Lineage, SourceMark, lineage_key};
+        use core_memory::marks::{ArchiveMark, Mark, archive_key_of, mark_key_of};
+        use core_memory::shapes::{
+            KIND_ARCHIVE_MARK, KIND_DELETE_MARK, KIND_LINEAGE, KIND_REDACTION_MARK, TABLE_RECORD,
+        };
+        let (mut b, owner) = release_bench();
+        let place = room_place();
+        let basis = b.grant_basis(&owner);
+        let check = |b: &mut Bench, src: &SourceDependency| {
+            invoke(b, owner, basis.clone(), &preview(src, place))
+        };
+        let line = |key: RowKey, mark| Lineage {
+            written_from: BTreeSet::from([key.clone()]),
+            sources: [(key, mark)].into(),
+            sealed: None,
+            kept_levels: Default::default(),
+        };
+        let redaction = |key: &RowKey, at| {
+            Draft::of(
+                mark_key_of(key),
                 KIND_REDACTION_MARK,
                 world(),
-                &Mark::Redacted { at: b.now() },
-            )),
-        )
-        .unwrap();
-        let src_marked_sealed = SourceDependency {
-            placement: Placement {
-                place: place_a,
-                band: level::SEALED,
+                &Mark::Redacted { at },
+            )
+        };
+        let mut src = source(&mut b, owner, "derived", place, level::PRIVATE);
+        assert!(check(&mut b, &src).unwrap().permitted);
+        let mut missing = src.clone();
+        missing.source_id = id("absent");
+        missing.source_key = RowKey::by_id(TABLE_RECORD, missing.source_id);
+        let before = b.view().seq();
+        source_refused(check(&mut b, &missing));
+        let publish = ReleaseInput {
+            preview: false,
+            ..preview(&missing, place)
+        };
+        source_refused(invoke(&mut b, owner, basis.clone(), &publish));
+        assert_eq!(b.view().seq(), before);
+        let mut mistimed = src.clone();
+        mistimed.written = Moment(src.written.0 + 1);
+        source_refused(check(&mut b, &mistimed));
+
+        let ancestor = source(&mut b, owner, "ancestor", place, level::RESTRICTED);
+        let dependency = line(
+            ancestor.source_key.clone(),
+            SourceMark::Seen {
+                place,
+                written: ancestor.written,
+                level: level::RESTRICTED,
             },
-            ..src_marked
-        };
-        assert_uniform_denied(
-            call_release(
-                &mut b,
-                owner,
-                world(),
-                &rel_req(src_marked_sealed, place_a),
-                &owner_basis,
-            ),
-            "redacted (marked) source declaring matching SEALED band",
         );
-
-        // 4c. Unreadable lineage is refused with uniform wording.
-        let src_bad_lin = write_rec(&mut b, "bad-lin-src", place_a, level::PRIVATE, owner.id);
+        let draft = Draft::of(
+            lineage_key(&src.source_key),
+            KIND_LINEAGE,
+            place,
+            &dependency,
+        );
+        b.apply(owner.id, Batch::new().put(draft)).unwrap();
+        source_refused(check(&mut b, &src));
+        src.placement.band = level::RESTRICTED;
+        assert!(check(&mut b, &src).unwrap().permitted);
         b.apply(
             owner.id,
-            Batch::new().put(Draft::new(
-                lineage_key(&src_bad_lin.source_key),
-                KIND_LINEAGE,
-                place_a,
-                vec![0xff, 0xff, 0xff],
-            )),
+            Batch::new().put(redaction(&ancestor.source_key, b.now())),
         )
         .unwrap();
-        assert_uniform_denied(
-            call_release(
-                &mut b,
-                owner,
-                world(),
-                &rel_req(src_bad_lin, place_a),
-                &owner_basis,
-            ),
-            "unreadable lineage",
-        );
+        source_refused(check(&mut b, &src));
 
-        // 4d. Lineage with `SourceMark::Unknown` is refused.
-        let src_unknown_anc = write_rec(&mut b, "unk-anc-src", place_a, level::PRIVATE, owner.id);
-        let anc_key = RowKey::by_id(TABLE_RECORD, id("unknown-ancestor"));
-        let unk_lin = Lineage {
-            written_from: BTreeSet::from([anc_key.clone()]),
-            sources: BTreeMap::from([(anc_key, SourceMark::Unknown)]),
-            sealed: None,
-            kept_levels: BTreeMap::new(),
-        };
-        b.apply(
-            owner.id,
-            Batch::new().put(Draft::of(
-                lineage_key(&src_unknown_anc.source_key),
-                KIND_LINEAGE,
-                place_a,
-                &unk_lin,
-            )),
-        )
-        .unwrap();
-        assert_uniform_denied(
-            call_release(
-                &mut b,
-                owner,
-                world(),
-                &rel_req(src_unknown_anc, place_a),
-                &owner_basis,
-            ),
-            "unknown lineage ancestor",
+        let mut write = |tag| source(&mut b, owner, tag, place, level::PRIVATE);
+        let archived = write("archived");
+        let deleted = write("deleted");
+        let redacted = write("redacted");
+        let corrupt = write("unreadable lineage");
+        let unknown = write("unknown ancestor");
+        let at = b.now();
+        let archive = Draft::of(
+            archive_key_of(&archived.source_key),
+            KIND_ARCHIVE_MARK,
+            place,
+            &ArchiveMark { at },
         );
-
-        // 4e. Lineage with higher-band ancestor raises `effective_level` and marked ancestor is refused.
-        let anc_high = write_rec(&mut b, "high-anc", place_a, level::RESTRICTED, owner.id);
-        let src_derived = write_rec(&mut b, "derived-src", place_a, level::PRIVATE, owner.id);
-        let derived_lin = Lineage {
-            written_from: BTreeSet::from([anc_high.source_key.clone()]),
-            sources: BTreeMap::from([(
-                anc_high.source_key.clone(),
-                SourceMark::Seen {
-                    place: anc_high.placement.place,
-                    written: anc_high.written,
-                    level: level::RESTRICTED,
-                },
-            )]),
-            sealed: None,
-            kept_levels: BTreeMap::new(),
-        };
-        b.apply(
-            owner.id,
-            Batch::new().put(Draft::of(
-                lineage_key(&src_derived.source_key),
-                KIND_LINEAGE,
-                place_a,
-                &derived_lin,
-            )),
-        )
-        .unwrap();
-        // Declaring row's own lower PRIVATE band fails because lineage raises effective_level to RESTRICTED.
-        assert_uniform_denied(
-            call_release(
-                &mut b,
-                owner,
-                world(),
-                &rel_req(src_derived.clone(), place_a),
-                &owner_basis,
-            ),
-            "under-declared band against higher-band ancestor",
-        );
-        // Declaring effective_level = RESTRICTED succeeds.
-        let src_derived_raised = SourceDependency {
-            placement: Placement {
-                place: place_a,
-                band: level::RESTRICTED,
-            },
-            ..src_derived.clone()
-        };
-        call_release(
-            &mut b,
-            owner,
+        let delete = Draft::of(
+            mark_key_of(&deleted.source_key),
+            KIND_DELETE_MARK,
             world(),
-            &rel_req(src_derived_raised.clone(), place_a),
-            &owner_basis,
-        )
-        .expect("matching raised effective_level succeeds");
-        // Marking the ancestor redacted causes release of the derived row to be refused!
-        b.apply(
-            owner.id,
-            Batch::new().put(Draft::of(
-                mark_key_of(&anc_high.source_key),
-                KIND_REDACTION_MARK,
-                world(),
-                &Mark::Redacted { at: b.now() },
-            )),
-        )
-        .unwrap();
-        assert_uniform_denied(
-            call_release(
-                &mut b,
-                owner,
-                world(),
-                &rel_req(src_derived_raised, place_a),
-                &owner_basis,
-            ),
-            "marked lineage ancestor",
+            &Mark::Deleted {
+                at,
+                by_retention: false,
+                parts: vec![],
+                kind: None,
+            },
         );
+        let redact = redaction(&redacted.source_key, at);
+        let broken = Draft::new(
+            lineage_key(&corrupt.source_key),
+            KIND_LINEAGE,
+            place,
+            vec![0xff; 3],
+        );
+        let ancestor = Draft::of(
+            lineage_key(&unknown.source_key),
+            KIND_LINEAGE,
+            place,
+            &line(missing.source_key, SourceMark::Unknown),
+        );
+        for (mut src, draft) in [
+            (archived, archive),
+            (deleted, delete),
+            (redacted, redact),
+            (corrupt, broken),
+            (unknown, ancestor),
+        ] {
+            assert!(check(&mut b, &src).unwrap().permitted);
+            if draft.kind == KIND_REDACTION_MARK {
+                src.placement.band = level::SEALED;
+            }
+            b.apply(owner.id, Batch::new().put(draft)).unwrap();
+            source_refused(check(&mut b, &src));
+        }
+    }
 
-        // 4f. Sealed lineage raises effective_level to SEALED -> non-owner refused.
-        let src_sealed_lin = write_rec(&mut b, "sealed-lin-src", place_a, level::PRIVATE, owner.id);
-        let sealed_lin = Lineage {
-            written_from: BTreeSet::new(),
-            sources: BTreeMap::new(),
-            sealed: Some(SealCause::SourceDropped),
-            kept_levels: BTreeMap::new(),
+    #[test]
+    fn an_explicit_grant_still_checks_lineage_and_kept_readers() {
+        use core_memory::holders::holders_key;
+        use core_memory::lineage::{Lineage, SealCause, lineage_key};
+        use core_memory::shapes::KIND_LINEAGE;
+        use core_rows::conversation::{
+            ConversationId, SessionId, TABLE_TURN, TurnBody, TurnId, turn_key,
         };
-        b.apply(
-            owner.id,
-            Batch::new().put(Draft::of(
-                lineage_key(&src_sealed_lin.source_key),
-                KIND_LINEAGE,
-                place_a,
-                &sealed_lin,
-            )),
-        )
-        .unwrap();
-        b.scope = Some(helper_scope.clone());
-        assert_uniform_denied(
-            call_release(
-                &mut b,
-                helper,
-                world(),
-                &rel_req(src_sealed_lin, place_a),
-                &explicit_basis,
-            ),
-            "sealed lineage non-owner",
+        use core_rows::memory::{Holders, KIND_HOLDERS};
+        let (mut b, owner) = release_bench();
+        let reader = b.person("helper", PersonKind::Human);
+        let place = room_place();
+        b.scope = Some(b.visible_to(reader, world(), level::RESTRICTED));
+        let check = |b: &mut Bench, src: &SourceDependency| {
+            invoke(b, reader, explicit(None), &preview(src, place))
+        };
+        let mut sealed = source(&mut b, owner, "sealed lineage", place, level::PRIVATE);
+        let held = source(&mut b, owner, "held", place, level::PRIVATE);
+        let lineage = Lineage {
+            written_from: Default::default(),
+            sources: Default::default(),
+            sealed: Some(SealCause::SourceDropped),
+            kept_levels: Default::default(),
+        };
+        let seal = Draft::of(
+            lineage_key(&sealed.source_key),
+            KIND_LINEAGE,
+            place,
+            &lineage,
         );
-
-        // 4g. Non-owner holders_of check and kept_readers roster check.
-        let src_held = write_rec(&mut b, "held-src", place_a, level::PRIVATE, owner.id);
-        b.apply(
-            owner.id,
-            Batch::new().put(Draft::of(
-                holders_key(&src_held.source_key),
-                KIND_HOLDERS,
-                place_a,
-                &Holders::of_writer(owner.id),
-            )),
-        )
-        .unwrap();
-        b.scope = Some(helper_scope.clone());
-        assert_uniform_denied(
-            call_release(
-                &mut b,
-                helper,
-                world(),
-                &rel_req(src_held, place_a),
-                &explicit_basis,
-            ),
-            "non-owner missing from holders_of",
+        let holders = Draft::of(
+            holders_key(&held.source_key),
+            KIND_HOLDERS,
+            place,
+            &Holders::of_writer(owner.id),
         );
+        for (src, draft) in [(&sealed, seal), (&held, holders)] {
+            assert!(check(&mut b, src).unwrap().permitted);
+            b.apply(owner.id, Batch::new().put(draft)).unwrap();
+            source_refused(check(&mut b, src));
+        }
+        sealed.placement.band = level::SEALED;
+        source_refused(check(&mut b, &sealed));
 
-        let turn_key = RowKey::by_id(TABLE_TURN, id("kept-turn"));
-        let turn_body = TurnBody {
+        let turn = TurnBody {
             conversation: ConversationId(id("kept-conv")),
             session: SessionId(id("kept-sess")),
             author: owner.id,
@@ -4793,574 +3527,97 @@ mod tests {
             level: level::PRIVATE,
             kept: vec![],
         };
-        b.apply(
-            owner.id,
-            Batch::new().put(Draft::of(turn_key.clone(), TABLE_TURN, place_a, &turn_body)),
-        )
-        .unwrap();
-        let stored_turn = b.view().get(&turn_key).unwrap();
-        let src_turn = SourceDependency {
-            source_key: turn_key,
-            source_id: id("kept-turn"),
-            content_hash: stored_turn.version(),
+        let source_key = turn_key(turn.conversation, TurnId(id("turn")));
+        let draft = Draft::in_form(source_key.clone(), TABLE_TURN, place, &turn).unwrap();
+        b.apply(owner.id, Batch::new().put(draft)).unwrap();
+        let row = b.view().get(&source_key).unwrap();
+        let src = SourceDependency {
+            source_key,
+            source_id: id("turn"),
+            content_hash: row.version(),
             placement: Placement {
-                place: place_a,
+                place,
                 band: level::PRIVATE,
             },
-            written: stored_turn.stamp.when,
+            written: row.stamp.when,
         };
-        b.scope = Some(helper_scope.clone());
-        assert_uniform_denied(
-            call_release(
-                &mut b,
-                helper,
-                world(),
-                &rel_req(src_turn, place_a),
-                &explicit_basis,
-            ),
-            "non-owner refused by kept_readers roster_admits_row",
-        );
+        source_refused(check(&mut b, &src));
+        b.scope = Some(b.visible_to(owner, world(), level::SEALED));
+        let basis = b.grant_basis(&owner);
+        for src in [&sealed, &held, &src] {
+            assert!(
+                invoke(&mut b, owner, basis.clone(), &preview(src, place))
+                    .unwrap()
+                    .permitted
+            );
+        }
+    }
 
-        // 4h. Sink audience scans covering rooms, covering threads, AND covering in-force projects
-        //     (all tested with same-place sources so `has_cross_boundary_source == false` and each
-        //     scan in `sink_present_readers` is exercised non-vacuously).
-        let role_basis = GrantBasis::Role {
-            role: core_decls::grant::roles::MEMBER,
-            membership_grant: GrantId(id("role-grant")),
-            giver: None,
-            from_default: false,
-        };
-
-        // Covering room (`room_a` at `place_a`, sink = `sink_sub` inside `place_a`):
-        let src_sink_sub = write_rec(&mut b, "sink-sub-src", sink_sub, level::PRIVATE, owner.id);
-        b.scope = Some(helper_scope.clone());
-        let room_before_ok: ReleaseOutput = output(
-            &call_release(
-                &mut b,
-                helper,
-                world(),
-                &rel_req(src_sink_sub.clone(), sink_sub),
-                &role_basis,
-            )
-            .expect("same-place release into sink_sub succeeds before outsider joins room_a"),
-        );
-        assert!(room_before_ok.permitted);
-
-        b.call(
-            &ADD_TO_ROOM,
-            owner,
-            place_a,
-            &RoomAdd {
-                room: room_a,
-                who: outsider.id,
-                history: History::FromNow,
-                role: None,
-            },
-        )
-        .unwrap();
-        assert!(
-            b.now() > src_sink_sub.written,
-            "outsider must join room_a strictly after src_sink_sub was written"
-        );
-        b.scope = Some(helper_scope.clone());
-        let err_room_cover = call_release(
-            &mut b,
-            helper,
-            world(),
-            &rel_req(src_sink_sub, sink_sub),
-            &role_basis,
-        )
-        .expect_err("covering room at wider place_a must clamp same-place release into sink_sub");
-        assert_eq!(err_room_cover.word, core_scope::words::RELEASE_UNAUTHORIZED);
-
-        // Covering private thread (`thread_wide`, sink = `thread_sub_sink` inside `thread_wide`):
-        let thread_wide = Place {
-            relationship: Axis::One(id("hardening-thread-wide")),
-            ..world()
-        };
-        let thread_sub_sink = Place {
-            relationship: Axis::One(id("hardening-thread-wide")),
-            facet: Axis::One(id("hardening-thread-sub-sink")),
-            ..world()
-        };
-        let thread_id: Id = output(&b.call(&START_THREAD, owner, thread_wide, &room_a).unwrap());
-        let src_thread_sub = write_rec(
-            &mut b,
-            "thread-sub-src",
-            thread_sub_sink,
-            level::PRIVATE,
-            owner.id,
-        );
-        b.scope = Some(helper_scope.clone());
-        let thread_before_ok: ReleaseOutput = output(
-            &call_release(
-                &mut b,
-                helper,
-                world(),
-                &rel_req(src_thread_sub.clone(), thread_sub_sink),
-                &role_basis,
-            )
-            .expect("same-place release into thread_sub_sink succeeds before outsider joins"),
-        );
-        assert!(thread_before_ok.permitted);
-
-        b.call(
-            &ADD_TO_THREAD,
-            owner,
-            thread_wide,
-            &ThreadAdd {
-                thread: thread_id,
-                who: outsider.id,
-                history: History::FromNow,
-            },
-        )
-        .unwrap();
-        assert!(
-            b.now() > src_thread_sub.written,
-            "outsider must join thread_wide strictly after src_thread_sub was written"
-        );
-        b.scope = Some(helper_scope.clone());
-        let err_thread_cover = call_release(
-            &mut b,
-            helper,
-            world(),
-            &rel_req(src_thread_sub, thread_sub_sink),
-            &role_basis,
-        )
-        .expect_err("covering thread must clamp same-place release into subplace sink");
-        assert_eq!(
-            err_thread_cover.word,
-            core_scope::words::RELEASE_UNAUTHORIZED
-        );
-
-        // Covering in-force projects (`proj_outside` has active `proj_member` and
-        // `out_member` Out; `proj_out_only` has only `owner` and `out_member` Out):
-        let proj_sub_sink = Place {
-            project: Axis::One(proj_outside.0),
-            facet: Axis::One(id("proj-sub-sink")),
-            ..world()
-        };
-        let proj_out_only = ProjectId::of(&[b"hardening-proj-out-only"]);
-        let proj_out_only_place = Place {
-            project: Axis::One(proj_out_only.0),
-            ..world()
-        };
-        let proj_out_only_sub = Place {
-            project: Axis::One(proj_out_only.0),
-            facet: Axis::One(id("proj-out-only-sub")),
-            ..world()
-        };
-        let rev_out_only = SignedRevision::unsigned(
-            Revision {
-                project: proj_out_only,
-                kind: RevisionKind::Birth,
-                follows: None,
-                seats: core_project::normalized(&Seats {
-                    lead: Some(PersonId(owner.id)),
-                    board: vec![PersonId(owner.id)],
-                    members: vec![PersonId(owner.id), PersonId(out_member.id)],
-                    parents: vec![],
-                }),
-                goal: None,
-                home_room: id("hardening-proj-out-only-home"),
-                place: proj_out_only_place,
-                slice: Slice::whole(),
-                at: Moment(1),
-            },
-            PersonId(owner.id),
-        );
-        b.apply(
-            owner.id,
-            Batch::new().put(Draft::of(
-                core_project::read::revision_key(proj_out_only, rev_out_only.id()),
-                core_project::KIND_REVISION,
-                proj_out_only_place,
-                &rev_out_only,
-            )),
-        )
-        .unwrap();
-        let handed = core_project::Handed::new(&b.folded.people, [PersonId(owner.id)], false);
-        let refresh_out_only =
-            core_project::moves::refresh(&b.view(), proj_out_only, &handed).unwrap();
-        b.apply(owner.id, refresh_out_only).unwrap();
-
-        let src_proj_sub = write_rec(
-            &mut b,
-            "proj-sub-src",
-            proj_sub_sink,
-            level::PRIVATE,
-            owner.id,
-        );
-        let src_proj_out_only = write_rec(
-            &mut b,
-            "proj-out-only-src",
-            proj_out_only_sub,
-            level::PRIVATE,
-            owner.id,
-        );
-
-        let opt_in_batch = core_setting::set(
-            &b.store.snapshot(),
-            &b.tables.keys,
-            &core_scope::KEY_DISCLOSURE_PROFILE,
-            core_setting::SettingPlace::Vault,
-            core_decls::setting::Value::Text("owner_present_tier_b".into()),
-        )
-        .expect("set owner_present_tier_b");
-        b.apply(owner.id, opt_in_batch)
-            .expect("apply opt-in profile");
-
-        b.scope = Some(owner_scope.clone());
-        let proj_sub_out: ReleaseOutput = output(
-            &call_release(
-                &mut b,
-                owner,
-                world(),
-                &rel_req(src_proj_sub, proj_sub_sink),
-                &owner_basis,
-            )
-            .expect("owner preview into proj_sub_sink succeeds"),
-        );
-        assert!(
-            proj_sub_out.presence_notice,
-            "active proj_member in covering proj_outside must produce presence_notice == true"
-        );
-
-        let proj_out_only_out: ReleaseOutput = output(
-            &call_release(
-                &mut b,
-                owner,
-                world(),
-                &rel_req(src_proj_out_only, proj_out_only_sub),
-                &owner_basis,
-            )
-            .expect("owner preview into proj_out_only_sub succeeds"),
-        );
-        assert!(
-            !proj_out_only_out.presence_notice,
-            "Standing::Out member in proj_out_only must be filtered (presence_notice == false)"
-        );
-
-        let snap = b.store.snapshot();
-        let live_held_of =
-            |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
-        let facts = CoreFacts {
-            grant_basis: owner_basis.clone(),
-            live_held_of: &live_held_of,
-            ..b.facts()
-        };
-        let proj_readers = sink_present_readers(
-            &snap,
-            &proj_sub_sink,
-            &world(),
-            owner.id,
-            &owner_scope,
-            b.now(),
-            &facts,
-        );
-        let proj_reader_ids: BTreeSet<Id> = proj_readers.iter().map(|r| r.scope.reader).collect();
-        assert!(
-            proj_reader_ids.contains(&proj_member.id),
-            "sink_present_readers on proj_sub_sink must contain active proj_member"
-        );
-        assert!(
-            !proj_reader_ids.contains(&out_member.id),
-            "sink_present_readers on proj_sub_sink must filter out Standing::Out out_member"
-        );
+    #[test]
+    fn a_later_joiner_in_a_covering_room_or_thread_clamps_same_place_release() {
+        let (mut b, owner) = release_bench();
+        let helper = b.person("helper", PersonKind::Human);
+        let newcomer = b.person("newcomer", PersonKind::Human);
+        let parent = room_place();
+        let room_id = b.room(owner, parent);
+        let private = relationship("private");
+        let thread_id = b.thread(owner, private, room_id);
+        for (tag, place) in [("room", parent), ("thread", private)] {
+            let sink = facet(place, "narrow");
+            let src = source(&mut b, owner, tag, sink, level::PRIVATE);
+            let req = preview(&src, sink);
+            b.scope = Some(b.visible_to(helper, world(), level::RESTRICTED));
+            assert!(invoke(&mut b, helper, role(None), &req).unwrap().permitted);
+            b.scope = None;
+            if place == parent {
+                b.join_room(owner, place, room_id, newcomer, History::FromNow);
+            } else {
+                b.join_thread(owner, place, thread_id, newcomer, History::FromNow);
+            }
+            assert!(b.now() > src.written);
+            b.scope = Some(b.visible_to(helper, world(), level::RESTRICTED));
+            denied(invoke(&mut b, helper, role(None), &req));
+        }
     }
 
     #[test]
     fn release_sink_present_readers_intersects_narrower_overlapping_thread() {
-        use core_decls::grant::{GrantBasis, GrantId, Holder};
-        use core_memory::shapes::{KIND_RECORD, TABLE_RECORD};
-        use core_people::PersonKind;
-        use core_rows::memory::{RecordBody, Source, Writer, WriterClass};
-        use core_rows::scope::{Axis, Place, ScopeValue, level};
-        use core_scope::placement::{DerivativeSpec, Placement, SourceDependency};
-        use std::collections::BTreeMap;
-
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        let alice = b.person("alice", PersonKind::Human);
-        let bob = b.person("bob", PersonKind::Human);
-        b.owner(owner);
-
-        let parent_place = Place {
-            relationship: Axis::One(id("narrow-thread-parent")),
+        let sink = relationship("parent");
+        let sub = facet(sink, "sub");
+        let cross = Place {
+            project: Axis::One(id("axis")),
             ..world()
         };
-        let sub_place = Place {
-            relationship: Axis::One(id("narrow-thread-parent")),
-            facet: Axis::One(id("narrow-thread-sub")),
-            ..world()
-        };
-        assert!(sub_place.is_inside(&parent_place));
-        assert!(!parent_place.is_inside(&sub_place));
-
-        let parent_place_2 = Place {
-            relationship: Axis::One(id("narrow-thread-parent-2")),
-            ..world()
-        };
-        let cross_place = Place {
-            project: Axis::One(id("narrow-thread-cross-project")),
-            ..world()
-        };
-        assert!(!parent_place_2.is_inside(&cross_place));
-        assert!(cross_place.stricter(&parent_place_2).is_some());
-
-        // Disjoint host room so all four test threads can be started without overlapping the room.
-        let host_place = Place {
-            relationship: Axis::One(id("narrow-thread-host-rel")),
-            project: Axis::One(id("narrow-thread-host-proj")),
-            ..world()
-        };
-        let world_room: Id = output(&b.call(&MAKE_ROOM, alice, world(), &Nothing).unwrap());
-        let host_room: Id = output(&b.call(&MAKE_ROOM, alice, host_place, &Nothing).unwrap());
-
-        let write_rec =
-            |b: &mut Bench, tag: &str, place: Place, band: u8, writer: Id| -> SourceDependency {
-                let rec_id = id(tag);
-                let key = RowKey::by_id(TABLE_RECORD, rec_id);
-                let body = postcard::to_allocvec(&RecordBody {
-                    text: format!("rec-{tag}"),
-                    fields: BTreeMap::new(),
-                    writer: Writer {
-                        id: writer,
-                        class: WriterClass::Human,
-                    },
-                    source: Source::UserStated,
-                    level: band,
-                    occurred: None,
-                })
-                .unwrap();
-                b.apply(
-                    writer,
-                    Batch::new().put(Draft::new(key.clone(), KIND_RECORD, place, body)),
-                )
-                .unwrap();
-                let stored = b.view().get(&key).unwrap();
-                SourceDependency {
-                    source_key: key,
-                    source_id: rec_id,
-                    content_hash: stored.version(),
-                    placement: Placement { place, band },
-                    written: stored.stamp.when,
-                }
+        assert!(sub.is_inside(&sink) && !sink.is_inside(&sub));
+        assert!(
+            cross.stricter(&sink).is_some() && !cross.is_inside(&sink) && !sink.is_inside(&cross)
+        );
+        for overlap in [sub, cross] {
+            let (mut b, _) = release_bench();
+            let alice = b.person("alice", PersonKind::Human);
+            let bob = b.person("bob", PersonKind::Human);
+            b.scope = Some(b.visible_to(alice, world(), level::RESTRICTED));
+            let wide_room = b.room(alice, world());
+            let host_place = Place {
+                project: Axis::One(id("host")),
+                ..relationship("host")
             };
+            let host = b.room(alice, host_place);
+            let src = source(&mut b, alice, "source", sink, level::PRIVATE);
+            let req = preview(&src, sink);
+            b.join_room(alice, world(), wide_room, bob, History::FromNow);
+            assert!(b.now() > src.written);
 
-        let call_release = |b: &mut Bench,
-                            actor: Holder,
-                            at_place: Place,
-                            req: &ReleaseInput,
-                            grant_basis: &GrantBasis|
-         -> Result<CoreAnswer, Refusal> {
-            let v = CoreVerb {
-                decl: release_decl(),
-                run: release,
-            };
-            let args_bytes = postcard::to_allocvec(req).unwrap();
-            let (frame, cx) = b.framed(&v, actor, at_place, args_bytes);
-            let snap = b.store.snapshot();
-            let live_held_of =
-                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
-            let facts = CoreFacts {
-                grant_basis: grant_basis.clone(),
-                live_held_of: &live_held_of,
-                ..b.facts()
-            };
-            let out = release(&cx, &snap, &frame, &facts)?;
-            b.apply(actor.id, out.batch.clone())?;
-            Ok(out)
-        };
-
-        let rel_req = |tag: &str, src: SourceDependency, sink: Place| ReleaseInput {
-            derivative: DerivativeSpec::bind(
-                id(tag),
-                id(&format!("{tag}-hash")),
-                vec![src.clone()],
-                sink,
-            ),
-            sources: vec![src],
-            sink,
-            preview: true,
-        };
-
-        // Write both `PRIVATE` sources at `t0` BEFORE `bob` joins the `world()` room.
-        let src_s = write_rec(
-            &mut b,
-            "narrow-src-s",
-            parent_place,
-            level::PRIVATE,
-            alice.id,
-        );
-        let src_s2 = write_rec(
-            &mut b,
-            "narrow-src-s2",
-            parent_place_2,
-            level::PRIVATE,
-            alice.id,
-        );
-
-        // Add `bob` to the `world()` room with `History::FromNow` strictly after `t0`:
-        // `bob` is present at `t_now`, yet his room sight cannot read `S` or `S2` at `t0`.
-        b.call(
-            &ADD_TO_ROOM,
-            alice,
-            world(),
-            &RoomAdd {
-                room: world_room,
-                who: bob.id,
-                history: History::FromNow,
-                role: None,
-            },
-        )
-        .unwrap();
-        assert!(b.now() > src_s.written);
-        assert!(b.now() > src_s2.written);
-
-        // Covering thread `T_wide` at `parent_place`: `alice` (Full) + `bob` (Full).
-        let t_wide: Id = output(
-            &b.call(&START_THREAD, alice, parent_place, &host_room)
-                .unwrap(),
-        );
-        b.call(
-            &ADD_TO_THREAD,
-            alice,
-            parent_place,
-            &ThreadAdd {
-                thread: t_wide,
-                who: bob.id,
-                history: History::Full,
-            },
-        )
-        .unwrap();
-
-        let alice_scope = ScopeValue {
-            reader: alice.id,
-            at: b.now(),
-            sights: vec![Sight {
-                place: world(),
-                window: Window::ALWAYS,
-                floor: level::RESTRICTED,
-            }],
-        };
-        let role_basis = GrantBasis::Role {
-            role: core_decls::grant::roles::MEMBER,
-            membership_grant: GrantId(id("narrow-role-grant")),
-            giver: None,
-            from_default: false,
-        };
-
-        // Positive control (before adding `T_narrow`): `T_wide` gives `bob` `History::Full` at
-        // `parent_place`, so `bob` already reads `S` and `alice`'s Role release succeeds.
-        b.scope = Some(alice_scope.clone());
-        let before_narrow: ReleaseOutput = output(
-            &call_release(
-                &mut b,
-                alice,
-                world(),
-                &rel_req("before-narrow", src_s.clone(), parent_place),
-                &role_basis,
-            )
-            .expect("positive control: release succeeds while T_wide gives bob Full history"),
-        );
-        assert!(before_narrow.permitted);
-
-        // Narrower subplace thread `T_narrow` at `sub_place` (`alice` Full, `bob` absent):
-        // `sights_of_every_thread(&all_threads, &bob)` meets `T_wide` with `T_narrow`, preventing
-        // `bob` from reading `S` at `(parent_place, t0)`.
-        let t_narrow: Id = output(&b.call(&START_THREAD, alice, sub_place, &host_room).unwrap());
-        b.scope = Some(alice_scope.clone());
-        let err_narrow_absent = call_release(
-            &mut b,
-            alice,
-            world(),
-            &rel_req("narrow-absent", src_s.clone(), parent_place),
-            &role_basis,
-        )
-        .expect_err("narrower overlapping thread excluding bob must clamp Role release");
-        assert_eq!(
-            err_narrow_absent.word,
-            core_scope::words::RELEASE_UNAUTHORIZED
-        );
-
-        // Second subcase: `bob` joins `T_narrow` with `History::FromNow` strictly after `t0`:
-        // meeting `T_wide` with `T_narrow` still blocks `bob` from `S` at `(parent_place, t0)`.
-        b.call(
-            &ADD_TO_THREAD,
-            alice,
-            sub_place,
-            &ThreadAdd {
-                thread: t_narrow,
-                who: bob.id,
-                history: History::FromNow,
-            },
-        )
-        .unwrap();
-        assert!(b.now() > src_s.written);
-        b.scope = Some(alice_scope.clone());
-        let err_narrow_from_now = call_release(
-            &mut b,
-            alice,
-            world(),
-            &rel_req("narrow-from-now", src_s, parent_place),
-            &role_basis,
-        )
-        .expect_err("narrower overlapping thread with bob FromNow must still clamp Role release");
-        assert_eq!(
-            err_narrow_from_now.word,
-            core_scope::words::RELEASE_UNAUTHORIZED
-        );
-
-        // Cross-axis overlapping thread restriction on disjoint `parent_place_2`:
-        // `T_wide_2` sits at `parent_place_2` (`alice` Full, `bob` Full).
-        let t_wide_2: Id = output(
-            &b.call(&START_THREAD, alice, parent_place_2, &host_room)
-                .unwrap(),
-        );
-        b.call(
-            &ADD_TO_THREAD,
-            alice,
-            parent_place_2,
-            &ThreadAdd {
-                thread: t_wide_2,
-                who: bob.id,
-                history: History::Full,
-            },
-        )
-        .unwrap();
-
-        // Positive control (before `T_cross`): `T_wide_2` does not overlap `T_wide`/`T_narrow`,
-        // so `bob` reads `S2` and same-place Role release succeeds.
-        b.scope = Some(alice_scope.clone());
-        let before_cross: ReleaseOutput = output(
-            &call_release(
-                &mut b,
-                alice,
-                world(),
-                &rel_req("before-cross", src_s2.clone(), parent_place_2),
-                &role_basis,
-            )
-            .expect("positive control: release at parent_place_2 succeeds before T_cross"),
-        );
-        assert!(before_cross.permitted);
-
-        // Start cross-axis thread `T_cross` at `cross_place` (`alice` Full, `bob` absent):
-        // `!parent_place_2.is_inside(&cross_place)` while `cross_place.stricter(...)` is Some.
-        let _t_cross: Id = output(
-            &b.call(&START_THREAD, alice, cross_place, &host_room)
-                .unwrap(),
-        );
-        b.scope = Some(alice_scope);
-        let err_cross = call_release(
-            &mut b,
-            alice,
-            world(),
-            &rel_req("after-cross", src_s2, parent_place_2),
-            &role_basis,
-        )
-        .expect_err("cross-axis overlapping thread excluding bob must clamp Role release");
-        assert_eq!(err_cross.word, core_scope::words::RELEASE_UNAUTHORIZED);
+            let wide = b.thread(alice, sink, host);
+            b.join_thread(alice, sink, wide, bob, History::Full);
+            b.scope = Some(b.visible_to(alice, world(), level::RESTRICTED));
+            assert!(invoke(&mut b, alice, role(None), &req).unwrap().permitted);
+            let narrow = b.thread(alice, overlap, host);
+            denied(invoke(&mut b, alice, role(None), &req));
+            b.join_thread(alice, overlap, narrow, bob, History::FromNow);
+            assert!(b.now() > src.written);
+            denied(invoke(&mut b, alice, role(None), &req));
+        }
     }
 }
 

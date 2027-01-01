@@ -26,7 +26,6 @@ pub fn answer_later(part: &MachinePart, machine: MachineId, owner: PersonId, cla
     Ok(ActDraft::of(KIND_PROFILE, &ProfileAnswer { machine, owner, class, revision }))
 }
 
-/// The act of the carried answer that holds the machine.
 fn held_answer(part: &MachinePart, machine: &MachineId) -> Result<ActId, Refusal> {
     live_machine(part, machine)?;
     match crate::merge::derive(part.answers(machine)) {

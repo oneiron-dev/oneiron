@@ -1,27 +1,20 @@
-//! `codemode.view` end to end: a board or an opening asks for rows and for small computations, and each source is read
-//! for the one who looks, under their own access. The vault, the Gate, the tasks pack, Code Mode with its JavaScript
-//! guest and the host's JSON forms are the real ones; the packs `probe` and `caller` are fixtures.
+//! Exercise `codemode.view` through the Gate with native task forms and the JavaScript guest.
+//! The probe pack tests nested writes, out-of-vault reads and implicit places.
 
 use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
-use core_gate::core_body::part_a::setting;
 use core_gate::words::READ_WROTE;
-use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{Holder, Reach, pack_holder, powers};
-use core_pack_api::decls::setting::Value as Setting;
 use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Place, level};
-use core_pack_api::rows::store::{Row, RowKey, View};
-use core_pack_api::runner::{
-    FENCE_JS_IN_PROGRAM, GuestStep, ImportAnswer, InProgramFence, InProgramGuest,
-};
+use core_pack_api::rows::store::{RowKey, View};
+use core_pack_api::runner::FENCE_JS_IN_PROGRAM;
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, FormNames,
     FormWalker, GrantAsked, HookOutcome, HookPoint, InnerCall, Pin, PlaceFrom, PortDecl,
     PortOperation, Reach as PortReach, VerbDecl, Version,
 };
-use host_home as _;
-use host_node::fenced_js::QuickJs;
 use host_node::forms::Forms;
 use pack_code_mode::forms::{Question, ReadRole};
 use pack_code_mode::{keys, verbs, words};
@@ -32,10 +25,10 @@ use pack_tasks::forms::{
 };
 use pack_tasks::verbs::{CANCEL, CREATE, GET, LIST, REVISE};
 use proofs_host::calling_pack::{self, Called, calling};
+use proofs_host::seats::id;
 use proofs_host::{Build, LetIn, Vault, decode, done};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::sync::Arc;
 
 const WHERE: Name = Name::new("probe.where");
 const SLY: Name = Name::new("probe.sly");
@@ -46,25 +39,16 @@ const TASK: Name = Name::new("probe.form.task");
 const PLACE: Name = Name::new("probe.form.place");
 const WORD: Name = Name::new("probe.form.word");
 
-/// The block of these tests: the line of the task its input names.
 const LINE: &str = "finish((await tasks.get({ task: input })).line);";
 
 fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).unwrap()
 }
 
-fn place(name: &str) -> Place {
-    Place::whole_world(Id::of(
-        Purpose::new("view_sources.place"),
-        &[name.as_bytes()],
-    ))
-}
-
 fn project() -> Place {
-    place("project")
+    Place::whole_world(id("project"))
 }
 
-/// Three reads: one says where it was read, one tries to end the task it is given, one has a line to a far side.
 fn probe() -> Declaration {
     let mut d = Declaration::new(Name::new("probe"), Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
@@ -141,29 +125,6 @@ impl CompiledBody for Probe {
     }
 }
 
-/// The host's JavaScript guest with the fuel it is built for: `Build` gives a step less than the guest needs to start.
-struct Fence(Arc<dyn InProgramFence>);
-
-struct Guest(Box<dyn InProgramGuest>);
-
-impl InProgramFence for Fence {
-    fn load(
-        &self,
-        code: &[u8],
-        input: &[u8],
-        fuel: &mut u64,
-    ) -> Result<Box<dyn InProgramGuest>, Name> {
-        Ok(Box::new(Guest(self.0.load(code, input, fuel)?)))
-    }
-}
-
-impl InProgramGuest for Guest {
-    fn step(&mut self, answer: Option<ImportAnswer>, _: &mut u64) -> GuestStep {
-        let mut fuel = u64::MAX;
-        self.0.step(answer, &mut fuel)
-    }
-}
-
 fn packs() -> [Declaration; 3] {
     [
         pack_tasks::declaration(),
@@ -183,11 +144,6 @@ fn forms() -> Forms {
 
 /// The packs linked and installed; `caller`, a pack that asks for a view, is only linked.
 fn vault() -> Vault {
-    let (forms, shown) = (Arc::new(forms()), Arc::new(forms()));
-    let to_model = move |verb: &Name, bytes: &[u8]| shown.model_output(verb, bytes);
-    let fence = QuickJs::fence(forms, Arc::new(to_model));
-    // The first load builds the interpreter: here, and not in the time the vault gives a step.
-    fence.load(b"", b"", &mut 0).unwrap();
     let (caller, calls) = calling(verbs::VIEW);
     let [tasks, code_mode, probe] = packs();
     let build = Build::default()
@@ -195,7 +151,7 @@ fn vault() -> Vault {
         .with_pack(code_mode, pack_code_mode::body())
         .with_pack(probe, Probe)
         .with_pack(caller, calls)
-        .with_in_program_runner(FENCE_JS_IN_PROGRAM, Arc::new(Fence(fence)));
+        .with_in_program_runner(FENCE_JS_IN_PROGRAM, crate::quickjs::fence(forms()));
     let mut v = Vault::open(build);
     for pack in packs() {
         v.install(&pack);
@@ -215,7 +171,6 @@ fn revise(v: &mut Vault, args: &ReviseArgs) {
     v.owner::<_, Revised>(REVISE, args, project());
 }
 
-/// A record of `text` of the Owner's own hand, and the source that names it.
 fn saved_text(v: &mut Vault, text: &str) -> (RowKey, Value) {
     let put = PutRecordInput {
         kind: Name::new("memory.record"),
@@ -227,35 +182,26 @@ fn saved_text(v: &mut Vault, text: &str) -> (RowKey, Value) {
         origin: Vec::new(),
         occurred: None,
     };
-    let frame = ActInput {
-        place: Some(project()),
-        args: encode(&put),
-        ..ActInput::default()
-    };
-    let (key, _) = done(v.call(None, PUT_RECORD, frame, project()), &PUT_RECORD);
-    let row: RowKey = decode(&key);
+    let row: RowKey = v.owner_at(PUT_RECORD, &put, project());
     let record = Id::from_stored(&row.key).unwrap();
     (row, json!({"Record": {"record": record}}))
-}
-
-/// The program `LINE` as a record of the Owner's own hand, and the source that names it.
-fn saved(v: &mut Vault) -> (RowKey, Value) {
-    saved_text(v, LINE)
 }
 
 fn question(verb: Name, args: Value) -> Value {
     json!({"Question": {"handle": verb, "role": "EntitySet", "verb": verb, "args": args}})
 }
 
-/// A block that is given a task's id.
-fn block(code: &str, source: Value, import: Name, task: Id) -> Value {
+fn block(code: &str, source: Value, imports: &[Name], input: &[u8]) -> Value {
     json!({"Code": {
-        "handle": "block", "code": code, "source": source, "imports": [import],
-        "input": task.to_hex().as_bytes(), "language": "javascript"
+        "handle": "block", "code": code, "source": source, "imports": imports,
+        "input": input, "language": "javascript"
     }})
 }
 
-/// The input the door makes of these sources.
+fn on_task(code: &str, source: Value, import: Name, task: Id) -> Value {
+    block(code, source, &[import], task.to_hex().as_bytes())
+}
+
 fn asked(sources: Value) -> ActInput {
     let sources = json!({ "sources": sources }).to_string();
     let args = forms().args(&verbs::VIEW, &sources, None).unwrap();
@@ -265,25 +211,21 @@ fn asked(sources: Value) -> ActInput {
     }
 }
 
-/// What the door shows of an answer: one part for each source.
 fn shown(answer: &[u8]) -> Vec<Value> {
     let answer = forms().output(&verbs::VIEW, answer).unwrap();
     answer["sources"].as_array().unwrap().clone()
 }
 
-/// What `who` (`None`: the Owner) is answered for these sources at the project.
 fn view(v: &mut Vault, who: Option<&LetIn>, sources: Value) -> Vec<Value> {
     let key = who.map(|who| who.key);
     let answer = v.call(key, verbs::VIEW, asked(sources), project());
     shown(&done(answer, &verbs::VIEW).0)
 }
 
-/// The Owner's one question of `tasks.list`.
 fn list(v: &mut Vault, args: Value) -> Value {
     view(v, None, json!([question(LIST, args)])).remove(0)
 }
 
-/// The tasks an answer of `tasks.list` holds, in its order.
 fn listed(answer: &Value) -> Vec<String> {
     let page = answer["state"]["Rows"]["output"]["tasks"].as_array();
     let page = page.unwrap_or_else(|| panic!("no page of tasks: {answer}"));
@@ -295,7 +237,6 @@ fn ids(tasks: &[Id]) -> Vec<String> {
     tasks.iter().map(Id::to_hex).collect()
 }
 
-/// The link an answer gives to a row.
 fn link(answer: &Value, row: &RowKey) -> Value {
     let links = answer["links"].as_array().unwrap();
     let found = links.iter().find(|link| link["row"] == json!(row));
@@ -328,7 +269,7 @@ fn a_question_gives_the_newest_live_tasks_of_the_project_and_goes_on_from_its_cu
     create(
         &mut v,
         &CreateArgs::line("the newest"),
-        place("another project"),
+        Place::whole_world(id("another project")),
     );
     assert!(!live.is_sorted(), "made in another order than their ids");
     live.reverse();
@@ -357,7 +298,6 @@ fn a_question_gives_the_newest_live_tasks_of_the_project_and_goes_on_from_its_cu
     assert_eq!(listed(&plain), ids(&live[..20]), "the old order, unasked");
 }
 
-/// `ready_only` with the flag: what is next, by when it was made and not by the priority its owner gave.
 #[test]
 fn what_is_next_is_given_newest_first_too() {
     let mut v = vault();
@@ -387,10 +327,10 @@ fn what_is_next_is_given_newest_first_too() {
 fn a_block_inline_or_saved_computes_from_the_task_as_it_is_at_each_evaluation() {
     let mut v = vault();
     let task = task(&mut v, "draw the plan");
-    let (record, source) = saved(&mut v);
+    let (record, source) = saved_text(&mut v, LINE);
     let sources = json!([
-        block(LINE, json!("Vault"), GET, task),
-        block("", source, GET, task),
+        on_task(LINE, json!("Vault"), GET, task),
+        on_task("", source, GET, task),
     ]);
     let before = view(&mut v, None, sources.clone());
     let again = ReviseArgs {
@@ -398,7 +338,7 @@ fn a_block_inline_or_saved_computes_from_the_task_as_it_is_at_each_evaluation() 
         ..ReviseArgs::of(task)
     };
     revise(&mut v, &again);
-    let after = view(&mut v, None, sources);
+    let after = view(&mut v, None, sources.clone());
     for n in 0..2 {
         assert_eq!(before[n]["state"], ran("Finished", "draw the plan"));
         assert_eq!(after[n]["state"], ran("Finished", "draw it again"));
@@ -412,32 +352,18 @@ fn a_block_inline_or_saved_computes_from_the_task_as_it_is_at_each_evaluation() 
         (&program["writer"], &program["source"]),
         (&json!("Human"), &json!("UserStated"))
     );
-    let of_a_run = |row: &Row| row.kind.as_str().starts_with("codemode.");
+    // With review enabled, only the inline text waits. The saved program still sees the edit.
+    v.set_open(&keys::OUTSIDE_CODE_REVIEW, true);
+    let reviewed = view(&mut v, None, sources);
+    assert_eq!(reviewed[0]["state"], ran("AwaitingReview", ""));
+    assert_eq!(reviewed[1]["state"], ran("Finished", "draw it again"));
     let rows = v.stored_rows();
     assert!(
-        !rows.iter().any(|(_, row)| of_a_run(row)),
-        "nothing is kept"
+        rows.iter()
+            .all(|(_, row)| !row.kind.as_str().starts_with("codemode."))
     );
 }
 
-/// While the review key is on, handed text is not run. The Owner's own saved program needs no review.
-#[test]
-fn handed_text_awaits_its_review_beside_the_owners_saved_program() {
-    let mut v = vault();
-    let on = v.set(None, keys::OUTSIDE_CODE_REVIEW, Setting::Bool(true));
-    done(on, &setting::SET);
-    let task = task(&mut v, "draw the plan");
-    let (_, source) = saved(&mut v);
-    let sources = json!([
-        block(LINE, json!("Vault"), GET, task),
-        block("", source, GET, task),
-    ]);
-    let answers = view(&mut v, None, sources);
-    assert_eq!(answers[0]["state"], ran("AwaitingReview", ""));
-    assert_eq!(answers[1]["state"], ran("Finished", "draw the plan"));
-}
-
-/// As the question, as a call of a block, and inside the body of a read.
 #[test]
 fn a_view_starts_nothing_that_writes_or_leaves_the_vault() {
     let mut v = vault();
@@ -450,8 +376,9 @@ fn a_view_starts_nothing_that_writes_or_leaves_the_vault() {
     let sources = json!([
         question(CANCEL, json!({"task": task, "text": "ended by a view"})),
         question(FAR, json!(task)),
-        block(code, json!("Vault"), CANCEL, task),
+        on_task(code, json!("Vault"), CANCEL, task),
         question(SLY, json!(task)),
+        question(WHERE, json!(task)),
     ]);
     let answers = view(&mut v, None, sources);
     let said = [
@@ -461,6 +388,8 @@ fn a_view_starts_nothing_that_writes_or_leaves_the_vault() {
         &answers[3]["state"]["Rows"]["output"],
     ];
     assert_eq!(said, [&json!(READ_WROTE); 4], "{answers:?}");
+    // A source with no place of its own is read where the view is.
+    assert_eq!(answers[4]["state"]["Rows"]["output"], json!(project()));
     let seen: TaskSeen = v.owner(GET, &TaskRef { task }, project());
     assert!(!seen.state.is_end());
 }
@@ -477,8 +406,8 @@ fn each_source_is_answered_by_the_viewers_own_access() {
     v.give(pack_holder(&pack_code_mode::PACK), None, &[LIST], at);
     let sources = json!([
         question(LIST, json!({})),
-        block(LINE, json!("Vault"), GET, task),
-        block("finish(await help('tasks'));", json!("Vault"), GET, task),
+        on_task(LINE, json!("Vault"), GET, task),
+        on_task("finish(await help('tasks'));", json!("Vault"), GET, task),
     ]);
     let answers = view(&mut v, Some(&reader), sources);
     assert_eq!(
@@ -494,7 +423,6 @@ fn each_source_is_answered_by_the_viewers_own_access() {
     );
 }
 
-/// A pack that asks for a view, as a board does, is answered what both it and the one it acts for may read.
 #[test]
 fn a_pack_that_asks_is_held_to_its_own_grant_too() {
     let mut v = vault();
@@ -513,14 +441,6 @@ fn a_pack_that_asks_is_held_to_its_own_grant_too() {
     assert_eq!(listed(&board(&mut v)), ids(&[]), "it has no sight of them");
     v.give(holder, None, &[powers::READ], at);
     assert_eq!(listed(&board(&mut v)), ids(&[task]));
-}
-
-#[test]
-fn a_question_that_names_no_place_is_read_where_the_view_is() {
-    let mut v = vault();
-    let task = task(&mut v, "draw the plan");
-    let answers = view(&mut v, None, json!([question(WHERE, json!(task))]));
-    assert_eq!(answers[0]["state"]["Rows"]["output"], json!(project()));
 }
 
 /// The flag is one more field at the end of the published form: without it the bytes are those of before, and bytes
@@ -550,7 +470,6 @@ fn the_new_flag_ends_the_old_form_and_every_declared_form_is_walked() {
     code_mode.against(&pack_code_mode::declaration()).unwrap();
 }
 
-/// What a lens keeps can be asked as it is.
 #[test]
 fn a_question_is_written_as_the_read_of_a_lens() {
     for (role, of_lens) in [
@@ -578,55 +497,29 @@ fn a_question_is_written_as_the_read_of_a_lens() {
     }
 }
 
-/// A `codemode.view` block with no imports skips eager `pack.list_verbs`, yet still answers
-/// `await help()` lazily when the program asks for it.
-#[test]
-fn a_view_block_without_imports_still_answers_help_lazily() {
-    let mut v = vault();
-    let sources = json!([{
-        "Code": {
-            "handle": "help-only",
-            "code": "const text = await help('tasks'); finish(text);",
-            "source": "Vault",
-            "imports": [],
-            "input": [],
-            "language": "javascript"
-        }
-    }]);
-    let answer = view(&mut v, None, sources).remove(0);
-    assert_eq!(answer["state"]["Ran"]["state"], "Finished", "{answer}");
-    let output = answer["state"]["Ran"]["output"]
-        .as_str()
-        .unwrap_or_default();
-    assert!(
-        output.contains("tasks"),
-        "expected tasks help text: {output}"
-    );
-}
-
-/// A `codemode.view` block naming a saved record preserves that record's `ServedLink` even when
-/// `prepare` refuses the saved code (e.g., invalid JavaScript syntax).
 #[test]
 fn a_refused_saved_block_still_links_its_record() {
     let mut v = vault();
     let (record, source) = saved_text(&mut v, "function (");
-    let sources = json!([{
-        "Code": {
-            "handle": "broken-saved",
-            "code": "",
-            "source": source,
-            "imports": [],
-            "input": [],
-            "language": "javascript"
-        }
-    }]);
-    let answer = view(&mut v, None, sources).remove(0);
+    let broken = block("", source, &[], &[]);
+    let help = block(
+        "const text = await help('tasks'); finish(text);",
+        json!("Vault"),
+        &[],
+        &[],
+    );
+    let answers = view(&mut v, None, json!([broken, help]));
+    // The next block can use help even without imports.
+    let run = &answers[1]["state"]["Ran"];
+    assert_eq!(run["state"], "Finished", "{run}");
+    assert!(run["output"].as_str().unwrap().contains("tasks"), "{run}");
+    let answer = &answers[0];
     assert_eq!(
         answer["state"]["Refused"]["word"],
         json!(words::SCRIPT_REFUSED),
         "invalid saved JS must be refused by prepare: {answer}"
     );
-    let program = link(&answer, &record);
+    let program = link(answer, &record);
     assert_eq!(
         (&program["writer"], &program["source"]),
         (&json!("Human"), &json!("UserStated"))

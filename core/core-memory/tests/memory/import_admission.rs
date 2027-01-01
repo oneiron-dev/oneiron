@@ -1,27 +1,11 @@
-//! The import Setting (the design, chapter on sources, "The laws": "Imported claims are proposed by default ...; a
-//! Setting of the import lets them land settled"; the Owner's ruling of 2 Dec 2026 on a connected calendar; need
-//! CAL-N1): a claim labelled imported that names a connected account the Owner admitted lands settled at birth;
-//! everything else lands as the design has it.
-
-use super::body_moves::{Vault, human, id, page, page_kind, whole};
+use super::fixture::{Vault, fact_kind, sourced_claim, human, id, page};
 use core_base::register::Name;
 use core_memory::*;
-use core_rows::scope::{Moment, Window};
-use core_rows::store::{KindDecl, RowKey, Shape, View};
+use core_rows::scope::Moment;
+use core_rows::store::{KindDecl, Shape, View};
 
-fn fact_kind() -> KindDecl {
-    KindDecl::new(Name::new("test.fact"), core_rows::memory::TABLE_CLAIM, Shape::Claim)
-}
 fn outside(at: u64) -> WriteContext {
     WriteContext { writer: Writer { id: id("a pack's sync job"), class: WriterClass::Outside }, at: Moment(at) }
-}
-fn put(v: &mut Vault, origin: &str) -> (EntityId, RowKey) {
-    let (entity, batch) = put_entity_with_document(&v.view(), &|_: &RowKey| true, &page_kind(), &human(10), page(origin, None, vec![])).expect("the entity");
-    v.apply(&human(10), batch);
-    (entity, entity_key(entity))
-}
-fn claim(subject: EntityId, value: &str, source: Source, stake: Stake, from: &RowKey, origin: &str) -> NewClaim {
-    NewClaim { subject, predicate: Name::new("test.starts_at"), value: value.into(), holds: Window::ALWAYS, place: whole(), source, stake, level: 0, written_from: vec![from.clone()], origin: origin.as_bytes().to_vec() }
 }
 fn approval(v: &Vault, subject: EntityId, id: ClaimId) -> ApprovalState {
     v.view().get(&claim_key(subject, id)).and_then(|row| row.read::<ClaimBody>()).expect("the claim reads").approval
@@ -29,7 +13,7 @@ fn approval(v: &Vault, subject: EntityId, id: ClaimId) -> ApprovalState {
 
 #[test]
 fn settlement_bookkeeping_approves_outside_tool_output_and_guards_shape() {
-    use super::body_moves::word;
+    use super::fixture::word;
     use core_memory::moves::state_settlement_bookkeeping;
     use core_rows::memory::TABLE_CLAIM;
     use core_rows::store::SettlementBookkeeping;
@@ -42,9 +26,12 @@ fn settlement_bookkeeping_approves_outside_tool_output_and_guards_shape() {
     });
     let fact = fact_kind();
     let mut v = Vault::new();
-    let (subject, entity) = put(&mut v, "subject");
-    let new =
-        |value, source, origin| claim(subject, value, source, Stake::Ordinary, &entity, origin);
+    let subject = v.open_page(10, page("subject", None, vec![]));
+    let entity = entity_key(subject);
+    let new = |value: &str, source, origin: &str| NewClaim {
+        written_from: vec![entity.clone()],
+        ..sourced_claim(subject, "test.starts_at", value, source, Stake::Ordinary, origin)
+    };
     let first = new("noon", Source::Inferred, "first");
     let (head, batch) = state_claim(&v.view(), &fact, &human(11), first).unwrap();
     v.apply(&human(11), batch);
@@ -142,5 +129,45 @@ fn settlement_bookkeeping_approves_outside_tool_output_and_guards_shape() {
         let (id, batch) = resolve(answer).unwrap();
         v.apply(&cx, batch);
         assert_eq!(approval(&v, subject, id), ApprovalState::Approved);
+    }
+}
+
+#[test]
+fn only_admitted_ordinary_imports_bypass_an_outside_hold() {
+    use ApprovalMove::{ApproveAtBirth, HoldForApproval};
+    use Source::*;
+    use Stake::{Critical, Ordinary};
+    use WriterClass::*;
+    for source in [
+        UserStated, Observed, Inferred, Generated, PeerStated, Imported, ToolOutput,
+    ] {
+        for (writer, expected) in [
+            (Human, [ApproveAtBirth, ApproveAtBirth]),
+            (Agent, [ApproveAtBirth, HoldForApproval]),
+            (Outside, [ApproveAtBirth, HoldForApproval]),
+            (Machine, [HoldForApproval, HoldForApproval]),
+            (Core, [HoldForApproval, HoldForApproval]),
+        ] {
+            let decisions = |admitted, hold| {
+                [Ordinary, Critical]
+                    .map(|stake| approval_at_birth_with(writer, source, stake, admitted, hold))
+            };
+            assert_eq!(
+                [Ordinary, Critical].map(|s| approval_at_birth(writer, source, s)),
+                expected
+            );
+            for admitted in [false, true] {
+                let unheld = [Ordinary, Critical]
+                    .map(|s| approval_at_birth_admitted(writer, source, s, admitted));
+                assert_eq!(unheld, expected);
+                assert_eq!(decisions(admitted, false), expected);
+                let held = if writer == Outside && !(source == Imported && admitted) {
+                    [HoldForApproval, HoldForApproval]
+                } else {
+                    expected
+                };
+                assert_eq!(decisions(admitted, true), held);
+            }
+        }
     }
 }

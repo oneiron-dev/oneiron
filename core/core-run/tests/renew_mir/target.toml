@@ -1,0 +1,14 @@
+source = "executor.rs"
+root = "executor::renewed_until"
+item = "fn renewed_until(old: u64, now: u64, lease_ms: u64) -> u64 {"
+lemmas = ["Lemmas", "Calls"]
+
+[[fault]]
+name = "renewal shortens a longer lease"
+before = "old.max("
+after = "old.min("
+
+[[fault]]
+name = "renewal stops one tick below the clock limit"
+before = "now.saturating_add(lease_ms)"
+after = "now.saturating_add(lease_ms).min(u64::MAX - 1)"

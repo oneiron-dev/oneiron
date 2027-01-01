@@ -1,10 +1,8 @@
-macro_rules! slot_expect_grants {
+macro_rules! overrides {
     () => {
         fn expect_grants(&self, expected: &[Id]) -> Result<(), Refusal> {
-            if let Some(refusal) = self.stopped.borrow().clone() {
-                return Err(refusal);
-            }
-            let checked = super::ExactGrants::at_entry(expected, &self.header.act.under);
+            self.ensure_running()?;
+            let checked = crate::call::ExactGrants::at_entry(expected, &self.header.act.under);
             if let Err(refusal) = &checked {
                 // Stop the act even if the pack ignores the error or tries again.
                 self.stopped.replace(Some(refusal.clone()));
@@ -13,60 +11,34 @@ macro_rules! slot_expect_grants {
             self.exact_grants.set(Some(checked));
             result
         }
-    };
-}
-pub(super) use slot_expect_grants;
 
-macro_rules! slot_owners {
-    () => {
-        // The packs' needs CRIT-OWNER and HEALTH-OWNER-ID: Grant's own answer on the state this act was judged on.
-        fn owners(&self) -> Result<Vec<core_base::fingerprint::Id>, Refusal> {
+        fn owners(&self) -> Result<Vec<Id>, Refusal> {
             Ok((self.header.owners)())
         }
-    };
-}
-pub(super) use slot_owners;
 
-macro_rules! slot_person_has_own_power {
-    () => {
-        fn person_has_own_power(&self, person: core_base::fingerprint::Id, power: &Name) -> bool {
+        fn person_has_own_power(&self, person: Id, power: &Name) -> bool {
             self.check_person_own_power(person, power).unwrap_or(false)
         }
-    };
-}
-pub(super) use slot_person_has_own_power;
 
-macro_rules! slot_grant_basis {
-    () => {
         fn grant_basis(&self) -> core_decls::grant::GrantBasis {
             if self.stopped.borrow().is_some() {
                 return core_decls::grant::GrantBasis::None;
             }
             self.grant_basis.clone()
         }
-    };
-}
-pub(super) use slot_grant_basis;
 
-macro_rules! slot_settled_by {
-    () => {
-        fn settled_by(&self) -> Vec<core_base::fingerprint::Id> {
+        fn settled_by(&self) -> Vec<Id> {
             if self.stopped.borrow().is_some() {
                 return Vec::new();
             }
             self.settled_by.clone()
         }
-    };
-}
-pub(super) use slot_settled_by;
 
-macro_rules! slot_version_made_by_owner_access {
-    () => {
         fn version_made_by_owner_access(
             &self,
             _view: &dyn View,
             row: &RowKey,
-            version: core_base::fingerprint::Id,
+            version: Id,
         ) -> bool {
             if self.stopped.borrow().is_some() {
                 return false;
@@ -92,20 +64,15 @@ macro_rules! slot_version_made_by_owner_access {
             else {
                 return false;
             };
-            super::owner_access::receipt_head_made_by_owner_access(
+            crate::call::required_power::receipt_head_made_by_act_power_parts(
                 &snap,
                 &gate.tables,
                 &gate.folded,
                 &receipt,
             )
         }
-    };
-}
-pub(super) use slot_version_made_by_owner_access;
 
-macro_rules! slot_person_is_in {
-    () => {
-        fn person_is_in(&self, person: core_base::fingerprint::Id) -> bool {
+        fn person_is_in(&self, person: Id) -> bool {
             if self.stopped.borrow().is_some() || !(self.header.pack_holds_people_read)() {
                 return false;
             }
@@ -114,16 +81,8 @@ macro_rules! slot_person_is_in {
             };
             gate.folded.people.is_in(&core_people::PersonId(person))
         }
-    };
-}
-pub(super) use slot_person_is_in;
 
-macro_rules! slot_companion_of {
-    () => {
-        fn companion_of(
-            &self,
-            agent: core_base::fingerprint::Id,
-        ) -> Option<core_base::fingerprint::Id> {
+        fn companion_of(&self, agent: Id) -> Option<Id> {
             if self.stopped.borrow().is_some() || !(self.header.pack_holds_people_read)() {
                 return None;
             }
@@ -133,42 +92,23 @@ macro_rules! slot_companion_of {
                 .companion_of(&core_people::PersonId(agent))
                 .map(|p| p.0)
         }
-    };
-}
-pub(super) use slot_companion_of;
 
-macro_rules! slot_is_companion_of_for_whom {
-    () => {
-        fn is_companion_of_for_whom(&self, agent: core_base::fingerprint::Id) -> bool {
+        fn is_companion_of_for_whom(&self, agent: Id) -> bool {
             self.header
                 .act
                 .for_whom
                 .person_id()
                 .is_some_and(|whom| self.companion_of(agent) == Some(whom))
         }
-    };
-}
-pub(super) use slot_is_companion_of_for_whom;
 
-macro_rules! slot_artifact_file_place {
-    () => {
-        fn artifact_file_place(
-            &self,
-            file: core_base::fingerprint::Id,
-            version: u64,
-        ) -> Option<core_rows::scope::Place> {
+        fn artifact_file_place(&self, file: Id, version: u64) -> Option<Place> {
             if self.stopped.borrow().is_some() {
                 return None;
             }
             (self.header.artifact_file_place)(file, version)
         }
-    };
-}
-pub(super) use slot_artifact_file_place;
 
-macro_rules! slot_readers_cover_place {
-    () => {
-        fn readers_cover_place(&self, place: &core_rows::scope::Place) -> bool {
+        fn readers_cover_place(&self, place: &Place) -> bool {
             if self.stopped.borrow().is_some() {
                 return false;
             }
@@ -176,4 +116,4 @@ macro_rules! slot_readers_cover_place {
         }
     };
 }
-pub(super) use slot_readers_cover_place;
+pub(super) use overrides;

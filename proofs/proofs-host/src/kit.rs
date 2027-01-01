@@ -771,17 +771,19 @@ pub fn artifact(file: &Value) -> Value {
 
 /// These bytes in hex.
 pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    core_pack_api::base::hex::encode(bytes)
 }
 
 /// The SHA-256 of these bytes in hex.
 pub fn sha256(bytes: &[u8]) -> String {
-    String::from_utf8(fed(&mut Command::new("sha256sum"), bytes).stdout).unwrap()[..64].to_owned()
+    use ring::digest::{SHA256, digest};
+    hex(digest(&SHA256, bytes).as_ref())
 }
 
 /// These bytes in base64.
 pub fn base64(bytes: &[u8]) -> String {
-    String::from_utf8(fed(Command::new("base64").arg("-w0"), bytes).stdout).unwrap()
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    STANDARD.encode(bytes)
 }
 
 /// The names in a folder, in order.

@@ -1,64 +1,82 @@
-//! The lineage beside a row is decided by which write that row is, on every path of a unit's receive: two machines
-//! put a card, put it again with nothing added to its lineage, redact a source and exchange, in random orders. After
-//! every step the lineage of each standing card names every source its words came from, and the erase of any of
-//! them takes the card, on both machines.
+//! A repeated write can leave its lineage under an older stamp. The winning
+//! row still needs its own sources for erase propagation on both machines.
 
-use crate::behind::units_for_peer;
-use crate::tests::{Copy, NOTE, Vault, memo, memo_kind, mid, note_key, pack_kinds, world};
+use crate::tests::{Copy, NOTE, Vault, exchange, memo_kind, note_key, world};
 use core_memory::{SideRows, erase_statement, lineage_of, put_table_row, redact};
-use core_rows::store::{Draft, KindDecl, RowKey, View};
-use std::collections::BTreeSet;
+use core_rows::store::{Draft, RowKey, View};
 
-fn note_decl() -> KindDecl {
-    pack_kinds().into_iter().find(|kind| kind.name == NOTE).expect("the note's kind")
-}
-
-/// The card on `c`, written at `at` from `from` by an act shown only what `shown` names: a put again that adds
-/// nothing to the lineage where `shown` leaves sources of it out. The words it gives the card: `text`.
-fn put_card(c: &mut Copy, at: u64, text: &str, shown: &BTreeSet<RowKey>, from: &[RowKey]) -> bool {
+fn card(c: &mut Copy, at: u64, shown: impl Fn(&RowKey) -> bool, sources: &[RowKey]) {
     let view = c.view();
-    let card = Draft::of(note_key("card"), NOTE, world("w1"), &text.to_string());
-    let shown = |key: &RowKey| shown.contains(key);
-    match put_table_row(&view, SideRows(&view), &shown, &note_decl(), &c.cx(at), card, from) {
-        Ok(batch) => {
-            c.write(at, batch);
-            true
-        }
-        Err(_) => false,
-    }
+    let kind = c.kinds.get(&NOTE).unwrap();
+    let draft = Draft::of(
+        note_key("card"),
+        NOTE,
+        world("w1"),
+        &format!("numbers at {at}"),
+    );
+    let batch = put_table_row(
+        &view,
+        SideRows(&view),
+        &shown,
+        kind,
+        &c.cx(at),
+        draft,
+        sources,
+    )
+    .unwrap();
+    c.write(at, batch);
 }
 
-/// The path before the join of two writes (the reading of run 3, HIGH): A holds the card it wrote again from S
-/// alone (its lineage {S, U} under the older stamp); N is redacted on A; B's older write from N arrives. A's row
-/// stands, so its own lineage stays beside it, never B's sealed {N} alone, and the erase of S takes the card on A.
 #[test]
-fn a_lineage_sealed_on_arrival_never_replaces_the_lineage_of_the_row_that_stands() {
+fn the_winning_write_keeps_its_sources_in_both_delivery_orders_even_after_redaction() {
     let v = Vault::of(&["a", "b"]);
-    let (mut a, mut b) = (Copy::new("a", true, true), Copy::new("b", true, true));
-    let mut sources = Vec::new();
-    for (at, origin) in [(1, "s"), (2, "u"), (3, "n")] {
-        let (key, batch) = memo(&a, at, origin, &format!("the memo {origin}"));
-        a.write(at, batch);
-        sources.push(key);
+    let key = note_key("card");
+    for (a_first, redacted) in [(true, false), (false, false), (false, true), (true, true)] {
+        let mut a = Copy::new("a", true, true);
+        let mut b = Copy::new("b", true, true);
+        let [s, u, n] = [(1, "s"), (2, "u"), (3, "n")].map(|(at, name)| {
+            a.write_memo(at, name, &format!("the memo {name}"))
+        });
+        card(&mut a, 10, |_| true, &[s.clone(), u.clone()]);
+        exchange(&v, &a, &mut b);
+        card(&mut b, 20, |_| true, std::slice::from_ref(&n));
+        // The writer sees S but not U. The prior lineage must survive the edit.
+        card(
+            &mut a,
+            30,
+            |k| if redacted { k == &s } else { k != &u },
+            std::slice::from_ref(&s),
+        );
+        if redacted {
+            let batch =
+                redact(&a.view(), &memo_kind(), &a.cx(31), &n, "[redacted]".into()).unwrap();
+            a.write(31, batch);
+        }
+        let (first, second) = if a_first {
+            (&mut a, &mut b)
+        } else {
+            (&mut b, &mut a)
+        };
+        exchange(&v, first, second);
+        exchange(&v, second, first);
+        let [left, right] = [&a, &b].map(|c| {
+            let view = c.view();
+            let row = view.get(&key).unwrap();
+            assert_eq!(row.read::<String>().as_deref(), Some("numbers at 30"));
+            let lin = lineage_of(&view, &key).unwrap();
+            for source in [&s, &u] {
+                assert!(lin.sources.contains_key(source));
+                assert!(erase_statement(&view, source).keys().contains(&key));
+            }
+            if !redacted {
+                assert!(!lin.sources.contains_key(&n));
+            }
+            lin
+        });
+        if !redacted {
+            assert_eq!(left.sources, right.sources);
+        } else if !a_first {
+            assert_eq!(left.sealed, None);
+        }
     }
-    let [s, u, n] = [sources[0].clone(), sources[1].clone(), sources[2].clone()];
-    let all: BTreeSet<RowKey> = sources.iter().cloned().collect();
-    assert!(put_card(&mut a, 10, "from S and U", &all, &[s.clone(), u.clone()]));
-    b.take_all(&v, mid("a"), &units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None));
-    assert!(put_card(&mut b, 20, "from N", &all, std::slice::from_ref(&n)));
-    assert!(put_card(&mut a, 30, "from S", &BTreeSet::from([s.clone()]), std::slice::from_ref(&s)));
-    let batch = redact(&a.view(), &memo_kind(), &a.cx(31), &n, "[redacted]".into()).expect("the redaction");
-    a.write(31, batch);
-    a.take_all(&v, mid("b"), &units_for_peer(&b.view(), &v.machines, &v.full(mid("a")), None));
-    let view = a.view();
-    assert_eq!(view.get(&note_key("card")).and_then(|r| r.read::<String>()).as_deref(), Some("from S"), "A's later write stands");
-    let lineage = lineage_of(&view, &note_key("card")).expect("the card's lineage");
-    assert!(lineage.sources.contains_key(&s) && lineage.sources.contains_key(&u), "A's own lineage stays beside its row: {lineage:?}");
-    assert_eq!(lineage.sealed, None, "the card is not closed for a source its words never came from");
-    assert!(erase_statement(&view, &s).keys().contains(&note_key("card")), "the erase of S takes the card on A");
-    // On B the redaction of N seals B's own card from N; A's row then lands and B's sealed lineage is joined to its.
-    b.take_all(&v, mid("a"), &units_for_peer(&a.view(), &v.machines, &v.full(mid("b")), None));
-    let on_b = lineage_of(&b.view(), &note_key("card")).expect("the card's lineage on B");
-    assert!(on_b.sources.contains_key(&s) && on_b.sources.contains_key(&u), "B names what A's words came from: {on_b:?}");
-    assert!(erase_statement(&b.view(), &s).keys().contains(&note_key("card")), "the erase of S takes the card on B");
 }

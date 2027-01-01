@@ -2,7 +2,8 @@
 //! inherits the parent readers in the same Memory batch.
 use super::{
     Act,
-    note::{hangs_on, note_key},
+    note::{fields_of, hangs_on, note_key},
+    writes::NoteWrite,
     wrote,
 };
 use crate::forms::{RelayEvidence, RelayKind, RelayStopArgs, RelayStopped};
@@ -32,19 +33,16 @@ pub(super) fn stop(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
         return wrote(&RelayStopped { note }, Batch::new());
     }
     let args: RelayStopArgs = postcard::from_bytes(args).map_err(|_| denied())?;
-    let (note, batch) = act.put_note(
-        &kinds::NOTE,
-        act.origin_of(None),
-        "plan",
-        "paused".into(),
-        "The Owner paused the lead by relay.".into(),
-        &["wake-pause".into()],
-        &[],
-        &Default::default(),
-        None,
-        Source::Observed,
-        Vec::new(),
-    )?;
+    let write = NoteWrite {
+        origin: act.origin_of(None),
+        place: act.cx.place,
+        title: "paused".into(),
+        text: "The Owner paused the lead by relay.".into(),
+        fields: fields_of("plan", &["wake-pause".into()], &[], &Default::default(), None),
+        source: Source::Observed,
+        written_from: Vec::new(),
+    };
+    let (note, batch) = act.put_note(&kinds::NOTE, write)?;
     let evidence = RelayEvidence {
         kind: RelayKind::Stop,
         actor: act.cx.actor.id,

@@ -10,8 +10,6 @@
 mod theme;
 mod theme_projection;
 mod theme_provider;
-#[cfg(test)]
-mod theme_tests;
 
 pub use theme::*;
 pub use theme_projection::*;

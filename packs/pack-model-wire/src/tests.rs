@@ -5,101 +5,77 @@ use crate::{Wire, bounded, call_kinds, codecs, declaration, declarations, reques
 use core_pack_api::decls::secret::RequestClass;
 use proptest::prelude::*;
 
-#[test]
-fn every_wire_declares_a_pinned_pack_whose_names_sit_under_its_own() {
-    assert_eq!(declarations().len(), Wire::ALL.len());
-    for d in declarations() {
-        let wire = Wire::of_pack(&d.name).expect("a wire's pack");
-        assert_eq!(d.pin(), declaration(wire).pin(), "the pin of {} is stable", d.name);
-        for verb in &d.verbs {
-            assert!(verb.name.is_under(&d.name), "{} sits under {}", verb.name, d.name);
-        }
-        for key in &d.keys {
-            assert!(key.name.is_under(&d.name), "{} sits under {}", key.name, d.name);
-        }
-    }
+pub(crate) fn codec_request(
+    kind: CallKind,
+    model: &str,
+    provider: &str,
+    codec: &str,
+    messages: Vec<crate::forms::Message>,
+) -> crate::forms::SlotRequest {
+    let mut request = crate::test_slot::request(kind, model, provider, codec);
+    request.route.base_path = "/v1".into();
+    request.limits = crate::forms::limits_not_stated();
+    request.messages = messages;
+    request
 }
 
 #[test]
-fn a_wire_offers_an_operation_for_each_class_of_its_requests_and_no_other() {
+fn each_codec_names_one_wire_and_its_declared_operations_match_its_requests() {
+    use core_pack_api::decls::setting::{PlaceKind, SetBy, Value};
+    let mut seen = std::collections::BTreeSet::new();
+    assert_eq!(declarations().len(), Wire::ALL.len());
     for wire in Wire::ALL {
         let d = declaration(wire);
-        let table = requests(wire);
-        let operations: Vec<String> = d.ports_offered.iter().flat_map(|port| port.operations.iter().map(|op| op.name.as_str().to_string())).collect();
-        for (class, last) in [(RequestClass::Read, "read"), (RequestClass::Send, "send"), (RequestClass::Destructive, "delete")] {
-            let has = table.shapes.iter().any(|shape| shape.class == class);
-            assert_eq!(operations.contains(&format!("{}.provider.{last}", wire.pack().as_str())), has, "{wire:?} {last}");
+        assert_eq!(Wire::of_pack(&d.name), Some(wire));
+        assert!(d.verbs.iter().all(|v| v.name.is_under(&d.name)));
+        assert!(d.keys.iter().all(|k| k.name.is_under(&d.name)));
+        assert!(!call_kinds(wire).is_empty() && !codecs(wire).is_empty());
+        for codec in codecs(wire) {
+            assert!(seen.insert(*codec), "{codec}");
         }
-        assert!(table.shapes.iter().all(|shape| shape.class != RequestClass::Pay), "no row is class pay");
-    }
-}
-
-#[test]
-fn slot_sends_wait_but_clone_operations_still_report_their_ends_after_commit() {
-    for wire in [
-        Wire::Gemini,
-        Wire::Rerank,
-        Wire::SpeechHosted,
-        Wire::ImageOpenai,
-        Wire::ImageGemini,
-        Wire::ImageOpenrouter,
-        Wire::SystemOne,
-        Wire::ImageComfyui,
-        Wire::Responses,
-    ] {
-        let d = declaration(wire);
+        let table = requests(wire);
+        for (class, op) in [
+            (RequestClass::Read, "provider.read"),
+            (RequestClass::Send, "provider.send"),
+            (RequestClass::Destructive, "provider.delete"),
+        ] {
+            let declared = d.ports_offered.iter().any(|p| p.operation(&wire.name(op)).is_some());
+            assert_eq!(declared, table.shapes.iter().any(|s| s.class == class), "{wire:?} {op}");
+        }
+        assert!(table.shapes.iter().all(|s| s.class != RequestClass::Pay));
+        if !crate::awaits_answer(wire) {
+            continue;
+        }
         let port = d.ports_offered.iter().find(|p| p.name == wire.provider_port()).unwrap();
-        let serve = d.verbs.iter().find(|v| v.name == wire.serve()).unwrap();
-        let send = wire.name("provider.send");
-        assert!(serve.ports.iter().any(|c| c.operation == send), "{wire:?}");
-        assert!(port.operation(&send).unwrap().is_awaited_send(), "{wire:?}");
+        let verb = |name| d.verbs.iter().find(|v| v.name == name).unwrap();
+        let awaited = |name: &str| {
+            let op = wire.name(name);
+            assert!(verb(wire.serve()).ports.iter().any(|call| call.operation == op));
+            assert!(port.operation(&op).unwrap().is_awaited_send(), "{wire:?}");
+        };
+        awaited("provider.send");
+        if wire == Wire::Embed {
+            awaited("provider.named_send");
+            let key = d.keys.iter().find(|k| k.name.as_str() == "wire_embed.servers").unwrap();
+            assert_eq!(key.set_by, SetBy::Risky);
+            assert_eq!(key.places, [PlaceKind::Vault]);
+            assert_eq!(key.default, Value::Map(Default::default()));
+            for path in ["/embeddings", "/embed"] {
+                assert!(d.requests.shapes.iter().any(|row| row.setting_naming_the_host() == Some(key.name.as_str())
+                    && row.method == "POST"
+                    && row.path == path
+                    && row.class == RequestClass::Send));
+            }
+        }
         if wire.fills_cloner() {
             for last in ["clone_make", "clone_delete"] {
-                let entry = d.verbs.iter().find(|v| v.name == wire.name(last)).unwrap();
+                let entry = verb(wire.name(last));
                 assert_eq!(entry.on_outcome, Some(wire.clone_end_entry(last)));
                 assert!(!port.operation(&entry.ports[0].operation).unwrap().is_awaited_send());
             }
         }
     }
-}
-
-#[test]
-fn wire_embed_declares_risky_servers_setting_and_awaits_answer() {
-    use core_pack_api::decls::setting::{PlaceKind, SetBy, Value};
-
-    let wire = Wire::Embed;
-    let d = declaration(wire);
-    let key = d
-        .keys
-        .iter()
-        .find(|k| k.name.as_str() == "wire_embed.servers")
-        .unwrap();
-    assert_eq!(key.set_by, SetBy::Risky);
-    assert_eq!(key.places, [PlaceKind::Vault]);
-    assert_eq!(key.default, Value::Map(Default::default()));
-    for path in ["/embeddings", "/embed"] {
-        assert!(d.requests.shapes.iter().any(|row| {
-            row.setting_naming_the_host() == Some(key.name.as_str())
-                && row.method == "POST"
-                && row.path == path
-                && row.class == RequestClass::Send
-        }));
-    }
-    let serve = d.verbs.iter().find(|v| v.name == wire.serve()).unwrap();
-    let port = d
-        .ports_offered
-        .iter()
-        .find(|p| p.name == wire.provider_port())
-        .unwrap();
-    for op in ["provider.send", "provider.named_send"] {
-        let name = wire.name(op);
-        assert!(
-            port.operations
-                .iter()
-                .any(|op| op.name == name && op.is_awaited_send())
-        );
-        assert!(serve.ports.iter().any(|call| call.operation == name));
-    }
+    assert!(call_kinds(Wire::Chat).contains(&CallKind::Generate));
 }
 
 #[test]
@@ -112,15 +88,23 @@ fn the_hosted_speech_wire_alone_declares_the_cloner_and_only_its_delete_entry_na
     let deletes: Vec<_> = table.shapes.iter().filter(|shape| shape.method == "DELETE").collect();
     assert_eq!(deletes.len(), 2, "one DELETE row for each provider that clones a voice");
     assert!(deletes.iter().all(|shape| shape.class == RequestClass::Destructive));
-    assert!(table.shapes.iter().filter(|shape| shape.class == RequestClass::Destructive).all(|shape| shape.method == "DELETE"), "no other row is destructive");
+    assert!(
+        table
+            .shapes
+            .iter()
+            .filter(|shape| shape.class == RequestClass::Destructive)
+            .all(|shape| shape.method == "DELETE"),
+        "no other row is destructive"
+    );
     // The delete entry reaches the provider through the delete operation and no other; make and look do not reach it.
     let d = declaration(Wire::SpeechHosted);
-    let delete_operation = crate::declaration::operation(Wire::SpeechHosted, crate::ports::OP_DELETE);
+    let delete_operation = Wire::SpeechHosted.name("provider.delete");
     for verb in &d.verbs {
         let reaches_delete = verb.ports.iter().any(|call| call.operation == delete_operation);
         assert_eq!(reaches_delete, verb.name == Wire::SpeechHosted.name("clone_delete"), "{}", verb.name);
     }
-    let delete = d.verbs.iter().find(|verb| verb.name == Wire::SpeechHosted.name("clone_delete")).expect("the delete entry");
+    let delete =
+        d.verbs.iter().find(|verb| verb.name == Wire::SpeechHosted.name("clone_delete")).expect("the delete entry");
     assert_eq!(delete.ports.len(), 1, "the delete entry calls the delete operation only");
 }
 
@@ -141,21 +125,6 @@ fn the_cloners_entries_declare_the_class_and_undo_the_offerers_page_states() {
 }
 
 #[test]
-fn every_kind_a_wire_carries_has_a_codec_and_every_codec_name_is_one_wires() {
-    let mut seen = std::collections::BTreeSet::new();
-    for wire in Wire::ALL {
-        assert!(!call_kinds(wire).is_empty() && !codecs(wire).is_empty());
-        for codec in codecs(wire) {
-            assert!(seen.insert(*codec), "{codec} is named by one wire only");
-        }
-    }
-    assert!(call_kinds(Wire::Chat).contains(&CallKind::Generate));
-}
-
-/// Old `provider_finish_reason`, and the port's names (`Finish::of_provider`): a provider's own finish reason that
-/// begins with an engine-authored prefix is stored behind `provider:` by EVERY codec, so no reader takes it as
-/// authored; any other provider string stays as the provider sent it.
-#[test]
 fn a_providers_finish_reason_with_an_authored_prefix_is_stored_behind_provider_by_every_codec() {
     use crate::forms::Finish;
     use serde_json::json;
@@ -163,7 +132,16 @@ fn a_providers_finish_reason_with_an_authored_prefix_is_stored_behind_provider_b
     let chat = |reason: &str| crate::chat::parse_response(&json!({ "choices": [{ "index": 0, "message": { "role": "assistant", "content": "hi" }, "finish_reason": reason }] }), 0).expect("decodes").1.finish;
     let messages = |reason: &str| crate::messages::parse_response(&json!({ "content": [{ "type": "text", "text": "hi" }], "stop_reason": reason })).expect("decodes").1.finish;
     let gemini = |reason: &str| crate::gemini::parse_response(json!({ "candidates": [{ "content": { "parts": [{ "text": "hi" }] }, "finishReason": reason }] })).expect("decodes").1.finish;
-    for (name, finish) in [("chat", &chat as &dyn Fn(&str) -> Finish), ("messages", &messages), ("gemini", &gemini)] {
+    let responses = |status: &str| {
+        let body = json!({"status":status, "output":[{"type":"message", "content":[{"text":"hi"}]}]});
+        crate::responses::parse_output(&body).unwrap().1.finish
+    };
+    for (name, finish) in [
+        ("chat", &chat as &dyn Fn(&str) -> Finish),
+        ("messages", &messages),
+        ("gemini", &gemini),
+        ("responses", &responses),
+    ] {
         assert_eq!(finish("authored:x"), other("provider:authored:x"), "{name}");
         assert_eq!(finish("fallback:y"), other("provider:fallback:y"), "{name}");
         assert_eq!(finish("pause_turn"), other("pause_turn"), "{name}");
@@ -199,254 +177,147 @@ proptest! {
     }
 }
 
-mod gemini_image_answer {
-    use crate::forms::{FailureClass};
-    use crate::media::gemini_image_answer;
+#[test]
+fn an_image_must_be_complete_and_a_filter_refusal_is_distinct_from_an_empty_answer() {
+    use crate::media::{gemini_image_answer, openai_image_answer};
     use serde_json::json;
-
-    #[test]
-    fn no_image_with_a_filtered_reason_is_content_filtered_and_without_one_is_empty() {
-        let filtered = json!({ "candidates": [{ "finishReason": "IMAGE_SAFETY", "content": { "parts": [{ "text": "no" }] } }] });
-        assert_eq!(gemini_image_answer(&filtered).unwrap_err().class, FailureClass::ContentFiltered);
-        let blocked = json!({ "promptFeedback": { "blockReason": "OTHER" } });
-        assert_eq!(gemini_image_answer(&blocked).unwrap_err().class, FailureClass::ContentFiltered);
-        assert_eq!(gemini_image_answer(&json!({ "candidates": [] })).unwrap_err().class, FailureClass::Empty);
+    let filtered = json!({"candidates":[{"finishReason":"IMAGE_SAFETY","content":{"parts":[{"text":"no"}]}}]});
+    for reply in [filtered, json!({"promptFeedback":{"blockReason":"OTHER"}})] {
+        assert_eq!(gemini_image_answer(&reply).unwrap_err().class, FailureClass::ContentFiltered);
     }
-}
-
-mod openai_image_answer {
-    use crate::forms::{FailureClass};
-    use crate::media::openai_image_answer;
-    use serde_json::{Value, json};
-    use std::collections::BTreeMap;
-
-    fn fields(format: Option<&str>) -> BTreeMap<String, Value> {
-        format.map(|format| BTreeMap::from([("output_format".to_string(), json!(format))])).unwrap_or_default()
-    }
-
-    #[test]
-    fn an_answer_without_exactly_one_whole_image_is_empty() {
-        for body in [
-            json!({ "data": [] }),
-            json!({ "data": [{ "b64_json": "cG5n" }, { "b64_json": "cG5n" }] }),
-            json!({ "data": [{ "url": "https://images.example.com/1.png" }] }),
-            json!({ "data": [{ "b64_json": "" }] }),
-            json!({ "data": [{ "b64_json": "not base64!" }] }),
-            json!([]),
-        ] {
-            assert_eq!(openai_image_answer(body.clone(), &fields(None)).unwrap_err().class, FailureClass::Empty, "{body}");
-        }
+    assert_eq!(gemini_image_answer(&json!({"candidates":[]})).unwrap_err().class, FailureClass::Empty);
+    for body in [
+        json!({"data":[]}),
+        json!({"data":[{"b64_json":"cG5n"},{"b64_json":"cG5n"}]}),
+        json!({"data":[{"url":"https://images.example.com/1.png"}]}),
+        json!({"data":[{"b64_json":""}]}),
+        json!({"data":[{"b64_json":"not base64!"}]}),
+        json!([]),
+    ] {
+        assert_eq!(openai_image_answer(body, &Default::default()).unwrap_err().class, FailureClass::Empty);
     }
 }
 
 mod capabilities {
-    use crate::forms::{
-        CallKind, Message, ModelLimits, Part, Role, Route, SlotRequest, ToolSpec, limits_not_stated,
-    };
-    use std::collections::BTreeMap;
+    use crate::forms::{CallKind, ModelLimits, Role, SlotRequest, WireRequest, limits_not_stated};
+    use crate::test_slot::{message, request};
+    use proptest::prelude::*;
+    use serde_json::{Map, Value, json};
 
-    fn request(parts: Vec<Part>, tools: Vec<ToolSpec>) -> SlotRequest {
-        let route = Route { provider: "p".into(), codec: "openai.chat".into(), host: None, base_path: "/v1".into(), login: None };
-        SlotRequest { kind: CallKind::Generate, model: "m".into(), route, messages: vec![Message { role: Role::User, parts }], tools, params: BTreeMap::new(), provider_options: BTreeMap::new(), schema: None, deadline: None, limits: limits_not_stated(), voice: None, raw_controls: Vec::new() }
+    const KEYS: [&str; 4] = ["max_tokens", "max_completion_tokens", "max_output_tokens", "maxOutputTokens"];
+
+    fn input(provider: u64, model: u64) -> SlotRequest {
+        let mut r = request(CallKind::Generate, "m", "p", "openai.chat");
+        r.route.base_path = "/v1".into();
+        r.messages.push(message(Role::User, "hi"));
+        r.limits =
+            ModelLimits { provider_max_output_tokens: provider, max_output_tokens: model, ..limits_not_stated() };
+        r
     }
 
-    /// Old `OutputCap::apply` took the body AFTER the caller's raw provider options were laid over it: an option
-    /// cannot lift the cap or leave a second spelling of it behind. And the old ceiling was the provider row's own
-    /// (`ProviderConfig::max_output_tokens`), sent also when the caller asked none (old `output_cap.rs`, lines 37
-    /// to 43): the port carries it as `provider_max_output_tokens`, beside the model's own maximum.
-    #[test]
-    fn a_raw_option_cannot_lift_the_output_cap_and_the_provider_rows_ceiling_is_sent_when_none_is_asked() {
-        use serde_json::{Value, json};
-        let body = |built: crate::forms::WireRequest| serde_json::from_slice::<Value>(&built.body).expect("JSON");
-        let mut asked = request(vec![Part::Text { text: "hi".into(), signature: None }], Vec::new());
-        asked.params.insert("max_output_tokens".into(), "100".into());
-        asked.provider_options.insert("openai".into(), r#"{"max_tokens":99999,"max_completion_tokens":50000}"#.into());
-        asked.provider_options.insert("anthropic".into(), r#"{"max_tokens":99999}"#.into());
-        let limits = limits_not_stated();
-        let chat = body(crate::chat::build_request(&asked, &limits, false).expect("chat"));
-        assert_eq!((chat["max_tokens"].clone(), chat.get("max_completion_tokens")), (json!(100), None), "{chat}");
-        let messages = body(crate::messages::build_request(&asked, &limits, 4096, false).expect("messages"));
-        assert_eq!(messages["max_tokens"], json!(100), "{messages}");
-        let responses = body(crate::responses::build_turn(&asked, &limits, &crate::responses::ResponsesChain::default(), false, false).expect("responses").request);
-        assert_eq!((responses["max_output_tokens"].clone(), responses.get("max_tokens"), responses.get("max_completion_tokens")), (json!(100), None, None), "{responses}");
-
-        // The provider row's ceiling: sent when none is asked, the lower of it and what is asked, under the model's own.
-        let row = |provider: u64, model: u64| ModelLimits {
-            provider_max_output_tokens: provider,
-            max_output_tokens: model,
-            ..limits_not_stated()
-        };
-        let caps = |params: &[(&str, &str)], limits: &ModelLimits| -> [Value; 4] {
-            let mut asked = request(vec![Part::Text { text: "hi".into(), signature: None }], Vec::new());
-            asked.params = params.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
-            let chat = body(crate::chat::build_request(&asked, limits, false).expect("chat"));
-            let messages = body(crate::messages::build_request(&asked, limits, 9000, false).expect("messages"));
-            let gemini = body(crate::gemini::build_request(&asked, limits, false).expect("gemini"));
-            let responses = body(crate::responses::build_turn(&asked, limits, &crate::responses::ResponsesChain::default(), false, false).expect("responses").request);
-            [chat["max_tokens"].clone(), messages["max_tokens"].clone(), gemini["generationConfig"]["maxOutputTokens"].clone(), responses["max_output_tokens"].clone()]
-        };
-        assert_eq!(caps(&[], &row(4096, u64::MAX)), [json!(4096), json!(4096), json!(4096), json!(4096)], "none asked: the provider row's ceiling");
-        assert_eq!(caps(&[("max_output_tokens", "9000")], &row(4096, u64::MAX)), [json!(4096), json!(4096), json!(4096), json!(4096)]);
-        assert_eq!(caps(&[("max_output_tokens", "100")], &row(4096, u64::MAX)), [json!(100), json!(100), json!(100), json!(100)]);
-        assert_eq!(caps(&[], &row(4096, 2000)), [json!(2000), json!(2000), json!(2000), json!(2000)], "the lower of the two ceilings");
-        assert_eq!(caps(&[], &row(0, 2000))[0], Value::Null, "no provider ceiling and none asked: the chat protocol names none");
+    fn payloads(r: &SlotRequest) -> [Value; 3] {
+        use crate::{chat, messages, responses};
+        let body = |built: WireRequest| serde_json::from_slice(&built.body).unwrap();
+        let limits = &r.limits;
+        let turn = responses::build_turn(r, limits, &Default::default(), false, false).unwrap();
+        [
+            body(chat::build_request(r, limits, false).unwrap()),
+            body(messages::build_request(r, limits, 9000, false).unwrap()),
+            body(turn.request),
+        ]
     }
 
-    /// BUG-005: a raw provider option using the same output-cap key name as a caller parameter
-    /// cannot raise or erase a stricter caller cap, while a stricter raw option still tightens a
-    /// looser caller cap, across chat, Messages and Responses.
-    #[test]
-    fn same_name_raw_option_cannot_raise_stricter_caller_output_cap() {
-        use serde_json::{Value, json};
-        let body = |built: crate::forms::WireRequest| {
-            serde_json::from_slice::<Value>(&built.body).expect("JSON")
-        };
-        let row = |provider: u64, model: u64| ModelLimits {
-            provider_max_output_tokens: provider,
-            max_output_tokens: model,
-            ..limits_not_stated()
-        };
-        let assert_only_cap = |payload: &Value, expected_field: &str, expected_cap: u64| {
-            assert_eq!(payload[expected_field], json!(expected_cap), "{payload}");
-            for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
-                if key != expected_field {
-                    assert_eq!(payload.get(key), None, "duplicate cap {key} in {payload}");
+    fn check(r: &SlotRequest, want: u64) {
+        for (body, key) in payloads(r).into_iter().zip(["max_tokens", "max_tokens", "max_output_tokens"]) {
+            assert_eq!(body[key], want, "{body}");
+            for other in &KEYS[..3] {
+                if *other != key {
+                    assert!(body.get(*other).is_none(), "{body}");
                 }
             }
-            assert_eq!(payload["temperature"], json!(0.2), "{payload}");
-        };
-        let check = |key: &str, caller: &str, raw_opt: Value, limits: &ModelLimits, want: u64| {
-            let mut asked = request(
-                vec![Part::Text { text: "hi".into(), signature: None }],
-                Vec::new(),
-            );
-            asked.params.insert(key.into(), caller.into());
-            asked.params.insert("temperature".into(), "0.8".into());
-            let opt_json = json!({ key: raw_opt, "temperature": 0.2 }).to_string();
-            asked.provider_options.insert("openai".into(), opt_json.clone());
-            asked.provider_options.insert("anthropic".into(), opt_json);
-
-            let chat_req = crate::chat::build_request(&asked, limits, false).expect("chat");
-            assert_only_cap(&body(chat_req), "max_tokens", want);
-            let messages_req =
-                crate::messages::build_request(&asked, limits, 4096, false).expect("messages");
-            assert_only_cap(&body(messages_req), "max_tokens", want);
-            let turn = crate::responses::build_turn(
-                &asked,
-                limits,
-                &crate::responses::ResponsesChain::default(),
-                false,
-                false,
-            )
-            .expect("responses");
-            assert_only_cap(&body(turn.request), "max_output_tokens", want);
-        };
-
-        let none = limits_not_stated();
-        let high_ceilings = row(8000, 16000);
-        let provider_bound = row(150, 1000);
-        let model_bound = row(1000, 150);
-
-        for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
-            // Stricter caller cap beats larger same-name raw option.
-            check(key, "200", json!(4000), &none, 200);
-            check(key, "200", json!(4000), &high_ceilings, 200);
-            // Reverse: stricter same-name raw option beats larger caller cap.
-            check(key, "4000", json!(200), &none, 200);
-            check(key, "4000", json!(200), &high_ceilings, 200);
-            // Ceilings bound the tightest asked cap.
-            check(key, "200", json!(4000), &provider_bound, 150);
-            check(key, "4000", json!(200), &model_bound, 150);
-            // Non-numeric same-name raw option cannot erase the caller's cap.
-            check(key, "200", Value::Null, &none, 200);
+            if r.params.contains_key("temperature") {
+                assert_eq!(body["temperature"], json!(0.2));
+            }
         }
     }
 
-    proptest::proptest! {
-        /// Property for `apply_output_cap_with_options`: across caller cap spellings, raw option
-        /// cap spellings (including null), model/provider ceilings and fallback, the written cap
-        /// is always the tightest limit bounded by the tightest ceiling, every other cap spelling
-        /// is stripped, and non-cap raw options still overlay.
+    #[test]
+    fn raw_provider_options_cannot_lift_a_stricter_cap_or_leave_an_alias() {
+        let mut r = input(0, u64::MAX);
+        r.params.insert("max_output_tokens".into(), "100".into());
+        r.provider_options
+            .insert("openai".into(), json!({"max_tokens":99999,"max_completion_tokens":50000}).to_string());
+        r.provider_options.insert("anthropic".into(), json!({"max_tokens":99999}).to_string());
+        check(&r, 100);
+        for (key, raw, provider, model, want) in [
+            ("max_tokens", Some(4000), 0, u64::MAX, 200),
+            ("max_completion_tokens", Some(100), 0, u64::MAX, 100),
+            ("max_output_tokens", None, 0, u64::MAX, 200),
+            ("max_tokens", Some(4000), 150, 1000, 150),
+            ("max_output_tokens", Some(100), 1000, 50, 50),
+        ] {
+            let mut r = input(provider, model);
+            r.params.insert(key.into(), "200".into());
+            r.params.insert("temperature".into(), "0.8".into());
+            let opts = json!({key:raw,"temperature":0.2}).to_string();
+            for provider in ["openai", "anthropic"] {
+                r.provider_options.insert(provider.into(), opts.clone());
+            }
+            check(&r, want);
+        }
+    }
+
+    #[test]
+    fn a_provider_cap_is_sent_even_without_a_caller_limit() {
+        for (asked, model, want) in
+            [(None, u64::MAX, 4096), (Some(9000), u64::MAX, 4096), (Some(100), u64::MAX, 100), (None, 2000, 2000)]
+        {
+            let mut r = input(4096, model);
+            if let Some(n) = asked {
+                r.params.insert("max_output_tokens".into(), n.to_string());
+            }
+            check(&r, want);
+            let gemini = crate::gemini::build_request(&r, &r.limits, false).unwrap();
+            let body: Value = serde_json::from_slice(&gemini.body).unwrap();
+            assert_eq!(body["generationConfig"]["maxOutputTokens"], want);
+        }
+        assert_eq!(payloads(&input(0, 2000))[0]["max_tokens"], Value::Null);
+    }
+
+    fn caps() -> impl Strategy<Value = [Option<Option<u64>>; 4]> {
+        proptest::array::uniform4(proptest::option::of(proptest::option::of(0u64..100_000)))
+    }
+
+    proptest! {
         #[test]
         fn output_cap_with_options_folds_tightest_limit(
-            caller in proptest::array::uniform4(
-                proptest::option::of(proptest::option::of(0u64..100_000)),
-            ),
-            raw in proptest::array::uniform4(
-                proptest::option::of(proptest::option::of(0u64..100_000)),
-            ),
-            provider_cap in proptest::option::of(1u64..100_000),
-            model_cap in proptest::option::of(1u64..100_000),
-            fallback in proptest::option::of(0u64..100_000),
-            field_idx in 0usize..4,
+            caller in caps(), raw in caps(), provider in proptest::option::of(1u64..100_000),
+            model in proptest::option::of(1u64..100_000), fallback in proptest::option::of(0u64..100_000),
+            field in 0usize..4,
         ) {
-            use serde_json::{Map, Value, json};
-            let keys = [
-                "max_tokens",
-                "max_completion_tokens",
-                "max_output_tokens",
-                "maxOutputTokens",
-            ];
-            let field = keys[field_idx];
-            let mut body = Map::new();
-            body.insert("temperature".into(), json!(0.8));
-            let mut options = BTreeMap::new();
-            options.insert("temperature".into(), json!(0.2));
-            let mut expected_asked: Option<u64> = None;
-
-            for i in 0..4 {
-                let is_cap = i < 3 || i == field_idx;
-                if let Some(val) = caller[i] {
-                    body.insert(keys[i].into(), val.map_or(Value::Null, Value::from));
-                    if is_cap && let Some(n) = val {
-                        expected_asked = Some(expected_asked.map_or(n, |seen| seen.min(n)));
-                    }
+            let values = |caps: [Option<Option<u64>>;4], temperature| {
+                let mut result = Map::from_iter([("temperature".into(),json!(temperature))]);
+                for (key,cap) in KEYS.into_iter().zip(caps) {
+                    if let Some(value) = cap { result.insert(key.into(),json!(value)); }
                 }
-                if let Some(val) = raw[i] {
-                    options.insert(keys[i].into(), val.map_or(Value::Null, Value::from));
-                    if is_cap && let Some(n) = val {
-                        expected_asked = Some(expected_asked.map_or(n, |seen| seen.min(n)));
-                    }
-                }
-            }
-
-            let limits = ModelLimits {
-                provider_max_output_tokens: provider_cap.unwrap_or(0),
-                max_output_tokens: model_cap.unwrap_or(u64::MAX),
-                ..limits_not_stated()
+                result
             };
+            let mut body = values(caller,0.8);
+            let limits = input(provider.unwrap_or(0),model.unwrap_or(u64::MAX)).limits;
             crate::wire_common::apply_output_cap_with_options(
-                &mut body,
-                options,
-                field,
-                &limits,
-                fallback,
+                &mut body,values(raw,0.2),KEYS[field],&limits,fallback,
             );
-
-            let ceiling = match (model_cap, provider_cap) {
-                (Some(m), Some(p)) => Some(m.min(p)),
-                (m, p) => m.or(p),
-            };
-            let expected = expected_asked
-                .or(provider_cap)
-                .or(fallback)
-                .map(|limit| ceiling.map_or(limit, |c| limit.min(c)));
-
-            let expected_value = expected.map(Value::from);
-            proptest::prop_assert_eq!(body.get(field), expected_value.as_ref());
-            for (i, key) in keys.iter().enumerate() {
-                if (i < 3 || i == field_idx) && *key != field {
-                    proptest::prop_assert_eq!(body.get(*key), None);
-                }
+            let end = if field == 3 { 4 } else { 3 };
+            let requested = caller[..end].iter().chain(&raw[..end]).copied().flatten().flatten().min();
+            let mut expected = Map::from_iter([("temperature".into(),json!(0.2))]);
+            if let Some(limit) = requested.or(provider).or(fallback) {
+                let cap = [Some(limit),provider,model].into_iter().flatten().min().unwrap();
+                expected.insert(KEYS[field].into(),json!(cap));
             }
-            if field_idx != 3 {
-                let expected_extra = raw[3]
-                    .or(caller[3])
-                    .map(|val| val.map_or(Value::Null, Value::from));
-                proptest::prop_assert_eq!(body.get("maxOutputTokens"), expected_extra.as_ref());
+            if field != 3 && let Some(extra) = raw[3].or(caller[3]) {
+                expected.insert(KEYS[3].into(),json!(extra));
             }
-            let expected_temp = json!(0.2);
-            proptest::prop_assert_eq!(body.get("temperature"), Some(&expected_temp));
+            prop_assert_eq!(body,expected);
         }
     }
 }
@@ -470,52 +341,50 @@ mod embedding_width {
 
 /// The forms the spine sends through the crate's one multipart writer: the image edit and the transcription.
 mod forms_sent {
-    use crate::forms::{
-        CallKind, FailureClass, ImageContent, Message, Part, Role, Route, SlotRequest,
-        limits_not_stated,
+    use crate::forms::{CallKind, FailureClass, ImageContent, Message, Part, Role, SlotRequest};
+    use crate::media::{
+        OPENAI_EDITS_PATH, OPENAI_GENERATIONS_PATH, TRANSCRIPTIONS_PATH, openai_image_request, transcription_answer,
+        transcription_request,
     };
-    use crate::media::{OPENAI_EDITS_PATH, OPENAI_GENERATIONS_PATH, TRANSCRIPTIONS_PATH, openai_image_request, transcription_answer, transcription_request};
+    use crate::test_slot::text;
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use serde_json::json;
-    use std::collections::BTreeMap;
 
     fn request(kind: CallKind, parts: Vec<Part>, params: &[(&str, &str)]) -> SlotRequest {
-        let route = Route { provider: "p".into(), codec: "c".into(), host: None, base_path: "/v1".into(), login: None };
-        let params: BTreeMap<String, String> = params.iter().map(|(key, value)| (key.to_string(), value.to_string())).collect();
-        SlotRequest { kind, model: "stand-in-model".into(), route, messages: vec![Message { role: Role::User, parts }], tools: Vec::new(), params, provider_options: BTreeMap::new(), schema: None, deadline: None, limits: limits_not_stated(), voice: None, raw_controls: Vec::new() }
-    }
-
-    fn text(words: &str) -> Part {
-        Part::Text { text: words.into(), signature: None }
+        let messages = vec![Message { role: Role::User, parts }];
+        let mut r = super::codec_request(kind, "stand-in-model", "p", "c", messages);
+        r.params = params.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        r
     }
 
     fn image(media_type: &str, bytes: &[u8]) -> Part {
         Part::Image { media_type: media_type.into(), image: ImageContent::Base64 { data: STANDARD.encode(bytes) } }
     }
 
-    /// Old `tts/hosted.rs` `build` and `tts/openai_compat.rs` `prepare_speech`: a Speak call is text only (another
-    /// part is refused, never dropped); its script is the text parts joined by blank lines; ONE voice, the typed
-    /// one or a raw `voice` param, never both; the other params ride beside the fixed fields and one that names a
-    /// fixed field is refused; the OpenAI protocol defaults to the voice `alloy` and to MP3.
     #[test]
     fn a_speak_call_is_text_only_joined_by_blank_lines_in_one_voice_with_its_params_beside_the_fixed_fields() {
         use crate::speech_hosted::{HostedWire, parse_encoded_speech, speech_request};
-        let body = |request: &crate::forms::WireRequest| serde_json::from_slice::<serde_json::Value>(&request.body).unwrap();
+        let body =
+            |request: &crate::forms::WireRequest| serde_json::from_slice::<serde_json::Value>(&request.body).unwrap();
         let mut voiced = request(CallKind::Speak, vec![text("One."), text("Two.")], &[("speed", "1.25")]);
         voiced.voice = Some("stand-in-voice".into());
         let cartesia = speech_request(HostedWire::Cartesia, &voiced).unwrap();
-        assert_eq!((body(&cartesia)["transcript"].as_str(), body(&cartesia)["speed"].as_f64()), (Some("One.\n\nTwo."), Some(1.25)));
-        // A part that is no text is refused, on every hosted wire.
-        let mixed = SlotRequest { messages: vec![Message { role: Role::User, parts: vec![text("One."), image("image/png", &[1])] }], ..voiced.clone() };
-        for wire in [HostedWire::Cartesia, HostedWire::ElevenLabs, HostedWire::OpenAi] {
-            assert_eq!(speech_request(wire, &mixed).unwrap_err().class, FailureClass::InvalidRequest, "{wire:?}");
-        }
-        // A typed voice and a raw `voice` param together; a param that names a fixed field.
+        assert_eq!(
+            (body(&cartesia)["transcript"].as_str(), body(&cartesia)["speed"].as_f64()),
+            (Some("One.\n\nTwo."), Some(1.25))
+        );
+        let mixed = SlotRequest {
+            messages: vec![Message { role: Role::User, parts: vec![text("One."), image("image/png", &[1])] }],
+            ..voiced.clone()
+        };
         let twice = SlotRequest { params: [("voice".to_string(), "\"other\"".to_string())].into(), ..voiced.clone() };
-        let fixed = SlotRequest { params: [("model_id".to_string(), "\"other\"".to_string())].into(), ..voiced.clone() };
+        let fixed =
+            SlotRequest { params: [("model_id".to_string(), "\"other\"".to_string())].into(), ..voiced.clone() };
         for wire in [HostedWire::Cartesia, HostedWire::ElevenLabs, HostedWire::OpenAi] {
-            assert_eq!(speech_request(wire, &twice).unwrap_err().class, FailureClass::InvalidRequest, "{wire:?}");
+            for invalid in [&mixed, &twice] {
+                assert_eq!(speech_request(wire, invalid).unwrap_err().class, FailureClass::InvalidRequest, "{wire:?}");
+            }
         }
         assert_eq!(speech_request(HostedWire::Cartesia, &fixed).unwrap_err().class, FailureClass::InvalidRequest);
         // A raw voice id as the `voice` param speaks where no typed voice stands; these two wires have no default.
@@ -526,13 +395,18 @@ mod forms_sent {
         // The OpenAI protocol: `alloy` and MP3 when the call names neither; a format it does not name is refused.
         let openai = speech_request(HostedWire::OpenAi, &bare).unwrap();
         assert_eq!(openai.path, "/audio/speech");
-        assert_eq!(body(&openai), json!({ "model": "stand-in-model", "input": "One.", "voice": "alloy", "response_format": "mp3" }));
+        assert_eq!(
+            body(&openai),
+            json!({ "model": "stand-in-model", "input": "One.", "voice": "alloy", "response_format": "mp3" })
+        );
         assert_eq!(body(&speech_request(HostedWire::OpenAi, &voiced).unwrap())["voice"], json!("stand-in-voice"));
         let odd = request(CallKind::Speak, vec![text("One.")], &[("response_format", "\"midi\"")]);
         assert_eq!(speech_request(HostedWire::OpenAi, &odd).unwrap_err().class, FailureClass::InvalidRequest);
         // Its answer is the encoded audio as it came, of the type the format names; no bytes is `empty`.
         let reply = |body: &'static [u8]| crate::forms::WireReply { status: 200, headers: &[], body };
-        let Part::Audio { media_type, data } = parse_encoded_speech(&bare, reply(&[7, 8, 9])).unwrap() else { panic!("audio") };
+        let Part::Audio { media_type, data } = parse_encoded_speech(&bare, reply(&[7, 8, 9])).unwrap() else {
+            panic!("audio")
+        };
         assert_eq!((media_type.as_str(), STANDARD.decode(data).unwrap()), ("audio/mpeg", vec![7, 8, 9]));
         assert_eq!(parse_encoded_speech(&bare, reply(&[])).unwrap_err().class, FailureClass::Empty);
     }

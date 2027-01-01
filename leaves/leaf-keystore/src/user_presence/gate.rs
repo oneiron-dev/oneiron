@@ -9,8 +9,8 @@ use std::{io, thread};
 
 use super::{
     DEVICE_PIN_WAIT_SECS, DEVICE_PIN_WRONG_TRIES, NO_DEVICE_PIN_SET, NO_TYPED_SECRET,
-    NoPromptPresence, PresenceCapability, PresenceError, PresenceInstant, PresenceWindow,
-    SCREEN_LOCK_POLL_MS, UserPresence, platform_user_presence,
+    NoPromptPresence, PendingPresenceConfirm, PresenceCapability, PresenceError, PresenceInstant,
+    PresenceWindow, SCREEN_LOCK_POLL_MS, UserPresence, platform_user_presence, timing,
 };
 
 /// How a confirm was reached.
@@ -44,20 +44,6 @@ struct TypedSecretTries {
     wrong: u32,
     /// The reading at the wrong secret that started the wait, while it runs.
     waiting_since: Option<PresenceInstant>,
-}
-
-/// How much of [`DEVICE_PIN_WAIT_SECS`] is left at `now`, in milliseconds,
-/// for a wait that began at `since`. Either clock counts it down: the
-/// monotonic clock, which nothing sets, and the wall clock, which counts a
-/// sleep. A wall clock set back counts nothing, so it neither shortens the
-/// wait nor lengthens it. One set forward can end the wait early; whoever
-/// may set the clock may also restart the process, which forgets the count.
-fn wait_left_ms(since: PresenceInstant, now: PresenceInstant) -> u64 {
-    let counted = now
-        .monotonic_ms
-        .saturating_sub(since.monotonic_ms)
-        .max(now.wall_ms.saturating_sub(since.wall_ms));
-    (DEVICE_PIN_WAIT_SECS * 1000).saturating_sub(counted)
 }
 
 const NO_SCREEN_LOCK_WATCH: &str = "the screen-lock watch could not start";
@@ -141,7 +127,8 @@ impl PresenceGate {
                     if presence.screen_is_locked() {
                         live.end();
                     } else {
-                        live.close_when_over();
+                        // Expire held keys even while the gate is idle.
+                        let _ = live.is_open();
                     }
                 }
             })
@@ -158,7 +145,7 @@ impl PresenceGate {
     /// ends it.
     #[must_use]
     pub fn window_is_open(&self) -> bool {
-        !self.screen_lock_ends_window() && self.window.is_open()
+        matches!(self.earlier_confirm_holds(), Ok(true))
     }
 
     /// Confirms the user is present: with no prompt inside an open window,
@@ -190,12 +177,16 @@ impl PresenceGate {
         }
         let pending = self.window.begin_confirm();
         self.presence.confirm(reason)?;
-        // A lock that came while the prompt was up outlasts its answer:
-        // whether it is still in force, or it ended the window meanwhile.
+        self.open_if_unlocked(pending)?;
+        Ok(PresenceConfirmation::Prompted)
+    }
+
+    // A device may have locked and unlocked again during a prompt or PIN check.
+    fn open_if_unlocked(&self, pending: PendingPresenceConfirm) -> Result<(), PresenceError> {
         if self.screen_lock_ends_window() || !self.window.open(pending) {
             return Err(PresenceError::ScreenLocked);
         }
-        Ok(PresenceConfirmation::Prompted)
+        Ok(())
     }
 
     /// Whether an earlier confirm serves an act that comes now. No act is
@@ -281,15 +272,10 @@ impl PresenceGate {
         match self.presence.confirm_with_secret(secret) {
             Ok(()) => {
                 *self.tries() = TypedSecretTries::default();
-                // A lock that came while the secret was checked outlasts
-                // it, as it outlasts a prompt's answer.
-                if self.screen_lock_ends_window() || !self.window.open(pending) {
-                    // No window opened, so no end of one will tell the
-                    // backend to let go of what the secret gave it.
-                    self.presence.window_ended();
-                    return Err(PresenceError::ScreenLocked);
-                }
-                Ok(())
+                // A successful PIN may have released a key, but no window
+                // will close to wipe it if a lock invalidated this attempt.
+                self.open_if_unlocked(pending)
+                    .inspect_err(|_| self.presence.window_ended())
             }
             Err(PresenceError::WrongPin) => Err(self.count_wrong_secret()),
             Err(refusal) => Err(refusal),
@@ -306,7 +292,7 @@ impl PresenceGate {
         let since = tries.waiting_since?;
         // Read under the count's lock, so the reading is never older than
         // the wait it is compared with.
-        let left_ms = wait_left_ms(since, self.window.clock.now());
+        let left_ms = timing::wait_left_ms(since, self.window.clock.now());
         if left_ms == 0 {
             *tries = TypedSecretTries::default();
             return None;

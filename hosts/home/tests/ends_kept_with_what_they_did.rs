@@ -1,163 +1,12 @@
-//! A turn that gives no answer is kept with what it did: one that ended with no words is an end as any other, one that
-//! the next ask of its session cut is closed at that ask, and one whose harness died by the end that says so.
-use host_node::door::DOOR_VAR;
-use host_node::hook::{
-    CUT, DIED, HARNESS_DIED, NO_WORDS, NOT_KEPT_WHOLE, OPEN_TURNS, REPLY_VIEW_VAR, SESSION_VAR,
-    UNREAD, WROTE,
-};
-use proofs_host::program::{Home, Seat, fed, note, said, text, with};
+//! When a turn ends silently, the next opening must still account for its work.
+use crate::kept::{Desk, told};
+use host_node::hook::{CUT, DIED, HARNESS_DIED, NO_WORDS, NOT_KEPT_WHOLE, UNREAD};
+use proofs_host::program::with;
 use proofs_host::shows;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
-use std::fs;
-use std::io::Write;
-use std::path::PathBuf;
 
-/// What a start says of a turn of which nothing is kept.
 const NOWHERE: &str = "what you did and said in it is not in the vault";
-
-struct Desk {
-    home: Home,
-    seat: Seat,
-    room: Value,
-}
-
-/// A turn as its room holds it.
-struct Kept {
-    end: String,
-    words: String,
-}
-
-impl Kept {
-    fn says(&self, line: &str) -> bool {
-        self.words.lines().any(|said| said == line)
-    }
-
-    /// What its `wrote:` line names.
-    fn wrote(&self) -> BTreeSet<String> {
-        let mut lines = self.words.lines();
-        let line = lines.find_map(|line| line.strip_prefix(WROTE));
-        let notes = line.into_iter().flat_map(|line| line.split(", "));
-        notes.map(str::to_owned).collect()
-    }
-}
-
-/// The transcript a harness writes of a session, a row at a time.
-struct Log(PathBuf);
-
-impl Log {
-    fn row(&self, speaker: &str, content: Value) {
-        let row = json!({"type": speaker, "message": {"content": content}});
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.0);
-        writeln!(file.unwrap(), "{row}").unwrap();
-    }
-
-    fn asks(&self, words: &str) {
-        self.row("user", json!(words));
-    }
-
-    fn says(&self, words: &str) {
-        self.row("assistant", json!([{"type": "text", "text": words}]));
-    }
-
-    fn uses(&self, input: Value) {
-        let call = json!({"type": "tool_use", "id": "one", "name": "Read", "input": input});
-        self.row("assistant", json!([call]));
-    }
-
-    /// The event of a hook that names it.
-    fn named(&self, event: Value) -> Value {
-        with(&event, json!({"transcript_path": self.0}))
-    }
-}
-
-impl Desk {
-    fn new() -> Desk {
-        // Its starts are asked for full ids, which are held against the turns' own.
-        let home = Home::with_env(&["notes", "talk"], &[(REPLY_VIEW_VAR, "whole")]);
-        home.never_ask();
-        let seat = home.seat("seat");
-        home.member(&seat);
-        let room = home.room(&[&seat]);
-        Desk { home, seat, room }
-    }
-
-    fn log(&self, name: &str) -> Log {
-        Log(self.home.file(&format!("{name}.jsonl")))
-    }
-
-    /// A hook of a session, with its event: what it prints and what it complains of.
-    fn hook(&self, name: &str, session: &str, event: Value) -> (String, String) {
-        let event = with(&event, json!({"session_id": session})).to_string();
-        let mut hook = self.home.hook(&self.seat, &self.room, &[name]);
-        let ended = fed(&mut hook, event.as_bytes());
-        assert!(ended.status.success(), "{ended:?}");
-        let [said, wrong] =
-            [ended.stdout, ended.stderr].map(|bytes| String::from_utf8(bytes).unwrap());
-        (said, wrong)
-    }
-
-    /// A start that goes well: what it shows, and the turn it opens.
-    fn start(&self, session: &str, event: Value) -> (String, String) {
-        let (shown, wrong) = self.hook("start", session, event);
-        assert_eq!(wrong, "");
-        let name: String = session.bytes().map(|byte| format!("{byte:02x}")).collect();
-        let mark = self.seat.folder.join(OPEN_TURNS).join(name);
-        let mark = fs::read_to_string(mark).unwrap();
-        let mut lines = mark.lines();
-        let turn = lines.find_map(|line| line.strip_prefix("turn ")).unwrap();
-        (shown, turn.to_owned())
-    }
-
-    /// The end of an ask that has its answer: what it prints.
-    fn answer(&self, session: &str, asked: &str, said: &str) -> String {
-        let end = json!({"asked": asked, "said": said});
-        self.hook("end", session, end).0
-    }
-
-    /// The next turn of a session, which has its answer: what its start shows.
-    fn next(&self, session: &str) -> String {
-        let asked = "what comes next";
-        let (shown, _) = self.start(session, json!({"prompt": asked}));
-        self.answer(session, asked, "done");
-        shown
-    }
-
-    /// A note the seat writes in a session, as a turn names it.
-    fn note(&self, session: &str, title: &str) -> String {
-        let words = note("observation", title, "It is so", &[]);
-        let words = with(&words, json!({"source": "Observed"})).to_string();
-        let mut write = self.home.program();
-        write
-            .env(DOOR_VAR, &self.home.seats)
-            .env(SESSION_VAR, session);
-        write.arg("--as").arg(&self.seat.folder);
-        write.args(["call", "notes.create", &words, "--place"]);
-        write.arg(self.home.place.to_string());
-        let made: Value = serde_json::from_str(&said(write.output().unwrap())).unwrap();
-        format!("observation {}", text(&made["output"]["note"]))
-    }
-
-    fn turn(&self, turn: &str) -> Kept {
-        let read = json!({"room": self.room, "turn": turn});
-        let turn = self.home.owner("talk.read.turn", read)["turn"].take();
-        let messages = turn["messages"].as_array().unwrap().iter();
-        let words: Vec<_> = messages.map(|message| text(&message["text"])).collect();
-        Kept {
-            end: text(&turn["end"]).to_owned(),
-            words: words.join("\n"),
-        }
-    }
-}
-
-/// The line by which a start tells the seat of a turn of its own that did not finish.
-fn told<'s>(shown: &'s str, turn: &str) -> Option<&'s str> {
-    let mut lines = shown.lines();
-    lines.find(|line| line.starts_with("- your turn ") && line.contains(turn))
-}
 
 #[test]
 fn an_end_with_no_words_is_complete_with_its_wrote_line_and_no_loss_at_the_next_start() {
@@ -177,7 +26,7 @@ fn an_end_with_no_words_is_complete_with_its_wrote_line_and_no_loss_at_the_next_
         let ended = desk.turn(&turn);
         assert_eq!(ended.end, "Complete", "{}", ended.words);
         assert!(ended.says(NO_WORDS), "{}", ended.words);
-        assert_eq!(ended.wrote(), BTreeSet::from([note]));
+        ended.notes(&[&note]);
         let shown = desk.next("s");
         assert!(!shown.contains("NOT Complete"), "{shown}");
     }
@@ -186,33 +35,40 @@ fn an_end_with_no_words_is_complete_with_its_wrote_line_and_no_loss_at_the_next_
 #[test]
 fn a_turn_cut_by_the_next_ask_is_closed_at_that_ask_with_its_notes_and_a_later_end_completes_the_second_only()
  {
-    // The same words asked again cut a turn as other words do, and so does the first ask after an opening that asked
-    // nothing but in which something was written.
     for (first, second) in [
         ("count the lamps", "mend the gate"),
         ("go on", "go on"),
         ("", "sweep the hall"),
     ] {
         let desk = Desk::new();
+        let (_, beside) = desk.start("t", json!({"prompt": "sweep the hall"}));
+        let hall = desk.note("t", "The hall");
         let (_, cut) = desk.start("s", json!({"prompt": first}));
         let notes = ["one", "two"].map(|title| desk.note("s", title));
+        let stairs = desk.note("t", "The stairs");
         let (shown, open) = desk.start("s", json!({"prompt": second}));
         let closed = desk.turn(&cut);
-        assert_eq!(closed.end, "Incomplete");
-        assert!(closed.says(CUT), "{}", closed.words);
-        assert_eq!(closed.wrote(), BTreeSet::from(notes.clone()));
+        closed.cut(&[], &[]);
+        closed.notes(&[&notes[0], &notes[1]]);
         let line = told(&shown, &cut).unwrap();
         assert!(line.contains("kept NOT Complete"), "{line}");
         assert!(notes.iter().all(|note| line.contains(note)), "{line}");
 
         shows!(desk.home.turns(&desk.room, 20)["turns"], [
+            {"turn": beside, "end": "Incomplete"},
             {"turn": cut, "end": "Incomplete"},
             {"turn": open, "end": "Incomplete"},
         ]);
+        assert!(!desk.turn(&beside).says(CUT) && told(&shown, &beside).is_none());
+        desk.answer("t", "sweep the hall", "swept");
+        let other = desk.turn(&beside);
+        other.complete(&["swept"], &[]);
+        other.notes(&[&hall, &stairs]);
+
         desk.answer("s", second, "it is done");
         let ended = desk.turn(&open);
-        assert_eq!(ended.end, "Complete");
-        assert!(ended.words.contains("it is done") && ended.wrote().is_empty());
+        ended.complete(&["it is done"], &[]);
+        ended.notes(&[]);
         assert_eq!(desk.turn(&cut).words, closed.words);
     }
 }
@@ -220,7 +76,6 @@ fn a_turn_cut_by_the_next_ask_is_closed_at_that_ask_with_its_notes_and_a_later_e
 #[test]
 fn a_cut_turn_keeps_what_was_said_until_the_cut_from_a_transcript_the_start_may_read() {
     let mut desk = Desk::new();
-    // Named at both starts: what stands in it since the first is the turn, though an older one asked the same words.
     let log = desk.log("same words");
     log.asks("go on");
     log.says("an older answer");
@@ -232,21 +87,18 @@ fn a_cut_turn_keeps_what_was_said_until_the_cut_from_a_transcript_the_start_may_
     let note = desk.note("s", "The lock");
     let (shown, _) = desk.start("s", log.named(json!({"prompt": "go on"})));
     let closed = desk.turn(&cut);
-    assert!(
-        closed
-            .words
-            .contains("I looked at the gate\nits lock is broken")
+    closed.cut(
+        &["I looked at the gate\nits lock is broken"],
+        &["an older answer"],
     );
-    assert!(closed.says(CUT) && !closed.words.contains("an older answer"));
-    assert_eq!(closed.wrote(), BTreeSet::from([note]));
+    closed.notes(&[&note]);
     let line = told(&shown, &cut).unwrap();
     assert!(
         line.contains("I looked at the gate its lock is broken"),
         "{line}"
     );
 
-    // Named at the second start alone, when that one's ask stands in it already. A start shows the beginning of a long
-    // text, and how the rest is read.
+    // The transcript first becomes available at the second start.
     let (log, long) = (desk.log("late"), "One more lamp. ".repeat(40));
     let (_, cut) = desk.start("t", json!({"prompt": "count the lamps"}));
     log.asks("count the lamps");
@@ -262,8 +114,7 @@ fn a_cut_turn_keeps_what_was_said_until_the_cut_from_a_transcript_the_start_may_
         "{line}"
     );
 
-    // The vault is away at the cut: it is told later what was written and said until then, and nothing of what came
-    // after, which is in the turn that came after.
+    // Reconnect after an offline cut. Each turn keeps its own work.
     let log = desk.log("away");
     let (_, cut) = desk.start("u", log.named(json!({"prompt": "sweep the hall"})));
     log.asks("sweep the hall");
@@ -278,12 +129,11 @@ fn a_cut_turn_keeps_what_was_said_until_the_cut_from_a_transcript_the_start_may_
     let after = desk.note("u", "The stairs");
     let kept = desk.answer("u", "meanwhile", "another turn");
     let own = kept.split_whitespace().nth(2).unwrap();
-    assert_eq!(desk.turn(own).wrote(), BTreeSet::from([after]));
+    desk.turn(own).notes(&[&after]);
     desk.start("u", json!({"prompt": "and now"}));
     let closed = desk.turn(&cut);
-    assert!(closed.says(CUT) && closed.words.contains("half of it is swept"));
-    assert!(!closed.words.contains("another turn"), "{}", closed.words);
-    assert_eq!(closed.wrote(), BTreeSet::from([before]));
+    closed.cut(&["half of it is swept"], &["another turn"]);
+    closed.notes(&[&before]);
 }
 
 #[test]
@@ -312,29 +162,11 @@ fn an_end_of_a_died_harness_is_kept_not_complete_and_the_next_start_names_its_re
         // An end that comes later is a turn of its own.
         desk.answer("s", "mend the gate", "late words");
         let closed = desk.turn(&turn);
-        assert_eq!(closed.end, "Incomplete");
+        closed.incomplete(&[], &["late words"]);
         assert!(closed.says(&format!("{DIED}{why}")), "{}", closed.words);
         assert_eq!(closed.words.matches("half done").count(), 1);
-        assert!(!closed.words.contains("late words"));
-        assert_eq!(closed.wrote(), BTreeSet::from([note]));
+        closed.notes(&[&note]);
     }
-}
-
-#[test]
-fn a_cut_in_one_session_closes_nothing_of_another_session_of_the_same_key() {
-    let desk = Desk::new();
-    let (_, beside) = desk.start("t", json!({"prompt": "sweep the hall"}));
-    let hall = desk.note("t", "The hall");
-    let (_, cut) = desk.start("s", json!({"prompt": "count the lamps"}));
-    let (lamps, stairs) = (desk.note("s", "The lamps"), desk.note("t", "The stairs"));
-    let (shown, _) = desk.start("s", json!({"prompt": "mend the gate"}));
-    assert_eq!(desk.turn(&cut).wrote(), BTreeSet::from([lamps]));
-    let open = desk.turn(&beside);
-    assert!(open.end == "Incomplete" && !open.says(CUT) && told(&shown, &beside).is_none());
-    desk.answer("t", "sweep the hall", "swept");
-    let ended = desk.turn(&beside);
-    assert_eq!(ended.end, "Complete");
-    assert_eq!(ended.wrote(), BTreeSet::from([hall, stairs]));
 }
 
 #[test]

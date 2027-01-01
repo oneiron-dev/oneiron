@@ -1,195 +1,51 @@
 //! Exercise the public adapter contract through the Gate, with a separate paid offerer.
+#[path = "gate/calling_pack.rs"]
+mod calling_pack;
 mod paid_call;
+
+use calling_pack::{CallingBody, CALL_QUOTE as QUOTE, CALL_UP as UP, CALL_LOOK_UP as LOOK, CALL_DOWN as DOWN};
 
 use core_gate::Ports;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
 use core_gate::types::{CallAnswer, CallId};
 use core_line::{LineId, Unit, UnitClass};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::{Loss, Value};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::View;
-use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    FarAnswer, FormNames, HookOutcome, HookPoint, MoneyOut, PayerLine, Pin, PortCall, PortDecl,
-    PortOperation, Quote, Reach, Undo, VerbDecl, Version, read_input,
-};
+use core_pack_api::{ActInput, FarAnswer, FormNames, MoneyOut, PayerLine, Quote};
+use forms_gpu::{Ask, Offer};
+use proofs_host::models::{encode as bytes, id};
 use pack_rented_machine_providers::rent_port::{
-    self as rent, RentDown, RentLookUp, RentQuoteAsk, RentState, Request, UpTold, nebius as spot,
+    RentDown, RentLookUp, RentQuoteAsk, RentState, Request, UpTold, nebius as spot,
 };
 use paid_call::paid_call;
-use proofs_host::{Build, Host, Vault, done, refused};
+use proofs_host::{Build, Vault, done, refused};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-const QUOTE: Name = Name::new("gpu.ask");
-const UP: Name = Name::new("gpu.start");
-const DOWN: Name = Name::new("gpu.stop");
-const LOOK: Name = Name::new("gpu.find");
-const TOLD: Name = Name::new("gpu.heard");
 const USD: Name = Name::new("usd.cent");
 const H: u64 = 3_600_000;
 const HEADER: &[u8] = b"all-in\x01";
 
-type Ask = (
-    RentQuoteAsk,
-    Id,
-    u16,
-    u64,
-    Name,
-    Moment,
-    Id,
-    Id,
-    Vec<String>,
-);
-type Offer = (
-    Ask,
-    Name,
-    String,
-    String,
-    Moment,
-    Moment,
-    Moment,
-    Id,
-    u64,
-    u64,
-    bool,
-    Moment,
-    Vec<u8>,
-);
-
-fn id(label: &str) -> Id {
-    Id::of(Purpose::new("gpu.test"), &[label.as_bytes()])
-}
-
 fn home() -> Place {
     Place::whole_world(id("home"))
-}
-
-fn bytes(value: &impl Serialize) -> Vec<u8> {
-    postcard::to_allocvec(value).unwrap()
 }
 
 fn all_in(value: &impl Serialize) -> Vec<u8> {
     [HEADER, &bytes(value)].concat()
 }
 
-fn gpu() -> Declaration {
-    let mut d = Declaration::new(rent::OFFERER, Version::new(0, 1, 0));
-    d.body = BodyForm::Compiled;
-    d.ports_offered = vec![
-        PortDecl::new(rent::PORT, rent::FORM_UP, rent::FORM_STATE)
-            .with(PortOperation::new(
-                rent::QUOTE,
-                Reach::Inside,
-                rent::FORM_QUOTE_ASK,
-                rent::FORM_TERMS,
-            ))
-            .with(PortOperation::new(
-                rent::UP,
-                Reach::Inside,
-                rent::FORM_UP,
-                rent::FORM_STATE,
-            ))
-            .with(PortOperation::new(
-                rent::DOWN,
-                Reach::Inside,
-                rent::FORM_DOWN,
-                rent::FORM_STATE,
-            ))
-            .with(PortOperation::new(
-                rent::LOOK_UP,
-                Reach::Inside,
-                rent::FORM_LOOK_UP,
-                rent::FORM_STATE,
-            ))
-            .with(PortOperation::new(
-                rent::UP_TOLD,
-                Reach::Inside,
-                rent::FORM_UP_TOLD,
-                rent::FORM_NOTHING,
-            )),
-    ];
-    let effect = Name::new("gpu.action");
-    d.effects = vec![EffectDecl {
-        name: effect.clone(),
-        guarded: false,
-    }];
-    d.ports_filled = vec![rent::PORT];
-    d.grant_asked.powers.insert(TOLD);
-    let write = |name, input, output| {
-        VerbDecl::write(
-            name,
-            input,
-            output,
-            REVERSIBLE_WORK,
-            Undo::Unstated,
-            &[effect.clone()],
-        )
-    };
-    let paid = |name, form, operation| {
-        let mut v = write(name, form, rent::FORM_STATE).calling(rent::PORT, operation);
-        v.losses = vec![Loss::MoneyLeaving];
-        v.money = Some(MoneyOut {
-            quote: Quote::Input { unit: USD },
-            payer: PayerLine::Input,
-        });
-        v
-    };
-    d.verbs = vec![
-        VerbDecl::read(QUOTE, rent::FORM_QUOTE_ASK, rent::FORM_TERMS)
-            .calling(rent::PORT, rent::QUOTE),
-        VerbDecl::read(LOOK, rent::FORM_LOOK_UP, rent::FORM_STATE)
-            .calling(rent::PORT, rent::LOOK_UP),
-        paid(UP, rent::FORM_UP, rent::UP),
-        paid(DOWN, rent::FORM_DOWN, rent::DOWN),
-        write(TOLD, rent::FORM_UP_TOLD, rent::FORM_NOTHING).filling(rent::PORT, rent::UP_TOLD),
-    ];
-    d
-}
-
-struct Gpu(Declaration, Arc<Mutex<Vec<UpTold>>>);
-
-impl CompiledBody for Gpu {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        _: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let verb = self.0.verbs.iter().find(|v| &v.name == name).unwrap();
-        let args = read_input(verb, &cx.place, input)?.args;
-        if name == &TOLD {
-            let told = rent::read_whole(&args).unwrap();
-            self.1.lock().unwrap().push(told);
-            return Ok(Answer::default());
+fn gpu() -> CallingBody {
+    let mut gpu = CallingBody::new(spot::PACK);
+    for verb in &mut gpu.declaration.verbs {
+        if [UP, DOWN].contains(&verb.name) {
+            verb.losses = vec![Loss::MoneyLeaving];
+            verb.money = Some(MoneyOut { quote: Quote::Input { unit: USD }, payer: PayerLine::Input });
         }
-        let call = PortCall::new(rent::PORT, verb.ports[0].operation.clone()).filled_by(spot::PACK);
-        let output = core.call_port(&call, &args, None).answered()?;
-        Ok(Answer {
-            output,
-            ..Answer::default()
-        })
     }
-
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(vec![])
-    }
+    gpu
 }
 
 #[derive(Default)]
@@ -348,17 +204,10 @@ fn ask(span: u64) -> Ask {
         class: "a".into(),
         region: "west".into(),
     };
-    (
-        rent,
-        id("order"),
-        1,
-        span,
-        USD,
-        Moment(72 * H),
-        id("scope"),
-        id("job"),
-        vec!["a".into()],
-    )
+    Ask {
+        rent, order: id("order"), count: 1, span, currency: USD, limit: Moment(72 * H),
+        scope: id("scope"), job: id("job"), candidates: vec!["a".into()],
+    }
 }
 
 #[derive(Deserialize)]
@@ -376,53 +225,32 @@ struct Rig {
     vault: Vault,
     line: LineId,
     next: u64,
-    heard: Arc<Mutex<Vec<UpTold>>>,
+    gpu: CallingBody,
     outside: Arc<Outside>,
-    host: Option<Host>,
 }
 
 impl Rig {
-    fn new(policy: Value) -> Self {
-        let heard = Arc::default();
+    fn new() -> Self {
+        let gpu = gpu();
+        let outside = Arc::new(Outside::default());
         let build = Build::default()
-            .with_pack(gpu(), Gpu(gpu(), Arc::clone(&heard)))
-            .with_pack(spot::declaration(), spot::body());
+            .with_pack(gpu.declaration.clone(), gpu.clone())
+            .with_pack(spot::declaration(), spot::body())
+            .with_outside(spot::API, outside.clone());
         let mut vault = Vault::open(build);
-        vault.install(&gpu());
+        vault.install(&gpu.declaration);
         vault.install(&spot::declaration());
-        let set = vault.set(None, spot::POLICY, policy);
-        vault.done_or_confirmed(set, &Name::new("setting.set"));
+        vault.put_setting(spot::POLICY, policy());
         let payer = vault.owner_person();
         let line =
             vault.open_line_with_cap(payer, Unit::new(UnitClass::Cash, USD), home(), 100_000);
-        vault.close();
-        let mut rig = Self {
-            vault,
-            line,
-            next: 0,
-            heard,
-            outside: Arc::default(),
-            host: None,
-        };
+        let rig = Self { vault, line, next: 0, gpu, outside };
         rig.provider().snapshot = json!({
             "catalogue":[{"class":"a","region":"west","cents":149}],"expires":H,
             "end":true,"max":true,"diskEnd":true,"balance":10000,"diskMicros":120,
             "addressMicros":50000,"fixed":0,"pods":[],"disks":[],"bills":[],
         });
-        rig.reopen();
         rig
-    }
-
-    fn reopen(&mut self) {
-        self.host.take();
-        let mut o = self.vault.machine.opening();
-        o.compiled = vec![gpu(), spot::declaration()];
-        o.bodies = vec![
-            Arc::new(Gpu(gpu(), self.heard.clone())),
-            Arc::new(spot::body()),
-        ];
-        o.ports.outside.insert(spot::API, self.outside.clone());
-        self.host = Some(proofs_host::open(o));
     }
 
     fn provider(&self) -> MutexGuard<'_, Provider> {
@@ -438,46 +266,42 @@ impl Rig {
             amount,
             ..Default::default()
         };
-        let Some(amount) = amount else {
-            return self
-                .host
-                .as_mut()
-                .unwrap()
-                .call_with_this_machines_key(call, verb, input.encode(), home())
-                .unwrap();
-        };
-        let mut ports = Ports::default();
-        ports.outside.insert(spot::API, self.outside.clone());
-        self.host.take();
-        let (vault, line) = (&self.vault, self.line);
-        let answer = paid_call(vault, ports, line, amount, call, verb, input.encode());
-        self.reopen();
-        answer
+        if let Some(amount) = amount {
+            let mut ports = Ports::default();
+            ports.outside.insert(spot::API, self.outside.clone());
+            paid_call(&mut self.vault, ports, self.line, amount, call, verb, input.encode())
+        } else {
+            self.vault.host().call_with_this_machines_key(call, verb, input.encode(), home()).unwrap()
+        }
     }
 
     fn ticks(&mut self) {
         for _ in 0..5 {
-            self.vault.machine.later(100);
-            let report = self.host.as_mut().unwrap().tick(Default::default());
-            assert!(report.refused.is_empty(), "{:?}", report.refused);
+            self.vault.tick_after(100);
         }
     }
 
     fn quote(&mut self, span: u64) -> Offer {
         let out = done(self.call(QUOTE, all_in(&ask(span)), None), &QUOTE).0;
         let offer: Offer = postcard::from_bytes(out.strip_prefix(HEADER).unwrap()).unwrap();
-        assert_eq!(out, all_in(&offer));
-        assert_eq!(offer.0, ask(span));
-        assert_eq!(offer.1, spot::PACK);
+        // Check the v1 positional wire independently of the derived field order.
+        let a = &offer.ask;
+        let request = (&a.rent, a.order, a.count, a.span, &a.currency, a.limit, a.scope, a.job, &a.candidates);
+        assert_eq!(out, all_in(&(
+            request, &offer.pack, &offer.class, &offer.region, offer.read_at, offer.expires, offer.ends_at,
+            offer.tariff, offer.opening, offer.maximum, offer.supported, offer.custody_until, &offer.terms,
+        )));
+        assert_eq!(offer.ask, ask(span));
+        assert_eq!(offer.pack, spot::PACK);
         assert_eq!(
-            offer.7,
-            Id::of(Purpose::new("rented.nebius.tariff"), &[&offer.12])
+            offer.tariff,
+            Id::of(Purpose::new("rented.nebius.tariff"), &[&offer.terms])
         );
         offer
     }
 
     fn up(&mut self, key: Id, offer: &Offer) -> CallAnswer {
-        self.call(UP, all_in(&(key, offer)), Some(offer.9))
+        self.call(UP, all_in(&(key, offer)), Some(offer.maximum))
     }
 
     fn start(&mut self, key: Id, offer: &Offer) {
@@ -520,14 +344,14 @@ fn installed_forms() {
     let mut names = FormNames::default();
     spot::forms(&mut names);
     names.against(&spot::declaration()).unwrap();
-    let mut rig = Rig::new(policy());
+    let mut rig = Rig::new();
     refused(rig.call(spot::Q, all_in(&ask(H)), None));
     let mut bad = all_in(&ask(H));
     bad.push(0);
     refused(rig.call(QUOTE, bad, None));
     assert_eq!(rig.provider().reads, 0);
     let mut offer = rig.quote(H);
-    offer.0.7 = id("substitution");
+    offer.ask.job = id("substitution");
     refused(rig.up(id("rent"), &offer));
     rig.ticks();
     assert!(rig.provider().posts.is_empty());
@@ -537,11 +361,11 @@ fn installed_forms() {
 fn nebius_outcome_treats_gate_send_failed_as_not_confirmed() {
     use core_pack_api::OutsideOutcome;
 
-    let mut rig = Rig::new(policy());
+    let mut rig = Rig::new();
     let key = id("nebius create");
     let offer = rig.quote(H);
     done(rig.up(key, &offer), &UP);
-    let host = rig.host.as_ref().unwrap();
+    let host = rig.vault.host();
     for (word, not_confirmed) in [
         (core_gate::effect::words::SEND_FAILED, true),
         (core_secret::words::PAID_WITHOUT_HOLD, false),
@@ -560,15 +384,15 @@ fn nebius_outcome_treats_gate_send_failed_as_not_confirmed() {
 
 #[test]
 fn band_and_max() {
-    let mut rig = Rig::new(policy());
+    let mut rig = Rig::new();
     let key = id("rent");
     rig.provider().snapshot["catalogue"][0]["cents"] = json!(150);
     refused(rig.call(QUOTE, all_in(&ask(H)), None));
     rig.provider().snapshot["catalogue"][0]["cents"] = json!(149);
     let offer = rig.quote(H);
-    assert_eq!((offer.8, offer.9), (353, 376));
-    assert_eq!(offer.6.0, offer.4.0 + 215 * H / 100);
-    assert_eq!(offer.11.0, offer.6.0 + 3 * H);
+    assert_eq!((offer.opening, offer.maximum), (353, 376));
+    assert_eq!(offer.ends_at.0, offer.read_at.0 + 215 * H / 100);
+    assert_eq!(offer.custody_until.0, offer.ends_at.0 + 3 * H);
     rig.provider().snapshot["balance"] = json!(5275);
     refused(rig.up(key, &offer));
     rig.provider().snapshot["balance"] = json!(5276);
@@ -581,12 +405,28 @@ fn band_and_max() {
     assert_eq!(statement.measured, None);
     assert_eq!(rig.provider().posts[0]["scratchGiB"], 100);
     assert_eq!(rig.provider().posts[0]["maxCents"], 149);
-    assert!(rig.heard.lock().unwrap()[0].sent);
+    assert!(rig.gpu.heard.lock().unwrap()[0].sent);
+
+    // One reservation pays for one request. Stopping the pod leaves the paid custody
+    // extension unresolved until the next Down.
+    rig.provider().snapshot["balance"] = json!(10_000);
+    rig.provider().snapshot["disks"][0]["failed"] = json!(true);
+    rig.provider().snapshot["expires"] = json!(60 * H);
+    rig.vault.machine.at(offer.custody_until.0 - 10_000);
+    rig.down(key);
+    assert_eq!(rig.provider().deletes, ["gpu-1"]);
+    assert_eq!(rig.provider().posts.len(), 1, "the create alone");
+    assert!(rig.statement(key).unresolved);
+    rig.down(key);
+    let kept = rig.statement(key);
+    assert_eq!(kept.custody_until, offer.custody_until.0 + 6 * H);
+    assert!(!kept.unresolved);
+    assert_eq!(rig.provider().deletes, ["gpu-1"]);
 }
 
 #[test]
 fn preemption_and_custody() {
-    let mut rig = Rig::new(policy());
+    let mut rig = Rig::new();
     let key = id("rent");
     let offer = rig.quote(12 * H);
     rig.start(key, &offer);
@@ -604,28 +444,28 @@ fn preemption_and_custody() {
         p.snapshot["pods"][0]["billed_ms"] = json!(H);
         p.snapshot["bills"] = json!([{"id":"gpu-1","cents":149},{"id":"gpu-1","cents":149}]);
     }
-    rig.reopen();
+    rig.vault.reopen();
     assert_eq!(rig.lookup(key), RentState::TakenAway);
     rig.start(key, &offer);
     let resumed = rig.provider().posts[1].clone();
     assert_eq!(resumed["gpuMs"], 11 * H);
-    assert_eq!(resumed["stopAt"], offer.6.0);
+    assert_eq!(resumed["stopAt"], offer.ends_at.0);
     assert_eq!(resumed["disk"], "disk-1");
     let bill = rig.statement(key);
     assert_eq!(
         (bill.booked, bill.measured, bill.gpu_ms),
-        (offer.9, Some(149), H)
+        (offer.maximum, Some(149), H)
     );
     rig.provider().snapshot["disks"][0]["failed"] = json!(true);
     rig.provider().snapshot["expires"] = json!(60 * H);
-    rig.vault.machine.at(offer.11.0 - 1000);
+    rig.vault.machine.at(offer.custody_until.0 - 1000);
     rig.down(key);
-    rig.reopen();
+    rig.vault.reopen();
     rig.down(key);
     let step = rig.statement(key);
-    assert_eq!(step.custody_until, offer.11.0 + 6 * H);
+    assert_eq!(step.custody_until, offer.custody_until.0 + 6 * H);
     assert!(!step.unresolved);
-    assert_eq!(step.booked, offer.9 + 84);
+    assert_eq!(step.booked, offer.maximum + 84);
     assert_eq!(rig.provider().posts.len(), 3);
     assert_eq!(rig.provider().deletes, ["gpu-2"]);
     rig.provider().snapshot["balance"] = json!(4900 + step.booked);
@@ -643,31 +483,9 @@ fn preemption_and_custody() {
     assert_eq!(rig.provider().reads, reads);
 }
 
-/// One reservation pays for one request: the Down that stops compute leaves the paid custody
-/// step to the next Down, and the custody reads as unresolved between the two.
-#[test]
-fn a_stop_and_a_paid_custody_step_leave_in_acts_of_their_own() {
-    let mut rig = Rig::new(policy());
-    let key = id("rent");
-    let offer = rig.quote(H);
-    rig.start(key, &offer);
-    rig.provider().snapshot["disks"][0]["failed"] = json!(true);
-    rig.provider().snapshot["expires"] = json!(60 * H);
-    rig.vault.machine.at(offer.11.0 - 10_000);
-    rig.down(key);
-    assert_eq!(rig.provider().deletes, ["gpu-1"]);
-    assert_eq!(rig.provider().posts.len(), 1, "the create alone");
-    assert!(rig.statement(key).unresolved);
-    rig.down(key);
-    let kept = rig.statement(key);
-    assert_eq!(kept.custody_until, offer.11.0 + 6 * H);
-    assert!(!kept.unresolved);
-    assert_eq!(rig.provider().deletes, ["gpu-1"]);
-}
-
 #[test]
 fn limits_across_the_door_survive_reopen() {
-    let mut rig = Rig::new(policy());
+    let mut rig = Rig::new();
     let offer = rig.quote(H);
     for label in ["first", "second"] {
         let out = done(rig.up(id(label), &offer), &UP).0;
@@ -675,7 +493,7 @@ fn limits_across_the_door_survive_reopen() {
     }
     refused(rig.up(id("third"), &offer));
     rig.ticks();
-    rig.reopen();
+    rig.vault.reopen();
     refused(rig.up(id("third"), &offer));
     rig.ticks();
     assert_eq!(rig.provider().posts.len(), 2);

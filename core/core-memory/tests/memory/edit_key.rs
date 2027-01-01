@@ -1,7 +1,4 @@
-//! The key of a new edit of a document after one edit was erased (the core audit of 2 Dec 2026, memory findings 5
-//! and 8): its number is past every number that stands and past every key of its writer that carries a mark.
-
-use super::body_moves::{Vault, human, id, page, page_kind};
+use super::fixture::{Vault, human, id, page, page_kind};
 use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::*;
 use core_rows::store::{Change, RowKey, Stamp, View};
@@ -16,17 +13,9 @@ fn edit(v: &mut Vault, at: u64, entity: EntityId, insert: &str) -> Result<RowKey
     Ok(RowKey::new(TABLE_DOCUMENT, new))
 }
 fn note(v: &mut Vault) -> EntityId {
-    let (entity, batch) = put_entity_with_document(&v.view(), &|_: &RowKey| true, &page_kind(), &human(10), page("act-1/note", None, vec![])).expect("the note");
-    v.apply(&human(10), batch);
+    let entity = v.open_page(10, page("act-1/note", None, vec![]));
     entity
 }
-fn erase(v: &mut Vault, at: u64, key: &RowKey) {
-    let (_, batch) = erase_taken(&v.view(), &human(at), key).expect("the erase");
-    v.apply(&human(at), batch);
-}
-
-/// One person on two machines, apart (the audit's memory finding 8): over an entity that stands an edit is an
-/// operation, whose key is a hash of its words, its cause, its writer and its moment, so no edit takes another's key.
 #[test]
 fn two_edits_by_one_person_on_two_machines_get_two_keys() {
     let (mut a, mut b) = (Vault::new(), Vault::new());

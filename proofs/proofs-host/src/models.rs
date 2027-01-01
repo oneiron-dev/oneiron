@@ -9,6 +9,7 @@ pub mod decision_server;
 pub mod decision_worker;
 pub mod live_worker;
 pub mod recorded_worker;
+mod slot;
 pub mod text_server;
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -149,12 +150,8 @@ impl<'a> BodyAlone<'a> {
 
     /// One call of `verb` with these argument bytes.
     pub fn call(&self, verb: &Name, args: Vec<u8>) -> Result<Answer, Refusal> {
-        let frame = ActInput {
-            args,
-            ..ActInput::default()
-        };
         self.body
-            .call(verb, &self.cx, &self.rows, &frame.encode(), self)
+            .call(verb, &self.cx, &self.rows, &crate::frame(args), self)
     }
 }
 

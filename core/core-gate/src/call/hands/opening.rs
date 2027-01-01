@@ -218,8 +218,8 @@ pub(crate) fn binding_with_slot_for(
     let named = held
         .origin
         .named_rows()
-        .into_iter()
-        .filter_map(|(key, version)| Some((key, version?)))
+        .iter()
+        .filter_map(|(key, version)| version.map(|version| (key.clone(), version)))
         .collect();
     let binding = OpeningBinding {
         vault: read.folded.vault.vault(),

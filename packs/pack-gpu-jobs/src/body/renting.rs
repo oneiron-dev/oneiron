@@ -5,6 +5,7 @@
 pub(super) mod claim;
 
 use super::{Call, answer, encode, not_answered, numbered, orders, part, refuse};
+use crate::declaration::defaults;
 use crate::forms::all_in;
 use crate::forms::{BoxDownRow, RentReport, UnknownBoxRow, UnknownBoxSeen, UnknownBoxState, is_key_label, key_label, AttemptRow, OpenRow, BoxOutcome, BoxQuote, BoxRef, BoxRow, BoxState, OrderRow, OutputStored, RentArgs, RentDown, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold, WorkloadRow};
 use crate::fleet::boxes;
@@ -14,7 +15,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
-use core_pack_api::rows::store::{Batch, Expected, RowKey};
+use core_pack_api::rows::store::{Batch, RowKey};
 use core_pack_api::{Amount, Answer, LineRead, PortAnswer, PortCall};
 
 /// The provider's terms for the order's request and the quote of a box under them, asked now; or the answer that
@@ -37,7 +38,7 @@ fn quoted(call: &Call, args: &RentArgs, order: &OrderRow, left: bool) -> Result<
     }
     // CHOICE[GQ-4]: the disk is kept inside the quote: the kept time is part of the span that is held. A disk a stop
     // keeps bills at the provider (the terms' `kept_disk_rate`) until the vault lets the box go.
-    let keep_ms = call.setting_int(&keys::RENT_KEEP_OUTPUT_MS, 43_200_000);
+    let keep_ms = call.setting_int(&keys::RENT_KEEP_OUTPUT_MS, defaults::RENT_KEEP_OUTPUT_MS);
     // No quote: the cutoff is zero, or the sum leaves the range of the numbers. That is the order's cutoff to mend,
     // not an amount that is short.
     let quoted = quote::quote(&terms, cutoff_ms, keep_ms, now).ok_or_else(|| refuse(words::CUTOFF_NEEDED, "a rented attempt names a cutoff above zero whose quote can be counted"))?;
@@ -230,7 +231,7 @@ fn ended_at(call: &Call, order: Id, n: u16) -> Option<Moment> {
 /// Until when a box is kept for the outputs of its attempt: the Setting's time from the attempt's end.
 fn kept_until(call: &Call, row: &BoxRow) -> Option<Moment> {
     let ended = ended_at(call, row.order, row.n)?;
-    let keep_ms = call.setting_int(&keys::RENT_KEEP_OUTPUT_MS, 43_200_000);
+    let keep_ms = call.setting_int(&keys::RENT_KEEP_OUTPUT_MS, defaults::RENT_KEEP_OUTPUT_MS);
     Some(Moment(ended.0.saturating_add(keep_ms)))
 }
 
@@ -288,8 +289,9 @@ pub(super) fn down_key(box_id: Id) -> RowKey {
 /// and sends nothing; a mark written again takes the place of the one this act read.
 pub(super) fn down_held(call: &Call, batch: Batch, box_id: Id, now: Moment) -> Result<Batch, Refusal> {
     let key = RowKey::by_id(kinds::BOX, box_id);
-    let stands = call.view.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
-    Ok(call.put_as_read(batch.expect(key.clone(), stands), call.draft_beside(&key, down_key(box_id), &BoxDownRow { at: now })?))
+    let batch = call.expect_as_read(batch, key.clone());
+    let mark = call.draft_beside(&key, down_key(box_id), &BoxDownRow { at: now })?;
+    Ok(call.put_as_read(batch, mark))
 }
 
 /// `batch` without the mark of a held request beside the box, when one stands. Every act that writes a box's row
@@ -371,7 +373,10 @@ pub(super) fn write_off(call: &Call) -> Result<Answer, Refusal> {
     if !matches!(row.state, BoxState::UpNotTold | BoxState::CreateNotKnown) || row.up_told.is_some() {
         return Err(refuse(words::BOX_STANDS, "only a box whose create's word did not come is written off: this box stands, or its word came"));
     }
-    let from = row.rented_at.map_or(0, |at| at.0).saturating_add(call.setting_int(&keys::WRITE_OFF_WAIT_MS, crate::declaration::defaults::WRITE_OFF_WAIT_MS));
+    let from = row
+        .rented_at
+        .map_or(0, |at| at.0)
+        .saturating_add(call.write_off_wait_ms());
     if call.cx.at < Moment(from) {
         return Err(refuse(words::WRITE_OFF_TOO_EARLY, format!("the box may be written off from the moment {from}: the wait is the Setting {}", keys::WRITE_OFF_WAIT_MS)));
     }

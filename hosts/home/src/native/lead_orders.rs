@@ -1,27 +1,27 @@
-//! Narrow host action for a proved lead to order an assigned helper review or detached builder
-//! job inside the vault.
-//!
-//! Law home: Rust types (`ValidatedTemplate`, `IntentPhase`, `CheckedReceipt`) make malformed
-//! templates, unverified request note bindings, and unproved receipts unrepresentable before any
-//! vault write or status report.
+//! A detached order can outlive the reply to either write. Persist each intent before sending
+//! it, reuse its call names on recovery, and report an order only from the vault's records.
 
+#[path = "../../../detached_catalogue.rs"]
+mod catalogue;
+#[path = "../../../../packs/detached_plan.rs"]
+mod detached_plan;
+
+use catalogue::DoorCatalogue;
 use core_gate::types::{CallId, Receipt, ReceiptEnd};
 use core_pack_api::base::fingerprint::{Id, file_hash};
 use core_pack_api::base::hex;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{GrantKind, Holder, Reach};
 use core_pack_api::decls::people::PersonId;
-use core_pack_api::decls::setting::Value as SettingValue;
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Moment, Place};
-use host_node::detached::{Dispatch, Error as DetachedError, Product, Selection, prepare};
+use detached_plan::{VERDICT_FILE, decode_plan_v1, is_plain_rel};
+use host_node::detached::{Dispatch, Product, Selection, prepare};
 use host_node::door::{self, OwnKey};
 use pack_gpu_jobs::forms::{
     BoundOrder, Difficulty, DispatchSeen, JobTicket, OrderRef, OrderState, TicketSeen, Wait,
 };
 use pack_gpu_jobs::verbs as gpu_verbs;
-use pack_model_routing::forms::{Bind, OffersAsked, OffersShownOnRoutes};
-use pack_model_routing::job_offer::{AccountTime, Catalogue, LiveFacts, OfferFacts, PlanRefusal};
 use pack_notes::forms::{CreateArgs as NoteCreateArgs, Created as NoteCreated};
 use pack_notes::verbs as note_verbs;
 use pack_tasks::forms::{Brief, BriefRef, BriefSeen, DispatchQuery};
@@ -34,9 +34,6 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-
-const PLAN_V1_PREFIX: &str = "plan-v1:";
-const VERDICT_FILE: &str = "VERDICT";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -97,101 +94,49 @@ pub fn submit(seats: &Path, key: &OwnKey, state: &Path, work: &Dispatch) -> Stat
         return Status::Rejected;
     }
 
-    // If a frozen ticket was already persisted before a previous `gpu.order.authorize` send
-    // (e.g. lost ack before reaching the Gate, or a held authorization later denied), replay
-    // that exact frozen ticket under the original call key instead of inventing a new key.
-    if let Some(record) = &existing_intent
-        && let IntentPhase::TicketFrozen {
+    // A lost or held authorization must replay the exact ticket under its original call name.
+    let request_note = match existing_intent.as_ref().map(|record| &record.phase) {
+        Some(IntentPhase::TicketFrozen {
             request_note,
             ticket,
-        } = &record.phase
-    {
-        if !template_matches_stored_ticket(&template, ticket)
-            || ticket.target.request != *request_note
-        {
-            return Status::Rejected;
-        }
-        return authorize_and_observe(
-            &door,
-            &state_dir,
-            &template,
-            existing_intent.as_ref(),
-            *request_note,
-            ticket,
-        );
-    }
-
-    let request_note = match existing_intent.as_ref().map(|r| &r.phase) {
-        Some(IntentPhase::NoteObserved { request_note }) => *request_note,
-        Some(IntentPhase::NotePending) => {
-            match ensure_request_note(&door, &state_dir, &template, false) {
-                NoteOutcome::Observed(id) => id,
-                NoteOutcome::Held => return Status::Held,
-                NoteOutcome::Rejected => return Status::Rejected,
-                NoteOutcome::Unknown => return Status::Unknown,
-            }
-        }
-        Some(IntentPhase::TicketFrozen { .. }) => unreachable!("handled above"),
-        None => {
-            // Validate model selection, current authority, and task brief BEFORE creating any
-            // request note so rejected attempts leave zero stray notes in the vault.
-            let dry_run = template.bound_dispatch(template.work.ticket);
-            if prepare(&dry_run, &facts).is_err() {
+        }) => {
+            if ticket.target.request != *request_note
+                || !template_matches_stored_ticket(&template, ticket)
+            {
                 return Status::Rejected;
             }
-            match check_current_authority(&door, template.work) {
-                AuthorityOutcome::Ok => {}
-                AuthorityOutcome::Held => return Status::Held,
-                AuthorityOutcome::Rejected => return Status::Rejected,
-                AuthorityOutcome::Unknown => return Status::Unknown,
-            }
-            match precheck_task_brief(&door, &template.work.assignment) {
-                AuthorityOutcome::Ok => {}
-                AuthorityOutcome::Held => return Status::Held,
-                AuthorityOutcome::Rejected => return Status::Rejected,
-                AuthorityOutcome::Unknown => return Status::Unknown,
-            }
-
-            let pending = IntentRecord::note_pending(template.work);
-            if state_dir.save(&pending).is_err() {
-                return Status::Unknown;
-            }
-            match ensure_request_note(&door, &state_dir, &template, true) {
-                NoteOutcome::Observed(id) => id,
-                NoteOutcome::Held => return Status::Held,
-                NoteOutcome::Rejected => return Status::Rejected,
-                NoteOutcome::Unknown => return Status::Unknown,
+            return authorize_and_observe(
+                &door,
+                &state_dir,
+                &template,
+                existing_intent.as_ref(),
+                ticket,
+            );
+        }
+        Some(IntentPhase::NoteObserved { request_note }) => *request_note,
+        None | Some(IntentPhase::NotePending) => {
+            match ensure_request_note(
+                &door,
+                &state_dir,
+                &template,
+                &facts,
+                existing_intent.is_none(),
+            ) {
+                Ok(note) => note,
+                Err(status) => return status,
             }
         }
     };
 
-    let bound_dispatch = template.bound_dispatch(request_note);
-    let ticket = match prepare(&bound_dispatch, &facts) {
-        Ok(ticket) => ticket,
-        Err(
-            DetachedError::Invalid
-            | DetachedError::Ineligible
-            | DetachedError::Conflict
-            | DetachedError::Denied
-            | DetachedError::NoAnswer,
-        ) => {
-            return Status::Rejected;
-        }
+    let Ok(ticket) = prepare(&template.bound_dispatch(request_note), &facts) else {
+        return Status::Rejected;
     };
-
-    let frozen = IntentRecord::ticket_frozen(template.work, request_note, ticket.clone());
+    let frozen = IntentRecord::ticket_frozen(work, &ticket);
     if state_dir.save(&frozen).is_err() {
         return Status::Unknown;
     }
 
-    authorize_and_observe(
-        &door,
-        &state_dir,
-        &template,
-        Some(&frozen),
-        request_note,
-        &ticket,
-    )
+    authorize_and_observe(&door, &state_dir, &template, Some(&frozen), &ticket)
 }
 
 /// Template validated against all static shape invariants before any vault or disk action.
@@ -308,24 +253,33 @@ struct IntentRecord {
 }
 
 impl IntentRecord {
-    fn note_pending(work: &Dispatch) -> Self {
+    fn new(work: &Dispatch, phase: IntentPhase) -> Self {
         Self {
             work: work.clone(),
             note_call: note_call_name(work.ticket),
             auth_call: auth_call_name(work.ticket),
-            phase: IntentPhase::NotePending,
+            phase,
         }
     }
 
-    fn ticket_frozen(work: &Dispatch, request_note: Id, ticket: JobTicket) -> Self {
-        Self {
-            work: work.clone(),
-            note_call: note_call_name(work.ticket),
-            auth_call: auth_call_name(work.ticket),
-            phase: IntentPhase::TicketFrozen {
+    fn ticket_frozen(work: &Dispatch, ticket: &JobTicket) -> Self {
+        Self::new(
+            work,
+            IntentPhase::TicketFrozen {
+                request_note: ticket.target.request,
+                ticket: ticket.clone(),
+            },
+        )
+    }
+
+    fn agrees_with(&self, stored: &JobTicket) -> bool {
+        match &self.phase {
+            IntentPhase::NotePending => true,
+            IntentPhase::NoteObserved { request_note } => *request_note == stored.target.request,
+            IntentPhase::TicketFrozen {
                 request_note,
                 ticket,
-            },
+            } => *request_note == stored.target.request && ticket == stored,
         }
     }
 }
@@ -426,6 +380,26 @@ enum CallOutcome<T> {
     Unknown,
 }
 
+impl<T> CallOutcome<T> {
+    fn proved(self) -> Result<(T, CheckedReceipt), Status> {
+        match self {
+            Self::Done { output, checked } => Ok((output, checked)),
+            Self::Held => Err(Status::Held),
+            Self::Refused { .. } => Err(Status::Rejected),
+            Self::Unknown => Err(Status::Unknown),
+        }
+    }
+
+    // A lead need not have the task's read powers. Only this preflight may omit
+    // an unavailable read. Authorization itself still happens at the Gate.
+    fn preflight_read(self) -> Result<Option<T>, Status> {
+        match self {
+            Self::Refused { word, .. } if word == "grant.missing_power" => Ok(None),
+            outcome => outcome.proved().map(|(output, _)| Some(output)),
+        }
+    }
+}
+
 impl<'a> DoorSession<'a> {
     fn new(seats: &'a Path, key: &'a OwnKey, place: Place, lead: Id) -> Self {
         Self {
@@ -434,6 +408,15 @@ impl<'a> DoorSession<'a> {
             place,
             lead,
         }
+    }
+
+    fn order_for_ticket(&self, ticket: Id) -> CallOutcome<TicketSeen> {
+        self.call_exact(
+            gpu_verbs::ORDER_FOR_TICKET.as_str(),
+            &door::fresh_name(),
+            &ticket,
+            None,
+        )
     }
 
     fn call_raw_bytes<A: Serialize>(
@@ -569,24 +552,6 @@ impl<'a> DoorSession<'a> {
     }
 }
 
-struct DoorCatalogue {
-    facts: LiveFacts,
-    shown: OffersShownOnRoutes,
-}
-
-impl Catalogue for DoorCatalogue {
-    fn facts(&self) -> Result<LiveFacts, PlanRefusal> {
-        Ok(self.facts.clone())
-    }
-
-    fn offers(&self, asked: &OffersAsked) -> Result<OffersShownOnRoutes, PlanRefusal> {
-        match &asked.bind {
-            Bind::Role(r) if *r == self.shown.offers.role => Ok(self.shown.clone()),
-            _ => Err(PlanRefusal::NoAnswer),
-        }
-    }
-}
-
 enum FactsOutcome {
     Existing(JobTicket),
     Held,
@@ -655,106 +620,12 @@ fn fetch_detached_facts(door: &DoorSession<'_>, template: &ValidatedTemplate<'_>
         Some("held") => FactsOutcome::Held,
         Some("denied") => FactsOutcome::Denied,
         Some("no_answer") | Some("none") => FactsOutcome::NoAnswer,
-        Some("facts") => match decode_door_catalogue(res) {
+        Some("facts") => match DoorCatalogue::decode(res) {
             Some(catalogue) => FactsOutcome::Facts(catalogue),
             None => FactsOutcome::Unknown,
         },
         _ => FactsOutcome::Unknown,
     }
-}
-
-fn decode_door_catalogue(res: &Value) -> Option<DoorCatalogue> {
-    let decode_hex = |field: &str| -> Option<Vec<u8>> {
-        res.get(field)
-            .and_then(Value::as_str)
-            .and_then(hex::decode_vec)
-    };
-    let decode_id = |field: &str| -> Option<Id> {
-        let bytes = decode_hex(field)?;
-        Id::from_stored(&bytes)
-    };
-    let at_ms = res.get("at").and_then(Value::as_u64)?;
-    let person = decode_id("person")?;
-    let rule_revision = decode_id("rule_revision")?;
-    let roles_bytes = decode_hex("roles_raw")?;
-    let shown_bytes = decode_hex("shown_raw")?;
-    let offers_bytes = decode_hex("offers_raw")?;
-
-    let (roles, []) = postcard::take_from_bytes::<SettingValue>(&roles_bytes).ok()? else {
-        return None;
-    };
-    let (shown, []) = postcard::take_from_bytes::<OffersShownOnRoutes>(&shown_bytes).ok()? else {
-        return None;
-    };
-    type OfferWire = (
-        String,
-        String,
-        Id,
-        bool,
-        Vec<String>,
-        u64,
-        u32,
-        String,
-        Option<String>,
-        Option<(u64, u32, u32)>,
-        u64,
-    );
-    let (offers_wire, []) = postcard::take_from_bytes::<Vec<OfferWire>>(&offers_bytes).ok()? else {
-        return None;
-    };
-    let offers: BTreeMap<String, OfferFacts> = offers_wire
-        .into_iter()
-        .map(
-            |(
-                k,
-                account,
-                revision,
-                gate_open,
-                allowed_needs,
-                quota_left,
-                model_room,
-                family,
-                reviewer,
-                sub,
-                cost_micro_usd,
-            )| {
-                (
-                    k,
-                    OfferFacts {
-                        account,
-                        revision,
-                        gate_open,
-                        allowed_needs,
-                        quota_left,
-                        model_room,
-                        family,
-                        reviewer,
-                        subscription: sub.map(|(seconds_left, in_use, concurrent_cap)| {
-                            AccountTime {
-                                seconds_left,
-                                in_use,
-                                concurrent_cap,
-                            }
-                        }),
-                        cost_micro_usd,
-                    },
-                )
-            },
-        )
-        .collect();
-
-    Some(DoorCatalogue {
-        facts: LiveFacts {
-            at: Moment(at_ms),
-            person,
-            roles,
-            rule_revision,
-            total_room: 16,
-            reviewers: BTreeMap::new(),
-            offers,
-        },
-        shown,
-    })
 }
 
 fn handle_no_answer(
@@ -765,29 +636,15 @@ fn handle_no_answer(
 ) -> Status {
     // Disambiguate an absent `model.roles` setting from an already-authorized ticket whose
     // snapshot raced inside `detached_facts`.
-    let check_call = door::fresh_name();
-    match door.call_exact::<Id, TicketSeen>(
-        gpu_verbs::ORDER_FOR_TICKET.as_str(),
-        &check_call,
-        &template.work.ticket,
-        None,
-    ) {
-        CallOutcome::Done { output, .. } => {
-            if let Some(order_id) = output.order {
-                return read_bound_order(
-                    door,
-                    state_dir,
-                    template,
-                    existing_intent,
-                    order_id,
-                    None,
-                );
-            }
-            Status::Unknown
-        }
-        CallOutcome::Held => Status::Held,
-        CallOutcome::Refused { .. } => Status::Rejected,
-        CallOutcome::Unknown => Status::Unknown,
+    match door.order_for_ticket(template.work.ticket).proved() {
+        Ok((
+            TicketSeen {
+                order: Some(id), ..
+            },
+            _,
+        )) => read_bound_order(door, state_dir, template, existing_intent, id, None),
+        Ok(_) => Status::Unknown,
+        Err(status) => status,
     }
 }
 
@@ -801,36 +658,13 @@ fn reconcile_existing(
     if !template_matches_stored_ticket(template, &stored_ticket) {
         return Status::Rejected;
     }
-    if let Some(record) = existing_intent {
-        match &record.phase {
-            IntentPhase::NotePending => {}
-            IntentPhase::NoteObserved { request_note } => {
-                if *request_note != stored_ticket.target.request {
-                    return Status::Unknown;
-                }
-            }
-            IntentPhase::TicketFrozen {
-                request_note,
-                ticket,
-            } => {
-                if *request_note != stored_ticket.target.request || *ticket != stored_ticket {
-                    return Status::Unknown;
-                }
-            }
-        }
+    if existing_intent.is_some_and(|record| !record.agrees_with(&stored_ticket)) {
+        return Status::Unknown;
     }
 
-    let check_call = door::fresh_name();
-    let seen = match door.call_exact::<Id, TicketSeen>(
-        gpu_verbs::ORDER_FOR_TICKET.as_str(),
-        &check_call,
-        &template.work.ticket,
-        None,
-    ) {
-        CallOutcome::Done { output, .. } => output,
-        CallOutcome::Held => return Status::Held,
-        CallOutcome::Refused { .. } => return Status::Rejected,
-        CallOutcome::Unknown => return Status::Unknown,
+    let seen = match door.order_for_ticket(template.work.ticket).proved() {
+        Ok((output, _)) => output,
+        Err(status) => return status,
     };
 
     if let Some(order_id) = seen.order {
@@ -844,20 +678,11 @@ fn reconcile_existing(
         );
     }
 
-    // Authorization exists in the vault and is not yet placed: confirm current authority
-    // (standing authorizing Grant and active return room) just as `gpu.order.authorize` does.
-    match check_current_authority(door, template.work) {
-        AuthorityOutcome::Ok => {}
-        AuthorityOutcome::Held => return Status::Held,
-        AuthorityOutcome::Rejected => return Status::Rejected,
-        AuthorityOutcome::Unknown => return Status::Unknown,
+    // The unplaced ticket still needs a standing Grant and an active return room.
+    if let Err(status) = check_current_authority(door, template.work) {
+        return status;
     }
-
-    let reconciled = IntentRecord::ticket_frozen(
-        template.work,
-        stored_ticket.target.request,
-        stored_ticket.clone(),
-    );
+    let reconciled = IntentRecord::ticket_frozen(template.work, &stored_ticket);
     let _ = state_dir.save(&reconciled);
     Status::Accepted(stored_ticket.target.request)
 }
@@ -870,17 +695,17 @@ fn read_bound_order(
     order_id: Id,
     expected_ticket: Option<&JobTicket>,
 ) -> Status {
-    let call_name = door::fresh_name();
-    let bound = match door.call_exact::<OrderRef, BoundOrder>(
-        gpu_verbs::ORDER_BOUND.as_str(),
-        &call_name,
-        &OrderRef { order: order_id },
-        None,
-    ) {
-        CallOutcome::Done { output, .. } => output,
-        CallOutcome::Held => return Status::Held,
-        CallOutcome::Refused { .. } => return Status::Rejected,
-        CallOutcome::Unknown => return Status::Unknown,
+    let bound = match door
+        .call_exact::<_, BoundOrder>(
+            gpu_verbs::ORDER_BOUND.as_str(),
+            &door::fresh_name(),
+            &OrderRef { order: order_id },
+            None,
+        )
+        .proved()
+    {
+        Ok((output, _)) => output,
+        Err(status) => return status,
     };
 
     if bound.order.order != order_id
@@ -889,50 +714,34 @@ fn read_bound_order(
     {
         return Status::Rejected;
     }
-    if expected_ticket.is_some_and(|t| *t != bound.ticket) {
+    if expected_ticket.is_some_and(|ticket| *ticket != bound.ticket)
+        || existing_intent.is_some_and(|record| !record.agrees_with(&bound.ticket))
+    {
         return Status::Unknown;
     }
-    if let Some(record) = existing_intent {
-        match &record.phase {
-            IntentPhase::NotePending => {}
-            IntentPhase::NoteObserved { request_note } => {
-                if *request_note != bound.ticket.target.request {
-                    return Status::Unknown;
-                }
-            }
-            IntentPhase::TicketFrozen {
-                request_note,
-                ticket,
-            } => {
-                if *request_note != bound.ticket.target.request || *ticket != bound.ticket {
-                    return Status::Unknown;
-                }
-            }
-        }
-    }
 
-    let reconciled = IntentRecord::ticket_frozen(
-        template.work,
-        bound.ticket.target.request,
-        bound.ticket.clone(),
-    );
+    let reconciled = IntentRecord::ticket_frozen(template.work, &bound.ticket);
     let _ = state_dir.save(&reconciled);
     Status::Order(order_id, bound.order.state.state)
-}
-
-enum NoteOutcome {
-    Observed(Id),
-    Held,
-    Rejected,
-    Unknown,
 }
 
 fn ensure_request_note(
     door: &DoorSession<'_>,
     state_dir: &StateDir<'_>,
     template: &ValidatedTemplate<'_>,
-    was_fresh: bool,
-) -> NoteOutcome {
+    facts: &DoorCatalogue,
+    fresh: bool,
+) -> Result<Id, Status> {
+    if fresh {
+        // Reject impossible work before leaving any request note behind.
+        let work = template.work;
+        prepare(&template.bound_dispatch(work.ticket), facts).map_err(|_| Status::Rejected)?;
+        check_current_authority(door, work)?;
+        precheck_task_brief(door, &work.assignment)?;
+        let pending = IntentRecord::new(work, IntentPhase::NotePending);
+        state_dir.save(&pending).map_err(|_| Status::Unknown)?;
+    }
+
     let ticket_hex = template.work.ticket.to_hex();
     let reference = format!("ticket:{ticket_hex}");
     let args = NoteCreateArgs {
@@ -946,36 +755,32 @@ fn ensure_request_note(
         written_from: vec![],
         origin: Some(format!("request-job:{ticket_hex}").into_bytes()),
     };
-    let call_name = note_call_name(template.work.ticket);
-    match door.call_exact::<NoteCreateArgs, NoteCreated>(
+    let outcome = door.call_exact::<_, NoteCreated>(
         note_verbs::CREATE.as_str(),
-        &call_name,
+        &note_call_name(template.work.ticket),
         &args,
         None,
-    ) {
-        CallOutcome::Done { output, .. } => {
-            let observed = IntentRecord {
-                work: template.work.clone(),
-                note_call: call_name,
-                auth_call: auth_call_name(template.work.ticket),
-                phase: IntentPhase::NoteObserved {
-                    request_note: output.note,
-                },
-            };
-            if state_dir.save(&observed).is_err() {
-                return NoteOutcome::Unknown;
+    );
+    if fresh
+        && matches!(
+            &outcome,
+            CallOutcome::Refused {
+                kept_end: false,
+                ..
             }
-            NoteOutcome::Observed(output.note)
-        }
-        CallOutcome::Held => NoteOutcome::Held,
-        CallOutcome::Refused { kept_end, .. } => {
-            if was_fresh && !kept_end {
-                state_dir.remove(template.work.ticket);
-            }
-            NoteOutcome::Rejected
-        }
-        CallOutcome::Unknown => NoteOutcome::Unknown,
+        )
+    {
+        state_dir.remove(template.work.ticket);
     }
+    let (created, _) = outcome.proved()?;
+    let observed = IntentRecord::new(
+        template.work,
+        IntentPhase::NoteObserved {
+            request_note: created.note,
+        },
+    );
+    state_dir.save(&observed).map_err(|_| Status::Unknown)?;
+    Ok(created.note)
 }
 
 fn authorize_and_observe(
@@ -983,65 +788,35 @@ fn authorize_and_observe(
     state_dir: &StateDir<'_>,
     template: &ValidatedTemplate<'_>,
     existing_intent: Option<&IntentRecord>,
-    request_note: Id,
     ticket: &JobTicket,
 ) -> Status {
-    let call_name = auth_call_name(ticket.ticket);
-    match door.call_exact::<JobTicket, Id>(
-        gpu_verbs::ORDER_AUTHORIZE.as_str(),
-        &call_name,
-        ticket,
-        Some(template.work.target.grant),
-    ) {
-        CallOutcome::Done { output, .. } => {
-            if output != ticket.ticket {
-                return Status::Unknown;
-            }
-            // Observe actual stored state in case the order was already redeemed concurrently.
-            let check_call = door::fresh_name();
-            match door.call_exact::<Id, TicketSeen>(
-                gpu_verbs::ORDER_FOR_TICKET.as_str(),
-                &check_call,
-                &ticket.ticket,
-                None,
-            ) {
-                CallOutcome::Done {
-                    output:
-                        TicketSeen {
-                            order: Some(order_id),
-                            ..
-                        },
-                    ..
-                } => read_bound_order(
-                    door,
-                    state_dir,
-                    template,
-                    existing_intent,
-                    order_id,
-                    Some(ticket),
-                ),
-                CallOutcome::Done {
-                    output: TicketSeen { order: None, .. },
-                    ..
-                } => Status::Accepted(request_note),
-                // The proved Applied receipt of `gpu.order.authorize` already established acceptance.
-                CallOutcome::Unknown | CallOutcome::Refused { .. } => {
-                    Status::Accepted(request_note)
-                }
-                CallOutcome::Held => Status::Held,
-            }
-        }
-        CallOutcome::Held => Status::Held,
-        CallOutcome::Refused { .. } => Status::Rejected,
-        CallOutcome::Unknown => Status::Unknown,
+    match door
+        .call_exact::<_, Id>(
+            gpu_verbs::ORDER_AUTHORIZE.as_str(),
+            &auth_call_name(ticket.ticket),
+            ticket,
+            Some(template.work.target.grant),
+        )
+        .proved()
+    {
+        Ok((id, _)) if id != ticket.ticket => return Status::Unknown,
+        Ok(_) => {}
+        Err(status) => return status,
     }
-}
-
-enum AuthorityOutcome {
-    Ok,
-    Held,
-    Rejected,
-    Unknown,
+    // A concurrent redemption may already have placed the order. A missing read reply
+    // cannot undo the proved Applied receipt of gpu.order.authorize.
+    match door.order_for_ticket(ticket.ticket) {
+        CallOutcome::Done {
+            output: TicketSeen {
+                order: Some(id), ..
+            },
+            ..
+        } => read_bound_order(door, state_dir, template, existing_intent, id, Some(ticket)),
+        CallOutcome::Held => Status::Held,
+        CallOutcome::Done { .. } | CallOutcome::Refused { .. } | CallOutcome::Unknown => {
+            Status::Accepted(ticket.target.request)
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -1111,97 +886,65 @@ fn authorising_grant(bytes: &[u8], lead: Id, place: Place, at: Moment) -> Option
     (grant.kind.is_ordinary() && matches!(grant.reach, Reach::At(_))).then_some(grant.id)
 }
 
-fn check_current_authority(door: &DoorSession<'_>, work: &Dispatch) -> AuthorityOutcome {
-    let grant_call = door::fresh_name();
-    match door.call_raw_bytes("grant.show", &grant_call, &(), None) {
-        CallOutcome::Done { output, checked } => {
-            if authorising_grant(
-                &output,
-                work.target.lead,
-                work.target.place,
-                checked.receipt.at,
-            ) != Some(work.target.grant)
-            {
-                return AuthorityOutcome::Rejected;
-            }
-        }
-        CallOutcome::Held => return AuthorityOutcome::Held,
-        CallOutcome::Refused { .. } => return AuthorityOutcome::Rejected,
-        CallOutcome::Unknown => return AuthorityOutcome::Unknown,
+fn check_current_authority(door: &DoorSession<'_>, work: &Dispatch) -> Result<(), Status> {
+    let (grants, checked) = door
+        .call_raw_bytes("grant.show", &door::fresh_name(), &(), None)
+        .proved()?;
+    let target = &work.target;
+    if authorising_grant(&grants, target.lead, target.place, checked.receipt.at)
+        != Some(target.grant)
+    {
+        return Err(Status::Rejected);
     }
 
-    let room_call = door::fresh_name();
-    match door.call_raw_bytes("scope.read_rooms", &room_call, &(), None) {
-        // As for `call_exact`: the kept answer of a repeat is withheld.
-        CallOutcome::Done { output, .. } if output.is_empty() => AuthorityOutcome::Rejected,
-        CallOutcome::Done { output, .. } => {
-            let Some(rooms) = rooms_seen(&output) else {
-                return AuthorityOutcome::Unknown;
-            };
-            let in_room = rooms.iter().any(|seen| {
-                seen.room == work.target.room && seen.place == work.target.place && seen.in_now
-            });
-            if in_room {
-                AuthorityOutcome::Ok
-            } else {
-                AuthorityOutcome::Rejected
-            }
-        }
-        CallOutcome::Held => AuthorityOutcome::Held,
-        CallOutcome::Refused { .. } => AuthorityOutcome::Rejected,
-        CallOutcome::Unknown => AuthorityOutcome::Unknown,
+    let (rooms, _) = door
+        .call_raw_bytes("scope.read_rooms", &door::fresh_name(), &(), None)
+        .proved()?;
+    // An empty answer to a repeated call means read authority was withheld.
+    if rooms.is_empty() {
+        return Err(Status::Rejected);
     }
+    let rooms = rooms_seen(&rooms).ok_or(Status::Unknown)?;
+    if !rooms
+        .iter()
+        .any(|room| room.room == target.room && room.place == target.place && room.in_now)
+    {
+        return Err(Status::Rejected);
+    }
+    Ok(())
 }
 
-fn precheck_task_brief(door: &DoorSession<'_>, seen: &DispatchSeen) -> AuthorityOutcome {
-    let get_call = door::fresh_name();
+fn precheck_task_brief(door: &DoorSession<'_>, seen: &DispatchSeen) -> Result<(), Status> {
     let query = DispatchQuery {
         task: seen.task,
         dispatch_view: true,
     };
-    match door.call_raw_bytes(task_verbs::GET.as_str(), &get_call, &query, None) {
-        CallOutcome::Done { output, .. } => {
-            if decode_dispatch_tail(&output).as_ref() != Some(seen) {
-                return AuthorityOutcome::Rejected;
-            }
-        }
-        CallOutcome::Held => return AuthorityOutcome::Held,
-        CallOutcome::Refused { word, .. } => {
-            if word == "grant.missing_power" {
-                return AuthorityOutcome::Ok;
-            }
-            return AuthorityOutcome::Rejected;
-        }
-        CallOutcome::Unknown => return AuthorityOutcome::Unknown,
+    let Some(output) = door
+        .call_raw_bytes(task_verbs::GET.as_str(), &door::fresh_name(), &query, None)
+        .preflight_read()?
+    else {
+        return Ok(());
+    };
+    if decode_dispatch_tail(&output).as_ref() != Some(seen) {
+        return Err(Status::Rejected);
     }
 
-    let brief_call = door::fresh_name();
     let brief_ref = BriefRef {
         task: seen.task,
         revision: 0,
     };
-    match door.call_exact::<BriefRef, BriefSeen>(
-        task_verbs::BRIEF.as_str(),
-        &brief_call,
-        &brief_ref,
-        None,
-    ) {
-        CallOutcome::Done { output, .. } => {
-            if brief_matches(&output, seen) {
-                AuthorityOutcome::Ok
-            } else {
-                AuthorityOutcome::Rejected
-            }
-        }
-        CallOutcome::Held => AuthorityOutcome::Held,
-        CallOutcome::Refused { word, .. } => {
-            if word == "grant.missing_power" {
-                return AuthorityOutcome::Ok;
-            }
-            AuthorityOutcome::Rejected
-        }
-        CallOutcome::Unknown => AuthorityOutcome::Unknown,
+    let brief = door
+        .call_exact::<_, BriefSeen>(
+            task_verbs::BRIEF.as_str(),
+            &door::fresh_name(),
+            &brief_ref,
+            None,
+        )
+        .preflight_read()?;
+    if brief.is_some_and(|brief| !brief_matches(&brief, seen)) {
+        return Err(Status::Rejected);
     }
+    Ok(())
 }
 
 fn decode_dispatch_tail(bytes: &[u8]) -> Option<DispatchSeen> {
@@ -1224,7 +967,7 @@ fn brief_matches(brief_seen: &BriefSeen, expected: &DispatchSeen) -> bool {
 }
 
 fn template_matches_stored_ticket(template: &ValidatedTemplate<'_>, stored: &JobTicket) -> bool {
-    let Some(selection) = decode_plan_v1(&stored.rule) else {
+    let Ok(selection) = decode_plan_v1::<Selection>(&stored.rule) else {
         return false;
     };
     let work = template.work;
@@ -1255,25 +998,6 @@ fn template_matches_stored_ticket(template: &ValidatedTemplate<'_>, stored: &Job
         && selection.maximum_ms == template.maximum_ms
 }
 
-fn decode_plan_v1(rule: &str) -> Option<Selection> {
-    let hex_str = rule.strip_prefix(PLAN_V1_PREFIX)?;
-    if hex_str.is_empty()
-        || !hex_str.len().is_multiple_of(2)
-        || !hex_str
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return None;
-    }
-    let bytes = hex::decode_vec(hex_str)?;
-    let (selection, rest) = postcard::take_from_bytes::<Selection>(&bytes).ok()?;
-    if !rest.is_empty() {
-        return None;
-    }
-    let canonical = postcard::to_allocvec(&selection).ok()?;
-    (canonical == bytes).then_some(selection)
-}
-
 fn product_filename(product: &Product) -> &'static str {
     match product {
         Product::Result => "RESULT",
@@ -1289,20 +1013,6 @@ fn difficulty_str(difficulty: &Difficulty) -> &'static str {
         Difficulty::Hard => "hard",
         Difficulty::Hardest => "hardest",
     }
-}
-
-fn is_plain_rel(path: &str) -> bool {
-    if path.is_empty()
-        || path.trim().is_empty()
-        || path.starts_with('/')
-        || path.ends_with('/')
-        || path.contains('\\')
-        || path.chars().any(char::is_control)
-    {
-        return false;
-    }
-    path.split('/')
-        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
 }
 
 fn note_call_name(ticket: Id) -> String {

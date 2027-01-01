@@ -3,6 +3,7 @@
 
 #[path = "../../kept_bytes.rs"]
 mod kept_bytes;
+include!("../../test_form_pairs.rs");
 
 use forms_grant_slate as forms;
 
@@ -16,11 +17,9 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<Vec<forms::CharterRow>, Vec<pack_grant_slate::forms::CharterRow>>(
         "CharterRow, every case",
     );
-    kept.holds::<forms::CharterSeen, pack_grant_slate::forms::CharterSeen>("CharterSeen");
-    kept.holds::<forms::Description, pack_grant_slate::forms::Description>("Description");
-    kept.holds::<forms::DiffAnswer, pack_grant_slate::forms::DiffAnswer>("DiffAnswer");
-    kept.holds::<forms::DiffArgs, pack_grant_slate::forms::DiffArgs>("DiffArgs");
-    kept.holds::<forms::DraftArgs, pack_grant_slate::forms::DraftArgs>("DraftArgs");
+    matching_forms! { kept, forms, pack_grant_slate::forms;
+        CharterSeen, Description, DiffAnswer, DiffArgs, DraftArgs,
+    }
     kept.holds::<Vec<forms::Mode>, Vec<pack_grant_slate::forms::Mode>>("Mode, every case");
     kept.holds::<Vec<forms::Period>, Vec<pack_grant_slate::forms::Period>>("Period, every case");
     kept.holds::<Vec<forms::ReadAnswer>, Vec<pack_grant_slate::forms::ReadAnswer>>(
@@ -30,10 +29,9 @@ fn kept_bytes_read_and_write_the_same() {
         "ReadArgs, every case",
     );
     kept.holds::<Vec<forms::RowAsk>, Vec<pack_grant_slate::forms::RowAsk>>("RowAsk, every case");
-    kept.holds::<forms::RulingSeen, pack_grant_slate::forms::RulingSeen>("RulingSeen");
-    kept.holds::<forms::SlateAnswer, pack_grant_slate::forms::SlateAnswer>("SlateAnswer");
-    kept.holds::<forms::SlateRow, pack_grant_slate::forms::SlateRow>("SlateRow");
-    kept.holds::<forms::SlateSeen, pack_grant_slate::forms::SlateSeen>("SlateSeen");
+    matching_forms! { kept, forms, pack_grant_slate::forms;
+        RulingSeen, SlateAnswer, SlateRow, SlateSeen,
+    }
     kept.holds::<Vec<forms::SlateState>, Vec<pack_grant_slate::forms::SlateState>>(
         "SlateState, every case",
     );

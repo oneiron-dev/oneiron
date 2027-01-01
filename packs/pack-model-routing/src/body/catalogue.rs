@@ -289,6 +289,12 @@ impl Act<'_> {
     }
 }
 
+impl Here {
+    pub(super) fn ready_for(&self, wire_model: &str, kind: CallKind) -> bool {
+        self.models.iter().any(|m| m.model == wire_model && m.ready && m.kinds.contains(&kind))
+    }
+}
+
 impl Catalogue {
     /// The provider's own locality label proves nothing. In particular a loopback
     /// wire can relay to a third party: check the live attestation for this offer.
@@ -324,12 +330,10 @@ impl Catalogue {
         if self.models.get(&row.model).and_then(|model| model.retires_at).is_some_and(|retires| retires <= now) {
             return Some(Unable::Retired);
         }
-        if provider.host.is_none() {
-            // Ready for THIS kind of call: a model its filler serves here for other kinds only is not ready for it.
-            let ready = self.here.get(&provider.filler).is_some_and(|here| here.models.iter().any(|model| model.model == row.wire_model && model.ready && model.kinds.contains(&kind)));
-            if !ready {
-                return Some(Unable::NotReadyHere);
-            }
+        if provider.host.is_none()
+            && !self.here.get(&provider.filler).is_some_and(|here| here.ready_for(&row.wire_model, kind))
+        {
+            return Some(Unable::NotReadyHere);
         }
         match cooldown::may_try(self.cooldowns.get(offer), now, health) {
             Try::Resting { until, why } => Some(Unable::Cooling { until, why }),

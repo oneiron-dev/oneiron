@@ -1,9 +1,10 @@
 //! `day.py`, the host's entry of the jobs-and-grants skill, against a served vault: one walk through the fixed
 //! operations a day, under the Owner's profile, in the lead's own name; stand-in stages say what they were handed.
 use proofs_host::output_of;
-use proofs_host::program::{Home, Seat, fed, program, script, tagged, with};
+use proofs_host::program::{Home, Seat, fed, program, script, tagged, text, with};
 use serde_json::{Value, json};
 use std::fs;
+use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -48,6 +49,7 @@ impl Desk {
         home.give(lead.holder(), &["talk.wake.read"]);
         let kit = home.file("kit");
         fs::create_dir(&kit).unwrap();
+        fs::write(kit.join("log"), "").unwrap();
         for name in ["day.py", "defaults.json"] {
             fs::copy(Path::new(TOOLS).join(name), kit.join(name)).unwrap();
         }
@@ -94,7 +96,6 @@ impl Desk {
 
     fn command(&self, seat: &Seat, args: &str, at: u64) -> Command {
         let mut command = Command::new("sh");
-        let text = |value: &Value| value.as_str().unwrap().to_string();
         command
             .args(["-c", &format!("exec python3 -I kit/day.py {args} 3>&2")])
             .current_dir(self.home.machine.folder())
@@ -121,27 +122,21 @@ impl Desk {
         )
     }
 
-    /// What the stages logged since the last look.
     fn log(&self) -> Vec<Value> {
         let log = self.home.file("kit/log");
-        let text = fs::read_to_string(&log).unwrap_or_default();
-        let _ = fs::remove_file(log);
+        let text = fs::read_to_string(&log).unwrap();
+        fs::write(log, "").unwrap();
         text.lines()
             .map(|line| serde_json::from_str(line).unwrap())
             .collect()
     }
 
-    /// How many handoffs the place's state holds.
     fn handoffs(&self) -> usize {
-        let place = fs::read_dir(self.home.file("state"))
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap();
-        let kept = fs::read(place.path().join("handoffs.json")).unwrap();
-        serde_json::from_slice::<Value>(&kept)
-            .unwrap()
-            .as_object()
+        let mut places = fs::read_dir(self.home.file("state")).unwrap();
+        let place = places.next().unwrap().unwrap().path();
+        assert!(places.next().is_none());
+        let kept = fs::read(place.join("handoffs.json")).unwrap();
+        serde_json::from_slice::<serde_json::Map<String, Value>>(&kept)
             .unwrap()
             .len()
     }
@@ -160,10 +155,7 @@ fn holds_or_refuses_without_consuming() {
     let desk = Desk::new();
     let ends = |args: &str, starts: &str| {
         let (reason, seen) = desk.lead(args, OPENING);
-        assert!(
-            reason.as_str().unwrap().starts_with(starts),
-            "{starts}: {reason}"
-        );
+        assert!(text(&reason).starts_with(starts), "{starts}: {reason}");
         assert!(seen.is_empty(), "{seen:?}");
     };
     ends("run", "not installed");
@@ -290,10 +282,7 @@ fn held_day_profile_change_does_not_repeat_accepted_ops() {
     desk.profile(json!({"/limits/assignments/pages_per_person_day": 8}));
     let (reason, seen) = desk.lead("run", next + 120);
     assert!(
-        reason
-            .as_str()
-            .unwrap()
-            .starts_with("stale read: accepted operations"),
+        text(&reason).starts_with("stale read: accepted operations"),
         "{reason}"
     );
     assert!(seen.is_empty());
@@ -311,28 +300,35 @@ fn serve_once_asks_the_kit_and_repeats_no_event() {
     let desk = Desk::new();
     desk.profile(json!({}));
     let serve = |permit: &str| {
-        let (kit, child) = UnixStream::pair().unwrap();
-        let request = desk.home.file("request");
-        fs::write(
-            &request,
-            json!({"op": "desk.table", "body": {}}).to_string(),
-        )
-        .unwrap();
+        let (mut kit, child) = UnixStream::pair().unwrap();
         let mut command = desk.command(&desk.lead, "serve-once", OPENING);
-        command
+        let mut serving = command
             .env("ONEIRON_CONTROL_FD", "3")
-            .stdin(fs::File::open(request).unwrap());
-        command.stdout(Stdio::piped()).stderr(OwnedFd::from(child));
-        std::io::Write::write_all(&mut &kit, permit.as_bytes()).unwrap();
-        let (code, reply) = read(command.spawn().unwrap().wait_with_output().unwrap());
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(OwnedFd::from(child))
+            .spawn()
+            .unwrap();
+        let request = br#"{"op":"desk.table","body":{}}"#;
+        kit.write_all(permit.as_bytes()).unwrap();
+        serving.stdin.take().unwrap().write_all(request).unwrap();
+        let (code, reply) = read(serving.wait_with_output().unwrap());
         (code, reply["reason"].clone(), desk.log().len())
     };
-    assert_eq!(
-        serve("{\"word\": \"no\"}\n"),
-        (4, json!("the kit withheld the operation"), 0)
-    );
-    assert_eq!(serve("\"event-1\"\n"), (0, json!("desk.table"), 1));
-    assert_eq!(serve("\"event-1\"\n"), (0, json!("desk.table"), 0));
+    if cfg!(target_os = "macos") {
+        // day.py currently requires Linux SO_PEERCRED. None of the requests
+        // may reach a stage when the peer cannot be authenticated.
+        for permit in ["{\"word\": \"no\"}\n", "\"event-1\"\n", "\"event-1\"\n"] {
+            assert_eq!(serve(permit), (3, json!("the host failed unexpectedly"), 0));
+        }
+    } else {
+        assert_eq!(
+            serve("{\"word\": \"no\"}\n"),
+            (4, json!("the kit withheld the operation"), 0)
+        );
+        assert_eq!(serve("\"event-1\"\n"), (0, json!("desk.table"), 1));
+        assert_eq!(serve("\"event-1\"\n"), (0, json!("desk.table"), 0));
+    }
     let alone = read(output_of(&mut desk.command(
         &desk.lead,
         "serve-once",

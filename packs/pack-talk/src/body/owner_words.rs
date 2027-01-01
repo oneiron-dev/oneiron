@@ -185,13 +185,6 @@ fn carried_for_an_owner(
 
 /// The phone's own words, below the line that says they were carried. No heading among them is a
 /// mover's: he sent them himself.
-#[cfg(test)]
-fn carried_words(turn: &TurnSeen) -> bool {
-    let start = turn.messages.first().and_then(|m| m.text.as_deref());
-    let texts = turn.messages.iter().filter_map(|m| m.text.as_deref());
-    carried_words_texts(start, texts)
-}
-
 fn carried_words_texts<'a>(start: Option<&'a str>, texts: impl Iterator<Item = &'a str>) -> bool {
     let mut chars = texts.flat_map(str::chars);
     opens_carried(start) && chars.any(|c| c == '\n') && chars.any(|c| !c.is_whitespace())
@@ -279,93 +272,18 @@ fn resident_letter(letter: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::body::relay::Watermark;
     use crate::forms::{
-        BodyLimit, CARRIED_WORDS, Message, MessageSeen, RelaySource, RoomPage, RoomPageWithSources,
-        Turn, TurnHeader,
+        BodyLimit, CARRIED_WORDS, RelaySource, RoomPage, RoomPageWithSources, TurnHeader,
     };
-    use core_pack_api::base::fingerprint::Purpose;
-    use core_pack_api::rows::scope::{Moment, Place};
+    use crate::tests::{LIMITS, id, planned_turn, sample_binding};
+    use core_pack_api::rows::scope::Moment;
     use proptest::prelude::*;
-
-    fn id(n: usize) -> Id {
-        Id::of(Purpose::new("talk.owner_words_test"), &[&n.to_be_bytes()])
-    }
-
-    /// What one say commits in room 1, by relay 2 for Owner 3, and the binding it names.
-    fn said(event: String, at: u64) -> (RelayEvidence, RelayBinding) {
-        let proof = RelayEvidence {
-            kind: RelayKind::Words,
-            actor: id(2),
-            owner: id(3),
-            binding: id(4),
-            grant: id(5),
-            call: id(6),
-            source: RelaySource {
-                route: "phone".into(),
-                id: event,
-                at: Moment(at),
-            },
-            ask: None,
-            option: None,
-        };
-        let bound = RelayBinding {
-            binding: id(4),
-            grant: id(5),
-            place: Place::whole_world(id(7)),
-            room: id(1),
-            lead: id(8),
-            giver: id(3),
-            route: "phone".into(),
-            bound_watermark: Watermark {
-                at: Moment(0),
-                at_ids: Vec::new(),
-            },
-        };
-        (proof, bound)
-    }
 
     /// A turn of `text`, a message for every `split` characters.
     fn turn(text: &str, split: usize) -> TurnSeen {
-        let row = Turn {
-            room: id(1),
-            session: id(9),
-            author: id(2),
-            at: Moment(0),
-            follows: None,
-            thread: None,
-            answers: None,
-            addressed_to: Vec::new(),
-            once_for: None,
-            regenerates: None,
-            asks_again: None,
-            started_session: None,
-            end: End::Complete,
-            mark: None,
-        };
-        let text: Vec<char> = text.chars().collect();
-        let pieces = text.chunks(split).enumerate();
-        let messages = pieces.map(|(n, piece)| MessageSeen {
-            message: id(100 + n),
-            row: Message {
-                turn: id(10),
-                order: u32::try_from(n).unwrap(),
-                parent: None,
-                answers: None,
-                quote: None,
-                end: None,
-            },
-            text: Some(piece.iter().collect()),
-            reactions: Vec::new(),
-        });
-        TurnSeen {
-            turn: id(10),
-            row,
-            messages: messages.collect(),
-            end: End::Complete,
-            answered: None,
-            reactions: Vec::new(),
-        }
+        let chars: Vec<_> = text.chars().collect();
+        let parts = chars.chunks(split).map(|slice| slice.iter().collect());
+        planned_turn(parts, LIMITS.split_at)
     }
 
     /// The page that tells of `turn`, whole or cut to `limit`, read back as the door reads the
@@ -406,9 +324,20 @@ mod tests {
         ) {
             // Another Owner of the vault, so that being one is never enough.
             let other = id(11);
-            let (mut proof, bound) = said(event, at);
-            let (mut bound, mut room, mut author) = (bound, id(1), id(2));
-            let mut owners = vec![id(3), other];
+            let mut bound = sample_binding(1);
+            let (mut room, mut author) = (bound.room, id(2));
+            let mut owners = vec![bound.giver, other];
+            let mut proof = RelayEvidence {
+                kind: RelayKind::Words,
+                actor: author,
+                owner: bound.giver,
+                binding: bound.binding,
+                grant: bound.grant,
+                call: id(6),
+                source: RelaySource { route: bound.route.clone(), id: event, at: Moment(at) },
+                ask: None,
+                option: None,
+            };
             match broken {
                 None => {}
                 Some(0) => proof.kind = RelayKind::Press,
@@ -431,7 +360,7 @@ mod tests {
         fn a_binding_reads_the_same_under_every_ceiling(
             tail in prop::collection::vec(0u8..8, 0..3),
         ) {
-            let (_, bound) = said(String::new(), 0);
+            let bound = sample_binding(1);
             let row = [postcard::to_allocvec(&bound).unwrap(), tail.clone()].concat();
             let stands = matches!(tail[..], [] | [0..=3]);
             prop_assert_eq!(bound_by(&row), stands.then_some(bound));
@@ -444,6 +373,10 @@ mod tests {
             split in 1usize..70,
             limit in prop::option::of(0u64..70),
         ) {
+            let carried_words = |turn:&TurnSeen| {
+                let start = turn.messages.first().and_then(|m| m.text.as_deref());
+                carried_words_texts(start, turn.messages.iter().filter_map(|m| m.text.as_deref()))
+            };
             let carried = turn(&format!("{CARRIED_WORDS}\n{words}"), split);
             prop_assert_eq!(carried_words(&carried), !words.trim().is_empty());
             prop_assert!(told(&carried, true, limit));

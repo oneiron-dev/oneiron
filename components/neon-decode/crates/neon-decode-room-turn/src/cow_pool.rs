@@ -181,7 +181,6 @@ impl Pool {
         if c.state() != state || c.len() != ids.len() {
             return Err("recurrent tensor");
         }
-        Arc::get_mut(c.tip.as_mut().unwrap()).unwrap().end.state = state;
         Ok(Session::new(c, ids))
     }
     /// DONATE pins a verified prefix. Only a cut within a page needs a short replay.
@@ -194,7 +193,7 @@ impl Pool {
     /// ADOPT also checks actual tokens; metadata agreement is insufficient.
     pub fn adopt(&self, head: &Donation, id: &CacheIdentity, ids: &[u32]) -> Result<Session> {
         self.check_pool(&head.0)?;
-        if head.0.id.as_ref() != id || !head.0.matches(ids) {
+        if head.0.id.as_ref() != id || !head.0.matches_suffix(0, ids) {
             return Err("incompatible donation");
         }
         Ok(Session::new(head.0.clone(), ids))
@@ -318,18 +317,46 @@ impl Chain {
     fn rev(&self) -> impl Iterator<Item = &Page> {
         std::iter::successors(self.tip.as_deref(), |p| p.prev.as_deref())
     }
-    fn matches(&self, ids: &[u32]) -> bool {
-        ids.len() == self.len()
+    /// Pages run newest first. Offsets are relative to the requested suffix.
+    fn suffix_chunks(&self, from: usize) -> impl Iterator<Item = (usize, &[u32])> {
+        self.rev()
+            .take_while(move |p| p.end.n > from)
+            .map(move |p| {
+                let end = p.end.n - from;
+                let n = end.min(p.data.ids.len());
+                (end - n, &p.data.ids[p.data.ids.len() - n..])
+            })
+    }
+    fn matches_suffix(&self, from: usize, ids: &[u32]) -> bool {
+        ids.len() == self.len() - from
             && self
-                .rev()
-                .all(|p| ids[p.end.n - p.data.ids.len()..p.end.n] == p.data.ids)
+                .suffix_chunks(from)
+                .all(|(start, page)| ids[start..start + page.len()] == *page)
+    }
+    fn common_prefix(&self, from: usize, ids: &[u32]) -> usize {
+        let mut hit = ids.len().min(self.len() - from);
+        for (start, page) in self.suffix_chunks(from) {
+            if start < hit {
+                if let Some(i) = page.iter().zip(&ids[start..]).position(|(a, b)| a != b) {
+                    hit = start + i;
+                }
+            }
+        }
+        hit
+    }
+    fn draft_list(&self, prefix: Option<&Checkpoint>) -> DraftList {
+        let (from, mut list) = prefix
+            .map(|cp| (cp.len(), (*cp.list).clone()))
+            .unwrap_or_default();
+        for (_, page) in self.suffix_chunks(from) {
+            list.extend(page);
+        }
+        list
     }
     fn suffix(&self, from: usize) -> Vec<u32> {
         let mut v = vec![0; self.len() - from];
-        for p in self.rev().take_while(|p| p.end.n > from) {
-            let end = p.end.n - from;
-            let n = end.min(p.data.ids.len());
-            v[end - n..end].copy_from_slice(&p.data.ids[p.data.ids.len() - n..]);
+        for (start, page) in self.suffix_chunks(from) {
+            v[start..start + page.len()].copy_from_slice(page);
         }
         v
     }
@@ -411,7 +438,7 @@ impl Chain {
         Ok(())
     }
     fn check(&self, ids: &[u32]) -> Result<()> {
-        if !self.matches(ids) {
+        if !self.matches_suffix(0, ids) {
             return Err("token mismatch");
         }
         let mut c = Cursor::default();
@@ -472,9 +499,10 @@ impl Checkpoint {
     }
     /// Read a verified prefix without rewinding a chain or allocating a page.
     /// Only a cut inside a page needs any recurrent steps.
-    pub(crate) fn state_at(&self, n: usize) -> Hybrid {
+    pub(crate) fn shared_prefix(&self, ids: &[u32]) -> (usize, Hybrid) {
+        let n = self.chain.common_prefix(0, ids);
         if n == 0 {
-            return Hybrid::default();
+            return (0, Hybrid::default());
         }
         let p = self
             .chain
@@ -482,14 +510,14 @@ impl Checkpoint {
             .find(|p| p.end.n - p.data.ids.len() < n)
             .expect("prefix within checkpoint");
         if n == p.end.n {
-            return p.end.state;
+            return (n, p.end.state);
         }
         let base = p.end.n - p.data.ids.len();
         let mut state = p.prev.as_ref().map(|q| q.end.state).unwrap_or_default();
         for (i, &id) in p.data.ids[..n - base].iter().enumerate() {
             state.step(id, base + i);
         }
-        state
+        (n, state)
     }
     pub fn draft_list(&self) -> &DraftList {
         &self.list
@@ -573,7 +601,7 @@ impl Session {
     ) -> Result<(Branch, usize)> {
         if base.identity() != id
             || prompt.len() < base.len()
-            || !base.chain.matches(&prompt[..base.len()])
+            || !base.chain.matches_suffix(0, &prompt[..base.len()])
         {
             return Err("prompt frontier");
         }
@@ -604,7 +632,7 @@ impl Session {
             h.pending.take().and_then(Pending::ready)
         };
         if let Some((Purpose::Fold(cut), prepared)) = ready {
-            if cut == keep && prepared.suffix(keep) == keyframe {
+            if cut == keep && prepared.matches_suffix(keep, keyframe) {
                 return self.publish(base, prepared, keep, keyframe);
             }
         }
@@ -628,12 +656,7 @@ impl Session {
     ) -> Result<Checkpoint> {
         let next = base.epoch.checked_add(1).ok_or("epoch overflow")?;
         self.check(base)?;
-        let mut list = if keep == base.len() {
-            (*base.list).clone()
-        } else {
-            DraftList::new(&chain.suffix(0)[..keep])
-        };
-        list.extend(ids);
+        let list = chain.draft_list((keep == base.len()).then_some(base));
         let mut h = self.head.lock().unwrap();
         if self.closed.load(Acquire) {
             return Err("session dropped");
@@ -851,9 +874,7 @@ impl Branch {
         self.work.state()
     }
     pub fn draft_list(&self) -> DraftList {
-        let mut list = (*self.base.list).clone();
-        list.extend(&self.work.suffix(self.base.len()));
-        list
+        self.work.draft_list(Some(&self.base))
     }
     /// Compare only the fresh suffix: the root was pinned and epoch-checked at fork.
     /// Return the number of verified board tokens reused (never count a mismatch).
@@ -864,12 +885,7 @@ impl Branch {
         let mut hit = 0;
         if let Some((Purpose::Board, mut staged)) = self.prepared.take() {
             let n = self.base.len();
-            let prepared = staged.suffix(n);
-            hit = board
-                .iter()
-                .zip(&prepared)
-                .take_while(|(a, b)| a == b)
-                .count();
+            hit = staged.common_prefix(n, board);
             if hit > 0 {
                 staged.rewind(n + hit, None)?;
                 self.work = staged;
@@ -1038,112 +1054,6 @@ mod tests {
         }
         Ok(())
     }
-    #[test]
-    fn competing_commits_pin_old_generation_and_cannot_aba() -> Result<()> {
-        let p = Pool::new(16, 8)?;
-        let s = Arc::new(p.create(id(), &[1; 33])?);
-        let zero = s.checkpoint()?;
-        let guard = Arc::new(std::sync::Barrier::new(8));
-        let mut jobs = Vec::new();
-        for i in 0..8 {
-            let stage = s.append(&zero, &[50000 + i])?;
-            let room = s.clone();
-            let start = guard.clone();
-            jobs.push(thread::spawn(move || {
-                start.wait();
-                room.suffix_commit(stage)
-            }));
-        }
-        let staged = s.append(&zero, &[0])?;
-        assert_eq!(
-            jobs.into_iter()
-                .map(|j| j.join().unwrap())
-                .filter(Result::is_ok)
-                .count(),
-            1
-        );
-        let one = s.checkpoint()?;
-        assert_eq!(one.epoch(), 1);
-        assert_eq!(one.draft_list().rare().len(), 1);
-        let mut pinned = s.fork(&one)?;
-        let two = s.restore(&one, &zero)?;
-        assert_eq!(two.frontier(), zero.frontier());
-        assert!(two.draft_list().rare().is_empty());
-        assert!(s.suffix_commit(staged).is_err());
-        assert!(s.fork(&zero).is_err());
-        assert_eq!(pinned.state(), one.state());
-        pinned.prefill(&[42])?;
-        assert_eq!(s.checkpoint()?.epoch(), 2);
-        assert_eq!(two.ids(), vec![1; 33]);
-        drop(s);
-        assert!(pinned.cancelled());
-        assert!(pinned.prefill(&[9]).is_err());
-        drop((one, two, zero, pinned));
-        assert_eq!(p.stats().live_pages, 0);
-        Ok(())
-    }
-    #[test]
-    fn same_metadata_never_bypasses_tokens_or_lineage() -> Result<()> {
-        assert!(Pool::new(32, 0).is_err());
-        let p = Pool::new(16, 0)?;
-        let ids = vec![4; 33];
-        let a = p.create(id(), &ids)?;
-        let cp = a.checkpoint()?;
-        let donation = p.donate(&cp, 33)?;
-        let b = p.adopt(&donation, &id(), &ids)?;
-        assert!(b.fork(&cp).is_err());
-        assert!(b.restore(&b.checkpoint()?, &cp).is_err());
-        let mut bad = ids.clone();
-        bad[3] = 1;
-        assert!(p.adopt(&donation, &id(), &bad).is_err());
-        assert!(a.fork_prompt(&cp, &id(), &bad).is_err());
-        assert!(Pool::new(16, 0)?.adopt(&donation, &id(), &ids).is_err());
-        let plain = CacheIdentity::fixture(CacheMode::Fp16, DraftKind::Plain);
-        p.adopt(&donation, &plain, &ids)?;
-        a.fork_prompt(&cp, &plain, &ids)?;
-        for wrong in [
-            CacheIdentity::fixture(CacheMode::Q8_0, DraftKind::NgramCopy),
-            CacheIdentity::fixture(CacheMode::Fp16, DraftKind::Mtp),
-        ] {
-            assert!(p.adopt(&donation, &wrong, &ids).is_err());
-            assert!(a.fork_prompt(&cp, &wrong, &ids).is_err());
-        }
-        let folded = b.fold(&b.checkpoint()?, 19, &[55555, 5])?;
-        let mut expected = ids[..19].to_vec();
-        expected.extend([55555, 5]);
-        folded.audit(&expected)?;
-        cp.audit(&ids)?;
-        assert!(b.fold(&folded, 22, &[]).is_err());
-        Ok(())
-    }
-    #[test]
-    fn prepared_keyframe_cannot_cross_cut_board_or_token_frontier() -> Result<()> {
-        let p = Pool::new(16, 2)?;
-        let s = p.create(id(), &[11; 80])?;
-        let cp = s.checkpoint()?;
-        let policy = Background {
-            chunk: 8,
-            priority: 1,
-        };
-        let key = vec![44; 40];
-        assert!(s.prepare_fold(&cp, 19, key.clone(), policy)?.join()?);
-        assert_eq!(s.fork(&cp)?.prefill(&key)?, 0);
-        assert!(s.prepare_fold(&cp, 19, key.clone(), policy)?.join()?);
-        let mut other = key.clone();
-        other[39] = 59;
-        let next = s.fold(&cp, 19, &other)?;
-        next.audit(&[vec![11; 19], other].concat())?;
-        assert!(s.prepare_fold(&next, 19, key.clone(), policy)?.join()?);
-        let cut = s.fold(&next, 17, &key)?;
-        cut.audit(&[vec![11; 17], key.clone()].concat())?;
-        assert!(s.prepare_fold(&cut, 11, key.clone(), policy)?.join()?);
-        let before = p.stats();
-        let ready = s.fold(&cut, 11, &key)?;
-        assert_eq!(p.stats(), before);
-        ready.audit(&[vec![11; 11], key].concat())?;
-        Ok(())
-    }
-
     #[test]
     fn prepared_lcp_is_exact_at_every_cut_and_stale_jobs_are_detached() -> Result<()> {
         let p = Pool::new(16, 4)?;

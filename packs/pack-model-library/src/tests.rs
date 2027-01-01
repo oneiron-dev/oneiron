@@ -1,26 +1,26 @@
 use crate::catalogue::scoped_read;
-use crate::copy::{
-    COPY, DUE, INVALID_COPY, NOT_IN_PLAN, OLD_RUN, VERIFY, VERIFY_EVERY, WRONG_CALLER,
-};
-use crate::forms::{Build, Hub, INPUT, LIST, List, Put, PutResult, QUERY, Read, SAVED};
+use crate::copy::{COPY, DUE, VERIFY};
+use crate::forms::{Build, Hub, List, Put, PutResult, Read};
 use crate::*;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::grant::{Holder, Reach};
-use core_pack_api::decls::setting::{AbsentEnd, CompareRule, Value, ValueType};
-use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
-use core_pack_api::rows::store::{Row, RowKey, Shape, View};
-use core_pack_api::{ActContext, BodyForm, CompiledBody, FormNames, SettingsInForce};
+use core_pack_api::decls::schedule::{JobPlace, When};
+use core_pack_api::decls::setting::{AbsentEnd, CompareRule, PlaceKind, Value};
+use core_pack_api::rows::scope::Place;
+use core_pack_api::{CompiledBody, FormNames};
+use proofs_host::models::{Rows, call_of_a_person, id};
 use proofs_host::{Vault, refused};
-use std::collections::BTreeMap;
 
+mod bench;
+mod copies;
 mod jobs;
 
 fn place() -> Place {
-    Place::whole_world(Id::of(Purpose::new("test.world"), &[b"models"]))
+    Place::whole_world(id("models"))
 }
 
 fn other_place() -> Place {
-    Place::whole_world(Id::of(Purpose::new("test.world"), &[b"other-models"]))
+    Place::whole_world(id("other-models"))
 }
 
 fn installed() -> Vault {
@@ -62,146 +62,74 @@ fn plan() -> Put {
     }
 }
 
-struct RawView(BTreeMap<RowKey, Row>);
-
-impl View for RawView {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        self.0.get(key).cloned()
-    }
-
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        self.0
-            .iter()
-            .filter(|(k, _)| &k.table == table && k.key.starts_with(prefix))
-            .map(|(k, r)| (k.key.clone(), r.clone()))
-            .collect()
-    }
-
-    fn seq(&self) -> u64 {
-        0
-    }
-}
-
 #[test]
-fn declaration_and_body_agree() {
+fn only_the_owner_sets_caps_and_only_the_operator_calls_approval() {
     let mut names = FormNames::default();
     forms(&mut names);
     let d = declaration();
     assert_eq!(names.against(&d), Ok(15));
     assert_eq!(d.pin(), body().pin());
-    assert_eq!(d.body, BodyForm::Compiled);
-    let jobs: Vec<_> = d.jobs.iter().map(|job| &job.name).collect();
-    assert_eq!(jobs, [&VERIFY]);
-    assert!(d.work.is_empty());
-    let kinds: Vec<_> = d.kinds.iter().map(|kind| &kind.name).collect();
-    assert_eq!(kinds, [&HEAD, &REVISION, &JOB, &COPY, &DUE]);
-    assert!(d.kinds.iter().all(|k| k.shape == Shape::Table));
-    assert_eq!(d.effects.len(), 1);
-    assert!(!d.effects[0].guarded);
-
-    let put_verb = d.verbs.iter().find(|v| v.name == PUT).unwrap();
-    let read_verb = d.verbs.iter().find(|v| v.name == READ).unwrap();
-    assert!(put_verb.is_write());
-    assert!(put_verb.ports.is_empty());
-    assert!(!put_verb.can_make_money_leave());
-    assert_ne!(put_verb.power, read_verb.power);
-    assert_eq!((&put_verb.input, &put_verb.output), (&INPUT, &SAVED));
-    assert!(!read_verb.is_write());
-    assert!(read_verb.effects.is_empty());
-    assert!(read_verb.ports.is_empty());
-    assert_eq!((&read_verb.input, &read_verb.output), (&QUERY, &LIST));
-
-    let keys: Vec<_> = d.keys.iter().map(|key| &key.name).collect();
+    assert!(d.work.is_empty() && d.ports_offered.is_empty() && d.ports_filled.is_empty());
+    assert!(d.words.role_presets.is_empty());
+    assert_eq!(d.direct_only, [JOB_APPROVE]);
+    for verb in &d.verbs {
+        assert_eq!(verb.power, verb.name);
+        assert!(verb.ports.is_empty() && !verb.can_make_money_leave());
+        let read = [READ, JOB_READ, copy::WHERE].contains(&verb.name);
+        assert_eq!((verb.is_write(), verb.effects.is_empty()), (!read, read));
+    }
+    let [schedule] = d.jobs.as_slice() else {
+        panic!("copy verification only")
+    };
     assert_eq!(
-        keys,
-        [
-            &BUDGET,
-            &GPU_MS_PER_DAY,
-            &ACTIVE_JOBS,
-            &RUN_MS_PER_JOB,
-            &FACTS_PER_DAY,
-            &GPU_MACHINES,
-            &VERIFY_EVERY,
-        ]
+        (&schedule.name, &schedule.when),
+        (&VERIFY, &When::PerArming)
     );
-    let key = &d.keys[0];
-    assert_eq!(key.default, Value::Absent);
-    assert_eq!(key.strictest, Value::Int(0));
-    assert_eq!(key.rule, CompareRule::SmallerIsStricter);
-    assert_eq!(key.absent, Some(AbsentEnd::Loosest));
-    assert_eq!(key.value_type, ValueType::Int);
-    assert!(!key.set_by.is_normal());
-    assert_eq!(
-        d.words.error_words,
-        vec![
-            INVALID_PLAN,
-            OWNER_REQUIRED,
-            STALE_REVISION,
-            UNREADABLE,
-            JOB_INVALID,
-            JOB_OVER_LIMIT,
-            JOB_CONFLICT,
-            JOB_HELD,
-            JOB_UNKNOWN,
-            WRONG_CALLER,
-            NOT_IN_PLAN,
-            OLD_RUN,
-            INVALID_COPY,
-        ]
-    );
+    assert_eq!(schedule.place, JobPlace::Subject);
+    assert_eq!(schedule.power.as_ref(), Some(&VERIFY));
+    assert_eq!(d.grant_asked.powers.iter().collect::<Vec<_>>(), [&VERIFY]);
+    let kind = |name| d.kinds.iter().find(|k| k.name == name).unwrap();
+    assert_eq!(kind(COPY).erased_with, [DUE]);
+    assert!(kind(DUE).erased_with.is_empty());
+    for key in &d.keys {
+        assert!(!key.set_by.is_normal());
+        assert_eq!(key.default, Value::Absent);
+        assert_eq!(key.absent, Some(AbsentEnd::Loosest));
+        assert_eq!(key.places, [PlaceKind::Vault]);
+        let expected = if key.name == GPU_MACHINES {
+            (Value::List(vec![]), CompareRule::SubsetIsStricter)
+        } else {
+            (Value::Int(0), CompareRule::SmallerIsStricter)
+        };
+        assert_eq!((key.strictest.clone(), key.rule), expected);
+    }
 }
 
 #[test]
 fn scoped_read_hides_revisions_from_another_place_directly() {
     let mut v = installed();
-    let here = place();
-    let there = other_place();
-    let p = plan();
-    let saved: PutResult = v.owner(PUT, &p, here);
-    let owner = Holder::person(v.owner_person());
-    let now = Moment(v.now());
-    let rows: BTreeMap<RowKey, Row> = v.stored_rows().into_iter().collect();
-    let raw = RawView(rows);
-    let cx_for = |at_place: Place| ActContext {
-        actor: owner,
-        for_whom: owner,
-        place: at_place,
-        settings: SettingsInForce::default(),
-        at: now,
-        act: Id::of(Purpose::new("test.act"), &[b"read"]),
-        scope: ScopeValue::nothing(owner.id, now),
+    let saved: PutResult = v.owner(PUT, &plan(), place());
+    // Same unfiltered store for both reads: Gate filtering cannot mask a scope leak.
+    let raw = Rows(v.stored_rows().into_iter().collect());
+    let read = |place, revision| {
+        let cx = call_of_a_person(place, v.now(), Default::default());
+        scoped_read(Read { revision }, &cx, &raw).unwrap()
     };
-
-    let foreign = scoped_read(
-        Read {
-            revision: Some(saved.digest),
-        },
-        &cx_for(there),
-        &raw,
-    )
-    .unwrap();
-    assert_eq!(foreign.plan, None);
-    assert!(foreign.proposal_order.is_empty());
+    let digest = Some(saved.digest);
+    assert_eq!(read(place(), digest).plan.unwrap().digest, saved.digest);
+    let foreign = read(other_place(), digest);
+    assert_eq!(foreign, read(other_place(), None));
+    assert!(foreign.plan.is_none() && foreign.proposal_order.is_empty());
     assert_eq!(
-        (
+        [
             foreign.proposed_bytes,
             foreign.wanted_bytes,
             foreign.held_bytes
-        ),
-        (0, 0, 0)
+        ],
+        [0; 3]
     );
     assert_eq!(foreign.budget_bytes, None);
     assert_eq!(foreign.budget, "not set");
-
-    let local = scoped_read(
-        Read {
-            revision: Some(saved.digest),
-        },
-        &cx_for(here),
-        &raw,
-    )
-    .unwrap();
-    assert_eq!(local.plan.unwrap().digest, saved.digest);
 }
 
 #[test]
@@ -209,18 +137,9 @@ fn lead_can_tighten_but_not_retarget_or_remove_protections_or_owner_references()
     let mut v = installed();
     let lead = v.let_in("Lead", None);
     refused(v.call_as(&lead.key, READ, &Read::default(), place()));
-    v.give(
-        Holder::person(lead.person),
-        None,
-        &[READ, PUT],
-        Reach::At(place()),
-    );
-    v.give(
-        Holder::person(lead.person),
-        None,
-        &[Name::new("setting.set")],
-        Reach::Vault,
-    );
+    let holder = Holder::person(lead.person);
+    v.give(holder, None, &[READ, PUT], Reach::At(place()));
+    v.give(holder, None, &[Name::new("setting.set")], Reach::Vault);
     v.never_ask_for_reversible_work();
     let widen = v.set_signed(Some(lead.key), BUDGET, Value::Int(100));
     assert_eq!(refused(widen).word.as_str(), "setting.risky_needs_owner");
@@ -231,19 +150,17 @@ fn lead_can_tighten_but_not_retarget_or_remove_protections_or_owner_references()
     second.owner_take = Some("note:decision-1 (owner approved)".into());
     p.entries.push(second);
     let put = |v: &mut Vault, p: &Put| v.call_as(&lead.key, PUT, p, place());
-    // Lead cannot mint owner_take on an initial plan.
     assert_eq!(refused(put(&mut v, &p)).word, OWNER_REQUIRED);
 
     let first: PutResult = v.owner(PUT, &p, place());
     p.expected = Some(first.digest);
     p.entries[0].protected = true;
     p.entries[1].protected = true;
-    p.entries[1].rationale = "updated lead rationale while keeping owner_take".into();
+    p.entries[1].rationale = "compare demand".into();
     p.floor_bytes += 1;
     let next: PutResult = v.done_by(Some(lead.key), PUT, &p, place());
     p.expected = Some(next.digest);
 
-    // Lead may also update non-owner fields on a protected entry as long as protected stays true.
     p.entries[0].rationale = "still protected, new note".into();
     let next2: PutResult = v.done_by(Some(lead.key), PUT, &p, place());
     p.expected = Some(next2.digest);
@@ -271,12 +188,11 @@ fn lead_can_tighten_but_not_retarget_or_remove_protections_or_owner_references()
     }
     let list: List = v.done_by(Some(lead.key), READ, &Read::default(), place());
     let saved = list.plan.unwrap();
-    assert_eq!(saved.author, Holder::person(lead.person).id);
+    assert_eq!(saved.author, holder.id);
     assert_eq!(saved.entries, p.entries);
     assert_eq!(saved.digest, next2.digest);
 }
 
-// Guards against a nested body writing an owner take inside the owner's act.
 #[test]
 fn an_inner_call_cannot_write_an_owner_take_even_when_the_owner_started_the_call() {
     use proofs_host::calling_pack::{CALL, Called, calling};
@@ -291,42 +207,51 @@ fn an_inner_call_cannot_write_an_owner_take_even_when_the_owner_started_the_call
     let mut p = plan();
     p.entries[0].owner_take = Some("note:owner".into());
     let result: Called = v.owner(CALL, &p, place());
-    assert_eq!(
-        result.refused.as_deref(),
-        Some(OWNER_REQUIRED.as_str()),
-        "a nested call is not the owner's decision: {result:?}"
-    );
-    assert_eq!(
-        v.owner::<_, List>(READ, &Read::default(), place()).plan,
-        None,
-        "no revision was written"
-    );
+    assert_eq!(result.refused.as_deref(), Some(OWNER_REQUIRED.as_str()));
+    let shown: List = v.owner(READ, &Read::default(), place());
+    assert_eq!(shown.plan, None);
 }
 
-// Guards against a plan proposing bytes past the owner's library budget cap.
 #[test]
 fn a_put_past_the_owners_byte_cap_is_refused() {
     let mut v = installed();
     let mut p = plan();
     let saved: PutResult = v.owner(PUT, &p, place());
     p.expected = Some(saved.digest);
-    let answer = v.set(None, BUDGET, Value::Int(10));
-    v.done_or_confirmed(answer, &Name::new("setting.set"));
-    assert_eq!(
-        refused(v.owner_answer(PUT, &p, place())).word,
-        INVALID_PLAN,
-        "the proposed bytes exceed the cap"
-    );
+    for (limit, total) in [(0, 20), (10, 20), (19, 20), (20, 20), (39, 40), (40, 40)] {
+        if total == 40 && p.entries.len() == 1 {
+            p.entries.push(Entry {
+                proposal_rank: Some(2),
+                ..entry("second")
+            });
+        }
+        v.put_setting(BUDGET, Value::Int(limit));
+        if limit < total {
+            assert_eq!(refused(v.owner_answer(PUT, &p, place())).word, INVALID_PLAN);
+        } else {
+            let accepted: PutResult = v.owner(PUT, &p, place());
+            p.expected = Some(accepted.digest);
+        }
+        let list: List = v.owner(READ, &Read::default(), place());
+        assert_eq!(Some(list.plan.unwrap().digest), p.expected);
+        assert_eq!(list.budget_bytes, Some(limit as u64));
+    }
+}
+
+fn rejects(v: &mut Vault, p: &Put, edits: &[fn(&mut Entry)]) {
+    for edit in edits {
+        let mut bad = p.clone();
+        edit(&mut bad.entries[0]);
+        let why = refused(v.owner_answer(PUT, &bad, place()));
+        assert_eq!(why.word, INVALID_PLAN, "{bad:?}");
+    }
     let list: List = v.owner(READ, &Read::default(), place());
-    assert_eq!(
-        list.plan.unwrap().digest,
-        saved.digest,
-        "the refused put wrote no revision"
-    );
+    assert_eq!(Some(list.plan.unwrap().digest), p.expected);
 }
 
 #[test]
 fn invalid_input_never_moves_the_head() {
+    use core_pack_api::body::MODEL_NAME_BYTES;
     let mut v = installed();
     let mut p = plan();
     let first: PutResult = v.owner(PUT, &p, place());
@@ -335,59 +260,41 @@ fn invalid_input_never_moves_the_head() {
         STALE_REVISION
     );
     p.expected = Some(first.digest);
-    let edits: &[fn(&mut Entry)] = &[
-        |e| e.choice_id = None,
-        |e| e.original.size_bytes = None,
-        |e| e.original.size_bytes = Some(0),
-        |e| e.proposal_rank = None,
-        |e| e.hub = Hub::NoWeights,
-        |e| e.original.revision = "**".into(),
-        |e| e.alternative = Some("example/**".into()),
-        |e| e.owner_take = Some("file:///owner".into()),
-        |e| e.owner_take = Some("/etc/passwd".into()),
-        |e| e.owner_take = Some("../owner-note".into()),
-        |e| e.destination = Some("../elsewhere".into()),
-        |e| e.destination = Some("/absolute".into()),
-        |e| e.destination = Some("a//b".into()),
-        |e| e.destination = Some("models/a..b".into()),
-        |e| e.destination = Some("models/".into()),
-        |e| e.alternative = Some("https://login@example.invalid/model".into()),
-        |e| e.held_description = Some("line\nbreak".into()),
-        |e| e.rationale = "bad\rline".into(),
-        |e| e.rationale = "bad\0nul".into(),
-        |e| e.rationale = "bad\x1besc".into(),
-        |e| e.evidence = "x".repeat(5000),
-    ];
-    for edit in edits {
-        let mut changed = p.clone();
-        edit(&mut changed.entries[0]);
-        assert_eq!(
-            refused(v.owner_answer(PUT, &changed, place())).word,
-            INVALID_PLAN
-        );
-    }
-    let mut duplicate = entry("first");
-    duplicate.proposal_rank = Some(2);
     let mut overflow = entry("large");
-    overflow.proposal_rank = Some(2);
     overflow.original.size_bytes = Some(u64::MAX);
-    for extra in [duplicate, overflow] {
-        let mut changed = p.clone();
-        changed.entries.push(extra);
-        assert_eq!(
-            refused(v.owner_answer(PUT, &changed, place())).word,
-            INVALID_PLAN
-        );
+    for mut extra in [entry("first"), overflow] {
+        extra.proposal_rank = Some(2);
+        p.entries.push(extra);
+        assert_eq!(refused(v.owner_answer(PUT, &p, place())).word, INVALID_PLAN);
+        p.entries.pop();
     }
-    let list: List = v.owner(READ, &Read::default(), place());
-    assert_eq!(list.plan.unwrap().digest, first.digest);
-}
-
-#[test]
-fn references_and_names_are_bounded_and_untrusted_in_every_build() {
-    use core_pack_api::body::MODEL_NAME_BYTES;
-    let mut v = installed();
-    let mut p = plan();
+    rejects(
+        &mut v,
+        &p,
+        &[
+            |e| e.choice_id = None,
+            |e| e.original.size_bytes = None,
+            |e| e.original.size_bytes = Some(0),
+            |e| e.proposal_rank = None,
+            |e| e.hub = Hub::NoWeights,
+            |e| e.original.revision = "**".into(),
+            |e| e.alternative = Some("example/**".into()),
+            |e| e.owner_take = Some("file:///owner".into()),
+            |e| e.owner_take = Some("/etc/passwd".into()),
+            |e| e.owner_take = Some("../owner-note".into()),
+            |e| e.destination = Some("../elsewhere".into()),
+            |e| e.destination = Some("/absolute".into()),
+            |e| e.destination = Some("a//b".into()),
+            |e| e.destination = Some("models/a..b".into()),
+            |e| e.destination = Some("models/".into()),
+            |e| e.alternative = Some("https://login@example.invalid/model".into()),
+            |e| e.held_description = Some("line\nbreak".into()),
+            |e| e.rationale = "bad\rline".into(),
+            |e| e.rationale = "bad\0nul".into(),
+            |e| e.rationale = "bad\x1besc".into(),
+            |e| e.evidence = "x".repeat(5000),
+        ],
+    );
     let e = &mut p.entries[0];
     e.choice_id = Some("x".repeat(MODEL_NAME_BYTES));
     e.alternative = Some("official mirror (apache-2.0)".into());
@@ -401,58 +308,51 @@ fn references_and_names_are_bounded_and_untrusted_in_every_build() {
     });
     let first: PutResult = v.owner(PUT, &p, place());
     p.expected = Some(first.digest);
-    let changes: &[fn(&mut Entry)] = &[
-        |e| e.choice_id.as_mut().unwrap().push('x'),
-        |e| e.choice_id = Some("a..b".into()),
-        |e| e.evidence.push('x'),
-        |e| e.smaller.as_mut().unwrap().size_bytes = None,
-        |e| e.smaller.as_mut().unwrap().size_bytes = Some(0),
-        |e| e.smaller.as_mut().unwrap().repo = "a/b/c".into(),
-        |e| e.smaller.as_mut().unwrap().revision = "/abs/rev".into(),
-        |e| e.smaller.as_mut().unwrap().revision = "a//b".into(),
-        |e| e.alternative = Some("models/?".into()),
-        |e| e.alternative = Some("models/[a-z]".into()),
-        |e| e.alternative = Some("models/{a,b}".into()),
-        |e| e.rationale = "hf_12345678".into(),
-        |e| e.rationale = "hf_AbCdEfGh".into(),
-        |e| e.rationale = "hf_secret".into(),
-        |e| e.rationale = "Authorization: Bearer abc".into(),
-        |e| e.rationale = "Authorization: Basic dXNlcjpwYXNz".into(),
-        |e| e.rationale = "sk-ant-api03-secret".into(),
-        |e| e.smaller.as_mut().unwrap().format = "*".into(),
-        |e| e.original.repo = "{}".into(),
-        |e| e.destination = Some("models/./file".into()),
-        |e| e.destination = Some("models./file".into()),
-        |e| e.destination = Some("models/%2e%2e".into()),
-        |e| e.destination = Some("C:\\models".into()),
-        |e| e.destination = Some("models/?".into()),
-        |e| e.alternative = Some("https://example.invalid/model?token=x".into()),
-        |e| e.alternative = Some("./local/model".into()),
-        |e| e.alternative = Some("~/models/x".into()),
-        |e| e.alternative = Some("C:/models/x".into()),
-        |e| e.owner_take = Some(" ".into()),
-        |e| e.held_description = Some("Password : test".into()),
-        |e| e.evidence = "a\u{2060}b".into(),
-        |e| e.rationale = "API-Key: value".into(),
-        |e| e.classification = "x\u{202e}y".into(),
-    ];
-    for change in changes {
-        let mut bad = p.clone();
-        change(&mut bad.entries[0]);
-        assert_eq!(
-            refused(v.owner_answer(PUT, &bad, place())).word,
-            INVALID_PLAN
-        );
-    }
-    let list: List = v.owner(READ, &Read::default(), place());
-    assert_eq!(list.plan.unwrap().digest, first.digest);
+    rejects(
+        &mut v,
+        &p,
+        &[
+            |e| e.choice_id.as_mut().unwrap().push('x'),
+            |e| e.choice_id = Some("a..b".into()),
+            |e| e.evidence.push('x'),
+            |e| e.smaller.as_mut().unwrap().size_bytes = None,
+            |e| e.smaller.as_mut().unwrap().size_bytes = Some(0),
+            |e| e.smaller.as_mut().unwrap().repo = "a/b/c".into(),
+            |e| e.smaller.as_mut().unwrap().revision = "/abs/rev".into(),
+            |e| e.smaller.as_mut().unwrap().revision = "a//b".into(),
+            |e| e.alternative = Some("models/?".into()),
+            |e| e.alternative = Some("models/[a-z]".into()),
+            |e| e.alternative = Some("models/{a,b}".into()),
+            |e| e.rationale = "hf_12345678".into(),
+            |e| e.rationale = "hf_AbCdEfGh".into(),
+            |e| e.rationale = "hf_secret".into(),
+            |e| e.rationale = "Authorization: Bearer abc".into(),
+            |e| e.rationale = "Authorization: Basic dXNlcjpwYXNz".into(),
+            |e| e.rationale = "sk-ant-api03-secret".into(),
+            |e| e.smaller.as_mut().unwrap().format = "*".into(),
+            |e| e.original.repo = "{}".into(),
+            |e| e.destination = Some("models/./file".into()),
+            |e| e.destination = Some("models./file".into()),
+            |e| e.destination = Some("models/%2e%2e".into()),
+            |e| e.destination = Some("C:\\models".into()),
+            |e| e.destination = Some("models/?".into()),
+            |e| e.alternative = Some("https://example.invalid/model?token=x".into()),
+            |e| e.alternative = Some("./local/model".into()),
+            |e| e.alternative = Some("~/models/x".into()),
+            |e| e.alternative = Some("C:/models/x".into()),
+            |e| e.owner_take = Some(" ".into()),
+            |e| e.held_description = Some("Password : test".into()),
+            |e| e.evidence = "a\u{2060}b".into(),
+            |e| e.rationale = "API-Key: value".into(),
+            |e| e.classification = "x\u{202e}y".into(),
+        ],
+    );
 }
 
 #[test]
 fn benign_references_formats_revisions_and_no_weights_metadata_are_accepted() {
     let mut v = installed();
     let mut first = entry("family/chat@v2");
-    first.destination = Some("models/family/chat@v2".into());
     first.original.repo = "org/hf_model".into();
     first.original.revision = "refs/heads/main".into();
     first.original.format = "GGUF / Q4_K_M".into();
@@ -462,36 +362,43 @@ fn benign_references_formats_revisions_and_no_weights_metadata_are_accepted() {
     first.rationale = "fast token: throughput".into();
 
     let mut tied = entry("second");
-    tied.proposal_rank = Some(1);
     tied.original.size_bytes = Some(15);
 
-    let mut paper = entry("paper");
-    paper.hub = Hub::NoWeights;
-    paper.original.revision = String::new();
-    paper.original.format = String::new();
-    paper.original.size_bytes = Some(999);
-    paper.proposed = false;
-    paper.proposal_rank = None;
-
-    let mut unlabelled_a = entry("ua");
-    unlabelled_a.choice_id = None;
-    unlabelled_a.destination = None;
-    unlabelled_a.proposed = false;
-    unlabelled_a.proposal_rank = None;
-    unlabelled_a.original.repo = "org/shared".into();
-    unlabelled_a.original.revision = "v1".into();
-    unlabelled_a.original.format = "gguf".into();
-    unlabelled_a.original.size_bytes = Some(7);
-
-    let mut unlabelled_b = unlabelled_a.clone();
-    unlabelled_b.original.format = "safetensors".into();
-    unlabelled_b.original.size_bytes = Some(9);
-
+    let paper = Entry {
+        proposed: false,
+        proposal_rank: None,
+        hub: Hub::NoWeights,
+        original: Build {
+            repo: "org/paper".into(),
+            revision: String::new(),
+            format: String::new(),
+            size_bytes: Some(999),
+        },
+        ..entry("paper")
+    };
+    let unlabelled = |format: &str, size| Entry {
+        choice_id: None,
+        destination: None,
+        proposed: false,
+        proposal_rank: None,
+        original: Build {
+            format: format.into(),
+            size_bytes: Some(size),
+            ..entry("shared").original
+        },
+        ..entry("shared")
+    };
     let p = Put {
-        expected: None,
         source: "hf_catalogue".into(),
         floor_bytes: 0,
-        entries: vec![first, tied, paper, unlabelled_a, unlabelled_b],
+        entries: vec![
+            first,
+            tied,
+            paper,
+            unlabelled("gguf", 7),
+            unlabelled("safetensors", 9),
+        ],
+        ..plan()
     };
     let saved: PutResult = v.owner(PUT, &p, place());
     let list: List = v.owner(READ, &Read::default(), place());

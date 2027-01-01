@@ -2,97 +2,28 @@
 use crate::corpus::Hits;
 use crate::{arms, spinor};
 use forms_recall_ranking::ArmAsked;
-use std::collections::{BTreeMap, HashMap};
+include!("../../recall_partitions.rs");
 
 type ViewerHits = Vec<(String, f32)>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ScopePartitionKey {
-    pub place_id: u64,
-    pub level: u8,
-    pub unheld_only: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct RowAccessMeta {
-    pub id: String,
-    pub place_id: u64,
-    pub level: u8,
-    pub held: bool,
-    pub readers: Vec<u64>,
-    pub writer_class: u8,
-    pub timestamp: u64,
-    pub text: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct ViewerSight {
-    pub place_id: u64,
-    pub max_level: u8,
-    pub reader_id: u64,
-    pub allowed_writer_mask: u64,
-}
-
-impl ViewerSight {
-    pub fn can_see(&self, row: &RowAccessMeta) -> bool {
-        if row.place_id != self.place_id || row.level > self.max_level {
-            return false;
-        }
-        if row.writer_class >= 64 || (self.allowed_writer_mask & (1 << row.writer_class)) == 0 {
-            return false;
-        }
-        if row.held {
-            row.readers.contains(&self.reader_id)
-        } else {
-            true
-        }
-    }
-}
-
-/// Statistics are never shared across partitions or writer masks. Each
-/// search builds its operators after narrowing, including the held overlay.
 pub struct PartitionedPhysicsVault {
-    partitions: BTreeMap<ScopePartitionKey, Vec<usize>>,
-    rows: Vec<Option<RowAccessMeta>>,
-    // Lookup only. Partition and row order never depend on the hash table.
-    by_id: HashMap<String, Vec<usize>>,
+    partitions: Partitions,
     dim: usize,
     bg_rank: usize,
 }
 
 impl PartitionedPhysicsVault {
     pub fn build(rows: &[RowAccessMeta], dim: usize, bg_rank: usize) -> Self {
-        let mut partitions = BTreeMap::<_, Vec<_>>::new();
-        let mut by_id = HashMap::<_, Vec<_>>::new();
-        for (slot, row) in rows.iter().enumerate() {
-            let key = ScopePartitionKey {
-                place_id: row.place_id,
-                level: row.level,
-                unheld_only: !row.held,
-            };
-            partitions.entry(key).or_default().push(slot);
-            by_id.entry(row.id.clone()).or_default().push(slot);
-        }
         Self {
-            partitions,
-            rows: rows.iter().cloned().map(Some).collect(),
-            by_id,
+            partitions: Partitions::new(rows),
             dim: dim.clamp(64, 1024),
             bg_rank: bg_rank.clamp(4, 24),
         }
     }
 
-    /// IDs identify rows throughout this vault. Erasure removes the source
-    /// text itself; there are no precomputed statistics to subtract from.
+    /// Remove every copy of this ID, including held rows.
     pub fn erase_exact(&mut self, id: &str) -> bool {
-        let Some(slots) = self.by_id.remove(id) else {
-            return false;
-        };
-        // Leave the surviving rows in their original accumulation order.
-        for slot in slots {
-            self.rows[slot] = None;
-        }
-        true
+        self.partitions.erase(id)
     }
 
     pub fn search_for_viewer(
@@ -173,15 +104,8 @@ impl PartitionedPhysicsVault {
             ]),
             ..Default::default()
         };
-        for (key, rows) in &self.partitions {
-            if key.place_id != viewer.place_id || key.level > viewer.max_level {
-                continue;
-            }
-            let visible: Vec<_> = rows
-                .iter()
-                .filter_map(|&slot| self.rows[slot].as_ref())
-                .filter(|r| viewer.can_see(r) && !r.text.trim().is_empty())
-                .collect();
+        for partition in self.partitions.visible(viewer) {
+            let visible: Vec<_> = partition.collect();
             if visible.is_empty() {
                 continue;
             }

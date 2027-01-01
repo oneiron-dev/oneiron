@@ -1,7 +1,4 @@
-//! Notion 1: **Fingerprint** (DESIGN.md 3.18; step 2, 5.1 row 1; step 3, 1.18: no table).
-//!
-//! The one decision it hides: the versioned rule from bytes to id, the hash and the framing of
-//! its parts together. Nothing outside this crate starts a hash by hand.
+//! Versioned fingerprints for framed parts and canonical records (DESIGN.md 3.18).
 //!
 //! - The same parts under the same purpose give the same id on every machine.
 //! - A purpose is declared by whoever uses it (a notion or a pack). This crate keeps no list of
@@ -79,13 +76,13 @@ impl Id {
     /// parts (u32 LE) | for each part: length (u64 LE) | bytes`, hashed with BLAKE3.
     /// Lengths are framed, so `["ab","c"]` and `["a","bc"]` never meet.
     pub fn of(purpose: Purpose, parts: &[&[u8]]) -> Id {
-        Id::framed(purpose.0, parts, false)
+        Id::framed(purpose.0, parts)
     }
 
     /// The id of `parts` under a declared purpose given as a [`Name`](crate::register::Name):
     /// identical framing to [`Id::of`] when the name carries the same text as a [`Purpose`].
     pub fn of_named(purpose: &crate::register::Name, parts: &[&[u8]]) -> Id {
-        Id::framed(purpose.as_str(), parts, false)
+        Id::framed(purpose.as_str(), parts)
     }
 
     /// [`Id::of`] for parts that hold a secret (a key, a kept value): the same framing and the same digest
@@ -102,22 +99,8 @@ impl Id {
     /// crate and is NOT overwritten here. A framed input within one chunk (a key of 32 bytes, a short kept
     /// value) never meets it: its one output becomes the reader, which is wiped.
     pub fn of_secret(purpose: Purpose, parts: &[&[u8]]) -> Id {
-        Id::framed(purpose.0, parts, true)
-    }
-
-    fn framed(purpose: &str, parts: &[&[u8]], wipe: bool) -> Id {
         let mut h = blake3::Hasher::new();
-        h.update(&[RULE_VERSION]);
-        h.update(&(purpose.len() as u16).to_le_bytes());
-        h.update(purpose.as_bytes());
-        h.update(&(parts.len() as u32).to_le_bytes());
-        for p in parts {
-            h.update(&(p.len() as u64).to_le_bytes());
-            h.update(p);
-        }
-        if !wipe {
-            return Id { rule: RULE_VERSION, bytes: *h.finalize().as_bytes() };
-        }
+        Self::write_frame(&mut h, purpose.0, parts);
         let mut reader = h.finalize_xof();
         let mut bytes = [0u8; 32];
         reader.fill(&mut bytes);
@@ -126,14 +109,31 @@ impl Id {
         Id { rule: RULE_VERSION, bytes }
     }
 
+    fn framed(purpose: &str, parts: &[impl AsRef<[u8]>]) -> Id {
+        let mut h = blake3::Hasher::new();
+        Self::write_frame(&mut h, purpose, parts);
+        Id { rule: RULE_VERSION, bytes: *h.finalize().as_bytes() }
+    }
+
+    fn write_frame(h: &mut blake3::Hasher, purpose: &str, parts: &[impl AsRef<[u8]>]) {
+        h.update(&[RULE_VERSION]);
+        h.update(&(purpose.len() as u16).to_le_bytes());
+        h.update(purpose.as_bytes());
+        h.update(&(parts.len() as u32).to_le_bytes());
+        for part in parts {
+            let p = part.as_ref();
+            h.update(&(p.len() as u64).to_le_bytes());
+            h.update(p);
+        }
+    }
+
     /// An id read back from stored bytes (33 bytes: the rule version, then the hash).
     pub fn from_stored(bytes: &[u8]) -> Option<Id> {
-        if bytes.len() != 33 || bytes[0] == 0 || bytes[0] > RULE_VERSION {
+        let (&rule, digest) = bytes.split_first()?;
+        if !(1..=RULE_VERSION).contains(&rule) {
             return None;
         }
-        let mut b = [0u8; 32];
-        b.copy_from_slice(&bytes[1..]);
-        Some(Id { rule: bytes[0], bytes: b })
+        Some(Id { rule, bytes: digest.try_into().ok()? })
     }
 
     /// The stored form: 33 bytes, ordered the same way as the id.
@@ -302,6 +302,34 @@ mod tests {
 
     const P: Purpose = Purpose::new("test.thing");
     const Q: Purpose = Purpose::new("test.other");
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn purpose_separates(bytes in any::<Vec<u8>>()) {
+            prop_assert_ne!(Id::of(P, &[&bytes]), Id::of(Q, &[&bytes]));
+        }
+
+        #[test]
+        fn framing_keeps_parts_apart(bytes in prop::collection::vec(any::<u8>(), 1..256)) {
+            let joined = Id::of(P, &[&bytes]);
+            let before = Id::of(P, &[b"", &bytes]);
+            prop_assert_ne!(joined, before);
+            prop_assert_ne!(before, Id::of(P, &[&bytes[..1], &bytes[1..]]));
+        }
+
+        #[test]
+        fn same_parts_same_id(parts in prop::collection::vec(any::<Vec<u8>>(), 0..8)) {
+            let mut running = Fingerprinter::new(P);
+            for part in &parts {
+                running.part(part);
+            }
+            let parts: Vec<_> = parts.iter().map(Vec::as_slice).collect();
+            prop_assert_eq!(running.finish(), Id::of(P, &parts));
+            prop_assert_eq!(Id::of_secret(P, &parts), running.finish());
+        }
+    }
 
     #[test]
     fn stored_form_round_trips_and_orders() {

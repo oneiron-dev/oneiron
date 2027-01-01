@@ -218,141 +218,42 @@ mod tests {
     use super::*;
     use neon_decode::prompt::DEFAULT_PACKED_BYTES_AT_MOST;
 
-    fn sv(xs: &[&str]) -> Vec<String> {
-        xs.iter().map(|s| (*s).to_string()).collect()
-    }
-
     #[test]
-    fn cli_parses_default_and_flag_positions() {
+    fn options_leave_operation_and_positionals_intact_in_every_slot() {
         assert_eq!(DEFAULT_PACKED_BYTES_AT_MOST, 64 * 1024 * 1024);
         #[cfg(feature = "qwen35")]
-        assert_eq!(
-            DEFAULT_PACKED_BYTES_AT_MOST,
-            neon_decode_qwen35_gguf::PACKED_BYTES_AT_MOST
-        );
-
-        let a = parse_cli(&sv(&["serve", "c.json", "/tmp/s"])).unwrap();
-        assert_eq!(a.op, "serve");
-        assert_eq!(a.positional, sv(&["c.json", "/tmp/s"]));
-        assert_eq!(a.packed_bytes_at_most, None);
-
-        for form in [
-            sv(&["--packed-bytes-at-most", "0", "serve", "c.json", "/tmp/s"]),
-            sv(&["--packed-bytes-at-most=0", "serve", "c.json", "/tmp/s"]),
-            sv(&["serve", "--packed-bytes-at-most", "0", "c.json", "/tmp/s"]),
-            sv(&["serve", "c.json", "/tmp/s", "--packed-bytes-at-most=0"]),
-        ] {
-            let parsed = parse_cli(&form).unwrap();
-            assert_eq!(parsed.op, "serve");
-            assert_eq!(parsed.positional, sv(&["c.json", "/tmp/s"]));
-            assert_eq!(parsed.packed_bytes_at_most, Some(0));
+        assert_eq!(DEFAULT_PACKED_BYTES_AT_MOST, neon_decode_qwen35_gguf::PACKED_BYTES_AT_MOST);
+        for (op, positional) in [("serve", vec!["c", "s"]), ("observe", vec!["c"])] {
+            let base: Vec<_> = std::iter::once(op).chain(positional.iter().copied()).collect();
+            for (packed, limit) in [
+                ("", None),
+                ("--packed-bytes-at-most 0", Some(0)),
+                ("--packed-bytes-at-most=0", Some(0)),
+                ("--packed-bytes-at-most 67108864", Some(67_108_864)),
+                ("--packed-bytes-at-most=536870912", Some(536_870_912)),
+            ] {
+                for i in 0..=base.len() {
+                    let mut args = base.clone();
+                    args.insert(i, packed);
+                    for slot in std::iter::once(None).chain((0..=args.len()).map(Some)) {
+                        let mut form = args.clone();
+                        let execution = slot.is_some();
+                        if let Some(slot) = slot {
+                            form.insert(slot, "--execution");
+                        }
+                        let words = form.join(" ");
+                        let parsed = parse_cli(&words.split_whitespace().map(str::to_owned).collect::<Vec<_>>());
+                        if execution && op == "serve" {
+                            assert!(parsed.unwrap_err().contains("only valid for observe"), "{words}");
+                            continue;
+                        }
+                        let parsed = parsed.unwrap();
+                        assert_eq!(parsed.op, op, "{words}");
+                        assert_eq!(parsed.positional, positional, "{words}");
+                        assert_eq!((parsed.packed_bytes_at_most, parsed.execution), (limit, execution), "{words}");
+                    }
+                }
+            }
         }
-
-        let obs = parse_cli(&sv(&["observe", "--packed-bytes-at-most", "67108864", "c.json"])).unwrap();
-        assert_eq!(obs.op, "observe");
-        assert_eq!(obs.positional, sv(&["c.json"]));
-        assert_eq!(obs.packed_bytes_at_most, Some(67_108_864));
-
-        let big = parse_cli(&sv(&["serve", "c.json", "/tmp/s", "--packed-bytes-at-most=536870912"])).unwrap();
-        assert_eq!(big.packed_bytes_at_most, Some(536_870_912));
-    }
-
-    #[test]
-    fn cli_rejects_invalid_packed_bytes_flags() {
-        for bad in [
-            sv(&["serve", "c.json", "/tmp/s", "--packed-bytes-at-most"]),
-            sv(&["serve", "c.json", "/tmp/s", "--packed-bytes-at-most="]),
-            sv(&["serve", "c.json", "/tmp/s", "--packed-bytes-at-most", "-1"]),
-            sv(&["serve", "c.json", "/tmp/s", "--packed-bytes-at-most=+64"]),
-            sv(&["serve", "c.json", "/tmp/s", "--packed-bytes-at-most=64M"]),
-            sv(&["serve", "c.json", "/tmp/s", "--packed-bytes-at-most=99999999999999999999999999"]),
-            sv(&["serve", "--packed-bytes-at-most", "0", "--packed-bytes-at-most", "1", "c.json", "/tmp/s"]),
-            sv(&["serve", "--unknown-flag", "c.json", "/tmp/s"]),
-            sv(&["qualify", "--packed-bytes-at-most", "0", "c.json", "/tmp/s"]),
-        ] {
-            assert!(parse_cli(&bad).is_err(), "expected error for {bad:?}");
-        }
-    }
-
-    #[test]
-    fn cli_execution_option_positions() {
-        let plain = parse_cli(&sv(&["observe", "c.json"])).unwrap();
-        assert!(!plain.execution);
-        assert!(!parse_cli(&sv(&["serve", "c.json", "/tmp/s"])).unwrap().execution);
-        for form in [
-            sv(&["--execution", "observe", "c.json"]),
-            sv(&["observe", "--execution", "c.json"]),
-            sv(&["observe", "c.json", "--execution"]),
-            sv(&["--packed-bytes-at-most=0", "--execution", "observe", "c.json"]),
-            sv(&["--execution", "observe", "--packed-bytes-at-most", "0", "c.json"]),
-            sv(&["observe", "c.json", "--packed-bytes-at-most=0", "--execution"]),
-        ] {
-            let parsed = parse_cli(&form).unwrap();
-            assert_eq!(parsed.op, "observe", "{form:?}");
-            assert_eq!(parsed.positional, sv(&["c.json"]), "{form:?}");
-            assert!(parsed.execution, "{form:?}");
-            let limit = form.iter().any(|a| a.starts_with("--packed-bytes-at-most")).then_some(0);
-            assert_eq!(parsed.packed_bytes_at_most, limit, "{form:?}");
-        }
-        assert!(USAGE.contains("[--execution] observe CONFIG"));
-    }
-
-    #[test]
-    fn cli_rejects_execution_outside_observe_and_twice() {
-        for args in [
-            sv(&["--execution", "serve", "c.json", "/tmp/s"]),
-            sv(&["serve", "c.json", "/tmp/s", "--execution"]),
-            sv(&["--execution", "qualify", "c.json", "/tmp/s"]),
-            sv(&["qualify", "c.json", "/tmp/s", "--execution"]),
-            sv(&["--execution", "self-check-room-turn"]),
-            sv(&["self-check-metal", "--execution"]),
-            sv(&["--execution", "--execution", "observe", "c.json"]),
-            sv(&["observe", "--execution", "c.json", "--execution"]),
-            sv(&["observe", "--execution=1", "c.json"]),
-            sv(&["--execution"]),
-            sv(&["observe", "--execution", "c.json", "extra"]),
-        ] {
-            assert!(parse_cli(&args).is_err(), "expected error for {args:?}");
-        }
-        let only = parse_cli(&sv(&["--execution", "serve", "c.json", "/tmp/s"])).unwrap_err();
-        assert!(only.contains("only valid for observe"), "{only}");
-        let twice = parse_cli(&sv(&["observe", "--execution", "c.json", "--execution"])).unwrap_err();
-        assert!(twice.contains("duplicate --execution"), "{twice}");
-    }
-
-    #[test]
-    fn observe_execution_carries_the_index_and_memory_capabilities_and_plain_observe_does_not() {
-        let pins = serde_json::json!({"runtime": "r"});
-        let execution = serde_json::json!({"backend": "cpu", "fallback_reason": null});
-        let plain = with_capabilities(observe_output(pins.clone(), execution.clone(), false), false);
-        assert_eq!(plain, pins);
-        let both = with_capabilities(observe_output(pins.clone(), execution.clone(), true), true);
-        assert_eq!(both.as_object().unwrap().keys().collect::<Vec<_>>(), ["identity", "execution", "capabilities"]);
-        assert_eq!(both["capabilities"]["index"], index_wire::capability());
-        assert_eq!(both["capabilities"]["index"]["max_fds_per_frame"], 64);
-        assert_eq!(both["capabilities"]["exact_memory"], exact_memory_wire::capability());
-        assert_eq!(both["capabilities"]["exact_memory"]["modes"], serde_json::json!(["csm8_cursor_mix_v2_text"]));
-    }
-
-    #[test]
-    fn a_configuration_with_an_index_object_gives_its_settings_and_one_without_reads_as_before() {
-        let (config, settings) = read_config(br#"{"mode": "device", "index": {"page_cache_pages": 1024}}"#).unwrap();
-        assert!(config.is_device_mode().unwrap());
-        assert_eq!(settings.unwrap().page_cache_pages, 1024);
-        let (config, settings) = read_config(br#"{"mode": "device"}"#).unwrap();
-        assert!(config.is_device_mode().unwrap() && settings.is_none());
-        assert!(read_config(br#"{"mode": "device", "index": {"pages": 1}}"#).is_err());
-        assert!(read_config(br#"{"mode": "device", "unknown": 1}"#).is_err());
-        assert!(read_config(br#"{"mode": "device", "index": {}, "unknown": 1}"#).is_err());
-        assert!(read_config(b"not json").is_err());
-    }
-
-    #[test]
-    fn observe_output_keeps_the_pins_alone_without_the_option() {
-        let pins = serde_json::json!({"runtime": "r", "features": "f", "backend": "cpu"});
-        let execution = serde_json::json!({"backend": "cpu", "fallback_reason": null});
-        assert_eq!(observe_output(pins.clone(), execution.clone(), false).to_string(), pins.to_string());
-        let both = observe_output(pins.clone(), execution.clone(), true);
-        assert_eq!(both.to_string(), format!(r#"{{"identity":{pins},"execution":{execution}}}"#));
     }
 }

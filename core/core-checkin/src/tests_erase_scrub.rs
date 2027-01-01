@@ -8,10 +8,11 @@ use super::*;
 fn an_erase_keeps_distinct_votes_distinct_and_leaves_no_row_that_speaks_for_the_person() {
     let mut v = Vault::new();
     let voters = ["voter-1", "voter-2", "voter-3"];
-    let plan = AskPlan { proof: ProofWanted { answer: Some(hk()), quorum: Some(3), window_ms: None }, ..ladder_plan(Mode::AlwaysAsk, Silence::Hold) };
-    let rungs = vec![Rung { kind: RungKind::Holders, people: voters.iter().map(|n| person(n)).collect(), waits_ms: Some(1_000) }];
-    let ask = v.open(&plan, &act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent), &asker("agent"), Ladder { rungs, skipped: Vec::new() }, 0);
-    let all_live = AnswererNow { may_answer: true, live_holders: voters.iter().map(|n| person(n)).collect() };
+    let mut plan = strict_plan();
+    plan.proof.quorum = Some(3);
+    let holders = Rung { kind: RungKind::Holders, people: voters.map(person).into(), waits_ms: Some(1_000) };
+    let ask = v.open(&plan, &send("1"), &asker("agent"), rungs(vec![holders]), 0);
+    let all_live = AnswererNow { live_holders: voters.map(person).into(), ..live() };
     for name in &voters[..2] {
         let out = answer(&v.view(), &given(ask, name, Reply::ApproveOnce), &all_live, &here(5)).unwrap();
         assert!(out.settlement.is_none(), "two of three is no quorum yet");
@@ -20,7 +21,7 @@ fn an_erase_keeps_distinct_votes_distinct_and_leaves_no_row_that_speaks_for_the_
     let erased_one = person("voter-1");
     v.apply(pass_answer_on(&given(ask, "voter-1", Reply::Deny), id("machine-b"), project_place("p1"))).unwrap();
     let (about, at, whom, author) = (Subject::Class(classes::OUTBOUND_SEND), Reach::At(project_place("p1")), Whom::Person(erased_one), Author::Itself(erased_one));
-    let own_row = ModeRow { id: mode_row_id(&about, &at, &whom, &author), about, at, whom, mode: Mode::AlwaysAsk, author };
+    let own_row = row(about, at, whom, Mode::AlwaysAsk, author);
     v.apply(write_row(&v.view(), &RowChange::Put(own_row), project_place("p1")).unwrap()).unwrap();
 
     let before = v.ask(ask);
@@ -47,7 +48,7 @@ fn an_erase_keeps_a_row_the_person_wrote_about_others_under_a_stand_in_author() 
     let mut v = Vault::new();
     let (writer, place) = (person("policy-holder"), project_place("p1"));
     let (about, at, whom, author) = (Subject::Class(classes::OUTBOUND_SEND), Reach::At(place), Whom::Role(roles::MEMBER), Author::PolicyHolder(writer));
-    let row = ModeRow { id: mode_row_id(&about, &at, &whom, &author), about, at, whom, mode: Mode::AlwaysAsk, author };
+    let row = row(about, at, whom, Mode::AlwaysAsk, author);
     v.apply(write_row(&v.view(), &RowChange::Put(row.clone()), place).unwrap()).unwrap();
     v.apply(erase_person(&v.view(), writer)).unwrap();
     let rows = read_mode_rows(&v.view()).rows;

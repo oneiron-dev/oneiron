@@ -521,10 +521,19 @@ mod tests {
             rec(4, Some(3), true),
             rec(5, Some(3), true),
             rec(6, Some(1), false),
+            rec(7, Some(1), false),
         ])
         .unwrap();
         let first = id(4).min(id(5));
-        assert_eq!(shape.thread_chain(id(1), None).unwrap(), vec![id(3), first]);
+        let cold = shape.clone();
+        let check = |shape: &ConversationShape| {
+            assert_eq!(shape.main_line_to(id(7)).unwrap().path, vec![id(1), id(7)]);
+            assert_eq!(shape.thread_chain(id(1), None).unwrap(), vec![id(3), first]);
+            assert_eq!(shape.thread_roots(id(1), None), vec![id(3)]);
+        };
+        check(&shape);
+        check(&shape.clone());
+        check(&cold);
         let summary = shape.thread_summary(id(1)).unwrap().unwrap();
         assert_eq!((summary.root, summary.tip, summary.count), (id(3), first, 2));
         assert_eq!(shape.thread_roots(id(1), Some(id(6))), vec![id(3)]);

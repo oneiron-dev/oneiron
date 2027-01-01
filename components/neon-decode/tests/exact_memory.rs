@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The mode `csm8_cursor_mix_v2_text` on the byte fixture codec and small hand-made tables, over the in-memory
-//! index model: B1, M2 and N2 on the params; N1 (the cut comes first) with the 50,000-turn footer; B4 across
-//! scopes; B5 (0xFF in the window, continuation inside the turn); M1 (the rank of mapped hits); and the mix of
-//! 4.5 against hand-computed FP64 values and a straightforward second implementation.
+#[path = "support/bindings.rs"]
+mod bindings;
 #[path = "support/memory_text.rs"]
 mod memory_text;
+#[path = "support/splitmix.rs"]
+mod random;
+#[path = "support/index_files.rs"]
+mod index_files;
+#[path = "support/exact_memory_rule_fixtures.rs"]
+mod fixtures;
+
+use random::splitmix;
 
 use memory_text::MemoryText;
 use neon_decode::exact_memory::*;
@@ -29,6 +35,27 @@ fn engine(p: Params, text: MemoryText, scopes: &[u64]) -> Engine {
 fn bits(x: &[f32]) -> Vec<u32> { x.iter().map(|v| v.to_bits()).collect() }
 
 #[test]
+fn bindings_require_explicit_mode_and_keep_grants_separate_from_params() {
+    use neon_decode::exact_memory_wire::parse_binding;
+    bindings::check_refusals(|request| parse_binding(&request).unwrap_err().body);
+    let mut grant = bindings::binding("v", &[10,20], json!({}));
+    grant["exact_memory"].as_object_mut().unwrap().remove("params");
+    let defaults = parse_binding(&grant).unwrap();
+    assert_eq!(defaults.vault, "v");
+    assert_eq!(defaults.scopes, [10,20]);
+    assert_eq!(defaults.generation, None);
+    assert_eq!(defaults.params, Params::default());
+    grant["generation"] = json!(7);
+    grant["exact_memory"]["params"] = json!({"min_len_bytes":24,"entropy_gate":false});
+    let pinned = parse_binding(&grant).unwrap();
+    assert_eq!(pinned.generation, Some(7));
+    assert_eq!(pinned.params.min_len_bytes, 24);
+    assert!(!pinned.params.entropy_gate);
+    grant["generation"] = Value::Null;
+    assert_eq!(parse_binding(&grant).unwrap().generation, None);
+}
+
+#[test]
 fn b1_keys_outside_the_twelve_are_refused_by_name() {
     for key in ["scope_ids", "scopes", "agreement", "agreement_floor", "min_len", "Min_len_bytes", "x"] {
         let e = refused(json!({ "min_len_bytes": 16, key: 1 }));
@@ -44,43 +71,25 @@ fn b1_keys_outside_the_twelve_are_refused_by_name() {
 
 #[test]
 fn b1_type_and_range_refusals_name_the_key() {
-    let cases = [
-        (json!({"suffix_window_bytes": 15}), "suffix_window_bytes"),
-        (json!({"suffix_window_bytes": 128.0}), "suffix_window_bytes"),
-        (json!({"min_len_bytes": 3}), "min_len_bytes"),
-        (json!({"min_len_bytes": 16.0}), "min_len_bytes"),
-        (json!({"min_len_bytes": true}), "min_len_bytes"),
-        (json!({"min_len_bytes": "16"}), "min_len_bytes"),
-        (json!({"min_len_bytes": -16}), "min_len_bytes"),
-        (json!({"len_ramp_bytes": 0.5}), "len_ramp_bytes"),
-        (json!({"len_ramp_bytes": "12"}), "len_ramp_bytes"),
-        (json!({"len_ramp_bytes": false}), "len_ramp_bytes"),
-        (json!({"lookahead_bytes": 7}), "lookahead_bytes"),
-        (json!({"max_tied_hits": 0}), "max_tied_hits"),
-        (json!({"max_hits_examined": 0}), "max_hits_examined"),
-        (json!({"policy": "newest"}), "policy"),
-        (json!({"policy": 1}), "policy"),
-        (json!({"recency_gamma": 0}), "recency_gamma"),
-        (json!({"recency_gamma": 1.0000001}), "recency_gamma"),
-        (json!({"lam_max": 0.995}), "lam_max"),
-        (json!({"lam_max": -0.1}), "lam_max"),
-        (json!({"entropy_gate": 1}), "entropy_gate"),
-        (json!({"entropy_gate": "true"}), "entropy_gate"),
-        (json!({"base": 1.5}), "base"),
-        (json!({"uncert_scale": -0.01}), "uncert_scale"),
-        (json!({"min_len_bytes": 64, "suffix_window_bytes": 32}), "min_len_bytes"),
-        (json!({"max_hits_examined": 8}), "max_hits_examined"),
-        (json!({"max_tied_hits": 300}), "max_tied_hits"),
-        (json!({"max_tied_hits": 300, "max_hits_examined": 299}), "max_hits_examined"),
-    ];
-    for (update, key) in cases {
-        let e = refused(update.clone());
-        assert_eq!(e.code(), INVALID_INPUT, "{update}: {e}");
-        assert_eq!(e.key(), Some(key), "{update}: {e}");
+    let invalid = |update: Value, key: &str| {
+        let e = Params::from_json(Some(&update)).unwrap_err();
+        assert_eq!((e.code(), e.key()), (INVALID_INPUT, Some(key)), "{update}: {e}");
         assert!(e.detail().contains(key), "{e}");
+    };
+    for (key, values) in json!({
+        "suffix_window_bytes": [15, 128.0], "min_len_bytes": [3, 16.0, true, "16", -16],
+        "len_ramp_bytes": [0.5, "12", false], "lookahead_bytes": [7], "max_tied_hits": [0, 300],
+        "max_hits_examined": [0, 8], "policy": ["newest", 1], "recency_gamma": [0, 1.0000001],
+        "lam_max": [0.995, -0.1], "entropy_gate": [1, "true"], "base": [1.5], "uncert_scale": [-0.01],
+    }).as_object().unwrap() {
+        for value in values.as_array().unwrap() {
+            invalid(json!({(key): value}), key);
+        }
     }
+    invalid(json!({"min_len_bytes": 64, "suffix_window_bytes": 32}), "min_len_bytes");
+    invalid(json!({"max_tied_hits": 300, "max_hits_examined": 299}), "max_hits_examined");
     for bad in [json!([1]), json!("x"), json!(3)] {
-        let e = Params::from_json(Some(&bad)).unwrap_err();
+        let e = refused(bad);
         assert_eq!((e.code(), e.key()), (INVALID_INPUT, Some("params")));
     }
     // An update that breaks a relation names the key it holds.
@@ -171,14 +180,13 @@ const FOOTER: &[u8; 16] = b"\"status\": \"ok\"}\n";
 
 #[test]
 fn n1_the_bound_comes_first_on_a_50000_turn_footer() {
-    assert_eq!(FOOTER.len(), 16);
     let mut text = MemoryText::new();
     // One old turn continues after the footer; 50,000 newer turns end with it.
     text.push(1, 0, [&b"{\"id\": 0, "[..], FOOTER, b"X more"].concat());
     for i in 1..=50_000u64 {
         text.push(1, i, [format!("{{\"id\": {i}, ").as_bytes(), FOOTER].concat());
     }
-    let log = text.log();
+    let log = text.record();
     let mut e = engine(Params::default(), text.clone(), &[1]);
     e.commit_all(&b"{\"id\": 77777, \"status\": \"ok\"}\n".map(u32::from)).unwrap();
     let mut logits: Vec<f32> = (0..256).map(|i| (i as f32 * 0.37).sin()).collect();
@@ -189,10 +197,8 @@ fn n1_the_bound_comes_first_on_a_50000_turn_footer() {
     assert_eq!(bits(&logits), before, "untouched, bit for bit");
     {
         let log = log.lock().unwrap();
-        assert_eq!(log.anchor_calls.len(), 1);
-        assert_eq!((log.anchor_calls[0].max_hits, log.anchor_calls[0].returned), (256, 256));
-        assert_eq!(log.anchor_calls[0].anchor, FOOTER);
-        assert!(log.bytes_calls.is_empty(), "no byte of a dropped hit is read");
+        assert_eq!(log.anchors, [(FOOTER.to_vec(), 256, 256)]);
+        assert_eq!(log.reads, 0, "no byte of a dropped hit is read");
     }
     // The bound is the knob: asked for all of them (M2 takes it), the old turn is examined and mixes.
     let mut e = engine(params(json!({"max_hits_examined": 60000})), text, &[1]);
@@ -261,8 +267,8 @@ fn b4_turn_id_first_then_scope_then_offset() {
 #[test]
 fn b5_a_window_behind_0xff_and_a_continuation_inside_its_turn() {
     let stored = b"the quick brown fox jumps over the lazy dog";
-    let text = MemoryText::with_turns([(1, 1, stored.to_vec()), (1, 2, b"NEXT TURN BYTES".to_vec())]);
-    let log = text.log();
+    let mut text = MemoryText::with_turns([(1, 1, stored.to_vec()), (1, 2, b"NEXT TURN BYTES".to_vec())]);
+    let log = text.record();
     let mut e = engine(Params::default(), text, &[1]);
     // The cursor holds the stored text up to "over", then the byte token 0xFF, then 10 more bytes.
     e.commit_all(&b"the quick brown fox jumps over".map(u32::from)).unwrap();
@@ -273,7 +279,7 @@ fn b5_a_window_behind_0xff_and_a_continuation_inside_its_turn() {
     let step = e.mix(&ByteEncoder, &mut logits).unwrap();
     assert_eq!((step.outcome, step.window_len), (Outcome::WindowShort, 10));
     assert!(logits.iter().all(|&x| x == 0.5));
-    assert!(log.lock().unwrap().anchor_calls.is_empty(), "no lookup for a short window");
+    assert!(log.lock().unwrap().anchors.is_empty(), "no lookup for a short window");
     // Six more bytes: a 16-byte window; the bytes before 0xFF agree with the turn but are not matched.
     e.commit_all(&b"dog an".map(u32::from)).unwrap();
     let step = e.mix(&ByteEncoder, &mut logits).unwrap();
@@ -314,6 +320,31 @@ fn m1_the_rank_counts_the_hits_that_map() {
 }
 
 #[test]
+fn trie_matches_a_scan_and_keeps_the_smallest_id() {
+    use std::cmp::Reverse;
+    let mut entries: Vec<_> = ["a", "ab", "abc", "b", "ab", "", "abd", "日", "日本", "z", "abcde"]
+        .map(|s| Some(s.as_bytes().to_vec())).into_iter().chain([None, Some(vec![0xE6])]).collect();
+    let v = Vocab::from_entries(entries.clone(), &[9], "test").unwrap();
+    assert_eq!(v.kind(9), EntryKind::Emptied);
+    assert_eq!(v.kind(11), EntryKind::Inexact);
+    assert_eq!(v.kind(5), EntryKind::Exact);
+    assert!(v.token_bytes(9).is_empty());
+    entries[9] = None;
+    for text in [b"abcdef".as_slice(), b"abx", b"abdz", b"zz", b"q", "日本語".as_bytes(), &[0xE6, 0x97]] {
+        for n in 0..=text.len() {
+            let tail = &text[..n];
+            let best = entries.iter().enumerate().filter_map(|(id, token)| {
+                let bytes = token.as_ref()?;
+                (!bytes.is_empty() && tail.starts_with(bytes)).then_some((bytes.len(), Reverse(id as u32)))
+            }).max();
+            assert_eq!(v.longest_prefix_token(tail), best.map(|(_, Reverse(id))| id), "{tail:?}");
+            let exact = best.filter(|(len, _)| *len == n).map(|(_, Reverse(id))| id);
+            assert_eq!(v.token_with_bytes(tail), exact, "{tail:?}");
+        }
+    }
+}
+
+#[test]
 fn commit_entries_emptied_inexact_and_absent() {
     let entries = vec![Some(b"ab".to_vec()), Some(b"<x>".to_vec()), None, Some(b"cd".to_vec())];
     let vocab = Arc::new(Vocab::from_entries(entries, &[1], "test").unwrap());
@@ -341,9 +372,20 @@ fn the_cursor_is_bounded_and_keeps_the_last_bytes() {
     assert!(w.iter().rev().enumerate().all(|(k, &b)| b as usize == (n - 1 - k) % 251));
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// The mix (4.5)
-// ---------------------------------------------------------------------------------------------------------
+#[test]
+fn window_starts_behind_the_last_0xff() {
+    let p = Params { suffix_window_bytes: 16, ..Params::default() };
+    for a in 0..=40 {
+        for b in a..=40 {
+            let mut cursor: Vec<u8> = (0..40).collect();
+            for at in [a, b].into_iter().filter(|at| *at < 40) { cursor[at] = 0xff; }
+            for prefix in (0..=40).map(|n| &cursor[..n]) {
+                let expected = prefix.iter().rev().take(16).take_while(|&&v| v != 0xff);
+                assert!(window(prefix, &p).iter().rev().eq(expected), "{a} {b} {prefix:?}");
+            }
+        }
+    }
+}
 
 /// A straightforward second implementation of 4.5, written from the page and the reference's order of
 /// operations without the engine's passes: whole arrays, one operation at a time.
@@ -406,14 +448,6 @@ fn engine_mix(logits: &[f32], mapped: &[u32], p: &Params, l_max: u32) -> (Vec<f3
     csm_distribution(mapped, p.policy, p.recency_gamma, &mut csm);
     let r = mix_logits(&mut out, &csm, l_max, p, &mut Vec::new()).unwrap();
     (out, r)
-}
-
-fn splitmix(state: &mut u64) -> u64 {
-    *state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
-    let mut z = *state;
-    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    z ^ (z >> 31)
 }
 
 #[test]
@@ -547,9 +581,7 @@ include!("support/cases.rs");
 cases!(
     exact_memory_fixtures, "exact_memory/exact_memory_fixtures.rs",
     a_every_file_has_the_manifest_bytes_and_digest,
-    b_brute_force_matches_reproduce_both_orders,
     c_each_query_as_the_window_through_the_memory_model,
-    c_uncut_expected_rows_agree_with_the_brute_force,
     d_the_stale_overwrite_picks_the_newer_value_at_rank_0,
     d_scopes_are_ordered_by_turn_id_first_then_scope,
 );
@@ -562,12 +594,9 @@ cases!(
 
 cases!(
     exact_memory_real_index, "exact_memory/exact_memory_real_index.rs",
-    every_scope_as_one_packed_lz4_part,
+    every_index_layout_matches_the_published_queries,
     #[cfg(all(feature = "index-zstd", target_os = "linux"))]
     every_scope_as_one_packed_zstd_part,
-    every_scope_as_one_dense_pair,
-    every_scope_as_one_tail,
-    every_scope_split_into_a_packed_part_a_dense_pair_and_a_tail,
 );
 
 cases!(

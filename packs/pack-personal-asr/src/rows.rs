@@ -4,6 +4,7 @@
 
 use crate::kinds;
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{BlobHash, RowKey};
 use serde::{Deserialize, Serialize};
@@ -120,22 +121,54 @@ pub fn prefix(person: Id, part: &str) -> Vec<u8> {
     [person.to_stored().as_slice(), b"/", part.as_bytes(), b"/"].concat()
 }
 
+/// Both point reads and scans must use the same person prefix as writes.
+pub(crate) trait SpeechRow: Serialize + serde::de::DeserializeOwned {
+    const KIND: Name;
+    const PART: &'static str;
+
+    fn key(person: Id, id: Id) -> RowKey {
+        let mut key = prefix(person, Self::PART);
+        key.extend_from_slice(&id.to_stored());
+        RowKey::new(Self::KIND, key)
+    }
+}
+
+impl SpeechRow for ClipRow {
+    const KIND: Name = kinds::CLIP;
+    const PART: &'static str = "clip";
+}
+
+impl SpeechRow for LabelRow {
+    const KIND: Name = kinds::LABEL;
+    const PART: &'static str = "label";
+}
+
+impl SpeechRow for AdapterRow {
+    const KIND: Name = kinds::ADAPTER;
+    const PART: &'static str = "adapter";
+}
+
+impl SpeechRow for RunRow {
+    const KIND: Name = kinds::RUN;
+    const PART: &'static str = "run";
+}
+
 pub fn clip_key(person: Id, clip: Id) -> RowKey {
-    RowKey::new(kinds::CLIP, [prefix(person, "clip"), clip.to_stored().to_vec()].concat())
+    ClipRow::key(person, clip)
 }
 
 pub fn label_key(person: Id, clip: Id) -> RowKey {
-    RowKey::new(kinds::LABEL, [prefix(person, "label"), clip.to_stored().to_vec()].concat())
+    LabelRow::key(person, clip)
 }
 
 /// An adapter is keyed by the run that made it: two runs settled in one firing are two rows (each numbered in the
 /// batch that writes it), and a run settled again writes its own row again.
 pub fn adapter_key(person: Id, run: Id) -> RowKey {
-    RowKey::new(kinds::ADAPTER, [prefix(person, "adapter"), run.to_stored().to_vec()].concat())
+    AdapterRow::key(person, run)
 }
 
 pub fn run_key(person: Id, run: Id) -> RowKey {
-    RowKey::new(kinds::RUN, [prefix(person, "run"), run.to_stored().to_vec()].concat())
+    RunRow::key(person, run)
 }
 
 /// The person a stored key of this pack belongs to: its first 33 bytes, when a `/` follows them.

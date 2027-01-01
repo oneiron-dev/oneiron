@@ -35,7 +35,7 @@
 - THE LAW'S HOME IS A PROPERTY: `a_persons_answer_stands_over_the_key_for_every_mention_that_goes_back_to_it` (any
   answers and take-backs, then any chain of mentions, in the turn and from an earlier one, before a tick and after),
   and `the_key_finds_by_the_rule_of_the_mentions_own_label_and_under_every_label_means_under_each` over every map of
-  three labels. The take-back is held by the tests `undo_...` of `tests/former_person_name.rs`.
+  three labels. The take-back is held by `undo_place_confirmation_preserves_independent_name_and_pronoun` in `tests/real_vault/former_person_name.rs`.
 - OPEN: an answer is not followed THROUGH a mention of an earlier turn that itself took it from another ("Robin Vale",
   answered, and "he" in one turn; "Robin Marsh" in the next, going back to "he"): the name keeps its own hits. It would
   take a `tag.read` of every turn on the way, each time a turn is heard. And, older than this row, a link stored before
@@ -67,7 +67,7 @@
   of its fields `alias.<decimal ordinal>` (a former name), each compared as a label always was: case and runs of white
   space set aside, no part of a name, no sound (scoped to person mentions in `resolve-person-fix-hold-defects`). The
   take-back of a confirm asks the same question, so it leaves a person link the key made by an alias while checking
-  label-only for non-person kinds. The tests are in `tests/former_person_name.rs`.
+  label-only for non-person kinds. The tests are in `tests/real_vault/former_person_name.rs`.
 - EVERY LOOKUP READS THE ENTITIES OF THE KIND (`lookup::keyed`), once per `(kind, include_aliases)` for an act, in
   pages via `read_rows_after`, and joins them to what the word search finds; before, only when the search came back
   full. The index does not hold every entity: `people.person` declares no words, and a row back from the archive is
@@ -213,7 +213,7 @@ means "PASSED against a test pack in the place of tagging (a Record of Memory's)
 | 6 | close, reopen, tick: the late pass goes on; a replayed link writes the same; a matching context settles with one hint | NOT PASSED: G9. The same link after a close, a reopen and ticks is in sentence 1's test; a replayed observation (a second reading) of a minted mention writes the same link in sentence 2's test |
 | 7 | `resolve.read` by a reader who may not read a contact answers as if absent, and writes nothing | PASSED (stand-in), after a tick, so the stored link that names the contact is what is hidden: `resolve_read_by_a_reader_who_may_not_read_a_contact_answers_as_if_that_contact_were_absent_and_writes_nothing` |
 | 8 | erase the turn: its links, provisional rows and hints gone; erase an entity: no link names it as known | PART, ENTRES-N3. PASSED (stand-in) for links and provisional rows only (no kind `resolve.hint` is declared: G9), for an entity that stood before the link was written: `erase_the_turn_and_its_links_and_provisional_rows_are_gone_and_erase_an_entity_and_no_link_names_it_as_known`; two turns of one name, the first erased, the second still takes "someone new", and nothing is left after the second is erased: `erase_the_first_of_two_turns_of_one_name_and_the_second_turns_link_still_takes_someone_new`. For the entity a "someone new" answer puts, the STORED links keep its id after its erase (ENTRES-N3: a move cannot name as a source a row its own batch puts) UNTIL THEIR OBSERVATION IS HEARD AGAIN, when the entry that hears writes them again without it; no door answers it before that either: `someone_new_then_erase_that_entity_and_no_door_answers_it_as_known_or_settled` (what is stored, marked ENTRES-N3; "someone new" given again is put anew), `someone_new_then_erase_the_first_turn_that_said_the_name_and_no_door_answers_the_entity` (the replay: no stored link names the id) |
-| 9 | the four losses: a batch merging two entities or writing a claim is refused; the paid rung refused, the question still reaches the person | PART, G9. First half PASSED: a test body under this pack's declaration answers a claim drafted by hand, then a merge (one entity of another pack's kind written over, the other deleted); the Gate refuses both `gate.not_your_table`, no claim is stored and both entities stand: `a_batch_of_this_pack_that_writes_a_claim_or_merges_two_entities_is_refused_by_the_gate` (`tests/real_vault/forbidden_batches.rs`). Second half: G9. This pack's own body writes no claim and merges nothing |
+| 9 | the four losses: a batch merging two entities or writing a claim is refused; the paid rung refused, the question still reaches the person | PART, G9. First half PASSED: a test body under this pack's declaration answers a claim drafted by hand, then a merge (one entity of another pack's kind written over, the other deleted); the Gate refuses both `gate.not_your_table`, no claim is stored and both entities stand: `a_batch_of_this_pack_that_writes_a_claim_or_merges_two_entities_is_refused_by_the_gate` (`tests/real_vault/main.rs`). Second half: G9. This pack's own body writes no claim and merges nothing |
 
 The four every pack owes: installed and used with no step by hand, and close/reopen/tick
 (`resolve_read_decides_a_known_name_by_the_exact_key_rung_writes_nothing_and_reads_the_same_after_a_reopen`, and

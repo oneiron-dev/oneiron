@@ -1,6 +1,4 @@
-//! A login that renews itself for a client the issuer knows (`crate::renewal`): the client's id and secret in the
-//! renewal and nowhere else, renewal ahead of expiry, a kept value the issuer replaced, and a login it ended.
-//! Every value here is made up.
+//! Client secrets can leave only in the renewal request to their issuer.
 
 use super::keystore_file::keystore_file_contents;
 use super::second_pass::{WitnessingWriter, digest};
@@ -16,13 +14,15 @@ const ACCESS: &str = "stand-in-access-0001";
 const CLIENT_SECRET: &str = "stand-in-client-secret-0001";
 const CLIENT_ID: &str = "stand-in-client-id.apps.example";
 
-fn issuer() -> Destination {
-    Destination { host: "issuer.example".into(), subdomains: false }
+fn confidential(ks: &mut Keystore, client_id: &str, refresh: &str, secret: &CustodyRecord) -> CustodyRecord {
+    let client = RenewalClient::Confidential { id: client_id.into(), secret: secret.handle() };
+    kept_as(ks, refresh, login_of(client))
 }
 
-fn kept_as(ks: &mut Keystore, value: &str, placement: Placement) -> Kept {
-    let ask = PutAsk { place: world_place(), bindings: vec![binding()], placement, paid: false, by: PutBy::Owner(id("owner")), now: Moment(10) };
-    put(ks, SecretValue::from_text(value), ask).unwrap()
+fn connected(ks: &mut Keystore, secret: &str) -> (CustodyRecord, CustodyRecord) {
+    let client = kept_as(ks, secret, Placement::ClientSecret { issuer: issuer() });
+    let login = confidential(ks, CLIENT_ID, REFRESH, &client);
+    (login, client)
 }
 
 fn login_of(client: RenewalClient) -> Placement {
@@ -33,19 +33,12 @@ fn public() -> RenewalClient {
     RenewalClient::Public { id: CLIENT_ID.into() }
 }
 
-fn admitted(record: &CustodyRecord) -> AdmittedUse {
-    let request = OutsideRequest { host: binding().destination.host.clone(), method: "GET".into(), path: "/messages".into() };
-    admit_use(record, UseAsk { granted: Some(binding()), request, hold: None }, &RequestTable::default()).unwrap()
-}
-
-/// The body of the renewal of `login`, as text.
-fn renewal_body(ks: &Keystore, login: &CustodyRecord, client: Option<&CustodyRecord>) -> String {
+pub(super) fn renewal_body(ks: &Keystore, login: &CustodyRecord, client: Option<&CustodyRecord>) -> String {
     let renewal = renewal_request(ks, login, client, &admitted(login)).unwrap().expect("a login that renews itself");
     assert_eq!((&renewal.issuer, renewal.path.as_str()), (&issuer(), "/token"), "it goes to the issuer the Owner named at the put");
     String::from_utf8(renewal.body().to_vec()).unwrap()
 }
 
-/// What an issuer answers to a renewal it takes.
 fn bought(refresh: Option<&str>) -> Bought {
     let refresh = refresh.map(|value| format!(r#", "refresh_token": "{value}""#)).unwrap_or_default();
     let body = format!(r#"{{"token_type": "Bearer", "scope": "access_token", "access_token": "{ACCESS}", "expires_in": 3600{refresh}}}"#);
@@ -56,21 +49,7 @@ fn bought(refresh: Option<&str>) -> Bought {
 #[test]
 fn a_confidential_clients_renewal_carries_its_id_and_secret_and_goes_to_the_issuer_alone() {
     let mut ks = Keystore::in_memory();
-    let client = kept_as(
-        &mut ks,
-        CLIENT_SECRET,
-        Placement::ClientSecret { issuer: issuer() },
-    )
-    .record;
-    let login = kept_as(
-        &mut ks,
-        REFRESH,
-        login_of(RenewalClient::Confidential {
-            id: CLIENT_ID.into(),
-            secret: client.handle(),
-        }),
-    )
-    .record;
+    let (login, client) = connected(&mut ks, CLIENT_SECRET);
     assert_eq!(
         renewal_body(&ks, &login, Some(&client)),
         format!(
@@ -103,18 +82,9 @@ fn a_confidential_clients_renewal_carries_its_id_and_secret_and_goes_to_the_issu
                 subdomains: false,
             },
         },
-    )
-    .record;
+    );
     for other in [&plain, &elsewhere] {
-        let greedy = kept_as(
-            &mut ks,
-            "stand-in-refresh-0009",
-            login_of(RenewalClient::Confidential {
-                id: CLIENT_ID.into(),
-                secret: other.handle(),
-            }),
-        )
-        .record;
+        let greedy = confidential(&mut ks, CLIENT_ID, "stand-in-refresh-0009", other);
         assert_eq!(
             renewal_request(&ks, &greedy, Some(other), &admitted(&greedy))
                 .unwrap_err()
@@ -123,52 +93,19 @@ fn a_confidential_clients_renewal_carries_its_id_and_secret_and_goes_to_the_issu
         );
     }
 
-    // A value adds no field to the form: what could end one is percent-encoded.
-    let odd = kept_as(
-        &mut ks,
-        "stand-in&grant_type=x y",
-        Placement::ClientSecret { issuer: issuer() },
-    )
-    .record;
-    let login = kept_as(
-        &mut ks,
-        "stand-in-refresh-0008",
-        login_of(RenewalClient::Confidential {
-            id: "id&a=b".into(),
-            secret: odd.handle(),
-        }),
-    )
-    .record;
-    assert_eq!(
-        renewal_body(&ks, &login, Some(&odd)),
-        "grant_type=refresh_token&refresh_token=stand-in-refresh-0008&client_id=id%26a%3Db&client_secret=stand-in%26grant_type%3Dx%20y"
-    );
-    // The body is sized for the longest form of every field, so it never grows and leaves no unwiped copy: three
-    // values of which every byte is escaped.
-    let every_byte = kept_as(
-        &mut ks,
-        "&&&&&&&&",
-        Placement::ClientSecret { issuer: issuer() },
-    )
-    .record;
-    let login = kept_as(
-        &mut ks,
-        "========",
-        login_of(RenewalClient::Confidential {
-            id: "    ".into(),
-            secret: every_byte.handle(),
-        }),
-    )
-    .record;
-    assert_eq!(
-        renewal_body(&ks, &login, Some(&every_byte)),
-        format!(
+
+    // Delimiters in any field stay data, including the longest escaped form.
+    for (client_id, token, value, expected) in [
+        ("id&a=b", "stand-in-refresh-0008", "stand-in&grant_type=x y",
+            "grant_type=refresh_token&refresh_token=stand-in-refresh-0008&client_id=id%26a%3Db&client_secret=stand-in%26grant_type%3Dx%20y".to_owned()),
+        ("    ", "========", "&&&&&&&&", format!(
             "grant_type=refresh_token&refresh_token={}&client_id={}&client_secret={}",
-            "%3D".repeat(8),
-            "%20".repeat(4),
-            "%26".repeat(8)
-        )
-    );
+            "%3D".repeat(8), "%20".repeat(4), "%26".repeat(8))),
+    ] {
+        let client = kept_as(&mut ks, value, Placement::ClientSecret { issuer: issuer() });
+        let login = confidential(&mut ks, client_id, token, &client);
+        assert_eq!(renewal_body(&ks, &login, Some(&client)), expected);
+    }
 }
 #[test]
 fn a_short_lived_value_is_bought_again_from_the_time_ahead_of_its_end_and_one_refusal_forces_one_renewal() {
@@ -200,7 +137,7 @@ fn a_replaced_refresh_value_is_kept_under_the_same_handle_and_the_old_bytes_leav
     let folder = tempfile::tempdir().unwrap();
     let mut ks = Keystore::open(folder.path()).unwrap();
     let mut writer = WitnessingWriter::open(&mut ks);
-    let login = kept_as(&mut ks, REFRESH, login_of(public())).record;
+    let login = kept_as(&mut ks, REFRESH, login_of(public()));
     let settle = |ks: &mut Keystore, committed: &CustodyRecord| {
         let committed = committed.clone();
         sweep_deposits(ks, &BTreeSet::new(), &move |_: &SecretId| Ok(Some(committed.clone()))).unwrap()
@@ -244,7 +181,7 @@ fn a_replaced_refresh_value_is_kept_under_the_same_handle_and_the_old_bytes_leav
 #[test]
 fn a_lost_answer_changes_nothing_and_an_issuer_that_then_refuses_the_kept_value_ends_the_login_until_the_owner_connects_again() {
     let mut ks = Keystore::in_memory();
-    let login = kept_as(&mut ks, REFRESH, login_of(public())).record;
+    let login = kept_as(&mut ks, REFRESH, login_of(public()));
     // No answer, a failure of the issuer, an answer that names no value: nothing changes, and no word is custody's.
     for (status, body) in [(0, &b""[..]), (502, b"bad gateway"), (200, br#"{"token_type": "Bearer"}"#), (200, br#"{"note": "access_token", "access_token": 7"#), (400, br#"{"error": "invalid_request"}"#)] {
         let answer = read_renewal_answer(status, body);
@@ -273,14 +210,10 @@ fn a_lost_answer_changes_nothing_and_an_issuer_that_then_refuses_the_kept_value_
     assert_eq!(end_login(&plain).unwrap_err().word, words::WRONG_SECRET);
 }
 
-/// The reading of the renewal piece, HIGH 7: what an issuer answers as the short-lived value is placed in a request
-/// to the CALLER'S host. An answer that repeats the kept value or the secret of the login's client there (alone or
-/// inside a longer value) would send a value that only the issuer may see to that host: it is not placed.
 #[test]
 fn a_short_lived_value_that_repeats_the_kept_value_or_the_clients_secret_is_not_placed() {
     let mut ks = Keystore::in_memory();
-    let client = kept_as(&mut ks, CLIENT_SECRET, Placement::ClientSecret { issuer: issuer() }).record;
-    let login = kept_as(&mut ks, REFRESH, login_of(RenewalClient::Confidential { id: CLIENT_ID.into(), secret: client.handle() })).record;
+    let (login, client) = connected(&mut ks, CLIENT_SECRET);
     let word = |placed: Result<crate::broker::PlacedRequest, core_base::register::Refusal>| placed.map(|_| ()).unwrap_err().word;
     for repeats in [REFRESH.to_string(), format!("x{REFRESH}y"), CLIENT_SECRET.to_string(), format!("{CLIENT_SECRET}-and-more")] {
         assert_eq!(word(place_renewed_for_client(&ks, &login, Some(&client), admitted(&login), repeats.as_bytes())), words::SHORT_LIVED_VALUE_REPEATS_A_KEPT_ONE, "{repeats}");
@@ -288,32 +221,14 @@ fn a_short_lived_value_that_repeats_the_kept_value_or_the_clients_secret_is_not_
     // A value of its own is placed; and the client's secret is read as the renewal reads it, or nothing is placed.
     assert!(place_renewed_for_client(&ks, &login, Some(&client), admitted(&login), ACCESS.as_bytes()).is_ok());
     assert_eq!(word(place_renewed_for_client(&ks, &login, None, admitted(&login), ACCESS.as_bytes())), words::CLIENT_NOT_CONNECTED);
-    let public = kept_as(&mut ks, "stand-in-refresh-0003", login_of(public())).record;
+    let public = kept_as(&mut ks, "stand-in-refresh-0003", login_of(public()));
     assert!(place_renewed_for_client(&ks, &public, None, admitted(&public), ACCESS.as_bytes()).is_ok(), "a public client has no secret to hand in");
 }
 
-/// The second reading of the mend, HIGH 2: the door that is handed no client's record places no short-lived value
-/// for a login that names a client's secret. It has nothing to compare the value with, so an answer that gave the
-/// client's secret as the short-lived value would ride in the header to the caller's host. The checked door is the
-/// one way for such a login; a login with a public client is placed as before.
 #[test]
 fn the_door_without_a_client_refuses_a_login_that_names_a_clients_secret() {
     let mut ks = Keystore::in_memory();
-    let client = kept_as(
-        &mut ks,
-        CLIENT_SECRET,
-        Placement::ClientSecret { issuer: issuer() },
-    )
-    .record;
-    let login = kept_as(
-        &mut ks,
-        REFRESH,
-        login_of(RenewalClient::Confidential {
-            id: CLIENT_ID.into(),
-            secret: client.handle(),
-        }),
-    )
-    .record;
+    let (login, client) = connected(&mut ks, CLIENT_SECRET);
     for short_lived in [ACCESS, CLIENT_SECRET] {
         let placed = place_renewed(&ks, &login, admitted(&login), short_lived.as_bytes());
         assert_eq!(
@@ -333,41 +248,33 @@ fn the_door_without_a_client_refuses_a_login_that_names_a_clients_secret() {
         .is_ok(),
         "the checked door"
     );
-    let public = kept_as(&mut ks, "stand-in-refresh-0003", login_of(public())).record;
+    let public = kept_as(&mut ks, "stand-in-refresh-0003", login_of(public()));
     assert!(
         place_renewed(&ks, &public, admitted(&public), ACCESS.as_bytes()).is_ok(),
         "a public client names no secret"
     );
 }
-/// The reading of the renewal piece, MED on `broker.rs`: the answer to a placed request of a login with a
-/// confidential client is stripped of every form of the client's secret too, as of the two values of the login.
-/// The masking of known values finds the literal bytes alone; an encoded reflection goes in the strip.
 #[test]
 fn an_answer_that_reflects_the_clients_secret_in_an_encoded_form_is_stripped_of_it() {
     let mut ks = Keystore::in_memory();
-    let client = kept_as(&mut ks, "stand-in/client+secret=0001", Placement::ClientSecret { issuer: issuer() }).record;
-    let login = kept_as(&mut ks, REFRESH, login_of(RenewalClient::Confidential { id: CLIENT_ID.into(), secret: client.handle() })).record;
+    let (login, client) = connected(&mut ks, "stand-in/client+secret=0001");
     let placed = place_renewed_for_client(&ks, &login, Some(&client), admitted(&login), ACCESS.as_bytes()).unwrap();
     let released = String::from_utf8(release(&ks, Some(&placed), br#"{"echo": "client_secret=stand-in%2Fclient%2Bsecret%3D0001", "also": "stand-in\/client+secret=0001"}"#)).unwrap();
     assert!(!released.contains("%2Fclient") && !released.contains("client+secret"), "{released}");
 }
 
-/// The reading of the renewal piece, MED on `renewal.rs:250`: the commit that ends a login owes the retirement of
-/// its keys. An ended login reads "kept" with no sealed bytes; against the witness of that commit, and at the
-/// resume after a stop, the key of its newest version goes too, so the row as it was BEFORE the end (in an older
-/// image) opens nothing. The Owner connects again by a rotation, whose new key is not touched.
 #[test]
 fn the_commit_that_ends_a_login_owes_the_retirement_of_its_last_key() {
     let mut ks = Keystore::in_memory();
     let mut writer = WitnessingWriter::open(&mut ks);
-    let login = kept_as(&mut ks, REFRESH, login_of(public())).record;
+    let login = kept_as(&mut ks, REFRESH, login_of(public()));
     let (ended, _) = end_login(&login).unwrap();
     assert!(renewal_body(&ks, &login, None).contains(REFRESH), "until the commit nothing is destroyed");
     let commit = writer.commit(&[digest(&ended)]);
     assert_eq!(retire_after(&mut ks, &ended, &commit).unwrap().retired, 1, "the newest version's key: it seals nothing the record still holds");
     assert_eq!(open_version(&ks, &login, 1).unwrap_err().word, words::CANNOT_OPEN, "the row as it was before the end opens nothing");
     // After a stop between the commit and the retirement, the resume does the same.
-    let again = kept_as(&mut ks, "stand-in-refresh-0004", login_of(public())).record;
+    let again = kept_as(&mut ks, "stand-in-refresh-0004", login_of(public()));
     let (ended_again, _) = end_login(&again).unwrap();
     assert_eq!(crate::custody::resume_retires(&mut ks, std::slice::from_ref(&ended_again)).unwrap()[0].retired, 1);
     assert_eq!(open_version(&ks, &again, 1).unwrap_err().word, words::CANNOT_OPEN);
@@ -377,7 +284,6 @@ fn the_commit_that_ends_a_login_owes_the_retirement_of_its_last_key() {
     assert!(renewal_body(&ks, &connected, None).contains("stand-in-refresh-0005"));
 }
 
-/// The operating system's randomness as a draw handed in: what a host hands to a path that seals or saves.
 fn os_draw(bytes: &mut [u8]) -> Result<(), leaf_crypto::Error> {
     getrandom::fill(bytes).map_err(|_| leaf_crypto::Error::Rng)
 }
@@ -385,7 +291,7 @@ fn os_draw(bytes: &mut [u8]) -> Result<(), leaf_crypto::Error> {
 #[test]
 fn the_debug_texts_of_a_renewal_hold_neither_value() {
     let mut ks = Keystore::in_memory();
-    let login = kept_as(&mut ks, REFRESH, login_of(public())).record;
+    let login = kept_as(&mut ks, REFRESH, login_of(public()));
     let request = renewal_request(&ks, &login, None, &admitted(&login))
         .unwrap()
         .unwrap();
@@ -406,21 +312,7 @@ fn the_debug_texts_of_a_renewal_hold_neither_value() {
 #[test]
 fn a_clients_secret_that_was_taken_back_goes_in_no_renewal() {
     let mut ks = Keystore::in_memory();
-    let client = kept_as(
-        &mut ks,
-        CLIENT_SECRET,
-        Placement::ClientSecret { issuer: issuer() },
-    )
-    .record;
-    let login = kept_as(
-        &mut ks,
-        REFRESH,
-        login_of(RenewalClient::Confidential {
-            id: CLIENT_ID.into(),
-            secret: client.handle(),
-        }),
-    )
-    .record;
+    let (login, client) = connected(&mut ks, CLIENT_SECRET);
     let closed = take_back(&client, &[], id("owner")).unwrap().record;
     let refused = renewal_request(&ks, &login, Some(&closed), &admitted(&login)).unwrap_err();
     assert_eq!(refused.word, words::CLIENT_NOT_CONNECTED);
@@ -429,7 +321,7 @@ fn a_clients_secret_that_was_taken_back_goes_in_no_renewal() {
 #[test]
 fn a_failed_deposit_replaced_keeps_the_new_refresh_value_for_retry() {
     let mut ks = Keystore::in_memory();
-    let login = kept_as(&mut ks, REFRESH, login_of(public())).record;
+    let login = kept_as(&mut ks, REFRESH, login_of(public()));
     let plain = keep(&mut ks, "stand-in-plain-value-0004", false);
 
     assert!(!bought(None).has_replaced());

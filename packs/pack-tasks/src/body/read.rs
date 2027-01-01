@@ -9,7 +9,7 @@ use super::{Act, Reading, done, refuse};
 use crate::facts::{Fact, FactSeen, TryDisposition};
 use crate::forms::{
     ListArgs, ListSeen, QuestionAnswer, QuestionSeen, QuestionsArgs, QuestionsSeen, ResultEntry,
-    SetAsideSeen, TaskRef, TaskSeen, TreeArgs, TriesSeen, TryEnd, TryEnded, TrySeen,
+    SetAsideSeen, TaskRef, TreeArgs, TriesSeen, TryEnd, TryEnded, TrySeen,
 };
 use crate::forms::{DeclinedReport, PriorCheck, TryDispositionSeen};
 use crate::{keys, words};
@@ -43,19 +43,6 @@ fn current_gift(task: &Loaded) -> Option<(Id, Id, Id)> {
 }
 
 impl Act<'_> {
-    pub fn get(&self, args: TaskRef) -> Result<Answer, Refusal> {
-        let task = ready!(self.load(args.task));
-        let seen = ready!(self.seen(&task, true, &BTreeMap::new()));
-        let mut answer = done(&seen, Batch::new())?;
-        // A task that names a reviewer or has a short name says so after the landed form; any other answer ends where
-        // that form ends.
-        if let Some(review) = task.review() {
-            let review = postcard::to_allocvec(&review);
-            answer.output.extend(review.expect("an output form encodes: plain data"));
-        }
-        Ok(answer)
-    }
-
     /// Consume the optional suffix here, not in the shared prefix decoder. Plain
     /// calls (including unrecognised suffixes) stay on the TaskRef read.
     pub fn get_query(&self, raw: &[u8]) -> Result<Answer, Refusal> {
@@ -65,17 +52,18 @@ impl Act<'_> {
                 "the arguments of tasks.get do not read as its input form",
             )
         })?;
-        if tail != [1] {
-            return self.get(args);
-        }
         let task = ready!(self.load(args.task));
         let seen = ready!(self.seen(&task, true, &BTreeMap::new()));
         let mut answer = done(&seen, Batch::new())?;
-        let view = postcard::to_allocvec(&self.dispatch_view(&task)).expect("plain dispatch data");
-        let length = u32::try_from(view.len())
-            .map_err(|_| refuse(words::ROW_UNREADABLE, "dispatch projection too large"))?;
-        answer.output.extend(view);
-        answer.output.extend(length.to_le_bytes());
+        if tail == [1] {
+            let view = postcard::to_allocvec(&self.dispatch_view(&task)).expect("plain dispatch data");
+            let length = u32::try_from(view.len())
+                .map_err(|_| refuse(words::ROW_UNREADABLE, "dispatch projection too large"))?;
+            answer.output.extend(view);
+            answer.output.extend(length.to_le_bytes());
+        } else if let Some(review) = task.review() {
+            answer.output.extend(postcard::to_allocvec(&review).expect("an output form encodes: plain data"));
+        }
         Ok(answer)
     }
 
@@ -225,52 +213,36 @@ impl Act<'_> {
         Some(PriorCheck { result: kept.result, behind: row.behind, judged: row.judged, done_means })
     }
 
-    /// `tasks.questions` (row m3-question-rows-inside): the asks at the call's place, in the order of their ids, each
-    /// with the row it hangs on (its id and line), the question in full, its asker and when it was asked, what the
-    /// asker does meanwhile, its state and its answer: the ask's closing result (a steering answer), its text whole,
-    /// who wrote it and when. `asker` keeps the asks of that person; `open_only` those still open.
     pub fn questions(&self, args: QuestionsArgs) -> Result<Answer, Refusal> {
-        let keep = |task: &Loaded| {
-            task.meta.role == Role::Ask
-                && task.meta.ask.is_some()
-                && args.asker.is_none_or(|asker| task.standing.owner == Some(asker))
-                && !(args.open_only && task.state != TaskState::Asked)
-        };
-        let (mut questions, mut from) = (Vec::new(), None);
-        loop {
-            // A task that is no ask is passed over on its own row, its parts unread (`keep` turns it down).
-            let walked = ready!(self.walk_where(
-                from,
-                ceilings::TASKS_READ,
-                |meta| meta.role == Role::Ask && meta.ask.is_some(),
-                |task| Ok(keep(task)),
-            ));
-            for ask in &walked.tasks {
-                let Some(spec) = &ask.meta.ask else { continue };
+        let mut questions = Vec::new();
+        ready!(self.walk_all(
+            |meta| meta.role == Role::Ask && meta.ask.is_some(),
+            |ask| Ok(args.asker.is_none_or(|asker| ask.standing.owner == Some(asker))
+                && (!args.open_only || ask.state == TaskState::Asked)),
+            |ask| {
+                let Some(spec) = &ask.meta.ask else { return Ok(()) };
                 let row = match ask.meta.parent {
-                    Some(parent) => ready!(self.try_load(parent)),
+                    Some(parent) => self.try_load(parent)?,
                     None => None,
                 };
-                let asked = made(ask);
-                let answer = ask.closing().map(|(seen, row)| QuestionAnswer { text: row.text.clone(), by: row.by, at: seen.at });
+                let answer = ask.closing().map(|(seen, row)| QuestionAnswer {
+                    text: row.text.clone(), by: row.by, at: seen.at,
+                });
                 questions.push(QuestionSeen {
                     ask: ask.id,
                     row: ask.meta.parent,
                     row_line: row.map(|row| row.line),
                     question: spec.what.clone(),
                     asker: ask.standing.owner,
-                    asked_at: asked.map(|seen| seen.at),
+                    asked_at: made(&ask).map(|seen| seen.at),
                     meanwhile: spec.default,
                     state: ask.state,
                     answer,
                     until: (ask.state == TaskState::Asked).then_some(spec.until).flatten(),
                 });
-            }
-            match walked.next {
-                Some(next) => from = Some(next),
-                None => break,
-            }
-        }
+                Ok(())
+            },
+        ));
         done(&QuestionsSeen { questions }, Batch::new())
     }
 
@@ -309,7 +281,7 @@ impl Act<'_> {
             // What is next is read as `ready_page` reads it: open to take, with a result on everything it waits on.
             return self.newest_page(args.after, count, |task| {
                 if args.ready_only {
-                    Ok(next_up(task) && self.seen(task, false, &BTreeMap::new())?.ready)
+                    Ok(next_up(task) && self.waits_ready(&task.meta.waits_on, &BTreeMap::new())?)
                 } else {
                     Ok(wanted(task))
                 }
@@ -337,34 +309,23 @@ impl Act<'_> {
         Ok(ListSeen { more: next.is_some(), tasks: seen, unreadable: walked.unreadable, next, cut: None, waits, short_names })
     }
 
-    /// What is next (`ready_only`): open to take (a task held for an assign is no one's next), and everything it waits on has a result (read once when it is not among
-    /// these); in the order its owner gave (the priority of `tasks.revise`, 1 first; a task with none after those
-    /// with one), then by id. Every open task of the place is walked, walk after walk, so the order is the place's
-    /// and not one walk's. A page is cut as a room's read is: `next` names its last task when more ready tasks
-    /// follow, and a call with that `after` goes on after it in this order (a task taken since keeps its place in
-    /// the order: its priority and id are read again).
+    // Order the whole ready set before cutting a page. The cursor's task may
+    // have been taken since the last read, but it still has an order key.
     fn ready_page(&self, after: Option<Id>, count: usize, keep: impl Fn(&Loaded) -> bool) -> Reading<ListSeen> {
-        let (mut open, mut unreadable, mut from) = (Vec::new(), 0, None);
-        loop {
-            let walked =
-                self.walk_where(from, ceilings::TASKS_READ, |_| true, |task| Ok(keep(task)))?;
-            unreadable += walked.unreadable;
-            open.extend(walked.tasks);
-            match walked.next {
-                Some(next) => from = Some(next),
-                None => break,
-            }
-        }
+        let mut open = Vec::new();
+        let unreadable = self.walk_all(|_| true, |task| Ok(keep(task)), |task| {
+            open.push(task);
+            Ok(())
+        })?;
         let states = Self::states(&open);
         let order = |task: &Loaded| Self::order_key(task.meta.priority, task.id);
         let mut ready = Vec::new();
         for task in &open {
-            let seen = self.seen(task, false, &states)?;
-            if seen.state == TaskState::Open && seen.ready {
-                ready.push((task, seen));
+            if self.waits_ready(&task.meta.waits_on, &states)? {
+                ready.push(task);
             }
         }
-        ready.sort_by_key(|(task, _)| order(*task));
+        ready.sort_by_key(|task| order(task));
         let start = match after {
             None => 0,
             Some(after) => {
@@ -373,15 +334,14 @@ impl Act<'_> {
                     None => self.try_load(after)?.map(|task| order(&task)),
                 };
                 let at = at.ok_or_else(|| refuse(words::INPUT_UNREADABLE, "the `after` of a ready read names no task of this place the reader is shown"))?;
-                ready.partition_point(|(task, _)| order(*task) <= at)
+                ready.partition_point(|task| order(task) <= at)
             }
         };
         let end = start.saturating_add(count).min(ready.len());
-        let next = (end < ready.len() && end > start).then(|| ready[end - 1].0.id);
-        let given: Vec<(&Loaded, TaskSeen)> = ready.drain(start..end).collect();
-        let short_names = given.iter().filter_map(|(task, _)| task.task_short_name()).collect();
-        let tasks = given.into_iter().map(|(_, seen)| (0, seen)).collect();
-        // A task that is next is open: no result of it waits.
+        let next = (end < ready.len() && end > start).then(|| ready[end - 1].id);
+        let page = &ready[start..end];
+        let short_names = page.iter().filter_map(|task| task.task_short_name()).collect();
+        let tasks = page.iter().map(|task| (0, self.details(task, false, true))).collect();
         Ok(ListSeen { more: next.is_some(), tasks, unreadable, next, short_names, ..ListSeen::default() })
     }
 

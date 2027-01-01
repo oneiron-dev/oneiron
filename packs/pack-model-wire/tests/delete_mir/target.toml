@@ -1,0 +1,19 @@
+source = "body.rs"
+root = "body::delete_end"
+item = "fn delete_end(status: u16) -> Option<bool> {"
+lemmas = ["Lemmas", "Calls"]
+
+[[fault]]
+name = "not found treated as refusal"
+before = "404 | 410 | 500.."
+after = "410 | 500.."
+
+[[fault]]
+name = "gone treated as refusal"
+before = "404 | 410 | 500.."
+after = "404 | 500.."
+
+[[fault]]
+name = "client error confirms deletion"
+before = "400..=499 => Some(false)"
+after = "400..=499 => Some(true)"

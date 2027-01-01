@@ -8,14 +8,15 @@
 //! fingerprint of [`pin_stored_bytes`], handed in: hashing is one place.
 
 use crate::forms::slot::{
-    CallKind, Failure, FailureClass, Finish, InputUsage, ModelHere, OutputUsage, Part, SlotAnswer,
+    CallKind, Finish, InputUsage, ModelHere, OutputUsage, Part, Role, SlotAnswer,
     SlotRequest, Usage,
 };
 use crate::served_at_home::served;
-use crate::slot_failure::Unserved;
 use crate::declaration::WEIGHTS_SOURCE_HOST;
 use crate::forms::{LicenceYes, ModelPin, WantAsked, WeightsNamed, WeightsRow, WeightsState, WeightsStatus};
-use crate::slot_failure::{may_serve, unserved_answer};
+use crate::slot_failure::{Unserved, may_serve, unserved_answer, wrong_request};
+use std::borrow::Cow;
+use std::num::NonZeroU64;
 use crate::weights_licence::{LicenceAnswer, admit_want, card_licence};
 use crate::weights_pin::{PinRefusal, card_path, check_pin, fetch_path};
 use crate::weights_state::{FetchRun, fetch_begins, next_file, want_again, wanted};
@@ -157,8 +158,7 @@ pub fn status(rows: &[WeightsRow]) -> WeightsStatus {
 /// that hands either is read alike. An unreadable request ends the call (`InvalidRequest`); nothing was done.
 pub fn serve_admits(request: &[u8], here: &[ModelHere]) -> Result<SlotRequest, SlotAnswer> {
     let Ok((asked, _route_name)) = postcard::take_from_bytes::<SlotRequest>(request) else {
-        let failure = Failure { class: FailureClass::InvalidRequest, retry_after_secs: None, resets_at: Vec::new(), spent: None, detail: "local.request_unreadable".into() };
-        return Err(SlotAnswer::Failed(failure));
+        return Err(wrong_request("local.request_unreadable"));
     };
     may_serve(&asked, here).map(|()| asked).map_err(unserved_answer)
 }
@@ -193,88 +193,72 @@ pub struct TextGenerateOutcome {
     pub completion_tokens: u64,
 }
 
-fn invalid_param(detail: &str) -> SlotAnswer {
-    SlotAnswer::Failed(Failure {
-        class: FailureClass::InvalidRequest,
-        retry_after_secs: None,
-        resets_at: Vec::new(),
-        spent: None,
-        detail: detail.into(),
-    })
+/// Both device encodings validate the same text parts and sampling limits.
+/// Keep message boundaries until the caller chooses a plain or chat encoding.
+pub(crate) struct TextPlan<'a> {
+    pub lines: Vec<(Role, Cow<'a, str>)>,
+    pub temperature: Option<f64>,
+    pub top_k: Option<u32>,
+    pub top_p: Option<f64>,
+    pub max_tokens: u64,
+    pub seed: Option<u64>,
 }
 
-/// Translate an admitted `SlotRequest` into a text-only generation ask for the local runtime.
-pub fn slot_request_to_text_generate(request: &SlotRequest) -> Result<TextGenerateAsk, SlotAnswer> {
+impl TextPlan<'_> {
+    pub fn text(&self) -> String {
+        self.lines.iter().map(|(_, line)| line.as_ref()).collect::<Vec<_>>().join("\n")
+    }
+}
+
+pub(crate) fn parameter<T: std::str::FromStr>(raw: Option<&String>, error: &str) -> Result<Option<T>, SlotAnswer> {
+    raw.map(|value| value.parse()).transpose().map_err(|_| wrong_request(error))
+}
+
+pub(crate) fn text_plan(request: &SlotRequest) -> Result<TextPlan<'_>, SlotAnswer> {
+    let unsupported = || unserved_answer(Unserved::KindNotTaken);
     if request.kind != CallKind::Generate {
-        return Err(unserved_answer(Unserved::KindNotTaken));
+        return Err(unsupported());
     }
     let mut lines = Vec::with_capacity(request.messages.len());
     for message in &request.messages {
-        let mut combined = String::new();
+        let mut line = Cow::Borrowed("");
         for part in &message.parts {
-            match part {
-                Part::Text { text, .. } => combined.push_str(text),
-                _ => return Err(unserved_answer(Unserved::KindNotTaken)),
-            }
+            let Part::Text { text, .. } = part else { return Err(unsupported()) };
+            line += text.as_str();
         }
-        lines.push(combined);
+        lines.push((message.role, line));
     }
-    let text = lines.join("\n");
-    let temperature = match request.params.get("temperature") {
-        Some(raw) => match raw.parse::<f64>() {
-            Ok(v) if v.is_finite() && v >= 0.0 => v,
-            _ => return Err(invalid_param("local.invalid_temperature")),
-        },
-        None => 0.0,
-    };
-    let top_k = match request.params.get("top_k") {
-        Some(raw) => match raw.parse::<u32>() {
-            Ok(v) => Some(v),
-            Err(_) => return Err(invalid_param("local.invalid_top_k")),
-        },
-        None => None,
-    };
-    let top_p = match request.params.get("top_p") {
-        Some(raw) => match raw.parse::<f64>() {
-            Ok(v) if v.is_finite() && v > 0.0 && v <= 1.0 => Some(v),
-            _ => return Err(invalid_param("local.invalid_top_p")),
-        },
-        None => None,
-    };
-    let provider_ceiling = std::num::NonZeroU64::new(request.limits.provider_max_output_tokens);
-    let explicit_max = request
-        .params
-        .get("max_tokens")
-        .or_else(|| request.params.get("max_output_tokens"));
-    let max_tokens = match explicit_max {
-        Some(raw) => match raw.parse::<u64>() {
-            Ok(v) if v >= 1 => provider_ceiling.map_or(v, |cap| v.min(cap.get())),
-            _ => return Err(invalid_param("local.invalid_max_tokens")),
-        },
-        None => {
-            let model_limit = std::num::NonZeroU64::new(request.limits.max_output_tokens);
-            match (model_limit, provider_ceiling) {
-                (Some(lim), Some(prov)) => lim.get().min(prov.get()),
-                (Some(lim), None) => lim.get(),
-                (None, Some(prov)) => prov.get(),
-                (None, None) => DEFAULT_TEXT_MAX_TOKENS,
-            }
-        }
-    };
-    let seed = match request.params.get("seed") {
-        Some(raw) => match raw.parse::<u64>() {
-            Ok(v) => Some(v),
-            Err(_) => return Err(invalid_param("local.invalid_seed")),
-        },
-        None => None,
-    };
+    let params = &request.params;
+    let temperature = parameter::<f64>(params.get("temperature"), "local.invalid_temperature")?;
+    if temperature.is_some_and(|v| !v.is_finite() || v < 0.0) {
+        return Err(wrong_request("local.invalid_temperature"));
+    }
+    let top_k = parameter(params.get("top_k"), "local.invalid_top_k")?;
+    let top_p = parameter::<f64>(params.get("top_p"), "local.invalid_top_p")?;
+    if top_p.is_some_and(|v| !(v > 0.0 && v <= 1.0)) {
+        return Err(wrong_request("local.invalid_top_p"));
+    }
+    // Explicit limits override the model default. The provider ceiling always applies.
+    let explicit = params.get("max_tokens").or_else(|| params.get("max_output_tokens"));
+    let max_tokens = parameter::<NonZeroU64>(explicit, "local.invalid_max_tokens")?
+        .or_else(|| NonZeroU64::new(request.limits.max_output_tokens))
+        .into_iter()
+        .chain(NonZeroU64::new(request.limits.provider_max_output_tokens))
+        .min()
+        .map_or(DEFAULT_TEXT_MAX_TOKENS, NonZeroU64::get);
+    let seed = parameter(params.get("seed"), "local.invalid_seed")?;
+    Ok(TextPlan { lines, temperature, top_k, top_p, max_tokens, seed })
+}
+
+pub fn slot_request_to_text_generate(request: &SlotRequest) -> Result<TextGenerateAsk, SlotAnswer> {
+    let plan = text_plan(request)?;
     Ok(TextGenerateAsk {
-        text,
-        temperature,
-        top_k,
-        top_p,
-        max_tokens,
-        seed,
+        text: plan.text(),
+        temperature: plan.temperature.unwrap_or_default(),
+        top_k: plan.top_k,
+        top_p: plan.top_p,
+        max_tokens: plan.max_tokens,
+        seed: plan.seed,
     })
 }
 
@@ -325,12 +309,11 @@ pub fn not_ready_answer() -> SlotAnswer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::slot::SlotRequestOnRoute;
-    use crate::slot_failure::tests::request;
-    use crate::declaration::WEIGHTS_SOURCE_HOST;
-    use crate::forms::LicenceYes;
-    use crate::weights_pin::{card_path, sha256_bytes};
-    use core_pack_api::{FarAnswer, RequestFrame};
+    use crate::device_talk::{DeviceCall, InputEncoding};
+    use crate::forms::slot::FailureClass;
+    use crate::test_slot::{message, request, text};
+    use crate::tests::failed;
+    use crate::weights_pin::sha256_bytes;
     use crate::weights_pin::tests::pin;
     use crate::weights_state::{FetchRun, file_held};
     use proptest::prelude::*;
@@ -360,55 +343,76 @@ mod tests {
         row
     }
 
+    use WantOutcome::{LicenceShown, PinRefused, Taken};
+    const NC: &str = "cc-by-nc-4.0";
+    const CARD_NONCOMMERCIAL: &[u8] = b"---\nlicense: cc-by-nc-4.0\n---\n";
+
+    fn with_card(req: &WantAsked, bytes: &[u8]) -> WantOutcome {
+        want(req, Some(&card_of(&pin(), bytes)), &[], "k".into(), false)
+    }
+
     #[test]
-    fn want_checks_the_pin_then_the_licence_then_arms_the_fetch() {
+    fn only_a_yes_for_the_fetched_licence_is_kept() {
         let mut bad = asked(None);
         bad.pin.source.revision = "main".into();
-        assert_eq!(want(&bad, Some(&card_of(&pin(), CARD)), &[], "k".into(), false), WantOutcome::PinRefused(PinRefusal::RevisionNotACommit));
-        let mut gated = asked(None);
-        gated.pin.licence.id = "cc-by-nc-4.0".into();
-        assert!(matches!(want(&gated, Some(&card_of(&gated.pin, CARD_NONCOMMERCIAL)), &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("cc-by-nc-4.0")));
-        gated.licence_yes = Some(LicenceYes { id: Some("cc-by-nc-4.0".into()) });
-        assert!(matches!(want(&gated, Some(&card_of(&gated.pin, CARD_NONCOMMERCIAL)), &[], "k".into(), false), WantOutcome::Taken { row } if row.licence_yes.is_some() && row.state == WeightsState::Wanted));
-    }
+        assert_eq!(with_card(&bad, CARD), PinRefused(PinRefusal::RevisionNotACommit));
 
-    #[test]
-    fn a_request_on_a_loopback_route_is_answered_and_handed_on() {
-        let here = [ModelHere { model: "example-embed".into(), ready: true, kinds: vec![crate::forms::slot::CallKind::Embed] }];
-        let on_route = SlotRequestOnRoute { request: request(crate::forms::slot::CallKind::Embed, "example-embed", Some("127.0.0.1")), route_name: "model.route.x".into() };
-        let answer = serve_admits(&postcard::to_allocvec(&on_route).unwrap(), &here).unwrap_err();
-        assert!(matches!(answer, SlotAnswer::Failed(Failure { class: FailureClass::RouteRefused, .. })));
-        assert!(matches!(serve_admits(b"\xff\xff", &here), Err(SlotAnswer::Failed(Failure { class: FailureClass::InvalidRequest, .. }))));
-    }
-
-    #[test]
-    fn a_stray_quote_on_the_cards_licence_is_asked_never_taken_as_permissive() {
-        for card in [&b"---\nlicense: apache-2.0\"\n---\n"[..], b"---\nlicense: '\"apache-2.0\"'\n---\n"] {
-            let outcome = want(&asked(None), Some(&card_of(&pin(), card)), &[], "k".into(), false);
-            assert!(matches!(&outcome, WantOutcome::LicenceShown { .. }), "{outcome:?}");
+        for typed in [NC, "mit", "apache-2.0"] {
+            for (bytes, licence) in
+                [(CARD_NONCOMMERCIAL, Some(NC)), (b"".as_slice(), None), (b"# no front matter\n", None)]
+            {
+                let named = licence.unwrap_or("none named");
+                let mut req = asked(None);
+                req.pin.licence.id = typed.into();
+                for yes in [
+                    None,
+                    Some(LicenceYes { id: None }),
+                    asked(Some("apache-2.0")).licence_yes,
+                    asked(Some("mit")).licence_yes,
+                    asked(Some("CC-BY-NC-4.0")).licence_yes,
+                    asked(Some(NC)).licence_yes,
+                ] {
+                    req.licence_yes = yes;
+                    let accepted = req.licence_yes.as_ref() == Some(&LicenceYes { id: licence.map(Into::into) });
+                    match with_card(&req, bytes) {
+                        Taken { row } if accepted => {
+                            assert_eq!(row.licence_yes, req.licence_yes);
+                            assert_eq!(row.state, WeightsState::Wanted);
+                        }
+                        LicenceShown { line } if !accepted => assert!(line.contains(named), "{line}"),
+                        got => panic!("{typed} {named} {:?}: {got:?}", req.licence_yes),
+                    }
+                }
+            }
         }
-        for card in [&b"---\nlicense: apache-2.0\n---\n"[..], b"---\nlicense: 'apache-2.0'\n---\n", b"---\nlicense: \"apache-2.0\"\n---\n"] {
-            let outcome = want(&asked(None), Some(&card_of(&pin(), card)), &[], "k".into(), false);
-            assert!(matches!(&outcome, WantOutcome::Taken { row } if row.licence_yes.is_none()), "{outcome:?}");
+    }
+
+    #[test]
+    fn only_one_balanced_pair_of_quotes_leaves_a_permissive_id() {
+        let apache = Some("apache-2.0");
+        for (value, id) in [
+            ("apache-2.0", apache),
+            ("'apache-2.0'", apache),
+            ("\"apache-2.0\"", apache),
+            ("apache-2.0\"", Some("apache-2.0\"")),
+            ("'\"apache-2.0\"'", Some("\"apache-2.0\"")),
+            ("\"apache-2.0'", Some("\"apache-2.0'")),
+            ("'apache-2.0", Some("'apache-2.0")),
+            ("\"", Some("\"")),
+            ("\"\"", None),
+        ] {
+            let card = format!("---\nlicense: {value}\n---\n");
+            assert_eq!(card_licence(card.as_bytes()).as_deref(), id);
+            for req in [asked(None), asked(apache)] {
+                match with_card(&req, card.as_bytes()) {
+                    Taken { row } if id == apache => assert_eq!(row.licence_yes, None),
+                    LicenceShown { .. } if id != apache => {}
+                    got => panic!("{value}: {got:?}"),
+                }
+            }
         }
     }
 
-    /// The model card at the pinned commit, declaring a non-commercial licence.
-    const CARD_NONCOMMERCIAL: &[u8] = b"---\nlicense: cc-by-nc-4.0\n---\n# example-embed\n";
-
-    #[test]
-    fn the_licence_is_the_cards_at_the_pinned_commit_never_the_id_the_caller_typed() {
-        let mut typed = asked(None);
-        typed.pin.licence.id = "mit".into();
-        assert!(matches!(want(&typed, Some(&card_of(&typed.pin, CARD_NONCOMMERCIAL)), &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("cc-by-nc-4.0")));
-        assert!(matches!(want(&typed, Some(&card_of(&typed.pin, b"# a card with no front matter\n")), &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("none named")));
-        typed.licence_yes = Some(LicenceYes { id: Some("cc-by-nc-4.0".into()) });
-        assert!(matches!(want(&typed, Some(&card_of(&typed.pin, CARD_NONCOMMERCIAL)), &[], "k".into(), false), WantOutcome::Taken { row } if row.licence_yes.is_some()));
-    }
-
-    /// The card classed is the fetch of THIS pin's card: the GET of `card_path(pin)` (same repository, same commit)
-    /// at the declared host, with no body and no login. Another repository's card, another commit's, bytes the caller
-    /// shaped as another request, and a want with no card read are refused, even with a yes to the id they show.
     #[test]
     fn the_card_classed_is_only_the_fetch_of_this_pins_card_at_its_commit() {
         let wanted = asked(Some("apache-2.0"));
@@ -420,192 +424,148 @@ mod tests {
         for other in [other_repo, other_commit] {
             assert_eq!(refused(Some(&card_of(&other, CARD))), WantOutcome::PinRefused(PinRefusal::CardNotOfThePin));
         }
-        let shaped: [&dyn Fn(&mut RequestFrame); 7] = [
-            &|r| r.headers = vec![("range".into(), "bytes=0-3".into())],
-            &|r| {
-                let id = core_pack_api::base::fingerprint::Id::of(core_pack_api::base::fingerprint::Purpose::new("test.stand-in-login"), &[b"0001"]);
-                let destination = core_pack_api::decls::secret::Destination { host: WEIGHTS_SOURCE_HOST.into(), subdomains: false };
+        let shaped: [fn(&mut RequestFrame); 7] = [
+            |r| r.headers = vec![("range".into(), "bytes=0-3".into())],
+            |r| {
+                use core_pack_api::base::fingerprint::{Id, Purpose};
+                let id = Id::of(Purpose::new("test.stand-in-login"), &[b"0001"]);
+                let destination =
+                    core_pack_api::decls::secret::Destination { host: WEIGHTS_SOURCE_HOST.into(), subdomains: false };
                 r.login = Some(core_pack_api::LoginUse { login: id, account: id, destination });
             },
-            &|r| r.host = "127.0.0.1".into(),
-            &|r| r.method = "POST".into(),
-            &|r| r.body = CARD.to_vec(),
-            &|r| r.query = vec![("file".into(), "README.md".into())],
-            &|r| r.path = format!("{}/../README.md", r.path),
+            |r| r.host = "127.0.0.1".into(),
+            |r| r.method = "POST".into(),
+            |r| r.body = CARD.to_vec(),
+            |r| r.query = vec![("file".into(), "README.md".into())],
+            |r| r.path = format!("{}/../README.md", r.path),
         ];
         for shape in shaped {
             let mut card = card_of(&pin(), CARD);
             shape(&mut card.request);
             assert_eq!(refused(Some(&card)), WantOutcome::PinRefused(PinRefusal::CardNotOfThePin));
         }
-        assert_eq!(refused(None), WantOutcome::PinRefused(PinRefusal::CardNotFetched), "a yes with no card read is never taken");
+        assert_eq!(
+            refused(None),
+            WantOutcome::PinRefused(PinRefusal::CardNotFetched),
+            "a yes with no card read is never taken"
+        );
         for status in [206, 302, 500] {
             let mut not_the_card = card_of(&pin(), CARD);
             not_the_card.answer.status = status;
-            assert_eq!(refused(Some(&not_the_card)), WantOutcome::PinRefused(PinRefusal::CardNotFetched), "{status}: not the whole card");
+            assert_eq!(
+                refused(Some(&not_the_card)),
+                WantOutcome::PinRefused(PinRefusal::CardNotFetched),
+                "{status}: not the whole card"
+            );
         }
         let mut absent = card_of(&pin(), b"");
         absent.answer.status = 404;
-        assert!(matches!(want(&asked(None), Some(&absent), &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("none named")));
+        assert!(
+            matches!(want(&asked(None), Some(&absent), &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("none named"))
+        );
     }
 
-    /// A yes is given to the id a line showed: it takes only a want whose card shows that same id, and a card that
-    /// shows another id (or none) is shown again. A card naming none is taken on a yes given to "none named" only.
     #[test]
-    fn a_yes_is_honoured_only_for_the_id_the_card_shows() {
-        let card = card_of(&pin(), CARD_NONCOMMERCIAL);
-        for other in [Some("apache-2.0"), Some("CC-BY-NC-4.0"), None] {
-            let wanted = WantAsked { pin: pin(), licence_yes: Some(LicenceYes { id: other.map(Into::into) }) };
-            assert!(matches!(want(&wanted, Some(&card), &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("cc-by-nc-4.0")), "{other:?}");
-        }
-        let WantOutcome::Taken { row } = want(&asked(Some("cc-by-nc-4.0")), Some(&card), &[], "k".into(), false) else { panic!() };
-        assert_eq!(row.licence_yes, Some(LicenceYes { id: Some("cc-by-nc-4.0".into()) }));
-        let blank = card_of(&pin(), b"");
-        assert!(matches!(want(&asked(Some("mit")), Some(&blank), &[], "k".into(), false), WantOutcome::LicenceShown { .. }));
-        let to_none = WantAsked { pin: pin(), licence_yes: Some(LicenceYes { id: None }) };
-        assert!(matches!(want(&to_none, Some(&blank), &[], "k".into(), false), WantOutcome::Taken { row } if row.licence_yes == to_none.licence_yes));
-        let WantOutcome::Taken { row } = want(&asked(Some("apache-2.0")), Some(&card_of(&pin(), CARD)), &[], "k".into(), false) else { panic!() };
-        assert_eq!(row.licence_yes, None, "a permissive card asks no yes, so none is stored");
-    }
-
-    /// Drop's answer carries the id its yes was given to; the undo's want is taken only while the card it reads,
-    /// of the stored pin, shows that same id.
-    #[test]
-    fn a_drops_undo_is_taken_only_while_the_stored_pins_card_shows_the_id_said_yes_to() {
-        let WantOutcome::Taken { row } = want(&asked(Some("cc-by-nc-4.0")), Some(&card_of(&pin(), CARD_NONCOMMERCIAL)), &[], "k".into(), false) else { panic!() };
+    fn undo_rechecks_the_card_against_the_stored_licence_approval() {
+        let req = asked(Some(NC));
+        let Taken { row } = with_card(&req, CARD_NONCOMMERCIAL) else { panic!() };
         let undo = drop_row(Some(fetch_whole(&row).row())).unwrap();
-        assert_eq!(undo, WantAsked { pin: pin(), licence_yes: Some(LicenceYes { id: Some("cc-by-nc-4.0".into()) }) });
-        assert!(matches!(want(&undo, Some(&card_of(&pin(), CARD_NONCOMMERCIAL)), &[], "k".into(), false), WantOutcome::Taken { .. }));
-        let conditional = card_of(&pin(), b"---\nlicense: gemma\n---\n");
-        assert!(matches!(want(&undo, Some(&conditional), &[], "k".into(), false), WantOutcome::LicenceShown { line } if line.contains("gemma")));
-        let mut other_commit = pin();
-        other_commit.source.revision = "b".repeat(40);
-        assert_eq!(want(&undo, Some(&card_of(&other_commit, CARD_NONCOMMERCIAL)), &[], "k".into(), false), WantOutcome::PinRefused(PinRefusal::CardNotOfThePin));
-        assert_eq!(want(&undo, None, &[], "k".into(), false), WantOutcome::PinRefused(PinRefusal::CardNotFetched));
+        assert_eq!(undo, req);
+        assert!(matches!(with_card(&undo, CARD_NONCOMMERCIAL), Taken { .. }));
+        let changed = with_card(&undo, b"---\nlicense: gemma\n---\n");
+        assert!(matches!(changed, LicenceShown { line } if line.contains("gemma")));
+        let mut other = pin();
+        other.source.revision = "b".repeat(40);
+        let card = card_of(&other, CARD_NONCOMMERCIAL);
+        let check = |read| want(&undo, read, &[], "k".into(), false);
+        assert_eq!(check(Some(&card)), PinRefused(PinRefusal::CardNotOfThePin));
+        assert_eq!(check(None), PinRefused(PinRefusal::CardNotFetched));
+    }
+
+    fn generate() -> SlotRequest {
+        let mut req = request(CallKind::Generate, "local-a", "this-machine", "local");
+        req.messages.push(message(Role::User, "moon"));
+        req
     }
 
     #[test]
-    fn slot_request_translates_to_text_generate_and_back_to_served_at_home() {
-        use crate::forms::slot::{Message, Role};
-        let mut req = request(CallKind::Generate, "local-a", None);
-        req.messages = vec![Message {
-            role: Role::User,
-            parts: vec![Part::Text {
+    fn text_round_trip_preserves_sampling_and_reports_local_usage() {
+        let mut req = generate();
+        req.params = [("temperature", "0.5"), ("top_k", "8"), ("top_p", "0.9"), ("max_tokens", "12"), ("seed", "42")]
+            .map(|(k, v)| (k.into(), v.into()))
+            .into();
+        assert_eq!(
+            slot_request_to_text_generate(&req).unwrap(),
+            TextGenerateAsk {
                 text: "moon".into(),
-                signature: None,
-            }],
-        }];
-        req.params.insert("temperature".into(), "0.5".into());
-        req.params.insert("top_k".into(), "8".into());
-        req.params.insert("top_p".into(), "0.9".into());
-        req.params.insert("max_tokens".into(), "12".into());
-        req.params.insert("seed".into(), "42".into());
-
-        let ask = slot_request_to_text_generate(&req).expect("valid generate request");
-        assert_eq!(ask.text, "moon");
-        assert_eq!(ask.temperature, 0.5);
-        assert_eq!(ask.top_k, Some(8));
-        assert_eq!(ask.top_p, Some(0.9));
-        assert_eq!(ask.max_tokens, 12);
-        assert_eq!(ask.seed, Some(42));
-
-        let ans = text_generate_to_slot_answer(TextGenerateOutcome {
+                temperature: 0.5,
+                top_k: Some(8),
+                top_p: Some(0.9),
+                max_tokens: 12,
+                seed: Some(42),
+            }
+        );
+        let answer = text_generate_to_slot_answer(TextGenerateOutcome {
             text: "light".into(),
             finish: TextFinish::Length,
             prompt_tokens: 2,
             completion_tokens: 12,
         });
-        match ans {
-            SlotAnswer::Served { parts, terminal } => {
-                assert_eq!(
-                    parts,
-                    vec![Part::Text {
-                        text: "light".into(),
-                        signature: None,
-                    }]
-                );
-                assert_eq!(terminal.finish, Finish::Length);
-                assert_eq!(terminal.model_answered, None);
-                assert_eq!(terminal.partial, None);
-                let usage = terminal.usage.expect("usage recorded");
-                assert_eq!(usage.input.total, 2);
-                assert_eq!(usage.output.total, 12);
-            }
-            other => panic!("expected served answer, got {other:?}"),
-        }
-
-        let mut bad = req.clone();
-        bad.params.insert("max_tokens".into(), "0".into());
-        assert!(matches!(
-            slot_request_to_text_generate(&bad),
-            Err(SlotAnswer::Failed(Failure {
-                class: FailureClass::InvalidRequest,
-                ..
-            }))
-        ));
-
-        let missing = missing_model_answer();
-        assert!(matches!(
-            missing,
-            SlotAnswer::Failed(Failure {
-                class: FailureClass::NotSent,
-                detail,
-                ..
-            }) if detail == "local.not_ready"
-        ));
+        let SlotAnswer::Served { parts, terminal } = answer else { panic!("{answer:?}") };
+        assert_eq!(parts, [text("light")]);
+        assert_eq!(terminal.finish, Finish::Length);
+        assert_eq!(terminal.model_answered, None);
+        assert_eq!(terminal.partial, None);
+        let usage = terminal.usage.unwrap();
+        assert_eq!((usage.input.total, usage.output.total), (2, 12));
     }
 
     #[test]
-    fn explicit_max_tokens_is_capped_by_nonzero_provider_ceiling() {
-        use crate::forms::slot::{Message, Role};
-        let mut req = request(CallKind::Generate, "local-a", None);
-        req.messages = vec![Message {
-            role: Role::User,
-            parts: vec![Part::Text {
-                text: "moon".into(),
-                signature: None,
-            }],
-        }];
-        req.limits.provider_max_output_tokens = 256;
+    fn invalid_sampling_fails_before_either_device_encoding() {
+        for (key, raw, detail) in [
+            ("max_tokens", "0", "max_tokens"),
+            ("max_output_tokens", "-1", "max_tokens"),
+            ("seed", "01.5", "seed"),
+            ("top_p", "NaN", "top_p"),
+            ("top_p", "0", "top_p"),
+            ("temperature", "-1", "temperature"),
+            ("top_k", "4294967296", "top_k"),
+        ] {
+            let mut req = generate();
+            req.params.insert(key.into(), raw.into());
+            let expected = failed(FailureClass::InvalidRequest, &format!("local.invalid_{detail}"));
+            assert_eq!(slot_request_to_text_generate(&req).unwrap_err(), expected);
+            for encoding in [InputEncoding::TextJson, InputEncoding::ChatJson] {
+                assert_eq!(DeviceCall::of(&req, encoding).unwrap_err(), expected);
+            }
+        }
+    }
 
-        req.params.insert("max_tokens".into(), "1000".into());
-        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 256);
-        req.params.insert("max_tokens".into(), "256".into());
-        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 256);
-        req.params.insert("max_tokens".into(), "100".into());
-        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 100);
-
-        req.params.remove("max_tokens");
-        req.params.insert("max_output_tokens".into(), "512".into());
-        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 256);
-        req.params.insert("max_output_tokens".into(), "64".into());
-        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 64);
-
-        req.limits.provider_max_output_tokens = 0;
-        req.params.insert("max_output_tokens".into(), "512".into());
-        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 512);
-        req.params.remove("max_output_tokens");
-        req.params.insert("max_tokens".into(), "1000".into());
-        assert_eq!(
-            slot_request_to_text_generate(&req).unwrap().max_tokens,
-            1000
-        );
-
-        req.params.clear();
-        req.limits.max_output_tokens = 0;
-        req.limits.provider_max_output_tokens = 0;
-        assert_eq!(
-            slot_request_to_text_generate(&req).unwrap().max_tokens,
-            DEFAULT_TEXT_MAX_TOKENS
-        );
-        req.limits.provider_max_output_tokens = 256;
-        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 256);
-        req.limits.max_output_tokens = 512;
-        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 256);
-        req.limits.max_output_tokens = 128;
-        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 128);
-        req.limits.provider_max_output_tokens = 0;
-        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 128);
+    #[test]
+    fn provider_caps_both_output_limit_spellings() {
+        let mut req = generate();
+        for (provider, caller, expected) in [(0, 0, 64), (256, 0, 256), (256, 512, 256), (256, 128, 128), (0, 128, 128)]
+        {
+            req.limits.max_output_tokens = caller;
+            req.limits.provider_max_output_tokens = provider;
+            assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, expected);
+        }
+        for key in ["max_tokens", "max_output_tokens"] {
+            for (provider, given, expected) in [
+                (0, 512, 512),
+                (0, 1000, 1000),
+                (256, 1000, 256),
+                (256, 512, 256),
+                (256, 256, 256),
+                (256, 100, 100),
+                (256, 64, 64),
+            ] {
+                req.limits.provider_max_output_tokens = provider;
+                req.params.insert(key.into(), given.to_string());
+                assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, expected);
+            }
+            req.params.remove(key);
+        }
     }
 
     proptest! {

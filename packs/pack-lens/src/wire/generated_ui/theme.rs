@@ -202,14 +202,6 @@ impl ThemeProvider {
         })
     }
 
-    /// The privileged basis is chosen by the Gate on lens.render. It does
-    /// not transfer to agents acting for others, packs or nested reads.
-    #[allow(dead_code)]
-    pub(crate) fn native(&self, cx: &ActContext, core: &dyn CoreCalls) -> Result<ResolvedTheme> {
-        let viewer = self.native_viewer(cx, core);
-        self.resolve_at(Preferences(&cx.settings), cx.at, viewer, false)
-    }
-
     /// Deterministic cache key covering every Setting, UTC month, and viewer identity read by theme resolution.
     pub(crate) fn cache_key(
         &self,
@@ -218,50 +210,36 @@ impl ThemeProvider {
         viewer: Option<Id>,
     ) -> Result<BlobHash> {
         let prefs = Preferences(settings);
-        let worn = prefs.text(keys::THEME_WORN, "")?;
-        let mode = prefs.choice(keys::THEME_SEASONAL_MODE, &["auto_calendar", "pin", "off"])?;
-        let pin = prefs.text(keys::THEME_SEASONAL_PIN, "")?;
-        let locale = prefs.text(keys::THEME_CALENDAR_LOCALE, "en-US")?;
-        let hemisphere = prefs.choice(keys::THEME_HEMISPHERE, &["north", "south"])?;
-        let contrast = prefs.choice(
-            keys::THEME_CONTRAST_PROFILE,
-            &["standard", "high", "colorblind_safe"],
-        )?;
-        let quiet_focus = prefs.flag(keys::THEME_QUIET_FOCUS, false)?;
-        let reduced_motion = prefs.flag(keys::THEME_REDUCED_MOTION, false)?;
-        let sound_haptics = prefs.text(keys::THEME_SOUND_HAPTICS, "off")?;
-        let ornaments = prefs.flag(keys::THEME_ORNAMENTS, true)?;
-        let month = utc_month(at);
-        let mut buf = Vec::with_capacity(
-            64 + worn.len() + mode.len() + pin.len() + locale.len() + sound_haptics.len(),
+        // Only a source-local lookup key. Render ETags use the resolved projection.
+        let inputs = (
+            prefs.text(keys::THEME_WORN, "")?,
+            prefs.choice(keys::THEME_SEASONAL_MODE, &["auto_calendar", "pin", "off"])?,
+            prefs.text(keys::THEME_SEASONAL_PIN, "")?,
+            prefs.text(keys::THEME_CALENDAR_LOCALE, "en-US")?,
+            prefs.choice(keys::THEME_HEMISPHERE, &["north", "south"])?,
+            prefs.choice(
+                keys::THEME_CONTRAST_PROFILE,
+                &["standard", "high", "colorblind_safe"],
+            )?,
+            prefs.flag(keys::THEME_QUIET_FOCUS, false)?,
+            prefs.flag(keys::THEME_REDUCED_MOTION, false)?,
+            prefs.text(keys::THEME_SOUND_HAPTICS, "off")?,
+            prefs.flag(keys::THEME_ORNAMENTS, true)?,
+            utc_month(at),
+            viewer,
         );
-        for s in [worn, mode, pin, locale, hemisphere, contrast, sound_haptics] {
-            buf.extend_from_slice(&(s.len() as u32).to_le_bytes());
-            buf.extend_from_slice(s.as_bytes());
-        }
-        buf.push(month);
-        buf.push(u8::from(quiet_focus));
-        buf.push(u8::from(reduced_motion));
-        buf.push(u8::from(ornaments));
-        match viewer {
-            Some(id) => {
-                buf.push(1);
-                buf.extend_from_slice(&id.to_stored());
-            }
-            None => buf.push(0),
-        }
-        Ok(BlobHash::of(&buf))
+        Ok(BlobHash::of(
+            &postcard::to_allocvec(&inputs).expect("theme inputs encode"),
+        ))
     }
 
-    /// Resolve public & private theme parts for rendering without tracking unused `ThemeOrigin` maps.
-    pub(crate) fn resolve_parts(
+    pub(crate) fn resolve_native(
         &self,
         settings: &SettingsInForce,
         at: Moment,
         viewer: Option<Id>,
-    ) -> Result<(ThemeProjection, Option<PrivateTheme>)> {
-        let resolved = self.resolve_at(Preferences(settings), at, viewer, false)?;
-        Ok((resolved.public, resolved.private))
+    ) -> Result<ResolvedTheme> {
+        self.resolve_at(Preferences(settings), at, viewer, false)
     }
 
     fn resolve_at(

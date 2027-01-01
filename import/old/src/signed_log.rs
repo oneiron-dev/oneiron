@@ -19,8 +19,6 @@
 //! with 64 raw bytes r || s whose s lies in the low half. A passkey's assertion in its envelope (a P-256 signature of
 //! another length, `webauthn_assertion.rs`) is refused by name: not checked yet.
 
-use std::io::Cursor;
-
 use ed25519_dalek::{Signature, VerifyingKey};
 use p256::ecdsa::signature::Verifier as _;
 use p256::ecdsa::{Signature as P256Signature, VerifyingKey as P256Key};
@@ -183,14 +181,13 @@ pub struct OldDevice {
     pub roles: u16,
 }
 
-/// Reads one entry of the old signed log: the frame and its signatures as described above, then its kind's payload.
-/// A genesis whose payload holds comes out; an entry of any other kind whose frame and signatures hold is answered
-/// `Err(NotCheckedYet("the old signed log's kind <name>"))`; every other answer names what broke.
+/// Check a canonical signed entry before decoding its payload. Kinds outside
+/// [`CHECKED_LOG_KINDS`] return [`ImportRefusal::NotCheckedYet`].
 pub fn decode_old_log_entry(bytes: &[u8]) -> Result<OldLogEntry, ImportRefusal> {
     over("an old signed log entry's bytes", bytes.len() as u64, CEILINGS.body_bytes)?;
-    let mut cursor = Cursor::new(bytes);
-    let value = rmpv::decode::read_value(&mut cursor).map_err(|_| refuse("entry is not valid MessagePack"))?;
-    if cursor.position() != bytes.len() as u64 {
+    let mut remaining = bytes;
+    let value = rmpv::decode::read_value(&mut remaining).map_err(|_| refuse("entry is not valid MessagePack"))?;
+    if !remaining.is_empty() {
         return Err(refuse("trailing bytes after the entry"));
     }
     let mut canonical = Vec::with_capacity(bytes.len());
@@ -201,25 +198,24 @@ pub fn decode_old_log_entry(bytes: &[u8]) -> Result<OldLogEntry, ImportRefusal> 
     let Value::Map(entries) = &value else {
         return Err(refuse("entry must be a map"));
     };
-    if entries.len() != ENTRY_KEYS.len()
-        || entries.iter().zip(ENTRY_KEYS).any(|((key, _), want)| key.as_str() != Some(want))
-    {
-        return Err(refuse("entry keys are not the eight pinned keys in their order"));
-    }
-    let field = |at: usize| &entries[at].1;
-    if field(0).as_u64() != Some(1) {
+    let [version, vault, seq, parents, operation, signer, cosigns, ts] = ordered(
+        &value,
+        ENTRY_KEYS,
+        "entry keys are not the eight pinned keys in their order",
+    )?;
+    if version.as_u64() != Some(1) {
         return Err(refuse("schema_version is not 1"));
     }
-    let vault_id = match field(1) {
+    let vault_id = match vault {
         Value::Nil => None,
         value => Some(hash(value)?),
     };
-    let seq = field(2).as_u64().ok_or_else(|| refuse("seq must be a non-negative integer"))?;
-    let Value::Array(parents) = field(3) else {
+    let seq = seq.as_u64().ok_or_else(|| refuse("seq must be a non-negative integer"))?;
+    let Value::Array(parents) = parents else {
         return Err(refuse("parent_hashes must be an array"));
     };
     let parents = parents.iter().map(hash).collect::<Result<Vec<_>, _>>()?;
-    let Value::Map(op) = field(4) else {
+    let Value::Map(op) = operation else {
         return Err(refuse("op must be a map"));
     };
     let kinds: Vec<&str> = op.iter().filter(|(key, _)| key.as_str() == Some("kind")).filter_map(|(_, v)| v.as_str()).collect();
@@ -227,14 +223,13 @@ pub fn decode_old_log_entry(bytes: &[u8]) -> Result<OldLogEntry, ImportRefusal> 
         [kind] => OLD_LOG_KINDS.iter().find(|known| *known == kind).ok_or_else(|| refuse("op kind is not one of the 49"))?,
         _ => return Err(refuse("op must name its kind once")),
     };
-    let signer = signature(field(5))?;
-    let Value::Array(cosigns) = field(6) else {
+    let signer = signature(signer)?;
+    let Value::Array(cosigns) = cosigns else {
         return Err(refuse("cosigns must be an array"));
     };
     let cosigns = cosigns.iter().map(signature).collect::<Result<Vec<_>, _>>()?;
-    let ts = field(7).as_u64().ok_or_else(|| refuse("ts must be a non-negative integer"))?;
+    let ts = ts.as_u64().ok_or_else(|| refuse("ts must be a non-negative integer"))?;
 
-    // `validate_shape`, the frame's part.
     if (*kind != "frontier_join" && parents.len() > MAX_PARENTS) || cosigns.len() > MAX_COSIGNS {
         return Err(refuse("too many parents or co-signers"));
     }
@@ -256,8 +251,11 @@ pub fn decode_old_log_entry(bytes: &[u8]) -> Result<OldLogEntry, ImportRefusal> 
     }
 
     // The transcript (`transcript_value`): the entry without its signatures, the signer's key, the co-signers' keys.
-    let unsigned: Vec<(Value, Value)> =
-        entries.iter().enumerate().filter(|(at, _)| *at != 5 && *at != 6).map(|(_, entry)| entry.clone()).collect();
+    let unsigned = entries
+        .iter()
+        .filter(|(key, _)| !matches!(key.as_str(), Some("signer" | "cosigns")))
+        .cloned()
+        .collect();
     let transcript_value = Value::Map(vec![
         (Value::from("entry"), Value::Map(unsigned)),
         (Value::from("signer"), signer.key.value()),
@@ -278,7 +276,7 @@ pub fn decode_old_log_entry(bytes: &[u8]) -> Result<OldLogEntry, ImportRefusal> 
             return Err(refuse("a signature does not verify over the entry"));
         }
     }
-    let op = payload(kind, field(4), vault_id)?;
+    let op = payload(kind, operation, vault_id)?;
     // `validate_entry`'s rules on the signers (full_copy_mark.rs).
     if matches!(op, OldLogOp::FullCopyMark { .. }) && (!matches!(signer.key, OldKey::Ed25519(_)) || !cosigns.is_empty()) {
         return Err(refuse("a full copy mark is signed by one Ed25519 key alone"));
@@ -291,11 +289,7 @@ pub fn decode_old_log_entry(bytes: &[u8]) -> Result<OldLogEntry, ImportRefusal> 
 fn ordered<'a, const N: usize>(value: &'a Value, keys: [&str; N], reason: &'static str) -> Result<[&'a Value; N], ImportRefusal> {
     match value {
         Value::Map(entries) if entries.len() == N && entries.iter().zip(keys).all(|((key, _), want)| key.as_str() == Some(want)) => {
-            let mut out = [&Value::Nil; N];
-            for (slot, (_, value)) in out.iter_mut().zip(entries) {
-                *slot = value;
-            }
-            Ok(out)
+            Ok(std::array::from_fn(|index| &entries[index].1))
         }
         _ => Err(refuse(reason)),
     }
@@ -528,8 +522,7 @@ fn derived_id(domain: &str, parts: &[&[u8]]) -> OldEntityId {
 fn lower_hex_id(value: &Value) -> Result<OldEntityId, ImportRefusal> {
     value
         .as_str()
-        .filter(|text| !text.bytes().any(|b| b.is_ascii_uppercase()))
-        .and_then(OldEntityId::from_hex_any_case)
+        .and_then(OldEntityId::from_lower_hex)
         .ok_or_else(|| refuse("an id of the op is not 32 lower hex digits"))
 }
 

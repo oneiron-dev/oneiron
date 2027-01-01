@@ -1,12 +1,6 @@
-//! How far content is believed (DESIGN.md 3.5; ARCH-0040, the three axes): a small pure judgement on
-//! three things together, who wrote it (G1), where it came from (G2) and how much hangs on it (G3).
-//! It answers two questions: is a new claim approved at birth or held for approval; and may a new
-//! claim replace an old one. "A model's own output never overrides what a person stated."
-//!
-//! Since the third pass two writer classes write for no person: the core's own upkeep, which
-//! writes no content at all, and a machine of the vault, which never states a belief.
-//!
-//! What the docs leave open is listed in `NOTES.md` ("How far content is believed").
+//! The writer, source and stakes determine whether a claim requires approval
+//! and whether it can replace an older claim. A model cannot override a
+//! person's statement. Core upkeep and machines cannot state beliefs.
 
 use crate::life::ApprovalMove;
 use crate::shapes::{Source, Stake, WriterClass};
@@ -155,50 +149,4 @@ pub fn waits_beside_a_persons_word(
     new_writer: WriterClass,
 ) -> bool {
     new_writer != WriterClass::Human && person_said.is_some_and(|v| v != new_value)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use ApprovalMove::{ApproveAtBirth, HoldForApproval};
-    use Source::*;
-    use Stake::{Critical, Ordinary};
-    use WriterClass::*;
-
-    #[test]
-    fn default_approval_depends_on_writer_and_stake_for_every_source() {
-        for source in [
-            UserStated, Observed, Inferred, Generated, PeerStated, Imported, ToolOutput,
-        ] {
-            assert_eq!(approval_at_birth(Agent, source, Ordinary), ApproveAtBirth);
-            assert_eq!(approval_at_birth(Agent, source, Critical), HoldForApproval);
-            assert_eq!(approval_at_birth(Outside, source, Ordinary), ApproveAtBirth);
-            assert_eq!(
-                approval_at_birth(Outside, source, Critical),
-                HoldForApproval
-            );
-            assert_eq!(
-                approval_at_birth_with(Outside, source, Ordinary, false, true),
-                HoldForApproval
-            );
-            for stake in [Ordinary, Critical] {
-                assert_eq!(approval_at_birth(Human, source, stake), ApproveAtBirth);
-                for writer in [Machine, Core] {
-                    assert_eq!(approval_at_birth(writer, source, stake), HoldForApproval);
-                }
-            }
-        }
-        assert_eq!(
-            approval_at_birth_with(Outside, Imported, Ordinary, true, true),
-            ApproveAtBirth
-        );
-        assert_eq!(
-            approval_at_birth_with(Outside, Imported, Critical, true, true),
-            HoldForApproval
-        );
-        assert_eq!(
-            approval_at_birth_with(Outside, ToolOutput, Ordinary, true, true),
-            HoldForApproval
-        );
-    }
 }

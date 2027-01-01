@@ -22,13 +22,6 @@ fn pack_md(d: &Declaration, over: &[(&str, String)], extra: &str) -> String {
     text + extra + "---\n\n# The pack\n\nProse a person reads; the reader stops at the front matter.\n"
 }
 
-/// The files of `d`, the first with a field no file has, holding `value`.
-fn with_unknown(d: &Declaration, value: Value) -> String {
-    let mut files = serde_json::to_value(&d.files).expect("JSON");
-    files[0].as_object_mut().expect("a file is a map").insert("run_on_install".into(), value);
-    files.to_string()
-}
-
 #[test]
 fn pk10_a_pack_md_reads_whole_into_the_declaration_its_fields_are_the_declarations_own() {
     let d = mail(Version::new(1, 2, 3));
@@ -44,7 +37,6 @@ fn pk10_a_pack_md_reads_whole_into_the_declaration_its_fields_are_the_declaratio
     verb.insert("ports".into(), Value::Array(vec![]));
     verb.insert("on_outcome".into(), Value::Null);
     assert_eq!(parse(&pack_md(&d, &[("verbs", verbs.to_string())], "")).expect("reads").declaration, d);
-    // A long list is read in full: no length cuts it or refuses it.
     let mut long = notes();
     long.words.error_words = (0..3000).map(|i| Name::parse(&format!("notes.error_{i}")).expect("a name")).collect();
     assert_eq!(parse(&pack_md(&long, &[], "")).expect("reads").declaration.words.error_words.len(), 3000);
@@ -53,18 +45,15 @@ fn pk10_a_pack_md_reads_whole_into_the_declaration_its_fields_are_the_declaratio
 #[test]
 fn pk10_a_pack_md_is_refused_whole_for_a_repeated_key_an_unknown_field_a_member_twice_a_wrong_shape_or_a_later_form() {
     let d = mail(Version::new(1, 0, 0));
-    let mut files = serde_json::to_value(&d.files).expect("JSON");
-    files[0].as_object_mut().expect("a file is a map").insert("run_on_install".into(), Value::Bool(true));
-    let refused = [
+    let refused = |case: &str, text: String| {
+        let why = refused_with(parse(&text), DECLARATION_UNREADABLE);
+        assert!(!why.why.is_empty(), "{case}: the refusal says why");
+    };
+    for (case, text) in [
         ("a field written twice", pack_md(&d, &[], "description: again\n")),
         ("a field no declaration has (an old PACK.md key)", pack_md(&d, &[], "predicates: []\n")),
         ("a key repeated inside an item", pack_md(&d, &[("grant_asked", r#"{"powers":["mail.message.list"],"powers":[]}"#.into())], "")),
         ("a member written twice into a set", pack_md(&d, &[("grant_asked", r#"{"powers":["mail.message.list","mail.message.list"]}"#.into())], "")),
-        ("a field the item's type does not have", pack_md(&d, &[("files", files.to_string())], "")),
-        ("a field the item's type does not have, given as false", pack_md(&d, &[("files", with_unknown(&d, Value::Bool(false)))], "")),
-        ("a field the item's type does not have, given as null", pack_md(&d, &[("files", with_unknown(&d, Value::Null))], "")),
-        ("a field the item's type does not have, given as []", pack_md(&d, &[("files", with_unknown(&d, Value::Array(vec![])))], "")),
-        ("a field the item's type does not have, given as {}", pack_md(&d, &[("files", with_unknown(&d, Value::Object(Default::default())))], "")),
         ("a list written as one name", pack_md(&d, &[("hears", r#""mail.message""#.into())], "")),
         ("a name that is not a name", pack_md(&d, &[("hears", r#"["Mail Message"]"#.into())], "")),
         ("a version that is not major.minor.patch", pack_md(&d, &[("version", "1.0".into())], "")),
@@ -72,12 +61,14 @@ fn pk10_a_pack_md_is_refused_whole_for_a_repeated_key_an_unknown_field_a_member_
         ("nested YAML", pack_md(&d, &[], "  - indented: yes\n")),
         ("a prose value with a YAML comment", pack_md(&d, &[], "license: MIT # or not\n")),
         ("no front matter", "# The pack\n".to_string()),
-    ];
-    for (case, text) in refused {
-        let why = refused_with(parse(&text), DECLARATION_UNREADABLE);
-        assert!(!why.why.is_empty(), "{case}: the refusal says why");
+    ] {
+        refused(case, text);
     }
-    // The checks of one declaration run on what was read: a name outside the pack's own is refused by them.
+    let mut files = serde_json::to_value(&d.files).expect("JSON");
+    for unknown in ["true", "false", "null", "[]", "{}"] {
+        files[0]["run_on_install"] = serde_json::from_str(unknown).unwrap();
+        refused(unknown, pack_md(&d, &[("files", files.to_string())], ""));
+    }
     let mut effects = serde_json::to_value(&d.effects).expect("JSON");
     effects[0]["name"] = Value::String("notes.send".into());
     refused_with(parse(&pack_md(&d, &[("effects", effects.to_string())], "")), crate::words::NOT_UNDER_OWN_NAME);

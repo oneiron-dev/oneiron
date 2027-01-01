@@ -37,7 +37,7 @@ fn an_order_waiting(vault: &mut Vault) -> (Id, LineId) {
 fn the_real_offerer_hears_the_word_on_a_create_and_no_request_leaves_without_a_hold() {
     let mut vault = Vault::with_the_real_offerer();
     vault.connect();
-    vault.offer(true);
+    vault.offer();
     let (order, line) = an_order_waiting(&mut vault);
     let rent = RentArgs { order, n: 1, provider: PACK, account: Vault::account(), class: String::new(), region: String::new() };
     let quoted: BoxQuote = vault.owner(gpu_verbs::BOX_QUOTE, &rent, home());

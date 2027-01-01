@@ -171,27 +171,6 @@ fn read_epoch_doc_once(
         .clone()
 }
 
-/// Legacy `StubLine::text`: full old stub text, using an already-read `summary_doc` for whole-span
-/// epoch stubs so the document is read once under the viewer.
-fn legacy_stub_text(row: &StubRow, summary_doc: Option<&str>) -> String {
-    let mut record = row.record.clone();
-    if let Some(summary) = summary_doc {
-        record.summary = Some(summary.to_owned());
-    }
-    let mut text = record.stub();
-    for (index, folded) in record.outputs.iter().enumerate() {
-        let step = match record.kind {
-            Some(FoldKind::Program) => record.program_stub(folded.step, index == 0, |_| None),
-            _ => record.output_stub(folded.step, index == 0),
-        };
-        if let Some(step) = step {
-            text.push('\n');
-            text.push_str(&step);
-        }
-    }
-    text
-}
-
 /// True when `row_key` has non-empty standing lineage with zero withheld sources covering every
 /// resolved Memory lineage key of `from..=through`.
 fn lineage_covers_span(
@@ -217,34 +196,96 @@ fn lineage_covers_span(
             .all(|key| sources.shown.iter().any(|shown| shown == key))
 }
 
-/// For a candidate already filtered by run, place and span order, check the exact shown keys,
-/// complete Talk turn boundaries and standing lineage with zero withheld sources.
-fn stub_evidence_holds(
+type StoredStub = (RowKey, RowMeta, StubRow);
+
+enum StubText {
+    Stored,
+    Document(EpochRef, String),
+}
+
+fn standing_text(
+    call: &Call<'_>,
+    turns: &[RowKey],
+    vector: &VectorView,
+    (key, _, row): &StoredStub,
+    cache: &mut BTreeMap<RowKey, Option<String>>,
+) -> Option<StubText> {
+    let record = &row.record;
+    let (from, through) = (record.from, record.through);
+    if (record.kind.is_some() && row.epoch.is_some())
+        || span_sources(turns, from, through).ok()? != row.sources
+        || !(from..=through).all(|pos| vector.is_shown(pos))
+        || !vector.span_has_complete_talk_turns(from, through)
+        || !lineage_covers_span(call, vector, key, from, through)
+    {
+        return None;
+    }
+    if record.kind.is_some() {
+        let mut seen = BTreeSet::new();
+        return record
+            .outputs
+            .iter()
+            .all(|output| (from..=through).contains(&output.step) && seen.insert(output.step))
+            .then_some(StubText::Stored);
+    }
+    let Some(stored) = &row.epoch else {
+        return record
+            .summary
+            .as_ref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|_| StubText::Stored);
+    };
+    if stored.from != from || stored.through != through {
+        return None;
+    }
+    let epoch = epoch_as_read(call, stored)?;
+    if !lineage_covers_span(call, vector, &epoch.key, from, through) {
+        return None;
+    }
+    let doc = read_epoch_doc_once(call, cache, &epoch.key).filter(|s| !s.trim().is_empty())?;
+    Some(StubText::Document(epoch, doc))
+}
+
+/// Each kind competes for coverage independently, oldest handle first. Only whole spans
+/// suppress raw positions, so a withdrawn epoch leaves a raw hole before any later epoch.
+fn standing_stubs(
     call: &Call<'_>,
     args: &WindowArgs,
     vector: &VectorView,
-    stub_key: &RowKey,
-    row: &StubRow,
-) -> bool {
-    if span_sources(&args.turns, row.record.from, row.record.through)
-        .ok()
-        .as_ref()
-        != Some(&row.sources)
-    {
-        return false;
+    listed: &[u64],
+) -> (Vec<(StoredStub, StubText)>, BTreeMap<u64, usize>) {
+    let mut stubs = run_stubs_with_meta(call, args.run);
+    let mut cache = BTreeMap::new();
+    let mut standing = Vec::new();
+    let mut whole_covering = BTreeMap::new();
+    for kind in [None, Some(FoldKind::ReplOutput), Some(FoldKind::Program)] {
+        if stubs.is_empty() {
+            break;
+        }
+        let candidates = stubs
+            .extract_if(.., |(_, _, row)| row.record.kind == kind)
+            .filter(|(_, _, row)| row.record.through < listed.len() as u64)
+            .map(|stub| {
+                let record = &stub.2.record;
+                let positions = (record.from..=record.through).collect();
+                (stub, positions)
+            });
+        let Ok((accepted, covering)) = log_coverage::cover_spans(listed, candidates, |stub| {
+            Ok::<_, std::convert::Infallible>(standing_text(
+                call,
+                &args.turns,
+                vector,
+                stub,
+                &mut cache,
+            ))
+        });
+        if kind.is_none() {
+            whole_covering = covering;
+        }
+        standing.extend(accepted);
     }
-    if !(row.record.from..=row.record.through).all(|pos| vector.is_shown(pos)) {
-        return false;
-    }
-    if !vector.span_has_complete_talk_turns(row.record.from, row.record.through) {
-        return false;
-    }
-    lineage_covers_span(call, vector, stub_key, row.record.from, row.record.through)
-}
-
-struct WholeStanding {
-    epoch: Option<EpochRef>,
-    summary_doc: String,
+    standing.sort_by_key(|((_, _, row), _)| row.record.fold);
+    (standing, whole_covering)
 }
 
 fn append_ref_of(event: &AppendEvent) -> AppendEventRef {
@@ -318,107 +359,95 @@ fn eligible_prefix_ends(
     out
 }
 
-fn build_active_stub(
+fn render_stub(
     turns: &[RowKey],
-    stub_key: &RowKey,
-    meta: &RowMeta,
-    row: &StubRow,
-    epoch_ref: Option<EpochRef>,
-) -> ActiveStub {
-    let (head, replacements) = if let Some(kind) = row.record.kind {
-        let mut outputs_sorted: Vec<_> = row.record.outputs.iter().collect();
-        outputs_sorted.sort_by_key(|output| output.step);
-        let mut reps = Vec::with_capacity(outputs_sorted.len());
-        for (index, folded) in outputs_sorted.into_iter().enumerate() {
-            let rendered = match kind {
-                FoldKind::Program => row.record.program_stub(folded.step, index == 0, |_| None),
-                FoldKind::ReplOutput => row.record.output_stub(folded.step, index == 0),
-            };
-            if let Some(text) = rendered {
-                reps.push(PositionReplacement {
-                    position: folded.step,
-                    key: turns[folded.step as usize].clone(),
-                    text,
-                    handles: folded.handles.clone(),
-                    ids: folded.ids.clone(),
-                });
-            }
+    (key, meta, row): StoredStub,
+    text: StubText,
+) -> (StubLine, ActiveStub, Option<StandingKeyframe>) {
+    let mut record = row.record;
+    let epoch = match text {
+        StubText::Stored => None,
+        StubText::Document(epoch, doc) => {
+            record.summary = Some(doc);
+            Some(epoch)
         }
-        (row.record.kind_head(kind), reps)
-    } else {
-        (
-            row.record
-                .summary_free_ref(epoch_ref.as_ref().map(|e| e.number)),
-            Vec::new(),
-        )
     };
-
-    ActiveStub {
-        fold: row.record.fold,
-        handle: fold_handle(row.record.fold),
-        from: row.record.from,
-        through: row.record.through,
-        kind: row.record.kind,
-        row_key: stub_key.clone(),
-        row_version: meta.version,
-        source_keys: row.sources.clone(),
-        epoch: epoch_ref,
-        head,
-        handles: row.record.handles.clone(),
-        ids: row.record.ids.clone(),
-        replacements,
+    let mut legacy = record.stub();
+    let head = record.summary_free_ref(epoch.as_ref().map(|e| e.number));
+    let mut replacements = Vec::new();
+    if let Some(kind) = record.kind {
+        // Legacy clients read stored order. The typed plan attaches the note to the earliest step.
+        let first = record.outputs.iter().map(|output| output.step).min();
+        let note = record.note.as_deref();
+        replacements.reserve(record.outputs.len());
+        for (index, output) in record.outputs.into_iter().enumerate() {
+            let stored = note.filter(|_| index == 0);
+            let ordered = note.filter(|_| Some(output.step) == first);
+            let mut text = output.stub_text(kind, record.fold, stored);
+            legacy.push('\n');
+            legacy.push_str(&text);
+            if stored != ordered {
+                text = output.stub_text(kind, record.fold, ordered);
+            }
+            replacements.push(PositionReplacement {
+                position: output.step,
+                key: turns[output.step as usize].clone(),
+                text,
+                handles: output.handles,
+                ids: output.ids,
+            });
+        }
+        replacements.sort_by_key(|replacement| replacement.position);
     }
+    let line = StubLine {
+        fold: record.fold,
+        from: record.from,
+        through: record.through,
+        kind: record.kind,
+        text: Some(legacy),
+    };
+    let span = ActiveStub {
+        fold: record.fold,
+        handle: fold_handle(record.fold),
+        from: record.from,
+        through: record.through,
+        kind: record.kind,
+        row_key: key,
+        row_version: meta.version,
+        source_keys: row.sources,
+        epoch,
+        head,
+        handles: record.handles,
+        ids: record.ids,
+        replacements,
+    };
+    let frame = span
+        .epoch
+        .as_ref()
+        .zip(record.summary.as_deref())
+        .map(|(epoch, doc)| keyframe(&span, epoch.clone(), doc));
+    (line, span, frame)
 }
 
-fn build_keyframes(
-    stubs: &[(RowKey, RowMeta, StubRow)],
-    standing_whole: &[(usize, WholeStanding)],
-    selected_number: Option<u64>,
-) -> (
-    Option<StandingKeyframe>,
-    Vec<StandingKeyframe>,
-    Vec<EpochRef>,
-) {
-    let mut epoch_keyframes: Vec<StandingKeyframe> = standing_whole
-        .iter()
-        .filter_map(|(idx, whole)| {
-            let epoch = whole.epoch.as_ref()?.clone();
-            let (stub_key, meta, row) = &stubs[*idx];
-            let handle = fold_handle(row.record.fold);
-            let in_log_ref = KeyframeInLogRef {
-                fold: row.record.fold,
-                handle: handle.clone(),
-                epoch: epoch.clone(),
-                stub_key: stub_key.clone(),
-                stub_version: meta.version,
-                text: row.record.summary_free_ref(Some(epoch.number)),
-                handles: row.record.handles.clone(),
-                ids: row.record.ids.clone(),
-            };
-            Some(StandingKeyframe {
-                epoch,
-                fold: row.record.fold,
-                handle,
-                stub_key: stub_key.clone(),
-                stub_version: meta.version,
-                body: KeyframeBody::EscapedDocument(escape_compacted_text(&whole.summary_doc)),
-                in_log_ref,
-            })
-        })
-        .collect();
-    epoch_keyframes.sort_by_key(|kf| (kf.epoch.from, kf.epoch.number));
-
-    let epochs: Vec<EpochRef> = epoch_keyframes.iter().map(|kf| kf.epoch.clone()).collect();
-    let mut keyframe: Option<StandingKeyframe> = None;
-    let mut earlier_keyframes: Vec<StandingKeyframe> = Vec::new();
-    for kf in epoch_keyframes {
-        if selected_number == Some(kf.epoch.number) && keyframe.is_none() {
-            keyframe = Some(kf);
-        } else {
-            earlier_keyframes.push(kf);
-        }
+fn keyframe(span: &ActiveStub, epoch: EpochRef, doc: &str) -> StandingKeyframe {
+    StandingKeyframe {
+        fold: span.fold,
+        handle: span.handle.clone(),
+        stub_key: span.row_key.clone(),
+        stub_version: span.row_version,
+        body: KeyframeBody::EscapedDocument(escape_compacted_text(doc)),
+        in_log_ref: KeyframeInLogRef {
+            fold: span.fold,
+            handle: span.handle.clone(),
+            epoch: epoch.clone(),
+            stub_key: span.row_key.clone(),
+            stub_version: span.row_version,
+            text: span.head.clone(),
+            handles: span.handles.clone(),
+            ids: span.ids.clone(),
+        },
+        epoch,
     }
-    (keyframe, earlier_keyframes, epochs)
 }
 
 pub(crate) fn window(call: &Call<'_>, args: WindowArgs) -> Result<Answer, Refusal> {
@@ -439,214 +468,27 @@ pub(crate) fn window(call: &Call<'_>, args: WindowArgs) -> Result<Answer, Refusa
     };
     let listed: Vec<u64> = (0..args.turns.len() as u64).collect();
 
-    if mode != Mode::Own {
-        window.raw = listed
-            .into_iter()
-            .filter(|pos| vector.is_shown(*pos))
-            .collect();
-        let mut sources = BTreeSet::new();
-        let mut raw = Vec::with_capacity(window.raw.len());
-        for &pos in &window.raw {
-            if let Some(item) = vector.raw_position(pos) {
-                raw.push(item);
-                vector.collect_sources(pos, &mut sources);
-            }
-        }
-        let plan = SeatPlan {
-            keyframe: None,
-            earlier_keyframes: Vec::new(),
-            epochs: Vec::new(),
-            spans: Vec::new(),
-            raw,
-            append_events: Vec::new(),
-            hot_steps: bounds.hot_steps,
-            hot_from: bounds.hot_from,
-            max_cold_end: bounds.max_cold_end,
-            eligible_prefix_ends: Vec::new(),
-            latest_append_covered: None,
-            sources: sources.into_iter().collect(),
-        };
-        return Ok(Answer {
-            output: output(&WindowWithPlan { window, plan }),
-            ..Answer::default()
-        });
-    }
-
-    let stubs = run_stubs_with_meta(call, args.run);
-    let mut doc_cache: BTreeMap<RowKey, Option<String>> = BTreeMap::new();
-
-    // 1. Standing whole-span stubs (oldest/handle order, no overlap twice, document shown).
-    let whole_candidates: Vec<(usize, Vec<u64>)> = stubs
-        .iter()
-        .enumerate()
-        .filter(|(_, (_, _, row))| {
-            row.record.kind.is_none() && row.record.from <= row.record.through
-        })
-        .map(|(idx, (_, _, row))| (idx, (row.record.from..=row.record.through).collect()))
-        .collect();
-
-    let Ok((standing_whole, whole_covering)) =
-        log_coverage::cover_spans(&listed, whole_candidates, |&idx| {
-            let (stub_key, _, row) = &stubs[idx];
-            if !stub_evidence_holds(call, &args, &vector, stub_key, row) {
-                return Ok::<_, std::convert::Infallible>(None);
-            }
-            if let Some(stub_epoch) = &row.epoch {
-                if stub_epoch.from != row.record.from || stub_epoch.through != row.record.through {
-                    return Ok(None);
-                }
-                let Some(epoch) = epoch_as_read(call, stub_epoch) else {
-                    return Ok(None);
-                };
-                if !lineage_covers_span(
-                    call,
-                    &vector,
-                    &epoch.key,
-                    row.record.from,
-                    row.record.through,
-                ) {
-                    return Ok(None);
-                }
-                let Some(doc) = read_epoch_doc_once(call, &mut doc_cache, &epoch.key)
-                    .filter(|doc| !doc.trim().is_empty())
-                else {
-                    return Ok(None);
-                };
-                Ok(Some(WholeStanding {
-                    epoch: Some(epoch),
-                    summary_doc: doc,
-                }))
-            } else {
-                let Some(doc) = row
-                    .record
-                    .summary
-                    .as_ref()
-                    .filter(|s| !s.trim().is_empty())
-                    .cloned()
-                else {
-                    return Ok(None);
-                };
-                Ok(Some(WholeStanding {
-                    epoch: None,
-                    summary_doc: doc,
-                }))
-            }
-        });
-
-    // 2. Standing by-kind stubs, intersected with standing evidence and no overlap twice per kind.
-    let mut standing_by_kind: Vec<usize> = Vec::new();
-    for kind in [FoldKind::ReplOutput, FoldKind::Program] {
-        let kind_candidates: Vec<(usize, Vec<u64>)> = stubs
-            .iter()
-            .enumerate()
-            .filter(|(_, (_, _, row))| {
-                row.record.kind == Some(kind) && row.record.from <= row.record.through
-            })
-            .map(|(idx, (_, _, row))| (idx, (row.record.from..=row.record.through).collect()))
-            .collect();
-        let Ok((standing_of_kind, _)) =
-            log_coverage::cover_spans(&listed, kind_candidates, |&idx| {
-                let (stub_key, _, row) = &stubs[idx];
-                if row.epoch.is_some() || !stub_evidence_holds(call, &args, &vector, stub_key, row)
-                {
-                    return Ok::<_, std::convert::Infallible>(None);
-                }
-                // Verify recorded outputs lie inside the span without duplicate positions.
-                let mut seen_steps = BTreeSet::new();
-                for output in &row.record.outputs {
-                    if output.step < row.record.from
-                        || output.step > row.record.through
-                        || !seen_steps.insert(output.step)
-                    {
-                        return Ok(None);
-                    }
-                }
-                Ok(Some(()))
-            });
-        standing_by_kind.extend(standing_of_kind.into_iter().map(|(idx, ())| idx));
-    }
-
-    // 3. Whole-span coverage plan: failed masking stubs never suppress raw holes (even before a later epoch).
-    let whole_coverage = log_coverage::Coverage {
-        standing: standing_whole
-            .iter()
-            .map(|(idx, _)| (*idx, String::new()))
-            .collect(),
-        covering: whole_covering,
+    let (standing, covered) = if mode == Mode::Own {
+        standing_stubs(call, &args, &vector, &listed)
+    } else {
+        Default::default()
     };
-    window.epoch = standing_whole
-        .iter()
-        .filter_map(|(_, whole)| whole.epoch.as_ref())
-        .max_by_key(|epoch| epoch.number)
-        .cloned();
-    window.raw_from = window
-        .epoch
-        .as_ref()
-        .map_or(0, |epoch| epoch.through.saturating_add(1));
-
-    let (prefix, tail) =
-        log_coverage::split_plan(&listed, &whole_coverage, |pos| vector.is_shown(*pos));
-    window.raw = prefix
-        .into_iter()
-        .filter_map(|planned| match planned {
-            log_coverage::PlannedTurn::Raw(turn) => Some(turn),
-            log_coverage::PlannedTurn::Covered { .. } => None,
-        })
-        .chain(tail)
-        .collect();
-
-    // Map standing whole-span stub index -> WholeStanding for single-pass construction.
-    let mut whole_map: BTreeMap<usize, &WholeStanding> = BTreeMap::new();
-    for (idx, whole) in &standing_whole {
-        whole_map.insert(*idx, whole);
-    }
-
-    // Collect every standing stub index (whole-span + by-kind), in handle order for legacy `window.stubs`.
-    let mut standing_indices: Vec<usize> = standing_whole
-        .iter()
-        .map(|(idx, _)| *idx)
-        .chain(standing_by_kind.iter().copied())
-        .collect();
-    standing_indices.sort_by_key(|&idx| stubs[idx].2.record.fold);
-
-    // 4. Legacy `window.stubs` (handle order, full old stub text) and `window.unfolded` + `plan.append_events`.
-    let mut append_events: Vec<AppendEvent> = Vec::new();
-    let mut seen_appends: BTreeSet<(u64, u64)> = BTreeSet::new();
-    let mut sources: BTreeSet<SourceIdentity> = BTreeSet::new();
-    let mut spans: Vec<ActiveStub> = Vec::with_capacity(standing_indices.len());
-
-    for &idx in &standing_indices {
-        let (stub_key, meta, row) = &stubs[idx];
-        let whole = whole_map.get(&idx).copied();
-        let summary_doc = whole.map(|w| w.summary_doc.as_str());
-        let epoch_ref = whole.and_then(|w| w.epoch.clone());
-
-        window.stubs.push(StubLine {
-            fold: row.record.fold,
-            from: row.record.from,
-            through: row.record.through,
-            kind: row.record.kind,
-            text: Some(legacy_stub_text(row, summary_doc)),
-        });
-
+    let mut earlier_keyframes = Vec::new();
+    let mut append_events = Vec::new();
+    let mut seen_appends = BTreeSet::new();
+    let mut sources = BTreeSet::new();
+    let mut spans = Vec::with_capacity(standing.len());
+    for (stub, text) in standing {
+        let (key, meta, row) = &stub;
         sources.insert(SourceIdentity {
-            key: stub_key.clone(),
+            key: key.clone(),
             version: meta.version,
         });
-        if let Some(ep) = &epoch_ref {
-            sources.insert(SourceIdentity {
-                key: ep.key.clone(),
-                version: ep.version,
-            });
-        }
         for pos in row.record.from..=row.record.through {
             vector.collect_sources(pos, &mut sources);
         }
-
-        // Unfolds intersected with standing stubs only, ordered by `(at, fold)`.
         for &at in &row.unfolds {
             if seen_appends.insert((at, row.record.fold)) {
-                window.unfolded.push((row.record.fold, at));
                 append_events.push(AppendEvent {
                     at,
                     fold: row.record.fold,
@@ -654,86 +496,111 @@ pub(crate) fn window(call: &Call<'_>, args: WindowArgs) -> Result<Answer, Refusa
                     from: row.record.from,
                     through: row.record.through,
                     kind: row.record.kind,
-                    stub_key: stub_key.clone(),
+                    stub_key: key.clone(),
                     stub_version: meta.version,
                     source_keys: row.sources.clone(),
                     stamped_at: meta.stamped_at,
                 });
             }
         }
-
-        spans.push(build_active_stub(
-            &args.turns,
-            stub_key,
-            meta,
-            row,
-            epoch_ref,
-        ));
+        let (line, span, frame) = render_stub(&args.turns, stub, text);
+        if let Some(frame) = frame {
+            sources.insert(SourceIdentity {
+                key: frame.epoch.key.clone(),
+                version: frame.epoch.version,
+            });
+            earlier_keyframes.push(frame);
+        }
+        window.stubs.push(line);
+        spans.push(span);
     }
 
     spans.sort_by_key(|span| (span.from, span.fold));
-    window.unfolded.sort_by_key(|(fold, at)| (*at, *fold));
     append_events.sort_by_key(|event| (event.at, event.fold));
+    window.unfolded = append_events
+        .iter()
+        .map(|event| (event.fold, event.at))
+        .collect();
 
-    // 5. Standing keyframes & epochs: distinguish escaped document from summary-free in-log reference.
-    let (keyframe, earlier_keyframes, epochs) = build_keyframes(
-        &stubs,
-        &standing_whole,
-        window.epoch.as_ref().map(|e| e.number),
-    );
+    window.epoch = earlier_keyframes
+        .iter()
+        .map(|kf| &kf.epoch)
+        .max_by_key(|ep| ep.number)
+        .cloned();
+    window.raw_from = window
+        .epoch
+        .as_ref()
+        .map_or(0, |epoch| epoch.through.saturating_add(1));
+    earlier_keyframes.sort_by_key(|kf| (kf.epoch.from, kf.epoch.number));
+    let epochs = earlier_keyframes
+        .iter()
+        .map(|kf| kf.epoch.clone())
+        .collect();
+    let keyframe = window.epoch.as_ref().and_then(|epoch| {
+        let index = earlier_keyframes
+            .iter()
+            .position(|kf| kf.epoch.number == epoch.number)?;
+        Some(earlier_keyframes.remove(index))
+    });
 
-    // 6. Visible raw positions & their visibility-checked source identities.
-    let policy = output_policy(call);
-    let mut raw = Vec::with_capacity(window.raw.len());
-    for &pos in &window.raw {
-        if let Some(mut item) = vector.raw_position(pos) {
-            if let (RawItem::ClosedStep(projection), Some(SlotKind::ClosedStep(step))) =
+    let policy = (mode == Mode::Own).then(|| output_policy(call));
+    let mut raw = Vec::new();
+    for pos in listed.into_iter().filter(|pos| !covered.contains_key(pos)) {
+        let Some(mut item) = vector.raw_position(pos) else {
+            continue;
+        };
+        if let Some(policy) = policy
+            && let (RawItem::ClosedStep(projection), Some(SlotKind::ClosedStep(step))) =
                 (&mut item.item, vector.slot(pos))
-            {
-                decay_console(
-                    &mut projection.console,
-                    step.step,
-                    args.step,
-                    step.band,
-                    policy,
-                )?;
-            }
-            raw.push(item);
-            vector.collect_sources(pos, &mut sources);
+        {
+            decay_console(
+                &mut projection.console,
+                step.step,
+                args.step,
+                step.band,
+                policy,
+            )?;
         }
-    }
-    // Handoffs follow the log, not interleaved with positional turns or counted as folds.
-    let mut packet_band = level::PUBLIC;
-    for (position, packet) in
-        (args.turns.len() as u64..).zip(super::packet::visible(call, args.run))
-    {
-        packet_band = packet_band.max(packet.band);
-        sources.insert(packet.source.clone());
-        raw.push(RawPosition {
-            position,
-            key: packet.source.key,
-            version: packet.source.version,
-            item: RawItem::Record {
-                kind: crate::kinds::PACKET,
-                text: packet.text,
-            },
-        });
+        window.raw.push(pos);
+        raw.push(item);
+        vector.collect_sources(pos, &mut sources);
     }
 
-    // 7. Eligible complete prefix ends & latest append event covered.
+    let eligible_prefix_ends = if mode == Mode::Own {
+        // Handoffs follow the log, not interleaved with positional turns or counted as folds.
+        let mut packet_band = level::PUBLIC;
+        for (position, packet) in
+            (args.turns.len() as u64..).zip(super::packet::visible(call, args.run))
+        {
+            packet_band = packet_band.max(packet.band);
+            sources.insert(packet.source.clone());
+            raw.push(RawPosition {
+                position,
+                key: packet.source.key,
+                version: packet.source.version,
+                item: RawItem::Record {
+                    kind: crate::kinds::PACKET,
+                    text: packet.text,
+                },
+            });
+        }
+
+        eligible_prefix_ends(
+            call,
+            &args.turns,
+            &vector,
+            window.raw_from,
+            bounds.max_cold_end,
+            &append_events,
+            packet_band,
+        )
+    } else {
+        Vec::new()
+    };
+
     let latest_append_covered = keyframe
         .as_ref()
         .and_then(|kf| latest_append_up_to(&append_events, kf.epoch.through));
-    let eligible_prefix_ends = eligible_prefix_ends(
-        call,
-        &args.turns,
-        &vector,
-        window.raw_from,
-        bounds.max_cold_end,
-        &append_events,
-        packet_band,
-    );
-
     let plan = SeatPlan {
         keyframe,
         earlier_keyframes,

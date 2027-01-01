@@ -1,37 +1,10 @@
-// PORTED FROM crates/oneiron-crypto/src/envelope/hybrid/tests.rs @ fc850abbb26
-//! Every combiner input reaches the output: changing any one of them alone changes
-//! the wrap secret (the transcript binding the hybrid acceptance asks for).
-
 use super::{PAIR_STACK_WIPE, decapsulate, decapsulate_inner, encapsulate};
 use crate::catalogue::{ml_kem_decapsulate, x25519_exchange};
-use crate::keys::{HybridPublicKey, HybridSecretKey, MLKEM1024_CIPHERTEXT_LEN};
+use crate::keys::{HybridSecretKey, MLKEM1024_CIPHERTEXT_LEN};
 use zeroize::Zeroizing;
 
-/// The combine's wrap secret as a value, for the comparisons of this file.
-fn combine(
-    ss_m: &[u8],
-    ss_x: &[u8; 32],
-    ct_m: &[u8; MLKEM1024_CIPHERTEXT_LEN],
-    ct_x: &[u8; 32],
-    recipient: &HybridPublicKey,
-) -> Zeroizing<[u8; 32]> {
-    let mut wrap_secret = Zeroizing::new([0u8; 32]);
-    super::combine(ss_m, ss_x, ct_m, ct_x, recipient, &mut wrap_secret);
-    wrap_secret
-}
-
-/// The promise: sealing to the pair and opening it copy no part's secret and no
-/// wrap secret to the stack, in the build this test is compiled in, whatever its
-/// optimization. Stack painting finds none of the three in the 64 KB below the
-/// caller of the combine alone, probed bare, with no wipe after it: the hash state
-/// is on the heap and the wrap secret is written by reference into the caller's
-/// wiped heap storage, never returned by value. It finds none below the caller of
-/// the seal and of the open either, to 64 KB past their wipe: the two steps, which
-/// can leave both parts' secrets behind, are wiped on every path, as deep as the
-/// wipe's constant (asserted). The test asserts no depth
-/// that a build's frame layout decides but the one bound the wipe needs, so it
-/// holds or fails for the build it runs in: run it with the crate at each
-/// `opt-level` to show each.
+// The bare combine writes directly into wiped heap storage. Probe it
+// separately so the outer seal and open wipes cannot hide copies.
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
     any(target_os = "linux", target_os = "macos")
@@ -49,13 +22,9 @@ fn the_pairs_seal_and_open_copy_no_secret_to_the_stack() {
     let combined = stack_probe::run(64 * 1024, &mut || {
         super::combine(&ss_m, &ss_x, &ct_m, &ct_x, recipient, &mut wrap);
     });
-    assert_eq!(**wrap, *combine(&ss_m, &ss_x, &ct_m, &ct_x, recipient));
-    let secrets = [("ML-KEM", ss_m), ("X25519", ss_x), ("wrap", **wrap)];
-    let mut left = Vec::new();
-    for (name, secret) in &secrets {
-        if let Some(depth) = combined.depth_of(secret) {
-            left.push(format!("the combine: the {name} secret, {depth} bytes down"));
-        }
+    assert_ne!(**wrap, [0; 32], "combine wrote no wrap secret");
+    for (name, secret) in [("ML-KEM", ss_m), ("X25519", ss_x), ("wrap", **wrap)] {
+        assert_eq!(combined.depth_of(&secret), None, "combine left {name}");
     }
 
     let span = PAIR_STACK_WIPE + 64 * 1024;
@@ -72,36 +41,28 @@ fn the_pairs_seal_and_open_copy_no_secret_to_the_stack() {
     let opened = stack_probe::run(span, &mut || {
         decapsulate(&key, ct_x, ct_m, &mut wrap).expect("open");
     });
-    assert_eq!(**wrap, sealed_secret, "the open gives the seal's wrap secret");
+    assert_eq!(
+        **wrap, sealed_secret,
+        "the open gives the seal's wrap secret"
+    );
 
     let ss_m = ml_kem_decapsulate(key.mlkem(), ct_m).expect("ml-kem");
     let ss_x = x25519_exchange(key.x25519(), &x25519_dalek::PublicKey::from(*ct_x)).expect("x");
-    let secrets = [("ML-KEM", *ss_m), ("X25519", *ss_x.as_bytes()), ("wrap", **wrap)];
-    eprintln!(
-        "pair: the combine alone reached {} bytes below its caller, the open's steps and combine {}; the wipe covers {PAIR_STACK_WIPE}",
-        combined.depth(),
-        bare.depth()
-    );
-    assert!(bare.depth() <= PAIR_STACK_WIPE, "deeper than the pair's wipe");
+    let secrets = [
+        ("ML-KEM", *ss_m),
+        ("X25519", *ss_x.as_bytes()),
+        ("wrap", **wrap),
+    ];
+    assert!(bare.depth() <= PAIR_STACK_WIPE);
     for (step, after) in [("seal", &sealed), ("open", &opened)] {
-        assert!(after.depth() >= PAIR_STACK_WIPE, "{step}: the wipe runs as deep as its constant");
+        assert!(after.depth() >= PAIR_STACK_WIPE, "{step}");
         for (name, secret) in &secrets {
-            eprintln!(
-                "pair: the {name} secret: bare open {:?}, {step} {:?}",
-                bare.depth_of(secret),
-                after.depth_of(secret)
-            );
-            if let Some(depth) = after.depth_of(secret) {
-                left.push(format!("the {step}: the {name} secret, {depth} bytes down"));
-            }
+            assert_eq!(after.depth_of(secret), None, "{step} left {name}");
         }
     }
-    assert!(left.is_empty(), "left on the stack: {left:?}");
 }
 
-/// The door: a draw that panics in the pair's second step (X25519's draw) does not
-/// skip the pair's stack wipe. The copy the generator left of the first draw (ML-KEM's
-/// `m`) is found nowhere below the pair's caller: the wipe is on a guard the unwind runs.
+// The second draw unwinds after ML-KEM has already drawn its message.
 #[cfg(all(
     any(target_arch = "x86_64", target_arch = "aarch64"),
     any(target_os = "linux", target_os = "macos")
@@ -109,10 +70,10 @@ fn the_pairs_seal_and_open_copy_no_secret_to_the_stack() {
 #[test]
 fn a_draw_that_panics_in_the_pairs_second_step_leaves_no_draw_on_the_stack() {
     use crate::stack_probe;
-    use crate::stack_wipe::fixture::{PanicsInItsSecondDraw, first_draw};
+    use crate::stack_wipe::fixture::{first_draw, panic_on_second_draw};
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let key = HybridSecretKey::from_seeds(&[4; 64], &[5; 32]);
-    let mut rng = PanicsInItsSecondDraw::default();
+    let mut rng = panic_on_second_draw();
     let mut wrap = Box::new(Zeroizing::new([0u8; 32]));
     let after = stack_probe::run(PAIR_STACK_WIPE + 64 * 1024, &mut || {
         let sealing = || encapsulate(key.public_key(), &mut rng, &mut wrap).map(drop);

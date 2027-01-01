@@ -34,7 +34,7 @@
 // CHOICE[C53]: the invitation names the one machine that admits it; the invitee proves it there.
 
 use crate::acts::{ActDraft, KIND_INVITEE_ACCEPTED, KIND_INVITEE_ACCEPTED_BY_ACCOUNT, KeyClass, KeyRecord, Rooting};
-use crate::invitation::{Accepted, Invitation, InvitationId, InvitationState, draft, open, read_invitation, row_key};
+use crate::invitation::{Accepted, Invitation, InvitationId, InvitationState, draft, open, row_key};
 use crate::person::{PERSON_LIFE, PersonMove, PersonRow, PersonState, person_draft};
 use crate::proof::Challenge;
 use crate::{PeoplePart, PersonId, PersonKind, Standing, words};
@@ -423,8 +423,8 @@ fn prove_invitee_with(
     purpose: Purpose,
     message: impl FnOnce(&InvitationId) -> Vec<u8>,
 ) -> Result<ProvedInvitee, Refusal> {
-    let (inv, proof) = invitation_opened(view, &presented.invitation, &presented.secret, ProofAsked::Key, challenge)?;
-    if proof.invitee_key.is_some_and(|k| k != presented.key) {
+    let (inv, invitee_key) = invitation_opened(view, &presented.invitation, &presented.secret, ProofAsked::Key, challenge)?;
+    if invitee_key.is_some_and(|k| k != presented.key) {
         return Err(Refusal::new(words::NOT_THE_INVITEE, "the invitation names another key for its invitee"));
     }
     if !core_secret::verify(&presented.key, purpose, &message(&inv.id), &presented.signature) {
@@ -433,39 +433,40 @@ fn prove_invitee_with(
     Ok(ProvedInvitee { invitation: inv.id, person: inv.person, kind: inv.kind, key: presented.key })
 }
 
-/// What both proofs of an invitee share, against the invitation's row on this machine
-/// (`challenge.machine`, at `challenge.at`): the invitation waits, was made by a link, names this
-/// machine (PE-5), has not run out (PE-4), the secret opens its commitment, and it asks for the
-/// proof presented.
+impl Invitation {
+    // Check both when proving and when spending the invitation. Its term may have ended
+    // between the two snapshots.
+    fn proof_at(&self, machine: Id, now: Moment) -> Result<&InvitationProof, Refusal> {
+        let proof = self.proof.as_ref().ok_or_else(|| {
+            Refusal::new(words::NO_INVITEE_PROOF, "this invitation was made without a link's secret")
+        })?;
+        if self.machine != machine {
+            return Err(Refusal::new(words::WRONG_MACHINE, "this invitation is admitted on another machine"));
+        }
+        if now >= self.ends_at {
+            return Err(Refusal::new(words::INVITATION_RAN_OUT, "the invitation has run out"));
+        }
+        Ok(proof)
+    }
+}
+
 fn invitation_opened(
     view: &dyn View,
     invitation: &InvitationId,
     secret: &[u8; 32],
     presented: ProofAsked,
     challenge: &Challenge,
-) -> Result<(Invitation, InvitationProof), Refusal> {
-    let (inv, _) = read_invitation(view, invitation)
-        .ok_or_else(|| Refusal::new(words::INVITATION_UNKNOWN, "no such invitation on this machine"))?;
-    if inv.state != InvitationState::Waiting {
-        return Err(Refusal::new(words::INVITATION_CLOSED, "the invitation is closed"));
-    }
-    let proof = inv
-        .proof
-        .clone()
-        .ok_or_else(|| Refusal::new(words::NO_INVITEE_PROOF, "this invitation was made without a link's secret"))?;
-    if inv.machine != challenge.machine {
-        return Err(Refusal::new(words::WRONG_MACHINE, "this invitation is admitted on another machine"));
-    }
-    if challenge.at >= inv.ends_at {
-        return Err(Refusal::new(words::INVITATION_RAN_OUT, "the invitation has run out"));
-    }
+) -> Result<(Invitation, Option<PublicKey>), Refusal> {
+    let (inv, _) = open(view, invitation)?;
+    let proof = inv.proof_at(challenge.machine, challenge.at)?;
     if secret_commitment(&inv.id, secret) != proof.secret {
         return Err(Refusal::new(words::INVITATION_SECRET_WRONG, "the secret does not open the invitation"));
     }
     if proof.asks != presented {
         return Err(Refusal::new(words::OTHER_PROOF_ASKED, "the invitation asks for the other proof: a key of the invitee's, or their account here"));
     }
-    Ok((inv, proof))
+    let invitee_key = proof.invitee_key;
+    Ok((inv, invitee_key))
 }
 
 /// What an invitee presents with their account, to the machine the invitation names. The sign-in
@@ -532,19 +533,18 @@ pub fn prove_invitee_by_vouch(
     Ok(proved)
 }
 
-// ---------------------------------------------------------------------------------------------
-// The accept
-// ---------------------------------------------------------------------------------------------
+fn signed_admission(view: &dyn View, invitation: &InvitationId) -> Result<InviterAdmission, Refusal> {
+    let (inv, _) = open(view, invitation)?;
+    inv.proof.and_then(|proof| proof.admission).ok_or_else(|| {
+        Refusal::new(words::NO_ROOT, "a vault with no root takes no signed act; the accept is rows")
+    })
+}
 
 /// The draft of the accept, for the invitee's device to sign with the new key. The Gate frames it
 /// as that key's first act: `draft.body(vault, proved.key, 1, <the heads>, <the clock>)`. Refused
 /// with no root: there is no signed act then.
 pub fn invitee_accept_draft(view: &dyn View, proved: &ProvedInvitee, secret: [u8; 32], class: KeyClass) -> Result<ActDraft, Refusal> {
-    let (inv, _) = open(view, &proved.invitation)?;
-    let admission = inv
-        .proof
-        .and_then(|p| p.admission)
-        .ok_or_else(|| Refusal::new(words::NO_ROOT, "a vault with no root takes no signed act; the accept is rows"))?;
+    let admission = signed_admission(view, &proved.invitation)?;
     if class == KeyClass::RecoveryRoot {
         return Err(Refusal::new(words::BAD_PAYLOAD, "the invitee's first key is a device key or a passkey"));
     }
@@ -572,11 +572,7 @@ pub fn accept_by_invitee(
 /// The draft of an accept by account, for the machine the invitation names to sign with its own
 /// key, naming the invitee as the act's actor ([`ActDraft::body_for`]). Refused with no root.
 pub fn account_accept_draft(view: &dyn View, proved: &ProvedAccountInvitee, secret: [u8; 32]) -> Result<ActDraft, Refusal> {
-    let (inv, _) = open(view, &proved.invitation)?;
-    let admission = inv
-        .proof
-        .and_then(|p| p.admission)
-        .ok_or_else(|| Refusal::new(words::NO_ROOT, "a vault with no root takes no signed act; the accept is rows"))?;
+    let admission = signed_admission(view, &proved.invitation)?;
     Ok(ActDraft::of(KIND_INVITEE_ACCEPTED_BY_ACCOUNT, &InviteeAcceptedByAccount { admission, secret, subject: proved.subject }))
 }
 
@@ -619,17 +615,8 @@ fn accept_rows(
     bound: RowBinding,
     secret_of: impl Fn(&InviterAdmission, &SignedAct) -> Option<[u8; 32]>,
 ) -> Result<Accepted, Refusal> {
-    let (inv, version) = open(view, invitation)?;
-    let proof = inv
-        .proof
-        .clone()
-        .ok_or_else(|| Refusal::new(words::NO_INVITEE_PROOF, "this invitation was made without a link's secret"))?;
-    if inv.machine != this_machine {
-        return Err(Refusal::new(words::WRONG_MACHINE, "this invitation is admitted on another machine"));
-    }
-    if now >= inv.ends_at {
-        return Err(Refusal::new(words::INVITATION_RAN_OUT, "the invitation has run out"));
-    }
+    let (mut inv, version) = open(view, invitation)?;
+    let proof = inv.proof_at(this_machine, now)?;
     match (&proof.admission, &act) {
         (None, None) => {}
         (Some(admission), Some(signed)) => {
@@ -646,13 +633,13 @@ fn accept_rows(
     }
     PERSON_LIFE.go(inv.state.person_state(), PersonMove::Accept, PersonState::In)?;
     let row = PersonRow { person: inv.person, kind: inv.kind, standing: Standing::In, label: inv.label.clone(), first: false, face: None };
-    let closed = Invitation { state: InvitationState::Accepted, ..inv.clone() };
+    inv.state = InvitationState::Accepted;
     // With no root the person's row keeps the proof the accept binds; in a rooted vault the signed accept does.
     let person_row = if act.is_none() { crate::person::person_draft_bound(&row, &bound, place) } else { person_draft(&row, place) };
     let batch = Batch::new()
         .expect(row_key(&inv.id), Expected::Version(version))
         .expect(RowKey::by_id(core_rows::memory::TABLE_ENTITY, inv.person.0), Expected::Absent)
-        .put(draft(&closed, place))
+        .put(draft(&inv, place))
         .put(person_row);
     Ok(Accepted { person: inv.person, batch, admission: act })
 }

@@ -1,161 +1,17 @@
-//! Memory's second pass: the rows and the index kernels joined. Through a store in memory, as the
-//! Gate would apply the batches (and drain the markers at `tick`).
-
-use core_base::fingerprint::{Id, Purpose};
-use core_rows::memory::Query;
-use core_memory::index::{self, Embedder, VectorFill, WordCount};
-use core_rows::memory::{TABLE_RECORD};
+use super::fixture::{
+    Letters, Vault, agent, claim, entity, erase_fully, human, kind, memory_kinds, new_claim,
+    new_record, note_kind, record_at as record, sees, whole,
+};
+use core_base::fingerprint::Id;
+use core_base::register::Name;
+use core_memory::index::{self, Embedder, WordCount};
 use core_memory::shapes::{KIND_CLAIM, KIND_RECORD};
 use core_memory::words as w;
 use core_memory::*;
-use core_base::register::{Name, Register, RegisterBuilder};
-use core_rows::scope::{Moment, Place, Window};
-use core_scope::{ScopeValue, Sight};
-use core_rows::store::{Batch, Change, DocumentForm, KindDecl, Op, RowKey, Shape, Stamp, View};
-use core_store::{Snapshot, Store, WriteHandle};
+use core_rows::memory::{Query, TABLE_RECORD};
+use core_rows::store::{RowKey, View};
+use core_store::Snapshot;
 
-const P: Purpose = Purpose::new("test.memory.second");
-fn id(s: &str) -> Id {
-    Id::of(P, &[s.as_bytes()])
-}
-
-struct Vault {
-    store: Store,
-    handle: WriteHandle,
-}
-
-impl Vault {
-    fn new() -> Vault {
-        let (store, handle) = Store::open_in_memory();
-        Vault { store, handle }
-    }
-    fn view(&self) -> Snapshot {
-        self.store.snapshot()
-    }
-    fn stamp(at: Moment) -> Stamp {
-        Stamp { who: id("alder"), when: at, basis: id("act"), machine: id("machine") }
-    }
-    fn apply(&mut self, cx: &WriteContext, batch: Batch) {
-        self.handle.apply(Change::from_batch(batch, &Vault::stamp(cx.at))).expect("the batch applies");
-    }
-    /// The Gate's `tick` for the index: every vector filled, every owed entry made.
-    fn tick(&mut self, at: u64) {
-        for m in self.store.markers(&index::WORK_VECTOR) {
-            let mut change = match index::vector_fill(&self.view(), &m.key, &Letters) {
-                VectorFill::Filled(b) => Change::from_batch(b, &Vault::stamp(Moment(at))),
-                VectorFill::NothingOwed => Change::default(),
-                VectorFill::NoAnswer => continue,
-            };
-            change.ops.push(Op::Clear { work: m.work.clone(), key: m.key.clone(), token: m.token });
-            self.handle.apply(change).expect("a fill applies");
-        }
-        for m in self.store.markers(&index::WORK_INDEX_OWED) {
-            let row = index::decode_row_key(&m.key).expect("the marker names a row");
-            let mut change = Change::from_batch(index_arrived(&self.view(), &row, &register()), &Vault::stamp(Moment(at)));
-            change.ops.push(Op::Clear { work: m.work.clone(), key: m.key.clone(), token: m.token });
-            self.handle.apply(change).expect("the owed entries apply");
-        }
-    }
-}
-
-/// A test embedder: counts of the letters a to e, and a little for every other character.
-struct Letters;
-impl Embedder for Letters {
-    fn embed(&self, text: &str) -> Option<Vec<f32>> {
-        let mut v = vec![0f32; 6];
-        for c in text.chars() {
-            match c {
-                'a'..='e' => v[(c as u8 - b'a') as usize] += 1.0,
-                _ => v[5] += 0.1,
-            }
-        }
-        Some(v)
-    }
-}
-
-fn whole() -> Place {
-    Place::whole_world(id("world"))
-}
-fn human(at: u64) -> WriteContext {
-    WriteContext { writer: Writer { id: id("alder"), class: WriterClass::Human }, at: Moment(at) }
-}
-fn agent(at: u64) -> WriteContext {
-    WriteContext { writer: Writer { id: id("dreamer"), class: WriterClass::Agent }, at: Moment(at) }
-}
-fn sight(place: Place, from: Option<u64>, until: Option<u64>) -> Sight {
-    Sight { place, window: Window { from: from.map(Moment), until: until.map(Moment) }, floor: 9 }
-}
-fn reader(sights: Vec<Sight>) -> ScopeValue {
-    ScopeValue { reader: id("reader"), at: Moment(1000), sights }
-}
-fn sees(places: &[Place]) -> ScopeValue {
-    reader(places.iter().map(|p| sight(*p, None, None)).collect())
-}
-fn kind(name: Name) -> KindDecl {
-    kinds().into_iter().find(|k| k.name == name).expect("a kind of Memory")
-}
-fn note_kind() -> KindDecl {
-    let mut k = KindDecl::new(Name::new("test.note"), TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
-    k.indexed.words = true;
-    k
-}
-fn register() -> Register<KindDecl> {
-    let mut b = RegisterBuilder::new("kind");
-    for k in kinds().into_iter().chain([note_kind()]) {
-        b.declare(&Name::new("memory"), k.name.clone(), k).expect("a kind declared once");
-    }
-    b.close()
-}
-
-fn new_record(place: Place, text: &str, from: Vec<RowKey>, origin: &str) -> NewRecord {
-    NewRecord {
-        place,
-        text: text.into(),
-        fields: Default::default(),
-        source: Source::Observed,
-        level: 0,
-        written_from: from,
-        origin: origin.as_bytes().to_vec(),
-        occurred: None,
-    }
-}
-fn record(v: &mut Vault, cx: &WriteContext, place: Place, text: &str, from: Vec<RowKey>, origin: &str) -> RowKey {
-    let (rid, b) = put_record(&v.view(), &kind(KIND_RECORD), cx, new_record(place, text, from, origin)).expect("the record is put");
-    v.apply(cx, b);
-    record_key(rid)
-}
-fn entity(v: &mut Vault, cx: &WriteContext, place: Place, label: &str) -> EntityId {
-    let eid = entity_id(&note_kind().name, format!("act-1/{label}").as_bytes());
-    let b = put_entity(&v.view(), &note_kind(), cx, eid, place, &EntityBody::new(note_kind().name, label), &[]).unwrap();
-    v.apply(cx, b);
-    eid
-}
-fn new_claim(subject: EntityId, predicate: &'static str, value: &str, origin: &str) -> NewClaim {
-    NewClaim {
-        subject,
-        predicate: Name::new(predicate),
-        value: value.into(),
-        holds: Window::ALWAYS,
-        place: whole(),
-        source: Source::UserStated,
-        stake: Stake::Ordinary,
-        level: 0,
-        written_from: Vec::new(),
-        origin: origin.as_bytes().to_vec(),
-    }
-}
-fn claim(v: &mut Vault, cx: &WriteContext, new: NewClaim) -> (ClaimId, RowKey) {
-    let subject = new.subject;
-    let (cid, b) = state_claim(&v.view(), &kind(KIND_CLAIM), cx, new).expect("the claim is stated");
-    v.apply(cx, b);
-    (cid, claim_key(subject, cid))
-}
-fn erase_fully(v: &mut Vault, key: &RowKey, at: u64) {
-    let (_, b) = erase_begin(&v.view(), &human(at), key).unwrap();
-    v.apply(&human(at), b);
-    let b = purge(&v.view(), &human(at + 1), key).unwrap();
-    v.apply(&human(at + 1), b);
-}
 fn index_is_empty(view: &Snapshot) -> bool {
     index::INDEX_TABLES.iter().all(|t| view.scan(t, b"").is_empty())
 }
@@ -193,7 +49,7 @@ fn memory_claim_is_vector_indexed_stored_f16_and_purged_on_erase() {
         assert!(!view.owes_for(&WORK_VECTOR, &key));
     };
     absent(&v);
-    v.apply(&human(3), index_arrived(&v.view(), &row, &register()));
+    v.apply(&human(3), index_arrived(&v.view(), &row, &memory_kinds()));
     absent(&v);
 
     let accepted = accept_claim(&v.view(), &kind, &human(4), subject, id).unwrap();

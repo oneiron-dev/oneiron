@@ -1,11 +1,9 @@
-//! Bytes are promised once, on the volume that takes them. The storage reads, the placing loop and the journal of the
-//! machine that starts the payload judge with one plan.
+//! Plans, lease rows and the signed start must account for the same bytes on the same volume.
+#[path = "../support/fleet/mount.rs"]
+mod mount;
 
-#[path = "../journal/mod.rs"]
-mod journal;
-#[path = "../../../../packs/pack-gpu-jobs/tests/laboratory/mod.rs"]
-mod laboratory;
-
+use crate::journal::Host;
+use crate::laboratory::{self, Rig, bytes, cancel, facet, id, order, pin, reasons, world};
 use core_base::Id;
 use core_grant::Reach;
 use core_machine::MachineId;
@@ -17,11 +15,9 @@ use host_node::outside::job_journal::volume::{START_ON_VOLUME, Selection, Volume
 use host_node::outside::job_journal::{
     Error, Journal, Probe as Unit, Record, Request as Job, Resource, State,
 };
-use journal::Host;
-use laboratory::{Rig, bytes, cancel, facet, id, order, pin, reasons, world};
 use pack_gpu_jobs::fleet::admission::Generation;
 use pack_gpu_jobs::fleet::disk::{self, *};
-use pack_gpu_jobs::fleet::snapshot::{Disk, Mount, Probe, Reading};
+use pack_gpu_jobs::fleet::snapshot::{Disk, Probe};
 use pack_gpu_jobs::fleet::{self, INVENTORY, REPORT, Snapshot};
 use pack_gpu_jobs::forms::{
     AttemptPhase, AttemptRef, AttemptRow, OrderState, PassReport, Request, ScopeState, WorkloadPin,
@@ -36,30 +32,9 @@ const ON_FAST: Name = Name::new("gpu.require.disk.fast");
 
 /// A place as its machine measures it: `free` of 1000 MiB, of which 100 are kept.
 fn probe(name: &str, role: Name, volume: &str, free: u64) -> Probe {
-    let (id, volume) = (id(name), id(volume));
-    let (lane, floor, booked, quota) = (world(), 0, 0, None);
-    let (total, used, folders) = (1_000, 1_000 - free, Vec::new());
-    Probe {
-        mount: Mount {
-            id,
-            role,
-            volume,
-            lane,
-            floor,
-            booked,
-            quota,
-        },
-        elapsed_ms: 1,
-        result: Some(Reading {
-            total,
-            free,
-            used,
-            folders,
-        }),
-    }
+    mount::probe(id(name), role, id(volume), world(), 1_000, free)
 }
 
-/// A node whose scalar says `free` MiB, and which knows disks by name.
 fn rig(free: u64) -> Rig {
     let mut rig = Rig::open();
     rig.home
@@ -72,19 +47,43 @@ fn rig(free: u64) -> Rig {
     rig
 }
 
-/// The node measures its places, and its report is published at home.
 fn measure(rig: &mut Rig, probes: Vec<Probe>) -> Snapshot {
-    let runs: Vec<Id> = rig.scope.known().runs.keys().map(|(_, key)| *key).collect();
-    let mut sample = rig.sample(&runs);
-    sample.probes = probes;
-    done(rig.node.as_this_machine(REPORT, &sample, world()), &REPORT);
-    rig.publish();
-    let page = (rig.node_id, 0_u32, 10_u32);
-    let head: Option<Snapshot> = rig.home.owner(INVENTORY, &page, world());
-    head.unwrap()
+    let runs: Vec<_> = rig.scope.known().runs.keys().map(|(_, key)| *key).collect();
+    let machine = rig.node_id;
+    publish(rig, probes, &runs, machine)
 }
 
-/// An order of `mib` on the disks it names, in their order; naming none, on the scalar.
+fn measure_home(rig: &mut Rig, probes: Vec<Probe>) {
+    let runs: Vec<_> = rig
+        .scope
+        .known()
+        .runs
+        .iter()
+        .filter_map(|((_, key), state)| matches!(state, ScopeState::Running { .. }).then_some(*key))
+        .collect();
+    let machine = rig.home_id;
+    publish(rig, probes, &runs, machine);
+}
+
+fn publish(rig: &mut Rig, probes: Vec<Probe>, runs: &[Id], machine: Id) -> Snapshot {
+    let mut sample = rig.sample(runs);
+    sample.probes = probes;
+    sample.stamp.machine = machine;
+    let report = if machine == rig.home_id {
+        rig.home.as_the_machine(REPORT, &sample, world())
+    } else {
+        rig.node.as_this_machine(REPORT, &sample, world())
+    };
+    done(report, &REPORT);
+    rig.publish();
+    let head: Option<Snapshot> = rig
+        .home
+        .owner(INVENTORY, &(machine, 0_u32, 10_u32), world());
+    let map = head.unwrap();
+    assert_eq!(map.stamp, sample.stamp);
+    map
+}
+
 fn ordered(rig: &mut Rig, mib: u64, disks: &[Name]) -> Id {
     ordered_at(rig, world(), mib, disks)
 }
@@ -110,7 +109,6 @@ fn placed(rig: &mut Rig) -> Vec<Id> {
         .collect()
 }
 
-/// Both reads: the check answers the plan of the fit when it fits, and refuses with its word otherwise.
 fn fit(rig: &mut Rig, mib: u64, places: &[Spot], booking: bool, at: Place) -> Plan {
     let ask = Ask {
         machine: rig.node_id,
@@ -127,27 +125,19 @@ fn fit(rig: &mut Rig, mib: u64, places: &[Spot], booking: bool, at: Place) -> Pl
     plan
 }
 
-/// The keys that hold a lease in the ledger, with the bytes of each and the volume its row is of.
-fn leases(rig: &mut Rig) -> Vec<(Id, u64, Id, Lease)> {
-    let rows = rig.home.rows_and_reopen().into_iter();
-    let ledger = rows.filter(|(key, _)| key.table == disk::LEASE);
-    let of_volume = ledger.flat_map(|(key, row)| {
-        let volume = Id::from_stored(&key.key[key.key.len() - 33..]).unwrap();
-        let placed = row.read_in_form::<Leases>().unwrap().leases.into_iter();
-        placed.map(move |placed| {
-            (
-                placed.lease.key,
-                placed.lease.bytes / MIB,
-                volume,
-                placed.lease,
-            )
-        })
-    });
-    of_volume.collect()
+fn leases(rig: &mut Rig) -> Vec<Lease> {
+    let mut leases = Vec::new();
+    for (key, row) in rig.home.rows_and_reopen() {
+        if key.table == disk::LEASE {
+            for placed in row.read_in_form::<Leases>().unwrap().leases {
+                assert!(key.key.ends_with(&placed.lease.volume.to_stored()));
+                leases.push(placed.lease);
+            }
+        }
+    }
+    leases
 }
 
-/// Fast, scratch, then cold, whatever order they are mapped in, each with what it holds above its reserve; a job's default
-/// is the scratch. A machine without a fresh sample, and a disk that does not answer, are not full ones.
 #[test]
 fn storage_fits_in_order() {
     let rig = &mut rig(400);
@@ -216,10 +206,10 @@ fn storage_fits_in_order() {
     assert_eq!(old.verdict(), Verdict::NoAnswer(Why::Stale));
 }
 
-/// The disks of a machine beside its journal: the map it measures at each probe, and where its places are mounted.
 struct Disks {
     host: Host,
-    map: Result<Snapshot, Error>,
+    journal: Journal,
+    map: Snapshot,
     mounts: PathBuf,
     emptied: bool,
 }
@@ -227,7 +217,7 @@ struct Disks {
 impl Volumes for Disks {
     fn probe(&self) -> Result<Snapshot, Error> {
         self.host.assert_locked();
-        self.map.clone()
+        Ok(self.map.clone())
     }
     fn root(&self, place: Id) -> Result<PathBuf, Error> {
         Ok(self.mounts.join(place.to_hex()))
@@ -239,22 +229,15 @@ impl Volumes for Disks {
 }
 
 impl Disks {
-    fn of(map: Snapshot) -> (Disks, Journal) {
+    fn new(map: Snapshot) -> Self {
         let (host, journal) = Host::new(Some(MachineId(map.stamp.machine)));
-        let (map, mounts, emptied) = (Ok(map), "/disks".into(), false);
-        (
-            Disks {
-                host,
-                map,
-                mounts,
-                emptied,
-            },
+        Self {
+            host,
             journal,
-        )
-    }
-
-    fn map(&mut self) -> &mut Snapshot {
-        self.map.as_mut().unwrap()
+            map,
+            mounts: "/disks".into(),
+            emptied: false,
+        }
     }
 
     fn job(&self, key: Id, mib: u64) -> Job {
@@ -264,19 +247,19 @@ impl Disks {
         }
     }
 
-    fn start(&self, journal: &Journal, job: &Job, on: Selection) -> Result<Record, Error> {
+    fn start(&self, job: &Job, on: Selection) -> Result<Record, Error> {
         let signature = self.host.sign(START_ON_VOLUME, &(job, on.clone()));
-        journal.start_on(job, &on, &signature, &self.host, self, &self.host)
+        self.journal
+            .start_on(job, &on, &signature, &self.host, self, &self.host)
     }
 
-    fn status(&self, journal: &Journal, job: &Job) -> Result<Record, Error> {
-        journal
+    fn status(&self, job: &Job) -> Result<Record, Error> {
+        self.journal
             .status_on(job.key, &self.host, self)
             .map(Option::unwrap)
     }
 }
 
-/// What the launch of an order of the whole world selects.
 fn on(place: &str, volume: &str) -> Selection {
     Selection {
         place: id(place),
@@ -305,11 +288,11 @@ fn same_volume_leases() {
         assert_eq!(rig.why(order), [DISK_SHORT]);
     }
     let (first_key, third_key) = (rig.key(first, 1), rig.key(third, 1));
-    let held = leases(rig);
-    for ((key, mib, volume, lease), expected) in
-        held.iter().zip([(first_key, 300), (third_key, 100)])
-    {
-        assert_eq!(((*key, *mib), *volume), (expected, id("v")));
+    let actual = leases(rig);
+    let expected = [(first_key, 300 * MIB), (third_key, 100 * MIB)];
+    assert_eq!(actual.len(), expected.len());
+    for (lease, expected) in actual.iter().zip(expected) {
+        assert_eq!((lease.key, lease.bytes), expected);
         assert_eq!((lease.place, lease.volume), (id("fast"), id("v")));
         assert_eq!(lease.generation, Generation::of(&map.stamp));
     }
@@ -328,30 +311,20 @@ fn same_volume_leases() {
         .unwrap();
     let selected = Selection::of(&launch.require).unwrap();
     assert_eq!(selected, on("fast", "v"));
-    let (mut disks, journal) = Disks::of(measure(rig, mapped()));
+    let mut disks = Disks::new(measure(rig, mapped()));
     let job = disks.job(first_key, launch.request.disk_mib);
-    let lease = disks
-        .start(&journal, &job, selected)
-        .unwrap()
-        .volume
-        .unwrap();
-    assert_eq!(lease.lease, held[0].3);
+    let lease = disks.start(&job, selected).unwrap().volume.unwrap();
+    assert_eq!(lease.lease, actual[0]);
     let rival = disks.job(id("rival"), 101);
     let by_scratch = || on("scratch", "v");
-    assert_eq!(
-        disks.start(&journal, &rival, by_scratch()),
-        Err(Error::Capacity)
-    );
+    assert_eq!(disks.start(&rival, by_scratch()), Err(Error::Capacity));
     disks.host.unit = Unit::EmptyClean;
-    let closed = disks.status(&journal, &job).unwrap();
+    let closed = disks.status(&job).unwrap();
     assert_eq!((closed.state, closed.volume), (State::Closed, Some(lease)));
-    assert_eq!(
-        disks.start(&journal, &rival, by_scratch()),
-        Err(Error::Capacity)
-    );
+    assert_eq!(disks.start(&rival, by_scratch()), Err(Error::Capacity));
     disks.emptied = true;
-    assert_eq!(disks.status(&journal, &job).unwrap().volume, None);
-    assert!(disks.start(&journal, &rival, by_scratch()).is_ok());
+    assert_eq!(disks.status(&job).unwrap().volume, None);
+    assert!(disks.start(&rival, by_scratch()).is_ok());
 
     rig.scope
         .end(rig.node_id, first_key, words::EXITED, Some(0), 5);
@@ -374,12 +347,9 @@ fn same_volume_leases() {
     assert!(placed(rig).is_empty());
     measure(rig, mapped());
     assert_eq!(placed(rig), [waiting[0]]);
-    let held: Vec<Id> = leases(rig).into_iter().map(|(key, ..)| key).collect();
-    assert_eq!(held, [third_key, rig.key(waiting[0], 1)]);
+    assert_eq!(held(rig), [third_key, rig.key(waiting[0], 1)]);
 }
 
-/// After a restart the lease is of the map of now, and no second unit starts; a map of before answers nothing, and a place
-/// that came back as another disk is neither looked at nor freed.
 #[test]
 fn a_restarted_host_addresses_the_map_of_now() {
     let mut map = laboratory::snapshot(None, None);
@@ -395,42 +365,41 @@ fn a_restarted_host_addresses_the_map_of_now() {
         }
     });
     map.places = places.into();
-    let (mut disks, journal) = Disks::of(map);
+    let mut disks = Disks::new(map);
     let job = disks.job(id("job"), 300);
     let fast = || on("fast", "fast");
-    let first = disks.start(&journal, &job, fast()).unwrap();
-    let before = disks.map().clone();
-    drop(journal);
-    disks.map().stamp.boot = 2;
+    let first = disks.start(&job, fast()).unwrap();
+    let before = disks.map.clone();
+    drop(disks.journal);
+    disks.map.stamp.boot = 2;
     disks.mounts = "/disks-after-the-boot".into();
-    let journal = Journal::open(disks.host.dir.path(), job.machine).unwrap();
-    let again = disks.start(&journal, &job, fast()).unwrap();
+    disks.journal = Journal::open(disks.host.dir.path(), job.machine).unwrap();
+    let again = disks.start(&job, fast()).unwrap();
     let lease = again.volume.as_ref().unwrap();
-    assert_eq!(lease.lease.generation, Generation::of(&disks.map().stamp));
+    assert_eq!(lease.lease.generation, Generation::of(&disks.map.stamp));
     assert!(lease.root.starts_with(&disks.mounts) && again.volume != first.volume);
-    assert_eq!(disks.status(&journal, &job).as_ref(), Ok(&again));
+    assert_eq!(disks.status(&job).as_ref(), Ok(&again));
     assert_eq!(disks.host.created.borrow().len(), 1);
 
-    let now = std::mem::replace(&mut disks.map, Ok(before));
+    let now = std::mem::replace(&mut disks.map, before);
     let late = disks.job(id("late"), 1);
     for refused in [
-        disks.start(&journal, &job, fast()),
-        disks.start(&journal, &late, on("scratch", "scratch")),
-        disks.status(&journal, &job),
+        disks.start(&job, fast()),
+        disks.start(&late, on("scratch", "scratch")),
+        disks.status(&job),
     ] {
         assert_eq!(refused, Err(Error::NoAnswer));
     }
     disks.map = now;
     (disks.host.unit, disks.emptied) = (Unit::EmptyClean, true);
-    disks.map().places[0].mount.volume = id("another");
-    assert_eq!(disks.status(&journal, &job), Err(Error::Moved));
+    disks.map.places[0].mount.volume = id("another");
+    assert_eq!(disks.status(&job), Err(Error::Moved));
     let closed = disks.host.saved(job.key).unwrap();
     assert_eq!((closed.state, closed.volume), (State::Closed, again.volume));
-    disks.map().places[0].mount.volume = id("fast");
-    assert_eq!(disks.status(&journal, &job).unwrap().volume, None);
+    disks.map.places[0].mount.volume = id("fast");
+    assert_eq!(disks.status(&job).unwrap().volume, None);
 }
 
-/// A fast disk with `free` MiB, and beside it a scratch that has its reserve and nothing above it.
 fn fast_and_scratch(free: u64) -> Vec<Probe> {
     vec![
         probe("fast", FAST, "fast", free),
@@ -467,31 +436,15 @@ fn serve_home(rig: &mut Rig) {
     let _: PassReport = rig.home.owner(jobs::LOOP_SERVE, &(), world());
 }
 
-/// Home measures its places as the machine it is, and publishes its own report.
-fn measure_home(rig: &mut Rig, probes: Vec<Probe>) {
-    let mut runs = rig.scope.known().runs.clone();
-    runs.retain(|_, state| matches!(state, ScopeState::Running { .. }));
-    let runs: Vec<Id> = runs.into_keys().map(|(_, key)| key).collect();
-    let mut sample = rig.sample(&runs);
-    (sample.stamp.machine, sample.probes) = (rig.home_id, probes);
-    let reported = rig.home.as_the_machine(REPORT, &sample, world());
-    done(reported, &REPORT);
-    rig.publish();
-    let page = (rig.home_id, 0_u32, 10_u32);
-    let head: Option<Snapshot> = rig.home.owner(INVENTORY, &page, world());
-    assert_eq!(head.unwrap().stamp, sample.stamp);
-}
-
 fn why_at_home(rig: &mut Rig, order: Id) -> Vec<Name> {
     let reasons = reasons(&rig.seen(order).state.state, rig.home_id);
     reasons.into_iter().map(|(word, _)| word).collect()
 }
 
 fn held(rig: &mut Rig) -> Vec<Id> {
-    leases(rig).into_iter().map(|(key, ..)| key).collect()
+    leases(rig).into_iter().map(|lease| lease.key).collect()
 }
 
-/// The attempt under `key` as it is stored, with the machine that wrote it.
 fn stored(rig: &mut Rig, key: Id) -> (Id, AttemptRow) {
     let rows = rig.home.rows_and_reopen().into_iter();
     let attempts = rows.filter(|(row, _)| row.table == kinds::ATTEMPT);
@@ -502,8 +455,6 @@ fn stored(rig: &mut Rig, key: Id) -> (Id, AttemptRow) {
     written.find(|(_, attempt)| attempt.key == key).unwrap()
 }
 
-/// Home places an order on all that its fast disk has above the reserve, and is to serve it too. The order, and the key
-/// of its attempt.
 fn placed_at_home() -> (Rig, Id, Id) {
     let mut rig = rig_at_home();
     measure_home(&mut rig, fast_and_scratch(400));
@@ -513,8 +464,6 @@ fn placed_at_home() -> (Rig, Id, Id) {
     (rig, order, key)
 }
 
-/// The scope at home took the key, and the row of the attempt never came: the start window passed, and the placing loop
-/// wrote the attempt unconfirmed, with no launch behind it.
 fn unconfirmed_at_home() -> (Rig, Id, Id) {
     let (mut rig, order, key) = placed_at_home();
     let running = ScopeState::Running { cutoff_at: None };
@@ -527,8 +476,6 @@ fn unconfirmed_at_home() -> (Rig, Id, Id) {
     (rig, order, key)
 }
 
-/// Home ended the attempt under `key` on no word of its scope. The bytes are nobody else's until an offer and a sample
-/// from after that end both show nothing of the key.
 fn stands_until_proved(rig: &mut Rig, key: Id) {
     let (writer, attempt) = stored(rig, key);
     assert_eq!((writer, attempt.phase), (rig.home_id, AttemptPhase::Ended));
@@ -556,7 +503,6 @@ fn stands_until_proved(rig: &mut Rig, key: Id) {
     assert_eq!(held(rig), [next_key]);
 }
 
-/// Where home serves too, its machine writes the end of a cancel: that is no word on what its scope runs or keeps.
 #[test]
 fn a_cancel_at_home_frees_no_lease_by_itself() {
     let (mut rig, order, key) = unconfirmed_at_home();
@@ -566,7 +512,6 @@ fn a_cancel_at_home_frees_no_lease_by_itself() {
     stands_until_proved(&mut rig, key);
 }
 
-/// So it is with the end that the Owner writes there.
 #[test]
 fn a_write_off_at_home_frees_no_lease_by_itself() {
     let (mut rig, order, key) = unconfirmed_at_home();
@@ -583,47 +528,33 @@ fn a_write_off_at_home_frees_no_lease_by_itself() {
     stands_until_proved(&mut rig, key);
 }
 
-/// The disk fills up before home serves the attempt. Its scope does not know the key, and that word is proof enough:
-/// the next pass places on the same bytes, with no newer offer and no newer sample.
 #[test]
-fn a_decline_at_home_frees_its_lease_at_once() {
-    let (mut rig, _, key) = placed_at_home();
-    measure_home(&mut rig, fast_and_scratch(399));
-    serve_home(&mut rig);
-    let (writer, attempt) = stored(&mut rig, key);
-    assert_eq!(attempt.end.unwrap().cause, DISK_SHORT);
-    assert_eq!((writer, attempt.scope_not_known), (rig.home_id, true));
-    let next = ordered(&mut rig, 299, &[ON_FAST]);
-    assert_eq!(placed(&mut rig), [next]);
-    let next_key = rig.key(next, 1);
-    assert_eq!(held(&mut rig), [next_key]);
-    assert!(rig.scope.known().launches.is_empty());
+fn a_decline_releases_bytes_only_after_the_scope_confirms_absence() {
+    for answered in [true, false] {
+        let (mut rig, order, key) = placed_at_home();
+        measure_home(&mut rig, fast_and_scratch(399));
+        if !answered {
+            rig.scope.known().refuses.insert("look_up");
+        }
+        serve_home(&mut rig);
+        let next = ordered(&mut rig, 299, &[ON_FAST]);
+        if !answered {
+            assert!(rig.seen(order).attempts[0].1.end.is_none());
+            assert!(placed(&mut rig).is_empty());
+            assert_eq!(why_at_home(&mut rig, next), [DISK_SHORT]);
+            assert_eq!(held(&mut rig), [key]);
+            rig.scope.known().refuses.clear();
+            serve_home(&mut rig);
+        }
+        let (writer, attempt) = stored(&mut rig, key);
+        assert_eq!(attempt.end.unwrap().cause, DISK_SHORT);
+        assert_eq!((writer, attempt.scope_not_known), (rig.home_id, true));
+        assert_eq!(placed(&mut rig), [next]);
+        assert_eq!(held(&mut rig), [rig.key(next, 1)]);
+        assert!(rig.scope.known().launches.is_empty());
+    }
 }
 
-/// A scope that cannot tell may hold the key after all: the attempt has no end, and its bytes are nobody else's until
-/// the scope can tell again.
-#[test]
-fn a_decline_frees_nothing_while_the_scope_cannot_tell() {
-    let (mut rig, order, key) = placed_at_home();
-    measure_home(&mut rig, fast_and_scratch(399));
-    rig.scope.known().refuses.insert("look_up");
-    serve_home(&mut rig);
-    assert!(rig.seen(order).attempts[0].1.end.is_none());
-    let next = ordered(&mut rig, 299, &[ON_FAST]);
-    assert!(placed(&mut rig).is_empty());
-    assert_eq!(why_at_home(&mut rig, next), [DISK_SHORT]);
-    assert_eq!(held(&mut rig), [key]);
-    rig.scope.known().refuses.clear();
-    serve_home(&mut rig);
-    let (writer, attempt) = stored(&mut rig, key);
-    assert_eq!((writer, attempt.scope_not_known), (rig.home_id, true));
-    assert_eq!(placed(&mut rig), [next]);
-    let next_key = rig.key(next, 1);
-    assert_eq!(held(&mut rig), [next_key]);
-}
-
-/// The fast disk with the volume of its name, in the launch of an order at `lane`. `None`: a launch that does not say
-/// whose it is.
 fn on_fast(lane: Option<Place>) -> Selection {
     Selection {
         lane,
@@ -631,8 +562,6 @@ fn on_fast(lane: Option<Place>) -> Selection {
     }
 }
 
-/// The fast disk and one scratch are the whole world's, and beside them p and q have a scratch of their own. An order
-/// of p starts while the scratch of q is low or silent; its own and the world's still forbid it.
 #[test]
 fn a_start_is_judged_for_the_place_of_its_order() {
     let rig = &mut rig(0);
@@ -661,10 +590,10 @@ fn a_start_is_judged_for_the_place_of_its_order() {
 
         // For the whole world the scratch of q counts, and so it does for a launch that does not say whose it is: that
         // one is judged for the lane of the disk.
-        let (mut disks, journal) = Disks::of(map);
+        let mut disks = Disks::new(map);
         let job = disks.job(launch.key, mib);
         for lane in [None, Some(world())] {
-            assert_eq!(disks.start(&journal, &job, on_fast(lane)), Err(refused));
+            assert_eq!(disks.start(&job, on_fast(lane)), Err(refused));
         }
         for name in ["p", "scratch"] {
             let low = probe(name, SCRATCH, name, 99).result.unwrap();
@@ -672,38 +601,39 @@ fn a_start_is_judged_for_the_place_of_its_order() {
                 (fleet::snapshot::State::Known(low, false), Error::Capacity),
                 (fleet::snapshot::State::Timeout, Error::NoAnswer),
             ] {
-                let measured = disks.map().clone();
-                let mut places = disks.map().places.iter_mut();
+                let measured = disks.map.clone();
+                let mut places = disks.map.places.iter_mut();
                 let own = places.find(|disk| disk.mount.id == id(name)).unwrap();
                 own.state = state;
-                let judged = disks.start(&journal, &job, of_p.clone());
+                let judged = disks.start(&job, of_p.clone());
                 assert_eq!(judged, Err(refused), "{name}");
-                disks.map = Ok(measured);
+                disks.map = measured;
             }
         }
         assert!(disks.host.created.borrow().is_empty());
-        let started = disks.start(&journal, &job, of_p).unwrap();
+        let started = disks.start(&job, of_p).unwrap();
         assert_eq!(started.state, State::Running);
         assert_eq!(started.volume.unwrap().lease.place, id("fast"));
     }
 }
 
-/// Nobody can start a job for another place than the one signed for it. What was signed before the place was carried is
-/// signed still.
 #[test]
 fn the_place_of_the_order_is_signed_with_the_start() {
-    let (disks, journal) = Disks::of(measure(&mut rig(0), fast_and_scratch(400)));
+    let disks = Disks::new(measure(&mut rig(0), fast_and_scratch(400)));
     let (host, job) = (&disks.host, disks.job(id("job"), 1));
     let lanes = [None, Some(world()), Some(facet("p"))];
     for signed in lanes {
         let signature = host.sign(START_ON_VOLUME, &(&job, on_fast(signed)));
         for told in lanes.into_iter().filter(|told| *told != signed) {
-            let forged = journal.start_on(&job, &on_fast(told), &signature, host, &disks, host);
+            let forged =
+                disks
+                    .journal
+                    .start_on(&job, &on_fast(told), &signature, host, &disks, host);
             assert_eq!(forged, Err(Error::Authority), "{signed:?} as {told:?}");
         }
         let read: Selection = decode(&bytes(&on_fast(signed)));
         assert_eq!(read, on_fast(signed));
     }
     assert_eq!(bytes(&on_fast(None)), bytes(&(id("fast"), id("fast"))));
-    assert!(disks.start(&journal, &job, on_fast(None)).is_ok());
+    assert!(disks.start(&job, on_fast(None)).is_ok());
 }

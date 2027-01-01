@@ -2,14 +2,12 @@
 //! looked at again at the launch, it leaves once, and what was lost after its first byte is neither sent again nor
 //! given back.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
+use crate::laboratory::*;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_decls::secret::{RequestClass, RequestShape};
 use core_decls::setting::Value;
 use core_gate::call::read_held;
-use core_gate::core_body::part_b::line::OPEN;
 use core_gate::effect::rows::read_intent;
 use core_gate::effect::{IntentKey, IntentOutcome, IntentState, LookUp, OutsidePort, SendOutcome};
 use core_gate::host::Clock;
@@ -17,14 +15,13 @@ use core_gate::host::named::*;
 use core_gate::open::vault_place;
 use core_gate::tick::TickBudget;
 use core_gate::{CallAnswer, CallId, CallReq, Ports, ReadState, Times, judge, live, meter};
-use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId, LineSpec, Unit, UnitClass};
+use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId, Unit, UnitClass};
 use core_pack_api::outside::named::*;
 use core_pack_api::*;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::View;
-use laboratory::*;
-use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, OnceLock};
 
 const MODEL: Name = Name::new("model");
 const GENERATE: Name = Name::new("model.generate");
@@ -46,13 +43,13 @@ const AMOUNT: u64 = 7;
 /// What the host's side saw and what it says next.
 #[derive(Default)]
 struct Far {
-    line: Mutex<Option<LineId>>,
-    call: Mutex<Option<CallId>>,
+    line: OnceLock<LineId>,
+    call: OnceLock<CallId>,
     events: Mutex<Vec<Event>>,
-    launches: Mutex<usize>,
+    launches: AtomicUsize,
     handed: Mutex<Vec<Outcome>>,
     /// The host's own clock from its next open on; none, and a tick knows no time but its own.
-    clock: Mutex<Option<Arc<Running>>>,
+    clock: OnceLock<Arc<Running>>,
 }
 
 /// A host's own clock: it goes on while a tick runs, so what a tick does is later than the tick's own time.
@@ -116,7 +113,7 @@ impl OutsidePort for Line {
         _: &[u8],
         _: Moment,
     ) -> Result<meter::Quote, Refusal> {
-        let line = self.0.line.lock().unwrap().unwrap();
+        let line = *self.0.line.get().unwrap();
         let row = core_line::read_line(&read.snapshot, &line).unwrap();
         let hold = HoldRequest {
             line,
@@ -144,7 +141,7 @@ impl OutsidePort for Line {
     }
 
     fn start_named(&self, _: &Endpoint, _: Id, _: &[u8]) -> Result<Box<dyn Job>, Refusal> {
-        *self.0.launches.lock().unwrap() += 1;
+        self.0.launches.fetch_add(1, SeqCst);
         Ok(Box::new(Line(self.0.clone())))
     }
 
@@ -239,22 +236,47 @@ fn model() -> Pack {
 }
 
 /// The wire's body and its reader of a named answer.
-struct Wire(Arc<dyn CompiledBody + Send + Sync>);
+struct Wire {
+    pin: Pin,
+    far: Arc<Far>,
+}
 
 impl CompiledBody for Wire {
     fn pin(&self) -> Pin {
-        self.0.pin()
+        self.pin.clone()
     }
     fn call(
         &self,
-        verb: &Name,
+        _: &Name,
         cx: &ActContext,
-        view: &dyn View,
+        _: &dyn View,
         input: &[u8],
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        self.0.call(verb, cx, view, input, core)
+        if let Some(outcome) = core.named_outcome() {
+            let output = match &outcome {
+                Outcome::Finished(done) => done.answer.clone(),
+                Outcome::Failed { .. } => b"failed".to_vec(),
+                Outcome::Unknown => b"unknown".to_vec(),
+            };
+            self.far.handed.lock().unwrap().push(outcome);
+            return Ok(Answer {
+                output,
+                ..Answer::default()
+            });
+        }
+        if decode::<ActInput>(input).args == b"named" {
+            let first = self.far.call.get_or_init(|| CallId(cx.act));
+            assert_eq!(*first, CallId(cx.act));
+        }
+        let post = PortCall::new(SEND, POST);
+        match core.call_port(&post, &frame().encode(), None) {
+            PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
+            PortAnswer::Refused(refusal) => Err(refusal),
+            other => panic!("{other:?}"),
+        }
     }
+
     fn hook(
         &self,
         _: &Name,
@@ -285,28 +307,8 @@ fn wire(far: Arc<Far>) -> Pack {
     let class = RequestClass::Send;
     let shape = RequestShape::at_the_host_a_setting_names(&SERVERS, "POST", "/produce", class);
     d.requests.shapes.push(shape);
-    let Pack(d, body) = pack_of(d, move |run| {
-        let mut answer = Answer::default();
-        if let Some(outcome) = run.core.named_outcome() {
-            answer.output = match &outcome {
-                Outcome::Finished(done) => done.answer.clone(),
-                Outcome::Failed { .. } => b"failed".to_vec(),
-                Outcome::Unknown => b"unknown".to_vec(),
-            };
-            far.handed.lock().unwrap().push(outcome);
-            return Ok(answer);
-        }
-        if decode::<ActInput>(run.input).args == b"named" {
-            *far.call.lock().unwrap() = Some(CallId(run.cx.act));
-        }
-        let post = PortCall::new(SEND, POST);
-        match run.core.call_port(&post, &frame().encode(), None) {
-            PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
-            PortAnswer::Refused(refusal) => Err(refusal),
-            other => panic!("{other:?}"),
-        }
-    });
-    Pack(d, Arc::new(Wire(body)))
+    let pin = d.pin();
+    Pack(d, Arc::new(Wire { pin, far }))
 }
 
 fn budget() -> Pack {
@@ -314,12 +316,15 @@ fn budget() -> Pack {
     d.kinds = vec![table(&CAP)];
     d.verbs.push(writes(&BUDGET, &CHANGE));
     d.grant_asked.powers.extend([READ, CHANGE]);
-    pack_of(d, |run| match *run.verb == CHANGE {
-        true => Ok(run.put(&CAP, &run.args::<u64>())),
-        false => {
-            let row = run.view.get(&item(&CAP));
-            Ok(says(&row.and_then(|row| row.read::<u64>())))
+    pack_of(d, |run| {
+        if *run.verb == CHANGE {
+            return Ok(run.put(&CAP, &run.args::<u64>()));
         }
+        let cap = run
+            .view
+            .get(&item(&CAP))
+            .map(|row| row.read::<u64>().unwrap());
+        Ok(says(&cap))
     })
 }
 
@@ -336,17 +341,13 @@ impl Sending {
         let ports = move || Ports {
             outside: [(SEND, Arc::new(Line(host.clone())) as Arc<_>)].into(),
             named_issuer: Some(Arc::new(Ceiling)),
-            clock: host.clock.lock().unwrap().clone().map(|c| c as Arc<_>),
+            clock: host.clock.get().cloned().map(|c| c as Arc<_>),
             ..Ports::default()
         };
         let mut lab = Lab::open_on(Rooting::Rooted, packs, Arc::new(ports));
-        let spec = LineSpec {
-            payer: lab.owner.0,
-            unit: Unit::new(UnitClass::Credit, CREDITS),
-            place: vault_place(),
-            issuer: Some(lab.machine()),
-        };
-        *far.line.lock().unwrap() = Some(lab.read(OWNER, OPEN, &spec));
+        far.line
+            .set(lab.open_line(Unit::new(UnitClass::Credit, CREDITS)))
+            .unwrap();
         lab.set(
             SERVERS,
             Value::Map([("sample".to_string(), server())].into()),
@@ -360,8 +361,7 @@ impl Sending {
 
     /// The act that asks, which waits on the send, and what its caller sees of the answer meanwhile.
     fn begin(&mut self) -> (CallReq, Option<live::Receiver>) {
-        let frame = self.lab.frame(&GENERATE, encode(&()), vault_place());
-        let mut req = self.lab.request(GENERATE, frame, vault_place());
+        let mut req = self.lab.request_at(GENERATE, &(), vault_place());
         let t = self.lab.next();
         req.presented = self.lab.proof(OWNER, req.call, t);
         let (answer, seen) = live::call_observing(&mut self.lab.gate, req.clone(), t, t);
@@ -374,18 +374,18 @@ impl Sending {
     }
 
     fn launches(&self) -> usize {
-        *self.far.launches.lock().unwrap()
+        self.far.launches.load(SeqCst)
     }
 
-    fn call(&self) -> CallId {
-        self.far.call.lock().unwrap().unwrap()
+    fn intent(&self) -> IntentKey {
+        IntentKey {
+            call: *self.far.call.get().unwrap(),
+            number: 0,
+        }
     }
 
     fn metered(&mut self) -> Option<meter::Reading> {
-        let effect = IntentKey {
-            call: self.call(),
-            number: 0,
-        };
+        let effect = self.intent();
         let t = self.lab.next();
         self.lab.gate.read_metered(effect.sent_under(), t).unwrap()
     }
@@ -413,74 +413,60 @@ fn head() -> Event {
 }
 
 #[test]
-fn uncovered_usage_no_take_and_no_receiver_needed() {
-    let mut send = Sending::new();
-    let (req, seen) = send.begin();
-    drop(seen);
-    send.says(vec![
-        head(),
-        Event::Chunk(b"bc".to_vec()),
-        Event::End(End::Answered),
-    ]);
-    assert_eq!(send.ends(&req), b"bc");
-    assert_eq!(send.launches(), 1);
-    assert!(send.metered().is_none(), "no ceiling, nothing taken");
-    let handed = send.far.handed.lock().unwrap();
-    let [Outcome::Finished(finished)] = handed.as_slice() else {
-        panic!("{handed:?}")
-    };
-    assert_eq!(finished.reported.usage.as_ref().unwrap().output_tokens, 3);
-}
-
-/// A send starts at the clock's time, and the tick it leaves in began before that. An answer that is there before that
-/// tick is over ends the send in it: once, covered or not, with the report it came with, and never as unknown.
-#[test]
-fn an_answer_within_the_tick_its_send_left_in_settles_it() {
-    for covered in [true, false] {
+fn a_named_send_settles_once_with_its_usage_even_without_a_receiver() {
+    for (live, covered) in [(false, false), (true, false), (true, true)] {
         let mut send = Sending::new();
         if covered {
             send.cap(AMOUNT);
         }
-        let clock = Arc::new(Running((send.lab.clock + 1_000).into()));
-        *send.far.clock.lock().unwrap() = Some(clock.clone());
-        send.lab = send.lab.reopen();
-        let (req, _seen) = send.begin();
+        if live {
+            let clock = Running((send.lab.clock + 1_000).into());
+            assert!(send.far.clock.set(Arc::new(clock)).is_ok());
+            send.lab = send.lab.reopen();
+        }
+        let (req, mut receiver) = send.begin();
+        if !live {
+            drop(receiver.take());
+        }
         send.says(vec![
             head(),
             Event::Chunk(b"bc".to_vec()),
             Event::End(End::Answered),
         ]);
 
-        let began = clock.now();
-        assert!(began.authority.0 > send.lab.clock);
-        send.lab.gate.tick(began, TickBudget::default());
-        assert_eq!(send.launches(), 1, "covered: {covered}");
-        let key = IntentKey {
-            call: send.call(),
-            number: 0,
-        };
-        let row = read_intent(&send.lab.rows(), &key).unwrap().unwrap();
-        assert_eq!(row.state, IntentState::Closed, "covered: {covered}");
-        assert!(
-            matches!(row.outcome, Some(IntentOutcome::Sent { .. })),
-            "covered: {covered}: {:?}",
-            row.outcome
-        );
-        send.lab.clock = clock.now().authority.0;
-        let metered = send.metered();
-        assert_eq!(metered.is_some(), covered);
-        if let Some(now) = metered {
-            assert_eq!(now.stage, meter::Stage::Settled);
-            assert_eq!((now.count.held, now.count.spent), (0, AMOUNT));
+        // With a host clock the send starts after this tick began. Its answer still closes
+        // the intent in the same tick, before any later tick can mark it unknown.
+        if let Some(clock) = send.far.clock.get() {
+            let began = clock.now();
+            assert!(began.authority.0 > send.lab.clock);
+            send.lab.gate.tick(began, TickBudget::default());
+            assert_eq!(send.launches(), 1);
+            let row = read_intent(&send.lab.rows(), &send.intent())
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.state, IntentState::Closed);
+            assert!(
+                matches!(row.outcome, Some(IntentOutcome::Sent { .. })),
+                "{:?}",
+                row.outcome
+            );
+            send.lab.clock = clock.now().authority.0;
+            let metered = send.metered();
+            assert_eq!(metered.is_some(), covered);
+            if let Some(now) = metered {
+                assert_eq!(now.stage, meter::Stage::Settled);
+                assert_eq!((now.count.held, now.count.spent), (0, AMOUNT));
+            }
         }
 
         assert_eq!(send.ends(&req), b"bc");
         assert_eq!(send.launches(), 1);
+        assert_eq!(send.metered().is_some(), covered);
         let handed = send.far.handed.lock().unwrap();
-        assert!(
-            matches!(handed.as_slice(), [Outcome::Finished(done)] if done.reported.usage.is_some()),
-            "{handed:?}"
-        );
+        let [Outcome::Finished(finished)] = handed.as_slice() else {
+            panic!("{handed:?}")
+        };
+        assert_eq!(finished.reported.usage.as_ref().unwrap().output_tokens, 3);
     }
 }
 
@@ -493,7 +479,7 @@ fn a_tighter_revision_before_launch_returns_the_take_without_offering_a_fallback
     let (req, _seen) = send.begin();
     assert_eq!(send.metered().unwrap().count.held, AMOUNT);
     send.cap(5);
-    let mut nothing_left = |send: &mut Sending| {
+    let nothing_left = |send: &mut Sending| {
         for _ in 0..6 {
             send.lab.tick();
         }
@@ -508,7 +494,7 @@ fn a_tighter_revision_before_launch_returns_the_take_without_offering_a_fallback
     };
     nothing_left(&mut send);
     held(send.lab.tell(OWNER, &req));
-    let waits = judge::held_of(send.call());
+    let waits = judge::held_of(send.intent().call);
     assert!(read_held(&send.lab.rows(), &waits).is_some());
     done(send.lab.confirm_by_hand(waits));
     nothing_left(&mut send);

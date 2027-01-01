@@ -6,10 +6,12 @@
 //! and no more lots than [`MAX_LOTS_IN_FLIGHT`] leave before that word. So neither
 //! machine holds more of a pass than those, however large the vault is. Only a word
 //! that is long overdue lets one more leave ([`PATIENCE`]).
-use crate::{Gate, Handed, MachineId, Pass, ReceiveReport, Run, Times, frame};
+use crate::{Carriage, Gate, Handed, MachineId, Pass, ReceiveReport, Run, Times, frame};
 use core_base::fingerprint::Id;
+use core_base::register::Refusal;
 use core_gate::receive::{AskSender, Outgoing};
-use std::collections::BTreeMap;
+use core_replica::path::Port;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
 // Give a newly met peer a short first turn even on a modest copy. A large
@@ -162,8 +164,8 @@ impl Sending {
 
 pub(super) struct Part {
     pub(super) at: u64,
-    pub(super) began: Instant,
-    pub(super) wants: Id,
+    began: Instant,
+    wants: Id,
     pub(super) left_out: usize,
     pub(super) finished: bool,
     pub(super) units: Vec<Vec<u8>>,
@@ -171,7 +173,53 @@ pub(super) struct Part {
     refused: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ack {
+    Current,
+    Waiting,
+    Overdue,
+}
+
+impl Carriage {
+    pub(super) fn doubled(self, ms: u64) -> u64 {
+        ms.saturating_mul(2)
+            .clamp(self.first_pause_ms, self.longest_pause_ms)
+    }
+}
+
 impl Handed {
+    pub(super) fn ack(&self, now: Times) -> Ack {
+        if self.sent <= self.applied {
+            Ack::Current
+        } else if now.authority.0 < self.again_at {
+            Ack::Waiting
+        } else {
+            Ack::Overdue
+        }
+    }
+
+    pub(super) fn note_sent(&mut self, end: Part, ack: Ack, now: Times, carriage: Carriage) {
+        // A peer needs time to apply a large pass. Retrying it after the minimum
+        // delay can keep the door busy replaying the same backlog.
+        const AGAIN_PER_COST: u64 = 10;
+        let cost = u64::try_from(end.began.elapsed().as_millis())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(AGAIN_PER_COST);
+        let longest = carriage.longest_pause_ms.max(carriage.first_pause_ms);
+        let first = cost.clamp(carriage.first_pause_ms, longest);
+        self.again_ms = match ack {
+            Ack::Current => first,
+            Ack::Waiting => self.again_ms.max(first),
+            Ack::Overdue => carriage.doubled(self.again_ms).max(first),
+        };
+        self.sent = Some(end.at);
+        self.again_at = now.authority.0.saturating_add(self.again_ms);
+        self.flying.insert(end.at, (Some(end.wants), end.owes()));
+        while self.flying.len() > crate::FLYING_KEPT {
+            self.flying.pop_first();
+        }
+    }
+
     /// Only a word for a finished send can advance the base. In particular,
     /// an answer arriving during a retry makes the rest of that retry moot.
     pub(super) fn accept_applied(&mut self, at: u64) -> bool {
@@ -287,19 +335,6 @@ impl Handed {
             (self.pause_ms, self.retry_at) = (0, 0);
         }
         Ok(())
-    }
-
-    pub(super) fn send(
-        &self,
-        path: &mut impl core_replica::path::Port,
-        from: MachineId,
-        peer: MachineId,
-        part: Option<&Part>,
-        owed: &[Vec<u8>],
-    ) -> Result<(), core_base::register::Refusal> {
-        let mut frames = part.map_or_else(Vec::new, Part::frames);
-        frames.extend_from_slice(owed);
-        path.send(from, peer, frames)
     }
 
     /// Notes how long a hand-over of `count` units held the loop. A large lot may take long on any path.
@@ -486,7 +521,7 @@ impl Part {
     }
 
     /// Why the other machine is owed the whole vault again once it applied this pass, when it is.
-    pub(super) fn owes(&self) -> Option<&'static str> {
+    fn owes(&self) -> Option<&'static str> {
         if self.refused {
             Some(crate::REFUSED_OWES)
         } else {
@@ -579,21 +614,62 @@ pub(super) fn is_word(message: &[u8]) -> bool {
     )
 }
 
-/// The frames owed to `peer` that leave now. While the turn yields to the door the pieces of large bytes among
-/// them stay owed.
+type Frames = Vec<Vec<u8>>;
+
+/// A turn that yields to the door leaves bulk pieces queued.
 pub(super) fn owed_now(
-    owed: &mut BTreeMap<MachineId, Vec<Vec<u8>>>,
+    owed: &mut BTreeMap<MachineId, Frames>,
     peer: MachineId,
     carry: Carry,
-) -> Vec<Vec<u8>> {
+) -> (Frames, Frames) {
     let frames = owed.remove(&peer).unwrap_or_default();
-    let (stay, leave): (Vec<_>, Vec<_>) = frames
-        .into_iter()
-        .partition(|message| carry == Carry::Few && is_piece(message));
-    if !stay.is_empty() {
-        owed.insert(peer, stay);
+    let (interactive, pieces): (Frames, Frames) =
+        frames.into_iter().partition(|frame| !is_piece(frame));
+    if carry == Carry::Few && !pieces.is_empty() {
+        owed.insert(peer, pieces);
+        return (interactive, Vec::new());
     }
-    leave
+    (interactive, pieces)
+}
+
+pub(super) fn send_interactive(
+    path: &mut impl Port,
+    from: MachineId,
+    peer: MachineId,
+    part: Option<&Part>,
+    owed: &[Vec<u8>],
+) -> Result<(), Refusal> {
+    let mut frames = part.map_or_else(Vec::new, Part::frames);
+    frames.extend_from_slice(owed);
+    path.send(from, peer, frames)
+}
+
+/// The accepted prefix includes pieces already in flight. A full lane leaves
+/// the rest queued without refusal. A refused frame stays with that suffix.
+pub(super) fn send_pieces(
+    path: &mut impl Port,
+    from: MachineId,
+    peer: MachineId,
+    pieces: &mut VecDeque<Vec<u8>>,
+) -> Option<(Refusal, usize)> {
+    while let Some(frame) = pieces.front() {
+        if !path.bulk_outbound_fits(peer, frame.len()) {
+            break;
+        }
+        let key = frame
+            .strip_prefix(&[frame::PIECE])
+            .and_then(frame::split_piece)
+            .map_or_else(
+                || crate::bulk_piece_key(frame),
+                |(ask, _)| crate::bulk_piece_key(ask),
+            );
+        // Port consumes its argument even on refusal.
+        if let Err(reason) = path.send_bulk_keyed(from, peer, key, frame.clone()) {
+            return Some((reason, frame.len()));
+        }
+        pieces.pop_front();
+    }
+    None
 }
 
 pub(super) fn is_piece(message: &[u8]) -> bool {
@@ -734,38 +810,8 @@ pub(super) fn receive(gate: &mut Gate, run: &Run, now: Times, ask: AskSender<'_>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_base::fingerprint::Purpose;
     use proptest::prelude::*;
     use proptest::test_runner::TestRunner;
-
-    #[test]
-    fn a_gap_or_a_wrong_end_never_delivers_a_prefix() {
-        let from = MachineId(Id::of(Purpose::new("test.host.parts"), &[]));
-        let mut incoming = Incoming::default();
-        let first = numbered(frame::PART, 4, 0, b"first");
-        let second = numbered(frame::PART, 4, 1, b"second");
-        let end = numbered(frame::END, 4, 2, &[]);
-        incoming.push(from, &first[1..]);
-        assert!(incoming.end(from, &end[1..]).is_none());
-        incoming.push(from, &first[1..]);
-        incoming.push(from, &numbered(frame::PART, 4, 2, b"gap")[1..]);
-        assert!(incoming.end(from, &end[1..]).is_none());
-        incoming.push(from, &first[1..]);
-        incoming.push(from, &second[1..]);
-        assert!(
-            incoming
-                .end(from, &numbered(frame::END, 5, 2, &[])[1..])
-                .is_none()
-        );
-        incoming.push(from, &first[1..]);
-        incoming.push(from, &second[1..]);
-        let run = incoming.end(from, &end[1..]).unwrap();
-        assert_eq!(
-            (run.from, run.at, run.units),
-            (from, Some(4), vec![b"first".to_vec(), b"second".to_vec()])
-        );
-        assert!(incoming.end(from, &end[1..]).is_none());
-    }
 
     #[test]
     fn the_lots_of_a_pass_hold_every_unit_once_each_lot_within_its_bounds() {

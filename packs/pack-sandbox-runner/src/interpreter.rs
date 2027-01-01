@@ -11,17 +11,16 @@
 //! Bare [`InProgramFence::load`] always FAILS CLOSED (`sandbox.fence_not_admitted_here`)
 //! without reading the guest or spending fuel. Callers with a [`FenceLoadContext`] enter
 //! [`InProgramFence::load_with_context`], which enforces `sandbox.foreign.fence`,
-//! `sandbox.unproven_fence`, readiness status, and START-admitted imports before delegating
-//! to [`InProgram::load_guest`] and recording `sandbox.manifest` metadata.
+//! `sandbox.unproven_fence`, readiness status, and START-admitted imports before
+//! recording `sandbox.manifest` metadata.
 
-use crate::body::run_policy;
-use crate::fence_choice::{CodeOrigin, Fence, FencesHere, ForeignFenceFloor, choose_fence};
+use crate::body::{foreign_floor, run_policy};
+use crate::fence_choice::{CodeOrigin, Fence, FencesHere, choose_fence};
 use crate::forms::{FenceFor, GuestProgram, MAX_FRAME_BYTES, Manifest, Op};
 use crate::interpreter_pin::probe_in_program_readiness;
 use crate::words;
 use core_pack_api::base::register::Name;
 use core_pack_api::declaration::ContentHash;
-use core_pack_api::decls::setting::Value;
 use core_pack_api::runner::{
     self, FENCE_IN_PROGRAM, FenceLoadContext, GuestOrigin, GuestStep, ImportAnswer, InProgramFence,
     InProgramGuest, RunnerManifest,
@@ -98,10 +97,7 @@ impl InProgramFence for InProgram {
             GuestOrigin::Own => CodeOrigin::Own,
             GuestOrigin::Foreign => CodeOrigin::Foreign,
         };
-        let floor = match ctx.foreign_fence {
-            Some(Value::Name(name)) => ForeignFenceFloor::from_name(name.as_str()),
-            _ => ForeignFenceFloor::MicroVm,
-        };
+        let floor = foreign_floor(ctx.foreign_fence);
         if choose_fence(origin, floor, FencesHere::default()) != Ok(Fence::InProgram) {
             return Err(words::FENCE_NOT_ADMITTED_HERE);
         }
@@ -122,8 +118,12 @@ impl InProgramFence for InProgram {
         if ctx.start.input.as_slice() != input || ctx.start.guest != ContentHash::of(code) {
             return Err(words::FENCE_NOT_ADMITTED_HERE);
         }
+        let program = GuestProgram::read(code)?;
+        if program.imports.iter().any(|imp| ctx.start.imports.binary_search(imp).is_err()) {
+            return Err(words::IMPORT_NOT_ALLOWED);
+        }
         let fuel_budget = *fuel;
-        let guest = self.load_guest_checked(code, input, fuel, Some(&ctx.start.imports))?;
+        let guest = self.start_guest(program, code.len(), input, fuel)?;
         runner::record_manifest(RunnerManifest {
             fence,
             proved,
@@ -138,26 +138,14 @@ impl InProgramFence for InProgram {
 }
 
 impl InProgram {
-    /// The interpreter's own load: the program read and linked ([`GuestProgram::read`]), one
-    /// unit of fuel per op and per KiB of code.
-    pub(crate) fn load_guest(&self, code: &[u8], input: &[u8], fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> {
-        self.load_guest_checked(code, input, fuel, None)
-    }
-
-    fn load_guest_checked(
+    fn start_guest(
         &self,
-        code: &[u8],
+        program: GuestProgram,
+        code_len: usize,
         input: &[u8],
         fuel: &mut u64,
-        admitted_imports: Option<&[Name]>,
     ) -> Result<Box<dyn InProgramGuest>, Name> {
-        let program = GuestProgram::read(code)?;
-        if let Some(admitted) = admitted_imports
-            && program.imports.iter().any(|imp| admitted.binary_search(imp).is_err())
-        {
-            return Err(words::IMPORT_NOT_ALLOWED);
-        }
-        let cost = (program.ops.len() as u64).saturating_add(fuel_of_bytes(code.len()));
+        let cost = (program.ops.len() as u64).saturating_add(fuel_of_bytes(code_len));
         if !spend(fuel, cost) {
             // The load is part of the first step: no fuel left for it ends the guest before it runs an op.
             return Err(words::FUEL_SPENT_AT_LOAD);

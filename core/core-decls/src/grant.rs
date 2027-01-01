@@ -691,126 +691,70 @@ mod owner_access_tests {
     use crate::people::PersonId;
 
     #[test]
-    fn owner_open_key_inserts_owner_open_after_first_dot() {
-        assert_eq!(
-            owner_open_key("vault.receipts"),
-            Some(Name::new("vault.owner_open.receipts"))
-        );
-        assert_eq!(
-            owner_open_key("demo.read.secret"),
-            Some(Name::new("demo.owner_open.read.secret"))
-        );
-        assert_eq!(owner_open_key("nodot"), None);
-        assert_eq!(owner_open_key(".leading"), None);
-        assert_eq!(owner_open_key("trailing."), None);
-        assert_eq!(owner_open_key("vault..receipts"), None);
-    }
-
-    #[test]
-    fn owner_access_helpers_and_setting_basis() {
-        let g = GrantId::of(&[b"g"]);
-        let p = PersonId::of(&[b"p"]);
-        assert!(OwnerAccess::Direct.is_open());
-        assert_eq!(OwnerAccess::Direct.grant(), None);
-        assert!(OwnerAccess::Named { grant: g, giver: p }.is_open());
-        assert_eq!(OwnerAccess::Named { grant: g, giver: p }.grant(), Some(g));
-        assert!(!OwnerAccess::Closed.is_open());
-        assert_eq!(OwnerAccess::Closed.grant(), None);
-
-        let k1 = owner_open_key("vault.receipts").expect("k1");
-        let k2 = owner_open_key("memory.owner_access").expect("k2");
-        assert_eq!(owner_open_setting_basis(&k1), owner_open_setting_basis(&k1));
-        assert_ne!(owner_open_setting_basis(&k1), owner_open_setting_basis(&k2));
-        assert_ne!(owner_open_setting_basis(&k1), g.0);
+    fn owner_open_keys_preserve_the_legacy_basis() {
+        let receipts = owner_open_key("vault.receipts").unwrap();
+        assert_eq!(receipts, Name::new("vault.owner_open.receipts"));
+        assert_eq!(owner_open_key("demo.read.secret"), Some(Name::new("demo.owner_open.read.secret")));
+        for invalid in ["nodot", ".leading", "trailing.", "vault..receipts"] {
+            assert_eq!(owner_open_key(invalid), None);
+        }
+        let basis = owner_open_setting_basis(&receipts);
+        assert_eq!(basis.to_hex(), "0124674f8444946751a15e5515cc47e4d98bd890865b5bcbe3fa4eb164319ddebb");
+        assert_ne!(basis, owner_open_setting_basis(&owner_open_key("memory.owner_access").unwrap()));
+        assert_ne!(basis, GrantId::of(&[b"g"]).0);
     }
 
     #[test]
     fn owner_access_bound_preserves_ordinary_and_enforces_once_spend() {
         use core_rows::store::{Expected, RowKey};
-
-        let g = GrantId::of(&[b"g"]);
-        let p = PersonId::of(&[b"p"]);
-        for (ordinary, open, grant) in [
+        let grant = GrantId::of(&[b"g"]);
+        let named = OwnerAccess::Named { grant, giver: PersonId::of(&[b"p"]) };
+        for (ordinary, open, source) in [
             (OwnerAccess::Direct, true, None),
-            (OwnerAccess::Named { grant: g, giver: p }, true, Some(g)),
+            (named, true, Some(grant)),
             (OwnerAccess::Closed, false, None),
         ] {
             let bound = OwnerAccessBound::<u64>::from_ordinary(ordinary);
+            assert_eq!((ordinary.is_open(), ordinary.grant()), (open, source));
+            assert_eq!((bound.is_open(), bound.grant()), (open, source));
             assert_eq!(bound.ordinary(), ordinary);
             assert_eq!(bound.once(), None);
-            assert_eq!(bound.is_open(), open);
-            assert_eq!(bound.grant(), grant);
             assert_eq!(bound.into_spend(), Batch::new());
         }
 
-        let row_key = RowKey::by_id(
-            Name::new("checkin.ask"),
-            Id::of(Purpose::new("test.owner_access_bound"), &[b"ask"]),
-        );
-        let spend = Batch::new()
-            .expect(row_key.clone(), Expected::Absent)
-            .delete(row_key.clone());
-        let once = OwnerAccessBound::from_once(42u64, spend.clone());
-        assert_eq!(once.ordinary(), OwnerAccess::Closed);
-        assert_eq!(once.once(), Some(42u64));
-        assert!(once.is_open());
-        assert_eq!(once.grant(), None);
-        assert_eq!(once.into_spend(), spend);
-
-        let empty = OwnerAccessBound::from_once(42u64, Batch::new());
-        assert_eq!(empty.ordinary(), OwnerAccess::Closed);
-        assert_eq!(empty.once(), None);
-        assert!(!empty.is_open());
-        assert_eq!(empty.into_spend(), Batch::new());
-
-        let expect_only =
-            OwnerAccessBound::from_once(42u64, Batch::new().expect(row_key, Expected::Absent));
-        assert_eq!(expect_only.ordinary(), OwnerAccess::Closed);
-        assert_eq!(expect_only.once(), None);
-        assert!(!expect_only.is_open());
-        assert_eq!(expect_only.into_spend(), Batch::new());
+        let ask = RowKey::by_id(Name::new("checkin.ask"), Id::of(Purpose::new("test.ask"), &[]));
+        let expect = Batch::new().expect(ask.clone(), Expected::Absent);
+        let spend = expect.clone().delete(ask);
+        for (batch, open) in [(Batch::new(), false), (expect, false), (spend.clone(), true)] {
+            let once = OwnerAccessBound::from_once(42u64, batch);
+            assert_eq!(once.ordinary(), OwnerAccess::Closed);
+            assert_eq!(once.once(), open.then_some(42));
+            assert_eq!(once.is_open(), open);
+            assert_eq!(once.grant(), None);
+            assert_eq!(once.into_spend(), if open { spend.clone() } else { Batch::new() });
+        }
     }
 
     #[test]
-    fn proposal_grant_kind_helpers() {
-        let default_kind = GrantKind::Proposal {
-            end: EndChoice::Default,
-        };
-        let at_kind = GrantKind::Proposal {
-            end: EndChoice::At(Moment(42)),
-        };
-        let never_kind = GrantKind::Proposal {
-            end: EndChoice::Never,
-        };
-        for kind in [default_kind, at_kind, never_kind] {
+    fn a_proposal_cannot_be_passed_on() {
+        use EndChoice::{At, Default, Never};
+        for (end, expires) in [(Default, None), (At(Moment(42)), Some(Moment(42))), (Never, None)] {
+            let kind = GrantKind::Proposal { end };
             assert!(kind.is_proposal());
-            assert!(!kind.is_ordinary());
-            assert!(!kind.is_delegate());
-            assert!(!kind.may_pass_on());
+            assert!(!kind.is_ordinary() && !kind.is_delegate() && !kind.may_pass_on());
+            assert_eq!(kind.ends(), expires);
         }
-        assert_eq!(default_kind.ends(), None);
-        assert_eq!(at_kind.ends(), Some(Moment(42)));
-        assert_eq!(never_kind.ends(), None);
         assert!(!GrantKind::Ordinary.is_proposal());
-        assert!(!GrantKind::OrdinaryEnding {
-            end: EndChoice::Never,
-        }
-        .is_proposal());
-        assert!(!GrantKind::DelegateEnding {
-            end: EndChoice::Never,
-        }
-        .is_proposal());
+        assert!(!GrantKind::OrdinaryEnding { end: Never }.is_proposal());
+        assert!(!GrantKind::DelegateEnding { end: Never }.is_proposal());
     }
 
-    // Guards against support access never running out by time.
     #[test]
     fn a_support_grant_ends_at_the_moment_it_names() {
-        for kind in [
-            GrantKind::Support { ends: Moment(42) },
-            GrantKind::Delegate { ends: Moment(42) },
-            GrantKind::ComputePermit { ends: Moment(42) },
-        ] {
-            assert_eq!(kind.ends(), Some(Moment(42)), "{kind:?}");
+        for ends in [Moment(0), Moment(42), Moment(u64::MAX)] {
+            for kind in [GrantKind::Support { ends }, GrantKind::Delegate { ends }, GrantKind::ComputePermit { ends }] {
+                assert_eq!(kind.ends(), Some(ends), "{kind:?}");
+            }
         }
         assert_eq!(GrantKind::Ordinary.ends(), None);
     }

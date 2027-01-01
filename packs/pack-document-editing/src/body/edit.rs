@@ -1,5 +1,4 @@
-//! `documents.edit` and `documents.write_whole` (PORT of the old `crates/oneiron/src/entity_doc/verbs.rs`): the
-//! rules are `anchored_edit`'s; the cursors, the versions and the one operation are the core's.
+//! Anchors use scalar offsets. Memory commits all changes of a call in one operation.
 
 use super::forks::open_fork;
 use super::{layout, preset};
@@ -15,7 +14,7 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::document::{DocumentId, DocumentRead, TextChange, Version};
 use core_pack_api::layout::{DocumentCut, DocumentEdits};
 use core_pack_api::rows::store::{Batch, RowKey};
-/// What differs between two texts, as the core tells it: one rule for a whole text here and for the text of a block.
+use core_pack_api::rows::text_diff::ChangedRun;
 pub(crate) use core_pack_api::rows::text_diff::{changed_runs, smallest_change};
 
 /// The word an anchor's refusal ends in. A span that no longer reads its quote, cursors that crossed, and a quote
@@ -30,19 +29,25 @@ pub(super) fn refusal_of(why: AnchorRefusal) -> Refusal {
     }
 }
 
-/// The changes that turn the text of `read` into `text`, as the core takes them: one for each run that differs,
-/// between two cursors of the read, and no change where a run is unchanged. A diff that is not finished gives the
-/// one smallest change, and names the span of the read it writes again (`Some((start, end))`): its words are
-/// copied, and the caller writes the change from their rows too.
-pub(super) fn changes_to(read: &DocumentRead, text: &str) -> (Vec<TextChange>, Option<(usize, usize)>) {
-    let chars: Vec<char> = text.chars().collect();
-    match changed_runs(&read.text, text) {
-        Some(runs) => (runs.into_iter().map(|run| TextChange { from: read.cursor(run.base.0), to: read.cursor(run.base.1), insert: chars[run.text.0..run.text.1].iter().collect() }).collect(), None),
-        None => {
-            let (start, end, insert) = smallest_change(&read.text, text);
-            (vec![TextChange { from: read.cursor(start), to: read.cursor(end), insert }], Some((start, end)))
-        }
+fn run_changes(read: &DocumentRead, text: &str, runs: &[ChangedRun]) -> Vec<TextChange> {
+    let offsets = runs.iter().flat_map(|run| [run.text.0, run.text.1]);
+    let index = CharIndex::at(text, offsets);
+    runs.iter().map(|run| TextChange {
+        from: read.cursor(run.base.0),
+        to: read.cursor(run.base.1),
+        insert: index.span(run.text.0, run.text.1).expect("diff indexes the new text").to_owned(),
+    }).collect()
+}
+
+/// Past the diff bound a single replacement copies part of the base. Its
+/// characters must carry their original sources into the new operation.
+pub(super) fn changes_to(read: &DocumentRead, text: &str) -> (Vec<TextChange>, Option<std::ops::Range<usize>>) {
+    if let Some(runs) = changed_runs(&read.text, text) {
+        return (run_changes(read, text, &runs), None);
     }
+    let (start, end, insert) = smallest_change(&read.text, text);
+    let change = TextChange { from: read.cursor(start), to: read.cursor(end), insert };
+    (vec![change], Some(start..end))
 }
 
 /// A span of a text at a version, as a form names it. A text past the form's count of characters is refused.
@@ -64,7 +69,7 @@ pub(super) fn sealed(anchor: &Anchor) -> Result<SealedQuote<'_>, Refusal> {
 }
 
 /// The ceiling on the rows one call names as its sources.
-pub(super) fn sources_fit(sources: &[core_pack_api::rows::store::RowKey]) -> Result<(), Refusal> {
+pub(super) fn sources_fit(sources: &[RowKey]) -> Result<(), Refusal> {
     if sources.len() > SOURCES_IN_ONE_CALL { Err(over_bound("the number of sources in one call")) } else { Ok(()) }
 }
 
@@ -87,30 +92,39 @@ fn open_line(act: &Act, document: DocumentId) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The anchored edits of one call, planned on the line's text as it stands: the changes the core is asked for, and
-/// what the answer says of each edit.
-pub(super) struct Planned {
-    pub changes: Vec<TextChange>,
-    pub taken_out: Vec<String>,
-    pub said_new: Vec<bool>,
-    pub landed: Vec<Option<Span>>,
+pub(super) struct EditReport {
+    taken_out: Vec<String>,
+    landed: Vec<Option<Span>>,
+}
+
+impl EditReport {
+    pub fn edited(self, document: DocumentId, before: Version, after: Version) -> Edited {
+        Edited {
+            document,
+            before,
+            after,
+            taken_out: self.taken_out,
+            said_new: self.landed.iter().map(Option::is_some).collect(),
+            landed: self.landed,
+        }
+    }
 }
 
 /// `known`: refuses a version an anchor names that is none of the line's.
-pub(super) fn planned(args: &EditArgs, live: &DocumentRead, known: &dyn Fn(&Version) -> Result<(), Refusal>) -> Result<Planned, Refusal> {
+pub(super) fn planned(args: &EditArgs, live: &DocumentRead, known: &dyn Fn(&Version) -> Result<(), Refusal>) -> Result<(Vec<TextChange>, EditReport), Refusal> {
     let mut known_versions = std::collections::BTreeSet::new();
     // The read is walked once for the call, for the cursors its edits name: each edit's span and quote are then
     // look-ups, not walks of the text.
     let cursors = args.edits.iter().flat_map(|e| [&e.anchor.from, &e.anchor.to]);
     let offsets = OffsetsOfARead::of(live, cursors.clone());
     let chars = CharIndex::at(&live.text, cursors.filter_map(|cursor| offsets.of_cursor(cursor)));
-    let (mut changes, mut taken_out, mut plans) = (Vec::new(), Vec::new(), Vec::new());
-    // The old verb applied the edits of a call one after another: a later edit whose anchor an earlier one had
-    // changed rolled the whole set back. All are planned on one read here, so that is asked of the earlier ones.
+    let mut changes = Vec::new();
+    let mut taken_out = Vec::with_capacity(args.edits.len());
+    let mut plans = Vec::with_capacity(args.edits.len());
+    // All anchors use one read. A later anchor must still survive earlier edits in this call.
     let mut earlier = EarlierEditsOfTheCall::default();
     for AnchoredEdit { placement, anchor, text } in &args.edits {
         let quote = sealed(anchor)?;
-        // The old order: the anchor's document first, then its span, then (for a replace) its quote.
         if anchor.document.entity != args.document.entity {
             return Err(refusal_of(AnchorRefusal::AnotherDocument));
         }
@@ -141,11 +155,10 @@ pub(super) fn planned(args: &EditArgs, live: &DocumentRead, known: &dyn Fn(&Vers
         }
         plans.push((plan, text.chars().count()));
     }
-    let said_new = plans.iter().map(|(plan, _)| plan.landed_at.is_some()).collect();
     // Where each text stands at the version after: the edits are made on the line as it stands, so that version
     // is this read and the one operation, and the inverse edit can be made from the answer alone.
     let landed = landed_spans(&plans).into_iter().map(|at| at.map(span).transpose()).collect::<Result<Vec<_>, _>>()?;
-    Ok(Planned { changes, taken_out, said_new, landed })
+    Ok((changes, EditReport { taken_out, landed }))
 }
 
 pub(super) fn edit(act: &Act, args: EditOf) -> Result<Answer, Refusal> {
@@ -161,15 +174,8 @@ pub(super) fn edit(act: &Act, args: EditOf) -> Result<Answer, Refusal> {
     }
     let live = act.text(args.document, None)?;
     let known = |at: &Version| act.text(args.document, Some(at)).map(|_| ());
-    let Planned { changes, taken_out, said_new, landed } = planned(&args, &live, &known)?;
-    let edited = |after| Edited {
-        document: args.document,
-        before: live.version.clone(),
-        after,
-        taken_out,
-        said_new,
-        landed,
-    };
+    let (changes, report) = planned(&args, &live, &known)?;
+    let edited = |after| report.edited(args.document, live.version.clone(), after);
     if let Some(EditLayout::Changes { at, text_at, changes: asked }) = layout {
         // One save of both bodies: the changes of the text and of the layout are one move of the core's, or none is made.
         let at = (at.as_ref(), text_at.as_ref());
@@ -229,13 +235,11 @@ pub(super) fn write_whole(act: &Act, args: WriteWholeArgs) -> Result<Answer, Ref
         // The whole text joins the caller's proposal as a rewrite fork (old lines 271 to 276). The head is not
         // written: the answer names the verb that takes the fork back.
         let whole: Option<(&str, &[RowKey])> = Some((&args.text, &args.sources));
-        let (of, reason) = ((head, &base, None), args.reason.clone());
-        let (row, batch) =
-            open_fork(act, (&place, &kind), of, args.proposal, reason, whole)?;
+        let of = (head, &base, None);
+        let (row, batch) = open_fork(act, (&place, &kind), of, args.proposal, args.reason, whole)?;
         done(&WholeWritten::RewriteFork { fork: row.forked(), taken_back_by: verbs::WITHDRAW }, batch, Some(receipts::REWRITE_FORKED))
     };
-    // The old order (old line 243): a wait of 0 keeps the whole text as a rewrite fork at once, before the text is
-    // compared with its base (a text equal to its base opens the fork and writes nothing on it, FIX 1227).
+    // A zero wait opens a fork even for unchanged text.
     if wait == 0 {
         return rewrite_fork();
     }
@@ -246,25 +250,18 @@ pub(super) fn write_whole(act: &Act, args: WriteWholeArgs) -> Result<Answer, Ref
     // merged by replacement: what another writer took out since would come back. It is kept as a rewrite fork,
     // whose accept is the core's merge (the brief's branch for a write that is not merged at once). And nobody writes the
     // head of a shipped text: the whole text is the first fork of it.
-    let is_shipped = || {
-        let shipped = head.fork.is_none() && act.shipped(args.entity)?.is_some();
-        Ok::<_, Refusal>(shipped)
-    };
-    if act.text(head, None)?.version != base.version || is_shipped()? {
+    if act.text(head, None)?.version != base.version || (head.fork.is_none() && act.shipped(args.entity)?.is_some()) {
         return rewrite_fork();
     }
     // CHOICE[DOCED-8]: a body has no clock. Of the wait, 0 is read; any other value runs the diff, bounded by the
     // characters it may change (`DIFF_CHANGED_CHARACTERS`): past them it is not finished.
     let runs = changed_runs(&base.text, &args.text);
-    // The writer's power over the head was judged before this body ran (the verb's own name): a caller with no
-    // power over the head is refused or held at the Gate, so no route here proposes a fork for want of it.
     match route_whole_text(wait, |_| if runs.is_some() { DiffRun::Finished } else { DiffRun::RanOut }) {
         WholeTextRoute::MergeIntoHead => {
             let runs = runs.unwrap_or_default();
             // Each run that differs is its own change; every unchanged run between them keeps its characters, so an
             // edit made beside it, or an anchor in it, still finds it. All are ONE operation of the core's.
-            let chars: Vec<char> = args.text.chars().collect();
-            let changes = runs.iter().map(|run| TextChange { from: base.cursor(run.base.0), to: base.cursor(run.base.1), insert: chars[run.text.0..run.text.1].iter().collect() }).collect();
+            let changes = run_changes(&base, &args.text, &runs);
             let (first, last) = (runs.first().expect("a text that says something new differs in a run"), runs.last().expect("one run at least"));
             // `took`: the span of the base that holds every change; `landed`: where it stands in the text after. The
             // inverse is per run: the text after is the new text, so each run lands at its own place in it.

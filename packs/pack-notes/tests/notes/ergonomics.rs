@@ -89,8 +89,7 @@ fn notes_edit_leaves_a_citation_beside_the_change_on_its_words() {
         let cited: Cited = n.call(None, verbs::CITE, &cite);
         cited.citation
     });
-    let text = "sow the beans in late may and the leeks in march".into();
-    let _: Edited = n.call(None, verbs::EDIT, &EditArgs { note: id, text });
+    n.edit(None, id, "sow the beans in late may and the leeks in march");
     let view = n.view(None, id);
     for (citation, passage) in cited.into_iter().zip(passages) {
         let shown = view
@@ -120,31 +119,23 @@ fn a_word_is_shown_for_the_word_asked_for_exactly_where_the_search_finds_the_not
         .map(|text| (n.write(None, &note("observation", "Map", &text)), text))
         .collect();
     let bases = "river run story box change hope hop care car stare star agree see seed use bank gold coal cat glass stores";
-    for asked in bases.split_whitespace() {
-        let found = n.found(None, asked);
-        for (id, text) in &notes {
-            assert_eq!(
-                excerpt_around(text, asked).is_some(),
-                found.contains(id),
-                "{asked}: {text}"
-            );
-        }
-    }
-    for asked in "人 人人 人々 漢字 変換 漢字変換 東京都 京都".split_whitespace()
-    {
+    let japanese = "人 人人 人々 漢字 変換 漢字変換 東京都 京都";
+    for asked in bases.split_whitespace().chain(japanese.split_whitespace()) {
         let found = n.found(None, asked);
         for (id, text) in &notes {
             let shows = excerpt_around(text, asked).is_some();
-            assert!(
-                (!shows || found.contains(id)) && (shows || !text.contains(asked)),
-                "{asked}: {text}"
-            );
+            let hit = found.contains(id);
+            if asked.is_ascii() {
+                assert_eq!(shows, hit, "{asked}: {text}");
+            } else {
+                assert!(!shows || hit, "{asked}: {text}");
+                assert!(!text.contains(asked) || shows, "{asked}: {text}");
+            }
         }
     }
     let args = FindArgs {
-        words: "river".into(),
-        kind: None,
         count: Some(20),
+        ..find("river")
     };
     let hits: Vec<NoteFound> = n.call(None, verbs::FIND, &args);
     assert!(hits[0].excerpt.contains("rivers"));

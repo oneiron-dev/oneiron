@@ -1,11 +1,12 @@
 //! Canonical checkpoints are not generated branches. A caller appends the
 //! canonical transcript, commits and publishes, then exports. Import stages
 //! a successor, never publishes bytes just because an FD arrived.
-use crate::{backend::{Budget, DecodeBackend, Reservation, PAGE}, exact_memory::Params,
+use crate::{activity::{ActiveTracker, Activity},
+            backend::{Budget, DecodeBackend, Reservation, PAGE}, exact_memory::Params,
             exact_memory_wire::{SessionBinding, BINDING}, frame, hex, nonce,
             prompt::Prompt, sha256, snapshot::{self, Tensor}, Result};
 use serde_json::{json, Value};
-use std::{collections::HashMap, sync::{Arc,Condvar,Mutex,OnceLock,atomic::{AtomicBool,Ordering}}};
+use std::{collections::HashMap, sync::{Arc, OnceLock}};
 
 pub const OPS: [&str; 9] = ["session.create", "session.fork", "session.generate", "session.append",
     "session.suffix_commit", "session.checkpoint", "session.drop", "session.export", "session.import"];
@@ -76,12 +77,12 @@ impl<C> Point<C> {
 
 // Pins survive publication of a successor. Drop requests cancel all branches
 // and wait outside the registry mutex for their caches to be released.
-#[derive(Default)]
-struct Jobs { active: Mutex<usize>, drained: Condvar, cancelled: AtomicBool }
-
-pub struct Branch<C> { jobs: Arc<Jobs>, base: Option<Arc<Point<C>>> }
+pub struct Branch<C> {
+    base: Option<Arc<Point<C>>>,
+    activity: Activity,
+}
 impl<C: Clone + Default> Branch<C> {
-    pub fn cancelled(&self) -> bool { self.jobs.cancelled.load(Ordering::Acquire) }
+    pub fn cancelled(&self) -> bool { self.activity.cancelled() }
     pub fn attach(&self, ids: &[u32]) -> (C,usize) {
         if let Some(p) = &self.base {
             if ids.starts_with(&p.ids) { return (p.cache.clone(),p.ids.len()); }
@@ -89,27 +90,18 @@ impl<C: Clone + Default> Branch<C> {
         (C::default(),0)
     }
 }
-impl<C> Drop for Branch<C> {
-    fn drop(&mut self) {
-        self.base = None;
-        let mut n = self.jobs.active.lock().unwrap();
-        *n -= 1;
-        if *n==0 { self.jobs.drained.notify_all(); }
-    }
-}
 
 #[derive(Clone)]
-pub struct Reply { pub body: Value, pub bytes: Option<Arc<Vec<u8>>>, releasing: Option<Arc<Jobs>> }
+pub struct Reply { pub body: Value, pub bytes: Option<Arc<Vec<u8>>>, releasing: Option<Arc<ActiveTracker>> }
 impl Reply {
     fn plain(body: Value) -> Self { Self { body, bytes: None, releasing:None } }
-    fn releasing(jobs: Arc<Jobs>) -> Self {
-        jobs.cancelled.store(true,Ordering::Release);
+    fn releasing(jobs: Arc<ActiveTracker>) -> Self {
+        jobs.cancel();
         Self { body:json!({"released":true}), bytes:None, releasing:Some(jobs) }
     }
     pub fn wait_for_release(&self) {
         if let Some(jobs) = &self.releasing {
-            let mut n = jobs.active.lock().unwrap();
-            while *n>0 { n = jobs.drained.wait(n).unwrap(); }
+            jobs.wait_drained();
         }
     }
 }
@@ -120,7 +112,7 @@ struct Session<C> {
     creation: u64,
     generation: u64,
     staged: Option<Stage>,
-    jobs: Arc<Jobs>,
+    jobs: Arc<ActiveTracker>,
     published: Option<Arc<Point<C>>>,
     successor: Option<Point<C>>,
     branch: Option<(String,usize)>,
@@ -138,7 +130,7 @@ impl<C> Session<C> {
 
 pub struct Sessions<C> {
     open: HashMap<String,Session<C>>,
-    dropped: HashMap<String,(String,u64,Arc<Jobs>)>,
+    dropped: HashMap<String,(String,u64,Arc<ActiveTracker>)>,
     budget: Arc<Budget>,
     compat: Value,
 }
@@ -173,14 +165,18 @@ impl<C: Clone + Default> Sessions<C> {
     /// `session.create` with a vault binding the caller has opened. A retry of the same `binding` and
     /// `op_id` answers the session it created, and `memory` is dropped.
     pub fn create_bound(&mut self, body: &Value, memory: SessionBinding) -> Result<Reply> {
+        self.create(body, Some(memory))
+    }
+
+    fn create(&mut self, body: &Value, memory: Option<SessionBinding>) -> Result<Reply> {
         let binding = field(&body["binding"],64)?;
         let id = number(&body["op_id"])?;
         if let Some((key,s)) = self.open.iter().find(|(_,s)| s.binding == binding && s.creation == id) {
             return Ok(Reply::plain(s.opened(key)));
         }
         let key = nonce()?;
-        let session = Session { binding:binding.into(), creation:id, generation:0, jobs:Arc::new(Jobs::default()),
-            published:None, successor:None, staged:None, branch:None, answers:HashMap::new(), memory:Some(memory) };
+        let session = Session { binding:binding.into(), creation:id, generation:0, jobs:Arc::new(ActiveTracker::default()),
+            published:None, successor:None, staged:None, branch:None, answers:HashMap::new(), memory };
         let reply = session.opened(&key);
         self.open.insert(key, session);
         Ok(Reply::plain(reply))
@@ -233,24 +229,15 @@ impl<C: Clone + Default> Sessions<C> {
         s.branch = None;
         if let Some(memory) = s.memory.as_mut() { memory.end_branch(); }
         let base = s.published.as_ref().filter(|p| p.ids.len()==cap).cloned();
-        *s.jobs.active.lock().unwrap() += 1;
-        Ok(Branch { jobs:s.jobs.clone(), base })
+        let activity = s.jobs.enter().ok_or("unknown_session")?;
+        Ok(Branch { base, activity })
     }
 
     pub fn op<B: DecodeBackend<Cache=C>>(&mut self, b: &B, prompt: &Prompt, op: &str,
                          body: &Value, chat: &Value, data: &[u8]) -> Result<Reply> {
+        if op == "session.create" { return self.create(body, None); }
         let binding = field(&body["binding"],64)?;
         let id = number(&body["op_id"])?;
-        if op == "session.create" {
-            if let Some((key,s)) = self.open.iter().find(|(_,s)| s.binding == binding && s.creation == id) {
-                return Ok(Reply::plain(s.opened(key)));
-            }
-            let key = nonce()?;
-            self.open.insert(key.clone(), Session { binding:binding.into(), creation:id, generation:0,
-                jobs:Arc::new(Jobs::default()), published:None, successor:None, staged:None, branch:None, answers:HashMap::new(),
-                memory:None });
-            return Ok(Reply::plain(json!({"handle":key,"generation":0})));
-        }
         let handle = field(&body["handle"],32)?;
         if op == "session.drop" {
             if let Some((k,n,jobs)) = self.dropped.get(handle) {

@@ -88,6 +88,7 @@ ring = "0.17"
 wasmtime = { version = "=48.0.11", default-features = false, features = ["component-model", "cranelift", "runtime", "std"] }
 
 [dev-dependencies]
+pack-artifacts = { path = "../../packs/pack-artifacts" }
 pack-lens = { path = "../../packs/pack-lens" }
 pack-linux-scope = { path = "../../packs/pack-linux-scope" }
 pack-program = { path = "../../packs/pack-program" }
@@ -96,6 +97,7 @@ pack-room-participation = { path = "../../packs/pack-room-participation" }
 pack-talk = { path = "../../packs/pack-talk" }
 pack-tasks = { path = "../../packs/pack-tasks" }
 pack-timers = { path = "../../packs/pack-timers" }
+proc-macro2 = { workspace = true }
 proofs-harness = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

@@ -1,17 +1,18 @@
-//! A marketplace with a protocol of its own, as a pack that FILLS `hubs.transport`: the fixture these tests fetch
-//! through. It is a pack as a real marketplace's would be: one entry for `hubs.transport.fetch`, its own declared
-//! requests (two hosts it names itself), its own read through the broker. The stand-in service it reaches runs on
-//! this machine's loopback; no request leaves the machine. The marketplace and its JSON are made up: they stand
-//! for no real provider.
-
-use core_pack_api::base::hex;
-use core_pack_api::base::register::{Name, Refusal};
+//! Loopback transport. Listing and fetch go through the broker under the marketplace's grant.
+use core_pack_api::base::{
+    hex,
+    register::{Name, Refusal},
+};
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
-use core_pack_api::rows::store::View;
-use core_pack_api::{ActContext, Answer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome, HookPoint, Pin, PortCall, PortDecl, PortOperation, Reach, RequestFrame, VerbDecl, Version, read_input};
-use pack_hubs::forms::{FetchRequest, FetchedPackage, ListRequest, ListedEntry, Listing, PackageFile, names as form};
+use core_pack_api::{
+    Callers, CoreCalls, Declaration, FarAnswer, PortCall, PortDecl, PortOperation, Reach, RequestFrame, VerbDecl,
+    Version,
+};
+use pack_hubs::forms::{
+    FetchRequest, FetchedPackage, ListRequest, ListedEntry, Listing, PackageFile, names as form,
+};
 use pack_hubs::ports;
-use proofs_host::{Route, Seen, Service};
+use proofs_host::{Answer, Route, Service, decode, models::encode};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -19,101 +20,85 @@ pub const PACK: Name = Name::new("market");
 pub const HOST_A: &str = "market-a.example";
 pub const HOST_B: &str = "market-b.example";
 const WIRE: Name = Name::new("market.wire");
-const WIRE_GET: Name = Name::new("market.wire.get");
+const GET: Name = Name::new("market.wire.get");
 const FETCH: Name = Name::new("market.fetch");
 const LIST: Name = Name::new("market.list");
 const NOT_FOUND: Name = Name::new("market.no_such_package");
+const INDEX: &str = "/v1/packages";
 
-pub struct Market(Declaration);
-
-/// The declaration and the body of the marketplace's pack: hand both to `Build::with_pack`.
-pub fn market() -> (Declaration, Market) {
+pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
-    d.body = BodyForm::Compiled;
-    d.ports_offered = vec![PortDecl::new(WIRE, form::REQUEST_FRAME, form::FAR_ANSWER).with(PortOperation::new(WIRE_GET, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER))];
-    let mut fetch = VerbDecl::read(FETCH, form::FETCH_REQUEST, form::FETCHED_PACKAGE).filling(ports::TRANSPORT, ports::TRANSPORT_FETCH).calling(WIRE, WIRE_GET);
-    fetch.callers = Callers::CoreOnly;
-    let mut list = VerbDecl::read(LIST, form::LIST_REQUEST, form::LISTING).filling(ports::TRANSPORT, ports::TRANSPORT_LIST).calling(WIRE, WIRE_GET);
-    list.callers = Callers::CoreOnly;
-    d.verbs = vec![fetch, list];
+    let op = PortOperation::new(GET, Reach::ReadOutside, form::REQUEST_FRAME, form::FAR_ANSWER);
+    d.ports_offered = vec![PortDecl::new(WIRE, form::REQUEST_FRAME, form::FAR_ANSWER).with(op)];
+    for (verb, input, output, fill) in [
+        (FETCH, form::FETCH_REQUEST, form::FETCHED_PACKAGE, ports::TRANSPORT_FETCH),
+        (LIST, form::LIST_REQUEST, form::LISTING, ports::TRANSPORT_LIST),
+    ] {
+        let mut v = VerbDecl::read(verb.clone(), input, output).filling(ports::TRANSPORT, fill).calling(WIRE, GET);
+        v.callers = Callers::CoreOnly;
+        d.verbs.push(v);
+        d.grant_asked.powers.insert(verb);
+    }
     d.ports_filled = vec![ports::TRANSPORT];
-    d.grant_asked.powers = [FETCH, LIST].into_iter().collect();
-    d.requests = RequestTable { shapes: [HOST_A, HOST_B].iter().map(|host| RequestShape { host: host.to_string(), method: "GET".into(), path: "/v1/packages/**".into(), class: RequestClass::Read }).collect() };
-    d.words.error_words = vec![NOT_FOUND];
-    (d.clone(), Market(d))
-}
-
-fn get(
-    core: &dyn CoreCalls,
-    endpoint: &str,
-    path: String,
-    query: Vec<(String, String)>,
-) -> Result<FarAnswer, Refusal> {
-    let frame = RequestFrame {
-        host: endpoint.trim_start_matches("https://").trim_end_matches('/').to_string(),
+    let shapes = [HOST_A, HOST_B].map(|host| RequestShape {
+        host: host.into(),
         method: "GET".into(),
-        path,
-        query,
-        ..RequestFrame::default()
-    };
-    let answer = core.call_port(&PortCall::new(WIRE, WIRE_GET), &frame.encode(), None).answered()?;
-    Ok(FarAnswer::read(&answer).expect("a far answer"))
-}
-
-impl CompiledBody for Market {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-
-    fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let verb = self.0.verbs.iter().find(|verb| &verb.name == name).expect("an entry of the market");
-        if name == &LIST {
-            // A search sends the caller's words to the marketplace, as its query.
-            let request: ListRequest = postcard::from_bytes(&read_input(verb, &cx.place, input)?.args).expect("the request of hubs.transport.list");
-            let query = request.query.into_iter().map(|words| ("q".into(), words)).collect();
-            let far = get(core, &request.hub.endpoint, "/v1/packages".into(), query)?;
-            let listed: serde_json::Value = serde_json::from_slice(&far.body).expect("the marketplace's JSON");
-            let entries = listed["packages"].as_array().expect("packages").iter().map(|entry| ListedEntry { ref_string: entry["ref"].as_str().expect("ref").into(), name: entry["name"].as_str().expect("name").into(), version: entry["revision"].as_str().expect("revision").into(), content_hash: None }).collect();
-            return Ok(Answer { output: postcard::to_allocvec(&Listing { entries }).expect("plain data"), ..Answer::default() });
-        }
-        let request: FetchRequest = postcard::from_bytes(&read_input(verb, &cx.place, input)?.args).expect("the request of hubs.transport.fetch");
-        let path = format!("/v1/packages/{}", request.ref_string);
-        let far = get(core, &request.hub.endpoint, path, Vec::new())?;
-        if far.status != 200 {
-            return Err(Refusal::new(NOT_FOUND, format!("the marketplace answered {}", far.status)));
-        }
-        let listed: serde_json::Value = serde_json::from_slice(&far.body).expect("the marketplace's JSON");
-        let files = listed["files"].as_array().expect("files").iter().map(|file| PackageFile { path: file["path"].as_str().expect("path").into(), content: hex::decode_vec(file["hex"].as_str().expect("hex")).expect("hex") }).collect();
-        let fetched = FetchedPackage { files, revision: listed["revision"].as_str().expect("revision").into(), expected: None };
-        Ok(Answer { output: postcard::to_allocvec(&fetched).expect("plain data"), ..Answer::default() })
-    }
-
-    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
-
-/// What the marketplace holds: for each ref, a revision and the package's files. A test changes it while the
-/// service runs.
-pub type Shelf = Arc<Mutex<BTreeMap<String, (String, Vec<PackageFile>)>>>;
-
-/// The marketplace's service on loopback: `GET /v1/packages/<ref>` answers the package as JSON, or 404;
-/// `GET /v1/packages` lists what it holds, sifted by `q`.
-pub fn service(shelf: &Shelf) -> Service {
-    let (shelf, listed) = (shelf.clone(), shelf.clone());
-    let list = Route::new("GET", "/v1/packages", move |seen: &Seen| {
-        let words = seen.path.split_once("?q=").map(|(_, words)| words.to_string()).unwrap_or_default();
-        let packages: Vec<_> = listed.lock().expect("the shelf").iter().filter(|(name, _)| name.contains(&words)).map(|(name, (revision, _))| serde_json::json!({ "ref": name, "name": name.rsplit('/').next(), "revision": revision })).collect();
-        proofs_host::Answer::new(200, serde_json::json!({ "packages": packages }).to_string())
+        path: format!("{INDEX}/**"),
+        class: RequestClass::Read,
     });
-    Service::start(vec![list, Route::new("GET", "/v1/packages/*", move |seen: &Seen| {
-        let name = seen.path.trim_start_matches("/v1/packages/").to_string();
-        match shelf.lock().expect("the shelf").get(&name) {
-            Some((revision, files)) => {
-                let files: Vec<_> = files.iter().map(|file| serde_json::json!({ "path": file.path, "hex": hex::encode(&file.content) })).collect();
-                proofs_host::Answer::new(200, serde_json::json!({ "revision": revision, "files": files }).to_string())
-            }
-            None => proofs_host::Answer::new(404, r#"{"error":"no such package"}"#),
+    d.requests = RequestTable { shapes: shapes.into() };
+    d.words.error_words = vec![NOT_FOUND];
+    d
+}
+
+pub fn answer(core: &dyn CoreCalls, name: &Name, args: &[u8]) -> Result<Vec<u8>, Refusal> {
+    let (hub, path, query) = if name == &LIST {
+        let req: ListRequest = decode(args);
+        (req.hub, INDEX.to_owned(), req.query.into_iter().map(|words| ("q".into(), words)).collect())
+    } else {
+        assert_eq!(name, &FETCH);
+        let req: FetchRequest = decode(args);
+        (req.hub, format!("{INDEX}/{}", hex::encode(req.ref_string.as_bytes())), Vec::new())
+    };
+    let host = hub.endpoint.trim_start_matches("https://").trim_end_matches('/').into();
+    let frame = RequestFrame { host, method: "GET".into(), path, query, ..Default::default() };
+    let bytes = core.call_port(&PortCall::new(WIRE, GET), &frame.encode(), None).answered()?;
+    let far = FarAnswer::read(&bytes).unwrap();
+    if far.status != 200 {
+        return Err(Refusal::new(NOT_FOUND, format!("the marketplace answered {}", far.status)));
+    }
+    Ok(far.body)
+}
+
+pub type Shelf = Arc<Mutex<BTreeMap<String, (String, Vec<PackageFile>)>>>;
+pub fn service(shelf: &Shelf) -> Service {
+    let (index, shelf) = (shelf.clone(), shelf.clone());
+    let list = Route::new("GET", INDEX, move |seen| {
+        let query = seen.path.split_once("?q=").map_or("", |(_, q)| q);
+        let entries = index
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name.contains(query))
+            .map(|(path, (revision, _))| ListedEntry {
+                ref_string: path.clone(),
+                name: path.rsplit('/').next().unwrap().into(),
+                version: revision.clone(),
+                content_hash: None,
+            })
+            .collect();
+        Answer::new(200, encode(&Listing { entries }))
+    });
+    let fetch = Route::new("GET", "/v1/packages/*", move |seen| {
+        let key = seen.path.trim_start_matches("/v1/packages/");
+        let name = String::from_utf8(hex::decode_vec(key).unwrap()).unwrap();
+        match shelf.lock().unwrap().get(&name) {
+            Some((revision, files)) => Answer::new(
+                200,
+                encode(&FetchedPackage { files: files.clone(), revision: revision.clone(), expected: None }),
+            ),
+            None => Answer::new(404, "no such package"),
         }
-    })])
+    });
+    Service::start(vec![list, fetch])
 }

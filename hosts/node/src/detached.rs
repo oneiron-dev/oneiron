@@ -22,6 +22,19 @@ use pack_model_routing::{keys as model_keys, kinds as model_kinds, role_binding}
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "../../detached_catalogue.rs"]
+pub(crate) mod catalogue;
+
+#[path = "../../../packs/detached_output.rs"]
+mod output_wire;
+#[path = "../../../packs/detached_plan.rs"]
+mod plan_wire;
+
+pub(crate) use output_wire::{
+    COMPLETE_FILE, COMPLETE_MAX_BYTES, PRODUCT_MAX_BYTES, validate_verdict_line,
+};
+pub(crate) use plan_wire::{PLAN_V1_PREFIX, VERDICT_FILE, is_plain_rel};
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Product {
     Result,
@@ -96,13 +109,6 @@ pub struct Completion {
     pub reported_model: String,
 }
 
-pub(crate) const PLAN_V1_PREFIX: &str = "plan-v1:";
-pub(crate) const VERDICT_FILE: &str = "VERDICT";
-pub(crate) const COMPLETE_FILE: &str = "COMPLETE";
-pub(crate) const PRODUCT_MAX_BYTES: usize = 65_536;
-pub(crate) const COMPLETE_MAX_BYTES: usize = 4_096;
-pub(crate) const VERDICT_MAX_BYTES: usize = 256;
-
 pub(crate) fn product_filename(product: &Product) -> &'static str {
     match product {
         Product::Result => "RESULT",
@@ -175,37 +181,8 @@ fn map_skip(skip: Skip) -> Exclusion {
     }
 }
 
-pub(crate) fn is_plain_rel(path: &str) -> bool {
-    if path.is_empty()
-        || path.trim().is_empty()
-        || path.starts_with('/')
-        || path.ends_with('/')
-        || path.contains('\\')
-        || path.chars().any(char::is_control)
-    {
-        return false;
-    }
-    path.split('/')
-        .all(|seg| !seg.is_empty() && seg != "." && seg != "..")
-}
-
 pub(crate) fn decode_plan_v1(rule: &str) -> Option<Selection> {
-    let hex_str = route_of(rule).strip_prefix(PLAN_V1_PREFIX)?;
-    if hex_str.is_empty()
-        || !hex_str.len().is_multiple_of(2)
-        || !hex_str
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return None;
-    }
-    let bytes = core_base::hex::decode_vec(hex_str)?;
-    let (selection, rest) = postcard::take_from_bytes::<Selection>(&bytes).ok()?;
-    if !rest.is_empty() {
-        return None;
-    }
-    let canonical = postcard::to_allocvec(&selection).ok()?;
-    (canonical == bytes).then_some(selection)
+    plan_wire::decode_plan_v1(route_of(rule)).ok()
 }
 
 pub(crate) fn validate_dispatch_shape(
@@ -420,20 +397,6 @@ pub(crate) fn dispatch_matches_ticket(dispatch: &Dispatch, stored: &JobTicket) -
         && dispatch.order == stored.order
         && dispatch.deadline == stored.deadline
         && dispatch.unit == stored.unit
-}
-
-pub(crate) fn validate_verdict_line(text: &str) -> Option<&str> {
-    let line = text.strip_suffix('\n').unwrap_or(text);
-    if line.is_empty()
-        || line.trim().is_empty()
-        || line.len() > VERDICT_MAX_BYTES
-        || line.contains('\n')
-        || line.contains('\r')
-        || line.bytes().any(|b| b == 0)
-    {
-        return None;
-    }
-    Some(line)
 }
 
 pub(crate) fn parse_completion_strict(bytes: &[u8]) -> Option<Completion> {
@@ -799,30 +762,16 @@ pub(crate) fn validate_live_selection(read: &ReadState, ticket: &JobTicket, now:
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use catalogue::{DoorCatalogue, OfferWire};
     use core_base::fingerprint::{Purpose, file_hash};
     use pack_gpu_jobs::forms::{LANE_V1, Limits, OrderClass, Wishes};
-    use pack_model_routing::forms::{OffersAsked, OffersShown, OffersShownOnRoutes, Unable};
-    use pack_model_routing::job_offer::LiveFacts;
+    use pack_model_routing::forms::{OffersShown, OffersShownOnRoutes, Unable};
+    use serde_json::{Value, json};
 
     pub(crate) fn id(label: &str) -> Id {
         Id::of(Purpose::new("test.detached"), &[label.as_bytes()])
     }
 
-    pub(crate) struct Offers {
-        pub facts: Result<LiveFacts, PlanRefusal>,
-        shown: Result<OffersShownOnRoutes, PlanRefusal>,
-    }
-
-    impl Catalogue for Offers {
-        fn facts(&self) -> Result<LiveFacts, PlanRefusal> {
-            self.facts.clone()
-        }
-        fn offers(&self, _asked: &OffersAsked) -> Result<OffersShownOnRoutes, PlanRefusal> {
-            self.shown.clone()
-        }
-    }
-
-    /// One job of the lead's for a worker, whose entry holds `entry` and whose one input holds `input`.
     pub(crate) fn dispatch() -> Dispatch {
         let (place, lead, task, given) = (
             Place::whole_world(id("world")),
@@ -831,7 +780,6 @@ pub(crate) mod tests {
             id("dispatch"),
         );
         let request = id("request");
-        let (carrier, room, grant) = (id("carrier"), id("room"), id("grant"));
         let limits = Limits {
             machines: vec![id("machine")],
             ..Limits::default()
@@ -841,13 +789,13 @@ pub(crate) mod tests {
             target: ReturnPath {
                 place,
                 lead,
-                carrier,
-                room,
+                carrier: id("carrier"),
+                room: id("room"),
                 request,
                 task,
                 dispatch: given,
                 attempt: None,
-                grant,
+                grant: id("grant"),
             },
             assignment: DispatchSeen {
                 task,
@@ -887,217 +835,185 @@ pub(crate) mod tests {
         }
     }
 
-    /// The offers of the role, in the order they are tried: one that is paid by its use, one of an outside agent, one with
-    /// no account, and two on a plan.
-    pub(crate) fn offers() -> Offers {
-        let able = [
-            ("by-use", PaidBy::Use, 1),
-            ("no-account", PaidBy::Plan, 0),
-            ("primary", PaidBy::Plan, 0),
-            ("backup", PaidBy::Plan, 0),
-        ];
-        let facts = able.iter().map(|(name, _, cost)| {
-            let on_a_plan = ["primary", "backup"].contains(name);
-            let time = AccountTime {
-                seconds_left: 600,
-                in_use: 0,
-                concurrent_cap: 2,
-            };
-            let facts = OfferFacts {
-                account: if on_a_plan {
-                    format!("account of {name}")
-                } else {
-                    String::new()
-                },
-                revision: id(name),
-                gate_open: true,
-                allowed_needs: vec!["source".into()],
-                quota_left: 10,
-                model_room: 4,
-                family: "fam".into(),
-                reviewer: None,
-                subscription: on_a_plan.then_some(time),
-                cost_micro_usd: *cost,
-            };
-            (name.to_string(), facts)
-        });
+    fn snapshot(role: &str, primary: PaidBy) -> Value {
+        use proofs_host::seats::raw;
+
         let order = ["by-use", "outside", "no-account", "primary", "backup"];
         let order = SettingValue::List(order.map(|name| SettingValue::Text(name.into())).into());
-        let facts = LiveFacts {
-            at: Moment(10_000),
-            person: id("lead"),
-            roles: SettingValue::Map(BTreeMap::from([("build.hard".into(), order)])),
-            rule_revision: id("rule"),
-            total_room: 16,
-            reviewers: BTreeMap::new(),
-            offers: facts.collect(),
-        };
-        let shown = able.iter().map(|(name, paid, _)| OfferAble {
-            offer: name.to_string(),
-            model: format!("fam/{name}"),
-            provider: "provider".into(),
-            locality: Locality::ThirdParty,
-            paid: paid.clone(),
-        });
-        let routes = able.iter().map(|(name, ..)| OfferRoute {
-            offer: name.to_string(),
-            route_name: route_name_of(name),
-            host: Some("a.invalid".into()),
-        });
-        let unable = vec![PassedOver {
-            offer: "outside".into(),
-            why: Unable::OutsideAgent,
-        }];
-        let offers = OffersShown {
-            role: "build.hard".into(),
-            able: shown.collect(),
-            unable,
-        };
-        Offers {
-            facts: Ok(facts),
-            shown: Ok(OffersShownOnRoutes {
-                offers,
-                routes: routes.collect(),
-            }),
-        }
-    }
-
-    /// The ticket freezes the first offer that is on a plan with an account, and why each before it was passed over; a
-    /// dispatch that differs is another one's.
-    #[test]
-    fn prepare_freezes_selection_and_matches_dispatch() {
-        let dispatch = dispatch();
-        let ticket = prepare(&dispatch, &offers()).unwrap();
-        assert_eq!(
-            (
-                ticket.deliverable.as_str(),
-                ticket.verdict_file.as_str(),
-                ticket.budget
-            ),
-            ("RESULT", "VERDICT", 30)
-        );
-        assert_eq!(
-            (ticket.model.as_str(), &ticket.revision),
-            ("fam/primary", &id("primary").to_hex())
-        );
-        assert_eq!(ticket.recipient, dispatch.target.lead);
-        let choice = decode_plan_v1(&ticket.rule).unwrap();
-        assert_eq!(
-            (choice.role.as_str(), choice.person, choice.rule_revision),
-            ("build", id("lead"), id("rule"))
-        );
-        assert_eq!(
-            (
-                choice.selected.offer.as_str(),
-                choice.auto.as_str(),
-                choice.requested
-            ),
-            ("primary", "primary", None)
-        );
-        assert_eq!(
-            (choice.route.route_name.as_str(), choice.account.as_str()),
-            ("model.route.primary", "account of primary")
-        );
-        assert_eq!(
-            (choice.effort.as_deref(), choice.maximum_ms, choice.at),
-            (Some("high"), 30_000, Moment(10_000))
-        );
-        let outside = Exclusion::Catalogue(PassedOver {
-            offer: "outside".into(),
-            why: Unable::OutsideAgent,
-        });
-        let skips = [
-            ("by-use", Exclusion::Cost),
-            ("outside", outside),
-            ("no-account", Exclusion::Account),
-        ];
-        assert_eq!(
-            choice.skips,
-            skips.map(|(offer, why)| (offer.to_owned(), why))
-        );
-        assert!(dispatch_matches_ticket(&dispatch, &ticket));
-        let asked = Dispatch {
-            offer: Some("primary".into()),
-            ..dispatch
-        };
-        assert!(!dispatch_matches_ticket(&asked, &ticket));
-    }
-
-    /// The lane named behind a frozen plan changes nothing of the plan, and is none itself.
-    #[test]
-    fn a_lane_part_leaves_the_plan_as_it_was_frozen() {
-        let dispatch = dispatch();
-        let mut ticket = prepare(&dispatch, &offers()).expect("prepare succeeds");
-        let frozen = decode_plan_v1(&ticket.rule).expect("canonical selection");
-        let lane = format!("{LANE_V1}build:{}", id("admission epoch").to_hex());
-        ticket.rule.push_str(&lane);
-        assert_eq!(decode_plan_v1(&ticket.rule), Some(frozen));
-        assert!(dispatch_matches_ticket(&dispatch, &ticket));
-        assert_eq!(decode_plan_v1(&lane), None);
-    }
-
-    /// A dispatch that does not read, an offer asked for that cannot be paid by a plan, and a catalogue that does not answer
-    /// each give no ticket.
-    #[test]
-    fn prepare_rejects_invalid_and_ineligible() {
-        let changes: [(fn(&mut Dispatch, &mut Offers), Error); 8] = [
-            (
-                |dispatch, _| dispatch.effort = Some("extreme".into()),
-                Error::Invalid,
-            ),
-            (
-                |dispatch, _| dispatch.order.retry_on = vec![Name::new("gpu.lost")],
-                Error::Invalid,
-            ),
-            (|dispatch, _| dispatch.inputs.clear(), Error::Invalid),
-            (
-                |dispatch, _| dispatch.offer = Some("unknown".into()),
-                Error::Ineligible,
-            ),
-            (
-                |dispatch, _| dispatch.offer = Some("no-account".into()),
-                Error::Ineligible,
-            ),
-            (
-                |_, offers| offers.shown.as_mut().unwrap().offers.able[2].paid = PaidBy::Free,
-                Error::Ineligible,
-            ),
-            (
-                |dispatch, offers| {
-                    dispatch.offer = Some("primary".into());
-                    offers
-                        .facts
-                        .as_mut()
-                        .unwrap()
-                        .offers
-                        .get_mut("primary")
-                        .unwrap()
-                        .cost_micro_usd = 5;
-                },
-                Error::Ineligible,
-            ),
-            (
-                |_, offers| offers.facts = Err(PlanRefusal::NoAnswer),
-                Error::NoAnswer,
-            ),
-        ];
-        for (nth, (change, why)) in changes.into_iter().enumerate() {
-            let (mut dispatch, mut offers) = (dispatch(), offers());
-            change(&mut dispatch, &mut offers);
-            assert_eq!(prepare(&dispatch, &offers), Err(why), "{nth}");
-        }
-    }
-
-    /// A path of a job is made of plain names below its folder.
-    #[test]
-    fn is_plain_rel_matches_canonical_segment_law() {
-        for path in ["a", "data/in.txt", "a/b c/d"] {
-            assert!(is_plain_rel(path), "{path}");
-        }
-        for path in [
-            "", " ", "/a", "a/", "a//b", "a\\b", "a\nb", ".", "a/./b", "../a", "a/..",
+        let roles = SettingValue::Map(BTreeMap::from([("build.hard".into(), order)]));
+        let mut able = Vec::new();
+        let mut routes = Vec::new();
+        let mut facts = Vec::<OfferWire>::new();
+        for (name, paid) in [
+            ("by-use", PaidBy::Use),
+            ("no-account", PaidBy::Plan),
+            ("primary", primary),
+            ("backup", PaidBy::Plan),
         ] {
-            assert!(!is_plain_rel(path), "{path}");
+            let subscribed = matches!(name, "primary" | "backup");
+            let account = if subscribed {
+                format!("account of {name}")
+            } else {
+                String::new()
+            };
+            facts.push((
+                name.into(),
+                account,
+                id(name),
+                true,
+                vec!["source".into()],
+                10,
+                4,
+                "fam".into(),
+                None,
+                subscribed.then_some((600, 0, 2)),
+                u64::from(name == "by-use"),
+            ));
+            able.push(OfferAble {
+                offer: name.into(),
+                model: format!("fam/{name}"),
+                provider: "provider".into(),
+                locality: Locality::ThirdParty,
+                paid,
+            });
+            routes.push(OfferRoute {
+                offer: name.into(),
+                route_name: route_name_of(name),
+                host: Some("a.invalid".into()),
+            });
+        }
+        let unavailable = PassedOver {
+            offer: "outside".into(),
+            why: Unable::OutsideAgent,
+        };
+        let offers = OffersShown {
+            role: role.into(),
+            able,
+            unable: vec![unavailable],
+        };
+        json!({
+            "at":10_000, "person":id("lead").to_hex(), "rule_revision":id("rule").to_hex(),
+            "roles_raw":raw(&roles), "offers_raw":raw(&facts),
+            "shown_raw":raw(&OffersShownOnRoutes { offers, routes })
+        })
+    }
+
+    pub(crate) fn offers() -> DoorCatalogue {
+        DoorCatalogue::decode(&snapshot("build.hard", PaidBy::Plan)).unwrap()
+    }
+
+    #[test]
+    fn catalogue_fields_require_one_complete_value() {
+        let valid = snapshot("build.hard", PaidBy::Plan);
+        for key in [
+            "person",
+            "rule_revision",
+            "roles_raw",
+            "offers_raw",
+            "shown_raw",
+        ] {
+            let mut copy = valid.clone();
+            copy[key] = json!(format!("{}00", valid[key].as_str().unwrap()));
+            assert!(
+                DoorCatalogue::decode(&copy).is_none(),
+                "trailing byte in {key}"
+            );
+            copy[key] = Value::Null;
+            assert!(DoorCatalogue::decode(&copy).is_none(), "absent {key}");
+        }
+    }
+
+    #[test]
+    fn a_lane_preserves_the_exact_selection_and_skip_order_of_a_ticket() {
+        let job = dispatch();
+        let mut ticket = prepare(&job, &offers()).unwrap();
+        assert_eq!(ticket.budget, 30);
+        assert_eq!(ticket.model, "fam/primary");
+        assert_eq!(ticket.revision, id("primary").to_hex());
+        assert_eq!(ticket.recipient, job.target.lead);
+        let choice = decode_plan_v1(&ticket.rule).unwrap();
+        assert_eq!(choice.role, "build");
+        assert_eq!(choice.person, id("lead"));
+        assert_eq!(choice.rule_revision, id("rule"));
+        assert_eq!(choice.selected.offer, "primary");
+        assert_eq!(choice.auto, "primary");
+        assert_eq!(choice.requested, None);
+        assert_eq!(choice.route.route_name, "model.route.primary");
+        assert_eq!(choice.account, "account of primary");
+        assert_eq!((choice.maximum_ms, choice.at), (30_000, Moment(10_000)));
+        let skipped: Vec<_> = choice.skips.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(skipped, ["by-use", "outside", "no-account"]);
+        let lane = format!("{LANE_V1}build:{}", id("admission epoch").to_hex());
+        assert_eq!(decode_plan_v1(&lane), None);
+        let explicit = Dispatch {
+            offer: Some("primary".into()),
+            ..job.clone()
+        };
+        for suffix in ["", lane.as_str()] {
+            ticket.rule.push_str(suffix);
+            assert_eq!(decode_plan_v1(&ticket.rule).as_ref(), Some(&choice));
+            assert!(dispatch_matches_ticket(&job, &ticket));
+            assert!(!dispatch_matches_ticket(&explicit, &ticket));
+        }
+    }
+
+    #[test]
+    fn no_ticket_for_an_invalid_dispatch_or_an_unfunded_offer() {
+        let live = offers();
+        let invalid = |job| assert_eq!(prepare(&job, &live), Err(Error::Invalid));
+        invalid(Dispatch {
+            effort: Some("extreme".into()),
+            ..dispatch()
+        });
+        invalid(Dispatch {
+            inputs: vec![],
+            ..dispatch()
+        });
+        let mut retry = dispatch();
+        retry.order.retry_on.push(Name::new("gpu.lost"));
+        invalid(retry);
+        for name in ["unknown", "no-account"] {
+            let job = Dispatch {
+                offer: Some(name.into()),
+                ..dispatch()
+            };
+            assert_eq!(prepare(&job, &live), Err(Error::Ineligible));
+        }
+        let changed = DoorCatalogue::decode(&snapshot("build.hard", PaidBy::Free)).unwrap();
+        assert_eq!(prepare(&dispatch(), &changed), Err(Error::Ineligible));
+        let mut changed = offers();
+        changed
+            .facts
+            .offers
+            .get_mut("primary")
+            .unwrap()
+            .cost_micro_usd = 5;
+        let explicit = Dispatch {
+            offer: Some("primary".into()),
+            ..dispatch()
+        };
+        assert_eq!(prepare(&explicit, &changed), Err(Error::Ineligible));
+        let changed = DoorCatalogue::decode(&snapshot("wrong.role", PaidBy::Plan)).unwrap();
+        assert_eq!(prepare(&dispatch(), &changed), Err(Error::NoAnswer));
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn a_worker_has_distinct_relative_entry_and_input_paths(
+            parts in proptest::collection::vec("[a-z][a-z0-9 ]{0,10}", 1..5),
+        ) {
+            let path = parts.join("/");
+            let mut job = dispatch();
+            let live = offers();
+            job.entry = path.clone();
+            job.inputs[0].0 = format!("data/{path}");
+            let ticket = prepare(&job, &live).unwrap();
+            proptest::prop_assert_eq!(&ticket.entry, &path);
+            proptest::prop_assert_eq!(&ticket.inputs, &job.inputs);
+            for bad in ["", " ", "/a", "a/", "a//b", "a\\b", "a\nb", ".", "a/./b", "../a", "a/..", &path] {
+                job.inputs[0].0 = bad.to_string();
+                proptest::prop_assert_eq!(prepare(&job, &live), Err(Error::Invalid));
+            }
         }
     }
 }

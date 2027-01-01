@@ -1,10 +1,12 @@
-//! The fourth run of the core wave: the wake by a row's commit number, the settlement's one call
-//! on the index of tries done with a hold, the outcome owed to a pack as work (card T12), and a
-//! refusal that names the kind of row and nothing of what it holds.
-
-use super::third_run::paid_running;
 use super::*;
-use core_rows::store::{WholeView};
+use core_rows::store::WholeView;
+
+fn paid_running(a: &mut Bench, name: &str, held: &HoldSummary) -> TryId {
+    let mut paid = new_work(name, effect());
+    paid.paid = true;
+    let started = enqueue_and_start(&a.view(), &a.here(0), paid, worker(ma(), "boot 1"), LEASE, true, Some(held));
+    a.land(started, 0)
+}
 
 fn other_row(name: &[u8]) -> Draft {
     Draft::in_form(RowKey::new(Name::new("test.held"), name.to_vec()), Name::new("test.held"), place(), &1u8).expect("a number has a form")
@@ -64,15 +66,6 @@ fn a_settlement_takes_every_try_that_carries_its_hold_out_of_the_index_also_the_
     a.apply(Ok(settled_in(&a.view(), other.hold, Batch::new())), 3);
     assert!(indexed(&a).is_empty());
     assert_eq!(settled_in(&a.view(), other.hold, Batch::new()), Batch::new());
-}
-
-fn owed<'a>(request_key: &'a [u8]) -> OwedOutcome<'a> {
-    OwedOutcome {
-        request_key,
-        place: place(),
-        named: BTreeSet::from([ma(), mb()]),
-        started_under: StartedUnder { act: id("act"), grant: Some(id("the pack's grant")) },
-    }
 }
 
 #[test]

@@ -8,12 +8,12 @@
 //! `Gate::call_bound`, `SubOpen`, or any verb or read other than `machine.redeem` for its own
 //! link.
 
-use super::ws_rpc::{Route, bad_request, line, parse_rpc_object, stopped};
+use super::ws_rpc::{Route, bad_request, line, unbound_request};
 use super::ws_sub::sub_line;
-use super::{Asked, Ends, Reply, What, refused};
+use super::{Ends, Reply, What, refused};
 use crate::Host;
 use crate::ws::{Answer, Complete, DoorHandler, Sink, Socket, Wire};
-use core_base::register::{Name, Refusal};
+use core_base::register::Refusal;
 use core_gate::core_body::part_b::machine::REDEEM;
 use core_gate::types::{CallAnswer, CallId};
 use core_machine::acts::{KIND_PAIRED, Paired};
@@ -39,7 +39,6 @@ use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 
 /// What the loop's trace calls the joining-machine redeem step on the outside door.
 pub(super) const METHOD_REDEEM: &str = "ws.machine.redeem";
@@ -436,23 +435,6 @@ impl Route {
         };
         wire.pump_door(&mut handler)
     }
-
-    fn submit_machine_redeem(
-        &self,
-        redeem: MachineJoinRedeem,
-        complete: Complete<Answer>,
-    ) -> io::Result<()> {
-        let asked = Asked {
-            what: What::MachineJoinRedeem(Box::new(redeem)),
-            reply: Reply::Rpc(complete),
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
-        self.queue.send(asked).map_err(|_| stopped())?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
-    }
 }
 
 struct MachineJoinConnHandler<'a> {
@@ -539,31 +521,10 @@ fn parse_machine_redeem(
 
 impl DoorHandler for MachineJoinConnHandler<'_> {
     fn on_rpc(&mut self, request: Vec<u8>, complete: Complete<Answer>) -> io::Result<()> {
-        let map = match parse_rpc_object(&request) {
+        let map = match unbound_request(&request, REDEEM, unbound_refusal) {
             Ok(map) => map,
             Err(err) => return complete(line(Err(err)).into_bytes().into()),
         };
-        if map.contains_key("method") {
-            return complete(line(Err(unbound_refusal())).into_bytes().into());
-        }
-        let Some(verb_str) = map.get("verb").and_then(Value::as_str) else {
-            return complete(
-                line(Err(bad_request("the call names no verb")))
-                    .into_bytes()
-                    .into(),
-            );
-        };
-        let Ok(verb) = Name::parse(verb_str) else {
-            return complete(
-                line(Err(bad_request("the call's verb is no name")))
-                    .into_bytes()
-                    .into(),
-            );
-        };
-        // Every verb and read other than `machine.redeem` is refused as an unbound key.
-        if verb != REDEEM {
-            return complete(line(Err(unbound_refusal())).into_bytes().into());
-        }
         let Some(admitted) = &self.admitted else {
             let used = refused(Refusal::new(
                 core_machine::words::LINK_USED,
@@ -575,13 +536,14 @@ impl DoorHandler for MachineJoinConnHandler<'_> {
             Ok((answer, peer_door)) => {
                 // Take `self.admitted` so at most one redeem RPC is ever dispatched on this wire.
                 let admitted = self.admitted.take().expect("admitted checked above");
-                self.route.submit_machine_redeem(
-                    MachineJoinRedeem {
-                        admitted,
-                        answer,
-                        peer_door,
-                    },
-                    complete,
+                let redeem = MachineJoinRedeem {
+                    admitted,
+                    answer,
+                    peer_door,
+                };
+                self.route.dispatch(
+                    What::MachineJoinRedeem(Box::new(redeem)),
+                    Reply::Rpc(complete),
                 )
             }
             Err(err) => complete(line(Err(err)).into_bytes().into()),
@@ -811,136 +773,3 @@ impl Host {
 mod direct;
 #[cfg(feature = "iroh")]
 pub(crate) use direct::JoinDesk;
-
-#[cfg(test)]
-mod tests {
-    use core_base::fingerprint::{Id, Purpose};
-    use core_machine::MachineId;
-    use core_machine::pairing::{ChallengeBoundPin, PairingLinkId};
-    use core_vault::VaultId;
-    use core_vault::checkpoint::{CheckpointId, PairingPin, QuorumPolicy};
-    use host_door_client::machine::{MACHINE_LINE_PREFIX, MACHINE_LINE_UNREADABLE, MachineLine};
-    use proptest::prelude::*;
-
-    /// Minimum decoded byte length of a well-formed `MachineLine` (`postcard(LinePayload) || tag4`):
-    /// version (1) + address=None (1) + link Id (34) + challenge (32) + vault Id (34)
-    /// + checkpoint=None (1) + quorum (min 2) + shown_on Id (34) + tag4 (4) = 143 bytes.
-    const MIN_VALID_MACHINE_LINE_BYTES: usize = 143;
-
-    fn chat_safe_address() -> impl Strategy<Value = Option<String>> {
-        prop_oneof![
-            Just(None),
-            "[a-z0-9.-]{1,32}:[1-9][0-9]{0,4}".prop_map(Some),
-        ]
-    }
-
-    /// Arbitrary texts that provably cannot be a well-formed `MachineLine`.
-    ///
-    /// A well-formed machine line (after `str::trim()`) has the form
-    /// `oneiron-machine-1-<lower-hex>`, where `<lower-hex>` is non-empty even-length lowercase
-    /// hexadecimal decoding to `postcard(LinePayload { version: 1, address, offer }) || tag4`
-    /// (at least `MIN_VALID_MACHINE_LINE_BYTES` = 143 bytes). Because its alphabet `[a-z0-9-]`
-    /// (plus optional surrounding whitespace) lies inside `".*"`, an unrestricted string strategy
-    /// can in principle draw a valid line. Each arm below stays strictly outside that language by
-    /// construction so `random_text_is_never_read_as_a_machine_line` asserts unconditionally and
-    /// never skips a case.
-    fn unreadable_machine_line_text() -> impl Strategy<Value = String> {
-        // 1. Arbitrary text whose trimmed form never starts with `MACHINE_LINE_PREFIX`.
-        let wrong_prefix = any::<String>().prop_map(|s| {
-            if s.trim().starts_with(MACHINE_LINE_PREFIX) {
-                format!("!{s}")
-            } else {
-                s
-            }
-        });
-        // 2. Right prefix followed by a suffix whose `trim_end()` is empty, odd-length, or
-        //    contains a byte outside lowercase hex `[0-9a-f]`.
-        let bad_hex = any::<String>().prop_map(|s| {
-            let trimmed = s.trim_end();
-            let valid_even_lower_hex = !trimmed.is_empty()
-                && trimmed.len().is_multiple_of(2)
-                && trimmed
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'));
-            if valid_even_lower_hex {
-                format!("{MACHINE_LINE_PREFIX}{trimmed}g")
-            } else {
-                format!("{MACHINE_LINE_PREFIX}{s}")
-            }
-        });
-        // 3. Right prefix + valid lowercase hex strictly shorter than the minimum 143 bytes.
-        let too_short = prop::collection::vec(any::<u8>(), 0..MIN_VALID_MACHINE_LINE_BYTES)
-            .prop_map(|raw| format!("{MACHINE_LINE_PREFIX}{}", core_base::hex::encode(&raw)));
-        // 4. Right prefix + valid lowercase hex whose first byte (`LinePayload.version`) != 1.
-        let wrong_version = (
-            any::<u8>().prop_map(|v| if v == 1 { 2 } else { v }),
-            prop::collection::vec(any::<u8>(), 0..=200),
-        )
-            .prop_map(|(ver, mut rest)| {
-                let mut raw = Vec::with_capacity(1 + rest.len());
-                raw.push(ver);
-                raw.append(&mut rest);
-                format!("{MACHINE_LINE_PREFIX}{}", core_base::hex::encode(&raw))
-            });
-        prop_oneof![wrong_prefix, bad_hex, too_short, wrong_version]
-    }
-
-    proptest! {
-        #[test]
-        fn machine_line_round_trips_chat_safe_and_rejects_mutations(
-            address in chat_safe_address(),
-            has_checkpoint in any::<bool>(),
-            vault_seed in any::<[u8; 8]>(),
-            checkpoint_seed in any::<[u8; 8]>(),
-            machine_seed in any::<[u8; 8]>(),
-            link_seed in any::<[u8; 8]>(),
-            challenge in any::<[u8; 32]>(),
-            flip_pos in any::<usize>(),
-        ) {
-            let vault = VaultId(Id::of(Purpose::new("prop.vault"), &[&vault_seed]));
-            let checkpoint = has_checkpoint.then(|| CheckpointId::of(&[&checkpoint_seed]));
-            let shown_on = MachineId(Id::of(Purpose::new("prop.machine"), &[&machine_seed]));
-            let link = PairingLinkId(Id::of(Purpose::new("prop.link"), &[&link_seed]));
-            let offer = ChallengeBoundPin {
-                link,
-                challenge,
-                pin: PairingPin {
-                    vault,
-                    checkpoint,
-                    quorum: QuorumPolicy::owner_roots(std::iter::empty()),
-                },
-                shown_on,
-            };
-            let line = MachineLine::new(address, offer);
-            let encoded = line.encode();
-            prop_assert!(encoded.starts_with(MACHINE_LINE_PREFIX));
-            prop_assert!(
-                encoded
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
-            );
-            let payload_len = encoded.len() - MACHINE_LINE_PREFIX.len();
-            prop_assert!(payload_len / 2 >= MIN_VALID_MACHINE_LINE_BYTES);
-            let parsed = MachineLine::parse(&encoded).expect("encoded machine line must parse");
-            prop_assert_eq!(parsed, line);
-
-            let idx = MACHINE_LINE_PREFIX.len() + (flip_pos % payload_len);
-            let mut mutated = encoded.into_bytes();
-            mutated[idx] = if mutated[idx] == b'a' { b'b' } else { b'a' };
-            let mutated = String::from_utf8(mutated).unwrap();
-            let err = MachineLine::parse(&mutated).expect_err("mutated machine line must refuse");
-            prop_assert_eq!(err.word(), MACHINE_LINE_UNREADABLE);
-        }
-
-        #[test]
-        fn random_text_is_never_read_as_a_machine_line(text in unreadable_machine_line_text()) {
-            let parsed = MachineLine::parse(&text);
-            prop_assert!(
-                parsed.is_err(),
-                "unreadable text must never parse as a machine line: {parsed:?}"
-            );
-            let err = parsed.unwrap_err();
-            prop_assert_eq!(err.word(), MACHINE_LINE_UNREADABLE);
-        }
-    }
-}

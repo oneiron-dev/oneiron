@@ -237,103 +237,89 @@ fn ready(child: &mut Child, owner: PathBuf, until: Instant) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
-
-    /// What an engine whose vault is open does with a `stop_if_idle`: the rest of its answer's
-    /// line, or none before it ends the connection, and whether it closes the vault then.
-    #[derive(Clone, Copy, Debug)]
-    struct Engine {
-        answers: Option<&'static str>,
-        closes: bool,
-    }
-
-    /// What the updater makes of `engine`, and whether it holds it for stopped.
-    fn told(engine: Engine) -> (io::Result<bool>, bool) {
-        let home = tempfile::tempdir().unwrap();
-        let run = Run {
-            pid: 1,
-            cwd: home.path().to_owned(),
-            unit: false,
-            data: "data".into(),
-            keys: home.path().join("keys"),
-            seats: None,
-            options: Vec::new(),
-        };
-        let held = locks(&run).map(|at| {
-            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
-            let lock = File::create(at).unwrap();
-            lock.lock().unwrap();
-            lock
-        });
-        let owner = door::door_in(&run.keys);
-        let listener = UnixListener::bind(&owner).unwrap();
-        std::thread::spawn(move || {
-            let mut held = Some(held);
-            for stream in listener.incoming() {
-                let mut stream = stream.unwrap();
-                let mut line = String::new();
-                BufReader::new(&stream).read_line(&mut line).unwrap();
-                if !line.contains("stop_if_idle") {
-                    writeln!(stream, r#"{{"id":0,"result":{{"beat":true}}}}"#).unwrap();
-                    continue;
-                }
-                if let Some(answer) = engine.answers {
-                    writeln!(stream, r#"{{"id":1,{answer}}}"#).unwrap();
-                }
-                if engine.closes {
-                    // As one that still answers the lines it took, for longer than a start may take.
-                    std::thread::sleep(START + 10 * POLL);
-                    held = None;
-                }
-            }
-            drop(held);
-        });
-        let mut swap = Swap {
-            owner,
-            listeners: Vec::new(),
-            stopped: None,
-        };
-        assert!(!swap.is_down().unwrap());
-        let said = swap.stop_if_idle(run);
-        if swap.stopped.is_some() {
-            assert!(swap.is_down().unwrap(), "stopped with its vault open");
-        }
-        (said, swap.stopped.is_some())
-    }
+    use crate::test_door::TestDoor;
 
     #[test]
-    fn an_engine_counts_as_stopped_only_on_its_own_word_and_once_its_vault_is_closed() {
-        let stops = Engine {
-            answers: Some(r#""result":{"stopping":true}"#),
-            closes: true,
-        };
-        let (said, stopped) = told(stops);
-        assert!(said.unwrap() && stopped);
-        // One that ends while it is asked ended on another's word, which was to stop it: nobody
-        // starts an engine for that.
-        let answers = Some(r#""result":{"stopping":false}"#);
-        for (answers, closes) in [
-            (answers, false),
-            (answers, true),
-            (None, false),
-            (None, true),
+    fn stopping_requires_an_acknowledgement_and_both_vault_locks() {
+        let idle = Some(json!({"result":{"stopping":true}}));
+        let busy = Some(json!({"result":{"stopping":false}}));
+        let older = Some(json!({"error":{"code":-32601,"message":"no method"}}));
+        for (answer, closes, expected) in [
+            (idle, true, Some(true)),
+            (busy.clone(), false, Some(false)),
+            (busy, true, Some(false)),
+            (None, true, Some(false)),
+            (None, false, Some(false)),
+            (older, false, None),
         ] {
-            let engine = Engine { answers, closes };
-            let (said, stopped) = told(engine);
-            assert!(!said.unwrap() && !stopped, "{engine:?}");
+            let home = tempfile::tempdir().unwrap();
+            let run = Run {
+                pid: 1,
+                cwd: home.path().to_owned(),
+                unit: false,
+                data: "data".into(),
+                keys: home.path().join("keys"),
+                seats: None,
+                options: Vec::new(),
+            };
+            let [writer, keystore] = locks(&run).map(|at| {
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                let lock = File::create(at).unwrap();
+                lock.lock().unwrap();
+                lock
+            });
+            let owner = door::door_in(&run.keys);
+            let (sent, called) = mpsc::channel();
+            let _door = TestDoor::rpc(&owner, move |method, _| match method {
+                "beat" => Some(json!({"result":{"beat":true}})),
+                "stop_if_idle" => {
+                    sent.send(()).unwrap();
+                    answer.clone()
+                }
+                other => panic!("unexpected call {other}"),
+            });
+            let mut swap = Swap {
+                owner,
+                listeners: vec![],
+                stopped: None,
+            };
+            assert!(!swap.is_down().unwrap());
+            let (send, done) = mpsc::channel();
+            let worker = std::thread::spawn(move || {
+                send.send(swap.stop_if_idle(run)).unwrap();
+                swap
+            });
+            called.recv_timeout(START).unwrap();
+            if expected == Some(true) {
+                // Draining can outlast the next program's entire start budget.
+                assert_eq!(
+                    done.recv_timeout(START + 10 * POLL).unwrap_err(),
+                    mpsc::RecvTimeoutError::Timeout
+                );
+            }
+            if closes {
+                drop(writer);
+                if expected == Some(true) {
+                    assert_eq!(
+                        done.recv_timeout(5 * POLL).unwrap_err(),
+                        mpsc::RecvTimeoutError::Timeout
+                    );
+                }
+                drop(keystore);
+            }
+            let result = done.recv_timeout(SILENT_AFTER).unwrap();
+            let swap = worker.join().unwrap();
+            assert_eq!(swap.is_down().unwrap(), closes);
+            assert_eq!(swap.stopped.is_some(), expected == Some(true));
+            match expected {
+                Some(stops) => assert_eq!(result.unwrap(), stops),
+                None => assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("did not say whether it is idle")
+                ),
+            }
         }
-    }
-
-    /// An engine from before this word serves on, and the update says why it cannot go on.
-    #[test]
-    fn an_engine_that_does_not_know_the_word_is_an_error() {
-        let older = Engine {
-            answers: Some(r#""error":{"code":-32601,"message":"no method"}"#),
-            closes: false,
-        };
-        let (said, stopped) = told(older);
-        assert!(!stopped);
-        let why = said.unwrap_err().to_string();
-        assert!(why.contains("did not say whether it is idle"), "{why}");
     }
 }

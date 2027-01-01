@@ -91,15 +91,12 @@ pub(super) fn turn_for_post(
 ) -> Option<StampedTurn> {
     let key = turn_key(conversation(room), TurnId(id));
     let row = view.get(&key)?;
-    if row.place.is_inside(place) {
-        return visible_post(&key, &row, place, room).map(|post| post.turn);
+    let inside = row.place.is_inside(place);
+    if !inside && thread != Some(id) {
+        return None;
     }
-    if thread == Some(id) {
-        return posted_turn(&key, &row)
-            .filter(|post| post.turn.room == room && post.turn.thread.is_none())
-            .map(|post| post.turn);
-    }
-    None
+    let turn = stamped_turn(&key, &row)?;
+    (turn.room == room && (inside || turn.thread.is_none())).then_some(turn)
 }
 
 /// A post usually names its turn directly, or answers a message of its head.
@@ -115,19 +112,29 @@ pub(super) fn post_target(view: &dyn View, place: &Place, placing: &TurnPlacing)
     if turn_for_post(view, place, room, placing.thread, id).is_some() {
         return Some(id);
     }
-    for turn in placing.head.into_iter().chain(placing.thread) {
+    Some(message_target(view, place, room, placing.thread, placing.head, id))
+}
+
+pub(super) fn message_target(
+    view: &dyn View,
+    place: &Place,
+    room: Id,
+    thread: Option<Id>,
+    head: Option<Id>,
+    id: Id,
+) -> Id {
+    for turn in head.into_iter().chain(thread) {
         let key = message_key(conversation(room), TurnId(turn), MessageId(id));
         if let Some(row) = view.get(&key)
             && row.kind == TABLE_MESSAGE
             && (row.place.is_inside(place)
-                || (placing.thread == Some(turn)
-                    && turn_for_post(view, place, room, placing.thread, turn).is_some()))
+                || (thread == Some(turn) && turn_for_post(view, place, room, thread, turn).is_some()))
             && row.field_in_form::<TurnId>("turn").ok() == Some(TurnId(turn))
         {
-            return Some(turn);
+            return turn;
         }
     }
-    Some(RoomTurns::read(view, place, room, Some(id)).target(id))
+    RoomTurns::read(view, place, room, Some(id)).target(id)
 }
 
 /// For a participation witness, stop at the first match. A page is not a limit

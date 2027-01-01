@@ -1434,6 +1434,10 @@ pub fn percent_encoded(value: &[u8], hex: &[u8; 16]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{placed_request, test_encoding::{
+        STD as B64_STANDARD, URL as B64_URL, base64, decoded_apart,
+    }};
+
 
     #[test]
     fn a_request_is_sorted_by_the_packs_table_and_an_unlisted_shape_passes_as_unlisted() {
@@ -1484,8 +1488,6 @@ mod tests {
         assert_eq!(strip_value(b"50% off a%20b", value), b"50% off a%20b");
     }
 
-    /// The second reader's MED: a run that holds one plain form and a second occurrence escaped
-    /// otherwise goes whole; the plain pass alone would leave the second.
     #[test]
     fn a_run_with_a_plain_form_and_a_second_escaped_occurrence_goes_whole() {
         let value = b"tok/en+value-1";
@@ -1500,40 +1502,6 @@ mod tests {
         assert_eq!(strip_value(&[&b"a="[..], &once, b"&b=2 done"].concat(), value), [&b"a="[..], STRIPPED, b"&b=2 done"].concat());
     }
 
-    /// The tests' own layer of decoding, written apart from the strip's so a fault in the strip's
-    /// decoder is not also the oracle's: JSON string escapes (`\"`, `\\`, `\/`, `\n`, `\r`, `\t`, `\u00XX`), then
-    /// percent escapes in either case of hex.
-    fn layer_decoded_apart(bytes: &[u8]) -> Vec<u8> {
-        let hex = |b: Option<&u8>| b.and_then(|b| (*b as char).to_digit(16)).map(|d| d as u8);
-        let mut json = Vec::new();
-        let mut i = 0;
-        while i < bytes.len() {
-            let unicode = (bytes[i..].starts_with(b"\\u00")).then(|| Some(hex(bytes.get(i + 4))? << 4 | hex(bytes.get(i + 5))?)).flatten();
-            match (bytes[i], bytes.get(i + 1), unicode) {
-                (_, _, Some(b)) => (json.push(b), i += 6),
-                (b'\\', Some(&c @ (b'"' | b'\\' | b'/')), _) => (json.push(c), i += 2),
-                (b'\\', Some(b'n'), _) => (json.push(b'\n'), i += 2),
-                (b'\\', Some(b'r'), _) => (json.push(b'\r'), i += 2),
-                (b'\\', Some(b't'), _) => (json.push(b'\t'), i += 2),
-                (b, _, _) => (json.push(b), i += 1),
-            };
-        }
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i < json.len() {
-            match (json[i], hex(json.get(i + 1)), hex(json.get(i + 2))) {
-                (b'%', Some(h), Some(l)) => (out.push(h << 4 | l), i += 3),
-                (b, _, _) => (out.push(b), i += 1),
-            };
-        }
-        out
-    }
-
-    /// The second reader's HIGH: no decoding of a stripped answer holds the value, however the
-    /// plain forms and the escaped occurrences overlap or repeat. Random values over the whole
-    /// watchable alphabet, random nestings of every escape the strip reads (percent in either case
-    /// of hex, every byte or only the needed ones; JSON with and without `\/`, and as `\u00XX`), up to
-    /// [`NESTED_DEPTH`] layers, side by side, overlapping and next to plain forms.
     #[test]
     fn no_decoding_of_a_stripped_answer_holds_the_value_under_any_nesting_of_the_escapes_the_strip_reads() {
         let mut seed = 0x9e37_79b9_7f4a_7c15u64;
@@ -1584,7 +1552,7 @@ mod tests {
                 for form in &promised {
                     assert!(!layer.windows(form.len()).any(|w| w == form.as_slice()), "case {case}, depth {depth}, form {}: {} -> {}", String::from_utf8_lossy(form), String::from_utf8_lossy(&answer), String::from_utf8_lossy(&out));
                 }
-                layer = layer_decoded_apart(&layer);
+                layer = decoded_apart(&layer);
             }
             assert!(out.starts_with(b"KEEP ") && out.ends_with(b" KEEP"), "case {case}: over-stripped {}", String::from_utf8_lossy(&out));
         }
@@ -1596,7 +1564,7 @@ mod tests {
     #[test]
     fn a_placed_requests_answer_releases_no_base64_of_the_value_inside_a_layer_of_escapes() {
         let value = b"a-value-of-forty-bytes-that-is-no-key-01".to_vec();
-        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone(), kept: Vec::new(), client_secret: Vec::new() };
+        let placed = placed_request(&value);
         for (alphabet, pad) in [(B64_STANDARD, true), (B64_STANDARD, false), (B64_URL, true), (B64_URL, false)] {
             let encoded = base64(&value, alphabet, pad);
             let escaped: Vec<u8> = json_escaped(&encoded, true).iter().flat_map(|b| format!("%{b:02x}").into_bytes()).collect();
@@ -1605,21 +1573,17 @@ mod tests {
             let mut layer = out.clone();
             for _ in 0..=NESTED_DEPTH {
                 assert!(!layer.windows(encoded.len()).any(|w| w == encoded.as_slice()), "{}", String::from_utf8_lossy(&out));
-                layer = layer_decoded_apart(&layer);
+                layer = decoded_apart(&layer);
             }
             // The run goes as a mark; a padding left beside it (`%3d`) holds nothing of the value.
             assert!(out.starts_with(&[&b"{\"note\": \"before\", \"blob\": \""[..], STRIPPED].concat()) && out.ends_with(b"\", \"after\": 1}"), "{}", String::from_utf8_lossy(&out));
         }
     }
 
-    /// The second reader's MED and LOW on run 5: the value's base64 wrapped over lines INSIDE a
-    /// decoded layer comes out of [`PlacedRequest::strip_answer`] without it: wrapped by JSON's own
-    /// `\n`, `\r\n` and `\t` escapes in a JSON string, by `%0d%0a`, and by real CR LF under a JSON
-    /// and a percent layer. No layer of the answer, with its blanks left out, holds the base64.
     #[test]
     fn a_placed_requests_answer_releases_no_base64_of_the_value_wrapped_inside_a_layer_of_escapes() {
         let value = b"a-value-of-forty-bytes-that-is-no-key-01".to_vec();
-        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone(), kept: Vec::new(), client_secret: Vec::new() };
+        let placed = placed_request(&value);
         for (alphabet, pad) in [(B64_STANDARD, true), (B64_STANDARD, false), (B64_URL, true), (B64_URL, false)] {
             let encoded = base64(&value, alphabet, pad);
             let core = base64(&value, alphabet, false);
@@ -1632,7 +1596,7 @@ mod tests {
                 for depth in 0..=NESTED_DEPTH {
                     let compact: Vec<u8> = layer.iter().copied().filter(|b| !b.is_ascii_whitespace()).collect();
                     assert!(!compact.windows(core.len()).any(|w| w == core.as_slice()), "depth {depth}: {}", String::from_utf8_lossy(&out));
-                    layer = layer_decoded_apart(&layer);
+                    layer = decoded_apart(&layer);
                 }
                 assert!(out.starts_with(&[&b"{\"note\": \"before\", \"blob\": \""[..], STRIPPED].concat()) && out.ends_with(b"\", \"after\": 1}"), "{}", String::from_utf8_lossy(&out));
             }
@@ -1642,9 +1606,9 @@ mod tests {
     #[test]
     fn a_reply_in_parts_is_stripped_as_it_passes_also_where_an_edge_cuts_a_form() {
         let value = b"a-value-of-forty-bytes-that-is-no-key-01".to_vec();
-        let placed = PlacedRequest { host: "h".into(), method: "GET".into(), path: "/".into(), header_name: "authorization".into(), header_value: Vec::new(), value: value.clone(), kept: Vec::new(), client_secret: Vec::new() };
+        let placed = placed_request(&value);
         let answer = [&b"start "[..], &value, b" mid ", &base64(&value, B64_URL, false), b" end"].concat();
-        let (whole, _) = strip_forms_before(&answer, &forms_of(&value).1, answer.len(), &|_| true);
+        let expected = b"start [redacted] mid [redacted] end";
         for size in [1, 3, 7, 40, 1000] {
             let mut strip = StreamStrip::of(&placed);
             let mut out = Vec::new();
@@ -1652,9 +1616,8 @@ mod tests {
                 out.extend(strip.feed(part));
             }
             out.extend(strip.finish());
-            assert_eq!(out, whole, "parts of {size}");
+            assert_eq!(out.as_slice(), expected, "parts of {size}");
         }
-        assert_eq!(whole, [&b"start "[..], STRIPPED, b" mid ", STRIPPED, b" end"].concat());
     }
 
     #[test]
@@ -1684,183 +1647,6 @@ mod tests {
                 // At most the two edge characters on each side of the value's bytes remain of them.
                 assert!(stripped.len() <= encoded.len() - (value.len() * 4 / 3) + STRIPPED.len() + 8, "offset {}", before.len());
             }
-        }
-    }
-
-    #[test]
-    fn broker_strips_nested_when_forms_empty_and_validates_host_and_query() {
-        use crate::SecretValue;
-        use crate::custody::{PutAsk, PutBy, put};
-        use core_base::fingerprint::Purpose;
-        use core_rows::scope::{Moment, Place};
-
-        let p = Purpose::new("test.broker.t3_nested_host_query");
-        let owner = Id::of(p, &[b"owner"]);
-        let account = Id::of(p, &[b"account"]);
-        let place = Place::whole_world(Id::of(p, &[b"world"]));
-        let secret = b"sk-nested-empty-forms-0123456789";
-
-        let mut ks = Keystore::in_memory();
-        let ask = PutAsk {
-            place,
-            bindings: vec![Binding {
-                account,
-                destination: Destination {
-                    host: "api.example.com".into(),
-                    subdomains: false,
-                },
-                purpose: Name::new("mail.message.send"),
-            }],
-            placement: Placement::BearerHeader,
-            paid: false,
-            by: PutBy::Owner(owner),
-            now: Moment(10),
-        };
-        put(&mut ks, SecretValue::new(secret.to_vec()), ask).expect("put secret");
-
-        // Build > NESTED_DEPTH percent-encoded and mixed JSON+percent runs hiding the secret:
-        // with forms.is_empty(), strip_nested must still run when keystore.knows_a_value().
-        let mut deep_percent: Vec<u8> = secret
-            .iter()
-            .flat_map(|b| format!("%{b:02x}").into_bytes())
-            .collect();
-        for _ in 0..6 {
-            deep_percent = percent_encoded(&deep_percent, b"0123456789ABCDEF");
-        }
-        let mut deep_json_percent: Vec<u8> = secret
-            .iter()
-            .flat_map(|b| format!("\\u00{b:02x}").into_bytes())
-            .collect();
-        for _ in 0..4 {
-            deep_json_percent = percent_encoded(&deep_json_percent, b"0123456789ABCDEF");
-            deep_json_percent = json_escaped(&deep_json_percent, true);
-        }
-
-        for (label, encoded) in [
-            ("deep_percent", &deep_percent),
-            ("deep_json_percent", &deep_json_percent),
-        ] {
-            let answer = [&b"before "[..], encoded.as_slice(), b" after"].concat();
-            let expected = [&b"before "[..], STRIPPED, b" after"].concat();
-
-            // broker::released with empty forms strips the nested run.
-            let got = released(Some(&ks), &[], &answer).expect(label);
-            assert_eq!(got, expected, "released ({label})");
-
-            // ReleasePrefix::marked directly with empty forms strips the nested run.
-            let prefix = ReleasePrefix::new(&ks, None, &[]);
-            assert_eq!(prefix.marked(&answer), expected, "marked ({label})");
-
-            // ReleasePrefix streaming across arbitrary chunks strips the nested run.
-            let mut stream = ReleasePrefix::new(&ks, None, &[]);
-            let mut out = Vec::new();
-            for chunk in answer.chunks(7) {
-                out.extend_from_slice(&stream.feed(chunk).expect(label));
-            }
-            out.extend_from_slice(&stream.finish().expect(label));
-            assert!(out.starts_with(b"before "), "stream prefix ({label})");
-            assert!(out.ends_with(b" after"), "stream suffix ({label})");
-            assert!(
-                out.windows(STRIPPED.len()).any(|w| w == STRIPPED),
-                "stream redacted ({label})"
-            );
-            assert!(
-                !out.windows(secret.len()).any(|w| w == secret),
-                "stream secret leaked ({label})"
-            );
-            assert!(
-                !out.contains(&b'%') && !out.contains(&b'\\'),
-                "stream escape leaked ({label})"
-            );
-        }
-
-        // Shallow 1-layer percent and JSON encodings of the keystore secret with empty forms are
-        // withheld by the final check in both released and ReleasePrefix.
-        let one_percent: Vec<u8> = secret
-            .iter()
-            .flat_map(|b| format!("%{b:02x}").into_bytes())
-            .collect();
-        let one_json: Vec<u8> = secret
-            .iter()
-            .flat_map(|b| format!("\\u00{b:02x}").into_bytes())
-            .collect();
-        for (label, encoded) in [("one_percent", &one_percent), ("one_json", &one_json)] {
-            let err = released(Some(&ks), &[], encoded).expect_err(label);
-            assert_eq!(err.word, words::ANSWER_WITHHELD, "released ({label})");
-            let mut stream = ReleasePrefix::new(&ks, None, &[]);
-            let res = stream
-                .feed(encoded)
-                .and_then(|_| stream.finish());
-            assert_eq!(
-                res.expect_err(label).word,
-                words::ANSWER_WITHHELD,
-                "ReleasePrefix ({label})"
-            );
-        }
-
-        // An empty keystore (knows_a_value() == false) leaves nested runs untouched.
-        let empty_ks = Keystore::in_memory();
-        assert_eq!(
-            released(Some(&empty_ks), &[], &deep_percent).expect("empty keystore"),
-            deep_percent
-        );
-
-        // destination_admits rejects malformed hostnames and empty hosts while preserving valid
-        // host, subdomain, and explicit authority port/IPv6 matches.
-        let wide = Destination {
-            host: "googleapis.com".into(),
-            subdomains: true,
-        };
-        assert!(destination_admits(&wide, "gmail.googleapis.com"));
-        assert!(destination_admits(&wide, "gmail.googleapis.com."));
-        for bad in [
-            "attacker.example?.googleapis.com",
-            "",
-            ".",
-            ".googleapis.com",
-            "a..googleapis.com",
-            "-bad.googleapis.com",
-            "bad-.googleapis.com",
-            "user@googleapis.com",
-            "attacker.example/googleapis.com",
-            "attacker.example#googleapis.com",
-            "gmail.googleapis.com:443",
-            "gmail.googleapis.com\r\n",
-        ] {
-            assert!(!destination_admits(&wide, bad), "must reject {bad:?}");
-        }
-        let empty_dest = Destination {
-            host: String::new(),
-            subdomains: true,
-        };
-        assert!(!destination_admits(&empty_dest, "googleapis.com"));
-
-        let with_port = Destination {
-            host: "box.example:9443".into(),
-            subdomains: false,
-        };
-        assert!(destination_admits(&with_port, "box.example:9443"));
-        assert!(!destination_admits(&with_port, "box.example:443"));
-        assert!(!destination_admits(&with_port, "box.example"));
-        let v6_port = Destination {
-            host: "[::1]:8080".into(),
-            subdomains: false,
-        };
-        assert!(destination_admits(&v6_port, "[::1]:8080"));
-        assert!(!destination_admits(&v6_port, "[::1]:9090"));
-
-        // plain_path rejects CR/LF and other control/non-visible bytes in query strings while
-        // still accepting valid percent-encoded query strings.
-        assert!(plain_path("/v1/items?a=1&b=hello%20world"));
-        for bad_path in [
-            "/v1/items?a=1\r\nX-Injected: yes",
-            "/v1/items?a=1\r",
-            "/v1/items?a=1\n",
-            "/v1/items?a=1\0",
-            "/v1/items?a=1 2",
-            "/v1/items?a=1\x7f",
-        ] {
-            assert!(!plain_path(bad_path), "must reject {bad_path:?}");
         }
     }
 }

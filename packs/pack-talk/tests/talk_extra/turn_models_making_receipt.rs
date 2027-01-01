@@ -1,22 +1,20 @@
-//! `talk.read.turn_models` names the model that made each turn: what the Gate recorded when the post was made in a try
-//! that asked a model, and none for a person's post.
+//! The model comes from the same Gate work attempt that posted the turn.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
+use crate::publisher::{Act, Publisher};
+use crate::scoped_reads::models_args;
 use core_gate::core_body::part_a::scope::History;
+use core_pack_api::base::register::Refusal;
 use core_pack_api::body::EFFECT_A_MODEL_ANSWERS;
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::decls::grant::{pack_holder, powers};
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration,
-    EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, PortDecl, Undo, VerbDecl, Version,
-    WorkDecl, WorkTry,
+    ActInput, Answer, BodyForm, Callers, Declaration, EffectDecl, InnerCall, PortDecl, Undo,
+    VerbDecl, Version, WorkDecl, WorkTry,
 };
-use laboratory::*;
 use pack_talk::forms::*;
-use pack_talk::kept_forms::conversation_row_key;
-use pack_talk::{kinds, verbs, words};
+use pack_talk::{verbs, words};
+use proofs_host::openings;
 
 const PACK: Name = Name::new("model");
 const ORDER: Name = Name::new("model.order");
@@ -56,317 +54,125 @@ fn writer() -> Declaration {
     d
 }
 
-struct Writer;
-
-impl CompiledBody for Writer {
-    fn pin(&self) -> Pin {
-        writer().pin()
-    }
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        _: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let answer = Answer::default();
-        if *name == WRITE {
-            let (model, post): (Vec<u8>, Vec<u8>) = decode(&WorkTry::read(input)?.bytes);
-            for (verb, input) in [(ASK_MODEL, model), (verbs::TURN_POST, post)] {
-                let told = core.call_verb(&verb, &input);
-                assert!(matches!(told, InnerCall::Done(_)), "{verb}: {told:?}");
-            }
-            return Ok(answer);
+fn post_from_model(act: Act<'_>) -> Result<Answer, Refusal> {
+    let answer = Answer::default();
+    if *act.name == WRITE {
+        let (model, post): (Vec<u8>, Vec<u8>) = decode(&WorkTry::read(act.input)?.bytes);
+        for (verb, frame) in [(ASK_MODEL, model), (verbs::TURN_POST, post)] {
+            let told = act.core.call_verb(&verb, &frame);
+            assert!(matches!(told, InnerCall::Done(_)), "{verb}: {told:?}");
         }
-        let args = decode::<ActInput>(input).args;
-        if *name == ORDER {
-            return Ok(answer.enqueuing(WRITE, &cx.act.to_stored(), args));
-        }
-        let (asked, answered): (String, Option<String>) = decode(&args);
-        Ok(answer.served_by(&asked, answered.as_deref()))
+        return Ok(answer);
     }
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
+    let args = decode::<ActInput>(act.input).args;
+    if *act.name == ORDER {
+        return Ok(answer.enqueuing(WRITE, &act.cx.act.to_stored(), args));
     }
+    let (asked, answered): (String, Option<String>) = decode(&args);
+    Ok(answer.served_by(&asked, answered.as_deref()))
 }
 
-/// One frame of the writer's work, carried as its own bytes: a frame that names no deadline leaves that last field out
-/// (`ActInput::deadline_ms`), so it ends only where its bytes end and nothing can follow it in one value.
-fn frame(place: Option<Place>, args: Vec<u8>) -> Vec<u8> {
-    let input = ActInput {
-        place,
-        args,
-        ..ActInput::default()
-    };
-    input.encode()
-}
-
-/// The model that answered stands for the one that was asked, on the trunk and in a thread alike.
-#[test]
-fn trunk_and_indexed_thread_use_each_posts_making_receipt() {
-    let more = Build::default().with_pack(writer(), Writer);
-    let mut lab = Lab::with(pack_talk::declaration(), more);
+fn writers() -> Lab {
+    let build = Publisher::new(writer(), post_from_model).install(Build::default());
+    let mut lab = Lab::with(pack_talk::declaration(), build);
     lab.join_with(pack_holder(&PACK).id, History::Full);
-    let room = lab.room.id;
-    let mut thread = None;
-    for _ in 0..2 {
-        let args = ReadTurnModelsArgs {
-            room,
-            thread,
-            after: None,
-        };
-        let mut head = thread;
-        for made in [Some(("cedar", None)), Some(("pine", Some("birch"))), None] {
-            let to = TurnPlacing {
-                thread,
-                head,
-                ..placing(room, None)
-            };
-            let post = turn(to, "words");
-            match made {
-                Some(names) => {
-                    let post = frame(Some(lab.room.place), raw(&post));
-                    done(
-                        lab.call(None, ORDER, &(frame(None, raw(&names)), post)),
-                        &ORDER,
-                    );
-                    lab.vault.ticks(3);
-                }
-                None => drop(lab.post_with(None, verbs::TURN_POST, &post)),
-            }
-            let told: TurnModels = lab.done(None, verbs::READ_TURN_MODELS, &args);
-            head = told.turns.last().map(|turn| turn.turn);
-        }
-        let told: TurnModels = lab.done(None, verbs::READ_TURN_MODELS, &args);
-        let models: Vec<_> = told.turns.iter().map(|t| t.model.as_deref()).collect();
-        assert_eq!(models, [Some("cedar"), Some("birch"), None]);
-        thread = head;
-    }
+    lab
 }
 
-/// Fix 4 regression: in an indexed room, `talk.read.turn_models` with `thread: Some(anchor)` at
-/// a private thread's place returns the private-thread turns and their making models when the
-/// caller can see the trunk anchor, and hides them when a late room joiner cannot see `anchor`.
-#[test]
-fn private_thread_turn_models_returns_making_models_at_thread_place() {
-    use core_gate::core_body::part_a::scope::{ADD_TO_THREAD, START_THREAD, ThreadAdd};
-    use core_pack_api::decls::grant::{Holder, Reach};
-
-    let more = Build::default().with_pack(writer(), Writer);
-    let mut lab = Lab::with(pack_talk::declaration(), more);
-    lab.join_with(pack_holder(&PACK).id, History::Full);
-    let alice = lab.vault.let_in("alice-thread-models", Some(world("home")));
-    lab.join_with(alice.person.0, History::Full);
+/// One model answers under its own name, the next delegates. A human closes the sequence.
+/// Read the line as each receipt arrives, including when it is visible only at the thread place.
+fn write_line(lab: &mut Lab, at: Place, who: Who, thread: Option<Id>) -> Vec<Id> {
     let room = lab.room.id;
-
-    // Post a trunk anchor so the room is indexed (`marker_key(room)` stands at `lab.room.place`).
-    let anchor = lab.post(None, lab.to(&[]), "indexed trunk anchor").turn;
-    lab.vault.machine.later(1_000);
-
-    // Start a private thread at a place disjoint from `lab.room.place` (which is `world("home")`).
-    let thread_place = world("private-thread-models");
-    let thread: Id = decode(&lab.owner_placed(START_THREAD, thread_place, &room));
-    for who in [pack_holder(&PACK).id, alice.person.0] {
-        lab.owner_placed(
-            ADD_TO_THREAD,
-            thread_place,
-            &ThreadAdd {
-                thread,
-                who,
-                history: History::Full,
-            },
-        );
-    }
-    lab.vault.give(
-        Holder::person(alice.person),
-        None,
-        &[pack_talk::powers::READ, pack_talk::powers::POST],
-        Reach::At(thread_place),
-    );
-
-    let args = ReadTurnModelsArgs {
-        room,
-        thread: Some(anchor),
-        after: None,
-    };
-
-    let mut head = anchor;
+    let args = models_args(room, thread, None);
+    let mut ids = Vec::new();
     for made in [Some(("cedar", None)), Some(("pine", Some("birch"))), None] {
+        let head = ids.last().copied().or(thread);
         let to = TurnPlacing {
-            thread: Some(anchor),
-            head: Some(head),
-            ..placing(room, None)
+            thread,
+            ..placing(room, head)
         };
-        let post = turn(to, "private thread words");
-        match made {
-            Some(names) => {
-                let post_input = frame(Some(thread_place), raw(&post));
-                done(
-                    lab.call(None, ORDER, &(frame(None, raw(&names)), post_input)),
-                    &ORDER,
-                );
-                lab.vault.ticks(3);
-            }
-            None => {
-                let _: Posted = decode(
-                    &done(
-                        lab.call_at(thread_place, Some(alice.key), verbs::TURN_POST, &post),
-                        &verbs::TURN_POST,
-                    )
-                    .0,
-                );
-            }
+        let post = turn(to, "words");
+        if let Some(names) = made {
+            // Each frame needs a separate byte string because ActInput can omit its trailing deadline.
+            let frames = (
+                openings::plain(&names).encode(),
+                openings::at(at, &post).encode(),
+            );
+            done(lab.call(None, ORDER, &frames), &ORDER);
+            lab.vault.ticks(3);
+        } else {
+            let _: Posted = lab.done_at(at, who, verbs::TURN_POST, &post);
         }
-        let told: TurnModels = decode(
-            &done(
-                lab.call_at(
-                    thread_place,
-                    Some(alice.key),
-                    verbs::READ_TURN_MODELS,
-                    &args,
-                ),
-                &verbs::READ_TURN_MODELS,
-            )
-            .0,
-        );
-        head = told
-            .turns
-            .last()
-            .expect("private-thread turn_models must be non-empty")
-            .turn;
+        let page: TurnModels = lab.done_at(at, who, verbs::READ_TURN_MODELS, &args);
+        let turn = page.turns.last().unwrap().turn;
+        if thread.is_none() {
+            assert_eq!(lab.page(None).head, Some(turn));
+        }
+        ids.push(turn);
+        assert_eq!(page.turns.len(), ids.len());
         lab.vault.machine.later(1_000);
     }
-
-    for who in [None, Some(alice.key)] {
-        let told: TurnModels = decode(
-            &done(
-                lab.call_at(thread_place, who, verbs::READ_TURN_MODELS, &args),
-                &verbs::READ_TURN_MODELS,
-            )
-            .0,
-        );
-        let models: Vec<_> = told.turns.iter().map(|t| t.model.as_deref()).collect();
-        assert_eq!(models, [Some("cedar"), Some("birch"), None]);
-    }
-
-    // A member who joined `room` with `History::FromNow` AFTER `anchor` (even with `History::Full`
-    // in the private thread) cannot see `anchor`, so `talk.read.turn_models` with `thread: Some(anchor)`
-    // returns empty (matching `talk.read.thread`).
-    let late = lab.vault.let_in("late-thread-models", Some(world("home")));
-    lab.join_with(late.person.0, History::FromNow);
-    lab.owner_placed(
-        ADD_TO_THREAD,
-        thread_place,
-        &ThreadAdd {
-            thread,
-            who: late.person.0,
-            history: History::Full,
-        },
-    );
-    lab.vault.give(
-        Holder::person(late.person),
-        None,
-        &[pack_talk::powers::READ],
-        Reach::At(thread_place),
-    );
-    let late_told: TurnModels = decode(
-        &done(
-            lab.call_at(thread_place, Some(late.key), verbs::READ_TURN_MODELS, &args),
-            &verbs::READ_TURN_MODELS,
-        )
-        .0,
-    );
-    assert!(
-        late_told.turns.is_empty(),
-        "member who cannot see trunk anchor must not get turn models for that anchor"
-    );
+    ids
 }
 
-#[test]
-fn turn_models_without_thread_returns_only_main_line_not_off_head_fork() {
-    let mut lab = Lab::open();
-    let room = lab.room.id;
-    let root = lab.post(None, lab.to(&[]), "root").turn;
-    let head = lab.post(None, lab.to(&[]), "main line").turn;
-    let fork = lab.post(None, placing(room, Some(root)), "fork");
-    assert!(!fork.head_moved);
-    assert_eq!(fork.head, Some(head));
-
-    let args = ReadTurnModelsArgs {
-        room,
-        thread: None,
-        after: None,
-    };
-    let page: TurnModels = lab.done(None, verbs::READ_TURN_MODELS, &args);
-    let turns: Vec<_> = page.turns.iter().map(|t| t.turn).collect();
-    assert_eq!(turns, [root, head]);
-    assert_eq!(page.next_after, None);
-}
-
-/// On an indexed room's main line each turn is told with the model that made it, and no turn of a thread or of a fork is
-/// told. One who is not in the room is refused by name wherever he asks, whether a turn stands in it yet or not: by the
-/// read when he may read rosters there, and else by the guard on his empty page. One who came late is told of the turns
-/// since he came alone, though they follow turns he is not shown.
-#[test]
-fn main_line_turn_models_matches_visibility_not_in_room_and_making_models() {
-    let more = Build::default().with_pack(writer(), Writer);
-    let mut lab = Lab::with(pack_talk::declaration(), more);
-    lab.join_with(pack_holder(&PACK).id, History::Full);
-    let room = lab.room;
-    let args = |room: Id| ReadTurnModelsArgs {
-        room,
-        thread: None,
-        after: None,
-    };
-
-    let mut line = Vec::new();
-    for made in [Some(("cedar", None)), Some(("pine", Some("birch"))), None] {
-        let post = turn(placing(room.id, line.last().copied()), "words");
-        match made {
-            Some(names) => {
-                let post = frame(Some(room.place), raw(&post));
-                done(
-                    lab.call(None, ORDER, &(frame(None, raw(&names)), post)),
-                    &ORDER,
-                );
-                lab.vault.ticks(3);
-            }
-            None => drop(lab.post_with(None, verbs::TURN_POST, &post)),
-        }
-        line.extend(lab.page(None).head);
-    }
-    let thread = TurnPlacing {
-        thread: Some(line[0]),
-        ..placing(room.id, None)
-    };
-    lab.post(None, thread, "in a thread");
-    lab.post(None, placing(room.id, Some(line[0])), "a fork");
-    let told: TurnModels = lab.done(None, verbs::READ_TURN_MODELS, &args(room.id));
-    let told: Vec<_> = told
+fn models(lab: &mut Lab, at: Place, who: Who, thread: Option<Id>, ids: &[Id]) {
+    let args = models_args(lab.room.id, thread, None);
+    let page: TurnModels = lab.done_at(at, who, verbs::READ_TURN_MODELS, &args);
+    let told: Vec<_> = page
         .turns
         .iter()
         .map(|t| (t.turn, t.model.as_deref()))
         .collect();
-    let models = [Some("cedar"), Some("birch"), None];
-    assert_eq!(told, line.iter().copied().zip(models).collect::<Vec<_>>());
+    let names = [Some("cedar"), Some("birch"), None];
+    assert_eq!(told, ids.iter().copied().zip(names).collect::<Vec<_>>());
+    assert_eq!(page.next_after, None);
+}
+
+#[test]
+fn private_thread_turn_models_returns_making_models_at_thread_place() {
+    use core_pack_api::decls::grant::Reach;
+    use pack_talk::powers::{POST, READ};
+
+    let mut lab = writers();
+    let place = lab.room.place;
+    let alice = lab.person("alice");
+    let anchor = Some(lab.say(None, "indexed trunk anchor").turn);
+    lab.vault.machine.later(1_000);
+    let at = world("private-thread-models");
+    let thread = lab.private_thread(at, [alice]);
+    lab.join_thread(at, thread, pack_holder(&PACK).id);
+    lab.grant(alice, &[READ, POST], Reach::At(at));
+    let line = write_line(&mut lab, at, Some(alice.key), anchor);
+    for who in [None, Some(alice.key)] {
+        models(&mut lab, at, who, anchor, &line);
+    }
+
+    // Full thread history cannot expose a room anchor that predates membership.
+    let late = lab.vault.let_in("late", Some(place));
+    lab.join_with(late.person.0, History::FromNow);
+    lab.join_thread(at, thread, late.person.0);
+    lab.grant(late, &[READ], Reach::At(at));
+    let ask = models_args(lab.room.id, anchor, None);
+    let page: TurnModels = lab.done_at(at, Some(late.key), verbs::READ_TURN_MODELS, &ask);
+    assert!(page.turns.is_empty());
+}
+
+#[test]
+fn main_line_turn_models_matches_visibility_not_in_room_and_making_models() {
+    let mut lab = writers();
+    let room = lab.room;
+    let line = write_line(&mut lab, room.place, None, None);
+    models(&mut lab, room.place, None, None, &line);
+    let root = line.last().copied();
+    let replies = write_line(&mut lab, room.place, None, root);
+    models(&mut lab, room.place, None, root, &replies);
+    let fork = lab.post(None, placing(room.id, Some(line[0])), "off main line");
+    assert!(!fork.head_moved);
+    assert_eq!(fork.head, root);
+    models(&mut lab, room.place, None, None, &line);
 
     let empty = lab.make_room(inside(room.place, "nothing said yet"));
-    lab.enter(empty);
-    let marker = [conversation_row_key(empty.id).key.as_slice(), b"/index"].concat();
-    lab.plant(vec![Draft::new(
-        RowKey::new(kinds::ROOM_INDEX, marker),
-        kinds::ROOM_INDEX,
-        empty.place,
-        Vec::from(*b"indexed"),
-    )]);
-    lab.enter(room);
+    lab.plant_room_marker(empty);
     for (label, holds, why) in [
         (
             "reads rosters",
@@ -383,7 +189,7 @@ fn main_line_turn_models_matches_visibility_not_in_room_and_making_models() {
         lab.allow(outsider, &holds);
         for asked in [empty.id, room.id] {
             for at in [empty.place, room.place] {
-                let (key, args) = (Some(outsider.key), args(asked));
+                let (key, args) = (Some(outsider.key), models_args(asked, None, None));
                 let answer = lab.call_at(at, key, verbs::READ_TURN_MODELS, &args);
                 let refusal = proofs_host::refused(answer);
                 assert_eq!(refusal.word, words::NOT_IN_ROOM);
@@ -392,12 +198,13 @@ fn main_line_turn_models_matches_visibility_not_in_room_and_making_models() {
         }
     }
 
-    lab.vault.machine.later(1_000);
-    let late = lab.vault.let_in("late", Some(room.place));
-    lab.join_with(late.person.0, History::FromNow);
-    lab.vault.machine.later(1_000);
+    let late = lab.late_member("late", room.place);
     let told_to_late = |lab: &mut Lab| -> Vec<Id> {
-        let told: TurnModels = lab.done(Some(late.key), verbs::READ_TURN_MODELS, &args(room.id));
+        let told: TurnModels = lab.done(
+            Some(late.key),
+            verbs::READ_TURN_MODELS,
+            &models_args(room.id, None, None),
+        );
         told.turns.iter().map(|t| t.turn).collect()
     };
     assert!(told_to_late(&mut lab).is_empty());

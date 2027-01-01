@@ -1,14 +1,13 @@
-//! A wire's window planner: for the kept parts of a call it names each outside request, one after the other, that
-//! the wire's body itself then sends, byte for byte; nothing of a withheld part is in one; and a plan the body
-//! would not serve names none.
+//! Selected groups must produce the exact same HTTP request in planning and live execution.
 
+use super::test_slot;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::leave::{Input, Plan, Selection};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::{ActContext, CompiledBody, FarAnswer, PortAnswer, RequestFrame};
+use core_pack_api::{ActContext, CompiledBody, FarAnswer, HeldAct, PortAnswer, RequestFrame};
 use pack_model_wire::forms::*;
-use pack_model_wire::{Wire, body, keys, speech_hosted};
+use pack_model_wire::{Wire, body, keys, requests, speech_hosted};
 use proofs_host::decode;
 use proofs_host::models::*;
 use serde_json::{Value as Json, json};
@@ -29,15 +28,12 @@ fn message(role: Role, parts: Vec<Part>) -> Message {
     Message { role, parts }
 }
 
-fn text(text: &str) -> Message {
-    let (text, signature) = (text.into(), None);
-    message(Role::User, vec![Part::Text { text, signature }])
+fn text(words: &str) -> Message {
+    test_slot::message(Role::User, words)
 }
 
 fn image() -> Message {
-    let image = ImageContent::Base64 {
-        data: "AQID".into(),
-    };
+    let image = ImageContent::Base64 { data: "iVBORw0KGgo=".into() };
     let media_type = "image/png".into();
     message(Role::User, vec![Part::Image { media_type, image }])
 }
@@ -75,20 +71,12 @@ fn route(codec: &str, host: &str) -> Route {
 }
 
 fn slot(kind: CallKind, codec: &str, host: &str) -> SlotRequest {
-    SlotRequest {
-        kind,
-        model: "model".into(),
-        route: route(codec, host),
-        messages: Vec::new(),
-        tools: Vec::new(),
-        params: Default::default(),
-        provider_options: Default::default(),
-        schema: None,
-        deadline: Some(Moment(500)),
-        limits: limits_not_stated(),
-        voice: (kind == CallKind::Speak).then(|| "voice_1".into()),
-        raw_controls: Vec::new(),
-    }
+    let mut slot = test_slot::request(kind, "model", "provider", codec);
+    slot.route = route(codec, host);
+    slot.deadline = Some(Moment(500));
+    slot.limits = limits_not_stated();
+    slot.voice = (kind == CallKind::Speak).then(|| "voice_1".into());
+    slot
 }
 
 fn chat() -> SlotRequest {
@@ -159,80 +147,141 @@ fn sent(
     (output, checked)
 }
 
+fn fixed_endpoint(wire: Wire, mut request: SlotRequest, path: &str, answer: FarAnswer) -> (Vec<Part>, Terminal) {
+    let filler = body(wire);
+    let held = HeldAct(id("send"));
+    let responses = [PortAnswer::Held(held), PortAnswer::Answered(answer.encode())];
+    let core = BodyAlone::new(&filler, cx(100), Rows::default(), responses);
+    let serve = |input: &SlotRequest| core.call(&wire.serve(), encode(input)).unwrap();
+    assert_eq!(serve(&request).waits_on, Some(held), "{path}");
+    let reply = serve(&request);
+    let [first, resumed]: [_; 2] = core.ports.take().try_into().unwrap();
+    assert_eq!(first.0.operation, wire.name("provider.send"));
+    assert_eq!(first, resumed, "{path}");
+    let frame = RequestFrame::read(&first.1).unwrap();
+    assert_eq!(frame.method, "POST");
+    assert_eq!(frame.host, request.route.host.as_ref().unwrap().as_str());
+    assert_eq!(frame.path, path);
+    assert!(
+        requests(wire).shapes.iter().any(|row| {
+            row.host == frame.host
+                && row.method == frame.method
+                && core_secret::broker::path_matches(&row.path, &frame.path)
+        }),
+        "{frame:?}"
+    );
+
+    request.route.host = Some("elsewhere.example.com".into());
+    let SlotAnswer::Failed(f) = decode(&serve(&request).output) else { panic!("{path}") };
+    assert_eq!((f.class, f.detail.as_str()), (FailureClass::RouteRefused, "host not declared"));
+    assert!(core.ports.take().is_empty());
+    let SlotAnswer::Served { parts, terminal } = decode(&reply.output) else { panic!("{path}") };
+    (parts, terminal)
+}
+
 #[test]
 fn wire_rebuilds_each_selected_request() {
+    use CallKind::{Generate, Image, Speak, Transcribe};
+    use Wire::*;
     let openai = "api.openai.com";
     let google = "generativelanguage.googleapis.com";
-    let choice =
-        |message: Json| json!({ "choices": [{ "message": message, "finish_reason": "stop" }] });
-    let candidate = |part: Json| json!({ "candidates": [{ "content": { "parts": [part] }, "finishReason": "STOP" }] });
-    let chat = choice(json!({ "content": "ok" }));
-    let messages =
-        json!({ "content": [{ "type": "text", "text": "ok" }], "stop_reason": "end_turn" });
-    let said = json!({ "type": "message", "content": [{ "type": "output_text", "text": "ok" }] });
-    let responses = json!({ "status": "completed", "output": [said] });
-    let gemini = candidate(json!({ "text": "ok" }));
-    let drawn = json!({ "data": [{ "b64_json": "AQID" }] });
-    let inline = candidate(json!({ "inlineData": { "mimeType": "image/png", "data": "AQID" } }));
-    let linked =
-        choice(json!({ "images": [{ "image_url": { "url": "data:image/png;base64,AQID" } }] }));
-    let sound = || json!("sound");
-    let hosted = Wire::SpeechHosted;
-    for (wire, codec, host, answer) in [
-        (Wire::Chat, "openai.chat", openai, chat),
-        (
-            Wire::Messages,
-            "anthropic.messages",
-            "api.anthropic.com",
-            messages,
-        ),
-        (Wire::Gemini, "gemini.generate", google, gemini),
-        (Wire::Responses, "openai.responses", openai, responses),
-        (Wire::ImageOpenai, "openai.image", openai, drawn),
-        (Wire::ImageGemini, "gemini.image", google, inline),
-        (
-            Wire::ImageOpenrouter,
-            "openrouter.image",
-            "openrouter.ai",
-            linked,
-        ),
-        (hosted, "openai.speech", openai, sound()),
-        (hosted, "cartesia.speech", "api.cartesia.ai", sound()),
-        (hosted, "elevenlabs.speech", "api.elevenlabs.io", sound()),
-    ] {
-        let kind = match codec.split_once('.').unwrap().1 {
-            "image" => CallKind::Image,
-            "speech" => CallKind::Speak,
-            _ => CallKind::Generate,
-        };
-        let runs = [vec![text("kept")], vec![text(SECRET)]];
-        let (plan, values) = planned(wire, &slot(kind, codec, host), &runs);
-        let (_, requests) = sent(wire, &without(&plan, &[1]), &values, &[far(200, &answer)]);
-        assert_eq!((&requests[0].1, &requests[0].2), (&(0..1), &vec![0]));
-        assert!(
-            String::from_utf8_lossy(&requests[0].0.body).contains("kept"),
-            "{wire:?}"
-        );
-    }
-    let audio = Part::Audio {
-        media_type: "audio/wav".into(),
-        data: "UklGRg==".into(),
+    let choice = json!({"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]});
+    let messages = json!({"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn"});
+    let said = json!({"type":"message","content":[{"type":"output_text","text":"ok"}]});
+    let responses = json!({"status":"completed","output":[said]});
+    let candidate = |part: Json| {
+        json!({"candidates":[{
+            "content":{"role":"model","parts":[part]},"finishReason":"STOP"
+        }]})
     };
-    let heard = slot(CallKind::Transcribe, "openai.transcribe", openai);
-    let (plan, values) = planned(hosted, &heard, &[vec![message(Role::User, vec![audio])]]);
-    let words = far(200, &json!({ "text": "hello" }));
-    let (answer, _) = sent(hosted, &without(&plan, &[]), &values, &[words]);
-    assert!(proofs_host::holds(&answer, b"hello"));
-    // the wires that ask a server of their own in steps plan no window
-    for wire in [
-        Wire::SystemOne,
-        Wire::SpeechSoniox,
-        Wire::SpeechVoxcpm2,
-        Wire::SpeechIrodori,
-        Wire::ImageComfyui,
+    let png = "iVBORw0KGgo=";
+    let drawn = json!({"data":[{"b64_json":png}]});
+    let inline = candidate(json!({"inlineData":{"mimeType":"image/png","data":png}}));
+    let gemini = "/v1beta/models/model:generateContent";
+    let sound = || json!("sound");
+    for (wire, kind, codec, host, base, path, answer) in [
+        (Chat, Generate, "openai.chat", openai, "/v1", "/v1/chat/completions", choice),
+        (Messages, Generate, "anthropic.messages", "api.anthropic.com", "/v1", "/v1/messages", messages),
+        (Gemini, Generate, "gemini.generate", google, "/v1beta", gemini, candidate(json!({"text":"ok"}))),
+        (Responses, Generate, "openai.responses", openai, "/v1", "/v1/responses", responses),
+        (ImageOpenai, Image, "openai.image", openai, "/v1", "/v1/images/generations", drawn.clone()),
+        (ImageOpenai, Image, "openai.image", openai, "/v1", "/v1/images/edits", drawn.clone()),
+        (ImageGemini, Image, "gemini.image", google, "/v1beta", gemini, inline),
+        (ImageOpenrouter, Image, "openrouter.image", "openrouter.ai", "/api/v1", "/api/v1/images", drawn),
+        (SpeechHosted, Speak, "openai.speech", openai, "/v1", "/v1/audio/speech", sound()),
+        (SpeechHosted, Speak, "cartesia.speech", "api.cartesia.ai", "", "/tts/bytes", sound()),
+        (SpeechHosted, Speak, "elevenlabs.speech", "api.elevenlabs.io", "", "/v1/text-to-speech/voice_1", sound()),
+        (
+            SpeechHosted,
+            Transcribe,
+            "openai.transcribe",
+            openai,
+            "/v1",
+            "/v1/audio/transcriptions",
+            json!({"text":"ok"}),
+        ),
     ] {
+        let mut selected = text("kept");
+        if kind == Transcribe {
+            selected.parts = vec![Part::Audio { media_type: "audio/wav".into(), data: "UklGRg==".into() }];
+        } else if path.ends_with("/edits") {
+            selected.parts.extend(image().parts);
+        }
+        let mut request = slot(kind, codec, host);
+        request.route.base_path = base.into();
+        let runs = [vec![selected.clone()], vec![text(SECRET)]];
+        let (plan, values) = planned(wire, &request, &runs);
+        let answer = far(200, &answer);
+        let (reply, requests) = sent(wire, &without(&plan, &[1]), &values, std::slice::from_ref(&answer));
+        let [(frame, range, groups)] = requests.as_slice() else { panic!("{wire:?}") };
+        assert_eq!(range, &(0..1));
+        assert_eq!(groups, &[0]);
+        if kind != Transcribe {
+            assert!(String::from_utf8_lossy(&frame.body).contains("kept"), "{path}");
+        }
+        request.messages.push(selected);
+        let (parts, terminal) = fixed_endpoint(wire, request, path, answer);
+        match kind {
+            Image => assert_eq!(
+                parts,
+                [Part::Image { media_type: "image/png".into(), image: ImageContent::Base64 { data: png.into() } }]
+            ),
+            Speak => assert!(matches!(parts.as_slice(), [Part::Audio { .. }])),
+            _ => assert_eq!(parts, [test_slot::text("ok")]),
+        }
+        assert_eq!(decode::<SlotAnswer>(&reply), SlotAnswer::Served { parts, terminal });
+    }
+    for wire in [SystemOne, SpeechSoniox, SpeechVoxcpm2, SpeechIrodori, ImageComfyui] {
         assert!(body(wire).window_codec().is_none(), "{wire:?}");
     }
+}
+
+#[test]
+fn vector_batches_and_a_rerank_preserve_input_indices_and_usage_after_a_hold() {
+    let openai = json!({"data":[{"index":1,"embedding":[2.]},{"index":0,"embedding":[1.]}],
+                         "usage":{"prompt_tokens":9}});
+    let cohere = json!({"embeddings":{"float":[[1.],[2.]]},"meta":{"billed_units":{"input_tokens":9}}});
+    let embeddings = "/v1/embeddings";
+    for (codec, host, base, path, answer) in [
+        ("openai.embed", "api.openai.com", "/v1", embeddings, &openai),
+        ("infinity.embed", "api.openai.com", "/v1", embeddings, &openai),
+        ("jina.embed", "api.openai.com", "/v1", embeddings, &openai),
+        ("cohere.embed", "api.cohere.com", "/v1", "/v1/embed", &cohere),
+        ("cohere.embed", "api.cohere.com", "/v2", "/v2/embed", &cohere),
+    ] {
+        let mut request = slot(CallKind::Embed, codec, host);
+        request.route.base_path = base.into();
+        request.messages = vec![text("first"), text("second")];
+        let (parts, terminal) = fixed_endpoint(Wire::Embed, request, path, far(200, answer));
+        assert_eq!(parts, [1., 2.].map(|n| Part::Vector { values: vec![n] }));
+        assert_eq!(terminal.usage.unwrap().input.total, 9);
+    }
+    let mut rank = slot(CallKind::Rerank, "cohere.rerank", "api.cohere.com");
+    rank.route.base_path = "/v2".into();
+    rank.messages = vec![text("query"), text("first")];
+    let score = far(200, &json!({"results":[{"index":0,"relevance_score":0.5}]}));
+    let (parts, _) = fixed_endpoint(Wire::Rerank, rank, "/v2/rerank", score);
+    assert_eq!(parts, [Part::Score { index: 0, score: 0.5 }]);
 }
 
 #[test]
@@ -317,74 +366,38 @@ fn a_cloned_voice_is_made_looked_for_page_by_page_and_deleted_as_planned() {
         route,
         provider_voice_id: "b".into(),
     };
+    let plan = |entry: &str, part: Name, args: Vec<u8>| {
+        let recipe = wire.clone_entry(entry);
+        let (plan, values) = window(recipe.clone(), part.clone(), std::slice::from_ref(&args));
+        let (duplicate, twice) = window(recipe, part, &[args.clone(), args]);
+        let duplicates = without(&duplicate, &[]);
+        assert_eq!(body(wire).window_request(&cx(100), &duplicates, &twice, &[]), None);
+        (plan, values)
+    };
+    let (make, values) = plan("clone_make", names::CLONE_MAKE, encode(&make));
+    sent(wire, &without(&make, &[]), &values, &[far(200, &json!({ "id": "b" }))]);
+
+    let (look, values) = plan("clone_look", names::CLONE_LOOK, encode(&look));
+    let kept = without(&look, &[]);
     let page = |id: &str, marker: &str, more: bool| {
-        far(
-            200,
-            &json!({ "data": [{ "id": id, "description": marker }], "has_more": more }),
-        )
+        let voice = json!({ "id": id, "description": marker });
+        far(200, &json!({ "data": [voice], "has_more": more }))
     };
     let marker = speech_hosted::act_marker(&act);
-    let (first, found) = (page("a", "other", true), page("b", &marker, false));
-    let still_more = page("b", "other", true);
-    let made = far(200, &json!({ "id": "b" }));
-    let gone = far(200, &json!({}));
-    let look = encode(&look);
-    for (entry, part, args, fars) in [
-        ("clone_make", names::CLONE_MAKE, encode(&make), vec![made]),
-        (
-            "clone_look",
-            names::CLONE_LOOK,
-            look.clone(),
-            vec![first.clone(), found],
-        ),
-        // no page past the setting's count
-        (
-            "clone_look",
-            names::CLONE_LOOK,
-            look,
-            vec![first, still_more],
-        ),
-        (
-            "clone_delete",
-            names::CLONE_DELETE,
-            encode(&delete),
-            vec![gone],
-        ),
-    ] {
-        let (plan, values) = window(wire.clone_entry(entry), part.clone(), &[args.clone()]);
-        sent(wire, &without(&plan, &[]), &values, &fars);
-        let (plan, values) = window(wire.clone_entry(entry), part, &[args.clone(), args]);
-        assert_eq!(
-            body(wire).window_request(&cx(100), &without(&plan, &[]), &values, &[]),
-            None
-        );
+    for last in [page("b", &marker, false), page("b", "other", true)] {
+        sent(wire, &kept, &values, &[page("a", "other", true), last]);
     }
-}
 
-/// With no bound of pages set a look is planned page after page; a cursor the list already gave ends the plan, as it
-/// ends the body's own look.
-#[test]
-fn a_look_with_no_bound_set_is_planned_page_after_page_until_the_list_goes_round() {
-    let wire = Wire::SpeechHosted;
-    let look = CloneLook {
-        act: id("the make"),
-        provider: Name::new("provider"),
-        route: route("cartesia.speech", "api.cartesia.ai"),
-    };
-    let entry = wire.clone_entry("clone_look");
-    let (plan, values) = window(entry, names::CLONE_LOOK, &[encode(&look)]);
     let nothing_set = call_of_a_person(Place::whole_world(id("world")), 100, Default::default());
-    let next = |read: &[FarAnswer]| {
-        body(wire).window_request(&nothing_set, &without(&plan, &[]), &values, read)
-    };
-    let page = |voice: usize| {
-        let voice = json!({ "id": format!("voice-{voice}"), "description": "other" });
-        far(200, &json!({ "data": [voice], "has_more": true }))
-    };
-    let mut read: Vec<FarAnswer> = (0..12).map(page).collect();
+    let next = |read: &[FarAnswer]| body(wire).window_request(&nothing_set, &kept, &values, read);
+    let unseen = |n| page(&format!("voice-{n}"), "other", true);
+    let mut read: Vec<_> = (0..12).map(unseen).collect();
     assert!(next(&read).is_some(), "a page after the twelfth");
-    read.push(page(3));
-    assert_eq!(next(&read), None);
+    read.push(unseen(3));
+    assert_eq!(next(&read), None, "the cursor repeated");
+
+    let (delete, values) = plan("clone_delete", names::CLONE_DELETE, encode(&delete));
+    sent(wire, &without(&delete, &[]), &values, &[far(200, &json!({}))]);
 }
 
 /// A request that differs in one field is not the planned one; and what the body would refuse is not planned.
@@ -394,8 +407,7 @@ fn a_changed_request_does_not_match_and_a_call_that_is_not_served_plans_none() {
     let (plan, values) = planned(Wire::Chat, &chat(), &[vec![text("hello")]]);
     let all = without(&plan, &[]);
     let good = wire.window_request(&cx(100), &all, &values, &[]).unwrap();
-    let matches =
-        |sent: &(_, _, _, _)| wire.matches_window_request(&cx(100), &all, &values, &[], sent);
+    let matches = |sent: &(_, _, _, _)| wire.matches_window_request(&cx(100), &all, &values, &[], sent);
     assert!(matches(&good));
     let changes: [fn(&mut RequestFrame); 6] = [
         |frame| frame.host = "other.example".into(),
@@ -408,31 +420,20 @@ fn a_changed_request_does_not_match_and_a_call_that_is_not_served_plans_none() {
     for (n, change) in changes.iter().enumerate() {
         let mut frame = RequestFrame::read(&good.1).unwrap();
         change(&mut frame);
-        let changed = (
-            good.0.clone(),
-            frame.encode(),
-            good.2.clone(),
-            good.3.clone(),
-        );
+        let mut changed = good.clone();
+        changed.1 = frame.encode();
         assert!(!matches(&changed), "change {n}");
     }
     let mut later = good.clone();
     later.0.until = None;
     assert!(!matches(&later));
 
-    assert_eq!(
-        wire.window_request(&cx(500), &all, &values, &[]),
-        None,
-        "past its deadline"
-    );
+    assert_eq!(wire.window_request(&cx(500), &all, &values, &[]), None, "past its deadline");
     let elsewhere = slot(CallKind::Generate, "openai.chat", "undeclared.example");
     let other_vendor = slot(CallKind::Speak, "cartesia.speech", "api.openai.com");
     for (of, base) in [(Wire::Chat, elsewhere), (Wire::SpeechHosted, other_vendor)] {
         let (plan, values) = planned(of, &base, &[vec![text("hello")]]);
-        assert_eq!(
-            body(of).window_request(&cx(100), &without(&plan, &[]), &values, &[]),
-            None
-        );
+        assert_eq!(body(of).window_request(&cx(100), &without(&plan, &[]), &values, &[]), None);
     }
 }
 

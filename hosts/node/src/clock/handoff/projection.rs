@@ -2,6 +2,7 @@
 //! routing decision. Every sweep, including recovery, uses fresh proved calls.
 use super::{Binding, Fault, Id, ItemKey, Moment, Profile, Wake, source_revision};
 use crate::clock::{READ, id, stopping};
+use crate::vault_ids::whole_id;
 use core_gate::types::{CallId, Receipt, ReceiptEnd};
 use host_door_client::{OwnKey, ask_calls, fresh_name, fresh_proofs_as};
 use serde::{Deserialize, Serialize};
@@ -97,7 +98,7 @@ fn route(p: &Profile, item: Item, d: ItemDecision) -> Option<Candidate> {
         &item.messages,
     );
     let key = ItemKey {
-        vault: parse(&p.vault)?,
+        vault: whole_id(&p.vault)?,
         place: p.place,
         room,
         kind: item.kind,
@@ -110,18 +111,13 @@ fn route(p: &Profile, item: Item, d: ItemDecision) -> Option<Candidate> {
             source,
             messages: item.messages,
             lead,
-            carrier: parse(&p.carrier)?,
+            carrier: whole_id(&p.carrier)?,
             handler,
             rule: d.revision?,
         },
         text: item.text,
         at: item.at,
     })
-}
-
-pub(super) fn parse(s: &str) -> Option<Id> {
-    let value = Id::from_stored(&core_base::hex::decode_vec(s)?)?;
-    (value.to_hex() == s).then_some(value)
 }
 
 pub(super) fn routed(p: &Profile, result: &Value) -> Option<Vec<Candidate>> {
@@ -327,112 +323,50 @@ pub(super) fn returning(
 mod tests {
     use super::*;
     use crate::test_door::TestDoor;
-    use core_base::fingerprint::Purpose;
-    use core_rows::scope::Place;
+    use proofs_host::seats::id;
     use serde_json::json;
-    use std::sync::{Arc, Mutex};
 
-    fn tid(n: u8) -> Id {
-        Id::of(Purpose::new("clock.handoff.projection.test"), &[&[n]])
-    }
-
-    // Guards against a closed handoff retrying under a setting that is not the Risky settled route.
     #[test]
     fn a_closed_handoff_retries_only_under_the_original_route_marked_risky() {
         let dir = tempfile::tempdir().unwrap();
-        let vault = tid(1);
-        let place = Place::whole_world(tid(2));
-        let room = tid(3);
-        let lead = tid(4);
-        let handler = tid(8);
-        let key_dir = dir.path().join("lead-key");
-        OwnKey::make(&key_dir).unwrap();
-        let lead_hex = lead.to_hex();
-        let room_hex = room.to_hex();
-        let handler_hex = handler.to_hex();
-        let world_hex = place.world.to_hex();
-        let mark = Arc::new(Mutex::new("Risky".to_string()));
-        let door = TestDoor::open(&dir.path().join("door"), {
-            let mark = mark.clone();
-            let lead_hex = lead_hex.clone();
-            let room_hex = room_hex.clone();
-            let handler_hex = handler_hex.clone();
-            let world_hex = world_hex.clone();
-            move |verb, call| {
+        let binding = Binding::example("fetch");
+        let p = binding.profile(dir.path());
+        OwnKey::make(&p.lead_key).unwrap();
+        let (place, lead, room) = (p.place, binding.lead, binding.key.room);
+        for (mark, standing, handler, retry) in [
+            ("Risky", "Settled", binding.handler, true),
+            ("Owner", "Settled", binding.handler, false),
+            ("Risky", "Unsettled", binding.handler, false),
+            ("Risky", "Settled", id("other"), false),
+        ] {
+            let door = TestDoor::open(&p.seats, move |verb, call| {
                 if verb != "setting.read" {
-                    return Some(json!({"result": {}}));
+                    return Some(json!({"result":{}}));
                 }
-                let name = call["call"].as_str().unwrap_or_default();
+                let name = call["call"].as_str().unwrap();
+                let person = json!({"kind":"Person","id":lead});
                 let receipt = json!({
-                    "id": tid(7),
-                    "call": CallId::of(&[name.as_bytes()]),
-                    "verb": verb,
-                    "actor": {"kind": "Person", "id": lead_hex},
-                    "for_whom": {"kind": "Person", "id": lead_hex},
-                    "place": place,
-                    "at": 1,
-                    "machine": tid(9),
-                    "under": [tid(10)],
-                    "end": "Applied",
-                    "word": null,
-                    "changed": [],
-                    "acts": [],
-                    "outer": null,
+                    "id": id("receipt"), "call": CallId::of(&[name.as_bytes()]), "verb":verb,
+                    "actor":person, "for_whom":person, "place":place, "at":1,
+                    "machine":id("machine"), "under":[id("grant")], "end":"Applied",
+                    "word":null, "changed":[], "acts":[], "outer":null,
                 });
+                let route = json!({"Map":{
+                    "via":{"Text":"person"}, "to":{"Text":handler},
+                    "accepts":{"List":[{"Text":"fetch"}]},
+                }});
+                let key = format!("{}:*:*:*", place.world.to_hex());
                 let output = json!({
-                    "mark": *mark.lock().unwrap(),
-                    "standing": "Settled",
-                    "value": {"Map": {format!("{world_hex}:*:*:*"): {"Map": {
-                        "room": {"Text": room_hex},
-                        "lead": {"Text": lead_hex},
-                        "handlers": {"Map": {"fetch": {"Map": {
-                            "via": {"Text": "person"},
-                            "to": {"Text": handler_hex},
-                            "accepts": {"List": [{"Text": "fetch"}]},
-                        }}}},
+                    "mark":mark,"standing":standing,
+                    "value":{"Map":{key:{"Map":{
+                        "room":{"Text":room}, "lead":{"Text":lead},
+                        "handlers":{"Map":{"fetch":route}},
                     }}}},
                 });
-                Some(json!({"result": {"answer": "done", "receipt": receipt, "output": output}}))
-            }
-        });
-        let profile: Profile = serde_json::from_value(json!({
-            "vault": vault.to_hex(),
-            "place": place,
-            "room": room_hex,
-            "lead": lead_hex,
-            "carrier": tid(6).to_hex(),
-            "seats": dir.path().join("door"),
-            "carrier_key": dir.path().join("carrier-key"),
-            "new": dir.path().join("new"),
-            "lead_key": key_dir,
-            "table": null,
-        }))
-        .unwrap();
-        let binding = Binding {
-            key: ItemKey {
-                vault,
-                place,
-                room,
-                kind: "fetch".into(),
-                item: tid(5),
-            },
-            asker: lead,
-            source: [0; 32],
-            messages: vec![],
-            lead,
-            carrier: tid(6),
-            handler,
-            rule: tid(11),
-        };
-        assert!(
-            same_route(&profile, &binding).is_some(),
-            "the original Risky settled route retries"
-        );
-        *mark.lock().unwrap() = "Owner".to_string();
-        assert!(
-            same_route(&profile, &binding).is_none(),
-            "a route not marked Risky does not retry a closed handoff"
-        );
-        drop(door);
+                Some(json!({"result":{"answer":"done","receipt":receipt,"output":output}}))
+            });
+            assert_eq!(same_route(&p, &binding).is_some(), retry);
+            assert_eq!(door.told("setting.read").len(), 1);
+        }
     }
 }

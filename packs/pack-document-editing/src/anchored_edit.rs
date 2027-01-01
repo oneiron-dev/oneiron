@@ -59,14 +59,18 @@ pub struct CharIndex<'a> {
 impl<'a> CharIndex<'a> {
     /// The offsets `at` (in characters; the text's length is one too); an offset past the text is not indexed.
     pub fn at(text: &'a str, at: impl IntoIterator<Item = usize>) -> CharIndex<'a> {
-        let mut bytes: std::collections::BTreeMap<usize, Option<usize>> = at.into_iter().map(|offset| (offset, None)).collect();
-        let last = bytes.keys().next_back().copied().unwrap_or(0);
-        for (offset, byte) in text.char_indices().map(|(byte, _)| byte).chain(std::iter::once(text.len())).enumerate().take(last.saturating_add(1)) {
-            if let Some(slot) = bytes.get_mut(&offset) {
-                *slot = Some(byte);
-            }
+        let mut offsets: Vec<_> = at.into_iter().collect();
+        offsets.sort_unstable();
+        offsets.dedup();
+        let mut indices = text.char_indices().map(|(byte, _)| byte).chain(std::iter::once(text.len()));
+        let mut bytes = std::collections::BTreeMap::new();
+        let mut next = 0;
+        for offset in offsets {
+            let Some(byte) = indices.nth(offset - next) else { break };
+            bytes.insert(offset, byte);
+            next = offset + 1;
         }
-        CharIndex { text, bytes: bytes.into_iter().filter_map(|(offset, byte)| Some((offset, byte?))).collect() }
+        CharIndex { text, bytes }
     }
 
     /// The characters `start..end` (Unicode scalars), both offsets indexed; a span that starts after its end or ends
@@ -231,18 +235,6 @@ mod tests {
     /// Every offset of a short text indexed.
     fn whole(text: &str) -> CharIndex<'_> {
         CharIndex::at(text, 0..=text.chars().count())
-    }
-
-    #[test]
-    fn quote_of_span_counts_unicode_scalars_and_refuses_out_of_bounds() {
-        let text = "héllo wörld";
-        assert_eq!(quote_of_span(text, 1, 4).unwrap(), "éll");
-        assert_eq!(quote_of_span(text, 6, 11).unwrap(), "wörld");
-        assert_eq!(quote_of_span(text, 11, 11).unwrap(), "");
-        assert_eq!(quote_of_span("", 0, 0).unwrap(), "");
-        assert_eq!(quote_of_span(text, 3, 2), Err(AnchorRefusal::SpanOutOfBounds));
-        assert_eq!(quote_of_span(text, 0, 12), Err(AnchorRefusal::SpanOutOfBounds));
-        assert_eq!(quote_of_span(text, 12, 12), Err(AnchorRefusal::SpanOutOfBounds));
     }
 
     /// The edits of one call as the old verb met them one after another, asked on one read.

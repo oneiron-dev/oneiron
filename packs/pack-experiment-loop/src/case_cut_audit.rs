@@ -221,18 +221,14 @@ mod tests {
 
     /// A stand-in hash for the tests: FNV-1a, 64 bits. The spine passes the core's digest.
     fn fnv(bytes: &[u8]) -> u64 {
-        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| {
-            (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
-        })
+        bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
     }
 
     /// No cut is too large to audit: more than a million pairs are scored, the last of them too.
     #[test]
     fn a_cut_of_more_than_a_million_pairs_is_audited_whole() {
         let cases = |of: &str| -> Vec<(u32, Vec<String>)> {
-            (0..1_001)
-                .map(|n| (n, vec![format!("{of} number {n}")]))
-                .collect()
+            (0..1_001).map(|n| (n, vec![format!("{of} number {n}")])).collect()
         };
         let (mut members, compared) = (cases("a member"), cases("another"));
         members.push(compared[1_000].clone());
@@ -245,80 +241,34 @@ mod tests {
     #[test]
     fn bounded_audit_retains_prefix_and_exact_total_without_materializing_all() {
         let shared = "alpha beta gamma delta epsilon zeta eta theta";
-        let members: Vec<(usize, Vec<String>)> = (0..20)
-            .map(|n| {
-                let text = if n % 3 == 0 {
-                    format!("unique member text number {n} only here")
-                } else {
-                    shared.to_owned()
-                };
-                (n, vec![text])
-            })
-            .collect();
-        let compared: Vec<(usize, Vec<String>)> = (0..25)
-            .map(|n| {
-                let text = if n % 4 == 0 {
-                    format!("unique compared text number {n} elsewhere")
-                } else {
-                    shared.to_owned()
-                };
-                (100 + n, vec![text])
-            })
-            .collect();
-        let (full_comparisons, full_flags) =
-            near_copies(&members, &compared, SHINGLE_SIZE, THRESHOLD_PER_MILLE, fnv).unwrap();
-        assert!(full_flags.len() > 20);
-        for keep_max in [0usize, 7, full_flags.len(), full_flags.len() + 50] {
-            let (comparisons, kept, total) = near_copies_bounded(
-                &members,
-                &compared,
-                SHINGLE_SIZE,
-                THRESHOLD_PER_MILLE,
-                keep_max,
-                fnv,
-            )
-            .unwrap();
-            assert_eq!(comparisons, full_comparisons);
-            assert_eq!(total, full_flags.len() as u64);
-            let expected_len = full_flags.len().min(keep_max);
-            assert_eq!(kept, full_flags[..expected_len]);
-            assert!(kept.capacity() <= keep_max);
-        }
+        let many: Vec<_> = (0..100u32).map(|n| (n, vec![shared.to_owned()])).collect();
+        let mut mixed = many[..4].to_vec();
+        mixed[1].1 = vec!["a completely different case with enough words".into()];
+        let (pairs, kept, total) = near_copies_bounded(
+            &mixed,
+            &many[..3],
+            SHINGLE_SIZE,
+            THRESHOLD_PER_MILLE,
+            4,
+            fnv,
+        )
+        .unwrap();
+        assert_eq!((pairs, total), (12, 9));
+        let prefix: Vec<_> = kept.iter().map(|f| (f.member_case, f.other_case)).collect();
+        assert_eq!(prefix, [(0, 0), (0, 1), (0, 2), (2, 0)]);
 
-        // More flagged pairs than FLAGS_KEPT_MAX (4,096): keeps only the bounded prefix in memory.
-        let many_members: Vec<(u32, Vec<String>)> =
-            (0..100).map(|n| (n, vec![shared.to_owned()])).collect();
-        let many_compared: Vec<(u32, Vec<String>)> =
-            (0..100).map(|n| (n, vec![shared.to_owned()])).collect();
         for threshold in [THRESHOLD_PER_MILLE, 0] {
-            let (comparisons, kept, total) = near_copies_bounded(
-                &many_members,
-                &many_compared,
-                SHINGLE_SIZE,
-                threshold,
-                16,
-                fnv,
-            )
-            .unwrap();
-            assert_eq!((comparisons, total, kept.len()), (10_000, 10_000, 16));
-            assert!(kept.capacity() <= 16);
-            for (idx, flag) in kept.iter().enumerate() {
-                assert_eq!((flag.member_case, flag.other_case), (0, idx as u32));
-                assert_eq!(flag.intersection, flag.union);
-                assert!(flag.union > 0);
+            for limit in [0, 16] {
+                let (pairs, kept, total) =
+                    near_copies_bounded(&many, &many, SHINGLE_SIZE, threshold, limit, fnv).unwrap();
+                assert_eq!((pairs, total, kept.len()), (10_000, 10_000, limit));
+                assert!(kept.capacity() <= limit);
+                for (i, flag) in kept.iter().enumerate() {
+                    assert_eq!((flag.member_case, flag.other_case), (0, i as u32));
+                    assert_eq!(flag.score(), 1.0);
+                    assert!(flag.union > 0);
+                }
             }
-            let (zero_comparisons, zero_kept, zero_total) = near_copies_bounded(
-                &many_members,
-                &many_compared,
-                SHINGLE_SIZE,
-                threshold,
-                0,
-                fnv,
-            )
-            .unwrap();
-            assert_eq!((zero_comparisons, zero_total), (10_000, 10_000));
-            assert!(zero_kept.is_empty());
-            assert_eq!(zero_kept.capacity(), 0);
         }
     }
 
@@ -341,7 +291,7 @@ mod tests {
             let compared: Vec<(usize, Vec<String>)> = compared.into_iter().enumerate().collect();
             let (comparisons, flags) = near_copies(&members, &compared, 5, 800, fnv).unwrap();
             let with_text = |cases: &[(usize, Vec<String>)]| {
-                cases.iter().filter(|(_, t)| !shingles(t, 5, fnv).is_empty()).map(|(k, t)| (*k, shingles(t, 5, fnv))).collect::<Vec<_>>()
+                cases.iter().map(|(k,t)| (*k,shingles(t,5,fnv))).filter(|(_,s)| !s.is_empty()).collect::<Vec<_>>()
             };
             let (left, right) = (with_text(&members), with_text(&compared));
             prop_assert_eq!(comparisons, (left.len() * right.len()) as u64);
@@ -357,6 +307,13 @@ mod tests {
             }
             let new: Vec<(usize, usize)> = flags.iter().map(|f| (f.member_case, f.other_case)).collect();
             prop_assert_eq!(new, old);
+            for limit in [0, flags.len() / 2, flags.len(), flags.len() + 1] {
+                let (pairs, kept, total) =
+                    near_copies_bounded(&members, &compared, 5, 800, limit, fnv).unwrap();
+                prop_assert_eq!((pairs, total), (comparisons, flags.len() as u64));
+                prop_assert_eq!(kept.as_slice(), &flags[..limit.min(flags.len())]);
+                prop_assert!(kept.capacity() <= limit);
+            }
         }
     }
 }

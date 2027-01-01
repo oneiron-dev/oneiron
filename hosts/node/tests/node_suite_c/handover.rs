@@ -1,6 +1,6 @@
-//! A hand-over to another machine goes in parts from one cut of the vault, and is owed until that machine applied it.
-//! The changes of a few commits leave in the turn after each, however busy the door is.
+//! Quiet windows apply to bulk transfers. Short runs of commits must still reach a busy peer promptly.
 
+use crate::door_support::Serving;
 use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput, SeenRow};
 use core_gate::core_body::part_b::machine::{MachineArgs, ResidenceArgs};
 use core_gate::receive::Pass;
@@ -42,64 +42,65 @@ fn place() -> Place {
     Place::whole_world(Id::of(Purpose::new("test.host.handover"), &[b"home"]))
 }
 
-fn write(a: &mut Vault, text: &str) -> RowKey {
-    let record = PutRecordInput {
-        kind: core_pack_api::base::register::Name::new("memory.record"),
+fn record(text: &str, origin: Vec<u8>) -> Vec<u8> {
+    postcard::to_allocvec(&PutRecordInput {
+        kind: Name::new("memory.record"),
         text: text.into(),
         fields: Default::default(),
         source: core_rows::memory::Source::UserStated,
         level: 0,
         written_from: Vec::new(),
-        origin: a.now().to_le_bytes().to_vec(),
+        origin,
         occurred: None,
-    };
-    let args = postcard::to_allocvec(&record).unwrap();
+    })
+    .unwrap()
+}
+
+fn write(a: &mut Vault, text: &str) -> RowKey {
     let input = ActInput {
         place: Some(place()),
-        args,
+        args: record(text, a.now().to_le_bytes().to_vec()),
         ..Default::default()
     };
     decode(&done(a.owner_frame(PUT_RECORD, input, place()), &PUT_RECORD).0)
 }
 
-/// An erase, another level of residence and the machine's removal each end a hand-over that is under way.
 #[test]
 fn erasure_residence_change_and_removal_each_invalidate_a_cut() {
     let (mut a, _b, peer) = pair();
     let key = write(&mut a, "erased during the hand-over");
-    let changes: [&dyn Fn(&mut Vault); 3] = [
-        &|a| drop(a.erase(&key, place())),
-        &|a| {
-            let level = ResidenceArgs {
-                machine: peer,
-                level: ResidenceLevel::Shallow,
-            };
-            owner_call(a.host(), "shallow", "machine.set_residence", &level);
-        },
-        &|a| {
-            drop(owner_call(
-                a.host(),
-                "remove",
-                "machine.remove",
-                &MachineArgs { machine: peer },
-            ))
-        },
-    ];
-    for change in changes {
-        let now = |a: &Vault| Times {
-            authority: Moment(a.now()),
-            recording: Moment(a.now()),
-        };
+    let now = |a: &Vault| Times {
+        authority: Moment(a.now()),
+        recording: Moment(a.now()),
+    };
+    let mut invalidates = |change: &dyn Fn(&mut Vault)| {
         let at = now(&a);
         let mut cut = a.host().gate().outgoing(peer, at, None, None).unwrap();
         assert!(!cut.next_part(a.host().gate(), at, 3).unwrap().is_empty());
         change(&mut a);
         let at = now(&a);
         assert!(cut.next_part(a.host().gate(), at, 3).is_none());
-    }
+    };
+    invalidates(&|a| {
+        a.erase(&key, place());
+    });
+    invalidates(&|a| {
+        let shallow = ResidenceArgs {
+            machine: peer,
+            level: ResidenceLevel::Shallow,
+        };
+        owner_call(a.host(), "shallow", "machine.set_residence", &shallow);
+    });
+    invalidates(&|a| {
+        owner_call(
+            a.host(),
+            "remove",
+            "machine.remove",
+            &MachineArgs { machine: peer },
+        );
+    });
 }
 
-/// The units a machine has not said it applied are handed again after the wait, in one turn.
 #[test]
 fn an_unanswered_full_pass_waits_then_retries_in_one_turn() {
     let (mut a, mut b, peer) = pair();
@@ -153,20 +154,6 @@ impl Clock for Running {
     }
 }
 
-/// Stops the hosts at these doors when a test ends or fails: the scope waits for their threads.
-struct Stop(Vec<PathBuf>);
-
-impl Drop for Stop {
-    fn drop(&mut self) {
-        for door in &self.0 {
-            if let Ok(door) = Connection::connect(door) {
-                let _ = door.ask("stop", "{}");
-            }
-        }
-    }
-}
-
-/// Lets the threads that keep a door busy end, however the test ends.
 struct Over<'a>(&'a AtomicBool);
 
 impl Drop for Over<'_> {
@@ -179,7 +166,6 @@ fn door(machine: &Machine) -> PathBuf {
     machine.folder().join("door")
 }
 
-/// The closed vault of `machine`, open again on `path`.
 fn opened(machine: &Machine, clock: &Arc<Running>, path: SharedPath) -> Host {
     open(Opening {
         clock: clock.clone(),
@@ -188,12 +174,10 @@ fn opened(machine: &Machine, clock: &Arc<Running>, path: SharedPath) -> Host {
     })
 }
 
-/// A connection to `door`, once a host answers there.
 fn connect(door: &Path) -> Connection {
     wait_for("a host at its door", || Connection::connect(door).ok())
 }
 
-/// One call at a door, proved by the key its machine signs with: its output, and the moment its host's loop took it up.
 fn call(door: &Connection, verb: &str, args: &[u8], place: Place) -> (Vec<u8>, u64) {
     let params = json!({
         "call": fresh_name(), "verb": verb, "args_raw": hex::encode(args), "place": place
@@ -205,29 +189,16 @@ fn call(door: &Connection, verb: &str, args: &[u8], place: Place) -> (Vec<u8>, u
     (output.unwrap(), done["receipt"]["at"].as_u64().unwrap())
 }
 
-/// The Owner writes a record at a door: its row's key, in its bytes, and when.
 fn post(door: &Connection, text: &str) -> (Vec<u8>, u64) {
-    let record = PutRecordInput {
-        kind: Name::new("memory.record"),
-        text: text.into(),
-        fields: Default::default(),
-        source: core_rows::memory::Source::UserStated,
-        level: 0,
-        written_from: Vec::new(),
-        origin: fresh_name().into_bytes(),
-        occurred: None,
-    };
-    let args = postcard::to_allocvec(&record).unwrap();
+    let args = record(text, fresh_name().into_bytes());
     call(door, "memory.put_record", &args, place())
 }
 
-/// Whether the host at a door has the row, and when it was asked.
 fn has(door: &Connection, key: &[u8]) -> (bool, u64) {
     let (row, at) = call(door, "memory.read_row", key, place());
     (decode::<Option<SeenRow>>(&row).is_some(), at)
 }
 
-/// One turn of a host that serves, as its path saw it.
 struct Turn {
     /// When it looked at the path, which it does first of all.
     at: u64,
@@ -238,13 +209,11 @@ struct Turn {
     held: Duration,
 }
 
-/// The first turn whose messages, one `way`, hold the row with this key.
 fn carries(turns: &[Turn], way: fn(&Turn) -> &[Vec<u8>], key: &[u8]) -> Option<usize> {
     let holds = |message: &Vec<u8>| message.windows(key.len()).any(|part| part == key);
     turns.iter().position(|turn| way(turn).iter().any(holds))
 }
 
-/// What a host hands to another: who to whom, and the messages.
 type Handed = (MachineId, MachineId, Vec<Vec<u8>>);
 
 /// The path of a host that serves: it keeps what each turn of the loop did on it. What it is to hand over goes door to
@@ -279,13 +248,9 @@ impl Port for Watched {
     }
 }
 
-/// Two hosts on one machine, each at its own door with the other's at the end of its path. While the 30 posts go,
-/// neither door is ever quiet: a host that holds a post back for the quiet window hands it over with the whole turn
-/// that comes twice a second. A post comes at once when it leaves in the very turn after its line, and is there for
-/// every line that the second host answers after the turn that found it on the path. The order of the two loops' work
-/// says so, and no clock: that a busy machine takes longer for each turn is no wait. Where two hand-overs in a row may
-/// have held the first host's loop for longer than the quiet window, that host takes its path for slow and lets the next
-/// post wait for a whole turn, as it should: such a post says nothing here, and one more goes.
+// Order receipts and path events by clock reads, independent of machine load.
+// After two slow deliveries the sender intentionally defers bulk work. Those
+// attempts cannot measure fast-path latency, so require 30 others.
 #[test]
 fn post_reaches_other_host_without_quiet_wait() {
     const POSTS: usize = 30;
@@ -301,38 +266,33 @@ fn post_reaches_other_host_without_quiet_wait() {
     let (here, there) = (door(&a.machine), door(&b.machine));
     let (left, came): (Arc<Mutex<Vec<Turn>>>, Arc<Mutex<Vec<Turn>>>) = Default::default();
     let over = AtomicBool::new(false);
-    let serve = |machine: &Machine, peer: MachineId, peers: &Path, meets: bool| {
-        let mut path = DoorPath::new();
-        path.peer(peer, peers);
-        let (beside, handed) = mpsc::channel::<Handed>();
-        let watched = Watched {
-            path: path.clone(),
-            beside,
-            clock: clock.clone(),
-            turns: if meets { &left } else { &came }.clone(),
-        };
-        let mut host = opened(machine, &clock, SharedPath::new(watched));
-        host.hear_at_door(path.given());
-        if meets {
-            host.meet(peer);
-        }
-        scope(|threads| {
+    let late = scope(|threads| {
+        let serve = |machine: &Machine, peer: MachineId, peers: &Path, meets: bool| {
+            let mut path = DoorPath::new();
+            path.peer(peer, peers);
+            let (beside, handed) = mpsc::channel::<Handed>();
+            let watched = Watched {
+                path: path.clone(),
+                beside,
+                clock: clock.clone(),
+                turns: if meets { &left } else { &came }.clone(),
+            };
+            let mut host = opened(machine, &clock, SharedPath::new(watched));
+            host.hear_at_door(path.given());
+            if meets {
+                host.meet(peer);
+            }
             threads.spawn(move || {
                 for (a, b, units) in handed {
-                    // What is lost is handed again.
+                    // Missing acknowledgments trigger a retry.
                     let _ = path.send(a, b, units);
                 }
             });
-            host.serve(&door(machine)).unwrap();
-            drop(host);
-        });
-    };
-    let late = scope(|threads| {
-        let _stop = Stop(vec![here.clone(), there.clone()]);
-        // The second host meets the first as its units arrive: by then both doors answer.
-        threads.spawn(|| serve(&b.machine, me, &here, false));
+            Serving::new(host, door(machine), None)
+        };
+        let remote = serve(&b.machine, me, &here, false);
         let second = connect(&there);
-        threads.spawn(|| serve(&a.machine, peer, &there, true));
+        let local = serve(&a.machine, peer, &there, true);
         let first = connect(&here);
 
         // The first hand-over after an open is the whole vault, each way: it goes while the doors are quiet.
@@ -343,7 +303,7 @@ fn post_reaches_other_host_without_quiet_wait() {
         });
         sleep(QUIET * 10);
 
-        let _over = Over(&over);
+        let busy = Over(&over);
         for door in [&here, &there] {
             threads.spawn(|| {
                 let door = connect(door);
@@ -363,14 +323,22 @@ fn post_reaches_other_host_without_quiet_wait() {
             let mut missed = 0;
             wait_for("the post at the second host", || {
                 let (there, asked) = has(&second, &key);
-                missed = if there { missed } else { asked };
+                if !there {
+                    missed = asked;
+                }
                 there.then_some(())
             });
             let (left, came) = (left.lock().unwrap(), came.lock().unwrap());
             let next = left.iter().position(|turn| turn.at > posted).unwrap();
             let handed = |turn: &&Turn| !turn.left.is_empty();
-            let mut before = left[..next].iter().rev().filter(handed).take(2);
-            if !before.all(|turn| turn.held > QUIET) {
+            let slow = left[..next]
+                .iter()
+                .rev()
+                .filter(handed)
+                .take(2)
+                .filter(|turn| turn.held > QUIET)
+                .count();
+            if slow < 2 {
                 let found = carries(&came, |turn| &turn.came, &key).unwrap();
                 let waited = carries(&left, |turn| &turn.left, &key) != Some(next);
                 late.push(waited || missed > came[found].at);
@@ -383,6 +351,9 @@ fn post_reaches_other_host_without_quiet_wait() {
             late.len(),
             MAX_ATTEMPTS - late.len()
         );
+        drop(busy);
+        local.stop();
+        remote.stop();
         late
     });
     let late = late.into_iter().filter(|late| *late).count();
@@ -390,7 +361,6 @@ fn post_reaches_other_host_without_quiet_wait() {
     assert!(late <= 3);
 }
 
-/// One turn of a host: when it looked at its path, and the units it took in.
 fn takes_in(host: &mut Host) -> (Instant, usize) {
     sleep(Duration::from_millis(1));
     let looked = Instant::now();
@@ -401,9 +371,6 @@ fn takes_in(host: &mut Host) -> (Instant, usize) {
     (looked, units.sum())
 }
 
-/// The first host of a pair serves at its door, with what `way` makes of the path between the two; the second is
-/// moved by the test's own turns. Once both are at rest the test gets the connection to the door, the second host
-/// and the units of the whole vault.
 fn beside_a_served_host(
     way: impl FnOnce(SharedPath) -> SharedPath,
     test: impl FnOnce(&Connection, &mut Host, usize),
@@ -413,28 +380,22 @@ fn beside_a_served_host(
     b.close();
     let clock = Running::on_from(&a);
     let path = SharedPath::new(MemoryPort::new());
-    let (at, way) = (door(&a.machine), way(path.clone()));
-    scope(|threads| {
-        let _stop = Stop(vec![at.clone()]);
-        threads.spawn(|| {
-            let mut host = opened(&a.machine, &clock, way);
-            host.meet(peer);
-            host.serve(&at).unwrap();
-        });
-        let mut second = opened(&b.machine, &clock, path);
-        let (began, mut whole, mut last) = (Instant::now(), 0, None::<Instant>);
-        while last.is_none_or(|last| last.elapsed() < QUIET * 10) {
-            assert!(began.elapsed() < PATIENCE, "the two hosts come to rest");
-            let (_, units) = takes_in(&mut second);
-            if units > 0 {
-                (whole, last) = (whole.max(units), Some(Instant::now()));
-            }
+    let mut host = opened(&a.machine, &clock, way(path.clone()));
+    host.meet(peer);
+    let first = Serving::new(host, door(&a.machine), None);
+    let mut second = opened(&b.machine, &clock, path);
+    let (began, mut whole, mut last) = (Instant::now(), 0, None::<Instant>);
+    while last.is_none_or(|last| last.elapsed() < QUIET * 10) {
+        assert!(began.elapsed() < PATIENCE, "the two hosts come to rest");
+        let (_, units) = takes_in(&mut second);
+        if units > 0 {
+            (whole, last) = (whole.max(units), Some(Instant::now()));
         }
-        test(&connect(&at), &mut second, whole);
-    });
+    }
+    test(&connect(&first.door), &mut second, whole);
+    first.stop();
 }
 
-/// A change of what the second host may hold owes it the whole vault again: that waits until the door was quiet.
 #[test]
 fn a_whole_pass_still_waits_for_a_quiet_door() {
     beside_a_served_host(
@@ -475,7 +436,6 @@ impl Port for Far {
     }
 }
 
-/// On a slow path the lines that follow one another do not each wait behind the changes of the one before.
 #[test]
 fn lines_in_a_row_do_not_wait_behind_a_slow_path_each() {
     const POSTS: usize = 12;
@@ -493,8 +453,6 @@ fn lines_in_a_row_do_not_wait_behind_a_slow_path_each() {
     );
 }
 
-/// The changes of each commit leave in the turn after it, before the other machine's word for the hand-over before
-/// them. A backlog longer than a few commits waits for that word.
 #[test]
 fn a_few_changes_leave_before_the_word_for_the_last_hand_over() {
     let (mut a, mut b, peer) = pair();

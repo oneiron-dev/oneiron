@@ -121,12 +121,7 @@ impl GateCalls<'_> {
     }
 
     fn organ_host(&self) -> Result<Arc<dyn OrganHost>, Refusal> {
-        let gate = self.gate.try_borrow().map_err(|_| {
-            Refusal::new(
-                NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )
-        })?;
+        let gate = self.try_gate()?;
         gate.ports.organ_host.clone().ok_or_else(|| {
             Refusal::new(
                 crate::words::NOT_AVAILABLE_HERE,

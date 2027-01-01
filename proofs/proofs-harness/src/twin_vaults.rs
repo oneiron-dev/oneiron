@@ -1,10 +1,6 @@
-//! H4 Twin vaults: the same question against two vaults that differ only in hidden acts gives the same bytes
-//! (design chapter 6, "The one test: twin vaults"). A read verb joins by its declaration.
-//!
-//! The harness is handed the two vaults as the views the reader's read is handed ([`Twins`]), and asks the verb
-//! about rows that are readable, hidden, and that were never there. Size is inside the rule (a count, a short
-//! page, the number of the last commit); time taken is outside it. Who may read what is not decided here: the
-//! narrowing is handed in with the views, and is under test beside the verb.
+//! H4 compares readable, hidden and absent rows through the same read verb. Counts,
+//! page lengths and commit numbers are observable. Elapsed time is outside this law.
+//! Callers supply both the narrowing and the verb under test.
 
 use crate::{Fault, Held, hold};
 use core_pack_api::base::register::{Name, Refusal};
@@ -85,8 +81,7 @@ impl ReadVerb for Body<'_> {
     }
 }
 
-/// A vault held in memory: rows by key and the number of its last commit. For a twin test of a body before
-/// the Gate's own maker of twins exists.
+/// An in-memory snapshot including the commit number visible to the reader.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ModelView {
     pub rows: BTreeMap<RowKey, Row>,
@@ -124,11 +119,8 @@ impl ModelTwins {
         absent: Vec<RowKey>,
         narrow: impl Fn(&ModelView) -> ModelView,
     ) -> ModelTwins {
-        let mut vault = ModelView::default();
-        for (key, row) in readable {
-            vault.rows.insert(key, row);
-        }
-        vault.seq = vault.rows.len() as u64;
+        let rows = BTreeMap::from_iter(readable);
+        let mut vault = ModelView { seq: rows.len() as u64, rows };
         let plain = narrow(&vault);
         for (key, row) in hidden {
             vault.rows.entry(key).or_insert(row);

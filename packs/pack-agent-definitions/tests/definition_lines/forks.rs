@@ -9,8 +9,7 @@ use pack_agent_definitions::definition_forms::{
     ListInput, Patch, ResolveInput, Resolved, SaveInput, selector,
 };
 use pack_agent_definitions::forms::{
-    AdmitArgs, Bound, Definition, DefinitionListed, ListArgs, MadeFromArgs, MadeSeen, Saved,
-    SwitchArgs, Switched, VersionRef,
+    Bound, Definition, DefinitionListed, ListArgs, Saved, SwitchArgs, Switched, VersionRef,
 };
 use pack_agent_definitions::rules::tree::Edit;
 use pack_agent_definitions::{body, declaration, verbs, version_key, words};
@@ -22,7 +21,6 @@ use pack_agent_loop::body::carry::{LocalStepInput, LocalStepPlan};
 use pack_agent_loop::forms::SeatEnd;
 use proofs_host::{Build, Vault, refused};
 
-/// The launch of an agent made from `own` by the template `template`.
 fn select(own: VersionRef, template: &str, one_shot: Option<Patch>) -> ResolveInput {
     ResolveInput::Select {
         own,
@@ -32,17 +30,12 @@ fn select(own: VersionRef, template: &str, one_shot: Option<Patch>) -> ResolveIn
     }
 }
 
-/// A fork says what it changes and takes the rest from its base: at each launch from the newest version of it, or, where
-/// it is pinned, from the version it named for good. A launch says every version it is made of, from the root on, and
-/// the change of one launch comes last.
 #[test]
 fn a_partial_fork_follows_its_base_or_keeps_the_version_it_named() {
     let mut v = vault();
     let agent = member(&mut v, "Rewriter");
-    let (how, north) = (
-        entry("how", "count them once"),
-        entry("where", "at the north shore"),
-    );
+    let how = entry("how", "count them once");
+    let north = entry("where", "at the north shore");
     let first = entries(None, heron_counter(), &[how, north.clone()]);
     let first = save(&mut v, None, &first).made;
     let change = |pin| Patch {
@@ -106,18 +99,15 @@ fn a_partial_fork_follows_its_base_or_keeps_the_version_it_named() {
     assert_eq!(read.delta, Some(once));
 }
 
-/// The definitions a launch may name: on, whole and with their bases on. One name to the letter finds one of them; where
-/// two have it, each is listed by its selector, which finds that one alone, and the name alone is refused.
 #[test]
 fn a_launch_finds_a_definition_by_its_name_or_where_two_have_it_by_its_selector() {
     let mut v = vault();
     let agent = member(&mut v, "Launcher");
     let mut new = |name: &str| {
-        let named = Definition {
-            name: name.into(),
-            ..heron_counter()
-        };
-        save(&mut v, None, &fields(None, named)).made
+        let mut fields = heron_counter();
+        fields.name = name.into();
+        let saved: Saved = v.owner(verbs::SAVE, &request(None, fields), home());
+        saved.made
     };
     let (one, other, longer) = (new("Counter"), new("Counter"), new("Counter of herons"));
     let of_one = Patch {
@@ -176,15 +166,11 @@ fn a_launch_finds_a_definition_by_its_name_or_where_two_have_it_by_its_selector(
     assert_eq!(ask_for(&mut v, "Follower"), words::OFF);
 }
 
-/// What the Owner reads of a launch at `place`.
 fn read_at(v: &mut Vault, question: &ResolveInput, place: Place) -> Resolved {
     let read: Option<Resolved> = v.owner(verbs::RESOLVE, question, place);
     read.expect("what it runs on")
 }
 
-/// A launch with one change of its own, which its base has gone on from since, is read back as it ran; whoever started
-/// it keeps that change under a name, on the very version it ran on, with the run it is from. Nobody else keeps it, and
-/// of a run that was started with no change of its own there is nothing to keep.
 #[test]
 fn a_recorded_launch_is_kept_under_a_name_on_the_version_it_ran_on() {
     let rests = |_: &LocalStepInput| LocalStepPlan {
@@ -192,11 +178,6 @@ fn a_recorded_launch_is_kept_under_a_name_on_the_version_it_ran_on() {
         narrowing_place: None,
         end: SeatEnd::Ended,
     };
-    let packs = [
-        declaration(),
-        pack_agent_dispatch::declaration(),
-        pack_agent_loop::declaration(),
-    ];
     let build = Build::default()
         .with_pack(declaration(), body())
         .with_pack(
@@ -204,7 +185,7 @@ fn a_recorded_launch_is_kept_under_a_name_on_the_version_it_ran_on() {
             pack_agent_dispatch::body(),
         )
         .with_pack(pack_agent_loop::declaration(), body_with_local_steps(rests));
-    let mut v = installed(build, &packs);
+    let mut v = installed(build);
     v.never_ask_for_reversible_work();
     let place = v.start_project("Alpha", world());
     let runs = Definition {
@@ -219,13 +200,9 @@ fn a_recorded_launch_is_kept_under_a_name_on_the_version_it_ran_on() {
     let first = first.made;
     let definition = first.definition;
     let version = first.version;
-    let admit = AdmitArgs {
-        definition,
-        version,
-    };
-    let admitted = v.owner_answer(verbs::ADMIT, &admit, place);
+    let admitted = v.owner_answer(verbs::ADMIT, &admit(first), place);
     v.done_or_confirmed(admitted, &verbs::ADMIT);
-    let made: Vec<MadeSeen> = v.owner(verbs::MADE_FROM, &MadeFromArgs { definition }, place);
+    let made = residents(&mut v, first, place);
     let [resident] = made.as_slice() else {
         panic!("one resident: {made:?}")
     };

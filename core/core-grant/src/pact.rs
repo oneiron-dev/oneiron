@@ -518,563 +518,232 @@ pub(crate) fn lets_guest(pact: &Pact, power: GuestPower, place: &Place) -> bool 
 #[cfg(test)]
 mod owner_open_tests {
     use super::*;
-    use crate::GrantPart;
-    use crate::fold::{
-        FirstGrants, Handed, SignerProves, act_kinds, fold_act_proved_rooted_opened, payload,
-    };
-    use crate::role_table::default_role_table;
-    use core_base::fingerprint::{Id, Purpose};
+    use crate::fold::{Handed, PactMake, SignerProves, act_kinds, fold_act_proved_rooted_opened, payload};
+    use crate::tests::{Vault, tests_pact::PactVaults};
+    use crate::GrantId;
+    use core_base::fingerprint::Purpose;
     use core_base::register::Name;
-    use core_decls::grant::PactParty;
-    use core_people::{HowProved, PeoplePart, PersonId, PersonKind, Rooting};
-    use core_rows::scope::{Moment, Place};
+    use core_people::{HowProved, Rooting};
+    use core_rows::scope::Moment;
     use core_scope::ParentChain;
-    use core_secret::{KeyHandle, Keystore};
-    use core_vault::{ActBody, ActId, SignedAct};
-
-    const P: Purpose = Purpose::new("grant.pact.owner_open_test");
+    use core_vault::{ActId, SignedAct};
 
     fn tid(s: &str) -> Id {
-        Id::of(P, &[s.as_bytes()])
+        Id::of(Purpose::new("grant.pact.owner_open_test"), &[s.as_bytes()])
     }
 
-    struct PactFixture {
-        part: GrantPart,
-        people: PeoplePart,
-        ks: Keystore,
-        owner: PersonId,
-        owner_key: KeyHandle,
-        delegate: PersonId,
-        delegate_key: KeyHandle,
-        peer_key: KeyHandle,
-        ours: Id,
-        peer: Id,
-        first_act: ActId,
-        seq: u64,
+    fn no_opening() -> GrantBasis {
+        panic!("this act must never consult the Owner opening")
     }
 
-    impl PactFixture {
-        fn new() -> Self {
-            let mut ks = Keystore::in_memory();
-            let owner_key = ks.generate();
-            let delegate_key = ks.generate();
-            let peer_key = ks.generate();
-            let owner = PersonId(tid("owner"));
-            let delegate = PersonId(tid("delegate"));
-            let mut people = PeoplePart::default();
-            people.admit(owner, PersonKind::Human);
-            people.admit(delegate, PersonKind::Human);
-            let mut fx = Self {
-                part: GrantPart::default(),
-                people,
-                ks,
-                owner,
-                owner_key,
-                delegate,
-                delegate_key,
-                peer_key,
-                ours: tid("vault-a"),
-                peer: tid("vault-b"),
-                first_act: ActId(tid("placeholder")),
-                seq: 0,
-            };
-            let first = fx.sign(
-                owner_key,
-                act_kinds::FIRST_GRANTS,
-                payload(&FirstGrants::of_build(owner, vec![])),
-            );
-            fx.first_act = first.id();
-            fx.fold_as(&first, owner, &BTreeSet::new(), || {
-                panic!("FIRST_GRANTS must not consult pact_opening")
-            })
-            .expect("first grants");
-            fx
-        }
+    fn fixture() -> PactVaults {
+        let mut pair = PactVaults::with_peer(Vault::unbound(&["alice", "bob"], &[]));
+        let first = pair.v.first.clone();
+        pair.proved("alice", &first, &BTreeSet::new(), no_opening).unwrap();
+        pair
+    }
 
-        fn sign(&mut self, key: KeyHandle, kind: Name, payload: Vec<u8>) -> SignedAct {
-            self.seq += 1;
-            let body = ActBody {
-                vault: None,
-                kind,
-                payload,
-                signer: self.ks.public(&key).expect("pub"),
-                seq: self.seq,
-                parents: vec![],
-                at: Moment(100 + self.seq),
-                actor: None,
-            };
-            SignedAct::sign(body, &self.ks, &key).expect("sign")
-        }
-
-        fn fold_as(
+    impl PactVaults {
+        fn proved(
             &mut self,
+            by: &str,
             act: &SignedAct,
-            actor: PersonId,
             history: &BTreeSet<ActId>,
             opening: impl FnOnce() -> GrantBasis,
         ) -> Result<(), Refusal> {
-            let role_table = default_role_table();
-            let chain = ParentChain::default();
+            let owner = self.v.person("alice");
             let handed = Handed {
-                people: &self.people,
-                role_table: &role_table,
-                chain: &chain,
-                history,
-                rooting: Rooting::None,
+                people: &self.v.people, role_table: &self.v.table, chain: &ParentChain::default(),
+                history, rooting: Rooting::None,
             };
-            let proves = SignerProves::Person {
-                actor,
-                by: HowProved::OwnKey,
-                owner_grade: true,
+            let proof = SignerProves::Person {
+                actor: self.v.person(by), by: HowProved::OwnKey, owner_grade: true,
             };
-            fold_act_proved_rooted_opened(
-                &mut self.part,
-                act,
-                &proves,
-                &handed,
-                Some(self.owner),
-                opening,
-            )
+            fold_act_proved_rooted_opened(&mut self.v.part, act, &proof, &handed, Some(owner), opening)
         }
 
-        fn terms(&self, tag: &str, epoch: u64) -> PactTerms {
-            let ours_party = PactParty {
-                vault: self.ours,
-                key: self.ks.public(&self.owner_key).unwrap().to_stored().to_vec(),
-            };
-            let peer_party = PactParty {
-                vault: self.peer,
-                key: self.ks.public(&self.peer_key).unwrap().to_stored().to_vec(),
-            };
-            let share: BTreeSet<PactShare> = [PactShare {
-                place: Place::whole_world(tid("world")),
-                powers: [GuestPower::Read].into(),
-            }]
-            .into();
-            PactTerms::new(tid(tag), epoch, (ours_party, share.clone()), (peer_party, share))
-        }
-
-        fn signed_terms(&self, terms: PactTerms) -> PactSignedTerms {
-            let msg = terms.signed_bytes();
-            let p_ours = PactProof {
-                vault: self.ours,
-                signature: self
-                    .ks
-                    .sign(&self.owner_key, PURPOSE_PACT_TERMS, &msg)
-                    .unwrap()
-                    .to_stored(),
-            };
-            let p_peer = PactProof {
-                vault: self.peer,
-                signature: self
-                    .ks
-                    .sign(&self.peer_key, PURPOSE_PACT_TERMS, &msg)
-                    .unwrap()
-                    .to_stored(),
-            };
-            PactSignedTerms {
-                peer_vault: self.peer,
-                terms,
-                proofs: [p_ours, p_peer],
+        fn submit(
+            &mut self,
+            by: &str,
+            kind: Name,
+            payload: Vec<u8>,
+            history: &BTreeSet<ActId>,
+            opening: impl FnOnce() -> GrantBasis,
+        ) -> Result<ActId, Refusal> {
+            let act = self.v.sign(by, kind, payload, 101 + self.v.seq);
+            let before = self.v.part.clone();
+            if let Err(error) = self.proved(by, &act, history, opening) {
+                assert_eq!(self.v.part, before);
+                return Err(error);
             }
+            Ok(act.id())
+        }
+
+        fn read_terms(&self, tag: &str, epoch: u64) -> PactTerms {
+            let share: BTreeSet<_> = [PactShare {
+                place: Place::whole_world(tid("world")), powers: [GuestPower::Read].into(),
+            }].into();
+            self.terms_for(tid(tag), epoch, share.clone(), share)
+        }
+
+        fn proven_terms(&self, terms: PactTerms) -> Vec<u8> {
+            let proofs = self.both(&terms);
+            payload(&PactSignedTerms { peer_vault: self.peer, terms, proofs })
+        }
+
+        fn match_pact(&mut self, terms: PactTerms) -> ActId {
+            let body = self.proven_terms(terms);
+            let base = [self.v.first.id()].into();
+            self.submit("alice", act_kinds::PACT_MATCH, body, &base, no_opening).unwrap()
+        }
+
+        fn peer_end(&mut self, pact: PactId) {
+            let body = payload(&self.peer_disconnect(pact));
+            let base = [self.v.first.id()].into();
+            self.submit("bob", act_kinds::PACT_END_V2, body, &base, no_opening).unwrap();
+        }
+
+        fn end(&self, pact: PactId, kind: PactEndKind) -> Vec<u8> {
+            let ending = PactEnding { pact, kind };
+            payload(&PactEndV2 { peer_vault: self.peer, ending, proof: None })
+        }
+
+        fn delegated(
+            &mut self,
+            kind: Name,
+            body: Vec<u8>,
+            history: &BTreeSet<ActId>,
+        ) -> Result<ActId, Refusal> {
+            let giver = Some(self.v.person("alice"));
+            self.submit("bob", kind, body, history, || GrantBasis::Explicit {
+                grant: GrantId::of(&[b"delegated-pact"]),
+                giver,
+            })
+        }
+
+        fn disconnect(&mut self, pact: PactId, history: &BTreeSet<ActId>) -> Result<ActId, Refusal> {
+            let body = self.end(pact, PactEndKind::Disconnect);
+            self.delegated(act_kinds::PACT_END_V2, body, history)
         }
     }
 
     #[test]
     fn owner_and_peer_proof_acts_never_consult_opening_and_peer_end_stays_out_of_order() {
-        let mut fx = PactFixture::new();
-        let owner = fx.owner;
-        let base_hist: BTreeSet<ActId> = [fx.first_act].into();
-        let t1 = fx.terms("ooo-peer", 1);
-        let pact_id = t1.pact_id();
-        let ending = PactEnding {
-            pact: pact_id,
-            kind: PactEndKind::Disconnect,
-        };
-        let peer_sig = fx
-            .ks
-            .sign(&fx.peer_key, PURPOSE_PACT_ENDING, &ending.signed_bytes())
-            .unwrap()
-            .to_stored();
-        let peer_end = fx.sign(
-            fx.delegate_key,
-            act_kinds::PACT_END_V2,
-            payload(&PactEndV2 {
-                peer_vault: fx.peer,
-                ending,
-                proof: Some(PactEndProof {
-                    proof: PactProof {
-                        vault: fx.peer,
-                        signature: peer_sig,
-                    },
-                    key: fx.ks.public(&fx.peer_key).unwrap().to_stored().to_vec(),
-                }),
-            }),
-        );
-        // Out-of-order peer-proof end BEFORE match succeeds without consulting pact_opening.
-        fx.fold_as(&peer_end, fx.delegate, &base_hist, || {
-            panic!("peer-proof end must not consult pact_opening")
-        })
-        .expect("out-of-order peer-proof end stands");
+        let mut fx = fixture();
+        let terms = fx.read_terms("ooo-peer", 1);
+        let pact = terms.pact_id();
+        fx.peer_end(pact);
+        fx.match_pact(terms);
+        assert_eq!(fx.v.part.pact_view(&pact).unwrap().state, PactState::Disconnected);
 
-        let match_act = fx.sign(
-            fx.owner_key,
-            act_kinds::PACT_MATCH,
-            payload(&fx.signed_terms(t1)),
-        );
-        fx.fold_as(&match_act, fx.owner, &base_hist, || {
-            panic!("PACT_MATCH must not consult pact_opening")
-        })
-        .expect("owner match stands");
-        assert_eq!(
-            fx.part.pact_view(&pact_id).unwrap().state,
-            PactState::Disconnected
-        );
-
-        // Owner local resign & local end never consult pact_opening.
-        let t1b = fx.terms("owner-lazy", 1);
-        let pid_b = t1b.pact_id();
-        let m_b = fx.sign(
-            fx.owner_key,
-            act_kinds::PACT_MATCH,
-            payload(&fx.signed_terms(t1b)),
-        );
-        fx.fold_as(&m_b, fx.owner, &base_hist, || {
-            panic!("match must not consult pact_opening")
-        })
-        .unwrap();
-        let hist_b: BTreeSet<ActId> = [fx.first_act, m_b.id()].into();
-        let t2b = fx.terms("owner-lazy", 2);
-        let resign_owner = fx.sign(
-            fx.owner_key,
-            act_kinds::PACT_RESIGN,
-            payload(&fx.signed_terms(t2b)),
-        );
-        fx.fold_as(&resign_owner, fx.owner, &hist_b, || {
-            panic!("Owner resign must not consult pact_opening")
-        })
-        .unwrap();
-        let end_owner = fx.sign(
-            fx.owner_key,
-            act_kinds::PACT_END_V2,
-            payload(&PactEndV2 {
-                peer_vault: fx.peer,
-                ending: PactEnding {
-                    pact: pid_b,
-                    kind: PactEndKind::Disconnect,
-                },
-                proof: None,
-            }),
-        );
-        fx.fold_as(&end_owner, fx.owner, &hist_b, || {
-            panic!("Owner disconnect must not consult pact_opening")
-        })
-        .unwrap();
-
-        // Non-Owner Dissolve never consults pact_opening either.
-        let dissolve = fx.sign(
-            fx.delegate_key,
-            act_kinds::PACT_END_V2,
-            payload(&PactEndV2 {
-                peer_vault: fx.peer,
-                ending: PactEnding {
-                    pact: pid_b,
-                    kind: PactEndKind::Dissolve,
-                },
-                proof: None,
-            }),
-        );
-        assert_eq!(
-            fx.fold_as(&dissolve, fx.delegate, &hist_b, || {
-                panic!("non-Owner Dissolve must not consult pact_opening")
-            })
-            .unwrap_err()
-            .word,
-            words::OWNER_ONLY
-        );
+        let terms = fx.read_terms("owner-lazy", 1);
+        let pact = terms.pact_id();
+        let known = [fx.v.first.id(), fx.match_pact(terms)].into();
+        let renew = fx.proven_terms(fx.read_terms("owner-lazy", 2));
+        fx.submit("alice", act_kinds::PACT_RESIGN, renew, &known, no_opening).unwrap();
+        let end = fx.end(pact, PactEndKind::Disconnect);
+        fx.submit("alice", act_kinds::PACT_END_V2, end, &known, no_opening).unwrap();
+        let dissolve = fx.end(pact, PactEndKind::Dissolve);
+        let denied = fx.submit("bob", act_kinds::PACT_END_V2, dissolve, &known, no_opening);
+        assert_eq!(denied.unwrap_err().word, words::OWNER_ONLY);
     }
 
     #[test]
     fn delegated_local_disconnect_and_resign_require_known_live_pact_at_parents() {
-        let mut fx = PactFixture::new();
-        let owner = fx.owner;
-        let base_hist: BTreeSet<ActId> = [fx.first_act].into();
-        let unknown_id = PactId::of(&[b"missing-pact"]);
+        let mut fx = fixture();
+        let base = [fx.v.first.id()].into();
+        let unknown = PactId::of(&[b"missing-pact"]);
+        assert_eq!(fx.disconnect(unknown, &base).unwrap_err().word, words::UNKNOWN_PACT);
+        assert!(fx.v.part.pact(&unknown).is_none());
 
-        // 1. Unknown pact: rejected without creating a phantom pact record.
-        let unk_disc = fx.sign(
-            fx.delegate_key,
-            act_kinds::PACT_END_V2,
-            payload(&PactEndV2 {
-                peer_vault: fx.peer,
-                ending: PactEnding {
-                    pact: unknown_id,
-                    kind: PactEndKind::Disconnect,
-                },
-                proof: None,
-            }),
-        );
-        assert_eq!(
-            fx.fold_as(&unk_disc, fx.delegate, &base_hist, || GrantBasis::Explicit { grant: crate::GrantId::of(&[b"delegated-pact"]), giver: Some(owner) })
-                .unwrap_err()
-                .word,
-            words::UNKNOWN_PACT
-        );
-        assert!(fx.part.pact(&unknown_id).is_none());
+        let terms = fx.read_terms("offered-only", 1);
+        let offered = terms.pact_id();
+        let offer = payload(&PactOffer { peer_vault: fx.peer, terms });
+        let id = fx.submit("alice", act_kinds::PACT_OFFER, offer, &base, no_opening).unwrap();
+        let denied = fx.disconnect(offered, &[fx.v.first.id(), id].into());
+        assert_eq!(denied.unwrap_err().word, words::PACT_NOT_STANDING);
+        assert_eq!(fx.v.part.pact_view(&offered).unwrap().state, PactState::Offered);
 
-        // 2. Offered-only pact: rejected as not standing.
-        let t_off = fx.terms("offered-only", 1);
-        let off_id = t_off.pact_id();
-        let offer_act = fx.sign(
-            fx.owner_key,
-            act_kinds::PACT_OFFER,
-            payload(&PactOffer {
-                peer_vault: fx.peer,
-                terms: t_off,
-            }),
-        );
-        fx.fold_as(&offer_act, fx.owner, &base_hist, || GrantBasis::None).unwrap();
-        let off_hist: BTreeSet<ActId> = [fx.first_act, offer_act.id()].into();
-        let off_disc = fx.sign(
-            fx.delegate_key,
-            act_kinds::PACT_END_V2,
-            payload(&PactEndV2 {
-                peer_vault: fx.peer,
-                ending: PactEnding {
-                    pact: off_id,
-                    kind: PactEndKind::Disconnect,
-                },
-                proof: None,
-            }),
-        );
-        assert_eq!(
-            fx.fold_as(&off_disc, fx.delegate, &off_hist, || GrantBasis::Explicit { grant: crate::GrantId::of(&[b"delegated-pact"]), giver: Some(owner) })
-                .unwrap_err()
-                .word,
-            words::PACT_NOT_STANDING
-        );
-        assert_eq!(fx.part.pact_view(&off_id).unwrap().state, PactState::Offered);
+        let terms = fx.read_terms("live-pact", 1);
+        let pact = terms.pact_id();
+        let matched = fx.match_pact(terms);
+        let renew = fx.proven_terms(fx.read_terms("live-pact", 2));
+        let denied = fx.disconnect(pact, &base);
+        assert_eq!(denied.unwrap_err().word, words::PACT_NOT_STANDING);
+        assert_eq!(fx.v.part.pact_view(&pact).unwrap().state, PactState::Live);
+        let denied = fx.delegated(act_kinds::PACT_RESIGN, renew.clone(), &base);
+        assert_eq!(denied.unwrap_err().word, words::PACT_NOT_STANDING);
+        assert_eq!(fx.v.part.pact_view(&pact).unwrap().epoch, 1);
 
-        // 3. Match visible in working fold `part`, ABSENT from delegate act's parents `history`!
-        let t1 = fx.terms("live-pact", 1);
-        let pid = t1.pact_id();
-        let match_act = fx.sign(
-            fx.owner_key,
-            act_kinds::PACT_MATCH,
-            payload(&fx.signed_terms(t1)),
-        );
-        fx.fold_as(&match_act, fx.owner, &base_hist, || GrantBasis::None).unwrap();
-
-        let blind_disc = fx.sign(
-            fx.delegate_key,
-            act_kinds::PACT_END_V2,
-            payload(&PactEndV2 {
-                peer_vault: fx.peer,
-                ending: PactEnding {
-                    pact: pid,
-                    kind: PactEndKind::Disconnect,
-                },
-                proof: None,
-            }),
-        );
-        assert_eq!(
-            fx.fold_as(&blind_disc, fx.delegate, &base_hist, || GrantBasis::Explicit { grant: crate::GrantId::of(&[b"delegated-pact"]), giver: Some(owner) })
-                .unwrap_err()
-                .word,
-            words::PACT_NOT_STANDING
-        );
-        assert_eq!(fx.part.pact_view(&pid).unwrap().state, PactState::Live);
-
-        let t2 = fx.terms("live-pact", 2);
-        let blind_resign = fx.sign(
-            fx.delegate_key,
-            act_kinds::PACT_RESIGN,
-            payload(&fx.signed_terms(t2.clone())),
-        );
-        assert_eq!(
-            fx.fold_as(&blind_resign, fx.delegate, &base_hist, || GrantBasis::Explicit { grant: crate::GrantId::of(&[b"delegated-pact"]), giver: Some(owner) })
-                .unwrap_err()
-                .word,
-            words::PACT_NOT_STANDING
-        );
-        assert_eq!(fx.part.pact_view(&pid).unwrap().epoch, 1);
-
-        // 4. With match in parents: delegated resign & disconnect succeed, preserving made_by.
-        let with_match: BTreeSet<ActId> = [fx.first_act, match_act.id()].into();
-        let ok_resign = fx.sign(
-            fx.delegate_key,
-            act_kinds::PACT_RESIGN,
-            payload(&fx.signed_terms(t2)),
-        );
-        fx.fold_as(&ok_resign, fx.delegate, &with_match, || GrantBasis::Explicit { grant: crate::GrantId::of(&[b"delegated-pact"]), giver: Some(owner) })
-            .expect("delegated resign with known live pact at parents");
-        assert_eq!(fx.part.pact_view(&pid).unwrap().epoch, 2);
-        assert_eq!(fx.part.pact(&pid).unwrap().made_by, fx.owner);
-
-        let ok_disc = fx.sign(
-            fx.delegate_key,
-            act_kinds::PACT_END_V2,
-            payload(&PactEndV2 {
-                peer_vault: fx.peer,
-                ending: PactEnding {
-                    pact: pid,
-                    kind: PactEndKind::Disconnect,
-                },
-                proof: None,
-            }),
-        );
-        fx.fold_as(&ok_disc, fx.delegate, &with_match, || GrantBasis::Explicit { grant: crate::GrantId::of(&[b"delegated-pact"]), giver: Some(owner) })
-            .expect("delegated disconnect with known live pact at parents");
-        assert_eq!(
-            fx.part.pact_view(&pid).unwrap().state,
-            PactState::Disconnected
-        );
-        assert_eq!(fx.part.pact(&pid).unwrap().made_by, fx.owner);
-
-        // 5. Already locally ended at parents: second delegated local disconnect refused.
-        let after_end: BTreeSet<ActId> = [fx.first_act, match_act.id(), ok_disc.id()].into();
-        let dup_disc = fx.sign(
-            fx.delegate_key,
-            act_kinds::PACT_END_V2,
-            payload(&PactEndV2 {
-                peer_vault: fx.peer,
-                ending: PactEnding {
-                    pact: pid,
-                    kind: PactEndKind::Disconnect,
-                },
-                proof: None,
-            }),
-        );
-        assert_eq!(
-            fx.fold_as(&dup_disc, fx.delegate, &after_end, || GrantBasis::Explicit { grant: crate::GrantId::of(&[b"delegated-pact"]), giver: Some(owner) })
-                .unwrap_err()
-                .word,
-            words::PACT_NOT_STANDING
-        );
+        let known = [fx.v.first.id(), matched].into();
+        fx.delegated(act_kinds::PACT_RESIGN, renew, &known).unwrap();
+        assert_eq!(fx.v.part.pact_view(&pact).unwrap().epoch, 2);
+        assert_eq!(fx.v.part.pact(&pact).unwrap().made_by, fx.v.person("alice"));
+        let end = fx.disconnect(pact, &known).unwrap();
+        assert_eq!(fx.v.part.pact_view(&pact).unwrap().state, PactState::Disconnected);
+        assert_eq!(fx.v.part.pact(&pact).unwrap().made_by, fx.v.person("alice"));
+        let duplicate = fx.disconnect(pact, &[fx.v.first.id(), matched, end].into());
+        assert_eq!(duplicate.unwrap_err().word, words::PACT_NOT_STANDING);
     }
 
     #[test]
     fn live_parents_legacy_bytes_fallback_linear_history_and_stored_form() {
-        let mut fx = PactFixture::new();
-        let owner = fx.owner;
-        let base_hist: BTreeSet<ActId> = [fx.first_act].into();
-
-        // 1. Peer-ended two-Owner pact round-trips through stored form with provenance intact.
-        let t1 = fx.terms("stored-peer", 1);
-        let pid = t1.pact_id();
-        let match_act = fx.sign(
-            fx.owner_key,
-            act_kinds::PACT_MATCH,
-            payload(&fx.signed_terms(t1)),
-        );
-        fx.fold_as(&match_act, fx.owner, &base_hist, || GrantBasis::None)
-            .unwrap();
-        let ending = PactEnding {
-            pact: pid,
-            kind: PactEndKind::Disconnect,
-        };
-        let peer_sig = fx
-            .ks
-            .sign(&fx.peer_key, PURPOSE_PACT_ENDING, &ending.signed_bytes())
-            .unwrap()
-            .to_stored();
-        let peer_end = fx.sign(
-            fx.delegate_key,
-            act_kinds::PACT_END_V2,
-            payload(&PactEndV2 {
-                peer_vault: fx.peer,
-                ending,
-                proof: Some(PactEndProof {
-                    proof: PactProof {
-                        vault: fx.peer,
-                        signature: peer_sig,
-                    },
-                    key: fx.ks.public(&fx.peer_key).unwrap().to_stored().to_vec(),
-                }),
-            }),
-        );
-        fx.fold_as(&peer_end, fx.delegate, &base_hist, || GrantBasis::None)
-            .unwrap();
-
-        let pact = fx.part.pact(&pid).unwrap().clone();
+        let mut fx = fixture();
+        let terms = fx.read_terms("stored-peer", 1);
+        let pact_id = terms.pact_id();
+        let matched = fx.match_pact(terms);
+        fx.peer_end(pact_id);
+        let pact = fx.v.part.pact(&pact_id).unwrap().clone();
         assert!(!pact.moves.signed_acts.is_empty());
         assert!(!pact.moves.peer_ended_acts.is_empty());
-        let encoded = core_rows::form::encode(&pact).expect("encode pact");
-        let decoded: Pact = core_rows::form::decode(&encoded).expect("decode pact");
-        assert_eq!(decoded, pact);
 
-        // 2. Pre-upgrade stored bytes (without signed_acts / peer_ended_acts) fall back cleanly.
-        let mut legacy_ended = pact.clone();
-        legacy_ended.moves.signed_acts.clear();
-        legacy_ended.moves.peer_ended_acts.clear();
-        let knows_match: BTreeSet<ActId> = [fx.first_act, match_act.id()].into();
-        let d_anc = Decided {
-            signer: Some(fx.delegate),
-            unsigned: None,
-            seed: tid("seed-1"),
-            act_id: None,
-            at: Moment(200),
-            history: History::Ancestors(&knows_match),
-            root_holder: Some(fx.owner),
-            owning: true,
-        };
-        assert!(!known_live_at_parents(&legacy_ended, &d_anc, true));
-        assert!(!known_live_at_parents(&legacy_ended, &d_anc, false));
-
-        // Legacy live pact (no peer ending in endings) falls back to signed_in.
-        let mut legacy_live = legacy_ended.clone();
-        legacy_live.moves.endings.clear();
-        legacy_live.standing = true;
-        assert!(known_live_at_parents(&legacy_live, &d_anc, true));
-        assert!(known_live_at_parents(&legacy_live, &d_anc, false));
-
-        // 3. History::Linear for legacy pact_make and two-Owner pacts.
-        let make = fx.sign(
-            fx.owner_key,
-            act_kinds::PACT_MAKE,
-            payload(&crate::fold::PactMake { peer_vault: fx.peer }),
-        );
-        fx.fold_as(&make, fx.owner, &base_hist, || GrantBasis::None)
+        let payload = payload(&PactMake { peer_vault: fx.peer });
+        let made = fx.submit("alice", act_kinds::PACT_MAKE, payload, &[fx.v.first.id()].into(), no_opening)
             .unwrap();
-        let made_id = PactId::of(&[&make.id().0.to_stored()]);
-        let made_pact = fx.part.pact(&made_id).unwrap().clone();
-        let enc_made = core_rows::form::encode(&made_pact).expect("encode made pact");
-        let dec_made: Pact = core_rows::form::decode(&enc_made).expect("decode made pact");
-        assert_eq!(dec_made, made_pact);
-        let d_lin = Decided {
-            signer: Some(fx.delegate),
-            unsigned: None,
-            seed: tid("seed-2"),
-            act_id: None,
-            at: Moment(201),
-            history: History::Linear,
-            root_holder: Some(fx.owner),
-            owning: true,
-        };
-        assert!(known_live_at_parents(&made_pact, &d_lin, false));
-        assert!(!known_live_at_parents(&made_pact, &d_lin, true));
-        assert!(!known_live_at_parents(&pact, &d_lin, true));
-        assert!(!known_live_at_parents(&pact, &d_lin, false));
+        let made_id = PactId::of(&[&made.0.to_stored()]);
+        let legacy = fx.v.part.pact(&made_id).unwrap();
+        for original in [&pact, legacy] {
+            let encoded = core_rows::form::encode(original).unwrap();
+            let decoded: Pact = core_rows::form::decode(&encoded).unwrap();
+            assert_eq!(&decoded, original);
+        }
 
-        // On rooted history, a legacy pact_make pact never satisfies require_signed (even after
-        // local endings populate `moves.endings` while concurrent to `d.history`).
-        let knows_make: BTreeSet<ActId> = [fx.first_act, make.id()].into();
-        let d_knows_make = Decided {
-            signer: Some(fx.delegate),
-            unsigned: None,
-            seed: tid("seed-3"),
-            act_id: None,
-            at: Moment(202),
-            history: History::Ancestors(&knows_make),
-            root_holder: Some(fx.owner),
-            owning: true,
-        };
-        assert!(known_live_at_parents(&made_pact, &d_knows_make, false));
-        assert!(!known_live_at_parents(&made_pact, &d_knows_make, true));
-        let mut made_with_end = made_pact;
-        made_with_end.moves.endings.insert((PactEndKind::Disconnect, None));
-        assert!(!made_with_end.moves.is_empty());
-        assert!(known_live_at_parents(&made_with_end, &d_knows_make, false));
-        assert!(!known_live_at_parents(&made_with_end, &d_knows_make, true));
+        // Older rows lack act-indexed proof sets. The one-machine carrier has
+        // no delegated opening hook, so exercise its compatibility rule directly.
+        let mut ended = pact.clone();
+        ended.moves.signed_acts.clear();
+        ended.moves.peer_ended_acts.clear();
+        let mut live = ended.clone();
+        live.moves.endings.clear();
+        live.standing = true;
+        let mut concurrent = legacy.clone();
+        concurrent.moves.endings.insert((PactEndKind::Disconnect, None));
+        assert!(!concurrent.moves.is_empty());
+
+        let knows_match = [fx.v.first.id(), matched].into();
+        let knows_make = [fx.v.first.id(), made].into();
+        let match_history = History::Ancestors(&knows_match);
+        let make_history = History::Ancestors(&knows_make);
+        for (record, history, ordinary, signed) in [
+            (&ended, match_history, false, false),
+            (&live, match_history, true, true),
+            (legacy, History::Linear, true, false),
+            (&pact, History::Linear, false, false),
+            (legacy, make_history, true, false),
+            (&concurrent, make_history, true, false),
+        ] {
+            let decision = Decided {
+                signer: Some(fx.v.person("bob")),
+                unsigned: None,
+                seed: tid("seed"),
+                act_id: None,
+                at: Moment(201),
+                history,
+                root_holder: Some(fx.v.person("alice")),
+                owning: true,
+            };
+            assert_eq!(known_live_at_parents(record, &decision, false), ordinary);
+            assert_eq!(known_live_at_parents(record, &decision, true), signed);
+        }
     }
 }

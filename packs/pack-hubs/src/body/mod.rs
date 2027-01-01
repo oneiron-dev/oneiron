@@ -2,10 +2,10 @@
 //! bytes and a batch. A row of its own tables is read through the view and cut to the call's place: a row out of
 //! reach reads as one that is not there. Every write lands at the call's place or inside it.
 
-pub(crate) mod http_index;
+mod http_index;
 mod hub_rows;
-pub(crate) mod package;
-pub(crate) mod scan;
+mod package;
+mod scan;
 mod take;
 mod update;
 
@@ -45,7 +45,12 @@ pub fn updates_prefix(hub: &Id) -> Vec<u8> {
 
 /// The key of one followed ref: under its hub, by the fingerprint of the ref's text.
 pub fn ref_key(hub: &Id, ref_string: &str) -> RowKey {
-    RowKey::new(kinds::REF, [&refs_prefix(hub)[..], &Id::of(purposes::REF, &[ref_string.as_bytes()]).to_stored()].concat())
+    RowKey::new(kinds::REF, under_ref(refs_prefix(hub), ref_string))
+}
+
+fn under_ref(mut prefix: Vec<u8>, ref_string: &str) -> Vec<u8> {
+    prefix.extend_from_slice(&Id::of(purposes::REF, &[ref_string.as_bytes()]).to_stored());
+    prefix
 }
 
 pub fn packages_prefix(hub: &Id) -> Vec<u8> {
@@ -57,7 +62,10 @@ pub fn packages_prefix(hub: &Id) -> Vec<u8> {
 /// characters). The bytes are shared by their hash in the Store; the row is its source's, so it lives where its
 /// hub lives and a fetch elsewhere never meets it.
 pub fn package_key(content_hash: &str, hub: &Id, ref_string: &str) -> RowKey {
-    RowKey::new(kinds::PACKAGE, [&packages_prefix(hub)[..], &Id::of(purposes::REF, &[ref_string.as_bytes()]).to_stored(), b"/", content_hash.as_bytes()].concat())
+    let mut key = under_ref(packages_prefix(hub), ref_string);
+    key.push(b'/');
+    key.extend_from_slice(content_hash.as_bytes());
+    RowKey::new(kinds::PACKAGE, key)
 }
 
 /// The prefix of the origin rows and of the signal rows of one hash.
@@ -204,7 +212,7 @@ impl CompiledBody for HubsBody {
 }
 
 /// A form read in exactly its bytes: a byte after the form is no form.
-pub(crate) fn exactly<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+fn exactly<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
     postcard::take_from_bytes::<T>(bytes).ok().filter(|(_, rest)| rest.is_empty()).map(|(value, _)| value)
 }
 
@@ -212,8 +220,8 @@ fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("a form encodes: every field is plain data")
 }
 
-fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Refusal> {
-    Ok(Answer { output: encode(output), batch, ..Answer::default() })
+fn done<T: Serialize>(output: &T, batch: Batch) -> Answer {
+    Answer { output: encode(output), batch, ..Answer::default() }
 }
 
 /// The writer of an act's rows: the proved actor with its class, as Memory reads it for this act.
@@ -234,17 +242,19 @@ fn own_row(view: &dyn View, cx: &ActContext, key: &RowKey) -> Option<Row> {
 }
 
 /// The rows of a table of the pack's own under a key prefix, cut to the act's reach, with their keys.
-fn own_rows(view: &dyn View, cx: &ActContext, table: &Name, prefix: &[u8]) -> Vec<(RowKey, Row)> {
-    view.scan(table, prefix).into_iter().filter(|(_, row)| in_reach(cx, &row.place)).map(|(key, row)| (RowKey::new(table.clone(), key), row)).collect()
+fn own_rows(view: &dyn View, cx: &ActContext, table: &Name, prefix: &[u8]) -> impl DoubleEndedIterator<Item = (RowKey, Row)> {
+    view.scan(table, prefix)
+        .into_iter()
+        .filter(move |(_, row)| in_reach(cx, &row.place))
+        .map(move |(key, row)| (RowKey::new(table.clone(), key), row))
 }
 
 fn stored<T: Serialize + DeserializeOwned>(row: &Row) -> Result<T, Refusal> {
     row.read_in_form().map_err(|_| invalid(format!("a stored row of {} does not read as its form", row.kind)))
 }
 
-/// A row of one of the pack's own tables, in its stored form by name.
 fn draft<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Result<Draft, Refusal> {
-    Draft::in_form(key, kind, place, value).map_err(|_| invalid("a row does not write in its stored form".to_string()))
+    Draft::in_form(key, kind, place, value).map_err(|_| invalid("a row does not write in its stored form"))
 }
 
 /// The cap a key of the pack holds: none while nobody has set it. A value that is no size lets nothing through.
@@ -260,10 +270,7 @@ fn cap(cx: &ActContext, key: &Name) -> usize {
 
 /// The value in force of a key of the pack that holds a number: a count, never below zero.
 fn bound(cx: &ActContext, key: &Name, default: i64) -> usize {
-    let value = match cx.settings.get(key) {
-        Some(Value::Int(n)) => *n,
-        _ => default,
-    };
+    let value = cx.settings.get(key).and_then(Value::as_int).unwrap_or(default);
     usize::try_from(value).unwrap_or(0)
 }
 
@@ -275,7 +282,6 @@ fn no_such_entry(name: &Name) -> Refusal {
     Refusal::new(words::NO_SUCH_ENTRY, format!("the pack {PACK} has no verb, job or hook {name}"))
 }
 
-/// The two transports of this pack's own that wait for the core.
 fn transport_not_built() -> Refusal {
     Refusal::new(words::TRANSPORT_NOT_BUILT, "a hub over git or in a local folder waits for the core (a git read with no process, a bounded reader of a folder); a hub over HTTP, or one whose row names a pack that fills hubs.transport, is read today")
 }

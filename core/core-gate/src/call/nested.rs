@@ -51,6 +51,8 @@ use crate::types::ReadState;
 
 pub(crate) trait CallSource: Authority + Sized {
     fn state(&self, times: Times) -> ReadState;
+    fn machine(&self) -> Id;
+    fn verbs(&self) -> &crate::verbs::VerbTable;
     fn snapshot(&self) -> core_store::Snapshot;
     fn row_uses(&self, row: &RowKey, hash: &BlobHash) -> bool;
     fn blobs(&self) -> &core_store::Store;
@@ -72,6 +74,12 @@ pub(crate) trait CallSource: Authority + Sized {
 impl CallSource for Gate {
     fn state(&self, times: Times) -> ReadState {
         self.read_state(times)
+    }
+    fn machine(&self) -> Id {
+        self.machine
+    }
+    fn verbs(&self) -> &crate::verbs::VerbTable {
+        &self.verbs
     }
     fn row_uses(&self, row: &RowKey, hash: &BlobHash) -> bool {
         self.store.blobs_of_row(row).contains(hash)
@@ -107,13 +115,19 @@ impl CallSource for Gate {
         caller: InnerCaller,
         at: Option<Place>,
     ) -> InnerCall {
-        calls.inner_act_for_view_read(verb, input, caller, at)
+        calls.inner_act(verb, input, caller, at, InnerRoute::Viewer)
     }
 }
 
 impl CallSource for Worker<'_> {
     fn state(&self, _: Times) -> ReadState {
         self.read.clone()
+    }
+    fn machine(&self) -> Id {
+        self.machine
+    }
+    fn verbs(&self) -> &crate::verbs::VerbTable {
+        &self.verbs
     }
     fn row_uses(&self, row: &RowKey, hash: &BlobHash) -> bool {
         self.read.snapshot.blobs_of_row(row).contains(hash)
@@ -155,27 +169,12 @@ impl CallSource for Worker<'_> {
 
 mod board_seed;
 pub(crate) mod bound_place;
-mod calls_act;
-mod calls_agent;
-mod calls_blobs;
-mod calls_caller;
-mod calls_carry;
 mod calls_evidence;
-mod calls_fork;
 mod calls_grants;
-mod calls_memory;
-mod calls_models;
-mod calls_named;
-mod calls_ports;
-mod calls_producer;
-mod calls_scan;
 mod calls_settings;
+mod core_calls;
 pub(super) use calls_settings::Settings;
 mod calls_talk;
-mod calls_verbs;
-mod calls_view;
-mod calls_window;
-mod calls_work;
 mod fork_context;
 mod gate_facts;
 mod inner_act;
@@ -185,7 +184,6 @@ mod organ;
 pub(crate) mod runner;
 pub(super) mod sandboxed;
 mod seat;
-mod text;
 pub(crate) mod view_read;
 
 #[cfg(feature = "opened_for_its_tests")]
@@ -319,8 +317,6 @@ pub(super) fn never_sent_again(gate: &Gate, sender: &Name, call: &PortCall) -> b
         .any(|d| d.never_sent_again.contains(&marked))
 }
 
-/// A program call takes its holders and the reduced grade together. A normal chain (including
-/// a fill or forward) keeps the existing proof rules.
 /// Gate-proved armer and pinned program row for a firing of a `runs_armers_program` job.
 #[derive(Clone, Debug)]
 pub(crate) struct ArmersProgram {
@@ -330,6 +326,21 @@ pub(crate) struct ArmersProgram {
     pub(crate) started_at: Option<core_rows::scope::Moment>,
 }
 
+enum InnerRoute {
+    Verb,
+    Viewer,
+    Fill {
+        line: PortCall,
+        slot: (CallId, u32),
+        bound: Option<(RowKey, Id)>,
+    },
+    Forward {
+        carried: crate::types::CarriedBy,
+        slot: (CallId, u32),
+    },
+}
+
+/// A caller program changes the holders and the proof grade together.
 pub(crate) enum InnerCaller {
     Chain(Vec<Holder>, Option<Id>),
     Program(Vec<Holder>),
@@ -611,9 +622,6 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
             .or_else(|| self.program_answer_handed.clone())
     }
 
-    calls_view::gate_viewer_disclosure_helpers!();
-    calls_settings::gate_open_point_setting_helpers!();
-
     /// Need ROOM-N3 (Design 12:33 + 14:01): hands the kept rows of a hearing entry's stretch to
     /// its direct nested calls (`scope.read_roster`, `dispatch.wake`).
     pub(crate) fn with_heard_rows(
@@ -776,13 +784,6 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
         super::run_cut::record_active_contributor(person, kind, source, admissible);
     }
 
-    /// Propagates accumulated contributors from this nested call context into a child `RunCutRecord`.
-    pub(crate) fn propagate_contributors_to(&self, child: &mut super::run_cut::RunCutRecord) {
-        let ledger = self.contributor_ledger();
-        child.contributors.merge_from(&ledger);
-    }
-
-    /// Returns a snapshot of the accumulated contributor ledger for this call context.
     pub(crate) fn contributor_ledger(&self) -> super::run_cut::ContributorLedger {
         self.contributors.borrow().clone()
     }
@@ -917,7 +918,28 @@ impl<'g> GateCalls<'g> {
 }
 
 impl<'g, G: CallSource> GateCalls<'g, G> {
-    /// Records a terminal stop refusal on this body's `calls.stopped` slot.
+    fn ensure_running(&self) -> Result<(), Refusal> {
+        match &*self.stopped.borrow() {
+            Some(refusal) => Err(refusal.clone()),
+            None => Ok(()),
+        }
+    }
+
+    fn already_lent() -> Refusal {
+        Refusal::new(
+            words::NESTED_TOO_DEEP,
+            "the Gate is already lent to a call of this body",
+        )
+    }
+
+    fn try_gate(&self) -> Result<std::cell::Ref<'_, &'g mut G>, Refusal> {
+        self.gate.try_borrow().map_err(|_| Self::already_lent())
+    }
+
+    fn try_gate_mut(&self) -> Result<std::cell::RefMut<'_, &'g mut G>, Refusal> {
+        self.gate.try_borrow_mut().map_err(|_| Self::already_lent())
+    }
+
     pub(super) fn record_stopped(&self, refusal: &Refusal) {
         self.stopped
             .borrow_mut()
@@ -957,9 +979,7 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
             carry::TARGET_REFUSED_WHY,
         );
         if refusal.word == crate::effect::words::REQUEST_CARRIES_LOGIN {
-            self.stopped
-                .borrow_mut()
-                .get_or_insert_with(|| handed.clone());
+            self.record_stopped(&handed);
         }
         InnerCall::Refused(handed)
     }
@@ -1009,7 +1029,7 @@ impl<'g> GateCalls<'g> {
         // After a port operation the verb did not declare or a request that carried a login, the act is stopped:
         // every later call of the core by this body answers that refusal and starts nothing, whatever the body did
         // with it.
-        if let Some(refusal) = self.stopped.borrow().clone() {
+        if let Err(refusal) = self.ensure_running() {
             return InnerCall::Refused(refusal);
         }
         if let Err(refusal) = self.no_carried_answer_held() {
@@ -1018,7 +1038,7 @@ impl<'g> GateCalls<'g> {
         match self.placed(verb, input) {
             Ok((input, at)) => {
                 let caller = InnerCaller::Chain(self.chain.clone(), key);
-                self.inner_act(verb, input, caller, None, None, at, None)
+                self.inner_act(verb, input, caller, at, InnerRoute::Verb)
             }
             Err(refusal) => InnerCall::Refused(refusal),
         }
@@ -1028,9 +1048,7 @@ impl<'g> GateCalls<'g> {
     /// (`CoreCalls::inner_outcome`), read from the act's kept call; it starts nothing and takes no number. An answer
     /// made from served rows is handed only where `call_verb` hands it on a run again: the inner act this act waited on.
     fn inner_outcome_read(&self, verb: &Name, input: &[u8]) -> Result<Option<InnerCall>, Refusal> {
-        if let Some(refusal) = self.stopped.borrow().clone() {
-            return Err(refusal);
-        }
+        self.ensure_running()?;
         let (input, _) = self.placed(verb, input)?;
         let call = self.next_inner_call(verb, &input);
         let held = crate::judge::held_of(call);
@@ -1039,12 +1057,7 @@ impl<'g> GateCalls<'g> {
         {
             return Ok(Some(self.inner_refused(refusal.clone())));
         }
-        let gate = self.gate.try_borrow().map_err(|_| {
-            Refusal::new(
-                super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )
-        })?;
+        let gate = self.try_gate()?;
         let now = gate.store.snapshot();
         let Some(kept) = crate::commit::find_call(&now, &call) else {
             return Ok(None);
@@ -1134,9 +1147,7 @@ impl<'g> GateCalls<'g> {
     /// takes, read as [`Self::inner_act`] answers a fill that ran before; nothing is run, numbered, bound or asked.
     // CHOICE[MR-9]: a kept answer made from served rows is judged with the fill's view made from an empty frame (the view of a fill is judged at the calling act's place, not from its request); an entry whose place is read from its input is told withheld.
     fn fill_outcome_read(&self, call: &PortCall) -> Result<Option<PortAnswer>, Refusal> {
-        if let Some(refusal) = self.stopped.borrow().clone() {
-            return Err(refusal);
-        }
+        self.ensure_running()?;
         // A try of a pack's work names each fill by its request as well (`slot_base`): without it no slot is known.
         if matches!(self.header.act.origin, Origin::Work { .. }) {
             return Err(Refusal::new(
@@ -1169,12 +1180,7 @@ impl<'g> GateCalls<'g> {
             };
             return Err(refusal);
         }
-        let gate = self.gate.try_borrow().map_err(|_| {
-            Refusal::new(
-                super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )
-        })?;
+        let gate = self.try_gate()?;
         let now = gate.store.snapshot();
         let Some(kept) = crate::commit::find_call(&now, &slot) else {
             if let Some(ended) = super::held::read_named_refusal(&now, &slot) {
@@ -1268,14 +1274,12 @@ impl<'g> GateCalls<'g> {
 }
 
 impl<'g, G: CallSource> GateCalls<'g, G> {
-    /// The origin of an act this body starts: a call of `verb`, or the fill of the operation `fills` names (need G1).
     fn nested_origin(
         &self,
         gate: &G,
         verb: &Name,
         chain: Vec<Holder>,
-        fills: Option<PortCall>,
-        bound: Option<(RowKey, core_base::fingerprint::Id)>,
+        route: InnerRoute,
         ordinal: u32,
     ) -> Result<Origin, Refusal> {
         // An inner write can commit before the outer floor is checked. Its origin carries keys
@@ -1289,10 +1293,12 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
         {
             return Err(crate::commit::held_floor_not_carried("start an inner act"));
         }
-        // The logical depth of a fill: it travels in the origin, also of a held fill, so a chain of fills that is held
-        // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
-        // How deep the calling act stands: its own depth when it is a fill, else what it carries as a verb called
-        // from inside one. A fill made here is one deeper; a verb called here carries the calling act's depth on.
+        // Held fills resume on a fresh stack, so the logical depth travels in the origin.
+        let (fills, bound, forward) = match route {
+            InnerRoute::Fill { line, bound, .. } => (Some(line), bound, None),
+            InnerRoute::Forward { carried, .. } => (None, None, Some(carried)),
+            InnerRoute::Verb | InnerRoute::Viewer => (None, None, None),
+        };
         let in_fill = match &self.header.act.origin {
             Origin::Nested {
                 fills: Some(outer), ..
@@ -1314,11 +1320,11 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
             depth,
             on_the_way: self.header.on_the_way.clone(),
         });
-        let above = match &self.header.act.origin {
+        let mut ancestors = match &self.header.act.origin {
             Origin::Nested { bound, .. } => bound.clone(),
             _ => Vec::new(),
         };
-        let bound = above.into_iter().chain(bound).collect();
+        ancestors.extend(bound);
         let read = self.read_so_far(gate);
         if !read.is_empty() {
             let read_state = gate.state(self.times);
@@ -1331,17 +1337,17 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
         let ledger = self.contributor_ledger();
         super::run_cut::merge_into_active_contributors(&ledger);
         // Need G34: the forward mark travels down to every act under a forward (DESIGN-READING line 1).
-        let carried = match &self.header.act.origin {
+        let carried = forward.or_else(|| match &self.header.act.origin {
             Origin::Nested { carried, .. } => carried.clone(),
             _ => None,
-        };
+        });
         Ok(Origin::Nested {
             outer: self.outer,
             chain,
             in_fill: if fills.is_some() { 0 } else { in_fill },
             fills,
             audience: self.header.audience.clone(),
-            bound,
+            bound: ancestors,
             read,
             carried,
             ordinal,
@@ -1370,7 +1376,17 @@ impl<'g> GateCalls<'g> {
             chain.push(filler);
         }
         let origin = self
-            .nested_origin(gate, &entry, chain, Some(call.line()), None, 0)
+            .nested_origin(
+                gate,
+                &entry,
+                chain,
+                InnerRoute::Fill {
+                    line: call.line(),
+                    slot: (slot, 0),
+                    bound: None,
+                },
+                0,
+            )
             .map_err(|_| withheld)?;
         let req = CallReq {
             call: slot,
@@ -1461,12 +1477,7 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
         else {
             return Ok((input.to_vec(), None));
         };
-        let gate = self.gate.try_borrow().map_err(|_| {
-            Refusal::new(
-                super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )
-        })?;
+        let gate = self.try_gate()?;
         if !gate
             .tables()
             .verbs
@@ -1501,12 +1512,7 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
         if at.is_some() {
             return Ok(call_place);
         }
-        let gate = self.gate.try_borrow().map_err(|_| {
-            Refusal::new(
-                super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )
-        })?;
+        let gate = self.try_gate()?;
         let Some(entry) = gate.tables().verbs.get(verb) else {
             return Ok(call_place);
         };
@@ -1570,10 +1576,12 @@ impl<'g> GateCalls<'g> {
             entry,
             input,
             chain,
-            Some((call.line(), slot, ordinal)),
-            bound,
             at,
-            None,
+            InnerRoute::Fill {
+                line: call.line(),
+                slot: (slot, ordinal),
+                bound,
+            },
         ) {
             InnerCall::Done(output) => PortAnswer::Answered(output),
             InnerCall::Held(held) => PortAnswer::Held(held),
@@ -1605,20 +1613,8 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
     }
 
     fn settings(&self) -> Result<Settings<'_>, Refusal> {
-        if let Some(refusal) = self.stopped.borrow().clone() {
-            return Err(refusal);
-        }
-        let machine = self
-            .gate
-            .try_borrow()
-            .map_err(|_| {
-                Refusal::new(
-                    super::words::NESTED_TOO_DEEP,
-                    "the Gate is already lent to a call of this body",
-                )
-            })?
-            .state(self.times)
-            .machine;
+        self.ensure_running()?;
+        let machine = self.try_gate()?.machine();
         Ok(Settings {
             view: self.header.memory.act_view(),
             machine,
@@ -1635,63 +1631,8 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
         machine: Option<core_base::fingerprint::Id>,
     ) -> Result<core_pack_api::SettingOrigin, Refusal> {
         let settings = self.settings()?;
-        let gate = self.gate.try_borrow().map_err(|_| {
-            Refusal::new(
-                super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )
-        })?;
+        let gate = self.try_gate()?;
         settings.origin(gate.folded(), key, machine)
-    }
-
-    fn check_room_member(
-        &self,
-        room: core_base::fingerprint::Id,
-        person: core_base::fingerprint::Id,
-    ) -> Option<bool> {
-        use core_rows::conversation::PORT_CONVERSATION_KEEPER;
-
-        if self.stopped.borrow().is_some() {
-            return Some(false);
-        }
-        let gate = self.gate.try_borrow().ok()?;
-        let keeper = gate
-            .tables()
-            .keeper_of(&PORT_CONVERSATION_KEEPER)
-            .is_some_and(|pin| pin.name == self.pack);
-        if !keeper || !gate.folded().people.is_in(&core_people::PersonId(person)) {
-            return Some(false);
-        }
-        let whole = self.header.memory.act_view().whole();
-        super::room_at_place_has_member(&whole, &gate.folded().people, self.place, room, person)
-    }
-
-    fn check_private_thread_member(
-        &self,
-        room: core_base::fingerprint::Id,
-        person: core_base::fingerprint::Id,
-    ) -> Option<bool> {
-        use core_rows::conversation::PORT_CONVERSATION_KEEPER;
-
-        if self.stopped.borrow().is_some() {
-            return Some(false);
-        }
-        let gate = self.gate.try_borrow().ok()?;
-        let keeper = gate
-            .tables()
-            .keeper_of(&PORT_CONVERSATION_KEEPER)
-            .is_some_and(|pin| pin.name == self.pack);
-        if !keeper || !gate.folded().people.is_in(&core_people::PersonId(person)) {
-            return Some(false);
-        }
-        let whole = self.header.memory.act_view().whole();
-        super::private_thread_at_place_has_member(
-            &whole,
-            &gate.folded().people,
-            self.place,
-            room,
-            person,
-        )
     }
 
     fn check_person_own_power(
@@ -1733,8 +1674,7 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
         )
         .ok()?
         .value;
-        let role_table =
-            core_grant::with_presets(role_val, gate.state(self.times).verbs.role_presets());
+        let role_table = core_grant::with_presets(role_val, gate.verbs().role_presets());
         let allowed = crate::judge::judge_with_max_hops_folded(
             gate.folded(),
             &gate.tables().keys,
@@ -1775,13 +1715,9 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
         }
         let gate = self.gate.try_borrow().ok()?;
         // The mark is the word of the verb's own pack: a hook of another pack in this act has none.
-        let may_ask = gate
-            .state(self.times)
-            .verbs
-            .get(&self.header.act.verb)
-            .is_some_and(|row| {
-                row.owner == self.pack && row.entry.marks.contains(&VerbMark::AsksLiveAgent)
-            });
+        let may_ask = gate.verbs().get(&self.header.act.verb).is_some_and(|row| {
+            row.owner == self.pack && row.entry.marks.contains(&VerbMark::AsksLiveAgent)
+        });
         if !may_ask {
             return Some(false);
         }
@@ -2123,7 +2059,12 @@ impl GateCalls<'_, Worker<'_>> {
         if view_read::refuses(self, verb).is_some() {
             return InnerCall::Refused(self.gate.borrow().defer());
         }
-        let prep = match self.prepare_inner_act(verb, input, caller, None, None, at, None, viewer) {
+        let route = if viewer {
+            InnerRoute::Viewer
+        } else {
+            InnerRoute::Verb
+        };
+        let prep = match self.prepare_inner_act(verb, input, caller, at, route) {
             Ok(prep) => prep,
             Err(answer) => return answer,
         };
@@ -2144,287 +2085,6 @@ impl GateCalls<'_, Worker<'_>> {
     }
 }
 
-impl CoreCalls for GateCalls<'_, Worker<'_>> {
-    calls_grants::slot_expect_grants!();
-    calls_grants::slot_owners!();
-    calls_grants::slot_person_has_own_power!();
-    calls_grants::slot_grant_basis!();
-    calls_grants::slot_settled_by!();
-    calls_grants::slot_version_made_by_owner_access!();
-    calls_grants::slot_person_is_in!();
-    calls_grants::slot_companion_of!();
-    calls_grants::slot_is_companion_of_for_whom!();
-    calls_grants::slot_artifact_file_place!();
-    calls_grants::slot_readers_cover_place!();
-    calls_memory::slot_memory!();
-    calls_memory::slot_row_writer_class!();
-    calls_caller::slot_called_by_a_body!();
-    calls_caller::slot_calling_pack!();
-    calls_view::slot_read_as_viewer!();
-    calls_act::slot_act_spent_micros!();
-    calls_act::slot_reads_end_by!();
-    calls_settings::slot_setting_at!();
-    calls_settings::slot_setting_of_person!();
-    calls_settings::slot_setting_at_row!();
-    calls_settings::slot_setting_origin!();
-    calls_settings::slot_setting_decided!();
-    calls_talk::slot_wake_pause_current!();
-    calls_talk::slot_turn_making_model!();
-    calls_talk::slot_room_has_member!();
-    calls_talk::slot_private_thread_has_member!();
-    calls_agent::slot_person_is_live_agent!();
-    calls_agent::slot_agent_run!();
-    calls_agent::slot_actor_in_lineage_of!();
-    calls_scan::slot_first_secret_pattern!();
-    calls_models::slot_made_with_of_version!();
-    calls_models::slot_models_of_persons_acts!();
-    calls_evidence::overrides!();
-    calls_memory::slot_question_vector!();
-    calls_verbs::slot_firing_started_at!();
-    calls_work::slot_run_of_act!();
-    calls_blobs::slot_read_blob!();
-
-    fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
-        if let Some(err) = self.stopped.borrow().clone() {
-            return InnerCall::Refused(err);
-        }
-        match self.placed(verb, input) {
-            Ok((input, at)) => self.inner_read(verb, input, self.chain.clone().into(), at, false),
-            Err(err) => InnerCall::Refused(err),
-        }
-    }
-    fn has_embedder(&self) -> bool {
-        let worker = self.gate.borrow();
-        if worker.bound_index_space().is_some() {
-            worker.deferred.set(true);
-        }
-        false
-    }
-    fn call_as_caller(&self, _: &Name, _: &[u8]) -> InnerCall {
-        InnerCall::Refused(self.gate.borrow().defer())
-    }
-    fn inner_outcome(&self, _: &Name, _: &[u8]) -> Option<InnerCall> {
-        Some(InnerCall::Refused(self.gate.borrow().defer()))
-    }
-    fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
-        PortAnswer::Refused(self.gate.borrow().defer())
-    }
-    fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-        Some(PortAnswer::Refused(self.gate.borrow().defer()))
-    }
-    // Secret taint is classified against live keystore custody, not just stored rows.
-    fn bytes_taint(&self, _: &[u8]) -> Result<core_pack_api::BlobTaint, Refusal> {
-        Err(self.gate.borrow().defer())
-    }
-    fn blob_taint(
-        &self,
-        _: &dyn View,
-        _: &RowKey,
-        _: &BlobHash,
-    ) -> Result<core_pack_api::BlobTaint, Refusal> {
-        Err(self.gate.borrow().defer())
-    }
-    fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
-        Err(self.gate.borrow().defer())
-    }
-    fn act_random(&self) -> Result<[u8; 32], Refusal> {
-        Err(self.gate.borrow().defer())
-    }
-}
-
-impl CoreCalls for GateCalls<'_> {
-    fn note_run_fact(&self, fact: core_pack_api::run_evidence::ProducerFact) {
-        self.run_facts.borrow_mut().push(fact);
-    }
-
-    calls_grants::slot_expect_grants!();
-
-    calls_memory::slot_memory!();
-    calls_memory::slot_question_vector!();
-    calls_memory::slot_has_embedder!();
-    calls_memory::slot_supersede_own_claim!();
-    calls_memory::slot_delete_own_kind_picked!();
-    calls_memory::slot_bind_goes_with!();
-    calls_memory::slot_row_writer_class!();
-
-    calls_work::slot_work_not_asked_again!();
-    calls_settings::slot_setting_at_row!();
-
-    calls_grants::slot_owners!();
-
-    calls_talk::slot_wake_pause_current!();
-
-    text::slot_text_in_force!();
-
-    calls_named::slot_named_outcome!();
-
-    calls_named::slot_duplex_outcome!();
-
-    calls_caller::slot_called_by_a_body!();
-
-    calls_carry::slot_carry_session!();
-
-    calls_carry::slot_forward!();
-
-    calls_verbs::slot_call_as_caller!();
-
-    calls_verbs::slot_run_armers_program!();
-
-    calls_verbs::slot_firing_started_at!();
-
-    calls_view::slot_read_as_viewer!();
-
-    calls_verbs::slot_call_verb!();
-
-    calls_blobs::slot_stage_blob!();
-
-    calls_blobs::slot_read_blob!();
-
-    calls_ports::slot_call_port!();
-
-    calls_settings::slot_setting_at!();
-
-    calls_settings::slot_setting_of_person!();
-
-    calls_settings::slot_setting_origin!();
-
-    calls_settings::slot_setting_decided!();
-
-    calls_ports::slot_fill_outcome!();
-
-    calls_verbs::slot_inner_outcome!();
-
-    calls_act::slot_act_random!();
-
-    calls_act::slot_act_spent_micros!();
-
-    calls_act::slot_reads_end_by!();
-
-    calls_act::slot_guest_span!();
-
-    calls_models::slot_made_with_of_version!();
-
-    calls_talk::slot_turn_making_model!();
-
-    calls_talk::slot_room_has_member!();
-
-    calls_talk::slot_private_thread_has_member!();
-
-    calls_grants::slot_person_has_own_power!();
-
-    calls_grants::slot_person_is_in!();
-
-    calls_grants::slot_companion_of!();
-
-    calls_grants::slot_is_companion_of_for_whom!();
-
-    calls_grants::slot_artifact_file_place!();
-
-    calls_grants::slot_readers_cover_place!();
-
-    calls_models::slot_models_of_persons_acts!();
-
-    calls_scan::slot_first_secret_pattern!();
-
-    calls_scan::slot_bytes_taint!();
-
-    calls_scan::slot_blob_taint!();
-
-    calls_caller::slot_calling_pack!();
-
-    calls_work::slot_run_of_act!();
-
-    calls_agent::slot_agent_run!();
-
-    calls_fork::slot_fork_context!();
-
-    calls_agent::slot_child_layout!();
-
-    calls_agent::slot_person_is_live_agent!();
-
-    calls_agent::slot_actor_in_lineage_of!();
-
-    calls_grants::slot_grant_basis!();
-
-    calls_grants::slot_settled_by!();
-
-    calls_grants::slot_version_made_by_owner_access!();
-
-    calls_verbs::slot_take_waiting_outer_verb!();
-
-    calls_verbs::slot_waiting_outer_reads_record!();
-
-    calls_evidence::overrides!();
-    calls_producer::overrides!();
-    calls_window::overrides!();
-}
-
-impl<'g> GateCalls<'g> {
-    pub(super) fn caller_program_holders(&self) -> Option<&[Holder]> {
-        self.caller_program
-    }
-
-    pub(super) fn placed_for_proposal(
-        &self,
-        verb: &Name,
-        input: &[u8],
-    ) -> Result<(Vec<u8>, Option<Place>), Refusal> {
-        self.placed(verb, input)
-    }
-
-    pub(super) fn borrow_gate(
-        &self,
-    ) -> Result<std::cell::Ref<'_, &'g mut Gate>, std::cell::BorrowError> {
-        self.gate.try_borrow()
-    }
-
-    pub(super) fn proposal_times(&self) -> Times {
-        self.times
-    }
-
-    pub(super) fn proposal_place(&self) -> Place {
-        self.place
-    }
-
-    pub(super) fn proposal_for_whom(&self) -> Option<Holder> {
-        self.for_whom
-    }
-
-    pub(super) fn proposal_outer(&self) -> CallId {
-        self.outer
-    }
-
-    pub(super) fn proposal_sign_in_alone(&self) -> bool {
-        self.of_first.sign_in_alone
-    }
-
-    pub(super) fn peek_next_inner_call(&self, verb: &Name, input: &[u8]) -> CallId {
-        self.next_inner_call(verb, input)
-    }
-
-    pub(super) fn is_dropped_held(&self, held: &HeldId) -> bool {
-        self.dropped.as_ref().is_some_and(|(h, _)| h == held)
-    }
-
-    pub(super) fn inner_act_as_program(
-        &self,
-        verb: &Name,
-        input: Vec<u8>,
-        holders: Vec<Holder>,
-        at: Option<Place>,
-    ) -> InnerCall {
-        self.inner_act(
-            verb,
-            input,
-            InnerCaller::Program(holders),
-            None,
-            None,
-            at,
-            None,
-        )
-    }
-}
-
 impl<'g, G: CallSource> GateCalls<'g, G> {
     fn program_caller(&self, verb: &Name) -> Result<InnerCaller, Refusal> {
         let holders = self.caller_program.ok_or_else(|| {
@@ -2433,9 +2093,7 @@ impl<'g, G: CallSource> GateCalls<'g, G> {
                 "this act does not run a caller's program",
             )
         })?;
-        if let Some(refusal) = self.stopped.borrow().clone() {
-            return Err(refusal);
-        }
+        self.ensure_running()?;
         self.no_carried_answer_held()?;
         let gate = self.gate.try_borrow().map_err(|_| {
             Refusal::new(
@@ -2467,12 +2125,7 @@ impl<'g> GateCalls<'g> {
                 "only a step of a bridge's run forwards",
             ));
         };
-        let gate = self.gate.try_borrow().map_err(|_| {
-            Refusal::new(
-                super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )
-        })?;
+        let gate = self.try_gate()?;
         let work = core_run::WorkId(*work);
         carry::live_session_in(&gate.store.snapshot(), &gate.tables.pins, work)
             .map(|session| (session, work))
@@ -2524,9 +2177,7 @@ impl<'g> GateCalls<'g> {
     fn check_port_line(&self, call: &PortCall) -> Result<(), Refusal> {
         // The act was stopped by an earlier call of this body (an operation its verb did not declare, or a request
         // that carried a login): nothing more.
-        if let Some(refusal) = self.stopped.borrow().clone() {
-            return Err(refusal);
-        }
+        self.ensure_running()?;
         // The verb lists the port operations its body may call; a call beyond the list is stopped with a word that
         // names the missing line, and the act ends with it whatever the body does with the refusal.
         // TRIAL[gate-T12-undeclared-ask]: the builders' paragraph also opens one ask for the missing line; no ask is opened here.
@@ -2581,14 +2232,8 @@ impl<'g> GateCalls<'g> {
         // refused at the door (its filler off, not a filler, none named) must not move the numbers of the calls
         // after it between two runs of one body, or a fill that landed would be done again under a new number.
         let (slot, ordinal) = self.fill_slot(&call.line(), request);
-        let lent = || {
-            Refusal::new(
-                super::words::NESTED_TOO_DEEP,
-                "the Gate is already lent to a call of this body",
-            )
-        };
         let reach = {
-            let gate = self.gate.try_borrow().map_err(|_| lent())?;
+            let gate = self.try_gate()?;
             let Some(port) = gate.tables.ports.get(&call.port) else {
                 if let Some(filler) = &call.filler
                     && *filler != core_pack::CORE
@@ -2617,7 +2262,7 @@ impl<'g> GateCalls<'g> {
             if reach == Reach::Inside && call.port == core_pack_api::runner::PORT {
                 // Need G23: the Gate fills the runner port itself, with the host's local runner.
                 drop(gate);
-                let mut gate = self.gate.try_borrow_mut().map_err(|_| lent())?;
+                let mut gate = self.try_gate_mut()?;
                 return self.runner_call(&mut gate, call, slot, request);
             }
             if reach == Reach::Inside && call.port == core_pack_api::gate_facts::PORT {
@@ -2777,7 +2422,7 @@ impl<'g> GateCalls<'g> {
         debug_assert_eq!(reach, Reach::ReadOutside);
         let number = self.reads.get();
         self.reads.set(number.saturating_add(1));
-        let mut gate = self.gate.try_borrow_mut().map_err(|_| lent())?;
+        let mut gate = self.try_gate_mut()?;
         let (carried, marked) = (
             self.header
                 .route
@@ -2815,18 +2460,84 @@ impl<'g> GateCalls<'g> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use super::{FirstProof, GateCalls};
     use crate::Gate;
-    use crate::open::{OpenArgs, Start, StoreAt};
-    use crate::types::{CallAnswer, CallId, CallReq, Times};
-    use core_base::register::{Name, Refusal};
-    use core_pack_api::{
-        ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome,
-        HookPoint, Pin, PortAnswer, PortCall, VerbDecl, Version, read_input,
+    use crate::call::tests::{
+        done, refused,
+        rooted::{Vault, open_args},
     };
-    use core_rows::scope::Moment;
-    use core_rows::store::View;
+    use crate::call::{Flight, admit, body_view, judge_flight, port_facts};
+    use crate::open::vault_place;
+    use crate::types::{CallReq, CoreFacts, Origin, ReadState, Times};
+    use crate::view::NarrowedView;
+    use crate::walk::verbs::verbs;
+    use core_base::register::Name;
+    use core_gate_read::view::run_sight::RunSight;
+    use core_pack_api::{
+        ActInput, Answer, BodyForm, Declaration, PortAnswer, PortCall, VerbDecl, Version,
+        read_input,
+    };
     use std::sync::Arc;
+
+    pub(crate) fn admitted(gate: &Gate, req: CallReq, time: Times) -> Flight {
+        admit(gate, req, Origin::Host, FirstProof::default(), time)
+            .unwrap_or_else(|e| panic!("{e:?}"))
+    }
+
+    pub(crate) fn core_facts(read: &ReadState) -> CoreFacts<'_> {
+        CoreFacts {
+            folded: &read.folded,
+            tables: &read.tables,
+            machine: read.machine,
+            copy: read.copy,
+            times: read.times,
+            signer: None,
+            large_bytes_of: &|_| Vec::new(),
+            parent_fields: &[],
+            called_by: None,
+            children_in_vault: &|_, _| Vec::new(),
+            live_held_of: &|_| Ok(Default::default()),
+            grant_basis: core_decls::grant::GrantBasis::None,
+            heard_rows: None,
+            person_labels_of: &|_| None,
+        }
+    }
+
+    // Use the same signed request, view and port facts as a real pack. Only the
+    // per-run restriction and the pre-commit observations need a test seam.
+    pub(in crate::call) fn with_nested_call<T>(
+        gate: &mut Gate,
+        req: CallReq,
+        time: Times,
+        sight: Option<RunSight>,
+        probe: impl FnOnce(&mut GateCalls<'_>, &NarrowedView) -> T,
+    ) -> T {
+        let f = admitted(gate, req, time);
+        let read = gate.read_state(time);
+        let judged = judge_flight(gate, &read, &f, true).unwrap();
+        let mut view = body_view(&read, &f, &judged, None, &gate.public_places);
+        if let Some(sight) = sight {
+            view = view.with_run_sight(sight);
+        }
+        let header = port_facts(&read, &f, &judged, None, &judged.context(), &view);
+        let mut calls = GateCalls::new(
+            gate,
+            judged.owner.clone(),
+            f.call,
+            f.request,
+            &judged.power.holders,
+            f.row.entry.runs_caller_program,
+            f.actor.carries(),
+            f.for_whom,
+            judged.input.place,
+            time,
+            None,
+            None,
+            header,
+        );
+        probe(&mut calls, &view)
+    }
 
     const CALLER: Name = Name::new("portprobe");
     const CALLER_ASK: Name = Name::new("portprobe.ask");
@@ -2835,166 +2546,59 @@ mod tests {
     const GHOST_ROOM: Name = Name::new("ghost.room");
     const GHOST_ROOM_STANDING: Name = Name::new("ghost.room.standing");
 
-    fn at(ms: u64) -> Times {
-        Times {
-            recording: Moment(ms),
-            authority: Moment(ms),
-        }
-    }
-
-    fn caller_decl() -> Declaration {
-        let mut d = Declaration::new(CALLER, Version::new(1, 0, 0));
-        d.body = BodyForm::Compiled;
-        d.verbs = vec![
-            VerbDecl::read(CALLER_ASK, CALLER_FORM, CALLER_FORM)
-                .calling(GHOST_ROOM, GHOST_ROOM_STANDING),
-        ];
-        d
-    }
-
-    struct CallerBody(Declaration);
-
-    impl CompiledBody for CallerBody {
-        fn pin(&self) -> Pin {
-            self.0.pin()
-        }
-
-        fn call(
-            &self,
-            _name: &Name,
-            cx: &ActContext,
-            _view: &dyn View,
-            input: &[u8],
-            core: &dyn CoreCalls,
-        ) -> Result<Answer, Refusal> {
-            let read = read_input(&self.0.verbs[0], &cx.place, input)?;
-            let call = if read.args.as_slice() == b"with" {
-                PortCall::new(GHOST_ROOM, GHOST_ROOM_STANDING).filled_by(GHOST)
-            } else {
-                PortCall::new(GHOST_ROOM, GHOST_ROOM_STANDING)
-            };
-            match core.call_port(&call, &[], None) {
+    #[test]
+    fn missing_port_returns_route_halted_only_when_filler_is_not_installed() {
+        let mut decl = Declaration::new(CALLER, Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        let ask = VerbDecl::read(CALLER_ASK, CALLER_FORM, CALLER_FORM)
+            .calling(GHOST_ROOM, GHOST_ROOM_STANDING);
+        decl.verbs.push(ask.clone());
+        let body = verbs(decl.pin(), move |call| {
+            let input = read_input(&ask, &call.context.place, call.input)?;
+            let mut port = PortCall::new(GHOST_ROOM, GHOST_ROOM_STANDING);
+            if input.args == b"with" {
+                port = port.filled_by(GHOST);
+            }
+            match call.core.call_port(&port, &[], None) {
                 PortAnswer::Refused(refusal) => Err(refusal),
                 _ => Ok(Answer::default()),
             }
-        }
-
-        fn hook(
-            &self,
-            _hook: &Name,
-            _cx: &ActContext,
-            _view: &dyn View,
-            _point: &HookPoint,
-        ) -> Result<Vec<HookOutcome>, Refusal> {
-            Ok(Vec::new())
-        }
-    }
-
-    fn call_owner(gate: &mut Gate, tag: &[u8], verb: Name, args: Vec<u8>, ms: u64) -> CallAnswer {
-        let call = CallId::of(&[tag]);
-        let req = CallReq {
-            call,
-            verb,
-            input: ActInput {
-                args,
+        });
+        let mut vault = Vault::installed(open_args(vec![decl], vec![Arc::new(body)]));
+        let ask = |vault: &mut Vault, args: &[u8]| {
+            let input = ActInput {
+                args: args.to_vec(),
                 ..ActInput::default()
-            }
-            .encode(),
-            presented: gate.present_signing_key(call, at(ms)).unwrap(),
-            place: core_vault::log::log_place(),
-            for_whom: None,
+            };
+            refused(vault.call_at(CALLER_ASK, input, vault_place())).0
         };
-        gate.call(req, at(ms))
-    }
-
-    #[test]
-    fn missing_port_returns_route_halted_only_when_filler_is_not_installed() {
-        let decl = caller_decl();
-        let mut gate = Gate::open(OpenArgs {
-            store: StoreAt::InMemory,
-            keystore: core_secret::Keystore::in_memory(),
-            compiled: vec![decl.clone()],
-            bodies: vec![Arc::new(CallerBody(decl.clone()))],
-            ports: crate::Ports::default(),
-            start: Start::OwnersKey,
-            first_person: "Owner".into(),
-            times: at(1000),
-        })
-        .unwrap();
-        assert!(matches!(
-            call_owner(
-                &mut gate,
-                b"install-caller",
-                core_pack::verbs::INSTALL,
-                decl.encode(),
-                1010
-            ),
-            CallAnswer::Done { .. }
-        ));
-        gate.tick(at(1020), crate::tick::TickBudget::default());
-
-        assert!(gate.tables.ports.get(&GHOST_ROOM).is_none());
-
-        // 1. Named filler has NO catalogue row in this vault -> pack.route_halted ("not installed").
-        let CallAnswer::Refused { refusal, .. } = call_owner(
-            &mut gate,
-            b"ask-uninstalled",
-            CALLER_ASK,
-            b"with".to_vec(),
-            1030,
-        ) else {
-            panic!("expected refusal when ghost is not installed");
-        };
-        assert_eq!(refusal.word, core_pack::words::ROUTE_HALTED);
+        assert!(vault.gate.tables.ports.get(&GHOST_ROOM).is_none());
+        let uninstalled = ask(&mut vault, b"with");
+        assert_eq!(uninstalled.word, core_pack::words::ROUTE_HALTED);
         assert!(
-            refusal
+            uninstalled
                 .why
                 .starts_with("the pack ghost is not installed in this vault"),
             "unexpected why: {}",
-            refusal.why
+            uninstalled.why
         );
+        let unnamed = ask(&mut vault, b"none");
+        assert_eq!(unnamed.word, crate::words::NOT_AVAILABLE_HERE);
 
-        // 2. Call with no filler named -> gate.not_available_here.
-        let CallAnswer::Refused { refusal, .. } = call_owner(
-            &mut gate,
-            b"ask-no-filler",
-            CALLER_ASK,
-            b"none".to_vec(),
-            1040,
-        ) else {
-            panic!("expected refusal when no filler is named");
+        let ghost = Declaration::new(GHOST, Version::new(0, 1, 0));
+        let input = ActInput {
+            args: ghost.encode(),
+            ..ActInput::default()
         };
-        assert_eq!(refusal.word, crate::words::NOT_AVAILABLE_HERE);
-
-        // 3. Install ghost WITHOUT declaring `ghost.room` -> catalogue row exists, port still absent -> gate.not_available_here.
-        let ghost_decl = Declaration::new(GHOST, Version::new(0, 1, 0));
-        assert!(matches!(
-            call_owner(
-                &mut gate,
-                b"install-ghost",
-                core_pack::verbs::INSTALL,
-                ghost_decl.encode(),
-                1050
-            ),
-            CallAnswer::Done { .. }
-        ));
-        gate.tick(at(1060), crate::tick::TickBudget::default());
-
-        assert!(gate.tables.ports.get(&GHOST_ROOM).is_none());
+        done(vault.call_at(core_pack::verbs::INSTALL, input, vault_place()));
+        vault.tick();
+        assert!(vault.gate.tables.ports.get(&GHOST_ROOM).is_none());
         assert!(
-            core_pack::read_row(&gate.store.snapshot(), &GHOST)
+            core_pack::read_row(&vault.gate.store.snapshot(), &GHOST)
                 .unwrap()
                 .is_some()
         );
-        let CallAnswer::Refused { refusal, .. } = call_owner(
-            &mut gate,
-            b"ask-installed-no-port",
-            CALLER_ASK,
-            b"with".to_vec(),
-            1070,
-        ) else {
-            panic!("expected refusal when ghost is installed without ghost.room");
-        };
-        assert_eq!(refusal.word, crate::words::NOT_AVAILABLE_HERE);
+        let missing = ask(&mut vault, b"with");
+        assert_eq!(missing.word, crate::words::NOT_AVAILABLE_HERE);
     }
 }

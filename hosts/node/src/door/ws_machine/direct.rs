@@ -5,6 +5,7 @@ use crate::outside::iroh::IrohPath;
 use core_gate::types::Times;
 use host_iroh_transport::join::{LIFETIME, Listener, Request, Step};
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 enum Pending {
     Challenge(CallId, Times),

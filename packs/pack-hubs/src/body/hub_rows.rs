@@ -37,26 +37,26 @@ fn from_word<T: DeserializeOwned>(word: &str) -> Option<T> {
 }
 
 /// What a hub's entity says, or none when a field does not read.
-fn seen(hub: Id, entity: EntityBody) -> Option<HubSeen> {
+fn seen(hub: Id, mut entity: EntityBody) -> Option<HubSeen> {
     let kind: HubKind = from_word(entity.fields.get(field::KIND)?)?;
     let trust: HubTrust = from_word(entity.fields.get(field::TRUST)?)?;
     let filler = match entity.fields.get(field::FILLER) {
         Some(name) => Some(Name::parse(name).ok()?),
         None => None,
     };
-    Some(HubSeen { hub, name: entity.label, kind, endpoint: entity.fields.get(field::ENDPOINT)?.clone(), trust, filler })
+    Some(HubSeen { hub, name: entity.label, kind, endpoint: entity.fields.remove(field::ENDPOINT)?, trust, filler })
 }
 
 /// The hub as the call may see it: its row and what it says. A hub out of reach is one that is not there.
 pub(super) fn hub_shown(view: &dyn View, cx: &ActContext, hub: &Id) -> Result<(Row, HubSeen), Refusal> {
     let (row, entity) = read_entity(view, &EntityId(*hub)).filter(|(row, _)| row.kind == kinds::HUB && in_reach(cx, &row.place)).ok_or_else(|| no_such_hub(hub))?;
-    let seen = seen(*hub, entity).ok_or_else(|| invalid("the hub's row does not read as a hub".to_string()))?;
+    let seen = seen(*hub, entity).ok_or_else(|| invalid("the hub's row does not read as a hub"))?;
     Ok((row, seen))
 }
 
 /// The followed refs of a hub that the call may see, in key order.
 pub(super) fn refs_of(view: &dyn View, cx: &ActContext, hub: &Id) -> Vec<RefRow> {
-    own_rows(view, cx, &kinds::REF, &refs_prefix(hub)).iter().filter_map(|(_, row)| stored(row).ok()).collect()
+    own_rows(view, cx, &kinds::REF, &refs_prefix(hub)).filter_map(|(_, row)| stored(&row).ok()).collect()
 }
 
 impl HubsBody {
@@ -72,7 +72,7 @@ impl HubsBody {
         // location that carries a login is refused here, before any row is written.
         check_hub_text(&args.endpoint, "skill hub endpoint must be non-empty configurable data").map_err(invalid)?;
         let endpoint = match args.kind {
-            HubKind::HttpIndex => checked_hub_url(&args.endpoint).map(|_| args.endpoint.clone()),
+            HubKind::HttpIndex => checked_hub_url(&args.endpoint).map(|_| args.endpoint),
             HubKind::Git => checked_git_endpoint(&args.endpoint),
             HubKind::LocalDir => checked_local_endpoint(&args.endpoint),
         }
@@ -90,7 +90,7 @@ impl HubsBody {
         };
         let new = NewEntity { origin: cx.act.to_stored().to_vec(), place: cx.place, label: args.name, fields, level: level::PRIVATE, document: None, source, written_from: Vec::new() };
         let (EntityId(hub), batch) = memory.put_entity(view, self.kind(&kinds::HUB), &who, new)?;
-        done(&HubDone { hub, refs: 0 }, batch)
+        Ok(done(&HubDone { hub, refs: 0 }, batch))
     }
 
     /// `hubs.remove`: the hub is archived and its refs, their update rows and the packages fetched from it and
@@ -103,7 +103,7 @@ impl HubsBody {
                 batch = batch.delete(key);
             }
         }
-        done(&HubDone { hub: args.hub, refs: 0 }, batch)
+        Ok(done(&HubDone { hub: args.hub, refs: 0 }, batch))
     }
 
     /// `hubs.ref.set`: what is followed and how. The pin moves only here; what a fetch saw and what was taken
@@ -124,7 +124,7 @@ impl HubsBody {
         row.followed().check().map_err(invalid)?;
         let refs = refs_of(view, cx, &args.hub).len() + usize::from(new_ref);
         let batch = Batch::new().put(draft(key, kinds::REF, hub_row.place, &row)?);
-        done(&HubDone { hub: args.hub, refs: u32::try_from(refs).unwrap_or(u32::MAX) }, batch)
+        Ok(done(&HubDone { hub: args.hub, refs: u32::try_from(refs).unwrap_or(u32::MAX) }, batch))
     }
 
     /// `hubs.list`: every hub the call may see, with its followed refs.
@@ -154,13 +154,13 @@ impl HubsBody {
             (Some(filler), _) => {
                 // The request is made from the hub's row: the fill is bound to it at the version read.
                 let bound_to_the_hub = BoundEnvelope::of_row(hub_key(&args.hub), hub_row.version(), cx.actor.id);
-                let sent = args.query.clone().filter(|_| sends_words);
-                let answer = match core.call_port(&PortCall::new(ports::TRANSPORT, ports::TRANSPORT_LIST).filled_by(filler), &encode(&ListRequest { hub, query: sent }), Some(&bound_to_the_hub)) {
+                let (query, local) = if sends_words { (args.query, None) } else { (None, args.query) };
+                let answer = match core.call_port(&PortCall::new(ports::TRANSPORT, ports::TRANSPORT_LIST).filled_by(filler), &encode(&ListRequest { hub, query }), Some(&bound_to_the_hub)) {
                     PortAnswer::Held(held) => return Ok(Answer::waiting_on(held)),
                     other => other.answered()?,
                 };
                 let listing = exactly(&answer).filter(|_| answer.len() <= max_bytes).ok_or_else(|| Refusal::new(words::HUB_ANSWER_UNREADABLE, format!("the transport's listing does not read, or is larger than {} allows ({max_bytes} bytes)", keys::INDEX_MAX_BYTES)))?;
-                if sends_words { listing } else { http_index::sifted(listing, args.query.as_deref()) }
+                http_index::sifted(listing, local.as_deref())
             }
             (None, HubKind::HttpIndex) => http_index::list(core, &hub, args.query.as_deref(), max_bytes)?,
             (None, HubKind::Git | HubKind::LocalDir) => return Err(transport_not_built()),

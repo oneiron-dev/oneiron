@@ -1,12 +1,13 @@
-//! Unit tests for the projector: adapters on the actual engine read types, marker rules,
-//! causal edges, heads at T, dedup, clustering and the exact wire JSON shape.
-
-use super::*;
+use super::{
+    ArtifactVersions, ClusterKind, EdgeKind, EventKind, Marker, RunInput, TimelineEdge,
+    TimelineEvent, TimelineInputs, TimelineSnapshot, TurnInput, WakeInput, artifact_heads_at,
+    event_from_turn_seen, experiment_heads_at, fork_restore_target, project,
+};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_decls::grant::{Holder, HolderKind};
+use core_decls::grant::Holder;
 use core_gate::types::{CallId, Receipt, ReceiptEnd, ReceiptId};
-use core_rows::scope::{Axis, Moment, Place};
+use core_rows::scope::{Moment, Place};
 use core_rows::store::{BlobHash, RowKey};
 use forms_artifacts::{VersionAsked, VersionSeen};
 use forms_dispatch::{Cause, ChildStart, MessageClass, RunRef, SeatRun, WakeShown};
@@ -14,10 +15,10 @@ use forms_experiment_loop::{AxisKind, AxisMeasured, Scorer, Target, VerdictShown
 use forms_talk::{
     End, ExchangeKind, ExchangePart, ExchangeRole, ExchangeRun, Turn, TurnMark, TurnSeen,
 };
+use serde_json::{Value, json};
 
 fn tid(n: u8) -> Id {
-    let part: &[u8] = &[n];
-    Id::of(Purpose::new("swarm.history.test"), &[part])
+    Id::of(Purpose::new("swarm.history.test"), &[&[n]])
 }
 
 fn tid_hex(n: u8) -> String {
@@ -25,19 +26,7 @@ fn tid_hex(n: u8) -> String {
 }
 
 fn rowkey(table: &'static str, key: &[u8]) -> RowKey {
-    RowKey {
-        table: Name::new(table),
-        key: key.to_vec(),
-    }
-}
-
-fn place_world(id: u8) -> Place {
-    Place {
-        world: tid(id),
-        facet: Axis::Whole,
-        relationship: Axis::Whole,
-        project: Axis::Whole,
-    }
+    RowKey::new(Name::new(table), key)
 }
 
 fn receipt(id: u8, call: u8, verb: &'static str, end: ReceiptEnd, at: u64) -> Receipt {
@@ -45,15 +34,9 @@ fn receipt(id: u8, call: u8, verb: &'static str, end: ReceiptEnd, at: u64) -> Re
         id: ReceiptId(tid(id)),
         call: CallId(tid(call)),
         verb: Name::new(verb),
-        actor: Holder {
-            kind: HolderKind::Person,
-            id: tid(90),
-        },
-        for_whom: Holder {
-            kind: HolderKind::Person,
-            id: tid(91),
-        },
-        place: place_world(92),
+        actor: Holder::person(tid(90)),
+        for_whom: Holder::person(tid(91)),
+        place: Place::whole_world(tid(92)),
         at: Moment(at),
         machine: tid(93),
         under: vec![],
@@ -161,7 +144,7 @@ fn wake_shown(wake: u8, at: u64) -> WakeShown {
         class: MessageClass::FollowUp,
         from: None,
         at: Moment(at),
-        place: place_world(98),
+        place: Place::whole_world(tid(98)),
         job: None,
     }
 }
@@ -181,18 +164,9 @@ fn seat_run_agent(n: u64) -> SeatRun {
     }
 }
 
-fn project_turns(turns: &[TurnSeen]) -> TimelineSnapshot {
-    let inputs: Vec<TurnInput> = turns
-        .iter()
-        .map(|seen| TurnInput {
-            seen,
-            exchange: &[],
-        })
-        .collect();
-    project(&TimelineInputs {
-        turns: &inputs,
-        ..TimelineInputs::empty()
-    })
+// EventRefs is an untagged wire object consumed by clients outside Rust.
+fn refs(event: &TimelineEvent) -> Value {
+    serde_json::to_value(&event.refs).unwrap()
 }
 
 fn find_event<'a>(snapshot: &'a TimelineSnapshot, id: &str) -> &'a TimelineEvent {
@@ -214,421 +188,336 @@ fn edges_of_kind(snapshot: &TimelineSnapshot, kind: EdgeKind) -> Vec<&TimelineEd
 #[test]
 fn empty_inputs_give_empty_snapshot() {
     let snapshot = project(&TimelineInputs::empty());
-    assert_eq!(snapshot.wire_version, TIMELINE_WIRE_VERSION);
-    assert_eq!(snapshot.range.from, None);
-    assert_eq!(snapshot.range.through, None);
-    assert_eq!(snapshot.input_counts, InputCounts::default());
-    assert!(snapshot.events.is_empty());
-    assert!(snapshot.clusters.is_empty());
-    assert!(snapshot.edges.is_empty());
-    assert!(snapshot.markers.is_empty());
-}
-
-#[test]
-fn project_sorts_events_by_at_then_id() {
-    let turns = [turn_seen(2, 1, 9, 200), turn_seen(1, 1, 9, 100)];
-    let receipts = [receipt(5, 6, "notes.create", ReceiptEnd::Applied, 100)];
-    let turn_inputs: Vec<TurnInput> = turns
-        .iter()
-        .map(|seen| TurnInput {
-            seen,
-            exchange: &[],
-        })
-        .collect();
-    let snapshot = project(&TimelineInputs {
-        receipts: &receipts,
-        turns: &turn_inputs,
-        ..TimelineInputs::empty()
+    let expected = json!({
+        "wire_version": 1, "range":{"from":null, "through":null},
+        "input_counts":{"receipts":0, "turns":0, "wakes":0, "runs":0, "artifact_versions":0, "verdicts":0},
+        "events":[], "clusters":[], "edges":[], "markers":[]
     });
-    assert_eq!(snapshot.events.len(), 3);
-    // Same moment: gate_receipt id sorts before talk_turn id.
-    assert_eq!(snapshot.events[0].kind, EventKind::GateReceipt);
-    assert_eq!(snapshot.events[1].kind, EventKind::TalkTurn);
-    assert_eq!(snapshot.events[2].at, 200);
-    assert_eq!(snapshot.range.from, Some(100));
-    assert_eq!(snapshot.range.through, Some(200));
+    assert_eq!(serde_json::to_value(snapshot).unwrap(), expected);
 }
 
-#[test]
-fn duplicate_turn_ids_keep_first_and_count_inputs() {
-    let mut first = turn_seen(1, 1, 9, 100);
-    first.row.addressed_to = vec![tid(31)];
-    let mut second = turn_seen(1, 2, 8, 100);
-    second.row.addressed_to = vec![tid(32)];
-    let snapshot = project_turns(&[first, second]);
-    assert_eq!(snapshot.input_counts.turns, 2);
-    assert_eq!(snapshot.events.len(), 1);
-    match &snapshot.events[0].refs {
-        EventRefs::Talk(refs) => {
-            assert_eq!(refs.room, tid_hex(1));
-            assert_eq!(refs.addressed_to, vec![tid_hex(31)]);
-        }
-        other => panic!("expected talk refs, got {other:?}"),
-    }
-}
-
-#[test]
-fn talk_markers_from_mark_and_end_only() {
-    let mut seen = turn_seen(1, 1, 9, 100);
-    seen.row.mark = Some(TurnMark::JobEnd);
-    seen.end = End::Incomplete;
-    let snapshot = project_turns(&[seen]);
-    assert_eq!(
-        snapshot.events[0].markers,
-        vec![Marker::Incomplete, Marker::JobEnd]
-    );
-    assert!(!snapshot.events[0].markers.contains(&Marker::Promotion));
-
-    let mut carried = turn_seen(2, 1, 9, 110);
-    carried.row.mark = Some(TurnMark::Carried);
-    let snapshot = project_turns(&[carried]);
-    assert_eq!(snapshot.events[0].markers, vec![Marker::Carried]);
-    match &snapshot.events[0].refs {
-        EventRefs::Talk(refs) => assert_eq!(refs.mark, Some(TalkMark::Carried)),
-        other => panic!("expected talk refs, got {other:?}"),
-    }
+fn only_edge(snapshot: &TimelineSnapshot, kind: EdgeKind) -> &TimelineEdge {
+    let edges = edges_of_kind(snapshot, kind);
+    assert_eq!(edges.len(), 1, "{kind:?}");
+    edges[0]
 }
 
 #[test]
 fn promotion_marker_only_for_actual_promote_verbs() {
-    let receipts = [
-        receipt(1, 1, "lane.arm.promote", ReceiptEnd::Applied, 10),
-        receipt(2, 2, "asr.adapter.promote", ReceiptEnd::Applied, 20),
-        receipt(3, 3, "artifacts.publish", ReceiptEnd::Applied, 30),
-        receipt(4, 4, "agentdef.save", ReceiptEnd::Applied, 40),
-        receipt(5, 5, "experiment.advance", ReceiptEnd::Applied, 50),
-        receipt(6, 6, "notes.promote", ReceiptEnd::Applied, 60),
+    let cases = [
+        ("lane.arm.promote", Some(Marker::Promotion)),
+        ("asr.adapter.promote", Some(Marker::Promotion)),
+        ("asr.adapter.back", Some(Marker::Rollback)),
+        ("pack.rollback", Some(Marker::Rollback)),
+        ("artifacts.publish", None),
+        ("agentdef.save", None),
+        ("experiment.advance", None),
+        ("notes.promote", None),
+        ("x.rollback_now", None),
+        ("artifacts.version.restore", None),
+        ("artifacts.unpublish", None),
+        ("notes.create", None),
     ];
-    let mut job_end_turn = turn_seen(7, 1, 9, 70);
-    job_end_turn.row.mark = Some(TurnMark::JobEnd);
-    let turn_inputs = [TurnInput {
-        seen: &job_end_turn,
+    let mut turn = turn_seen(90, 1, 9, 100);
+    turn.row.mark = Some(TurnMark::JobEnd);
+    let turns = [TurnInput {
+        seen: &turn,
         exchange: &[],
     }];
-    let snapshot = project(&TimelineInputs {
-        receipts: &receipts,
-        turns: &turn_inputs,
-        ..TimelineInputs::empty()
-    });
-    let promoted: Vec<&TimelineEvent> = snapshot
-        .events
-        .iter()
-        .filter(|e| e.markers.contains(&Marker::Promotion))
-        .collect();
-    assert_eq!(promoted.len(), 2);
-    assert_eq!(promoted[0].title, "lane.arm.promote");
-    assert_eq!(promoted[1].title, "asr.adapter.promote");
-    let job_end = find_event(&snapshot, &format!("talk_turn:{}", tid_hex(7)));
-    assert!(!job_end.markers.contains(&Marker::Promotion));
-    assert!(job_end.markers.contains(&Marker::JobEnd));
-}
-
-#[test]
-fn rollback_marker_only_for_actual_rollback_verbs() {
-    let receipts = [
-        receipt(1, 1, "asr.adapter.back", ReceiptEnd::Applied, 10),
-        receipt(2, 2, "pack.rollback", ReceiptEnd::Applied, 20),
-        receipt(3, 3, "x.rollback_now", ReceiptEnd::Applied, 30),
-        receipt(4, 4, "artifacts.version.restore", ReceiptEnd::Applied, 40),
-        receipt(5, 5, "artifacts.unpublish", ReceiptEnd::Applied, 50),
-    ];
-    let snapshot = project(&TimelineInputs {
-        receipts: &receipts,
-        ..TimelineInputs::empty()
-    });
-    let rolled: Vec<&str> = snapshot
-        .events
-        .iter()
-        .filter(|e| e.markers.contains(&Marker::Rollback))
-        .map(|e| e.title.as_str())
-        .collect();
-    assert_eq!(rolled, vec!["asr.adapter.back", "pack.rollback"]);
-}
-
-#[test]
-fn refused_and_held_receipt_markers() {
-    let receipts = [
-        receipt(1, 1, "notes.create", ReceiptEnd::Refused, 10),
-        receipt(2, 2, "notes.create", ReceiptEnd::Held, 20),
-        receipt(3, 3, "notes.create", ReceiptEnd::Applied, 30),
-    ];
-    let snapshot = project(&TimelineInputs {
-        receipts: &receipts,
-        ..TimelineInputs::empty()
-    });
-    assert_eq!(snapshot.events[0].markers, vec![Marker::Refused]);
-    assert_eq!(snapshot.events[1].markers, vec![Marker::Held]);
-    assert!(snapshot.events[2].markers.is_empty());
-}
-
-#[test]
-fn receipt_refs_map_actual_receipt_fields() {
-    let mut seen = receipt(1, 2, "notes.create", ReceiptEnd::Applied, 100);
-    seen.actor = Holder {
-        kind: HolderKind::Machine,
-        id: tid(31),
-    };
-    seen.for_whom = Holder {
-        kind: HolderKind::Pack,
-        id: tid(32),
-    };
-    seen.place = place_world(33);
-    seen.word = Some(Name::new("notes.created"));
-    seen.changed = vec![rowkey("notes.note", b"key")];
-    let event = event_from_receipt(&seen);
-    assert_eq!(event.actor, Some(tid_hex(31)));
-    assert_eq!(event.title, "notes.create");
-    assert_eq!(event.summary, Some("notes.created".to_owned()));
-    match &event.refs {
-        EventRefs::Gate(refs) => {
-            assert_eq!(refs.receipt, tid_hex(1));
-            assert_eq!(refs.call, tid_hex(2));
-            assert_eq!(refs.actor_kind, HolderKindWire::Machine);
-            assert_eq!(refs.for_whom, tid_hex(32));
-            assert_eq!(refs.for_whom_kind, HolderKindWire::Pack);
-            assert_eq!(refs.machine, tid_hex(93));
-            assert_eq!(refs.place_world, tid_hex(33));
-            assert_eq!(refs.changed.len(), 1);
-            assert_eq!(refs.changed[0].table, "notes.note");
-            assert_eq!(refs.changed[0].key_hex, "6b6579");
-            assert_eq!(refs.outer_call, None);
+    let mut receipts = Vec::new();
+    for (verb, _) in &cases {
+        for end in [ReceiptEnd::Applied, ReceiptEnd::Refused, ReceiptEnd::Held] {
+            let id = receipts.len() as u8 + 1;
+            receipts.push(receipt(id, id, verb, end, id.into()));
         }
-        other => panic!("expected gate refs, got {other:?}"),
     }
-}
-
-#[test]
-fn receipt_outer_edge_links_by_call_and_dangles() {
-    let mut child = receipt(2, 22, "inner.call", ReceiptEnd::Applied, 20);
-    child.outer = Some(CallId(tid(21)));
-    let mut orphan = receipt(3, 23, "inner.call", ReceiptEnd::Applied, 30);
-    orphan.outer = Some(CallId(tid(99)));
-    let receipts = [
-        receipt(1, 21, "outer.call", ReceiptEnd::Applied, 10),
-        child,
-        orphan,
-    ];
     let snapshot = project(&TimelineInputs {
         receipts: &receipts,
+        turns: &turns,
         ..TimelineInputs::empty()
     });
-    let edges = edges_of_kind(&snapshot, EdgeKind::ReceiptOuter);
-    assert_eq!(edges.len(), 2);
-    let linked = edges
+    assert_eq!(snapshot.events.len(), receipts.len() + 1);
+    for ((verb, applied), row) in cases.into_iter().zip(snapshot.events.chunks_exact(3)) {
+        assert_eq!(row[0].title, verb);
+        assert_eq!(row[0].markers, applied.as_slice(), "{verb}");
+        assert_eq!(row[1].markers, [Marker::Refused], "{verb}");
+        assert_eq!(row[2].markers, [Marker::Held], "{verb}");
+    }
+    let refused = snapshot
+        .markers
         .iter()
-        .find(|e| e.to_event.as_deref() == Some(format!("gate_receipt:{}", tid_hex(2)).as_str()))
-        .expect("linked edge");
+        .find(|mark| mark.kind == Marker::Refused)
+        .unwrap();
+    assert_eq!((refused.at, refused.label.as_str()), (2, "refused"));
     assert_eq!(
-        linked.from_event,
-        Some(format!("gate_receipt:{}", tid_hex(1)))
+        find_event(&snapshot, &format!("talk_turn:{}", tid_hex(90))).markers,
+        [Marker::JobEnd]
     );
-    let dangling = edges
-        .iter()
-        .find(|e| e.to_event.is_some() && e.from_event.is_none())
-        .expect("dangling edge");
-    assert!(dangling.id.contains(&format!("ext:{}", tid_hex(99))));
 }
 
 #[test]
-fn receipt_changed_edges_resolve_artifact_cluster() {
-    let artifact = rowkey("artifacts.file", b"a1");
-    let versions = [version_seen(1, 10, "a.txt")];
-    let groups = [ArtifactVersions {
-        artifact: &artifact,
-        versions: &versions,
-    }];
-    let mut seen = receipt(1, 1, "artifacts.revise", ReceiptEnd::Applied, 50);
-    seen.changed = vec![rowkey("artifacts.file", b"a1"), rowkey("notes.note", b"n1")];
-    let snapshot = project(&TimelineInputs {
-        receipts: &[seen],
-        artifacts: &groups,
-        ..TimelineInputs::empty()
-    });
-    let edges = edges_of_kind(&snapshot, EdgeKind::ReceiptChanged);
-    assert_eq!(edges.len(), 2);
-    let to_artifact = edges
-        .iter()
-        .find(|e| e.to_cluster.starts_with("artifact:artifacts.file:"))
-        .expect("artifact edge");
-    assert!(to_artifact.from_cluster.starts_with("gate:"));
-    let to_gate = edges
-        .iter()
-        .find(|e| e.to_cluster.starts_with("gate:"))
-        .expect("gate edge");
-    assert!(to_gate.id.contains("row:notes.note:6e31"));
-}
-
-#[test]
-fn talk_follows_thread_regenerates_edges_link_turns() {
-    let first = turn_seen(1, 1, 9, 10);
+fn talk_keeps_first_sighting_and_resolves_only_visible_targets() {
+    let mut first = turn_seen(1, 1, 9, 10);
+    first.row.addressed_to = vec![tid(31)];
+    first.row.answers = Some(tid(77));
+    first.row.started_session = Some(tid(78));
+    let mut duplicate = turn_seen(1, 2, 8, 10);
+    duplicate.row.addressed_to = vec![tid(32)];
     let mut reply = turn_seen(2, 1, 9, 20);
     reply.row.follows = Some(tid(1));
     reply.row.thread = Some(tid(1));
+    reply.row.mark = Some(TurnMark::JobEnd);
+    reply.end = End::Incomplete;
     let mut regen = turn_seen(3, 1, 9, 30);
     regen.row.regenerates = Some(tid(1));
-    let mut self_thread = turn_seen(4, 1, 9, 40);
-    self_thread.row.thread = Some(tid(4));
-    let snapshot = project_turns(&[first, reply, regen, self_thread]);
-    let id1 = format!("talk_turn:{}", tid_hex(1));
-    let id2 = format!("talk_turn:{}", tid_hex(2));
-    let follows = edges_of_kind(&snapshot, EdgeKind::Follows);
-    assert_eq!(follows.len(), 1);
-    assert_eq!(follows[0].from_event, Some(id1.clone()));
-    assert_eq!(follows[0].to_event, Some(id2.clone()));
-    let thread = edges_of_kind(&snapshot, EdgeKind::Thread);
-    assert_eq!(thread.len(), 1);
-    assert_eq!(thread[0].from_event, Some(id1));
-    let regen_edges = edges_of_kind(&snapshot, EdgeKind::Regenerates);
-    assert_eq!(regen_edges.len(), 1);
-    assert_eq!(
-        regen_edges[0].to_event,
-        Some(format!("talk_turn:{}", tid_hex(3)))
-    );
-}
-
-#[test]
-fn talk_answers_and_started_session_are_dangling_refs() {
-    let mut seen = turn_seen(1, 1, 9, 10);
-    seen.row.answers = Some(tid(77));
-    seen.row.started_session = Some(tid(78));
-    let snapshot = project_turns(&[seen]);
-    let answers = edges_of_kind(&snapshot, EdgeKind::Answers);
-    assert_eq!(answers.len(), 1);
-    assert_eq!(answers[0].to_event, None);
-    assert!(answers[0].id.contains(&format!("ext:{}", tid_hex(77))));
-    let started = edges_of_kind(&snapshot, EdgeKind::StartedSession);
-    assert_eq!(started.len(), 1);
-    assert!(started[0].id.contains(&format!("ext:{}", tid_hex(78))));
-    match &snapshot.events[0].refs {
-        EventRefs::Talk(refs) => assert_eq!(refs.answers, Some(tid_hex(77))),
-        other => panic!("expected talk refs, got {other:?}"),
-    }
-}
-
-#[test]
-fn exchange_preview_truncates_at_200_chars() {
-    let seen = turn_seen(1, 1, 9, 10);
-    let exchange = [ExchangeRun {
-        role: ExchangeRole::Lead,
-        parts: vec![
-            ExchangePart {
-                kind: ExchangeKind::Text,
-                payload: "a".repeat(250),
-                call_id: Some("c1".to_owned()),
-                name: None,
-            },
-            ExchangePart {
-                kind: ExchangeKind::ToolCall,
-                payload: "{\"x\":1}".to_owned(),
-                call_id: Some("c2".to_owned()),
-                name: Some("notes.create".to_owned()),
-            },
-        ],
-    }];
-    let event = event_from_turn_seen(&seen, &exchange);
-    match &event.refs {
-        EventRefs::Talk(refs) => {
-            assert_eq!(refs.exchange.len(), 1);
-            assert_eq!(refs.exchange[0].role, ExchangeRoleWire::Lead);
-            let text = &refs.exchange[0].parts[0];
-            assert_eq!(text.kind, ExchangeKindWire::Text);
-            assert_eq!(text.call_id.as_deref(), Some("c1"));
-            assert_eq!(
-                text.payload_preview.as_ref().map(|p| p.chars().count()),
-                Some(200)
-            );
-            let tool = &refs.exchange[0].parts[1];
-            assert_eq!(tool.kind, ExchangeKindWire::ToolCall);
-            assert_eq!(tool.name.as_deref(), Some("notes.create"));
-            assert_eq!(tool.payload_preview.as_deref(), Some("{\"x\":1}"));
-        }
-        other => panic!("expected talk refs, got {other:?}"),
-    }
-}
-
-#[test]
-fn wake_event_maps_class_cause_and_cause_edge() {
-    let wake = wake_shown(1, 100);
-    let wakes = [WakeInput {
-        shown: &wake,
-        agent: tid(7),
-    }];
+    regen.row.mark = Some(TurnMark::Carried);
+    let mut root = turn_seen(4, 1, 9, 40);
+    root.row.thread = Some(tid(4));
+    root.row.mark = Some(TurnMark::HostEnded);
+    let turns = [&reply, &first, &root, &regen, &duplicate].map(|seen| TurnInput {
+        seen,
+        exchange: &[],
+    });
     let snapshot = project(&TimelineInputs {
-        wakes: &wakes,
+        turns: &turns,
+        receipts: &[receipt(5, 6, "notes.create", ReceiptEnd::Applied, 10)],
         ..TimelineInputs::empty()
     });
-    let event = &snapshot.events[0];
-    assert_eq!(event.summary, Some("follow_up".to_owned()));
-    match &event.refs {
-        EventRefs::Dispatch(refs) => {
-            assert_eq!(refs.wake, Some(tid_hex(1)));
-            assert_eq!(refs.agent, tid_hex(7));
-            assert_eq!(refs.cause_kind, "talk.turn");
-            assert_eq!(
-                refs.cause_row.as_ref().map(|r| r.table.as_str()),
-                Some("talk.turn")
-            );
-            assert_eq!(refs.cls, Some(MessageClassWire::FollowUp));
-        }
-        other => panic!("expected dispatch refs, got {other:?}"),
+    assert_eq!(snapshot.input_counts.turns, 5);
+    assert_eq!(
+        (snapshot.range.from, snapshot.range.through),
+        (Some(10), Some(40))
+    );
+    let [gate, first, reply, regen, root] = snapshot.events.as_slice() else {
+        panic!("expected four unique turns and one receipt")
+    };
+    assert_eq!(
+        (gate.kind, first.kind),
+        (EventKind::GateReceipt, EventKind::TalkTurn)
+    );
+    assert_eq!(gate.id, format!("gate_receipt:{}", tid_hex(5)));
+    assert_eq!(gate.summary.as_deref(), Some("applied"));
+    for (n, event) in [(1, first), (2, reply), (3, regen), (4, root)] {
+        assert_eq!(event.id, format!("talk_turn:{}", tid_hex(n)));
+        assert_eq!(event.title, format!("turn {:.12}", tid_hex(n)));
     }
-    let edges = edges_of_kind(&snapshot, EdgeKind::WakeCause);
-    assert_eq!(edges.len(), 1);
-    assert_eq!(edges[0].from_event, None);
-    assert_eq!(edges[0].to_event, Some(event.id.clone()));
-    assert!(edges[0].id.contains("row:talk.turn:"));
-    assert_eq!(edges[0].from_cluster, event.cluster_id);
+    assert_eq!(first.summary.as_deref(), Some("complete"));
+    assert_eq!(
+        refs(first),
+        json!({
+            "room":tid_hex(1), "turn":tid_hex(1), "session":tid_hex(50), "author":tid_hex(9),
+            "answers":tid_hex(77), "addressed_to":[tid_hex(31)], "started_session":tid_hex(78),
+            "thread":null, "follows":null, "regenerates":null,
+            "end":"complete", "mark":null, "exchange":[]
+        })
+    );
+    assert_eq!(reply.markers, [Marker::Incomplete, Marker::JobEnd]);
+    assert_eq!(regen.markers, [Marker::Carried]);
+    assert_eq!(refs(regen)["mark"], "carried");
+    assert_eq!(root.markers, [Marker::HostEnded]);
+    let marks: Vec<_> = snapshot
+        .markers
+        .iter()
+        .map(|m| (m.at, m.label.as_str()))
+        .collect();
+    assert_eq!(
+        marks,
+        [
+            (20, "incomplete"),
+            (20, "job_end"),
+            (30, "carried"),
+            (40, "host_ended")
+        ]
+    );
+
+    for (kind, to) in [
+        (EdgeKind::Follows, reply),
+        (EdgeKind::Thread, reply),
+        (EdgeKind::Regenerates, regen),
+    ] {
+        let edge = only_edge(&snapshot, kind);
+        assert_eq!(edge.from_event.as_ref(), Some(&first.id));
+        assert_eq!(edge.to_event.as_ref(), Some(&to.id));
+    }
+    for (kind, key) in [(EdgeKind::Answers, 77), (EdgeKind::StartedSession, 78)] {
+        let edge = only_edge(&snapshot, kind);
+        assert_eq!(edge.to_event, None);
+        assert!(edge.id.ends_with(&format!("ext:{}", tid_hex(key))));
+    }
+    let at = snapshot.at(20);
+    assert_eq!(at.events.len(), 3);
+    let room = at
+        .clusters
+        .iter()
+        .find(|c| c.kind == ClusterKind::Room)
+        .unwrap();
+    assert_eq!(
+        (room.event_count, room.first_at, room.last_at),
+        (2, Some(10), Some(20))
+    );
+    assert!(at.edges.iter().any(|e| e.kind == EdgeKind::Follows));
+    assert_eq!(
+        fork_restore_target(&snapshot, &first.id).unwrap().artifact,
+        None
+    );
+    assert_eq!(fork_restore_target(&snapshot, "talk_turn:missing"), None);
 }
 
 #[test]
-fn wake_cause_edge_resolves_artifact_cluster_when_cause_is_artifact() {
-    let artifact = rowkey("artifacts.file", b"a1");
-    let versions = [version_seen(1, 10, "a.txt")];
-    let groups = [ArtifactVersions {
-        artifact: &artifact,
-        versions: &versions,
-    }];
-    let mut wake = wake_shown(1, 100);
-    wake.cause.row = rowkey("artifacts.file", b"a1");
-    let snapshot = project(&TimelineInputs {
+fn exchange_preview_caps_scalars_and_preserves_tool_fields() {
+    for len in [0, 199, 200, 201, 250] {
+        let exchange = ExchangeRun {
+            role: ExchangeRole::Lead,
+            parts: vec![
+                ExchangePart {
+                    kind: ExchangeKind::Text,
+                    payload: "日".repeat(len),
+                    call_id: Some("c1".into()),
+                    name: None,
+                },
+                ExchangePart {
+                    kind: ExchangeKind::ToolCall,
+                    payload: r#"{"x":1}"#.into(),
+                    call_id: Some("c2".into()),
+                    name: Some("notes.create".into()),
+                },
+            ],
+        };
+        let event = event_from_turn_seen(&turn_seen(1, 1, 9, 10), &[exchange]);
+        let expected = json!([{"role":"lead", "parts":[
+            {"kind":"text", "name":null, "call_id":"c1", "payload_preview":"日".repeat(len.min(200))},
+            {"kind":"tool_call", "name":"notes.create", "call_id":"c2", "payload_preview":r#"{"x":1}"#}
+        ]}]);
+        assert_eq!(refs(&event)["exchange"], expected);
+    }
+}
+
+#[test]
+fn receipts_and_wakes_resolve_only_the_artifacts_in_view() {
+    let artifact = rowkey("artifacts.file", b"a");
+    let other = rowkey("artifacts.file", b"b");
+    let mut third = version_seen(3, 30, "new.txt");
+    third.archived = true;
+    third.made_from = Some(VersionAsked {
+        artifact: other.clone(),
+        version: 1,
+    });
+    let versions = [
+        version_seen(1, 10, "old.txt"),
+        version_seen(2, 20, "a2.txt"),
+        third,
+    ];
+    let mut outer = receipt(1, 21, "notes.create", ReceiptEnd::Applied, 35);
+    outer.actor = Holder::machine(tid(31));
+    outer.for_whom = Holder::pack(tid(32));
+    outer.place = Place::whole_world(tid(33));
+    outer.word = Some(Name::new("notes.created"));
+    outer.changed = vec![rowkey("notes.note", b"key"), artifact.clone()];
+    let mut child = receipt(2, 22, "inner.call", ReceiptEnd::Applied, 40);
+    child.outer = Some(CallId(tid(21)));
+    let mut orphan = receipt(3, 23, "inner.call", ReceiptEnd::Applied, 50);
+    orphan.outer = Some(CallId(tid(99)));
+    let mut wake = wake_shown(7, 60);
+    wake.cause.row = artifact.clone();
+    let s = project(&TimelineInputs {
+        artifacts: &[
+            ArtifactVersions {
+                artifact: &artifact,
+                versions: &versions,
+            },
+            ArtifactVersions {
+                artifact: &other,
+                versions: &[version_seen(1, 5, "b1.txt")],
+            },
+        ],
+        receipts: &[outer, child, orphan],
         wakes: &[WakeInput {
             shown: &wake,
             agent: tid(7),
         }],
-        artifacts: &groups,
         ..TimelineInputs::empty()
     });
-    let edges = edges_of_kind(&snapshot, EdgeKind::WakeCause);
-    assert_eq!(edges.len(), 1);
+    let gate = |n| format!("gate_receipt:{}", tid_hex(n));
+    let event = find_event(&s, &gate(1));
+    assert_eq!(event.actor, Some(tid_hex(31)));
+    assert_eq!(event.title, "notes.create");
+    assert_eq!(event.summary.as_deref(), Some("notes.created"));
+    let expected = json!({
+        "receipt":tid_hex(1), "call":tid_hex(21), "outer_call":null,
+        "verb":"notes.create", "word":"notes.created", "end":"applied",
+        "actor_kind":"machine", "for_whom":tid_hex(32), "for_whom_kind":"pack",
+        "machine":tid_hex(93), "place_world":tid_hex(33),
+        "changed":[
+            {"table":"notes.note","key_hex":"6b6579"},
+            {"table":"artifacts.file","key_hex":"61"}
+        ]
+    });
+    assert_eq!(refs(event), expected);
+    let outer = edges_of_kind(&s, EdgeKind::ReceiptOuter);
+    assert_eq!(outer.len(), 2);
+    assert_eq!(outer[0].from_event, Some(gate(1)));
+    assert_eq!(outer[0].to_event, Some(gate(2)));
+    assert_eq!(outer[1].from_event, None);
+    assert_eq!(outer[1].to_event, Some(gate(3)));
+    assert!(outer[1].id.contains(&format!("ext:{}", tid_hex(99))));
+    let changed = edges_of_kind(&s, EdgeKind::ReceiptChanged);
+    assert_eq!(changed.len(), 2);
+    assert!(changed.iter().all(|e| e.from_cluster.starts_with("gate:")));
     assert!(
-        edges[0]
-            .from_cluster
-            .starts_with("artifact:artifacts.file:")
+        changed
+            .iter()
+            .any(|e| e.to_cluster.starts_with("gate:") && e.id.contains("row:notes.note:6b6579"))
     );
-    assert!(edges[0].to_cluster.starts_with("agent:"));
+    let wake = only_edge(&s, EdgeKind::WakeCause);
+    assert_eq!(wake.from_cluster, "artifact:artifacts.file:61");
+    assert!(wake.to_cluster.starts_with("agent:"));
+    assert!(changed.iter().any(|e| e.to_cluster == wake.from_cluster));
+    assert_eq!(edges_of_kind(&s, EdgeKind::BeforeVersion).len(), 2);
+    let made = only_edge(&s, EdgeKind::MadeFrom);
+    assert_eq!(made.from_cluster, "artifact:artifacts.file:62");
+    assert_eq!(
+        made.to_event.as_deref(),
+        Some("artifact_version:artifacts.file:61:v3")
+    );
+    let target = fork_restore_target(&s, "artifact_version:artifacts.file:61:v2").unwrap();
+    assert_eq!(target.at, 20);
+    let file = target.artifact.unwrap();
+    assert_eq!(file.version, 2);
+    assert_eq!(file.hash, "02".repeat(32));
+    for (at, version) in [(9, 0), (10, 1), (20, 2), (25, 2), (30, 3), (35, 3)] {
+        let view = s.at(at);
+        let head = view
+            .artifact_heads
+            .iter()
+            .find(|h| h.artifact.key_hex == "61");
+        assert_eq!(head.map_or(0, |h| h.version), version);
+        assert_eq!(head.is_some_and(|h| h.archived), version == 3);
+        assert_eq!(
+            view.edges
+                .iter()
+                .any(|e| e.kind == EdgeKind::ReceiptChanged),
+            at >= 35
+        );
+    }
 }
 
 #[test]
-fn run_events_label_agent_and_child_runs() {
-    let plain = seat_run_agent(3);
-    let event = event_from_run(&plain, Moment(500));
-    assert_eq!(event.id, format!("dispatch_run:{}", tid_hex(78)));
-    assert_eq!(event.title, "run agent-3");
-    match &event.refs {
-        EventRefs::Dispatch(refs) => {
-            assert_eq!(refs.run_label.as_deref(), Some("agent-3"));
-            assert_eq!(refs.definition, None);
-            assert_eq!(refs.wake, None);
-        }
-        other => panic!("expected dispatch refs, got {other:?}"),
-    }
-
-    let mut child_run = seat_run_agent(4);
-    child_run.run = RunRef::Child {
+fn carried_wake_links_only_after_the_run() {
+    let wake = wake_shown(1, 100);
+    let mut run = seat_run_agent(3);
+    run.wakes.push(forms_dispatch::WakeCarried {
+        wake: wake.wake,
+        cause: wake.cause.clone(),
+        class: wake.class,
+        caused_by: tid(99),
+    });
+    let mut child = seat_run_agent(4);
+    child.id = tid(79);
+    child.run = RunRef::Child {
         asker: tid(1),
         child: tid(2),
     };
-    child_run.child = Some(ChildStart {
+    child.child = Some(ChildStart {
         definition: tid(60),
         version: 1,
         need: Name::new("worker"),
@@ -636,489 +525,223 @@ fn run_events_label_agent_and_child_runs() {
         narrowing: None,
         parent: None,
     });
-    let child_event = event_from_run(&child_run, Moment(600));
-    let expected_label = format!("child-{}", tid_hex(2).chars().take(12).collect::<String>());
-    assert_eq!(child_event.title, format!("run {expected_label}"));
-    match &child_event.refs {
-        EventRefs::Dispatch(refs) => assert_eq!(refs.definition, Some(tid_hex(60))),
-        other => panic!("expected dispatch refs, got {other:?}"),
-    }
-}
-
-#[test]
-fn artifact_version_chain_edges_before_and_made_from() {
-    let artifact_a = rowkey("artifacts.file", b"a");
-    let artifact_b = rowkey("artifacts.file", b"b");
-    let mut v3 = version_seen(3, 30, "a3.txt");
-    v3.before = Some(2);
-    v3.made_from = Some(VersionAsked {
-        artifact: rowkey("artifacts.file", b"b"),
-        version: 1,
-    });
-    let versions_a = [
-        version_seen(1, 10, "a1.txt"),
-        version_seen(2, 20, "a2.txt"),
-        v3,
-    ];
-    let versions_b = [version_seen(1, 5, "b1.txt")];
-    let groups = [
-        ArtifactVersions {
-            artifact: &artifact_a,
-            versions: &versions_a,
-        },
-        ArtifactVersions {
-            artifact: &artifact_b,
-            versions: &versions_b,
-        },
-    ];
-    let snapshot = project(&TimelineInputs {
-        artifacts: &groups,
-        ..TimelineInputs::empty()
-    });
-    let before_edges = edges_of_kind(&snapshot, EdgeKind::BeforeVersion);
-    assert_eq!(before_edges.len(), 2);
-    let made = edges_of_kind(&snapshot, EdgeKind::MadeFrom);
-    assert_eq!(made.len(), 1);
-    assert!(
-        made[0]
-            .from_cluster
-            .starts_with("artifact:artifacts.file:62")
-    );
-    assert!(made[0].to_event.as_deref().unwrap_or("").ends_with(":v3"));
-}
-
-#[test]
-fn artifact_heads_at_picks_greatest_written_then_version() {
-    let artifact = rowkey("artifacts.file", b"a");
-    let mut v3 = version_seen(3, 30, "a3.txt");
-    v3.archived = true;
-    let versions = [
-        version_seen(1, 10, "a1.txt"),
-        version_seen(2, 20, "a2.txt"),
-        v3,
-    ];
-    let groups = [ArtifactVersions {
-        artifact: &artifact,
-        versions: &versions,
-    }];
-    let snapshot = project(&TimelineInputs {
-        artifacts: &groups,
-        ..TimelineInputs::empty()
-    });
-    let at25 = artifact_heads_at(&snapshot.events, 25);
-    assert_eq!(at25.len(), 1);
-    assert_eq!(at25[0].version, 2);
-    assert!(!at25[0].archived);
-    let at30 = snapshot.at(30).artifact_heads;
-    assert_eq!(at30[0].version, 3);
-    assert!(at30[0].archived);
-    assert!(artifact_heads_at(&snapshot.events, 9).is_empty());
-    assert_eq!(artifact_heads_at(&snapshot.events, 10)[0].version, 1);
-}
-
-#[test]
-fn experiment_markers_winner_loser_voided() {
-    let verdicts = [
-        verdict_shown(1, 9, VerdictWord::Better, 10, false, 1, 9),
-        verdict_shown(2, 9, VerdictWord::Tradeoff, 20, false, 2, 9),
-        verdict_shown(3, 9, VerdictWord::Better, 30, true, 3, 9),
-        verdict_shown(4, 9, VerdictWord::Unknown, 40, false, 4, 9),
-    ];
-    let snapshot = project(&TimelineInputs {
-        verdicts: &verdicts,
-        ..TimelineInputs::empty()
-    });
-    assert_eq!(snapshot.events[0].markers, vec![Marker::ExperimentWinner]);
-    assert_eq!(snapshot.events[1].markers, vec![Marker::ExperimentLoser]);
-    assert_eq!(snapshot.events[2].markers, vec![Marker::Voided]);
-    assert_eq!(snapshot.events[3].markers, vec![Marker::ExperimentLoser]);
-    assert_eq!(snapshot.events[0].actor, None);
-}
-
-#[test]
-fn experiment_heads_at_latest_including_voided_tie_breaks_by_event_id() {
-    let verdicts = [
-        verdict_shown(1, 9, VerdictWord::Better, 10, false, 1, 9),
-        verdict_shown(2, 9, VerdictWord::Better, 20, true, 2, 9),
-    ];
-    let snapshot = project(&TimelineInputs {
-        verdicts: &verdicts,
-        ..TimelineInputs::empty()
-    });
-    let heads = experiment_heads_at(&snapshot.events, 25);
-    assert_eq!(heads.len(), 1);
-    assert!(heads[0].voided);
-    assert_eq!(heads[0].at, 20);
-
-    let tied = [
-        verdict_shown(1, 9, VerdictWord::Better, 10, false, 1, 9),
-        verdict_shown(2, 9, VerdictWord::NotBetter, 10, false, 2, 9),
-    ];
-    let tied_snapshot = project(&TimelineInputs {
-        verdicts: &tied,
-        ..TimelineInputs::empty()
-    });
-    let expected = tied_snapshot
-        .events
-        .iter()
-        .map(|e| e.id.clone())
-        .max()
-        .unwrap();
-    let tied_heads = experiment_heads_at(&tied_snapshot.events, 10);
-    assert_eq!(tied_heads[0].event_id, expected);
-}
-
-#[test]
-fn experiment_refs_map_actual_verdict_fields() {
-    let seen = verdict_shown(1, 9, VerdictWord::NotBetter, 100, false, 7, 9);
-    let event = event_from_verdict(&seen);
-    assert_eq!(event.title, "verdict not_better");
-    match &event.refs {
-        EventRefs::Experiment(refs) => {
-            assert_eq!(refs.campaign, tid_hex(9));
-            assert_eq!(refs.verdict, tid_hex(1));
-            assert_eq!(refs.candidate, core_base::hex::encode(&[7u8; 32]));
-            assert_eq!(refs.incumbent, core_base::hex::encode(&[9u8; 32]));
-            assert_eq!(refs.target_filler, "skills");
-            assert_eq!(refs.target_thing.table, "skills.skill");
-            assert_eq!(refs.goal.table, "experiment.goal");
-            assert_eq!(refs.goal_revision, 1);
-            assert_eq!(refs.axes.len(), 1);
-            assert_eq!(refs.axes[0].before_ppm, 100);
-            assert_eq!(refs.axes[0].after_ppm, 200);
-            assert_eq!(refs.axes[0].kind, AxisKindWire::Primary);
-            assert_eq!(refs.cases, 10);
-            assert_eq!(refs.scored, 10);
-        }
-        other => panic!("expected experiment refs, got {other:?}"),
-    }
-}
-
-#[test]
-fn candidate_vs_incumbent_edge_links_source_verdict() {
-    let verdicts = [
-        verdict_shown(1, 9, VerdictWord::Better, 10, false, 7, 9),
-        verdict_shown(2, 9, VerdictWord::Better, 20, false, 8, 7),
-    ];
-    let snapshot = project(&TimelineInputs {
-        verdicts: &verdicts,
-        ..TimelineInputs::empty()
-    });
-    let edges = edges_of_kind(&snapshot, EdgeKind::CandidateVsIncumbent);
-    assert_eq!(edges.len(), 2);
-    let linked = edges
-        .iter()
-        .find(|e| e.to_event.is_some())
-        .expect("linked edge");
-    assert_eq!(
-        linked.from_event,
-        Some(format!("experiment_verdict:{}", tid_hex(2)))
-    );
-    assert_eq!(
-        linked.to_event,
-        Some(format!("experiment_verdict:{}", tid_hex(1)))
-    );
-    let dangling = edges
-        .iter()
-        .find(|e| e.to_event.is_none())
-        .expect("dangling edge");
-    assert!(
-        dangling
-            .id
-            .contains(&format!("ext:{}", core_base::hex::encode(&[9u8; 32])))
-    );
-}
-
-#[test]
-fn runs_link_only_the_wakes_they_carried() {
-    let wake = wake_shown(1, 100);
-    let mut run = seat_run_agent(1);
-    run.wakes.push(forms_dispatch::WakeCarried {
-        wake: wake.wake,
-        cause: wake.cause.clone(),
-        class: wake.class,
-        caused_by: tid(99),
-    });
-    let snapshot = project(&TimelineInputs {
+    let s = project(&TimelineInputs {
         wakes: &[WakeInput {
             shown: &wake,
             agent: run.agent,
         }],
-        runs: &[RunInput {
-            run: &run,
-            at: Moment(150),
-        }],
+        runs: &[
+            RunInput {
+                run: &run,
+                at: Moment(150),
+            },
+            RunInput {
+                run: &child,
+                at: Moment(160),
+            },
+        ],
         ..TimelineInputs::empty()
     });
-    assert_eq!(edges_of_kind(&snapshot, EdgeKind::CarriedWake).len(), 1);
+    let [wake, run, child] = s.events.as_slice() else {
+        panic!("wake and two runs")
+    };
+    assert_eq!(wake.title, "talk.turn");
+    assert_eq!(wake.summary.as_deref(), Some("follow_up"));
+    let expected = json!({
+        "wake":tid_hex(1), "agent":tid_hex(77), "cause_kind":"talk.turn",
+        "cause_row":{"table":"talk.turn","key_hex":"6361757365"}, "cls":"follow_up",
+        "run_label":null, "session":null, "definition":null,
+        "run_id":null, "child":null, "carried_wakes":[]
+    });
+    assert_eq!(refs(wake), expected);
+    let cause = only_edge(&s, EdgeKind::WakeCause);
+    assert_eq!(cause.from_event, None);
+    assert_eq!(cause.to_event.as_ref(), Some(&wake.id));
+    assert!(cause.id.contains("row:talk.turn:"));
+    assert_eq!(cause.from_cluster, wake.cluster_id);
+    assert_eq!(run.id, format!("dispatch_run:{}", tid_hex(78)));
+    assert_eq!(run.title, "run agent-3");
+    let agent = refs(run);
+    assert_eq!(agent["run_label"], "agent-3");
+    assert_eq!(agent["carried_wakes"], json!([tid_hex(1)]));
+    assert_eq!(agent.get("definition"), Some(&Value::Null));
+    assert_eq!(agent.get("wake"), Some(&Value::Null));
+    assert_eq!(child.title, format!("run child-{:.12}", tid_hex(2)));
+    assert_eq!(refs(child)["definition"], tid_hex(60));
+    let carried = only_edge(&s, EdgeKind::CarriedWake);
+    assert_eq!(carried.from_event.as_ref(), Some(&wake.id));
+    assert_eq!(carried.to_event.as_ref(), Some(&run.id));
     assert!(
-        snapshot
-            .at(120)
+        s.at(120)
             .edges
             .iter()
             .all(|e| e.kind != EdgeKind::CarriedWake)
     );
-    let edges = edges_of_kind(&snapshot, EdgeKind::CarriedWake);
-    assert_eq!(edges[0].from_event.as_ref(), Some(&snapshot.events[0].id));
-    assert_eq!(edges[0].to_event.as_ref(), Some(&snapshot.events[1].id));
 }
 
 #[test]
-fn incumbent_never_links_a_different_campaign_or_a_later_verdict() {
+fn comparisons_link_prior_candidates_in_the_same_campaign_only() {
+    use VerdictWord::{Better, NotBetter, Tradeoff, Unknown};
     let verdicts = [
-        verdict_shown(1, 8, VerdictWord::Better, 10, false, 7, 9),
-        verdict_shown(2, 9, VerdictWord::Better, 20, false, 8, 7),
-        verdict_shown(3, 9, VerdictWord::Better, 30, false, 7, 9),
+        verdict_shown(1, 8, Better, 10, false, 7, 9),
+        verdict_shown(2, 9, Tradeoff, 20, false, 8, 7),
+        verdict_shown(3, 9, NotBetter, 30, false, 7, 9),
+        verdict_shown(6, 9, Better, 35, false, 7, 9),
+        verdict_shown(4, 9, Unknown, 40, false, 3, 7),
+        verdict_shown(5, 9, Better, 50, true, 2, 9),
     ];
-    let snapshot = project(&TimelineInputs {
+    let s = project(&TimelineInputs {
         verdicts: &verdicts,
         ..TimelineInputs::empty()
     });
-    assert_eq!(snapshot.edges.len(), 3);
-    assert!(snapshot.edges.iter().all(|edge| edge.to_event.is_none()));
-}
-
-#[test]
-fn snapshot_at_recomputes_clusters_edges_and_heads() {
-    let mut second = turn_seen(2, 1, 9, 20);
-    second.row.follows = Some(tid(1));
-    let turns = [turn_seen(1, 1, 9, 10), second];
-    let turn_inputs: Vec<TurnInput> = turns
-        .iter()
-        .map(|seen| TurnInput {
-            seen,
-            exchange: &[],
-        })
-        .collect();
-    let artifact = rowkey("artifacts.file", b"a");
-    let versions = [version_seen(1, 15, "a1.txt"), version_seen(2, 25, "a2.txt")];
-    let groups = [ArtifactVersions {
-        artifact: &artifact,
-        versions: &versions,
-    }];
-    let mut seen_receipt = receipt(1, 1, "artifacts.revise", ReceiptEnd::Applied, 30);
-    seen_receipt.changed = vec![rowkey("artifacts.file", b"a")];
-    let snapshot = project(&TimelineInputs {
-        receipts: &[seen_receipt],
-        turns: &turn_inputs,
-        artifacts: &groups,
-        ..TimelineInputs::empty()
-    });
-    let at20 = snapshot.at(20);
-    assert_eq!(at20.events.len(), 3);
-    let room = at20
-        .clusters
-        .iter()
-        .find(|c| c.kind == ClusterKind::Room)
-        .expect("room cluster");
-    assert_eq!(room.event_count, 2);
-    assert_eq!(room.first_at, Some(10));
-    assert_eq!(room.last_at, Some(20));
-    assert_eq!(at20.artifact_heads.len(), 1);
-    assert_eq!(at20.artifact_heads[0].version, 1);
-    assert!(at20.edges.iter().any(|e| e.kind == EdgeKind::Follows));
-    assert!(
-        !at20
-            .edges
-            .iter()
-            .any(|e| e.kind == EdgeKind::ReceiptChanged)
-    );
-    assert!(
-        snapshot
-            .at(30)
-            .edges
-            .iter()
-            .any(|e| e.kind == EdgeKind::ReceiptChanged)
-    );
-}
-
-#[test]
-fn clusters_group_events_by_room_agent_artifact_campaign_gate() {
-    let turns = [turn_seen(1, 1, 9, 10)];
-    let turn_inputs: Vec<TurnInput> = turns
-        .iter()
-        .map(|seen| TurnInput {
-            seen,
-            exchange: &[],
-        })
-        .collect();
-    let wake = wake_shown(1, 20);
-    let wakes = [WakeInput {
-        shown: &wake,
-        agent: tid(7),
-    }];
-    let artifact = rowkey("artifacts.file", b"a");
-    let versions = [
-        version_seen(1, 30, "old.txt"),
-        version_seen(2, 40, "new.txt"),
-    ];
-    let groups = [ArtifactVersions {
-        artifact: &artifact,
-        versions: &versions,
-    }];
-    let verdicts = [verdict_shown(1, 9, VerdictWord::Better, 50, false, 1, 9)];
-    let receipts = [receipt(1, 1, "notes.create", ReceiptEnd::Applied, 60)];
-    let snapshot = project(&TimelineInputs {
-        receipts: &receipts,
-        turns: &turn_inputs,
-        wakes: &wakes,
-        artifacts: &groups,
-        verdicts: &verdicts,
-        ..TimelineInputs::empty()
-    });
-    assert_eq!(snapshot.clusters.len(), 5);
-    let by_kind = |kind: ClusterKind| {
-        snapshot
-            .clusters
-            .iter()
-            .find(|c| c.kind == kind)
-            .expect("cluster")
-            .clone()
-    };
-    let room = by_kind(ClusterKind::Room);
-    assert_eq!(room.room, Some(tid_hex(1)));
-    assert_eq!(room.event_count, 1);
-    let agent = by_kind(ClusterKind::Agent);
-    assert_eq!(agent.agent, Some(tid_hex(7)));
-    let artifact_cluster = by_kind(ClusterKind::Artifact);
-    assert_eq!(artifact_cluster.event_count, 2);
-    assert_eq!(artifact_cluster.label, "new.txt");
-    assert_eq!(artifact_cluster.first_at, Some(30));
-    assert_eq!(artifact_cluster.last_at, Some(40));
-    let campaign = by_kind(ClusterKind::Campaign);
-    assert_eq!(campaign.campaign, Some(tid_hex(9)));
-    let cluster = by_kind(ClusterKind::Gate);
-    assert_eq!(cluster.machine, Some(tid_hex(93)));
-}
-
-#[test]
-fn fork_restore_target_names_event_and_artifact_only() {
-    let artifact = rowkey("artifacts.file", b"a");
-    let versions = [version_seen(2, 20, "a2.txt")];
-    let groups = [ArtifactVersions {
-        artifact: &artifact,
-        versions: &versions,
-    }];
-    let turns = [turn_seen(1, 1, 9, 10)];
-    let turn_inputs: Vec<TurnInput> = turns
-        .iter()
-        .map(|seen| TurnInput {
-            seen,
-            exchange: &[],
-        })
-        .collect();
-    let snapshot = project(&TimelineInputs {
-        turns: &turn_inputs,
-        artifacts: &groups,
-        ..TimelineInputs::empty()
-    });
-    let artifact_event_id = "artifact_version:artifacts.file:61:v2".to_owned();
-    let target = fork_restore_target(&snapshot, &artifact_event_id).expect("artifact target");
-    assert_eq!(target.at, 20);
-    let artifact_target = target.artifact.expect("artifact named");
-    assert_eq!(artifact_target.version, 2);
-    assert_eq!(artifact_target.hash, core_base::hex::encode(&[2u8; 32]));
-    let talk_target =
-        fork_restore_target(&snapshot, &format!("talk_turn:{}", tid_hex(1))).expect("talk target");
-    assert_eq!(talk_target.artifact, None);
-    assert_eq!(fork_restore_target(&snapshot, "talk_turn:missing"), None);
-}
-
-#[test]
-fn snapshot_markers_list_matches_event_markers() {
-    let receipts = [receipt(1, 1, "lane.arm.promote", ReceiptEnd::Refused, 10)];
-    let mut seen = turn_seen(2, 1, 9, 20);
-    seen.row.mark = Some(TurnMark::JobEnd);
-    let snapshot = project(&TimelineInputs {
-        receipts: &receipts,
-        ..TimelineInputs::empty()
-    });
-    assert_eq!(snapshot.markers.len(), 1);
-    assert_eq!(snapshot.markers[0].kind, Marker::Refused);
-    assert_eq!(snapshot.markers[0].label, "refused");
-    assert_eq!(snapshot.markers[0].at, 10);
-
-    let with_turn = project_turns(&[seen]);
-    assert_eq!(with_turn.markers.len(), 1);
-    assert_eq!(with_turn.markers[0].kind, Marker::JobEnd);
-    assert_eq!(with_turn.markers[0].label, "job_end");
-}
-
-#[test]
-fn titles_and_ids_are_deterministic_templates() {
-    let receipt_event =
-        event_from_receipt(&receipt(5, 6, "notes.create", ReceiptEnd::Applied, 100));
-    assert_eq!(receipt_event.id, format!("gate_receipt:{}", tid_hex(5)));
-    assert_eq!(receipt_event.title, "notes.create");
-    assert_eq!(receipt_event.summary, Some("applied".to_owned()));
-    let turn_event = event_from_turn_seen(&turn_seen(7, 1, 9, 100), &[]);
-    assert_eq!(turn_event.id, format!("talk_turn:{}", tid_hex(7)));
+    let edges = edges_of_kind(&s, EdgeKind::CandidateVsIncumbent);
+    assert_eq!(edges.len(), 6);
+    assert!(edges[..4].iter().all(|e| e.to_event.is_none()));
+    assert!(edges[0].id.contains(&format!("ext:{}", "09".repeat(32))));
     assert_eq!(
-        turn_event.title,
-        format!("turn {}", tid_hex(7).chars().take(12).collect::<String>())
+        edges[4].from_event,
+        Some(format!("experiment_verdict:{}", tid_hex(4)))
     );
-    assert_eq!(turn_event.summary, Some("complete".to_owned()));
-    let verdict_event =
-        event_from_verdict(&verdict_shown(3, 9, VerdictWord::Better, 100, false, 1, 9));
-    assert_eq!(verdict_event.title, "verdict better");
-    let wake_event = event_from_wake(&wake_shown(4, 100), tid(7));
-    assert_eq!(wake_event.title, "talk.turn");
+    assert_eq!(
+        edges[4].to_event,
+        Some(format!("experiment_verdict:{}", tid_hex(6)))
+    );
+    use Marker::{ExperimentLoser as Loser, ExperimentWinner as Winner, Voided};
+    for (event, mark) in s
+        .events
+        .iter()
+        .zip([Winner, Loser, Loser, Winner, Loser, Voided])
+    {
+        assert_eq!(event.markers, [mark]);
+        assert_eq!(event.actor, None);
+    }
+    assert_eq!(s.events[0].title, "verdict better");
+    assert_eq!(s.events[2].title, "verdict not_better");
+    let expected = json!({
+        "campaign":tid_hex(9), "verdict":tid_hex(3), "word":"not_better", "voided":false,
+        "candidate":"07".repeat(32), "incumbent":"09".repeat(32), "target_filler":"skills",
+        "target_thing":{"table":"skills.skill", "key_hex":"7468696e67"},
+        "goal":{"table":"experiment.goal","key_hex":"676f616c"}, "goal_revision":1,
+        "axes":[{"name":"quality","kind":"primary","before_ppm":100,"after_ppm":200}],
+        "cases":10, "scored":10
+    });
+    assert_eq!(refs(&s.events[2]), expected);
+    let heads = experiment_heads_at(&s.events, 55);
+    assert_eq!(heads.len(), 2);
+    assert!(heads.iter().any(|h| h.voided && h.at == 50));
+    let tied = [
+        verdict_shown(2, 9, NotBetter, 10, false, 2, 9),
+        verdict_shown(1, 9, Better, 10, false, 1, 9),
+    ];
+    let s = project(&TimelineInputs {
+        verdicts: &tied,
+        ..TimelineInputs::empty()
+    });
+    let expected = s.events.iter().map(|e| &e.id).max().unwrap();
+    assert_eq!(&s.at(10).experiment_heads[0].event_id, expected);
 }
 
 #[test]
-fn wire_json_is_snake_case_hex_and_round_trips() {
+fn wire_and_heads_are_independent_of_the_order_of_distinct_inputs() {
     let mut seen = turn_seen(1, 1, 9, 10);
     seen.row.mark = Some(TurnMark::JobEnd);
-    let turn_inputs = [TurnInput {
-        seen: &seen,
-        exchange: &[],
-    }];
-    let receipts = [receipt(2, 3, "lane.arm.promote", ReceiptEnd::Applied, 20)];
-    let wake = wake_shown(4, 30);
-    let wakes = [WakeInput {
-        shown: &wake,
-        agent: tid(7),
-    }];
-    let run_owned = seat_run_agent(3);
-    let runs_owned = [RunInput {
-        run: &run_owned,
-        at: Moment(40),
-    }];
+    let wake = wake_shown(1, 20);
+    let run = seat_run_agent(3);
     let artifact = rowkey("artifacts.file", b"a");
-    let versions = [version_seen(1, 50, "a.txt")];
-    let groups = [ArtifactVersions {
-        artifact: &artifact,
-        versions: &versions,
-    }];
-    let verdicts = [verdict_shown(5, 9, VerdictWord::NotBetter, 60, false, 1, 9)];
-    let snapshot = project(&TimelineInputs {
-        receipts: &receipts,
-        turns: &turn_inputs,
-        wakes: &wakes,
-        runs: &runs_owned,
-        artifacts: &groups,
-        verdicts: &verdicts,
-    });
-    let text = serde_json::to_string(&snapshot).expect("serialize");
-    assert!(text.contains("\"wire_version\":1"), "{text}");
-    assert!(text.contains("\"kind\":\"gate_receipt\""), "{text}");
-    assert!(text.contains("\"kind\":\"talk_turn\""), "{text}");
-    assert!(text.contains("\"mark\":\"job_end\""), "{text}");
-    assert!(text.contains("\"cls\":\"follow_up\""), "{text}");
-    assert!(text.contains("\"word\":\"not_better\""), "{text}");
-    assert!(text.contains("\"promotion\""), "{text}");
-    assert!(
-        text.contains(&format!("\"turn\":\"{}\"", tid_hex(1))),
-        "{text}"
+    let mut versions = [
+        version_seen(1, 30, "old.txt"),
+        version_seen(2, 40, "new.txt"),
+        version_seen(3, 40, "latest.txt"),
+    ];
+    let mut snapshots = Vec::new();
+    for _ in 0..3 {
+        snapshots.push(project(&TimelineInputs {
+            receipts: &[receipt(2, 3, "lane.arm.promote", ReceiptEnd::Applied, 60)],
+            turns: &[TurnInput {
+                seen: &seen,
+                exchange: &[],
+            }],
+            wakes: &[WakeInput {
+                shown: &wake,
+                agent: run.agent,
+            }],
+            runs: &[RunInput {
+                run: &run,
+                at: Moment(40),
+            }],
+            artifacts: &[ArtifactVersions {
+                artifact: &artifact,
+                versions: &versions,
+            }],
+            verdicts: &[verdict_shown(5, 9, VerdictWord::NotBetter, 50, false, 1, 9)],
+        }));
+        versions.rotate_left(1);
+    }
+    assert!(snapshots.windows(2).all(|pair| pair[0] == pair[1]));
+    let snapshot = &snapshots[0];
+    assert_eq!(snapshot.clusters.len(), 5);
+    let cluster = |kind| snapshot.clusters.iter().find(|c| c.kind == kind).unwrap();
+    assert_eq!(cluster(ClusterKind::Room).event_count, 1);
+    assert_eq!(cluster(ClusterKind::Room).room, Some(tid_hex(1)));
+    assert_eq!(cluster(ClusterKind::Agent).agent, Some(tid_hex(77)));
+    assert_eq!(cluster(ClusterKind::Campaign).campaign, Some(tid_hex(9)));
+    assert_eq!(cluster(ClusterKind::Gate).machine, Some(tid_hex(93)));
+    let file = cluster(ClusterKind::Artifact);
+    assert_eq!(file.label, "latest.txt");
+    assert_eq!(
+        (file.event_count, file.first_at, file.last_at),
+        (3, Some(30), Some(40))
     );
-    assert!(text.contains("\"table\":\"artifacts.file\""), "{text}");
-    assert!(!text.contains("\"hash\":["), "{text}");
-    let back: TimelineSnapshot = serde_json::from_str(&text).expect("deserialize");
-    assert_eq!(back, snapshot);
+    let mut events = snapshot.events.clone();
+    events.reverse();
+    for at in 0..=61 {
+        let view = snapshot.at(at);
+        let expected = match at {
+            0..30 => None,
+            30..40 => Some(1),
+            _ => Some(3),
+        };
+        let versions: Vec<_> = view.artifact_heads.iter().map(|h| h.version).collect();
+        assert_eq!(versions, expected.as_slice());
+        assert_eq!(view.experiment_heads.len(), usize::from(at >= 50));
+        assert_eq!(view.artifact_heads, artifact_heads_at(&events, at));
+        assert_eq!(view.experiment_heads, experiment_heads_at(&events, at));
+        let end = snapshot.events.partition_point(|e| e.at <= at);
+        assert_eq!(view.events, snapshot.events[..end]);
+    }
+    let wire = serde_json::to_value(snapshot).unwrap();
+    assert_eq!(wire["wire_version"], 1);
+    let events = wire["events"].as_array().unwrap();
+    let kinds: Vec<_> = events.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "talk_turn",
+            "dispatch_wake",
+            "artifact_version",
+            "artifact_version",
+            "artifact_version",
+            "dispatch_run",
+            "experiment_verdict",
+            "gate_receipt"
+        ]
+    );
+    assert_eq!(events[0]["refs"]["turn"], tid_hex(1));
+    assert_eq!(events[0]["refs"]["mark"], "job_end");
+    assert_eq!(events[1]["refs"]["cls"], "follow_up");
+    for file in &events[2..5] {
+        assert_eq!(file["refs"]["artifact"]["table"], "artifacts.file");
+        assert!(file["refs"]["hash"].is_string());
+    }
+    assert_eq!(events[6]["refs"]["word"], "not_better");
+    assert_eq!(events[7]["markers"], json!(["promotion"]));
+    assert_eq!(
+        &serde_json::from_value::<TimelineSnapshot>(wire).unwrap(),
+        snapshot
+    );
 }
 
-// Exercise the real target port, not a locally constructed VerdictShown. The
-// test clock and the words-only plans keep wall time out of the comparison.
+// The test clock and words-only plans keep wall time out of real verdicts.
 fn compare_plans(
     vault: &mut proofs_host::Vault,
     place: Place,
@@ -1129,7 +752,6 @@ fn compare_plans(
     use pack_experiment_loop::{forms as xp, verbs};
     use pack_recall_ranking::{self as recall, forms as ranking};
     use proofs_host::{Reach, seats::id};
-    use serde_json::json;
 
     let mut save = |plan_id, rows: u32| {
         let plan = serde_json::from_value(json!({
@@ -1231,10 +853,7 @@ fn sighted_turns(read: &forms_talk::TurnRead) -> Vec<TurnInput<'_>> {
         .iter()
         .map(|seen| TurnInput {
             seen,
-            exchange: read
-                .exchange
-                .as_ref()
-                .map_or(&[][..], |runs| runs.as_slice()),
+            exchange: read.exchange.as_ref().map_or(&[], |pair| pair.as_slice()),
         })
         .collect()
 }
@@ -1414,7 +1033,7 @@ fn real_vault_read_check_sighted_history_and_withheld_room() {
     let turn_id = format!("talk_turn:{}", posted.turn.to_hex());
     assert_eq!(find_event(&history, &turn_id).at, turns[0].seen.row.at.0);
 
-    // v1 represents a task by the shared external row key, not a synthetic event.
+    // v1 represents a task by the shared external row key.
     let row = format!("ext:row:{}:{}", key.table, core_base::hex::encode(&key.key));
     let receipt_id = inputs.receipts[0].id.id().to_hex();
     assert!(
@@ -1424,7 +1043,7 @@ fn real_vault_read_check_sighted_history_and_withheld_room() {
             .any(|e| e.id == format!("receipt_changed:gate_receipt:{receipt_id}->{row}"))
     );
     assert_eq!(
-        edges_of_kind(&history, EdgeKind::WakeCause)[0].id,
+        only_edge(&history, EdgeKind::WakeCause).id,
         format!("wake_cause:{row}->dispatch_wake:{}", woken.wake.to_hex())
     );
     let before = history.at(cut);
@@ -1432,13 +1051,13 @@ fn real_vault_read_check_sighted_history_and_withheld_room() {
     assert!(before.experiment_heads.is_empty());
     let after = history.at(verdicts[0].at.0);
     assert_eq!(after.artifact_heads[0].hash, last.hash.to_hex());
-    let chain = edges_of_kind(&history, EdgeKind::BeforeVersion);
+    let chain = only_edge(&history, EdgeKind::BeforeVersion);
     assert_eq!(
-        chain[0].from_event.as_ref(),
+        chain.from_event.as_ref(),
         Some(&before.artifact_heads[0].event_id)
     );
     assert_eq!(
-        chain[0].to_event.as_ref(),
+        chain.to_event.as_ref(),
         Some(&after.artifact_heads[0].event_id)
     );
     assert_eq!(
@@ -1450,8 +1069,7 @@ fn real_vault_read_check_sighted_history_and_withheld_room() {
         core_base::hex::encode(&verdicts[0].candidate)
     );
 
-    // Only the member's own read receipt survives, not a turn, inferred
-    // activity, or heads from another reader's inputs.
+    // Only the member's own read receipt survives.
     let partial = project(&TimelineInputs {
         receipts: &[allowed],
         turns: &sighted_turns(&withheld),

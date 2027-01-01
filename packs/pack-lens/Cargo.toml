@@ -29,12 +29,6 @@ core-gate = { workspace = true }
 core-grant = { workspace = true }
 core-memory = { workspace = true }
 core-pack = { workspace = true }
-core-people = { workspace = true }
-core-secret = { workspace = true }
-core-setting = { workspace = true }
-core-store = { workspace = true }
-core-vault = { workspace = true }
-host-node = { workspace = true }
 pack-artifacts = { path = "../pack-artifacts" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }

@@ -1,26 +1,13 @@
-//! Replica's verbs (step 2, seam 2; step 3, 1.13; "What a bare node can do" items 4 and 9): take
-//! the whole vault out as an archive; bring an archive in; seal an image; hand the home machine
-//! over; say that no other machine is left (the owner's word that joins a restored copy).
+//! Copy operations require a whole snapshot. An archive manifest, a sealed
+//! image and a hand-over also require a key. The Gate runs those operations
+//! through `*_outside_body`. A narrowed body returns `gate.body_needs_handle`.
 //!
-//! Replica's moves over copies read EVERY row of a moment (`core_replica::copies::WholeView`, a raw
-//! snapshot), and three of them sign or seal with a key (the archive's manifest, the image, the
-//! hand-over's seal). A `CoreVerbFn` is handed a narrowed `&dyn View` and no keystore, so these
-//! verbs are declared here and run by the Gate through the `*_outside_body` functions below; their
-//! `CoreVerbFn` refuses with `gate.body_needs_handle`.
+//! Only an export carrying secrets declares the guarded effect for bulk
+//! disclosure and the loss of a secret. Check-in honors an Owner's own export.
 //!
-//! The owner's own export is never held back (DESIGN.md part 5, "Not limits"): it reaches the
-//! guarded effect "secrets out in bulk" and the loss "a secret leaving" only when it carries
-//! secrets, so it is two verbs, and Check-in's `OwnerOwnAct::OwnExport` lets his own go unasked.
-//!
-//! Join B gave the Gate's side of three values that had no source (NOTES-JOIN-B.md):
-//! - the hand-over's input form, [`HandOverArgs`]: the machine the owner picks and its signed mark
-//!   of what it holds, which the picked machine makes with `Gate::mark_full_copy` (Replica's
-//!   `mark_full_copy`, signed with that machine's own key), and the step the route runs,
-//!   `hand_over_step`;
-//! - whether a copy is proved full for an export, `fullness_here`.
-//!
-//! Those three need the Gate itself (its keystore, a raw snapshot, the level `receive` reads): they
-//! are in `core-gate`, `src/core_body/part_b/replica.rs`, under the path they had before the cut.
+//! The target machine signs its full-copy mark with `Gate::mark_full_copy`.
+//! The Gate verifies fullness and performs the hand-over with its keystore
+//! and the residence level read on receipt.
 
 use super::{args, draft, effects, needs_handle, needs_root, output, write};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
@@ -340,8 +327,7 @@ fn say_follows(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
         opened: a.opened,
         at: cx.at,
     };
-    let batch = core_replica::say_follows(view, this, &carries, &follows)?;
-    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+    core_replica::say_follows(view, this, &carries, &follows).map(super::rows_only)
 }
 
 fn export(_cx: &ActContext, _view: &dyn View, _input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -430,7 +416,7 @@ pub fn hand_over_outside_body(
     cx: &ActContext,
 ) -> Result<(CoreAnswer, HandedOver), Refusal> {
     let handed = core_replica::copies::hand_over(whole, facts, image_key, keystore, key, cx.at)?;
-    let answer = CoreAnswer { output: Vec::new(), batch: handed.batch.clone(), acts: Vec::new() };
+    let answer = super::rows_only(handed.batch.clone());
     Ok((answer, handed))
 }
 
@@ -601,9 +587,6 @@ mod tests {
         assert_eq!(w.vault, chain.vault());
     }
 
-    /// Card T26: the hand-over's image is sealed for the NEXT home's receiving key and for nothing else. A machine
-    /// whose signed profile names no receiving key is sealed nothing; what is sealed under a machine's receiving key
-    /// opens with that machine's keystore, for that hand-over only, and with no other machine's.
     #[test]
     fn the_image_of_a_hand_over_is_sealed_for_the_next_homes_receiving_key_alone() {
         const NO_RECORDS: CapsuleContext<'static> = CapsuleContext::between_machines(Protects::Payload);
@@ -637,10 +620,7 @@ mod tests {
         }
     }
 
-    /// The door before the Owner's own export (card T10: his own export takes no confirm): an export SAYS that it is
-    /// one. Both exports DECLARE the effect, so the door can hand Check-in the Owner's own export; no other verb of
-    /// the core names it. `reaches` answers nothing more for a call of either: by its contract it answers only a
-    /// guarded effect that the verb does not declare for every call, and the export's is neither.
+    // Export is declared unconditionally. No dynamic guarded effect is added.
     #[test]
     fn an_export_says_that_it_is_an_export_and_no_other_verb_does() {
         let bed = Bed::with_owner("ann");

@@ -1,7 +1,6 @@
-//! Line's verbs (step 2, seam 1; step 3, 1.11; "What a bare node can do" item 7, "reserve money
-//! that may leave against a line before the effect"): open a line; read a line and its count; give
-//! a hold back; write off a hold (an Owner's act); move the issuer. Holding and settling are steps
-//! of the Gate's `call` (LN-3, LN-4), not verbs.
+//! The Gate reserves funds against a line before an effect can spend them,
+//! then settles the hold in `call` (LN-3, LN-4). Returning or writing off an
+//! existing hold is a separate act.
 
 #[path = "spend.rs"]
 mod spend;
@@ -12,7 +11,7 @@ use core_gate_read::types::{CallId, ReceiptId};
 use core_line::{HeldFor, Unit};
 use core_rows::scope::{Moment, Place};
 
-use super::{args, effects, output, read, this_machine, write};
+use super::{args, effects, output, read, rows_only, this_machine, write};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_checkin::classes;
 use core_decls::grant::powers;
@@ -236,20 +235,17 @@ fn read_spend(
 
 fn give_back(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: GiveBackArgs = args(&GIVE_BACK, input)?;
-    let batch = core_line::give_back(view, &here(facts), &a.hold, a.why)?;
-    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+    core_line::give_back(view, &here(facts), &a.hold, a.why).map(rows_only)
 }
 
 fn write_off(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: WriteOffArgs = args(&WRITE_OFF, input)?;
-    let batch = core_line::write_off(view, &here(facts), &a.hold, cx.at, a.bound)?;
-    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+    core_line::write_off(view, &here(facts), &a.hold, cx.at, a.bound).map(rows_only)
 }
 
 fn move_issuer(_cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: MoveIssuerArgs = args(&MOVE_ISSUER, input)?;
-    let batch = core_line::move_issuer(view, &here(facts), &a.line, a.to, a.basis)?;
-    Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
+    core_line::move_issuer(view, &here(facts), &a.line, a.to, a.basis).map(rows_only)
 }
 
 #[cfg(test)]
@@ -281,26 +277,14 @@ mod tests {
         let seen: LineSeen = postcard::from_bytes(&r.output).unwrap();
         assert_eq!((seen.held, seen.spent), (0, 0));
         assert_eq!(seen.line.issuer, MachineId(bed.machine));
-    }
 
-    /// A read door of the core (gate G1, the twin vaults): a line that the caller's reach does not cover is answered
-    /// EXACTLY as a line that is not there, the same word and the same bytes. Within reach it is read: at its own
-    /// place, and from anywhere by the Owner, whose Grant reaches the whole vault.
-    #[test]
-    fn a_line_out_of_reach_is_answered_exactly_as_one_that_is_not_there() {
-        let mut bed = bed_with_this_machine();
-        let spec = LineSpec { payer: person("ann").0, unit: Unit::new(UnitClass::Cash, Name::new("line.usd")), place: place(), issuer: Some(MachineId(bed.machine)) };
-        let a = bed.run(&verb("line.open"), person("ann"), "open", &spec).expect("the line opens");
-        let line: LineId = postcard::from_bytes(&a.output).unwrap();
-        bed.apply(a.batch);
-        bed.run(&verb("line.read"), person("ann"), "read", &LineArgs { line }).expect("within reach it is read");
         bed.folded.people.admit(person("bob"), core_people::PersonKind::Human);
         let from_elsewhere = |who: &str, line: LineId| {
             let mut cx = bed.cx(person(who), "read from elsewhere");
             cx.place = core_rows::scope::Place::whole_world(id("another world"));
             (verb("line.read").run)(&cx, &bed.store.snapshot(), &frame(&LineArgs { line }), &bed.facts()).map(|a| a.output)
         };
-        assert!(from_elsewhere("ann", line).is_ok(), "the Owner's Grant reaches the line's place");
+        assert_eq!(from_elsewhere("ann", line).unwrap(), r.output);
         let (out_of_reach, not_there) = (from_elsewhere("bob", line), from_elsewhere("bob", LineId(id("no such line"))));
         assert_eq!(out_of_reach, not_there);
         assert_eq!(word(out_of_reach), super::super::words::ROW_MISSING);

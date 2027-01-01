@@ -88,7 +88,6 @@ impl Desk {
         fs::write(self.roots[root].join(name), words).unwrap();
     }
 
-    /// What the manifest lists of one file, in `entries` or in `skipped`.
     fn listed(&self, manifest: &Value, field: &str, root: usize, name: &str) -> Value {
         let root = json!(self.roots[root]);
         let mut found = manifest[field].as_array().unwrap().iter();

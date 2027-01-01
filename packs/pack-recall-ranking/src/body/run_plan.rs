@@ -1,11 +1,8 @@
-//! The one runner of a plan (`crate::plan`), an effort's own, one the caller handed in or a saved one. A round makes its
-//! legs in order (`arms`) and joins what they find to the set, folds the messages into their turns, asks its process
-//! (`program_step` where that is logic), does the operations it answers in order, and goes where `next` says.
-//!
-//! What no plan has a word for stands here: every read goes through the act's view and the status gate, a row is
-//! served once, a number past a ceiling of the code is lowered to it, and past the deadline no leg starts.
+//! Run a built-in, supplied or saved plan over one immutable view.
+//! A later round can add evidence for a row, but the reply serves it only once.
 
 mod operations;
+mod packing;
 
 use super::arms::{CorpusScope, Listed, Made, Own};
 use super::ask::{
@@ -37,63 +34,48 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-/// Ceiling of the code on how often the programs of one plan are asked (rule 5: it keeps the process alive). Each has
-/// its own fuel, but a search with no deadline has nothing else that ends a program that always goes again.
+/// Bound programs that always continue, even on a search without a deadline.
 const PROGRAM_ROUNDS_AT_MOST: u32 = 1 << 7;
 
-/// How many rows an ask is read for at first, where the reader's budget alone cuts them.
 pub(super) const ROWS_AT_FIRST: usize = 20;
 
-/// What `NotRun` calls the process of a round.
 pub(super) const PROCESS: &str = "process";
 
-/// What the vault's own embedder made of the words it was asked for, each asked once: the vector and its space, or
-/// nothing.
+/// Share embedding results, including misses, across nested searches.
 pub(super) type Embedded = RefCell<HashMap<String, Option<(Vec<f32>, Id)>>>;
 
-/// What a plan is run over: the act, and the ask with every word it names read.
 pub(super) struct Ask<'a> {
     pub(super) cx: &'a ActContext,
     pub(super) view: &'a dyn View,
     pub(super) core: &'a dyn CoreCalls,
     pub(super) args: &'a AskArgs,
-    pub(super) keys: &'a Keys,
+    pub(super) keys: &'a Keys<'a>,
     pub(super) effort: Effort,
     pub(super) form: Option<ReplyForm>,
-    /// In milliseconds; `None`: the act has no deadline.
     pub(super) deadline: Option<u64>,
-    /// The deadline its caller named, where the core holds its reads to it: it binds the act to its end. An effort's own
-    /// only keeps a further leg from being made.
+    /// A named deadline binds the entire act. An effort deadline only gates later legs.
     pub(super) named_deadline: Option<u64>,
     /// The reader's budget in force, in tokens; 0: no cut.
     pub(super) budget: u64,
     /// The longest a row's words are served whole, in tokens; 0: whole rows.
     pub(super) longest: usize,
-    /// The kinds asked (old `memory/recall/selection.rs`): a list that names turns and not messages also reads
-    /// messages, to come back as their turns (`filter_kinds`).
+    /// Turn-only searches must also retrieve messages that can fold into turns.
     pub(super) kinds: AskedKinds,
     pub(super) filter_kinds: Vec<Name>,
-    /// Only rows inside one of these places; empty: wherever the asker reads. A whole search that is one leg has those its
-    /// leg and its ask both name.
+    /// Empty includes every place visible through the act’s view.
     pub(super) inside: &'a [Place],
-    /// The places each read is told of before it counts or scores, so that a row outside them is as one the vault does not
-    /// hold: those of the ask, or of an arm asked by itself. What a leg names besides is a choice among what was found.
+    /// Push caller scope below counts and scoring. A leg’s extra scope only filters hits.
     pub(super) counts_inside: &'a [Place],
-    /// Only rows whose own fields hold each of these; empty, as in every `recall.ask`: whatever they hold. A whole search
-    /// that is one leg may name some.
+    /// Extra fields apply to a ranked leg, never to its outer ask.
     pub(super) fields: &'a BTreeMap<String, String>,
-    /// The rows a step already served, passed over by key.
     pub(super) passed_over: BTreeSet<RowKey>,
-    /// Shared with every search made inside this one.
     pub(super) embedded: &'a Embedded,
 }
 
-/// A reply, and the rows of its `cut` each longer than the reader's WHOLE budget.
+/// A reply and the rows that cannot fit even an empty page.
 pub(super) type Answered = (Reply, BTreeSet<RowKey>);
 
 impl Ask<'_> {
-    /// Runs `plan` to its reply; what the reply is to say of the plan goes to `ran`. `None`: the plan came to a program
-    /// that did not run, or that found nothing holding what was asked for to the letter, which `ran` names.
     pub(super) fn run(
         &self,
         plan: &Plan,
@@ -102,8 +84,7 @@ impl Ask<'_> {
         Run::of(self, Some(plan), ran).rounds(plan)
     }
 
-    /// How many tokens a pack that `said` so many itself cuts the rows to; 0: no cut. The caller's number wins over the
-    /// plan's, which never passes the budget in force.
+    /// A caller’s budget overrides a plan. Zero means no cut.
     fn tokens(&self, said: Option<u64>) -> u64 {
         let said = said.filter(|said| *said != 0 && self.args.reader_tokens.is_none());
         match (said, self.budget) {
@@ -125,11 +106,8 @@ impl Ask<'_> {
         !operations.iter().any(of_these_rows)
     }
 
-    /// Whether an ask that no number of rows cuts is read in steps, each deeper, until the reader's budget is full
-    /// (`Run::goes_deeper`), or once, to the ceiling of the code: with no budget to fill, every step before the ceiling
-    /// is read for nothing. One that `says_0` wants each leg made for so many rows: it goes in steps only where its
-    /// caller or the Setting names the budget, and where a deeper step makes all of its legs again. A leg by itself, and
-    /// a plan whose end is not known or holds for no more rows, are read as for the first step, unless 0 is said.
+    /// Repeated reads pay off only when packing can stop early. Explicit zero
+    /// requests the full read unless a named budget bounds a replayable single round.
     fn goes_in_steps(&self, plan: Option<&Plan>, says_0: bool) -> bool {
         let end = plan.and_then(Plan::end).map(|end| &end.operations);
         let Some(end) = end.filter(|end| self.holds_for_more(end)) else {
@@ -156,7 +134,6 @@ impl Ask<'_> {
         self.args.writer_classes.as_deref().unwrap_or_default()
     }
 
-    /// Whether the row at `key` is by a writer the ask names.
     pub(super) fn wants_writer(&self, key: &RowKey) -> bool {
         is_by(self.writers(), self.core, self.view, key)
     }
@@ -197,7 +174,6 @@ pub(super) struct Placed {
     /// The part of its text an order says to serve, in place of the one an arm found it by; `Some(None)`: what it says is
     /// none, and the passage rule serves the row.
     span: Option<Option<Span>>,
-    /// The row as it is served, once the reader's budget took it, and whether its text is all of its words.
     served: Option<(Served, ServedText)>,
 }
 
@@ -214,8 +190,7 @@ impl Placed {
     }
 }
 
-/// The place of each row of a list in it, from 0. A message's is its turn's too, for the turn takes in what was found of
-/// it (`fold_into_turns`).
+/// A message hit gives its turn the same rank.
 fn ranks_of(found: &Hits) -> HashMap<RowKey, u32> {
     let mut ranks = HashMap::new();
     for (rank, (key, row, _)) in (0..).zip(found) {
@@ -228,7 +203,6 @@ fn ranks_of(found: &Hits) -> HashMap<RowKey, u32> {
     ranks
 }
 
-/// One run of one plan: the set as it stands, and what the reply will say of how it came to stand so.
 pub(super) struct Run<'a> {
     pub(super) asked: &'a Ask<'a>,
     /// What the reply says of a plan somebody named; `None`: an effort's own, of which it says nothing.
@@ -252,7 +226,6 @@ pub(super) struct Run<'a> {
     near_read_for: usize,
     /// What a leg by time left of its window, by the name of the leg: a window is read once.
     pub(super) rest: HashMap<String, Hits>,
-    /// How many rows a read is to find.
     pub(super) read_wanted: usize,
     /// Something was read: from here on the deadline holds.
     pub(super) begun: bool,
@@ -260,56 +233,46 @@ pub(super) struct Run<'a> {
     pub(super) late: bool,
     /// The words asked with: the ask's, then those its legs say of their own. A passage bears on them.
     pub(super) words: Vec<String>,
-    /// The space of the vectors the legs read by.
     pub(super) space: Option<Id>,
     /// Somebody asked by words, a vector, a window or a seed.
     pub(super) question_named: bool,
     pub(super) asks_what_held: bool,
-    /// The lists of the blend, one for the legs of one name.
     pub(super) lists: Vec<List>,
-    /// The place of each row in each of them, from 0. Kept only where the logic of a step is told of it.
+    /// Only a program needs per-list ranks.
     pub(super) ranks: Option<Vec<HashMap<RowKey, u32>>>,
     pub(super) set: BTreeMap<RowKey, Candidate>,
     /// The order the set was last given; a row found since has no place in it yet.
     pub(super) placed: Option<Vec<Placed>>,
     /// An operation took rows out of `placed`: the set is what still has a place.
     narrowed: bool,
-    /// Over how many stretches of time the rows were spread; `None`: the caller asked for no spread.
     spread: Option<u32>,
-    /// The order the set stands in was cut to the rows asked.
     cut_to_rows: bool,
     packed: bool,
     by_time: bool,
-    /// The most rows that stood in an order.
     ranked: usize,
     /// The rows the floors withheld, each once, however many rounds found it.
     withheld: BTreeSet<RowKey>,
     dropped: Option<DroppedFor>,
-    /// The claims the status gate kept out of every read, each with its reason.
     pub(super) gated: BTreeMap<RowKey, Gated>,
     cuts: Vec<Cut>,
     past_budget: BTreeSet<RowKey>,
     pub(super) why: Vec<Why>,
-    /// The ceilings the legs met, each with the round and the name of the leg that met it, in the order they were met:
-    /// `why` says them once the reply is made (`tell_ceilings`).
+    /// Retrying a leg replaces its ceilings without disturbing the order of other legs.
     ceilings: Vec<(u32, String, Why)>,
     pub(super) reads: Vec<ReadMade>,
-    /// Per-run immutable-view caches eliminating redundant CRDT folds, `sources_of` lookups, and
-    /// `word_corpus_stats` scans across rounds, `rows_shown`, `Order::fits`, `links`, and `make_ready`.
+    /// Valid only for this view. Deeper passes invalidate cached sources.
     words_cache: RefCell<HashMap<RowKey, (String, Option<Version>)>>,
     sources_cache: RefCell<HashMap<RowKey, SourcesOf>>,
-    corpus_stats_cache: RefCell<HashMap<Vec<String>, Option<WordCorpusStats>>>,
+    corpus_stats_cache: HashMap<Vec<String>, Option<WordCorpusStats>>,
 }
 
 impl<'a> Run<'a> {
-    /// A run that has read nothing yet. `plan`: the one it is to go by; `None`: it makes one leg and no more.
     pub(super) fn of(
         asked: &'a Ask<'a>,
         plan: Option<&Plan>,
         ran: Option<&'a mut PlanRan>,
     ) -> Run<'a> {
-        // The caller's rows under the ceiling of the code: 0 (no cut) and a number past it serve at most the ceiling,
-        // and a reply that meets it says so. Where no number cuts them the reader's budget does (`goes_deeper`).
+        // Even an uncut request must respect the hard row ceiling.
         let said = asked.args.rows.or(plan.and_then(Plan::rows));
         let in_force = said.unwrap_or(asked.keys.rows_default);
         let uncut = in_force == 0;
@@ -338,7 +301,6 @@ impl<'a> Run<'a> {
             more_near: false,
             near_read_for: 0,
             rest: HashMap::new(),
-            // A step's rows already served are read again to be passed over: the read stays under the same ceiling.
             read_wanted: rows.saturating_add(asked.passed_over.len()),
             begun: false,
             late: false,
@@ -368,12 +330,11 @@ impl<'a> Run<'a> {
             reads: Vec::new(),
             words_cache: RefCell::new(HashMap::new()),
             sources_cache: RefCell::new(HashMap::new()),
-            corpus_stats_cache: RefCell::new(HashMap::new()),
+            corpus_stats_cache: HashMap::new(),
         }
     }
 
-    /// Reads `words_of` at most once per `RowKey` for this run's immutable view and passes a borrow
-    /// to `use_words`, avoiding both duplicate CRDT document folds and unnecessary full-text clones.
+    /// Borrow the cached document text for span validation and program input.
     pub(super) fn with_words_cached<R>(
         &self,
         key: &RowKey,
@@ -387,11 +348,6 @@ impl<'a> Run<'a> {
         let out = use_words(&read.0);
         self.words_cache.borrow_mut().insert(key.clone(), read);
         out
-    }
-
-    /// Owned copy of `words_of` served from this run's cache.
-    pub(super) fn words_of_cached(&self, key: &RowKey, row: &Row) -> String {
-        self.with_words_cached(key, row, str::to_owned)
     }
 
     /// Links and packing share one source read per row at the current search depth.
@@ -411,28 +367,20 @@ impl<'a> Run<'a> {
         sources
     }
 
-    /// Reads `word_corpus_stats` at most once per term list for this run's immutable view and `counts_inside`.
-    pub(super) fn corpus_stats_cached(&self, terms: Vec<String>) -> Option<WordCorpusStats> {
-        if let Some(cached) = self.corpus_stats_cache.borrow().get(&terms) {
-            return cached.clone();
-        }
-        let stats = self.asked.core.memory().word_corpus_stats(
-            self.asked.view,
-            &[],
-            self.asked.counts_inside,
-            &terms,
-        );
+    /// The enclosing ask fixes the scope of every term count in this run.
+    pub(super) fn corpus_stats_cached(&mut self, terms: Vec<String>) -> Option<&WordCorpusStats> {
+        let asked = self.asked;
         self.corpus_stats_cache
-            .borrow_mut()
-            .insert(terms, stats.clone());
-        stats
+            .entry(terms)
+            .or_insert_with_key(|terms| {
+                asked.core.memory().word_corpus_stats(asked.view, &[], asked.counts_inside, terms)
+            })
+            .as_ref()
     }
 
     fn rounds(mut self, plan: &Plan) -> Result<Option<Answered>, Refusal> {
-        // The legs a decision asked for in place of its next round's own, and whether a program decided it.
         let mut instead: (Option<Vec<Leg>>, bool) = (None, false);
         let mut at = 0;
-        // After the last round, the last again.
         while let Some(round) = plan.rounds.get(at).or(plan.rounds.last()) {
             at += 1;
             let n = u32::try_from(at).unwrap_or(u32::MAX);
@@ -477,7 +425,6 @@ impl<'a> Run<'a> {
                     return Ok(None);
                 }
             };
-            // Past the deadline what was gathered goes through the operations of the effort's own plan.
             let ends = || plan::of_effort(self.asked.effort).end().map(Cow::Borrowed);
             let Some(decision) = decision.or_else(ends) else {
                 break;
@@ -492,7 +439,6 @@ impl<'a> Run<'a> {
             }
             let Next::Again { gather } = &decision.next else {
                 while let Some(legs) = self.goes_deeper(&decision) {
-                    // To the reply this is one round more: a row withheld before may be found again.
                     at += 1;
                     self.gather(n, &legs, of_a_program)?;
                     self.fold();
@@ -507,16 +453,13 @@ impl<'a> Run<'a> {
                 gather.is_some() && round.process.is_program(),
             );
             self.go_again();
-            // What stopped short in this round is no leg of the next.
             self.stopped.clear();
             self.rest.clear();
         }
         self.finish(at).map(Some)
     }
 
-    /// Where the reader's budget alone cuts the rows and those served leave it room: the legs that stopped with more to
-    /// find, to be made again deeper, and their decision done anew over every row found. `None`: the budget is full,
-    /// nothing stopped short, or the ceiling of the code is met.
+    /// Replay only truncated legs, then repeat the decision over the combined set.
     fn goes_deeper(&mut self, decision: &Decision) -> Option<Vec<Leg>> {
         if !self.by_budget || !self.asked.holds_for_more(&decision.operations) {
             return None;
@@ -536,27 +479,22 @@ impl<'a> Run<'a> {
         self.rows = self.deeper();
         self.read_wanted = self.rows.saturating_add(self.asked.passed_over.len());
         let legs = std::mem::take(&mut self.stopped);
-        // The set stays whole: the rows a step passes over are of it.
         self.narrowed = false;
         self.go_again();
         Some(legs)
     }
 
-    /// How many rows the next deeper read is for.
     fn deeper(&self) -> usize {
         let read = self.rows.max(self.asked.keys.list_depth);
         let deeper = read.saturating_mul(PER_SCAN_CAP_FACTOR);
         deeper.min(MAX_SEARCH_LIMIT)
     }
 
-    /// Whether the round is being made again, deeper.
     fn is_deeper(&self) -> bool {
         self.by_budget && self.rows > ROWS_AT_FIRST
     }
 
-    /// What the program of a round decided, shown so many of the first `characters` of each row's text (`None`: all of
-    /// them) and whatever `more` its step names. `Err`: the word it is named by in the reply, for which the effort's own
-    /// plan answers.
+    /// A missing exact hit and a failed program both fall back to the effort plan.
     fn decide(
         &mut self,
         round: u32,
@@ -574,7 +512,7 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Whether the act has spent its deadline; the first leg is made whatever it has spent.
+    /// The first leg always gets a chance to run.
     pub(super) fn out_of_time(&mut self) -> bool {
         self.begun && self.past_deadline()
     }
@@ -583,7 +521,7 @@ impl<'a> Run<'a> {
         past_deadline(self.asked.core, self.asked.deadline, &mut self.why)
     }
 
-    /// Whether this reply comes too late to be with its caller by the deadline it named, which `why` then says.
+    /// Reserve time for sending the reply under a caller-specified deadline.
     fn too_late(&mut self) -> bool {
         let (core, named) = (self.asked.core, self.asked.named_deadline);
         late_and_named(core, named, TO_ANSWER_MS, &mut self.why)
@@ -594,27 +532,24 @@ impl<'a> Run<'a> {
         if let Some(ran) = &mut self.ran {
             let step = step.into();
             let not_run = NotRun { round, step, word };
-            // What a leg made again deeper says again is said once.
             if !deeper || !ran.not_run.contains(&not_run) {
                 ran.not_run.push(not_run);
             }
         }
     }
 
-    /// Makes the legs of a round, in order, and joins what each finds to the set. `false`: the deadline was past
-    /// before one of them, or once its question was embedded: it was not made, nor any after it but a first read.
+    /// A deadline stops subsequent legs, including a leg whose embedding finished late.
     fn gather(&mut self, round: u32, legs: &[Leg], of_a_program: bool) -> Result<bool, Refusal> {
         let unseeded = |leg: &Leg| {
             leg.seeds.is_empty() && Own::of(&leg.read).is_some_and(Own::starts_from_rows)
         };
         let from_best = self.asked.args.seeds.is_empty() && legs.iter().any(unseeded);
-        // What a walk starts from when nobody names a seed: the best rows of the set as the round before left it, and
-        // the word read's best rows, as many as the reply may serve. The rows a Continue passes over stay among them,
-        // so it walks from the rows its ask walked from.
+        // Implicit walk seeds include the best rows from the previous round and the leading word
+        // hits. Continue must reuse the same seeds, including rows already served.
         let mut best: Vec<RowKey> = Vec::new();
         if from_best {
-            // A walk made again starts from the rows that match alone: those it brought itself would take it a link
-            // further than its plan says.
+            // A retry must start from matches alone. Starting from its own neighbors would extend
+            // the walk by another hop.
             let seeds =
                 |placed: &&Placed| !self.is_deeper() || self.set[&placed.key].matched(&self.lists);
             let placed = self.placed.iter().flatten().filter(seeds);
@@ -624,8 +559,8 @@ impl<'a> Run<'a> {
             if self.out_of_time() {
                 return Ok(false);
             }
-            // The reply never repeats a name a program gave: that may hold what the program read. Of its leg it says the
-            // read, and of a read the vault does not have, that a step of the program was not run.
+            // Program-supplied leg names can contain private data. Report only the read or a
+            // missing-step refusal.
             let name = if of_a_program {
                 leg.read.as_str()
             } else {
@@ -672,8 +607,7 @@ impl<'a> Run<'a> {
         Ok(!std::mem::take(&mut self.late))
     }
 
-    /// Keeps the ceilings a leg met, those `why` holds from `told` on, as that leg's own. Made again, a leg says anew what
-    /// stopped it, and nothing of what stopped another. The ceiling of a window stands: a window is not read again.
+    /// Keep each ceiling with its originating round and leg until the final reply.
     fn keep_ceilings(&mut self, round: u32, leg: &Leg, told: usize) {
         self.ceilings.retain(|(n, name, why)| {
             let of_another = (*n, name.as_str()) != (round, leg.name());
@@ -686,7 +620,6 @@ impl<'a> Run<'a> {
             .extend(met.map(|why| (round, leg.name().into(), why)));
     }
 
-    /// Says in `why` the ceilings the legs met, before the rest and each once.
     fn tell_ceilings(&mut self) {
         let met = std::mem::take(&mut self.ceilings).into_iter();
         let rest = std::mem::take(&mut self.why);
@@ -697,7 +630,6 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// Joins the rows a leg found to the set, under the list of its name.
     fn join(&mut self, leg: &Leg, turns_only: bool, found: Listed) {
         let list = List {
             name: leg.name().into(),
@@ -724,7 +656,6 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// A message hit folds into its turn before any operation, so one reply never holds both.
     fn fold(&mut self) {
         fold_into_turns(self.asked, &mut self.set, &mut self.gated);
         let lists = &self.lists;
@@ -742,7 +673,6 @@ impl<'a> Run<'a> {
         self.drop_places();
     }
 
-    /// Another round starts from the set as it stands: the rows it finds join it, and it is cut and served anew.
     fn go_again(&mut self) {
         let mut placed = self.take_placed();
         for placed in &mut placed {
@@ -753,7 +683,6 @@ impl<'a> Run<'a> {
         (self.cut_to_rows, self.packed) = (false, false);
     }
 
-    /// Puts the set as it stands under the rows asked and the reader's budget, whatever the plan said of them.
     fn serve(&mut self) {
         if !self.cut_to_rows {
             self.cut(None, true);
@@ -763,7 +692,6 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// The reply over the set as it stands.
     fn finish(mut self, rounds: usize) -> Result<Answered, Refusal> {
         self.serve();
         self.tell_ceilings();
@@ -789,14 +717,12 @@ impl<'a> Run<'a> {
         let asked = self.asked;
         let vectors = vectors_of(asked.args.include_vectors, asked.core, asked.view, &rows);
         if vectors.is_some() {
-            // Reading them took its time, too.
             self.too_late();
         }
         let mut cut = cut_of_the_gate(self.gated);
         cut.extend(self.cuts.into_iter().map(|cut| (cut, None)));
-        // A row cut or withheld may be found again. The reply tells of it once: where it is served, in this step or in
-        // one before it, else in `cut`, else in the count of the withheld. After one round alone a withheld row is found
-        // again only as one of the rows nearest now, and stays counted, as the efforts have always counted it.
+        // A row may return in a later round. Count it once, preferring served over cut over
+        // withheld. A single-round recent filler retains its original withholding count.
         let before = &self.asked.passed_over;
         let mut named: HashSet<RowKey> = rows.iter().map(|row| row.key.clone()).collect();
         cut.retain(|(cut, _)| !before.contains(&cut.key) && named.insert(cut.key.clone()));
@@ -841,9 +767,7 @@ impl<'a> Run<'a> {
         Ok((reply, self.past_budget))
     }
 
-    /// Nothing bears on the question: no row is served, and the rows the floors withheld are counted. Of reads the deadline
-    /// cut nobody knows that they hold no evidence: that reply is `partial`. That deadline, or a ceiling a read met, is
-    /// named after the reason of the mark.
+    /// A deadline can hide evidence. Report partial instead of abstaining.
     fn abstained(mut self) -> Answered {
         self.tell_ceilings();
         let late = self.too_late();

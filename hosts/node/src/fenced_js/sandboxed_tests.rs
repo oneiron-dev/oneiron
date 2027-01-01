@@ -1,925 +1,419 @@
-//! A pack delivered as a declaration and a file, with no linked Rust body.
+//! File-pinned TypeScript packs run through the Gate, including hook and hearing dispatch.
 
 use super::GUEST_TRAPPED;
+use crate::guest_tests::{call, open, sandbox};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use core_base::register::Name;
-use core_gate::types::CallAnswer;
+use core_gate::call::{HookNote, read_measurement};
+use core_gate::types::CallId;
 use core_pack_api::decls::grant::powers;
-use core_pack_api::runner::{GuestStep, IMPORT_NOT_NAMED};
-use core_pack_api::{ActInput, BodyForm, ContentHash, Declaration, VerbDecl, Version};
+use core_pack_api::runner::IMPORT_NOT_NAMED;
+use core_pack_api::{
+    ActInput, Declaration, HookAt, HookDecl, HostMoment, OutcomeKind, OutcomeKind::*, Phase,
+    VerbDecl, VerbPattern, VerbSelector,
+};
 use core_vault::log::log_place;
-use proofs_host::{Build, Vault, done, large_files::filing, refused};
+use proofs_host::{Build, Vault, done, refused, refused_with_receipt};
+use serde_json::{Value, json};
 
 const READ: Name = Name::new("example.inspect");
-
-fn install_sandboxed(build: Build, pinned: &str, stored: &str) -> Vault {
-    let (files, body) = filing();
-    let mut vault = Vault::open(build.with_pack(files.clone(), body));
-    vault.install(&files);
-    vault.file("example.ts", stored.as_bytes(), log_place());
-    let mut pack = Declaration::new(Name::new("example"), Version::new(1, 0, 0));
-    pack.body = BodyForm::Sandboxed {
-        code: ContentHash::of(pinned.as_bytes()),
-    };
-    pack.verbs.push(VerbDecl::read(
-        READ,
-        Name::new("example.input"),
-        Name::new("example.output"),
-    ));
-    pack.grant_asked.powers.insert(powers::READ);
-    vault.install(&pack);
-    vault
-}
-
-fn invoke(build: Build, pinned: &str, stored: &str) -> CallAnswer {
-    let mut vault = install_sandboxed(build, pinned, stored);
-    let frame = ActInput {
-        args: br#"{"n":21}"#.to_vec(),
-        ..ActInput::default()
-    };
-    vault.owner_frame(READ, frame, log_place())
-}
+const LIST: Name = Name::new("pack.list_verbs");
 
 fn javascript() -> Build {
     Build::default().with_javascript(core_machine::CODE_GUEST_BUDGET_DEFAULT as u64)
 }
 
+fn publish(vault: &mut Vault, pack: Declaration, stored: &str) {
+    vault.file(&format!("{}.ts", pack.name), stored.as_bytes(), log_place());
+    vault.install(&pack);
+}
+
+fn read(verb: Name) -> VerbDecl {
+    VerbDecl::read(verb, Name::new("example.in"), Name::new("example.out"))
+}
+
+fn notes(vault: &mut Vault, call: &CallId) -> Vec<HookNote> {
+    read_measurement(&vault.host().gate().store_snapshot(), call)
+        .unwrap()
+        .hooks
+}
+
+fn hook(name: &'static str, at: HookAt, priority: i32, outcomes: Vec<OutcomeKind>) -> HookDecl {
+    HookDecl {
+        name: Name::new(name),
+        at,
+        actors: vec![],
+        priority,
+        outcomes,
+    }
+}
+
+fn select(verbs: impl IntoIterator<Item = Name>) -> VerbSelector {
+    VerbSelector {
+        verbs: verbs.into_iter().map(VerbPattern::Exact).collect(),
+        keys: vec![],
+    }
+}
+
 #[test]
-fn a_pinned_typescript_verb_reads_the_vault_through_its_grant() {
+fn a_file_name_cannot_replace_a_pin_or_confer_imports_or_a_runner() {
+    let borrow = r#"try { await oneiron.call("filing.read", "example.ts"); } catch {} finish(1);"#;
+    let broken = "const broken: number = ;";
+    let run = |build, pin, file| {
+        let mut vault = open(build);
+        let mut pack = sandbox("example", pin, [powers::READ]);
+        pack.verbs.push(read(READ));
+        publish(&mut vault, pack, file);
+        refused(call(&mut vault, READ, br#"{"n":21}"#)).word
+    };
+    assert_eq!(
+        run(javascript(), "finish(1)", "finish(2)"),
+        core_pack::words::FILE_BYTES_MISSING
+    );
+    assert_eq!(run(javascript(), borrow, borrow), IMPORT_NOT_NAMED);
+    assert_eq!(run(javascript(), broken, broken), GUEST_TRAPPED);
+    assert_eq!(
+        run(Build::default(), "finish(1)", "finish(1)"),
+        core_gate::words::NOT_AVAILABLE_HERE
+    );
+}
+
+#[test]
+fn verb_hooks_leave_receipts_without_gaining_imports_or_stopping_pack_management() {
+    use HookAt::{After, Before};
+    use core_gate::call::words::SKIPPED_BY_HOOK;
+
+    const BLOCK: Name = Name::new("example.blocked");
+    const IMPORT: Name = Name::new("example.import_test");
+    let mut vault = open(javascript());
     let source = r#"
         interface Listed { name: string; owner: string }
+        const {n}: {n?: number} = JSON.parse(input);
+        if (n === undefined) { finish({early: true}); return; }
         const rows = await oneiron.call<Listed[]>("pack.list_verbs", null);
-        const own = rows.find(row => row.name === verb);
-        const { n }: { n: number } = JSON.parse(input);
-        finish({ owner: own?.owner, answer: n * 2 });
+        finish({owner: rows.find(row => row.name === verb)?.owner, answer: n * 2});
     "#;
-    let (output, _) = done(invoke(javascript(), source, source), &READ);
-    let answer: serde_json::Value = serde_json::from_slice(&output).unwrap();
-    assert_eq!(answer["owner"], "example");
-    assert_eq!(answer["answer"], 42);
-}
-
-#[test]
-fn another_source_under_the_same_file_name_cannot_supply_a_missing_pin() {
-    let answer = invoke(javascript(), "finish('pinned')", "finish('substituted')");
-    assert_eq!(refused(answer).word, core_pack::words::FILE_BYTES_MISSING);
-}
-
-#[test]
-fn a_pack_cannot_borrow_the_owners_ungranted_import() {
-    let source = r#"try { await oneiron.call("filing.read", "example.ts"); } catch {} finish(1);"#;
+    let mut target = sandbox("example", source, [powers::READ]);
+    target.verbs = [READ, BLOCK, IMPORT].map(read).into();
+    publish(&mut vault, target, source);
+    let (early, _) = done(call(&mut vault, READ, b"{}"), &READ);
     assert_eq!(
-        refused(invoke(javascript(), source, source)).word,
+        serde_json::from_slice::<Value>(&early).unwrap(),
+        json!({"early":true})
+    );
+
+    let source = r#"
+        if (event.verb === "pack.list_verbs") finish({kind:"skip",reason:"must-never-stop-pack"});
+        else if (event.phase === "before" && event.verb === "example.blocked") finish([
+            {kind:"add_note", text:"blocked:" + hook}, {kind:"skip", reason:"ts-hook-blocked-verb"}
+        ]);
+        else if (event.phase === "after" && event.verb === "example.inspect")
+            finish({kind:"annotate", text:"answer:" + event.result.answer});
+        else finish({kind:"continue"});
+    "#;
+    let mut guard = sandbox("guard_ts", source, [READ, BLOCK, powers::READ]);
+    let before = Before(select([READ, BLOCK]));
+    guard.hooks = vec![
+        hook("guard_ts.before", before, 10, vec![Continue, Skip, AddNote]),
+        hook(
+            "guard_ts.after",
+            After(select([READ])),
+            0,
+            vec![Continue, Annotate],
+        ),
+        hook(
+            "guard_ts.pack",
+            Before(select([LIST])),
+            10,
+            vec![Continue, Skip],
+        ),
+    ];
+    publish(&mut vault, guard, source);
+
+    let source = r#"finish({ kind: "add_note", text: "ungranted hook executed" });"#;
+    let mut ungranted = sandbox("ungranted_ts", source, []);
+    let before = Before(select([READ]));
+    ungranted.hooks.push(hook(
+        "ungranted_ts.watch",
+        before,
+        5,
+        vec![Continue, AddNote],
+    ));
+    publish(&mut vault, ungranted, source);
+
+    let source = r#"await oneiron.call("pack.list_verbs", null); finish({kind:"continue"});"#;
+    let mut importer = sandbox("importer_ts", source, [IMPORT, powers::READ]);
+    let before = Before(select([IMPORT]));
+    importer
+        .hooks
+        .push(hook("importer_ts.call", before, 10, vec![Continue, Skip]));
+    publish(&mut vault, importer, source);
+
+    let (refusal, skipped) = refused_with_receipt(call(&mut vault, BLOCK, br#"{"n":7}"#));
+    let skipped = skipped.expect("a skipped call must leave a receipt");
+    assert_eq!(refusal.word, SKIPPED_BY_HOOK);
+    assert!(refusal.why.contains("ts-hook-blocked-verb"));
+    assert!(
+        notes(&mut vault, &skipped.call)
+            .iter()
+            .any(|n| n.hook.as_str() == "guard_ts.before" && n.note == "blocked:guard_ts.before")
+    );
+
+    let (out, allowed) = done(call(&mut vault, READ, br#"{"n":21}"#), &READ);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out).unwrap(),
+        json!({"owner":"example","answer":42})
+    );
+    let recorded = notes(&mut vault, &allowed.call);
+    assert!(
+        recorded
+            .iter()
+            .any(|n| n.hook.as_str() == "guard_ts.after" && n.note == "answer:42")
+    );
+    assert!(
+        recorded
+            .iter()
+            .any(|n| n.hook.as_str() == "ungranted_ts.watch" && n.note.contains("Grant"))
+    );
+    assert!(
+        !recorded
+            .iter()
+            .any(|n| n.note.contains("ungranted hook executed"))
+    );
+    assert_eq!(
+        refused(call(&mut vault, IMPORT, br#"{"n":1}"#)).word,
         IMPORT_NOT_NAMED
     );
+    done(call(&mut vault, LIST, b""), &LIST);
 }
 
 #[test]
-fn malformed_source_is_a_refused_call() {
-    let source = "const broken: number = ;";
-    assert_eq!(
-        refused(invoke(javascript(), source, source)).word,
-        GUEST_TRAPPED
-    );
-}
-
-#[test]
-fn without_a_runner_an_installed_verb_is_not_here() {
-    let source = "finish(1)";
-    let answer = invoke(Build::default(), source, source);
-    assert_eq!(refused(answer).word, core_gate::words::NOT_AVAILABLE_HERE);
-}
-
-#[test]
-fn the_js_fence_also_accepts_a_typed_snippet() {
-    let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
-    let fence = proofs_host::javascript::fence(fuel);
-    let source = b"const length: number = input.length; finish(length);";
-    let mut guest = fence.load(source, b"hello", &mut fuel).unwrap();
-    assert!(matches!(guest.step(None, &mut fuel), GuestStep::Done { output } if output == b"5"));
-}
-
-#[test]
-fn sandboxed_ts_pack_verb_with_top_level_return_runs() {
-    let source = r#"
-        interface Args { n?: number }
-        interface Listed { name: string; owner: string }
-        const parsed: Args = JSON.parse(input);
-        if (parsed.n === undefined) {
-            finish({ early: true });
-            return;
-        }
-        const rows = await oneiron.call<Listed[]>("pack.list_verbs", null);
-        const own = rows.find(row => row.name === verb);
-        finish({ early: false, owner: own?.owner, answer: parsed.n * 2 });
-    "#;
-    let mut vault = install_sandboxed(javascript(), source, source);
-
-    let early_frame = ActInput {
-        args: br#"{}"#.to_vec(),
-        ..ActInput::default()
-    };
-    let (early_out, _) = done(vault.owner_frame(READ, early_frame, log_place()), &READ);
-    let early_answer: serde_json::Value = serde_json::from_slice(&early_out).unwrap();
-    assert_eq!(early_answer["early"], true);
-
-    let fallthrough_frame = ActInput {
-        args: br#"{"n":21}"#.to_vec(),
-        ..ActInput::default()
-    };
-    let (fallthrough_out, _) = done(
-        vault.owner_frame(READ, fallthrough_frame, log_place()),
-        &READ,
-    );
-    let fallthrough_answer: serde_json::Value = serde_json::from_slice(&fallthrough_out).unwrap();
-    assert_eq!(fallthrough_answer["early"], false);
-    assert_eq!(fallthrough_answer["owner"], "example");
-    assert_eq!(fallthrough_answer["answer"], 42);
-}
-
-#[test]
-fn b8_typescript_verb_hook_skips_verb_and_leaves_receipt() {
-    use core_gate::call::read_measurement;
-    use core_gate::call::words::SKIPPED_BY_HOOK;
-    use core_pack_api::{HookAt, HookDecl, OutcomeKind, VerbPattern, VerbSelector};
-
-    let blocked_verb = Name::new("example.blocked");
-    let import_verb = Name::new("example.import_test");
-
-    let target_src = r#"
-        const { n }: { n: number } = JSON.parse(input);
-        finish({ verb, answer: n * 2 });
-    "#;
-    let guard_src = r#"
-        if (event.phase === "before" && event.verb === "pack.list_verbs") {
-            finish({ kind: "skip", reason: "must-never-stop-pack" });
-            return;
-        }
-        if (event.phase === "before" && event.verb === "example.blocked") {
-            finish([
-                { kind: "add_note", text: "ts-before-blocked:" + hook },
-                { kind: "skip", reason: "ts-hook-blocked-verb" },
-            ]);
-            return;
-        }
-        if (event.phase === "after" && event.verb === "example.inspect") {
-            finish({
-                kind: "annotate",
-                text: "ts-after-annotated:" + String(event.result?.answer),
-            });
-            return;
-        }
-        finish({ kind: "continue" });
-    "#;
-    let ungranted_src = r#"
-        finish({ kind: "add_note", text: "SHOULD-NEVER-RUN-UNGRANTED" });
-    "#;
-    let importer_src = r#"
-        await oneiron.call("pack.list_verbs", null);
-        finish({ kind: "continue" });
-    "#;
-
-    let (files, body) = filing();
-    let mut vault = Vault::open(javascript().with_pack(files.clone(), body));
-    vault.install(&files);
-    vault.file("example.ts", target_src.as_bytes(), log_place());
-    vault.file("guard.ts", guard_src.as_bytes(), log_place());
-    vault.file("ungranted.ts", ungranted_src.as_bytes(), log_place());
-    vault.file("importer.ts", importer_src.as_bytes(), log_place());
-
-    let mut target_pack = Declaration::new(Name::new("example"), Version::new(1, 0, 0));
-    target_pack.body = BodyForm::Sandboxed {
-        code: ContentHash::of(target_src.as_bytes()),
-    };
-    target_pack.verbs = vec![
-        VerbDecl::read(READ, Name::new("example.in"), Name::new("example.out")),
-        VerbDecl::read(
-            blocked_verb.clone(),
-            Name::new("example.in"),
-            Name::new("example.out"),
-        ),
-        VerbDecl::read(
-            import_verb.clone(),
-            Name::new("example.in"),
-            Name::new("example.out"),
-        ),
-    ];
-    target_pack.grant_asked.powers.insert(powers::READ);
-    vault.install(&target_pack);
-
-    // Hook-only sandboxed TS pack (zero verbs!) with Before Skip/AddNote, After Annotate,
-    // and a Before hook targeting pack.list_verbs (which never_stopped must block from stopping).
-    let before_hook_name = Name::new("guard_ts.before_verb");
-    let after_hook_name = Name::new("guard_ts.after_verb");
-    let pack_hook_name = Name::new("guard_ts.try_stop_pack");
-    let mut guard_pack = Declaration::new(Name::new("guard_ts"), Version::new(1, 0, 0));
-    guard_pack.body = BodyForm::Sandboxed {
-        code: ContentHash::of(guard_src.as_bytes()),
-    };
-    guard_pack
-        .grant_asked
-        .powers
-        .extend([READ, blocked_verb.clone(), powers::READ]);
-    guard_pack.hooks = vec![
-        HookDecl {
-            name: before_hook_name.clone(),
-            at: HookAt::Before(VerbSelector {
-                verbs: vec![
-                    VerbPattern::Exact(READ),
-                    VerbPattern::Exact(blocked_verb.clone()),
-                ],
-                keys: Vec::new(),
-            }),
-            actors: Vec::new(),
-            priority: 10,
-            outcomes: vec![
-                OutcomeKind::Continue,
-                OutcomeKind::Skip,
-                OutcomeKind::AddNote,
-            ],
-        },
-        HookDecl {
-            name: after_hook_name.clone(),
-            at: HookAt::After(VerbSelector {
-                verbs: vec![VerbPattern::Exact(READ)],
-                keys: Vec::new(),
-            }),
-            actors: Vec::new(),
-            priority: 0,
-            outcomes: vec![OutcomeKind::Continue, OutcomeKind::Annotate],
-        },
-        HookDecl {
-            name: pack_hook_name,
-            at: HookAt::Before(VerbSelector {
-                verbs: vec![VerbPattern::Exact(Name::new("pack.list_verbs"))],
-                keys: Vec::new(),
-            }),
-            actors: Vec::new(),
-            priority: 10,
-            outcomes: vec![OutcomeKind::Continue, OutcomeKind::Skip],
-        },
-    ];
-    vault.install(&guard_pack);
-
-    // Ungranted hook-only TS pack: holds no Grant for READ, so it must NEVER be invoked.
-    let ungranted_hook_name = Name::new("ungranted_ts.watch");
-    let mut ungranted_pack = Declaration::new(Name::new("ungranted_ts"), Version::new(1, 0, 0));
-    ungranted_pack.body = BodyForm::Sandboxed {
-        code: ContentHash::of(ungranted_src.as_bytes()),
-    };
-    ungranted_pack.hooks = vec![HookDecl {
-        name: ungranted_hook_name.clone(),
-        at: HookAt::Before(VerbSelector {
-            verbs: vec![VerbPattern::Exact(READ)],
-            keys: Vec::new(),
-        }),
-        actors: Vec::new(),
-        priority: 5,
-        outcomes: vec![OutcomeKind::Continue, OutcomeKind::AddNote],
-    }];
-    vault.install(&ungranted_pack);
-
-    // Zero-import enforcement pack: a blocking TS hook calling oneiron.call must fail.
-    let mut importer_pack = Declaration::new(Name::new("importer_ts"), Version::new(1, 0, 0));
-    importer_pack.body = BodyForm::Sandboxed {
-        code: ContentHash::of(importer_src.as_bytes()),
-    };
-    importer_pack
-        .grant_asked
-        .powers
-        .extend([import_verb.clone(), powers::READ]);
-    importer_pack.hooks = vec![HookDecl {
-        name: Name::new("importer_ts.call_import"),
-        at: HookAt::Before(VerbSelector {
-            verbs: vec![VerbPattern::Exact(import_verb.clone())],
-            keys: Vec::new(),
-        }),
-        actors: Vec::new(),
-        priority: 10,
-        outcomes: vec![OutcomeKind::Continue, OutcomeKind::Skip],
-    }];
-    vault.install(&importer_pack);
-
-    // 1. Before blocking TS hook skips `example.blocked` with receipt + measurement note.
-    let skip_ans = vault.owner_frame(
-        blocked_verb,
-        ActInput {
-            args: br#"{"n":7}"#.to_vec(),
-            ..ActInput::default()
-        },
-        log_place(),
-    );
-    let (skip_refusal, skip_receipt) = match skip_ans {
-        CallAnswer::Refused { refusal, receipt } => (refusal, receipt),
-        other => panic!("expected SKIPPED_BY_HOOK refusal, got {other:?}"),
-    };
-    assert_eq!(skip_refusal.word, SKIPPED_BY_HOOK);
-    assert!(
-        skip_refusal.why.contains("ts-hook-blocked-verb"),
-        "expected TS reason in refusal: {}",
-        skip_refusal.why
-    );
-    let skip_receipt = skip_receipt.expect("skipped verb must leave a durable Gate receipt");
-    let snap = vault.host().gate().store_snapshot();
-    let skip_measured = read_measurement(&snap, &skip_receipt.call)
-        .expect("skipped verb must record measurement hook note");
-    assert!(
-        skip_measured
-            .hooks
-            .iter()
-            .any(|n| n.hook == before_hook_name
-                && n.note == "ts-before-blocked:guard_ts.before_verb"),
-        "unexpected skip notes: {:?}",
-        skip_measured.hooks
-    );
-
-    // 2. Allowed verb runs; After TS hook annotates; ungranted TS hook is NOT called.
-    let (ok_out, ok_rcpt) = done(
-        vault.owner_frame(
-            READ,
-            ActInput {
-                args: br#"{"n":21}"#.to_vec(),
-                ..ActInput::default()
-            },
-            log_place(),
-        ),
-        &READ,
-    );
-    let parsed: serde_json::Value = serde_json::from_slice(&ok_out).unwrap();
-    assert_eq!(parsed["answer"], 42);
-    let snap = vault.host().gate().store_snapshot();
-    let ok_measured =
-        read_measurement(&snap, &ok_rcpt.call).expect("allowed verb records after-hook annotation");
-    assert!(
-        ok_measured
-            .hooks
-            .iter()
-            .any(|n| n.hook == after_hook_name && n.note == "ts-after-annotated:42"),
-        "missing TS after-hook annotation: {:?}",
-        ok_measured.hooks
-    );
-    assert!(
-        ok_measured
-            .hooks
-            .iter()
-            .any(|n| n.hook == ungranted_hook_name && n.note.contains("Grant")),
-        "ungranted TS hook must record not_reached note: {:?}",
-        ok_measured.hooks
-    );
-    assert!(
-        !ok_measured
-            .hooks
-            .iter()
-            .any(|n| n.note.contains("SHOULD-NEVER-RUN")),
-        "ungranted TS hook must never execute"
-    );
-
-    // 3. TS hook cannot call oneiron.call (zero imports -> IMPORT_NOT_NAMED).
-    let import_ans = vault.owner_frame(
-        import_verb,
-        ActInput {
-            args: br#"{"n":1}"#.to_vec(),
-            ..ActInput::default()
-        },
-        log_place(),
-    );
-    assert_eq!(refused(import_ans).word, IMPORT_NOT_NAMED);
-
-    // 4. TS hook cannot stop pack.* / grant.* (never_stopped invariant).
-    let list_verb = Name::new("pack.list_verbs");
-    let _ = done(
-        vault.owner_frame(list_verb.clone(), ActInput::default(), log_place()),
-        &list_verb,
-    );
-}
-
-#[test]
-fn b8_typescript_hearing_pack_hears_committed_claim_and_leaves_receipt() {
-    use base64::Engine as _;
-    use core_base::fingerprint::Id;
-    use core_base::register::Refusal;
+fn a_hearing_pack_sees_each_committed_claim_once_under_its_own_grant() {
+    use core_base::Id;
     use core_gate::commit::every_receipt;
     use core_gate::core_body::part_a::memory::{
         PUT_ENTITY, PutEntityInput, STATE_CLAIM, StateClaimInput,
     };
     use core_gate::types::ReceiptEnd;
-    use core_pack_api::decls::schedule::JobDecl;
-    use core_pack_api::rows::memory::{EntityId, Source as MemorySource, Stake, TABLE_CLAIM};
+    use core_pack_api::decls::{grant::pack_holder, schedule::JobDecl};
+    use core_pack_api::rows::memory::{EntityId, Source, Stake, TABLE_CLAIM};
     use core_pack_api::rows::scope::{Window, level};
-    use core_pack_api::rows::store::{RowKey, View};
-    use core_pack_api::{
-        ActContext, Answer, Callers, CompiledBody, CoreCalls, HookOutcome, HookPoint, Pin,
-    };
-    use std::collections::BTreeMap;
-    use std::sync::{Arc, Mutex};
+    use core_pack_api::rows::store::RowKey;
+    use core_pack_api::{Answer, Callers};
+    use proofs_host::{large_files::filing, openings::overlaid};
 
-    let recorder_pack_name = Name::new("recorder");
-    let recorder_verb = Name::new("recorder.note");
-    let mut recorder_decl = Declaration::new(recorder_pack_name, Version::new(1, 0, 0));
-    recorder_decl.body = BodyForm::Compiled;
-    recorder_decl.verbs = vec![VerbDecl::read(
-        recorder_verb.clone(),
-        Name::new("recorder.in"),
-        Name::new("recorder.out"),
-    )];
-
-    let observed: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
-    struct RecorderBody {
-        pin: Pin,
-        observed: Arc<Mutex<Vec<serde_json::Value>>>,
-    }
-    impl CompiledBody for RecorderBody {
-        fn pin(&self) -> Pin {
-            self.pin.clone()
+    const RECORD: Name = Name::new("filing.note");
+    const HEAR: Name = Name::new("ear_ts.heard");
+    let (mut files, body) = filing();
+    files.verbs.push(VerbDecl::read(
+        RECORD,
+        Name::new("filing.in"),
+        Name::new("filing.out"),
+    ));
+    let (send, seen) = std::sync::mpsc::channel::<Value>();
+    let body = overlaid(&files, body, move |_, verb, _, _, input, _| {
+        if verb != &RECORD {
+            return None;
         }
-        fn call(
-            &self,
-            _: &Name,
-            _: &ActContext,
-            _: &dyn View,
-            input: &[u8],
-            _: &dyn CoreCalls,
-        ) -> Result<Answer, Refusal> {
-            let frame: ActInput = postcard::from_bytes(input).expect("recorder frame");
-            let val: serde_json::Value =
-                serde_json::from_slice(&frame.args).expect("recorder receives JSON");
-            self.observed.lock().unwrap().push(val);
-            Ok(Answer {
-                output: br#"{"ok":true}"#.to_vec(),
-                ..Answer::default()
-            })
-        }
-        fn hook(
-            &self,
-            _: &Name,
-            _: &ActContext,
-            _: &dyn View,
-            _: &HookPoint,
-        ) -> Result<Vec<HookOutcome>, Refusal> {
-            Ok(Vec::new())
-        }
-    }
-
-    let hear_verb = Name::new("ear_ts.heard");
-    let ear_src = r#"
-        interface HeardKey {
-            table: string;
-            key_hex: string;
-            key_b64: string;
-        }
-        interface HeardChange {
-            key: HeardKey;
-            kind: string;
-            how: string;
-        }
-        interface HeardChanges {
-            changes: HeardChange[];
-            more: boolean;
-        }
-        const heard: HeardChanges = JSON.parse(input);
-        const verbs = await oneiron.call<Array<{ name: string }>>("pack.list_verbs", null);
-        await oneiron.call("recorder.note", {
-            heard,
-            saw_verbs: verbs.length > 0,
-        });
-        finish({ heard_count: heard.changes.length });
-    "#;
-
-    let (files, files_body) = filing();
-    let recorder_body = RecorderBody {
-        pin: recorder_decl.pin(),
-        observed: observed.clone(),
-    };
-    let mut vault = Vault::open(
-        javascript()
-            .with_pack(files.clone(), files_body)
-            .with_pack(recorder_decl.clone(), recorder_body),
-    );
+        let frame: ActInput = postcard::from_bytes(input).unwrap();
+        send.send(serde_json::from_slice(&frame.args).unwrap())
+            .unwrap();
+        Some(Ok(Answer {
+            output: br#"{"ok":true}"#.to_vec(),
+            ..Default::default()
+        }))
+    });
+    let mut vault = Vault::open(javascript().with_pack(files.clone(), body));
     vault.install(&files);
-    vault.install(&recorder_decl);
-    vault.file("ear.ts", ear_src.as_bytes(), log_place());
 
-    let mut ear_pack = Declaration::new(Name::new("ear_ts"), Version::new(1, 0, 0));
-    ear_pack.body = BodyForm::Sandboxed {
-        code: ContentHash::of(ear_src.as_bytes()),
-    };
-    ear_pack.hears = vec![TABLE_CLAIM];
-    ear_pack.jobs = vec![JobDecl::hearing(hear_verb.clone()).under_power(powers::WORK)];
-    ear_pack.verbs = vec![VerbDecl {
+    let source = r#"
+        const heard: {changes: unknown[],more:boolean} = JSON.parse(input);
+        const verbs = await oneiron.call<Array<{name:string}>>("pack.list_verbs", null);
+        await oneiron.call("filing.note", {heard, saw_verbs: verbs.length > 0});
+        finish({heard_count: heard.changes.length});
+    "#;
+    let mut ear = sandbox("ear_ts", source, [powers::WORK, powers::READ, RECORD]);
+    ear.hears.push(TABLE_CLAIM);
+    ear.jobs
+        .push(JobDecl::hearing(HEAR).under_power(powers::WORK));
+    ear.verbs.push(VerbDecl {
         callers: Callers::CoreOnly,
-        ..VerbDecl::read(
-            hear_verb.clone(),
-            Name::new("ear_ts.in"),
-            Name::new("ear_ts.out"),
-        )
-    }];
-    ear_pack
-        .grant_asked
-        .powers
-        .extend([powers::WORK, powers::READ, recorder_verb]);
-    vault.install(&ear_pack);
-
-    // First tick initializes the pack's durable hearing cursor.
+        ..VerbDecl::read(HEAR, Name::new("ear_ts.in"), Name::new("ear_ts.out"))
+    });
+    let actor = pack_holder(&ear.name);
+    publish(&mut vault, ear, source);
     vault.tick_after(100);
 
-    // Write a real memory.entity + memory.claim at log_place().
-    let ent_in = PutEntityInput {
+    let entity = PutEntityInput {
         kind: Name::new("memory.contact"),
-        origin: b"b8-hearing-entity".to_vec(),
+        origin: b"entity".to_vec(),
         label: "Sky".into(),
-        fields: BTreeMap::new(),
+        fields: Default::default(),
         level: level::PUBLIC,
-        written_from: Vec::new(),
+        written_from: vec![],
     };
-    let ent_frame = ActInput {
-        place: Some(log_place()),
-        args: postcard::to_allocvec(&ent_in).unwrap(),
-        ..ActInput::default()
-    };
-    let (ent_bytes, _) = done(
-        vault.owner_frame(PUT_ENTITY, ent_frame, log_place()),
-        &PUT_ENTITY,
-    );
-    let ent_key: RowKey = postcard::from_bytes(&ent_bytes).expect("entity row key");
-    let subject = EntityId(Id::from_stored(&ent_key.key).expect("entity id"));
-
-    let claim_in = StateClaimInput {
+    let subject: RowKey = vault.owner_at(PUT_ENTITY, &entity, log_place());
+    let claim = StateClaimInput {
         kind: TABLE_CLAIM,
-        subject,
+        subject: EntityId(Id::from_stored(&subject.key).unwrap()),
         predicate: Name::new("memory.status"),
         value: "clear".into(),
         holds: Window::ALWAYS,
-        source: MemorySource::UserStated,
+        source: Source::UserStated,
         stake: Stake::Ordinary,
         level: level::PUBLIC,
-        written_from: Vec::new(),
-        origin: b"b8-hearing-claim".to_vec(),
+        written_from: vec![],
+        origin: b"claim".to_vec(),
     };
-    let claim_frame = ActInput {
-        place: Some(log_place()),
-        args: postcard::to_allocvec(&claim_in).unwrap(),
-        ..ActInput::default()
+    let RowKey { key, .. } = vault.owner_at(STATE_CLAIM, &claim, log_place());
+    let receipts = |vault: &mut Vault| {
+        every_receipt(&vault.host().gate().store_snapshot())
+            .into_iter()
+            .filter(|r| r.verb == HEAR && r.end == ReceiptEnd::Applied)
+            .collect::<Vec<_>>()
     };
-    let (claim_bytes, _) = done(
-        vault.owner_frame(STATE_CLAIM, claim_frame, log_place()),
-        &STATE_CLAIM,
-    );
-    let claim_key: RowKey = postcard::from_bytes(&claim_bytes).expect("claim row key");
-
-    // Tick the Gate: arms and fires the TS hearing job, advancing its durable cursor.
-    let _ = vault.ticks(3);
-
-    let seen = observed.lock().unwrap().clone();
-    assert_eq!(seen.len(), 1, "TS hearing pack must run once: {seen:?}");
-    assert_eq!(seen[0]["saw_verbs"], true);
-    let changes = seen[0]["heard"]["changes"]
-        .as_array()
-        .expect("changes array");
-    assert_eq!(changes.len(), 1, "expected 1 heard claim change: {seen:?}");
-    assert_eq!(changes[0]["kind"], "memory.claim");
-    assert_eq!(changes[0]["how"], "written");
-    assert_eq!(changes[0]["key"]["table"], "memory.claim");
-    assert_eq!(
-        changes[0]["key"]["key_hex"],
-        core_base::hex::encode(&claim_key.key)
-    );
-    assert_eq!(
-        changes[0]["key"]["key_b64"],
-        base64::engine::general_purpose::STANDARD.encode(&claim_key.key)
-    );
-    assert_eq!(seen[0]["heard"]["more"], false);
-
-    let ear_holder = core_pack_api::decls::grant::pack_holder(&Name::new("ear_ts"));
-    let snap = vault.host().gate().store_snapshot();
-    let all_hearing_receipts: Vec<_> = every_receipt(&snap)
-        .into_iter()
-        .filter(|r| r.verb == hear_verb && r.end == ReceiptEnd::Applied)
-        .collect();
-    let exec_receipts: Vec<_> = all_hearing_receipts
-        .iter()
-        .filter(|r| r.actor == ear_holder)
-        .collect();
-    assert_eq!(
-        exec_receipts.len(),
-        1,
-        "durable applied Gate receipt expected for hearing verb execution"
-    );
-    let receipt_count_before = all_hearing_receipts.len();
-
-    // Subsequent ticks must NOT re-fire on the same committed claim (cursor advanced).
-    let _ = vault.ticks(3);
-    assert_eq!(
-        observed.lock().unwrap().len(),
-        1,
-        "hearing pack must not re-fire after cursor advance"
-    );
-    let snap_after = vault.host().gate().store_snapshot();
-    let all_hearing_receipts_after: Vec<_> = every_receipt(&snap_after)
-        .into_iter()
-        .filter(|r| r.verb == hear_verb && r.end == ReceiptEnd::Applied)
-        .collect();
-    assert_eq!(
-        all_hearing_receipts_after.len(),
-        receipt_count_before,
-        "no new hearing receipts should be written on subsequent ticks"
-    );
+    vault.ticks(3);
+    let heard = json!({"saw_verbs":true,"heard":{"more":false,"changes":[{
+        "how":"written","kind":"memory.claim","key":{"table":"memory.claim",
+            "key_hex":core_base::hex::encode(&key),"key_b64":STANDARD.encode(&key)}
+    }]}});
+    assert_eq!(seen.try_iter().collect::<Vec<_>>(), [heard]);
+    let first = receipts(&mut vault);
+    assert_eq!(first.iter().filter(|r| r.actor == actor).count(), 1);
+    vault.ticks(3);
+    assert!(seen.try_recv().is_err());
+    assert_eq!(receipts(&mut vault), first);
 }
 
 #[test]
-fn b8_typescript_host_moments_session_open_close_compact_and_wake_fire() {
-    use core_gate::commit::read_receipt;
-    use core_gate::{HostMomentReq, host_moment_verb};
+fn host_moments_record_their_phase_and_allow_a_wake_veto() {
+    use HostMoment::{Compact, SessionClose, SessionOpen, Wake};
+    use Phase::{After, Before};
+    use core_gate::{HostMomentReq, commit::read_receipt, host_moment_verb};
     use core_pack_api::decls::grant::Holder;
-    use core_pack_api::{HookAt, HookDecl, HostMoment, OutcomeKind, Phase};
 
-    let moment_src = r#"
-        if (event.verb === "host.session.open") {
-            finish({ kind: "add_note", text: "ts-open:" + String(event.args?.session) });
-            return;
-        }
-        if (event.verb === "host.session.close") {
-            finish({ kind: "annotate", text: "ts-close:" + String(event.args?.session) });
-            return;
-        }
-        if (event.verb === "host.compact") {
-            finish({ kind: "add_note", text: "ts-compact:" + event.phase });
-            return;
-        }
-        if (event.verb === "host.wake" && event.phase === "before") {
-            if (event.args?.block === true) {
-                finish([
-                    { kind: "add_note", text: "ts-wake-blocking" },
-                    { kind: "skip", reason: "ts-wake-denied" },
-                ]);
-                return;
-            }
-            finish({ kind: "add_note", text: "ts-wake-allowed" });
-            return;
-        }
-        finish({ kind: "continue" });
+    let source = r#"
+        const {verb, phase, args} = event;
+        if (verb === "host.session.open") finish({kind:"add_note", text:"open:"+args.session});
+        else if (verb === "host.session.close") finish({kind:"annotate", text:"close:"+args.session});
+        else if (verb === "host.compact") finish({kind:"add_note", text:"compact:"+phase});
+        else if (verb === "host.wake" && phase === "before")
+          finish(args.block ? [{kind:"add_note", text:"blocking"}, {kind:"skip", reason:"denied"}]
+                            : {kind:"add_note", text:"allowed"});
+        else finish({kind:"continue"});
     "#;
-
-    let (files, files_body) = filing();
-    let mut vault = Vault::open(javascript().with_pack(files.clone(), files_body));
-    vault.install(&files);
-    vault.file("moments.ts", moment_src.as_bytes(), log_place());
-
-    let mut pack = Declaration::new(Name::new("moments_ts"), Version::new(1, 0, 0));
-    pack.body = BodyForm::Sandboxed {
-        code: ContentHash::of(moment_src.as_bytes()),
-    };
-    pack.grant_asked.powers.insert(powers::READ);
-    pack.hooks = vec![
-        HookDecl {
-            name: Name::new("moments_ts.session_open"),
-            at: HookAt::Host {
-                moment: HostMoment::SessionOpen,
-                phase: Phase::After,
-            },
-            actors: Vec::new(),
-            priority: 0,
-            outcomes: vec![OutcomeKind::Continue, OutcomeKind::AddNote],
-        },
-        HookDecl {
-            name: Name::new("moments_ts.session_close"),
-            at: HookAt::Host {
-                moment: HostMoment::SessionClose,
-                phase: Phase::After,
-            },
-            actors: Vec::new(),
-            priority: 0,
-            outcomes: vec![OutcomeKind::Continue, OutcomeKind::Annotate],
-        },
-        HookDecl {
-            name: Name::new("moments_ts.compact_before"),
-            at: HookAt::Host {
-                moment: HostMoment::Compact,
-                phase: Phase::Before,
-            },
-            actors: Vec::new(),
-            priority: 0,
-            outcomes: vec![OutcomeKind::Continue, OutcomeKind::AddNote],
-        },
-        HookDecl {
-            name: Name::new("moments_ts.compact_after"),
-            at: HookAt::Host {
-                moment: HostMoment::Compact,
-                phase: Phase::After,
-            },
-            actors: Vec::new(),
-            priority: 0,
-            outcomes: vec![OutcomeKind::Continue, OutcomeKind::AddNote],
-        },
-        HookDecl {
-            name: Name::new("moments_ts.wake_before"),
-            at: HookAt::Host {
-                moment: HostMoment::Wake,
-                phase: Phase::Before,
-            },
-            actors: Vec::new(),
-            priority: 0,
-            outcomes: vec![
-                OutcomeKind::Continue,
-                OutcomeKind::Skip,
-                OutcomeKind::AddNote,
-            ],
-        },
-    ];
-    vault.install(&pack);
+    let mut vault = open(javascript());
+    let mut pack = sandbox("moments_ts", source, [powers::READ]);
+    let add = vec![Continue, AddNote];
+    let annotate = vec![Continue, Annotate];
+    let veto = vec![Continue, Skip, AddNote];
+    for (name, moment, phase, outcomes) in [
+        ("moments_ts.open", SessionOpen, After, add.clone()),
+        ("moments_ts.close", SessionClose, After, annotate),
+        ("moments_ts.before", Compact, Before, add.clone()),
+        ("moments_ts.after", Compact, After, add),
+        ("moments_ts.wake", Wake, Before, veto),
+    ] {
+        pack.hooks
+            .push(hook(name, HookAt::Host { moment, phase }, 0, outcomes));
+    }
+    publish(&mut vault, pack, source);
 
     let owner = Holder::person(vault.owner_person());
-    let fire = |vault: &mut Vault, moment, phase, tag: &[u8], args: &[u8]| {
-        vault
-            .host()
-            .fire_host_moment(HostMomentReq {
-                moment,
-                phase,
-                place: log_place(),
-                actor: owner,
-                for_whom: owner,
-                call_tag: tag.to_vec(),
-                args: args.to_vec(),
-                result: None,
-            })
-            .expect("host moment succeeds")
-    };
-
-    let open = fire(
-        &mut vault,
-        HostMoment::SessionOpen,
-        Phase::After,
-        b"ts-open",
-        br#"{"session":"sess-42"}"#,
-    );
-    assert!(open.notes.iter().any(|n| n.note == "ts-open:sess-42"));
-    let open_rcpt = read_receipt(
-        &vault.host().gate().store_snapshot(),
-        &open.receipt.unwrap(),
-    )
-    .expect("SessionOpen receipt stored");
-    assert_eq!(open_rcpt.verb, host_moment_verb(HostMoment::SessionOpen));
-
-    let close = fire(
-        &mut vault,
-        HostMoment::SessionClose,
-        Phase::After,
-        b"ts-close",
-        br#"{"session":"sess-42"}"#,
-    );
-    assert!(close.notes.iter().any(|n| n.note == "ts-close:sess-42"));
-    let close_rcpt = read_receipt(
-        &vault.host().gate().store_snapshot(),
-        &close.receipt.unwrap(),
-    )
-    .expect("SessionClose receipt stored");
-    assert_eq!(close_rcpt.verb, host_moment_verb(HostMoment::SessionClose));
-
-    let compact_b = fire(
-        &mut vault,
-        HostMoment::Compact,
-        Phase::Before,
-        b"ts-compact-b",
-        b"{}",
-    );
-    assert_eq!(compact_b.skipped, None);
-    assert!(
-        compact_b
-            .notes
-            .iter()
-            .any(|n| n.note == "ts-compact:before")
-    );
-    let compact_a = fire(
-        &mut vault,
-        HostMoment::Compact,
-        Phase::After,
-        b"ts-compact-a",
-        b"{}",
-    );
-    assert!(compact_a.notes.iter().any(|n| n.note == "ts-compact:after"));
-    let compact_rcpt = read_receipt(
-        &vault.host().gate().store_snapshot(),
-        &compact_a.receipt.unwrap(),
-    )
-    .expect("Compact receipt stored");
-    assert_eq!(compact_rcpt.verb, host_moment_verb(HostMoment::Compact));
-
-    let wake = fire(
-        &mut vault,
-        HostMoment::Wake,
-        Phase::Before,
-        b"ts-wake",
-        br#"{"block":true}"#,
-    );
-    assert_eq!(wake.skipped.as_deref(), Some("ts-wake-denied"));
-    assert!(wake.notes.iter().any(|n| n.note == "ts-wake-blocking"));
-    let wake_rcpt = read_receipt(
-        &vault.host().gate().store_snapshot(),
-        &wake.receipt.unwrap(),
-    )
-    .expect("Wake receipt stored");
-    assert_eq!(wake_rcpt.verb, host_moment_verb(HostMoment::Wake));
+    let session = json!({"session":"sess-42"});
+    for (moment, phase, input, expected, skipped) in [
+        (SessionOpen, After, session.clone(), "open:sess-42", None),
+        (SessionClose, After, session, "close:sess-42", None),
+        (Compact, Before, json!({}), "compact:before", None),
+        (Compact, After, json!({}), "compact:after", None),
+        (Wake, Before, json!({"block":false}), "allowed", None),
+        (
+            Wake,
+            Before,
+            json!({"block":true}),
+            "blocking",
+            Some("denied"),
+        ),
+    ] {
+        let request = HostMomentReq {
+            moment,
+            phase,
+            place: log_place(),
+            actor: owner,
+            for_whom: owner,
+            call_tag: expected.as_bytes().to_vec(),
+            args: serde_json::to_vec(&input).unwrap(),
+            result: None,
+        };
+        let out = vault.host().fire_host_moment(request).unwrap();
+        assert_eq!(out.skipped.as_deref(), skipped);
+        assert!(out.notes.iter().any(|n| n.note == expected), "{out:?}");
+        let snap = vault.host().gate().store_snapshot();
+        let receipt = read_receipt(&snap, &out.receipt.unwrap()).unwrap();
+        assert_eq!(receipt.verb, host_moment_verb(moment));
+    }
 }
 
 #[test]
-fn b8_ts_verb_hook_reads_decoded_args_and_rewrites_act_input() {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
-    use core_gate::call::read_measurement;
-    use core_pack_api::rows::scope::{Axis, Place};
-    use core_pack_api::{HookAt, HookDecl, OutcomeKind, PlaceFrom, VerbPattern, VerbSelector};
-    use serde_json::{Value, json};
-
-    let verb_src = r#"finish({ answer: JSON.parse(input).n * 2 });"#;
-    let hook_src = r#"
-        const { args, args_b64, result, place } = event;
-        const text = JSON.stringify({ args, args_b64, result });
-        if (event.phase === "before") {
-            const change = args === null
-                ? { args_b64: "eyJuIjoyMX0=" } // {"n":21}
-                : { args: { n: args.n + 1 } };
-            finish([
-                { kind: "add_note", text },
-                { kind: "rewrite", ...change, place: { ...place, facet: "Whole" } },
-            ]);
-            return;
-        }
-        finish({ kind: "annotate", text });
-    "#;
-    let (files, body) = filing();
-    let mut vault = Vault::open(javascript().with_pack(files.clone(), body));
-    vault.install(&files);
-    vault.file("example.ts", verb_src.as_bytes(), log_place());
-    vault.file("change.ts", hook_src.as_bytes(), log_place());
-
-    let mut target = Declaration::new(Name::new("example"), Version::new(1, 0, 0));
-    target.body = BodyForm::Sandboxed {
-        code: ContentHash::of(verb_src.as_bytes()),
+fn a_hook_rewrites_json_or_binary_input_without_widening_its_place() {
+    use core_pack_api::{
+        PlaceFrom,
+        rows::scope::{Axis, Place},
     };
+    let mut vault = open(javascript());
+    let source = "finish({answer: JSON.parse(input).n * 2});";
+    let mut target = sandbox("example", source, []);
     target.verbs.push(VerbDecl {
         place: PlaceFrom::Input,
-        ..VerbDecl::read(READ, Name::new("example.in"), Name::new("example.out"))
+        ..read(READ)
     });
-    vault.install(&target);
+    publish(&mut vault, target, source);
 
-    let mut change = Declaration::new(Name::new("change"), Version::new(1, 0, 0));
-    change.body = BodyForm::Sandboxed {
-        code: ContentHash::of(hook_src.as_bytes()),
-    };
-    change.grant_asked.powers.insert(READ);
-    let selector = VerbSelector {
-        verbs: vec![VerbPattern::Exact(READ)],
-        keys: Vec::new(),
-    };
+    let source = r#"
+        const {args, args_b64, result, place} = event;
+        const text=JSON.stringify({args,args_b64,result});
+        if (event.phase === "before") {
+            const change = args === null ? {args_b64:"eyJuIjoyMX0="} : {args:{n:args.n+1}};
+            finish([{kind:"add_note",text},
+                    {kind:"rewrite",...change,place:{...place,facet:"Whole"}}]);
+        } else finish({kind:"annotate",text});
+    "#;
+    let mut change = sandbox("change", source, [READ]);
+    let before = HookAt::Before(select([READ]));
+    let after = HookAt::After(select([READ]));
     change.hooks = vec![
-        HookDecl {
-            name: Name::new("change.before"),
-            at: HookAt::Before(selector.clone()),
-            actors: Vec::new(),
-            priority: 0,
-            outcomes: vec![OutcomeKind::AddNote, OutcomeKind::Rewrite],
-        },
-        HookDecl {
-            name: Name::new("change.after"),
-            at: HookAt::After(selector),
-            actors: Vec::new(),
-            priority: 0,
-            outcomes: vec![OutcomeKind::Annotate],
-        },
+        hook("change.before", before, 0, vec![AddNote, Rewrite]),
+        hook("change.after", after, 0, vec![Annotate]),
     ];
-    vault.install(&change);
+    publish(&mut vault, change, source);
 
     let place = Place {
         facet: Axis::One(proofs_host::models::id("one facet")),
         ..log_place()
     };
     for (args, original, n) in [
-        (br#"{"n":7}"#.as_slice(), json!({"n": 7}), 8),
-        (b"\xff\x00".as_slice(), Value::Null, 21),
+        (br#"{"n":7}"#.as_slice(), json!({"n":7}), 8),
+        (b"\xff\x00", Value::Null, 21),
     ] {
         let frame = ActInput {
             place: Some(place),
             args: args.to_vec(),
-            ..ActInput::default()
+            ..Default::default()
         };
         let (output, receipt) = done(vault.owner_frame(READ, frame, log_place()), &READ);
-        assert_eq!(
-            receipt.place, place,
-            "the hook cannot widen the act's place"
-        );
+        assert_eq!(receipt.place, place);
         let result: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(result["answer"], n * 2);
-        let snap = vault.host().gate().store_snapshot();
-        let notes = read_measurement(&snap, &receipt.call).unwrap().hooks;
+        let all = notes(&mut vault, &receipt.call);
         let observed = |hook: &str| {
-            let note = notes
-                .iter()
-                .find(|note| note.hook.as_str() == hook)
-                .unwrap();
+            let note = all.iter().find(|note| note.hook.as_str() == hook).unwrap();
             serde_json::from_str::<Value>(&note.note).unwrap()
         };
         let before = observed("change.before");
         assert_eq!(before["args"], original);
         assert_eq!(before["args_b64"], STANDARD.encode(args));
         let after = observed("change.after");
-        let rewritten = json!({"n": n});
+        let rewritten = json!({"n":n});
         assert_eq!(after["args"], rewritten);
         assert_eq!(after["args_b64"], STANDARD.encode(rewritten.to_string()));
         assert_eq!(after["result"], result);
@@ -927,22 +421,17 @@ fn b8_ts_verb_hook_reads_decoded_args_and_rewrites_act_input() {
 }
 
 #[test]
-fn b8_ts_budget_hit_hook_fires_only_on_first_hit_with_json_args() {
-    use base64::{Engine as _, engine::general_purpose::STANDARD};
+fn a_budget_hook_fires_only_on_first_hit_with_json_args() {
     use core_gate::call::Measurement;
     use core_gate::kinds::TABLE_MEASUREMENT;
     use core_pack_api::body::BudgetHit;
     use core_pack_api::decls::checkin::classes;
     use core_pack_api::decls::setting::{Loss, Value};
     use core_pack_api::rows::store::View;
-    use core_pack_api::{
-        EffectDecl, HookAt, HookDecl, HostMoment, MoneyOut, OutcomeKind, PayerLine, Phase, Quote,
-        Undo,
-    };
+    use core_pack_api::{EffectDecl, MoneyOut, PayerLine, Quote, Undo};
     use proofs_host::{Unit, UnitClass};
 
     const BUY: Name = Name::new("charge.buy");
-    const HIT: Name = Name::new("charge.hit");
     const UNIT: Name = Name::new("charge.cents");
     const EFFECT: Name = Name::new("charge.consume");
     const FORM: Name = Name::new("charge.payload");
@@ -955,14 +444,8 @@ fn b8_ts_budget_hit_hook_fires_only_on_first_hit_with_json_args() {
             args: event.args, args_b64: event.args_b64,
         }) });
     "#;
-    let (files, body) = filing();
-    let mut vault = Vault::open(javascript().with_pack(files.clone(), body));
-    vault.install(&files);
-    vault.file("charge.ts", source.as_bytes(), log_place());
-    let mut pack = Declaration::new(Name::new("charge"), Version::new(1, 0, 0));
-    pack.body = BodyForm::Sandboxed {
-        code: ContentHash::of(source.as_bytes()),
-    };
+    let mut vault = open(javascript());
+    let mut pack = sandbox("charge", source, [powers::BILLING]);
     pack.effects.push(EffectDecl {
         name: EFFECT,
         guarded: false,
@@ -981,18 +464,12 @@ fn b8_ts_budget_hit_hook_fires_only_on_first_hit_with_json_args() {
         payer: PayerLine::Input,
     });
     pack.verbs.push(buy);
-    pack.grant_asked.powers.insert(powers::BILLING);
-    pack.hooks.push(HookDecl {
-        name: HIT,
-        at: HookAt::Host {
-            moment: HostMoment::BudgetHit,
-            phase: Phase::After,
-        },
-        actors: Vec::new(),
-        priority: 0,
-        outcomes: vec![OutcomeKind::AddNote],
-    });
-    vault.install(&pack);
+    let at = HookAt::Host {
+        moment: HostMoment::BudgetHit,
+        phase: Phase::After,
+    };
+    pack.hooks.push(hook("charge.hit", at, 0, vec![AddNote]));
+    publish(&mut vault, pack, source);
 
     let owner = vault.owner_person();
     let line = vault.open_line_with_cap(owner, Unit::new(UnitClass::Cash, UNIT), log_place(), 100);
@@ -1016,7 +493,7 @@ fn b8_ts_budget_hit_hook_fires_only_on_first_hit_with_json_args() {
             .scan(&TABLE_MEASUREMENT, b"")
             .into_iter()
             .flat_map(|(_, row)| row.read::<Measurement>().unwrap().hooks)
-            .filter(|note| note.hook == HIT)
+            .filter(|note| note.hook.as_str() == "charge.hit")
             .map(|note| note.note)
             .collect::<Vec<_>>()
     };
@@ -1031,14 +508,12 @@ fn b8_ts_budget_hit_hook_fires_only_on_first_hit_with_json_args() {
         spent: 40,
         cap: 100,
     };
-    assert_eq!(event["args"]["line"], core_base::hex::encode(&hit.line));
-    assert_eq!(event["args"]["period"], hit.period);
-    assert_eq!(event["args"]["held"], hit.held);
-    assert_eq!(event["args"]["spent"], hit.spent);
-    assert_eq!(event["args"]["cap"], hit.cap);
     assert_eq!(
-        event["args_b64"],
-        STANDARD.encode(postcard::to_allocvec(&hit).unwrap())
+        event,
+        json!({
+            "args":{"line":core_base::hex::encode(&hit.line),"period":0,"held":60,"spent":40,"cap":100},
+            "args_b64":STANDARD.encode(postcard::to_allocvec(&hit).unwrap())
+        })
     );
 
     // Fill the line again in the same period, with a real charge rather than a refused draw.

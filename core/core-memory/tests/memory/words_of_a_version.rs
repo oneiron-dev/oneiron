@@ -1,14 +1,10 @@
-//! Row what-people-write-keeps-both-versions: the words one version of an entity's row was put with, as they are given
-//! to everyone an answer reaches.
-
-use super::body_moves::{Vault, human, page_kind, record_kind, whole};
+use super::fixture::{Vault, human, page_kind, stated, whole};
 use super::text_ops::{a_page, read, replace};
 use super::unknown_reading::reader;
 use core_memory::*;
 use core_rows::scope::level;
 use core_rows::store::Batch;
 use core_scope::ScopeValue;
-use std::collections::BTreeMap;
 
 #[test]
 fn the_words_a_row_was_put_with_are_given_where_every_reader_is_given_the_whole_document() {
@@ -17,18 +13,13 @@ fn the_words_a_row_was_put_with_are_given_where_every_reader_is_given_the_whole_
     let put_with = read(&v, page, None);
     let its_rows = document_rows(&v.view(), page.entity);
     // Typed on it later, out of a record that only a cleared reader is shown.
-    let secret = NewRecord {
-        place: whole(),
-        text: "the nest is by the weir".into(),
-        fields: BTreeMap::new(),
-        source: Source::UserStated,
-        level: level::RESTRICTED,
-        written_from: vec![],
-        origin: b"act-2/nest".to_vec(),
-        occurred: None,
-    };
-    let (secret, batch) = put_record(&v.view(), &record_kind(), &human(20), secret).unwrap();
-    v.apply(&human(20), batch);
+    let secret = v.put(
+        &human(20),
+        NewRecord {
+            level: level::RESTRICTED,
+            ..stated(whole(), "the nest is by the weir", "act-2/nest")
+        },
+    );
     let typed = replace(&put_with, 16, 16, " by the weir");
     let (_, batch) = edit_text(
         &v.view(),
@@ -38,7 +29,7 @@ fn the_words_a_row_was_put_with_are_given_where_every_reader_is_given_the_whole_
         &put_with.version,
         vec![typed],
         Source::UserStated,
-        &[record_key(secret)],
+        &[secret],
     )
     .unwrap();
     v.apply(&human(30), batch);

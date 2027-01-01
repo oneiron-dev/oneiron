@@ -4,20 +4,18 @@
 //! answer, so it is in no list and no count here. Links, moments and counts, no text of a turn (ROOM-I1); nothing is
 //! stored.
 
-use super::{RoomBody, encode, over_bound, unreadable};
+use super::{RoomBody, encode, inner_read, over_bound};
 use crate::forms::{THREADS_FIRST_PAGE, ThreadSeen, ThreadState, Threads, ThreadsArgs};
 use crate::one_thread::{TaskNow, ThreadMoments, one_thread};
 use crate::{keys, leans_on};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::{
-    ActContext, ActInput, Answer, CoreCalls, InnerCall, READ_ROSTER, ScopeRoster, ScopeRosterQuery,
+    ActContext, Answer, CoreCalls, READ_ROSTER, ScopeRoster, ScopeRosterQuery,
 };
 use forms_talk::{ReadThreadsArgs, ThreadName, ThreadsRead};
 use forms_tasks::{ByOriginArgs, ByOriginSeen, OriginTask};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn threads(
@@ -176,27 +174,4 @@ fn people(core: &dyn CoreCalls, room: Id, tasks: &[OriginTask]) -> Result<BTreeS
         .filter(|member| !member.agent)
         .map(|member| member.who)
         .collect())
-}
-
-/// Another pack's read, or the core's, at this act's place and inside its caller's own limits. A refusal is passed on as
-/// it is: it names the power that is missing, and no state is told of a thread whose tasks could not be read.
-pub(super) fn inner_read<A: Serialize, T: DeserializeOwned>(
-    core: &dyn CoreCalls,
-    verb: &Name,
-    args: &A,
-) -> Result<T, Refusal> {
-    let input = ActInput {
-        args: encode(args),
-        ..ActInput::default()
-    }
-    .encode();
-    match core.call_verb(verb, &input) {
-        // A form grows at its end: what a later build added there is passed over.
-        InnerCall::Done(bytes) => postcard::from_bytes(&bytes)
-            .map_err(|_| unreadable(&format!("the answer of {verb} does not decode as its form"))),
-        InnerCall::Refused(refusal) => Err(refusal),
-        InnerCall::DoneNotAtHand(_) | InnerCall::Held(_) => Err(unreadable(&format!(
-            "{verb} gave no answer inside this read"
-        ))),
-    }
 }

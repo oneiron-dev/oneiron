@@ -1,6 +1,5 @@
-//! The compiled body writes only its own attachment rows. It reads dispatch.inbox as the harness caller:
-//! it binds take, alive, ack and result to the attachment (the agent itself, or its attacher with Owner access, as detach
-//! checks for third parties) and the port's entries to the attachment of the try's agent on this machine.
+//! Harness calls read dispatch.inbox as the caller. A dispatch fill can report
+//! a child's state but cannot write the attachment.
 
 use crate::forms::{
     AckArgs, AgentArgs, Alive, AliveArgs, AttachArgs, Attached, AttachmentRow, CarriedTry,
@@ -61,20 +60,17 @@ fn not_attached() -> Refusal {
     )
 }
 
-/// The agent's attachment as the act's view gives it; `None` when there is none.
 fn attachment(view: &dyn View, agent: &Id) -> Result<Option<(Row, AttachmentRow)>, Refusal> {
-    match view.get(&attachment_key(agent)) {
-        Some(row) => {
-            let read = row.read_in_form::<AttachmentRow>().map_err(|e| {
-                Refusal::new(
-                    words::UNREADABLE,
-                    format!("a stored attachment does not read: {e}"),
-                )
-            })?;
-            Ok(Some((row, read)))
-        }
-        None => Ok(None),
-    }
+    let Some(row) = view.get(&attachment_key(agent)) else {
+        return Ok(None);
+    };
+    let read = row.read_in_form().map_err(|e| {
+        Refusal::new(
+            words::UNREADABLE,
+            format!("a stored attachment does not read: {e}"),
+        )
+    })?;
+    Ok(Some((row, read)))
 }
 
 fn stream_blobs(row: &AttachmentRow) -> BTreeMap<BlobHash, u64> {
@@ -101,7 +97,7 @@ fn put(
     fresh: &[StreamMark],
 ) -> Result<Batch, Refusal> {
     let key = attachment_key(&row.agent);
-    let draft = Draft::in_form(key.clone(), kinds::ATTACHMENT, row.place.clone(), row)
+    let draft = Draft::in_form(key.clone(), kinds::ATTACHMENT, row.place, row)
         .map_err(|e| Refusal::new(words::UNREADABLE, format!("{e}")))?;
     let mut batch = Batch::new().expect(
         key.clone(),
@@ -275,18 +271,60 @@ fn prune_and_find_child(
     Ok((next, pruned))
 }
 
-/// Project the oldest eligible wake only at take/alive/ack/result or detach.
-/// An attach prunes too, but must not start carrying a new try.
-fn pull_child(
-    cx: &ActContext,
-    core: &dyn CoreCalls,
-    a: &mut AttachmentRow,
-) -> Result<bool, Refusal> {
-    let (next, pruned) = prune_and_find_child(core, a)?;
-    if a.carried.is_none() && a.unanswered.len() < ended_kept(cx) {
-        a.carried = next;
+enum Access {
+    Harness,
+    Detach,
+}
+
+struct Standing {
+    row: Row,
+    attachment: AttachmentRow,
+    needs_grant: bool,
+}
+
+impl Access {
+    /// Gate binds power selection to the same row and caller rules checked at execution.
+    /// The attacher may detach directly, but needs a grant to use another agent's harness.
+    fn standing(self, cx: &ActContext, view: &dyn View, agent: &Id) -> Result<Standing, Refusal> {
+        let (row, attachment) = attachment(view, agent)?
+            .filter(|(row, a)| a.attached && row.place.is_inside(&cx.place))
+            .ok_or_else(not_attached)?;
+        let caller = cx.actor.person_id();
+        let agent = caller == Some(attachment.agent);
+        let attacher = caller == Some(attachment.by);
+        let needs_grant = match self {
+            Self::Detach => !agent && !attacher,
+            Self::Harness if agent || attacher => !agent,
+            Self::Harness => return Err(not_attached()),
+        };
+        Ok(Standing {
+            row,
+            attachment,
+            needs_grant,
+        })
     }
-    Ok(pruned)
+
+    fn bound(
+        self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        agent: &Id,
+    ) -> Result<(Row, AttachmentRow, bool), Refusal> {
+        let Standing {
+            row,
+            mut attachment,
+            needs_grant,
+        } = self.standing(cx, view, agent)?;
+        if needs_grant && !core.grant_basis().is_granted() {
+            return Err(not_attached());
+        }
+        let (next, pruned) = prune_and_find_child(core, &mut attachment)?;
+        if attachment.carried.is_none() && attachment.unanswered.len() < ended_kept(cx) {
+            attachment.carried = next;
+        }
+        Ok((row, attachment, pruned))
+    }
 }
 
 impl SeatAttach {
@@ -297,33 +335,6 @@ impl SeatAttach {
             .and_then(|v| v.as_int())
             .or_else(|| decl.and_then(|k| k.default.as_int()))
             .unwrap_or(0)
-    }
-
-    /// The attachment a call of take, alive, ack or result names: inside the call's place, attached, and the caller is the
-    /// agent itself, or its attacher with Owner access (SEATATTACH-N1). Anything else reads as no attachment.
-    fn bound(
-        &self,
-        cx: &ActContext,
-        view: &dyn View,
-        core: &dyn CoreCalls,
-        agent: &Id,
-    ) -> Result<(Row, AttachmentRow, bool), Refusal> {
-        let caller = cx.actor.person_id();
-        match attachment(view, agent)? {
-            Some((row, mut a))
-                if a.attached && row.place.is_inside(&cx.place) && caller.is_some() =>
-            {
-                if caller == Some(a.agent)
-                    || (caller == Some(a.by) && core.grant_basis().is_granted())
-                {
-                    let pruned = pull_child(cx, core, &mut a)?;
-                    Ok((row, a, pruned))
-                } else {
-                    Err(not_attached())
-                }
-            }
-            _ => Err(not_attached()),
-        }
     }
 
     /// The Gate proves the caller's own identity. Only a caller naming somebody else
@@ -355,7 +366,7 @@ impl SeatAttach {
             args.agent,
             by,
             args.harness,
-            cx.place.clone(),
+            cx.place,
             cx.at,
         )?;
         prune_and_find_child(core, &mut row)?;
@@ -371,8 +382,6 @@ impl SeatAttach {
         .ending_in(words::ATTACHED))
     }
 
-    /// The attacher, the agent, or a third party with Owner access detaches. The newest recorded `alive` is copied into the carried try, which
-    /// then ends in this write (`lease::detach`), and every recorded `alive` of the agent is deleted with it.
     fn detach(
         &self,
         cx: &ActContext,
@@ -380,16 +389,7 @@ impl SeatAttach {
         core: &dyn CoreCalls,
         args: AgentArgs,
     ) -> Result<Answer, Refusal> {
-        let caller = cx.actor.person_id();
-        let Some((read, mut a)) = attachment(view, &args.agent)?
-            .filter(|(row, a)| a.attached && row.place.is_inside(&cx.place))
-        else {
-            return Err(not_attached());
-        };
-        if caller != Some(a.by) && caller != Some(a.agent) && !core.grant_basis().is_granted() {
-            return Err(not_attached());
-        }
-        pull_child(cx, core, &mut a)?;
+        let (read, mut a, _) = Access::Detach.bound(cx, view, core, &args.agent)?;
         let (calls, alive) = recorded_alive(view, &a, None);
         let newest = a.carried.as_ref().and_then(|c| alive.get(&c.id).copied());
         lease::renew(&mut a, newest);
@@ -407,8 +407,6 @@ impl SeatAttach {
         .ending_in(words::DETACHED))
     }
 
-    /// A plain read: it refuses nothing of an idle seat and leaves no row (the lease is `alive`'s). A try with a result,
-    /// or whose run passed its `wrap_at`, hands no wake.
     fn take(
         &self,
         cx: &ActContext,
@@ -416,7 +414,7 @@ impl SeatAttach {
         core: &dyn CoreCalls,
         args: TakeArgs,
     ) -> Result<Answer, Refusal> {
-        let (_, a, _) = self.bound(cx, view, core, &args.agent)?;
+        let (_, a, _) = Access::Harness.bound(cx, view, core, &args.agent)?;
         let taken = match a
             .carried
             .as_ref()
@@ -447,10 +445,7 @@ impl SeatAttach {
         })
     }
 
-    /// A read that is RECORDED (`seatattach.alive_log`), answered while the try it names is carried here: its row
-    /// renews the lease at the next hand-over, until the run's `wrap_at` (shown in the answer) passes; past it an
-    /// `alive` renews nothing and that hand-over ends a try with no result as "seat gone". Refused otherwise
-    /// (`not_attached`, `not_this_try`): no row is left.
+    /// Gate records a successful read. The next hand-over renews the lease up to wrap_at.
     fn alive(
         &self,
         cx: &ActContext,
@@ -458,7 +453,7 @@ impl SeatAttach {
         core: &dyn CoreCalls,
         args: AliveArgs,
     ) -> Result<Answer, Refusal> {
-        let (_, a, _) = self.bound(cx, view, core, &args.agent)?;
+        let (_, a, _) = Access::Harness.bound(cx, view, core, &args.agent)?;
         let c = a
             .carried
             .as_ref()
@@ -474,7 +469,6 @@ impl SeatAttach {
         })
     }
 
-    /// `lease::ack`: before the result every ack renews the lease (no ids: a keep-alive); after it, nothing changes.
     fn ack(
         &self,
         cx: &ActContext,
@@ -482,7 +476,7 @@ impl SeatAttach {
         core: &dyn CoreCalls,
         args: AckArgs,
     ) -> Result<Answer, Refusal> {
-        let (read, mut a, pruned) = self.bound(cx, view, core, &args.agent)?;
+        let (read, mut a, pruned) = Access::Harness.bound(cx, view, core, &args.agent)?;
         let (out, changed) = lease::ack(&mut a, &args.run, &args.wakes, cx.at)?;
         let batch = if changed || pruned {
             put(view, core, Some(&read), &a, &[])?
@@ -497,7 +491,6 @@ impl SeatAttach {
         .ending_in(words::TAKEN))
     }
 
-    /// `lease::result`: the first result ends the try in a write; a repeat changes nothing.
     fn result(
         &self,
         cx: &ActContext,
@@ -505,7 +498,7 @@ impl SeatAttach {
         core: &dyn CoreCalls,
         args: ResultArgs,
     ) -> Result<Answer, Refusal> {
-        let (read, mut a, pruned) = self.bound(cx, view, core, &args.agent)?;
+        let (read, mut a, pruned) = Access::Harness.bound(cx, view, core, &args.agent)?;
         let carried = a
             .carried
             .as_ref()
@@ -540,7 +533,6 @@ impl SeatAttach {
         .ending_in(words::ENDED))
     }
 
-    /// The entry of `dispatch.seat.run` (`lease::hand_over`); the try's place must lie inside the attachment's.
     fn seat_run(
         &self,
         cx: &ActContext,
@@ -618,27 +610,20 @@ impl SeatAttach {
                 ..Answer::default()
             });
         }
-        // Every hand-over that answers, a parked one and the two early answers included, has copied the newest `alive`
-        // into the row (`last_call`) and deletes all of the agent's recorded calls in its write: the log holds one
-        // hand-over interval of calls per carried try. A give-back changes nothing (the port's names), so writes nothing.
-        let gave_back = answer.end == crate::forms::SeatEnd::GaveBack;
+        // A give-back leaves heartbeats for the next hand-over.
+        let gave_back = answer.end == SeatEnd::GaveBack;
         let batch = if !gave_back && (changed || !calls.is_empty()) {
             let written = put(view, core, Some(&read), &a, &[])?;
             calls.into_iter().fold(written, Batch::delete)
         } else {
             Batch::new()
         };
-        // A park and a give-back end nothing: no receipt of an end.
-        let ended = !(gave_back || matches!(answer.end, crate::forms::SeatEnd::Parked { .. }));
-        let answer = Answer {
+        let ended = !matches!(answer.end, SeatEnd::GaveBack | SeatEnd::Parked { .. });
+        Ok(Answer {
             output: encode(&answer),
             batch,
+            ends_in: ended.then_some(words::ENDED),
             ..Answer::default()
-        };
-        Ok(if ended {
-            answer.ending_in(words::ENDED)
-        } else {
-            answer
         })
     }
 }
@@ -674,26 +659,18 @@ impl CompiledBody for SeatAttach {
         } else {
             return Ok(PowerRequirement::ordinary());
         };
-        let caller = cx.actor.person_id();
-        let Some((row, a)) = attachment(view, &agent)?
-            .filter(|(row, a)| a.attached && row.place.is_inside(&cx.place))
-        else {
-            return Err(not_attached());
+        let access = if name == &verbs::DETACH {
+            Access::Detach
+        } else {
+            Access::Harness
         };
-        let bound = vec![(attachment_key(&agent), row.version())];
-        if name == &verbs::DETACH {
-            if caller == Some(a.by) || caller == Some(a.agent) {
-                return Ok(PowerRequirement::ordinary_bound(bound));
-            }
-            return Ok(PowerRequirement::act_power_bound(bound));
-        }
-        if caller == Some(a.agent) {
-            return Ok(PowerRequirement::ordinary_bound(bound));
-        }
-        if caller == Some(a.by) {
-            return Ok(PowerRequirement::act_power_bound(bound));
-        }
-        Err(not_attached())
+        let standing = access.standing(cx, view, &agent)?;
+        let bound = vec![(attachment_key(&agent), standing.row.version())];
+        Ok(if standing.needs_grant {
+            PowerRequirement::act_power_bound(bound)
+        } else {
+            PowerRequirement::ordinary_bound(bound)
+        })
     }
 
     fn call(

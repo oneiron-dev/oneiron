@@ -294,11 +294,16 @@ pub fn same_name(a: &str, b: &str) -> bool {
 /// Every name an entity goes by, each an exact key: its label, then its aliases, which are the values of its fields
 /// `alias.<decimal ordinal>` (a former name is one). A field that merely begins so holds no name.
 pub fn names_of(body: &EntityBody) -> impl Iterator<Item = &str> {
+    matched_names(body, true)
+}
+
+pub(crate) fn matched_names(body: &EntityBody, include_aliases: bool) -> impl Iterator<Item = &str> {
     let is_alias = |field: &str| {
         let ordinal = field.strip_prefix("alias.").unwrap_or_default();
         !ordinal.is_empty() && ordinal.bytes().all(|byte| byte.is_ascii_digit())
     };
-    let aliases = body.fields.iter().filter(move |(field, _)| is_alias(field));
+    let fields = include_aliases.then_some(&body.fields).into_iter().flatten();
+    let aliases = fields.filter(move |(field, _)| is_alias(field));
     std::iter::once(body.label.as_str()).chain(aliases.map(|(_, name)| name.as_str()))
 }
 
@@ -322,11 +327,7 @@ pub fn is_called(body: &EntityBody, name: &str) -> bool {
 /// Whether the key finds an entity by a name: label and `alias.<decimal ordinal>` when
 /// `include_aliases` is true (person mentions), or strictly label-only otherwise.
 pub fn matches_name(body: &EntityBody, name: &str, include_aliases: bool) -> bool {
-    if include_aliases {
-        is_called(body, name)
-    } else {
-        same_name(&body.label, name)
-    }
+    matched_names(body, include_aliases).any(|own| same_name(own, name))
 }
 
 /// Whether the key finds an entity for a mention: the entity is of the kind the label map gives the

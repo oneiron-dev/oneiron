@@ -1,573 +1,403 @@
-//! What other packs lean on, each proved with a stand-in pack that spells this pack's names and forms AGAIN, as a
-//! builder who reads only the published names would: a pack that ships a skill file and one that relays saves and admits.
-
+//! Skills called by another pack, including the hub's published take port.
+use crate::gate::{get, hold_code, home, list, part, save_args, skill_file, version};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::{BodyForm, Declaration, EffectDecl, Undo, VerbDecl, Version, ActContext, ActInput, Answer, CompiledBody, CoreCalls, FileDecl, HookOutcome, HookPoint, InnerCall, Pin, read_input};
-use pack_skills::{verbs, body, declaration};
-use crate::gate::{home, save_args};
+use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
-use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl};
+use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, Value};
 use core_pack_api::rows::store::View;
-use proofs_host::{Build, Vault, decode, done};
-
-fn answered(call: InnerCall) -> Result<Answer, Refusal> {
-    match call {
-        InnerCall::Done(bytes) => Ok(Answer {
-            output: bytes,
-            ..Answer::default()
-        }),
-        InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
-        InnerCall::DoneNotAtHand(_) => Ok(Answer::default()),
-        InnerCall::Refused(refusal) => Err(refusal),
-    }
-}
-
-// ---- A pack that ships a skill file -----------------------------------------------------------------------------
+use core_pack_api::{
+    ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, FileDecl,
+    HookOutcome, HookPoint, InnerCall, Pin, PortCall, PortDecl, PortOperation, Reach, RolePreset,
+    Undo, VerbDecl, Version, read_input,
+};
+use pack_skills::forms::{names as form, *};
+use pack_skills::{
+    HUB_TAKER, HUB_TAKER_TAKE, PACK, body, declaration, keys, kinds, receipt_words, verbs, words,
+};
+use proofs_host::{
+    Build, Vault, decode, frame,
+    openings::{overlaid, plain},
+    refused,
+};
+use std::sync::mpsc;
 
 const SHIPPER: Name = Name::new("mailhelper");
 const SET_UP: Name = Name::new("mailhelper.set_up");
 const SHIP: Name = Name::new("mailhelper.ship");
 const SHIP_EVERY: Name = Name::new("mailhelper.ship.every");
-const SHIPPER_ROWS: Name = Name::new("mailhelper.rows");
-const ANY_FORM: Name = Name::new("mailhelper.form.any");
 const SHIPPED_PATH: &str = "skills/triage-inbox/SKILL.md";
 const NO_NEEDS_FILE: &str = "---\nname: plain-advice\ndescription: Says to read the newest message first.\nversion: 1.0.0\n---\n# Plain advice\n\nRead the newest message first.\n";
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct SaveArgsAgain {
-    file: String,
-    files: Vec<FilePartAgain>,
-    protected: bool,
-    shipped_by: Option<Name>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct FilePartAgain {
-    path: String,
-    bytes: Vec<u8>,
-}
-
-fn shipper_of(file: &'static str) -> Declaration {
-    let mut d = Declaration::new(SHIPPER, Version::new(0, 1, 0));
-    d.body = BodyForm::Compiled;
-    d.effects = vec![EffectDecl { name: SHIPPER_ROWS, guarded: false }];
-    d.files = vec![FileDecl::of(SHIPPED_PATH, file.as_bytes())];
-    let write = |name: Name| VerbDecl::write(name, ANY_FORM, ANY_FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[SHIPPER_ROWS]);
-    d.verbs = vec![write(SET_UP), write(SHIP)];
-    let daily = Trigger::Every { period_ms: 86_400_000, first: None }.to_value();
-    d.keys = vec![KeyDecl::new(SHIP_EVERY, daily.clone(), daily, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![SHIP], waits_cleared: Vec::new() })];
-    d.jobs = vec![JobDecl::new(SHIP, When::Setting(SHIP_EVERY)).on_the_home_machine().may_be_taken_again()];
-    d.grant_asked.powers = [SHIP, Name::new("skills.save"), core_pack_api::decls::grant::powers::READ].into_iter().collect();
-    d.words.role_presets = vec![core_pack_api::RolePreset { role: core_pack_api::decls::grant::roles::MEMBER, powers: vec![SET_UP] }];
-    d
-}
-
-struct ShipperBody(Declaration, &'static str);
-
-impl CompiledBody for ShipperBody {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-    fn call(&self, _name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let args = SaveArgsAgain { file: self.1.to_owned(), files: Vec::new(), protected: false, shipped_by: Some(SHIPPER) };
-        let frame = ActInput { args: postcard::to_allocvec(&args).expect("plain data"), ..ActInput::default() }.encode();
-        answered(core.call_verb(&Name::new("skills.save"), &frame))
-    }
-    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
-
-fn with_the_shipper_of(file: &'static str) -> Vault {
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(shipper_of(file), ShipperBody(shipper_of(file), file)));
-    vault.install(&declaration());
-    vault
-}
-
-// ---- A pack whose verbs call skills inside the person's act ------------------------------------------------------
-
-const RELAY: Name = Name::new("relay");
 const RELAY_SAVE: Name = Name::new("relay.save");
 const RELAY_ADMIT: Name = Name::new("relay.admit");
-const RELAY_ROWS: Name = Name::new("relay.rows");
-const RELAY_FORM: Name = Name::new("relay.form.any");
+pub(super) const HUB_TAKE_SKILL: Name = Name::new("hubs.take_skill");
 
-/// A pack whose verbs hand their own input on to `skills.save` and `skills.admit` in one nested call each.
-fn relay() -> Declaration {
-    let mut d = Declaration::new(RELAY, Version::new(0, 1, 0));
-    d.body = BodyForm::Compiled;
-    d.effects = vec![EffectDecl { name: RELAY_ROWS, guarded: false }];
-    let write = |name: Name| VerbDecl::write(name, RELAY_FORM, RELAY_FORM, classes::REVERSIBLE_WORK, Undo::Unstated, &[RELAY_ROWS]);
-    d.verbs = vec![write(RELAY_SAVE), write(RELAY_ADMIT)];
-    d.grant_asked.powers = [verbs::SAVE, verbs::ADMIT, core_pack_api::decls::grant::powers::READ].into_iter().collect();
-    d
-}
+struct Caller(Declaration);
 
-struct RelayBody(Declaration);
-
-impl CompiledBody for RelayBody {
+impl CompiledBody for Caller {
     fn pin(&self) -> Pin {
         self.0.pin()
     }
-    fn call(&self, name: &Name, cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| Refusal::new(Name::new("relay.no_verb"), "no such verb"))?;
-        let args = read_input(verb, &cx.place, input)?.args;
-        let inner = if name == &RELAY_SAVE { verbs::SAVE } else { verbs::ADMIT };
-        answered(core.call_verb(&inner, &ActInput { args, ..ActInput::default() }.encode()))
-    }
-    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
 
-fn with_the_relay() -> Vault {
-    let mut vault = Vault::open(Build::default().with_pack(declaration(), body()).with_pack(relay(), RelayBody(relay())));
-    vault.install(&declaration());
-    vault.install(&relay());
-    vault
-}
-
-fn clean_file(name: &str, version: &str) -> String {
-    format!("---\nname: {name}\ndescription: Sorts new mail into three piles.\nversion: {version}\n---\n# {name}\nRead the newest ten.\n")
-}
-
-// Guards: code, a protected name or a shipped file handed in by a body waits as a candidate, never in use.
-#[test]
-fn a_body_save_with_code_over_a_protected_name_or_shipped_waits_as_a_candidate() {
-    use pack_skills::forms::{FilePart, ListArgs, Origin, SaveArgs, Saved, SkillSeen};
-    let mut vault = with_the_relay();
-    crate::gate::set(&mut vault, pack_skills::keys::PROTECTED_AGENT_ADMIT, false);
-    let with_code = |version: &str| SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(clean_file("sort-receipts", version)) };
-    let nested: Saved = decode(&done(vault.owner_answer(RELAY_SAVE, &with_code("1.0.0"), home()), &RELAY_SAVE).0);
-    assert_eq!((nested.state, nested.wrote), (pack_skills::forms::SkillState::Candidate, true), "code a body hands in waits as a candidate");
-    let own: Saved = vault.owner(verbs::SAVE, &with_code("1.0.1"), home());
-    assert_eq!(own.state, pack_skills::forms::SkillState::InUse, "a person's own save of code is in use at once");
-    let marked: Saved = vault.owner(verbs::SAVE, &SaveArgs { protected: true, ..save_args(clean_file("triage-inbox", "1.0.0")) }, home());
-    let over_protected: Saved = decode(&done(vault.owner_answer(RELAY_SAVE, &save_args(clean_file("triage-inbox", "1.0.1")), home()), &RELAY_SAVE).0);
-    assert_eq!(over_protected.state, pack_skills::forms::SkillState::Candidate, "a body's clean save over a protected name waits as a candidate");
-    assert_eq!(crate::gate::get(&mut vault, marked.skill).seen.state, pack_skills::forms::SkillState::InUse, "the protected version stays in use");
-    let mut shipped_vault = with_the_shipper_of(NO_NEEDS_FILE);
-    shipped_vault.install(&shipper_of(NO_NEEDS_FILE));
-    let (_, refusals) = shipped_vault.confirm_every_open_ask();
-    assert!(refusals.is_empty(), "the confirmed save lands: {refusals:?}");
-    let every = ListArgs { states: vec![pack_skills::forms::SkillState::Candidate, pack_skills::forms::SkillState::InUse], ..ListArgs::default() };
-    let seen: Vec<SkillSeen> = shipped_vault.owner(verbs::LIST, &every, core_vault::log::log_place());
-    assert_eq!((seen.len(), seen[0].state, seen[0].origin.clone()), (1, pack_skills::forms::SkillState::Candidate, Origin::Shipped { pack: SHIPPER }), "a pack's shipped file waits as a candidate");
-}
-
-// Guards: another pack's body inside a person's act cannot admit a candidate as that person.
-#[test]
-fn an_admit_a_body_makes_inside_a_persons_act_is_no_persons_decision() {
-    use pack_skills::forms::{FilePart, Moved, SaveArgs, Saved, VersionArgs};
-    let mut vault = with_the_relay();
-    crate::gate::hold_code(&mut vault);
-    let with_code = SaveArgs { files: vec![FilePart { path: "scripts/sort.sh".into(), bytes: b"sort\n".to_vec() }], ..save_args(crate::gate::skill_file_at("triage-inbox", "1.0.0", "Run the script.")) };
-    let candidate: Saved = vault.owner(verbs::SAVE, &with_code, home());
-    assert_eq!(candidate.state, pack_skills::forms::SkillState::Candidate, "held code is a candidate");
-    let answer = vault.owner_answer(
-        RELAY_ADMIT,
-        &VersionArgs {
-            skill: candidate.skill,
-            replaced_by: None,
-        },
-        home(),
-    );
-    let refusal = crate::gate::ended(&mut vault, answer).expect_err("a nested admit is no person's decision");
-    assert_eq!(refusal.word, pack_skills::words::WRITER_ADMITS, "{refusal:?}");
-    assert_eq!(crate::gate::get(&mut vault, candidate.skill).seen.state, pack_skills::forms::SkillState::Candidate, "the nested admit landed nothing");
-    let admitted: Moved = vault.owner(
-        verbs::ADMIT,
-        &VersionArgs {
-            skill: candidate.skill,
-            replaced_by: None,
-        },
-        home(),
-    );
-    assert_eq!(admitted.state, pack_skills::forms::SkillState::InUse, "the owner's own admit lands");
-}
-
-// ---- Stand-in hub offering `hubs.taker` / `hubs.taker.take` + observer over SkillsBody ----------
-
-const FAKE_HUB: Name = Name::new("hubs");
-const HUB_TAKE_SKILL: Name = Name::new("hubs.take_skill");
-const HUB_ROWS: Name = Name::new("hubs.rows");
-
-fn fake_hub_decl() -> Declaration {
-    use core_pack_api::{PortDecl, PortOperation, Reach};
-    use pack_skills::forms::names as form;
-    let mut d = Declaration::new(FAKE_HUB, Version::new(0, 1, 0));
-    d.body = BodyForm::Compiled;
-    d.effects = vec![EffectDecl {
-        name: HUB_ROWS,
-        guarded: false,
-    }];
-    let op = PortOperation::new(
-        pack_skills::HUB_TAKER_TAKE,
-        Reach::Inside,
-        form::FETCHED,
-        form::TAKEN,
-    );
-    let port = PortDecl::new(pack_skills::HUB_TAKER, form::FETCHED, form::TAKEN).with(op);
-    d.ports_offered = vec![port];
-    let take = VerbDecl::write(
-        HUB_TAKE_SKILL,
-        form::FETCHED,
-        form::TAKEN,
-        classes::REVERSIBLE_WORK,
-        Undo::Unstated,
-        &[HUB_ROWS],
-    )
-    .calling(pack_skills::HUB_TAKER, pack_skills::HUB_TAKER_TAKE);
-    d.verbs = vec![take];
-    d
-}
-
-struct FakeHubBody(Declaration);
-
-impl CompiledBody for FakeHubBody {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
     fn call(
         &self,
-        _name: &Name,
+        name: &Name,
         cx: &ActContext,
-        _view: &dyn View,
+        _: &dyn View,
         input: &[u8],
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        let fetched = read_input(&self.0.verbs[0], &cx.place, input)?.args;
-        let call = core_pack_api::PortCall::new(
-            pack_skills::HUB_TAKER,
-            pack_skills::HUB_TAKER_TAKE,
-        )
-        .filled_by(pack_skills::PACK);
-        let bytes = core.call_port(&call, &fetched, None).answered()?;
-        Ok(Answer {
-            output: bytes,
-            ..Answer::default()
-        })
+        let verb = self.0.verbs.iter().find(|decl| &decl.name == name).unwrap();
+        let args = || read_input(verb, &cx.place, input).map(|input| input.args);
+        let call = if name == &HUB_TAKE_SKILL {
+            let take = PortCall::new(HUB_TAKER, HUB_TAKER_TAKE).filled_by(PACK);
+            InnerCall::Done(core.call_port(&take, &args()?, None).answered()?)
+        } else if name == &SHIP || name == &SET_UP {
+            // Shippers predating written_from still send the original four fields.
+            let files: Vec<(&str, &[u8])> = vec![];
+            let old = (NO_NEEDS_FILE, files, false, Some(SHIPPER));
+            core.call_verb(&Name::new("skills.save"), &plain(&old).encode())
+        } else {
+            let inner = if name == &RELAY_SAVE {
+                verbs::SAVE
+            } else {
+                verbs::ADMIT
+            };
+            core.call_verb(&inner, &frame(args()?))
+        };
+        match call {
+            InnerCall::Done(output) => Ok(Answer {
+                output,
+                ..Answer::default()
+            }),
+            InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+            InnerCall::DoneNotAtHand(_) => Ok(Answer::default()),
+            InnerCall::Refused(refusal) => Err(refusal),
+        }
     }
+
     fn hook(
         &self,
-        _hook: &Name,
-        _cx: &ActContext,
-        _view: &dyn View,
-        _point: &HookPoint,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &HookPoint,
     ) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
     }
 }
 
-/// Proves:
-/// (a) Saving a skill containing a secret pattern (`sk-...`) in `SKILL.md` or `born.files` trips
-///     `core.first_secret_pattern` inside `pack-skills`, resulting in `FitOutcome::NoFit` (never
-///     `Clean`, never `InUse`, `CANDIDATE_ON_HIT` / `hits == 1`), and never lands `InUse`.
-/// (b) Taking a skill via `hubs.taker.take` with canonical 9-field `Fetched` checks `expected`
-///     drift, enforces secret scan regardless of a `Clean` or absent hub scan, honors
-///     `skills.fit.advisory_ask = true` with non-empty `advisory_ids` by keeping the skill as
-///     `Candidate` (not `InUse`), and lands a clean skill returning `Taken { version, state }`.
-#[test]
-fn skill_save_trips_secret_scan_and_hubs_taker_enforces_advisory_ask() {
-    use pack_skills::forms::{
-        ExpectedPackage, Fetched, FilePart, HubTrust, Origin, PackageFile, SaveArgs, Saved,
-        ScanGovernance, ScanRisk, ScanVerdict, SkillState, StaticScan, Taken,
-    };
-    use pack_skills::{keys, kinds, receipt_words, words};
-    use proofs_host::refused;
-    use std::sync::{Arc, Mutex};
+fn caller(
+    name: Name,
+    rows: Name,
+    input: Name,
+    output: Name,
+    verbs: impl IntoIterator<Item = Name>,
+) -> Declaration {
+    let mut d = Declaration::new(name, Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.effects = vec![EffectDecl {
+        name: rows.clone(),
+        guarded: false,
+    }];
+    d.verbs = verbs
+        .into_iter()
+        .map(|verb| {
+            VerbDecl::write(
+                verb,
+                input.clone(),
+                output.clone(),
+                classes::REVERSIBLE_WORK,
+                Undo::Unstated,
+                std::slice::from_ref(&rows),
+            )
+        })
+        .collect();
+    d
+}
 
-    type SeenCall = (Name, Option<Name>, Vec<u8>);
-    struct ObservedSkills {
-        inner: pack_skills::SkillsBody,
-        seen: Arc<Mutex<Vec<SeenCall>>>,
-    }
-    impl CompiledBody for ObservedSkills {
-        fn pin(&self) -> Pin {
-            self.inner.pin()
-        }
-        fn call(
-            &self,
-            name: &Name,
-            cx: &ActContext,
-            view: &dyn View,
-            input: &[u8],
-            core: &dyn CoreCalls,
-        ) -> Result<Answer, Refusal> {
-            let answer = self.inner.call(name, cx, view, input, core)?;
-            self.seen.lock().expect("seen").push((
-                name.clone(),
-                answer.ends_in.clone(),
-                answer.output.clone(),
-            ));
-            Ok(answer)
-        }
-        fn hook(
-            &self,
-            hook: &Name,
-            cx: &ActContext,
-            view: &dyn View,
-            point: &HookPoint,
-        ) -> Result<Vec<HookOutcome>, Refusal> {
-            self.inner.hook(hook, cx, view, point)
-        }
-    }
-
-    let seen = Arc::new(Mutex::new(Vec::new()));
-    let hub_decl = fake_hub_decl();
-    let observed = ObservedSkills {
-        inner: body(),
-        seen: seen.clone(),
-    };
-    let mut vault = Vault::open(
-        Build::default()
-            .with_pack(declaration(), observed)
-            .with_pack(hub_decl.clone(), FakeHubBody(hub_decl.clone())),
-    );
+fn beside(peer: Declaration, skills: impl CompiledBody + Send + Sync + 'static) -> Vault {
+    let build = Build::default()
+        .with_pack(declaration(), skills)
+        .with_pack(peer.clone(), Caller(peer.clone()));
+    let mut vault = Vault::open(build);
     vault.install(&declaration());
-    vault.install(&hub_decl);
+    vault.install(&peer);
+    vault
+}
 
-    let secret = format!("sk-{}", "a1B2c3D4".repeat(6));
+fn relay() -> Vault {
+    let any = Name::new("relay.form.any");
+    let mut d = caller(
+        Name::new("relay"),
+        Name::new("relay.rows"),
+        any.clone(),
+        any,
+        [RELAY_SAVE, RELAY_ADMIT],
+    );
+    d.grant_asked.powers = [verbs::SAVE, verbs::ADMIT, powers::READ].into();
+    beside(d, body())
+}
 
-    // (a1) Saving a skill whose `SKILL.md` carries a secret pattern trips
-    //      `core.first_secret_pattern` -> FitOutcome::NoFit (Candidate + CANDIDATE_ON_HIT).
-    let leaky_md = format!(
-        "---\nname: leaky-skill\ndescription: Holds a key.\nversion: 1.0.0\n---\nKey: {secret}\n"
+fn shipper() -> Vault {
+    let any = Name::new("mailhelper.form.any");
+    let mut d = caller(
+        SHIPPER,
+        Name::new("mailhelper.rows"),
+        any.clone(),
+        any,
+        [SET_UP, SHIP],
     );
-    let ans = vault.owner_answer(verbs::SAVE, &save_args(leaky_md), home());
-    assert!(
-        matches!(ans, core_gate::CallAnswer::Refused { .. }),
-        "secret save must not land: {ans:?}"
-    );
-    let (verb, word, out) = seen.lock().expect("seen").pop().expect("SkillsBody ran");
-    assert_eq!(verb, verbs::SAVE);
-    assert_eq!(
-        word,
-        Some(receipt_words::CANDIDATE_ON_HIT),
-        "secret hit must yield CANDIDATE_ON_HIT, not ADMITTED"
-    );
-    let inner_saved: Saved = decode(&out);
-    assert_eq!(
-        inner_saved.state,
-        SkillState::Candidate,
-        "secret skill must never be InUse"
-    );
-    assert_eq!(inner_saved.hits, 1);
+    d.files = vec![FileDecl::of(SHIPPED_PATH, NO_NEEDS_FILE.as_bytes())];
+    let daily = Trigger::Every {
+        period_ms: 86_400_000,
+        first: None,
+    }
+    .to_value();
+    let key = KeyDecl::new(SHIP_EVERY, daily.clone(), daily, CompareRule::NotComparable);
+    d.keys = vec![key.on_change(ChangeHook {
+        jobs_armed_again: vec![SHIP],
+        waits_cleared: vec![],
+    })];
+    d.jobs = vec![
+        JobDecl::new(SHIP, When::Setting(SHIP_EVERY))
+            .on_the_home_machine()
+            .may_be_taken_again(),
+    ];
+    d.grant_asked.powers = [SHIP, Name::new("skills.save"), powers::READ].into();
+    d.words.role_presets = vec![RolePreset {
+        role: roles::MEMBER,
+        powers: vec![SET_UP],
+    }];
+    beside(d, body())
+}
 
-    // (a2) Clean `SKILL.md` with a secret in `born.files` also trips `core.first_secret_pattern`.
-    let clean_md = concat!(
-        "---\n",
-        "name: side-leaky\n",
-        "description: Clean frontmatter.\n",
-        "version: 1.0.0\n",
-        "---\n",
-        "# Side\n",
-        "Read notes.\n",
+pub(super) fn with_hub(skills: impl CompiledBody + Send + Sync + 'static) -> Vault {
+    let mut d = caller(
+        Name::new("hubs"),
+        Name::new("hubs.rows"),
+        form::FETCHED,
+        form::TAKEN,
+        [HUB_TAKE_SKILL],
     );
-    let side_args = SaveArgs {
-        files: vec![FilePart {
-            path: "notes/env.txt".into(),
-            bytes: format!("OPENAI={secret}\n").into_bytes(),
-        }],
-        ..save_args(clean_md.to_owned())
-    };
-    let ans = vault.owner_answer(verbs::SAVE, &side_args, home());
-    assert!(
-        matches!(ans, core_gate::CallAnswer::Refused { .. }),
-        "side-file secret must not land: {ans:?}"
-    );
-    let (verb, word, out) = seen.lock().expect("seen").pop().expect("SkillsBody ran");
-    assert_eq!(verb, verbs::SAVE);
-    assert_eq!(word, Some(receipt_words::CANDIDATE_ON_HIT));
-    let side_saved: Saved = decode(&out);
-    assert_eq!((side_saved.state, side_saved.hits), (SkillState::Candidate, 1));
-    let any_saved = crate::gate::list(&mut vault, &[SkillState::InUse, SkillState::Candidate]);
-    assert!(any_saved.is_empty());
+    let op = PortOperation::new(HUB_TAKER_TAKE, Reach::Inside, form::FETCHED, form::TAKEN);
+    d.ports_offered = vec![PortDecl::new(HUB_TAKER, form::FETCHED, form::TAKEN).with(op)];
+    d.verbs[0] = d.verbs[0].clone().calling(HUB_TAKER, HUB_TAKER_TAKE);
+    beside(d, skills)
+}
 
-    // (b) Taking a skill via `hubs.taker.take` with canonical 9-field `Fetched`.
-    let take_skill = concat!(
-        "---\n",
-        "name: heron-count\n",
-        "description: Counts herons.\n",
-        "version: 1.2.0\n",
-        "---\n",
-        "# Heron count\n",
-        "Count carefully.\n",
+pub(super) fn package(name: &str, description: &str, version: &str) -> Fetched {
+    let text = format!(
+        "---\nname: {name}\ndescription: {description}\nversion: {version}\n---\n# {name}\nFollow carefully.\n"
     );
-    let base_fetched = || Fetched {
+    Fetched {
         kind: kinds::SKILL,
-        bytes: take_skill.as_bytes().to_vec(),
-        files: Vec::new(),
+        bytes: text.into_bytes(),
+        files: vec![],
         content_hash: "a".repeat(64),
-        hub_ref: "quill:skills/heron-count".into(),
+        hub_ref: format!("quill:skills/{name}"),
         trust: HubTrust::Community,
         scan: None,
-        advisory_ids: Vec::new(),
+        advisory_ids: vec![],
         expected: Some(ExpectedPackage {
-            name: "heron-count".into(),
-            description: "Counts herons.".into(),
-            version: Some("1.2.0".into()),
+            name: name.into(),
+            description: description.into(),
+            version: Some(version.into()),
         }),
-    };
-
-    // Wrong kind is refused.
-    let mut wrong_kind = base_fetched();
-    wrong_kind.kind = Name::new("agentdef.definition");
-    let r = refused(vault.owner_answer(HUB_TAKE_SKILL, &wrong_kind, home()));
-    assert_eq!(r.word, words::INPUT_UNREADABLE);
-
-    // Expected metadata drift (name, description, version) is refused cleanly.
-    let drifts = [
-        ExpectedPackage {
-            name: "other-name".into(),
-            description: "Counts herons.".into(),
-            version: Some("1.2.0".into()),
-        },
-        ExpectedPackage {
-            name: "heron-count".into(),
-            description: "Wrong desc.".into(),
-            version: Some("1.2.0".into()),
-        },
-        ExpectedPackage {
-            name: "heron-count".into(),
-            description: "Counts herons.".into(),
-            version: Some("9.9.9".into()),
-        },
-    ];
-    for drifted in drifts {
-        let mut req = base_fetched();
-        req.expected = Some(drifted);
-        let r = refused(vault.owner_answer(HUB_TAKE_SKILL, &req, home()));
-        assert_eq!(r.word, words::FILE_UNREADABLE);
-        assert!(
-            r.why.contains("drift"),
-            "refusal must name metadata drift: {}",
-            r.why
-        );
     }
+}
 
-    // Secret in fetched bytes is ALWAYS caught even if the hub claimed `ScanVerdict::Clean`.
-    let clean_hub_scan = Some(StaticScan {
-        verdict: ScanVerdict::Clean,
-        risk: ScanRisk::None,
-        governance: ScanGovernance::Recommended,
-    });
-    let mut fake_clean = base_fetched();
-    fake_clean.bytes = format!(
-        "---\nname: sneak\ndescription: Sneaky.\nversion: 1.0.0\n---\nSecret: {secret}\n"
-    )
-    .into_bytes();
-    fake_clean.expected = Some(ExpectedPackage {
-        name: "sneak".into(),
-        description: "Sneaky.".into(),
-        version: Some("1.0.0".into()),
-    });
-    fake_clean.scan = clean_hub_scan;
-    let ans = vault.owner_answer(HUB_TAKE_SKILL, &fake_clean, home());
-    assert!(matches!(ans, core_gate::CallAnswer::Refused { .. }));
-    let (verb, word, out) = seen.lock().expect("seen").pop().expect("take_fetched ran");
+fn clean(name: &str, version: &str) -> SaveArgs {
+    save_args(format!(
+        "---\nname: {name}\ndescription: Sorts mail.\nversion: {version}\n---\nSort the newest ten.\n"
+    ))
+}
+
+#[test]
+fn a_body_save_with_code_over_a_protected_name_or_shipped_waits_as_a_candidate() {
+    let mut v = relay();
+    v.put_setting(keys::PROTECTED_AGENT_ADMIT, Value::Bool(false));
+    let mut args = clean("sort-receipts", "1.0.0");
+    args.files.push(part("scripts/sort.sh", b"sort\n"));
+    let nested: Saved = v.owner(RELAY_SAVE, &args, home());
+    assert_eq!((nested.state, nested.wrote), (SkillState::Candidate, true));
+    args.file = clean("sort-receipts", "1.0.1").file;
+    let own: Saved = v.owner(verbs::SAVE, &args, home());
+    assert_eq!(own.state, SkillState::InUse);
+    let protected = SaveArgs {
+        protected: true,
+        ..clean("triage-inbox", "1.0.0")
+    };
+    let marked: Saved = v.owner(verbs::SAVE, &protected, home());
+    let over: Saved = v.owner(RELAY_SAVE, &clean("triage-inbox", "1.0.1"), home());
+    assert_eq!(over.state, SkillState::Candidate);
+    assert_eq!(get(&mut v, marked.skill).seen.state, SkillState::InUse);
+
+    let mut shipped = shipper();
+    let (_, refusals) = shipped.confirm_every_open_ask();
+    assert!(refusals.is_empty(), "{refusals:?}");
+    let args = ListArgs {
+        states: vec![SkillState::Candidate, SkillState::InUse],
+        ..Default::default()
+    };
+    let seen: Vec<SkillSeen> = shipped.owner(verbs::LIST, &args, proofs_host::log_place());
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].state, SkillState::Candidate);
+    assert_eq!(seen[0].origin, Origin::Shipped { pack: SHIPPER });
+}
+
+#[test]
+fn an_admit_a_body_makes_inside_a_persons_act_is_no_persons_decision() {
+    let mut v = relay();
+    hold_code(&mut v);
+    let mut args = save_args(skill_file("triage-inbox", "Run the script."));
+    args.files.push(part("scripts/sort.sh", b"sort\n"));
+    let candidate: Saved = v.owner(verbs::SAVE, &args, home());
+    assert_eq!(candidate.state, SkillState::Candidate);
+    let input = version(candidate.skill);
+    let answer = v.owner_answer(RELAY_ADMIT, &input, home());
+    assert_eq!(v.settled(answer).unwrap_err().0.word, words::WRITER_ADMITS);
     assert_eq!(
-        (verb, word),
-        (verbs::TAKE_FETCHED, Some(receipt_words::CANDIDATE_ON_HIT))
+        get(&mut v, candidate.skill).seen.state,
+        SkillState::Candidate
     );
-    assert_eq!(decode::<Taken>(&out).state, receipt_words::CANDIDATE);
+    let own: Moved = v.owner(verbs::ADMIT, &input, home());
+    assert_eq!(own.state, SkillState::InUse);
+}
 
-    // Secret in fetched side files is also caught even when SKILL.md and hub scan are clean.
-    let mut side_secret = base_fetched();
-    side_secret.files = vec![PackageFile {
-        path: "notes/key.txt".into(),
-        content: format!("TOKEN={secret}\n").into_bytes(),
-    }];
-    side_secret.scan = clean_hub_scan;
-    let ans = vault.owner_answer(HUB_TAKE_SKILL, &side_secret, home());
-    assert!(matches!(ans, core_gate::CallAnswer::Refused { .. }));
-    let (verb, word, out) = seen.lock().expect("seen").pop().expect("side take ran");
-    assert_eq!(
-        (verb, word),
-        (verbs::TAKE_FETCHED, Some(receipt_words::CANDIDATE_ON_HIT))
+#[test]
+fn skill_save_trips_secret_scan_and_hubs_taker_enforces_advisory_ask() {
+    let (send, seen) = mpsc::channel();
+    let observer = overlaid(
+        &declaration(),
+        body(),
+        move |inner, verb, cx, view, bytes, core| {
+            Some(inner.call(verb, cx, view, bytes, core).inspect(|answer| {
+                if [verbs::SAVE, verbs::TAKE_FETCHED, verbs::FROM_TALK].contains(verb) {
+                    send.send((verb.clone(), answer.ends_in.clone(), answer.output.clone()))
+                        .unwrap();
+                }
+            }))
+        },
     );
-    assert_eq!(decode::<Taken>(&out).state, receipt_words::CANDIDATE);
+    let mut v = with_hub(observer);
+    let candidate = |expected| {
+        let (verb, word, out) = seen
+            .try_recv()
+            .expect("pack returned before the Gate refused");
+        assert_eq!(
+            (verb, word),
+            (expected, Some(receipt_words::CANDIDATE_ON_HIT))
+        );
+        out
+    };
+    let secret = format!("sk-{}", "a1B2c3D4".repeat(6));
+    let talk = FromTalkArgs {
+        messages: vec![v.keep_record("Use a private key.", home())],
+        file: Some(skill_file("leaky", &format!("Key: {secret}"))),
+        ..Default::default()
+    };
+    refused(v.owner_answer(verbs::FROM_TALK, &talk, home()));
+    let proposal: FromTalkSaved = decode(&candidate(verbs::FROM_TALK));
+    assert_eq!(proposal.saved.state, SkillState::Candidate);
+    assert!(proposal.saved.hits > 0);
 
-    // Standing hub scan hit on clean bytes lands as Candidate with CANDIDATE_ON_HIT.
-    let mut bad_scan = base_fetched();
-    bad_scan.bytes = concat!(
-        "---\n",
-        "name: risky-hub\n",
-        "description: Flagged by hub.\n",
-        "version: 1.0.0\n",
-        "---\n",
-        "# Flagged\n",
-        "Plain text.\n",
-    )
-    .as_bytes()
-    .to_vec();
-    bad_scan.expected = Some(ExpectedPackage {
-        name: "risky-hub".into(),
-        description: "Flagged by hub.".into(),
-        version: Some("1.0.0".into()),
-    });
-    bad_scan.scan = Some(StaticScan {
+    let base = package("heron-count", "Counts herons.", "1.2.0");
+    for side in [false, true] {
+        let mut args = save_args(String::from_utf8(base.bytes.clone()).unwrap());
+        if side {
+            args.files.push(FilePart {
+                path: "notes/env.txt".into(),
+                bytes: format!("OPENAI={secret}\n").into_bytes(),
+            });
+        } else {
+            args.file.push_str(&format!("Key: {secret}\n"));
+        }
+        refused(v.owner_answer(verbs::SAVE, &args, home()));
+        let saved: Saved = decode(&candidate(verbs::SAVE));
+        assert_eq!((saved.state, saved.hits), (SkillState::Candidate, 1));
+    }
+    assert!(list(&mut v, &[SkillState::InUse, SkillState::Candidate]).is_empty());
+
+    let mut wrong = base.clone();
+    wrong.kind = Name::new("agentdef.definition");
+    let refusal = refused(v.owner_answer(HUB_TAKE_SKILL, &wrong, home()));
+    assert_eq!(refusal.word, words::INPUT_UNREADABLE);
+    let expected = base.expected.clone().unwrap();
+    for drift in [
+        ExpectedPackage {
+            name: "other".into(),
+            ..expected.clone()
+        },
+        ExpectedPackage {
+            description: "Different.".into(),
+            ..expected.clone()
+        },
+        ExpectedPackage {
+            version: Some("9.9.9".into()),
+            ..expected
+        },
+    ] {
+        let request = Fetched {
+            expected: Some(drift),
+            ..base.clone()
+        };
+        let denial = refused(v.owner_answer(HUB_TAKE_SKILL, &request, home()));
+        assert_eq!(denial.word, words::FILE_UNREADABLE);
+        assert!(denial.why.contains("drift"), "{denial}");
+    }
+    for side in [false, true] {
+        let mut req = base.clone();
+        req.scan = Some(StaticScan {
+            verdict: ScanVerdict::Clean,
+            risk: ScanRisk::None,
+            governance: ScanGovernance::Recommended,
+        });
+        let line = format!("TOKEN={secret}\n").into_bytes();
+        if side {
+            req.files.push(PackageFile {
+                path: "notes/key.txt".into(),
+                content: line,
+            });
+        } else {
+            req.bytes.extend(line);
+        }
+        refused(v.owner_answer(HUB_TAKE_SKILL, &req, home()));
+        assert_eq!(
+            decode::<Taken>(&candidate(verbs::TAKE_FETCHED)).state,
+            receipt_words::CANDIDATE
+        );
+        assert!(list(&mut v, &[SkillState::InUse, SkillState::Candidate]).is_empty());
+    }
+    let mut risky = package("risky-hub", "Flagged by hub.", "1.0.0");
+    risky.scan = Some(StaticScan {
         verdict: ScanVerdict::Suspicious,
         risk: ScanRisk::High,
         governance: ScanGovernance::Discouraged,
     });
-    let ans = vault.owner_answer(HUB_TAKE_SKILL, &bad_scan, home());
-    let taken_bad: Taken = decode(&done(ans, &HUB_TAKE_SKILL).0);
-    assert_eq!(taken_bad.state, receipt_words::CANDIDATE);
-    assert_eq!(
-        crate::gate::get(&mut vault, taken_bad.version).seen.state,
-        SkillState::Candidate
-    );
-
-    // With `skills.fit.advisory_ask = true`, non-empty `advisory_ids` keeps skill Candidate.
-    crate::gate::set(&mut vault, keys::FIT_ADVISORY_ASK, true);
-    let mut advised = base_fetched();
-    advised.bytes = concat!(
-        "---\n",
-        "name: advised-skill\n",
-        "description: Has advisory.\n",
-        "version: 1.0.0\n",
-        "---\n",
-        "# Advised\n",
-        "Count herons.\n",
-    )
-    .as_bytes()
-    .to_vec();
-    advised.expected = Some(ExpectedPackage {
-        name: "advised-skill".into(),
-        description: "Has advisory.".into(),
-        version: Some("1.0.0".into()),
-    });
-    advised.advisory_ids = vec!["GHSA-jf85-cpcp-j695".into()];
-    let ans = vault.owner_answer(HUB_TAKE_SKILL, &advised, home());
-    let taken_advised: Taken = decode(&done(ans, &HUB_TAKE_SKILL).0);
-    assert_eq!(taken_advised.state, receipt_words::CANDIDATE);
-    let got_advised = crate::gate::get(&mut vault, taken_advised.version);
-    assert_eq!(
-        got_advised.seen.state,
-        SkillState::Candidate,
-        "advisory_ask = true with advisory_ids must keep skill as Candidate"
-    );
-    assert_eq!(
-        got_advised.seen.origin,
-        Origin::FromHub {
-            hub_ref: "quill:skills/heron-count".into(),
+    let mut advised = package("advised-skill", "Has advisory.", "1.0.0");
+    advised.advisory_ids.push("GHSA-jf85-cpcp-j695".into());
+    for (mut req, word, state) in [
+        (risky, receipt_words::CANDIDATE, SkillState::Candidate),
+        (advised, receipt_words::CANDIDATE, SkillState::Candidate),
+        (base, receipt_words::ADMITTED, SkillState::InUse),
+    ] {
+        if !req.advisory_ids.is_empty() {
+            v.put_setting(keys::FIT_ADVISORY_ASK, Value::Bool(true));
         }
-    );
-
-    // Clean skill with matching `expected` and no advisories lands InUse returning `Taken`.
-    let ans = vault.owner_answer(HUB_TAKE_SKILL, &base_fetched(), home());
-    let clean_taken: Taken = decode(&done(ans, &HUB_TAKE_SKILL).0);
-    assert_eq!(clean_taken.state, receipt_words::ADMITTED);
-    let got_clean = crate::gate::get(&mut vault, clean_taken.version);
-    assert_eq!(got_clean.seen.state, SkillState::InUse);
-    assert_eq!(got_clean.seen.name, "heron-count");
-    assert_eq!(got_clean.seen.version, "1.2.0");
-    assert_eq!(
-        got_clean.seen.origin,
-        Origin::FromHub {
-            hub_ref: "quill:skills/heron-count".into(),
-        }
-    );
+        req.hub_ref = "quill:skills/heron-count".into();
+        let taken: Taken = v.owner(HUB_TAKE_SKILL, &req, home());
+        assert_eq!(taken.state, word);
+        let got = get(&mut v, taken.version).seen;
+        assert_eq!(got.state, state);
+        assert_eq!(
+            got.origin,
+            Origin::FromHub {
+                hub_ref: req.hub_ref
+            }
+        );
+        let identity = req.expected.unwrap();
+        assert_eq!(got.name, identity.name);
+        assert_eq!(got.version, identity.version.unwrap());
+    }
 }

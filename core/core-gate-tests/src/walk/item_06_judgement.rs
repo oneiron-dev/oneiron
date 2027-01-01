@@ -1,34 +1,21 @@
-//! Item 6 of "What a bare node can do": "Judge every act: the proved person, the live power, else
-//! the ask; hold the ask across restarts; settle once; write the receipt."
-//!
-//! The second actor here is a machine: B, paired on A (item 4), calling A's Gate with its own key
-//! (a second person needs the Owner's accept in the invitee's place: item 2). A machine holds no
-//! role, so its writes ask. The redeem gives B its Grant to hold the vault; its Grant to work at
-//! the home world is the Owner's `grant.give`.
+//! A paired machine has a grant to work, but no role. Its writes still need a decision.
 
 use super::bench::*;
 use super::item_04_machines::{Joiner, joining, pair_on_owners_yes};
-use super::item_05_memory::record;
+use crate::laboratory::stated_record as record;
 use crate::open::Start;
 use crate::tick::TickBudget;
 use crate::types::ReceiptEnd;
 use crate::{CallAnswer, Gate};
-use core_grant::fold::{Give};
+use core_grant::fold::Give;
 use core_decls::grant::Holder;
 use core_grant::{GrantKind, Reach};
 use core_machine::MachineId;
 use core_rows::store::View;
 
 fn work_for(m: MachineId) -> Give {
-    Give {
-        holder: Holder::machine(m.0),
-        role: None,
-        powers: [core_decls::grant::powers::WORK, core_decls::grant::powers::READ].into_iter().collect(),
-        reach: Reach::At(home()),
-        kind: GrantKind::Ordinary,
-        line_maxima: Default::default(),
-        widens: None,
-    }
+    let powers = [core_decls::grant::powers::WORK, core_decls::grant::powers::READ];
+    Give::new(Holder::machine(m.0), None, powers.into(), Reach::At(home()), GrantKind::Ordinary)
 }
 
 /// B's write: a tool's output (a machine of the vault writes as Memory's outside writer, TRIAL
@@ -76,11 +63,11 @@ fn item_6_the_ask_is_held_across_a_restart_and_settled_once_with_its_receipt() {
     assert_eq!(applied.len(), 1, "one receipt says applied");
     // Settled once: the same answer again, another tick, the same call again.
     let seq = a.seq();
-    let again = answer(&mut a, me, "yes", &asks[0], core_checkin::Reply::ApproveOnce, at(4_300));
-    assert!(again.is_done(), "the same answer gives the first settlement: {again:?}");
-    let _ = a.tick(at(4_400), TickBudget::default());
-    let same = by_b(&mut a, &b, &j, "b writes", "b1", at(4_500));
-    assert!(same.is_done(), "the same call gives its first answer: {same:?}");
+    done(answer(&mut a, me, "yes", &asks[0], core_checkin::Reply::ApproveOnce, at(4_300)));
+    let replay = a.tick(at(4_400), TickBudget::default());
+    assert!(replay.refused.is_empty(), "{:?}", replay.refused);
+    let (_, same) = done(by_b(&mut a, &b, &j, "b writes", "b1", at(4_500)));
+    assert_eq!(same.id, applied[0].id);
     let applied = receipts(&a).into_iter().filter(|r| r.verb.as_str() == "memory.put_record" && r.end == ReceiptEnd::Applied).count();
     assert_eq!(applied, 1, "still one");
     assert!(a.seq() <= seq + 1, "at most the tick's own bookkeeping");

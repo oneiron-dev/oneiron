@@ -1,23 +1,12 @@
-//! Card T12's property of the outcome owed to a pack: one outcome, one delivery, across restarts
-//! and changes of executor, in any order of the moves two machines can make.
-//!
-//! The model: two machines with one clock that every move advances. A machine that takes the work
-//! over judges on the current row of the work (it is carried to it first) and waits `WAIT` after
-//! the lease end, as the take-over's Setting asks. A delivery lands within less than `WAIT` of the
-//! moment it was judged, and anything may land between the two on the same Store; a process that
-//! stops loses the batch it had built. That margin is what makes one executor of two machines that
-//! have not met: a delivery judged under a live lease has landed before another machine may take
-//! the work. One machine is the home in force (cards T13 and T26); a take-over is the hand-over's
-//! last step, so it moves the home first. A machine may take its own work again on its own stale
-//! row at any moment: only the home's taking is allowed. Not in the model: a delivery that lands
-//! later than `WAIT` after its judgement on a Store that has not met the next home (the notes,
-//! "What two Stores that have not met still allow").
+//! Two Stores, one home. Takeovers see the current work and wait WAIT past
+//! lease expiry. Deliveries commit within WAIT or are lost on restart. This
+//! excludes a delayed commit on an isolated Store after a handover.
 
+use super::owed_home::{KEY, carry_owed, open_try, owe, take};
 use super::*;
 use core_rows::store::Expected;
 use proptest::prelude::*;
 
-const KEY: &[u8] = b"act 1, request 0";
 /// The wait before a take-over, and the longest a judged delivery takes to land.
 const WAIT: u64 = 20;
 
@@ -64,15 +53,8 @@ struct World {
 impl World {
     fn new() -> World {
         let mut w = World { machines: [Bench::a(), Bench::b()], boots: [1, 1], built: [None, None], home: 0, now: 0 };
-        let owed = OwedOutcome {
-            request_key: KEY,
-            place: place(),
-            named: BTreeSet::from([ma(), mb()]),
-            started_under: StartedUnder { act: id("act"), grant: Some(id("the pack's grant")) },
-        };
-        let (_, batch) = owe_outcome(&w.machines[0].view(), &w.machines[0].here(0), owed, LEASE).expect("the outcome is owed");
-        w.machines[0].apply(Ok(batch), 0);
-        w.carry(0, 1);
+        owe(&mut w.machines[0], 0);
+        w.carry(0);
         w.now = 1;
         w
     }
@@ -82,45 +64,31 @@ impl World {
     fn holder(&self, m: usize) -> Holder {
         worker(self.machines[m].machine, &format!("boot {}", self.boots[m]))
     }
-    /// The open try of the owed work that this machine made, as its own Store holds it.
-    fn open_try(&self, m: usize) -> Option<TryRow> {
-        let view = self.machines[m].view();
-        let open = read_work(&view, owed_work(KEY))?.open_try()?;
-        read_try(&view, open).filter(|tr| tr.machine() == self.machines[m].machine)
-    }
-    /// The work's row and the index entry travel from one machine to the other.
-    fn carry(&mut self, from: usize, to: usize) {
-        let (now, entry) = (self.now, RowKey::new(TABLE_OUTCOME_OWED, KEY.to_vec()));
-        let (a, b) = self.machines.split_at_mut(1);
-        let (from, to) = if (from, to) == (0, 1) { (&a[0], &mut b[0]) } else { (&b[0], &mut a[0]) };
-        carry(from, to, owed_work(KEY), now);
-        match (from.view().get(&entry), to.view().get(&entry)) {
-            (Some(row), None) if read_work(&to.view(), owed_work(KEY)).is_some_and(|w| w.outcome().is_none()) => {
-                to.apply(Ok(Batch::new().put(Draft { key: entry, kind: row.kind.clone(), place: row.place, body: row.body.clone(), readers: None })), now)
-            }
-            (None, Some(_)) => to.apply(Ok(Batch::new().delete(entry)), now),
-            _ => {}
+    fn carry(&mut self, from: usize) {
+        let [a, b] = &mut self.machines;
+        if from == 0 {
+            carry_owed(a, b, self.now);
+        } else {
+            carry_owed(b, a, self.now);
         }
     }
-    fn land(&mut self, m: usize, batch: Result<Batch, Refusal>) -> bool {
+    fn land(&mut self, m: usize, batch: Result<Batch, Refusal>) {
         let now = self.now;
-        batch.is_ok_and(|batch| self.machines[m].try_apply(batch, now).is_ok())
+        if let Ok(batch) = batch {
+            let _ = self.machines[m].try_apply(batch, now);
+        }
     }
     fn make(&mut self, step: Step) {
         let now = self.now;
         match step {
             Step::Take(m) => {
-                let Some(tr) = self.open_try(m).filter(|tr| tr.state() == TryState::Ready) else { return };
+                let Some(tr) = open_try(&self.machines[m], self.machines[m].machine).filter(|tr| tr.state() == TryState::Ready) else { return };
                 let holder = self.holder(m);
-                let claimed = claim(&self.machines[m].view(), &self.machines[m].here(now), tr.id(), holder, LEASE, None);
-                if self.land(m, claimed)
-                    && let Ok(Started::Running(batch)) = start(&self.machines[m].view(), &self.machines[m].here(now), tr.reference(), &holder, true, None)
-                {
-                    self.land(m, Ok(batch));
-                }
+                let here = self.machines[m].here(now);
+                take(&mut self.machines[m], here, tr, holder);
             }
             Step::Build(m) => {
-                let Some(tr) = self.open_try(m) else { return };
+                let Some(tr) = open_try(&self.machines[m], self.machines[m].machine) else { return };
                 let delivery = deliver_outcome(&self.machines[m].view(), &self.machines[m].here(now), self.home(m), KEY, tr.reference(), &self.holder(m));
                 if let Ok(batch) = delivery {
                     // The entry's own batch: the pack's row, which no delivery has written here yet.
@@ -144,13 +112,13 @@ impl World {
                 }
             }
             Step::Renew(m) => {
-                let Some(tr) = self.open_try(m) else { return };
+                let Some(tr) = open_try(&self.machines[m], self.machines[m].machine) else { return };
                 let renewed = renew(&self.machines[m].view(), &self.machines[m].here(now), tr.reference(), &self.holder(m), LEASE);
                 self.land(m, renewed);
             }
             Step::TakeOver(m) => {
                 self.home = m;
-                self.carry(1 - m, m);
+                self.carry(1 - m);
                 let taken = take_over_as(&self.machines[m].view(), &self.machines[m].here(now), self.home(m), owed_work(KEY), &MachinePart::default(), WAIT, LEASE);
                 self.land(m, taken.map(|(_, batch)| batch));
             }
@@ -159,8 +127,8 @@ impl World {
                 self.land(m, again.map(|(_, batch)| batch));
             }
             Step::Carry => {
-                self.carry(0, 1);
-                self.carry(1, 0);
+                self.carry(0);
+                self.carry(1);
             }
             Step::Wait(ms) => self.now += ms,
         }

@@ -1,24 +1,6 @@
-//! Pack's verbs (DESIGN.md 4.5; step 3, 1.16; "What a bare node can do", item 10): install a pack,
-//! replace a candidate, upgrade, lift a hold, switch off, switch on, remove while keeping the
-//! declaration that explains the rows it leaves behind; and tell an agent what this vault knows and
-//! what it can call (the catalogue with each pack's state, and every verb in force with its owner).
-//!
-//! Pack declares its seven install verbs itself (`core_pack::declaration_part()`); here they get
-//! bodies under that same declaration and are not declared again. The two reads are part A's.
-//! A body checks an install against the tables in force (`core_pack::check_install`) and calls the
-//! catalogue's move; the Gate joins the pack's jobs, and builds the table of verbs again from the
-//! marker the move owes (`pack.rebuild_verb_table`).
-//!
-//! Two verbs of this file are the core's own beside Pack's seven: [`RECORD_VERDICT`], the verdict
-//! of the core's test run on a candidate, on an upgrade beside the pin, or on code that came into force with
-//! Pack's Setting [`HOLD_CODE_UNTIL_ITS_TESTS_PASS`] off (its default), recorded by a holder of its power (PK-2); and [`GIVE_GRANT`], the
-//! pack's own Grant for its jobs and hooks, exactly the powers its declaration asks
-//! (`grant_asked`), given at install or later, shown by `grant.show` and taken back by
-//! `grant.take_back` like any other (DESIGN.md 4.3 item 13).
-//!
-//! The two listings, called through `call`, are handed the table of verbs and the bodies this
-//! machine has by the Gate's step (`call/hands.rs`, `Hands::VerbTable`): [`verbs_here`] and
-//! [`listing_here`].
+//! Bodies for the verbs declared by `core_pack::declaration_part()`. Installs are
+//! checked against the current tables. The Gate rebuilds them after a catalogue
+//! move, schedules jobs and supplies the local body inventory for the listings.
 
 use super::super::part_b::pack_tap::{install_screen, stale_install};
 use super::{answer, args, frame_args, read_answer};
@@ -27,6 +9,7 @@ use core_base::register::{Name, Refusal};
 use core_decls::grant::{owner_open_key, powers};
 use core_decls::pack::keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS;
 use core_decls::setting::{CompareRule, PlaceKind, SetBy, Value, ValueType};
+use core_gate_read::overlay::Overlay;
 use core_grant::HolderPerson;
 #[cfg(test)]
 use core_grant::Reach;
@@ -208,15 +191,13 @@ fn give_grant(
             format!("{} asks for no power", a.pack),
         ));
     }
-    let give = core_grant::fold::Give {
-        holder: crate::judge::pack_holder(&a.pack),
-        role: None,
-        powers: decl.grant_asked.powers.clone(),
-        reach: a.reach.clone(),
-        kind: core_grant::GrantKind::Ordinary,
-        line_maxima: Default::default(),
-        widens: None,
-    };
+    let give = core_grant::fold::Give::new(
+        crate::judge::pack_holder(&a.pack),
+        None,
+        decl.grant_asked.powers.clone(),
+        a.reach,
+        core_grant::GrantKind::Ordinary,
+    );
     let payload = core_grant::fold::payload(&give);
     crate::core_body::part_b::grant::grant_act(
         cx,
@@ -1021,7 +1002,7 @@ fn code_warnings(
 /// Pack's check of a declaration about to come into force, with the check of the blocking hooks in force that
 /// waited for one of its verbs: the powers each such hook's pack asks for are read from the catalogue here.
 /// The answer: the names of the declaration that wait for a pack that is not installed (Pack's own answer).
-fn check_install_with_tables(
+fn check_install(
     view: &dyn View,
     tables: &core_pack::Tables,
     decl: &core_pack_api::Declaration,
@@ -1046,14 +1027,6 @@ fn check_install_with_tables(
     };
     core_pack::hooks_that_waited_ask_the_power(tables, decl, &asked_by)?;
     Ok(waits)
-}
-
-fn check_install(
-    view: &dyn View,
-    facts: &CoreFacts<'_>,
-    decl: &core_pack_api::Declaration,
-) -> Result<Vec<NameThatWaits>, Refusal> {
-    check_install_with_tables(view, facts.tables, decl)
 }
 
 /// One of Pack's moves of the catalogue, with what the declaration it brings into force owes in the
@@ -1162,7 +1135,7 @@ fn moved(
             (decl.name.clone(), Some(row), None, Batch::new())
         } else {
             installs = Some(decl.clone());
-            waits = check_install(view, facts, &decl)?;
+            waits = check_install(view, facts.tables, &decl)?;
             let (row, batch) =
                 core_pack::install_given(view, &decl, hold_code(view, facts)?, cx.place)?;
             warnings = code_warnings(&row, decl.content_hash(), decl.body.carries_code());
@@ -1176,7 +1149,7 @@ fn moved(
     } else if *verb == pv::REPLACE {
         let decl = declaration(verb, cx, input)?;
         installs = Some(decl.clone());
-        waits = check_install(view, facts, &decl)?;
+        waits = check_install(view, facts.tables, &decl)?;
         text_update::owners_bring(cx, view, facts, &decl)?;
         let (row, batch) = core_pack::replace_judged(view, &decl, facts.live_held_of, cx.place)?;
         (
@@ -1188,7 +1161,7 @@ fn moved(
     } else if *verb == pv::UPGRADE {
         let decl = declaration(verb, cx, input)?;
         installs = Some(decl.clone());
-        waits = check_install(view, facts, &decl)?;
+        waits = check_install(view, facts.tables, &decl)?;
         text_update::owners_bring(cx, view, facts, &decl)?;
         let (widening, batch) =
             core_pack::upgrade_judged(view, &decl, facts.live_held_of, cx.place)?;
@@ -1248,7 +1221,7 @@ fn moved(
         // Need G50: a held candidate comes into force by a verdict or a lifted hold, checked against the tables in force
         // THEN (one filler of a keeper port among them), not only at its install; install, replace and upgrade ran it.
         if ![pv::INSTALL, pv::REPLACE, pv::UPGRADE].contains(verb) {
-            check_install(view, facts, decl)?;
+            check_install(view, facts.tables, decl)?;
         }
         out.batch = out.batch.and(first_due_rows(view, facts, decl)?);
         out.batch = out.batch.and(text_update::staged(cx, view, facts, decl));
@@ -1482,7 +1455,7 @@ fn accepted(
             upgrade_waits_why(&decl.name),
         ));
     }
-    let waits = check_install(view, facts, &decl)?;
+    let waits = check_install(view, facts.tables, &decl)?;
     // No `text_update::owners_bring` here: the Gate judged this call under pack.accept_upgrade's act power
     // (`ACCEPT_UPGRADE_POWER`), which is the power that decides the texts a pack keeps for the Owners too. A holder of it
     // by any Grant basis (an Owner's own, one an Owner gave, or the Owner's yes once) takes their changes with the rest.
@@ -1743,7 +1716,7 @@ fn classify_named_upgrade<'a>(
             ),
         ));
     }
-    if linked.body.carries_code() && !bodies.iter().any(|b| *b == linked_pin) {
+    if linked.body.carries_code() && !bodies.contains(&linked_pin) {
         return Err(skipped_upgrade(
             named.clone(),
             UpgradeSkipReason::BodyNotHere,
@@ -1776,23 +1749,60 @@ fn classify_named_upgrade<'a>(
     Ok(linked)
 }
 
-fn facts_with_tables<'a>(facts: &CoreFacts<'a>, tables: &'a core_pack::Tables) -> CoreFacts<'a> {
-    CoreFacts {
-        folded: facts.folded,
-        tables,
-        machine: facts.machine,
-        copy: facts.copy,
-        times: facts.times,
-        signer: facts.signer,
-        large_bytes_of: facts.large_bytes_of,
-        called_by: facts.called_by,
-        parent_fields: facts.parent_fields,
-        children_in_vault: facts.children_in_vault,
-        live_held_of: facts.live_held_of,
-        grant_basis: facts.grant_basis.clone(),
-        heard_rows: facts.heard_rows,
-        person_labels_of: facts.person_labels_of,
+struct Upgrades<T> {
+    landed: Vec<T>,
+    skipped: Vec<SkippedUpgrade>,
+    tables: Option<core_pack::Tables>,
+}
+
+// Planning and execution must accept the same dependency order. A failed candidate cannot
+// change the tables or the overlay. Retry it only after another pin has changed the catalogue.
+fn resolve_upgrades<'d, T>(
+    mut over: Overlay<'_>,
+    tables: &core_pack::Tables,
+    mut pending: Vec<(Pin, &'d Declaration)>,
+    stage: impl Fn(&mut Overlay<'_>, &core_pack::Tables, &'d Declaration) -> Result<T, Refusal>,
+    rebuild_tables: impl Fn(&dyn View) -> Result<core_pack::Tables, Refusal>,
+) -> Upgrades<T> {
+    let mut out = Upgrades {
+        landed: Vec::new(),
+        skipped: Vec::new(),
+        tables: None,
+    };
+    while !pending.is_empty() {
+        let count = pending.len();
+        out.skipped.clear();
+        pending.retain(|(named, linked)| {
+            let linked = *linked;
+            let current = out.tables.as_ref().unwrap_or(tables);
+            let attempt = check_install(&over, current, linked).and_then(|_| {
+                let mut next = over.clone();
+                let entry = stage(&mut next, current, linked)?;
+                let tables = rebuild_tables(&next)?;
+                Ok((next, tables, entry))
+            });
+            match attempt {
+                Ok((next, tables, entry)) => {
+                    over = next;
+                    out.tables = Some(tables);
+                    out.landed.push(entry);
+                    false
+                }
+                Err(r) => {
+                    out.skipped.push(skipped_upgrade(
+                        named.clone(),
+                        UpgradeSkipReason::CheckFailed,
+                        r.why,
+                    ));
+                    true
+                }
+            }
+        });
+        if pending.len() == count {
+            break;
+        }
     }
+    out
 }
 
 /// Verified canonical non-empty set of non-widening waiting pack upgrade pins.
@@ -1824,8 +1834,8 @@ impl VerifiedBatchUpgradePins {
         saved_proved: impl Fn(&Name) -> ProvedCatalogueRecord,
         rebuild_tables: impl Fn(&dyn View) -> Result<core_pack::Tables, Refusal>,
     ) -> Option<Self> {
-        let mut over = core_gate_read::overlay::Overlay::new(view);
-        let mut seen_packs: BTreeSet<Name> = BTreeSet::new();
+        let over = Overlay::new(view);
+        let mut seen_packs = BTreeSet::new();
         let mut pending: Vec<(Pin, &Declaration)> = Vec::new();
         for named in upgrades {
             if let Ok(linked) = classify_named_upgrade(
@@ -1840,59 +1850,27 @@ impl VerifiedBatchUpgradePins {
                 pending.push((named.clone(), linked));
             }
         }
-        let mut eligible = Vec::new();
-        let mut owned_tables: Option<core_pack::Tables> = None;
-        let max_passes = pending.len().max(1);
-        for _pass in 0..max_passes {
-            if pending.is_empty() {
-                break;
-            }
-            let mut next_pending = Vec::new();
-            let mut landed_in_pass = false;
-            for (named, linked) in pending {
-                let pass_tables = owned_tables.as_ref().unwrap_or(tables);
-                if check_install_with_tables(&over, pass_tables, linked).is_err() {
-                    next_pending.push((named, linked));
-                    continue;
-                }
-                let mut tentative_over = over.clone();
-                let Ok((_, pack_batch)) =
-                    core_pack::accept_non_widening(&tentative_over, linked, place)
-                else {
-                    next_pending.push((named, linked));
-                    continue;
-                };
-                let Ok(due) = first_due_rows_with(
-                    &tentative_over,
-                    pass_tables,
+        let eligible = resolve_upgrades(
+            over,
+            tables,
+            pending,
+            |over, tables, linked| {
+                let (_, pack_batch) = core_pack::accept_non_widening(over, linked, place)?;
+                let due = first_due_rows_with(
+                    over,
+                    tables,
                     folded,
                     machine,
                     copy_storage,
                     recording,
                     linked,
-                ) else {
-                    next_pending.push((named, linked));
-                    continue;
-                };
-                let _ = tentative_over.take_in(pack_batch.and(due));
-                match rebuild_tables(&tentative_over) {
-                    Ok(rebuilt) => {
-                        over = tentative_over;
-                        owned_tables = Some(rebuilt);
-                        eligible.push(linked.pin());
-                        landed_in_pass = true;
-                    }
-                    Err(_) => {
-                        next_pending.push((named, linked));
-                    }
-                }
-            }
-            pending = next_pending;
-            if !landed_in_pass || pending.is_empty() {
-                break;
-            }
-        }
-        let canon = core_gate_read::opening::canonical_batch_upgrade_pins(&eligible);
+                )?;
+                over.take_in(pack_batch.and(due));
+                Ok(linked.pin())
+            },
+            rebuild_tables,
+        );
+        let canon = core_gate_read::opening::canonical_batch_upgrade_pins(&eligible.landed);
         Self::from_approved(canon)
     }
 
@@ -1935,7 +1913,7 @@ pub struct BatchOnceContext<'a> {
 
 fn land_one_in_batch(
     cx: &ActContext,
-    over: &mut core_gate_read::overlay::Overlay<'_>,
+    over: &mut Overlay<'_>,
     pass_facts: &CoreFacts<'_>,
     linked: &Declaration,
 ) -> Result<(LandedUpgrade, Batch), Refusal> {
@@ -2004,8 +1982,8 @@ pub fn accept_non_widening_upgrades_with_once(
         ));
     }
 
-    let mut over = core_gate_read::overlay::Overlay::new(view);
-    let mut seen_packs: BTreeSet<Name> = BTreeSet::new();
+    let over = Overlay::new(view);
+    let mut seen_packs = BTreeSet::new();
     let mut skipped = Vec::new();
     let mut pending: Vec<(Pin, &Declaration)> = Vec::new();
     for named in args.upgrades {
@@ -2035,117 +2013,91 @@ pub fn accept_non_widening_upgrades_with_once(
         }
     }
 
-    let mut total_batch = Batch::new();
-    let mut landed = Vec::new();
-    let mut landed_decls: Vec<&Declaration> = Vec::new();
-    let mut owned_tables: Option<core_pack::Tables> = None;
-    let mut last_errors: Vec<(Pin, String)> = Vec::new();
-    let max_passes = pending.len().max(1);
-    for _pass in 0..max_passes {
-        if pending.is_empty() {
-            break;
-        }
-        let mut next_pending = Vec::new();
-        let mut next_errors = Vec::new();
-        let mut landed_in_pass = false;
-        for (named, linked) in pending {
-            let pass_facts =
-                facts_with_tables(facts, owned_tables.as_ref().unwrap_or(facts.tables));
-            if let Err(r) = check_install(&over, &pass_facts, linked) {
-                next_errors.push((named.clone(), r.why));
-                next_pending.push((named, linked));
-                continue;
-            }
-            let mut tentative_over = over.clone();
-            match land_one_in_batch(cx, &mut tentative_over, &pass_facts, linked) {
-                Ok((entry, taken)) => match rebuild_tables(&tentative_over) {
-                    Ok(rebuilt) => {
-                        over = tentative_over;
-                        owned_tables = Some(rebuilt);
-                        total_batch = total_batch.and(taken);
-                        landed.push(entry);
-                        landed_decls.push(linked);
-                        landed_in_pass = true;
-                    }
-                    Err(r) => {
-                        next_errors.push((named.clone(), r.why));
-                        next_pending.push((named, linked));
-                    }
-                },
-                Err(r) => {
-                    next_errors.push((named.clone(), r.why));
-                    next_pending.push((named, linked));
-                }
-            }
-        }
-        pending = next_pending;
-        last_errors = next_errors;
-        if !landed_in_pass || pending.is_empty() {
-            break;
-        }
+    let resolved = resolve_upgrades(
+        over,
+        facts.tables,
+        pending,
+        |over, tables, linked| {
+            let current = CoreFacts {
+                tables,
+                grant_basis: facts.grant_basis.clone(),
+                ..*facts
+            };
+            let (entry, taken) = land_one_in_batch(cx, over, &current, linked)?;
+            Ok((entry, taken, linked))
+        },
+        rebuild_tables,
+    );
+    skipped.extend(resolved.skipped);
+    let acts = if facts.folded.rooted {
+        batch_install_acts(
+            &resolved.landed,
+            resolved.tables.as_ref().unwrap_or(facts.tables),
+            facts.folded,
+            batch_once,
+        )
+    } else {
+        Vec::new()
+    };
+    let mut batch = Batch::new();
+    let mut landed = Vec::with_capacity(resolved.landed.len());
+    for (entry, taken, _) in resolved.landed {
+        batch = batch.and(taken);
+        landed.push(entry);
     }
-    for (named, why) in last_errors {
-        skipped.push(skipped_upgrade(named, UpgradeSkipReason::CheckFailed, why));
-    }
-
-    let mut total_acts = Vec::new();
-    if facts.folded.rooted {
-        let final_tables = owned_tables.as_ref().unwrap_or(facts.tables);
-        if let Some(ctx) = batch_once
-            && let Some(once_id) = ctx.once_id
-        {
-            if landed.is_empty() {
-                let close = core_gate_read::opening::PackBatchOnceClose {
-                    once_id,
-                    pins: ctx.approved_pins.pins().to_vec(),
-                };
-                total_acts.push(crate::types::ActDraft {
-                    kind: core_pack::ACT_BATCH_ONCE_CLOSE,
-                    payload: core_gate_read::opening::encode_pack_batch_once_close_payload(&close),
-                });
-            } else {
-                let last = landed.len() - 1;
-                for (idx, (entry, linked)) in landed.iter().zip(landed_decls.iter()).enumerate() {
-                    let witness = core_gate_read::opening::PackBatchOnceWitness {
-                        once_id,
-                        pins: ctx.approved_pins.pins().to_vec(),
-                        close: idx == last,
-                    };
-                    let presets =
-                        core_gate_read::opening::ordinary_role_presets_of(linked, final_tables);
-                    let carried =
-                        intersect_presets(&presets, facts.folded.install_presets_of(&entry.pack));
-                    total_acts.push(crate::types::ActDraft {
-                        kind: core_pack::ACT_INSTALL,
-                        payload: core_gate_read::opening::encode_pack_install_payload_with_presets(
-                            entry.pin.clone(),
-                            Some(&witness),
-                            &carried,
-                        ),
-                    });
-                }
-            }
-        } else {
-            for (entry, linked) in landed.iter().zip(landed_decls.iter()) {
-                let presets =
-                    core_gate_read::opening::ordinary_role_presets_of(linked, final_tables);
-                total_acts.push(crate::types::ActDraft {
-                    kind: core_pack::ACT_INSTALL,
-                    payload: core_gate_read::opening::encode_pack_install_payload_with_presets(
-                        entry.pin.clone(),
-                        None,
-                        &presets,
-                    ),
-                });
-            }
-        }
-    }
-
     let seen = AcceptNonWideningUpgradesAnswer { landed, skipped };
     Ok(CoreAnswer {
-        acts: total_acts,
-        ..answer(&seen, total_batch)
+        acts,
+        ..answer(&seen, batch)
     })
+}
+
+// A single-use grant closes on the final signed install or on a separate close when
+// no pin landed. Derive every role preset from the final tables, even for the first pin.
+fn batch_install_acts(
+    landed: &[(LandedUpgrade, Batch, &Declaration)],
+    tables: &core_pack::Tables,
+    folded: &core_gate_read::folded::Folded,
+    batch_once: Option<&BatchOnceContext<'_>>,
+) -> Vec<crate::types::ActDraft> {
+    use core_gate_read::opening::{
+        PackBatchOnceClose, PackBatchOnceWitness, encode_pack_batch_once_close_payload,
+        encode_pack_install_payload_with_presets, ordinary_role_presets_of,
+    };
+    let once = batch_once.and_then(|ctx| ctx.once_id.map(|id| (id, ctx.approved_pins.pins())));
+    if landed.is_empty()
+        && let Some((once_id, pins)) = once
+    {
+        let close = PackBatchOnceClose {
+            once_id,
+            pins: pins.to_vec(),
+        };
+        return vec![crate::types::ActDraft {
+            kind: core_pack::ACT_BATCH_ONCE_CLOSE,
+            payload: encode_pack_batch_once_close_payload(&close),
+        }];
+    }
+    let mut acts = Vec::with_capacity(landed.len());
+    for (i, (entry, _, linked)) in landed.iter().enumerate() {
+        let mut presets = ordinary_role_presets_of(linked, tables);
+        let witness = once.map(|(once_id, pins)| PackBatchOnceWitness {
+            once_id,
+            pins: pins.to_vec(),
+            close: i + 1 == landed.len(),
+        });
+        if witness.is_some() {
+            presets = intersect_presets(&presets, folded.install_presets_of(&entry.pack));
+        }
+        acts.push(crate::types::ActDraft {
+            kind: core_pack::ACT_INSTALL,
+            payload: encode_pack_install_payload_with_presets(
+                entry.pin.clone(),
+                witness.as_ref(),
+                &presets,
+            ),
+        });
+    }
+    acts
 }
 
 fn lift_hold(
@@ -2329,8 +2281,8 @@ impl<'a> Openings<'a> {
 // The pack body check selects `core_body::pack`; the production module lives under part_a.
 #[cfg(test)]
 mod core_body {
-    use super::super::testing::{Bench, world};
-    use super::{LIST_VERBS, Openings, ParentChain, verbs};
+    use super::super::testing::{Bench, output, registered, world};
+    use super::{LIST_VERBS, Nothing, VerbListed};
     use core_people::PersonKind;
 
     #[test]
@@ -2339,23 +2291,19 @@ mod core_body {
         core.keys.extend(core_grant::access::setting_keys());
         let mut b = Bench::of(&core);
         let caller = b.person("reader", PersonKind::Human);
-        let list = verbs()
-            .into_iter()
-            .find(|v| v.decl.name == LIST_VERBS)
-            .unwrap();
-        let (_, cx) = b.framed(&list, caller, world(), Vec::new());
+        let list = registered(&LIST_VERBS);
+        let (frame, cx) = b.framed(
+            &list,
+            caller,
+            world(),
+            postcard::to_allocvec(&Nothing).unwrap(),
+        );
         let mut view = b.view();
         view.note_reads();
-        let facts = b.facts();
-        let openings = Openings::at(
-            &view,
-            &facts,
-            &cx,
-            &ParentChain::alone(world()),
-            false,
-            true,
-        );
-        assert!(openings.listed(&list.decl).is_none());
+        let answer = (list.run)(&cx, &view, &frame, &b.facts()).unwrap();
+        let verbs: Vec<VerbListed> = output(&answer);
+        assert_eq!(verbs.len(), b.tables.verbs.len());
+        assert!(verbs.iter().all(|verb| verb.opening.is_none()));
         assert!(view.reads_noted().unwrap().is_empty());
     }
 }
@@ -2490,7 +2438,6 @@ mod tests {
         d
     }
 
-    /// A pack that asks for the power to read, with one kind of its own.
     fn asking(name: &'static str, kind: &'static str, body: BodyForm) -> Declaration {
         let mut d = notes(Version::new(1, 0, 0));
         (d.name, d.body) = (Name::new(name), body);
@@ -2504,8 +2451,7 @@ mod tests {
     }
 
     fn state_of(b: &mut Bench, who: core_decls::grant::Holder, pack: &str) -> Option<PackState> {
-        let listing: CatalogueListing =
-            output(&b.call(&LIST_CATALOGUE, who, world(), &Nothing).unwrap());
+        let listing: CatalogueListing = b.ask(&LIST_CATALOGUE, who, world(), &Nothing);
         listing
             .packs
             .into_iter()
@@ -2513,441 +2459,240 @@ mod tests {
             .map(|p| p.state)
     }
 
-    #[test]
-    fn adding_a_provider_is_not_selecting_it_and_only_the_current_authority_can_replace_stock() {
-        use core_decls::setting::KeyDecl;
-        use core_pack_api::declaration::{
-            InstallConsent, InstallPreview, InstallScreen, ReplaceTarget,
-        };
-        let key = Name::new("setting.trial_provider");
-        let stock = Value::Name(Name::new("stock"));
-        let mut core = super::super::testing::core_declaration();
-        core.keys.push(
-            KeyDecl::new(
-                key.clone(),
-                stock.clone(),
-                stock.clone(),
-                CompareRule::NotComparable,
-            )
-            .risky(),
-        );
-        let mut b = Bench::of(&core);
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
-        let other = b.person("other", PersonKind::Human);
-        let provider = notes(Version::new(1, 0, 0));
-        b.call_raw(&pv::INSTALL, owner, world(), provider.encode())
-            .unwrap();
-        let current = |b: &Bench| {
-            core_setting::value_in_force(
-                &b.view(),
-                &b.tables.keys,
-                &key,
-                &core_setting::ReadAt::vault(),
-            )
-            .unwrap()
-            .value
-        };
-        assert_eq!(current(&b), stock);
-        let mut select = Declaration::new(Name::new("select"), Version::new(1, 0, 0));
-        select.replaces.push(ReplaceTarget {
-            target: key.clone(),
-            purpose: "prefer notes".into(),
-            compatibility: stock.clone(),
-            value: Value::Name(provider.name.clone()),
-        });
-        let review = |b: &mut Bench, actor, rollback| {
-            let preview = InstallPreview {
-                declaration: select.encode(),
-                package: None,
-                rollback,
-                receipt_requested: true,
-            };
-            let screen: InstallScreen = output(
-                &b.call_raw(
-                    &core_pack_api::AGENTS_BROUGHT,
-                    actor,
-                    world(),
-                    core_rows::form::encode(&preview).unwrap(),
-                )
-                .unwrap(),
-            );
-            core_rows::form::encode(&InstallConsent {
-                preview,
-                approved: screen.approval(),
-            })
-            .unwrap()
-        };
-        let yes = review(&mut b, owner, None);
-        let refused = b
-            .call_raw(&pv::INSTALL, other, world(), yes.clone())
-            .err()
-            .unwrap();
-        assert_eq!(refused.word, core_grant::words::MISSING_POWER);
-        assert_eq!(current(&b), stock);
-        assert!(
-            core_pack::read_row(&b.view(), &select.name)
-                .unwrap()
-                .is_none()
-        );
-        let give = core_grant::fold::Give {
-            holder: other,
-            role: None,
-            powers: [
-                super::super::setting::SET,
-                core_grant::setting_key_power(&key).unwrap(),
-            ]
-            .into(),
-            reach: Reach::Vault,
-            kind: core_grant::GrantKind::Ordinary,
-            line_maxima: Default::default(),
-            widens: None,
-        };
-        let (part, rows) = core_grant::rows::apply_on_one_machine(
-            &b.view(),
-            &b.folded.grant,
-            owner.as_person(),
-            &core_grant::fold::act_kinds::GIVE,
-            &core_grant::fold::payload(&give),
-            super::super::testing::id("give"),
-            b.now(),
-            &b.folded.people,
-            &core_grant::default_role_table(),
-            &ParentChain::alone(world()),
-            &world(),
-        )
-        .unwrap();
-        b.folded.grant = part.into();
-        b.apply(owner.id, rows).unwrap();
-        // Even with authority, this person cannot replay the Owner's card.
-        assert_eq!(
-            b.call_raw(&pv::INSTALL, other, world(), yes)
-                .unwrap_err()
-                .word,
-            core_gate_read::words::STALE
-        );
-        let yes = review(&mut b, other, None);
-        let answer: CatalogueAnswer =
-            output(&b.call_raw(&pv::INSTALL, other, world(), yes).unwrap());
-        let receipt = answer.selection.unwrap().receipt.unwrap();
-        assert_eq!(
-            receipt.settings[0].under,
-            Some(b.folded.grant.standing_of(&other)[0].id.0)
-        );
-        assert_eq!(current(&b), Value::Name(provider.name));
-        let slot = core_setting::value_row_key(&key, &core_setting::SettingPlace::Vault);
-        let basis = b.view().get(&slot).unwrap().stamp.basis;
-        let undo = review(&mut b, owner, Some(basis));
-        b.call_raw(&pv::INSTALL, owner, world(), undo).unwrap();
-        assert_eq!(current(&b), stock);
-        assert!(b.view().get(&slot).is_none());
-        assert_eq!(
-            core_setting::mark_in_force(&b.view(), &b.tables.keys, &key).unwrap(),
-            SetBy::Risky
-        );
-    }
+    use super::super::testing::{core_declaration, put_together, registered};
+    use core_base::fingerprint::Id;
+    use core_decls::grant::Holder;
+    use core_decls::setting::KeyDecl;
+    use core_pack_api::declaration::{InstallPreview, InstallScreen, ReplaceTarget, SwitchOffAsk};
+    use core_rows::store::{Draft, Expected, Row};
 
-    #[test]
-    fn rollback_of_removed_pack_restores_settings_without_reinstalling_pack() {
-        use core_decls::setting::KeyDecl;
-        use core_pack_api::declaration::{
-            InstallConsent, InstallPreview, InstallScreen, ReplaceTarget, SwitchOffAsk,
-        };
-        use core_rows::store::{Draft, Expected};
+    const PROVIDER: Name = Name::new("setting.trial_provider");
+    const STOCK: Value = Value::Name(Name::new("stock"));
 
-        let key = Name::new("setting.trial_provider");
-        let stock = Value::Name(Name::new("stock"));
+    fn providers() -> (Bench, Holder, Declaration) {
+        let mut core = core_declaration();
+        core.keys
+            .push(KeyDecl::new(PROVIDER, STOCK, STOCK, CompareRule::NotComparable).risky());
         let guard = core_checkin::GuardedEffect::Erase.switch_key().unwrap();
-        let mut core = super::super::testing::core_declaration();
         core.keys.push(
             KeyDecl::new(
-                key.clone(),
-                stock.clone(),
-                stock.clone(),
-                CompareRule::NotComparable,
-            )
-            .risky(),
-        );
-        core.keys.push(
-            KeyDecl::new(
-                guard.clone(),
+                guard,
                 Value::Bool(true),
                 Value::Bool(true),
                 CompareRule::TrueIsStricter,
             )
             .risky(),
         );
-        let mut b = Bench::of(&core);
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
-        let current = |b: &Bench, target: &Name| {
-            core_setting::value_in_force(
-                &b.view(),
-                &b.tables.keys,
-                target,
-                &core_setting::ReadAt::vault(),
-            )
-            .unwrap()
-            .value
-        };
-        let review = |b: &mut Bench, decl: &Declaration, rollback| {
-            let preview = InstallPreview {
-                declaration: decl.encode(),
-                package: None,
-                rollback,
-                receipt_requested: true,
-            };
-            let screen: InstallScreen = output(
-                &b.call_raw(
-                    &core_pack_api::AGENTS_BROUGHT,
-                    owner,
-                    world(),
-                    core_rows::form::encode(&preview).unwrap(),
-                )
-                .unwrap(),
-            );
-            core_rows::form::encode(&InstallConsent {
-                preview,
-                approved: screen.approval(),
-            })
-            .unwrap()
-        };
+        let (b, owner) = Bench::of(&core).with_owner();
+        (b, owner, core)
+    }
 
-        // 1. Removed pack with replaces + switches_off, a declared job, a verb, and grant_asked.
-        let mut select_alpha = Declaration::new(Name::new("select.alpha"), Version::new(1, 0, 0));
-        select_alpha.body = BodyForm::Compiled;
-        let conflicting_verb = Name::new("select.alpha.run");
-        select_alpha.verbs.push(VerbDecl::read(
-            conflicting_verb.clone(),
-            Name::new("select.alpha"),
-            Name::new("select.alpha"),
+    fn select(name: Name, provider: Name) -> Declaration {
+        let mut d = Declaration::new(name, Version::new(1, 0, 0));
+        d.replaces.push(ReplaceTarget {
+            target: PROVIDER,
+            purpose: format!("prefer {provider}"),
+            compatibility: STOCK,
+            value: Value::Name(provider),
+        });
+        d
+    }
+
+    fn review(
+        b: &mut Bench,
+        who: Holder,
+        decl: &Declaration,
+        rollback: Option<Id>,
+    ) -> Result<Vec<u8>, Refusal> {
+        let preview = InstallPreview {
+            declaration: decl.encode(),
+            package: None,
+            rollback,
+            receipt_requested: true,
+        };
+        let raw = core_rows::form::encode(&preview).unwrap();
+        let answer = b.call_raw(&core_pack_api::AGENTS_BROUGHT, who, world(), raw)?;
+        let screen: InstallScreen = output(&answer);
+        Ok(core_rows::form::encode(&InstallConsent {
+            preview,
+            approved: screen.approval(),
+        })
+        .unwrap())
+    }
+
+    fn provider_slot() -> RowKey {
+        core_setting::value_row_key(&PROVIDER, &core_setting::SettingPlace::Vault)
+    }
+
+    fn stored(b: &Bench, d: &Declaration) -> (Row, CatalogueRow) {
+        core_pack::read_row(&b.view(), &d.name).unwrap().unwrap()
+    }
+
+    #[test]
+    fn adding_a_provider_is_not_selecting_it_and_only_the_current_authority_can_replace_stock() {
+        let (mut b, owner, _) = providers();
+        let other = b.person("other", PersonKind::Human);
+        let provider = notes(Version::new(1, 0, 0));
+        b.call_raw(&pv::INSTALL, owner, world(), provider.encode())
+            .unwrap();
+        assert_eq!(b.vault_value(&PROVIDER), STOCK);
+        let choice = select(Name::new("select"), provider.name.clone());
+        let approved = review(&mut b, owner, &choice, None).unwrap();
+        let denied = b
+            .call_raw(&pv::INSTALL, other, world(), approved.clone())
+            .unwrap_err();
+        assert_eq!(denied.word, core_grant::words::MISSING_POWER);
+        assert_eq!(b.vault_value(&PROVIDER), STOCK);
+        assert!(
+            core_pack::read_row(&b.view(), &choice.name)
+                .unwrap()
+                .is_none()
+        );
+
+        let powers = [
+            super::super::setting::SET,
+            core_grant::setting_key_power(&PROVIDER).unwrap(),
+        ];
+        b.give(owner, other, powers, Reach::Vault);
+        let stale = b
+            .call_raw(&pv::INSTALL, other, world(), approved)
+            .unwrap_err();
+        assert_eq!(stale.word, core_gate_read::words::STALE);
+        let approved = review(&mut b, other, &choice, None).unwrap();
+        let installed: CatalogueAnswer =
+            output(&b.call_raw(&pv::INSTALL, other, world(), approved).unwrap());
+        let receipt = installed.selection.unwrap().receipt.unwrap();
+        assert_eq!(
+            receipt.settings[0].under,
+            Some(b.folded.grant.standing_of(&other)[0].id.0)
+        );
+        assert_eq!(b.vault_value(&PROVIDER), Value::Name(provider.name));
+
+        let basis = b.view().get(&provider_slot()).unwrap().stamp.basis;
+        let undo = review(&mut b, owner, &choice, Some(basis)).unwrap();
+        b.call_raw(&pv::INSTALL, owner, world(), undo).unwrap();
+        assert_eq!(b.vault_value(&PROVIDER), STOCK);
+        assert!(b.view().get(&provider_slot()).is_none());
+        assert_eq!(
+            core_setting::mark_in_force(&b.view(), &b.tables.keys, &PROVIDER).unwrap(),
+            SetBy::Risky
+        );
+    }
+
+    #[test]
+    fn rollback_restores_only_settings_even_if_reinstallation_would_conflict() {
+        let (mut b, owner, core) = providers();
+        let guard = core_checkin::GuardedEffect::Erase.switch_key().unwrap();
+        let run = Name::new("select.alpha.run");
+        let mut alpha = select(Name::new("select.alpha"), Name::new("alpha"));
+        alpha.body = BodyForm::Compiled;
+        alpha.verbs.push(VerbDecl::read(
+            run.clone(),
+            alpha.name.clone(),
+            alpha.name.clone(),
         ));
-        let job = core_decls::schedule::JobDecl::new(
+        alpha.jobs.push(core_decls::schedule::JobDecl::new(
             Name::new("select.alpha.tidy"),
             core_decls::schedule::When::Every { period_ms: 60_000 },
-        );
-        select_alpha.jobs.push(job.clone());
-        select_alpha
-            .grant_asked
-            .powers
-            .insert(Name::new("memory.read"));
-        select_alpha.replaces.push(ReplaceTarget {
-            target: key.clone(),
-            purpose: "prefer alpha".into(),
-            compatibility: stock.clone(),
-            value: Value::Name(Name::new("alpha")),
-        });
-        select_alpha.switches_off.push(SwitchOffAsk {
+        ));
+        alpha.grant_asked.powers.insert(Name::new("memory.read"));
+        alpha.switches_off.push(SwitchOffAsk {
             target: guard.clone(),
             purpose: "cleanup".into(),
         });
-        let due = core_schedule::DueKey::new(job.name.clone(), None).row_key();
+        let due = core_schedule::DueKey::new(alpha.jobs[0].name.clone(), None).row_key();
+        let install = |b: &mut Bench, pack: &Declaration| {
+            let approved = review(b, owner, pack, None).unwrap();
+            let installed: CatalogueAnswer =
+                output(&b.call_raw(&pv::INSTALL, owner, world(), approved).unwrap());
+            assert_eq!(installed.row.unwrap().state, PackState::Active);
+            assert_eq!(b.vault_value(&PROVIDER), pack.replaces[0].value);
+            b.view().get(&provider_slot()).unwrap().stamp.basis
+        };
+        let rollback = |b: &mut Bench, pack: &Declaration, basis, state| {
+            let (row, before) = stored(b, pack);
+            assert_eq!(before.state, state);
+            assert_eq!(b.vault_value(&PROVIDER), pack.replaces[0].value);
+            let undo = review(b, owner, pack, Some(basis)).unwrap();
+            let reached = b.reaches_raw(&pv::INSTALL, owner, world(), undo.clone());
+            assert!(!reached.contains(&crate::core_body::part_b::effects::GRANTS));
+            let rolled = b.call_raw(&pv::INSTALL, owner, world(), undo).unwrap();
+            let answer: CatalogueAnswer = output(&rolled);
+            assert_eq!(answer.row.unwrap().state, state);
+            assert_eq!(
+                answer.selection.unwrap().changed.len(),
+                pack.replaces.len() + pack.switches_off.len()
+            );
+            assert_eq!(b.vault_value(&PROVIDER), STOCK);
+            let (after, status) = stored(b, pack);
+            assert_eq!(status.state, state);
+            assert_eq!(after.version(), row.version());
+            assert!(!rolled.batch.wants.iter().any(|w| matches!(w, Want::Put(d) if
+            d.key.table == core_pack::TABLE_CATALOGUE || d.key.table == core_grant::rows::TABLE_GRANT || d.key == due)));
+            assert!(
+                !rolled
+                    .acts
+                    .iter()
+                    .any(|a| a.kind == core_pack::ACT_INSTALL
+                        || a.kind == core_grant::act_kinds::GIVE)
+            );
+            assert!(b.view().get(&due).is_none());
+            reached
+        };
 
-        let yes = review(&mut b, &select_alpha, None);
-        let install_ans = b.call_raw(&pv::INSTALL, owner, world(), yes).unwrap();
-        let installed: CatalogueAnswer = output(&install_ans);
-        assert_eq!(installed.row.map(|r| r.state), Some(PackState::Active));
-        assert_eq!(current(&b, &key), Value::Name(Name::new("alpha")));
-        assert_eq!(current(&b, &guard), Value::Bool(false));
+        let basis = install(&mut b, &alpha);
+        assert_eq!(b.vault_value(&guard), Value::Bool(false));
         assert!(b.view().get(&due).is_some());
-        let basis = b
-            .view()
-            .get(&core_setting::value_row_key(
-                &key,
-                &core_setting::SettingPlace::Vault,
-            ))
-            .unwrap()
-            .stamp
-            .basis;
-
-        b.tables = crate::core_body::part_a::testing::put_together(&core, &[select_alpha.clone()])
-            .unwrap();
-        b.call(&pv::REMOVE, owner, world(), &select_alpha.name)
-            .unwrap();
-        let (removed_stored, removed_row) = core_pack::read_row(&b.view(), &select_alpha.name)
-            .unwrap()
-            .expect("removed pack keeps its catalogue row");
-        assert_eq!(removed_row.state, PackState::Removed);
-        let removed_version = removed_stored.version();
-        assert_eq!(current(&b, &key), Value::Name(Name::new("alpha")));
-        assert_eq!(current(&b, &guard), Value::Bool(false));
-        // Disarm the removed pack's job so a rollback bug would visibly re-arm it.
+        b.tables = put_together(&core, std::slice::from_ref(&alpha)).unwrap();
+        b.call(&pv::REMOVE, owner, world(), &alpha.name).unwrap();
+        assert_eq!(b.vault_value(&guard), Value::Bool(false));
+        let removed = stored(&b, &alpha);
+        assert_eq!(removed.1.state, PackState::Removed);
         b.apply(owner.id, Batch::new().delete(due.clone())).unwrap();
         assert!(b.view().get(&due).is_none());
 
-        // Another pack installs and takes over a conflicting name and verb before rollback.
-        let mut successor = Declaration::new(Name::new("select"), Version::new(1, 0, 0));
-        successor.body = BodyForm::Compiled;
-        successor.verbs.push(VerbDecl::read(
-            conflicting_verb,
-            Name::new("select"),
-            Name::new("select"),
-        ));
-        b.tables = crate::core_body::part_a::testing::put_together(&core, &[]).unwrap();
-        b.call_raw(&pv::INSTALL, owner, world(), successor.encode())
+        let mut next = Declaration::new(Name::new("select"), Version::new(1, 0, 0));
+        next.body = BodyForm::Compiled;
+        next.verbs
+            .push(VerbDecl::read(run, next.name.clone(), next.name.clone()));
+        b.tables = put_together(&core, &[]).unwrap();
+        b.call_raw(&pv::INSTALL, owner, world(), next.encode())
             .unwrap();
-        b.tables = crate::core_body::part_a::testing::put_together(&core, &[successor]).unwrap();
+        b.tables = put_together(&core, &[next]).unwrap();
         assert_eq!(
-            core_pack::check_install(&b.tables, &select_alpha)
+            core_pack::check_install(&b.tables, &alpha)
                 .unwrap_err()
                 .word,
-            core_pack::words::DECLARED_TWICE,
-            "fresh install of the removed pack would now conflict with the successor pack"
+            core_pack::words::DECLARED_TWICE
         );
-
-        let undo = review(&mut b, &select_alpha, Some(basis));
-        let reached = b.reaches_raw(&pv::INSTALL, owner, world(), undo.clone());
+        let reached = rollback(&mut b, &alpha, basis, PackState::Removed);
         assert!(reached.contains(&core_checkin::GuardedEffect::SecurityControlOff.name()));
-        assert!(!reached.contains(&give_grant_decl().effects[0]));
+        assert_eq!(b.vault_value(&guard), Value::Bool(true));
+        assert_eq!(stored(&b, &alpha).0.version(), removed.0.version());
 
-        let rolled = b.call_raw(&pv::INSTALL, owner, world(), undo).unwrap();
-        let rolled_answer: CatalogueAnswer = output(&rolled);
-        assert_eq!(rolled_answer.row.map(|r| r.state), Some(PackState::Removed));
-        assert_eq!(rolled_answer.selection.unwrap().changed.len(), 2);
-        assert_eq!(current(&b, &key), stock);
-        assert_eq!(current(&b, &guard), Value::Bool(true));
-        let (after_stored, after_row) = core_pack::read_row(&b.view(), &select_alpha.name)
-            .unwrap()
-            .expect("removed pack stays in catalogue");
-        assert_eq!(after_row.state, PackState::Removed);
-        assert_eq!(after_stored.version(), removed_version);
-        assert!(
-            !rolled
-                .batch
-                .wants
-                .iter()
-                .any(|w| matches!(w, Want::Put(d) if d.key.table == core_pack::TABLE_CATALOGUE)),
-            "rollback writes no catalogue row"
-        );
-        assert!(
-            !rolled
-                .batch
-                .wants
-                .iter()
-                .any(|w| matches!(w, Want::Put(d) if d.key.table == core_grant::rows::TABLE_GRANT)),
-            "rollback grants no powers to the removed pack"
-        );
-        assert!(
-            !rolled
-                .acts
-                .iter()
-                .any(|a| a.kind == core_pack::ACT_INSTALL || a.kind == core_grant::act_kinds::GIVE),
-            "rollback emits neither ACT_INSTALL nor Grant GIVE"
-        );
-        assert!(
-            !rolled
-                .batch
-                .wants
-                .iter()
-                .any(|w| matches!(w, Want::Put(d) if d.key == due)),
-            "rollback writes no due row for the removed pack's job"
-        );
-        assert!(b.view().get(&due).is_none());
+        let off = select(Name::new("offpack"), Name::new("offpack"));
+        let basis = install(&mut b, &off);
+        b.call(&pv::SWITCH_OFF, owner, world(), &off.name).unwrap();
+        rollback(&mut b, &off, basis, PackState::Off);
 
-        // 2. Switched-off (PackState::Off) pack rollback restores Settings while leaving Off intact.
-        let mut off_pack = Declaration::new(Name::new("offpack"), Version::new(1, 0, 0));
-        off_pack.replaces.push(ReplaceTarget {
-            target: key.clone(),
-            purpose: "prefer offpack".into(),
-            compatibility: stock.clone(),
-            value: Value::Name(Name::new("offpack")),
-        });
-        let off_yes = review(&mut b, &off_pack, None);
-        b.call_raw(&pv::INSTALL, owner, world(), off_yes).unwrap();
-        assert_eq!(current(&b, &key), Value::Name(Name::new("offpack")));
-        let off_basis = b
-            .view()
-            .get(&core_setting::value_row_key(
-                &key,
-                &core_setting::SettingPlace::Vault,
-            ))
-            .unwrap()
-            .stamp
-            .basis;
-        b.call(&pv::SWITCH_OFF, owner, world(), &off_pack.name)
-            .unwrap();
-        let (off_stored, off_row) = core_pack::read_row(&b.view(), &off_pack.name)
-            .unwrap()
-            .unwrap();
-        assert_eq!(off_row.state, PackState::Off);
-        let off_version = off_stored.version();
-
-        let off_undo = review(&mut b, &off_pack, Some(off_basis));
-        let rolled_off = b.call_raw(&pv::INSTALL, owner, world(), off_undo).unwrap();
-        assert_eq!(current(&b, &key), stock);
-        let (off_after_stored, off_after_row) = core_pack::read_row(&b.view(), &off_pack.name)
-            .unwrap()
-            .unwrap();
-        assert_eq!(off_after_row.state, PackState::Off);
-        assert_eq!(off_after_stored.version(), off_version);
-        assert!(
-            !rolled_off
-                .batch
-                .wants
-                .iter()
-                .any(|w| matches!(w, Want::Put(d) if d.key.table == core_pack::TABLE_CATALOGUE))
-        );
-        assert!(
-            !rolled_off
-                .acts
-                .iter()
-                .any(|a| a.kind == core_pack::ACT_INSTALL || a.kind == core_grant::act_kinds::GIVE)
-        );
-
-        // 3. Rollback preview refuses STALE if the catalogue row no longer holds the pin's declaration.
-        let mut missing_bytes = Declaration::new(Name::new("missingbytes"), Version::new(1, 0, 0));
-        missing_bytes.replaces.push(ReplaceTarget {
-            target: key.clone(),
-            purpose: "prefer missingbytes".into(),
-            compatibility: stock.clone(),
-            value: Value::Name(Name::new("missingbytes")),
-        });
-        let missing_yes = review(&mut b, &missing_bytes, None);
-        b.call_raw(&pv::INSTALL, owner, world(), missing_yes)
-            .unwrap();
-        let missing_basis = b
-            .view()
-            .get(&core_setting::value_row_key(
-                &key,
-                &core_setting::SettingPlace::Vault,
-            ))
-            .unwrap()
-            .stamp
-            .basis;
-        b.call(&pv::REMOVE, owner, world(), &missing_bytes.name)
-            .unwrap();
-        let (stored, mut stripped) = core_pack::read_row(&b.view(), &missing_bytes.name)
-            .unwrap()
-            .unwrap();
+        let missing = select(Name::new("missingbytes"), Name::new("missingbytes"));
+        let basis = install(&mut b, &missing);
+        b.call(&pv::REMOVE, owner, world(), &missing.name).unwrap();
+        let (row, mut stripped) = stored(&b, &missing);
         stripped.held.clear();
-        let row_key = core_pack::catalogue::row_key(&missing_bytes.name);
+        let key = core_pack::catalogue::row_key(&missing.name);
+        let stripped = Draft::of(key.clone(), core_pack::KIND_CATALOGUE, world(), &stripped);
         b.apply(
             owner.id,
             Batch::new()
-                .expect(row_key.clone(), Expected::Version(stored.version()))
-                .put(Draft::of(
-                    row_key,
-                    core_pack::KIND_CATALOGUE,
-                    world(),
-                    &stripped,
-                )),
+                .expect(key, Expected::Version(row.version()))
+                .put(stripped),
         )
         .unwrap();
-        let stale_preview = InstallPreview {
-            declaration: missing_bytes.encode(),
-            package: None,
-            rollback: Some(missing_basis),
-            receipt_requested: true,
-        };
         assert_eq!(
-            b.call_raw(
-                &core_pack_api::AGENTS_BROUGHT,
-                owner,
-                world(),
-                core_rows::form::encode(&stale_preview).unwrap(),
-            )
-            .unwrap_err()
-            .word,
+            review(&mut b, owner, &missing, Some(basis))
+                .unwrap_err()
+                .word,
             core_gate_read::words::STALE
         );
     }
@@ -2975,7 +2720,7 @@ mod tests {
         b.call(&pv::SWITCH_OFF, ana, world(), &name).unwrap();
         assert_eq!(state_of(&mut b, ana, "notes"), Some(PackState::Off));
         b.call(&pv::SWITCH_ON, ana, world(), &name).unwrap();
-        let removed: CatalogueAnswer = output(&b.call(&pv::REMOVE, ana, world(), &name).unwrap());
+        let removed: CatalogueAnswer = b.ask(&pv::REMOVE, ana, world(), &name);
         let row = removed
             .row
             .expect("an active pack's row stays when it is removed");
@@ -2986,217 +2731,136 @@ mod tests {
         );
     }
 
-    /// The Owner turns Pack's hold of code on, through `setting.set` like any Setting of the vault.
-    fn hold_on(b: &mut Bench, owner: core_decls::grant::Holder) {
+    fn hold_on(b: &mut Bench, owner: Holder) {
         let on = core_decls::setting::SlotValue {
             key: HOLD_CODE_UNTIL_ITS_TESTS_PASS,
             place: core_setting::SettingPlace::Vault,
-            value: core_decls::setting::Value::Bool(true),
+            value: Value::Bool(true),
         };
         b.call(&super::super::setting::SET, owner, world(), &on)
-            .expect("the Owner turns the hold on");
+            .unwrap();
     }
 
-    /// The hold on, by the Owner's Setting: code waits as a candidate, with no warning, until a holder lifts the hold.
+    fn candidate(
+        b: &mut Bench,
+        owner: Holder,
+        name: &'static str,
+        kind: &'static str,
+    ) -> Declaration {
+        let d = asking(name, kind, BodyForm::Compiled);
+        let response = b
+            .call_raw(&pv::INSTALL, owner, world(), d.encode())
+            .unwrap();
+        let answer: CatalogueAnswer = output(&response);
+        assert_eq!(answer.row.unwrap().state, PackState::Candidate);
+        assert!(answer.warnings.is_empty());
+        d
+    }
+
     #[test]
-    fn with_the_hold_turned_on_by_the_owner_code_waits_as_a_candidate_until_its_hold_is_lifted() {
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
+    fn owner_can_lift_the_hold_on_compiled_code() {
+        let (mut b, owner) = Bench::new().with_owner();
         hold_on(&mut b, owner);
-        let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
-        let installed: CatalogueAnswer = output(
-            &b.call_raw(&pv::INSTALL, owner, world(), tasks.encode())
-                .unwrap(),
-        );
-        assert_eq!(
-            (installed.row.map(|r| r.state), installed.warnings),
-            (Some(PackState::Candidate), vec![])
-        );
-        let lifted: CatalogueAnswer =
-            output(&b.call(&pv::LIFT_HOLD, owner, world(), &tasks.name).unwrap());
-        assert_eq!(
-            (lifted.row.map(|r| r.state), lifted.warnings),
-            (Some(PackState::Active), vec![])
-        );
+        let tasks = candidate(&mut b, owner, "tasks", "tasks.task");
+        let lifted: CatalogueAnswer = b.ask(&pv::LIFT_HOLD, owner, world(), &tasks.name);
+        assert_eq!(lifted.row.unwrap().state, PackState::Active);
+        assert!(lifted.warnings.is_empty());
     }
 
-    /// Card T13, "The Grant and the jobs": a verdict is not a give. The install carries the give for
-    /// its hash; the commit that makes the hash active gives what the INSTALLER may give then, whoever
-    /// makes the move, and asks for the rest.
-    #[test]
-    fn the_give_is_the_installers_whoever_brings_the_pack_into_force() {
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        let member = b.person("member", PersonKind::Human);
-        b.owner(owner);
-        hold_on(&mut b, owner); // the test is about code held until its verdict
-        let core = core_decls::grant::Holder::machine(b.machine);
-        let read = vec![Name::new("memory.read")];
-        let verdict = |d: &Declaration, passed| VerdictArgs {
+    fn verdict(d: &Declaration, passed: bool) -> VerdictArgs {
+        VerdictArgs {
             pack: d.name.clone(),
             hash: d.content_hash(),
             passed,
-        };
-        let row_of = |b: &Bench, d: &Declaration| {
-            core_pack::read_row(&b.view(), &d.name)
-                .unwrap()
-                .expect("its row")
-                .1
-        };
-        // The core records its own test run's verdict: the pack is given what its installer, the Owner, may give.
-        let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
-        b.call_raw(&pv::INSTALL, owner, world(), tasks.encode())
-            .unwrap();
-        assert_eq!(
-            row_of(&b, &tasks).gives[&tasks.content_hash()].installer,
-            owner
-        );
-        assert!(
-            !b.reaches(&RECORD_VERDICT, core, world(), &verdict(&tasks, true))
-                .is_empty(),
-            "the core's record gives by the installer"
-        );
-        let recorded = b
-            .call(&RECORD_VERDICT, core, world(), &verdict(&tasks, true))
-            .unwrap();
+        }
+    }
+
+    #[test]
+    fn the_give_is_the_installers_whoever_brings_the_pack_into_force() {
+        let (mut b, owner) = Bench::new().with_owner();
+        let member = b.person("member", PersonKind::Human);
+        hold_on(&mut b, owner);
+        let core = Holder::machine(b.machine);
+        let read = [Name::new("memory.read")];
+        let tasks = candidate(&mut b, owner, "tasks", "tasks.task");
+        let hash = tasks.content_hash();
+        assert_eq!(stored(&b, &tasks).1.gives[&hash].installer, owner);
+        let pass = verdict(&tasks, true);
+        assert!(!b.reaches(&RECORD_VERDICT, core, world(), &pass).is_empty());
+        let recorded = b.call(&RECORD_VERDICT, core, world(), &pass).unwrap();
+        assert!(output::<CatalogueAnswer>(&recorded).give_asked.is_empty());
+        let grants = stored(&b, &tasks).1.came_with;
+        assert_eq!(grants.len(), 1);
+        let (id, for_hash) = grants.into_iter().next().unwrap();
+        assert_eq!(for_hash, hash);
+        let key = RowKey::by_id(core_grant::rows::TABLE_GRANT, id);
         assert!(
             recorded
                 .batch
                 .wants
                 .iter()
-                .any(|w| matches!(w, Want::Put(d) if d.key.table.is_under(&Name::new("grant")))),
-            "Grant's rows are in the verdict's commit"
+                .any(|w| matches!(w, Want::Put(d) if d.key == key))
         );
-        assert!(
-            output::<CatalogueAnswer>(&recorded).give_asked.is_empty(),
-            "the Owner may give all of it"
-        );
-        // With no root the same commit records the Grant it made against the hash that came into force.
-        let came_with = row_of(&b, &tasks).came_with;
-        assert_eq!(
-            came_with.values().collect::<Vec<_>>(),
-            vec![&tasks.content_hash()],
-            "one Grant, against the hash in force"
-        );
-        let made = came_with.keys().all(|id| recorded.batch.wants.iter().any(|w| matches!(w, Want::Put(d) if d.key == RowKey::by_id(core_grant::rows::TABLE_GRANT, *id))));
-        assert!(made, "and it is the Grant whose row this commit writes");
-        // A refused candidate keeps nothing: no give, and the give its install carried is gone.
-        let mail = asking("mail", "mail.message", BodyForm::Compiled);
-        b.call_raw(&pv::INSTALL, owner, world(), mail.encode())
+
+        let mail = candidate(&mut b, owner, "mail", "mail.message");
+        let fail = verdict(&mail, false);
+        assert!(b.reaches(&RECORD_VERDICT, core, world(), &fail).is_empty());
+        b.call(&RECORD_VERDICT, core, world(), &fail).unwrap();
+        let rejected = stored(&b, &mail).1;
+        assert_eq!(rejected.state, PackState::RefusedCandidate);
+        assert!(rejected.gives.is_empty());
+
+        let mut lists = candidate(&mut b, owner, "lists", "lists.list");
+        lists.version = Version::new(1, 0, 1);
+        b.call_raw(&pv::REPLACE, member, world(), lists.encode())
             .unwrap();
-        assert!(
-            b.reaches(&RECORD_VERDICT, core, world(), &verdict(&mail, false))
-                .is_empty()
-        );
-        b.call(&RECORD_VERDICT, core, world(), &verdict(&mail, false))
-            .unwrap();
-        assert_eq!(
-            (row_of(&b, &mail).state, row_of(&b, &mail).gives.len()),
-            (PackState::RefusedCandidate, 0)
-        );
-        // Another hash does not use the first hash's give, and the one who makes the move does not widen it:
-        // a member who may not give replaces the Owner's candidate, and the Owner's own verdict gives nothing.
-        let lists = asking("lists", "lists.list", BodyForm::Compiled);
-        b.call_raw(&pv::INSTALL, owner, world(), lists.encode())
-            .unwrap();
-        let mut other = lists.clone();
-        other.version = Version::new(1, 0, 1);
-        b.call_raw(&pv::REPLACE, member, world(), other.encode())
-            .unwrap();
-        assert_eq!(
-            row_of(&b, &other)
-                .gives
-                .iter()
-                .map(|(h, g)| (*h, g.installer))
-                .collect::<Vec<_>>(),
-            vec![(other.content_hash(), member)]
-        );
-        assert!(
-            b.reaches(&RECORD_VERDICT, owner, world(), &verdict(&other, true))
-                .is_empty()
-        );
-        let by_owner: CatalogueAnswer = output(
-            &b.call(&RECORD_VERDICT, owner, world(), &verdict(&other, true))
-                .unwrap(),
-        );
-        assert_eq!(
-            by_owner.give_asked, read,
-            "what the installer may not give is one ask"
-        );
-        // An installer who lost the power to give between the install and the verdict gives nothing.
-        let feeds = asking("feeds", "feeds.feed", BodyForm::Compiled);
-        b.call_raw(&pv::INSTALL, owner, world(), feeds.encode())
-            .unwrap();
+        let gives = stored(&b, &lists).1.gives;
+        assert_eq!(gives.len(), 1);
+        assert_eq!(gives[&lists.content_hash()].installer, member);
+
+        let asked = |b: &mut Bench, by, pack| {
+            let pass = verdict(pack, true);
+            assert!(b.reaches(&RECORD_VERDICT, by, world(), &pass).is_empty());
+            let answer: CatalogueAnswer = b.ask(&RECORD_VERDICT, by, world(), &pass);
+            assert_eq!(answer.give_asked, read);
+            assert_eq!(answer.row.unwrap().state, PackState::Active);
+        };
+        asked(&mut b, owner, &lists);
+        let feeds = candidate(&mut b, owner, "feeds", "feeds.feed");
         b.owner(member);
-        assert!(
-            b.reaches(&RECORD_VERDICT, core, world(), &verdict(&feeds, true))
-                .is_empty()
-        );
-        let after: CatalogueAnswer = output(
-            &b.call(&RECORD_VERDICT, core, world(), &verdict(&feeds, true))
-                .unwrap(),
-        );
-        assert_eq!(
-            (after.row.map(|r| r.state), after.give_asked),
-            (Some(PackState::Active), read),
-            "in force, and all of it asked"
-        );
+        asked(&mut b, core, &feeds);
     }
 
-    /// Card T17: an accepted upgrade that declares a new job arms it in the commit that puts the new pin in force.
     #[test]
     fn an_accepted_upgrade_arms_its_new_job_in_the_same_commit() {
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
-        b.call_raw(
-            &pv::INSTALL,
-            owner,
-            world(),
-            notes(Version::new(1, 0, 0)).encode(),
-        )
-        .unwrap();
+        let (mut b, owner) = Bench::new().with_owner();
+        let v1 = notes(Version::new(1, 0, 0));
+        b.call_raw(&pv::INSTALL, owner, world(), v1.encode())
+            .unwrap();
         let mut v2 = notes(Version::new(2, 0, 0));
         v2.body = BodyForm::Compiled;
         let job = core_decls::schedule::JobDecl::new(
             Name::new("notes.tidy"),
             core_decls::schedule::When::Every { period_ms: 60_000 },
         );
-        v2.jobs.push(job.clone());
+        let due = core_schedule::DueKey::new(job.name.clone(), None).row_key();
+        v2.jobs.push(job);
         b.call_raw(&pv::UPGRADE, owner, world(), v2.encode())
             .unwrap();
-        let due = core_schedule::DueKey::new(job.name.clone(), None).row_key();
-        assert!(
-            b.view().get(&due).is_none(),
-            "an upgrade that waits arms nothing"
-        );
-        b.call(
-            &RECORD_VERDICT,
-            owner,
-            world(),
-            &VerdictArgs {
-                pack: Name::new("notes"),
-                hash: v2.content_hash(),
-                passed: true,
-            },
-        )
-        .unwrap();
-        assert!(b.view().get(&due).is_none(), "a tested upgrade still waits");
+        assert!(b.view().get(&due).is_none());
+        b.call(&RECORD_VERDICT, owner, world(), &verdict(&v2, true))
+            .unwrap();
+        assert!(b.view().get(&due).is_none());
         let accepted = b
             .call_raw(&pv::ACCEPT_UPGRADE, owner, world(), v2.encode())
-            .expect("the upgrade is accepted")
-            .batch;
-        assert_eq!(
-            row_after(&accepted, &Name::new("notes")).and_then(|r| r.pin_in_force()),
-            Some(v2.pin())
-        );
+            .unwrap();
+        assert_eq!(stored(&b, &v2).1.pin_in_force(), Some(v2.pin()));
         assert!(
             accepted
+                .batch
                 .wants
                 .iter()
-                .any(|w| matches!(w, Want::Put(d) if d.key == due)),
-            "the new job's first due row is in the commit that accepts the upgrade"
+                .any(|w| matches!(w, Want::Put(d) if d.key == due))
         );
     }
 
@@ -3207,25 +2871,20 @@ mod tests {
         let mut bad = notes(Version::new(1, 0, 0));
         bad.name = Name::new("memory");
         bad.kinds.clear();
-        assert_eq!(
-            b.call_raw(&pv::INSTALL, ana, world(), bad.encode())
-                .unwrap_err()
-                .word,
-            core_pack::words::RESERVED_NAME
-        );
-        assert_eq!(
-            b.call_raw(&pv::INSTALL, ana, world(), vec![1, 2, 3])
-                .unwrap_err()
-                .word,
-            core_pack::words::DECLARATION_UNREADABLE
-        );
+        for (bytes, reason) in [
+            (bad.encode(), core_pack::words::RESERVED_NAME),
+            (vec![1, 2, 3], core_pack::words::DECLARATION_UNREADABLE),
+        ] {
+            let denial = b.call_raw(&pv::INSTALL, ana, world(), bytes).unwrap_err();
+            assert_eq!(denial.word, reason);
+        }
     }
 
     #[test]
     fn every_verb_in_force_is_listed_with_its_owner() {
         let mut b = Bench::new();
         let ana = b.person("ana", PersonKind::Human);
-        let verbs: Vec<VerbListed> = output(&b.call(&LIST_VERBS, ana, world(), &Nothing).unwrap());
+        let verbs: Vec<VerbListed> = b.ask(&LIST_VERBS, ana, world(), &Nothing);
         assert_eq!(verbs.len(), b.tables.verbs.len());
         let install = verbs
             .iter()
@@ -3237,10 +2896,8 @@ mod tests {
 
     #[test]
     fn batch_accept_body_requires_direct_granted_caller_and_valid_args() {
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
+        let (mut b, owner) = Bench::new().with_owner();
         let member = b.person("member", PersonKind::Human);
-        b.owner(owner);
         let empty = AcceptNonWideningUpgradesArgs {
             upgrades: Vec::new(),
         };
@@ -3261,405 +2918,246 @@ mod tests {
             .word,
             super::super::words::INPUT_UNREADABLE
         );
-        let ans: AcceptNonWideningUpgradesAnswer = output(
-            &b.call(&pv::ACCEPT_NON_WIDENING_UPGRADES, owner, world(), &empty)
-                .unwrap(),
-        );
+        let ans: AcceptNonWideningUpgradesAnswer =
+            b.ask(&pv::ACCEPT_NON_WIDENING_UPGRADES, owner, world(), &empty);
         assert!(ans.landed.is_empty() && ans.skipped.is_empty());
+    }
+
+    fn rebuild(view: &dyn View) -> Result<core_pack::Tables, Refusal> {
+        let (rows, unreadable) = core_pack::read_catalogue(view);
+        assert!(unreadable.is_empty());
+        let declarations: Vec<_> = rows
+            .iter()
+            .filter_map(|row| {
+                let pin = row.pin_in_force()?;
+                Some(row.declaration(&pin.hash).unwrap())
+            })
+            .collect();
+        put_together(&core_declaration(), &declarations)
+    }
+
+    fn installed(packs: &[Declaration]) -> (Bench, Holder) {
+        let (mut b, owner) = Bench::new().with_owner();
+        for pack in packs {
+            b.call_raw(&pv::INSTALL, owner, world(), pack.encode())
+                .unwrap();
+            b.tables = rebuild(&b.view()).unwrap();
+        }
+        (b, owner)
+    }
+
+    fn accept(
+        b: &mut Bench,
+        owner: Holder,
+        compiled: &[Declaration],
+        bodies: &[Pin],
+        tables: impl Fn(&dyn View) -> Result<core_pack::Tables, Refusal>,
+    ) -> (AcceptNonWideningUpgradesAnswer, Vec<crate::types::ActDraft>) {
+        let upgrades = compiled.iter().map(Declaration::pin).collect();
+        let args = AcceptNonWideningUpgradesArgs { upgrades };
+        let verb = registered(&pv::ACCEPT_NON_WIDENING_UPGRADES);
+        let (frame, cx) = b.framed(&verb, owner, world(), postcard::to_allocvec(&args).unwrap());
+        let facts = CoreFacts {
+            grant_basis: b.grant_basis(&owner),
+            ..b.facts()
+        };
+        let result = accept_non_widening_upgrades_with(
+            &cx,
+            &b.view(),
+            &frame,
+            &facts,
+            compiled,
+            bodies,
+            |_| ProvedCatalogueRecord::Absent,
+            tables,
+        )
+        .unwrap();
+        let answer = output(&result);
+        b.apply(owner.id, result.batch).unwrap();
+        (answer, result.acts)
     }
 
     #[test]
     fn batch_accept_rebuilds_tables_per_pack_and_rejects_conflicting_pair_in_same_pass() {
-        use core_pack_api::{HookAt, HookDecl, OutcomeKind, VerbDecl, VerbPattern, VerbSelector};
-
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
-        let core = super::super::testing::core_declaration();
-
-        let pack_a = Name::new("alpha");
-        let pack_b = Name::new("beta");
-        let beta_v1 = Name::new("beta.v1");
-        let beta_v2 = Name::new("beta.v2");
-
-        let make_verb = |name: Name| VerbDecl::read(name, pack_b.clone(), pack_b.clone());
-        let hook_on_beta = HookDecl {
+        use core_pack_api::{HookAt, HookDecl, OutcomeKind, VerbPattern, VerbSelector};
+        let beta = Name::new("beta");
+        let v1 = Name::new("beta.v1");
+        let v2 = Name::new("beta.v2");
+        let before = core_pack::hooks::run_before(&v2);
+        let mut a = Declaration::new(Name::new("alpha"), Version::new(1, 1, 0));
+        a.body = BodyForm::Compiled;
+        a.hooks.push(HookDecl {
             name: Name::new("alpha.guard_beta"),
             at: HookAt::Before(VerbSelector {
-                verbs: vec![VerbPattern::Under(Name::new("beta"))],
-                keys: Vec::new(),
+                verbs: vec![VerbPattern::Under(beta.clone())],
+                keys: vec![],
             }),
-            actors: Vec::new(),
+            actors: vec![],
             priority: 0,
             outcomes: vec![OutcomeKind::Skip],
-        };
+        });
+        a.grant_asked.powers.extend([v1.clone(), before.clone()]);
+        let mut b = Declaration::new(beta.clone(), a.version);
+        b.body = BodyForm::Compiled;
+        let read = |name| VerbDecl::read(name, beta.clone(), beta.clone());
+        b.verbs.push(read(v1));
 
-        let mut a_v1 = Declaration::new(pack_a.clone(), Version::new(1, 1, 0));
-        a_v1.body = BodyForm::Compiled;
-        a_v1.hooks.push(hook_on_beta);
-        let before_beta_v2 = core_pack::hooks::run_before(&beta_v2);
-        a_v1.grant_asked.powers.insert(beta_v1.clone());
-        a_v1.grant_asked.powers.insert(before_beta_v2.clone());
+        let (mut bench, owner) = installed(&[b.clone(), a.clone()]);
+        let mut next_a = a.clone();
+        next_a.version = Version::new(1, 2, 0);
+        next_a.grant_asked.powers.remove(&before);
+        let mut next_b = b.clone();
+        next_b.version = next_a.version;
+        next_b.verbs.push(read(v2));
+        assert!(core_pack::can_auto_land(&a, &next_a) && core_pack::can_auto_land(&b, &next_b));
+        let bodies = [next_b.pin(), next_a.pin()];
+        let (answer, _) = accept(&mut bench, owner, &[next_b, next_a], &bodies, rebuild);
+        assert_eq!(answer.landed.len(), 1);
+        assert_eq!(answer.landed[0].pin, bodies[0]);
+        assert_eq!(answer.skipped.len(), 1);
+        let skipped = &answer.skipped[0];
+        assert_eq!(skipped.pack, a.name);
+        assert_eq!(skipped.reason, UpgradeSkipReason::CheckFailed);
+        assert!(skipped.why.contains("beta.v2"));
+        assert_eq!(stored(&bench, &a).1.pin_in_force(), Some(a.pin()));
+        rebuild(&bench.view()).unwrap();
+    }
 
-        let mut b_v1 = Declaration::new(pack_b.clone(), Version::new(1, 1, 0));
-        b_v1.body = BodyForm::Compiled;
-        b_v1.verbs.push(make_verb(beta_v1.clone()));
+    fn next(decl: &Declaration) -> Declaration {
+        Declaration {
+            version: Version::new(1, 2, 0),
+            ..decl.clone()
+        }
+    }
 
-        b.call_raw(&pv::INSTALL, owner, world(), b_v1.encode())
-            .unwrap();
-        b.call_raw(&pv::INSTALL, owner, world(), a_v1.encode())
-            .unwrap();
-        b.tables =
-            crate::core_body::part_a::testing::put_together(&core, &[a_v1.clone(), b_v1.clone()])
-                .unwrap();
-
-        // Both upgrades are individually non-widening:
-        // - beta v2 adds ordinary verb `beta.v2`
-        // - alpha v2 keeps its blocking hook under `beta` and drops `beta.v2` from grant_asked
-        let mut b_v2 = b_v1.clone();
-        b_v2.version = Version::new(1, 2, 0);
-        b_v2.verbs.push(make_verb(beta_v2.clone()));
-
-        let mut a_v2 = a_v1.clone();
-        a_v2.version = Version::new(1, 2, 0);
-        a_v2.grant_asked.powers.remove(&before_beta_v2);
-
-        assert!(core_pack::can_auto_land(&b_v1, &b_v2));
-        assert!(core_pack::can_auto_land(&a_v1, &a_v2));
-
-        let compiled = vec![b_v2.clone(), a_v2.clone()];
-        let bodies = vec![b_v2.pin(), a_v2.pin()];
-        let args = AcceptNonWideningUpgradesArgs {
-            upgrades: vec![b_v2.pin(), a_v2.pin()],
-        };
-        let v = crate::core_body::all()
-            .into_iter()
-            .find(|v| v.decl.name == pv::ACCEPT_NON_WIDENING_UPGRADES)
-            .unwrap();
-        let (frame, cx) = b.framed(&v, owner, world(), postcard::to_allocvec(&args).unwrap());
-        let facts = CoreFacts {
-            grant_basis: b.grant_basis(&owner),
-            ..b.facts()
-        };
-        let rebuild = |over: &dyn View| {
-            let (rows, _) = core_pack::read_catalogue(over);
-            let decls: Vec<Declaration> = rows
-                .into_iter()
-                .filter_map(|r| r.pin_in_force().and_then(|p| r.declaration(&p.hash).ok()))
-                .collect();
-            crate::core_body::part_a::testing::put_together(&core, &decls)
-        };
-        let res = accept_non_widening_upgrades_with(
-            &cx,
-            &b.store.snapshot(),
-            &frame,
-            &facts,
-            &compiled,
-            &bodies,
-            |_| ProvedCatalogueRecord::Absent,
-            rebuild,
-        )
-        .unwrap();
-        let ans: AcceptNonWideningUpgradesAnswer = output(&res);
-        assert_eq!(ans.landed.len(), 1, "only beta v2 may land: {ans:?}");
-        assert_eq!(ans.landed[0].pack, pack_b);
-        assert_eq!(
-            ans.skipped.len(),
-            1,
-            "alpha v2 must be rejected against fresh tables"
-        );
-        assert_eq!(ans.skipped[0].pack, pack_a);
-        assert_eq!(ans.skipped[0].reason, UpgradeSkipReason::CheckFailed);
-        assert!(
-            ans.skipped[0].why.contains("beta.v2"),
-            "expected blocking-hook failure citing beta.v2, got: {}",
-            ans.skipped[0].why
-        );
-        b.apply(owner.id, res.batch).unwrap();
-        assert!(rebuild(&b.store.snapshot()).is_ok());
+    fn reject<'a>(
+        fail: &'a Declaration,
+    ) -> impl Fn(&dyn View) -> Result<core_pack::Tables, Refusal> + 'a {
+        move |view| {
+            let (_, row) = core_pack::read_row(view, &fail.name)?.unwrap();
+            if row.pin_in_force() == Some(fail.pin()) {
+                return Err(Refusal::new(
+                    Name::new("test.broken_tables"),
+                    "simulated rebuild_tables failure",
+                ));
+            }
+            rebuild(view)
+        }
     }
 
     #[test]
     fn batch_accept_rolls_back_candidate_when_rebuild_tables_fails() {
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
-        let core = super::super::testing::core_declaration();
-
-        let a_v1 = asking("alpha", "alpha.item", BodyForm::None);
-        let b_v1 = asking("beta", "beta.item", BodyForm::None);
-        b.call_raw(&pv::INSTALL, owner, world(), a_v1.encode())
-            .unwrap();
-        b.call_raw(&pv::INSTALL, owner, world(), b_v1.encode())
-            .unwrap();
-        b.tables =
-            crate::core_body::part_a::testing::put_together(&core, &[a_v1.clone(), b_v1.clone()])
-                .unwrap();
-
-        let mut a_v2 = a_v1.clone();
-        a_v2.version = Version::new(1, 1, 0);
-        let mut b_v2 = b_v1.clone();
-        b_v2.version = Version::new(1, 1, 0);
-
-        let compiled = vec![a_v2.clone(), b_v2.clone()];
-        let args = AcceptNonWideningUpgradesArgs {
-            upgrades: vec![a_v2.pin(), b_v2.pin()],
-        };
-        let v = crate::core_body::all()
-            .into_iter()
-            .find(|v| v.decl.name == pv::ACCEPT_NON_WIDENING_UPGRADES)
-            .unwrap();
-        let (frame, cx) = b.framed(&v, owner, world(), postcard::to_allocvec(&args).unwrap());
-        let facts = CoreFacts {
-            grant_basis: b.grant_basis(&owner),
-            ..b.facts()
-        };
-        let a_v2_pin = a_v2.pin();
-        let res = accept_non_widening_upgrades_with(
-            &cx,
-            &b.store.snapshot(),
-            &frame,
-            &facts,
-            &compiled,
-            &[],
-            |_| ProvedCatalogueRecord::Absent,
-            |over| {
-                let alpha_upgraded = core_pack::read_row(over, &Name::new("alpha"))
-                    .ok()
-                    .flatten()
-                    .and_then(|(_, r)| r.pin_in_force())
-                    == Some(a_v2_pin.clone());
-                if alpha_upgraded {
-                    return Err(Refusal::new(
-                        Name::new("test.broken_tables"),
-                        "simulated rebuild_tables failure for alpha",
-                    ));
-                }
-                let (rows, _) = core_pack::read_catalogue(over);
-                let decls: Vec<Declaration> = rows
-                    .into_iter()
-                    .filter_map(|r| r.pin_in_force().and_then(|p| r.declaration(&p.hash).ok()))
-                    .collect();
-                crate::core_body::part_a::testing::put_together(&core, &decls)
-            },
-        )
-        .unwrap();
-        let ans: AcceptNonWideningUpgradesAnswer = output(&res);
-        assert_eq!(ans.landed.len(), 1);
-        assert_eq!(ans.landed[0].pack, Name::new("beta"));
-        assert_eq!(ans.skipped.len(), 1);
-        assert_eq!(ans.skipped[0].pack, Name::new("alpha"));
-        assert_eq!(ans.skipped[0].reason, UpgradeSkipReason::CheckFailed);
-        assert!(
-            ans.skipped[0]
-                .why
-                .contains("simulated rebuild_tables failure")
+        let a = asking("alpha", "alpha.item", BodyForm::None);
+        let b = asking("beta", "beta.item", BodyForm::None);
+        let (mut bench, owner) = installed(&[a.clone(), b.clone()]);
+        let candidates = [next(&a), next(&b)];
+        let (answer, _) = accept(&mut bench, owner, &candidates, &[], reject(&candidates[0]));
+        assert_eq!(answer.landed.len(), 1);
+        assert_eq!(answer.landed[0].pin, candidates[1].pin());
+        assert_eq!(answer.skipped.len(), 1);
+        let skipped = &answer.skipped[0];
+        assert_eq!(skipped.pack, a.name);
+        assert_eq!(skipped.reason, UpgradeSkipReason::CheckFailed);
+        assert!(skipped.why.contains("simulated rebuild_tables failure"));
+        assert_eq!(stored(&bench, &a).1.pin_in_force(), Some(a.pin()));
+        assert_eq!(
+            stored(&bench, &b).1.pin_in_force(),
+            Some(candidates[1].pin())
         );
-
-        b.apply(owner.id, res.batch).unwrap();
-        let (_, alpha_row) = core_pack::read_row(&b.store.snapshot(), &Name::new("alpha"))
-            .unwrap()
-            .unwrap();
-        let (_, beta_row) = core_pack::read_row(&b.store.snapshot(), &Name::new("beta"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(alpha_row.pin_in_force(), Some(a_v1.pin()));
-        assert_eq!(beta_row.pin_in_force(), Some(b_v2.pin()));
     }
 
     #[test]
     fn verified_batch_upgrade_pins_excludes_ineligible_and_once_target_digest_fails_closed() {
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
-        let core = super::super::testing::core_declaration();
-
-        let ok_v1 = asking("beacon", "beacon.item", BodyForm::Compiled);
-        let wide_v1 = asking("compass", "compass.item", BodyForm::Compiled);
-        let nobody_v1 = asking("harbor", "harbor.item", BodyForm::Compiled);
-        let fail_v1 = asking("anchor", "anchor.item", BodyForm::Compiled);
-        for d in [&ok_v1, &wide_v1, &nobody_v1, &fail_v1] {
-            b.call_raw(&pv::INSTALL, owner, world(), d.encode())
-                .unwrap();
-        }
-        b.tables = crate::core_body::part_a::testing::put_together(
-            &core,
-            &[
-                ok_v1.clone(),
-                wide_v1.clone(),
-                nobody_v1.clone(),
-                fail_v1.clone(),
-            ],
-        )
-        .unwrap();
-
-        let mut ok_v2 = ok_v1.clone();
-        ok_v2.version = Version::new(1, 2, 0);
-        let mut wide_v2 = wide_v1.clone();
-        wide_v2.version = Version::new(1, 2, 0);
-        wide_v2.grant_asked.powers.insert(powers::WORK);
-        let mut nobody_v2 = nobody_v1.clone();
-        nobody_v2.version = Version::new(1, 2, 0);
-        let mut fail_v2 = fail_v1.clone();
-        fail_v2.version = Version::new(1, 2, 0);
-        let unlinked_pin = Pin {
+        use crate::core_body::opening::{once_target_digest, once_target_digest_with};
+        use core_checkin::words::OTHER_EFFECT;
+        use proofs_host::openings::plain;
+        let packs = [
+            asking("beacon", "beacon.item", BodyForm::Compiled),
+            asking("compass", "compass.item", BodyForm::Compiled),
+            asking("harbor", "harbor.item", BodyForm::Compiled),
+            asking("anchor", "anchor.item", BodyForm::Compiled),
+        ];
+        let (mut b, owner) = installed(&packs);
+        let [ok, mut wide, absent, fail] = packs.each_ref().map(next);
+        wide.grant_asked.powers.insert(powers::WORK);
+        let bodies = [ok.pin(), wide.pin(), fail.pin()];
+        let ghost = Pin {
             name: Name::new("ghost"),
-            version: Version::new(1, 2, 0),
+            version: ok.version,
             hash: core_pack_api::ContentHash([0xAB; 32]),
         };
-
-        let compiled = vec![
-            ok_v2.clone(),
-            wide_v2.clone(),
-            nobody_v2.clone(),
-            fail_v2.clone(),
+        let mixed = [
+            ok.pin(),
+            wide.pin(),
+            absent.pin(),
+            fail.pin(),
+            packs[0].pin(),
+            ghost.clone(),
         ];
-        let bodies = vec![ok_v2.pin(), wide_v2.pin(), fail_v2.pin()]; // harbor body omitted!
-        let rebuild = |over: &dyn View| {
-            let (rows, _) = core_pack::read_catalogue(over);
-            if rows.iter().any(|r| {
-                r.name() == &Name::new("anchor") && r.pin_in_force() == Some(fail_v2.pin())
-            }) {
-                return Err(Refusal::new(
-                    Name::new("test.check_failed"),
-                    "anchor rebuild fails",
-                ));
-            }
-            let decls: Vec<Declaration> = rows
-                .into_iter()
-                .filter_map(|r| r.pin_in_force().and_then(|p| r.declaration(&p.hash).ok()))
-                .collect();
-            crate::core_body::part_a::testing::put_together(&core, &decls)
-        };
-
-        let mixed = vec![
-            ok_v2.pin(),
-            wide_v2.pin(),
-            nobody_v2.pin(),
-            fail_v2.pin(),
-            ok_v1.pin(), // duplicate / not waiting
-            unlinked_pin.clone(),
-        ];
-        let times = b.facts().times;
-        let snap = b.store.snapshot();
-        let planned = VerifiedBatchUpgradePins::plan(
-            &snap,
-            &b.folded,
-            &b.tables,
-            b.machine,
-            b.copy,
-            times.recording,
-            world(),
-            &mixed,
-            &compiled,
-            &bodies,
-            |_| ProvedCatalogueRecord::Absent,
-            &rebuild,
-        )
-        .expect("ok_v2 is eligible");
-        assert_eq!(planned.pins(), &[ok_v2.pin()]);
-
-        // Zero eligible pins -> None!
-        let only_ineligible = vec![
-            wide_v2.pin(),
-            nobody_v2.pin(),
-            fail_v2.pin(),
-            ok_v1.pin(),
-            unlinked_pin.clone(),
-        ];
-        assert!(
+        let candidates = [ok, wide, absent, fail];
+        let read = b.read_state();
+        let plan = |pins: &[Pin]| {
             VerifiedBatchUpgradePins::plan(
-                &snap,
+                &read.snapshot,
                 &b.folded,
                 &b.tables,
                 b.machine,
                 b.copy,
-                times.recording,
+                b.now(),
                 world(),
-                &only_ineligible,
-                &compiled,
+                pins,
+                &candidates,
                 &bodies,
                 |_| ProvedCatalogueRecord::Absent,
-                &rebuild,
+                reject(&candidates[3]),
             )
-            .is_none(),
-            "zero eligible upgrades must yield None"
-        );
-
-        // `once_target_digest` without VerifiedBatchUpgradePins MUST fail closed.
-        let read = crate::types::ReadState {
-            snapshot: b.store.snapshot(),
-            folded: std::sync::Arc::new(b.folded.clone()),
-            tables: std::sync::Arc::new(b.tables.clone()),
-            verbs: std::sync::Arc::default(),
-            copy: core_rows::replica::CopyState {
-                storage: b.copy,
-                joined: true,
-            },
-            machine: b.machine,
-            times,
         };
-        let frame_mixed = core_pack_api::ActInput {
-            args: postcard::to_allocvec(&AcceptNonWideningUpgradesArgs { upgrades: mixed })
-                .unwrap(),
-            ..core_pack_api::ActInput::default()
-        }
-        .encode();
-        assert_eq!(
-            crate::core_body::opening::once_target_digest(
-                &read,
-                &read.snapshot,
-                &pv::ACCEPT_NON_WIDENING_UPGRADES,
-                world(),
-                &frame_mixed,
-            )
-            .unwrap_err()
-            .word,
-            core_checkin::words::OTHER_EFFECT
-        );
-        assert_eq!(
-            crate::core_body::opening::once_target_digest_with(
-                &read,
-                &read.snapshot,
-                &pv::ACCEPT_NON_WIDENING_UPGRADES,
-                world(),
-                &frame_mixed,
-                Some(&planned),
-            )
-            .unwrap(),
-            planned.target_digest()
-        );
+        assert!(plan(&mixed[1..]).is_none());
+        let planned = plan(&mixed).unwrap();
+        assert_eq!(planned.pins(), &bodies[..1]);
 
-        // A verified set not present in the request frame MUST be rejected.
-        let frame_other = core_pack_api::ActInput {
-            args: postcard::to_allocvec(&AcceptNonWideningUpgradesArgs {
-                upgrades: vec![unlinked_pin],
-            })
-            .unwrap(),
-            ..core_pack_api::ActInput::default()
-        }
-        .encode();
+        let frame = |upgrades| plain(&AcceptNonWideningUpgradesArgs { upgrades }).encode();
+        let verb = pv::ACCEPT_NON_WIDENING_UPGRADES;
+        let mixed = frame(mixed.into());
+        let digest = |frame: &[u8]| {
+            once_target_digest_with(&read, &read.snapshot, &verb, world(), frame, Some(&planned))
+        };
         assert_eq!(
-            crate::core_body::opening::once_target_digest_with(
-                &read,
-                &read.snapshot,
-                &pv::ACCEPT_NON_WIDENING_UPGRADES,
-                world(),
-                &frame_other,
-                Some(&planned),
-            )
-            .unwrap_err()
-            .word,
-            core_checkin::words::OTHER_EFFECT
+            once_target_digest(&read, &read.snapshot, &verb, world(), &mixed)
+                .unwrap_err()
+                .word,
+            OTHER_EFFECT
+        );
+        assert_eq!(digest(&mixed).unwrap(), planned.target_digest());
+        assert_eq!(digest(&frame(vec![ghost])).unwrap_err().word, OTHER_EFFECT);
+
+        let (answer, _) = accept(&mut b, owner, &candidates, &bodies, reject(&candidates[3]));
+        assert_eq!(answer.landed.len(), 1);
+        assert_eq!(answer.landed[0].pin, planned.pins()[0]);
+        assert_eq!(answer.skipped.len(), 3);
+        assert!(
+            answer
+                .skipped
+                .iter()
+                .any(|s| matches!(s.reason, UpgradeSkipReason::Widening { .. }))
+        );
+        assert!(
+            answer
+                .skipped
+                .iter()
+                .any(|s| s.reason == UpgradeSkipReason::BodyNotHere)
+        );
+        assert!(
+            answer
+                .skipped
+                .iter()
+                .any(|s| s.reason == UpgradeSkipReason::CheckFailed)
         );
     }
 
-    // Guards against installing untested code when the hold value cannot be read.
     #[test]
     fn an_unreadable_value_of_the_hold_reads_on_and_code_lands_as_a_candidate() {
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
+        let (mut b, owner) = Bench::new().with_owner();
         let slot = core_setting::value_row_key(
             &HOLD_CODE_UNTIL_ITS_TESTS_PASS,
             &core_setting::SettingPlace::Vault,
@@ -3674,228 +3172,93 @@ mod tests {
             )),
         )
         .unwrap();
-        let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
-        let installed: CatalogueAnswer = output(
-            &b.call_raw(&pv::INSTALL, owner, world(), tasks.encode())
-                .unwrap(),
-        );
-        assert_eq!(
-            (installed.row.map(|r| r.state), installed.warnings),
-            (Some(PackState::Candidate), vec![])
-        );
+        candidate(&mut b, owner, "tasks", "tasks.task");
     }
 
-    // Guards against held code coming into force from inside a pack's act.
     #[test]
     fn a_nested_install_reads_the_owners_value_of_the_hold() {
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
+        let (mut b, owner) = Bench::new().with_owner();
         hold_on(&mut b, owner);
+        b.called_by = Some(Name::new("scouts"));
         let tasks = asking("tasks", "tasks.task", BodyForm::Compiled);
-        let caller = Name::new("scouts");
-        let facts = crate::types::CoreFacts {
-            called_by: Some(&caller),
-            ..b.facts()
-        };
-        let decl = pack_verb(&pv::INSTALL);
-        let frame = core_pack_api::ActInput {
-            place: (decl.place == PlaceFrom::Input).then_some(world()),
-            args: tasks.encode(),
-            ..Default::default()
-        };
-        let cx = ActContext {
-            actor: owner,
-            for_whom: owner,
-            place: world(),
-            settings: [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())]
-                .into_iter()
-                .collect(),
-            at: core_rows::scope::Moment(100),
-            act: super::super::testing::id("nested install"),
-            scope: b.scope_the_gate_hands(&owner, &world()),
-        };
-        let answer: CatalogueAnswer = output(
-            &install(&cx, &b.store.snapshot(), &frame.encode(), &facts)
-                .expect("the nested install goes"),
-        );
-        assert_eq!(
-            (answer.row.map(|r| r.state), answer.warnings),
-            (Some(PackState::Candidate), vec![])
-        );
+        let basis = core_decls::grant::GrantBasis::None;
+        let reply = b
+            .call_raw_as(&pv::INSTALL, owner, world(), tasks.encode(), basis)
+            .unwrap();
+        let answer: CatalogueAnswer = output(&reply);
+        assert_eq!(answer.row.unwrap().state, PackState::Candidate);
+        assert!(answer.warnings.is_empty());
     }
 
     #[test]
     fn batch_accept_computes_install_presets_against_final_batch_tables() {
-        use core_pack_api::{EffectDecl, RolePreset, Undo, VerbDecl};
-
-        let mut b = Bench::new();
-        let owner = b.person("owner", PersonKind::Human);
-        b.owner(owner);
-        let core = super::super::testing::core_declaration();
-
-        let pack_a = Name::new("alpha");
-        let pack_b = Name::new("beta");
-        let alpha_write = Name::new("alpha.write");
-        let beta_write = Name::new("beta.write");
-        let beta_fx = Name::new("beta.fx");
-        let member = core_decls::grant::roles::MEMBER;
-        let class = core_decls::checkin::classes::REVERSIBLE_WORK;
-
-        let make_beta = |minor: u32, guarded: bool| {
-            let mut d = Declaration::new(pack_b.clone(), Version::new(1, minor, 0));
+        use core_gate_read::opening::decode_pack_install_payload_full;
+        use core_pack_api::{EffectDecl, RolePreset, Undo};
+        let effect = Name::new("beta.fx");
+        let write = |name: Name, verb: Name, minor, guarded| {
+            let mut d = Declaration::new(name.clone(), Version::new(1, minor, 0));
             d.body = BodyForm::Compiled;
-            d.effects = vec![EffectDecl {
-                name: beta_fx.clone(),
-                guarded,
-            }];
-            d.verbs = vec![VerbDecl::write(
-                beta_write.clone(),
-                pack_b.clone(),
-                pack_b.clone(),
-                class.clone(),
+            if let Some(guarded) = guarded {
+                d.effects.push(EffectDecl {
+                    name: effect.clone(),
+                    guarded,
+                });
+            }
+            d.verbs.push(VerbDecl::write(
+                verb.clone(),
+                name.clone(),
+                name,
+                core_decls::checkin::classes::REVERSIBLE_WORK,
                 Undo::Unstated,
-                &[beta_fx.clone()],
-            )];
-            d.words.role_presets = vec![RolePreset {
-                role: member.clone(),
-                powers: vec![beta_write.clone()],
-            }];
+                std::slice::from_ref(&effect),
+            ));
+            d.words.role_presets.push(RolePreset {
+                role: core_decls::grant::roles::MEMBER,
+                powers: vec![verb],
+            });
             d
         };
-
-        let make_alpha = |minor: u32| {
-            let mut d = Declaration::new(pack_a.clone(), Version::new(1, minor, 0));
-            d.body = BodyForm::Compiled;
-            d.verbs = vec![VerbDecl::write(
-                alpha_write.clone(),
-                pack_a.clone(),
-                pack_a.clone(),
-                class.clone(),
-                Undo::Unstated,
-                &[beta_fx.clone()],
-            )];
-            d.words.role_presets = vec![RolePreset {
-                role: member.clone(),
-                powers: vec![alpha_write.clone()],
-            }];
-            d
+        let alpha = |minor| write(Name::new("alpha"), Name::new("alpha.write"), minor, None);
+        let beta = |minor, guarded| {
+            write(
+                Name::new("beta"),
+                Name::new("beta.write"),
+                minor,
+                Some(guarded),
+            )
         };
-
-        let b_v1 = make_beta(0, false);
-        let a_v1 = make_alpha(0);
-        b.call_raw(&pv::INSTALL, owner, world(), b_v1.encode())
-            .unwrap();
-        b.tables = crate::core_body::part_a::testing::put_together(&core, &[b_v1.clone()]).unwrap();
-        b.call_raw(&pv::INSTALL, owner, world(), a_v1.encode())
-            .unwrap();
-        b.tables =
-            crate::core_body::part_a::testing::put_together(&core, &[a_v1.clone(), b_v1.clone()])
-                .unwrap();
+        let installed_packs = [beta(0, false), alpha(0)];
+        let (mut b, owner) = installed(&installed_packs);
         b.folded.rooted = true;
-        b.folded
-            .pins
-            .entry(pack_a.clone())
-            .or_default()
-            .insert(a_v1.content_hash().0);
-        b.folded
-            .pins
-            .entry(pack_b.clone())
-            .or_default()
-            .insert(b_v1.content_hash().0);
-
-        // Alpha lands before Beta in the batch while Beta guards `beta.fx`: Alpha's emitted
-        // ACT_INSTALL must see Beta's post-batch guarded effect and carry no presets.
-        let a_v2 = make_alpha(1);
-        let b_v2 = make_beta(1, true);
-        let compiled = vec![a_v2.clone(), b_v2.clone()];
-        let args = AcceptNonWideningUpgradesArgs {
-            upgrades: vec![a_v2.pin(), b_v2.pin()],
+        let pin = |b: &mut Bench, d: &Declaration| {
+            b.folded
+                .pins
+                .entry(d.name.clone())
+                .or_default()
+                .insert(d.content_hash().0);
         };
-        let v = crate::core_body::all()
-            .into_iter()
-            .find(|v| v.decl.name == pv::ACCEPT_NON_WIDENING_UPGRADES)
-            .unwrap();
-        let (frame, cx) = b.framed(&v, owner, world(), postcard::to_allocvec(&args).unwrap());
-        let facts = CoreFacts {
-            grant_basis: b.grant_basis(&owner),
-            ..b.facts()
-        };
-        let rebuild = |over: &dyn View| {
-            let (rows, _) = core_pack::read_catalogue(over);
-            let decls: Vec<Declaration> = rows
-                .into_iter()
-                .filter_map(|r| r.pin_in_force().and_then(|p| r.declaration(&p.hash).ok()))
-                .collect();
-            crate::core_body::part_a::testing::put_together(&core, &decls)
-        };
-        let res = accept_non_widening_upgrades_with(
-            &cx,
-            &b.store.snapshot(),
-            &frame,
-            &facts,
-            &compiled,
-            &[a_v2.pin(), b_v2.pin()],
-            |_| ProvedCatalogueRecord::Absent,
-            rebuild,
-        )
-        .unwrap();
-        let ans: AcceptNonWideningUpgradesAnswer = output(&res);
-        assert_eq!(
-            ans.landed.len(),
-            2,
-            "both alpha and beta must land: {ans:?}"
-        );
-        assert_eq!(res.acts.len(), 2);
-        for act in &res.acts {
-            let decoded = core_gate_read::opening::decode_pack_install_payload_full(&act.payload)
-                .expect("decode install act");
-            assert!(
-                decoded.role_presets.is_empty(),
-                "post-batch guarded beta.fx must drop presets for both packs: {decoded:?}"
-            );
+        for d in &installed_packs {
+            pin(&mut b, d);
         }
-
-        // Also when `rebuild_tables` returns pre-commit tables (bench stub), a pack that unguards
-        // its own effect still carries its presets from its new declaration.
-        b.apply(owner.id, res.batch).unwrap();
-        b.tables = rebuild(&b.store.snapshot()).unwrap();
-        b.folded
-            .pins
-            .entry(pack_b.clone())
-            .or_default()
-            .insert(b_v2.content_hash().0);
-        let b_v3 = make_beta(2, false);
-        let args3 = AcceptNonWideningUpgradesArgs {
-            upgrades: vec![b_v3.pin()],
-        };
-        let (frame3, cx3) = b.framed(&v, owner, world(), postcard::to_allocvec(&args3).unwrap());
-        let facts3 = CoreFacts {
-            grant_basis: b.grant_basis(&owner),
-            ..b.facts()
-        };
-        let res3 = accept_non_widening_upgrades_with(
-            &cx3,
-            &b.store.snapshot(),
-            &frame3,
-            &facts3,
-            &[b_v3.clone()],
-            &[b_v3.pin()],
-            |_| ProvedCatalogueRecord::Absent,
-            |_| Ok(facts3.tables.clone()),
-        )
-        .unwrap();
-        assert_eq!(res3.acts.len(), 1);
-        let decoded3 =
-            core_gate_read::opening::decode_pack_install_payload_full(&res3.acts[0].payload)
-                .expect("decode beta v3 install act");
-        assert!(
-            decoded3
-                .role_presets
-                .get(&member)
-                .is_some_and(|ps| ps.contains(&beta_write)),
-            "unguarding own effect must carry presets even with pre-commit tables: {decoded3:?}"
-        );
+        let guarded = [alpha(1), beta(1, true)];
+        let bodies = guarded.each_ref().map(Declaration::pin);
+        let (answer, acts) = accept(&mut b, owner, &guarded, &bodies, rebuild);
+        assert_eq!(answer.landed.len(), 2);
+        assert_eq!(acts.len(), 2);
+        for act in acts {
+            let installed = decode_pack_install_payload_full(&act.payload).unwrap();
+            assert!(installed.role_presets.is_empty());
+        }
+        b.tables = rebuild(&b.view()).unwrap();
+        pin(&mut b, &guarded[1]);
+        let released = beta(2, false);
+        let bodies = [released.pin()];
+        let before = b.tables.clone();
+        let (_, acts) = accept(&mut b, owner, &[released], &bodies, |_| Ok(before.clone()));
+        assert_eq!(acts.len(), 1);
+        let installed = decode_pack_install_payload_full(&acts[0].payload).unwrap();
+        let powers = &installed.role_presets[&core_decls::grant::roles::MEMBER];
+        assert!(powers.contains(&Name::new("beta.write")));
     }
 }
 

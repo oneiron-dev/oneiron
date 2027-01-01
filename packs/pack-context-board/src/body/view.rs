@@ -91,7 +91,6 @@ impl View {
     }
 }
 
-/// The kind of the view a call selects.
 pub(crate) fn kind_of(select: Select) -> Name {
     match select {
         Select::Turn => kinds::TURN_VIEW,
@@ -99,7 +98,6 @@ pub(crate) fn kind_of(select: Select) -> Name {
     }
 }
 
-/// The row of the entity a line is of.
 fn row_of(line: &DocumentId) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, line.entity.0)
 }

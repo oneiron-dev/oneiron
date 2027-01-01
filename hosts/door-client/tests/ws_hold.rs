@@ -1,26 +1,25 @@
-//! The peer shares only RFC 6455, MessagePack and the engine's public proof types
-//! with the client. In particular it never uses Frame to read or write the wire.
-
-use core_base::{hex, register::Name};
-use core_people::{Challenge, proof::PURPOSE_CALLER_PROOF};
+#[path = "ws_hold/joins.rs"]
+mod joins;
+mod peer;
+#[path = "ws_hold/subscriptions.rs"]
+mod subscriptions;
+mod unix;
+use core_base::register::Name;
+use core_people::Challenge;
 use core_secret::{KeyHandle, Keystore, PublicKey};
 use core_vault::{ActBody, SignedAct};
 use host_door_client::answers::{RawAnswer, raw_call};
 use host_door_client::ws::{Frame, Wire};
-use host_door_client::{Caller, DOOR_VAR, OwnKey};
+use host_door_client::{DOOR_VAR, OwnKey};
+use peer::*;
 use rmpv::Value;
-use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
-use std::net::{TcpListener, TcpStream};
-use std::os::unix::net::UnixListener;
-use std::path::Path;
-use std::thread;
-use std::time::Duration;
-use tungstenite::handshake::server::Request;
-use tungstenite::protocol::frame::coding::CloseCode;
-use tungstenite::{Message, WebSocket, accept_hdr};
-
-const URI: &str = "ws://localhost/door";
-const LIMIT: usize = 4 * 1024 * 1024;
+use std::{
+    io::{ErrorKind, Read, Write},
+    os::unix::net::UnixListener,
+    path::Path,
+    thread,
+};
+use tungstenite::{accept_hdr, handshake::server::Request, protocol::frame::coding::CloseCode};
 const DONE: &[u8] = concat!(
     r#" {"jsonrpc":"2.0","id":1,"result":{"answer":"done","receipt":{"id":4},"#,
     r#""output_raw":"00FF800a"}}"#,
@@ -39,121 +38,6 @@ const REFUSED: &[u8] = concat!(
 )
 .as_bytes();
 
-type Peer = WebSocket<TcpStream>;
-
-fn pair() -> (TcpStream, TcpStream) {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    let (server, _) = listener.accept().unwrap();
-    for stream in [&client, &server] {
-        stream
-            .set_read_timeout(Some(Duration::from_secs(10)))
-            .unwrap();
-    }
-    (client, server)
-}
-
-fn challenge(stream: &mut TcpStream, key: PublicKey) -> Challenge {
-    let challenge = Challenge {
-        vault: None,
-        machine: key.id(),
-        nonce: host_door_client::fresh_bytes(),
-        at: Default::default(),
-    };
-    writeln!(stream, "{}", serde_json::to_string(&challenge).unwrap()).unwrap();
-    challenge
-}
-
-fn verify(request: &Request, key: PublicKey, challenge: &Challenge) {
-    assert_eq!(request.method(), "GET");
-    assert_eq!(request.uri().path(), "/door");
-    assert!(request.uri().query().is_none());
-    let headers = request.headers();
-    assert_eq!(headers.get_all("X-Oneiron-Proof").iter().count(), 1);
-    for name in ["Authorization", "Cookie", "Sec-WebSocket-Extensions"] {
-        assert!(!headers.contains_key(name));
-    }
-    let proof = request.headers()["X-Oneiron-Proof"].to_str().unwrap();
-    let caller: Caller = serde_json::from_slice(&hex::decode_vec(proof).unwrap()).unwrap();
-    assert_eq!(key, caller.key);
-    assert!(caller.second.is_none());
-    assert!(core_secret::verify(
-        &key,
-        PURPOSE_CALLER_PROOF,
-        &challenge.message(),
-        &caller.signature
-    ));
-}
-
-fn pack(value: Value) -> Vec<u8> {
-    let mut data = Vec::new();
-    rmpv::encode::write_value(&mut data, &value).unwrap();
-    data
-}
-
-fn fields(kind: &str, id: u64, payload: &[u8]) -> Vec<(Value, Value)> {
-    vec![
-        ("payload".into(), Value::Binary(payload.to_vec())),
-        ("type".into(), kind.into()),
-        ("seq".into(), 0.into()),
-        ("id".into(), id.into()),
-    ]
-}
-
-fn send(peer: &mut Peer, kind: &str, id: u64, payload: &[u8]) {
-    let mut envelope = fields(kind, id, payload);
-    if kind == "rpc.response" {
-        envelope.push(("last".into(), true.into()));
-    }
-    let bytes = pack(Value::Map(envelope));
-    peer.send(Message::binary(bytes)).unwrap();
-}
-
-fn expect(peer: &mut Peer, kind: &str, id: u64, payload: &[u8]) {
-    let Message::Binary(bytes) = peer.read().unwrap() else {
-        panic!("expected binary")
-    };
-    let mut input = &bytes[..];
-    let frame = rmpv::decode::read_value(&mut input).unwrap();
-    assert!(input.is_empty());
-    assert_eq!(frame.as_map().unwrap().len(), 4, "last must be omitted");
-    assert_eq!(frame["type"].as_str(), Some(kind));
-    assert_eq!(frame["id"].as_u64(), Some(id));
-    assert_eq!(frame["seq"].as_u64(), Some(0));
-    assert_eq!(frame["payload"], Value::Binary(payload.to_vec()));
-}
-
-fn upgrade(mut stream: TcpStream, key: PublicKey) -> Peer {
-    let fresh = challenge(&mut stream, key);
-    let mut peer = accept_hdr(stream, |request: &Request, response| {
-        verify(request, key, &fresh);
-        Ok(response)
-    })
-    .unwrap();
-    expect(
-        &mut peer,
-        "hello",
-        0,
-        &pack(Value::Array(vec!["zstd".into()])),
-    );
-    peer
-}
-
-fn peer(stream: TcpStream, key: PublicKey, decoders: &[&str]) -> Peer {
-    let mut peer = upgrade(stream, key);
-    let list = Value::Array(decoders.iter().map(|&name| name.into()).collect());
-    send(&mut peer, "hello", 0, &pack(list));
-    peer
-}
-
-fn expect_close(peer: &mut Peer, code: CloseCode) {
-    let Message::Close(Some(close)) = peer.read().unwrap() else {
-        panic!("expected close")
-    };
-    assert_eq!(close.code, code);
-    let _ = peer.flush();
-}
-
 fn signed_act(folder: &Path, signer: PublicKey) -> Vec<u8> {
     let body = ActBody {
         vault: None,
@@ -171,21 +55,16 @@ fn signed_act(folder: &Path, signer: PublicKey) -> Vec<u8> {
 }
 
 fn compare_unix(line: &[u8], answer: RawAnswer) {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("door");
-    let listener = UnixListener::bind(&path).unwrap();
-    let unix = thread::scope(|scope| {
-        let caller = scope.spawn(|| raw_call(&path, r#"{"call":"same"}"#).unwrap());
-        let (mut stream, _) = listener.accept().unwrap();
-        BufReader::new(&stream).skip_until(b'\n').unwrap();
-        stream.write_all(line).unwrap();
-        caller.join().unwrap()
-    });
+    let (unix, requests) = unix::exchange(
+        |path| raw_call(path, r#"{"call":"same"}"#),
+        |_| Some(std::str::from_utf8(line).unwrap().into()),
+    );
+    assert_eq!(requests.len(), 1);
     let reached = |reply| match reply {
         RawAnswer::Reached { line, output } => (line, output),
         other => panic!("lost answer: {other:?}"),
     };
-    assert_eq!(reached(answer), reached(unix));
+    assert_eq!(reached(answer), reached(unix.unwrap()));
 }
 
 #[test]
@@ -221,8 +100,7 @@ fn one_upgrade_two_exchanges_for_only_the_proved_actor() {
 
 #[test]
 fn held_and_refused_are_the_unix_answers() {
-    let dir = tempfile::tempdir().unwrap();
-    let own = OwnKey::make(dir.path()).unwrap();
+    let own = OwnKey::in_memory();
     let key = own.public();
     let (client, server) = pair();
     let host = thread::spawn(move || {
@@ -297,8 +175,7 @@ fn failed_upgrade_sends_no_application_bytes_and_never_tries_unix() {
 // A duplicated challenge field must not harvest this key's proof for replay.
 #[test]
 fn a_challenge_with_a_duplicate_field_gets_no_proof_or_upgrade() {
-    let dir = tempfile::tempdir().unwrap();
-    let own = OwnKey::make(dir.path()).unwrap();
+    let own = OwnKey::in_memory();
     let (client, mut server) = pair();
     let fresh = Challenge {
         vault: None,
@@ -315,7 +192,7 @@ fn a_challenge_with_a_duplicate_field_gets_no_proof_or_upgrade() {
 
 #[test]
 fn only_one_unambiguous_map_and_binary_payload() {
-    let base = fields("rpc.response", 3, b"bytes");
+    let base = fields("rpc.response", 3, 0, b"bytes");
     for (name, value) in [
         ("id", 3.into()),
         ("last", Value::Nil),
@@ -338,8 +215,7 @@ fn only_one_unambiguous_map_and_binary_payload() {
 /// A lost reply must carry the call's name, or its retry is taken for a new act.
 #[test]
 fn a_lost_ws_answer_keeps_its_call_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let own = OwnKey::make(dir.path()).unwrap();
+    let own = OwnKey::in_memory();
     let key = own.public();
     let (client, server) = pair();
     let host = thread::spawn(move || {

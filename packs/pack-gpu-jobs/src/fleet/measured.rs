@@ -4,7 +4,7 @@
 
 use super::super::body::{Call, numbered, parted, refuse};
 use super::snapshot::{Load, Probe, Sample, Stamp};
-use crate::forms::{OpenRow, PlacementRow};
+use crate::forms::PlacementRow;
 use crate::{fit, kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -238,9 +238,8 @@ fn placed_on(c: &Call, machine: Id, keys: &BTreeMap<Id, Measured>) -> Vec<(Id, u
     let mine = |order: Id, n: u16, row: PlacementRow| {
         (row.machine == machine).then_some((order, n, row.key))
     };
-    let open = c.rows::<OpenRow>(&kinds::OPEN, &[]);
-    let open = open.iter().filter_map(|(key, _)| Some(parted(key)?.0));
-    let runs: Vec<_> = open
+    let runs: Vec<_> = c
+        .open_order_ids()
         .flat_map(|order| {
             let placed = c.placements(order).into_iter();
             placed.filter_map(move |(n, row)| mine(order, n, row))
@@ -309,19 +308,31 @@ mod tests {
     }
 
     proptest! {
-        /// The samples stand for no more than the stretch they lie in and one period, however the stretches overlap
-        /// and in whatever order they come, and for no more than the run.
         #[test]
         fn coverage_is_never_overstated(
             seen in measured(), more in measured(), occupied_ms in 0..2_000u64,
         ) {
-            for state in [seen, seen.and(more), seen.and(more).and(seen), seen.or_fuller(more)] {
-                prop_assert!(state.covered_ms <= state.stretch_ms());
+            let both = seen.and(more);
+            let merged = seen.or_fuller(more);
+            prop_assert_eq!(both, more.and(seen));
+            prop_assert_eq!(merged, more.or_fuller(seen));
+            prop_assert_eq!(merged.or_fuller(seen), merged);
+            for state in [seen, both, both.and(seen), merged] {
+                let span = u128::from(state.last.0 - state.first.0) + u128::from(state.period_ms);
+                prop_assert!(u128::from(state.covered_ms) <= span);
             }
-            let permille = covered(Some(seen), occupied_ms);
-            prop_assert_eq!(permille.is_none(), occupied_ms == 0);
-            prop_assert!(permille.is_none_or(|part| part <= 1_000));
-            prop_assert!(covered(None, occupied_ms).is_none_or(|part| part == 0));
+
+            // An honest floor rounds down by strictly less than one part per thousand.
+            let run = u128::from(occupied_ms);
+            for sample in [None, Some(seen)] {
+                let Some(part) = covered(sample, occupied_ms) else {
+                    prop_assert_eq!(run, 0);
+                    continue;
+                };
+                let actual = u128::from(part) * run;
+                let target = run.min(sample.map_or(0, |s| u128::from(s.covered_ms))) * 1_000;
+                prop_assert!(actual <= target && target < actual + run);
+            }
         }
     }
 }

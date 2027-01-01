@@ -216,10 +216,13 @@ pub fn label_ask_wanted(
 mod tests {
     use super::*;
 
+    use SufficiencyVerdict::*;
+    use UnknownReason::*;
+
     fn input(interval: (f64, f64)) -> SufficiencyInput {
         SufficiencyInput {
             families: 12,
-            floor_slices: [("short".to_owned(), 6)].into(),
+            floor_slices: [("short".into(), 6)].into(),
             min_families_per_slice: 5,
             retest_noise: Some(0.05),
             owner_margin: None,
@@ -233,74 +236,49 @@ mod tests {
 
     #[test]
     fn not_worse_worse_and_spanning_the_margin() {
-        assert!(sufficiency_card(input((-0.04, 0.1))).unwrap().approves());
-        assert_eq!(
-            sufficiency_card(input((-0.2, -0.06))).unwrap().verdict,
-            SufficiencyVerdict::Worse
-        );
-        assert_eq!(
-            sufficiency_card(input((-0.1, 0.1))).unwrap().verdict,
-            SufficiencyVerdict::Unknown(vec![UnknownReason::IntervalSpansMargin])
-        );
+        for (interval, expected) in [
+            ((-0.04, 0.1), NotWorse),
+            ((-0.2, -0.06), Worse),
+            ((-0.2, -0.05), Worse),
+            ((-0.05, 0.1), Unknown(vec![IntervalSpansMargin])),
+            ((-0.1, 0.1), Unknown(vec![IntervalSpansMargin])),
+        ] {
+            let card = sufficiency_card(input(interval)).unwrap();
+            assert_eq!(card.approves(), expected == NotWorse);
+            assert_eq!(card.verdict, expected);
+        }
+        assert_eq!(sufficiency_card(input((0.1, -0.1))), Err(SufficiencyRefusal::IntervalInvalid));
     }
 
     #[test]
     fn a_moved_set_reads_unknown_even_below_the_margin() {
-        let moved = SufficiencyInput {
-            set_changed: true,
-            ..input((-0.2, -0.06))
-        };
-        let card = sufficiency_card(moved).unwrap();
-        assert_eq!(
-            card.verdict,
-            SufficiencyVerdict::Unknown(vec![UnknownReason::SetChanged]),
-            "FIX 4732"
-        );
-        let no_canary = SufficiencyInput {
-            canary_diverged: None,
-            ..input((-0.04, 0.1))
-        };
-        assert!(!sufficiency_card(no_canary).unwrap().approves());
-    }
-
-    #[test]
-    fn label_ask_not_wanted_when_rubric_or_case_set_also_moved() {
-        for (rubric_changed, set_changed) in [(true, false), (false, true)] {
-            let card = sufficiency_card(SufficiencyInput {
-                rubric_changed,
-                set_changed,
-                ..input((-0.1, 0.1))
-            })
-            .unwrap();
-            assert_eq!(label_ask_wanted(&card, "proposal-1", "A", "B"), Ok(false));
+        for interval in [(-0.2, -0.06), (-0.1, 0.1), (-0.04, 0.1)] {
+            for (rubric_changed, set_changed, reason) in
+                [(true, false, RubricChanged), (false, true, SetChanged)]
+            {
+                let evidence = SufficiencyInput { rubric_changed, set_changed, ..input(interval) };
+                let card = sufficiency_card(evidence).unwrap();
+                let mut reasons = vec![reason];
+                if interval == (-0.1, 0.1) {
+                    reasons.push(IntervalSpansMargin);
+                }
+                assert_eq!(card.verdict, Unknown(reasons), "FIX 4732");
+                assert_eq!(label_ask_wanted(&card, "proposal-1", "A", "B"), Ok(false));
+            }
         }
     }
 
     #[test]
     fn a_label_is_asked_only_when_labels_could_settle_a_waiting_decision() {
-        let thin = SufficiencyInput {
-            floor_slices: [("short".to_owned(), 2)].into(),
-            ..input((-0.04, 0.1))
-        };
+        let mut thin = input((-0.04, 0.1));
+        thin.canary_diverged = None;
+        let card = sufficiency_card(thin.clone()).unwrap();
+        assert_eq!(card.verdict, Unknown(vec![NoCanary]));
+        assert!(!card.approves());
+        thin.canary_diverged = Some(false);
+        thin.floor_slices.insert("short".into(), 2);
         let card = sufficiency_card(thin).unwrap();
         assert_eq!(label_ask_wanted(&card, "proposal-1", "A", "B"), Ok(true));
-        assert_eq!(
-            label_ask_wanted(&card, "proposal-1", "A", "A"),
-            Err(SufficiencyRefusal::AskTextInvalid)
-        );
-        let moved = sufficiency_card(SufficiencyInput {
-            rubric_changed: true,
-            ..input((-0.04, 0.1))
-        })
-        .unwrap();
-        assert_eq!(
-            label_ask_wanted(&moved, "proposal-1", "A", "B"),
-            Ok(false),
-            "no label fixes a moved rubric"
-        );
-        assert_eq!(
-            sufficiency_card(input((0.1, -0.1))).unwrap_err(),
-            SufficiencyRefusal::IntervalInvalid
-        );
+        assert_eq!(label_ask_wanted(&card, "proposal-1", "A", "A"), Err(SufficiencyRefusal::AskTextInvalid));
     }
 }

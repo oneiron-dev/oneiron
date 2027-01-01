@@ -4,7 +4,7 @@
 use crate::APPLIED;
 use crate::bench::*;
 use crate::definitions::bytes;
-use crate::seat::create_note;
+use crate::seat::{create_note, step};
 use core_pack_api::definition::{ContextPatch, FieldValue, Sparse};
 use pack_agent_definitions::definition_forms::{ResolveAnswer, ResolveInput, SaveInput};
 use pack_agent_definitions::forms::{DefinitionListed, ListArgs};
@@ -13,10 +13,8 @@ use pack_agent_dispatch::verbs::SPAWN;
 use pack_agent_dispatch::{kinds, words};
 use pack_notes::verbs::CREATE;
 
-/// The Gate's row of a run that has what its start said itself.
 const HELD: &str = "gate.run_fork (gate.run_fork)";
 
-/// A change of the words of one block.
 fn saying(text: &str) -> ContextPatch {
     let says = Sparse::default().saying("aim", FieldValue::Text(text.into()));
     ContextPatch {
@@ -25,14 +23,10 @@ fn saying(text: &str) -> ContextPatch {
     }
 }
 
-/// An unnamed start with `context` behind it.
 fn in_context(launch: &Unnamed, context: &ContextPatch) -> Vec<u8> {
     [&[4], &bytes(launch)[1..], &bytes(context)].concat()
 }
 
-/// What a call changes of the view is kept once, with the run it opened. The same call after the vault was opened again
-/// names the same child, and nothing is queued or written for it; with another change, or with none, it is another start
-/// under a key that is taken. An erase of what the child was asked takes the change too.
 #[test]
 fn a_change_in_the_call_is_kept_once_and_a_repeat_on_other_terms_is_refused() {
     let mut bench = Bench::today(lead(&[CREATE]));
@@ -67,8 +61,6 @@ fn a_change_in_the_call_is_kept_once_and_a_repeat_on_other_terms_is_refused() {
     assert!(bench.holding_the_words().is_empty());
 }
 
-/// The change of one start is in no definition until whoever made that start saves it under a name. From then on the
-/// definition has it, and a start by that name copies no word of it into a row of its run.
 #[test]
 fn a_change_of_one_start_is_saved_only_when_asked_and_then_read_where_it_is_saved() {
     let mut bench = Bench::today(lead(&[CREATE, saved::SAVE]));

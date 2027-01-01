@@ -3,16 +3,14 @@
 
 use super::hooks::SEALED_HEAD;
 use super::jobs::AgedRow;
-use super::kinds::KindRow;
-use super::note::{Note, ROW_KINDS, fields_of, fields_of_fork, hangs_on, note_key, row_kind};
-use super::project_kind::{name_of_key, registration_for};
+use super::note::{Note, ROW_KINDS, field, fields_of, hangs_on, note_key, row_kind};
 use super::{Act, by_rule, no_such_note, wrote};
 use crate::forms::{CiteArgs, Cited, ClaimNamed, CreateArgs, Created, NoteNamed, NoteState, ReviewArgs, Status, UnciteArgs, Verdict};
 use crate::forms::{DiaryReadsCleared, EditArgs, Edited};
 use crate::dreamer_note_text::dreamer_note_text;
 use crate::note_edit::changed_span;
 use crate::note_kinds::{
-    Level, NoteOverrides, SHIPPED_KINDS, check_overrides, note_defaults, shipped_kind_defaults,
+    Level, NoteOverrides, check_overrides, note_defaults,
 };
 use crate::note_lifecycle::{
     EditAction, archive_or_restore_allowed, edit_action, seal_allowed,
@@ -21,14 +19,14 @@ use crate::note_write_floor::check_note_birth;
 use crate::{keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::document::{DocumentId, TextChange, TextCursor, Version};
+use core_pack_api::document::{DocumentId, OpId, TextChange, TextCursor, Version};
 use core_pack_api::rows::memory::{ClaimId, EntityId, NewEntity, TABLE_ENTITY, WriterClass, claim_key, entity_id};
 use core_pack_api::rows::memory::Source;
-use core_pack_api::rows::scope::{Moment, level};
+use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, RowKey};
 use core_pack_api::Answer;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The most tags, targets, sources or cited claims one call names, and the most bytes of a title or a tag: ceilings
 /// that keep the process alive, set high; no policy. A note's text has no ceiling here (`notes.note.max_bytes`).
@@ -111,14 +109,29 @@ pub(super) fn place_bytes(place: &core_pack_api::rows::scope::Place) -> Vec<u8> 
     postcard::to_allocvec(place).unwrap_or_default()
 }
 
+pub(super) struct NoteWrite {
+    pub origin: Vec<u8>,
+    pub place: Place,
+    pub title: String,
+    pub text: String,
+    pub fields: BTreeMap<String, String>,
+    pub source: Source,
+    pub written_from: Vec<RowKey>,
+}
+
 impl Act<'_> {
-    /// A new note of `kind` at the call's place, written by Memory's move: the entity, its first text, their
-    /// lineage and index entries in one batch. The birth checks are the caller's. `stored_as` is the kind of its
-    /// row (`note::row_kind` at its birth; the row's own kind when its text is written again): a note put for its
-    /// writer alone is a row only its holders read, with no index entry.
-    #[allow(clippy::too_many_arguments)]
-    pub fn put_note(&self, stored_as: &Name, origin: Vec<u8>, kind: &str, title: String, text: String, tags: &[String], about: &[Id], overrides: &NoteOverrides, run: Option<Id>, source: core_pack_api::rows::memory::Source, written_from: Vec<core_pack_api::rows::store::RowKey>) -> Result<(Id, Batch), Refusal> {
-        let new = NewEntity { origin, place: self.cx.place, label: title, fields: fields_of(kind, tags, about, overrides, run), level: level::PRIVATE, document: Some(text), source, written_from };
+    // The row kind fixes who may read the note for its lifetime, even after a kind setting changes.
+    pub(super) fn put_note(&self, stored_as: &Name, write: NoteWrite) -> Result<(Id, Batch), Refusal> {
+        let new = NewEntity {
+            origin: write.origin,
+            place: write.place,
+            label: write.title,
+            fields: write.fields,
+            level: level::PRIVATE,
+            document: Some(write.text),
+            source: write.source,
+            written_from: write.written_from,
+        };
         let (EntityId(note), batch) = self.core.memory().put_entity(
             self.view,
             self.kind(stored_as),
@@ -128,37 +141,8 @@ impl Act<'_> {
         Ok((note, batch))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn put_fork_note(
-        &self,
-        stored_as: &Name,
-        place: core_pack_api::rows::scope::Place,
-        origin: Vec<u8>,
-        kind: &str,
-        title: String,
-        text: String,
-        tags: &[String],
-        about: &[Id],
-        overrides: &NoteOverrides,
-        fork_of: Id,
-        source: core_pack_api::rows::memory::Source,
-        written_from: Vec<core_pack_api::rows::store::RowKey>,
-    ) -> Result<(Id, Batch), Refusal> {
-        let fields = fields_of_fork(kind, tags, about, overrides, fork_of);
-        let new = NewEntity {
-            origin,
-            place,
-            label: title,
-            fields,
-            level: level::PRIVATE,
-            document: Some(text),
-            source,
-            written_from,
-        };
-        let kind_decl = self.kind(stored_as);
-        let (EntityId(note), batch) =
-            self.core.memory().put_entity(self.view, kind_decl, &self.write_context(), new)?;
-        Ok((note, batch))
+    fn written_pin(&self, note: Id, batch: &Batch) -> Option<OpId> {
+        self.core.memory().version_written(self.view, batch, EntityId(note))?.pin()
     }
 
     /// The origin of a note: the caller's own name for it, kept apart per caller and per place (a note is placed:
@@ -183,32 +167,13 @@ impl Act<'_> {
     }
 }
 
-/// As in `notes.kind.list`, the scan supplies names, not which registration stands here.
-fn kind_names_in_force(act: &Act) -> Vec<String> {
-    let mut names = BTreeSet::from(SHIPPED_KINDS.map(|(kind, _)| kind.to_owned()));
-    names.extend(
-        act.view
-            .scan(&kinds::KIND, b"")
-            .into_iter()
-            .filter(|(_, row)| row.kind == kinds::KIND)
-            .filter_map(|(key, _)| name_of_key(&key)),
-    );
-    names
-        .into_iter()
-        .filter(|kind| {
-            shipped_kind_defaults(kind).is_some()
-                || registration_for(act.view, kind, &act.cx.place)
-                    .and_then(|(_, row)| row.read_in_form::<KindRow>().ok())
-                    .is_some_and(|stored| !stored.archived)
-        })
-        .filter(|kind| act.kind_in_force(kind, &act.cx.place).is_some())
-        .collect()
-}
-
 const MAX_LISTED_KINDS: usize = 32;
 
 fn unknown_kind(act: &Act, kind: &str) -> Refusal {
-    let names = kind_names_in_force(act);
+    let mut names: Vec<_> = act.kind_names()
+        .filter(|kind| act.kind_in_force(kind, &act.cx.place).is_some())
+        .collect();
+    names.sort();
     let (listed, rest) = names.split_at(names.len().min(MAX_LISTED_KINDS));
     let mut why = format!("no kind of note {kind:?} is in force here");
     if !listed.is_empty() {
@@ -242,7 +207,6 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
     check_overrides(&overrides).map_err(|_| by_rule("days are named exactly with an archive_after_days override, and are positive"))?;
     let in_force = note_defaults(kind, &overrides);
     let bytes = within_the_cap(act, &args.text)?;
-    // Not set: no floor.
     let min_chars = act
         .setting_int(&keys::AUTO_MIN_CHARS)
         .map_or(0, |n| u64::try_from(n).unwrap_or(0));
@@ -279,11 +243,17 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
         }
     }
     let stored_as = row_kind(in_force.level == Level::WriterOnly);
-    let (note, batch) = act.put_note(&stored_as, origin, &args.kind, args.title, args.text, &args.tags, &args.about, &overrides, None, args.source, args.written_from)?;
-    let pin = act.core
-        .memory()
-        .version_written(act.view, &batch, EntityId(note))
-        .and_then(|version| version.pin());
+    let write = NoteWrite {
+        origin,
+        place: act.cx.place,
+        title: args.title,
+        text: args.text,
+        fields: fields_of(&args.kind, &args.tags, &args.about, &overrides, None),
+        source: args.source,
+        written_from: args.written_from,
+    };
+    let (note, batch) = act.put_note(&stored_as, write)?;
+    let pin = act.written_pin(note, &batch);
     wrote(&Created { note, bytes, pin }, batch)
 }
 
@@ -297,33 +267,44 @@ pub fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
         let why = format!("the note is archived: take it back with {restore} to edit it");
         return Err(archived.map_or_else(no_such_note, |_| Refusal::new(words::ARCHIVED, why)));
     };
-    match edit_action(act.sealed(note.id), act.approval(note.id).is_some()) {
-        EditAction::RefuseSealed => return Err(Refusal::new(words::SEALED, SEALED_HEAD)),
-        EditAction::ForkDraft => return fork_approved(act, &note, args.text),
-        EditAction::InPlace => {}
+    let (status, approval) = act.seal_info(note.id);
+    let action = edit_action(status == Status::Sealed, approval.is_some());
+    if action == EditAction::RefuseSealed {
+        return Err(Refusal::new(words::SEALED, SEALED_HEAD));
     }
     let bytes = within_the_cap(act, &args.text)?;
     let head = DocumentId::head(EntityId(note.id));
-    // A document that is not here whole, or not this reader's to read whole, takes no new whole text.
-    let read = act.core.memory().read_at(act.view, head, None);
-    let read = read.ok_or_else(no_such_note)?;
-    let edited = |version: &Version| Edited {
-        note: note.id,
-        bytes,
-        pin: version.pin(),
-    };
+    let read = act.core.memory().read_at(act.view, head, None).ok_or_else(no_such_note)?;
     let Some((from, to, insert)) = changed_span(&read.text, &args.text) else {
-        return wrote(&edited(&read.version), Batch::new());
-    };
-    let change = TextChange {
-        from: read.cursor(from),
-        to: read.cursor(to),
-        insert: insert.to_owned(),
+        return wrote(&Edited { note: note.id, bytes, pin: read.version.pin() }, Batch::new());
     };
     let source = match act.writer().class {
         WriterClass::Human => Source::UserStated,
         WriterClass::Agent => Source::Generated,
         _ => Source::ToolOutput,
+    };
+    if action == EditAction::ForkDraft {
+        // Approval replaces the parent later. Until then keep its head and its readers intact.
+        let mut fields = note.copied_fields(None);
+        fields.insert(field::FORK_OF.to_owned(), note.id.to_hex());
+        let write = NoteWrite {
+            origin: act.origin_of(None),
+            place: note.row.place,
+            title: note.body.label,
+            text: args.text,
+            fields,
+            source,
+            written_from: act.core.memory().sources_of(act.view, &note_key(note.id))
+                .map_or_else(Vec::new, |s| s.shown),
+        };
+        let (fork, batch) = act.put_note(&note.row.kind, write)?;
+        let pin = act.written_pin(fork, &batch);
+        return wrote(&Edited { note: fork, bytes, pin }, batch);
+    }
+    let change = TextChange {
+        from: read.cursor(from),
+        to: read.cursor(to),
+        insert: insert.to_owned(),
     };
     let (version, batch) = act.core.memory().edit(
         act.view,
@@ -335,47 +316,7 @@ pub fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
         source,
         &[],
     )?;
-    wrote(&edited(&version), batch)
-}
-
-/// Opens a draft fork of an approved note: the approved note's head stays untouched and the new draft
-/// carries `fork_of` naming it so `notes.approve` on the fork replaces it atomically.
-fn fork_approved(act: &Act, note: &Note, new_text: String) -> Result<Answer, Refusal> {
-    let bytes = within_the_cap(act, &new_text)?;
-    let head = DocumentId::head(EntityId(note.id));
-    let read = act.core.memory().read_at(act.view, head, None).ok_or_else(no_such_note)?;
-    if read.text == new_text {
-        return wrote(&Edited { note: note.id, bytes, pin: read.version.pin() }, Batch::new());
-    }
-    let source = match act.writer().class {
-        WriterClass::Human => Source::UserStated,
-        WriterClass::Agent => Source::Generated,
-        _ => Source::ToolOutput,
-    };
-    let written_from = act.core
-        .memory()
-        .sources_of(act.view, &note_key(note.id))
-        .map_or_else(Vec::new, |s| s.shown);
-    let origin = act.origin_of(None);
-    let (fork, batch) = act.put_fork_note(
-        &note.row.kind,
-        note.row.place,
-        origin,
-        note.kind(),
-        note.body.label.clone(),
-        new_text,
-        &note.tags(),
-        &note.about(),
-        &note.overrides(),
-        note.id,
-        source,
-        written_from,
-    )?;
-    let pin = act.core
-        .memory()
-        .version_written(act.view, &batch, EntityId(fork))
-        .and_then(|version| version.pin());
-    wrote(&Edited { note: fork, bytes, pin }, batch)
+    wrote(&Edited { note: note.id, bytes, pin: version.pin() }, batch)
 }
 
 /// `notes.seal`: the head and its version are frozen once (FIX 2401): sealing a sealed note keeps the first seal.
@@ -434,38 +375,46 @@ pub fn approve(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
         superseded_by: None,
     };
     let mut batch = act.put_on_note(kinds::SEAL, &note, "/seal", &seal)?;
-    if let Some(mut prev_id) = note.fork_of() {
-        let mut seen = std::collections::BTreeSet::new();
-        while seen.insert(prev_id) && seen.len() <= 1024 {
-            match act.seal_row(prev_id).and_then(|s| s.superseded_by) {
-                Some(next) if next != note.id => prev_id = next,
-                _ => break,
-            }
-        }
-        if prev_id != note.id {
-            if let Ok(prev) = act.note_whoever_wrote_it(prev_id) {
-                if let Some(prev_seal) = act.seal_row(prev.id) {
-                    let replaced = SealRow { superseded_by: Some(note.id), ..prev_seal };
-                    batch = batch.and(act.put_on_note(kinds::SEAL, &prev, "/seal", &replaced)?);
-                }
-                let arch = act.core.memory().archive(
-                    act.view,
-                    &act.write_context(),
-                    &note_key(prev.id),
-                )?;
-                batch = batch.and(arch);
-            } else if let Some(prev) = act.archived_note(prev_id) {
-                if let Some(prev_seal) = act.seal_row(prev.id) {
-                    let replaced = SealRow { superseded_by: Some(note.id), ..prev_seal };
-                    let key = hangs_on(kinds::SEAL, prev.id, "/seal");
-                    let draft = Draft::in_form(key, kinds::SEAL, prev.row.place, &replaced)
-                        .map_err(|_| by_rule("the seal row does not encode"))?;
-                    batch = batch.put(draft);
-                }
-            }
-        }
+    if let Some(parent) = note.fork_of() {
+        batch = supersede(act, batch, parent, note.id)?;
     }
     wrote(&state, batch)
+}
+
+// Sibling drafts may race. Replace the current approved descendant of the fork's parent.
+fn supersede(act: &Act, mut batch: Batch, mut parent: Id, successor: Id) -> Result<Batch, Refusal> {
+    let mut seen = BTreeSet::new();
+    while seen.insert(parent) && seen.len() <= 1024 {
+        match act.seal_row(parent).and_then(|row| row.superseded_by) {
+            Some(next) if next != successor => parent = next,
+            _ => break,
+        }
+    }
+    if parent == successor {
+        return Ok(batch);
+    }
+    let replacement = || act.seal_row(parent).map(|seal| SealRow {
+        superseded_by: Some(successor),
+        ..seal
+    });
+    if let Ok(prev) = act.note_whoever_wrote_it(parent) {
+        if let Some(seal) = replacement() {
+            batch = batch.and(act.put_on_note(kinds::SEAL, &prev, "/seal", &seal)?);
+        }
+        batch = batch.and(act.core.memory().archive(
+            act.view,
+            &act.write_context(),
+            &note_key(parent),
+        )?);
+    } else if let Some(prev) = act.archived_note(parent)
+        && let Some(seal) = replacement()
+    {
+        let key = hangs_on(kinds::SEAL, parent, "/seal");
+        let draft = Draft::in_form(key, kinds::SEAL, prev.row.place, &seal)
+            .map_err(|_| by_rule("the seal row does not encode"))?;
+        batch = batch.put(draft);
+    }
+    Ok(batch)
 }
 
 /// `notes.archive`: Memory's archive mark. The note is out of the lists and the search, and stays.

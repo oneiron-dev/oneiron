@@ -9,9 +9,9 @@ mod line;
 
 use super::cards::{Cards, Holder};
 use super::renting::claim;
-use super::{Call, answer, numbered, part, parted, refuse};
+use super::{Call, answer, ended_at_zero, numbered, part, parted, refuse};
 use super::{orders, place_exit, renting};
-use crate::after::{AfterPick, RetryPolicy, after_rule, pick_of, retry_schedule};
+use crate::after::{AfterPick, RetryPolicy, after_decision, pick_of};
 use crate::decider::{self, SlotPolicy};
 use crate::fleet::cache::Warm;
 use crate::fleet::card;
@@ -19,9 +19,9 @@ use crate::fleet::disk::{self, Book};
 use crate::fleet::window::{self, Terms};
 use crate::forms::{
     AttemptPhase, AttemptRef, AttemptRow, Blocker, BoxDownRow, BoxRow, BoxState, CancelRow,
-    DECIDED_BY_DEFAULT, Decision, End, OfferRow, OpenRow, OrderRow, OrderStands, OrderState,
-    OrderStateRow, PassReport, PlacementRow, RentState, Rental, SlotAnswer, SteerLevel, SteerRow,
-    Wait, WorkloadRow, slots,
+    DECIDED_BY_DEFAULT, Decision, End, OfferRow, OrderRow, OrderStands, OrderState, OrderStateRow,
+    PassReport, PlacementRow, RentState, Rental, SlotAnswer, SteerLevel, SteerRow, Wait,
+    WorkloadRow, slots,
 };
 use crate::{blocker, fit, keys, kinds, ports, purposes, rank, words};
 use boxes::boxes_looked_up;
@@ -39,36 +39,12 @@ pub(crate) fn attempt_key(order: Id, n: u16) -> Id {
     Id::of(purposes::ATTEMPT_KEY, &[order.as_bytes(), &n.to_be_bytes()])
 }
 
-// Only a placement with no attempt by the end of its start window can
-// take the unasked-launch cancellation path, never a serving lookup.
-fn expired_placement(
-    placement: &PlacementRow,
-    n: u16,
-    now: Moment,
-    window_ms: u64,
-) -> Option<AttemptRow> {
-    fit::window_passed(placement.at, now, window_ms).then_some(AttemptRow {
-        phase: AttemptPhase::Unconfirmed,
-        key: placement.key,
-        machine: placement.machine,
-        try_number: u32::from(n),
-        cutoff_at: None,
-        started_at: now,
-        end: None,
-        unconfirmed_since: Some(now),
-        launch_not_asked: true,
-        lookup_erred_since: None,
-        output_owed_since: None,
-        scope_not_known: false,
-    })
-}
-
 struct Waiting {
     id: Id,
     order: OrderRow,
     state: OrderStateRow,
     next: u16,
-    started_before: bool,
+    expired: bool,
     scope: Option<Place>,
     company: Option<Id>,
     steering: Option<SteerRow>,
@@ -137,10 +113,7 @@ fn after_end(
     }
     let pinned = call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload))?;
     let tries = &state.tries_by_cause;
-    let (default_pick, rule) = after_rule(order, &pinned.pin, end, tries, retry, now);
-    // A retry stays lawful once the rule's own tries are used: it then waits as the next one would have.
-    let schedule = retry_schedule(&end.cause, order, tries, retry);
-    let retry_at = schedule.map(|(_, _, wait)| Moment(now.0.saturating_add(wait)));
+    let (default_pick, rule, retry_at) = after_decision(order, &pinned.pin, end, tries, retry, now);
     let (tried, retry_safe) = (attempt.try_number, pinned.pin.retry_safe);
     let ended = format!(
         "cause={}, tries={tried}, retry_safe={retry_safe}",
@@ -169,11 +142,6 @@ fn after_end(
 impl Waiting {
     fn level(&self) -> SteerLevel {
         self.steering.as_ref().map(|s| s.level).unwrap_or_default()
-    }
-
-    /// Its `Until` time passed before an attempt was made: this pass gives it up, so it takes no share.
-    fn expired(&self, now: Moment) -> bool {
-        !self.started_before && matches!(self.order.wait, Wait::Until(until) if until <= now)
     }
 
     /// What a decider is told of the order when it ranks the line, in one phrase. An order that names no request has
@@ -334,6 +302,22 @@ impl Waiting {
         })
     }
 
+    // A later order in this pass must already see the bytes promised to this one.
+    fn promise_disk(&self, call: &Call, book: &mut Book, machine: Id, key: Id) -> bool {
+        let workload = RowKey::by_id(kinds::WORKLOAD, self.order.workload);
+        let Some(pinned) = call.row::<WorkloadRow>(&workload) else {
+            return false;
+        };
+        let request = &self.order.request;
+        let claim =
+            place_exit::asker(call, book, self.id, None).claim(&pinned.pin, request, machine);
+        let attempt = AttemptRef {
+            order: self.id,
+            n: self.next,
+        };
+        book.promise(claim.as_ref(), request, machine, attempt, key)
+    }
+
     /// Use the same match as placement, not the text of a device limit. A hold
     /// earlier in the pass can change which card an unpinned request would take.
     fn card(&self, machine: Id, offer: &OfferRow) -> Option<CardKey> {
@@ -454,32 +438,6 @@ fn choice(
     decision
 }
 
-/// A held order: set aside by its caller. It enters no choice, asks no decider, holds no capacity and uses none of
-/// its company's share; its state says why it waits. A hold masks no cancel (read before this) and no expiry: a held
-/// order whose `Until` passed before an attempt was made is given up, as the pass gives up any such order.
-fn set_aside(
-    call: &Call,
-    batch: &mut Batch,
-    report: &mut PassReport,
-    (id, order, started_before): (Id, &OrderRow, bool),
-    mut state: OrderStateRow,
-    row: &SteerRow,
-) -> Result<(), Refusal> {
-    if !started_before && matches!(order.wait, Wait::Until(until) if until <= call.cx.at) {
-        state.state = OrderState::GivenUp {
-            why: words::WAIT_OVER,
-        };
-        return close(call, batch, report, id, state);
-    }
-    state.state = OrderState::Open {
-        blocked: super::steer::blockers_for(row),
-        earliest: None,
-    };
-    write_state(call, batch, id, state)?;
-    report.waiting += 1;
-    Ok(())
-}
-
 enum FitOutcome {
     Ready(choice::Chosen),
     Blocked(Vec<Blocker>),
@@ -533,6 +491,303 @@ struct PassState<'a> {
 }
 
 impl PassState<'_> {
+    // A concurrent cancel or write-off must invalidate a changed state. Even
+    // an unchanged wait counts in this pass's report.
+    fn write_state(
+        &mut self,
+        id: Id,
+        mut row: OrderStateRow,
+        next: OrderState,
+    ) -> Result<(), Refusal> {
+        let call = self.call;
+        row.state = next;
+        if call.state(id).as_ref() != Some(&row) {
+            let draft = call.draft_beside(
+                &RowKey::by_id(kinds::ORDER, id),
+                part(kinds::ORDER_STATE, id, &[]),
+                &row,
+            )?;
+            self.batch = call.put_as_read(std::mem::take(&mut self.batch), draft);
+        }
+        if matches!(row.state, OrderState::Open { .. }) {
+            self.report.waiting += 1;
+        }
+        Ok(())
+    }
+
+    fn close(&mut self, id: Id, row: OrderStateRow, closed: OrderState) -> Result<(), Refusal> {
+        if matches!(closed, OrderState::Open { .. } | OrderState::Placed { .. }) {
+            return Err(refuse(
+                words::ORDER_CLOSED,
+                "an order is closed only with a closed state",
+            ));
+        }
+        self.write_state(id, row, closed)?;
+        let batch = claim::stop(self.call, std::mem::take(&mut self.batch), id)?;
+        self.batch = batch.delete(part(kinds::OPEN, id, &[]));
+        self.report.closed.push(id);
+        Ok(())
+    }
+
+    fn write_pooled(
+        &mut self,
+        id: Id,
+        row: OrderStateRow,
+        pooled: OrderState,
+    ) -> Result<(), Refusal> {
+        let call = self.call;
+        let closed = Terms::of(call, id).and_then(|terms| terms.closed(call));
+        self.batch = window::record(call, std::mem::take(&mut self.batch), id, closed.as_ref())?;
+        if matches!(pooled, OrderState::Open { .. }) {
+            return self.write_state(id, row, pooled);
+        }
+        let cancel_key = part(kinds::CANCEL, id, &[]);
+        if let Some(cancel) = call.row::<CancelRow>(&cancel_key) {
+            let ended = card::after_its_end(call, id, cancel)?;
+            let draft = call.draft_beside(&RowKey::by_id(kinds::ORDER, id), cancel_key, &ended)?;
+            self.batch = call.put_as_read(std::mem::take(&mut self.batch), draft);
+        }
+        self.close(id, row, pooled)
+    }
+
+    fn check_confirmation(
+        &mut self,
+        id: Id,
+        n: u16,
+        row: OrderStateRow,
+        placement: &PlacementRow,
+        attempt: Option<AttemptRow>,
+        window_ms: u64,
+    ) -> Result<(), Refusal> {
+        if let Some(mut attempt) = attempt {
+            if waits_unconfirmed(&row.state) {
+                self.write_state(id, row, OrderState::Placed { n })?;
+            }
+            let offer = self
+                .offers
+                .iter()
+                .find(|(machine, _)| *machine == attempt.machine);
+            if offer.is_none_or(|(_, offer)| fit::window_passed(offer.seen_at, self.now, window_ms))
+            {
+                attempt.phase = AttemptPhase::Unconfirmed;
+                attempt.unconfirmed_since = Some(self.now);
+                self.update_attempt(id, n, &attempt)?;
+            }
+            return Ok(());
+        }
+
+        // A launch may have reached the machine without its row reaching
+        // this pass. The inferred expiry must never overwrite that row.
+        let suspension = super::serving::meter_suspension_key(id, n);
+        if self.call.view.get(&suspension).is_some()
+            || !fit::window_passed(placement.at, self.now, window_ms)
+        {
+            return Ok(());
+        }
+        let row = AttemptRow {
+            phase: AttemptPhase::Unconfirmed,
+            key: placement.key,
+            machine: placement.machine,
+            try_number: u32::from(n),
+            cutoff_at: None,
+            started_at: self.now,
+            end: None,
+            unconfirmed_since: Some(self.now),
+            launch_not_asked: true,
+            lookup_erred_since: None,
+            output_owed_since: None,
+            scope_not_known: false,
+        };
+        let key = numbered(kinds::ATTEMPT, id, n);
+        let draft = self
+            .call
+            .draft_beside(&RowKey::by_id(kinds::ORDER, id), key.clone(), &row)?;
+        self.batch = std::mem::take(&mut self.batch)
+            .expect(key, Expected::Absent)
+            .put(draft);
+        Ok(())
+    }
+
+    fn collect_waiting(
+        &mut self,
+        worlds: &BTreeSet<String>,
+        retry: &RetryPolicy,
+        window_ms: u64,
+    ) -> Result<Vec<Waiting>, Refusal> {
+        let call = self.call;
+        let now = self.now;
+        let mut waiting = Vec::new();
+        for id in call.open_order_ids() {
+            let (Some(order), Some(mut row)) = (
+                call.row::<OrderRow>(&RowKey::by_id(kinds::ORDER, id)),
+                call.state(id),
+            ) else {
+                continue;
+            };
+            if let Some(pooled) = card::state_of(call, id)? {
+                self.write_pooled(id, row, pooled)?;
+                continue;
+            }
+            let (scope, company) = cohort(call, worlds, id, &order);
+            let last_placement = call.placements(id).pop();
+            let last = last_placement.as_ref().map(|(n, _)| *n);
+            let attempts = call.attempts(id);
+            let started_before = attempts.iter().any(|(_, a)| {
+                !a.end
+                    .as_ref()
+                    .is_some_and(|e| is_measured_presend_veto(call, &order, a, e))
+            });
+            let cancel = call.row::<CancelRow>(&part(kinds::CANCEL, id, &[]));
+            let cancelled = cancel.is_some();
+            if let Some((n, placement)) = last_placement {
+                let mut by = Holder {
+                    scope,
+                    ..Holder::placed(id, &order, &placement)
+                };
+                let attempt = attempts
+                    .into_iter()
+                    .find_map(|(m, a)| (m == n).then_some(a));
+                match attempt {
+                    Some(mut attempt) if attempt.phase == AttemptPhase::Unconfirmed => {
+                        if attempt.launch_not_asked && cancelled {
+                            attempt.phase = AttemptPhase::Ended;
+                            attempt.end = Some(ended_at_zero(words::STOPPED));
+                            self.update_attempt(id, n, &attempt)?;
+                            let batch = std::mem::take(&mut self.batch);
+                            self.batch = super::serving::record_stop(
+                                call, batch, id, cancel, None, &attempt,
+                            )?;
+                        } else if claim::box_is_over(call, &placement) {
+                            // A lost box can give no further evidence. The next pass handles its end.
+                            let last = attempt.unconfirmed_since.unwrap_or(now);
+                            attempt.phase = AttemptPhase::Ended;
+                            attempt.end = Some(End {
+                                cause: words::LOST,
+                                occupied_ms: last.0.saturating_sub(attempt.started_at.0),
+                                exit: None,
+                                checkpoint: None,
+                            });
+                            self.update_attempt(id, n, &attempt)?;
+                            self.report.waiting += 1;
+                            continue;
+                        } else {
+                            self.still_has(&order, &placement, by, false);
+                            let blocked =
+                                vec![blocker::unconfirmed(&attempt, call.write_off_wait_ms())];
+                            let earliest = blocker::earliest(&blocked);
+                            self.write_state(id, row, OrderState::Open { blocked, earliest })?;
+                            continue;
+                        }
+                    }
+                    Some(
+                        ref attempt @ AttemptRow {
+                            end: Some(ref end), ..
+                        },
+                    ) => {
+                        // Apply the after rule only once, including an end confirmed late.
+                        let just_ended = row.state == (OrderState::Placed { n })
+                            || waits_unconfirmed(&row.state);
+                        if just_ended
+                            && !cancelled
+                            && let Some(closed) =
+                                after_end(call, &order, attempt, end, &mut row, retry, now)
+                        {
+                            self.close(id, row, closed)?;
+                            continue;
+                        }
+                    }
+                    active => {
+                        by.until = active.as_ref().and_then(|attempt| attempt.cutoff_at);
+                        self.check_confirmation(id, n, row, &placement, active, window_ms)?;
+                        // A placement still holds its share in the pass that first loses confirmation.
+                        let machine = placement.machine;
+                        let split = multi_device(&self.offers, machine);
+                        self.count_active(&order, machine, &placement.devices, company, split);
+                        self.still_has(&order, &placement, by, true);
+                        continue;
+                    }
+                }
+            }
+            if cancelled {
+                self.close(id, row, OrderState::Cancelled)?;
+                continue;
+            }
+            let terms = Terms::of(call, id);
+            if let Some(why) = terms.as_ref().and_then(|terms| terms.over(call, &order)) {
+                self.close(id, row, OrderState::GivenUp { why })?;
+                continue;
+            }
+
+            // A concurrent steer or pool booking invalidates this placement, and vice versa.
+            let steer_key = part(kinds::STEER, id, &[]);
+            let steering = call.row::<SteerRow>(&steer_key);
+            self.batch = call.expect_all(
+                std::mem::take(&mut self.batch),
+                [steer_key, card::booking_key(id)],
+            );
+            let next = last.map_or(1, |n| n + 1);
+            let expired =
+                !started_before && matches!(order.wait, Wait::Until(until) if until <= now);
+            if let Some(held) = steering.as_ref().filter(|row| row.held) {
+                self.batch = claim::interrupted(call, std::mem::take(&mut self.batch), id, next)?;
+                if expired {
+                    let why = words::WAIT_OVER;
+                    self.close(id, row, OrderState::GivenUp { why })?;
+                } else {
+                    let state = OrderState::Open {
+                        blocked: super::steer::blockers_for(held),
+                        earliest: None,
+                    };
+                    self.write_state(id, row, state)?;
+                }
+                continue;
+            }
+            waiting.push(Waiting {
+                id,
+                order,
+                state: row,
+                next,
+                expired,
+                scope,
+                company,
+                steering,
+                closed: terms.as_ref().and_then(|terms| terms.closed(call)),
+                terms,
+            });
+        }
+        Ok(waiting)
+    }
+
+    fn count_active(
+        &mut self,
+        order: &OrderRow,
+        machine: Id,
+        devices: &[String],
+        company: Option<Id>,
+        split: bool,
+    ) {
+        self.shares
+            .count(machine, devices, company, order.cutoff_ms, split);
+        *self.running.entry(order.workload).or_default() += 1;
+        for cap in &order.limits.caps {
+            *self.capped.entry(cap.clone()).or_default() += 1;
+        }
+    }
+
+    // A late report from the machine takes precedence over an inference made
+    // here. A concurrent report changes the version and rejects the whole batch.
+    fn update_attempt(&mut self, id: Id, n: u16, row: &AttemptRow) -> Result<(), Refusal> {
+        let draft = self.call.draft_beside(
+            &RowKey::by_id(kinds::ORDER, id),
+            numbered(kinds::ATTEMPT, id, n),
+            row,
+        )?;
+        self.batch = self
+            .call
+            .put_as_read(std::mem::take(&mut self.batch), draft);
+        Ok(())
+    }
+
     /// `by`, whose attempt has no end, still has the cards of its placement (`Cards::take_by_run`).
     fn still_has(&mut self, order: &OrderRow, placement: &PlacementRow, by: Holder, known: bool) {
         let mut offers = self.offers.iter();
@@ -594,27 +849,13 @@ impl PassState<'_> {
         if let Some(row) = &job.steering {
             blocked = super::steer::with_blockers(blocked, row);
         }
-        let waiting = OrderStateRow {
-            state: OrderState::Open { blocked, earliest },
-            retry_not_before: not_before.or(job.state.retry_not_before),
-            ..job.state.clone()
-        };
-        write_state(self.call, &mut self.batch, job.id, waiting)?;
-        self.report.waiting += 1;
-        Ok(())
+        let mut row = job.state.clone();
+        row.retry_not_before = not_before.or(row.retry_not_before);
+        self.write_state(job.id, row, OrderState::Open { blocked, earliest })
     }
 
     fn record_give_up(&mut self, job: &Waiting, why: Name) -> Result<(), Refusal> {
-        close(
-            self.call,
-            &mut self.batch,
-            &mut self.report,
-            job.id,
-            OrderStateRow {
-                state: OrderState::GivenUp { why },
-                ..job.state.clone()
-            },
-        )
+        self.close(job.id, job.state.clone(), OrderState::GivenUp { why })
     }
 
     fn plan_start(
@@ -627,26 +868,18 @@ impl PassState<'_> {
         let (id, n, order) = (chosen.order, job.next, &job.order);
         let machine = chosen.machine;
         let key = attempt_key(id, n);
-        let offered = self.offers.iter().any(|(m, _)| *m == machine);
-        if !offered || !self.promise_disk(job, machine, key) {
-            return Ok(());
-        }
         let Some((_, offer)) = self.offers.iter_mut().find(|(m, _)| *m == machine) else {
             return Ok(());
         };
+        if !job.promise_disk(self.call, &mut self.book, machine, key) {
+            return Ok(());
+        }
         let split = offer.facts.devices.len() > 1;
         let met = self.cards.met(id, &order.request, offer);
         let met = met.as_ref().unwrap_or(offer);
         let devices =
             fit::devices_for(&order.request, met, &order.limits.devices).unwrap_or_default();
         let until = window::cutoff_at(job.terms.as_ref(), order, self.now);
-        fit::hold(
-            offer,
-            &self.book.borne_by_scalar(key, &order.request),
-            &devices,
-            key,
-            until,
-        );
         let by = Holder {
             order: id,
             key,
@@ -654,26 +887,13 @@ impl PassState<'_> {
             served: (self.now, position, order.placed_at),
             until,
         };
-        self.cards.take(machine, &devices, &order.request, &by);
-        write_state(
-            self.call,
-            &mut self.batch,
-            id,
-            OrderStateRow {
-                state: OrderState::Placed { n },
-                retry_not_before: None,
-                ..job.state.clone()
-            },
-        )?;
+        self.cards
+            .reserve(&self.book, offer, machine, &devices, &order.request, &by);
+        let mut row = job.state.clone();
+        row.retry_not_before = None;
+        self.write_state(id, row, OrderState::Placed { n })?;
         self.report.placed.push((id, n, machine));
-        *self.running.entry(order.workload).or_default() += 1;
-        order
-            .limits
-            .caps
-            .iter()
-            .for_each(|cap| *self.capped.entry(cap.clone()).or_default() += 1);
-        self.shares
-            .count(machine, &devices, job.company, order.cutoff_ms, split);
+        self.count_active(order, machine, &devices, job.company, split);
         self.starts.push(Start {
             chosen,
             devices,
@@ -681,27 +901,6 @@ impl PassState<'_> {
             weight,
         });
         Ok(())
-    }
-
-    /// Charges the disk of a start to the ledger, before anything else of it is written. A later order of this pass
-    /// finds the bytes gone, and so does every other act once the ledger's row lands with the placement.
-    fn promise_disk(&mut self, job: &Waiting, machine: Id, key: Id) -> bool {
-        let workload = RowKey::by_id(kinds::WORKLOAD, job.order.workload);
-        let Some(pinned) = self.call.row::<WorkloadRow>(&workload) else {
-            return false;
-        };
-        let request = &job.order.request;
-        let claim = super::place_exit::asker(self.call, &self.book, job.id, None).claim(
-            &pinned.pin,
-            request,
-            machine,
-        );
-        let attempt = AttemptRef {
-            order: job.id,
-            n: job.next,
-        };
-        self.book
-            .promise(claim.as_ref(), request, machine, attempt, key)
     }
 
     fn write_starts(&mut self, by_id: &BTreeMap<Id, &Waiting>) -> Result<(), Refusal> {
@@ -766,7 +965,7 @@ impl PassState<'_> {
         let position = line.len();
         line.push(job.id);
         // An order whose attempt has a box waits for that box, not for a home.
-        if job.expired(self.now) && claim::rental(self.call, job.id, job.next).is_none() {
+        if job.expired && claim::rental(self.call, job.id, job.next).is_none() {
             return self.record_give_up(job, words::WAIT_OVER);
         }
         if job.terms.is_some() {
@@ -794,7 +993,7 @@ impl PassState<'_> {
     }
 
     fn ready(&self, job: &Waiting) -> Result<bool, Refusal> {
-        Ok(!job.expired(self.now) && matches!(self.evaluate(job, true)?, FitOutcome::Ready(_)))
+        Ok(!job.expired && matches!(self.evaluate(job, true)?, FitOutcome::Ready(_)))
     }
 
     /// Stable finite-before-unbounded only in eligible cohort positions. Neither
@@ -988,309 +1187,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         waits: Vec::new(),
         stands: BTreeMap::new(),
     };
-    let mut waiting = Vec::new();
-    for (key, _) in call.rows::<OpenRow>(&kinds::OPEN, &[]) {
-        let Some((id, _)) = parted(&key) else {
-            continue;
-        };
-        let (Some(order), Some(mut order_state)) = (
-            call.row::<OrderRow>(&RowKey::by_id(kinds::ORDER, id)),
-            call.state(id),
-        ) else {
-            continue;
-        };
-        if write_pooled(call, &mut state, id, &order_state)? {
-            continue;
-        }
-        let (scope, company) = cohort(call, &worlds, id, &order);
-        let last_placement = call.placements(id).pop();
-        let last = last_placement.as_ref().map(|(n, _)| *n);
-        let attempts = call.attempts(id);
-        let started_before = attempts.iter().any(|(_, a)| {
-            !a.end
-                .as_ref()
-                .is_some_and(|e| is_measured_presend_veto(call, &order, a, e))
-        });
-        let cancel = call.row::<CancelRow>(&part(kinds::CANCEL, id, &[]));
-        let cancelled = cancel.is_some();
-        if let Some((n, placement)) = last_placement {
-            let by = Holder {
-                scope,
-                ..Holder::placed(id, &order, &placement)
-            };
-            let split = multi_device(&state.offers, placement.machine);
-            let mut count_active = |order: &OrderRow| {
-                state.shares.count(
-                    placement.machine,
-                    &placement.devices,
-                    company,
-                    order.cutoff_ms,
-                    split,
-                );
-                *state.running.entry(order.workload).or_default() += 1;
-                order
-                    .limits
-                    .caps
-                    .iter()
-                    .for_each(|cap| *state.capped.entry(cap.clone()).or_default() += 1);
-            };
-            match attempts
-                .into_iter()
-                .find(|(m, _)| *m == n)
-                .map(|(_, attempt)| attempt)
-            {
-                // A cancel is the way out of an attempt no machine's launch stands behind: it ends as stopped and
-                // the order closes, so nothing is placed again; a key that runs under it after all is one no open
-                // order knows, and its machine's next pass stops it.
-                Some(attempt)
-                    if attempt.phase == AttemptPhase::Unconfirmed
-                        && attempt.launch_not_asked
-                        && cancelled =>
-                {
-                    let end = End {
-                        cause: words::STOPPED,
-                        occupied_ms: 0,
-                        exit: None,
-                        checkpoint: None,
-                    };
-                    let ended = AttemptRow {
-                        phase: AttemptPhase::Ended,
-                        end: Some(end),
-                        ..attempt
-                    };
-                    let batch = std::mem::take(&mut state.batch);
-                    state.batch = call.put_as_read(
-                        batch,
-                        call.draft_beside(
-                            &RowKey::by_id(kinds::ORDER, id),
-                            numbered(kinds::ATTEMPT, id, n),
-                            &ended,
-                        )?,
-                    );
-                    let batch = std::mem::take(&mut state.batch);
-                    state.batch =
-                        super::serving::record_stop(call, batch, id, cancel, None, &ended)?;
-                    close(
-                        call,
-                        &mut state.batch,
-                        &mut state.report,
-                        id,
-                        OrderStateRow {
-                            state: OrderState::Cancelled,
-                            ..order_state
-                        },
-                    )?;
-                    continue;
-                }
-                // Its box is over and its machine tells nothing more: the attempt is lost, and the next pass says what
-                // follows. What was read home of it stays.
-                Some(attempt)
-                    if attempt.phase == AttemptPhase::Unconfirmed
-                        && claim::box_is_over(call, &placement) =>
-                {
-                    let last = attempt.unconfirmed_since.unwrap_or(now);
-                    let end = End {
-                        cause: words::LOST,
-                        occupied_ms: last.0.saturating_sub(attempt.started_at.0),
-                        exit: None,
-                        checkpoint: None,
-                    };
-                    let lost = AttemptRow {
-                        phase: AttemptPhase::Ended,
-                        end: Some(end),
-                        ..attempt
-                    };
-                    let batch = std::mem::take(&mut state.batch);
-                    state.batch = call.put_as_read(
-                        batch,
-                        call.draft_beside(
-                            &RowKey::by_id(kinds::ORDER, id),
-                            numbered(kinds::ATTEMPT, id, n),
-                            &lost,
-                        )?,
-                    );
-                    state.report.waiting += 1;
-                    continue;
-                }
-                // An unconfirmed end: the order waits for it, and no attempt is placed again. Its scope may tell
-                // the end yet; else the Owner's write-off clears it, from the end of the wait.
-                Some(attempt) if attempt.phase == AttemptPhase::Unconfirmed => {
-                    state.still_has(&order, &placement, by, false);
-                    let blocked = vec![blocker::unconfirmed(&attempt, call.write_off_wait_ms())];
-                    let earliest = blocker::earliest(&blocked);
-                    write_state(
-                        call,
-                        &mut state.batch,
-                        id,
-                        OrderStateRow {
-                            state: OrderState::Open { blocked, earliest },
-                            ..order_state
-                        },
-                    )?;
-                    state.report.waiting += 1;
-                    continue;
-                }
-                Some(attempt) => match attempt.end.clone() {
-                    // Attempt n ended: the after rule says what follows, once. A cancelled order has nothing to follow.
-                    // (An attempt that was unconfirmed and whose end the scope told after all is attempt n as well.)
-                    Some(end)
-                        if (order_state.state == (OrderState::Placed { n })
-                            || waits_unconfirmed(&order_state.state))
-                            && !cancelled =>
-                    {
-                        if let Some(closed) =
-                            after_end(call, &order, &attempt, &end, &mut order_state, &retry, now)
-                        {
-                            close(
-                                call,
-                                &mut state.batch,
-                                &mut state.report,
-                                id,
-                                OrderStateRow {
-                                    state: closed,
-                                    ..order_state
-                                },
-                            )?;
-                            continue;
-                        }
-                    }
-                    Some(_) => {}
-                    // Attempt n is open: attempt n + 1 is not placed. An attempt the scope can tell of again is
-                    // unconfirmed no more: its order is placed, as before.
-                    None => {
-                        let until = attempt.cutoff_at;
-                        if waits_unconfirmed(&order_state.state) {
-                            write_state(
-                                call,
-                                &mut state.batch,
-                                id,
-                                OrderStateRow {
-                                    state: OrderState::Placed { n },
-                                    ..order_state
-                                },
-                            )?;
-                        }
-                        // An open attempt on a machine whose offer is old: its machine does not look it up, so the
-                        // placing side writes it unconfirmed. The Owner can then write it off; the machine, back,
-                        // takes the state its scope tells. The row is expected as this pass read it: an end the
-                        // serving pass wrote meanwhile is never written over with no end.
-                        if state
-                            .offers
-                            .iter()
-                            .find(|(machine, _)| *machine == attempt.machine)
-                            .is_none_or(|(_, offer)| {
-                                fit::window_passed(offer.seen_at, now, window_ms)
-                            })
-                        {
-                            let row = AttemptRow {
-                                phase: AttemptPhase::Unconfirmed,
-                                unconfirmed_since: Some(now),
-                                ..attempt
-                            };
-                            let batch = std::mem::take(&mut state.batch);
-                            state.batch = call.put_as_read(
-                                batch,
-                                call.draft_beside(
-                                    &RowKey::by_id(kinds::ORDER, id),
-                                    numbered(kinds::ATTEMPT, id, n),
-                                    &row,
-                                )?,
-                            );
-                        }
-                        count_active(&order);
-                        state.still_has(&order, &placement, Holder { until, ..by }, true);
-                        continue;
-                    }
-                },
-                // Placed and not yet taken by its machine: the attempt is open. After the start window the placing
-                // side writes it UNCONFIRMED, only while no machine wrote one: it has no word of the machine, which
-                // may have launched the key and not yet brought its row. "Never started" is the serving machine's
-                // word alone; until then the order waits, and a cancel or the Owner's write-off is its way out.
-                None => {
-                    let suspended = call
-                        .view
-                        .get(&super::serving::meter_suspension_key(id, n))
-                        .is_some();
-                    if !suspended
-                        && let Some(row) = expired_placement(&placement, n, now, window_ms)
-                    {
-                        let attempt_key = numbered(kinds::ATTEMPT, id, n);
-                        let batch = std::mem::take(&mut state.batch);
-                        state.batch = batch.expect(attempt_key.clone(), Expected::Absent).put(
-                            call.draft_beside(&RowKey::by_id(kinds::ORDER, id), attempt_key, &row)?,
-                        );
-                    }
-                    count_active(&order);
-                    state.still_has(&order, &placement, by, true);
-                    continue;
-                }
-            }
-        }
-        // A cancel that waited for its attempt's end: the end is in, and the order closes as cancelled.
-        if cancelled {
-            close(
-                call,
-                &mut state.batch,
-                &mut state.report,
-                id,
-                OrderStateRow {
-                    state: OrderState::Cancelled,
-                    ..order_state
-                },
-            )?;
-            continue;
-        }
-        // The end its lead bound came, or its workload was withdrawn: nothing of it starts any more, held or not.
-        let terms = Terms::of(call, id);
-        if let Some(why) = terms.as_ref().and_then(|terms| terms.over(call, &order)) {
-            close(
-                call,
-                &mut state.batch,
-                &mut state.report,
-                id,
-                OrderStateRow {
-                    state: OrderState::GivenUp { why },
-                    ..order_state
-                },
-            )?;
-            continue;
-        }
-        // Both writes compare revisions: this batch expects the side row as this pass read it,
-        // and a steer's batch expects the order's state as it read it. A steer and a pass made
-        // from the same read never both land.
-        let steer_key = part(kinds::STEER, id, &[]);
-        state.batch = call.expect_as_read(std::mem::take(&mut state.batch), steer_key.clone());
-        // The same between a placement and a booking: an order goes to a machine or to the pool.
-        let booking = card::booking_key(id);
-        state.batch = call.expect_as_read(std::mem::take(&mut state.batch), booking);
-        let steering = call.row::<SteerRow>(&steer_key);
-        if let Some(row) = steering.as_ref().filter(|row| row.held) {
-            let next = last.map_or(1, |n| n + 1);
-            state.batch = claim::interrupted(call, std::mem::take(&mut state.batch), id, next)?;
-            let job = (id, &order, started_before);
-            set_aside(
-                call,
-                &mut state.batch,
-                &mut state.report,
-                job,
-                order_state,
-                row,
-            )?;
-            continue;
-        }
-        waiting.push(Waiting {
-            id,
-            order,
-            state: order_state,
-            next: last.map_or(1, |n| n + 1),
-            started_before,
-            scope,
-            company,
-            steering,
-            closed: terms.as_ref().and_then(|terms| terms.closed(call)),
-            terms,
-        });
-    }
+    let waiting = state.collect_waiting(&worlds, &retry, window_ms)?;
     let mut ranked = rank::rank(
         &waiting.iter().map(|w| (w.id, &w.order)).collect::<Vec<_>>(),
         &state.running,
@@ -1323,7 +1220,6 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     })
 }
 
-/// The order waits for an attempt whose end was not confirmed.
 pub(super) fn waits_unconfirmed(state: &OrderState) -> bool {
     matches!(state, OrderState::Open { blocked, .. } if blocked.iter().any(|reason| reason.word == words::ATTEMPT_UNCONFIRMED))
 }
@@ -1347,410 +1243,4 @@ pub(super) fn decide(
         .ask_port(ports::DECIDE, ports::DECIDE_CHOOSE, filler, &ask, None)
         .ok();
     decider::decided(&ask, rule, reply.as_ref(), filler)
-}
-
-/// Writes an order's state where the order lies, when it changed, expected as this pass read it: a cancel or a
-/// write-off that closed the order meanwhile is not written over.
-fn write_state(
-    call: &Call,
-    batch: &mut Batch,
-    id: Id,
-    state: OrderStateRow,
-) -> Result<(), Refusal> {
-    if call.state(id).as_ref() != Some(&state) {
-        *batch = call.put_as_read(
-            std::mem::take(batch),
-            call.draft_beside(
-                &RowKey::by_id(kinds::ORDER, id),
-                part(kinds::ORDER_STATE, id, &[]),
-                &state,
-            )?,
-        );
-    }
-    Ok(())
-}
-
-/// Writes down how the booking of an order stands that is booked on the pool. Such an order is never placed on a
-/// machine of the vault. False: it has no booking, and nothing is written.
-fn write_pooled(
-    call: &Call,
-    state: &mut PassState,
-    id: Id,
-    row: &OrderStateRow,
-) -> Result<bool, Refusal> {
-    let Some(pooled) = card::state_of(call, id)? else {
-        return Ok(false);
-    };
-    let is_open = matches!(pooled, OrderState::Open { .. });
-    let row = OrderStateRow {
-        state: pooled,
-        ..row.clone()
-    };
-    let closed = Terms::of(call, id).and_then(|terms| terms.closed(call));
-    let batch = std::mem::take(&mut state.batch);
-    state.batch = window::record(call, batch, id, closed.as_ref())?;
-    if is_open {
-        write_state(call, &mut state.batch, id, row)?;
-        state.report.waiting += 1;
-        return Ok(true);
-    }
-    let cancel_key = part(kinds::CANCEL, id, &[]);
-    if let Some(cancel) = call.row::<CancelRow>(&cancel_key) {
-        let ended = card::after_its_end(call, id, cancel)?;
-        let ended = call.draft_beside(&RowKey::by_id(kinds::ORDER, id), cancel_key, &ended)?;
-        state.batch = call.put_as_read(std::mem::take(&mut state.batch), ended);
-    }
-    close(call, &mut state.batch, &mut state.report, id, row)?;
-    Ok(true)
-}
-
-/// Closes an order: its last state, and it is open no more.
-fn close(
-    call: &Call,
-    batch: &mut Batch,
-    report: &mut PassReport,
-    id: Id,
-    state: OrderStateRow,
-) -> Result<(), Refusal> {
-    if matches!(
-        state.state,
-        OrderState::Open { .. } | OrderState::Placed { .. }
-    ) {
-        return Err(refuse(
-            words::ORDER_CLOSED,
-            "an order is closed only with a closed state",
-        ));
-    }
-    write_state(call, batch, id, state)?;
-    *batch = claim::stop(call, std::mem::take(batch), id)?;
-    *batch = std::mem::take(batch).delete(part(kinds::OPEN, id, &[]));
-    report.closed.push(id);
-    Ok(())
-}
-
-#[cfg(test)]
-mod window_tests;
-
-#[cfg(test)]
-mod steer_proptests {
-    use super::*;
-    use crate::forms::{
-        KeepFree, Limits, NETWORK_NONE, OrderClass, Request, ScopeFacts, SteerAction, SteerArgs,
-        SteerLevel, Wishes, WorkloadPin, WorkloadRef,
-    };
-    use crate::{PACK, body, declaration, jobs, keys, scope_bounds, verbs};
-    use core_pack_api::base::fingerprint::Purpose;
-    use core_pack_api::decls::grant::{Holder, pack_holder};
-    use core_pack_api::rows::scope::{Place, ScopeValue};
-    use core_pack_api::rows::store::{BlobHash, ByteRange, Change, Draft, Stamp, View};
-    use core_pack_api::{
-        ActContext, ActInput, BoundEnvelope, CompiledBody, CoreCalls, InnerCall, PortAnswer,
-        PortCall,
-    };
-    use core_store::Store;
-    use proptest::prelude::*;
-
-    struct NoPorts;
-    impl CoreCalls for NoPorts {
-        fn call_verb(&self, _: &Name, _: &[u8]) -> InnerCall {
-            unreachable!()
-        }
-        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
-            unreachable!()
-        }
-        fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
-            panic!("placing/steering must not call ports")
-        }
-        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
-            unreachable!()
-        }
-        fn read_blob(
-            &self,
-            _: &dyn View,
-            _: &RowKey,
-            _: &BlobHash,
-            _: ByteRange,
-        ) -> Result<Vec<u8>, Refusal> {
-            unreachable!()
-        }
-        fn memory(&self) -> &dyn core_pack_api::rows::memory::MemoryCalls {
-            unreachable!()
-        }
-    }
-
-    fn pid(label: &str) -> Id {
-        Id::of(Purpose::new("gpu.prop_test"), &[label.as_bytes()])
-    }
-
-    fn level_of(v: u8) -> SteerLevel {
-        match v % 4 {
-            0 => SteerLevel::Critical,
-            1 => SteerLevel::High,
-            2 => SteerLevel::Middle,
-            _ => SteerLevel::Low,
-        }
-    }
-
-    fn run_cohort(
-        a_jobs: &[(u64, u8, bool)],
-        b_jobs: &[(u64, u8, bool)],
-    ) -> (Vec<Id>, Vec<Id>, Vec<Id>) {
-        let (store, mut write) = Store::open_in_memory();
-        let card = pid("card");
-        let (wa, wb) = (pid("a"), pid("b"));
-        let seq = std::cell::Cell::new(0u64);
-        let mut apply = |batch: Batch, at: u64| {
-            let n = seq.get() + 1;
-            seq.set(n);
-            let stamp = Stamp {
-                who: pid("writer"),
-                when: Moment(at),
-                basis: pid(&n.to_string()),
-                machine: card,
-            };
-            write.apply(Change::from_batch(batch, &stamp)).unwrap();
-        };
-        let offer = OfferRow {
-            facts: ScopeFacts {
-                machine: card,
-                scopes: vec![Name::new("test.local")],
-                bounds: [
-                    scope_bounds::MINIMUM_CONTRACT,
-                    crate::forms::REQUIRE_DEFAULT,
-                ]
-                .concat(),
-                tools: vec![],
-                warm: vec![],
-                devices: vec![],
-                threads_total: 256,
-                threads_free: 256,
-                memory_total_mib: 0,
-                memory_free_mib: 0,
-                disk_free_mib: 0,
-                running: vec![],
-                ended: vec![],
-                ready: true,
-                drained_since: None,
-            },
-            execution: Name::new("on"),
-            network: vec![],
-            roles: vec![],
-            accepts: Name::new("any"),
-            keep_free: KeepFree::default(),
-            drain_cleared_at: None,
-            rented: None,
-            seen_at: Moment(1),
-        };
-        let draft = Draft::in_form(
-            RowKey::by_id(kinds::OFFER, card),
-            kinds::OFFER,
-            Place::whole_world(pid("home")),
-            &offer,
-        )
-        .unwrap();
-        apply(Batch::new().put(draft), 1);
-
-        let worlds_val = Value::List(vec![Value::Text(wa.to_hex()), Value::Text(wb.to_hex())]);
-        let call_verb = |store: &Store, world: Id, verb: Name, args: Vec<u8>, at: u64, n: u64| {
-            let actor = if verb == jobs::LOOP_PLACE {
-                pack_holder(&PACK)
-            } else {
-                Holder::person(pid("lead"))
-            };
-            let mut settings: BTreeMap<Name, Value> = declaration()
-                .keys
-                .into_iter()
-                .map(|k| (k.name, k.default))
-                .collect();
-            settings.insert(keys::STEER_WORLDS, worlds_val.clone());
-            let cx = ActContext {
-                actor,
-                for_whom: actor,
-                place: Place::whole_world(world),
-                settings,
-                at: Moment(at),
-                act: pid(&format!("act-{n}")),
-                scope: ScopeValue::nothing(actor.id, Moment(at)),
-            };
-            let frame = ActInput {
-                args,
-                ..ActInput::default()
-            };
-            body()
-                .call(&verb, &cx, &store.snapshot(), &frame.encode(), &NoPorts)
-                .unwrap()
-        };
-
-        let pin = WorkloadPin {
-            spec: b"prop".to_vec(),
-            scope_form: Name::new("test.local"),
-            args: vec![],
-            request: Request {
-                threads: 1,
-                ..Request::default()
-            },
-            network: NETWORK_NONE,
-            require: vec![],
-            outputs: vec![],
-            retry_safe: false,
-            resumable: false,
-        };
-        let mut pin_for = |world: Id| -> Id {
-            let ans = call_verb(
-                &store,
-                world,
-                verbs::WORKLOAD_PIN,
-                postcard::to_allocvec(&pin).unwrap(),
-                1,
-                seq.get(),
-            );
-            apply(ans.batch, 1);
-            postcard::from_bytes::<WorkloadRef>(&ans.output)
-                .unwrap()
-                .workload
-        };
-        let (pin_a, pin_b) = (pin_for(wa), pin_for(wb));
-
-        let mut place_jobs =
-            |world: Id, wl: Id, jobs_spec: &[(u64, u8, bool)], base_t: u64| -> Vec<Id> {
-                let mut ids = Vec::new();
-                for (i, &(ms, lvl, blocked)) in jobs_spec.iter().enumerate() {
-                    let t = base_t + i as u64;
-                    let key = format!("k-{i}").into_bytes();
-                    let mut wishes = Wishes::default();
-                    if blocked {
-                        wishes.warm.push(crate::forms::WarmInput {
-                            name: "missing".into(),
-                            is_cache: false,
-                        });
-                    }
-                    let args = crate::forms::PlaceArgs {
-                        workload: wl,
-                        request: None,
-                        cutoff_ms: Some(ms),
-                        limits: Limits {
-                            machines: vec![card],
-                            ..Limits::default()
-                        },
-                        wishes,
-                        class: OrderClass::Normal,
-                        wait: Wait::Open,
-                        retry_on: vec![],
-                        rent_from: None,
-                        after: None,
-                        output_to: None,
-                    };
-                    let ans = call_verb(
-                        &store,
-                        world,
-                        verbs::ORDER_PLACE,
-                        postcard::to_allocvec(&(args, key.clone())).unwrap(),
-                        t,
-                        seq.get(),
-                    );
-                    apply(ans.batch, t);
-                    let out: crate::forms::OrderOutcome =
-                        postcard::from_bytes(&ans.output).unwrap();
-                    let level = level_of(lvl);
-                    if level != SteerLevel::Middle {
-                        let s = SteerArgs {
-                            key,
-                            action: SteerAction::Priority(level),
-                        };
-                        let ans = call_verb(
-                            &store,
-                            world,
-                            verbs::ORDER_STEER,
-                            postcard::to_allocvec(&s).unwrap(),
-                            t,
-                            seq.get(),
-                        );
-                        apply(ans.batch, t);
-                    }
-                    ids.push(out.order);
-                }
-                ids
-            };
-
-        let a_ids = place_jobs(wa, pin_a, a_jobs, 10);
-        let b_ids = place_jobs(wb, pin_b, b_jobs, 50);
-        let pass = call_verb(
-            &store,
-            pid("home"),
-            jobs::LOOP_PLACE,
-            postcard::to_allocvec(&()).unwrap(),
-            100,
-            seq.get(),
-        );
-        let report: PassReport = postcard::from_bytes(&pass.output).unwrap();
-        let placed: Vec<Id> = report.placed.into_iter().map(|(id, _, _)| id).collect();
-        (a_ids, b_ids, placed)
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(32))]
-
-        /// Blocked jobs of Company A never change the placed order of eligible jobs, and
-        /// reprioritizing Company A never lets a strictly heavier A job overtake a strictly
-        /// lighter eligible B job.
-        #[test]
-        fn cohort_share_and_blocked_zero_weight_laws(
-            a_ready in prop::collection::vec((1u64..100, 0u8..4), 1..5),
-            a_blocked in prop::collection::vec((1u64..500, 0u8..4), 0..3),
-            b_ready in prop::collection::vec((1u64..100, 0u8..4), 1..5),
-        ) {
-            let a_only: Vec<(u64, u8, bool)> =
-                a_ready.iter().map(|&(m, l)| (m, l, false)).collect();
-            let b_only: Vec<(u64, u8, bool)> =
-                b_ready.iter().map(|&(m, l)| (m, l, false)).collect();
-            let (_, _, placed_clean) = run_cohort(&a_only, &b_only);
-
-            // Adding arbitrary blocked jobs (even Critical and huge) to A never changes the order of eligible jobs.
-            let mut a_with_blocked = a_only.clone();
-            a_with_blocked.extend(a_blocked.iter().map(|&(m, l)| (m, l, true)));
-            let (a_ids, b_ids, placed_with_blocked) = run_cohort(&a_with_blocked, &b_only);
-            prop_assert_eq!(placed_with_blocked.len(), a_ready.len() + b_ready.len());
-
-            // Within A, eligible jobs appear strictly in stable (level, prior order).
-            let mut expected_a: Vec<(SteerLevel, usize, Id, u64)> = a_ready
-                .iter()
-                .enumerate()
-                .map(|(i, &(ms, l))| (level_of(l), i, a_ids[i], ms))
-                .collect();
-            expected_a.sort_by_key(|&(l, i, _, _)| (l, i));
-            let actual_a: Vec<Id> = placed_with_blocked
-                .iter()
-                .copied()
-                .filter(|id| a_ids.contains(id))
-                .collect();
-            prop_assert_eq!(actual_a, expected_a.iter().map(|x| x.2).collect::<Vec<_>>());
-
-            // Cumulative placed weights are non-decreasing across the woven line.
-            let mut expected_b: Vec<(SteerLevel, usize, Id, u64)> = b_ready
-                .iter()
-                .enumerate()
-                .map(|(i, &(ms, l))| (level_of(l), i, b_ids[i], ms))
-                .collect();
-            expected_b.sort_by_key(|&(l, i, _, _)| (l, i));
-            let mut weight_by_id: BTreeMap<Id, u128> = BTreeMap::new();
-            let mut sum_a = 0u128;
-            for &(_, _, id, ms) in &expected_a {
-                sum_a += u128::from(ms);
-                weight_by_id.insert(id, sum_a);
-            }
-            let mut sum_b = 0u128;
-            for &(_, _, id, ms) in &expected_b {
-                sum_b += u128::from(ms);
-                weight_by_id.insert(id, sum_b);
-            }
-            let weights: Vec<u128> =
-                placed_with_blocked.iter().map(|id| weight_by_id[id]).collect();
-            prop_assert!(
-                weights.windows(2).all(|w| w[0] <= w[1]),
-                "non-decreasing cumulative weights: {weights:?}"
-            );
-            // Adding blocked jobs to A kept the exact same placed sequence as without blocked jobs.
-            prop_assert_eq!(placed_clean, placed_with_blocked);
-        }
-    }
 }

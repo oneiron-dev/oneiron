@@ -1,0 +1,14 @@
+source = "index/vector_codec.rs"
+root = "vector_codec::round_shift"
+item = "fn round_shift(value: u32, shift: u32) -> u16 {"
+lemmas = ["Scalar", "Lemmas"]
+
+[[fault]]
+name = "always round an exact tie down"
+before = "& 1"
+after = "& 0"
+
+[[fault]]
+name = "use too small a half interval"
+before = "shift - 1"
+after = "shift - 2"

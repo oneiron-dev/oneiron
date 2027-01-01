@@ -1063,67 +1063,34 @@ fn report_handover(call: &Call) -> Result<Answer, Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::forms::{Limits, NETWORK_NONE, OrderClass, Request, Wishes};
+    use crate::fit::fixtures::order;
     use crate::purposes;
     use proptest::prelude::*;
     use std::collections::BTreeMap;
 
     #[test]
     fn no_talk_in_vault_never_accepts_not_available_here_or_other_halted_routes() {
-        assert!(!no_talk_in_vault(&Refusal::new(
-            Name::new("gate.not_available_here"),
+        let missing = "the pack talk is not installed in this vault";
+        let check = |why: &str, expected| {
+            let absent = |word| no_talk_in_vault(&Refusal::new(word, why));
+            assert_eq!(absent(Name::new("pack.route_halted")), expected, "{why}");
+            assert!(!absent(Name::new("gate.not_available_here")), "{why}");
+        };
+        for why in [
             "no port talk.room is declared in the tables of this call",
-        )));
-        assert!(!no_talk_in_vault(&Refusal::new(
-            Name::new("gate.not_available_here"),
             "the body of talk.room.standing is not on this machine",
-        )));
-        assert!(!no_talk_in_vault(&Refusal::new(
-            Name::new("gate.not_available_here"),
-            "the pack talk is not installed in this vault",
-        )));
-        assert!(!no_talk_in_vault(&Refusal::new(
-            Name::new("pack.route_halted"),
             "the pack talk is Off: its routes are halted",
-        )));
-        assert!(!no_talk_in_vault(&Refusal::new(
-            Name::new("pack.route_halted"),
             "the pack talk has another pin in force than the one this call was built from",
-        )));
-        assert!(!no_talk_in_vault(&Refusal::new(
-            Name::new("pack.route_halted"),
             "the pack other is not installed in this vault",
-        )));
-        assert!(no_talk_in_vault(&Refusal::new(
-            Name::new("pack.route_halted"),
-            "the pack talk is not installed in this vault",
-        )));
-        assert!(no_talk_in_vault(&Refusal::new(
-            Name::new("pack.route_halted"),
-            "the pack talk is not installed in this vault: the tables of this call were built from no pin of it",
-        )));
+        ] {
+            check(why, false);
+        }
+        check(missing, true);
+        check(&format!("{missing}: the tables of this call were built from no pin of it"), true);
     }
 
     fn test_id(seed: u64) -> Id {
         Id::of(purposes::REPORT, &[&seed.to_be_bytes()])
-    }
-
-    fn sample_order(wait: Wait) -> OrderRow {
-        OrderRow {
-            workload: test_id(1),
-            request: Request::default(),
-            cutoff_ms: Some(5_000),
-            limits: Limits::default(),
-            wishes: Wishes::default(),
-            class: OrderClass::Normal,
-            wait,
-            retry_on: Vec::new(),
-            rent_from: None,
-            after: None,
-            output_to: None,
-            network: NETWORK_NONE,
-            placed_at: Moment(100),
-        }
     }
 
     proptest! {
@@ -1135,10 +1102,12 @@ mod tests {
             foreign_seed in any::<u64>(),
         ) {
             let mut items = Vec::new();
-            let mut seen_reports = std::collections::BTreeSet::new();
+            let mut unseen = BTreeMap::new();
+            let mut unread = 0;
+            let mut known = std::collections::BTreeSet::new();
             for (at, seed, st) in raw {
                 let report = test_id(seed);
-                if !seen_reports.insert(report) {
+                if !known.insert(report) {
                     continue;
                 }
                 let state = match st {
@@ -1146,54 +1115,37 @@ mod tests {
                     1 => ReportState::Received(report),
                     _ => ReportState::Acked(report),
                 };
-                items.push(ReportItem {
-                    at: Moment(at),
-                    report,
-                    order: test_id(seed ^ 0x55aa),
-                    handle: test_id(seed ^ 0xaa55),
-                    state,
-                });
+                unread += u64::from(st < 2);
+                let (at, order, handle) = (Moment(at), test_id(seed ^ 0x55aa), test_id(seed ^ 0xaa55));
+                unseen.insert((at, report), items.len());
+                items.push(ReportItem { at, report, order, handle, state });
             }
-            let expected_unread = items
-                .iter()
-                .filter(|i| matches!(i.state, ReportState::Unread(_) | ReportState::Received(_)))
-                .count() as u64;
-            let mut collected = Vec::new();
+            let foreign = (Moment(foreign_ts), test_id(foreign_seed));
+            if !unseen.contains_key(&foreign) {
+                let denied = paginate_items(items.clone(), Some(foreign), limit).unwrap_err();
+                prop_assert_eq!(denied.word, words::REPORT_DENIED);
+            }
+            for invalid in [0, 65] {
+                let bad = paginate_items(items.clone(), None, invalid).unwrap_err();
+                prop_assert_eq!(bad.word, words::INPUT_UNREADABLE);
+            }
+
             let mut cursor = None;
             loop {
                 let page = paginate_items(items.clone(), cursor, limit).unwrap();
-                prop_assert_eq!(page.unread_total, expected_unread);
-                prop_assert!(page.items.len() <= limit as usize);
-                for win in page.items.windows(2) {
-                    prop_assert!((win[0].at, win[0].report) > (win[1].at, win[1].report));
+                prop_assert_eq!(page.unread_total, unread);
+                prop_assert_eq!(page.items.len(), unseen.len().min(limit as usize));
+                for item in page.items {
+                    let (key, index) = unseen.pop_last().unwrap();
+                    prop_assert_eq!(&item, &items[index]);
+                    cursor = Some(key);
                 }
-                if let Some(prev) = cursor {
-                    for it in &page.items {
-                        prop_assert!((it.at, it.report) < prev);
-                    }
+                if unseen.is_empty() {
+                    prop_assert_eq!(page.next, None);
+                    break;
                 }
-                collected.extend(page.items.clone());
-                match page.next {
-                    Some(next) => {
-                        prop_assert_eq!(page.items.last().map(|i| (i.at, i.report)), Some(next));
-                        cursor = Some(next);
-                    }
-                    None => break,
-                }
+                prop_assert_eq!(page.next, cursor);
             }
-            let mut expected = items.clone();
-            expected.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| b.report.cmp(&a.report)));
-            prop_assert_eq!(collected, expected);
-
-            let foreign = (Moment(foreign_ts), test_id(foreign_seed));
-            if !items.iter().any(|i| (i.at, i.report) == foreign) {
-                let err = paginate_items(items.clone(), Some(foreign), limit).unwrap_err();
-                prop_assert_eq!(err.word, words::REPORT_DENIED);
-            }
-            let bad_zero = paginate_items(items.clone(), None, 0).unwrap_err();
-            prop_assert_eq!(bad_zero.word, words::INPUT_UNREADABLE);
-            let bad_high = paginate_items(items, None, 65).unwrap_err();
-            prop_assert_eq!(bad_high.word, words::INPUT_UNREADABLE);
         }
 
         #[test]
@@ -1232,7 +1184,9 @@ mod tests {
                     at: Moment(500),
                 },
             };
-            prop_assert_eq!(progress.state(report, false), ReportState::Acked(report));
+            for unread in [false, true] {
+                prop_assert_eq!(progress.state(report, unread), ReportState::Acked(report));
+            }
         }
 
         #[test]
@@ -1243,7 +1197,12 @@ mod tests {
             no_room in any::<bool>(),
         ) {
             let machine = test_id(7);
-            let order = sample_order(Wait::Until(Moment(wait_ms)));
+            let order = OrderRow {
+                wait: Wait::Until(Moment(wait_ms)),
+                cutoff_ms: Some(5_000),
+                placed_at: Moment(100),
+                ..order(Default::default())
+            };
             let decision = crate::forms::Decision {
                 options: Vec::new(),
                 pick: String::new(),
@@ -1260,52 +1219,28 @@ mod tests {
                 placed: decision,
                 at: Moment(100),
             };
-            let placed_state = OrderStateRow {
-                state: OrderState::Placed { n: 1 },
-                tries_by_cause: BTreeMap::new(),
-                retry_not_before: None,
+            let placements = [(1, placement)];
+            let project = |state, suspension| {
+                let row = OrderStateRow {
+                    state, tries_by_cause: BTreeMap::new(), retry_not_before: None,
+                };
+                project_status_fields(
+                    &order, &row, &placements, &[], suspension, None, false,
+                    Moment(deadline_ms), Moment(now_ms),
+                )
             };
             let susp = no_room.then_some(MeterSuspension::NoRoom { machine });
-            let (phase, m, latest, blocker, reason, rem) = project_status_fields(
-                &order,
-                &placed_state,
-                &[(1, placement.clone())],
-                &[],
-                susp,
-                None,
-                false,
-                Moment(deadline_ms),
-                Moment(now_ms),
-            );
+            let (phase, m, latest, blocker, reason, rem) = project(OrderState::Placed { n: 1 }, susp);
             prop_assert_eq!(phase, StatusPhase::PlacedNoAttempt);
             prop_assert_eq!(m, Some(machine));
             prop_assert!(latest.is_none());
-            if no_room {
-                prop_assert_eq!(reason, Some(words::CAP_FULL));
-                prop_assert_eq!(blocker.map(|b| b.word), Some(words::CAP_FULL));
-            } else {
-                prop_assert!(reason.is_none());
-                prop_assert!(blocker.is_none());
-            }
+            let expected = no_room.then_some(words::CAP_FULL);
+            prop_assert_eq!(&reason, &expected);
+            prop_assert_eq!(blocker.map(|b| b.word), expected);
             let expected_rem = wait_ms.min(deadline_ms).saturating_sub(now_ms);
             prop_assert_eq!(rem, Some(expected_rem));
 
-            let done_state = OrderStateRow {
-                state: OrderState::Done,
-                tries_by_cause: BTreeMap::new(),
-                retry_not_before: None,
-            };
-            let (end_phase, _, _, _, _, end_rem) = project_status_fields(
-                &order,
-                &done_state,
-                &[(1, placement)],
-                &[],
-                None,
-                None,
-                false,
-                Moment(deadline_ms),
-                Moment(now_ms),
-            );
+            let (end_phase, _, _, _, _, end_rem) = project(OrderState::Done, None);
             prop_assert_eq!(end_phase, StatusPhase::Ended);
             prop_assert_eq!(end_rem, Some(0));
         }

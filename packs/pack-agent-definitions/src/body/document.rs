@@ -37,7 +37,6 @@ pub(crate) const BLOCKS: [BlockKind; 4] = [
     BlockKind::Text,
 ];
 
-/// The origin of a definition's document: the definition, by its id.
 pub(super) fn document_origin(definition: &Id) -> Vec<u8> {
     definition.to_hex().into_bytes()
 }
@@ -272,7 +271,6 @@ impl Sheet {
         }
     }
 
-    /// What `patch` says of `base`, under a name of its own.
     pub(super) fn partial(name: String, base: Base, patch: Patch) -> Sheet {
         let said = Said {
             name: Some(name),

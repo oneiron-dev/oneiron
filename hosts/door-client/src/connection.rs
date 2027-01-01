@@ -30,15 +30,7 @@ pub fn ws_door_in(keys: &Path) -> PathBuf {
 
 /// Reads the serving host's bound WebSocket door address from `keys`.
 pub fn read_ws_door(keys: &Path) -> io::Result<String> {
-    let text = std::fs::read_to_string(ws_door_in(keys))?;
-    let addr = text.trim();
-    if addr.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "empty WebSocket door address file",
-        ));
-    }
-    Ok(addr.to_owned())
+    read_address(ws_door_in(keys), "empty WebSocket door address file")
 }
 
 /// The file where the serving host writes the bound loopback address of its HTTP MCP door.
@@ -48,15 +40,16 @@ pub fn mcp_http_door_in(keys: &Path) -> PathBuf {
 
 /// Reads the serving host's bound loopback HTTP MCP door address from `keys`.
 pub fn read_mcp_http_door(keys: &Path) -> io::Result<String> {
-    let text = std::fs::read_to_string(mcp_http_door_in(keys))?;
-    let addr = text.trim();
-    if addr.is_empty() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "empty MCP HTTP door address file",
-        ));
+    read_address(mcp_http_door_in(keys), "empty MCP HTTP door address file")
+}
+
+fn read_address(file: PathBuf, empty: &'static str) -> io::Result<String> {
+    let text = std::fs::read_to_string(file)?;
+    let address = text.trim();
+    if address.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, empty));
     }
-    Ok(addr.to_owned())
+    Ok(address.to_owned())
 }
 
 /// The host-kept books file for the loopback HTTP MCP door inside `keys`.
@@ -1400,86 +1393,68 @@ mod tests {
         assert_eq!(std::io::Read::read(&mut peer, &mut [0]).unwrap(), 0);
     }
 
-    #[test]
-    fn a_reply_with_ambiguous_rpc_error_fields_is_rejected() {
-        for fields in [
-            r#""code":1,"message":"error","code":2"#,
-            r#""code":1,"message":"error","message":"other""#,
-        ] {
-            let reply = format!(r#"{{"jsonrpc":"2.0","id":1,"error":{{{fields}}}}}"#);
-            let err = parse_reply(reply.as_bytes()).unwrap_err();
-            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-        }
+    fn read(peer: &mut BufReader<UnixStream>) -> Value {
+        let mut line = String::new();
+        peer.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn connected(
+        serve: impl FnOnce(BufReader<UnixStream>) + Send + 'static,
+    ) -> (Connection, JoinHandle<()>) {
+        let dir = tempfile::tempdir().unwrap();
+        let door = door_in(dir.path());
+        let listener = UnixListener::bind(&door).unwrap();
+        let conn = Connection::connect(&door).unwrap();
+        let peer = listener.accept().unwrap().0;
+        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        (
+            conn,
+            std::thread::spawn(move || serve(BufReader::new(peer))),
+        )
     }
 
     #[test]
     fn request_ids_never_wrap_into_reuse() {
-        let dir = tempfile::tempdir().unwrap();
-        let door = door_in(dir.path());
-        let listener = UnixListener::bind(&door).unwrap();
-        let conn = Connection::connect(&door).unwrap();
-        let (mut peer, _) = listener.accept().unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-
-        lock_unpoisoned(&conn.shared.state).next_id = Some(u64::MAX);
-        let server = std::thread::spawn(move || {
-            let mut req = String::new();
-            let mut reader = BufReader::new(peer.try_clone().unwrap());
-            reader.read_line(&mut req).unwrap();
-            let parsed: Value = serde_json::from_str(&req).unwrap();
-            assert_eq!(parsed["id"].as_u64(), Some(u64::MAX));
-            writeln!(
-                peer,
-                "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"ok\":true}}}}",
-                u64::MAX
-            )
-            .unwrap();
-            peer.flush().unwrap();
-            // After exhaustion, no further frame may be sent before the client drops.
-            req.clear();
-            assert_eq!(reader.read_line(&mut req).unwrap(), 0);
+        let (conn, server) = connected(|mut peer| {
+            let id = u64::MAX;
+            assert_eq!(read(&mut peer)["id"], id);
+            let reply = json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}});
+            writeln!(peer.get_mut(), "{reply}").unwrap();
+            assert_eq!(peer.read_line(&mut String::new()).unwrap(), 0);
         });
-
-        let answer = conn.ask("status", "{}").unwrap();
-        assert_eq!(answer["id"].as_u64(), Some(u64::MAX));
-        assert_eq!(answer["result"]["ok"], true);
-        let err = conn.ask("status", "{}").unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::Other);
+        lock_unpoisoned(&conn.shared.state).next_id = Some(u64::MAX);
+        let reply = conn.ask("status", "{}").unwrap();
+        assert_eq!(reply["id"], u64::MAX);
+        assert_eq!(reply["result"]["ok"], true);
+        assert_eq!(
+            conn.ask("status", "{}").unwrap_err().kind(),
+            io::ErrorKind::Other
+        );
         drop(conn);
         server.join().unwrap();
     }
 
-    // A reply holding both a result and an error must never pass as a completed call.
     #[test]
     fn a_reply_with_both_result_and_error_is_no_completed_call() {
-        let dir = tempfile::tempdir().unwrap();
-        let door = door_in(dir.path());
-        let listener = UnixListener::bind(&door).unwrap();
-        let conn = Connection::connect(&door).unwrap();
-        let (mut peer, _) = listener.accept().unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let server = std::thread::spawn(move || {
-            let mut reader = BufReader::new(peer.try_clone().unwrap());
-            let mut req = String::new();
-            reader.read_line(&mut req).unwrap();
-            let parsed: Value = serde_json::from_str(&req).unwrap();
-            let id = parsed["id"].as_u64().unwrap();
-            writeln!(
-                peer,
-                "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{\"ok\":true}},\"error\":{{\"code\":-32000,\"message\":\"refused\"}}}}"
-            )
-            .unwrap();
-            peer.flush().unwrap();
-        });
-        let err = conn.ask("status", "{}").unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
-        assert!(err.to_string().contains("exactly one"), "{err}");
-        drop(conn);
-        server.join().unwrap();
+        for fields in [
+            r#""result":{"ok":true},"error":{"code":-32000,"message":"refused"}"#,
+            r#""error":{"code":1,"message":"error","code":2}"#,
+            r#""error":{"code":1,"message":"error","message":"other"}"#,
+        ] {
+            let (conn, server) = connected(move |mut peer| {
+                let id = &read(&mut peer)["id"];
+                writeln!(peer.get_mut(), r#"{{"jsonrpc":"2.0","id":{id},{fields}}}"#).unwrap();
+            });
+            let err = conn.ask("status", "{}").unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData, "{err}");
+            if fields.starts_with(r#""result""#) {
+                assert!(err.to_string().contains("exactly one"), "{err}");
+            }
+            server.join().unwrap();
+        }
     }
 
-    // Where no test's clock is entered, the machine's time alone ends each wait for a door that
-    // never answers.
     #[test]
     fn a_wait_on_the_machines_clock_ends_by_itself() {
         let dir = tempfile::tempdir().unwrap();
@@ -1514,53 +1489,26 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let door = door_in(dir.path());
         let listener = UnixListener::bind(&door).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let request_left = Arc::new(AtomicBool::new(false));
-        let server = {
-            let stop = stop.clone();
-            let request_left = request_left.clone();
-            std::thread::spawn(move || {
-                let mut first = true;
-                while !stop.load(Ordering::SeqCst) {
-                    let mut stream = match listener.accept() {
-                        Ok((stream, _)) => stream,
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(20));
-                            continue;
-                        }
-                        Err(_) => break,
-                    };
-                    let request_left = request_left.clone();
-                    let answer_first = std::mem::replace(&mut first, false);
-                    std::thread::spawn(move || {
-                        let mut reader = BufReader::new(stream.try_clone().unwrap());
-                        let mut line = String::new();
-                        if answer_first {
-                            // The beat before the request: answered, so the request is written.
-                            if reader.read_line(&mut line).is_ok() {
-                                let _ = writeln!(
-                                    stream,
-                                    "{{\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{{}}}}"
-                                );
-                                let _ = stream.flush();
-                            }
-                        } else if reader.read_line(&mut line).is_ok() && line.contains("\"call\"") {
-                            request_left.store(true, Ordering::SeqCst);
-                        }
-                        // Held open and never answered: silence under the request and its beats.
-                        line.clear();
-                        while matches!(reader.read_line(&mut line), Ok(n) if n > 0) {
-                            line.clear();
-                        }
-                    });
-                }
-            })
-        };
-        let err = ask_raw(&door, "call", "{\"call\":\"x\"}").unwrap_err();
-        stop.store(true, Ordering::SeqCst);
-        let _ = server.join();
-        assert!(request_left.load(Ordering::SeqCst), "the request had left");
+        let server = std::thread::spawn(move || {
+            let accept = || BufReader::new(listener.accept().unwrap().0);
+            let mut first = accept();
+            assert_eq!(read(&mut first)["method"], "beat");
+            writeln!(
+                first.get_mut(),
+                r#"{{"jsonrpc":"2.0","id":0,"result":{{}}}}"#
+            )
+            .unwrap();
+            drop(first);
+            let mut call = accept();
+            call.get_ref()
+                .set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            assert_eq!(read(&mut call)["method"], "call");
+            // Leave all subsequent beats queued until the client abandons the write.
+            assert_eq!(call.read_line(&mut String::new()).unwrap(), 0);
+        });
+        let err = ask_raw(&door, "call", r#"{"call":"x"}"#).unwrap_err();
+        server.join().unwrap();
         let said = err.to_string();
         assert!(said.contains("not confirmed"), "{said}");
         assert!(said.contains("read back before you send again"), "{said}");
@@ -1569,19 +1517,7 @@ mod tests {
 
     #[test]
     fn held_connection_ask_batch_enforces_limit_and_survives_null_id_error() {
-        let (stream, peer) = UnixStream::pair().unwrap();
-        let conn = Connection::from_stream(stream).unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut peer = BufReader::new(peer);
-        let read = |peer: &mut BufReader<UnixStream>| -> Value {
-            let mut line = String::new();
-            peer.read_line(&mut line).unwrap();
-            serde_json::from_str(&line).unwrap()
-        };
-        let status = ("status", "{}");
-        // The parameters fit by themselves, but the full JSON-RPC array does not.
-        let large = format!(r#"{{"x":"{}"}}"#, "x".repeat((4 << 20) - 16));
-        let server = std::thread::spawn(move || {
+        let (conn, server) = connected(|mut peer| {
             // Neither refusal should put anything on the stream.
             let single = read(&mut peer);
             assert_eq!(single["method"], "linked");
@@ -1595,7 +1531,19 @@ mod tests {
             writeln!(peer.get_mut(), "{}", ok(&single["id"])).unwrap();
             let next = read(&mut peer);
             writeln!(peer.get_mut(), "[{}]", ok(&next[0]["id"])).unwrap();
+            let pair = read(&mut peer);
+            assert_eq!(pair.as_array().unwrap().len(), 2);
+            assert_eq!(pair[0]["method"], "status");
+            assert_eq!(pair[1]["method"], "linked");
+            let reversed = json!([
+                {"jsonrpc":"2.0","id":pair[1]["id"],"result":{"packs":[]}},
+                {"jsonrpc":"2.0","id":pair[0]["id"],"result":{"commit":7}}
+            ]);
+            writeln!(peer.get_mut(), "{reversed}").unwrap();
         });
+        let status = ("status", "{}");
+        // The parameters fit by themselves, but the full JSON-RPC array does not.
+        let large = format!(r#"{{"x":"{}"}}"#, "x".repeat((4 << 20) - 16));
         for err in [
             conn.ask_batch(&[status; 65]).unwrap_err(),
             conn.ask_batch(&[("status", &large)]).unwrap_err(),
@@ -1610,41 +1558,7 @@ mod tests {
         let (reply, _) = single.recv().unwrap().unwrap();
         assert_eq!(reply["result"]["ok"], true);
         assert_eq!(conn.ask_batch(&[status]).unwrap()[0]["result"]["ok"], true);
-        server.join().unwrap();
-    }
-
-    #[test]
-    fn connection_ask_batch_sends_one_array_line_and_routes_ordered_replies() {
-        let dir = tempfile::tempdir().unwrap();
-        let door = door_in(dir.path());
-        let listener = UnixListener::bind(&door).unwrap();
-        let conn = Connection::connect(&door).unwrap();
-        let (mut peer, _) = listener.accept().unwrap();
-        peer.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-
-        let server = std::thread::spawn(move || {
-            let mut reader = BufReader::new(peer.try_clone().unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let batch: Vec<Value> = serde_json::from_str(&line).unwrap();
-            assert_eq!(batch.len(), 2);
-            let id0 = batch[0]["id"].as_u64().unwrap();
-            let id1 = batch[1]["id"].as_u64().unwrap();
-            assert_eq!(batch[0]["method"], "status");
-            assert_eq!(batch[1]["method"], "linked");
-            // Return in reverse order to verify ID-based routing restores request order.
-            writeln!(
-                peer,
-                "[{{\"jsonrpc\":\"2.0\",\"id\":{id1},\"result\":{{\"packs\":[]}}}},\
-                  {{\"jsonrpc\":\"2.0\",\"id\":{id0},\"result\":{{\"commit\":7}}}}]"
-            )
-            .unwrap();
-            peer.flush().unwrap();
-        });
-
-        let replies = conn
-            .ask_batch(&[("status", "{}"), ("linked", "{}")])
-            .unwrap();
+        let replies = conn.ask_batch(&[status, ("linked", "{}")]).unwrap();
         assert_eq!(replies.len(), 2);
         assert_eq!(replies[0]["result"]["commit"], 7);
         assert_eq!(replies[1]["result"]["packs"], json!([]));

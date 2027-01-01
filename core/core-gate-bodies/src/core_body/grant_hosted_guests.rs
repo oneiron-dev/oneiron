@@ -97,91 +97,105 @@ fn collect_rows(facts: &CoreFacts<'_>) -> Vec<HostedGuestRow> {
 #[cfg(test)]
 mod tests {
     use super::super::testing::*;
+    use super::super::words;
     use super::*;
-    use core_decls::grant::{GrantKind, Holder};
+    use core_decls::grant::{GrantBasis, GrantId, Holder, pack_holder, roles};
     use core_grant::Reach;
-    use core_grant::fold::Give;
     use core_people::PersonKind;
-    use std::collections::BTreeSet;
 
     #[test]
-    fn grant_owners_returns_owner_keys_to_owner_and_empty_map_to_non_owner() {
+    fn owner_reads_and_pact_decisions_require_a_granted_direct_call_for_self() {
         let mut bed = Bed::with_owner("ann");
-        let ann = person("ann");
-        let bob = person("bob");
+        let [ann, bob] = ["ann", "bob"].map(person);
         bed.folded.people.admit(bob, PersonKind::Human);
-
-        let give = Give::new(
-            Holder::person(bob),
-            None,
-            BTreeSet::from([OWNERS]),
-            Reach::Vault,
-            GrantKind::Ordinary,
-        );
-        let given = bed
-            .run(&verb("grant.give"), ann, "give-owners-power", &give)
-            .expect("the Owner gives bob grant.owners power");
-        bed.apply(given.batch);
-        let (grant, unreadable) = core_grant::rows::part_from_rows(&bed.store.snapshot());
-        assert!(unreadable.is_empty());
-        bed.folded.grant = grant.into();
+        let person = Holder::person(bob);
+        bed.give(ann, person, &[OWNERS], "give");
         assert!(
             core_grant::judge(
-                &Holder::person(bob),
+                &person,
                 &OWNERS,
                 &Reach::Vault,
                 &bed.folded.grant,
                 &core_grant::default_role_table(),
                 &bed.folded.people,
                 &core_scope::ParentChain::default(),
-                core_rows::scope::Moment(bed.at),
+                core_rows::scope::Moment(bed.at)
             )
-            .is_yes(),
-            "bob holds grant.owners power"
+            .is_yes()
         );
         assert!(!core_grant::is_owner(
             bob,
             &bed.folded.grant,
             &bed.folded.people
         ));
-
-        let owners_verb = verb(OWNERS.as_str());
-        let owner_answer = bed
-            .run(&owners_verb, ann, "owners-as-ann", &())
-            .expect("Owner call succeeds");
-        let owner_keys: OwnerKeys =
-            postcard::from_bytes(&owner_answer.output).expect("Owner output decodes");
-        assert_eq!(
-            owner_keys,
-            bed.folded.grant.owner_selector(&bed.folded.people)
-        );
-        assert!(owner_keys.contains_key(&ann));
-
-        let bob_answer = bed
-            .run(&owners_verb, bob, "owners-as-bob", &())
-            .expect("non-Owner call returns Ok with empty map");
-        let bob_keys: OwnerKeys =
-            postcard::from_bytes(&bob_answer.output).expect("non-Owner output decodes");
-        assert!(bob_keys.is_empty());
-
-        let empty = Bed::new();
-        let empty_answer = empty
-            .run(&owners_verb, bob, "owners-empty", &())
-            .expect("empty vault call returns Ok with empty map");
-        assert_eq!(bob_answer.output, empty_answer.output);
-
+        let owners = verb(OWNERS.as_str());
+        let keys = |bed: &Bed, who| bed.run(&owners, who, "owners", &()).unwrap().output;
+        let empty = keys(&Bed::new(), bob);
+        assert_eq!(empty, output(&OwnerKeys::new()));
+        assert_eq!(keys(&bed, bob), empty);
+        let shown = keys(&bed, ann);
+        let roster: OwnerKeys = postcard::from_bytes(&shown).unwrap();
+        assert_eq!(roster.keys().copied().collect::<Vec<_>>(), [ann]);
         let pack = Name::new("test.pack");
+        let denial = Refusal::new(
+            words::OWNERS_ONLY,
+            "only a vault Owner acting directly for themself may decide a pact or guest change",
+        );
+        let grant = GrantId(id("active"));
+        let giver = Some(ann);
         let snapshot = bed.store.snapshot();
-        let mut nested_facts = bed.facts();
-        nested_facts.grant_basis = bed.grant_basis(ann);
-        nested_facts.called_by = Some(&pack);
-        let nested_answer = (owners_verb.run)(
-            &bed.cx(ann, "owners-nested"),
-            &snapshot,
-            &frame(&()),
-            &nested_facts,
-        )
-        .expect("nested call returns Ok with empty map");
-        assert_eq!(nested_answer.output, empty_answer.output);
+        let principals = [
+            person,
+            Holder::person(ann),
+            Holder::machine(id("machine")),
+            pack_holder(&pack),
+        ];
+        let decisions = [verb("grant.pact_disconnect"), verb("grant.pact_resign")];
+        let input = frame(&());
+        for basis in [
+            GrantBasis::None,
+            bed.grant_basis(ann),
+            GrantBasis::Explicit { grant, giver },
+            GrantBasis::Role {
+                role: roles::ADMIN,
+                membership_grant: grant,
+                giver,
+                from_default: true,
+            },
+            GrantBasis::LegacyOpening { grant, giver },
+            GrantBasis::Once { ask: id("once") },
+        ] {
+            for actor in principals {
+                for target in [actor, Holder::person(id("other"))] {
+                    for called_by in [None, Some(&pack)] {
+                        let mut cx = bed.cx(ann, "pact");
+                        cx.actor = actor;
+                        cx.for_whom = target;
+                        let facts = CoreFacts {
+                            called_by,
+                            grant_basis: basis.clone(),
+                            ..bed.facts()
+                        };
+                        let direct =
+                            actor == target && called_by.is_none() && basis != GrantBasis::None;
+                        let human = actor == person || actor == Holder::person(ann);
+                        let read = (owners.run)(&cx, &snapshot, &input, &facts).unwrap();
+                        assert_eq!(&read.output, if direct && human { &shown } else { &empty });
+                        for verb in &decisions {
+                            let err = (verb.run)(&cx, &snapshot, &input, &facts).unwrap_err();
+                            if !human {
+                                assert_eq!(err.word, words::ACTOR_NOT_A_PERSON);
+                            } else if !direct {
+                                assert_eq!(err, denial);
+                            } else {
+                                assert_eq!(err.word, words::NEEDS_ROOT);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        bed.folded.people.put_out(&ann);
+        assert_eq!(bed.run(&decisions[0], ann, "out", &()).unwrap_err(), denial);
     }
 }

@@ -514,20 +514,8 @@ mod tests {
             assert_eq!(node.read(8, &held).pressure, None, "{lost}");
             fs::write(dir.path().join(lost), kept).expect("the file");
         }
-        let half = "MemTotal: 131989244 kB\n";
-        fs::write(dir.path().join("meminfo"), half).expect("meminfo");
-        assert!(node.read(8, &held).ram.is_none());
-        let units = "MemTotal: 131989244 MB\nMemAvailable: 116645408 MB\n";
-        fs::write(dir.path().join("meminfo"), units).expect("meminfo");
-        assert!(
-            node.read(8, &held).ram.is_none(),
-            "another unit is no reading"
-        );
-    }
-
-    #[test]
-    fn what_is_no_share_is_no_reading() {
-        for text in [
+        let read = || node.read_with_cards(8, &held, &[]);
+        let bad_shares = [
             "",
             ".5",
             "-1.00",
@@ -536,11 +524,25 @@ mod tests {
             "12,5",
             "4294967296",
             "1.2.3",
-        ] {
-            assert_eq!(permille_up(text), None, "{text}");
+        ];
+        let incomplete = [
+            "full avg300=1.00\n".to_owned(),
+            "some avg10=1.00\n".to_owned(),
+        ];
+        for cpu in bad_shares.into_iter().map(stalled).chain(incomplete) {
+            fs::write(dir.path().join("pressure/cpu"), &cpu).unwrap();
+            assert_eq!(read().pressure, None, "{cpu:?}");
         }
-        assert_eq!(stalled_permille("full avg300=1.00\n"), None);
-        assert_eq!(stalled_permille("some avg10=1.00\n"), None);
+        fs::write(dir.path().join("pressure/cpu"), cpu).unwrap();
+        assert_eq!(read().pressure, Some(168));
+
+        for text in [
+            "MemTotal: 131989244 kB\n",
+            "MemTotal: 131989244 MB\nMemAvailable: 116645408 MB\n",
+        ] {
+            fs::write(dir.path().join("meminfo"), text).unwrap();
+            assert!(read().ram.is_none(), "{text}");
+        }
     }
 
     proptest! {
@@ -600,22 +602,12 @@ mod tests {
             shut,
             stale_after_ms: 60_000,
         };
-        assert!(tells(
-            Some((Moment(5_000), false)),
-            tick(5_001, true, false)
-        ));
-        assert!(!tells(
-            Some((Moment(5_001), true)),
-            tick(26_000, true, false)
-        ));
-        assert!(!tells(
-            Some((Moment(5_001), true)),
-            tick(26_000, false, false)
-        ));
-        assert!(tells(
-            Some((Moment(5_001), true)),
-            tick(26_000, false, true)
-        ));
+        let running = Some((Moment(5_000), false));
+        let closed = Some((Moment(5_001), true));
+        assert!(tells(running, tick(5_001, true, false)));
+        assert!(!tells(closed, tick(26_000, true, false)));
+        assert!(!tells(closed, tick(26_000, false, false)));
+        assert!(tells(closed, tick(26_000, false, true)));
         assert!(!tells(None, tick(1, false, false)) && tells(None, tick(1, true, false)));
     }
 }

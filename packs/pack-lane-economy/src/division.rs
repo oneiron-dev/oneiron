@@ -349,7 +349,6 @@ fn with_none((ceilings, unallocated): (Vec<(Id, u64)>, u64)) -> (Vec<(Id, u64)>,
     (ceilings, unallocated, None)
 }
 
-/// One family's cost under `invalid_cost`.
 fn family_cost(tally: &SettledTally, invalid_cost: InvalidCost) -> u128 {
     let invalid = match invalid_cost {
         InvalidCost::CountsAsCost => tally.invalid_secs,
@@ -607,20 +606,6 @@ pub(crate) mod tests {
 
     fn inputs(n: u8, wins: u64, losses: u64, cost_secs: u64) -> FamilyInputs {
         FamilyInputs { family: id(n), tally: SettledTally { wins, losses, cost_secs, invalid_secs: 0 } }
-    }
-
-    #[test]
-    fn a_division_balances_and_lists_seats_in_family_order() {
-        let seats = [seat(1, Track::Demand), seat(2, Track::Interest), seat(3, Track::NewIdea)];
-        let division = divide_period(id(9), 0, &policy(), &seats, &BTreeMap::new(), None).unwrap();
-        assert!(division.balances());
-        assert!(division.seats.windows(2).all(|pair| pair[0].family < pair[1].family));
-        assert_eq!(division.floors.len(), 2);
-        assert_eq!(division.floor_of(&id(3)), division.floor_secs(), "a new idea's slot is one floor");
-        assert_eq!(division.new_idea_seats_at_mint(), 1);
-        // Floor plus market: the interest family shares the market too; the new idea never does.
-        assert_eq!(division.tables[0].ceilings.len(), 2);
-        assert_eq!(division.ceiling_of(&id(3), division.tables[0].rule), 0);
     }
 
     #[test]

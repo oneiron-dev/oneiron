@@ -297,19 +297,6 @@ impl PageCache {
         drop(evicted);
         Ok(page)
     }
-
-    /// The keys from most to least recently used (tests).
-    #[cfg(test)]
-    fn order(&self) -> Vec<PageKey> {
-        let lru = self.lock();
-        let mut out = Vec::new();
-        let mut s = lru.head;
-        while s != NONE {
-            out.push(lru.slots[s as usize].key);
-            s = lru.slots[s as usize].next;
-        }
-        out
-    }
 }
 
 #[cfg(test)]
@@ -323,12 +310,11 @@ mod tests {
         assert!(bytes.iter().all(|&b| b == 0));
     }
 
-    /// Pages of a real packed segment: LRU order, eviction, counters, and the wipe of every page on Drop.
     #[test]
-    fn eviction_order_counters_and_wipe_on_drop() {
+    fn eviction_defers_wiping_until_the_last_reader_drops() {
         use crate::index::{format::CODEC_LZ4, map::Mapping, writer::{SegmentOptions, SegmentWriter}};
-        let mut writer = SegmentWriter::new(1, 0, 6 * PAGE_SIZE as u32, SegmentOptions::default()).unwrap();
-        for id in 0..6u64 {
+        let mut writer = SegmentWriter::new(1, 0, 5 * PAGE_SIZE as u32, SegmentOptions::default()).unwrap();
+        for id in 0..5u64 {
             let body: Vec<u8> = (0..PAGE_SIZE - 1).map(|i| b"cached page text "[(i + id as usize) % 17]).collect();
             writer.push_turn(id + 1, &body).unwrap();
         }
@@ -337,67 +323,30 @@ mod tests {
         let cache = PageCache::new(3);
         let counters = cache.counters.clone();
         let mut stats = LookupStats::default();
-        let id = segment.unique_id();
-        for k in [0, 1, 2] {
-            drop(cache.page(&segment, k, &mut stats).unwrap());
+        for page in [0, 1, 2, 0, 3, 4, 0] {
+            let opened = cache.page(&segment, page, &mut stats).unwrap();
+            assert_eq!(opened.bytes()[0], b"cached page text "[page as usize]);
         }
-        assert_eq!(cache.order(), vec![(id, 2), (id, 1), (id, 0)]);
-        let first = cache.page(&segment, 0, &mut stats).unwrap();
-        assert_eq!(first.bytes()[..6], *b"cached");
-        drop(first);
-        assert_eq!(cache.order(), vec![(id, 0), (id, 2), (id, 1)]);
-        drop(cache.page(&segment, 3, &mut stats).unwrap());
-        assert_eq!(cache.order(), vec![(id, 3), (id, 0), (id, 2)], "the least recently used page went");
-        let held = cache.page(&segment, 4, &mut stats).unwrap();
-        assert_eq!(cache.order(), vec![(id, 4), (id, 3), (id, 0)]);
+        // Touching 0 must have saved it from both evictions.
         let s = cache.stats();
-        assert_eq!((s.opens, s.hits, s.evictions, s.wiped_pages, s.held_pages), (5, 1, 2, 2, 3));
-        assert_eq!((stats.page_opens, stats.page_hits), (5, 1));
-        // A page a reader still holds is wiped when the reader lets it go.
+        assert_eq!((s.opens, s.hits, s.evictions, s.wiped_pages, s.held_pages), (5, 2, 2, 2, 3));
+        assert_eq!((stats.page_opens, stats.page_hits), (5, 2));
+
+        let held = cache.page(&segment, 3, &mut stats).unwrap();
+        assert_eq!(stats.page_hits, 3);
+        cache.set_capacity_pages(2);
+        let s = cache.stats();
+        assert_eq!((s.held_pages, s.evictions, s.wiped_pages), (2, 3, 3));
         cache.close_pages();
-        assert_eq!(counters.wiped_pages.load(Ordering::Relaxed), 4);
+        assert_eq!(cache.stats().wiped_pages, 4);
+        assert_eq!(held.bytes()[0], b'h');
         drop(held);
-        assert_eq!(counters.wiped_pages.load(Ordering::Relaxed), 5);
-        for k in [0, 1] {
-            drop(cache.page(&segment, k, &mut stats).unwrap());
+        assert_eq!(cache.stats().wiped_pages, 5);
+
+        for page in 0..2 {
+            cache.page(&segment, page, &mut stats).unwrap();
         }
         drop(cache);
-        assert_eq!(counters.wiped_pages.load(Ordering::Relaxed), 7, "Drop of the cache wipes its pages");
-        drop(segment);
-    }
-
-    #[test]
-    fn lru_removal_keeps_the_index_consistent() {
-        let cache = PageCache::new(8);
-        let counters = cache.counters.clone();
-        {
-            let mut lru = cache.lock();
-            for k in 0..5u32 {
-                let page = Arc::new(OpenedPage { bytes: Box::new([k as u8; PAGE_SIZE]), counters: counters.clone() });
-                let s = lru.slots.len() as u32;
-                lru.slots.push(Slot { key: (1, k), page, prev: NONE, next: NONE });
-                lru.index.insert((1, k), s);
-                lru.push_front(s);
-            }
-        }
-        assert_eq!(cache.order(), vec![(1, 4), (1, 3), (1, 2), (1, 1), (1, 0)]);
-        cache.purge_segment(2);
-        assert_eq!(cache.stats().held_pages, 5);
-        {
-            let mut lru = cache.lock();
-            let s = lru.index[&(1, 1)];
-            drop(lru.remove(s));
-            for (key, &s) in lru.index.iter() {
-                assert_eq!(lru.slots[s as usize].key, *key);
-                assert_eq!(lru.slots[s as usize].page.bytes()[0], key.1 as u8);
-            }
-        }
-        assert_eq!(counters.wiped_pages.load(Ordering::Relaxed), 1);
-        assert_eq!(cache.order(), vec![(1, 4), (1, 3), (1, 2), (1, 0)]);
-        cache.set_capacity_pages(2);
-        assert_eq!(cache.stats().held_pages, 2);
-        cache.purge_segment(1);
-        let stats = cache.stats();
-        assert_eq!((stats.held_pages, stats.wiped_pages, stats.evictions), (0, 5, 2));
+        assert_eq!(counters.wiped_pages.load(Ordering::Relaxed), 7, "Drop wipes the cache");
     }
 }

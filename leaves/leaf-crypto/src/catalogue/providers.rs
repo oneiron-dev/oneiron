@@ -463,40 +463,13 @@ impl PartProvider for Hqc5 {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use crate::replay::{replay, slice_rng};
+    use crate::{AlgorithmId, algorithm};
     use std::sync::Mutex;
 
     /// Serializes FrodoKEM oracle and timing tests so they do not contend on sibling
     /// hyperthreads during `cargo test --release -p leaf-crypto frodokem_own_copy`.
     static FRODO_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    /// Deterministic CSPRNG replaying a fixed byte slice for oracle comparison.
-    struct SliceRng<'a>(&'a [u8]);
-
-    impl rand_core::TryRng for SliceRng<'_> {
-        type Error = core::convert::Infallible;
-
-        fn try_next_u32(&mut self) -> core::result::Result<u32, Self::Error> {
-            let mut bytes = [0u8; 4];
-            self.try_fill_bytes(&mut bytes)?;
-            Ok(u32::from_le_bytes(bytes))
-        }
-
-        fn try_next_u64(&mut self) -> core::result::Result<u64, Self::Error> {
-            let mut bytes = [0u8; 8];
-            self.try_fill_bytes(&mut bytes)?;
-            Ok(u64::from_le_bytes(bytes))
-        }
-
-        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> core::result::Result<(), Self::Error> {
-            let (head, tail) = self.0.split_at(dst.len());
-            dst.copy_from_slice(head);
-            self.0 = tail;
-            Ok(())
-        }
-    }
-
-    impl rand_core::TryCryptoRng for SliceRng<'_> {}
 
     fn deterministic_bytes(len: usize, seed: u8, salt: u8) -> Vec<u8> {
         (0..len)
@@ -510,150 +483,97 @@ mod tests {
             .collect()
     }
 
-    fn replay_draw(bytes: &[u8]) -> impl FnMut(&mut [u8]) -> Result<()> + '_ {
-        let mut rest = bytes;
-        move |dst| {
-            let (head, tail) = rest.split_at_checked(dst.len()).ok_or(Error::Rng)?;
-            dst.copy_from_slice(head);
-            rest = tail;
-            Ok(())
-        }
-    }
-
-    /// Proof (a): our in-tree FrodoKEM-1344-AES copy and the `leaf-crypto` provider
-    /// produce byte-for-byte identical keys, encapsulations, openings, and implicit
-    /// rejections as the unchanged upstream `frodo-kem =0.1.0` oracle.
+    // Compare the local copy and the public catalogue row to the independently
+    // pinned frodo-kem 0.1.0 release for every draw.
     #[test]
     fn frodokem_own_copy_matches_upstream_oracle_byte_for_byte() {
-        let _guard = FRODO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = FRODO_TEST_LOCK.lock().expect("FrodoKEM test lock");
         let own = frodo_kem_own::Algorithm::FrodoKem1344Aes;
         let oracle = frodo_kem_oracle::Algorithm::FrodoKem1344Aes;
-        let p = own.params();
-        let key_len = p.shared_secret_length + p.bytes_seed_a + 2 * p.shared_secret_length;
+        let row = algorithm(AlgorithmId::FRODO_KEM_1344_AES).expect("row");
+        let params = own.params();
+        let key_len = params.bytes_seed_a + 3 * params.shared_secret_length;
 
         for seed in 0u8..5 {
-            let key_draw = deterministic_bytes(key_len, seed, 1);
-            let msg = deterministic_bytes(p.message_length, seed, 2);
-            let salt = deterministic_bytes(p.salt_length, seed, 3);
-            let encap_rng_draw = deterministic_bytes(p.message_length + p.salt_length, seed, 4);
+            // Avoid printing full keys or secrets on a failed comparison.
+            let same = |what: &str, value: &[u8], expected: &[u8]| {
+                assert!(value == expected, "{what} seed {seed}");
+            };
+            let draw = deterministic_bytes(key_len, seed, 1);
+            let (pk, sk) = own.generate_keypair(&mut slice_rng(&draw));
+            let (ref_pk, ref_sk) = oracle.generate_keypair(&mut slice_rng(&draw));
+            let pair = row.generate_key(&mut replay(&draw)).expect("provider key");
+            same("public key", pk.value(), ref_pk.value());
+            same("secret key", sk.value(), ref_sk.value());
+            same("provider public key", &pair.public_key, ref_pk.value());
+            let private = pair.secret_key.expose();
+            same("provider secret key", private, ref_sk.value());
 
-            let (own_pk, own_sk) = own.generate_keypair(&mut SliceRng(&key_draw));
-            let (oracle_pk, oracle_sk) = oracle.generate_keypair(&mut SliceRng(&key_draw));
-            assert_eq!(own_pk.value(), oracle_pk.value(), "public key seed {seed}");
-            assert_eq!(own_sk.value(), oracle_sk.value(), "secret key seed {seed}");
-
-            let (own_ct, own_ss) = own.encapsulate(&own_pk, &msg, &salt).expect("own encap");
-            let (oracle_ct, oracle_ss) = oracle
-                .encapsulate(&oracle_pk, &msg, &salt)
-                .expect("oracle encap");
-            assert_eq!(own_ct.value(), oracle_ct.value(), "ciphertext seed {seed}");
-            assert_eq!(
-                own_ss.value(),
-                oracle_ss.value(),
-                "encap secret seed {seed}"
+            let msg = deterministic_bytes(params.message_length, seed, 2);
+            let salt = deterministic_bytes(params.salt_length, seed, 3);
+            let (ct, ss) = own.encapsulate(&pk, &msg, &salt).expect("encap");
+            let (ref_ct, ref_ss) = oracle.encapsulate(&ref_pk, &msg, &salt).expect("oracle");
+            let draw = [msg.as_slice(), salt.as_slice()].concat();
+            let enc = row
+                .encapsulate(&pair.public_key, &mut replay(&draw))
+                .expect("provider");
+            same("ciphertext", ct.value(), ref_ct.value());
+            same("secret", ss.value(), ref_ss.value());
+            same("provider ciphertext", &enc.encapsulation, ref_ct.value());
+            same(
+                "provider secret",
+                enc.shared_secret.expose(),
+                ref_ss.value(),
             );
 
-            let (own_ct2, own_ss2) = own
-                .encapsulate_with_rng(&own_pk, &mut SliceRng(&encap_rng_draw))
-                .expect("own encap rng");
-            let (oracle_ct2, oracle_ss2) = oracle
-                .encapsulate_with_rng(&oracle_pk, &mut SliceRng(&encap_rng_draw))
-                .expect("oracle encap rng");
-            assert_eq!(
-                own_ct2.value(),
-                oracle_ct2.value(),
-                "rng ciphertext seed {seed}"
-            );
-            assert_eq!(
-                own_ss2.value(),
-                oracle_ss2.value(),
-                "rng encap secret seed {seed}"
-            );
+            let draw = deterministic_bytes(params.message_length + params.salt_length, seed, 4);
+            let (random_ct, random_ss) = own
+                .encapsulate_with_rng(&pk, &mut slice_rng(&draw))
+                .expect("encap rng");
+            let (expected_ct, expected_ss) = oracle
+                .encapsulate_with_rng(&ref_pk, &mut slice_rng(&draw))
+                .expect("oracle rng");
+            same("rng ciphertext", random_ct.value(), expected_ct.value());
+            same("rng secret", random_ss.value(), expected_ss.value());
 
-            let (own_dss, own_mu) = own.decapsulate(&own_sk, &own_ct).expect("own decap");
-            let (oracle_dss, oracle_mu) = oracle
-                .decapsulate(&oracle_sk, &oracle_ct)
-                .expect("oracle decap");
-            assert_eq!(
-                own_dss.value(),
-                oracle_dss.value(),
-                "decap secret seed {seed}"
-            );
-            assert_eq!(own_dss.value(), oracle_ss.value(), "roundtrip seed {seed}");
-            assert_eq!(own_mu, oracle_mu, "decap msg seed {seed}");
-            assert_eq!(own_mu, msg, "recovered msg seed {seed}");
+            let (opened, mu) = own.decapsulate(&sk, &ct).expect("decap");
+            let (expected, ref_mu) = oracle.decapsulate(&ref_sk, &ref_ct).expect("oracle decap");
+            let provider = row
+                .decapsulate(private, &enc.encapsulation)
+                .expect("provider");
+            same("decapsulation", opened.value(), expected.value());
+            same("roundtrip", opened.value(), ref_ss.value());
+            same("provider decapsulation", provider.expose(), ref_ss.value());
+            same("decapsulation message", &mu, &ref_mu);
+            same("recovered message", &mu, &msg);
 
-            // Implicit rejection across tampered c1, c2, and salt regions.
-            let c1_pos = 100 + usize::from(seed) * 17;
-            let c2_pos = 21_504 + usize::from(seed) * 11;
-            let salt_pos = 21_632 + usize::from(seed) * 7;
-            for (region, pos) in [("c1", c1_pos), ("c2", c2_pos), ("salt", salt_pos)] {
-                let mut tampered = own_ct.value().to_vec();
-                tampered[pos] ^= 0x01;
-                let own_bad = own.ciphertext_from_bytes(&tampered).expect("own bad ct");
-                let oracle_bad = oracle
-                    .ciphertext_from_bytes(&tampered)
-                    .expect("oracle bad ct");
-                let (own_rej, own_rej_mu) = own.decapsulate(&own_sk, &own_bad).expect("own reject");
-                let (oracle_rej, oracle_rej_mu) = oracle
-                    .decapsulate(&oracle_sk, &oracle_bad)
-                    .expect("oracle reject");
-                assert_eq!(
-                    own_rej.value(),
-                    oracle_rej.value(),
+            let i = usize::from(seed);
+            for (region, at) in [
+                ("c1", 100 + i * 17),
+                ("c2", 21_504 + i * 11),
+                ("salt", 21_632 + i * 7),
+            ] {
+                let mut changed = ct.value().to_vec();
+                changed[at] ^= 1;
+                let bad = own.ciphertext_from_bytes(&changed).expect("ciphertext");
+                let ref_bad = oracle.ciphertext_from_bytes(&changed).expect("oracle");
+                let (rejected, mu) = own.decapsulate(&sk, &bad).expect("reject");
+                let (expected, ref_mu) = oracle.decapsulate(&ref_sk, &ref_bad).expect("oracle");
+                let provider = row.decapsulate(private, &changed).expect("provider reject");
+                same(region, rejected.value(), expected.value());
+                same(region, &mu, &ref_mu);
+                same(region, provider.expose(), expected.value());
+                assert!(
+                    rejected.value() != ref_ss.value(),
                     "implicit rejection {region} seed {seed}"
                 );
-                assert_eq!(
-                    own_rej_mu, oracle_rej_mu,
-                    "implicit rejection msg {region} seed {seed}"
-                );
-                assert_ne!(
-                    own_rej.value(),
-                    oracle_ss.value(),
-                    "rejection secret differs {region} seed {seed}"
-                );
-            }
-
-            if seed == 0 {
-                let row = crate::algorithm(AlgorithmId::FRODO_KEM_1344_AES).expect("row");
-                let pair = row
-                    .generate_key(&mut replay_draw(&key_draw))
-                    .expect("provider key");
-                assert_eq!(pair.public_key, oracle_pk.value());
-                assert_eq!(pair.secret_key.expose(), oracle_sk.value());
-
-                let mut enc_draw = msg.clone();
-                enc_draw.extend_from_slice(&salt);
-                let enc = row
-                    .encapsulate(&pair.public_key, &mut replay_draw(&enc_draw))
-                    .expect("provider encap");
-                assert_eq!(enc.encapsulation, oracle_ct.value());
-                assert_eq!(enc.shared_secret.expose(), oracle_ss.value());
-
-                let opened = row
-                    .decapsulate(pair.secret_key.expose(), &enc.encapsulation)
-                    .expect("provider decap");
-                assert_eq!(opened.expose(), oracle_ss.value());
-
-                let mut bad = enc.encapsulation.clone();
-                bad[100] ^= 0x01;
-                let rej = row
-                    .decapsulate(pair.secret_key.expose(), &bad)
-                    .expect("provider reject");
-                let oracle_bad = oracle.ciphertext_from_bytes(&bad).expect("oracle bad ct");
-                let (oracle_rej, _) = oracle
-                    .decapsulate(&oracle_sk, &oracle_bad)
-                    .expect("oracle reject");
-                assert_eq!(rej.expose(), oracle_rej.value());
             }
         }
     }
 
-    /// Proof (d): sealing `pair + FrodoKEM-1344` runs in under 2.0 ms median on x86_64
-    /// in release builds (enforced under `#[cfg(all(not(debug_assertions), target_arch = "x86_64"))]`).
     #[test]
     fn frodokem_own_copy_seal_under_two_ms() {
-        let _guard = FRODO_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = FRODO_TEST_LOCK.lock().expect("FrodoKEM test lock");
         use getrandom::SysRng;
 
         let payload = b"a 256-bit data key would go here";
@@ -681,107 +601,61 @@ mod tests {
             argon2_max: crate::Argon2Cost::RFC9106_SECOND,
         };
         let class = crate::CapsuleClass::KeptForYears;
-        let ids = [
+        let rows = [
             AlgorithmId::X25519,
             AlgorithmId::ML_KEM_1024,
             AlgorithmId::FRODO_KEM_1344_AES,
-        ];
-        let rows: Vec<_> = ids
-            .iter()
-            .map(|id| crate::algorithm(*id).expect("row"))
-            .collect();
-        let keys: Vec<_> = rows
-            .iter()
-            .map(|row| {
-                row.generate_key(&mut crate::draw_from(&mut SysRng))
-                    .expect("key")
-            })
-            .collect();
-        let recipients: Vec<crate::PartRecipient<'_>> = rows
-            .iter()
-            .zip(&keys)
-            .map(|(part, pair)| crate::PartRecipient {
-                part: *part,
-                public_key: &pair.public_key,
-                key_record: [7; 16],
-            })
-            .collect();
-        let open_keys: Vec<crate::PartKey<'_>> = rows
-            .iter()
-            .zip(&keys)
-            .map(|(part, pair)| crate::PartKey {
-                part: *part,
-                secret_key: &pair.secret_key,
-                public_key: &pair.public_key,
-            })
-            .collect();
+        ]
+        .map(|id| crate::algorithm(id).expect("row"));
+        let keys = rows.map(|row| {
+            row.generate_key(&mut crate::draw_from(&mut SysRng))
+                .expect("key")
+        });
+        let recipients = [0, 1, 2].map(|i| crate::PartRecipient {
+            part: rows[i],
+            public_key: &keys[i].public_key,
+            key_record: [7; 16],
+        });
+        let open_keys = [0, 1, 2].map(|i| crate::PartKey {
+            part: rows[i],
+            secret_key: &keys[i].secret_key,
+            public_key: &keys[i].public_key,
+        });
 
-        let env = crate::seal(
-            &params,
-            crate::SealKey::Parts {
+        let seal = || {
+            let key = crate::SealKey::Parts {
                 class,
                 recipients: &recipients,
-            },
-            payload,
-            &mut SysRng,
-        )
-        .expect("seal");
-        let opened = env
-            .open(
-                crate::OpenKey::Parts {
-                    class,
-                    keys: &open_keys,
-                },
-                &policy,
-            )
-            .expect("open");
-        assert_eq!(opened.as_slice(), payload);
+            };
+            crate::seal(&params, key, payload, &mut SysRng).expect("seal")
+        };
+        let key = crate::OpenKey::Parts {
+            class,
+            keys: &open_keys,
+        };
+        assert_eq!(seal().open(key, &policy).expect("open").as_slice(), payload);
 
         #[cfg(all(not(debug_assertions), target_arch = "x86_64"))]
         {
             use std::time::{Duration, Instant};
 
-            fn trial_median(
-                params: &crate::SealParams<'_>,
-                class: crate::CapsuleClass,
-                recipients: &[crate::PartRecipient<'_>],
-                payload: &[u8],
-            ) -> Duration {
+            let trial_median = || {
                 const RUNS: usize = 31;
                 for _ in 0..2 {
-                    let sealed = crate::seal(
-                        params,
-                        crate::SealKey::Parts { class, recipients },
-                        payload,
-                        &mut SysRng,
-                    )
-                    .expect("warmup seal");
-                    std::hint::black_box(sealed);
+                    std::hint::black_box(seal());
                 }
-                let mut times: Vec<Duration> = (0..RUNS)
-                    .map(|_| {
-                        let start = Instant::now();
-                        let sealed = crate::seal(
-                            params,
-                            crate::SealKey::Parts { class, recipients },
-                            payload,
-                            &mut SysRng,
-                        )
-                        .expect("timed seal");
-                        std::hint::black_box(sealed);
-                        start.elapsed()
-                    })
-                    .collect();
+                let mut times = [Duration::ZERO; RUNS];
+                for elapsed in &mut times {
+                    let start = Instant::now();
+                    std::hint::black_box(seal());
+                    *elapsed = start.elapsed();
+                }
                 times.sort();
                 times[RUNS / 2]
-            }
+            };
 
-            // Up to 7 sequential single-threaded 31-run median trials, each spawned on
-            // a fresh thread so the OS scheduler does not keep every trial pinned to one
-            // contended hyperthread sibling on a busy shared host. Contention is strictly
-            // one-sided (it can only slow sealing down), so the lowest 31-run median is
-            // an exact upper bound on the uncontended median and still fails whenever the
-            // true median is >= 2_000 us.
+            // A fresh thread for each trial avoids repeatedly timing a contended
+            // hyperthread. Contention can only raise the measured median.
             const TRIALS: usize = 7;
             let limit = Duration::from_micros(2_000);
             let mut best_median = Duration::MAX;
@@ -791,7 +665,7 @@ mod tests {
                 }
                 let median = std::thread::scope(|scope| {
                     scope
-                        .spawn(|| trial_median(&params, class, &recipients, payload))
+                        .spawn(trial_median)
                         .join()
                         .expect("timing trial thread")
                 });

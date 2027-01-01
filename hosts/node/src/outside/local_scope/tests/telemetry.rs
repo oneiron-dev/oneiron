@@ -3,8 +3,8 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 
 #[test]
 fn local_scope_describe_reports_warm_cache_entries_and_drain_state() {
-    let machine = proofs_host::Machine::new();
-    let (port, _) = scope_on(machine.folder(), two_cards());
+    let machine = Machine::new();
+    let (port, _) = scope_on(&machine, two_cards());
     let state = &port.scope.state;
     let cache = state.join("cache");
     ensure_protected_dir(&cache).unwrap();
@@ -42,8 +42,8 @@ fn local_scope_describe_reports_warm_cache_entries_and_drain_state() {
 
 #[test]
 fn a_pause_or_lost_room_authority_bars_the_launch_not_the_machine() {
-    let machine = proofs_host::Machine::new();
-    let (port, unit) = scope_on(machine.folder(), two_cards());
+    let machine = Machine::new();
+    let (port, unit) = scope_on(&machine, two_cards());
     let key = tid("placed");
     let try_launch = |resumed, in_room| {
         {
@@ -66,10 +66,9 @@ fn a_pause_or_lost_room_authority_bars_the_launch_not_the_machine() {
 
 #[test]
 fn an_inherited_descriptor_does_not_extend_a_returned_cuda_lease() {
-    let machine = proofs_host::Machine::new();
-    let (port, _) = scope_on(machine.folder(), two_cards());
-    let journal =
-        Journal::open(&machine.folder().join("journal"), MachineId(tid("machine"))).unwrap();
+    let machine = Machine::new();
+    let (port, _) = scope_on(&machine, two_cards());
+    let journal = journal(&port);
     let lease = CudaLease(journal.lease_cuda().unwrap());
     // A descriptor like the one a concurrent fork inherits before its exec.
     let inherited = lease.0.try_clone().unwrap();

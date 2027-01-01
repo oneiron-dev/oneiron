@@ -1,59 +1,25 @@
 //! What a lead binds beside his ticket holds for a rented box as it holds for a home. A job that needs a storage of
 //! its machine waits for the home that shows it and is never rented for: a box that is not made yet shows none.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-#[path = "../laboratory/seats.rs"]
-#[allow(dead_code)]
-mod seats;
-
+use crate::laboratory::{Machine, Rows, STAND_IN, exclusive_gpu, id, world};
+use crate::seats::{Seats, place};
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::hex;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, pack_holder};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::View;
-use laboratory::{Machine, Rows, STAND_IN, id, pin, world};
 use pack_gpu_jobs::fleet::disk::SCRATCH;
 use pack_gpu_jobs::fleet::window::{Authorisation, JobOptions, Storage};
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{PACK, jobs, keys, verbs, words};
-use seats::{Seats, place};
 
-/// An order of the lead's that needs one card and may rent from `line`, with this storage bound beside its ticket.
 fn ordered(s: &mut Seats, tag: &str, line: Id, storage: Option<Storage>) -> Id {
     let lead = s.lead;
-    let mut job = s.job(tag);
-    let ticket = &mut job.ticket;
-    let (file, hash) = &ticket.inputs[0];
-    let said = [
-        &ticket.entry,
-        &ticket.model,
-        &ticket.revision,
-        &ticket.rule,
-        file,
-        &hex::encode(hash),
-    ];
-    let card = DeviceClaim {
-        kind: Name::new("gpu"),
-        count: 1,
-        memory_mib: 512,
-        features: Vec::new(),
-        sharing: Sharing::Exclusive,
-    };
-    let needs_card = WorkloadPin {
-        args: said.map(String::clone).to_vec(),
-        request: Request {
-            devices: vec![card],
-            ..Request::default()
-        },
-        outputs: vec![ticket.verdict_file.clone()],
-        retry_safe: false,
-        ..pin(tag)
-    };
-    let WorkloadRef { workload } = s.call(lead, verbs::WORKLOAD_PIN, &needs_card);
-    (ticket.order.workload, ticket.order.rent_from) = (workload, Some(line));
+    let mut job = s.job_with(lead, s.grant, tag, false, |pin| {
+        pin.request.devices.push(exclusive_gpu(512));
+    });
+    job.ticket.order.rent_from = Some(line);
     let options = JobOptions {
         storage,
         ..JobOptions::of_kind(Name::new("score"))
@@ -93,7 +59,6 @@ fn a_job_that_needs_a_storage_is_never_rented_for() {
     rows.tell(&home);
     let _: PassReport = rows.run(pack_holder(&PACK), world(), jobs::LOOP_PLACE, &());
 
-    // The home shows the storage: a busy card is the one reason of either order.
     for order in orders {
         let asked = OrderRef { order };
         let owner = Holder::person(owner);

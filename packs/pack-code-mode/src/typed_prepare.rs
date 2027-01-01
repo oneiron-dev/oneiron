@@ -206,33 +206,65 @@ fn diagnostic_offset(labels: &[LabeledSpan]) -> Option<u32> {
         .map(LabeledSpan::offset)
 }
 
-pub fn prepare_program(
-    language: ProgramLanguage,
-    source: &str,
-    allowed_python_calls: &BTreeSet<String>,
-) -> Result<PreparedProgram, PrepareError> {
+fn check_size(source: &str) -> Result<(), PrepareError> {
     if source.len() > MAX_PREPARED_BYTES {
         return Err(PrepareError::InputTooLarge {
             bytes: source.len(),
             max: MAX_PREPARED_BYTES,
         });
     }
-    let (source_type, path) = match language {
-        ProgramLanguage::Python => {
-            crate::python_screen::screen_script("program.py", source, allowed_python_calls)
-                .map_err(PrepareError::PythonScreenRefused)?;
-            return Ok(PreparedProgram {
-                language,
-                fence: language.fence(),
-                source: source.to_owned(),
-                source_map_json: None,
-                mappings: Vec::new(),
-            });
-        }
-        ProgramLanguage::JavaScript => (SourceType::mjs(), Path::new("program.js")),
-        ProgramLanguage::TypeScript => (SourceType::ts(), Path::new("program.ts")),
+    Ok(())
+}
+
+fn js_target(language: ProgramLanguage) -> Result<(SourceType, &'static Path), PrepareError> {
+    match language {
+        ProgramLanguage::JavaScript => Ok((SourceType::mjs(), Path::new("program.js"))),
+        ProgramLanguage::TypeScript => Ok((SourceType::ts(), Path::new("program.ts"))),
+        ProgramLanguage::Python => Err(PrepareError::UnsupportedLanguage("python".to_owned())),
+    }
+}
+
+pub fn prepare_program(
+    language: ProgramLanguage,
+    source: &str,
+    allowed_python_calls: &BTreeSet<String>,
+) -> Result<PreparedProgram, PrepareError> {
+    check_size(source)?;
+    if language == ProgramLanguage::Python {
+        crate::python_screen::screen_script("program.py", source, allowed_python_calls)
+            .map_err(PrepareError::PythonScreenRefused)?;
+        return Ok(PreparedProgram {
+            language,
+            fence: language.fence(),
+            source: source.to_owned(),
+            source_map_json: None,
+            mappings: Vec::new(),
+        });
+    }
+    let (source_type, path) = js_target(language)?;
+    let options = CodegenOptions {
+        source_map_path: Some(path.to_owned()),
+        ..Default::default()
     };
-    prepare_js(language, source, source_type, path)
+    let allocator = Allocator::default();
+    let generated = generate_js(&allocator, source, source_type, path, options)?;
+    let map = generated
+        .map
+        .expect("source_map_path enables the source map");
+    let mappings = map
+        .get_tokens()
+        .map(|token| Mapping {
+            generated: (token.get_dst_line(), token.get_dst_col()),
+            original: (token.get_src_line(), token.get_src_col()),
+        })
+        .collect();
+    Ok(PreparedProgram {
+        language,
+        fence: language.fence(),
+        source: generated.code,
+        source_map_json: Some(map.to_json_string()),
+        mappings,
+    })
 }
 
 const PREPARE_CACHE_LIMIT: usize = 128;
@@ -255,19 +287,8 @@ pub(crate) fn prepare_js_source_cached(
     language: ProgramLanguage,
     source: &str,
 ) -> Result<String, PrepareError> {
-    if source.len() > MAX_PREPARED_BYTES {
-        return Err(PrepareError::InputTooLarge {
-            bytes: source.len(),
-            max: MAX_PREPARED_BYTES,
-        });
-    }
-    let (source_type, path) = match language {
-        ProgramLanguage::JavaScript => (SourceType::mjs(), Path::new("program.js")),
-        ProgramLanguage::TypeScript => (SourceType::ts(), Path::new("program.ts")),
-        ProgramLanguage::Python => {
-            return Err(PrepareError::UnsupportedLanguage("python".to_owned()));
-        }
-    };
+    check_size(source)?;
+    let (source_type, path) = js_target(language)?;
     let key = (
         Id::of(PURPOSE_PREPARED_JS, &[&[language as u8], source.as_bytes()]),
         source.len(),
@@ -277,7 +298,15 @@ pub(crate) fn prepare_js_source_cached(
     {
         return Ok(hit.clone());
     }
-    let compiled = prepare_js_source(source, source_type, path)?;
+    let allocator = Allocator::default();
+    let compiled = generate_js(
+        &allocator,
+        source,
+        source_type,
+        path,
+        CodegenOptions::default(),
+    )?
+    .code;
     if let Ok(mut cache) = prepared_cache().lock()
         && !cache.by_key.contains_key(&key)
     {
@@ -292,13 +321,15 @@ pub(crate) fn prepare_js_source_cached(
     Ok(compiled)
 }
 
-fn prepare_js_source(
-    source: &str,
+/// Cached execution and source mapping must screen and transform the same program.
+fn generate_js<'a>(
+    allocator: &'a Allocator,
+    source: &'a str,
     source_type: SourceType,
     path: &Path,
-) -> Result<String, PrepareError> {
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, source_type).parse();
+    options: CodegenOptions,
+) -> Result<CodegenReturn<'a>, PrepareError> {
+    let parsed = Parser::new(allocator, source, source_type).parse();
     let syntax = |message, labels: &[LabeledSpan]| PrepareError::SyntaxError {
         message,
         position: position(source, diagnostic_offset(labels).unwrap_or(0)),
@@ -315,7 +346,7 @@ fn prepare_js_source(
     let mut program = parsed.program;
     if source_type.is_typescript() {
         let bound = SemanticBuilder::new().with_enum_eval(true).build(&program);
-        let result = Transformer::new(&allocator, path, &TransformOptions::default())
+        let result = Transformer::new(allocator, path, &TransformOptions::default())
             .build_with_scoping(bound.semantic.into_scoping(), &mut program);
         if let Some(error) = result.diagnostics.errors().next() {
             return Err(PrepareError::TransformError {
@@ -323,110 +354,28 @@ fn prepare_js_source(
                 position: diagnostic_offset(&error.labels).map(|at| position(source, at)),
             });
         }
+        // Oxc inserts an unspanned export after erasing type-only imports.
+        // The runner expects a function body and cannot accept that export.
         program.body.retain(|stmt| {
             !stmt
                 .as_module_declaration()
                 .is_some_and(|decl| decl.is_export() && decl.span().is_unspanned())
         });
     }
+    // Some syntax errors surface during binding. Check after type erasure so
+    // conflicts confined to type space do not reject an executable program.
     let diagnostics = SemanticBuilder::new_compiler().build(&program).diagnostics;
     if let Some(error) = diagnostics.errors().next() {
         return Err(syntax(error.to_string(), &error.labels));
     }
-    let generated = Codegen::new().build(&program);
-    if generated.code.len() > MAX_PREPARED_BYTES {
-        return Err(PrepareError::OutputTooLarge {
-            bytes: generated.code.len(),
-            max: MAX_PREPARED_BYTES,
-        });
-    }
-    Ok(generated.code)
-}
-
-fn prepare_js(
-    language: ProgramLanguage,
-    source: &str,
-    source_type: SourceType,
-    path: &Path,
-) -> Result<PreparedProgram, PrepareError> {
-    let allocator = Allocator::default();
-    let parsed = Parser::new(&allocator, source, source_type).parse();
-    let syntax = |message, labels: &[LabeledSpan]| PrepareError::SyntaxError {
-        message,
-        position: position(source, diagnostic_offset(labels).unwrap_or(0)),
-    };
-    // The fatal diagnostic follows any recovery diagnostics. For `const n: T`
-    // in JS, the parser first reports a missing initializer on `n`, then
-    // stops at the `:`. Report the location where parsing stopped.
-    let mut errors = parsed.diagnostics.errors();
-    let error = if parsed.fatal_error {
-        errors.last()
-    } else {
-        errors.next()
-    };
-    if let Some(error) = error {
-        return Err(syntax(error.to_string(), &error.labels));
-    }
-    let mut program = parsed.program;
-    if source_type.is_typescript() {
-        let bound = SemanticBuilder::new().with_enum_eval(true).build(&program);
-        let result = Transformer::new(&allocator, path, &TransformOptions::default())
-            .build_with_scoping(bound.semantic.into_scoping(), &mut program);
-        if let Some(error) = result.diagnostics.errors().next() {
-            return Err(PrepareError::TransformError {
-                message: error.to_string(),
-                position: diagnostic_offset(&error.labels).map(|at| position(source, at)),
-            });
-        }
-        // When all imports/exports were type-only, Oxc can add a synthetic
-        // `export {}`. The runner executes a function body, not a module.
-        program.body.retain(|stmt| {
-            !stmt
-                .as_module_declaration()
-                .is_some_and(|decl| decl.is_export() && decl.span().is_unspanned())
-        });
-    }
-    // Oxc defers some early syntax errors to binding. Check the executable
-    // AST, not the TS bindings (which can conflict in type space only).
-    let diagnostics = SemanticBuilder::new_compiler().build(&program).diagnostics;
-    if let Some(error) = diagnostics.errors().next() {
-        return Err(syntax(error.to_string(), &error.labels));
-    }
-    let options = CodegenOptions {
-        source_map_path: Some(path.to_owned()),
-        ..Default::default()
-    };
     let generated = Codegen::new().with_options(options).build(&program);
-    from_codegen(language, generated)
-}
-
-fn from_codegen(
-    language: ProgramLanguage,
-    generated: CodegenReturn<'_>,
-) -> Result<PreparedProgram, PrepareError> {
     if generated.code.len() > MAX_PREPARED_BYTES {
         return Err(PrepareError::OutputTooLarge {
             bytes: generated.code.len(),
             max: MAX_PREPARED_BYTES,
         });
     }
-    let map = generated
-        .map
-        .expect("source_map_path enables the source map");
-    let mappings = map
-        .get_tokens()
-        .map(|token| Mapping {
-            generated: (token.get_dst_line(), token.get_dst_col()),
-            original: (token.get_src_line(), token.get_src_col()),
-        })
-        .collect();
-    Ok(PreparedProgram {
-        language,
-        fence: language.fence(),
-        source: generated.code,
-        source_map_json: Some(map.to_json_string()),
-        mappings,
-    })
+    Ok(generated)
 }
 
 #[cfg(test)]

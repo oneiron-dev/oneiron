@@ -16,13 +16,11 @@ use std::process::Output;
 use std::sync::mpsc;
 use std::time::Duration;
 
-/// The read every test opens: the invitations that wait, which `people.invite` writes.
 const READ: &str = "people.read_invitations";
 
 /// A pace no test lives through: each line a test hears is then one that it caused.
-const NEVER_QUIET: &str = "3600";
+const NEVER_QUIET: &[&str] = &["--pace-secs", "3600"];
 
-/// A served vault, and a member of it.
 fn served() -> (Home, Seat) {
     program_is(env!("CARGO_BIN_EXE_host-node"));
     let home = Home::with(&[]);
@@ -31,7 +29,6 @@ fn served() -> (Home, Seat) {
     (home, mia)
 }
 
-/// The command as `seat`, told its door at `at`.
 fn subscribe(home: &Home, at: &Path, seat: &Seat, flags: &[&str]) -> Staying {
     let mut program = home.program();
     program.env(DOOR_VAR, at).arg("--as").arg(&seat.folder);
@@ -47,7 +44,6 @@ fn close(id: u64) -> String {
     json!({"type": "sub.close", "id": id}).to_string()
 }
 
-/// The arguments of `people.invite` for an agent of this name.
 fn agent(label: &str) -> Value {
     json!({
         "kind": "Agent", "label": label, "lasts": 86_400_000,
@@ -55,7 +51,6 @@ fn agent(label: &str) -> Value {
     })
 }
 
-/// A line of the read: its id, whom the waiting invitations name, and its commit.
 fn read_in(line: &Value) -> (&Value, Vec<&str>, u64) {
     assert_eq!(line["type"], "sub.data", "{line}");
     let waiting = line["payload"]["result"]["output"]["invitations"].as_array();
@@ -66,7 +61,6 @@ fn read_in(line: &Value) -> (&Value, Vec<&str>, u64) {
     (&line["id"], labels, commit)
 }
 
-/// All the lines a command said.
 fn lines(ended: &Output) -> Vec<Value> {
     let said = ended.stdout.split_inclusive(|byte| *byte == b'\n');
     said.map(|line| serde_json::from_slice(line).expect("one JSON value"))
@@ -76,25 +70,20 @@ fn lines(ended: &Output) -> Vec<Value> {
 #[test]
 fn the_command_opens_and_a_read_gets_its_first_line_then_one_per_write_and_none_after_close() {
     let (home, mia) = served();
-    let mut app = subscribe(&home, &home.door, &mia, &["--pace-secs", NEVER_QUIET]);
+    let mut app = subscribe(&home, &home.door, &mia, NEVER_QUIET);
     app.tell(&open(&home, 1));
     let first = app.hear();
     let (id, labels, before) = read_in(&first);
     assert_eq!((id, labels), (&json!(1), vec![]));
-
     home.owner("people.invite", agent("Scout"));
     let further = app.hear();
     let (id, labels, after) = read_in(&further);
     assert_eq!((id, labels), (&json!(1), vec!["Scout"]));
-    assert!(after > before, "a later commit: {before}, then {after}");
-
-    // The next line is the second read's own first one: the write brought one line and no more. The door took the
-    // close before that opening.
+    assert!(after > before);
     app.tell(&close(1));
     app.tell(&open(&home, 2));
     assert_eq!(read_in(&app.hear()).0, 2);
 
-    // One line for the read that is open, none for the closed one, and then the third read's first.
     home.owner("people.invite", agent("Ranger"));
     app.tell(&open(&home, 3));
     for id in [2, 3] {
@@ -110,7 +99,7 @@ fn a_line_that_is_neither_frame_and_a_line_of_no_json_each_get_one_refusal_and_n
     // A key of the Owner's: the write below would be done if it were sent.
     let ann = home.owner_key("ann");
     let between = WsBetween::new(&home.door, &home.ws_door(), &home.file("between"));
-    let mut app = subscribe(&home, &between.door, &ann, &["--pace-secs", NEVER_QUIET]);
+    let mut app = subscribe(&home, &between.door, &ann, NEVER_QUIET);
     app.tell(&open(&home, 1));
     app.hear();
     // What one read closed and the next one opened take on the wire.
@@ -147,7 +136,7 @@ fn a_line_that_is_neither_frame_and_a_line_of_no_json_each_get_one_refusal_and_n
 fn a_sub_open_the_door_refuses_arrives_as_the_doors_own_word() {
     let (home, _) = served();
     let bob = home.seat("bob");
-    let mut app = subscribe(&home, &home.door, &bob, &["--pace-secs", NEVER_QUIET]);
+    let mut app = subscribe(&home, &home.door, &bob, NEVER_QUIET);
     app.tell(&open(&home, 1));
     let line = app.hear();
     assert_eq!(
@@ -160,47 +149,22 @@ fn a_sub_open_the_door_refuses_arrives_as_the_doors_own_word() {
 }
 
 #[test]
-fn the_host_stopped_gives_one_last_line_and_an_end_code_told_from_a_clean_end() {
-    let (mut home, mia) = served();
-    let [mut clean, stopped] = [(); 2].map(|()| {
-        let mut app = subscribe(&home, &home.door, &mia, &["--pace-secs", NEVER_QUIET]);
-        app.tell(&open(&home, 1));
-        app.hear();
-        app
-    });
-    clean.let_go();
-    let clean = clean.ended();
-    assert_eq!(clean.status.code(), Some(0));
-    assert_eq!(lines(&clean).len(), 1, "its answer and no last line");
-
-    home.stop();
-    let stopped = stopped.ended();
-    assert_eq!(stopped.status.code(), Some(3));
-    let said = lines(&stopped);
-    let [_, last] = said.as_slice() else {
-        panic!("its answer and one last line: {said:?}")
-    };
-    assert_eq!(
-        (&last["type"], &last["word"]),
-        (&json!("end"), &json!("host.door_gone"))
-    );
-}
-
-#[test]
 fn a_path_that_falls_silent_gives_its_own_last_line_and_the_same_end_code() {
     let (home, mia) = served();
     let between = WsBetween::new(&home.door, &home.ws_door(), &home.file("between"));
     let mut app = subscribe(&home, &between.door, &mia, &["--pace-secs", "1"]);
     // A line is taken once the door is open, and only the opening must come through.
     app.tell("no frame");
-    app.hear();
+    assert_eq!(app.hear()["type"], "refused");
     between.stand_still();
     let ended = app.ended();
     assert_eq!(ended.status.code(), Some(3));
     let said = lines(&ended);
     let ends = said.iter().filter(|line| line["type"] == "end");
     assert_eq!(ends.count(), 1, "{said:?}");
-    assert_eq!(said[said.len() - 1]["word"], "door.path_silent", "{said:?}");
+    let last = said.last().unwrap();
+    assert_eq!(last["type"], "end");
+    assert_eq!(last["word"], "door.path_silent", "{said:?}");
 }
 
 #[test]
@@ -209,7 +173,7 @@ fn the_command_finds_a_listener_beyond_loopback_and_one_on_a_unix_socket_by_itse
     // Beyond loopback the door refuses a caller that is not sealed.
     for place in [json!("0.0.0.0:0"), json!(home.file("ws.sock"))] {
         home.set_machine("machine.ws_listen", json!({"Text": place}));
-        let mut app = subscribe(&home, &home.door, &mia, &["--pace-secs", NEVER_QUIET]);
+        let mut app = subscribe(&home, &home.door, &mia, NEVER_QUIET);
         app.tell(&open(&home, 1));
         assert_eq!(read_in(&app.hear()).0, 1, "{place}");
     }
@@ -219,9 +183,16 @@ fn the_command_finds_a_listener_beyond_loopback_and_one_on_a_unix_socket_by_itse
 fn no_key_proof_or_secret_is_printed_on_either_stream() {
     const SECRET: &str = "correct horse battery staple";
     let (mut home, mia) = served();
-    let mut app = subscribe(&home, &home.door, &mia, &["--pace-secs", NEVER_QUIET]);
-    app.tell(&open(&home, 1));
-    app.hear();
+    let [mut clean, mut app] = [(); 2].map(|()| {
+        let mut app = subscribe(&home, &home.door, &mia, NEVER_QUIET);
+        app.tell(&open(&home, 1));
+        assert_eq!(read_in(&app.hear()).0, 1);
+        app
+    });
+    clean.let_go();
+    let clean = clean.ended();
+    assert_eq!(lines(&clean).len(), 1, "clean close has no last line");
+
     for not_sent in [
         json!({"type": SECRET, "id": 2}).to_string(),
         json!({"type": "sub.close", "id": SECRET}).to_string(),
@@ -229,7 +200,7 @@ fn no_key_proof_or_secret_is_printed_on_either_stream() {
         format!("{SECRET} is no JSON"),
     ] {
         app.tell(&not_sent);
-        app.hear();
+        assert_eq!(app.hear()["type"], "refused");
     }
     // A key the vault does not know: its proof is made and refused.
     let stranger = Seat {
@@ -241,12 +212,19 @@ fn no_key_proof_or_secret_is_printed_on_either_stream() {
     home.stop();
     let unanswered = subscribe(&home, &home.door, &mia, &[]).ended();
 
-    for (ended, code) in [(app.ended(), 3), (refused, 1), (unanswered, 1)] {
+    let stopped = app.ended();
+    let said = lines(&stopped);
+    assert_eq!(said.len(), 6, "one answer, four refusals and one last line");
+    let last = said.last().unwrap();
+    assert_eq!(last["type"], "end");
+    assert_eq!(last["word"], "host.door_gone");
+
+    for (ended, code) in [(clean, 0), (stopped, 3), (refused, 1), (unanswered, 1)] {
         assert_eq!(ended.status.code(), Some(code), "{ended:?}");
         let mut said = String::from_utf8(ended.stderr.clone()).expect("text");
         assert_eq!(
             said.is_empty(),
-            code == 3,
+            code != 1,
             "why it did not open, and nothing else: {said}"
         );
         for mut line in lines(&ended) {
@@ -288,12 +266,11 @@ fn a_quiet_line_comes_at_each_pace_in_which_no_other_line_came() {
     // The answer to a line that is no frame: whatever the clock brought comes before it.
     let ask = || tell.send(b"no frame".to_vec()).expect("a line is taken");
 
-    clock.later(PACE_MS - 1);
-    ask();
-    assert_eq!(hear(), "refused", "no whole pace has gone by");
-    clock.later(PACE_MS - 1);
-    ask();
-    assert_eq!(hear(), "refused", "nor since the last line");
+    for _ in 0..2 {
+        clock.later(PACE_MS - 1);
+        ask();
+        assert_eq!(hear(), "refused", "a partial pace since the previous line");
+    }
     for _ in 0..2 {
         clock.later(PACE_MS);
         assert_eq!(hear(), "quiet");

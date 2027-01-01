@@ -1,8 +1,8 @@
 //! `<program> host init launchd render` writes a job for launchd, and nothing where an argument does not read.
 
+use proofs_host::program::said;
 use std::process::{Command, Output};
 
-/// The rendering of a job whose paths end in `suffix`, with these words after it.
 fn render(suffix: &str, more: &[&str]) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_host-node"));
     command.args(["host", "init", "launchd", "render"]);
@@ -13,16 +13,13 @@ fn render(suffix: &str, more: &[&str]) -> Output {
     command.args(more).output().unwrap()
 }
 
-/// The job starts nothing by itself: launchd holds both doors, each open to the user alone. A name with letters of XML is
-/// written as text.
 #[test]
 fn both_doors_remain_on_demand() {
     let output = render(
         " <a> & b",
         &["--no-run-at-load", "--soft", "NumberOfFiles=10"],
     );
-    assert!(output.status.success(), "{output:?}");
-    let job = String::from_utf8(output.stdout).unwrap();
+    let job = said(output);
     let job: String = job.lines().map(str::trim).collect();
     let of = |name: &str| format!("<string>/{name} &lt;a&gt; &amp; b</string>");
     let words = ["data", "keys"].map(of).concat();
@@ -44,6 +41,7 @@ fn both_doors_remain_on_demand() {
     for part in [
         words,
         format!("<key>Sockets</key><dict>{owners}{seats}</dict>"),
+        "<key>Label</key><string>dev.oneiron.engine.vault</string>".into(),
         "<key>RunAtLoad</key><false/>".into(),
         "<key>NumberOfFiles</key><integer>10</integer>".into(),
     ] {

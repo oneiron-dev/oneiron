@@ -1,24 +1,11 @@
-//! Cards T15 and T23, and the join with Line. Each test proves the promise or the door it is named for.
-
 use super::*;
 use crate::role_table::{PowerMismatch, check_roles_against_verbs, powers};
 
-fn line(s: &str) -> Id {
-    id(s)
-}
-
-impl Log {
-    fn give_with(&mut self, by: &str, to: Holder, powers: &[Name], lines: &[(Id, u64)], parents: Vec<ActId>) -> Result<SignedAct, Refusal> {
-        let g = Give { holder: to, role: None, powers: set(powers), reach: Reach::Vault, kind: GrantKind::Ordinary, line_maxima: lines.iter().copied().collect(), widens: None };
-        let act = self.sign(by, act_kinds::GIVE, payload(&g), parents);
-        self.fold(&act).map(|()| act)
-    }
-    fn fold_proved(&mut self, act: &SignedAct, proves: &SignerProves) -> Result<(), Refusal> {
-        self.ancestry.add(act);
-        let history = self.ancestry.ancestors(&act.id());
-        let chain = no_chain();
-        let handed = Handed { people: &self.people, role_table: &self.table, chain: &chain, history: &history, rooting: Rooting::None };
-        fold_act_proved(&mut self.part, act, proves, &handed)
+impl Vault {
+    fn give_with(
+        &mut self, by: &str, to: Holder, powers: &[Name], lines: &[(Id, u64)], parent: ActId,
+    ) -> Result<SignedAct, Refusal> {
+        self.submit_after(by, act_kinds::GIVE, &limited(to, powers, lines), parent)
     }
 }
 
@@ -41,97 +28,94 @@ fn t15_the_role_table_and_the_verb_table_are_checked_in_both_directions() {
 
 #[test]
 fn t15_the_grants_given_by_an_owner_that_name_a_key_are_found_among_every_candidate() {
-    let mut v = Log::new(&["alice", "bob", "dave"]);
+    let mut v = Vault::new(&["alice", "bob", "dave"]);
     let (bob, dave) = (v.holder("bob"), v.holder("dave"));
     let key = Name::new("line.cap");
     let names_key = setting_key_power(&key).expect("a short key is named under the prefix");
     // dave holds the naming from the Owner and passes it on: bob's Grant from dave is no Owner's.
-    let to_dave = v.give_with("alice", dave, &[powers::GIVE, names_key.clone()], &[], vec![v.root]).unwrap();
-    let from_dave = v.give_with("dave", bob, &[names_key.clone()], &[], vec![to_dave.id()]).unwrap();
-    let from_alice = v.give_with("alice", bob, &[names_key.clone()], &[], vec![from_dave.id()]).unwrap();
+    let to_dave = v.give_after("alice", dave, None, &[powers::GIVE, names_key.clone()], v.first.id());
+    let naming = std::slice::from_ref(&names_key);
+    let from_dave = v.give_after("dave", bob, None, naming, to_dave.id());
+    let from_alice = v.give_after("alice", bob, None, naming, from_dave.id());
     assert_eq!(setting_keys_named(v.part.grant(&grant_of(&from_dave)).unwrap().0), vec![key.clone()]);
-    let found = |v: &Log| owner_grants_naming(&bob, &key, &Reach::Vault, &v.part, &v.people, &no_chain(), Moment(50));
+    let found = |v: &Vault| owner_grants_naming(&bob, &key, &Reach::Vault, &v.part, &v.people, &no_chain(), Moment(50));
     assert_eq!(found(&v), vec![grant_of(&from_alice)], "only the Owner's Grant names it; dave's is a candidate too");
-    assert_eq!(found(&v).len(), 1);
     assert!(owner_grants_naming(&bob, &Name::new("line.other"), &Reach::Vault, &v.part, &v.people, &no_chain(), Moment(50)).is_empty());
     let n = Narrow { grant: grant_of(&from_alice), at: Reach::Vault, removes: set(&[names_key]), lower_maxima: BTreeMap::new() };
-    let narrow = v.sign("alice", act_kinds::NARROW, payload(&n), vec![from_alice.id()]);
-    v.fold(&narrow).unwrap();
+    v.submit_after("alice", act_kinds::NARROW, &n, from_alice.id()).unwrap();
     assert!(found(&v).is_empty(), "a naming narrowed away names nothing");
 }
 
 #[test]
 fn a_line_on_a_grant_traces_to_its_payer_and_the_yes_says_who_gave_it() {
-    let mut v = Log::new(&["alice", "bob", "dave"]);
+    let mut v = Vault::new(&["alice", "bob", "dave"]);
     let (bob, dave) = (v.holder("bob"), v.holder("dave"));
-    let (l1, l2, l3) = (line("line one"), line("line two"), line("line three"));
-    let to_dave = v.give_with("alice", dave, &[powers::GIVE, powers::WORK], &[(l1, 100)], vec![v.root]).unwrap();
-    let refused = v.give_with("dave", bob, &[powers::WORK], &[(l1, 50), (l2, 5)], vec![to_dave.id()]).unwrap_err();
+    let (l1, l2, l3) = (id("line one"), id("line two"), id("line three"));
+    let to_dave = v.give_with("alice", dave, &[powers::GIVE, powers::WORK], &[(l1, 100)], v.first.id()).unwrap();
+    let refused = v.give_with("dave", bob, &[powers::WORK], &[(l1, 50), (l2, 5)], to_dave.id()).unwrap_err();
     assert_eq!(refused.word, words::LINE_NOT_THE_GIVERS, "dave's own Grant does not name line two");
-    let to_bob = v.give_with("dave", bob, &[powers::WORK], &[(l1, 50)], vec![to_dave.id()]).unwrap();
-    let Verdict::Yes(allowed) = v.judge_now(&bob, &powers::WORK) else { panic!("bob works") };
+    let to_bob = v.give_with("dave", bob, &[powers::WORK], &[(l1, 50)], to_dave.id()).unwrap();
+    let Verdict::Yes(allowed) = v.judge("bob", &powers::WORK, &Reach::Vault, 50) else { panic!("bob works") };
     assert_eq!(allowed.line_maxima, BTreeMap::from([(l1, 50)]));
     assert_eq!(allowed.line_givers(&v.part), BTreeMap::from([(l1, Giver::Person(v.person("dave")))]));
     // A holder does not add a line by narrowing; an Owner may.
     let add = |grant| Narrow { grant, at: Reach::Vault, removes: BTreeSet::new(), lower_maxima: BTreeMap::from([(l3, 1)]) };
-    let by_bob = v.sign("bob", act_kinds::NARROW, payload(&add(grant_of(&to_bob))), vec![to_bob.id()]);
-    assert_eq!(v.fold(&by_bob).unwrap_err().word, words::LINE_NOT_THE_GIVERS);
-    let by_alice = v.sign("alice", act_kinds::NARROW, payload(&add(grant_of(&to_bob))), vec![to_bob.id()]);
-    v.fold(&by_alice).unwrap();
+    let by_bob = v.submit_after("bob", act_kinds::NARROW, &add(grant_of(&to_bob)), to_bob.id());
+    assert_eq!(by_bob.unwrap_err().word, words::LINE_NOT_THE_GIVERS);
+    v.submit_after("alice", act_kinds::NARROW, &add(grant_of(&to_bob)), to_bob.id()).unwrap();
 }
 
 #[test]
 fn gr29_every_grant_row_body_reads_back_from_the_stored_form_by_its_one_reader() {
     use crate::rows::{GrantRow, read_body};
-    use core_rows::store::{Draft, Row, RowKey};
-    let mut v = Log::new(&["alice", "bob"]);
+    use core_rows::store::{Draft, RowKey};
+    let mut v = Vault::new(&["alice", "bob"]);
     let bob = v.holder("bob");
-    let to_bob = v.give_with("alice", bob, &[powers::WORK], &[(line("line one"), 9)], vec![v.root]).unwrap();
+    let to_bob = v.give_with("alice", bob, &[powers::WORK], &[(id("line one"), 9)], v.first.id()).unwrap();
     let n = Narrow { grant: grant_of(&to_bob), at: Reach::At(vault_place()), removes: set(&[powers::WORK]), lower_maxima: BTreeMap::new() };
-    let narrow = v.sign("alice", act_kinds::NARROW, payload(&n), vec![to_bob.id()]);
-    v.fold(&narrow).unwrap();
-    let in_form = |body: &GrantRow| {
-        let d = Draft::in_form(RowKey::new(rows::TABLE_GRANT, b"k".to_vec()), rows::KIND_GRANT, vault_place(), body).expect("a Grant row has a stored form");
-        Row { kind: d.kind, place: d.place, stamp: stamp(), body: d.body, readers: None }
-    };
-    let mut seen = 0;
+    v.submit_after("alice", act_kinds::NARROW, &n, to_bob.id()).unwrap();
+    assert_eq!(v.part.all().count(), 2);
     for (grant, state) in v.part.all() {
-        let body = GrantRow::Vault { grant: grant.clone(), state };
-        assert_eq!(read_body::<GrantRow>(&in_form(&body)), Some(body.clone()), "the stored form reads back whole");
-        let positional = Row { body: postcard::to_allocvec(&body).unwrap(), ..in_form(&body) };
-        assert_eq!(read_body::<GrantRow>(&positional), Some(body), "the trial's positional body still reads");
-        seen += 1;
+        let key = RowKey::by_id(rows::TABLE_GRANT, grant.id.0);
+        let body = GrantRow::vault(grant.clone(), state);
+        tests_forms::reads_back(key, rows::KIND_GRANT, &body);
     }
-    assert_eq!(seen, 2, "the Owner's Grant and bob's");
-    let broken = Row { body: vec![1, 0xff, 0xff], ..in_form(&GrantRow::Vault { grant: v.part.all().next().unwrap().0.clone(), state: GrantState::Standing }) };
-    assert_eq!(read_body::<GrantRow>(&broken), None, "a body that reads as neither form gives nothing");
+
+    let key = RowKey::new(rows::TABLE_GRANT, b"broken".to_vec());
+    let mut broken = Draft::of(key.clone(), rows::KIND_GRANT, vault_place(), &());
+    broken.body = vec![1, 0xff, 0xff];
+    let (store, mut writer) = Store::open_in_memory();
+    apply(&mut writer, Batch::new().put(broken));
+    let view = store.snapshot();
+    assert_eq!(read_body::<GrantRow>(&view.get(&key).unwrap()), None);
+    assert_eq!(rows::part_from_rows(&view), (GrantPart::default(), vec![key]));
 }
 
 // Guards against deferred work running beyond the grant it was admitted under.
 #[test]
 fn deferred_work_runs_only_under_its_exact_admitted_grant() {
-    let mut v = Log::new(&["alice", "bob"]);
+    let mut v = Vault::new(&["alice", "bob"]);
     let bob = v.holder("bob");
-    let work = v.give("alice", bob, None, &[powers::WORK], vec![v.root]);
-    let invite = v.give("alice", bob, None, &[powers::INVITE], vec![work.id()]);
-    let t = v.table();
+    let work = v.give_after("alice", bob, None, &[powers::WORK], v.first.id());
+    let invite = v.give_after("alice", bob, None, &[powers::INVITE], work.id());
+    let t = RoleTable::read(&v.table);
     let under = |power: &Name, grant: GrantId| judge_under(grant, &bob, power, &Reach::Vault, &v.part, t.as_ref(), &v.people, &no_chain(), Moment(50));
     assert!(under(&powers::WORK, grant_of(&work)).is_yes(), "under the admitted grant");
     assert!(under(&powers::INVITE, grant_of(&invite)).is_yes(), "under its own grant");
-    assert!(v.judge_now(&bob, &powers::INVITE).is_yes(), "bob holds the power through another Grant");
+    assert!(v.judge("bob", &powers::INVITE, &Reach::Vault, 50).is_yes(), "bob holds the power through another Grant");
     assert_eq!(word_of(under(&powers::INVITE, grant_of(&work))), words::MISSING_POWER, "never under another Grant it holds");
 }
 
 // Guards against a stranger in the vault taking back a Grant that is not theirs to end.
 #[test]
 fn taking_back_a_grant_needs_its_giver_an_owner_its_holder_or_the_take_back_power() {
-    let mut v = Log::new(&["alice", "bob", "carol"]);
+    let mut v = Vault::new(&["alice", "bob", "carol"]);
     let (bob, carol) = (v.holder("bob"), v.holder("carol"));
-    let to_bob = v.give("alice", bob, None, &[powers::WORK], vec![v.root]);
-    let to_carol = v.give("alice", carol, Some(roles::MEMBER), &[], vec![to_bob.id()]);
-    let by_carol = v.sign("carol", act_kinds::TAKE_BACK, payload(&TakeBack { grant: grant_of(&to_bob) }), vec![to_carol.id()]);
-    assert_eq!(v.fold(&by_carol).unwrap_err().word, words::NOT_YOURS_TO_TAKE_BACK, "a Member holds no power over bob's Grant");
-    let up = v.sign("bob", act_kinds::TAKE_BACK, payload(&TakeBack { grant: grant_of(&to_bob) }), vec![to_carol.id()]);
-    v.fold(&up).unwrap();
+    let to_bob = v.give_after("alice", bob, None, &[powers::WORK], v.first.id());
+    let to_carol = v.give_after("alice", carol, Some(roles::MEMBER), &[], to_bob.id());
+    let take = TakeBack { grant: grant_of(&to_bob) };
+    let by_carol = v.submit_after("carol", act_kinds::TAKE_BACK, &take, to_carol.id());
+    assert_eq!(by_carol.unwrap_err().word, words::NOT_YOURS_TO_TAKE_BACK);
+    v.submit_after("bob", act_kinds::TAKE_BACK, &take, to_carol.id()).unwrap();
     assert_eq!(v.part.end_of(&grant_of(&to_bob)).map(|e| e.cause), Some(crate::EndCause::GivenUp));
 }

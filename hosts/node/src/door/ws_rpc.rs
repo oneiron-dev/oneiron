@@ -28,8 +28,8 @@ use super::ws_sub::{
     SubCloseBatch, SubOpen, SubOpenBatch, SubOpenItem, sub_line, sub_value,
 };
 use super::{
-    Asked, Ends, Reply, What, call_named, error, not_the_form, place_of, refused,
-    refused_call_for_declared, result, signed_acts, unquoted_text,
+    Answers, Asked, Ends, Reply, What, call_named, declared_refusal, not_the_form, object,
+    place_of, refused, rpc_answer, signed_acts, unquoted_text,
 };
 use crate::Host;
 use crate::forms::{DOOR_FRAME, Forms};
@@ -174,14 +174,30 @@ fn rpc_text(payload: &[u8]) -> Result<&str, NotDone> {
     Ok(text)
 }
 
-pub(super) fn parse_rpc_object(payload: &[u8]) -> Result<Map<String, Value>, NotDone> {
-    match serde_json::from_str::<Value>(rpc_text(payload)?) {
-        Ok(Value::Object(map)) => Ok(map),
-        _ => Err(bad_request("the call does not read as a JSON object")),
+/// An unbound connection is restricted to its one admission verb even before binding
+/// its arguments. A method envelope cannot be interpreted as that verb.
+pub(super) fn unbound_request(
+    payload: &[u8],
+    allowed: Name,
+    denied: fn() -> NotDone,
+) -> Result<Map<String, Value>, NotDone> {
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(rpc_text(payload)?) else {
+        return Err(bad_request("the call does not read as a JSON object"));
+    };
+    if map.contains_key("method") {
+        return Err(denied());
     }
+    let verb = map
+        .get("verb")
+        .and_then(Value::as_str)
+        .ok_or_else(|| bad_request("the call names no verb"))?;
+    if parse_verb(verb)? != allowed {
+        return Err(denied());
+    }
+    Ok(map)
 }
 
-fn read_request(payload: &[u8]) -> Result<Request, NotDone> {
+fn read_request<T: serde::de::DeserializeOwned>(payload: &[u8]) -> Result<T, NotDone> {
     let text = rpc_text(payload)?;
     serde_json::from_str(text).map_err(|e| {
         let why = unquoted_text(&e, text);
@@ -189,9 +205,13 @@ fn read_request(payload: &[u8]) -> Result<Request, NotDone> {
     })
 }
 
+fn parse_verb(verb: &str) -> Result<Name, NotDone> {
+    // The parse error contains untrusted input.
+    Name::parse(verb).map_err(|_| bad_request("the call's verb is no name"))
+}
+
 fn typed_args(forms: &Forms, verb: &str, args: Value) -> Result<(Name, Vec<u8>), NotDone> {
-    // The error of a text that is no name holds the text.
-    let verb = Name::parse(verb).map_err(|_| bad_request("the call's verb is no name"))?;
+    let verb = parse_verb(verb)?;
     match forms.rpc_request_bytes(&verb, args) {
         Some(Ok(bytes)) => Ok((verb, bytes)),
         Some(Err(not)) => Err(not_the_form(&not)),
@@ -242,7 +262,7 @@ impl Call {
     }
 
     fn read(key: &BoundKey, forms: &Forms, payload: &[u8]) -> Result<Call, NotDone> {
-        let request = read_request(payload)?;
+        let request: Request = read_request(payload)?;
         let (verb, args) = typed_args(forms, &request.verb, request.args)?;
         Ok(Call {
             conn: None,
@@ -277,25 +297,11 @@ impl RpcBatch {
     }
 
     pub(super) fn verbs(&self) -> String {
-        let mut out = Vec::with_capacity(self.calls.len() + self.subs.len());
-        for item in &self.calls {
-            match item {
-                ParsedBatchCall::Ready(call) => out.push(call.verb.as_str().to_owned()),
-                ParsedBatchCall::Rejected(_) => out.push("-".into()),
-            }
-        }
-        for item in &self.subs {
-            out.push(
-                item.verb()
-                    .map(|v| v.as_str().to_owned())
-                    .unwrap_or_else(|| "-".into()),
-            );
-        }
-        if out.is_empty() {
-            "-".into()
-        } else {
-            out.join("+")
-        }
+        let calls = self.calls.iter().map(|item| match item {
+            ParsedBatchCall::Ready(call) => Some(call.verb()),
+            ParsedBatchCall::Rejected(_) => None,
+        });
+        batch_verbs(calls.chain(self.subs.iter().map(SubOpenItem::verb)))
     }
 
     pub(super) fn any_call_verb(&self, mut pred: impl FnMut(&str) -> bool) -> bool {
@@ -316,50 +322,53 @@ fn not_projected(verb: &Name) -> NotDone {
 
 /// The answer's payload: the line the door gives a request of one call.
 pub(super) fn line(answered: Result<Value, NotDone>) -> String {
-    let id = Value::from(1);
-    let mut line = match answered {
-        Ok(value) => result(id, value),
-        Err((code, message, data)) => error(id, code, &message, data),
-    };
+    let mut line = rpc_item_value(answered).to_string();
     line.push('\n');
     line
 }
 
-fn read_sub_open_request(payload: &[u8]) -> Result<SubOpenRequest, NotDone> {
-    let text = rpc_text(payload)?;
-    serde_json::from_str(text).map_err(|e| {
-        let why = unquoted_text(&e, text);
-        bad_request(&format!("the call does not read: {why}"))
-    })
+pub(super) fn batch_verbs<'a>(verbs: impl Iterator<Item = Option<&'a Name>>) -> String {
+    let mut out = String::new();
+    for verb in verbs {
+        if !out.is_empty() {
+            out.push('+');
+        }
+        out.push_str(verb.map_or("-", Name::as_str));
+    }
+    if out.is_empty() {
+        out.push('-');
+    }
+    out
 }
 
-fn read_sub_open(
-    conn: ConnId,
-    id: u64,
-    generation: u64,
-    key: &BoundKey,
-    forms: &Forms,
-    payload: &[u8],
-    sink: Sink,
-) -> Result<SubOpen, NotDone> {
-    let request = read_sub_open_request(payload)?;
-    if !request.acts_raw.is_empty() {
-        return Err(bad_request("a subscription takes no signed acts"));
+impl SubOpenRequest {
+    fn open(
+        self,
+        conn: ConnId,
+        id: u64,
+        generation: u64,
+        key: &BoundKey,
+        forms: &Forms,
+        sink: &Sink,
+    ) -> Result<SubOpen, NotDone> {
+        if !self.acts_raw.is_empty() {
+            return Err(bad_request("a subscription takes no signed acts"));
+        }
+        let policy = CoalescePolicy::from_options(self.coalesce_ms, self.max_wait_ms)?;
+        let (verb, args) = typed_args(forms, &self.verb, self.args)?;
+        Ok(SubOpen {
+            conn,
+            id,
+            generation,
+            key: key.clone(),
+            verb,
+            args,
+            place: place_of(forms, self.place)?,
+            policy,
+            omit_raw: omits_raw(self.omit_raw, self.wire.as_deref()),
+            sink: sink.clone(),
+        })
     }
-    let policy = CoalescePolicy::from_options(request.coalesce_ms, request.max_wait_ms)?;
-    let (verb, args) = typed_args(forms, &request.verb, request.args)?;
-    Ok(SubOpen {
-        conn,
-        id,
-        generation,
-        key: key.clone(),
-        verb,
-        args,
-        place: place_of(forms, request.place)?,
-        policy,
-        omit_raw: omits_raw(request.omit_raw, request.wire.as_deref()),
-        sink,
-    })
 }
 
 fn parse_batch_sub_items(
@@ -386,74 +395,33 @@ fn parse_batch_sub_items(
                 "subscription id already open or duplicated in batch",
             ));
         };
-        if !req.acts_raw.is_empty() {
-            items.push(SubOpenItem::Rejected {
-                id: req.id,
+        // Keep the two strict wire shapes separate: a standalone open cannot name its own id.
+        let id = req.id;
+        let request = SubOpenRequest {
+            verb: req.verb,
+            args: req.args,
+            place: req.place,
+            call: req.call,
+            acts_raw: req.acts_raw,
+            coalesce_ms: req.coalesce_ms,
+            max_wait_ms: req.max_wait_ms,
+            omit_raw: env_omit_raw || req.omit_raw,
+            wire: req.wire,
+        };
+        items.push(match request.open(conn, id, generation, key, forms, sink) {
+            Ok(open) => SubOpenItem::Ready(open),
+            Err(error) => SubOpenItem::Rejected {
+                id,
                 generation,
-                error: bad_request("a subscription takes no signed acts"),
-            });
-            continue;
-        }
-        let policy = match CoalescePolicy::from_options(req.coalesce_ms, req.max_wait_ms) {
-            Ok(policy) => policy,
-            Err(error) => {
-                items.push(SubOpenItem::Rejected {
-                    id: req.id,
-                    generation,
-                    error,
-                });
-                continue;
-            }
-        };
-        let (verb, args) = match typed_args(forms, &req.verb, req.args) {
-            Ok(pair) => pair,
-            Err(error) => {
-                items.push(SubOpenItem::Rejected {
-                    id: req.id,
-                    generation,
-                    error,
-                });
-                continue;
-            }
-        };
-        let place = match place_of(forms, req.place) {
-            Ok(place) => place,
-            Err(error) => {
-                items.push(SubOpenItem::Rejected {
-                    id: req.id,
-                    generation,
-                    error,
-                });
-                continue;
-            }
-        };
-        items.push(SubOpenItem::Ready(SubOpen {
-            conn,
-            id: req.id,
-            generation,
-            key: key.clone(),
-            verb,
-            args,
-            place,
-            policy,
-            omit_raw: env_omit_raw || omits_raw(req.omit_raw, req.wire.as_deref()),
-            sink: sink.clone(),
-        }));
+                error,
+            },
+        });
     }
     Ok(items)
 }
 
 pub(super) fn rpc_item_value(answered: Result<Value, NotDone>) -> Value {
-    match answered {
-        Ok(value) => json!({"jsonrpc": "2.0", "id": 1, "result": value}),
-        Err((code, message, data)) => {
-            let mut err = json!({"code": code, "message": message});
-            if let Some(data) = data {
-                err["data"] = data;
-            }
-            json!({"jsonrpc": "2.0", "id": 1, "error": err})
-        }
-    }
+    rpc_answer(Value::from(1), answered)
 }
 
 pub(super) fn batch_payload(
@@ -462,12 +430,17 @@ pub(super) fn batch_payload(
     subscriptions: Vec<Value>,
     aborted: bool,
 ) -> Vec<u8> {
-    let mut payload = json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "commit": commit,
-        "result": {"results": results, "subscriptions": subscriptions, "aborted": aborted}
-    })
+    let result = object([
+        ("results", Value::Array(results)),
+        ("subscriptions", Value::Array(subscriptions)),
+        ("aborted", aborted.into()),
+    ]);
+    let mut payload = object([
+        ("jsonrpc", "2.0".into()),
+        ("id", 1.into()),
+        ("commit", commit.into()),
+        ("result", result),
+    ])
     .to_string();
     payload.push('\n');
     payload.into_bytes()
@@ -482,7 +455,7 @@ fn batch_limit_not_done(message: &str, data: Value) -> NotDone {
 pub struct Route {
     pub(super) queue: mpsc::Sender<Asked>,
     /// Raised with each call, as with each line: a tick of the loop yields to it.
-    pub(super) waiting: Arc<AtomicBool>,
+    waiting: Arc<AtomicBool>,
     forms: Arc<Forms>,
     pub(super) commit: Arc<AtomicU64>,
     next_conn: Arc<AtomicU64>,
@@ -536,96 +509,25 @@ impl Route {
         wire.pump_door(&mut handler)
     }
 
-    /// Hands the loop one call, and the way back for its answer.
     fn submit(&self, call: Call, complete: Complete<Answer>) -> io::Result<()> {
-        let asked = Asked::rpc(What::Rpc(Box::new(call)), complete, Instant::now());
-        self.queue.send(asked).map_err(|_| stopped())?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
+        self.dispatch(What::Rpc(Box::new(call)), Reply::Rpc(complete))
     }
 
-    fn submit_rpc_batch(&self, batch: RpcBatch, complete: Complete<Answer>) -> io::Result<()> {
-        let asked = Asked::rpc(What::RpcBatch(Box::new(batch)), complete, Instant::now());
-        self.queue.send(asked).map_err(|_| stopped())?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-
-    fn submit_sub_open(&self, open: SubOpen) -> io::Result<()> {
+    pub(super) fn dispatch(&self, what: What, reply: Reply) -> io::Result<()> {
         let asked = Asked {
-            what: What::SubOpen(Box::new(open)),
-            reply: Reply::None,
+            what,
+            reply,
             came: Instant::now(),
             steps: None,
             items: Vec::new(),
         };
-        self.queue.send(asked).map_err(|_| stopped())?;
+        if let Err(mpsc::SendError(failed)) = self.queue.send(asked)
+            && !matches!(failed.what, What::WsConnClosed(_))
+        {
+            return Err(stopped());
+        }
         self.waiting.store(true, Ordering::SeqCst);
         Ok(())
-    }
-
-    fn submit_sub_open_batch(&self, batch: SubOpenBatch) -> io::Result<()> {
-        let asked = Asked {
-            what: What::SubOpenBatch(Box::new(batch)),
-            reply: Reply::None,
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
-        self.queue.send(asked).map_err(|_| stopped())?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-
-    fn submit_sub_close(&self, close: SubClose) -> io::Result<()> {
-        let asked = Asked {
-            what: What::SubClose(close),
-            reply: Reply::None,
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
-        self.queue.send(asked).map_err(|_| stopped())?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-
-    fn submit_sub_close_batch(&self, batch: SubCloseBatch) -> io::Result<()> {
-        let asked = Asked {
-            what: What::SubCloseBatch(batch),
-            reply: Reply::None,
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
-        self.queue.send(asked).map_err(|_| stopped())?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-
-    fn submit_sub_flush(&self, conn: ConnId) -> io::Result<()> {
-        let asked = Asked {
-            what: What::SubFlush(conn),
-            reply: Reply::None,
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
-        self.queue.send(asked).map_err(|_| stopped())?;
-        self.waiting.store(true, Ordering::SeqCst);
-        Ok(())
-    }
-
-    fn submit_conn_closed(&self, conn: ConnId) {
-        let asked = Asked {
-            what: What::WsConnClosed(conn),
-            reply: Reply::None,
-            came: Instant::now(),
-            steps: None,
-            items: Vec::new(),
-        };
-        let _ = self.queue.send(asked);
-        self.waiting.store(true, Ordering::SeqCst);
     }
 }
 
@@ -672,8 +574,10 @@ impl ConnHandler<'_> {
         } else {
             (batch, complete)
         };
-        self.route
-            .submit_rpc_batch(batch, self.writer_reply(complete))
+        self.route.dispatch(
+            What::RpcBatch(Box::new(batch)),
+            Reply::Rpc(self.writer_reply(complete)),
+        )
     }
 }
 
@@ -819,18 +723,21 @@ impl DoorHandler for ConnHandler<'_> {
         request: Vec<u8>,
         sink: Sink,
     ) -> io::Result<()> {
-        match read_sub_open(
-            self.conn,
-            id,
-            generation,
-            &self.key,
-            &self.route.forms,
-            &request,
-            sink.clone(),
-        ) {
+        let open = read_request::<SubOpenRequest>(&request).and_then(|request| {
+            request.open(
+                self.conn,
+                id,
+                generation,
+                &self.key,
+                &self.route.forms,
+                &sink,
+            )
+        });
+        match open {
             Ok(open) => {
                 self.opened_any_sub = true;
-                self.route.submit_sub_open(open)
+                self.route
+                    .dispatch(What::SubOpen(Box::new(open)), Reply::None)
             }
             Err(not) => {
                 let commit = self.route.commit.load(Ordering::Relaxed);
@@ -914,18 +821,20 @@ impl DoorHandler for ConnHandler<'_> {
             sink,
             items,
         };
-        self.route.submit_sub_open_batch(batch)?;
+        self.route
+            .dispatch(What::SubOpenBatch(Box::new(batch)), Reply::None)?;
         subs.commit();
         Ok(())
     }
 
     fn on_sub_close(&mut self, id: u64, generation: u64) -> io::Result<()> {
         if self.opened_any_sub {
-            self.route.submit_sub_close(SubClose {
+            let close = SubClose {
                 conn: self.conn,
                 id,
                 generation,
-            })
+            };
+            self.route.dispatch(What::SubClose(close), Reply::None)
         } else {
             Ok(())
         }
@@ -933,10 +842,11 @@ impl DoorHandler for ConnHandler<'_> {
 
     fn on_sub_close_batch(&mut self, closed: Vec<(u64, u64)>) -> io::Result<()> {
         if self.opened_any_sub && !closed.is_empty() {
-            self.route.submit_sub_close_batch(SubCloseBatch {
+            let batch = SubCloseBatch {
                 conn: self.conn,
                 items: closed,
-            })
+            };
+            self.route.dispatch(What::SubCloseBatch(batch), Reply::None)
         } else {
             Ok(())
         }
@@ -944,7 +854,7 @@ impl DoorHandler for ConnHandler<'_> {
 
     fn on_sub_flush(&mut self) -> io::Result<()> {
         if self.opened_any_sub {
-            self.route.submit_sub_flush(self.conn)
+            self.route.dispatch(What::SubFlush(self.conn), Reply::None)
         } else {
             Ok(())
         }
@@ -952,7 +862,9 @@ impl DoorHandler for ConnHandler<'_> {
 
     fn on_close(&mut self) {
         if self.opened_any_sub {
-            self.route.submit_conn_closed(self.conn);
+            let _ = self
+                .route
+                .dispatch(What::WsConnClosed(self.conn), Reply::None);
         }
     }
 }
@@ -981,12 +893,7 @@ impl Host {
     }
 
     fn rpc_line(&self, call: &Call, answer: CallAnswer) -> String {
-        line(self.call_answer_with_raw(
-            call.verb.clone(),
-            answer,
-            Forms::rpc_result_value,
-            call.omit_raw,
-        ))
+        line(Answers::Live(self).rpc(call.verb(), answer, call.omit_raw))
     }
 
     fn rpc_value(&self, item: &ParsedBatchCall, answer: CallAnswer) -> Value {
@@ -994,7 +901,7 @@ impl Host {
             ParsedBatchCall::Ready(call) => (call.verb.clone(), call.omit_raw),
             ParsedBatchCall::Rejected(_) => (Name::new("rpc.batch"), false),
         };
-        rpc_item_value(self.call_answer_with_raw(verb, answer, Forms::rpc_result_value, omit_raw))
+        rpc_item_value(Answers::Live(self).rpc(&verb, answer, omit_raw))
     }
 
     /// Answers one `rpc.batch` frame on the door's main loop: executes ordered calls (grouping
@@ -1075,9 +982,7 @@ impl Host {
                             .verb()
                             .cloned()
                             .unwrap_or_else(|| Name::new("sub.open"));
-                        let not = refused_call_for_declared(&verb, refusal, None, |k| {
-                            self.key_admitted_by_known_decl(&verb, k)
-                        });
+                        let not = declared_refusal(&self.linked, &verb, refusal, None);
                         let commit = self.gate.seq();
                         sub_snapshots.push(json!({
                             "id": id,
@@ -1181,18 +1086,24 @@ pub(in crate::door) mod tests {
     use super::*;
     use crate::Opening;
     use crate::door::DoorQueue;
-    use crate::door::read_pool::tests::{bound_machine, put_record, records, with_pool};
-    use crate::door::{OwnKey, Side, ask, fresh_bytes, fresh_name, new_world_place, proofs_as};
+    use crate::door::read_pool::tests::{
+        assert_visible, bound_machine, put_record, records, with_pool,
+    };
+
+    use crate::door::{
+        OwnKey, Side, ask, fresh_bytes,
+        live::{Door, approved},
+        new_world_place, proofs_as,
+    };
     use crate::outside::SharedPath;
-    use crate::ws::{Frame, Limits};
+    use crate::ws::{Limits, tests as socket, upgrade};
     use core_base::hex;
     use core_base::register::Refusal;
-    use core_checkin::{Author, Mode, ModeRow, ProofKind, Reply, Subject, Whom};
+    use core_checkin::{Author, Mode, ModeRow, Subject, Whom};
     use core_checkin::{classes, mode_row_id};
-    use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
     use core_gate::core_body::part_a::setting::ValueInForce;
     use core_gate::core_body::part_a::setting::{READ as READ_SETTING, SET, SlotValue};
-    use core_gate::core_body::part_b::checkin::{ANSWER, ModeChange, OPEN_ASKS, WRITE_MODE_ROW};
+    use core_gate::core_body::part_b::checkin::{ModeChange, WRITE_MODE_ROW};
     use core_gate::core_body::part_b::grant::GIVE;
     use core_gate::core_body::part_b::people::{ACCEPT, ENROL_KEY, INVITE, InviteArgs};
     use core_gate::core_body::part_b::people::{READ_OWN, REMOVE_KEY, RemoveKeyArgs};
@@ -1204,15 +1115,18 @@ pub(in crate::door) mod tests {
     use core_machine::MachineId;
     use core_pack_api::decls::grant::{Holder, powers};
     use core_pack_api::decls::setting::Value as SettingValue;
-    use core_pack_api::rows::memory::Source;
     use core_people::{PersonId, PersonKind};
     use core_replica::path::Port;
     use core_secret::{KeyHandle, Keystore};
     use core_setting::SettingPlace;
     use core_vault::ActBody;
-    use host_door_client::Caller;
+
     use host_door_client::answers::RawAnswer;
-    use host_door_client::ws::{Frame as ClientFrame, Wire as ClientWire};
+    use host_door_client::ws::{
+        Wire as ClientWire,
+        batch::{RpcBatchCall, RpcBatchRequest, SubBatchOpen},
+        sub::Event,
+    };
     use proofs_host::Machine;
     use serde::Serialize;
     use std::io::Write;
@@ -1221,42 +1135,33 @@ pub(in crate::door) mod tests {
     use std::path::PathBuf;
     use std::thread;
     use std::time::Duration;
-    use tungstenite::handshake::server::{Request as Upgrade, Response};
-    use tungstenite::{Message, WebSocket};
 
-    /// Longer than any step here takes: past it a test fails and does not hang.
+    use tungstenite::Message;
     const PATIENCE: Duration = Duration::from_secs(60);
     const DECODED: usize = 1 << 20;
 
     type Connection = (Wire<UnixStream>, BoundKey);
 
-    /// A vault of Ann's on this machine.
     pub(in crate::door) struct Bench {
-        dir: tempfile::TempDir,
+        machine: Machine,
         pub(in crate::door) host: Host,
     }
 
-    /// A person Ann let in, whose key was made in a folder of its own and signs there alone.
     struct Member {
         person: PersonId,
         folder: PathBuf,
     }
 
-    /// The real client of one WebSocket, and the key it proved.
     struct Client {
         wire: ClientWire<UnixStream>,
         key: OwnKey,
         calls: u64,
     }
 
-    /// The Unix door while the host serves it, and each WebSocket's end as [`Route::serve`] gave it.
     struct Doors {
-        owner: PathBuf,
-        seats: PathBuf,
+        door: Door,
         ended: mpsc::Receiver<io::Result<()>>,
     }
-
-    /// Stops the host once the work beside it is over, however it ends.
     struct Stop(PathBuf);
 
     impl Drop for Stop {
@@ -1265,56 +1170,50 @@ pub(in crate::door) mod tests {
         }
     }
 
-    /// An act of Ann's, told under its one name until it is done. The asks it opens are answered yes, by her hand.
-    fn ann_does(
-        mut door: impl FnMut(&str, Value) -> Value,
-        verb: Name,
-        args: impl Serialize,
-    ) -> Value {
-        let act = json!({"verb": verb.as_str(), "args": args, "call": fresh_name()});
-        for _ in 0..20 {
-            let answer = door("call", act.clone());
-            match answer["result"]["answer"].as_str() {
-                Some("done") => return answer["result"]["output"].clone(),
-                Some("held") => {}
-                _ => panic!("{verb}: {answer}"),
-            }
-            let asks = door("call", json!({"verb": OPEN_ASKS.as_str()}));
-            for ask in asks["result"]["output"].as_array().expect("the open asks") {
-                let yes = json!({
-                    "ask": ask["ask"],
-                    "reply": Reply::ApproveOnce,
-                    "proof": ProofKind::ConfirmByHand,
-                    "effect": ask["effect"],
-                });
-                door("call", json!({"verb": ANSWER.as_str(), "args": yes}));
-            }
+    pub(in crate::door) fn invitation(kind: PersonKind, label: &str) -> InviteArgs {
+        InviteArgs {
+            kind,
+            label: label.into(),
+            lasts: 86_400_000,
+            by_link: false,
+            asks_account: false,
         }
-        panic!("{verb}: never done")
     }
 
     impl Bench {
-        pub(in crate::door) fn open() -> Bench {
-            let dir = tempfile::tempdir().expect("a folder");
-            let (data, keys) = (dir.path().join("data"), dir.path().join("keys"));
-            let opening = Opening {
-                first_person: "Ann".into(),
-                ..Opening::on_this_machine(data, keys)
-            };
-            let host = Host::open(opening).expect("a vault of Ann's");
-            Bench { dir, host }
+        pub(in crate::door) fn open() -> Self {
+            Self::configure(|_| {})
         }
 
-        /// An act of Ann's on her side of the door, in process.
+        fn configure(setup: impl FnOnce(&mut Opening)) -> Self {
+            let machine = Machine::new();
+            let mut opening = Opening::on_this_machine(machine.data(), machine.keys());
+            opening.first_person = "Ann".into();
+            setup(&mut opening);
+            Self {
+                machine,
+                host: Host::open(opening).unwrap(),
+            }
+        }
+
         pub(in crate::door) fn ann(&mut self, verb: Name, args: impl Serialize) -> Value {
-            let door = |method: &str, params: Value| {
-                let line = json!({"id": 1, "method": method, "params": params}).to_string();
-                let (answer, _) = self.host.answer_line(&line, Side::Owners, None);
-                serde_json::from_str(&answer).expect("an answer")
-            };
-            ann_does(door, verb, args)
+            self.act(json!({"verb": verb.as_str(), "args": args}))
         }
 
+        pub(in crate::door) fn act(&mut self, request: Value) -> Value {
+            approved(
+                |params| {
+                    let line = json!({"id": 1, "method":"call", "params": params});
+                    let (answer, stop) =
+                        self.host.answer_line(&line.to_string(), Side::Owners, None);
+                    assert!(stop.is_none());
+                    let mut answer: Value = serde_json::from_str(&answer).unwrap();
+                    assert!(answer.get("error").is_none(), "{answer}");
+                    answer["result"].take()
+                },
+                request,
+            )
+        }
         pub(in crate::door) fn subscriber(&mut self) -> (PersonId, OwnKey, BoundKey) {
             let mia = self.let_in("Mia");
             self.give(&mia, &[powers::READ]);
@@ -1324,17 +1223,11 @@ pub(in crate::door) mod tests {
         }
 
         fn let_in(&mut self, label: &str) -> Member {
-            let invite = InviteArgs {
-                kind: PersonKind::Human,
-                label: label.into(),
-                lasts: 86_400_000,
-                by_link: false,
-                asks_account: false,
-            };
+            let invite = invitation(PersonKind::Human, label);
             let invited = self.ann(INVITE, invite);
             self.ann(ACCEPT, json!({"invitation": invited["invitation"]}));
             let person = serde_json::from_value(invited["person"].clone()).expect("a person");
-            let folder = self.dir.path().join(label);
+            let folder = self.machine.folder().join(label);
             let key = OwnKey::make(&folder).expect("a key of one's own");
             let vault = self.host.gate.open_report().expect("an open vault").vault;
             self.ann(ENROL_KEY, key.enrol_args(vault, person));
@@ -1348,7 +1241,6 @@ pub(in crate::door) mod tests {
             self.ann(GIVE, give);
         }
 
-        /// Ann's row: reversible work asks nobody.
         fn never_ask(&mut self) {
             let about = Subject::Class(classes::REVERSIBLE_WORK);
             let whom = Whom::Everyone;
@@ -1364,9 +1256,6 @@ pub(in crate::door) mod tests {
             self.ann(WRITE_MODE_ROW, ModeChange::Put(row));
         }
 
-        /// One connection of `member`'s over a real socket pair. The real client proves her key on it: over a
-        /// challenge of this Gate, in its upgrade request, for the Gate to bind. This end is what a listener would do
-        /// and is nothing a program could reach.
         fn admit(&mut self, member: &Member) -> (Client, Connection) {
             let (near, far) = UnixStream::pair().expect("a socket pair");
             for end in [&near, &far] {
@@ -1384,106 +1273,57 @@ pub(in crate::door) mod tests {
             });
 
             let handshake = CallId::of(&[&fresh_bytes()]);
-            let at = self.host.clock.now();
-            let challenge = self.host.gate.challenge_for(handshake, at);
-            let challenge = serde_json::to_string(&challenge).expect("a challenge");
-            writeln!(&far, "{challenge}").expect("the challenge is sent");
-            let mut proof = String::new();
-            let socket = tungstenite::accept_hdr(far, |upgrade: &Upgrade, response: Response| {
-                let header = upgrade.headers()["X-Oneiron-Proof"].to_str();
-                proof = header.expect("a proof in text").to_string();
-                Ok(response)
-            })
-            .expect("an upgrade");
-            let proof = hex::decode_vec(&proof).expect("a proof in hex");
-            let caller: Caller = serde_json::from_slice(&proof).expect("a key and its signature");
-            let presented = Presented::Key {
-                key: caller.key,
-                signature: caller.signature,
-            };
-            let bound = self.host.gate.bind_key(handshake, &presented, at);
+
+            writeln!(&far, "{}", json!(self.host.challenge(handshake))).unwrap();
             let limits = Limits {
                 decoded: Some(DECODED),
                 threshold: DECODED,
-                chunk: NonZeroUsize::new(64).expect("a size"),
+                chunk: NonZeroUsize::new(64).unwrap(),
             };
-            let mut wire = Wire::new(socket, limits, Vec::new());
-            assert_eq!(wire.receive().expect("her hello").kind, "hello");
-            let no_decoders = Frame {
-                kind: "hello".into(),
-                payload: vec![0x90],
-                ..Frame::default()
-            };
-            wire.send(&no_decoders).expect("this end's hello");
-            let client = client.join().expect("the client connects");
-            (client, (wire, bound.expect("a standing key")))
+            let admitted = upgrade::accept(far, ([127, 0, 0, 1], 1).into(), limits, |request| {
+                upgrade::tests::verify(&mut self.host, handshake, request)
+            })
+            .unwrap();
+            let (mut wire, bound) = admitted.into_parts();
+            wire.handshake_hello().unwrap();
+            (client.join().unwrap(), (wire, bound))
         }
 
-        /// Serves the door with `connection` beside it while `work` runs, then stops the host.
-        fn serve<T: Send>(
-            &mut self,
-            connection: Connection,
-            work: impl FnOnce(Doors) -> T + Send,
-        ) -> T {
-            let owner = self.dir.path().join("keys/door");
-            let seats = self.dir.path().join("seats");
+        fn serve(self, (wire, key): Connection, work: impl FnOnce(&Doors)) {
             let (end, ended) = mpsc::channel();
-            let doors = Doors {
-                owner: owner.clone(),
-                seats: seats.clone(),
-                ended,
-            };
-            thread::scope(|scope| {
-                let work = scope.spawn(move || {
-                    let _stop = Stop(doors.owner.clone());
-                    doors.stand();
-                    work(doors)
-                });
-                let served = self.host.serve_with_sockets(&owner, Some(&seats), |route| {
-                    let (wire, key) = connection;
-                    thread::spawn(move || end.send(route.serve(wire, key)));
-                    Ok(())
-                });
-                let work = work.join();
-                served.expect("the door serves");
-                work.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-            })
+            let door = Door::with_sockets(self.machine, self.host, move |route| {
+                thread::spawn(move || end.send(route.serve(wire, key)));
+                Ok(())
+            });
+            let doors = Doors { door, ended };
+            work(&doors);
+            doors.door.stop();
         }
     }
 
+    fn reader(work: impl FnOnce(&mut Client, &Member, &Doors)) {
+        let mut bench = Bench::open();
+        let mia = bench.let_in("Mia");
+        bench.give(&mia, &[powers::READ]);
+        let (mut client, connection) = bench.admit(&mia);
+        bench.serve(connection, |doors| work(&mut client, &mia, doors));
+    }
+
     impl Doors {
-        /// Waits until both sides of the door take a connection.
-        fn stand(&self) {
-            let from = Instant::now();
-            for side in [&self.owner, &self.seats] {
-                while UnixStream::connect(side).is_err() {
-                    assert!(from.elapsed() < PATIENCE, "no door at {}", side.display());
-                    thread::sleep(Duration::from_millis(5));
-                }
-            }
-        }
-
         fn ann(&self, verb: Name, args: impl Serialize) -> Value {
-            let door = |method: &str, params: Value| {
-                ask(&self.owner, method, &params).expect("the door answers")
-            };
-            ann_does(door, verb, args)
+            self.door.act(verb.as_str(), json!(args))
         }
 
-        /// `method` for the call `request` names, told as a line of the seats' side by the same person, with her key's
-        /// proof for that call.
         fn line(&self, client: &Client, method: &str, request: &Value) -> Value {
             let name = request["call"].as_str().expect("a named call");
-            let proof = proofs_as(&self.seats, &client.key, &[name.to_string()]);
+            let proof = proofs_as(&self.door.seats, &client.key, &[name.to_string()]);
             let mut params = request.clone();
             params["as"] = proof.expect("her proof").remove(0);
-            ask(&self.seats, method, &params).expect("the door answers")
+            ask(&self.door.seats, method, &params).expect("the door answers")
         }
     }
 
     impl Client {
-        /// What one call was answered: its line, and the output bytes the client took out of it. `None`: no answer
-        /// came, for the connection is gone.
         fn send(&mut self, request: &[u8]) -> Option<(String, Option<Vec<u8>>)> {
             self.calls += 1;
             let answer = self
@@ -1501,64 +1341,56 @@ pub(in crate::door) mod tests {
             let (line, _) = self.send(request.to_string().as_bytes()).expect("answered");
             serde_json::from_str(&line).expect("an answer")
         }
-    }
 
+        fn expect_update(&mut self, expected: u64) {
+            let Some(Event::Sub(update)) = self.wire.next_timeout(PATIENCE).unwrap() else {
+                panic!("expected subscription {expected}")
+            };
+            assert_eq!(update.id, expected);
+            assert_eq!(update.json().unwrap()["result"]["answer"], "done");
+        }
+    }
     fn receipt(of: &Value) -> Receipt {
         serde_json::from_value(of["receipt"].clone()).expect("a receipt of the Gate's")
     }
 
-    /// Mia, let in by Ann, makes two typed reads with the real client on a WebSocket her own key was proved on. The
-    /// Gate's receipt of each names her, and she gets the body's own bytes, raw and as the JSON of their form: her
-    /// person, which only a call made as her gives, and a Setting asked for by a typed argument, as a line gives it.
     #[test]
     fn ws_server_typed_rpc_through_same_gate_public() {
-        let mut bench = Bench::open();
-        let mia = bench.let_in("Mia");
-        bench.give(&mia, &[powers::READ]);
-        let (mut client, connection) = bench.admit(&mia);
-        let who = json!({"verb": READ_OWN.as_str(), "call": "who is mia"});
-        let key = RECOVERY_WAIT_MS;
-        let wait = json!({"verb": READ_SETTING.as_str(), "args": key.as_str(), "call": "her wait"});
-        let (own, setting, on_a_line) = bench.serve(connection, |doors| {
-            let own = client.send(who.to_string().as_bytes()).expect("answered");
-            let setting = client.send(wait.to_string().as_bytes()).expect("answered");
-            (own, setting, doors.line(&client, "call", &wait))
+        reader(|client, mia, doors| {
+            let who = json!({"verb": READ_OWN.as_str(),"call": "who is mia"});
+            let wait = json!({"verb": READ_SETTING.as_str(),"args": RECOVERY_WAIT_MS.as_str(),"call": "her wait"});
+            for (verb, request) in [(READ_OWN, who), (READ_SETTING, wait)] {
+                let (line, raw) = client.send(request.to_string().as_bytes()).unwrap();
+                assert!(line.ends_with("}\n"), "{line}");
+                let answer: Value = serde_json::from_str(&line).unwrap();
+                proofs_host::shows!(answer, {"jsonrpc": "2.0", "id": 1, "result": {"answer": "done"}});
+                let result = &answer["result"];
+                let signed = receipt(result);
+                assert_eq!(signed.actor, Holder::person(mia.person));
+                assert_eq!(signed.for_whom, signed.actor);
+                assert_eq!(signed.verb, verb);
+                assert_eq!(
+                    signed.call,
+                    CallId::of(&[request["call"].as_str().unwrap().as_bytes()])
+                );
+                let raw = raw.unwrap();
+                if verb == READ_OWN {
+                    assert_eq!(raw, postcard::to_allocvec(&mia.person).unwrap());
+                    assert_eq!(result["output"], json!(mia.person));
+                } else {
+                    let read: ValueInForce = postcard::from_bytes(&raw).unwrap();
+                    assert_eq!(read.key, RECOVERY_WAIT_MS);
+                    assert_eq!(result["output"], json!(read));
+                }
+                assert_eq!(result["output_raw"], hex::encode(&raw));
+                let unix = doors.line(client, "call", &request);
+                for field in ["output", "output_raw"] {
+                    assert_eq!(result[field], unix["result"][field]);
+                }
+            }
         });
-
-        let (line, output) = own;
-        assert!(line.ends_with("}\n"), "one line, whole: {line}");
-        let answer: Value = serde_json::from_str(&line).expect("an answer");
-        assert_eq!(answer["jsonrpc"], "2.0");
-        assert_eq!(answer["id"], 1);
-        let result = &answer["result"];
-        assert_eq!(result["answer"], "done", "{answer}");
-        let hers = receipt(result);
-        assert_eq!(hers.actor, Holder::person(mia.person));
-        assert_eq!(hers.for_whom, Holder::person(mia.person));
-        assert_eq!(hers.verb, READ_OWN);
-        assert_eq!(hers.call, CallId::of(&[b"who is mia"]));
-        let original = postcard::to_allocvec(&mia.person).expect("a person's id");
-        assert_eq!(result["output"], json!(mia.person));
-        assert_eq!(result["output_raw"], hex::encode(&original));
-        assert_eq!(output, Some(original));
-
-        let (line, output) = setting;
-        let answer: Value = serde_json::from_str(&line).expect("an answer");
-        let result = &answer["result"];
-        assert_eq!(receipt(result).actor, Holder::person(mia.person));
-        assert_eq!(receipt(result).verb, READ_SETTING);
-        let output = output.expect("the output bytes");
-        let read: ValueInForce = postcard::from_bytes(&output).expect("a Setting in force");
-        assert_eq!(read.key, RECOVERY_WAIT_MS);
-        assert_eq!(result["output"], json!(read));
-        assert_eq!(result["output_raw"], hex::encode(&output));
-        assert_eq!(result["output"], on_a_line["result"]["output"]);
-        assert_eq!(result["output_raw"], on_a_line["result"]["output_raw"]);
     }
 
-    /// Done, held and refused, on the WebSocket as on a line. Each act is told on the WebSocket and then under the same
-    /// name on the seats' side. The Gate takes that for the same request of the same caller, so its verb, its framed
-    /// arguments and its place are the same bytes, and gives the first answer again: the two results are equal whole.
     #[test]
     fn done_held_and_refused_are_answered_as_on_a_line() {
         let mut bench = Bench::open();
@@ -1567,33 +1399,14 @@ pub(in crate::door) mod tests {
         bench.give(&mia, &[powers::READ, powers::WORK, powers::GIVE]);
         bench.never_ask();
         let (mut client, connection) = bench.admit(&mia);
-        let home: Value = serde_json::from_str(&new_world_place()).expect("a place");
-        let record = PutRecordInput {
-            kind: Name::new("memory.record"),
-            text: "the heirloom tomatoes ripen in august".into(),
-            fields: Default::default(),
-            source: Source::UserStated,
-            level: 0,
-            written_from: Vec::new(),
-            origin: b"mia's first note".to_vec(),
-            occurred: None,
-        };
-        let note = json!({
-            "verb": PUT_RECORD.as_str(),
-            "args": record,
-            "place": home,
-            "call": "mia's note",
-        });
+
+        let mut note = put_record("mia's note");
+        note["place"] = serde_json::from_str(&new_world_place()).unwrap();
         let (holder, reads) = (Holder::person(bob.person), [powers::READ].into());
         let give = Give::new(holder, None, reads, Reach::Vault, GrantKind::Ordinary);
         let widen = json!({"verb": GIVE.as_str(), "args": give, "call": "mia lets bob read"});
-        let guest = InviteArgs {
-            kind: PersonKind::Human,
-            label: "Eve".into(),
-            lasts: 86_400_000,
-            by_link: false,
-            asks_account: false,
-        };
+
+        let guest = invitation(PersonKind::Human, "Eve");
         let invite = json!({"verb": INVITE.as_str(), "args": guest, "call": "mia invites eve"});
 
         bench.serve(connection, |doors| {
@@ -1618,21 +1431,14 @@ pub(in crate::door) mod tests {
             assert_eq!(error["data"]["why"], on_a_line["data"]["why"]);
         });
     }
-
-    /// Ann takes Mia's key off while Mia is connected. Her next call is refused with People's word and this end closes
-    /// the connection by itself. A refusal while she still stands had left it open.
     #[test]
     fn a_caller_whose_key_is_taken_off_is_refused_and_disconnected() {
-        let mut bench = Bench::open();
-        let mia = bench.let_in("Mia");
-        bench.give(&mia, &[powers::READ]);
-        let (mut client, connection) = bench.admit(&mia);
-        let who = json!({"verb": READ_OWN.as_str()});
-        let nobody = json!({"verb": REMOVE_KEY.as_str(), "args": RemoveKeyArgs {
-            person: mia.person,
-            key: client.key.public(),
-        }});
-        bench.serve(connection, |doors| {
+        reader(|client, mia, doors| {
+            let who = json!({"verb": READ_OWN.as_str()});
+            let nobody = json!({"verb": REMOVE_KEY.as_str(), "args": RemoveKeyArgs {
+                person: mia.person,
+                key: client.key.public(),
+            }});
             assert_eq!(client.call(&who)["result"]["answer"], "done");
             let refused = client.call(&nobody);
             assert_eq!(refused["error"]["data"]["word"], "grant.missing_power");
@@ -1648,9 +1454,6 @@ pub(in crate::door) mod tests {
             assert!(client.send(who.to_string().as_bytes()).is_none());
         });
     }
-
-    /// An act Mia's own key must sign: the Gate asks for it under the call's name, and takes from the WebSocket what her
-    /// device signed for that name, as it was signed, and for no other call.
     #[test]
     fn an_act_the_callers_device_signed_lands_under_its_calls_name() {
         let mut bench = Bench::open();
@@ -1695,9 +1498,6 @@ pub(in crate::door) mod tests {
             assert_eq!(receipt.call, CallId::of(&[b"mia's own set"]));
         });
     }
-
-    /// A request that is no typed call of a verb this host projects is told what is wrong with it, by the field that
-    /// is wrong and never by a value it held. It is not put into the door's queue, and the connection stays.
     #[test]
     fn what_is_no_typed_call_is_told_so_and_never_reaches_the_loop() {
         const KEPT: &str = "sentinel-9f3c-kept-secret";
@@ -1717,12 +1517,10 @@ pub(in crate::door) mod tests {
         let own = READ_OWN;
         let own = own.as_str();
 
-        let whole: [(Vec<u8>, &str); 9] = [
+        let bytes = |request: Value| serde_json::to_vec(&request).unwrap();
+        let whole = [
             (vec![b'"', 0xff, b'"'], "no JSON text"),
-            (
-                json!([own, null, null, null, []]).to_string().into(),
-                "no JSON object",
-            ),
+            (bytes(json!([own, null, null, null, []])), "no JSON object"),
             (
                 format!(r#"{{"verb":"{own}","args":{KEPT}}}"#).into(),
                 "does not read",
@@ -1731,55 +1529,38 @@ pub(in crate::door) mod tests {
                 format!(r#"{{"verb":"{own}","verb":"{KEPT}"}}"#).into(),
                 "duplicate field `verb`",
             ),
+            (bytes(json!({"args": KEPT})), "missing field `verb`"),
             (
-                json!({"args": KEPT}).to_string().into(),
-                "missing field `verb`",
-            ),
-            (
-                json!({"verb": format!("{KEPT} ?")}).to_string().into(),
+                bytes(json!({"verb": format!("{KEPT} ?")})),
                 "verb is no name",
             ),
             (
-                json!({"verb": own, "place": KEPT}).to_string().into(),
+                bytes(json!({"verb": own, "place": KEPT})),
                 "the place does not read",
             ),
+            (bytes(json!({"verb": own, "acts_raw":[KEPT]})), "is not hex"),
             (
-                json!({"verb": own, "acts_raw": [KEPT]}).to_string().into(),
-                "is not hex",
-            ),
-            (
-                json!({"verb": own, "acts_raw": ["00"]}).to_string().into(),
+                bytes(json!({"verb": own, "acts_raw":["00"]})),
                 "signed act does not read",
             ),
         ];
         for (request, why) in whole {
             let error = told(request);
-            let message = error["message"].as_str().expect("a message");
-            assert!(message.contains(why), "{why}: {message}");
-        }
-
-        // No other caller, no method, and no bytes in the place of the typed arguments.
-        for field in ["as", "method", "args_raw", "stdin"] {
-            let mut request = json!({"verb": own});
-            request[field] = json!(KEPT);
-            let error = told(request.to_string().into());
-            let message = error["message"].as_str().expect("a message");
             assert!(
-                message.contains(&format!("unknown field `{field}`")),
-                "{message}"
+                error["message"].as_str().unwrap().contains(why),
+                "{why}: {error}"
             );
         }
+        for field in ["as", "method", "args_raw", "stdin"] {
+            let error = told(bytes(json!({"verb": own, (field): KEPT})));
+            let why = format!("unknown field `{field}`");
+            assert!(error["message"].as_str().unwrap().contains(&why), "{error}");
+        }
 
-        // Arguments that are not the form: the verb, the form, the field that is wrong and what the form wants.
-        let lasts = format!("{KEPT} too");
-        let mut guest = json!({
-            "kind": "Human", "label": KEPT, "lasts": lasts, "by_link": false, "asks_account": false,
-        });
-        let error = told(
-            json!({"verb": INVITE.as_str(), "args": guest})
-                .to_string()
-                .into(),
-        );
+        let invite = |guest: &Value| bytes(json!({"verb": INVITE.as_str(),"args": guest}));
+        let mut guest = json!(invitation(PersonKind::Human, KEPT));
+        guest["lasts"] = json!(format!("{KEPT} too"));
+        let error = told(invite(&guest));
         let data = &error["data"];
         assert_eq!(data["word"], DOOR_FRAME, "{error}");
         assert_eq!(data["verb"], INVITE.as_str());
@@ -1792,11 +1573,8 @@ pub(in crate::door) mod tests {
         assert_eq!(wanted["type"], "integer", "{error}");
         guest["lasts"] = json!(1);
         guest["stray"] = json!(KEPT);
-        let error = told(
-            json!({"verb": INVITE.as_str(), "args": guest})
-                .to_string()
-                .into(),
-        );
+
+        let error = told(invite(&guest));
         let why = error["data"]["why"].as_str().expect("why");
         assert!(why.contains("unknown field `stray`"), "{why}");
 
@@ -1822,8 +1600,7 @@ pub(in crate::door) mod tests {
         assert!(asked.try_recv().is_err(), "nothing was put into the queue");
     }
 
-    /// A path that carries nothing. The loop looks at its path once a turn, first of all: that is said here, and the turn
-    /// goes on at the test's word.
+    // The path is polled at the start of each turn.
     struct EachTurn(mpsc::Sender<&'static str>, mpsc::Receiver<()>);
 
     impl Port for EachTurn {
@@ -1837,9 +1614,6 @@ pub(in crate::door) mod tests {
         }
     }
 
-    /// What came while a turn ran is answered before the next one begins, also when that turn lasted so long that the
-    /// next one yields to no line: who asks waits for the host's own work once. A clock asks in this trust whether its
-    /// wake still stands, and the turn it runs lives by the answer.
     #[test]
     fn what_came_in_a_long_turn_is_answered_before_the_next_turn() {
         let mut bench = Bench::open();
@@ -1849,7 +1623,7 @@ pub(in crate::door) mod tests {
         while bench.host.turn(TickBudget::default()).tick.more || bench.host.gate.owes_work() {}
         let ((says, said), (go, word)) = (mpsc::channel(), mpsc::channel());
         bench.host.path = SharedPath::new(EachTurn(says.clone(), word));
-        let (door, forms) = (bench.dir.path().join("keys/door"), bench.host.forms.clone());
+        let (door, forms) = (bench.machine.keys().join("door"), bench.host.forms.clone());
         let (gives, given) = mpsc::channel::<Route>();
 
         thread::scope(|scope| {
@@ -1889,11 +1663,10 @@ pub(in crate::door) mod tests {
         });
     }
 
-    /// A program that could not take its sockets serves nothing, and leaves no door behind.
     #[test]
     fn a_program_without_its_sockets_opens_no_door() {
         let mut bench = Bench::open();
-        let door = bench.dir.path().join("keys/door");
+        let door = bench.machine.keys().join("door");
         let no_sockets = |_: Route| Err(io::Error::other("no sockets here"));
         let served = bench.host.serve_with_sockets(&door, None, no_sockets);
         assert_eq!(served.unwrap_err().to_string(), "no sockets here");
@@ -1902,54 +1675,33 @@ pub(in crate::door) mod tests {
 
     #[test]
     fn a_unix_notification_batch_finishes_without_waiting_for_a_reply_line() {
-        let mut bench = Bench::open();
-        let mia = bench.let_in("Mia");
-        let (mut client, connection) = bench.admit(&mia);
-        bench.serve(connection, |doors| {
+        reader(|client, _, doors| {
             let notification = json!({"jsonrpc": "2.0", "method": "beat"});
-            let replies = crate::door::ask_batch(&doors.owner, &[notification]).unwrap();
+            let replies = crate::door::ask_batch(&doors.door.path, &[notification]).unwrap();
             assert!(replies.is_empty());
             client.wire.close().unwrap();
         });
     }
 
-    /// Send JSON options that the typed batch builders do not expose.
-    struct Frames(WebSocket<UnixStream>);
+    pub(in crate::door) struct Frames(pub(in crate::door) socket::Peer);
 
     impl Frames {
-        fn send(&mut self, kind: &str, id: u64, body: Value) {
-            let frame = ClientFrame {
-                kind: kind.into(),
-                id,
-                seq: 0,
-                last: None,
-                payload: serde_json::to_vec(&body).unwrap(),
-            };
-            self.0
-                .send(Message::binary(frame.encode().unwrap()))
-                .unwrap();
+        pub(in crate::door) fn send(&mut self, kind: &str, id: u64, body: Value) {
+            socket::send(&mut self.0, kind, id, &serde_json::to_vec(&body).unwrap());
         }
 
-        fn read(&mut self, kind: &str) -> Value {
-            let Message::Binary(raw) = self.0.read().unwrap() else {
-                panic!("expected {kind}");
-            };
-            let frame = ClientFrame::decode(&raw).unwrap();
+        pub(in crate::door) fn read(&mut self, kind: &str) -> Value {
+            let frame = socket::receive(&mut self.0);
             assert_eq!(frame.kind, kind);
             assert_eq!(frame.last, Some(true));
             serde_json::from_slice(&frame.payload).unwrap()
         }
 
-        /// Reads pushes until `expected` updates came, as `(subscription, answer)` in the order they came. A timer flush
-        /// yields when its turn budget is spent, so one commit may reach its subscriptions in several frames: a
-        /// `sub.batch` for two or more of them, a `sub.data` for one alone.
+        // A turn can end between pushes, splitting one commit across several frames.
         fn read_sub_updates(&mut self, expected: usize) -> Vec<(u64, Value)> {
             let mut got = Vec::with_capacity(expected);
             while got.len() < expected {
-                let Message::Binary(raw) = self.0.read().unwrap() else {
-                    panic!("expected a subscription update");
-                };
-                let frame = ClientFrame::decode(&raw).unwrap();
+                let frame = socket::receive(&mut self.0);
                 match frame.kind.as_str() {
                     "sub.batch" => {
                         assert_eq!(frame.last, Some(true));
@@ -1971,10 +1723,10 @@ pub(in crate::door) mod tests {
         }
     }
 
-    fn serve_frames(work: impl FnOnce(&mut Frames, PersonId, Doors) + Send) {
+    fn serve_frames(work: impl FnOnce(&mut Frames, PersonId, &Doors)) {
         let mut bench = Bench::open();
         let (mia, _, bound) = bench.subscriber();
-        let (peer, wire) = crate::door::ws_sub::tests::socket_pair();
+        let (peer, wire) = socket::pair(DECODED, 64 * 1024, &[]);
         bench.serve((wire, bound), move |doors| {
             let mut frames = Frames(peer);
             work(&mut frames, mia, doors);
@@ -1982,48 +1734,13 @@ pub(in crate::door) mod tests {
         });
     }
 
-    fn connected(route: &Route, key: BoundKey) -> (Frames, thread::JoinHandle<io::Result<()>>) {
-        let (peer, wire) = crate::door::ws_sub::tests::socket_pair();
+    pub(in crate::door) fn connected(
+        route: &Route,
+        key: BoundKey,
+    ) -> (Frames, thread::JoinHandle<io::Result<()>>) {
+        let (peer, wire) = socket::pair(DECODED, 64 * 1024, &[]);
         let route = route.clone();
         (Frames(peer), thread::spawn(move || route.serve(wire, key)))
-    }
-
-    fn assert_visible(write: Value, read: Value) {
-        use core_gate::core_body::part_a::memory::SeenRow;
-        use core_rows::store::RowKey;
-
-        for reply in [&write, &read] {
-            proofs_host::shows!(reply, {"result": {"answer": "done"}});
-        }
-        let key: RowKey = postcard::from_bytes(
-            &hex::decode_vec(write["result"]["output_raw"].as_str().unwrap()).unwrap(),
-        )
-        .unwrap();
-        let rows: Vec<SeenRow> = postcard::from_bytes(
-            &hex::decode_vec(read["result"]["output_raw"].as_str().unwrap()).unwrap(),
-        )
-        .unwrap();
-        assert!(rows.iter().any(|row| row.key == key), "stale read: {read}");
-    }
-
-    #[test]
-    fn ws_rpc_offload_runs_concurrently_while_writer_blocked() {
-        let machine = Machine::new();
-        let (mut host, bound) = bound_machine(&machine);
-        let (pool, route, asked) = with_pool(&host);
-        let (mut writer, _) = connected(&route, bound.clone());
-        let (mut reader, _) = connected(&route, bound);
-        writer.send(METHOD, 1, put_record("blocked"));
-        // This thread owns the writer. Don't let it execute the queued write until the
-        // independent read has actually completed on the other WebSocket.
-        let write = asked.recv_timeout(PATIENCE).unwrap();
-        assert!(matches!(write.what, What::Rpc(_)));
-        reader.send(METHOD, 1, records("beside writer"));
-        assert_eq!(reader.read("rpc.response")["result"]["answer"], "done");
-        assert!(pool.metrics().dispatched > 0);
-        let (pending, _) = mpsc::channel();
-        host.take_up(write, false, &pending, None, None, None, Some(&pool));
-        assert_eq!(writer.read("rpc.response")["result"]["answer"], "done");
     }
 
     #[test]
@@ -2065,21 +1782,34 @@ pub(in crate::door) mod tests {
         let (mut reader, _) = connected(&route, bound);
         writer.send(METHOD, 1, put_record("published"));
         let mut write = asked.recv_timeout(PATIENCE).unwrap();
-        let super::Reply::Rpc(complete) = write.reply else {
+        assert!(matches!(write.what, What::Rpc(_)));
+
+        // The writer is still queued while the other socket reads the old view.
+        reader.send(METHOD, 1, records("beside writer"));
+        let before = reader.read("rpc.response");
+        assert_eq!(before["result"]["answer"], "done");
+        assert_eq!(pool.metrics().dispatched, 1);
+
+        let Reply::Rpc(complete) = write.reply else {
             panic!("expected a writer reply")
         };
         // Run the second connection inside completion, before take_up can return to any
         // post-call maintenance that might otherwise conceal a late publication.
-        write.reply = super::Reply::Rpc(Box::new(move |answer| {
+        write.reply = Reply::Rpc(Box::new(move |answer| {
             complete(answer)?;
             let write = writer.read("rpc.response");
-            reader.send(METHOD, 1, records("after theirs"));
-            assert_visible(write, reader.read("rpc.response"));
+            reader.send(METHOD, 2, records("after theirs"));
+            let after = reader.read("rpc.response");
+            assert_ne!(
+                before["result"]["output_raw"],
+                after["result"]["output_raw"]
+            );
+            assert_visible(write, after);
             Ok(())
         }));
         let (pending, _) = mpsc::channel();
         host.take_up(write, false, &pending, None, None, None, Some(&pool));
-        assert_eq!(pool.metrics().dispatched, 1);
+        assert_eq!(pool.metrics().dispatched, 2);
     }
 
     #[test]
@@ -2238,18 +1968,8 @@ pub(in crate::door) mod tests {
                 }
                 data["commit"].as_u64().unwrap()
             };
-            let invite = |label: &str| {
-                doors.ann(
-                    INVITE,
-                    InviteArgs {
-                        kind: PersonKind::Agent,
-                        label: label.into(),
-                        lasts: 86_400_000,
-                        by_link: false,
-                        asks_account: false,
-                    },
-                );
-            };
+
+            let invite = |label: &str| doors.ann(INVITE, invitation(PersonKind::Agent, label));
             let modes = [
                 (json!({}), true),
                 (json!({"omit_raw": true}), false),
@@ -2307,161 +2027,82 @@ pub(in crate::door) mod tests {
     #[test]
     fn sub_batch_snapshots_keep_their_order_while_a_call_waits() {
         use core_gate::core_body::part_b::people::READ;
-        use host_door_client::ws::batch::SubBatchOpen;
-        use host_door_client::ws::sub::Event;
-
-        let mut bench = Bench::open();
-        let mia = bench.let_in("Mia");
-        bench.give(&mia, &[powers::READ]);
-        let (mut client, connection) = bench.admit(&mia);
-        bench.serve(connection, |_| {
+        reader(|client, _, _| {
             let opens = [10, 11].map(|id| SubBatchOpen::new(id, READ.as_str(), Value::Null, None));
             client.wire.open_sub_batch(&client.key, 1, &opens).unwrap();
             client.wire.flush_subs(2).unwrap();
-            let read = json!({"verb": READ_OWN.as_str()}).to_string();
+            let read = json!({"verb":READ_OWN.as_str()}).to_string();
             client.wire.call(&client.key, 3, read.as_bytes()).unwrap();
-            for expected in [10, 11] {
-                let Some(Event::Sub(update)) = client.wire.next_timeout(PATIENCE).unwrap() else {
-                    panic!("expected a snapshot for {expected}");
-                };
-                assert_eq!(update.id, expected);
-                assert_eq!(update.json().unwrap()["result"]["answer"], "done");
+            for id in [10, 11] {
+                client.expect_update(id);
             }
             client.wire.close_sub_batch(4, &[10, 11]).unwrap();
             client
                 .wire
                 .open_sub_batch(&client.key, 5, &opens[..1])
                 .unwrap();
-            let Some(Event::Sub(update)) = client.wire.next_timeout(PATIENCE).unwrap() else {
-                panic!("closed IDs can be reused");
-            };
-            assert_eq!(update.id, 10);
+            client.expect_update(10);
+            client.wire.close().unwrap();
+        });
+    }
+
+    fn reads() -> RpcBatchRequest {
+        let mut batch = RpcBatchRequest::default();
+        let who = RpcBatchCall::new(READ_OWN.as_str(), Value::Null, None);
+        let args = json!(RECOVERY_WAIT_MS.as_str());
+        let wait = RpcBatchCall::new(READ_SETTING.as_str(), args, None);
+        batch
+            .push_call(who.with_call("batch-own"))
+            .push_call(wait.with_call("batch-setting"));
+        batch
+    }
+
+    #[test]
+    fn rpc_batch_executes_calls_and_opens_subscriptions_in_one_roundtrip() {
+        use core_gate::core_body::part_b::people::READ;
+        reader(|client, mia, doors| {
+            let mut batch = reads();
+            let args = json!(RECOVERY_WAIT_MS.as_str());
+            let wait = SubBatchOpen::new(11, READ_SETTING.as_str(), args, None);
+            batch
+                .push_sub(SubBatchOpen::new(10, READ.as_str(), Value::Null, None).immediate())
+                .push_sub(wait.with_coalesce(16, 50));
+            let resp = client.wire.call_batch(&client.key, 1, &batch).unwrap();
+            assert!(!resp.aborted);
+            assert_eq!(resp.results.len(), 2);
+            assert_eq!(resp.subscriptions.len(), 2);
+            assert_eq!(resp.results[0]["result"]["output"], json!(mia.person));
+            for (i, item) in resp.subscriptions.iter().enumerate() {
+                assert_eq!(resp.results[i]["result"]["answer"], "done");
+                assert!(item.open);
+                assert_eq!(item.id, 10 + i as u64);
+                assert_eq!(item.data["result"]["answer"], "done");
+            }
+            let invited = doors.ann(INVITE, invitation(PersonKind::Agent, "BatchScout"));
+            doors.ann(ACCEPT, json!({"invitation":invited["invitation"]}));
+            client.expect_update(10);
+            client.wire.close_sub_batch(1, &[10, 11]).unwrap();
             client.wire.close().unwrap();
         });
     }
 
     #[test]
-    fn rpc_batch_executes_calls_and_opens_subscriptions_in_one_roundtrip() {
-        use host_door_client::ws::batch::{RpcBatchCall, RpcBatchRequest, SubBatchOpen};
-        use host_door_client::ws::sub::Event;
-
-        let mut bench = Bench::open();
-        let mia = bench.let_in("Mia");
-        bench.give(&mia, &[powers::READ]);
-        let (mut client, connection) = bench.admit(&mia);
-
-        let mut batch = RpcBatchRequest::default();
-        batch
-            .push_call(
-                RpcBatchCall::new(READ_OWN.as_str(), Value::Null, None).with_call("batch-own"),
-            )
-            .push_call(
-                RpcBatchCall::new(
-                    READ_SETTING.as_str(),
-                    json!(RECOVERY_WAIT_MS.as_str()),
-                    None,
-                )
-                .with_call("batch-setting"),
-            )
-            .push_sub(
-                SubBatchOpen::new(
-                    10,
-                    core_gate::core_body::part_b::people::READ.as_str(),
-                    Value::Null,
-                    None,
-                )
-                .immediate(),
-            )
-            .push_sub(
-                SubBatchOpen::new(
-                    11,
-                    READ_SETTING.as_str(),
-                    json!(RECOVERY_WAIT_MS.as_str()),
-                    None,
-                )
-                .with_coalesce(16, 50),
-            );
-
-        bench.serve(connection, |doors| {
-            let resp = client
-                .wire
-                .call_batch(&client.key, 1, &batch)
-                .expect("one-roundtrip rpc.batch");
-            assert!(!resp.aborted);
-            assert_eq!(resp.results.len(), 2);
-            assert_eq!(resp.results[0]["result"]["answer"], "done");
-            assert_eq!(resp.results[0]["result"]["output"], json!(mia.person));
-            assert_eq!(resp.results[1]["result"]["answer"], "done");
-            assert_eq!(resp.subscriptions.len(), 2);
-            assert!(resp.subscriptions[0].open);
-            assert_eq!(resp.subscriptions[0].id, 10);
-            assert_eq!(resp.subscriptions[0].data["result"]["answer"], "done");
-            assert!(resp.subscriptions[1].open);
-            assert_eq!(resp.subscriptions[1].id, 11);
-
-            // Live push arrives on subscription 10 (immediate mode) when Ann invites a new person.
-            let invited = doors.ann(
-                INVITE,
-                InviteArgs {
-                    kind: PersonKind::Agent,
-                    label: "BatchScout".into(),
-                    lasts: 86_400_000,
-                    by_link: false,
-                    asks_account: false,
-                },
-            );
-            doors.ann(ACCEPT, json!({"invitation": invited["invitation"]}));
-            match client.wire.next_timeout(PATIENCE).expect("sub push") {
-                Some(Event::Sub(update)) => {
-                    assert_eq!(update.id, 10);
-                    let body = update.json().expect("json");
-                    assert_eq!(body["result"]["answer"], "done");
-                }
-                other => panic!("expected Event::Sub(10), got {other:?}"),
-            }
-
-            // Close both subs in ONE sub.close_batch frame.
-            client
-                .wire
-                .close_sub_batch(1, &[10, 11])
-                .expect("sub.close_batch");
-            client.wire.close().expect("close");
-        });
-    }
-
-    #[test]
     fn rpc_batch_enforces_forms_unquoted_bounds_and_revocation_abort() {
-        use host_door_client::ws::batch::{RpcBatchCall, RpcBatchRequest, SubBatchOpen};
-
         const SENTINEL: &str = "ws-batch-secret-9941";
-        let mut bench = Bench::open();
-        let mia = bench.let_in("Mia");
-        bench.give(&mia, &[powers::READ]);
-        let (mut client, connection) = bench.admit(&mia);
-
-        bench.serve(connection, |doors| {
-            // 1. Mixed batch with one bad-form item: secret sentinel NEVER quoted, sibling still answered.
+        reader(|client, mia, doors| {
             let mut mixed = RpcBatchRequest::default();
+            let mut guest = json!(invitation(PersonKind::Human, SENTINEL));
+            guest["lasts"] = json!(SENTINEL);
             mixed
                 .push_call(RpcBatchCall::new(READ_OWN.as_str(), Value::Null, None))
-                .push_call(RpcBatchCall::new(
-                    INVITE.as_str(),
-                    json!({"kind": "Human", "label": SENTINEL, "lasts": SENTINEL, "by_link": false, "asks_account": false}),
-                    None,
-                ));
-            let resp = client
-                .wire
-                .call_batch(&client.key, 1, &mixed)
-                .expect("mixed batch answered");
-            let wire_text = serde_json::to_string(&resp).unwrap();
-            assert!(!wire_text.contains(SENTINEL), "leaked sentinel: {wire_text}");
+                .push_call(RpcBatchCall::new(INVITE.as_str(), guest, None));
+            let resp = client.wire.call_batch(&client.key, 1, &mixed).unwrap();
+            assert!(!serde_json::to_string(&resp).unwrap().contains(SENTINEL));
             assert!(!resp.aborted);
             assert_eq!(resp.results[0]["result"]["answer"], "done");
-            assert_eq!(resp.results[1]["error"]["code"], -32602);
-            assert_eq!(resp.results[1]["error"]["data"]["word"], DOOR_FRAME);
-
-            // 2. Revoke Mia's key -> next multi-item rpc.batch + sub aborts immediately on item 0
-            //    and closes the WebSocket cleanly without executing remaining items or opening subs!
+            let error = &resp.results[1]["error"];
+            assert_eq!(error["code"], -32602);
+            assert_eq!(error["data"]["word"], DOOR_FRAME);
             doors.ann(
                 REMOVE_KEY,
                 RemoveKeyArgs {
@@ -2469,35 +2110,18 @@ pub(in crate::door) mod tests {
                     key: client.key.public(),
                 },
             );
-            let mut after_revoke = RpcBatchRequest::default();
-            after_revoke
-                .push_call(RpcBatchCall::new(READ_OWN.as_str(), Value::Null, None))
-                .push_call(RpcBatchCall::new(
-                    READ_SETTING.as_str(),
-                    json!(RECOVERY_WAIT_MS.as_str()),
-                    None,
-                ))
-                .push_sub(SubBatchOpen::new(20, READ_OWN.as_str(), Value::Null, None));
-            let resp = client
-                .wire
-                .call_batch(&client.key, 2, &after_revoke)
-                .expect("revocation rpc.batch.response arrives before Policy close");
+
+            let mut batch = reads();
+            batch.push_sub(SubBatchOpen::new(20, READ_OWN.as_str(), Value::Null, None));
+            let resp = client.wire.call_batch(&client.key, 2, &batch).unwrap();
             assert!(resp.aborted);
-            assert_eq!(
-                resp.results.len(),
-                1,
-                "remaining items after revocation must abort immediately"
-            );
+            assert_eq!(resp.results.len(), 1);
             assert_eq!(
                 resp.results[0]["error"]["data"]["word"],
                 "people.key_not_bound"
             );
-            assert!(
-                resp.subscriptions.is_empty(),
-                "subscriptions must not open after revocation abort"
-            );
-            let ended = doors.ended.recv_timeout(PATIENCE);
-            ended.expect("connection ends").expect("closed cleanly");
+            assert!(resp.subscriptions.is_empty());
+            doors.ended.recv_timeout(PATIENCE).unwrap().unwrap();
         });
     }
 
@@ -2511,40 +2135,27 @@ pub(in crate::door) mod tests {
         use core_memory::index::{Embedder as _, unnamed_space};
         use core_secret::broker::{Binding, Destination, Placement};
         use core_vault::log::log_place;
-        use pack_model_routing::forms::{
-            CacheWindows, CallKind, Locality, LoginHandle, Model, OfferRow, PaidBy, Prices,
-            Provider,
-        };
+
+        use crate::outside::home_embedder::fixtures::{entry, provider};
+        use pack_model_routing::forms::LoginHandle;
         use pack_model_routing::{keys as model_keys, verbs as model_verbs};
         use pack_model_wire::Wire as ModelWire;
         use std::collections::BTreeMap;
 
-        let dir = tempfile::tempdir().expect("a folder");
-        let (data, keys) = (dir.path().join("data"), dir.path().join("keys"));
         let decl = pack_model_routing::declaration();
-        let opening = Opening {
-            first_person: "Ann".into(),
-            compiled: vec![decl.clone()],
-            bodies: vec![Arc::new(pack_model_routing::body())],
-            forms: vec![pack_model_routing::forms::<crate::forms::Forms>],
-            ..Opening::on_this_machine(data, keys)
-        };
-        let host = Host::open(opening).expect("a vault of Ann's");
-        let mut bench = Bench { dir, host };
-
-        let place = log_place();
-        let install_input = core_pack_api::ActInput {
-            args: decl.encode(),
-            ..core_pack_api::ActInput::default()
-        }
-        .encode();
+        let mut bench = Bench::configure(|opening| {
+            opening.compiled = vec![decl.clone()];
+            opening.bodies = vec![Arc::new(pack_model_routing::body())];
+            opening.forms = vec![pack_model_routing::forms::<crate::forms::Forms>];
+        });
+        let install_input = proofs_host::frame(decl.encode());
         let installed = bench
             .host
             .call_with_this_machines_key(
                 CallId::of(&[b"install-model-routing"]),
                 core_pack::verbs::INSTALL,
                 install_input,
-                place,
+                log_place(),
             )
             .expect("owner key signs");
         assert!(
@@ -2573,50 +2184,13 @@ pub(in crate::door) mod tests {
         ))
         .expect("secret.put done");
 
-        let provider = Provider {
-            name: "remote".into(),
-            filler: ModelWire::Embed.pack(),
-            locality: Locality::OwnServer,
-            host: Some(remote_host.into()),
-            base_path: "/v1".into(),
-            login: Some(LoginHandle {
-                login: put_done.secret.0,
-                account,
-            }),
-            codecs: BTreeMap::from([(CallKind::Embed, "openai.embed".into())]),
-            requests_a_minute: 0,
-            cache: CacheWindows::default(),
-            prepaid: false,
-            sends_output_cap: true,
-            max_output_tokens: 0,
+        let login = LoginHandle {
+            login: put_done.secret.0,
+            account,
         };
-        let model = Model {
-            id: "remote/one".into(),
-            kinds: vec![CallKind::Embed],
-            takes_images: false,
-            takes_audio: false,
-            context_tokens: 2_048,
-            max_output_tokens: 0,
-            prices: Prices::default(),
-            descriptions: ["remote embedding model", "", "", ""].map(String::from),
-            scores: Vec::new(),
-            retires_at: None,
-            abilities: Vec::new(),
-        };
-        let offer = OfferRow {
-            name: "remote-one".into(),
-            model: model.id.clone(),
-            provider: provider.name.clone(),
-            wire_model: "remote-one".into(),
-            kinds: vec![CallKind::Embed],
-            paid: PaidBy::Free,
-            outside_agent: false,
-            question_prefix: String::new(),
-            document_prefix: String::new(),
-            question_fields: BTreeMap::new(),
-            document_fields: BTreeMap::new(),
-        };
-        bench.ann(model_verbs::PROVIDER_PUT, provider);
+        let remote = provider("remote", remote_host, "openai.embed", Some(login));
+        let (model, offer) = entry(&remote, "remote-one");
+        bench.ann(model_verbs::PROVIDER_PUT, remote);
         bench.ann(model_verbs::MODEL_PUT, model);
         bench.ann(model_verbs::OFFER_PUT, offer);
 

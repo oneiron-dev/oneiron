@@ -1,52 +1,37 @@
-//! The set-up of the board's tests: a vault with the board, the notes pack (rows to show) and a stand-in pack
-//! that fills the port `board.section` with the notes its own view gives.
+//! The board calls a shelf filler that can only read notes in its own view.
 
+use crate::fixtures::{TEST, build};
+pub use crate::fixtures::{home, note, run, step};
+use crate::support::{answer, installed, probe};
+use core_gate::core_body::part_a::memory::{EDIT_DOCUMENT, EditDocumentInput, PUT_ENTITY};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::powers;
-use core_gate::core_body::part_a::memory::{
-    EDIT_DOCUMENT, EditDocumentInput, PUT_ENTITY, PutEntityInput,
-};
+use core_pack_api::definition::Edit;
 use core_pack_api::rows::memory::{
-    EntityId, Filter, KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, RecordId, Source, TABLE_ENTITY,
-    TABLE_RECORD, record_key,
+    EntityId, Filter, KIND_ARCHIVE_MARK, KIND_LINEAGE, RecordBody, Source, TABLE_ENTITY,
+    TABLE_RECORD,
 };
-use core_pack_api::rows::scope::{Place, Window, level};
-use core_pack_api::rows::store::{DocumentForm, KindDecl, RowKey, Shape, View};
-use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome,
-    HookPoint, Pin, VerbDecl, Version,
-};
+use core_pack_api::rows::scope::{Place, Window};
+use core_pack_api::rows::store::{DocumentForm, KindDecl, RowKey, Shape};
+use core_pack_api::{BodyForm, CompiledBody, Declaration, VerbDecl, Version};
 use pack_context_board::forms::{
-    BuildArgs, Cell, CellValue, Count, Frame, Part, SectionAnswer, SectionRequest, TypedRow,
-    names as form,
+    BuildArgs, BuildCall, Cell, CellValue, Count, Derivation, Frame, FrameAnswer, FrameLine,
+    FrameRef, FrameSection, LayoutCall, LayoutEdits, Part, PinArgs, Pinned, SectionAnswer,
+    SectionRequest, Select, TypedRow, ViewAsked, ViewEdits, names as form,
 };
-use pack_context_board::forms::{PinArgs, Pinned};
 use pack_context_board::port;
-use proofs_test_client::forms::{PutArgs, PutOutput};
-use core_gate::types::CallAnswer;
-use proofs_host::{Build, Vault};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use proofs_host::Vault;
 
-const TEST: Purpose = Purpose::new("board.real_vault_test");
-
-/// A world of the vault for content.
-pub fn home() -> Place {
-    Place::whole_world(Id::of(TEST, &[b"home world"]))
-}
-
-/// A second world, which a member of the first is not let into.
 pub fn elsewhere() -> Place {
     Place::whole_world(Id::of(TEST, &[b"another world"]))
 }
 
-/// A third world.
 pub fn third_world() -> Place {
     Place::whole_world(Id::of(TEST, &[b"a third world"]))
 }
 
-/// The stand-in filler's pack name, and so the key of its section; and a second stand-in, which refuses.
+/// Section keys are the names of the packs that fill them.
 pub const SHELF: Name = Name::new("shelf");
 pub const LEDGE: Name = Name::new("ledge");
 
@@ -54,33 +39,19 @@ fn under(pack: &Name, last: &str) -> Name {
     Name::parse(&format!("{pack}.{last}")).expect("a name under the pack's own")
 }
 
-/// How a stand-in filler answers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fills {
-    /// The notes its view gives at the call's place, each with its text, as the port's rules ask.
     Notes,
-    /// The same rows, each offering a verb of ANOTHER pack: the board leaves the section out.
     VerbOfAnotherPack,
-    /// The notes, each with one text cell 20,000 bytes longer than the row ceiling's half: the cell is cut to a preview.
+    /// One oversized cell can be previewed.
     OneLongText,
-    /// The notes, each with two such cells: the row is over the ceiling, and the section shows its counts.
+    /// Two previews overflow the row ceiling, leaving counts only.
     TwoLongTexts,
-    /// The first of the notes so many times over, each time a row and a row that needs attention.
     OneNoteTimes(usize),
-    /// It refuses.
     Refuses,
 }
 
-pub struct Shelf(Declaration, Fills, Name);
-
-/// A stand-in pack that fills `board.section` as a filler's builder is told to: one read verb for the one
-/// operation, the port in `ports_filled`, the entry's power and the core's read power asked for the pack itself.
-pub fn shelf(pack: Name, fills: Fills) -> (Declaration, Shelf) {
-    shelf_of(pack, proofs_test_client::kinds::NOTE, fills)
-}
-
-/// Like [`shelf`], reading records of `note_kind` from `TABLE_RECORD`.
-pub fn shelf_of(pack: Name, note_kind: Name, fills: Fills) -> (Declaration, Shelf) {
+pub fn shelf(pack: Name, fills: Fills, kind: Name) -> (Declaration, impl CompiledBody) {
     let entry = under(&pack, "board_section");
     let open = under(&pack, "open");
     let form = under(&pack, "form.open");
@@ -88,121 +59,117 @@ pub fn shelf_of(pack: Name, note_kind: Name, fills: Fills) -> (Declaration, Shel
     d.body = BodyForm::Compiled;
     let fill = VerbDecl::read(entry.clone(), form::SECTION_REQUEST, form::SECTION_ANSWER)
         .filling(port::SECTION, port::FILL);
-    d.verbs = vec![fill, VerbDecl::read(open, form.clone(), form)];
+    d.verbs = vec![fill, VerbDecl::read(open.clone(), form.clone(), form)];
     d.ports_filled = vec![port::SECTION];
     d.grant_asked.powers = [entry, powers::READ].into_iter().collect();
-    d.words.error_words = vec![under(&pack, "refuses")];
-    (d.clone(), Shelf(d, fills, note_kind))
-}
-
-impl CompiledBody for Shelf {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-
-    fn call(&self, _name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let refuses = || Refusal::new(under(&self.0.name, "refuses"), "the stand-in filler refuses");
-        if self.1 == Fills::Refuses {
-            return Err(refuses());
+    let refuses = under(&pack, "refuses");
+    d.words.error_words = vec![refuses.clone()];
+    let body = probe(&d, move |call| {
+        if fills == Fills::Refuses {
+            return Err(Refusal::new(refuses.clone(), "the stand-in filler refuses"));
         }
-        let request: SectionRequest = postcard::from_bytes(&postcard::from_bytes::<ActInput>(input).map_err(|_| refuses())?.args).map_err(|_| refuses())?;
-        // On the state part: the notes at the call's place. On the query part: those of them that hold the last
-        // word of the new message (a stand-in for a section that is read for the message).
+        let request: SectionRequest = call.args();
+        let query = request
+            .message
+            .as_deref()
+            .and_then(|s| s.split_whitespace().last())
+            .map(|word| word.trim_end_matches('?'))
+            .filter(|word| !word.is_empty());
         let filter = Filter {
-            kinds: vec![self.2.clone()],
-            inside: Some(cx.place),
+            kinds: vec![kind.clone()],
+            inside: Some(call.cx.place),
             written: Window::ALWAYS,
         };
-        let text_of = |row: &core_pack_api::rows::store::Row| row.read::<RecordBody>().map(|body| body.text).unwrap_or_default();
-        let asked_word = request.message.as_deref().and_then(|message| message.split_whitespace().last()).unwrap_or_default().trim_end_matches('?').to_string();
-        let mut seen = core.memory().read_rows(view, &TABLE_RECORD, &filter, 0);
-        seen.retain(|seen| request.part == Part::State || (!asked_word.is_empty() && text_of(&seen.row).contains(&asked_word)));
-        let mut attention = Vec::new();
-        if let Fills::OneNoteTimes(times) = self.1 {
-            seen = seen.iter().take(1).cycle().take(times).cloned().collect();
-            attention = seen.iter().map(|seen| seen.key.clone()).collect();
-        }
-        let verb = if self.1 == Fills::VerbOfAnotherPack { Name::new("notes.note.archive") } else { under(&self.0.name, "open") };
-        let long = |row: &core_pack_api::rows::store::Row| CellValue::Text(format!("{} {}", text_of(row), "x".repeat(20_000)));
-        let cells = |row: &core_pack_api::rows::store::Row| match self.1 {
-            Fills::OneLongText => vec![Cell { label: "text".into(), value: long(row) }],
-            Fills::TwoLongTexts => vec![Cell { label: "text".into(), value: long(row) }, Cell { label: "more".into(), value: long(row) }],
-            _ => vec![Cell { label: "text".into(), value: CellValue::Text(text_of(row)) }],
+        let records = call
+            .core
+            .memory()
+            .read_rows(call.view, &TABLE_RECORD, &filter, 0);
+        let mut notes: Vec<_> = records
+            .into_iter()
+            .filter_map(|seen| {
+                let text = seen.row.read::<RecordBody>().unwrap().text;
+                let include =
+                    request.part == Part::State || query.is_some_and(|q| text.contains(q));
+                include.then_some((seen.key, text))
+            })
+            .collect();
+        let attention = if let Fills::OneNoteTimes(times) = fills {
+            notes = notes.into_iter().take(1).cycle().take(times).collect();
+            notes.iter().map(|(key, _)| key.clone()).collect()
+        } else {
+            vec![]
         };
-        let rows: Vec<TypedRow> = seen.iter().take(request.rows_max as usize).map(|seen| TypedRow { key: seen.key.clone(), cells: cells(&seen.row), verbs: vec![verb.clone()], pinned: false }).collect();
-        let answer = SectionAnswer {
+        let verb = match fills {
+            Fills::VerbOfAnotherPack => Name::new("notes.note.archive"),
+            _ => open.clone(),
+        };
+        let total = notes.len() as u64;
+        let rows = notes
+            .into_iter()
+            .take(request.rows_max as usize)
+            .map(|(key, mut text)| {
+                if matches!(fills, Fills::OneLongText | Fills::TwoLongTexts) {
+                    text.push(' ');
+                    text.push_str(&"x".repeat(20_000));
+                }
+                let value = CellValue::Text(text);
+                let mut cells = vec![Cell {
+                    label: "text".into(),
+                    value,
+                }];
+                if fills == Fills::TwoLongTexts {
+                    cells.push(Cell {
+                        label: "more".into(),
+                        value: cells[0].value.clone(),
+                    });
+                }
+                TypedRow {
+                    key,
+                    cells,
+                    verbs: vec![verb.clone()],
+                    pinned: false,
+                }
+            })
+            .collect();
+        let section = SectionAnswer {
             rows,
-            total: seen.len() as u64,
+            total,
             counts: vec![Count {
                 label: "open".into(),
-                count: seen.len() as u64,
+                count: total,
                 rows: attention,
             }],
         };
-        Ok(Answer { output: postcard::to_allocvec(&answer).expect("plain data"), ..Answer::default() })
-    }
-
-    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
+        Ok(answer(&section))
+    });
+    (d, body)
 }
 
-/// A rooted vault with the board, the notes pack and these stand-in fillers: each installed with the core's verb
-/// and one tick, nothing by hand.
 pub fn vault(fillers: &[(Name, Fills)]) -> Vault {
-    let mut build = Build::default().with_pack(pack_context_board::declaration(), pack_context_board::body()).with_pack(proofs_test_client::declaration(), proofs_test_client::body());
-    let mut declarations = vec![pack_context_board::declaration(), proofs_test_client::declaration()];
+    let mut build = build(pack_context_board::body());
     for (pack, fills) in fillers {
-        let (declaration, body) = shelf(pack.clone(), *fills);
-        build = build.with_pack(declaration.clone(), body);
-        declarations.push(declaration);
+        let (declaration, body) = shelf(pack.clone(), *fills, proofs_test_client::kinds::NOTE);
+        build = build.with_pack(declaration, body);
     }
-    let mut vault = Vault::open(build);
-    for declaration in &declarations {
-        vault.install(declaration);
-    }
-    vault
+    installed(build)
 }
 
-/// A stand-in pack that has pages, each an entity with a document of text, and no body: the Owner writes them with the
-/// core's own verbs of Memory.
-fn pages() -> Declaration {
-    let text = Shape::Entity { document: Some(DocumentForm::Text) };
+pub fn vault_with_pages() -> Vault {
+    let text = Shape::Entity {
+        document: Some(DocumentForm::Text),
+    };
     let mut page = KindDecl::new(Name::new("pages.page"), TABLE_ENTITY, text);
     page.erased_with = vec![KIND_LINEAGE, KIND_ARCHIVE_MARK];
     let mut d = Declaration::new(Name::new("pages"), Version::new(0, 1, 0));
     d.kinds = vec![page];
-    d
+    installed(build(pack_context_board::body()).with_declaration(d))
 }
 
-/// The vault of [`vault`] with no filler, and with the stand-in pack that has pages.
-pub fn vault_with_pages() -> Vault {
-    let (board, notes) = (pack_context_board::declaration(), proofs_test_client::declaration());
-    let build = Build::default()
-        .with_pack(board.clone(), pack_context_board::body())
-        .with_pack(notes.clone(), proofs_test_client::body())
-        .with_declaration(pages());
-    let mut vault = Vault::open(build);
-    for declaration in [board, notes, pages()] {
-        vault.install(&declaration);
-    }
-    vault
-}
-
-/// The Owner puts a page with no words yet at home, named by the act that puts it; its row.
 pub fn page(vault: &mut Vault, label: &str) -> RowKey {
-    let page = PutEntityInput {
-        kind: Name::new("pages.page"),
-        origin: Vec::new(),
-        label: label.into(),
-        fields: Default::default(),
-        level: level::PRIVATE,
-        written_from: Vec::new(),
-    };
+    let page = crate::memory::entity(Name::new("pages.page"), "", label);
     vault.owner_at(PUT_ENTITY, &page, home())
 }
 
-/// The Owner writes `words` into a page after its first `offset` characters, from the rows `written_from`.
 pub fn writes(
     vault: &mut Vault,
     page: &RowKey,
@@ -221,65 +188,97 @@ pub fn writes(
     let _: RowKey = vault.owner_at(EDIT_DOCUMENT, &edit, home());
 }
 
-/// The Owner pins `row` at `place`.
 pub fn pin(vault: &mut Vault, row: &RowKey, reason: &str, place: Place) {
-    let pin = PinArgs { row: row.clone(), reason: reason.into() };
+    let pin = PinArgs {
+        row: row.clone(),
+        reason: reason.into(),
+    };
     let _: Pinned = vault.owner(pack_context_board::verbs::PIN_PUT, &pin, place);
 }
 
-/// The Owner's call of a verb that may wait for his own confirm (a one-way verb): its output when it was done at
-/// once, `None` when it was held and he confirmed it.
-pub fn owner_confirming<T: Serialize, O: DeserializeOwned>(vault: &mut Vault, verb: Name, args: &T, place: Place) -> Option<O> {
-    match vault.owner_answer(verb.clone(), args, place) {
-        CallAnswer::Done { output, .. } => Some(proofs_host::decode(&output)),
-        CallAnswer::Held { .. } => {
-            vault.confirm_the_one_open_ask();
-            None
-        }
-        other => panic!("the Owner's call of {verb} is done or held for his confirm: {other:?}"),
+pub fn handle(row: &RowKey) -> String {
+    let purpose = Purpose::new("board.row.handle");
+    Id::of(purpose, &[row.table.as_str().as_bytes(), &row.key]).short()
+}
+
+pub fn kept(frame: &Frame) -> FrameRef {
+    FrameRef {
+        run: run(),
+        frame: frame.frame.expect("a kept frame"),
     }
 }
 
-/// The Owner sets one of the board's keys at the vault, with the core's verb and his own confirm when it is asked.
-pub fn owner_sets(vault: &mut Vault, key: Name, value: core_pack_api::decls::setting::Value) {
-    match vault.set(None, key.clone(), value) {
-        CallAnswer::Done { .. } => {}
-        CallAnswer::Held { .. } => drop(vault.confirm_the_one_open_ask()),
-        other => panic!("the Owner sets {key}: {other:?}"),
-    }
+#[track_caller]
+pub fn section<'a>(frame: &'a Frame, key: &str) -> &'a FrameSection {
+    frame
+        .sections
+        .iter()
+        .find(|s| s.key == key)
+        .unwrap_or_else(|| panic!("missing {key} in {frame:?}"))
 }
 
-/// The Owner writes a note at `place`; the key of its record.
-pub fn note(vault: &mut Vault, text: &str, place: Place) -> RowKey {
-    let put: PutOutput = vault.owner(proofs_test_client::verbs::PUT, &PutArgs { text: text.to_string() }, place);
-    record_key(RecordId(put.note))
+#[track_caller]
+pub fn only_pin<'a>(frame: &'a Frame, row: &RowKey) -> &'a FrameLine {
+    let pins = section(frame, "pins");
+    assert_eq!((pins.total, pins.lines.len()), (1, 1));
+    assert_eq!(pins.lines[0].row.as_ref(), Some(row));
+    &pins.lines[0]
 }
 
-/// The tests' one run.
-pub fn run() -> Id {
-    Id::of(TEST, &[b"run"])
+pub fn drop_frame(vault: &mut Vault, frame: &FrameRef) {
+    use pack_context_board::verbs::FRAME_DROP;
+    let answer = vault.owner_answer(FRAME_DROP, frame, home());
+    vault.done_or_confirmed(answer, &FRAME_DROP);
 }
 
-/// The arguments of a build for the step named `step` of the tests' one run.
-pub fn step(step: &str, part: Part, filler: Option<Name>) -> BuildArgs {
-    BuildArgs { run: run(), step: Id::of(TEST, &[b"step", step.as_bytes()]), turn: None, part, message: (part == Part::Query).then(|| "what about the seeds?".to_string()), budget_tokens: None, base: None, filler }
-}
-
-/// Every line of a frame, as text.
 pub fn lines(frame: &Frame) -> Vec<String> {
-    frame.sections.iter().flat_map(|section| section.lines.iter().map(|line| line.text.clone())).collect()
+    frame
+        .sections
+        .iter()
+        .flat_map(|section| section.lines.iter().map(|line| line.text.clone()))
+        .collect()
 }
 
-/// How many rows the Store holds in one table (a scan of every stored row after a close; the vault is opened again).
 pub fn rows_in(vault: &mut Vault, table: &Name) -> usize {
-    let rows = vault.stored_rows().into_iter().filter(|(key, _)| &key.table == table).count();
-    vault.reopen();
-    rows
+    vault
+        .rows_and_reopen()
+        .iter()
+        .filter(|(key, _)| &key.table == table)
+        .count()
 }
 
-/// The tables, each with its kind, whose stored rows hold `value` in a body or a key; the vault is opened again.
-pub fn holding(vault: &mut Vault, value: &[u8]) -> Vec<String> {
-    let tables = vault.tables_holding(value);
-    vault.reopen();
-    tables
+pub fn turn_step(name: &str, turn: &RowKey, filler: Option<Name>) -> BuildArgs {
+    BuildArgs {
+        turn: Some(turn.clone()),
+        ..step(name, Part::State, filler)
+    }
+}
+
+pub fn turn_edits(edits: Vec<Edit>) -> LayoutCall {
+    LayoutCall {
+        plain: LayoutEdits { edits: Vec::new() },
+        view: Some(ViewEdits {
+            select: Select::Turn,
+            edits,
+        }),
+    }
+}
+
+pub fn explained(plain: BuildArgs) -> BuildCall {
+    BuildCall {
+        plain,
+        view: Some(ViewAsked {
+            explain: true,
+            ..ViewAsked::default()
+        }),
+    }
+}
+
+#[track_caller]
+pub fn derivation(answer: &FrameAnswer) -> &Derivation {
+    answer
+        .view
+        .as_ref()
+        .and_then(|view| view.derivation.as_ref())
+        .expect("asked why")
 }

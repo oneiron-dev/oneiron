@@ -22,7 +22,7 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::definition::{self as shared, Cut, DefinitionError, DefinitionReader};
 use core_pack_api::rows::memory::{MemoryCalls, read_entity};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Expected, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer};
 use std::collections::BTreeMap;
 
@@ -44,7 +44,7 @@ pub(super) struct Stands {
     pub state: StateRow,
     pub place: Place,
     /// What a batch expects of the state row for it to be as read.
-    pub as_read: Expected,
+    pub revision: Id,
     /// By label, then by their own ids: in one order on every machine.
     saves: Vec<(Id, VersionRow)>,
 }
@@ -70,7 +70,6 @@ impl Stands {
         self.saves.iter().map(|(id, _)| *id)
     }
 
-    /// The saves that stopped it, by their ids.
     pub(super) fn stops(&self) -> impl Iterator<Item = Id> {
         self.saves
             .iter()
@@ -81,8 +80,13 @@ impl Stands {
     /// The saves under a label: none for a version saved before the definition had a document, and several where
     /// machines that did not know of each other each made one.
     pub(super) fn under(&self, version: u32) -> impl Iterator<Item = &VersionRow> {
-        let saves = self.saves.iter().map(|(_, save)| save);
-        saves.filter(move |save| save.made.version == version)
+        let start = self
+            .saves
+            .partition_point(|(_, save)| save.made.version < version);
+        self.saves[start..]
+            .iter()
+            .map(|(_, save)| save)
+            .take_while(move |save| save.made.version == version)
     }
 
     /// The saves under a label and every one before it.
@@ -171,7 +175,7 @@ impl<'a> Reads<'a> {
         saves.sort_by_key(|(id, save)| (save.made.version, *id));
         Ok(Stands {
             place: row.place,
-            as_read: Expected::Version(row.version()),
+            revision: row.version(),
             state,
             saves,
         })
@@ -289,8 +293,17 @@ impl<'a> Reads<'a> {
 
     /// A definition as it stands, under its newest label. Two saves that did not know of each other are both in it.
     pub(super) fn latest(&self, stands: &Stands) -> Result<Link, Refusal> {
-        let newest = self.newest_shown(stands);
-        let version = newest.ok_or_else(|| no_such_definition(&stands.state.definition))?;
+        self.latest_shown(stands)?
+            .ok_or_else(|| no_such_definition(&stands.state.definition))
+    }
+
+    pub(super) fn latest_shown(&self, stands: &Stands) -> Result<Option<Link>, Refusal> {
+        self.newest_shown(stands)
+            .map(|version| self.current(stands, &version))
+            .transpose()
+    }
+
+    fn current(&self, stands: &Stands, version: &VersionRef) -> Result<Link, Refusal> {
         let mut exact = stands.exact(version.version);
         if exact.cut.is_none() {
             let link = self.version(&exact)?;
@@ -323,24 +336,28 @@ impl<'a> Reads<'a> {
 
     /// True for the definition a launch names by `name`: its name to the letter, or its selector.
     pub(super) fn is_called(&self, stands: &Stands, name: &str) -> bool {
-        let newest = || self.newest_shown(stands);
-        let called = || newest().and_then(|newest| self.name(stands, &newest));
-        selector(&stands.state.definition) == name || called().as_deref() == Some(name)
+        selector(&stands.state.definition) == name
+            || self
+                .newest_shown(stands)
+                .and_then(|newest| self.name(stands, &newest))
+                .as_deref()
+                == Some(name)
     }
 
     /// The name of a definition: of its newest version, where one machine alone made each. Else the name as the saves
     /// together give it, for the label of the version's entity is that of one of them.
     fn name(&self, stands: &Stands, newest: &VersionRef) -> Option<String> {
         let (_, entity) = read_entity(self.view, &version_id(newest))?;
-        let labels = stands.saves.iter().map(|(_, save)| save.made.version);
-        let one_each = labels
-            .clone()
-            .zip(labels.skip(1))
-            .all(|(one, next)| one != next);
+        let one_each = stands
+            .saves
+            .windows(2)
+            .all(|pair| pair[0].1.made.version != pair[1].1.made.version);
         if one_each {
             return Some(entity.label);
         }
-        let chain = self.chain(self.latest(stands).ok()?, Fit::Rest).ok()?;
+        let chain = self
+            .chain(self.current(stands, newest).ok()?, Fit::Rest)
+            .ok()?;
         let content = content_of(&chain, Fit::Rest).ok()?;
         Some(content.fields.name)
     }

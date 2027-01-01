@@ -9,6 +9,7 @@ pub mod arrivals;
 pub mod clock;
 pub mod connection;
 pub mod invite;
+mod join;
 pub mod keys;
 pub mod machine;
 pub mod ws;

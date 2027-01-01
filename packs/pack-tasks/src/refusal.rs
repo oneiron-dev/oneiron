@@ -90,9 +90,6 @@ mod tests {
     use super::*;
 
     const LEVELS: [RefusalLevel; 4] = [RefusalLevel::None, RefusalLevel::Voice, RefusalLevel::Veto, RefusalLevel::Full];
-    const VAULTS: [VaultKind; 2] = [VaultKind::Work, VaultKind::Personal];
-    const DOMAINS: [RefusalDomain; 2] = [RefusalDomain::Logistics, RefusalDomain::Bond];
-
     /// The key holds the dial as a word: each level reads back as itself, and only its exact word names it.
     #[test]
     fn refusal_word_names_each_level_exactly() {
@@ -105,29 +102,22 @@ mod tests {
         }
     }
 
-    /// Owner ruling of the old dial: a personal vault vetoes on the bond, every other place gives voice; neither
-    /// end is ever a default.
-    #[test]
-    fn refusal_default_is_veto_on_a_personal_bond_and_voice_elsewhere_never_an_end() {
-        for vault in VAULTS {
-            for domain in DOMAINS {
-                let level = default_refusal(vault, domain);
-                assert!(level != RefusalLevel::None && level != RefusalLevel::Full);
-                let want = if (vault, domain) == (VaultKind::Personal, RefusalDomain::Bond) { RefusalLevel::Veto } else { RefusalLevel::Voice };
-                assert_eq!(level, want, "{vault:?} {domain:?}");
-            }
-        }
-    }
-
-    /// A set level wins, both ends included; an unset dial takes the vault's default.
     #[test]
     fn refusal_resolve_takes_a_set_level_over_the_default() {
-        for vault in VAULTS {
-            for domain in DOMAINS {
-                assert_eq!(resolve(None, vault, domain), default_refusal(vault, domain));
-                for level in LEVELS {
-                    assert_eq!(resolve(Some(level), vault, domain), level);
-                }
+        use RefusalDomain::{Bond, Logistics};
+        use RefusalLevel::{Veto, Voice};
+        use VaultKind::{Personal, Work};
+
+        for (vault, domain, expected) in [
+            (Work, Logistics, Voice),
+            (Work, Bond, Voice),
+            (Personal, Logistics, Voice),
+            (Personal, Bond, Veto),
+        ] {
+            assert_eq!(default_refusal(vault, domain), expected);
+            assert_eq!(resolve(None, vault, domain), expected);
+            for level in LEVELS {
+                assert_eq!(resolve(Some(level), vault, domain), level);
             }
         }
     }

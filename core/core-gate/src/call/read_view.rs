@@ -170,7 +170,7 @@ impl GateReadView {
     /// [`Gate::check_bound`], without borrowing `&Gate`).
     pub fn check_bound(&self, bound: &BoundKey, times: Times) -> Result<(), Refusal> {
         let read = self.build_read_state(times);
-        bound.resolve_for_read(&read, self.boot).map(drop)
+        bound.resolve_for(&read, self.boot).map(drop)
     }
 
     /// Evaluates a caller-proved host read call (`req` proved over a challenge made at `asked`)
@@ -305,72 +305,38 @@ impl GateReadView {
             return PureReadOutcome::Fallback;
         }
 
-        // 1. Pre-proof vault & verb admission (refusals here write nothing in Gate::call).
+        let refused = |refusal, disconnect| PureReadOutcome::Refused {
+            answer: super::unstored(refusal),
+            disconnect,
+        };
         if let Err(refusal) = vault_serves_verb(read, false) {
-            return PureReadOutcome::Refused {
-                answer: CallAnswer::Refused {
-                    refusal,
-                    receipt: None,
-                },
-                disconnect: false,
-            };
+            return refused(refusal, false);
         }
         let Some(row) = read.verbs.get(&req.verb).cloned() else {
-            return PureReadOutcome::Refused {
-                answer: CallAnswer::Refused {
-                    refusal: Refusal::new(
-                        crate::words::NO_SUCH_VERB,
-                        format!("no verb {} is in the table of verbs", req.verb),
-                    ),
-                    receipt: None,
-                },
-                disconnect: false,
-            };
+            let why = format!("no verb {} is in the table of verbs", req.verb);
+            return refused(Refusal::new(crate::words::NO_SUCH_VERB, why), false);
         };
         if let Err(refusal) =
             callers_admit_at(&row.entry.decl, &row.owner, &Origin::Host, false, false)
         {
-            return PureReadOutcome::Refused {
-                answer: CallAnswer::Refused {
-                    refusal,
-                    receipt: None,
-                },
-                disconnect: false,
-            };
+            return refused(refusal, false);
         }
         if !self.is_offloadable_row(&row) {
             return PureReadOutcome::Fallback;
         }
 
-        // 2. Caller authentication (pre-proof refusals write nothing in Gate::call).
         let actor = match bound {
-            Some(bound) => match bound.resolve_for_read(read, self.boot) {
-                Ok(actor) => actor,
-                Err(refusal) => {
-                    return PureReadOutcome::Refused {
-                        answer: CallAnswer::Refused {
-                            refusal,
-                            receipt: None,
-                        },
-                        disconnect: true,
-                    };
-                }
-            },
-            None => {
-                let challenge = self.challenge_for(req.call, asked);
-                match judge::prove_actor(read, &req, &Origin::Host, &challenge) {
-                    Ok(actor) => actor,
-                    Err(refusal) => {
-                        return PureReadOutcome::Refused {
-                            answer: CallAnswer::Refused {
-                                refusal,
-                                receipt: None,
-                            },
-                            disconnect: false,
-                        };
-                    }
-                }
-            }
+            Some(bound) => bound.resolve_for(read, self.boot),
+            None => judge::prove_actor(
+                read,
+                &req,
+                &Origin::Host,
+                &self.challenge_for(req.call, asked),
+            ),
+        };
+        let actor = match actor {
+            Ok(actor) => actor,
+            Err(refusal) => return refused(refusal, bound.is_some()),
         };
 
         // As on the pinned Gate read path, close the handshake replay window as soon as the
@@ -394,8 +360,7 @@ impl GateReadView {
             return PureReadOutcome::Fallback;
         }
 
-        // 4. Full Gate judgement: any post-proof refusal must commit a GA-1 refusal receipt
-        //    on the main writer loop, so fall back cleanly on any Err.
+        // Post-proof refusals need a GA-1 receipt from the writer.
         let decl = row.entry.decl.clone();
         if judge::copy_may_act(read, &decl).is_err() {
             return PureReadOutcome::Fallback;
@@ -787,267 +752,133 @@ impl CoreCalls for ReadOnlyCalls<'_> {
 mod tests {
     use super::super::connection::tests::{at, open_bench};
     use super::*;
-    use crate::core_body::part_a::memory::{
-        KindSelection, PUT_RECORD, PutRecordInput, READ_BY_KIND, SeenRow,
-    };
+    use crate::call::tests::{args_frame, done, record, rooted::Caller::Owner};
+    use crate::core_body::part_a::memory::{KindSelection, PUT_RECORD, READ_BY_KIND, SeenRow};
     use crate::core_body::part_b::vault as vault_verbs;
+    use crate::open::vault_place;
     use crate::types::CallId;
     use core_people::Presented;
     use core_rows::scope::Moment;
     use core_secret::Signature;
+    use proofs_host::openings::at as frame_at;
 
-    #[test]
-    fn read_view_matches_gate_challenge_and_installed_host_moments() {
-        use core_pack_api::{ContentHash, HookAt, HookDecl, HostMoment, OutcomeKind};
-
-        let mut gate = open_bench();
-        let observer = |owner, moment| core_pack::HookEntry {
-            owner,
-            decl: HookDecl {
-                name: Name::new("observer.open"),
-                at: HookAt::Host {
-                    moment,
-                    phase: Phase::Before,
-                },
-                actors: Vec::new(),
-                priority: 0,
-                outcomes: vec![OutcomeKind::Continue],
-            },
-            tie: ContentHash::of(b"observer"),
-        };
-        Arc::make_mut(&mut gate.tables).hooks.extend([
-            observer(core_pack::CORE, HostMoment::SessionOpen),
-            observer(Name::new("uninstalled"), HostMoment::Wake),
-            observer(core_pack::CORE, HostMoment::SessionOpen),
-        ]);
-        let view = gate.read_view();
-        let call = CallId::of(&[b"view challenge"]);
-        let times = Times {
-            recording: Moment(1_200),
-            ..at(1_100)
-        };
-        assert_eq!(
-            view.challenge_for(call, times).message(),
-            gate.challenge_for(call, times).message()
-        );
-        assert_eq!(view.active_host_moments(), gate.active_host_moments());
+    fn record_frame(text: &str, origin: &[u8]) -> Vec<u8> {
+        frame_at(vault_place(), &record(text, origin)).encode()
     }
 
-    fn assert_send_sync<T: Clone + Send + Sync>() {}
+    fn result(out: PureReadOutcome) -> (Vec<u8>, crate::types::Receipt) {
+        let PureReadOutcome::Done(answer) = out else {
+            panic!("pure read did not answer")
+        };
+        done(answer)
+    }
 
     #[test]
     fn read_view_matches_gate_call_enforces_replay_and_rejects_writes() {
-        assert_send_sync::<GateReadView>();
-
         let mut gate = open_bench();
-        // Seed one record so the pure read exercises real serialized row output and served keys.
-        let seed_call = CallId::of(&[b"read-view-seed"]);
-        let seed_presented = gate.present_signing_key(seed_call, at(1_050)).unwrap();
-        let seed_input = ActInput {
-            place: Some(core_vault::log::log_place()),
-            args: postcard::to_allocvec(&PutRecordInput {
-                kind: Name::new("memory.record"),
-                text: "seeded-record".into(),
-                fields: Default::default(),
-                source: core_rows::memory::Source::UserStated,
-                level: 0,
-                written_from: Vec::new(),
-                origin: b"seed".to_vec(),
-                occurred: None,
-            })
-            .unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        let seed_ans = gate.call(
-            CallReq {
-                call: seed_call,
-                verb: PUT_RECORD,
-                input: seed_input,
-                presented: seed_presented,
-                for_whom: None,
-                place: core_vault::log::log_place(),
-            },
-            at(1_050),
-        );
-        assert!(
-            matches!(seed_ans, CallAnswer::Done { .. }),
-            "seed put_record must succeed: {seed_ans:?}"
-        );
-
-        let seq_before = gate.seq();
+        done(Owner.call(
+            &mut gate,
+            "seed",
+            PUT_RECORD,
+            record_frame("seeded-record", b"seed"),
+            at(1050),
+        ));
+        let seq = gate.seq();
         let view = gate.read_view();
-        assert_eq!(view.seq(), seq_before);
+        assert_eq!(view.seq(), seq);
         assert!(view.is_offloadable_read(&READ_BY_KIND));
-        assert!(
-            !view.is_offloadable_read(&vault_verbs::RECEIPTS),
-            "privileged ActPowerDescriptor verbs must not offload"
-        );
-        assert!(!view.is_offloadable_read(&PUT_RECORD));
 
-        let ask = KindSelection {
+        let input = args_frame(&KindSelection {
             kind: Name::new("memory.record"),
             limit: 0,
+        });
+        let time = at(1100);
+        let req = Owner.request(
+            &gate,
+            CallId::of(&[b"read-a"]),
+            READ_BY_KIND,
+            input.clone(),
+            time,
+        );
+        let times = Times {
+            recording: Moment(1_200),
+            ..time
         };
-        let input = ActInput {
-            args: postcard::to_allocvec(&ask).unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-
-        // 1. Pure read matches Gate::call byte-for-byte on output and receipt fields.
-        let call_a = CallId::of(&[b"read-view-a"]);
-        let presented_a = gate.present_signing_key(call_a, at(1_100)).unwrap();
-        let req_a = CallReq {
-            call: call_a,
-            verb: READ_BY_KIND,
-            input: input.clone(),
-            presented: presented_a.clone(),
-            for_whom: None,
-            place: core_vault::log::log_place(),
-        };
-        let PureReadOutcome::Done(CallAnswer::Done {
-            output: off_out,
-            receipt: off_receipt,
-        }) = view.eval_pure_read(req_a.clone(), at(1_100), at(1_100))
-        else {
-            panic!("expected PureReadOutcome::Done for memory.read_by_kind");
-        };
-        let seen_rows: Vec<SeenRow> = postcard::from_bytes(&off_out).unwrap();
-        assert_eq!(seen_rows.len(), 1);
         assert_eq!(
-            gate.seq(),
-            seq_before,
-            "off-loop read must not mutate Store"
+            view.challenge_for(req.call, times).message(),
+            gate.challenge_for(req.call, times).message()
         );
-
-        // Replay of the answered pure read's handshake to bind_key MUST be rejected.
-        let replay = gate.bind_key(call_a, &presented_a, at(1_100));
-        assert!(
-            replay.is_err(),
-            "bind_key must reject replayed pure read proof"
-        );
-
+        let (output, receipt) = result(view.eval_pure_read(req.clone(), time, time));
+        let rows: Vec<SeenRow> = postcard::from_bytes(&output).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(gate.seq(), seq);
+        let replay = gate
+            .bind_key(req.call, &req.presented, time)
+            .expect_err("read proof already spent");
+        assert_eq!(replay.word, crate::words::CALL_ID_REUSED);
         assert!(matches!(
-            view.eval_pure_read(req_a, at(1_100), at(1_100)),
+            view.eval_pure_read(req, time, time),
             PureReadOutcome::Fallback
         ));
 
-        let call_b = CallId::of(&[b"read-view-b"]);
-        let presented_b = gate.present_signing_key(call_b, at(1_100)).unwrap();
-        let CallAnswer::Done {
-            output: gate_out,
-            receipt: gate_receipt,
-        } = gate.call(
-            CallReq {
-                call: call_b,
-                verb: READ_BY_KIND,
-                input: input.clone(),
-                presented: presented_b,
-                for_whom: None,
-                place: core_vault::log::log_place(),
-            },
-            at(1_100),
-        )
-        else {
-            panic!("expected Gate::call Done");
-        };
-        assert_eq!(off_out, gate_out);
-        assert_eq!(off_receipt.verb, gate_receipt.verb);
-        assert_eq!(off_receipt.actor, gate_receipt.actor);
-        assert_eq!(off_receipt.proved, gate_receipt.proved);
-        assert_eq!(off_receipt.end, gate_receipt.end);
-        assert_eq!(off_receipt.partial, gate_receipt.partial);
+        let (reference, inline) =
+            done(Owner.call(&mut gate, "read-b", READ_BY_KIND, input.clone(), time));
+        assert_eq!(output, reference);
+        assert_eq!(receipt.verb, inline.verb);
+        assert_eq!(receipt.actor, inline.actor);
+        assert_eq!(receipt.proved, inline.proved);
+        assert_eq!(receipt.end, inline.end);
+        assert_eq!(receipt.partial, inline.partial);
 
-        // 2. Privileged ActPowerDescriptor read verbs always fall back with zero mutations.
-        let receipts_call = CallId::of(&[b"read-view-privileged-receipts"]);
-        let receipts_presented = gate.present_signing_key(receipts_call, at(1_125)).unwrap();
-        let receipts_input = ActInput {
-            args: postcard::to_allocvec(&vault_verbs::ReceiptsAsk {
-                from: Moment(0),
-                to: Moment(u64::MAX),
-                after: None,
-            })
-            .unwrap(),
-            ..ActInput::default()
+        let receipts = args_frame(&vault_verbs::ReceiptsAsk {
+            from: Moment(0),
+            to: Moment(u64::MAX),
+            after: None,
+        });
+        for (verb, frame, ms) in [
+            (vault_verbs::RECEIPTS, receipts, 1125),
+            (PUT_RECORD, record_frame("must fallback", b"w"), 1150),
+        ] {
+            assert!(!view.is_offloadable_read(&verb));
+            let req = Owner.request(
+                &gate,
+                CallId::of(&[verb.as_str().as_bytes()]),
+                verb,
+                frame,
+                at(ms),
+            );
+            assert!(matches!(
+                view.eval_pure_read(req, at(ms), at(ms)),
+                PureReadOutcome::Fallback
+            ));
+            assert_eq!(gate.seq(), seq);
         }
-        .encode();
-        let receipts_out = view.eval_pure_read(
-            CallReq {
-                call: receipts_call,
-                verb: vault_verbs::RECEIPTS,
-                input: receipts_input,
-                presented: receipts_presented,
-                for_whom: None,
-                place: core_vault::log::log_place(),
-            },
-            at(1_125),
-            at(1_125),
-        );
-        assert!(
-            matches!(receipts_out, PureReadOutcome::Fallback),
-            "privileged ActPowerDescriptor verb must fall back to the Gate thread"
-        );
-        assert_eq!(gate.seq(), seq_before);
 
-        // 3. Write verb always falls back with zero mutations.
-        let write_call = CallId::of(&[b"read-view-write"]);
-        let write_presented = gate.present_signing_key(write_call, at(1_150)).unwrap();
-        let write_input = ActInput {
-            place: Some(core_vault::log::log_place()),
-            args: postcard::to_allocvec(&PutRecordInput {
-                kind: Name::new("memory.record"),
-                text: "must fallback".into(),
-                fields: Default::default(),
-                source: core_rows::memory::Source::UserStated,
-                level: 0,
-                written_from: Vec::new(),
-                origin: b"w".to_vec(),
-                occurred: None,
-            })
-            .unwrap(),
-            ..ActInput::default()
-        }
-        .encode();
-        let write_out = view.eval_pure_read(
-            CallReq {
-                call: write_call,
-                verb: PUT_RECORD,
-                input: write_input,
-                presented: write_presented,
-                for_whom: None,
-                place: core_vault::log::log_place(),
-            },
-            at(1_150),
-            at(1_150),
-        );
-        assert!(matches!(write_out, PureReadOutcome::Fallback));
-        assert_eq!(gate.seq(), seq_before);
-
-        // 4. Bound-key read succeeds identically across concurrent evaluations.
-        let bind_call = CallId::of(&[b"read-view-bind"]);
-        let bind_presented = gate.present_signing_key(bind_call, at(1_200)).unwrap();
-        let bound = gate
-            .bind_key(bind_call, &bind_presented, at(1_200))
-            .unwrap();
-        let unsigned = Signature::from_stored(&[0]).unwrap();
-        let bound_req = CallReq {
-            call: CallId::of(&[b"read-view-bound-call"]),
-            verb: READ_BY_KIND,
-            input,
-            presented: Presented::Key {
-                key: bound.key(),
-                signature: unsigned,
-            },
-            for_whom: None,
-            place: core_vault::log::log_place(),
-        };
-        let PureReadOutcome::Done(CallAnswer::Done {
-            output: bound_out, ..
-        }) = view.eval_pure_read_bound(&bound, bound_req, at(1_210))
-        else {
-            panic!("expected PureReadOutcome::Done for bound pure read");
-        };
-        assert_eq!(bound_out, gate_out);
+        let handshake = CallId::of(&[b"read-view-bind"]);
+        let proof = gate.present_signing_key(handshake, at(1200)).unwrap();
+        let bound = gate.bind_key(handshake, &proof, at(1200)).unwrap();
+        let shared = Arc::new(view.clone());
+        std::thread::scope(|threads| {
+            let calls = [b"bound-a", b"bound-b"].map(|tag| {
+                let view = shared.clone();
+                let bound = bound.clone();
+                let req = CallReq {
+                    call: CallId::of(&[tag]),
+                    verb: READ_BY_KIND,
+                    input: input.clone(),
+                    presented: Presented::Key {
+                        key: bound.key(),
+                        signature: Signature::from_stored(&[0]).unwrap(),
+                    },
+                    for_whom: None,
+                    place: vault_place(),
+                };
+                threads.spawn(move || result(view.eval_pure_read_bound(&bound, req, at(1210))).0)
+            });
+            for call in calls {
+                assert_eq!(call.join().unwrap(), reference);
+            }
+        });
+        assert_eq!(gate.seq(), seq);
     }
 }

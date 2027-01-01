@@ -27,7 +27,5 @@ serde_json = { workspace = true }
 pack-tasks = { path = "../pack-tasks" }
 # The room a kept job wakes its starter in.
 pack-talk = { path = "../pack-talk" }
-core-gate = { workspace = true }
 core-grant = { workspace = true }
-core-vault = { workspace = true }
 proofs-host = { workspace = true }

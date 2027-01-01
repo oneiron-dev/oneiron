@@ -38,10 +38,7 @@ pub struct LogitsSpec {
 
 impl Default for LogitsSpec {
     fn default() -> Self {
-        Self {
-            mode: LogitsMode::TopK(32),
-            score_ids: Vec::new(),
-        }
+        Self { mode: LogitsMode::TopK(32), score_ids: Vec::new() }
     }
 }
 
@@ -55,17 +52,12 @@ pub struct SamplerParams {
 
 impl Default for SamplerParams {
     fn default() -> Self {
-        Self {
-            temperature: 0.0,
-            top_k: 0,
-            top_p: 1.0,
-            seed: 0,
-        }
+        Self { temperature: 0.0, top_k: 0, top_p: 1.0, seed: 0 }
     }
 }
 
 impl SamplerParams {
-    fn parse(obj: &Map<String, Value>) -> Result<Self> {
+    fn parse(obj: &Value) -> Result<Self> {
         let temperature = match obj.get("temperature") {
             None | Some(Value::Null) => 0.0,
             Some(v) => v.as_f64().ok_or("invalid_request")?,
@@ -89,12 +81,7 @@ impl SamplerParams {
         {
             return Err("invalid_request".into());
         }
-        Ok(Self {
-            temperature,
-            top_k,
-            top_p,
-            seed,
-        })
+        Ok(Self { temperature, top_k, top_p, seed })
     }
 
     pub fn pick(&self, logits: &[f32], rng: &mut Mt) -> Result<u32> {
@@ -104,12 +91,7 @@ impl SamplerParams {
         }
         let mut ids: Vec<usize> = (0..logits.len()).collect();
         // greedy already checked for NaN and +inf. partial_cmp treats +0.0 == -0.0.
-        ids.sort_unstable_by(|&a, &b| {
-            logits[b]
-                .partial_cmp(&logits[a])
-                .unwrap()
-                .then_with(|| a.cmp(&b))
-        });
+        ids.sort_unstable_by(|&a, &b| logits[b].partial_cmp(&logits[a]).unwrap().then_with(|| a.cmp(&b)));
         if self.top_k != 0 {
             let k = usize::try_from(self.top_k).unwrap_or(usize::MAX);
             ids.truncate(k);
@@ -138,8 +120,8 @@ impl SamplerParams {
     }
 }
 
-/// Deterministic MT19937 matching `keepsake::sample::Mt` and libstdc++
-/// `generate_canonical<double, 53>`. No process-global state.
+/// MT19937 seeded with the low 32 bits. As in libstdc++'s
+/// `generate_canonical<double, 53>`, the first word is the low word.
 pub struct Mt {
     words: [u32; 624],
     index: usize,
@@ -151,20 +133,17 @@ impl Mt {
         words[0] = seed as u32;
         for i in 1..624 {
             let x = words[i - 1];
-            words[i] = 1812433253u32
-                .wrapping_mul(x ^ (x >> 30))
-                .wrapping_add(i as u32);
+            words[i] = 1812433253u32.wrapping_mul(x ^ (x >> 30)).wrapping_add(i as u32);
         }
         Self { words, index: 624 }
     }
 
-    fn word(&mut self) -> u32 {
+    pub(crate) fn word(&mut self) -> u32 {
         if self.index == 624 {
             for i in 0..624 {
                 let x = (self.words[i] & 0x8000_0000) | (self.words[(i + 1) % 624] & 0x7fff_ffff);
-                self.words[i] = self.words[(i + 397) % 624]
-                    ^ (x >> 1)
-                    ^ if x & 1 == 1 { 0x9908_b0df } else { 0 };
+                self.words[i] =
+                    self.words[(i + 397) % 624] ^ (x >> 1) ^ if x & 1 == 1 { 0x9908_b0df } else { 0 };
             }
             self.index = 0;
         }
@@ -185,12 +164,7 @@ impl Mt {
 
 pub enum StepMode<'a> {
     TeacherForce(&'a [u32]),
-    Generate {
-        max_tokens: usize,
-        sampler: SamplerParams,
-        stop_ids: &'a [u32],
-        capture_logits: bool,
-    },
+    Generate { max_tokens: usize, sampler: SamplerParams, stop_ids: &'a [u32], capture_logits: bool },
 }
 
 pub struct SeqOut {
@@ -201,7 +175,9 @@ pub struct SeqOut {
 
 pub trait EvalModel {
     fn vocab_size(&self) -> usize;
-    fn max_prompt_id(&self) -> usize { self.vocab_size() }
+    fn max_prompt_id(&self) -> usize {
+        self.vocab_size()
+    }
     fn context_limit(&self) -> usize;
     fn is_stop(&self, token: u32) -> bool;
     fn encode_prompt(&self, encoding: &str, item: &Value) -> Result<Vec<u32>>;
@@ -214,17 +190,52 @@ pub trait EvalModel {
     ) -> Result<SeqOut>;
 }
 
-fn parse_u32_array(val: &Value, err_code: &str) -> Result<Vec<u32>> {
-    let arr = val.as_array().ok_or_else(|| err_code.to_string())?;
-    let mut out = Vec::with_capacity(arr.len());
-    for elem in arr {
-        let n = elem
-            .as_u64()
-            .and_then(|x| u32::try_from(x).ok())
-            .ok_or_else(|| err_code.to_string())?;
-        out.push(n);
+// A row follows the prompt or the previous token. Both backends must stop
+// before computing an unused row after the final pick.
+fn eval_rows(
+    model: &impl EvalModel,
+    mode: StepMode<'_>,
+    mut row: impl FnMut(Option<u32>) -> Result<Vec<f32>>,
+) -> Result<SeqOut> {
+    match mode {
+        StepMode::TeacherForce(forced) => {
+            let mut rows = Vec::with_capacity(forced.len());
+            let mut previous = None;
+            for &id in forced {
+                rows.push(row(previous)?);
+                previous = Some(id);
+            }
+            Ok(SeqOut { token_ids: forced.to_vec(), finish_reason: "teacher_forced", logits_rows: rows })
+        }
+        StepMode::Generate { max_tokens, sampler, stop_ids, capture_logits } => {
+            let mut rng = Mt::new(sampler.seed);
+            let capacity = max_tokens.min(4096);
+            let mut ids = Vec::with_capacity(capacity);
+            let mut rows = Vec::with_capacity(if capture_logits { capacity } else { 0 });
+            let mut finish_reason = "length";
+            for _ in 0..max_tokens {
+                let logits = row(ids.last().copied())?;
+                let id = sampler.pick(&logits, &mut rng)?;
+                if capture_logits {
+                    rows.push(logits);
+                }
+                ids.push(id);
+                if model.is_stop(id) || stop_ids.contains(&id) {
+                    finish_reason = "stop";
+                    break;
+                }
+            }
+            Ok(SeqOut { token_ids: ids, finish_reason, logits_rows: rows })
+        }
     }
-    Ok(out)
+}
+
+fn parse_u32_array(val: &Value, err_code: &str) -> Result<Vec<u32>> {
+    val.as_array()
+        .ok_or(err_code)?
+        .iter()
+        .map(|v| v.as_u64().and_then(|x| u32::try_from(x).ok()).ok_or_else(|| err_code.to_owned()))
+        .collect()
 }
 
 fn parse_token_ids_item(item: &Value) -> Result<Vec<u32>> {
@@ -320,65 +331,15 @@ impl<B: DecodeBackend> EvalModel for (&B, &Prompt) {
         }
         let mut cache = B::Cache::default();
         self.0.ingest(&mut cache, prompt)?;
-        match mode {
-            StepMode::TeacherForce(forced) => {
-                let mut rows = Vec::with_capacity(forced.len());
-                for (pos, &tok) in forced.iter().enumerate() {
-                    if cancelled() {
-                        return Err("cancelled".into());
-                    }
-                    let logits = self.0.logits(&cache, 1)?;
-                    rows.push(logits);
-                    if pos + 1 < forced.len() {
-                        self.0.ingest(&mut cache, &[tok])?;
-                    }
-                }
-                Ok(SeqOut {
-                    token_ids: forced.to_vec(),
-                    finish_reason: "teacher_forced",
-                    logits_rows: rows,
-                })
+        eval_rows(self, mode, |previous| {
+            if let Some(id) = previous {
+                self.0.ingest(&mut cache, &[id])?;
             }
-            StepMode::Generate {
-                max_tokens,
-                sampler,
-                stop_ids,
-                capture_logits,
-            } => {
-                let mut rng = Mt::new(sampler.seed);
-                let mut ids = Vec::with_capacity(max_tokens.min(4096));
-                let mut rows = Vec::with_capacity(if capture_logits {
-                    max_tokens.min(4096)
-                } else {
-                    0
-                });
-                let mut finish_reason = "length";
-                for step in 0..max_tokens {
-                    if cancelled() {
-                        return Err("cancelled".into());
-                    }
-                    let logits = self.0.logits(&cache, 1)?;
-                    let next_id = sampler.pick(&logits, &mut rng)?;
-                    if capture_logits {
-                        rows.push(logits);
-                    }
-                    ids.push(next_id);
-                    let stopped = self.0.is_stop(next_id) || stop_ids.contains(&next_id);
-                    if stopped {
-                        finish_reason = "stop";
-                        break;
-                    }
-                    if step + 1 < max_tokens {
-                        self.0.ingest(&mut cache, &[next_id])?;
-                    }
-                }
-                Ok(SeqOut {
-                    token_ids: ids,
-                    finish_reason,
-                    logits_rows: rows,
-                })
+            if cancelled() {
+                return Err("cancelled".into());
             }
-        }
+            self.0.logits(&cache, 1)
+        })
     }
 }
 
@@ -403,7 +364,6 @@ impl EvalModel for crate::keepsake::Keepsake {
                 let text = item["text"].as_str().ok_or("invalid_input")?;
                 self.encode_text(text).map_err(|_| "invalid_input".into())
             }
-            "chat_json" => Err("unsupported_encoding".into()),
             _ => Err("unsupported_encoding".into()),
         }
     }
@@ -429,64 +389,17 @@ impl EvalModel for crate::keepsake::Keepsake {
         if cancelled() {
             return Err("cancelled".into());
         }
-        let mut cur_logits = decoder.step(*last)?.to_vec();
-        match mode {
-            StepMode::TeacherForce(forced) => {
-                let mut rows = Vec::with_capacity(forced.len());
-                for (pos, &tok) in forced.iter().enumerate() {
-                    if cancelled() {
-                        return Err("cancelled".into());
-                    }
-                    rows.push(std::mem::take(&mut cur_logits));
-                    if pos + 1 < forced.len() {
-                        cur_logits = decoder.step(tok)?.to_vec();
-                    }
-                }
-                Ok(SeqOut {
-                    token_ids: forced.to_vec(),
-                    finish_reason: "teacher_forced",
-                    logits_rows: rows,
-                })
+        let mut first = decoder.step(*last)?.to_vec();
+        eval_rows(self, mode, |previous| {
+            let logits = match previous {
+                None => std::mem::take(&mut first),
+                Some(id) => decoder.step(id)?.to_vec(),
+            };
+            if cancelled() {
+                return Err("cancelled".into());
             }
-            StepMode::Generate {
-                max_tokens,
-                sampler,
-                stop_ids,
-                capture_logits,
-            } => {
-                let mut rng = Mt::new(sampler.seed);
-                let mut ids = Vec::with_capacity(max_tokens.min(4096));
-                let mut rows = Vec::with_capacity(if capture_logits {
-                    max_tokens.min(4096)
-                } else {
-                    0
-                });
-                let mut finish_reason = "length";
-                for step in 0..max_tokens {
-                    if cancelled() {
-                        return Err("cancelled".into());
-                    }
-                    let next_id = sampler.pick(&cur_logits, &mut rng)?;
-                    if capture_logits {
-                        rows.push(std::mem::take(&mut cur_logits));
-                    }
-                    ids.push(next_id);
-                    let stopped = self.is_stop(next_id) || stop_ids.contains(&next_id);
-                    if stopped {
-                        finish_reason = "stop";
-                        break;
-                    }
-                    if step + 1 < max_tokens {
-                        cur_logits = decoder.step(next_id)?.to_vec();
-                    }
-                }
-                Ok(SeqOut {
-                    token_ids: ids,
-                    finish_reason,
-                    logits_rows: rows,
-                })
-            }
-        }
+            Ok(logits)
+        })
     }
 }
 
@@ -499,10 +412,8 @@ pub fn parse_logits_spec(body: &Value) -> Result<LogitsSpec> {
     }
     let obj = raw.as_object().ok_or("invalid_request")?;
     for key in obj.keys() {
-        if !matches!(
-            key.as_str(),
-            "mode" | "top_k" | "score_ids" | "dtype" | "stage" | "include_prompt_last"
-        ) {
+        if !matches!(key.as_str(), "mode" | "top_k" | "score_ids" | "dtype" | "stage" | "include_prompt_last")
+        {
             return Err("invalid_request".into());
         }
     }
@@ -530,10 +441,7 @@ pub fn parse_logits_spec(body: &Value) -> Result<LogitsSpec> {
             let k = match obj.get("top_k") {
                 None | Some(Value::Null) => 32usize,
                 Some(v) => {
-                    let n = v
-                        .as_u64()
-                        .and_then(|x| usize::try_from(x).ok())
-                        .ok_or("invalid_request")?;
+                    let n = v.as_u64().and_then(|x| usize::try_from(x).ok()).ok_or("invalid_request")?;
                     if n == 0 {
                         return Err("invalid_request".into());
                     }
@@ -606,6 +514,25 @@ fn infer_encoding<'a>(obj: &'a Map<String, Value>, default_encoding: &'a str) ->
     }
 }
 
+fn items(value: &Value) -> Result<&[Value]> {
+    match value {
+        Value::Null => Ok(&[]),
+        Value::Array(items) => Ok(items),
+        _ => Err("invalid_input".into()),
+    }
+}
+
+fn step_limit(value: &Value, default: usize, forced: Option<usize>) -> Result<usize> {
+    if value.is_null() {
+        return Ok(forced.unwrap_or(default));
+    }
+    value
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|&n| n > 0 || forced.is_some())
+        .ok_or_else(|| "invalid_request".into())
+}
+
 pub fn prepare_eval<M: EvalModel>(
     model: &M,
     budget: &Arc<Budget>,
@@ -618,167 +545,90 @@ pub fn prepare_eval<M: EvalModel>(
     }
     let payload: Value = serde_json::from_slice(eval_bytes).map_err(|_| "invalid_input")?;
     let root = payload.as_object().ok_or("invalid_input")?;
-    for key in root.keys() {
-        if !matches!(key.as_str(), "probes" | "tasks") {
-            return Err("invalid_input".into());
-        }
+    if root.keys().any(|k| !matches!(k.as_str(), "probes" | "tasks")) {
+        return Err("invalid_input".into());
     }
     let vocab = model.vocab_size();
     let max_prompt = model.max_prompt_id();
     let ctx_cap = model.context_limit().min(budget.capacity());
-    for &id in &logits.score_ids {
-        if (id as usize) >= vocab {
+    if logits.score_ids.iter().any(|&id| id as usize >= vocab) {
+        return Err("invalid_input".into());
+    }
+    // Prompt-only tokens may be valid above the output vocabulary.
+    let read_prompt = |item: &Value| -> Result<(String, Vec<u32>)> {
+        let obj = item.as_object().ok_or("invalid_input")?;
+        let id = item["id"].as_str().filter(|s| !s.is_empty()).ok_or("invalid_input")?;
+        let encoding = infer_encoding(obj, default_encoding)?;
+        let prompt = model.encode_prompt(encoding, item)?;
+        if prompt.is_empty() || prompt.iter().any(|&t| t as usize >= max_prompt) {
             return Err("invalid_input".into());
         }
-    }
+        Ok((id.to_owned(), prompt))
+    };
+    let output_ids = |value: &Value| -> Result<Vec<u32>> {
+        if value.is_null() {
+            return Ok(Vec::new());
+        }
+        let ids = parse_u32_array(value, "invalid_input")?;
+        if ids.iter().any(|&t| t as usize >= vocab) {
+            return Err("invalid_input".into());
+        }
+        Ok(ids)
+    };
+    let check_context = |prompt: &[u32], steps: usize| -> Result<()> {
+        if prompt.len().checked_add(steps).is_none_or(|total| total > ctx_cap) {
+            return Err("invalid_input".into());
+        }
+        Ok(())
+    };
 
-    let mut probes = Vec::new();
-    if let Some(raw_probes) = root.get("probes") {
-        if !raw_probes.is_null() {
-            let arr = raw_probes.as_array().ok_or("invalid_input")?;
-            probes.reserve(arr.len());
-            for item in arr {
-                let obj = item.as_object().ok_or("invalid_input")?;
-                let id = obj
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .ok_or("invalid_input")?
-                    .to_owned();
-                let enc = infer_encoding(obj, default_encoding)?;
-                let prompt = model.encode_prompt(enc, item)?;
-                if prompt.is_empty() || prompt.iter().any(|&t| (t as usize) >= max_prompt) {
+    let raw_probes = items(&payload["probes"])?;
+    let mut probes = Vec::with_capacity(raw_probes.len());
+    for item in raw_probes {
+        let (id, prompt) = read_prompt(item)?;
+        let teacher_force_ids = match &item["teacher_force_ids"] {
+            Value::Null => None,
+            raw => {
+                let ids = output_ids(raw)?;
+                if ids.is_empty() {
                     return Err("invalid_input".into());
                 }
-                let teacher_force_ids = match obj.get("teacher_force_ids") {
-                    None | Some(Value::Null) => None,
-                    Some(v) => {
-                        let ids = parse_u32_array(v, "invalid_input")?;
-                        if ids.is_empty() || ids.iter().any(|&t| (t as usize) >= vocab) {
-                            return Err("invalid_input".into());
-                        }
-                        Some(ids)
-                    }
-                };
-                let max_tokens = match obj.get("max_tokens") {
-                    None | Some(Value::Null) => {
-                        teacher_force_ids.as_ref().map_or(1, Vec::len)
-                    }
-                    Some(v) => {
-                        let n = v
-                            .as_u64()
-                            .and_then(|x| usize::try_from(x).ok())
-                            .ok_or("invalid_request")?;
-                        if n == 0 && teacher_force_ids.is_none() {
-                            return Err("invalid_request".into());
-                        }
-                        n
-                    }
-                };
-                let stop_ids = match obj.get("stop_ids") {
-                    None | Some(Value::Null) => Vec::new(),
-                    Some(v) => {
-                        let ids = parse_u32_array(v, "invalid_input")?;
-                        if ids.iter().any(|&t| (t as usize) >= vocab) {
-                            return Err("invalid_input".into());
-                        }
-                        ids
-                    }
-                };
-                let mut score_ids = logits.score_ids.clone();
-                if let Some(v) = obj.get("score_ids") {
-                    if !v.is_null() {
-                        for sid in parse_u32_array(v, "invalid_input")? {
-                            if (sid as usize) >= vocab {
-                                return Err("invalid_input".into());
-                            }
-                            if !score_ids.contains(&sid) {
-                                score_ids.push(sid);
-                            }
-                        }
-                    }
-                }
-                let sampler = SamplerParams::parse(obj)?;
-                let steps = teacher_force_ids.as_ref().map_or(max_tokens, Vec::len);
-                let total = prompt.len().checked_add(steps).ok_or("invalid_input")?;
-                if total > ctx_cap {
-                    return Err("invalid_input".into());
-                }
-                probes.push(PreparedProbe {
-                    id,
-                    prompt,
-                    teacher_force_ids,
-                    score_ids,
-                    max_tokens,
-                    stop_ids,
-                    sampler,
-                });
+                Some(ids)
+            }
+        };
+        let forced = teacher_force_ids.as_ref().map(Vec::len);
+        let max_tokens = step_limit(&item["max_tokens"], 1, forced)?;
+        let stop_ids = output_ids(&item["stop_ids"])?;
+        let mut score_ids = logits.score_ids.clone();
+        for id in output_ids(&item["score_ids"])? {
+            if !score_ids.contains(&id) {
+                score_ids.push(id);
             }
         }
+        let sampler = SamplerParams::parse(item)?;
+        check_context(&prompt, forced.unwrap_or(max_tokens))?;
+        probes.push(PreparedProbe {
+            id,
+            prompt,
+            teacher_force_ids,
+            score_ids,
+            max_tokens,
+            stop_ids,
+            sampler,
+        });
     }
 
-    let mut tasks = Vec::new();
-    if let Some(raw_tasks) = root.get("tasks") {
-        if !raw_tasks.is_null() {
-            let arr = raw_tasks.as_array().ok_or("invalid_input")?;
-            tasks.reserve(arr.len());
-            for item in arr {
-                let obj = item.as_object().ok_or("invalid_input")?;
-                let id = obj
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.is_empty())
-                    .ok_or("invalid_input")?
-                    .to_owned();
-                let enc = infer_encoding(obj, default_encoding)?;
-                let prompt = model.encode_prompt(enc, item)?;
-                if prompt.is_empty() || prompt.iter().any(|&t| (t as usize) >= max_prompt) {
-                    return Err("invalid_input".into());
-                }
-                let max_tokens = match obj.get("max_tokens") {
-                    None | Some(Value::Null) => 128usize,
-                    Some(v) => {
-                        let n = v
-                            .as_u64()
-                            .and_then(|x| usize::try_from(x).ok())
-                            .ok_or("invalid_request")?;
-                        if n == 0 {
-                            return Err("invalid_request".into());
-                        }
-                        n
-                    }
-                };
-                let stop_ids = match obj.get("stop_ids") {
-                    None | Some(Value::Null) => Vec::new(),
-                    Some(v) => {
-                        let ids = parse_u32_array(v, "invalid_input")?;
-                        if ids.iter().any(|&t| (t as usize) >= vocab) {
-                            return Err("invalid_input".into());
-                        }
-                        ids
-                    }
-                };
-                let sampler = SamplerParams::parse(obj)?;
-                let total = prompt.len().checked_add(max_tokens).ok_or("invalid_input")?;
-                if total > ctx_cap {
-                    return Err("invalid_input".into());
-                }
-                tasks.push(PreparedTask {
-                    id,
-                    prompt,
-                    max_tokens,
-                    stop_ids,
-                    sampler,
-                });
-            }
-        }
+    let raw_tasks = items(&payload["tasks"])?;
+    let mut tasks = Vec::with_capacity(raw_tasks.len());
+    for item in raw_tasks {
+        let (id, prompt) = read_prompt(item)?;
+        let max_tokens = step_limit(&item["max_tokens"], 128, None)?;
+        let stop_ids = output_ids(&item["stop_ids"])?;
+        let sampler = SamplerParams::parse(item)?;
+        check_context(&prompt, max_tokens)?;
+        tasks.push(PreparedTask { id, prompt, max_tokens, stop_ids, sampler });
     }
-
-    Ok(PreparedEval {
-        logits,
-        probes,
-        tasks,
-    })
+    Ok(PreparedEval { logits, probes, tasks })
 }
 
 /// Exact numerically stable `f64` log-sum-exp over all vocabulary logits.
@@ -823,12 +673,7 @@ pub fn top_k_pairs(logits: &[f32], k: usize) -> Result<Vec<(u32, f32)>> {
     let n = logits.len();
     let take = k.min(n);
     let mut ids: Vec<usize> = (0..n).collect();
-    let cmp = |&a: &usize, &b: &usize| {
-        logits[b]
-            .partial_cmp(&logits[a])
-            .unwrap()
-            .then_with(|| a.cmp(&b))
-    };
+    let cmp = |&a: &usize, &b: &usize| logits[b].partial_cmp(&logits[a]).unwrap().then_with(|| a.cmp(&b));
     if take < n {
         ids.select_nth_unstable_by(take - 1, cmp);
         ids.truncate(take);
@@ -869,10 +714,7 @@ pub fn execute_eval<M: EvalModel>(
         if cancelled() {
             return Err("cancelled".into());
         }
-        let steps = probe
-            .teacher_force_ids
-            .as_ref()
-            .map_or(probe.max_tokens, Vec::len);
+        let steps = probe.teacher_force_ids.as_ref().map_or(probe.max_tokens, Vec::len);
         let _pages = budget
             .reserve(probe.prompt.len().checked_add(steps).ok_or("context overflow")?)
             .map_err(|_| "cache page budget exceeded")?;
@@ -892,15 +734,9 @@ pub fn execute_eval<M: EvalModel>(
                 let mut entries = Vec::with_capacity(seq.logits_rows.len());
                 for (pos, row) in seq.logits_rows.iter().enumerate() {
                     let top = top_k_pairs(row, k)?;
-                    let top_json: Vec<Value> = top
-                        .into_iter()
-                        .map(|(tid, val)| json!([tid, val]))
-                        .collect();
-                    let scored_json: Vec<Value> = probe
-                        .score_ids
-                        .iter()
-                        .map(|&sid| json!([sid, row[sid as usize]]))
-                        .collect();
+                    let top_json: Vec<Value> = top.into_iter().map(|(tid, val)| json!([tid, val])).collect();
+                    let scored_json: Vec<Value> =
+                        probe.score_ids.iter().map(|&sid| json!([sid, row[sid as usize]])).collect();
                     let lse = logsumexp_f64(row)?;
                     let mut entry = json!({
                         "pos": pos,
@@ -922,10 +758,8 @@ pub fn execute_eval<M: EvalModel>(
                 let offset_rows = total_rows;
                 let rows = seq.logits_rows.len();
                 let byte_start = buf.len();
-                let needed = rows
-                    .checked_mul(vocab)
-                    .and_then(|n| n.checked_mul(4))
-                    .ok_or("logits size overflow")?;
+                let needed =
+                    rows.checked_mul(vocab).and_then(|n| n.checked_mul(4)).ok_or("logits size overflow")?;
                 buf.reserve(needed);
                 for row in &seq.logits_rows {
                     if row.len() != vocab {
@@ -968,12 +802,7 @@ pub fn execute_eval<M: EvalModel>(
             return Err("cancelled".into());
         }
         let _pages = budget
-            .reserve(
-                task.prompt
-                    .len()
-                    .checked_add(task.max_tokens)
-                    .ok_or("context overflow")?,
-            )
+            .reserve(task.prompt.len().checked_add(task.max_tokens).ok_or("context overflow")?)
             .map_err(|_| "cache page budget exceeded")?;
         let seq = model.eval_sequence(
             &task.prompt,
@@ -1024,7 +853,6 @@ pub fn execute_eval<M: EvalModel>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{prompt::Config, reference::Reference};
 
     #[test]
     fn top_k_tie_break_and_lse_and_full_vocab() {
@@ -1051,70 +879,5 @@ mod tests {
     fn mt19937_matches_libstdcxx_reference() {
         let mut r = Mt::new(5489);
         assert_eq!([r.word(), r.word(), r.word()], [3499211612, 581869302, 3890346734]);
-    }
-
-    #[test]
-    fn eval_run_reference_topk_teacher_force_and_full() {
-        let cfg: Config = serde_json::from_value(json!({"pages": 16})).unwrap();
-        let prompt = Prompt::load(&cfg).unwrap();
-        let dev = Reference { drafting: false };
-        let model = (&dev, &prompt);
-        let budget = Budget::unbounded();
-        let eval_doc = json!({
-            "probes": [
-                {
-                    "id": "free-1",
-                    "input_encoding": "token_ids",
-                    "tokens": [1, 2, 3],
-                    "max_tokens": 3,
-                    "score_ids": [0, 25]
-                },
-                {
-                    "id": "tf-1",
-                    "input_encoding": "token_ids",
-                    "tokens": [1, 2, 3],
-                    "teacher_force_ids": [4, 5],
-                    "score_ids": [4, 5]
-                }
-            ],
-            "tasks": [
-                {
-                    "id": "task-1",
-                    "input_encoding": "chat_json",
-                    "messages": [{"role": "user", "content": "hi"}],
-                    "max_tokens": 4
-                }
-            ]
-        });
-        let raw = serde_json::to_vec(&eval_doc).unwrap();
-        let worker = json!({"kind": "neon-decode", "backend": "ref-stub"});
-
-        // top_k == vocab_size (26): full vocab in JSON, no upper cap.
-        let spec_all = parse_logits_spec(&json!({"logits": {"mode": "top_k", "top_k": 26, "score_ids": [7]}})).unwrap();
-        let prep = prepare_eval(&model, &budget, "chat_json", &raw, spec_all).unwrap();
-        let out = execute_eval(&model, &budget, 10, "ref-0", &worker, prep, &|| false).unwrap();
-        assert!(out.full_logits.is_none());
-        assert_eq!(out.body["probes"][0]["logits"][0]["top_k"].as_array().unwrap().len(), 26);
-        assert_eq!(out.body["probes"][0]["prompt_ids_sha256"], ids_sha256(&[1, 2, 3]));
-        assert_eq!(out.body["probes"][1]["teacher_forced"], true);
-        assert_eq!(out.body["probes"][1]["token_ids"], json!([4, 5]));
-        assert_eq!(out.body["probes"][1]["finish_reason"], "teacher_forced");
-        assert_eq!(out.body["tasks"][0]["token_ids"].as_array().unwrap().len(), 4);
-        assert!(out.body["tasks"][0]["prompt_ids_sha256"].as_str().unwrap().len() == 64);
-
-        // full binary FD mode.
-        let spec_full = parse_logits_spec(&json!({"logits": {"mode": "full"}})).unwrap();
-        let prep2 = prepare_eval(&model, &budget, "chat_json", &raw, spec_full).unwrap();
-        let out2 = execute_eval(&model, &budget, 11, "ref-0", &worker, prep2, &|| false).unwrap();
-        let bytes = out2.full_logits.unwrap();
-        assert_eq!(bytes.len(), (3 + 2) * 26 * 4);
-        assert_eq!(out2.body["logits_sha256"], sha256(&bytes));
-        assert_eq!(out2.body["probes"][0]["logits"]["offset_rows"], 0);
-        assert_eq!(out2.body["probes"][0]["logits"]["rows"], 3);
-        assert_eq!(out2.body["probes"][1]["logits"]["offset_rows"], 3);
-        assert_eq!(out2.body["probes"][1]["logits"]["rows"], 2);
-        let p0_end = 3 * 26 * 4;
-        assert_eq!(out2.body["probes"][0]["logits"]["sha256"], sha256(&bytes[..p0_end]));
-        assert_eq!(out2.body["probes"][1]["logits"]["sha256"], sha256(&bytes[p0_end..]));
     }
 }

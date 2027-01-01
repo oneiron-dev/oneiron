@@ -1,81 +1,37 @@
 //! The by-value operation coexists with the two ordinary slot operations.
 
 use core_pack_api::rows::store::BlobHash;
-use pack_model_routing::continuation::{
-    Branch, BranchFinish, ContinuationReply, ContinuationRequest,
-};
-use pack_model_routing::forms::{
-    CallKind, Finish, Message, ModelHere, ModelLimits, Part, Role, Route, SlotAnswer,
-    SlotDescribed, SlotRequest, Terminal,
-};
+use pack_model_routing::continuation::{Branch, BranchFinish, ContinuationReply, ContinuationRequest};
+#[path = "../../test_slot.rs"]
+pub mod slot;
+use pack_model_routing::forms::{CallKind, Finish, ModelHere, Role, SlotAnswer, SlotDescribed, Terminal};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{from_value, json, to_value};
 
-fn exact<T: DeserializeOwned>(bytes: &[u8]) -> Option<T> {
-    match postcard::take_from_bytes(bytes) {
-        Ok((value, [])) => Some(value),
-        _ => None,
-    }
-}
-
-fn check_bytes<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(
-    value: &T,
-    wire: &[u8],
-) {
+fn check_bytes<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(value: &T, wire: &[u8]) {
     assert_eq!(postcard::to_allocvec(value).unwrap(), wire);
-    assert_eq!(exact::<T>(wire).as_ref(), Some(value));
-    assert!(exact::<T>(&[wire, &[0]].concat()).is_none());
+    let (decoded, rest) = postcard::take_from_bytes::<T>(wire).unwrap();
+    assert!(rest.is_empty());
+    assert_eq!(&decoded, value);
 }
 
 #[test]
 fn ordinary_filler_frames_keep_their_positional_bytes() {
-    let text = |s: &str| Part::Text {
-        text: s.into(),
-        signature: None,
-    };
-    let request = SlotRequest {
-        kind: CallKind::Embed,
-        model: "m".into(),
-        route: Route {
-            provider: "p".into(),
-            codec: "c".into(),
-            host: None,
-            base_path: "/".into(),
-            login: None,
-        },
-        messages: vec![Message {
-            role: Role::User,
-            parts: vec![text("x")],
-        }],
-        tools: vec![],
-        params: [("k".into(), "v".into())].into(),
-        provider_options: Default::default(),
-        schema: Some("s".into()),
-        deadline: None,
-        limits: ModelLimits {
-            streaming: true,
-            context_tokens: 100,
-            max_output_tokens: 9,
-            ..Default::default()
-        },
-        voice: None,
-        raw_controls: vec!["r".into()],
-    };
+    let mut request = slot::request(CallKind::Embed, "m", "p", "c");
+    request.route.base_path = "/".into();
+    request.messages.push(slot::message(Role::User, "x"));
+    request.params.insert("k".into(), "v".into());
+    request.schema = Some("s".into());
+    request.limits.streaming = true;
+    request.limits.context_tokens = 100;
+    request.limits.max_output_tokens = 9;
+    request.raw_controls.push("r".into());
     let answer = SlotAnswer::Served {
-        parts: vec![text("y")],
-        terminal: Terminal {
-            finish: Finish::Length,
-            usage: None,
-            model_answered: Some("m".into()),
-            partial: None,
-        },
+        parts: vec![slot::text("y")],
+        terminal: Terminal { finish: Finish::Length, usage: None, model_answered: Some("m".into()), partial: None },
     };
     let described = SlotDescribed {
-        models: vec![ModelHere {
-            model: "m".into(),
-            ready: true,
-            kinds: vec![CallKind::Embed],
-        }],
+        models: vec![ModelHere { model: "m".into(), ready: true, kinds: vec![CallKind::Embed] }],
         serve_keeps_no_answer: true,
     };
     check_bytes(

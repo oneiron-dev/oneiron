@@ -1,36 +1,21 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The engine over the real index, differentially. Random vaults are written with `SegmentWriter` and
-//! `write_tail`, opened with `OpenedFile::open` and `Generation::build` and read through `Reader`; the same
-//! turns are held in the in-memory model `MemoryText`. For every random cursor and params,
-//! `exact_memory::lookup` gives the same `Lookup` on both: the examined hits as (scope, turn_id, off,
-//! turn_len), the continuing ones with their matched length L, L_max, the tied hits in order and every
-//! continuation tail. A whole `Engine::mix` step with the byte codec gives the same logits bit for bit and the
-//! same `Step` counts on both. N2 is checked against the real `max_stride`; a granted scope with nothing
-//! attached gives no hit.
-//!
-//! Vaults: 2 or 3 scopes; per scope up to 3 segments that need not tile (gaps of whole pages between them,
-//! holes inside them) and a tail; forms A with LZ4, A plain (and A zstd with `index-zstd`) and B dense; HYBRID
-//! strides 1, 3 and 12 (and STRIDE_K now and then); several flag sets, key depths and block sizes; page caches
-//! of 1, 3 and 4096 pages. Turns: ASCII, Japanese, mixed with emoji, repetitive, with 0x00 bytes, ill-formed
-//! UTF-8, random bytes, empty, one byte, and turns that end exactly at a page end. Turn ids come from one
-//! rising counter across scopes, or (every third vault) the same ids in every scope with some turns copied
-//! byte for byte from one scope to another.
-#[path = "../support/memory_text.rs"]
-mod memory_text;
-
-use memory_text::{MemoryText, MemoryTurn};
-#[cfg(all(feature = "index-zstd", target_os = "linux"))]
-use neon_decode::index::format::CODEC_ZSTD;
+//! Differential oracle for the exact-memory engine. Every cursor or session runs on the same turns in
+//! MemoryText and in a real generation, with the tail index on and off. The seeds, draw order and coverage
+//! counts are part of the corpus. Layout rotation covers every (form, stride) pair even in the quick run.
+use super::{
+    bits, index_files::{check_stats_sums, finish, open, Form, FORMS},
+    memory_text::MemoryText, params, splitmix, ByteEncoder,
+};
 use neon_decode::{
-    exact_memory::{lookup, window, Engine, Lookup, ModeError, Outcome, Params, Step, TextEncoder, Vocab, INVALID_INPUT},
+    exact_memory::{lookup, window, Engine, Lookup, Outcome, Params, Step, Vocab, INVALID_INPUT},
     index::{
         format::{
-            CODEC_LZ4, CODEC_PLAIN, PAGE_SIZE, RULE_HYBRID, RULE_STRIDE_K, SEG_BLKMAX, SEG_FENCE, SEG_HEAD4,
+            PAGE_SIZE, RULE_HYBRID, RULE_STRIDE_K, SEG_BLKMAX, SEG_FENCE, SEG_HEAD4,
             SEG_HEAD8, SEG_TAG8,
         },
         writer::{write_tail, SegmentOptions, SegmentWriter},
-        AnchorHit, BackWindowRule, ExactText, FileKind, Generation, GenerationEntry, IndexError, LookupStats, Mapping,
-        OpenedFile, PageCache, Reader, ReaderTuning, TailIndexMode, TAIL_INDEX_MIN_STREAM_BYTES,
+        AnchorHit, BackWindowRule, ExactText, FileKind, Generation, GenerationEntry, IndexError, LookupStats,
+        PageCache, Reader, ReaderTuning, TailIndexMode, TAIL_INDEX_MIN_STREAM_BYTES,
     },
 };
 use serde_json::{json, Value};
@@ -42,13 +27,7 @@ const PAGE: u64 = PAGE_SIZE as u64;
 struct Rng(u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        z ^ (z >> 31)
-    }
+    fn next(&mut self) -> u64 { splitmix(&mut self.0) }
 
     fn below(&mut self, n: u64) -> u64 {
         if n == 0 { 0 } else { self.next() % n }
@@ -72,16 +51,6 @@ impl Rng {
 
     fn unit(&mut self) -> f64 { (self.next() >> 11) as f64 / (1u64 << 53) as f64 }
 }
-
-/// The encoder of the byte codec: token id = byte.
-struct ByteEncoder;
-
-impl TextEncoder for ByteEncoder {
-    fn encode_text(&self, text: &str) -> Result<Vec<u32>, String> { Ok(text.bytes().map(u32::from).collect()) }
-}
-
-// ---------------------------------------------------------------------------------------------------------
-// Turns
 
 const WORDS: &[&str] = &[
     "the", "cat", "sat", "on", "a", "mat", "exact", "memory", "index", "turn", "scope", "page", "token", "of", "to",
@@ -122,7 +91,10 @@ const TURN_KINDS: [TurnKind; 9] = [
     TurnKind::IllFormed, TurnKind::RandomBytes, TurnKind::Empty, TurnKind::OneByte,
 ];
 
-fn turn_text(rng: &mut Rng, kind: TurnKind) -> Vec<u8> {
+fn turn_text(rng: &mut Rng, cov: &mut Coverage) -> Vec<u8> {
+    let index = rng.index(TURN_KINDS.len());
+    cov.turns_by_kind[index] += 1;
+    let kind = TURN_KINDS[index];
     let target = match rng.below(40) {
         0 => rng.range(2000, 6000),
         1..=4 => rng.range(300, 1500),
@@ -138,22 +110,15 @@ fn turn_text(rng: &mut Rng, kind: TurnKind) -> Vec<u8> {
                 t.extend_from_slice(rng.pick(WORDS).as_bytes());
             }
         }
-        TurnKind::Japanese => {
+        TurnKind::Japanese | TurnKind::EmojiMix => {
+            let words = if kind == TurnKind::Japanese { JAPANESE } else { EMOJI_MIX };
             while t.len() < target {
-                t.extend_from_slice(rng.pick(JAPANESE).as_bytes());
-            }
-        }
-        TurnKind::EmojiMix => {
-            while t.len() < target {
-                t.extend_from_slice(rng.pick(EMOJI_MIX).as_bytes());
+                t.extend_from_slice(rng.pick(words).as_bytes());
             }
         }
         TurnKind::Repetitive => {
             let unit = *rng.pick(REPEATED);
-            while t.len() < target {
-                t.extend_from_slice(unit);
-            }
-            // One changed byte splits the run: hits of one cue then agree backwards over different lengths.
+            t = unit.repeat(target.div_ceil(unit.len()));
             if rng.chance(1, 2) {
                 let at = rng.index(t.len());
                 t[at] = b'x';
@@ -162,11 +127,7 @@ fn turn_text(rng: &mut Rng, kind: TurnKind) -> Vec<u8> {
         TurnKind::Zeros => t.extend((0..target).map(|_| *rng.pick(&[0u8, 0, b'a', b'b', b' ']))),
         TurnKind::IllFormed => {
             while t.len() < target {
-                if rng.chance(1, 2) {
-                    t.extend_from_slice(rng.pick(ILL_FORMED));
-                } else {
-                    t.extend_from_slice(rng.pick(WORDS).as_bytes());
-                }
+                t.extend_from_slice(if rng.chance(1, 2) { rng.pick(ILL_FORMED) } else { rng.pick(WORDS).as_bytes() });
             }
         }
         TurnKind::RandomBytes => t.extend((0..target).map(|_| rng.below(255) as u8)),
@@ -174,27 +135,6 @@ fn turn_text(rng: &mut Rng, kind: TurnKind) -> Vec<u8> {
         TurnKind::OneByte => t.push(rng.below(255) as u8),
     }
     t
-}
-
-// ---------------------------------------------------------------------------------------------------------
-// Vaults
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Form {
-    /// Form B: the segment and its dense text file.
-    Dense,
-    PackedLz4,
-    PackedPlain,
-    #[cfg(all(feature = "index-zstd", target_os = "linux"))]
-    PackedZstd,
-}
-
-fn forms() -> Vec<Form> {
-    #[allow(unused_mut)]
-    let mut forms = vec![Form::Dense, Form::PackedLz4, Form::PackedPlain];
-    #[cfg(all(feature = "index-zstd", target_os = "linux"))]
-    forms.push(Form::PackedZstd);
-    forms
 }
 
 const STRIDES: [u32; 3] = [1, 3, 12];
@@ -237,7 +177,7 @@ struct Coverage {
     segments_by_form_and_stride: Vec<(Form, u32, usize)>,
     tails: usize,
     empty_segments: usize,
-    turns_by_kind: [usize; 9],
+    turns_by_kind: [usize; TURN_KINDS.len()],
     page_end_turns: usize,
     sentinel_on_page_end_turns: usize,
     hole_pages: usize,
@@ -276,12 +216,23 @@ struct Coverage {
 }
 
 impl Coverage {
-    fn count_stats(&mut self, s: &LookupStats) {
+    fn readers(&mut self, s: &LookupStats, off: &LookupStats, indexed: bool, ok: bool, context: &str) {
+        check_stats_sums(s, context);
+        check_stats_sums(off, context);
         self.plans_one_probe += u64::from(s.plans_one_probe);
         self.plans_shifts += u64::from(s.plans_shifts);
         self.plans_none += u64::from(s.plans_none);
         self.plans_back_window += u64::from(s.plans_back_window);
         self.pages_read_in_place += u64::from(s.pages_read_in_place);
+        if ok {
+            assert_eq!(off.tails_by_index, 0, "{context}: {off:?}");
+            if indexed {
+                assert_eq!(s.tail_bytes_scanned, 0, "{context}: {s:?}");
+                assert_eq!(s.tails_by_index > 0, off.tail_bytes_scanned > 0, "{context}: {s:?} {off:?}");
+            }
+            self.lookups_through_tail_index += usize::from(s.tails_by_index > 0);
+            self.lookups_scanning_a_tail += usize::from(off.tail_bytes_scanned > 0);
+        }
     }
 
     /// A run of large tails must have answered tails through the index (`Attach`) and scanned them (`Off`), and
@@ -308,7 +259,7 @@ impl Coverage {
     }
 
     fn assert_met(&self) {
-        for form in forms() {
+        for &form in FORMS {
             for stride in STRIDES {
                 assert!(self.segments_by_form_and_stride.iter().any(|e| e.0 == form && e.1 == stride && e.2 > 0),
                     "no segment of form {form:?} stride {stride}: {self:?}");
@@ -366,10 +317,6 @@ struct Vault {
     all_tails_indexed: bool,
 }
 
-fn open(kind: FileKind, scope: u64, base: u64, bytes: Vec<u8>) -> GenerationEntry {
-    GenerationEntry { scope, base, file: OpenedFile::open(kind, Arc::new(Mapping::from_vec(bytes))).unwrap() }
-}
-
 /// The relative offsets of a segment's turns and its span: most turns follow the last record; some start a few
 /// bytes later, some on the next page or past a hole page, some end exactly at a page end (the sentinel opens
 /// the next page) and some one byte before it (the sentinel is the page's last byte).
@@ -417,22 +364,7 @@ fn segment_files(
     for ((&rel, &id), text) in rels.iter().zip(ids).zip(texts) {
         writer.push_turn_at(rel, id, text).unwrap();
     }
-    let built = writer.build().unwrap();
-    let packed = |codec: u32| vec![open(FileKind::Segment, scope, base, built.packed_part(codec).unwrap().file)];
-    match form {
-        Form::Dense => {
-            let (segment, text) = built.dense_pair();
-            let mut files = vec![open(FileKind::Segment, scope, base, segment)];
-            if built.header().n_pages > 0 {
-                files.push(open(FileKind::Text, scope, base, text));
-            }
-            files
-        }
-        Form::PackedLz4 => packed(CODEC_LZ4),
-        Form::PackedPlain => packed(CODEC_PLAIN),
-        #[cfg(all(feature = "index-zstd", target_os = "linux"))]
-        Form::PackedZstd => packed(CODEC_ZSTD),
-    }
+    finish(writer, scope, base, form)
 }
 
 /// The turns of a tail large enough for the reader's derived index: varied turns until the stream (each turn
@@ -462,11 +394,7 @@ fn large_tail_texts(rng: &mut Rng, target: usize, cov: &mut Coverage) -> Vec<Vec
                 cov.tail_page_end_turns += 1;
                 filler((at + 1).next_multiple_of(page) - at - 1)
             }
-            _ => {
-                let kind = *rng.pick(&TURN_KINDS);
-                cov.turns_by_kind[TURN_KINDS.iter().position(|&k| k == kind).unwrap()] += 1;
-                turn_text(rng, kind)
-            }
+            _ => turn_text(rng, cov),
         };
         at += text.len() + 1;
         texts.push(text);
@@ -475,7 +403,6 @@ fn large_tail_texts(rng: &mut Rng, target: usize, cov: &mut Coverage) -> Vec<Vec
 }
 
 fn build_vault(rng: &mut Rng, size: &Size, mode: IdMode, rotation: &mut usize, cov: &mut Coverage) -> Vault {
-    let forms = forms();
     let mut pool = SCOPES.to_vec();
     rng.shuffle(&mut pool);
     let n_scopes = rng.range(2, 3) as usize;
@@ -485,8 +412,8 @@ fn build_vault(rng: &mut Rng, size: &Size, mode: IdMode, rotation: &mut usize, c
         let mut segments = Vec::new();
         for _ in 0..n_segments {
             // Every (form, stride) pair in turn, so that a short run meets all of them.
-            let form = forms[*rotation % forms.len()];
-            let stride = STRIDES[(*rotation / forms.len()) % STRIDES.len()];
+            let form = FORMS[*rotation % FORMS.len()];
+            let stride = STRIDES[(*rotation / FORMS.len()) % STRIDES.len()];
             *rotation += 1;
             let options = SegmentOptions {
                 anchor_rule: if rng.chance(1, 6) { RULE_STRIDE_K } else { RULE_HYBRID },
@@ -509,11 +436,7 @@ fn build_vault(rng: &mut Rng, size: &Size, mode: IdMode, rotation: &mut usize, c
             0
         };
         let n = segments.iter().map(|s| s.n_turns).sum::<usize>() + tail_turns;
-        let mut texts: Vec<Vec<u8>> = (0..n).map(|_| {
-            let kind = *rng.pick(&TURN_KINDS);
-            cov.turns_by_kind[TURN_KINDS.iter().position(|&k| k == kind).unwrap()] += 1;
-            turn_text(rng, kind)
-        }).collect();
+        let mut texts: Vec<_> = (0..n).map(|_| turn_text(rng, cov)).collect();
         if size.tail_bytes > 0 {
             let target = rng.range(96 << 10, size.tail_bytes) as usize;
             let large = large_tail_texts(rng, target, cov);
@@ -526,12 +449,14 @@ fn build_vault(rng: &mut Rng, size: &Size, mode: IdMode, rotation: &mut usize, c
     match mode {
         IdMode::Rising => {
             let mut next = rng.range(1, 1 << 40);
-            let mut remaining: Vec<usize> = plans.iter().map(|p| p.texts.len()).collect();
-            while remaining.iter().any(|&r| r > 0) {
-                let live: Vec<usize> = (0..plans.len()).filter(|&i| remaining[i] > 0).collect();
-                let s = *rng.pick(&live);
-                plans[s].ids.push(next);
-                remaining[s] -= 1;
+            let mut live: Vec<_> = plans.iter_mut().filter(|p| !p.texts.is_empty()).collect();
+            while !live.is_empty() {
+                let i = rng.index(live.len());
+                let plan = &mut live[i];
+                plan.ids.push(next);
+                if plan.ids.len() == plan.texts.len() {
+                    live.remove(i);
+                }
                 next += 1 + if rng.chance(1, 4) { rng.below(1000) } else { 0 };
             }
         }
@@ -542,10 +467,11 @@ fn build_vault(rng: &mut Rng, size: &Size, mode: IdMode, rotation: &mut usize, c
             }
             // With large tails only tail turns are copied, so that every tail keeps its size.
             let first = |p: &ScopePlan| if size.tail_bytes > 0 { p.texts.len() - p.tail_turns } else { 0 };
-            for k in first(&plans[0]).max(first(&plans[1]))..plans[0].texts.len().min(plans[1].texts.len()) {
+            let start = first(&plans[0]).max(first(&plans[1]));
+            let (left, right) = plans.split_at_mut(1);
+            for (a, b) in left[0].texts.iter().zip(&mut right[0].texts).skip(start) {
                 if rng.chance(1, 2) {
-                    let copy = plans[0].texts[k].clone();
-                    plans[1].texts[k] = copy;
+                    b.clone_from(a);
                 }
             }
         }
@@ -553,7 +479,10 @@ fn build_vault(rng: &mut Rng, size: &Size, mode: IdMode, rotation: &mut usize, c
     let mut entries = Vec::new();
     let mut memory = MemoryText::new();
     let mut label = format!("{mode:?} vault:");
-    for plan in &plans {
+    let scopes = plans.iter().map(|p| p.scope).collect();
+    let has_tail = plans.iter().any(|p| p.tail_turns > 0);
+    let mut all_tails_indexed = true;
+    for plan in plans {
         let mut base = PAGE * rng.below(3) + if rng.chance(1, 8) { PAGE << 20 } else { 0 };
         let mut k = 0;
         let mut max_stride = 0;
@@ -570,12 +499,14 @@ fn build_vault(rng: &mut Rng, size: &Size, mode: IdMode, rotation: &mut usize, c
             base += u64::from(span) + PAGE * rng.below(3);
         }
         if plan.tail_turns > 0 {
-            let turns: Vec<(u64, &[u8])> = (k..k + plan.tail_turns).map(|i| (plan.ids[i], &plan.texts[i][..])).collect();
+            let turns: Vec<_> = plan.ids[k..].iter().copied().zip(plan.texts[k..].iter().map(Vec::as_slice)).collect();
+            let bytes: u64 = turns.iter().map(|(_, t)| t.len() as u64 + 1).sum();
+            all_tails_indexed &= bytes >= TAIL_INDEX_MIN_STREAM_BYTES;
             entries.push(open(FileKind::Tail, plan.scope, base, write_tail(plan.scope, base, &turns).unwrap()));
             label += &format!("\n  tail scope {:#x} base {base} turns {}", plan.scope, plan.tail_turns);
         }
-        for (id, text) in plan.ids.iter().zip(&plan.texts) {
-            memory.push(plan.scope, *id, text.clone());
+        for (id, text) in plan.ids.into_iter().zip(plan.texts) {
+            memory.push(plan.scope, id, text);
         }
         if max_stride > 0 {
             memory.set_stride(plan.scope, max_stride);
@@ -585,17 +516,10 @@ fn build_vault(rng: &mut Rng, size: &Size, mode: IdMode, rotation: &mut usize, c
     let pages = *rng.pick(&[1usize, 3, 4096]);
     label += &format!("\n  page cache {pages} pages");
     let generation = Arc::new(Generation::build(entries, PageCache::new(pages)).unwrap());
-    let all_tails_indexed = plans.iter().filter(|p| p.tail_turns > 0).all(|p| {
-        let stream: u64 = p.texts[p.texts.len() - p.tail_turns..].iter().map(|t| t.len() as u64 + 1).sum();
-        stream >= TAIL_INDEX_MIN_STREAM_BYTES
-    });
-    cov.vaults_with_every_tail_indexed += usize::from(all_tails_indexed && plans.iter().any(|p| p.tail_turns > 0));
+    cov.vaults_with_every_tail_indexed += usize::from(all_tails_indexed && has_tail);
     label += &format!("\n  every tail indexed: {all_tails_indexed}");
-    Vault { generation, memory, scopes: plans.iter().map(|p| p.scope).collect(), label, all_tails_indexed }
+    Vault { generation, memory, scopes, label, all_tails_indexed }
 }
-
-// ---------------------------------------------------------------------------------------------------------
-// Cursors, params, comparison
 
 /// A non-empty subset of the vault's scopes in random order, now and then with a scope nothing is attached to.
 fn grant(rng: &mut Rng, scopes: &[u64], cov: &mut Coverage) -> Vec<u64> {
@@ -645,8 +569,8 @@ fn junk(rng: &mut Rng, lo: usize, hi: usize) -> Vec<u8> {
     (0..len).map(|_| rng.below(255) as u8).collect()
 }
 
-fn slice_of(rng: &mut Rng, turns: &[&MemoryTurn], max: usize) -> Vec<u8> {
-    let t = &rng.pick(turns).bytes;
+fn slice_of(rng: &mut Rng, turns: &[&[u8]], max: usize) -> Vec<u8> {
+    let t = *rng.pick(turns);
     let e = rng.range(1, t.len() as u64) as usize;
     let s = e.saturating_sub(rng.range(0, max as u64) as usize);
     t[s..e].to_vec()
@@ -655,8 +579,8 @@ fn slice_of(rng: &mut Rng, turns: &[&MemoryTurn], max: usize) -> Vec<u8> {
 /// A cursor and its kind: windows that end inside stored text (sometimes exactly at a turn's end), windows
 /// behind a 0xFF, windows shorter than `min_len_bytes`, common cues, rare (random) cues, and windows across two
 /// turns.
-fn random_cursor(rng: &mut Rng, turns: &[MemoryTurn], p: &Params) -> (Vec<u8>, &'static str) {
-    let stored: Vec<&MemoryTurn> = turns.iter().filter(|t| !t.bytes.is_empty()).collect();
+fn random_cursor(rng: &mut Rng, turns: &[Vec<u8>], p: &Params) -> (Vec<u8>, &'static str) {
+    let stored: Vec<_> = turns.iter().map(Vec::as_slice).filter(|t| !t.is_empty()).collect();
     let (w, m) = (p.suffix_window_bytes as usize, p.min_len_bytes as usize);
     if stored.is_empty() {
         return (junk(rng, w, w), "rare cue");
@@ -669,7 +593,7 @@ fn random_cursor(rng: &mut Rng, turns: &[MemoryTurn], p: &Params) -> (Vec<u8>, &
                 1 => c.extend(junk(rng, 1, 30)),
                 _ => {}
             }
-            let t = &rng.pick(&stored).bytes;
+            let t = *rng.pick(&stored);
             let e = if rng.chance(1, 4) { t.len() } else { rng.range(1, t.len() as u64) as usize };
             let keep = if rng.chance(1, 4) { rng.range(0, w as u64 + 40) } else { rng.range(m as u64, w as u64 + 40) };
             let s = e.saturating_sub(keep as usize);
@@ -692,7 +616,7 @@ fn random_cursor(rng: &mut Rng, turns: &[MemoryTurn], p: &Params) -> (Vec<u8>, &
                 c.extend(junk(rng, 0, 40));
                 c.push(0xFF);
             }
-            let t = &rng.pick(&stored).bytes;
+            let t = *rng.pick(&stored);
             let n = (rng.below(m as u64) as usize).min(t.len());
             let s = rng.index(t.len() - n + 1);
             c.extend_from_slice(&t[s..s + n]);
@@ -714,9 +638,9 @@ fn random_cursor(rng: &mut Rng, turns: &[MemoryTurn], p: &Params) -> (Vec<u8>, &
             "rare cue"
         }
         _ => {
-            let a = &rng.pick(&stored).bytes;
+            let a = *rng.pick(&stored);
             c.extend_from_slice(&a[a.len().saturating_sub(rng.range(1, w as u64) as usize)..]);
-            let b = &rng.pick(&stored).bytes;
+            let b = *rng.pick(&stored);
             c.extend_from_slice(&b[..rng.range(1, b.len() as u64) as usize]);
             "across two turns"
         }
@@ -726,48 +650,20 @@ fn random_cursor(rng: &mut Rng, turns: &[MemoryTurn], p: &Params) -> (Vec<u8>, &
 
 /// A cursor whose window ends inside a stored turn, at least `min_len_bytes` deep and before the turn's end,
 /// so that the first step of a session finds a continuing hit; a random cursor when no turn is long enough.
-fn continuing_cursor(rng: &mut Rng, turns: &[MemoryTurn], p: &Params) -> (Vec<u8>, &'static str) {
+fn continuing_cursor(rng: &mut Rng, turns: &[Vec<u8>], p: &Params) -> (Vec<u8>, &'static str) {
     let (w, m) = (p.suffix_window_bytes as usize, p.min_len_bytes as usize);
-    let long: Vec<&MemoryTurn> = turns.iter().filter(|t| t.bytes.len() > m).collect();
+    let long: Vec<_> = turns.iter().map(Vec::as_slice).filter(|t| t.len() > m).collect();
     if long.is_empty() {
         return random_cursor(rng, turns, p);
     }
     let mut c = if rng.chance(1, 3) { junk(rng, 1, 30) } else { Vec::new() };
-    let t = &rng.pick(&long).bytes;
+    let t = *rng.pick(&long);
     let e = rng.range(m as u64, t.len() as u64 - 1) as usize;
     let s = e.saturating_sub(rng.range(m as u64, w as u64 + 40) as usize);
     c.extend_from_slice(&t[s..e]);
     (c, "inside a stored turn")
 }
 
-/// The reader's two sums on any total of its work: the five purpose counters add up to `page_opens`, the four
-/// plan counters to `segments_probed`.
-fn check_stats_sums(s: &LookupStats, what: &str) {
-    let purposes = [s.range_opens_miss, s.range_opens_found, s.verify_opens_before_anchor, s.verify_opens_past_depth,
-        s.bytes_opens];
-    let plans = [s.plans_one_probe, s.plans_shifts, s.plans_none, s.plans_back_window];
-    assert_eq!(purposes.iter().map(|&n| u64::from(n)).sum::<u64>(), u64::from(s.page_opens),
-        "page opens by purpose: {what}: {s:?}");
-    assert_eq!(plans.iter().map(|&n| u64::from(n)).sum::<u64>(),
-        u64::from(s.segments_probed) + u64::from(s.tails_by_index), "segments and indexed tails by plan: {what}: {s:?}");
-}
-
-/// What each tail mode must show: `Off` never answers a tail by its index; `Attach` scans no tail when every
-/// tail of the vault has an index (`all_indexed`). Returns (through the index, scanned).
-fn check_tail_modes(attach: &LookupStats, off: &LookupStats, all_indexed: bool, what: &str) -> (bool, bool) {
-    assert_eq!(off.tails_by_index, 0, "Off answered a tail by its index: {what}: {off:?}");
-    if all_indexed {
-        assert_eq!(attach.tail_bytes_scanned, 0, "Attach scanned an indexed tail: {what}: {attach:?}");
-        // The same sources are reached in both modes: a tail answered by its index in one is scanned in the other.
-        assert_eq!(attach.tails_by_index > 0, off.tail_bytes_scanned > 0, "tails reached: {what}: {attach:?} {off:?}");
-    }
-    (attach.tails_by_index > 0, off.tail_bytes_scanned > 0)
-}
-
-/// Two readers of the vault with one of four tunings, one with the tail index `Attach` and one `Off`: the
-/// default (every page-open reduction and the tail index), the plans as written, the back window tried and taken
-/// for every segment that leaves a candidate to check, or random switches. Every tuning and both tail modes
-/// must give the same hits in the same order.
 fn tuned_readers(rng: &mut Rng, vault: &Vault, cov: &mut Coverage) -> (Reader, Reader, &'static str) {
     let always = BackWindowRule { min_unproved: 0, per_proved: 0, regardless_of_cost: true };
     let k = rng.index(4);
@@ -818,21 +714,13 @@ fn view(l: &Lookup) -> LookupView {
     }
 }
 
-/// The counts of a `Step`, `lam` as bits; the times and the index's page counters are left out.
-type StepView = (Outcome, u32, u32, u32, u32, u32, u32, u32, u32, u64, Option<u32>, u32);
-
-fn step_view(s: &Step) -> StepView {
-    (s.outcome, s.window_len, s.hits_examined, s.hits_continuing, s.hits_tied, s.hits_mapped, s.canonical_mappings,
-        s.trie_mappings, s.l_max, s.lam.to_bits(), s.top_token, s.index.hits_examined)
+/// Times and page counters depend on the reader. Compare every other field, including signed-zero weight.
+fn step_view(s: &Step) -> (Step, u64) {
+    let index = LookupStats { hits_examined: s.index.hits_examined, ..LookupStats::default() };
+    (Step { lookup_us: 0., map_us: 0., mix_us: 0., lam: 0., index, ..*s }, s.lam.to_bits())
 }
-
-fn bits(x: &[f32]) -> Vec<u32> { x.iter().map(|v| v.to_bits()).collect() }
 
 fn distribution_bits(d: &[(u32, f64)]) -> Vec<(u32, u64)> { d.iter().map(|&(v, p)| (v, p.to_bits())).collect() }
-
-fn refusal(e: &ModeError) -> (String, Option<String>, String) {
-    (e.code().to_string(), e.key().map(str::to_string), e.detail().to_string())
-}
 
 /// Logits over the 256 byte tokens and a few padded entries: finite values, some `-inf`, now and then all
 /// equal, rarely a `+inf` or a NaN (the mix refuses those).
@@ -858,9 +746,6 @@ fn random_update(rng: &mut Rng) -> Value {
         _ => json!({ "lam_max": *rng.pick(&[0.0, 0.5, 0.99]), "entropy_gate": rng.chance(1, 2) }),
     }
 }
-
-// ---------------------------------------------------------------------------------------------------------
-// The run
 
 fn count_lookup(cov: &mut Coverage, v: &LookupView, model: &MemoryText, granted: &[u64], w: &[u8], p: &Params) {
     let m = p.min_len_bytes as usize;
@@ -888,101 +773,76 @@ fn session(rng: &mut Rng, vault: &Vault, vocab: &Arc<Vocab>, size: &Size, cov: &
     let below = stride > 4 && rng.chance(1, 6);
     let p = random_params(rng, if below { (4, stride - 1) } else { (stride.max(4), 40) });
     let (attach, off, tuning) = tuned_readers(rng, vault, cov);
-    let real = Engine::new(p.clone(), vocab.clone(), granted.clone(), Box::new(attach));
-    let off = Engine::new(p.clone(), vocab.clone(), granted.clone(), Box::new(off));
-    let model = Engine::new(p.clone(), vocab.clone(), granted.clone(), Box::new(vault.memory.clone()));
     let context = format!("{context} reader {tuning} granted {granted:?} params {p:?}");
-    let (mut real, mut off, mut model) = match (real, off, model) {
-        (Ok(r), Ok(o), Ok(m)) => {
-            assert!(p.min_len_bytes >= stride, "{context}: opened below the stride {stride}");
-            (r, o, m)
-        }
-        (Err(a), Err(o), Err(b)) => {
-            assert_eq!(refusal(&a), refusal(&b), "{context}");
-            assert_eq!(refusal(&o), refusal(&b), "{context}");
-            assert_eq!((a.code(), a.key()), (INVALID_INPUT, Some("min_len_bytes")), "{context}");
-            assert!(p.min_len_bytes < stride && a.detail().contains(&stride.to_string()), "{context}: {a}");
-            cov.sessions_refused_n2 += 1;
-            return;
-        }
-        (r, o, m) => panic!("{context}: the real index opened {} (tail index off: {}) and the model {}", r.is_ok(),
-            o.is_ok(), m.is_ok()),
-    };
+    let open = |text| Engine::new(p.clone(), vocab.clone(), granted.clone(), text);
+    let stores: [Box<dyn ExactText + Send>; 3] = [Box::new(attach), Box::new(off), Box::new(vault.memory.clone())];
+    let opened = stores.map(open);
+    if p.min_len_bytes < stride {
+        let [a, b, expected] = opened.map(|r| r.err().expect("opened below stride"));
+        assert_eq!(a, expected, "{context}");
+        assert_eq!(b, expected, "{context}");
+        assert_eq!((a.code(), a.key()), (INVALID_INPUT, Some("min_len_bytes")), "{context}");
+        assert!(a.detail().contains(&stride.to_string()), "{context}: {a}");
+        cov.sessions_refused_n2 += 1;
+        return;
+    }
+    let mut engines = opened.map(|result| result.unwrap_or_else(|e| panic!("{context}: {e}")));
     let (cursor, kind) = if rng.chance(2, 3) { continuing_cursor(rng, vault.memory.turns(), &p) }
         else { random_cursor(rng, vault.memory.turns(), &p) };
-    for &b in &cursor {
-        real.commit(u32::from(b)).unwrap();
-        off.commit(u32::from(b)).unwrap();
-        model.commit(u32::from(b)).unwrap();
+    let ids: Vec<_> = cursor.into_iter().map(u32::from).collect();
+    for engine in &mut engines {
+        engine.commit_all(&ids).unwrap();
     }
     for step in 0..size.steps {
         let logits = random_logits(rng);
-        let (mut a, mut b, mut c) = (logits.clone(), logits.clone(), logits.clone());
-        let sa = real.mix(&ByteEncoder, &mut a);
-        let sc = off.mix(&ByteEncoder, &mut c);
-        let rb = model.mix(&ByteEncoder, &mut b).map(|s| step_view(&s));
-        if let (Ok(step), Ok(step_off)) = (&sa, &sc) {
-            check_stats_sums(&step.index, &context);
-            check_stats_sums(&step_off.index, &context);
-            let (indexed, scanned) = check_tail_modes(&step.index, &step_off.index, vault.all_tails_indexed,
-                &context);
-            cov.lookups_through_tail_index += usize::from(indexed);
-            cov.lookups_scanning_a_tail += usize::from(scanned);
-            cov.count_stats(&step.index);
+        let mut outputs = [logits.clone(), logits.clone(), logits.clone()];
+        let [ra, rb, expected] = std::array::from_fn(|i| engines[i].mix(&ByteEncoder, &mut outputs[i]));
+        let here = format!("{context} cursor ({kind}) {:?} step {step}\n{}",
+                           engines[0].cursor().escape_ascii(), vault.label);
+        let model = &engines[2];
+        for (i, result) in [&ra, &rb].into_iter().enumerate() {
+            let actual = &engines[i];
+            assert_eq!(result.as_ref().map(step_view), expected.as_ref().map(step_view), "arm {i} {here}");
+            assert_eq!(bits(&outputs[i]), bits(&outputs[2]), "arm {i} {here}");
+            assert_eq!(view(actual.last_lookup()), view(model.last_lookup()), "arm {i} {here}");
+            assert_eq!(actual.last_mapped(), model.last_mapped(), "arm {i} {here}");
+            assert_eq!(distribution_bits(actual.last_distribution()), distribution_bits(model.last_distribution()),
+                       "arm {i} {here}");
         }
-        let ra = sa.map(|s| step_view(&s));
-        let rc = sc.map(|s| step_view(&s));
-        vault.memory.clear_log();
-        let here = format!("{context} cursor ({kind}) \"{}\" step {step}\n{}", real.cursor().escape_ascii(),
-            vault.label);
-        assert_eq!(ra, rb, "{here}");
-        assert_eq!(rc, rb, "tail index off: {here}");
-        assert_eq!(bits(&a), bits(&b), "{here}");
-        assert_eq!(bits(&c), bits(&b), "tail index off: {here}");
-        assert_eq!(view(real.last_lookup()), view(model.last_lookup()), "{here}");
-        assert_eq!(view(off.last_lookup()), view(model.last_lookup()), "tail index off: {here}");
-        assert_eq!(real.last_mapped(), model.last_mapped(), "{here}");
-        assert_eq!(off.last_mapped(), model.last_mapped(), "{here}");
-        assert_eq!(distribution_bits(real.last_distribution()), distribution_bits(model.last_distribution()),
-            "{here}");
-        assert_eq!(distribution_bits(off.last_distribution()), distribution_bits(model.last_distribution()),
-            "{here}");
         cov.steps += 1;
-        let top = match &ra {
-            Ok(s) => {
-                match s.0 {
-                    Outcome::Mixed => cov.steps_mixed += 1,
-                    Outcome::NoContinuingHit => cov.steps_no_continuing_hit += 1,
-                    Outcome::WindowShort => cov.steps_window_short += 1,
-                    Outcome::NoMappedHit => {}
-                }
-                if s.0 != Outcome::Mixed {
-                    assert_eq!(bits(&a), bits(&logits), "untouched logits: {here}");
-                }
-                s.10
+        let top = if let (Ok(a), Ok(b)) = (ra, rb) {
+            cov.readers(&a.index, &b.index, vault.all_tails_indexed, true, &context);
+            match a.outcome {
+                Outcome::Mixed => cov.steps_mixed += 1,
+                Outcome::NoContinuingHit => cov.steps_no_continuing_hit += 1,
+                Outcome::WindowShort => cov.steps_window_short += 1,
+                Outcome::NoMappedHit => {}
             }
-            Err(_) => {
-                cov.steps_refused += 1;
-                None
+            if a.outcome != Outcome::Mixed {
+                assert_eq!(bits(&outputs[0]), bits(&logits), "untouched logits: {here}");
             }
+            a.top_token
+        } else {
+            cov.steps_refused += 1;
+            None
         };
         // Mostly the token of rank 0, so that the session walks along the stored text.
         let next = match rng.below(8) {
             0..=4 => top.unwrap_or_else(|| rng.below(256) as u32),
-            5 => a[..256].iter().enumerate().filter(|e| !e.1.is_nan())
+            5 => outputs[0][..256].iter().enumerate().filter(|e| !e.1.is_nan())
                 .max_by(|x, y| x.1.total_cmp(y.1)).map_or(0, |e| e.0 as u32),
             _ => rng.below(256) as u32,
         };
-        real.commit(next).unwrap();
-        off.commit(next).unwrap();
-        model.commit(next).unwrap();
+        for engine in &mut engines {
+            engine.commit(next).unwrap();
+        }
         if rng.chance(1, 6) {
             let update = random_update(rng);
-            let (x, z, y) = (real.set_params(&update), off.set_params(&update), model.set_params(&update));
-            assert_eq!(z.map_err(|e| refusal(&e)), x.clone().map_err(|e| refusal(&e)), "{here} update {update}");
-            assert_eq!(x.map_err(|e| refusal(&e)), y.map_err(|e| refusal(&e)), "{here} update {update}");
-            assert_eq!(real.params(), model.params());
-            assert_eq!(off.params(), model.params());
+            let [a, b, expected] = engines.each_mut().map(|e| e.set_params(&update));
+            assert_eq!(a, expected, "{here} update {update}");
+            assert_eq!(b, expected, "{here} update {update}");
+            assert_eq!(engines[0].params(), engines[2].params());
+            assert_eq!(engines[1].params(), engines[2].params());
             cov.updates += 1;
         }
     }
@@ -1018,21 +878,12 @@ fn run(seed: u64, size: &Size) -> Coverage {
             let got: Result<LookupView, IndexError> = lookup(&mut reader, &granted, w, &p, &mut real).map(|()| view(&real));
             let got_off = lookup(&mut reader_off, &granted, w, &p, &mut real_off).map(|()| view(&real_off));
             let exp = lookup(&mut model, &granted, w, &p, &mut want).map(|()| view(&want));
-            model.clear_log();
             assert_eq!(got, exp, "seed {seed} vault {v} reader {tuning} cursor {c} ({kind}) granted {granted:?} \
                 params {p:?}\nwindow \"{}\"\n{}", w.escape_ascii(), vault.label);
             assert_eq!(got_off, exp, "tail index off: seed {seed} vault {v} reader {tuning} cursor {c} ({kind}) \
                 granted {granted:?} params {p:?}\nwindow \"{}\"\n{}", w.escape_ascii(), vault.label);
             let what = format!("seed {seed} vault {v} reader {tuning} cursor {c}");
-            check_stats_sums(&real.stats(), &what);
-            check_stats_sums(&real_off.stats(), &what);
-            if exp.is_ok() {
-                let (indexed, scanned) = check_tail_modes(&real.stats(), &real_off.stats(), vault.all_tails_indexed,
-                    &what);
-                cov.lookups_through_tail_index += usize::from(indexed);
-                cov.lookups_scanning_a_tail += usize::from(scanned);
-            }
-            cov.count_stats(&real.stats());
+            cov.readers(&real.stats(), &real_off.stats(), vault.all_tails_indexed, exp.is_ok(), &what);
             cov.lookups += 1;
             match &exp {
                 Ok(view) => count_lookup(&mut cov, view, &model, &granted, w, &p),
@@ -1075,9 +926,6 @@ pub(super) fn lookup_and_mix_over_the_real_index_equal_the_model_large() {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------
-// Fixed cases
-
 fn filler(len: usize) -> Vec<u8> {
     let mut t = Vec::with_capacity(len + 8);
     let mut i = 0usize;
@@ -1090,15 +938,12 @@ fn filler(len: usize) -> Vec<u8> {
     t
 }
 
-fn params(update: Value) -> Params { Params::from_json(Some(&update)).unwrap() }
-
 /// Both sides of one lookup; panics when they differ.
 fn both(reader: &mut Reader, model: &mut MemoryText, granted: &[u64], w: &[u8], p: &Params, what: &str)
     -> Result<LookupView, IndexError> {
     let (mut a, mut b) = (Lookup::default(), Lookup::default());
     let got = lookup(reader, granted, w, p, &mut a).map(|()| view(&a));
     let exp = lookup(model, granted, w, p, &mut b).map(|()| view(&b));
-    model.clear_log();
     assert_eq!(got, exp, "{what}");
     check_stats_sums(&a.stats(), what);
     exp
@@ -1119,7 +964,7 @@ pub(super) fn a_turn_that_ends_at_a_page_end_in_every_form() {
     let mut model = MemoryText::with_turns([(scope, 10, t10.clone()), (scope, 11, t11.clone()),
         (scope, 12, t12.clone()), (scope, 13, t13.clone())]);
     let p = params(json!({"min_len_bytes": 15, "suffix_window_bytes": 64, "lookahead_bytes": 64}));
-    for form in forms() {
+    for &form in FORMS {
         for stride in STRIDES {
             model.set_stride(scope, stride);
             let options = SegmentOptions { stride, ..SegmentOptions::default() };
@@ -1136,16 +981,13 @@ pub(super) fn a_turn_that_ends_at_a_page_end_in_every_form() {
                 (scope, 10, (page - 15) as u32, page as u32)], "{what}");
             assert_eq!(v.continuing, vec![((scope, 12, 0, t12.len() as u32), 15)], "{what}");
             assert_eq!(v.tails, vec![t12[15..].to_vec()], "{what}");
-            // One byte short of the first ending: the continuation is the last byte of page 0.
-            let w = &t10[page - 41..page - 1];
-            let v = both(&mut reader, &mut model, &[scope], w, &p, &what).unwrap();
-            assert_eq!(v.tied, vec![((scope, 10, (page - 16) as u32, page as u32), 40)], "{what}");
-            assert_eq!(v.tails, vec![b">".to_vec()], "{what}");
-            // One byte short of the second ending: the continuation is the byte before page 1's sentinel.
-            let w = &t11[t11.len() - 41..t11.len() - 1];
-            let v = both(&mut reader, &mut model, &[scope], w, &p, &what).unwrap();
-            assert_eq!(v.tied, vec![((scope, 11, (t11.len() - 16) as u32, t11.len() as u32), 40)], "{what}");
-            assert_eq!(v.tails, vec![b">".to_vec()], "{what}");
+            for (id, text) in [(10, &t10), (11, &t11)] {
+                let len = text.len();
+                let w = &text[len - 41..len - 1];
+                let v = both(&mut reader, &mut model, &[scope], w, &p, &what).unwrap();
+                assert_eq!(v.tied, [((scope, id, (len - 16) as u32, len as u32), 40)], "{what}");
+                assert_eq!(v.tails, [b">".to_vec()], "{what}");
+            }
             // The whole second ending: turn 11 ends with it; turn 12 continues with "Y tail".
             let w = &t11[t11.len() - 30..];
             let v = both(&mut reader, &mut model, &[scope], w, &p, &what).unwrap();
@@ -1161,15 +1003,11 @@ pub(super) fn a_turn_that_ends_at_a_page_end_in_every_form() {
 pub(super) fn n2_is_checked_against_the_real_max_stride() {
     fn seg(scope: u64, base: u64, stride: u32, turns: &[(u64, &[u8])]) -> Vec<GenerationEntry> {
         let options = SegmentOptions { stride, ..SegmentOptions::default() };
-        let texts: Vec<Vec<u8>> = turns.iter().map(|t| t.1.to_vec()).collect();
-        let ids: Vec<u64> = turns.iter().map(|t| t.0).collect();
-        let mut rels = Vec::new();
-        let mut at = 0u32;
-        for t in &texts {
-            rels.push(at);
-            at += t.len() as u32 + 1;
+        let mut writer = SegmentWriter::new(scope, base, PAGE as u32, options).unwrap();
+        for &(id, text) in turns {
+            writer.push_turn(id, text).unwrap();
         }
-        segment_files(scope, base, PAGE as u32, options, Form::PackedLz4, &rels, &ids, &texts)
+        finish(writer, scope, base, Form::PackedLz4)
     }
     let text: &[u8] = b"an exact memory of one turn, and of one more";
     let mut entries = seg(7, 0, 12, &[]);
@@ -1192,7 +1030,7 @@ pub(super) fn n2_is_checked_against_the_real_max_stride() {
         let e = Engine::new(params(json!({"min_len_bytes": 11})), vocab.clone(), scopes.clone(), reader()).err().unwrap();
         let m = Engine::new(params(json!({"min_len_bytes": 11})), vocab.clone(), scopes.clone(), Box::new(model.clone()))
             .err().unwrap();
-        assert_eq!(refusal(&e), refusal(&m));
+        assert_eq!(e, m);
         assert_eq!((e.code(), e.key()), (INVALID_INPUT, Some("min_len_bytes")), "{e}");
         assert!(e.detail().contains("12"), "{e}");
     }

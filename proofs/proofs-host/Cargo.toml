@@ -9,6 +9,7 @@ publish.workspace = true
 layer = "proof"
 
 [dependencies]
+base64 = "0.22"
 host-built-from = { path = "../../hosts/built-from" }
 host-job-unit = { path = "../../hosts/job-unit" }
 host-node = { workspace = true }
@@ -31,6 +32,7 @@ core-vault = { workspace = true }
 forms-model-call = { path = "../../packs/forms-model-call" }
 forms-model-slot = { path = "../../packs/forms-model-slot" }
 postcard = { workspace = true }
+ring = "0.17"
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

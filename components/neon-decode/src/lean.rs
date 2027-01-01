@@ -36,7 +36,7 @@
 //!
 //! The Qwen3/Qwen3.5 (and GPT-2/cl100k-style) pattern is recognised by
 //! shape at load time and executed by a dedicated matcher
-//! ([`gpt_match_len`]) that reproduces the regex alternation order:
+//! in `pattern` that reproduces the regex alternation order:
 //! contractions, letters (with the pattern's optional one-character
 //! prefix), numbers (with the pattern's grouping: a single digit for
 //! Qwen3/Qwen3.5, `{1,3}`, or unbounded, and an optional leading space
@@ -66,6 +66,8 @@
 //! operate on vocabulary IDs and use a rank/position priority queue.
 
 mod decoder;
+mod pattern;
+use pattern::{class_spans, SplitPattern, TextPattern, GPT2_PARAMS};
 pub use decoder::StreamDecoder;
 
 use unicode_general_category::{get_general_category as category, GeneralCategory as Category};
@@ -129,7 +131,7 @@ impl Tokenizer {
         let decoder = decoder::Decoder::load(Some(&serde_json::json!({"type":"ByteLevel"})),
                                               &model, &added_tokens)?;
         let split = PreTokenizer::Split {
-            pattern: SplitPattern::Gpt(classify_gpt_pattern(QWEN_M).ok_or("Qwen split")?),
+            pattern: SplitPattern::Gpt(pattern::QWEN_MARKS),
             behavior: SplitBehavior::Isolated, invert: false,
         };
         let bytes = PreTokenizer::ByteLevel { add_prefix_space: false, use_regex: false };
@@ -326,18 +328,8 @@ enum Normalizer {
     Uppercase,
     Unicode { form: UnicodeForm },
     Sequence(Vec<Normalizer>),
-    Replace { pattern: ReplacePattern, content: String },
+    Replace { pattern: TextPattern, content: String },
     Strip { left: bool, right: bool },
-}
-
-#[derive(Clone, Debug)]
-enum ReplacePattern {
-    Literal(String),
-    WhitespaceRuns,
-    WhitespaceEach,
-    SpaceRuns,
-    DigitRuns,
-    DigitEach,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -368,43 +360,6 @@ enum PreTokenizer {
     Sequence(Vec<PreTokenizer>),
 }
 
-const QWEN_M: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
-
-/// Parameters of the recognised GPT/Qwen-family regex pattern.
-#[derive(Clone, Copy, Debug)]
-struct GptParams {
-    contraction_case_insensitive: bool,
-    digits_max: Option<usize>,
-    letters_prefix_any: bool,
-    include_marks: bool,
-    numbers_prefix_space: bool,
-    punctuation_trailing_newlines: bool,
-    whitespace_newline_alt: bool,
-}
-
-/// The parameters of the classic GPT-2 pattern, used internally by
-/// `ByteLevel` with `use_regex: true`.
-const GPT2_PARAMS: GptParams = GptParams {
-    contraction_case_insensitive: false,
-    digits_max: None,
-    letters_prefix_any: false,
-    include_marks: false,
-    numbers_prefix_space: true,
-    punctuation_trailing_newlines: false,
-    whitespace_newline_alt: false,
-};
-
-#[derive(Clone, Debug)]
-enum SplitPattern {
-    Literal(String),
-    Gpt(GptParams),
-    WhitespaceRuns,
-    WhitespaceEach,
-    DigitRuns,
-    DigitEach,
-    DotStar,
-}
-
 #[derive(Clone, Debug)]
 enum Model {
     Bpe(BpeModel),
@@ -429,10 +384,6 @@ struct UnigramModel {
     min_score: f64,
     max_token_chars: usize,
 }
-
-// ---------------------------------------------------------------------------
-// Small JSON helpers
-// ---------------------------------------------------------------------------
 
 fn value_as_u32(v: &Value) -> Option<u32> {
     if let Some(u) = v.as_u64() {
@@ -473,7 +424,6 @@ fn get_string_field(
     }
 }
 
-/// Truncate a string for inclusion in an error message.
 fn trunc_for_error(s: &str, max_chars: usize) -> String {
     if s.chars().count() <= max_chars {
         s.to_string()
@@ -483,62 +433,6 @@ fn trunc_for_error(s: &str, max_chars: usize) -> String {
         out
     }
 }
-
-/// True if `s` contains no regex meta characters, so it can be treated
-/// as a literal string whether it arrived as a `String` or a `Regex`
-/// pattern.
-fn is_literal_regex(s: &str) -> bool {
-    !s.chars()
-        .any(|c| matches!(c, '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'))
-}
-
-/// A pattern object decoded from JSON: either a literal string or a
-/// regex string that still has to be classified.
-#[derive(Clone, Debug)]
-enum PatternSpec {
-    Literal(String),
-    Regex(String),
-}
-
-fn parse_pattern_spec(v: &Value) -> crate::Result<PatternSpec> {
-    match v {
-        Value::String(s) => Ok(PatternSpec::Regex(s.clone())),
-        Value::Object(o) => {
-            if let Some(r) = o.get("Regex") {
-                match r {
-                    Value::String(s) => Ok(PatternSpec::Regex(s.clone())),
-                    Value::Object(ro) => {
-                        let s = ro
-                            .get("pat")
-                            .or_else(|| ro.get("pattern"))
-                            .or_else(|| ro.get("value"))
-                            .and_then(|x| x.as_str())
-                            .ok_or_else(|| {
-                                "lean tokenizer: Regex pattern object has no pattern string"
-                                    .to_string()
-                            })?;
-                        Ok(PatternSpec::Regex(s.to_string()))
-                    }
-                    _ => Err("lean tokenizer: Regex pattern must be a string".to_string()),
-                }
-            } else if let Some(sv) = o.get("String") {
-                let s = sv
-                    .as_str()
-                    .ok_or_else(|| "lean tokenizer: String pattern must be a string".to_string())?;
-                Ok(PatternSpec::Literal(s.to_string()))
-            } else if let Some(s) = o.get("pattern").and_then(|x| x.as_str()) {
-                Ok(PatternSpec::Regex(s.to_string()))
-            } else {
-                Err("lean tokenizer: unsupported pattern object".to_string())
-            }
-        }
-        _ => Err("lean tokenizer: pattern must be a string or an object".to_string()),
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Model parsing
-// ---------------------------------------------------------------------------
 
 fn parse_model(v: &Value) -> crate::Result<Model> {
     let obj = v
@@ -842,10 +736,6 @@ fn model_vocab_id(model: &Model, token: &str) -> Option<u32> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Added tokens
-// ---------------------------------------------------------------------------
-
 fn parse_added_tokens(
     value: Option<&Value>,
     model: &Model,
@@ -931,10 +821,6 @@ fn parse_added_tokens(
     Ok(out)
 }
 
-// ---------------------------------------------------------------------------
-// Normalizer
-// ---------------------------------------------------------------------------
-
 fn parse_normalizer(v: &Value) -> crate::Result<Normalizer> {
     if v.is_null() {
         return Ok(Normalizer::Identity);
@@ -971,8 +857,7 @@ fn parse_normalizer(v: &Value) -> crate::Result<Normalizer> {
             let pattern_value = obj
                 .get("pattern")
                 .ok_or_else(|| "lean tokenizer: Replace normalizer has no pattern".to_string())?;
-            let spec = parse_pattern_spec(pattern_value)?;
-            let pattern = replace_pattern_from_spec(spec)?;
+            let pattern = TextPattern::replacement(pattern_value)?;
             let content_value = obj
                 .get("content")
                 .or_else(|| obj.get("replacement"))
@@ -996,38 +881,6 @@ fn parse_normalizer(v: &Value) -> crate::Result<Normalizer> {
         other => Err(format!(
             "lean tokenizer: unsupported normalizer type {other:?}"
         )),
-    }
-}
-
-fn replace_pattern_from_spec(spec: PatternSpec) -> crate::Result<ReplacePattern> {
-    match spec {
-        PatternSpec::Literal(s) => {
-            if s.is_empty() {
-                Err("lean tokenizer: Replace pattern must not be empty".to_string())
-            } else {
-                Ok(ReplacePattern::Literal(s))
-            }
-        }
-        PatternSpec::Regex(s) => {
-            if s == "\\s+" {
-                Ok(ReplacePattern::WhitespaceRuns)
-            } else if s == "\\s" {
-                Ok(ReplacePattern::WhitespaceEach)
-            } else if s == " +" {
-                Ok(ReplacePattern::SpaceRuns)
-            } else if s == "\\d+" || s == "[0-9]+" {
-                Ok(ReplacePattern::DigitRuns)
-            } else if s == "\\d" || s == "[0-9]" {
-                Ok(ReplacePattern::DigitEach)
-            } else if is_literal_regex(&s) && !s.is_empty() {
-                Ok(ReplacePattern::Literal(s))
-            } else {
-                Err(format!(
-                    "lean tokenizer: unsupported Replace regex pattern {:?}",
-                    trunc_for_error(&s, 80)
-                ))
-            }
-        }
     }
 }
 
@@ -1068,55 +921,6 @@ impl Normalizer {
     }
 }
 
-impl ReplacePattern {
-    fn apply_replace(&self, text: &str, content: &str) -> String {
-        match self {
-            ReplacePattern::Literal(pat) => text.replace(pat.as_str(), content),
-            ReplacePattern::WhitespaceRuns => replace_char_runs(text, content, &|c: char| c.is_whitespace()),
-            ReplacePattern::WhitespaceEach => replace_char_each(text, content, &|c: char| c.is_whitespace()),
-            ReplacePattern::SpaceRuns => replace_char_runs(text, content, &|c: char| c == ' '),
-            ReplacePattern::DigitRuns => replace_char_runs(text, content, &|c: char| category(c)==Category::DecimalNumber),
-            ReplacePattern::DigitEach => replace_char_each(text, content, &|c: char| category(c)==Category::DecimalNumber),
-        }
-    }
-}
-
-fn replace_char_runs(text: &str, content: &str, pred: &dyn Fn(char) -> bool) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        if pred(c) {
-            out.push_str(content);
-            while let Some(&next) = chars.peek() {
-                if pred(next) {
-                    chars.next();
-                } else {
-                    break;
-                }
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn replace_char_each(text: &str, content: &str, pred: &dyn Fn(char) -> bool) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        if pred(c) {
-            out.push_str(content);
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
-// ---------------------------------------------------------------------------
-// Pre-tokenizer parsing
-// ---------------------------------------------------------------------------
-
 fn parse_pre_tokenizer(v: &Value) -> crate::Result<PreTokenizer> {
     if v.is_null() {
         return Err("lean tokenizer: pre-tokenizer sequence entry must not be null".to_string());
@@ -1154,8 +958,7 @@ fn parse_pre_tokenizer(v: &Value) -> crate::Result<PreTokenizer> {
             let pattern_value = obj
                 .get("pattern")
                 .ok_or_else(|| "lean tokenizer: Split pre-tokenizer has no pattern".to_string())?;
-            let spec = parse_pattern_spec(pattern_value)?;
-            let pattern = split_pattern_from_spec(spec)?;
+            let pattern = SplitPattern::read(pattern_value)?;
             let behavior = parse_split_behavior(obj.get("behavior"))?;
             let invert = get_bool(obj, "invert", false)?;
             Ok(PreTokenizer::Split {
@@ -1256,67 +1059,6 @@ fn parse_split_behavior(v: Option<&Value>) -> crate::Result<SplitBehavior> {
         Some(_) => Err("lean tokenizer: Split behavior must be a string".to_string()),
     }
 }
-
-fn split_pattern_from_spec(spec: PatternSpec) -> crate::Result<SplitPattern> {
-    match spec {
-        PatternSpec::Literal(s) => {
-            if s.is_empty() {
-                Err("lean tokenizer: Split pattern must not be empty".to_string())
-            } else {
-                Ok(SplitPattern::Literal(s))
-            }
-        }
-        PatternSpec::Regex(s) => {
-            if let Some(gpt) = classify_gpt_pattern(&s) {
-                return Ok(SplitPattern::Gpt(gpt));
-            }
-            if s == "\\s+" {
-                Ok(SplitPattern::WhitespaceRuns)
-            } else if s == "\\s" {
-                Ok(SplitPattern::WhitespaceEach)
-            } else if s == "\\d+" || s == "[0-9]+" {
-                Ok(SplitPattern::DigitRuns)
-            } else if s == "\\d" || s == "[0-9]" {
-                Ok(SplitPattern::DigitEach)
-            } else if s == ".*" || s == ".+" {
-                Ok(SplitPattern::DotStar)
-            } else if is_literal_regex(&s) && !s.is_empty() {
-                Ok(SplitPattern::Literal(s))
-            } else {
-                Err(format!(
-                    "lean tokenizer: unsupported Split regex pattern {:?}",
-                    trunc_for_error(&s, 80)
-                ))
-            }
-        }
-    }
-}
-
-/// Recognise the GPT-2/Qwen family of pre-tokenizer regex patterns by
-/// shape and collect the parameters the dedicated matcher needs.
-/// Returns `None` for anything else (the caller then tries the simple
-/// patterns or refuses the file).
-fn classify_gpt_pattern(s: &str) -> Option<GptParams> {
-    const QWEN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
-    const GPT2: &str = r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+";
-    if s==GPT2 { return Some(GPT2_PARAMS); }
-    let digits_max = if s==QWEN || s==QWEN_M { Some(1) }
-        else if s==QWEN.replace(r"|\p{N}|", r"|\p{N}{1,3}|") { Some(3) }
-        else { return None };
-    Some(GptParams {
-        contraction_case_insensitive: s.starts_with("(?i:"),
-        digits_max,
-        letters_prefix_any: s.contains("[^\\r\\n"),
-        include_marks: s.contains("\\p{M}"),
-        numbers_prefix_space: s.contains(" ?\\p{N}"),
-        punctuation_trailing_newlines: s.contains("]+[\\r\\n]*"),
-        whitespace_newline_alt: s.contains("\\s*[\\r\\n]+"),
-    })
-}
-
-// ---------------------------------------------------------------------------
-// Added-token splitting
-// ---------------------------------------------------------------------------
 
 fn token_is_better(new: &AddedToken, current: &AddedToken) -> bool {
     if new.content.len() != current.content.len() {
@@ -1444,10 +1186,6 @@ fn split_added_tokens(
     segments
 }
 
-// ---------------------------------------------------------------------------
-// Pre-tokenizer application
-// ---------------------------------------------------------------------------
-
 impl PreTokenizer {
     fn apply(&self, text: &str, at_start: bool) -> Vec<String> {
         match self {
@@ -1481,7 +1219,7 @@ impl PreTokenizer {
                 if text.is_empty() {
                     return Vec::new();
                 }
-                let matches = class_spans(text, &|c: char| is_punctuation_char(c), false);
+                let matches = class_spans(text, is_punctuation_char, false);
                 split_with_matches(text, &matches, *behavior, false)
             }
             PreTokenizer::BertPreTokenizer => apply_bert(text),
@@ -1566,67 +1304,6 @@ fn apply_digits(text: &str, individual_digits: bool) -> Vec<String> {
         pieces.push(current);
     }
     pieces
-}
-
-fn class_spans(text: &str, pred: &dyn Fn(char) -> bool, each: bool) -> Vec<(usize, usize)> {
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let mut spans: Vec<(usize, usize)> = Vec::new();
-    let mut i: usize = 0;
-    while i < chars.len() {
-        if pred(chars[i].1) {
-            let start = chars[i].0;
-            if each {
-                spans.push((start, start + chars[i].1.len_utf8()));
-                i += 1;
-            } else {
-                let mut j = i + 1;
-                while j < chars.len() && pred(chars[j].1) {
-                    j += 1;
-                }
-                let end = if j < chars.len() { chars[j].0 } else { text.len() };
-                spans.push((start, end));
-                i = j;
-            }
-        } else {
-            i += 1;
-        }
-    }
-    spans
-}
-
-impl SplitPattern {
-    fn find_matches(&self, text: &str) -> Vec<(usize, usize)> {
-        match self {
-            SplitPattern::Literal(pat) => {
-                let mut spans: Vec<(usize, usize)> = Vec::new();
-                let mut pos: usize = 0;
-                while pos < text.len() {
-                    match text[pos..].find(pat.as_str()) {
-                        Some(rel) => {
-                            let start = pos + rel;
-                            let end = start + pat.len();
-                            spans.push((start, end));
-                            pos = end;
-                        }
-                        None => break,
-                    }
-                }
-                spans
-            }
-            SplitPattern::Gpt(params) => gpt_spans(text, params),
-            SplitPattern::WhitespaceRuns => class_spans(text, &|c: char| c.is_whitespace(), false),
-            SplitPattern::WhitespaceEach => class_spans(text, &|c: char| c.is_whitespace(), true),
-            SplitPattern::DigitRuns => class_spans(text, &|c: char| category(c)==Category::DecimalNumber, false),
-            SplitPattern::DigitEach => class_spans(text, &|c: char| category(c)==Category::DecimalNumber, true),
-            SplitPattern::DotStar => {
-                if text.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![(0, text.len())]
-                }
-            }
-        }
-    }
 }
 
 fn apply_split(
@@ -1790,229 +1467,12 @@ fn apply_byte_level(text: &str, add_prefix_space: bool, use_regex: bool) -> Vec<
     } else {
         None
     };
-    let whole: &str = match &prefixed {
-        Some(s) => s.as_str(),
-        None => text,
-    };
-    let splits: Vec<String> = if use_regex {
-        gpt_split_strings(whole, &GPT2_PARAMS)
-    } else {
-        vec![whole.to_string()]
-    };
-    splits
-        .iter()
-        .map(|s| byte_level_encode(s))
-        .filter(|s| !s.is_empty())
+    let whole = prefixed.as_deref().unwrap_or(text);
+    if !use_regex { return vec![byte_level_encode(whole)]; }
+    GPT2_PARAMS.spans(whole).into_iter()
+        .map(|(start, end)| byte_level_encode(&whole[start..end]))
         .collect()
 }
-
-// ---------------------------------------------------------------------------
-// The GPT/Qwen pattern matcher
-// ---------------------------------------------------------------------------
-
-fn gpt_is_letter(c: char, params: &GptParams) -> bool {
-    match category(c) {
-        Category::LowercaseLetter | Category::UppercaseLetter | Category::ModifierLetter |
-        Category::TitlecaseLetter | Category::OtherLetter => true,
-        Category::SpacingMark | Category::EnclosingMark | Category::NonspacingMark => params.include_marks,
-        _ => false,
-    }
-}
-fn number(c: char) -> bool {
-    matches!(category(c), Category::DecimalNumber | Category::LetterNumber | Category::OtherNumber)
-}
-fn gpt_is_punct_class(c: char, params: &GptParams) -> bool {
-    !c.is_whitespace() && !gpt_is_letter(c,params) && !number(c)
-}
-
-fn count_letter_run(chars: &[char], start: usize, params: &GptParams) -> usize {
-    let mut n: usize = 0;
-    while start + n < chars.len() && gpt_is_letter(chars[start + n], params) {
-        n += 1;
-    }
-    n
-}
-
-fn count_number_run(chars: &[char], start: usize, digits_max: Option<usize>) -> usize {
-    let max = digits_max.unwrap_or(usize::MAX);
-    let mut n: usize = 0;
-    while n < max && start + n < chars.len() && number(chars[start + n]) {
-        n += 1;
-    }
-    n
-}
-
-fn match_contraction(chars: &[char], pos: usize, case_insensitive: bool) -> Option<usize> {
-    const CANDIDATES: [&str; 7] = ["s", "t", "re", "ve", "m", "ll", "d"];
-    for cand in CANDIDATES {
-        let clen = cand.len();
-        if pos + 1 + clen > chars.len() {
-            continue;
-        }
-        let mut matched = true;
-        for (off, cc) in cand.chars().enumerate() {
-            let input = chars[pos + 1 + off];
-            let ok = if case_insensitive {
-                // Regex (?i:...) uses Unicode simple case folding. Long s
-                // folds to s, but Unicode lowercasing leaves it unchanged.
-                input.eq_ignore_ascii_case(&cc) || (input == 'ſ' && cc == 's')
-            } else {
-                input == cc
-            };
-            if !ok {
-                matched = false;
-                break;
-            }
-        }
-        if matched {
-            return Some(1 + clen);
-        }
-    }
-    None
-}
-
-/// Length (in chars) of the pattern match starting at `pos`,
-/// following the alternation order of the recognised GPT/Qwen
-/// patterns. Always at least 1 and never past the end.
-fn gpt_match_len(chars: &[char], pos: usize, params: &GptParams) -> usize {
-    let n = chars.len();
-    // 1. Contractions: 's 't 're 've 'm 'll 'd
-    if chars[pos] == '\u{27}' {
-        if let Some(len) = match_contraction(chars, pos, params.contraction_case_insensitive) {
-            return len;
-        }
-    }
-    // 2. Letters, with the pattern's optional one-character prefix.
-    if params.letters_prefix_any {
-        if gpt_is_letter(chars[pos], params) {
-            return count_letter_run(chars, pos, params);
-        }
-        let c = chars[pos];
-        if c != '\r'
-            && c != '\n'
-            && !gpt_is_letter(c, params)
-            && !number(c)
-            && pos + 1 < n
-            && gpt_is_letter(chars[pos + 1], params)
-        {
-            return 1 + count_letter_run(chars, pos + 1, params);
-        }
-    } else {
-        if chars[pos] == ' ' && pos + 1 < n && gpt_is_letter(chars[pos + 1], params) {
-            return 1 + count_letter_run(chars, pos + 1, params);
-        }
-        if gpt_is_letter(chars[pos], params) {
-            return count_letter_run(chars, pos, params);
-        }
-    }
-    // 3. Numbers, grouped as the pattern prescribes. The GPT-2 form
-    //    allows one leading space.
-    if params.numbers_prefix_space {
-        if chars[pos] == ' ' && pos + 1 < n && number(chars[pos + 1]) {
-            return 1 + count_number_run(chars, pos + 1, params.digits_max);
-        }
-        if number(chars[pos]) {
-            return count_number_run(chars, pos, params.digits_max);
-        }
-    } else if number(chars[pos]) {
-        return count_number_run(chars, pos, params.digits_max);
-    }
-    // 4. Punctuation/symbols: optional leading space, a run of
-    //    characters that are neither whitespace, letters nor numbers,
-    //    and (Qwen form only) trailing newlines.
-    {
-        let punct_start = if chars[pos] == ' '
-            && pos + 1 < n
-            && gpt_is_punct_class(chars[pos + 1], params)
-        {
-            pos + 1
-        } else {
-            pos
-        };
-        if gpt_is_punct_class(chars[punct_start], params) {
-            let mut end = punct_start;
-            while end < n && gpt_is_punct_class(chars[end], params) {
-                end += 1;
-            }
-            if params.punctuation_trailing_newlines {
-                while end < n && (chars[end] == '\r' || chars[end] == '\n') {
-                    end += 1;
-                }
-            }
-            return end - pos;
-        }
-    }
-    // 5-7. Whitespace.
-    if chars[pos].is_whitespace() {
-        let mut run_end = pos + 1;
-        while run_end < n && chars[run_end].is_whitespace() {
-            run_end += 1;
-        }
-        if params.whitespace_newline_alt {
-            // \s*[\r\n]+ : up to the end of the last newline run in
-            // this whitespace run (regex backtracking behaviour).
-            let mut last_seg_end: Option<usize> = None;
-            let mut i = pos;
-            while i < run_end {
-                if chars[i] == '\r' || chars[i] == '\n' {
-                    let mut j = i + 1;
-                    while j < run_end && (chars[j] == '\r' || chars[j] == '\n') {
-                        j += 1;
-                    }
-                    last_seg_end = Some(j);
-                    i = j;
-                } else {
-                    i += 1;
-                }
-            }
-            if let Some(seg_end) = last_seg_end {
-                return seg_end - pos;
-            }
-        }
-        // \s+(?!\S) : the whole run at end of text, otherwise the run
-        // minus its last character (backtracking by one), then \s+.
-        if run_end == n {
-            return run_end - pos;
-        }
-        if run_end - pos >= 2 {
-            return run_end - pos - 1;
-        }
-        return run_end - pos;
-    }
-    1
-}
-
-fn gpt_spans(text: &str, params: &GptParams) -> Vec<(usize, usize)> {
-    let mut byte_pos: Vec<usize> = Vec::new();
-    let mut chars: Vec<char> = Vec::new();
-    for (b, c) in text.char_indices() {
-        byte_pos.push(b);
-        chars.push(c);
-    }
-    byte_pos.push(text.len());
-    let mut spans: Vec<(usize, usize)> = Vec::new();
-    let mut pos: usize = 0;
-    while pos < chars.len() {
-        let len = gpt_match_len(&chars, pos, params)
-            .max(1)
-            .min(chars.len() - pos);
-        let end = pos + len;
-        spans.push((byte_pos[pos], byte_pos[end]));
-        pos = end;
-    }
-    spans
-}
-
-fn gpt_split_strings(text: &str, params: &GptParams) -> Vec<String> {
-    gpt_spans(text, params)
-        .into_iter()
-        .map(|(s, e)| text[s..e].to_string())
-        .collect()
-}
-
-// ---------------------------------------------------------------------------
-// Model encoding
-// ---------------------------------------------------------------------------
 
 impl Model {
     fn encode(&self, piece: &str) -> crate::Result<Vec<u32>> {
@@ -2137,351 +1597,5 @@ impl UnigramModel {
             ids.push(self.unk_id.ok_or("unknown Unigram symbol")?);
         }
         Ok(ids)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Tests
-//
-// Small synthetic fixtures in the exact shapes of the real files:
-// Qwen3 (NFC normalizer, Sequence with "pretokenizers" key, GPT-pattern
-// Split spelled Isolated/invert=false, ByteLevel without regex, pair-array
-// merges), Gemma-4 (Replace normalizer, String Split MergedWithPrevious,
-// BPE with byte_fallback and fuse_unk), plus Metaspace Unigram, plain
-// WhitespaceSplit BPE, ByteLevel with the GPT-2 regex, and a Lowercase
-// normalizer with a normalized added token. Expected ids were computed
-// by hand from the merge/vocab tables and cross-checked with an offline
-// Python model of the same algorithms.
-// ---------------------------------------------------------------------------
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn load_value(value: &serde_json::Value) -> Tokenizer {
-        let bytes = serde_json::to_vec(value).expect("fixture must serialize");
-        Tokenizer::load(&bytes).expect("fixture must load")
-    }
-
-    fn load_value_result(value: &serde_json::Value) -> crate::Result<Tokenizer> {
-        let bytes = serde_json::to_vec(value).expect("fixture must serialize");
-        Tokenizer::load(&bytes)
-    }
-
-    fn qwen_fixture() -> Tokenizer {
-        load_value(&serde_json::json!({
-            "version": "1.0",
-            "added_tokens": [
-                {"id": 100, "content": "<|im_end|>", "special": true, "single_word": false, "lstrip": false, "rstrip": false, "normalized": false},
-                {"id": 101, "content": "<tool_call>", "special": false, "single_word": false, "lstrip": false, "rstrip": false, "normalized": false}
-            ],
-            "normalizer": {"type": "NFC"},
-            "pre_tokenizer": {"type": "Sequence", "pretokenizers": [
-                {"type": "Split", "pattern": {"Regex": "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+"}, "behavior": "Isolated", "invert": false},
-                {"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": false, "use_regex": false}
-            ]},
-            "post_processor": {"type": "TemplateProcessing", "single": [{"Sequence": {"id": "A"}}], "pair": [], "special_tokens": {}},
-            "model": {
-                "type": "BPE", "dropout": null, "unk_token": null,
-                "continuing_subword_prefix": "", "end_of_word_suffix": "",
-                "fuse_unk": false, "byte_fallback": false, "ignore_merges": false,
-                "vocab": {
-                    "h": 1, "e": 2, "l": 3, "o": 4, "he": 5, "hell": 6, "hello": 7, "hel": 8,
-                    "\u{0120}": 10, "\u{0120}w": 11, "w": 12, "r": 13, "d": 14,
-                    "\u{0120}wo": 16, "\u{0120}wor": 17, "\u{0120}worl": 18, "\u{0120}world": 19,
-                    "1": 20, "2": 21, "3": 22, "4": 23, "5": 24,
-                    "n": 30, "do": 31, "don": 32, "t": 33, "'t": 34, "'": 35,
-                    "\u{010a}": 40
-                },
-                "merges": [
-                    ["h", "e"], ["he", "l"], ["hel", "l"], ["hell", "o"],
-                    ["\u{0120}", "w"], ["\u{0120}w", "o"], ["\u{0120}wo", "r"],
-                    ["\u{0120}wor", "l"], ["\u{0120}worl", "d"],
-                    ["d", "o"], ["do", "n"], ["'", "t"]
-                ]
-            }
-        }))
-    }
-
-    #[test]
-    fn encode_first_is_the_first_id_of_encode() {
-        let tok = qwen_fixture();
-        for text in ["hello world", "hello<|im_end|>world", "<tool_call>hello", "don't", "12345", "hello  world",
-                     "hello\nworld", "", "  hello", "\n\nhello", "'t hello"] {
-            assert_eq!(tok.encode_first(text).unwrap(), tok.encode(text).unwrap().first().copied(), "{text:?}");
-        }
-        // Only the first piece goes through the model: a later piece outside the vocabulary is not met.
-        assert!(tok.encode("hello Hello").is_err());
-        assert_eq!(tok.encode_first("hello Hello").unwrap(), Some(7));
-    }
-
-    #[test]
-    fn qwen_bpe_words_specials_and_edges() {
-        let tok = qwen_fixture();
-        assert_eq!(tok.encode("hello world").unwrap(), vec![7, 19]);
-        // Special token splits the text; the bare "world" has no merges.
-        assert_eq!(
-            tok.encode("hello<|im_end|>world").unwrap(),
-            vec![7, 100, 12, 4, 13, 3, 14]
-        );
-        assert_eq!(tok.encode("<tool_call>").unwrap(), vec![101]);
-        assert_eq!(tok.encode("don't").unwrap(), vec![32, 34]);
-        // The Qwen pattern groups single digits only.
-        assert_eq!(tok.encode("12345").unwrap(), vec![20, 21, 22, 23, 24]);
-        // \s+(?!\S) leaves one space of a double-space run attached to
-        // the following word.
-        assert_eq!(tok.encode("hello  world").unwrap(), vec![7, 10, 19]);
-        // "\n" byte-levels to U+010A (id 40).
-        assert_eq!(
-            tok.encode("hello\nworld").unwrap(),
-            vec![7, 40, 12, 4, 13, 3, 14]
-        );
-        assert_eq!(tok.encode("").unwrap(), Vec::<u32>::new());
-        // Capital H is not in the vocabulary and there is no unk token.
-        assert!(tok.encode("Hello").is_err());
-    }
-
-    fn gemma_bpe_fixture() -> Tokenizer {
-        load_value(&serde_json::json!({
-            "version": "1.0",
-            "added_tokens": [
-                {"id": 100, "content": "<bos>", "special": true, "single_word": false, "lstrip": false, "rstrip": false, "normalized": false}
-            ],
-            "normalizer": {"type": "Replace", "pattern": {"String": " "}, "content": "\u{2581}"},
-            "pre_tokenizer": {"type": "Split", "pattern": {"String": " "}, "behavior": "MergedWithPrevious", "invert": false},
-            "post_processor": {"type": "TemplateProcessing", "single": [{"Sequence": {"id": "A"}}], "pair": [], "special_tokens": {}},
-            "model": {
-                "type": "BPE", "dropout": null, "unk_token": "<unk>",
-                "continuing_subword_prefix": null, "end_of_word_suffix": null,
-                "fuse_unk": true, "byte_fallback": true, "ignore_merges": false,
-                "vocab": {
-                    "<unk>": 0, "\u{2581}": 1, "h": 2, "e": 3, "l": 4, "o": 5,
-                    "\u{2581}h": 6, "\u{2581}he": 7, "\u{2581}hel": 9, "\u{2581}hell": 10,
-                    "\u{2581}hello": 11, "w": 12, "r": 13, "d": 14,
-                    "\u{2581}w": 15, "\u{2581}wo": 16, "\u{2581}wor": 17,
-                    "\u{2581}worl": 18, "\u{2581}world": 19,
-                    "<0xC3>": 20, "<0xA9>": 21
-                },
-                "merges": [
-                    ["\u{2581}", "h"], ["\u{2581}h", "e"], ["\u{2581}he", "l"],
-                    ["\u{2581}hel", "l"], ["\u{2581}hell", "o"],
-                    ["\u{2581}", "w"], ["\u{2581}w", "o"], ["\u{2581}wo", "r"],
-                    ["\u{2581}wor", "l"], ["\u{2581}worl", "d"]
-                ]
-            }
-        }))
-    }
-
-    #[test]
-    fn gemma_bpe_replace_split_and_byte_fallback() {
-        let tok = gemma_bpe_fixture();
-        // Spaces become U+2581 in the normalizer; the String Split then
-        // finds no spaces and the whole text is one BPE piece.
-        assert_eq!(tok.encode(" hello world").unwrap(), vec![11, 19]);
-        // After <bos> there is no leading U+2581, so "hello" stays as
-        // characters while the second word merges.
-        assert_eq!(
-            tok.encode("<bos>hello world").unwrap(),
-            vec![100, 2, 3, 4, 4, 5, 19]
-        );
-        // U+00E9 is not a vocabulary character: byte fallback.
-        assert_eq!(tok.encode(" \u{00e9}").unwrap(), vec![1, 20, 21]);
-        assert_eq!(tok.encode("\u{00e9}").unwrap(), vec![20, 21]);
-    }
-
-    fn bytelevel_fixture() -> Tokenizer {
-        load_value(&serde_json::json!({
-            "version": "1.0",
-            "added_tokens": [],
-            "normalizer": null,
-            "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false, "trim_offsets": false, "use_regex": true},
-            "post_processor": null,
-            "model": {
-                "type": "BPE", "dropout": null, "unk_token": null,
-                "fuse_unk": false, "byte_fallback": false, "ignore_merges": false,
-                "vocab": {
-                    "h": 1, "i": 2, "t": 3, "e": 4, "r": 5, "\u{0120}": 6,
-                    "hi": 7, "\u{0120}t": 8, "\u{0120}th": 9, "\u{0120}the": 10,
-                    "\u{0120}ther": 11, "\u{0120}there": 12,
-                    "1": 13, "2": 14, "3": 15
-                },
-                "merges": [
-                    ["h", "i"], ["\u{0120}", "t"], ["\u{0120}t", "h"],
-                    ["\u{0120}th", "e"], ["\u{0120}the", "r"], ["\u{0120}ther", "e"]
-                ]
-            }
-        }))
-    }
-
-    #[test]
-    fn bytelevel_with_gpt2_regex() {
-        let tok = bytelevel_fixture();
-        assert_eq!(tok.encode("hi there").unwrap(), vec![7, 12]);
-        // One of the two spaces stays its own piece (U+0120, id 6).
-        assert_eq!(tok.encode("hi  there").unwrap(), vec![7, 6, 12]);
-        // GPT-2 numbers allow a leading space: " 123" is one piece.
-        assert_eq!(tok.encode("hi 123").unwrap(), vec![7, 6, 13, 14, 15]);
-    }
-
-    fn unigram_fixture(byte_fallback: bool, fuse_unk: bool) -> Tokenizer {
-        load_value(&serde_json::json!({
-            "version": "1.0",
-            "added_tokens": [],
-            "normalizer": null,
-            "pre_tokenizer": {"type": "Metaspace", "replacement": "\u{2581}", "prepend_scheme": "always", "split": true},
-            "post_processor": null,
-            "model": {
-                "type": "Unigram", "unk_id": 0,
-                "byte_fallback": byte_fallback, "fuse_unk": fuse_unk,
-                "vocab": [
-                    ["<unk>", -20.0],
-                    ["\u{2581}", -10.0],
-                    ["\u{2581}hello", -1.0],
-                    ["\u{2581}world", -1.0],
-                    ["\u{2581}h", -4.0],
-                    ["h", -5.0],
-                    ["l", -5.0],
-                    ["o", -5.0],
-                    ["<0xC3>", -20.0],
-                    ["<0xA9>", -20.0]
-                ]
-            }
-        }))
-    }
-
-    #[test]
-    fn unigram_metaspace_and_byte_fallback() {
-        let tok = unigram_fixture(true, false);
-        assert_eq!(tok.encode("hello world").unwrap(), vec![2, 3]);
-        assert_eq!(tok.encode("hello").unwrap(), vec![2]);
-        // U+00E9 has no vocabulary entry: byte fallback pieces win
-        // over unk when byte_fallback is on.
-        assert_eq!(
-            tok.encode("h\u{00e9}llo").unwrap(),
-            vec![4, 8, 9, 6, 6, 7]
-        );
-    }
-
-    #[test]
-    fn long_s_contraction_uses_case_folding() {
-        let chars: Vec<_> = "'ſound".chars().collect();
-        assert_eq!(match_contraction(&chars, 0, true), Some(2));
-        assert_eq!(match_contraction(&chars, 0, false), None);
-    }
-
-    #[test]
-    fn categories_and_spm_spaces() {
-        assert!(!gpt_is_letter('ิ', &GPT2_PARAMS));
-        assert!(gpt_is_letter('ิ', &GptParams { include_marks:true, ..GPT2_PARAMS }));
-        let tok = unigram_fixture(true,false);
-        assert_eq!(tok.encode(" hello").unwrap(),vec![2]);
-        assert_eq!(tok.encode("▁hello").unwrap(),vec![2]);
-        assert_eq!(tok.encode("  hello").unwrap(),vec![1,2]);
-        assert_eq!(apply_metaspace("abc","▁",PrependScheme::First,true,false),vec!["abc"]);
-    }
-
-    #[test]
-    fn string_merges_and_stale_candidates() {
-        let tok = load_value(&serde_json::json!({"model":{"type":"BPE",
-            "vocab":{"a":1,"b":2,"c":3,"ab":4,"bc":5,"abc":6},
-            "merges":["a b","b c","ab c"]}}));
-        assert_eq!(tok.encode("abcabc").unwrap(),vec![6,6]);
-    }
-
-    #[test]
-    fn unigram_fuse_unk() {
-        let fused = unigram_fixture(false, true);
-        assert_eq!(fused.encode("\u{00e9}\u{00e9}").unwrap(), vec![1, 0]);
-        let unfused = unigram_fixture(false, false);
-        assert_eq!(unfused.encode("\u{00e9}\u{00e9}").unwrap(), vec![1, 0]);
-    }
-
-    #[test]
-    fn whitespace_split_and_single_word_added_token() {
-        let tok = load_value(&serde_json::json!({
-            "version": "1.0",
-            "added_tokens": [
-                {"id": 99, "content": "cat", "special": false, "single_word": true, "lstrip": false, "rstrip": false, "normalized": false}
-            ],
-            "normalizer": null,
-            "pre_tokenizer": {"type": "WhitespaceSplit"},
-            "post_processor": null,
-            "model": {
-                "type": "BPE", "dropout": null, "unk_token": null,
-                "vocab": {"c": 1, "o": 2, "n": 3, "a": 4, "t": 5, "e": 6, "ca": 8, "cat": 9},
-                "merges": [["c", "a"], ["ca", "t"]]
-            }
-        }));
-        // "cat" inside "concatenate" is not an added-token match
-        // (single_word), but merges into the vocabulary token "cat".
-        assert_eq!(
-            tok.encode("concatenate cat").unwrap(),
-            vec![1, 2, 3, 9, 6, 3, 4, 5, 6, 99]
-        );
-        assert_eq!(tok.encode("cat").unwrap(), vec![99]);
-    }
-
-    #[test]
-    fn lowercase_with_normalized_added_token() {
-        let tok = load_value(&serde_json::json!({
-            "version": "1.0",
-            "added_tokens": [
-                {"id": 50, "content": "<special>", "special": true, "single_word": false, "lstrip": false, "rstrip": false, "normalized": true}
-            ],
-            "normalizer": {"type": "Lowercase"},
-            "pre_tokenizer": {"type": "WhitespaceSplit"},
-            "post_processor": null,
-            "model": {
-                "type": "BPE", "dropout": null, "unk_token": null,
-                "vocab": {"h": 1, "e": 2, "l": 3, "o": 4},
-                "merges": []
-            }
-        }));
-        // The added token only matches after lowercasing.
-        assert_eq!(tok.encode("HELLO <SPECIAL>").unwrap(), vec![1, 2, 3, 3, 4, 50]);
-    }
-
-    #[test]
-    fn nfc_normalizer_composes() {
-        let mut vocab = serde_json::Map::new();
-        vocab.insert("\u{00e9}".to_string(), serde_json::json!(1));
-        vocab.insert("e".to_string(), serde_json::json!(2));
-        vocab.insert("\u{301}".to_string(), serde_json::json!(3));
-        let tok = load_value(&serde_json::json!({
-            "normalizer": {"type": "NFC"},
-            "pre_tokenizer": null,
-            "model": {"type": "BPE", "vocab": vocab, "merges": []}
-        }));
-        // e + COMBINING ACUTE composes to U+00E9 under NFC.
-        assert_eq!(tok.encode("e\u{301}").unwrap(), vec![1]);
-        assert_eq!(tok.encode("\u{00e9}").unwrap(), vec![1]);
-    }
-
-    #[test]
-    fn load_rejects_invalid_and_unsupported() {
-        assert!(Tokenizer::load(b"not json").is_err());
-
-        let wordpiece = serde_json::json!({
-            "model": {"type": "WordPiece", "vocab": {"a": 0}, "unk_token": "a"}
-        });
-        assert!(load_value_result(&wordpiece).is_err());
-
-        let precompiled = serde_json::json!({
-            "normalizer": {"type": "Precompiled", "precompiled_charsmap": "AAAA"},
-            "pre_tokenizer": null,
-            "model": {"type": "BPE", "vocab": {"a": 0}, "merges": []}
-        });
-        assert!(load_value_result(&precompiled).is_err());
-
-        let unknown_regex = serde_json::json!({
-            "pre_tokenizer": {"type": "Split", "pattern": {"Regex": "^foo+$"}, "behavior": "Isolated", "invert": false},
-            "model": {"type": "BPE", "vocab": {"a": 0}, "merges": []}
-        });
-        assert!(load_value_result(&unknown_regex).is_err());
-
-        let dropout = serde_json::json!({
-            "model": {"type": "BPE", "dropout": 0.5, "vocab": {"a": 0}, "merges": []}
-        });
-        assert!(load_value_result(&dropout).is_err());
     }
 }

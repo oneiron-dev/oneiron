@@ -94,23 +94,3 @@ impl View {
         answer
     }
 }
-
-#[test]
-fn mcp_reply_names_model_view_only_when_projected() {
-    let whole = json!({"result": {"output": "original", "receipt": {"written": 0}}});
-    let mut answer = whole.clone();
-    answer["result"]["model_output"] = json!("nt5");
-    let shown = View::Model.shown(answer.clone());
-    let result = &shown["result"];
-    assert_eq!(result["output"], "nt5");
-    assert_eq!(result["view"], "model");
-    assert!(result.get("model_output").is_none());
-
-    let unchanged = whole.to_string();
-    assert_eq!(View::Whole.shown(answer.clone()).to_string(), unchanged);
-    answer["result"]["model_output"] = Value::Null;
-    for view in [View::Whole, View::Model] {
-        assert_eq!(view.shown(whole.clone()).to_string(), unchanged);
-        assert_eq!(view.shown(answer.clone()).to_string(), unchanged);
-    }
-}

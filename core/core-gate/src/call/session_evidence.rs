@@ -13,7 +13,8 @@
 //!   fields at the reply boundary ONLY for each span's authenticated ingester or an Owner; other
 //!   place readers and nested consumers/search/models receive the usable `*`-masked view.
 
-use super::{BodyOut, Flight, Judged, Ran, ReadState, hands, run_body_with_input, shallow_read};
+pub(super) mod json;
+use super::{BodyOut, Flight, Judged, Ran, ReadState, run_body_with_input, shallow_read};
 use crate::Gate;
 use crate::kinds::{
     KIND_SESSION_BINDING, KIND_SESSION_KEPT, KIND_SESSION_SPAN, KIND_SESSION_UPLOAD,
@@ -33,10 +34,11 @@ use core_rows::store::{Batch, BlobHash, ByteRange, Draft, Expected, RowKey, View
 use core_secret::WrapKeyHandle;
 use core_secret::envelope::Envelope;
 use core_secret::session_evidence::{
-    SealedSessionSpan, build_parse_stream, kept_snapshot_tag, locate_spans, mask_raw, open_span,
-    open_upload_piece, retire_keys, seal_span, seal_upload_piece, span_id, splice_range,
+    LocatedSpan, SealedSessionSpan, build_parse_stream, kept_snapshot_tag, locate_spans, mask_raw,
+    open_span, open_upload_piece, retire_keys, seal_span, seal_upload_piece, span_id, splice_range,
     try_kept_snapshot_tag, try_upload_prefix_id, upload_prefix_id,
 };
+use json::{Json, json_escape_inner, locate_in_serialized_json};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,28 +69,108 @@ pub(crate) struct CommitWraps {
 }
 
 impl CommitWraps {
-    fn is_empty(&self) -> bool {
-        self.retire_on_commit.is_empty()
-            && self.retire_on_rollback.is_empty()
-            && self.cleanup_on_refusal.is_empty()
-            && self.retire_after_refusal_cleanup.is_empty()
+    fn schedule(self, gate: &mut Gate, call: CallId) {
+        if !self.retire_on_commit.is_empty()
+            || !self.retire_on_rollback.is_empty()
+            || !self.cleanup_on_refusal.is_empty()
+            || !self.retire_after_refusal_cleanup.is_empty()
+        {
+            gate.session_commit_wraps.insert(call, self);
+        }
     }
 }
 
-/// Active span custody records prepared by `import.session` for its nested `talk.session.ingest`.
+enum IncomingSpan<'a> {
+    Direct(&'a LocatedSpan),
+    Staged(&'a StagedUploadSpan),
+}
+
+/// Active span custody records prepared by `import.session` or `import.run` for nested `talk.session.ingest`.
 #[derive(Debug)]
 pub(crate) struct PendingSessionSpans {
     place: Place,
     span_drafts: Vec<(RowKey, Draft)>,
-    spans_meta: BTreeMap<Id, SpanLengths>,
+    outer_lengths: BTreeMap<Id, Option<u64>>,
     newly_sealed_wraps: Vec<WrapKeyHandle>,
     committed_by_ingest: bool,
     ingested_session: Option<(Id, Id)>,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct SpanLengths {
-    outer_decoded_length: Option<u64>,
+impl PendingSessionSpans {
+    fn new(place: Place) -> Self {
+        Self {
+            place,
+            span_drafts: Vec::new(),
+            outer_lengths: BTreeMap::new(),
+            newly_sealed_wraps: Vec::new(),
+            committed_by_ingest: false,
+            ingested_session: None,
+        }
+    }
+
+    /// Every occurrence has an ingress marker, but only the first missing reference needs a seal.
+    fn prepare_span(
+        &mut self,
+        keystore: &mut core_secret::Keystore,
+        read: &ReadState,
+        ingester: Id,
+        source: IncomingSpan<'_>,
+        marker: String,
+    ) -> Result<GateIngressSpan, Refusal> {
+        let staged = matches!(&source, IncomingSpan::Staged(_));
+        let (offset, raw, decoded, outer) = match source {
+            IncomingSpan::Direct(s) => (
+                s.start as u64,
+                &s.raw_bytes,
+                &s.decoded_bytes,
+                s.outer_decoded_bytes.as_deref(),
+            ),
+            IncomingSpan::Staged(s) => (
+                s.start,
+                &s.raw_bytes,
+                &s.decoded_bytes,
+                s.outer_decoded_bytes.as_deref(),
+            ),
+        };
+        let reference = span_id(keystore, self.place, raw, decoded, outer).inspect_err(|_| {
+            if staged {
+                let _ = retire_keys(keystore, &self.newly_sealed_wraps);
+            }
+        })?;
+        let outer_decoded_length = outer.map(|b| b.len() as u64);
+        let key = span_key(self.place, reference);
+        let missing = read.snapshot.get(&key).is_none();
+        let first = self
+            .outer_lengths
+            .insert(reference, outer_decoded_length)
+            .is_none();
+        if missing && first {
+            let record = seal_span(
+                keystore, reference, self.place, ingester, raw, decoded, outer,
+            )
+            .inspect_err(|_| {
+                let _ = retire_keys(keystore, &self.newly_sealed_wraps);
+            })?;
+            let draft = Draft::in_form(key.clone(), KIND_SESSION_SPAN, self.place, &record)
+                .map_err(|_| {
+                    if staged {
+                        let _ = retire_keys(keystore, &[record.wrap]);
+                        let _ = retire_keys(keystore, &self.newly_sealed_wraps);
+                    }
+                    invalid_input("failed to encode sealed span")
+                })?;
+            self.span_drafts.push((key, draft));
+            self.newly_sealed_wraps.push(record.wrap);
+        }
+        Ok(GateIngressSpan {
+            reference,
+            offset,
+            raw_length: raw.len() as u64,
+            decoded_length: decoded.len() as u64,
+            outer_decoded_length,
+            marker,
+        })
+    }
 }
 
 struct Wiped(Vec<u8>);
@@ -659,10 +741,6 @@ pub(crate) fn erased_bindings(view: &dyn View, batch: &Batch) -> Batch {
     out
 }
 
-/// Gate body-execution wrapper for `import.session` and nested `talk.session.ingest`, falling
-/// through to [`shallow_read::run_body_or_fetch`] for every other verb (which routes eligible
-/// shallow reads to peer fetch/forwarding and non-eligible or local calls to
-/// [`super::room_seat::run_body_guarded`]).
 pub(super) fn run_body_guarded(
     gate: &mut Gate,
     read: &ReadState,
@@ -670,27 +748,20 @@ pub(super) fn run_body_guarded(
     judged: &Judged,
     times: Times,
 ) -> Result<Ran, Refusal> {
-    if judged.owner.as_str() == PACK_IMPORT {
-        if judged.verb.name.as_str() == VERB_IMPORT_SESSION {
-            return run_import_session(gate, read, f, judged, times);
+    match (judged.owner.as_str(), judged.verb.name.as_str()) {
+        (PACK_IMPORT, VERB_IMPORT_SESSION) => run_import_session(gate, read, f, judged, times),
+        (PACK_IMPORT, VERB_IMPORT_UPLOAD_PUT) => run_import_upload_put(gate, f, judged, times),
+        (PACK_IMPORT, VERB_IMPORT_RUN) => run_import_run(gate, read, f, judged, times),
+        (PACK_TALK, VERB_TALK_SESSION_INGEST) => run_talk_session_ingest(gate, f, judged, times),
+        (PACK_IMPORT, _) => {
+            let mut ran = shallow_read::run_body_or_fetch(gate, read, f, judged, times)?;
+            if let Ran::Answered(out) = &mut ran {
+                cleanup_deleted_upload_spans(gate, read, f, out);
+            }
+            Ok(ran)
         }
-        if judged.verb.name.as_str() == VERB_IMPORT_UPLOAD_PUT {
-            return run_import_upload_put(gate, read, f, judged, times);
-        }
-        if judged.verb.name.as_str() == VERB_IMPORT_RUN {
-            return run_import_run(gate, read, f, judged, times);
-        }
-        let ran = shallow_read::run_body_or_fetch(gate, read, f, judged, times)?;
-        if let Ran::Answered(mut out) = ran {
-            cleanup_deleted_upload_spans(gate, read, f, &mut out);
-            return Ok(Ran::Answered(out));
-        }
-        return Ok(ran);
+        _ => shallow_read::run_body_or_fetch(gate, read, f, judged, times),
     }
-    if judged.owner.as_str() == PACK_TALK && judged.verb.name.as_str() == VERB_TALK_SESSION_INGEST {
-        return run_talk_session_ingest(gate, read, f, judged, times);
-    }
-    shallow_read::run_body_or_fetch(gate, read, f, judged, times)
 }
 
 /// These replies need the Gate's keystore or must have span metadata removed.
@@ -1135,6 +1206,28 @@ fn adjust_bound_descriptors(
     changed
 }
 
+/// Only the innermost import can hand spans to Talk. A plain session must also hide
+/// any outer custody while its body runs.
+fn run_with_session_evidence(
+    gate: &mut Gate,
+    f: &Flight,
+    judged: &Judged,
+    times: Times,
+    input: &[u8],
+    pending: Option<PendingSessionSpans>,
+) -> (Result<Ran, Refusal>, Option<(Id, Id)>) {
+    let outer = std::mem::replace(&mut gate.pending_session_evidence, pending);
+    let ran = run_body_with_input(gate, f, judged, times, input);
+    let finished = std::mem::replace(&mut gate.pending_session_evidence, outer);
+    let ingested_session = finished.as_ref().and_then(|p| p.ingested_session);
+    if let Some(pending) = finished
+        && !pending.committed_by_ingest
+    {
+        let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
+    }
+    (ran, ingested_session)
+}
+
 // ---- `import.session` ingress -----------------------------------------------------------------
 
 fn run_import_session(
@@ -1153,23 +1246,15 @@ fn run_import_session(
 
     let place = judged.input.place;
     let ingester = judged.actor.holder().id;
-    let orig_harness = args.harness.clone();
-    let orig_native = args.native.clone();
-    let orig_room = args.room.clone();
-    let orig_turn = args.turn.clone();
-    let piece_version: Option<(String, u64)> = args.snapshot.clone().zip(args.total);
-    let was_piecewise = args.snapshot.is_some();
     let mut upload_cleanup = Batch::new();
     let mut retire_on_commit = Vec::new();
 
-    // 1. Answer a carried-log ask before running the body, or reassemble piecewise uploads under
-    //    keystore AEAD custody before scanning.
-    let full_raw: Wiped = if let Some(snapshot) = args.snapshot.clone() {
+    let full_raw = if let Some(snapshot) = args.snapshot.as_deref() {
         let Some(total) = args.total else {
             return Err(invalid_input("piecewise import.session requires total"));
         };
         let Some(offset) = args.offset else {
-            return answer_session_ask(gate, read, place, ingester, &args, &snapshot, total);
+            return answer_session_ask(gate, read, place, ingester, &args, snapshot, total);
         };
         let piece_len = args.bytes.len() as u64;
         let Some(piece_end) = offset.checked_add(piece_len) else {
@@ -1184,11 +1269,10 @@ fn run_import_session(
             ingester,
             &args.harness,
             &args.native,
-            &snapshot,
+            snapshot,
             total,
         )?
-        .to_stored()
-        .to_vec();
+        .to_stored();
         let existing: Vec<(RowKey, UploadChunkRow)> = read
             .snapshot
             .scan(&TABLE_SESSION_UPLOAD, &prefix)
@@ -1226,19 +1310,14 @@ fn run_import_session(
             let draft = Draft::in_form(key.clone(), KIND_SESSION_UPLOAD, place, &row)
                 .map_err(|_| invalid_input("failed to encode upload piece"))?;
             let bound = Batch::new().expect(key, Expected::Absent).put(draft);
-            gate.session_commit_wraps.insert(
-                f.call,
-                CommitWraps {
-                    retire_on_commit: Vec::new(),
-                    retire_on_rollback: vec![wrap],
-                    cleanup_on_refusal: Batch::new(),
-                    retire_after_refusal_cleanup: Vec::new(),
-                },
-            );
+            CommitWraps {
+                retire_on_rollback: vec![wrap],
+                ..CommitWraps::default()
+            }
+            .schedule(gate, f.call);
             return Ok(Ran::Answered(piece_ack_out(new_received, bound)));
         }
 
-        // Final piece reached: reassemble the intact byte stream in memory.
         let total_usize =
             usize::try_from(total).map_err(|_| invalid_input("total exceeds platform size"))?;
         let mut combined = Vec::with_capacity(total_usize);
@@ -1261,73 +1340,29 @@ fn run_import_session(
         Wiped(std::mem::take(&mut args.bytes))
     };
 
-    // Clear piece metadata before handing the intact stream to `pack-source-import`.
-    args.snapshot = None;
+    let piece_version = args.snapshot.take().zip(args.total.take());
     args.offset = None;
-    args.total = None;
 
-    // 2. Locate Secret matches on the intact byte stream and JSON-decoded fields.
     let located = locate_spans(&full_raw.0);
-    let mut span_drafts = Vec::new();
-    let mut spans_meta = BTreeMap::new();
-    let mut newly_sealed_wraps = Vec::new();
-    let mut seen_refs: BTreeMap<Id, ()> = BTreeMap::new();
-    let mut ingress_spans = Vec::with_capacity(located.len());
+    let mut pending = PendingSessionSpans::new(place);
 
-    let delivery_input = if located.is_empty() {
+    let (delivery_input, args) = if located.is_empty() {
         args.bytes = full_raw.0.clone();
         let mut frame = orig_frame;
         frame.args = postcard::to_allocvec(&args).expect("session args encode");
-        frame.encode()
+        (frame.encode(), args)
     } else {
         let masked_raw = mask_raw(&full_raw.0, &located);
         let (parse_bytes, markers) = build_parse_stream(&full_raw.0, &located, &gate.keystore)?;
+        let mut ingress_spans = Vec::with_capacity(located.len());
         for (loc, marker) in located.iter().zip(markers) {
-            let ref_id = span_id(
+            ingress_spans.push(pending.prepare_span(
                 &mut gate.keystore,
-                place,
-                &loc.raw_bytes,
-                &loc.decoded_bytes,
-                loc.outer_decoded_bytes.as_deref(),
-            )?;
-            let skey = span_key(place, ref_id);
-            if read.snapshot.get(&skey).is_none() && seen_refs.insert(ref_id, ()).is_none() {
-                match seal_span(
-                    &mut gate.keystore,
-                    ref_id,
-                    place,
-                    ingester,
-                    &loc.raw_bytes,
-                    &loc.decoded_bytes,
-                    loc.outer_decoded_bytes.as_deref(),
-                ) {
-                    Ok(record) => {
-                        let wrap = record.wrap;
-                        let draft = Draft::in_form(skey.clone(), KIND_SESSION_SPAN, place, &record)
-                            .map_err(|_| invalid_input("failed to encode sealed span"))?;
-                        span_drafts.push((skey, draft));
-                        newly_sealed_wraps.push(wrap);
-                    }
-                    Err(err) => {
-                        let _ = retire_keys(&mut gate.keystore, &newly_sealed_wraps);
-                        return Err(err);
-                    }
-                }
-            }
-            spans_meta.insert(
-                ref_id,
-                SpanLengths {
-                    outer_decoded_length: loc.outer_decoded_bytes.as_ref().map(|b| b.len() as u64),
-                },
-            );
-            ingress_spans.push(GateIngressSpan {
-                reference: ref_id,
-                offset: loc.start as u64,
-                raw_length: loc.raw_bytes.len() as u64,
-                decoded_length: loc.decoded_bytes.len() as u64,
-                outer_decoded_length: loc.outer_decoded_bytes.as_ref().map(|b| b.len() as u64),
+                read,
+                ingester,
+                IncomingSpan::Direct(loc),
                 marker,
-            });
+            )?);
         }
         args.bytes = masked_raw;
         let env = GateSessionEnvelope {
@@ -1337,64 +1372,32 @@ fn run_import_session(
         };
         let mut frame = orig_frame;
         frame.args = encode_gate_envelope(&env);
-        frame.encode()
+        (frame.encode(), env.args)
     };
 
-    // Clear plaintext from memory before entering the pack body.
+    drop(args.bytes);
     drop(full_raw);
 
-    let forbid_wait = !located.is_empty() || was_piecewise;
-    let prev_pending = gate.pending_session_evidence.take();
-    if forbid_wait {
-        gate.pending_session_evidence = Some(PendingSessionSpans {
-            place,
-            span_drafts,
-            spans_meta,
-            newly_sealed_wraps,
-            committed_by_ingest: false,
-            ingested_session: None,
-        });
-    }
-
-    let ran = run_body_with_input(gate, f, judged, times, &delivery_input);
-    let finished_pending = gate.pending_session_evidence.take();
-    gate.pending_session_evidence = prev_pending;
-
-    let schedule_refusal_cleanup =
-        |gate: &mut Gate, upload_cleanup: Batch, retire_on_commit: Vec<WrapKeyHandle>| {
-            if !upload_cleanup.is_empty() || !retire_on_commit.is_empty() {
-                gate.session_commit_wraps.insert(
-                    f.call,
-                    CommitWraps {
-                        retire_on_commit: Vec::new(),
-                        retire_on_rollback: Vec::new(),
-                        cleanup_on_refusal: upload_cleanup,
-                        retire_after_refusal_cleanup: retire_on_commit,
-                    },
-                );
-            }
-        };
+    let forbid_wait = !located.is_empty() || piece_version.is_some();
+    let pending = forbid_wait.then_some(pending);
+    let (ran, ingested_session) =
+        run_with_session_evidence(gate, f, judged, times, &delivery_input, pending);
+    let ran = match ran {
+        Ok(Ran::WaitsOn(..)) if forbid_wait => Err(Refusal::new(
+            super::words::VALUE_NEVER_HELD,
+            "import.session carries secret evidence or piecewise bytes and cannot wait on a held inner act",
+        )),
+        other => other,
+    };
 
     match ran {
         Ok(Ran::Answered(mut out)) => {
-            let wraps = CommitWraps {
-                retire_on_commit,
-                retire_on_rollback: Vec::new(),
-                cleanup_on_refusal: Batch::new(),
-                retire_after_refusal_cleanup: Vec::new(),
-            };
-            let ingested_session = finished_pending.as_ref().and_then(|p| p.ingested_session);
-            if let Some(pending) = finished_pending
-                && !pending.committed_by_ingest
-            {
-                let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
-            }
             if let Some((snapshot, total)) = piece_version
                 && let Ok(imported) = postcard::from_bytes::<SessionImportedWire>(&out.output)
                 && let Some(session_id) = imported.session
             {
                 let post_snap = gate.store.snapshot();
-                let kkey = kept_log_key(place, ingester, &orig_harness, &orig_native);
+                let kkey = kept_log_key(place, ingester, &args.harness, &args.native);
                 let prev_kept: Option<KeptVersionRow> =
                     post_snap.get(&kkey).and_then(|r| r.read_in_form().ok());
                 if let Some(conversation) = resolve_live_session_conversation(
@@ -1404,15 +1407,15 @@ fn run_import_session(
                     prev_kept.as_ref(),
                 ) {
                     let requested_turn =
-                        parse_optional_turn(orig_room.as_deref(), orig_turn.as_deref())
+                        parse_optional_turn(args.room.as_deref(), args.turn.as_deref())
                             .ok()
                             .flatten();
                     let tag = kept_snapshot_tag(
                         &mut gate.keystore,
                         place,
                         ingester,
-                        &orig_harness,
-                        &orig_native,
+                        &args.harness,
+                        &args.native,
                         &snapshot,
                         total,
                     )?;
@@ -1430,37 +1433,23 @@ fn run_import_session(
                 }
             }
             out.bound = out.bound.and(upload_cleanup);
-            if !wraps.is_empty() {
-                gate.session_commit_wraps.insert(f.call, wraps);
+            CommitWraps {
+                retire_on_commit,
+                ..CommitWraps::default()
             }
+            .schedule(gate, f.call);
             Ok(Ran::Answered(out))
         }
-        Ok(Ran::WaitsOn(held, random, awaited, program_answer)) => {
-            if let Some(pending) = finished_pending
-                && !pending.committed_by_ingest
-            {
-                let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
+        Err(err) if err.word == super::words::VALUE_NEVER_HELD => {
+            CommitWraps {
+                cleanup_on_refusal: upload_cleanup,
+                retire_after_refusal_cleanup: retire_on_commit,
+                ..CommitWraps::default()
             }
-            if forbid_wait {
-                schedule_refusal_cleanup(gate, upload_cleanup, retire_on_commit);
-                return Err(Refusal::new(
-                    super::words::VALUE_NEVER_HELD,
-                    "import.session carries secret evidence or piecewise bytes and cannot wait on a held inner act",
-                ));
-            }
-            Ok(Ran::WaitsOn(held, random, awaited, program_answer))
-        }
-        Err(err) => {
-            if let Some(pending) = finished_pending
-                && !pending.committed_by_ingest
-            {
-                let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
-            }
-            if err.word == super::words::VALUE_NEVER_HELD {
-                schedule_refusal_cleanup(gate, upload_cleanup, retire_on_commit);
-            }
+            .schedule(gate, f.call);
             Err(err)
         }
+        other => other,
     }
 }
 
@@ -1568,10 +1557,7 @@ fn kept_ack_out(session: Id) -> BodyOut {
         next: None,
     })
     .expect("kept ack encodes");
-    BodyOut {
-        output,
-        ..piece_ack_out(0, Batch::new())
-    }
+    BodyOut::without_reads(output)
 }
 
 fn piece_ack_out(next: u64, bound: Batch) -> BodyOut {
@@ -1582,36 +1568,8 @@ fn piece_ack_out(next: u64, bound: Batch) -> BodyOut {
     })
     .expect("piece ack encodes");
     BodyOut {
-        output,
-        exact_grants: None,
-        batch: Batch::new(),
-        acts: Vec::new(),
-        outside: Vec::new(),
         bound,
-        gate_ops: Vec::new(),
-        shown: Vec::new(),
-        sources: core_scope::reader::Sources::Proved(Vec::new()),
-        served: Vec::new(),
-        weighed: Default::default(),
-        read_inside: Vec::new(),
-        asked: Vec::new(),
-        after: hands::After::Nothing,
-        staged: Default::default(),
-        read_bytes: false,
-        arms: Vec::new(),
-        work: Vec::new(),
-        work_about: Vec::new(),
-        logged_from: Vec::new(),
-        next: Default::default(),
-        made: Default::default(),
-        ends_in: None,
-        named: Default::default(),
-        paid: Default::default(),
-        floor: None,
-        held_from_helper: false,
-        run_facts: Vec::new(),
-        searched: false,
-        partial: false,
+        ..BodyOut::without_reads(output)
     }
 }
 
@@ -1619,7 +1577,6 @@ fn piece_ack_out(next: u64, bound: Batch) -> BodyOut {
 
 fn run_import_upload_put(
     gate: &mut Gate,
-    _read: &ReadState,
     f: &Flight,
     judged: &Judged,
     times: Times,
@@ -1702,15 +1659,11 @@ fn run_import_upload_put(
                 }
             };
             out.bound = out.bound.expect(ukey, Expected::Absent).put(draft);
-            gate.session_commit_wraps.insert(
-                f.call,
-                CommitWraps {
-                    retire_on_commit: Vec::new(),
-                    retire_on_rollback: vec![wrap],
-                    cleanup_on_refusal: Batch::new(),
-                    retire_after_refusal_cleanup: Vec::new(),
-                },
-            );
+            CommitWraps {
+                retire_on_rollback: vec![wrap],
+                ..CommitWraps::default()
+            }
+            .schedule(gate, f.call);
             Ok(Ran::Answered(out))
         }
         Ok(Ran::WaitsOn(..)) => {
@@ -1770,71 +1723,17 @@ fn run_import_run(
     let ingester = staged.ingester;
     let marker_prefix = format!("~os~{}~", hex::encode(&core_secret::Keystore::random(16)));
 
-    let mut span_drafts = Vec::new();
-    let mut spans_meta = BTreeMap::new();
-    let mut newly_sealed_wraps = Vec::new();
-    let mut seen_refs: BTreeMap<Id, ()> = BTreeMap::new();
+    let mut pending = PendingSessionSpans::new(place);
     let mut ingress_spans = Vec::with_capacity(located.len());
 
     for (idx, loc) in located.iter().enumerate() {
-        let ref_id = match span_id(
+        ingress_spans.push(pending.prepare_span(
             &mut gate.keystore,
-            place,
-            &loc.raw_bytes,
-            &loc.decoded_bytes,
-            loc.outer_decoded_bytes.as_deref(),
-        ) {
-            Ok(id) => id,
-            Err(err) => {
-                let _ = retire_keys(&mut gate.keystore, &newly_sealed_wraps);
-                return Err(err);
-            }
-        };
-        let skey = span_key(place, ref_id);
-        if read.snapshot.get(&skey).is_none() && seen_refs.insert(ref_id, ()).is_none() {
-            match seal_span(
-                &mut gate.keystore,
-                ref_id,
-                place,
-                ingester,
-                &loc.raw_bytes,
-                &loc.decoded_bytes,
-                loc.outer_decoded_bytes.as_deref(),
-            ) {
-                Ok(record) => {
-                    let wrap = record.wrap;
-                    let draft =
-                        match Draft::in_form(skey.clone(), KIND_SESSION_SPAN, place, &record) {
-                            Ok(draft) => draft,
-                            Err(_) => {
-                                let _ = retire_keys(&mut gate.keystore, &[wrap]);
-                                let _ = retire_keys(&mut gate.keystore, &newly_sealed_wraps);
-                                return Err(invalid_input("failed to encode sealed span"));
-                            }
-                        };
-                    span_drafts.push((skey, draft));
-                    newly_sealed_wraps.push(wrap);
-                }
-                Err(err) => {
-                    let _ = retire_keys(&mut gate.keystore, &newly_sealed_wraps);
-                    return Err(err);
-                }
-            }
-        }
-        spans_meta.insert(
-            ref_id,
-            SpanLengths {
-                outer_decoded_length: loc.outer_decoded_bytes.as_ref().map(|b| b.len() as u64),
-            },
-        );
-        ingress_spans.push(GateIngressSpan {
-            reference: ref_id,
-            offset: loc.start,
-            raw_length: loc.raw_bytes.len() as u64,
-            decoded_length: loc.decoded_bytes.len() as u64,
-            outer_decoded_length: loc.outer_decoded_bytes.as_ref().map(|b| b.len() as u64),
-            marker: format!("{marker_prefix}{idx}~"),
-        });
+            read,
+            ingester,
+            IncomingSpan::Staged(loc),
+            format!("{marker_prefix}{idx}~"),
+        )?);
     }
 
     // Wipe plaintext span records before entering the pack body.
@@ -1851,27 +1750,10 @@ fn run_import_run(
     frame.args = encode_gate_run_envelope(&env);
     let delivery_input = frame.encode();
 
-    let prev_pending = gate.pending_session_evidence.take();
-    gate.pending_session_evidence = Some(PendingSessionSpans {
-        place,
-        span_drafts,
-        spans_meta,
-        newly_sealed_wraps,
-        committed_by_ingest: false,
-        ingested_session: None,
-    });
-
-    let ran = run_body_with_input(gate, f, judged, times, &delivery_input);
-    let finished_pending = gate.pending_session_evidence.take();
-    gate.pending_session_evidence = prev_pending;
-
-    match ran {
-        Ok(Ran::Answered(mut out)) => {
-            if let Some(pending) = finished_pending
-                && !pending.committed_by_ingest
-            {
-                let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
-            }
+    let (ran, _) =
+        run_with_session_evidence(gate, f, judged, times, &delivery_input, Some(pending));
+    match ran? {
+        Ran::Answered(mut out) => {
             let upload_stored = upload_id.to_stored();
             let deleted = out
                 .batch
@@ -1880,37 +1762,18 @@ fn run_import_run(
                 .any(|w| matches!(w, Want::Delete(k) if k.key.as_slice() == upload_stored));
             if deleted {
                 out.bound = std::mem::replace(&mut out.bound, Batch::new()).delete(ukey);
-                gate.session_commit_wraps.insert(
-                    f.call,
-                    CommitWraps {
-                        retire_on_commit: vec![staged.wrap],
-                        retire_on_rollback: Vec::new(),
-                        cleanup_on_refusal: Batch::new(),
-                        retire_after_refusal_cleanup: Vec::new(),
-                    },
-                );
+                CommitWraps {
+                    retire_on_commit: vec![staged.wrap],
+                    ..CommitWraps::default()
+                }
+                .schedule(gate, f.call);
             }
             Ok(Ran::Answered(out))
         }
-        Ok(Ran::WaitsOn(..)) => {
-            if let Some(pending) = finished_pending
-                && !pending.committed_by_ingest
-            {
-                let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
-            }
-            Err(Refusal::new(
-                super::words::VALUE_NEVER_HELD,
-                "import.run carries secret evidence and cannot wait on a held inner act",
-            ))
-        }
-        Err(err) => {
-            if let Some(pending) = finished_pending
-                && !pending.committed_by_ingest
-            {
-                let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
-            }
-            Err(err)
-        }
+        Ran::WaitsOn(..) => Err(Refusal::new(
+            super::words::VALUE_NEVER_HELD,
+            "import.run carries secret evidence and cannot wait on a held inner act",
+        )),
     }
 }
 
@@ -1948,7 +1811,6 @@ fn cleanup_deleted_upload_spans(gate: &mut Gate, read: &ReadState, f: &Flight, o
 
 fn run_talk_session_ingest(
     gate: &mut Gate,
-    _read: &ReadState,
     f: &Flight,
     judged: &Judged,
     times: Times,
@@ -2017,9 +1879,10 @@ fn run_talk_session_ingest(
 
     for span in &ingest.spans {
         let outer_len = pending
-            .spans_meta
+            .outer_lengths
             .get(&span.reference)
-            .and_then(|m| m.outer_decoded_length);
+            .copied()
+            .flatten();
         for (ptr, offset, length) in &span.fields {
             let kind = if outer_len == Some(*length) {
                 SpanKind::OuterDecoded
@@ -2071,8 +1934,10 @@ fn run_talk_session_ingest(
                             kind,
                         });
                 }
-                Some(obj @ Json::Obj(_)) if binding_descriptor_id(obj).is_some() => {
-                    let field_binding = binding_descriptor_id(obj).expect("checked");
+                Some(obj @ Json::Obj(_)) => {
+                    let Some(field_binding) = binding_descriptor_id(obj) else {
+                        continue;
+                    };
                     blob_bindings
                         .entry(field_binding)
                         .or_default()
@@ -2160,17 +2025,11 @@ fn run_talk_session_ingest(
 
     let rollback_wraps = std::mem::take(&mut pending.newly_sealed_wraps);
     pending.committed_by_ingest = true;
-    if !rollback_wraps.is_empty() {
-        gate.session_commit_wraps.insert(
-            f.call,
-            CommitWraps {
-                retire_on_commit: Vec::new(),
-                retire_on_rollback: rollback_wraps,
-                cleanup_on_refusal: Batch::new(),
-                retire_after_refusal_cleanup: Vec::new(),
-            },
-        );
+    CommitWraps {
+        retire_on_rollback: rollback_wraps,
+        ..CommitWraps::default()
     }
+    .schedule(gate, f.call);
     out.bound = out.bound.and(bound);
     Ok(Ran::Answered(out))
 }
@@ -2192,11 +2051,7 @@ fn binding_descriptor_id(val: &Json) -> Option<Id> {
         match k.as_str() {
             "binding" => binding = json_as_id(v),
             "length" => has_len = matches!(v, Json::Num(_)),
-            "kind" => {
-                if !matches!(v, Json::Str(_)) {
-                    return None;
-                }
-            }
+            "kind" if matches!(v, Json::Str(_)) => {}
             _ => return None,
         }
     }
@@ -2204,53 +2059,16 @@ fn binding_descriptor_id(val: &Json) -> Option<Id> {
 }
 
 fn find_bound_ancestor<'a>(msg: &Json, sub_ptr: &'a str) -> Option<(&'a str, Id, &'a str)> {
-    let mut cut = sub_ptr.len();
-    while let Some(slash) = sub_ptr[..cut].rfind('/') {
-        if slash == 0 {
-            break;
+    for (slash, _) in sub_ptr
+        .rmatch_indices('/')
+        .take_while(|(slash, _)| *slash != 0)
+    {
+        let (ancestor, relative) = sub_ptr.split_at(slash);
+        if let Some(binding) = msg.pointer(ancestor).and_then(binding_descriptor_id) {
+            return Some((ancestor, binding, relative));
         }
-        let anc = &sub_ptr[..slash];
-        if let Some(val) = msg.pointer(anc)
-            && let Some(binding) = binding_descriptor_id(val)
-        {
-            return Some((anc, binding, &sub_ptr[slash..]));
-        }
-        cut = slash;
     }
     None
-}
-
-fn locate_in_serialized_json(
-    orig_anc: &Json,
-    rel_ptr: &str,
-    offset: u64,
-    length: u64,
-) -> Option<u64> {
-    let mut cloned = orig_anc.clone();
-    let start = usize::try_from(offset).ok()?;
-    let len = usize::try_from(length).ok()?;
-    let end = start.checked_add(len)?;
-    let orig_serialized = cloned.to_canonical_json_string();
-    let mut sentinel = "__ONEIRON_LOCATE_SPAN_SENTINEL_7F3A__".to_owned();
-    let mut attempt = 0u32;
-    while orig_serialized.contains(&sentinel) {
-        attempt += 1;
-        sentinel = format!("__ONEIRON_LOCATE_SPAN_SENTINEL_7F3A_{attempt}__");
-    }
-    let Some(Json::Str(s)) = cloned.pointer_mut(rel_ptr) else {
-        return None;
-    };
-    if end > s.len() || !s.is_char_boundary(start) || !s.is_char_boundary(end) {
-        return None;
-    }
-    s.replace_range(start..end, &sentinel);
-    let serialized = cloned.to_canonical_json_string();
-    let pos = serialized.find(&sentinel)?;
-    let masked = orig_serialized.as_bytes().get(pos..pos + len)?;
-    if !masked.iter().all(|&b| b == b'*') {
-        return None;
-    }
-    Some(pos as u64)
 }
 
 fn encode_session_read(doc: &Json) -> Option<Vec<u8>> {
@@ -2283,493 +2101,99 @@ fn bytes_to_json(bytes: &[u8]) -> Json {
     Json::Arr(bytes.iter().map(|b| Json::Num(b.to_string())).collect())
 }
 
-// ---- Minimal lossless RFC 8259 JSON value + RFC 6901 pointer (zero external crates) -----------
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum Json {
-    Null,
-    Bool(bool),
-    Num(String),
-    Str(String),
-    Arr(Vec<Json>),
-    Obj(Vec<(String, Json)>),
-}
-
-impl Json {
-    fn parse(bytes: &[u8]) -> Result<Self, ()> {
-        let text = std::str::from_utf8(bytes).map_err(|_| ())?;
-        let mut p = JsonParser {
-            bytes: text.as_bytes(),
-            pos: 0,
-        };
-        p.skip_ws();
-        let val = p.parse_value()?;
-        p.skip_ws();
-        if p.pos == p.bytes.len() {
-            Ok(val)
-        } else {
-            Err(())
-        }
-    }
-
-    fn get(&self, key: &str) -> Option<&Json> {
-        let Json::Obj(entries) = self else {
-            return None;
-        };
-        entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
-    }
-
-    fn get_mut(&mut self, key: &str) -> Option<&mut Json> {
-        let Json::Obj(entries) = self else {
-            return None;
-        };
-        entries.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
-    }
-
-    fn pointer(&self, ptr: &str) -> Option<&Json> {
-        if ptr.is_empty() {
-            return Some(self);
-        }
-        let rest = ptr.strip_prefix('/')?;
-        let mut cur = self;
-        for token in rest.split('/') {
-            let key = unescape_pointer_token(token);
-            cur = match cur {
-                Json::Obj(entries) => entries.iter().find(|(k, _)| k == &key).map(|(_, v)| v)?,
-                Json::Arr(items) => {
-                    let idx = key.parse::<usize>().ok()?;
-                    items.get(idx)?
-                }
-                _ => return None,
-            };
-        }
-        Some(cur)
-    }
-
-    fn pointer_mut(&mut self, ptr: &str) -> Option<&mut Json> {
-        if ptr.is_empty() {
-            return Some(self);
-        }
-        let rest = ptr.strip_prefix('/')?;
-        let mut cur = self;
-        for token in rest.split('/') {
-            let key = unescape_pointer_token(token);
-            cur = match cur {
-                Json::Obj(entries) => entries
-                    .iter_mut()
-                    .find(|(k, _)| k == &key)
-                    .map(|(_, v)| v)?,
-                Json::Arr(items) => {
-                    let idx = key.parse::<usize>().ok()?;
-                    items.get_mut(idx)?
-                }
-                _ => return None,
-            };
-        }
-        Some(cur)
-    }
-
-    fn to_json_string(&self) -> String {
-        let mut out = String::new();
-        self.write_json(&mut out);
-        out
-    }
-
-    /// Serializes with object keys sorted lexicographically, matching `serde_json::Value::to_string()`.
-    fn to_canonical_json_string(&self) -> String {
-        let mut out = String::new();
-        self.write_canonical_json(&mut out);
-        out
-    }
-
-    fn write_canonical_json(&self, out: &mut String) {
-        match self {
-            Json::Null => out.push_str("null"),
-            Json::Bool(true) => out.push_str("true"),
-            Json::Bool(false) => out.push_str("false"),
-            Json::Num(n) => out.push_str(n),
-            Json::Str(s) => write_json_str(s, out),
-            Json::Arr(items) => {
-                out.push('[');
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    item.write_canonical_json(out);
-                }
-                out.push(']');
-            }
-            Json::Obj(entries) => {
-                out.push('{');
-                let mut sorted: Vec<(&str, &Json)> =
-                    entries.iter().map(|(k, v)| (k.as_str(), v)).collect();
-                sorted.sort_by(|a, b| a.0.cmp(b.0));
-                for (i, (k, v)) in sorted.into_iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    write_json_str(k, out);
-                    out.push(':');
-                    v.write_canonical_json(out);
-                }
-                out.push('}');
-            }
-        }
-    }
-
-    fn write_json(&self, out: &mut String) {
-        match self {
-            Json::Null => out.push_str("null"),
-            Json::Bool(true) => out.push_str("true"),
-            Json::Bool(false) => out.push_str("false"),
-            Json::Num(n) => out.push_str(n),
-            Json::Str(s) => write_json_str(s, out),
-            Json::Arr(items) => {
-                out.push('[');
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    item.write_json(out);
-                }
-                out.push(']');
-            }
-            Json::Obj(entries) => {
-                out.push('{');
-                for (i, (k, v)) in entries.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    write_json_str(k, out);
-                    out.push(':');
-                    v.write_json(out);
-                }
-                out.push('}');
-            }
-        }
-    }
-}
-
-fn unescape_pointer_token(token: &str) -> String {
-    if !token.contains('~') {
-        return token.to_owned();
-    }
-    token.replace("~1", "/").replace("~0", "~")
-}
-
-fn write_json_str_inner(s: &str, out: &mut String) {
-    for ch in s.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\u{0008}' => out.push_str("\\b"),
-            '\u{000C}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if (c as u32) < 0x20 => {
-                let b = c as u8;
-                out.push_str(&format!("\\u00{b:02x}"));
-            }
-            c => out.push(c),
-        }
-    }
-}
-
-fn json_escape_inner(bytes: &[u8]) -> Option<Vec<u8>> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let mut out = String::with_capacity(text.len() + 8);
-    write_json_str_inner(text, &mut out);
-    Some(out.into_bytes())
-}
-
-fn write_json_str(s: &str, out: &mut String) {
-    out.push('"');
-    write_json_str_inner(s, out);
-    out.push('"');
-}
-
-struct JsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> JsonParser<'a> {
-    fn skip_ws(&mut self) {
-        while self.pos < self.bytes.len()
-            && matches!(self.bytes[self.pos], b' ' | b'\t' | b'\r' | b'\n')
-        {
-            self.pos += 1;
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn parse_value(&mut self) -> Result<Json, ()> {
-        self.skip_ws();
-        match self.peek().ok_or(())? {
-            b'n' => self.eat_lit(b"null").map(|()| Json::Null),
-            b't' => self.eat_lit(b"true").map(|()| Json::Bool(true)),
-            b'f' => self.eat_lit(b"false").map(|()| Json::Bool(false)),
-            b'"' => self.parse_string().map(Json::Str),
-            b'[' => self.parse_array(),
-            b'{' => self.parse_object(),
-            b'-' | b'0'..=b'9' => self.parse_number(),
-            _ => Err(()),
-        }
-    }
-
-    fn eat_lit(&mut self, lit: &[u8]) -> Result<(), ()> {
-        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
-            self.pos += lit.len();
-            Ok(())
-        } else {
-            Err(())
-        }
-    }
-
-    fn parse_number(&mut self) -> Result<Json, ()> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        match self.peek() {
-            Some(b'0') => self.pos += 1,
-            Some(b'1'..=b'9') => {
-                self.pos += 1;
-                while matches!(self.peek(), Some(b'0'..=b'9')) {
-                    self.pos += 1;
-                }
-            }
-            _ => return Err(()),
-        }
-        if self.peek() == Some(b'.') {
-            self.pos += 1;
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(());
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-        if matches!(self.peek(), Some(b'e' | b'E')) {
-            self.pos += 1;
-            if matches!(self.peek(), Some(b'+' | b'-')) {
-                self.pos += 1;
-            }
-            if !matches!(self.peek(), Some(b'0'..=b'9')) {
-                return Err(());
-            }
-            while matches!(self.peek(), Some(b'0'..=b'9')) {
-                self.pos += 1;
-            }
-        }
-        let s = std::str::from_utf8(&self.bytes[start..self.pos]).map_err(|_| ())?;
-        Ok(Json::Num(s.to_owned()))
-    }
-
-    fn parse_string(&mut self) -> Result<String, ()> {
-        if self.peek() != Some(b'"') {
-            return Err(());
-        }
-        self.pos += 1;
-        let mut out = String::new();
-        while self.pos < self.bytes.len() {
-            let b = self.bytes[self.pos];
-            if b == b'"' {
-                self.pos += 1;
-                return Ok(out);
-            }
-            if b < 0x20 {
-                return Err(());
-            }
-            if b == b'\\' {
-                self.pos += 1;
-                let esc = self.peek().ok_or(())?;
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{0008}'),
-                    b'f' => out.push('\u{000C}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let u1 = self.parse_hex4()?;
-                        if (0xD800..=0xDBFF).contains(&u1) {
-                            self.eat_lit(b"\\u")?;
-                            let u2 = self.parse_hex4()?;
-                            if !(0xDC00..=0xDFFF).contains(&u2) {
-                                return Err(());
-                            }
-                            let cp =
-                                0x10000 + (((u1 as u32 - 0xD800) << 10) | (u2 as u32 - 0xDC00));
-                            out.push(char::from_u32(cp).ok_or(())?);
-                        } else {
-                            out.push(char::from_u32(u1 as u32).ok_or(())?);
-                        }
-                    }
-                    _ => return Err(()),
-                }
-                continue;
-            }
-            let rest = std::str::from_utf8(&self.bytes[self.pos..]).map_err(|_| ())?;
-            let ch = rest.chars().next().ok_or(())?;
-            out.push(ch);
-            self.pos += ch.len_utf8();
-        }
-        Err(())
-    }
-
-    fn parse_hex4(&mut self) -> Result<u16, ()> {
-        let slice = self.bytes.get(self.pos..self.pos + 4).ok_or(())?;
-        let mut val = 0u16;
-        for &b in slice {
-            let d = match b {
-                b'0'..=b'9' => (b - b'0') as u16,
-                b'a'..=b'f' => (b - b'a' + 10) as u16,
-                b'A'..=b'F' => (b - b'A' + 10) as u16,
-                _ => return Err(()),
-            };
-            val = (val << 4) | d;
-        }
-        self.pos += 4;
-        Ok(val)
-    }
-
-    fn parse_array(&mut self) -> Result<Json, ()> {
-        self.pos += 1;
-        self.skip_ws();
-        let mut items = Vec::new();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            return Ok(Json::Arr(items));
-        }
-        loop {
-            items.push(self.parse_value()?);
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                    self.skip_ws();
-                }
-                Some(b']') => {
-                    self.pos += 1;
-                    return Ok(Json::Arr(items));
-                }
-                _ => return Err(()),
-            }
-        }
-    }
-
-    fn parse_object(&mut self) -> Result<Json, ()> {
-        self.pos += 1;
-        self.skip_ws();
-        let mut entries = Vec::new();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(Json::Obj(entries));
-        }
-        loop {
-            self.skip_ws();
-            let key = self.parse_string()?;
-            self.skip_ws();
-            if self.peek() != Some(b':') {
-                return Err(());
-            }
-            self.pos += 1;
-            let val = self.parse_value()?;
-            entries.push((key, val));
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => {
-                    self.pos += 1;
-                    self.skip_ws();
-                }
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(Json::Obj(entries));
-                }
-                _ => return Err(()),
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proofs_harness::{Held, claim, hold, proptest::prelude::any};
 
     #[test]
     fn json_parser_round_trips_escapes_unicode_surrogates_and_pointers() {
-        let input = concat!(
-            r#"{"a/b":"hi \"there\"\n\uD83C\uDF0A","#,
-            r#""c~d":[1,-2.5,true,null,{"k":"before ***** after"}]}"#,
-        )
-        .as_bytes();
-        let mut doc = Json::parse(input).unwrap();
+        let src = br#"{"a/b":"hi \"there\"\n\uD83C\uDF0A","c~d":[1,-2.5,true,null,{"k":"before ***** after"}],"a/b":0}"#;
+        let mut doc = Json::parse(src).unwrap();
         assert_eq!(
             doc.pointer("/a~1b"),
             Some(&Json::Str("hi \"there\"\n🌊".into()))
         );
-        assert_eq!(
-            doc.pointer("/c~0d/4/k"),
-            Some(&Json::Str("before ***** after".into()))
-        );
-        if let Some(Json::Str(s)) = doc.pointer_mut("/c~0d/4/k") {
-            s.replace_range(7..12, "HELLO");
+        let Some(Json::Str(text)) = doc.pointer_mut("/c~0d/4/k") else {
+            panic!("missing pointer")
+        };
+        assert_eq!(text, "before ***** after");
+        text.replace_range(7..12, "HELLO");
+        let encoded = r#"{"a/b":"hi \"there\"\n🌊","c~d":[1,-2.5,true,null,{"k":"before HELLO after"}],"a/b":0}"#;
+        assert_eq!(doc.to_json_string(), encoded);
+        assert_eq!(Json::parse(encoded.as_bytes()).unwrap(), doc);
+        for bad in [
+            r#""\uD83C""#,
+            r#""\uDF0A""#,
+            r#""\uD83C\u0041""#,
+            "01",
+            "1e",
+            "[0,]",
+        ] {
+            assert!(Json::parse(bad.as_bytes()).is_err(), "{bad}");
         }
-        let encoded = doc.to_json_string();
-        let reparsed = Json::parse(encoded.as_bytes()).unwrap();
-        assert_eq!(reparsed, doc);
-        assert_eq!(
-            reparsed.pointer("/c~0d/4/k"),
-            Some(&Json::Str("before HELLO after".into()))
-        );
     }
 
     #[test]
     fn locates_span_inside_bound_json_object_ancestor() {
-        let orig =
-            Json::parse(br#"{"z":"line1\n\"q\"","nested":{"k":"before ***** after"}}"#).unwrap();
-        let pos = locate_in_serialized_json(&orig, "/nested/k", 7, 5).unwrap() as usize;
-        let ser = orig.to_canonical_json_string();
-        assert_eq!(&ser[pos..pos + 5], "*****");
+        let doc =
+            Json::parse(br#"{"z":"z","nested":[{"k":"before ***** after"}],"a":"line1\n\"q\""}"#)
+                .unwrap();
+        let prefix = br#"{"a":"line1\n\"q\"","nested":[{"k":"before "#;
+        let locate = |ptr, start, len| locate_in_serialized_json(&doc, ptr, start, len);
+        assert_eq!(locate("/nested/0/k", 7, 5), Some(prefix.len() as u64));
+        assert_eq!(locate("/nested/0/k", 7, 6), None);
+        assert_eq!(locate("/nested/0/k", u64::MAX, 1), None);
+        assert_eq!(locate("/nested/1/k", 7, 5), None);
+
+        // A literal prefix can overlap the replacement marker used by older gates.
+        let head = "__ONEIRON_LOCATE_SPAN_SENTINEL_7F3A";
+        let text = Json::Str(format!("{head}****"));
+        let start = head.len() as u64;
+        assert_eq!(
+            locate_in_serialized_json(&text, "", start, 4),
+            Some(start + 1)
+        );
     }
 
     #[test]
-    fn json_escape_inner_produces_valid_json_string_for_newlines_quotes_backslashes_and_controls() {
-        let secret = "line1\n\"quoted\"\\path\t\r\u{0007}end";
-        let escaped = json_escape_inner(secret.as_bytes()).unwrap();
-        let wrapped = format!("\"{}\"", std::str::from_utf8(&escaped).unwrap());
-        let parsed = Json::parse(wrapped.as_bytes()).unwrap();
-        assert_eq!(parsed, Json::Str(secret.to_owned()));
+    fn json_escape_inner_produces_valid_json_string_for_newlines_quotes_backslashes_and_controls()
+    -> Held {
+        let secret = b"line1\n\"quoted\"\\path\t\r\x07end";
+        let escaped = json_escape_inner(secret).unwrap();
+        assert_eq!(escaped, br#"line1\n\"quoted\"\\path\t\r\u0007end"#);
+        assert!(json_escape_inner(&[0xff]).is_none());
+        hold(
+            "masked UTF-8 session wire offsets",
+            (any::<String>(), 1usize..65),
+            |(text, width)| {
+                let escaped = json_escape_inner(text.as_bytes()).unwrap();
+                let prefix = String::from_utf8(escaped).unwrap();
+                let mask = "*".repeat(width);
+                let wire = format!(r#""{prefix}{mask}""#);
+                let doc = Json::parse(wire.as_bytes()).map_err(|()| "invalid escaped JSON")?;
+                claim(
+                    doc == Json::Str(format!("{text}{mask}")),
+                    "text changed during escaping",
+                )?;
+                let position = locate_in_serialized_json(&doc, "", text.len() as u64, width as u64);
+                claim(
+                    position == Some(1 + prefix.len() as u64),
+                    "mask offset must count encoded bytes",
+                )
+            },
+        )
     }
 
     #[test]
-    fn kept_version_row_merges_turns_for_same_version_and_replaces_on_newer_version() {
+    fn kept_version_row_merges_turns_for_same_version_and_replaces_on_newer_version() -> Held {
         let p = Purpose::new("test.session_kept");
-        let v1 = Id::of(p, &[b"v1"]);
-        let v2 = Id::of(p, &[b"v2"]);
-        let sess = Id::of(p, &[b"s1"]);
-        let conv = Id::of(p, &[b"c1"]);
-        let room = Id::of(p, &[b"r1"]);
-        let t1 = KeptTurn {
+        let [v1, v2, sess, conv, room] =
+            [b"v1", b"v2", b"s1", b"c1", b"r1"].map(|tag| Id::of(p, &[tag]));
+        let [t1, t2, t3] = [b"t1", b"t2", b"t3"].map(|tag| KeptTurn {
             room,
-            turn: Id::of(p, &[b"t1"]),
-        };
-        let t2 = KeptTurn {
-            room,
-            turn: Id::of(p, &[b"t2"]),
-        };
-        let t3 = KeptTurn {
-            room,
-            turn: Id::of(p, &[b"t3"]),
-        };
+            turn: Id::of(p, &[tag]),
+        });
 
         let r1 = KeptVersionRow::record_landing(None, v1, 100, sess, conv, Some(t1));
         assert!(r1.covers(v1, 100, None));
@@ -2777,15 +2201,46 @@ mod tests {
         assert!(!r1.covers(v1, 100, Some(t2)));
         assert!(!r1.covers(v1, 101, Some(t1)));
 
-        let r1_more = KeptVersionRow::record_landing(Some(r1), v1, 100, sess, conv, Some(t2));
-        assert!(r1_more.covers(v1, 100, Some(t1)));
-        assert!(r1_more.covers(v1, 100, Some(t2)));
-        assert_eq!(r1_more.turns.len(), 2);
-
-        let r2 = KeptVersionRow::record_landing(Some(r1_more), v2, 200, sess, conv, Some(t3));
-        assert!(!r2.covers(v1, 100, Some(t1)));
-        assert!(r2.covers(v2, 200, Some(t3)));
-        assert!(!r2.covers(v2, 200, Some(t1)));
+        let repeated = proofs_harness::proptest::collection::vec(0usize..3, 0..12);
+        hold(
+            "turns belong only to their landing version",
+            repeated,
+            |replays| {
+                let mut row = r1.clone();
+                for i in std::iter::once(1).chain(replays) {
+                    let turn = [Some(t1), Some(t2), None][i];
+                    row = KeptVersionRow::record_landing(Some(row), v1, 100, sess, conv, turn);
+                    claim(
+                        row.turns.len() == 2
+                            && [t1, t2].iter().all(|t| row.covers(v1, 100, Some(*t))),
+                        "same version must merge without duplicates",
+                    )?;
+                }
+                for (tag, total, session, conversation) in [
+                    (v2, 200, sess, conv),
+                    (v2, 100, sess, conv),
+                    (v1, 200, sess, conv),
+                    (v1, 100, v2, conv),
+                    (v1, 100, sess, v2),
+                ] {
+                    let next = KeptVersionRow::record_landing(
+                        Some(row.clone()),
+                        tag,
+                        total,
+                        session,
+                        conversation,
+                        Some(t3),
+                    );
+                    claim(
+                        next.covers(tag, total, Some(t3))
+                            && !next.covers(tag, total, Some(t1))
+                            && !next.covers(v1, 100, Some(t1)),
+                        "another version must reset the turn set",
+                    )?;
+                }
+                Ok(())
+            },
+        )
     }
 
     #[test]

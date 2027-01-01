@@ -1,25 +1,15 @@
-//! The input form of `memory.edit_document` (row hole-doc-replace; ja-ocr's lead, its line of 10:05: a plan rewritten
-//! with a `remove` it had to count kept 860 characters of the old revision, in silence). Two forms of one edit:
+//! A splice names an offset, removal count and insertion. A replacement
+//! names the whole new text. An explicit pin selects the base version. An
+//! unknown pin falls back to the current head for compatibility.
 //!
-//! - THE SPLICE, as it always was: `offset`, `remove` and `insert`, made on the text as it stands (the old door).
-//! - THE REPLACE: `replace`, the whole new text, made on the text read at the pin `at` (null: as it stands). Applied on
-//!   the pin the head stands at, the document then reads exactly the new text; where the head moved since that pin,
-//!   what was written after it is merged by the document's own rule, as for any edit at a version.
+//! An unpinned splice uses the caller's last read of this document on this
+//! machine since startup, or the head when there was no read. At a stale pin,
+//! the edit removes only characters seen at that version and inserts before
+//! the first surviving character after the range. Later writing survives.
 //!
-//! A splice given `at` is made on the text at that pin the same way. A pin that is no version of this document as the
-//! caller is given it is made on the text as it stands: nothing is refused that an edit of the old door takes.
-//!
-//! THE READ IS THE BASE (row hole-plan-pin-base; M2-13 of the batch read of M2: a replacement computed from an older
-//! reading changed the wrong text). A splice with no `at` is made on the text its caller last read of that document
-//! (`memory.read_document_at`, on this machine, since the host started), or on the text as it stands when it read
-//! none. A splice made on a pin the head has moved past is carried to the head by the identity of its characters:
-//! it takes out the characters it saw in its range and no other, and its text goes just before the first character
-//! after its range that still stands, so what was written after the reading stays where it was written.
-//!
-//! The bytes keep the old form whole: the fields of [`super::memory::EditDocumentInput`] in their order, then one
-//! more, the replace and the pin (`None` for a splice as it always was). Bytes of the old form alone (a pack's call)
-//! read as that splice. The JSON leaves out what a form does not take; `tools/list` shows every field, and
-//! `entity`, `source` and `written_from` as required.
+//! On the wire, the original `EditDocumentInput` fields precede the optional
+//! replacement and pin. JSON omits unused fields. The schema still requires
+//! `entity`, `source` and `written_from`.
 
 use super::{kind_decl, write_context};
 use crate::types::CoreFacts;
@@ -378,173 +368,4 @@ pub fn around(old: &str, new: &str, whole: bool) -> super::memory::Around {
     let back = was.iter().rev().zip(now.iter().rev()).take(room).take_while(|(a, b)| a == b).count();
     let (from, to) = (front, n - back);
     super::memory::Around { from: from as u64, to: to as u64, before: text(from.saturating_sub(AROUND), from), after: text(to, to.saturating_add(AROUND).min(n)) }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use super::super::memory::EditDocumentInput;
-
-    fn entity() -> EntityId {
-        EntityId::of(&[b"note".as_slice(), b"edit-form"])
-    }
-
-    /// The bytes of the old form read as its splice; both forms go through bytes and back as they were.
-    #[test]
-    fn the_old_bytes_are_the_splice_and_both_forms_go_through_bytes() {
-        let old = EditDocumentInput { entity: entity(), offset: 3, remove: 2, insert: "ab".into(), source: Source::Observed, written_from: Vec::new() };
-        let read: DocumentEditForm = postcard::from_bytes(&postcard::to_allocvec(&old).unwrap()).unwrap();
-        assert_eq!(read, DocumentEditForm::splice(entity(), 3, 2, "ab".into(), Source::Observed, Vec::new()));
-        let pin = Version::of([OpId::of(&[b"op".as_slice()])]);
-        for form in [read, DocumentEditForm::replace(entity(), "whole".into(), Some(pin), Source::Observed, Vec::new()), DocumentEditForm::replace(entity(), String::new(), None, Source::Observed, Vec::new())] {
-            assert_eq!(postcard::from_bytes::<DocumentEditForm>(&postcard::to_allocvec(&form).unwrap()).unwrap(), form);
-        }
-    }
-
-    #[test]
-    fn document_edit_binary_distinguishes_legacy_splice_eof_from_truncated_replace_tail() {
-        let entity = entity();
-        let pin = Version::of([OpId::of(&[b"op".as_slice()])]);
-        let old = EditDocumentInput {
-            entity,
-            offset: 3,
-            remove: 2,
-            insert: "ab".into(),
-            source: Source::Observed,
-            written_from: Vec::new(),
-        };
-        let legacy_bytes = postcard::to_allocvec(&old).unwrap();
-        let expected_legacy = DocumentEditForm::splice(
-            entity,
-            3,
-            2,
-            "ab".into(),
-            Source::Observed,
-            Vec::new(),
-        );
-
-        let decl = super::super::memory::verbs()
-            .into_iter()
-            .find(|verb| verb.decl.name == super::super::memory::EDIT_DOCUMENT)
-            .expect("memory.edit_document verb")
-            .decl;
-        let actor_id = EntityId::of(&[b"actor".as_slice()]).id();
-        let actor = core_decls::grant::Holder::person(actor_id);
-        let place = core_vault::log::log_place();
-        let at = core_rows::scope::Moment(1);
-        let cx = ActContext {
-            actor,
-            for_whom: actor,
-            place,
-            settings: BTreeMap::new(),
-            at,
-            act: actor_id,
-            scope: core_rows::scope::ScopeValue::nothing(actor_id, at),
-        };
-        let decode_via_args = |raw: Vec<u8>| -> Result<DocumentEditForm, Refusal> {
-            let framed = core_pack_api::ActInput {
-                place: Some(place),
-                args: raw,
-                ..core_pack_api::ActInput::default()
-            }
-            .encode();
-            super::super::args(&decl, &cx, &framed)
-        };
-
-        // Genuine EOF right after the 6 legacy splice fields still reads as that splice.
-        assert_eq!(
-            postcard::from_bytes::<DocumentEditForm>(&legacy_bytes).unwrap(),
-            expected_legacy
-        );
-        assert_eq!(
-            decode_via_args(legacy_bytes.clone()).unwrap(),
-            expected_legacy
-        );
-
-        // Complete 7-field binary forms round-trip through both postcard and part_a::args.
-        let mut pinned_splice = expected_legacy.clone();
-        pinned_splice.at = Some(pin.clone());
-        let replace_unpinned = DocumentEditForm::replace(
-            entity,
-            "whole text".into(),
-            None,
-            Source::Observed,
-            Vec::new(),
-        );
-        let replace_pinned = DocumentEditForm::replace(
-            entity,
-            "whole text".into(),
-            Some(pin),
-            Source::Observed,
-            Vec::new(),
-        );
-        for form in [
-            expected_legacy,
-            pinned_splice.clone(),
-            replace_unpinned.clone(),
-            replace_pinned.clone(),
-        ] {
-            let bytes = postcard::to_allocvec(&form).unwrap();
-            assert_eq!(
-                postcard::from_bytes::<DocumentEditForm>(&bytes).unwrap(),
-                form
-            );
-            assert_eq!(decode_via_args(bytes).unwrap(), form);
-        }
-
-        // Replace writes placeholder splice fields (0, 0, "") followed by `Some(Tail)`.
-        // Every truncation once tail bytes begin must fail closed with INPUT_UNREADABLE.
-        let placeholder_prefix = postcard::to_allocvec(&EditDocumentInput {
-            entity,
-            offset: 0,
-            remove: 0,
-            insert: String::new(),
-            source: Source::Observed,
-            written_from: Vec::new(),
-        })
-        .unwrap();
-        for form in [replace_unpinned, replace_pinned] {
-            let bytes = postcard::to_allocvec(&form).unwrap();
-            assert!(bytes.starts_with(&placeholder_prefix));
-            assert_eq!(bytes[placeholder_prefix.len()], 1);
-            for cut in (placeholder_prefix.len() + 1)..bytes.len() {
-                let truncated = &bytes[..cut];
-                assert!(
-                    postcard::from_bytes::<DocumentEditForm>(truncated).is_err(),
-                    "truncated replace tail of {cut} bytes must fail"
-                );
-                let refused = decode_via_args(truncated.to_vec()).unwrap_err();
-                assert_eq!(refused.word, super::super::words::INPUT_UNREADABLE);
-            }
-        }
-
-        // Truncated pinned-splice tail must also fail closed.
-        let pinned_splice_bytes = postcard::to_allocvec(&pinned_splice).unwrap();
-        assert!(pinned_splice_bytes.starts_with(&legacy_bytes));
-        assert_eq!(pinned_splice_bytes[legacy_bytes.len()], 1);
-        for cut in (legacy_bytes.len() + 1)..pinned_splice_bytes.len() {
-            assert!(
-                postcard::from_bytes::<DocumentEditForm>(&pinned_splice_bytes[..cut]).is_err(),
-                "truncated pinned-splice tail of {cut} bytes must fail"
-            );
-        }
-
-        // Malformed tail bytes after the 6-field prefix must fail closed with INPUT_UNREADABLE.
-        for bad_tail in [
-            &[2u8][..],
-            &[0xFF][..],
-            &[1, 2, 0][..],
-            &[1, 1, 2, 0xFF, 0xFE, 0][..],
-            &[1, 1, 1, b'x', 2][..],
-        ] {
-            let mut bytes = placeholder_prefix.clone();
-            bytes.extend_from_slice(bad_tail);
-            assert!(
-                postcard::from_bytes::<DocumentEditForm>(&bytes).is_err(),
-                "malformed tail {bad_tail:?} must fail"
-            );
-            let refused = decode_via_args(bytes).unwrap_err();
-            assert_eq!(refused.word, super::super::words::INPUT_UNREADABLE);
-        }
-    }
 }

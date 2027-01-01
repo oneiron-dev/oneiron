@@ -6,8 +6,9 @@ use core_pack_api::rows::form;
 use pack_agent_definitions::forms::Definition;
 use pack_agent_definitions::rules::tree::{Edit, Entry, Tree, fork_tree};
 use proofs_host::decode;
+use proofs_host::models::encode;
 use proptest::prelude::*;
-use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::BTreeMap;
 
 fn zone(id: &str, parent: Option<&str>, key: &str) -> Entry {
@@ -27,25 +28,13 @@ fn block(id: &str, parent: Option<&str>, key: &str, text: &str) -> Entry {
     }
 }
 
-fn replace(id: &str, text: &str) -> Edit {
-    Edit::Replace(id.into(), text.into())
-}
-
-fn drop_(id: &str) -> Edit {
-    Edit::Drop(id.into())
-}
-
-/// A definition that still holds one text.
-fn old(instructions: &str) -> Definition {
-    Definition {
-        name: "Card keeper".into(),
-        instructions: instructions.into(),
-        ..Definition::default()
-    }
-}
-
 fn tree(entries: Vec<Entry>, edits: Vec<Edit>) -> Tree {
-    let made = fork_tree(&old("the old text"), Some(entries), edits);
+    let original = Definition {
+        name: "Card keeper".into(),
+        instructions: "the old text".into(),
+        ..Definition::default()
+    };
+    let made = fork_tree(&original, Some(entries), edits);
     made.unwrap_or_else(|refusal| panic!("the tree is sound: {refusal}"))
 }
 
@@ -54,7 +43,6 @@ fn pool(texts: &[&str]) -> BTreeMap<ContentHash, String> {
     texts.iter().map(addressed).collect()
 }
 
-/// The rule in its plainest form: a recursion over the list, for a tree that is known to be sound.
 fn by_recursion(list: &[Entry], zone: Option<&str>) -> Vec<String> {
     let mut inside: Vec<&Entry> = list
         .iter()
@@ -68,7 +56,6 @@ fn by_recursion(list: &[Entry], zone: Option<&str>) -> Vec<String> {
     inside.into_iter().flat_map(texts).collect()
 }
 
-/// Sound trees with many equal keys and equal texts, each beside the same entries in another order.
 fn sound_trees() -> impl Strategy<Value = (Vec<Entry>, Vec<Entry>)> {
     let row = (
         any::<bool>(),
@@ -112,54 +99,30 @@ fn the_wire_has_the_fields_and_variants_in_the_cards_order_and_by_their_names() 
     let mut entry = block("i", Some("p"), "k", "t");
     entry.labels = vec!["l".into()];
     let wire = [1, b'i', 1, 1, b'p', 1, b'k', 1, 1, b'l', 1, 1, b't'];
-    assert_eq!(postcard::to_allocvec(&entry).unwrap(), wire);
-    assert_eq!(
-        postcard::to_allocvec(&zone("i", None, "k")).unwrap(),
-        [1, b'i', 0, 1, b'k', 0, 0]
-    );
-    let edits = [replace("i", "t"), drop_("i"), Edit::Add(entry.clone())];
-    let wires = [
-        vec![0, 1, b'i', 1, b't'],
-        vec![1, 1, b'i'],
-        [&[2], &wire[..]].concat(),
+    assert_eq!(encode(&entry), wire);
+    assert_eq!(encode(&zone("i", None, "k")), [1, b'i', 0, 1, b'k', 0, 0]);
+    let fields = json!({"id":"i","parent":"p","key":"k","labels":["l"],"text":"t"});
+    let cases = [
+        (
+            Edit::Replace("i".into(), "t".into()),
+            vec![0, 1, b'i', 1, b't'],
+            json!({"Replace":["i","t"]}),
+        ),
+        (
+            Edit::Drop("i".into()),
+            vec![1, 1, b'i'],
+            json!({"Drop":"i"}),
+        ),
+        (
+            Edit::Add(entry),
+            [&[2], &wire[..]].concat(),
+            json!({"Add":fields}),
+        ),
     ];
-    for (edit, wire) in edits.iter().zip(&wires) {
-        assert_eq!(&postcard::to_allocvec(edit).unwrap(), wire);
-        assert_eq!(&decode::<Edit>(wire), edit);
+    for (edit, bytes, named) in cases {
+        assert_eq!(encode(&edit), bytes);
+        assert_eq!(decode::<Edit>(&bytes), edit);
+        assert_eq!(serde_json::to_value(&edit).unwrap(), named);
+        assert_eq!(form::encode(&edit).unwrap(), form::encode(&named).unwrap());
     }
-
-    // The engine's stored form names fields and variants as JSON does: from the same serde names,
-    // a variant as a map of its one name.
-    #[derive(Debug, PartialEq, Serialize, Deserialize)]
-    struct Named {
-        text: Option<String>,
-        labels: Vec<String>,
-        key: String,
-        parent: Option<String>,
-        id: String,
-    }
-    fn named<T: Serialize>(value: &T) -> Vec<u8> {
-        form::encode(value).expect("plain data")
-    }
-    let Entry {
-        id,
-        parent,
-        key,
-        labels,
-        text,
-    } = entry;
-    let by_name = Named {
-        text,
-        labels,
-        key,
-        parent,
-        id,
-    };
-    let [replace, drop_, add] = edits;
-    assert_eq!(
-        named(&replace),
-        named(&BTreeMap::from([("Replace", ("i", "t"))]))
-    );
-    assert_eq!(named(&drop_), named(&BTreeMap::from([("Drop", "i")])));
-    assert_eq!(named(&add), named(&BTreeMap::from([("Add", by_name)])));
 }

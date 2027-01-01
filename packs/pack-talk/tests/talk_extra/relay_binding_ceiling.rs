@@ -1,11 +1,9 @@
 //! The Owner sets on a binding the highest stored band his phone may show: none named, or a binding of before there was
 //! one, is Sensitive.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use crate::laboratory::*;
+use crate::relay::{denied, relay_seats};
 use core_pack_api::rows::readers::Readers;
-use laboratory::*;
 use pack_talk::forms::*;
 use pack_talk::kept_forms::{conversation_row_key, message_body, message_row_key, turn_row_key};
 use pack_talk::{kinds, powers, verbs, words};
@@ -21,12 +19,6 @@ const CEILINGS: [(Option<u8>, u8); 5] = [
     (Some(3), 3),
 ];
 
-fn seats() -> (Lab, LetIn, LetIn) {
-    let mut lab = Lab::open();
-    let (lead, relay) = (lab.lead("lead"), lab.agent("relay", &[]));
-    (lab, lead, relay)
-}
-
 fn bind(
     lab: &mut Lab,
     lead: LetIn,
@@ -39,19 +31,11 @@ fn bind(
     lab.call_raw(lab.room.place, None, verbs::RELAY_BIND, args)
 }
 
-fn shown(lab: &mut Lab, relay: LetIn, binding: Id) -> Vec<String> {
-    let page = lab.mail(relay, binding, None);
-    said(&page)
-        .iter()
-        .map(|(_, text)| text.to_string())
-        .collect()
-}
-
 /// A binding row of before the ceiling, and one with each byte after it: no byte reads Sensitive, a band reads as
 /// itself, and any other ending is no binding.
 #[test]
 fn old_binding_defaults_to_sensitive() {
-    let (mut lab, lead, relay) = seats();
+    let (mut lab, lead, relay) = relay_seats();
     lab.post(Some(lead.key), lab.to(&[lab.owner]), "sensitive");
     let ask = restricted(lab.to(&[lab.owner]), "restricted");
     lab.post_with(Some(lead.key), verbs::TURN_POST, &ask);
@@ -90,7 +74,7 @@ fn old_binding_defaults_to_sensitive() {
             body,
         )]);
         match items {
-            Some(items) => assert_eq!(shown(&mut lab, relay, binding).len(), items, "{tail:?}"),
+            Some(items) => assert_eq!(lab.mail_texts(relay, binding).len(), items, "{tail:?}"),
             None => {
                 let args = lab.mail_args(binding, None, None, 9);
                 denied(lab.call(Some(relay.key), verbs::RELAY_READ, &args));
@@ -131,7 +115,7 @@ fn a_ceiling_is_one_byte_after_the_old_form() {
 /// strictest of its rows, and a sealed one or one with readers of its own shows under none.
 #[test]
 fn pages_check_the_stored_band() {
-    let (mut lab, lead, relay) = seats();
+    let (mut lab, lead, relay) = relay_seats();
     for tail in [&[4u8][..], &[level::SEALED], &[0, 0]] {
         denied(bind(&mut lab, lead, relay, "phone", tail));
     }
@@ -177,53 +161,25 @@ fn pages_check_the_stored_band() {
     for (binding, band) in bound {
         let under = mail.iter().filter(|(stored, _)| *stored <= band);
         let under: Vec<_> = under.map(|(_, text)| text.clone()).collect();
-        assert_eq!(shown(&mut lab, relay, binding), under, "ceiling {band}");
+        assert_eq!(lab.mail_texts(relay, binding), under, "ceiling {band}");
     }
 
     let held = turn_row_key(lab.room.id, id(&mail[0].1));
     let readers = Readers::named([lab.owner, lead.person.0, relay.person.0]);
-    lab.steps.next(verbs::RELAY_READ, |call| {
-        call.answer_over(&Held(call.view, held, readers))
-    });
-    assert_eq!(
-        shown(&mut lab, relay, bound[4].0).len(),
-        5,
-        "one of the six has its own readers"
-    );
-}
-
-/// The view a call is given, one row of it as a row with readers of its own.
-struct Held<'a>(&'a dyn View, RowKey, Readers);
-
-impl Held<'_> {
-    fn hand(&self, table: &Name, key: &[u8], row: Row) -> Row {
-        let own = *table == self.1.table && *key == self.1.key;
-        if own {
-            row.with_readers(Some(self.2.clone()))
-        } else {
-            row
-        }
-    }
-}
-
-impl View for Held<'_> {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        Some(self.hand(&key.table, &key.key, self.0.get(key)?))
-    }
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        let rows = self.0.scan(table, prefix).into_iter();
-        rows.map(|(key, row)| (key.clone(), self.hand(table, &key, row)))
-            .collect()
-    }
-    fn seq(&self) -> u64 {
-        self.0.seq()
-    }
+    lab.vault.hold_rows(&[held], readers);
+    let rest: Vec<_> = mail
+        .iter()
+        .skip(1)
+        .filter(|(band, _)| *band <= 3)
+        .map(|(_, text)| text.clone())
+        .collect();
+    assert_eq!(lab.mail_texts(relay, bound[4].0), rest);
 }
 
 /// A card above a binding's ceiling answers its press as a turn that never was; the binding that shows it settles it.
 #[test]
 fn press_obeys_the_binding() {
-    let (mut lab, lead, relay) = seats();
+    let (mut lab, lead, relay) = relay_seats();
     let [plain, high] = [("plain", &[][..]), ("high", &[3])].map(|(route, tail)| {
         let bound = done(bind(&mut lab, lead, relay, route, tail), &verbs::RELAY_BIND);
         (decode::<RelayBound>(&bound.0).binding, route)

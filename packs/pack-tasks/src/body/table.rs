@@ -161,7 +161,6 @@ impl History {
         Ok(())
     }
 
-    /// The source the task's entries came from, when it has any.
     fn source(&self) -> Option<Id> {
         self.0.first().map(|(row, _)| row.source)
     }

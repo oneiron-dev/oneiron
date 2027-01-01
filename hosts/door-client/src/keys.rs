@@ -476,6 +476,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let folder = dir.path().join("seat");
         let first = OwnKey::make(&folder).unwrap();
+        assert_eq!(OwnKey::open(&folder).unwrap().public(), first.public());
         let named = std::fs::read_to_string(folder.join(OWN_KEY_FILE)).unwrap();
         assert!(
             OwnKey::make(&folder).is_err(),

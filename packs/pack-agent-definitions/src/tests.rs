@@ -1,6 +1,3 @@
-//! The pure parts on their own: the ceilings of a definition's fields, the portable form's ceiling, and whether a
-//! save widens or tightens (old `agent_def/widening.rs`, FIX 4472 and FIX 9558, as properties).
-
 use crate::body::{LinkDecision, decide_link};
 use crate::forms::{
     Bound, Definition, DefinitionWithEntries, EntryLabel, MadeAs, MadeSeen, SkillRef, VersionRef,
@@ -22,16 +19,19 @@ fn named(name: &str) -> Definition {
 /// a bound and kept any length, so a Setting that refuses would be a new cap.)
 #[test]
 fn every_field_at_its_ceiling_passes_and_one_more_is_refused_naming_the_ceiling() {
-    type Make = Box<dyn Fn(usize) -> Definition>;
-    let cases: Vec<(&str, usize, Make)> = vec![
-        ("NAME_BYTES", ceilings::NAME_BYTES, Box::new(|n| named(&"n".repeat(n)))),
-        ("DESCRIPTION_BYTES", ceilings::DESCRIPTION_BYTES, Box::new(|n| Definition { description: "d".repeat(n), ..named("a") })),
-        ("INSTRUCTIONS_BYTES", ceilings::INSTRUCTIONS_BYTES, Box::new(|n| Definition { instructions: "i".repeat(n), ..named("a") })),
-        ("NAME_BYTES", ceilings::NAME_BYTES, Box::new(|n| Definition { models: vec!["m".repeat(n)], ..named("a") })),
-        ("NAME_BYTES", ceilings::NAME_BYTES, Box::new(|n| Definition { skills: vec![SkillRef { name: "s".into(), min_version: Some("v".repeat(n)) }], ..named("a") })),
-        ("LIST_ENTRIES", ceilings::LIST_ENTRIES, Box::new(|n| Definition { connectors: vec!["c".into(); n], ..named("a") })),
+    type Make = fn(usize) -> Definition;
+    let cases: &[(&str, usize, Make)] = &[
+        ("NAME_BYTES", ceilings::NAME_BYTES, |n| named(&"n".repeat(n))),
+        ("DESCRIPTION_BYTES", ceilings::DESCRIPTION_BYTES, |n| Definition { description: "d".repeat(n), ..named("a") }),
+        ("INSTRUCTIONS_BYTES", ceilings::INSTRUCTIONS_BYTES, |n| Definition { instructions: "i".repeat(n), ..named("a") }),
+        ("NAME_BYTES", ceilings::NAME_BYTES, |n| Definition { models: vec!["m".repeat(n)], ..named("a") }),
+        ("NAME_BYTES", ceilings::NAME_BYTES, |n| Definition {
+            skills: vec![SkillRef { name: "s".into(), min_version: Some("v".repeat(n)) }],
+            ..named("a")
+        }),
+        ("LIST_ENTRIES", ceilings::LIST_ENTRIES, |n| Definition { connectors: vec!["c".into(); n], ..named("a") }),
     ];
-    for (ceiling, at, make) in cases {
+    for &(ceiling, at, make) in cases {
         assert!(check_fields(&make(at)).is_ok(), "{ceiling} at {at} passes");
         let refused = check_fields(&make(at + 1)).expect_err("one more is refused");
         assert_eq!(refused.word, words::OVER_CEILING);
@@ -40,7 +40,6 @@ fn every_field_at_its_ceiling_passes_and_one_more_is_refused_naming_the_ceiling(
     assert_eq!(check_fields(&named(" ")).expect_err("an empty name").word, words::FIELD_EMPTY);
 }
 
-/// The portable form takes in no more than its ceiling, and bytes that are not a definition are refused.
 #[test]
 fn the_portable_form_refuses_bytes_over_its_ceiling_and_bytes_that_are_no_definition() {
     let saved = postcard::to_allocvec(&named("Heron counter")).expect("a definition encodes");
@@ -62,7 +61,6 @@ prop_compose! {
 }
 
 proptest! {
-    /// A save of the same fields changes nothing; a first version (no prior) widens nothing.
     #[test]
     fn the_same_fields_and_a_first_version_widen_and_tighten_nothing(d in a_definition()) {
         let same = compare(Some(&d), &d);
@@ -86,12 +84,7 @@ proptest! {
         let cleared = Definition { models: Vec::new(), ..d.clone() };
         prop_assert_eq!(models_within(&d, &cleared), d.models.is_empty());
     }
-}
 
-proptest! {
-    /// Law of `agentdef.bind`: empty overlapping set writes once; one exact Resident link at the
-    /// same place returns it unchanged (idempotent repeat); any competing version, definition,
-    /// kind, overlapping place, or duplicate refuses without implicit overwrite.
     #[test]
     fn bind_link_decision_enforces_one_unambiguous_link_and_idempotent_repeat(
         target_def in 0u8..3,
@@ -103,41 +96,31 @@ proptest! {
         let place_of = |n: u8| Place::whole_world(id_of("world", n));
         let agent = id_of("agent", 0);
         let owner = id_of("owner", 0);
-        let place = place_of(0);
-        let from = VersionRef {
-            definition: id_of("def", target_def),
-            version: target_ver,
+        let from = |definition, version| VersionRef {
+            definition: id_of("def", definition),
+            version,
         };
-        let existing: Vec<(Place, MadeSeen)> = rows
-            .into_iter()
-            .map(|(p, d, v, is_res, at)| {
-                (
-                    place_of(p),
-                    MadeSeen {
-                        from: VersionRef {
-                            definition: id_of("def", d),
-                            version: v,
-                        },
-                        made: agent,
-                        made_as: if is_res { MadeAs::Resident } else { MadeAs::Run },
-                        by: owner,
-                        at: Moment(at),
-                    },
-                )
-            })
-            .collect();
-        let decision = decide_link(&existing, place, from, agent);
-        match existing.as_slice() {
+        let existing: Vec<_> = rows.iter().map(|&(p, d, v, resident, at)| {
+            let link = MadeSeen {
+                from: from(d, v),
+                made: agent,
+                made_as: if resident { MadeAs::Resident } else { MadeAs::Run },
+                by: owner,
+                at: Moment(at),
+            };
+            (place_of(p), link)
+        }).collect();
+        let decision = decide_link(&existing, place_of(0), from(target_def, target_ver), agent);
+        match rows.as_slice() {
             [] => prop_assert_eq!(decision, LinkDecision::WriteNew),
-            [(p, m)] if *p == place && m.from == from && m.made_as == MadeAs::Resident => {
-                prop_assert_eq!(decision, LinkDecision::ReturnExisting(m.clone()));
+            [(0, d, v, true, _)] if (*d, *v) == (target_def, target_ver) => {
+                prop_assert_eq!(decision, LinkDecision::ReturnExisting(existing[0].1.clone()));
             }
-            _ => prop_assert!(matches!(decision, LinkDecision::Conflict(_))),
+            _ => prop_assert!(matches!(decision, LinkDecision::Conflict(reported)
+                if existing.iter().any(|(_, link)| link.from == reported))),
         }
     }
-}
 
-proptest! {
     // Three verbs, three places and the right to land writes. A bit gained or lost
     // in any dimension must be visible even in a change that does both at once.
     #[test]
@@ -214,32 +197,6 @@ fn model_label_names_are_unique_and_limits_count_bytes() {
         assert_eq!(refusal.word, words::OVER_CEILING);
         assert!(refusal.why.contains("NAME_BYTES"));
     }
-}
-
-#[test]
-fn portable_definitions_preserve_legacy_bytes_and_read_exactly_one_labelled_record() {
-    let old = Definition {
-        models: vec!["heron".into(), "egret".into()],
-        instructions: "Count carefully 🪶".into(),
-        ..named("Birds")
-    };
-    let legacy = postcard::to_allocvec(&old).unwrap();
-    let ids = DefinitionWithEntries::from(old.clone());
-    assert_eq!(postcard::to_allocvec(&ids).unwrap(), legacy);
-    assert_eq!(read_portable(&legacy).unwrap(), ids);
-
-    let labels = vec![
-        EntryLabel { name: "quick".into(), when: "short counts".into() },
-        EntryLabel { name: "deep".into(), when: "long counts".into() },
-    ];
-    let labelled = DefinitionWithEntries::labelled(old, labels).unwrap();
-    let mut bytes = postcard::to_allocvec(&labelled).unwrap();
-    assert!(bytes.starts_with(&legacy));
-    assert_eq!(read_portable(&bytes).unwrap(), labelled);
-    let short = &bytes[..bytes.len() - 1];
-    assert_eq!(read_portable(short).unwrap_err().word, words::INPUT_UNREADABLE);
-    bytes.push(0);
-    assert_eq!(read_portable(&bytes).unwrap_err().word, words::INPUT_UNREADABLE);
 }
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).

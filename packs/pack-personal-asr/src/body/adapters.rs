@@ -4,7 +4,7 @@ use super::{AsrBody, adapters_of, answer, draft, in_force, person, place_of, row
 use crate::forms::{AdapterRef, AdapterSeen, AdaptersListed, InForce};
 use crate::rows::{self, AdapterRow, AdapterState};
 use crate::scoring;
-use crate::{kinds, verbs, words};
+use crate::{verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Place;
@@ -28,14 +28,15 @@ pub(crate) fn compared_with(candidate: &AdapterRow, now: Option<&AdapterRow>) ->
 /// The batch that puts `next` in force and retires `now`; `next.before` is set to `before`. Each row stays where it
 /// stands; a new one (a candidate the settle job promotes as it writes it) is written at `new_at`.
 pub(crate) fn put_in_force(mut batch: Batch, view: &dyn View, new_at: Place, person: Id, next: &AdapterRow, now: Option<&AdapterRow>, before: Option<u32>) -> Batch {
+    let write = |row: AdapterRow| {
+        let key = rows::adapter_key(person, row.run);
+        let at = place_of(view, &key, new_at);
+        draft(key, at, &row)
+    };
     if let Some(now) = now {
-        let key = rows::adapter_key(person, now.run);
-        let retired = AdapterRow { state: AdapterState::Retired, ..now.clone() };
-        batch = batch.put(draft(key.clone(), kinds::ADAPTER, place_of(view, &key, new_at), &retired));
+        batch = batch.put(write(AdapterRow { state: AdapterState::Retired, ..now.clone() }));
     }
-    let key = rows::adapter_key(person, next.run);
-    let next = AdapterRow { state: AdapterState::InForce, before, ..next.clone() };
-    batch.put(draft(key.clone(), kinds::ADAPTER, place_of(view, &key, new_at), &next))
+    batch.put(write(AdapterRow { state: AdapterState::InForce, before, ..next.clone() }))
 }
 
 impl AsrBody {
@@ -59,7 +60,7 @@ impl AsrBody {
         }
         // The version in force is the person's at ANY place: promoted from a facet where it does not stand, the
         // retire of it is outside the act's place and the Gate refuses the whole act; never two in force.
-        let everywhere: Vec<AdapterRow> = rows_anywhere(view, &kinds::ADAPTER, person, "adapter");
+        let everywhere: Vec<AdapterRow> = rows_anywhere(view, person);
         let now = in_force(&everywhere);
         let not_better = |nb: scoring::NotBetter| Refusal::new(words::NOT_BETTER, format!("not promoted: {}", nb.says()));
         let against = compared_with(candidate, now).map_err(not_better)?;

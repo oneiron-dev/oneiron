@@ -19,8 +19,8 @@ use crate::view::NarrowedView;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_checkin::{
-    Act, AskPlan, AskRow, AskTo, Asker, GuardedEffect, Ladder, Mode, PowerAsk, ProofKind,
-    ProofWanted, Reply, RiskCause, Rung, RungKind, Silence, Undo, classes,
+    Act, AskPlan, AskRow, Asker, GuardedEffect, Ladder, PowerAsk, ProofKind, Reply, RiskCause,
+    Undo, classes,
 };
 use core_decls::grant::{GrantId, Holder, Reach};
 use core_decls::setting::Value;
@@ -277,8 +277,8 @@ pub(crate) fn plan_and_ladder(
     place: &Place,
     never: &BTreeSet<Id>,
 ) -> Result<(AskPlan, Ladder), Refusal> {
-    let owners = core_grant::owners(&read.folded.grant, &read.folded.people);
-    match cause {
+    let mut owners = core_grant::owners(&read.folded.grant, &read.folded.people);
+    let holders = match cause {
         RiskCause::ProgramOwnProof => {
             if owners.as_slice() != [requester] {
                 return Err(Refusal::new(
@@ -286,58 +286,12 @@ pub(crate) fn plan_and_ladder(
                     "only a sole Owner's program may ask for own proof",
                 ));
             }
-            let plan = AskPlan {
-                to: AskTo::OwnProof(requester),
-                proof: ProofWanted {
-                    answer: Some([ProofKind::HolderKey].into()),
-                    quorum: None,
-                    window_ms: None,
-                },
-                silence: Silence::Hold,
-                mode: Mode::AlwaysAsk,
-                bypassed_by: Vec::new(),
-            };
-            let ladder = Ladder {
-                rungs: vec![Rung {
-                    kind: RungKind::Owners,
-                    people: vec![requester],
-                    waits_ms: None,
-                }],
-                skipped: Vec::new(),
-            };
-            Ok((plan, ladder))
+            return Ok(super::own_proof_ask(
+                requester,
+                [ProofKind::HolderKey].into(),
+            ));
         }
-        RiskCause::RiskyPower => {
-            let eligible: Vec<PersonId> = owners
-                .into_iter()
-                .filter(|p| !never.contains(&p.0))
-                .collect();
-            let plan = AskPlan {
-                to: AskTo::Ladder,
-                proof: ProofWanted {
-                    answer: Some([ProofKind::ConfirmByHand, ProofKind::HolderKey].into()),
-                    quorum: None,
-                    window_ms: None,
-                },
-                silence: Silence::Hold,
-                mode: Mode::AlwaysAsk,
-                bypassed_by: Vec::new(),
-            };
-            let mut ladder = Ladder {
-                rungs: Vec::new(),
-                skipped: Vec::new(),
-            };
-            if eligible.is_empty() {
-                ladder.skipped.push(RungKind::Owners);
-            } else {
-                ladder.rungs.push(Rung {
-                    kind: RungKind::Owners,
-                    people: eligible,
-                    waits_ms: None,
-                });
-            }
-            Ok((plan, ladder))
-        }
+        RiskCause::RiskyPower => Vec::new(),
         RiskCause::MissingPower => {
             let chain = judge::parent_chain_of(read, place)?;
             let after = judge::pause_after(read, &chain).unwrap_or(Value::Absent);
@@ -354,44 +308,11 @@ pub(crate) fn plan_and_ladder(
                     .collect();
             holders.sort();
             holders.dedup();
-            let eligible_owners: Vec<PersonId> = owners
-                .into_iter()
-                .filter(|p| !never.contains(&p.0))
-                .collect();
-            let plan = AskPlan {
-                to: AskTo::Ladder,
-                proof: ProofWanted {
-                    answer: Some([ProofKind::ConfirmByHand, ProofKind::HolderKey].into()),
-                    quorum: None,
-                    window_ms: None,
-                },
-                silence: Silence::Hold,
-                mode: Mode::AlwaysAsk,
-                bypassed_by: Vec::new(),
-            };
-            let mut ladder = Ladder {
-                rungs: Vec::new(),
-                skipped: Vec::new(),
-            };
-            if !holders.is_empty() {
-                ladder.rungs.push(Rung {
-                    kind: RungKind::Holders,
-                    people: holders,
-                    waits_ms: None,
-                });
-            }
-            if eligible_owners.is_empty() {
-                ladder.skipped.push(RungKind::Owners);
-            } else {
-                ladder.rungs.push(Rung {
-                    kind: RungKind::Owners,
-                    people: eligible_owners,
-                    waits_ms: None,
-                });
-            }
-            Ok((plan, ladder))
+            holders
         }
-    }
+    };
+    owners.retain(|p| !never.contains(&p.0));
+    Ok(super::ask_holders_and_owners(holders, owners))
 }
 
 /// Parks one missing-power proposal as an ordinary [`HeldAct`] and one ordinary [`AskRow`] (with
@@ -758,62 +679,7 @@ pub(crate) fn hold_for_power(
         clear: Vec::new(),
         keep_answer: None,
     };
-    let active_cut = crate::call::run_cut::cut_for(read, f).ok().flatten();
-    let outer_read = match &f.origin {
-        Origin::Nested { read: above, .. } => above
-            .iter()
-            .map(|(k, v)| {
-                (
-                    k.clone(),
-                    *v,
-                    read.snapshot
-                        .get(k)
-                        .map_or(hold.effective_place, |r| r.place),
-                )
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
-    let open_ctx = crate::commit::run_measure::CallContext {
-        request_digest: f.request,
-        output_digest: None,
-        is_read: !f.row.entry.decl.is_write(),
-        is_plain_read: false,
-        is_money_hold: false,
-        is_wait_call: true,
-        has_prior_stage: true,
-        producer: None,
-        agent_id: active_cut.as_ref().map(|a| a.record.agent).or_else(|| {
-            crate::call::run_cut::agent_run_of(read, f, active_cut.as_ref()).map(|r| r.agent)
-        }),
-        work_of_try: f
-            .work_of_try()
-            .or_else(|| active_cut.as_ref().map(|a| core_run::WorkId(a.record.work))),
-        served: Vec::new(),
-        inner_read: Vec::new(),
-        outer_read,
-        run_facts: Vec::new(),
-        held_id: Some(row.id),
-        ask_id: Some(row.ask),
-        outcome_of_call: None,
-    };
-    match crate::commit::commit_measured_at(
-        gate,
-        plan,
-        times,
-        Some(f.request),
-        crate::call::made_with::kept(&read.snapshot, f).into(),
-        open_ctx,
-    ) {
-        Ok(done) => CallAnswer::Held {
-            held: row.id,
-            receipt: done.receipt,
-        },
-        Err(r) => CallAnswer::Refused {
-            refusal: r,
-            receipt: None,
-        },
-    }
+    row.commit(gate, read, f, plan, &f.row.entry.decl, times)
 }
 
 /// Caller's own actual read scope for a proposal that has no grant of the missing power.
@@ -1346,25 +1212,28 @@ pub(crate) fn verify_direct_always_grant(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::call::invitee::accept_on_own_proof;
-    use crate::call::{Flight, FromOuter, HandedValue, read_held, resume_held};
-    use crate::core_body::part_a::project as project_body;
+    use crate::call::tests::{
+        at, done, held_of, refused,
+        rooted::{Caller, Device, Vault, open_args},
+    };
+    use crate::call::{flight_of, read_held, resume_held};
     use crate::core_body::part_a::setting as setting_body;
     use crate::core_body::part_b::checkin::{
-        ANSWER, AnswerArgs, AnswerWithGrantArgs, ModeChange, OPEN_ASKS, OWN_ASK_STATE,
-        OWN_HELD_ACTS, OpenAskSeen, OwnAskSeen, OwnHeldActSeen, WRITE_MODE_ROW,
+        ANSWER, AnswerArgs, AnswerWithGrantArgs, OPEN_ASKS, OWN_ASK_STATE, OWN_HELD_ACTS,
+        OpenAskSeen, OwnAskSeen, OwnHeldActSeen,
     };
     use crate::core_body::part_b::grant::{GIVE, SHOW, Shown, TAKE_BACK};
     use crate::core_body::part_b::machine::ShowLinkArgs;
-    use crate::core_body::part_b::people::{InviteArgs, Invited};
     use crate::core_body::part_b::secret::PUT as STORE_SECRET;
     use crate::open::{OpenArgs, Start, StoreAt, vault_place};
     use crate::tick::TickBudget;
-    use crate::types::{CallId, CallReq, HeldId, Ports};
+    use crate::types::{CallId, HeldId};
     use core_base::fingerprint::Purpose;
-    use core_checkin::{Author, Mode, ModeRow, Subject, Whom, mode_row_id};
+    use core_checkin::{Mode, Whom};
     use core_decls::grant::{GrantKind, roles};
-    use core_gate_read::opening::{GrantBeneficiary, GrantChangeTarget};
+    use core_gate_read::opening::{
+        GrantBeneficiary, GrantChangeTarget, OfferedAnswer, OpeningPreview,
+    };
     use core_grant::fold::{Give, TakeBack};
     use core_machine::MachineClass;
     use core_machine::pairing::{ChallengeBoundPin, LinkAnswer};
@@ -1372,14 +1241,13 @@ mod tests {
         ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
         HookOutcome, HookPoint, Pin, VerbDecl, Version,
     };
-    use core_people::proof::PURPOSE_CALLER_PROOF;
-    use core_people::{PersonKind, Presented};
-    use core_project::moves::{NewCard, birth_of, root_id};
-    use core_project::revision::SignedRevision;
-    use core_project::{CardId, Slice};
-    use core_rows::scope::{Axis, Moment};
-    use core_secret::{KeyHandle, Keystore};
-    use std::path::PathBuf;
+    use core_people::PersonKind;
+    use core_project::Slice;
+    use core_project::moves::{NewCard, root_id};
+    use core_rows::scope::Axis;
+    use core_secret::Keystore;
+    use proofs_host::openings::{at as frame_at, plain};
+    use serde::de::DeserializeOwned;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tempfile::TempDir;
@@ -1409,24 +1277,17 @@ mod tests {
                 guarded: true,
             },
         ];
-        d.verbs = vec![
+        let write = |verb, effect| {
             VerbDecl::write(
-                VERB_DO,
+                verb,
                 Name::new("pw_probe.tag"),
                 Name::new("pw_probe.done"),
                 classes::REVERSIBLE_WORK,
                 core_pack_api::Undo::Unstated,
-                &[EFF_WORK],
-            ),
-            VerbDecl::write(
-                VERB_GUARDED,
-                Name::new("pw_probe.tag"),
-                Name::new("pw_probe.done"),
-                classes::REVERSIBLE_WORK,
-                core_pack_api::Undo::Unstated,
-                &[EFF_GUARDED],
-            ),
-        ];
+                &[effect],
+            )
+        };
+        d.verbs = vec![write(VERB_DO, EFF_WORK), write(VERB_GUARDED, EFF_GUARDED)];
         d
     }
 
@@ -1492,405 +1353,160 @@ mod tests {
         }
     }
 
-    struct Dev {
-        id: PersonId,
-        keys: Keystore,
-        handle: KeyHandle,
-    }
-
-    impl Dev {
-        fn present(&self, gate: &Gate, call: CallId, t: Times) -> Presented {
-            let msg = gate.challenge_for(call, t).message();
-            let sig = self
-                .keys
-                .sign(&self.handle, PURPOSE_CALLER_PROOF, &msg)
-                .expect("sign");
-            Presented::Key {
-                key: self.keys.public(&self.handle).expect("pub"),
-                signature: sig,
-            }
+    fn on_disk(dir: &TempDir, runs: &Arc<AtomicUsize>, times: Times) -> OpenArgs {
+        let decl = probe_decl();
+        let body = ProbeBody {
+            pin: decl.pin(),
+            runs: runs.clone(),
+        };
+        OpenArgs {
+            store: StoreAt::Folder(dir.path().join("store")),
+            keystore: Keystore::open(&dir.path().join("keys")).expect("owner keys"),
+            first_person: "Ann".into(),
+            times,
+            ..open_args(vec![decl], vec![Arc::new(body)])
         }
     }
 
-    struct Bench {
-        _dir: TempDir,
-        store_dir: PathBuf,
-        keys_dir: PathBuf,
-        gate: Gate,
-        owner: PersonId,
-        clock: u64,
-        runs: Arc<AtomicUsize>,
+    fn decode<T: DeserializeOwned>(answer: CallAnswer) -> T {
+        postcard::from_bytes(&done(answer).0).expect("decoded answer")
     }
 
-    fn frame_of<T: Serialize>(args: &T) -> Vec<u8> {
-        ActInput {
-            args: postcard::to_allocvec(args).expect("args encode"),
-            ..ActInput::default()
-        }
-        .encode()
+    fn offered(preview: &OpeningPreview, reply: Reply) -> &OfferedAnswer {
+        preview
+            .choices
+            .iter()
+            .find(|choice| choice.choice == reply && choice.proof == ProofKind::HolderKey)
+            .unwrap_or_else(|| panic!("missing {reply:?} for {:?}", preview.ask))
     }
 
-    impl Bench {
-        fn open() -> Self {
-            let dir = TempDir::new().expect("tempdir");
-            let store_dir = dir.path().join("store");
-            let keys_dir = dir.path().join("keys");
-            let runs = Arc::new(AtomicUsize::new(0));
-            let decl = probe_decl();
-            let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(ProbeBody {
-                pin: decl.pin(),
-                runs: runs.clone(),
-            });
-            let ks = Keystore::open(&keys_dir).expect("keystore");
-            let t0 = Times {
-                recording: Moment(1_000),
-                authority: Moment(1_000),
-            };
-            let gate = Gate::open(OpenArgs {
-                store: StoreAt::Folder(store_dir.clone()),
-                keystore: ks,
-                compiled: vec![decl.clone()],
-                bodies: vec![body],
-                ports: Ports::default(),
-                start: Start::OwnersKey,
-                first_person: "Ann".into(),
-                times: t0,
-            })
-            .expect("gate opens");
-            let owner = gate.first_person().expect("first owner");
-            let mut bench = Self {
-                _dir: dir,
-                store_dir,
-                keys_dir,
-                gate,
-                owner,
-                clock: 1_000,
-                runs,
-            };
-            let install_frame = ActInput {
-                args: decl.encode(),
-                ..ActInput::default()
-            }
-            .encode();
-            bench.owner_call_done(
-                "install",
-                Name::new("pack.install"),
-                install_frame,
-                vault_place(),
-            );
-            let rep = bench.tick();
-            assert!(rep.refused.is_empty(), "install tick: {:?}", rep.refused);
-            bench
-        }
+    fn standing(gate: &Gate, dev: &Device) -> usize {
+        gate.folded
+            .grant
+            .standing_of(&Holder::person(dev.person))
+            .len()
+    }
 
-        fn reopen(mut self) -> Self {
-            self.gate.keystore.save().expect("save ks");
-            let t = self.next_time();
-            let Self {
-                _dir,
-                store_dir,
-                keys_dir,
-                gate,
-                owner,
-                clock,
-                runs,
-            } = self;
-            drop(gate);
-            let decl = probe_decl();
-            let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(ProbeBody {
-                pin: decl.pin(),
-                runs: runs.clone(),
-            });
-            let ks = Keystore::open(&keys_dir).expect("reopen ks");
-            let gate = Gate::open(OpenArgs {
-                store: StoreAt::Folder(store_dir.clone()),
-                keystore: ks,
-                compiled: vec![decl],
-                bodies: vec![body],
-                ports: Ports::default(),
-                start: Start::OwnersKey,
-                first_person: "Ann".into(),
-                times: t,
-            })
-            .expect("gate reopens");
-            Self {
-                _dir,
-                store_dir,
-                keys_dir,
-                gate,
-                owner,
-                clock,
-                runs,
-            }
-        }
-
-        fn next_time(&mut self) -> Times {
-            self.clock += 100;
-            Times {
-                recording: Moment(self.clock),
-                authority: Moment(self.clock),
-            }
-        }
-
-        fn tick(&mut self) -> crate::tick::TickReport {
-            let t = self.next_time();
-            self.gate.tick(t, TickBudget::default())
-        }
-
-        fn owner_call_with_id(
-            &mut self,
-            call: CallId,
-            verb: Name,
-            input: Vec<u8>,
-            place: Place,
-        ) -> CallAnswer {
-            let t = self.next_time();
-            let presented = self.gate.present_signing_key(call, t).expect("owner key");
-            self.gate.call(
-                CallReq {
-                    call,
-                    verb,
-                    input,
-                    presented,
-                    for_whom: None,
-                    place,
-                },
-                t,
-            )
-        }
-
-        fn owner_call_done(
-            &mut self,
-            label: &str,
-            verb: Name,
-            input: Vec<u8>,
-            place: Place,
-        ) -> Vec<u8> {
-            let call = CallId::of(&[label.as_bytes(), &self.clock.to_le_bytes()]);
-            match self.owner_call_with_id(call, verb, input, place) {
-                CallAnswer::Done { output, .. } => output,
-                other => panic!("{label}: expected Done, got {other:?}"),
-            }
-        }
-
-        fn dev_call(
-            &mut self,
-            dev: &Dev,
-            call: CallId,
-            verb: Name,
-            input: Vec<u8>,
-            place: Place,
-        ) -> CallAnswer {
-            let t = self.next_time();
-            for _ in 0..8 {
-                let presented = dev.present(&self.gate, call, t);
-                let answer = self.gate.call(
-                    CallReq {
-                        call,
-                        verb: verb.clone(),
-                        input: input.clone(),
-                        presented: presented.clone(),
-                        for_whom: None,
-                        place,
-                    },
-                    t,
-                );
-                let CallAnswer::Refused { ref refusal, .. } = answer else {
-                    return answer;
-                };
-                if refusal.word != crate::words::SIGN_THIS_FIRST {
-                    return answer;
-                }
-                let frames = self.gate.acts_to_sign(call, &presented, t);
-                let signed = frames
-                    .into_iter()
-                    .map(|frame| {
-                        core_vault::SignedAct::sign(frame, &dev.keys, &dev.handle).unwrap()
-                    })
-                    .collect();
-                self.gate.hand_signed_acts(call, signed);
-            }
-            panic!("device signing exceeded round limit")
-        }
-
-        fn invite(&mut self, label: &str, kind: PersonKind) -> Dev {
-            let out = self.owner_call_done(
-                &format!("invite-{label}"),
-                crate::core_body::part_b::people::INVITE,
-                frame_of(&InviteArgs {
-                    kind,
-                    label: label.into(),
-                    lasts: 86_400_000,
-                    by_link: true,
-                    asks_account: false,
-                }),
-                vault_place(),
-            );
-            let handed: HandedValue = postcard::from_bytes(&out).expect("handed");
-            let invited: Invited = postcard::from_bytes(&handed.answer).expect("invited");
-            let mut keys = Keystore::in_memory();
-            let handle = keys.generate();
-            let t = self.next_time();
-            let ans = accept_on_own_proof(
-                &mut self.gate,
-                &keys,
-                &handle,
-                invited.invitation,
-                handed.value.as_slice().try_into().expect("32 bytes"),
-                label,
-                vault_place(),
-                t,
-            )
-            .expect("accept");
-            assert!(matches!(ans, CallAnswer::Done { .. }), "{ans:?}");
-            Dev {
-                id: invited.person,
-                keys,
-                handle,
-            }
-        }
-
-        fn start_project(&mut self, name: &str) -> Place {
-            let card = NewCard {
+    impl Vault {
+        fn project_with_rooms(&mut self, name: &str) -> Place {
+            let project = self.start_project(NewCard {
                 name: name.into(),
                 goal: None,
                 lead: None,
                 board: vec![self.owner],
-                members: Vec::new(),
+                members: vec![],
                 parents: vec![root_id(self.owner)],
                 world: vault_place().world,
                 slice: Slice::default(),
-            };
-            let raw = self.owner_call_done(
-                &format!("propose-{name}"),
-                project_body::PROPOSE,
-                frame_of(&project_body::CardProposal {
-                    card,
-                    shown_to: self.owner,
-                }),
-                vault_place(),
-            );
-            let card_id: CardId = postcard::from_bytes(&raw).expect("card id");
-            let stored = core_project::moves::card(&self.gate.store.snapshot(), card_id)
-                .expect("card stored");
-            let key = self.gate.signing_key.expect("owner key");
-            let birth =
-                SignedRevision::sign(birth_of(&stored), self.owner, &self.gate.keystore, &key)
-                    .expect("signed birth");
-            let started_raw = self.owner_call_done(
-                &format!("start-{name}"),
-                project_body::START,
-                frame_of(&project_body::StartInput {
-                    card: card_id,
-                    signed: Some(birth),
-                }),
-                vault_place(),
-            );
-            let started: project_body::Started =
-                postcard::from_bytes(&started_raw).expect("started");
+            });
             Place {
-                project: Axis::One(started.project.0),
+                project: Axis::One(project.0),
                 ..Place::whole_world(vault_place().world)
             }
         }
 
         fn make_room(&mut self, project: Place, name: &str) -> Place {
-            let facet_id = Id::of(Purpose::new("test.power.room"), &[name.as_bytes()]);
-            let room_place = Place {
-                facet: Axis::One(facet_id),
+            let id = Id::of(Purpose::new("test.power.room"), &[name.as_bytes()]);
+            let place = Place {
+                facet: Axis::One(id),
                 ..project
             };
-            let room_frame = ActInput {
-                place: Some(room_place),
-                args: postcard::to_allocvec(&()).expect("encodes"),
-                ..ActInput::default()
-            }
-            .encode();
-            let _ = self.owner_call_done(
-                &format!("room-{name}"),
+            done(self.call_at(
                 crate::core_body::part_a::scope::MAKE_ROOM,
-                room_frame,
-                room_place,
-            );
-            room_place
+                frame_at(place, &()),
+                place,
+            ));
+            place
         }
 
-        fn open_asks(&mut self) -> Vec<OpenAskSeen> {
-            let raw = self.owner_call_done("asks", OPEN_ASKS, frame_of(&()), vault_place());
-            postcard::from_bytes(&raw).expect("open asks")
+        fn signed(&mut self, call: CallId, args: &impl Serialize, place: Place) -> CallAnswer {
+            let t = self.next_time();
+            let mut req = Caller::Owner.request(&self.gate, call, ANSWER, plain(args).encode(), t);
+            req.place = place;
+            self.gate.call(req, t)
         }
 
-        fn give_role(&mut self, who: PersonId, role: Name, reach: Reach) -> GrantId {
-            let give = Give::new(
-                Holder::person(who),
-                Some(role),
-                BTreeSet::new(),
-                reach,
-                GrantKind::Ordinary,
-            );
-            let call = CallId::of(&[b"give-role", &self.clock.to_le_bytes()]);
-            let ans = self.owner_call_with_id(call, GIVE, frame_of(&give), vault_place());
-            let CallAnswer::Done { receipt, .. } = ans else {
-                panic!("give role failed: {ans:?}");
+        fn preview(&mut self) -> OpeningPreview {
+            let asks: Vec<OpenAskSeen> = decode(self.call(OPEN_ASKS, &()));
+            assert_eq!(asks.len(), 1);
+            let ask = asks.into_iter().next().unwrap();
+            let preview = ask.opening.expect("missing-power preview");
+            assert_eq!(preview.ask, ask.ask);
+            assert_eq!(preview.risky, ask.risky);
+            assert_eq!(preview.requester, ask.asker);
+            assert_eq!(preview.grant_terms.power, ask.verb);
+            preview
+        }
+
+        fn ask_for(&self, preview: &OpeningPreview) -> AskRow {
+            core_checkin::read_ask(&self.gate.store.snapshot(), preview.ask)
+                .expect("stored ask")
+                .0
+        }
+
+        fn answer_preview(&mut self, preview: &OpeningPreview, reply: Reply) -> CallAnswer {
+            let args = AnswerArgs {
+                ask: preview.ask,
+                reply,
+                proof: ProofKind::HolderKey,
+                effect: self.ask_for(preview).act.effect,
             };
-            GrantId::of(&[&receipt.acts[0].0.to_stored()])
+            self.signed(offered(preview, reply).call_id, &args, vault_place())
+        }
+
+        fn work_grant(&mut self, dev: &Device) -> core_grant::Grant {
+            let shown: Shown = decode(self.call(SHOW, &()));
+            let mut grants = shown.grants.into_iter().filter(|(g, s)| {
+                *s == core_grant::GrantState::Standing
+                    && g.holder == Holder::person(dev.person)
+                    && g.powers.contains(&VERB_DO)
+            });
+            let (g, _) = grants.next().expect("standing work grant");
+            assert!(grants.next().is_none());
+            assert_eq!(g.powers, BTreeSet::from([VERB_DO]));
+            g
+        }
+
+        fn work(&mut self, dev: &Device, tag: &str, place: Place) -> CallAnswer {
+            self.call_as(dev, VERB_DO, plain(&tag), place, None)
         }
 
         fn hold_direct(
             &mut self,
-            dev: &Dev,
-            call: CallId,
+            dev: &Device,
+            tag: &str,
             verb: Name,
-            input: Vec<u8>,
             place: Place,
             cause: RiskCause,
             reason: Option<&str>,
         ) -> CallAnswer {
             let t = self.next_time();
             let read = self.gate.read_state(t);
-            let row = read.verbs.get(&verb).cloned().expect("verb");
-            let req = CallReq {
-                call,
-                verb: verb.clone(),
-                input: input.clone(),
-                presented: dev.present(&self.gate, call, t),
-                for_whom: None,
+            let req = dev.request(
+                self,
+                CallId::of(&[tag.as_bytes()]),
+                verb,
+                plain(&tag),
                 place,
-            };
-            let actor = judge::prove_actor(
+                t,
+            );
+            let flight = flight_of(
+                &self.gate,
                 &read,
-                &req,
-                &Origin::Host,
-                &self.gate.challenge_for(call, t),
+                req,
+                Origin::Host,
+                judge::FirstProof::default(),
+                t,
             )
-            .expect("actor proved");
-            let request = crate::commit::request_digest(&req, &actor.holder());
-            let flight = Flight {
-                call,
-                row: row.clone(),
-                origin: Origin::Host,
-                actor,
-                request,
-                input,
-                place,
-                for_whom: None,
-                resumed: None,
-                hold: None,
-                clear: Vec::new(),
-                waited: None,
-                notes: Vec::new(),
-                from_outer: FromOuter::default(),
-                heard: None,
-                hooks_floor: None,
-            };
+            .expect("proved flight");
             let hold = PowerHold {
-                requester: dev.id,
-                power: row.entry.decl.power.clone(),
+                requester: dev.person,
+                power: flight.row.entry.decl.power.clone(),
                 cause,
                 legacy_key: None,
                 effective_place: place,
                 reach: normalize_reach(Reach::At(place)),
-                reaches: row.entry.decl.effects.iter().cloned().collect(),
+                reaches: flight.row.entry.decl.effects.iter().cloned().collect(),
                 reason: reason.map(str::to_owned),
                 source: OpeningSource::Direct,
                 program_meta: None,
@@ -1907,6 +1523,23 @@ mod tests {
             hold_for_power(&mut self.gate, &read, &flight, &hold, t)
         }
 
+        fn held_work(&mut self, dev: &Device, tag: &str) -> HeldId {
+            held_of(self.hold_direct(
+                dev,
+                tag,
+                VERB_DO,
+                vault_place(),
+                RiskCause::RiskyPower,
+                None,
+            ))
+            .0
+        }
+
+        fn resume(&mut self, held: HeldId) -> CallAnswer {
+            let t = self.next_time();
+            resume_held(&mut self.gate, held, t)
+        }
+
         fn item(&self, tag: &str) -> Option<ItemWritten> {
             self.gate
                 .store
@@ -1916,18 +1549,12 @@ mod tests {
         }
 
         fn pair_second_machine(&mut self) -> Gate {
+            use crate::core_body::part_b::machine::{ResidenceArgs, SET_RESIDENCE};
             let mut peer = Gate::open(OpenArgs {
-                store: StoreAt::InMemory,
-                keystore: Keystore::in_memory(),
-                compiled: Vec::new(),
-                bodies: Vec::new(),
-                ports: Ports::default(),
                 start: Start::Joining,
                 first_person: "Peer".into(),
-                times: Times {
-                    recording: Moment(2_000),
-                    authority: Moment(2_000),
-                },
+                times: at(2_000),
+                ..open_args(vec![], vec![])
             })
             .expect("peer opens");
             let link = ShowLinkArgs {
@@ -1938,780 +1565,333 @@ mod tests {
                 }),
                 temporary: None,
             };
-            let raw = self.owner_call_done(
-                "show-link",
-                Name::new("machine.show_link"),
-                frame_of(&link),
-                vault_place(),
-            );
-            let offer: ChallengeBoundPin = postcard::from_bytes(&raw).expect("offer");
-            let t_peer = self.next_time();
-            let peer_req = peer.answer_pairing(&offer, t_peer).expect("peer answer");
-            let _ = self.owner_call_done(
-                "admit-peer",
-                Name::new("machine.redeem"),
-                frame_of(&peer_req),
-                vault_place(),
-            );
-            let _ = self.owner_call_done(
-                "full-copy-peer",
-                crate::core_body::part_b::machine::SET_RESIDENCE,
-                frame_of(&crate::core_body::part_b::machine::ResidenceArgs {
+            let offer: ChallengeBoundPin = decode(self.call(Name::new("machine.show_link"), &link));
+            let answer = peer
+                .answer_pairing(&offer, self.next_time())
+                .expect("pairing answer");
+            done(self.call(Name::new("machine.redeem"), &answer));
+            done(self.call(
+                SET_RESIDENCE,
+                &ResidenceArgs {
                     machine: core_machine::MachineId(peer.machine()),
                     level: core_machine::ResidenceLevel::FullCopy,
-                }),
-                vault_place(),
-            );
-            let t_ex = self.next_time();
-            assert!(crate::receive::exchange_until_quiet(&mut self.gate, &mut peer, t_ex, 8).quiet);
+                },
+            ));
+            let t = self.next_time();
+            assert!(crate::receive::exchange_until_quiet(&mut self.gate, &mut peer, t, 8).quiet);
             peer
         }
     }
 
     #[test]
     fn hold_for_power_once_always_deny_scopes_drift_restart_guards_and_off_machine() {
-        let mut b = Bench::open();
-        let agent = b.invite("FreshAgent", PersonKind::Agent);
-        let here_m = b.gate.machine();
-        b.owner_call_done(
-            "name-agent",
-            crate::core_body::part_b::machine::NAME_AGENT,
-            frame_of(&(agent.id.0, here_m, None::<Id>)),
-            vault_place(),
+        let dir = TempDir::new().expect("tempdir");
+        let runs = Arc::new(AtomicUsize::new(0));
+        let mut vault = Vault::installed(on_disk(&dir, &runs, at(1_000)));
+        let agent = vault.device(PersonKind::Agent, "FreshAgent");
+        vault.name_agent(agent.person);
+        let holder = Holder::person(agent.person);
+        vault.grant(holder, &[core_decls::grant::powers::READ]);
+        assert_eq!(
+            refused(vault.work(&agent, "nope", vault_place())).0.word,
+            core_grant::words::MISSING_POWER
         );
-        // Fresh agent has NO grant for VERB_DO (only READ to inspect its own ask state).
-        let read_give = Give::new(
-            Holder::person(agent.id),
-            None,
-            [core_decls::grant::powers::READ].into_iter().collect(),
-            Reach::Vault,
-            GrantKind::Ordinary,
-        );
-        b.owner_call_done("give-read", GIVE, frame_of(&read_give), vault_place());
-        // Direct call fails MISSING_POWER before hold_for_power.
-        let direct_fail = b.dev_call(
-            &agent,
-            CallId::of(&[b"direct-no-grant"]),
-            VERB_DO,
-            frame_of(&"nope".to_string()),
-            vault_place(),
-        );
-        assert!(matches!(
-            direct_fail,
-            CallAnswer::Refused { refusal, .. } if refusal.word == core_grant::words::MISSING_POWER
-        ));
 
-        // 0. Secret-bearing frame is NEVER held.
-        let secret_call = CallId::of(&[b"secret-never-held"]);
-        let secret_hold = b.hold_direct(
+        let secret = vault.hold_direct(
             &agent,
-            secret_call,
+            "secret-payload",
             STORE_SECRET,
-            frame_of(&"secret-payload".to_string()),
             vault_place(),
             RiskCause::RiskyPower,
             None,
         );
-        assert!(matches!(
-            secret_hold,
-            CallAnswer::Refused { refusal, .. } if refusal.word == crate::call::words::VALUE_NEVER_HELD
-        ));
+        assert_eq!(refused(secret).0.word, crate::call::words::VALUE_NEVER_HELD);
 
-        // 1. Hold via `hold_for_power` with NO grant of VERB_DO -> ApproveOnce across restart!
-        let c1 = CallId::of(&[b"direct-once-1"]);
-        let h1 = match b.hold_direct(
+        let (once, _) = held_of(vault.hold_direct(
             &agent,
-            c1,
+            "once-tag",
             VERB_DO,
-            frame_of(&"once-tag".to_string()),
             vault_place(),
             RiskCause::RiskyPower,
             Some("please let this through once"),
-        ) {
-            CallAnswer::Held { held, .. } => held,
-            other => panic!("expected Held: {other:?}"),
-        };
-        assert!(
-            b.item("once-tag").is_none(),
-            "proposal authorizes no effect"
-        );
-        // Verify restart preserves hold, ask, and reservation!
-        b = b.reopen();
-        let own_held_raw = match b.dev_call(
-            &agent,
-            CallId::of(&[b"own-held-1"]),
-            OWN_HELD_ACTS,
-            frame_of(&()),
-            vault_place(),
-        ) {
-            CallAnswer::Done { output, .. } => output,
-            other => panic!("own_held_acts: {other:?}"),
-        };
-        let own_held: Vec<OwnHeldActSeen> = postcard::from_bytes(&own_held_raw).expect("own held");
-        assert_eq!(own_held.len(), 1);
-        assert_eq!(own_held[0].verb, VERB_DO);
-
-        let asks = b.open_asks();
-        assert_eq!(asks.len(), 1);
-        assert!(asks[0].risky);
-        assert_eq!(asks[0].verb, Some(VERB_DO));
-        assert_eq!(asks[0].asker, agent.id);
-        let p1 = asks[0].opening.as_ref().expect("preview").clone();
-        assert!(p1.risky);
-        assert_eq!(p1.grant_terms.power, Some(VERB_DO));
-        let once_choice = p1
-            .choices
-            .iter()
-            .find(|c| c.choice == Reply::ApproveOnce && c.proof == ProofKind::HolderKey)
-            .expect("ApproveOnce offered");
-        assert!(!once_choice.consequence.is_empty());
-
-        // Stale/different effect in AnswerArgs is refused!
-        let wrong_eff = b.owner_call_with_id(
-            once_choice.call_id,
-            ANSWER,
-            frame_of(&AnswerArgs {
-                ask: p1.ask,
-                reply: Reply::ApproveOnce,
-                proof: ProofKind::HolderKey,
-                effect: Id::of(Purpose::new("test.wrong"), &[b"wrong"]),
-            }),
-            vault_place(),
-        );
-        assert!(matches!(wrong_eff, CallAnswer::Refused { .. }));
-
-        // Valid ApproveOnce settles!
-        let (ask1, _) = core_checkin::read_ask(&b.gate.store.snapshot(), p1.ask).expect("ask1");
-        let ans1 = b.owner_call_with_id(
-            once_choice.call_id,
-            ANSWER,
-            frame_of(&AnswerArgs {
-                ask: p1.ask,
-                reply: Reply::ApproveOnce,
-                proof: ProofKind::HolderKey,
-                effect: ask1.act.effect,
-            }),
-            vault_place(),
-        );
-        assert!(matches!(ans1, CallAnswer::Done { .. }), "{ans1:?}");
-
-        // Duplicate conflicting answer is refused ALREADY_SETTLED!
-        let deny_choice = p1
-            .choices
-            .iter()
-            .find(|c| c.choice == Reply::Deny && c.proof == ProofKind::HolderKey)
-            .expect("Deny");
-        let dup = b.owner_call_with_id(
-            deny_choice.call_id,
-            ANSWER,
-            frame_of(&AnswerArgs {
-                ask: p1.ask,
-                reply: Reply::Deny,
-                proof: ProofKind::HolderKey,
-                effect: ask1.act.effect,
-            }),
-            vault_place(),
-        );
-        assert!(matches!(
-            dup,
-            CallAnswer::Refused { refusal, .. } if refusal.word == core_checkin::words::ALREADY_SETTLED
         ));
-
-        let rep = b.tick();
-        assert!(rep.refused.is_empty(), "{:?}", rep.refused);
-        let written = b.item("once-tag").expect("once item landed");
+        assert!(vault.item("once-tag").is_none());
+        vault.gate.keystore.save().expect("save keys");
+        let next = vault.next_time();
+        let owner = vault.owner;
+        drop(vault);
+        let mut vault = Vault::open(on_disk(&dir, &runs, next));
+        assert_eq!(vault.owner, owner);
+        let held: Vec<OwnHeldActSeen> =
+            decode(vault.call_as(&agent, OWN_HELD_ACTS, plain(&()), vault_place(), None));
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].verb, VERB_DO);
+        let preview = vault.preview();
+        assert!(preview.risky);
+        assert_eq!(preview.grant_terms.power, Some(VERB_DO));
+        assert_eq!(preview.requester, agent.person);
+        let choice = offered(&preview, Reply::ApproveOnce);
+        assert!(!choice.consequence.is_empty());
+        let stale = AnswerArgs {
+            ask: preview.ask,
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::HolderKey,
+            effect: Id::of(Purpose::new("test.wrong"), &[b"wrong"]),
+        };
+        refused(vault.signed(choice.call_id, &stale, vault_place()));
+        done(vault.answer_preview(&preview, Reply::ApproveOnce));
         assert_eq!(
-            written.actor,
-            Holder::person(agent.id),
-            "never Owner impersonation"
+            refused(vault.answer_preview(&preview, Reply::Deny)).0.word,
+            core_checkin::words::ALREADY_SETTLED
         );
-        assert_eq!(b.runs.load(Ordering::SeqCst), 1);
-        // Second resume refused, no standing Grant left!
-        let t_r2 = b.next_time();
-        assert!(matches!(
-            resume_held(&mut b.gate, h1, t_r2),
-            CallAnswer::Refused { .. }
-        ));
-        let still_denied = b.dev_call(
-            &agent,
-            CallId::of(&[b"after-once-direct"]),
-            VERB_DO,
-            frame_of(&"after-once".to_string()),
-            vault_place(),
+        vault.tick();
+        assert_eq!(vault.item("once-tag").unwrap().actor, holder);
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        refused(vault.resume(once));
+        assert_eq!(
+            refused(vault.work(&agent, "after-once", vault_place()))
+                .0
+                .word,
+            core_grant::words::MISSING_POWER
         );
-        assert!(matches!(
-            still_denied,
-            CallAnswer::Refused { refusal, .. } if refusal.word == core_grant::words::MISSING_POWER
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+
+        project_scope(&mut vault, &agent);
+        revoke_and_deny(&mut vault, &agent);
+        check_independent_guards(&mut vault, &agent);
+        revoke_authorizer(&mut vault, &agent);
+        off_machine(&mut vault, &agent, &runs);
+    }
+
+    fn project_scope(vault: &mut Vault, agent: &Device) {
+        let project = vault.project_with_rooms("orchard");
+        let room_a = vault.make_room(project, "room-a");
+        let room_b = vault.make_room(project, "room-b");
+        let other = vault.project_with_rooms("meadow");
+        done(vault.call(
+            GIVE,
+            &Give::new(
+                Holder::person(agent.person),
+                Some(roles::MEMBER),
+                BTreeSet::new(),
+                Reach::At(project),
+                GrantKind::Ordinary,
+            ),
         ));
 
-        // 2. Explicit Project scope & Role durable grant target on ApproveAlways!
-        let proj = b.start_project("orchard");
-        let room_a = b.make_room(proj, "room-a");
-        let room_b = b.make_room(proj, "room-b");
-        let other_proj = b.start_project("meadow");
-        // Give agent MEMBER role at proj so Role(MEMBER) covers agent at proj & room_a!
-        b.give_role(agent.id, roles::MEMBER, Reach::At(proj));
-
-        let c_proj = CallId::of(&[b"direct-proj-scope"]);
-        let _h_proj = match b.hold_direct(
-            &agent,
-            c_proj,
+        let (id, _) = held_of(vault.hold_direct(
+            agent,
+            "proj-room-a",
             VERB_DO,
-            frame_of(&"proj-room-a".to_string()),
             room_a,
             RiskCause::RiskyPower,
             Some("need in room-a"),
-        ) {
-            CallAnswer::Held { held, .. } => held,
-            other => panic!("expected Held: {other:?}"),
-        };
-        let asks = b.open_asks();
-        assert_eq!(asks.len(), 1);
-        let ask_proj_id = asks[0].ask;
-        let (ask_proj, _) = core_checkin::read_ask(&b.gate.store.snapshot(), ask_proj_id).unwrap();
-        let (held_proj, _) =
-            read_held(&b.gate.store.snapshot(), &HeldId(ask_proj.act.held_act)).unwrap();
-        let t_bind = b.next_time();
-        let read_bind = b.gate.read_state(t_bind);
+        ));
+        let preview = vault.preview();
+        let ask = vault.ask_for(&preview);
+        assert_eq!(HeldId(ask.act.held_act), id);
+        let (held, _) = read_held(&vault.gate.store.snapshot(), &id).unwrap();
+        let read = vault.read_state();
         let (binding, _) =
-            hands::opening::binding_with_slot(&read_bind, b.owner, &ask_proj, &held_proj).unwrap();
-
-        // Non-covering Project scope (`other_proj`) MUST be refused!
-        let bad_proj_target = GrantChangeTarget::person(agent.id, Reach::At(other_proj));
-        let bad_proj_call = CallId::of(&[binding
-            .call_name_for(
-                Reply::ApproveAlways,
-                ProofKind::HolderKey,
-                Some(&bad_proj_target),
-            )
-            .as_bytes()]);
-        let bad_proj_ans = b.owner_call_with_id(
-            bad_proj_call,
-            ANSWER,
-            frame_of(&AnswerWithGrantArgs {
-                ask: ask_proj_id,
-                reply: Reply::ApproveAlways,
-                proof: ProofKind::HolderKey,
-                effect: ask_proj.act.effect,
-                grant_target: Some(bad_proj_target),
-            }),
-            room_a,
-        );
-        assert!(matches!(bad_proj_ans, CallAnswer::Refused { .. }));
-
-        // Non-covering Role (`roles::ADMIN`, which agent does not hold) MUST be refused!
-        let bad_role_target = GrantChangeTarget::role(roles::ADMIN, Reach::At(proj));
-        let bad_role_call = CallId::of(&[binding
-            .call_name_for(
-                Reply::ApproveAlways,
-                ProofKind::HolderKey,
-                Some(&bad_role_target),
-            )
-            .as_bytes()]);
-        let bad_role_ans = b.owner_call_with_id(
-            bad_role_call,
-            ANSWER,
-            frame_of(&AnswerWithGrantArgs {
-                ask: ask_proj_id,
-                reply: Reply::ApproveAlways,
-                proof: ProofKind::HolderKey,
-                effect: ask_proj.act.effect,
-                grant_target: Some(bad_role_target),
-            }),
-            room_a,
-        );
-        assert!(matches!(bad_role_ans, CallAnswer::Refused { .. }));
-
-        // Valid explicit Role + Project scope covering asker & act succeeds!
-        let good_target = GrantChangeTarget::role(roles::MEMBER, Reach::At(proj));
-        let good_preview = binding
-            .preview_with(Some(VERB_DO), true, Some(&good_target))
-            .expect("preview with explicit role+project");
-        assert_eq!(good_preview.grant_terms.reach, Reach::At(proj));
+            hands::opening::binding_with_slot(&read, vault.owner, &ask, &held).unwrap();
+        let reply = Reply::ApproveAlways;
+        let proof = ProofKind::HolderKey;
+        let args = |target| AnswerWithGrantArgs {
+            ask: ask.id,
+            reply,
+            proof,
+            effect: ask.act.effect,
+            grant_target: Some(target),
+        };
+        for target in [
+            GrantChangeTarget::person(agent.person, Reach::At(other)),
+            GrantChangeTarget::role(roles::ADMIN, Reach::At(project)),
+        ] {
+            let name = binding.call_name_for(reply, proof, Some(&target));
+            refused(vault.signed(CallId::of(&[name.as_bytes()]), &args(target), room_a));
+            assert!(vault.item("proj-room-a").is_none());
+        }
+        let target = GrantChangeTarget::role(roles::MEMBER, Reach::At(project));
+        let preview = binding
+            .preview_with(Some(VERB_DO), true, Some(&target))
+            .expect("role and project");
+        assert_eq!(preview.grant_terms.reach, Reach::At(project));
         assert_eq!(
-            good_preview.grant_terms.beneficiary,
+            preview.grant_terms.beneficiary,
             Some(GrantBeneficiary::Role(roles::MEMBER))
         );
-        let good_choice = good_preview
-            .choices
-            .iter()
-            .find(|c| c.choice == Reply::ApproveAlways && c.proof == ProofKind::HolderKey)
-            .expect("bound role+project choice");
-        let ok_ans = b.owner_call_with_id(
-            good_choice.call_id,
-            ANSWER,
-            frame_of(&AnswerWithGrantArgs {
-                ask: ask_proj_id,
-                reply: Reply::ApproveAlways,
-                proof: ProofKind::HolderKey,
-                effect: ask_proj.act.effect,
-                grant_target: Some(good_target),
-            }),
-            room_a,
-        );
-        assert!(matches!(ok_ans, CallAnswer::Done { .. }), "{ok_ans:?}");
-        let rep = b.tick();
-        assert!(rep.refused.is_empty(), "{:?}", rep.refused);
-        assert!(b.item("proj-room-a").is_some());
+        done(vault.signed(offered(&preview, reply).call_id, &args(target), room_a));
+        vault.tick();
+        assert_eq!(vault.item("proj-room-a").unwrap().place, room_a);
+        done(vault.work(agent, "proj-room-b", room_b));
+        assert_eq!(vault.item("proj-room-b").unwrap().place, room_b);
+        refused(vault.work(agent, "meadow-nope", other));
+        assert!(vault.item("meadow-nope").is_none());
 
-        // Distinct write in sibling room_b of the SAME Project succeeds without asking!
-        let sibling_ok = b.dev_call(
-            &agent,
-            CallId::of(&[b"room-b-direct"]),
-            VERB_DO,
-            frame_of(&"proj-room-b".to_string()),
-            room_b,
-        );
-        assert!(
-            matches!(sibling_ok, CallAnswer::Done { .. }),
-            "{sibling_ok:?}"
-        );
-        assert!(b.item("proj-room-b").is_some());
-        // Other project is STILL refused!
-        let other_denied = b.dev_call(
-            &agent,
-            CallId::of(&[b"other-proj-denied"]),
-            VERB_DO,
-            frame_of(&"meadow-nope".to_string()),
-            other_proj,
-        );
-        assert!(matches!(other_denied, CallAnswer::Refused { .. }));
+        let grant = vault.work_grant(agent);
+        assert_eq!(grant.reach, Reach::At(project));
+        done(vault.call(TAKE_BACK, &TakeBack { grant: grant.id }));
+        refused(vault.work(agent, "room-b-after", room_b));
+        assert!(vault.item("room-b-after").is_none());
+    }
 
-        // Inspect single Grant with exact act power (not setting.key.*), take it back in one act!
-        let shown_raw = b.owner_call_done("show-grants", SHOW, frame_of(&()), vault_place());
-        let shown: Shown = postcard::from_bytes(&shown_raw).expect("shown");
-        let matching: Vec<_> = shown
-            .grants
-            .iter()
-            .filter(|(g, s)| {
-                *s == core_grant::GrantState::Standing
-                    && g.holder == Holder::person(agent.id)
-                    && g.powers.contains(&VERB_DO)
-            })
-            .collect();
-        assert_eq!(matching.len(), 1);
-        assert_eq!(matching[0].0.reach, Reach::At(proj));
-        assert_eq!(matching[0].0.powers, BTreeSet::from([VERB_DO]));
-        let granted_id = matching[0].0.id;
-        b.owner_call_done(
-            "take-back-proj",
-            TAKE_BACK,
-            frame_of(&TakeBack { grant: granted_id }),
-            vault_place(),
-        );
-        // After take-back, room_b is refused again!
-        assert!(matches!(
-            b.dev_call(
-                &agent,
-                CallId::of(&[b"room-b-after-tb"]),
-                VERB_DO,
-                frame_of(&"room-b-after".to_string()),
-                room_b,
-            ),
-            CallAnswer::Refused { .. }
-        ));
+    fn revoke_and_deny(vault: &mut Vault, agent: &Device) {
+        // Approval for a durable grant cannot turn into single-use authority after revocation.
+        let id = vault.held_work(agent, "stale-always");
+        let preview = vault.preview();
+        done(vault.answer_preview(&preview, Reply::ApproveAlways));
+        let grant = vault.work_grant(agent).id;
+        done(vault.call(TAKE_BACK, &TakeBack { grant }));
+        refused(vault.resume(id));
+        assert!(vault.item("stale-always").is_none());
 
-        // 3. Stale always-to-once fallback is refused when ApproveAlways Grant is taken back before resume!
-        let c_stale = CallId::of(&[b"stale-always-no-fallback"]);
-        let h_stale = match b.hold_direct(
-            &agent,
-            c_stale,
-            VERB_DO,
-            frame_of(&"stale-always".to_string()),
-            vault_place(),
-            RiskCause::RiskyPower,
-            None,
-        ) {
-            CallAnswer::Held { held, .. } => held,
-            other => panic!("expected Held: {other:?}"),
-        };
-        let ps = b.open_asks()[0].opening.clone().unwrap();
-        let (ask_s, _) = core_checkin::read_ask(&b.gate.store.snapshot(), ps.ask).unwrap();
-        let ch_always = ps
-            .choices
-            .iter()
-            .find(|c| c.choice == Reply::ApproveAlways && c.proof == ProofKind::HolderKey)
-            .unwrap();
-        b.owner_call_with_id(
-            ch_always.call_id,
-            ANSWER,
-            frame_of(&AnswerArgs {
-                ask: ps.ask,
-                reply: Reply::ApproveAlways,
-                proof: ProofKind::HolderKey,
-                effect: ask_s.act.effect,
-            }),
-            vault_place(),
-        );
-        // Take back the newly issued Grant BEFORE resume!
-        let shown2: Shown =
-            postcard::from_bytes(&b.owner_call_done("show2", SHOW, frame_of(&()), vault_place()))
-                .unwrap();
-        let new_g = shown2
-            .grants
-            .iter()
-            .find(|(g, s)| {
-                *s == core_grant::GrantState::Standing
-                    && g.holder == Holder::person(agent.id)
-                    && g.powers.contains(&VERB_DO)
-            })
-            .unwrap()
-            .0
-            .id;
-        b.owner_call_done(
-            "tb-before-resume",
-            TAKE_BACK,
-            frame_of(&TakeBack { grant: new_g }),
-            vault_place(),
-        );
-        let t_sr = b.next_time();
-        assert!(matches!(
-            resume_held(&mut b.gate, h_stale, t_sr),
-            CallAnswer::Refused { .. }
-        ));
-        assert!(b.item("stale-always").is_none());
-
-        // 4. Denied re-ask cooldown + caller sees refusal!
-        let c_deny = CallId::of(&[b"deny-me"]);
-        let _h_deny = match b.hold_direct(
-            &agent,
-            c_deny,
-            VERB_DO,
-            frame_of(&"denied-tag".to_string()),
-            vault_place(),
-            RiskCause::RiskyPower,
-            None,
-        ) {
-            CallAnswer::Held { held, .. } => held,
-            other => panic!("expected Held: {other:?}"),
-        };
-        let pd = b.open_asks()[0].opening.clone().unwrap();
-        let (ask_d, _) = core_checkin::read_ask(&b.gate.store.snapshot(), pd.ask).unwrap();
-        let ch_deny = pd
-            .choices
-            .iter()
-            .find(|c| c.choice == Reply::Deny && c.proof == ProofKind::HolderKey)
-            .unwrap();
-        b.owner_call_with_id(
-            ch_deny.call_id,
-            ANSWER,
-            frame_of(&AnswerArgs {
-                ask: pd.ask,
-                reply: Reply::Deny,
-                proof: ProofKind::HolderKey,
-                effect: ask_d.act.effect,
-            }),
-            vault_place(),
-        );
-        let _ = b.tick();
-        assert!(b.item("denied-tag").is_none());
-        let own_state_raw = match b.dev_call(
-            &agent,
-            CallId::of(&[b"own-state-denied"]),
+        vault.held_work(agent, "denied-tag");
+        let preview = vault.preview();
+        done(vault.answer_preview(&preview, Reply::Deny));
+        let t = vault.next_time();
+        vault.gate.tick(t, TickBudget::default());
+        assert!(vault.item("denied-tag").is_none());
+        let state: OwnAskSeen = decode(vault.call_as(
+            agent,
             OWN_ASK_STATE,
-            frame_of(&pd.ask),
+            plain(&preview.ask),
             vault_place(),
-        ) {
-            CallAnswer::Done { output, .. } => output,
-            other => panic!("own_ask_state: {other:?}"),
-        };
-        let own_state: OwnAskSeen = postcard::from_bytes(&own_state_raw).unwrap();
-        assert!(
-            matches!(own_state, OwnAskSeen::Ended { .. }),
-            "{own_state:?}"
-        );
-        // Re-ask immediately -> OPENING_ASKED_TOO_SOON!
-        let too_soon = b.hold_direct(
-            &agent,
-            CallId::of(&[b"deny-reask"]),
-            VERB_DO,
-            frame_of(&"denied-reask".to_string()),
-            vault_place(),
-            RiskCause::RiskyPower,
             None,
-        );
-        assert!(matches!(
-            too_soon,
-            CallAnswer::Refused { refusal, .. } if refusal.word == req_words::OPENING_ASKED_TOO_SOON
         ));
-
-        // 5. Separate independent guard: a non-Owner holder with NeverAsk stands on rung 0
-        // ahead of Owners on a guarded-effect act, so the Owner's single ApproveOnce on the
-        // missing-power ask does NOT settle the independent Check-in wait!
-        let set_reask = core_decls::setting::SlotValue {
-            key: core_checkin::keys::OPENING_REASK_MS,
-            place: core_setting::SettingPlace::Vault,
-            value: Value::Int(0),
-        };
-        let _ = b.owner_call_done(
-            "zero-reask",
-            setting_body::SET,
-            frame_of(&set_reask),
-            vault_place(),
-        );
-        let helper = b.invite("GuardedHelper", PersonKind::Human);
-        let helper_give = Give::new(
-            Holder::person(helper.id),
-            None,
-            [VERB_GUARDED].into_iter().collect(),
-            Reach::Vault,
-            GrantKind::Ordinary,
-        );
-        let _ = b.owner_call_done("give-helper", GIVE, frame_of(&helper_give), vault_place());
-        let about = Subject::Class(classes::REVERSIBLE_WORK);
-        let author = Author::PolicyHolder(b.owner);
-        let helper_row = ModeRow {
-            id: mode_row_id(&about, &Reach::Vault, &Whom::Person(helper.id), &author),
-            about: about.clone(),
-            at: Reach::Vault,
-            whom: Whom::Person(helper.id),
-            mode: Mode::NeverAsk,
-            author: author.clone(),
-        };
-        let _ = b.owner_call_done(
-            "never-ask-helper",
-            WRITE_MODE_ROW,
-            frame_of(&ModeChange::Put(helper_row)),
-            vault_place(),
-        );
-        let agent_row = ModeRow {
-            id: mode_row_id(&about, &Reach::Vault, &Whom::Person(agent.id), &author),
-            about,
-            at: Reach::Vault,
-            whom: Whom::Person(agent.id),
-            mode: Mode::AlwaysAsk,
-            author,
-        };
-        let _ = b.owner_call_done(
-            "always-ask-agent",
-            WRITE_MODE_ROW,
-            frame_of(&ModeChange::Put(agent_row)),
-            vault_place(),
-        );
-        let h_guard = match b.hold_direct(
-            &agent,
-            CallId::of(&[b"guard-independent"]),
-            VERB_GUARDED,
-            frame_of(&"guarded-nope".to_string()),
+        assert!(matches!(state, OwnAskSeen::Ended { .. }), "{state:?}");
+        let again = vault.hold_direct(
+            agent,
+            "denied-reask",
+            VERB_DO,
             vault_place(),
             RiskCause::RiskyPower,
             None,
-        ) {
-            CallAnswer::Held { held, .. } => held,
-            other => panic!("expected Held: {other:?}"),
-        };
-        let pg = b.open_asks()[0].opening.clone().unwrap();
-        let (ask_g, _) = core_checkin::read_ask(&b.gate.store.snapshot(), pg.ask).unwrap();
-        let ch_g_once = pg
-            .choices
-            .iter()
-            .find(|c| c.choice == Reply::ApproveOnce && c.proof == ProofKind::HolderKey)
-            .unwrap();
-        b.owner_call_with_id(
-            ch_g_once.call_id,
-            ANSWER,
-            frame_of(&AnswerArgs {
-                ask: pg.ask,
-                reply: Reply::ApproveOnce,
-                proof: ProofKind::HolderKey,
-                effect: ask_g.act.effect,
-            }),
-            vault_place(),
         );
-        let t_gr = b.next_time();
-        let guard_res = resume_held(&mut b.gate, h_guard, t_gr);
-        assert!(
-            matches!(guard_res, CallAnswer::Refused { ref refusal, .. } if refusal.word == core_checkin::words::OTHER_ACT),
-            "independent guard must not be bypassed: {guard_res:?}"
-        );
-        assert!(b.item("guarded-nope").is_none());
+        assert_eq!(refused(again).0.word, req_words::OPENING_ASKED_TOO_SOON);
+    }
 
-        // 6. Authority drift: non-Owner holder approves ApproveOnce, then loses power before resume!
-        let holder_dev = b.invite("HolderBob", PersonKind::Human);
-        let holder_give = Give::new(
-            Holder::person(holder_dev.id),
+    fn check_independent_guards(vault: &mut Vault, agent: &Device) {
+        done(vault.call(
+            setting_body::SET,
+            &core_decls::setting::SlotValue {
+                key: core_checkin::keys::OPENING_REASK_MS,
+                place: core_setting::SettingPlace::Vault,
+                value: Value::Int(0),
+            },
+        ));
+        let helper = vault.device(PersonKind::Human, "GuardedHelper");
+        vault.grant(Holder::person(helper.person), &[VERB_GUARDED]);
+        for (person, mode) in [
+            (helper.person, Mode::NeverAsk),
+            (agent.person, Mode::AlwaysAsk),
+        ] {
+            vault.set_mode(classes::REVERSIBLE_WORK, Whom::Person(person), mode);
+        }
+        let (id, _) = held_of(vault.hold_direct(
+            agent,
+            "guarded-nope",
+            VERB_GUARDED,
+            vault_place(),
+            RiskCause::RiskyPower,
+            None,
+        ));
+        let preview = vault.preview();
+        done(vault.answer_preview(&preview, Reply::ApproveOnce));
+        assert_eq!(
+            refused(vault.resume(id)).0.word,
+            core_checkin::words::OTHER_ACT,
+            "a missing-power approval cannot settle the guarded effect"
+        );
+        assert!(vault.item("guarded-nope").is_none());
+    }
+
+    fn revoke_authorizer(vault: &mut Vault, agent: &Device) {
+        let bob = vault.device(PersonKind::Human, "HolderBob");
+        let grant = vault.issue_grant(Give::new(
+            Holder::person(bob.person),
             Some(roles::MEMBER),
-            [VERB_DO, ANSWER, OPEN_ASKS].into_iter().collect(),
+            [VERB_DO, ANSWER, OPEN_ASKS].into(),
             Reach::Vault,
             GrantKind::Ordinary,
-        );
-        let hg_call = CallId::of(&[b"give-holder-bob"]);
-        let hg_ans = b.owner_call_with_id(hg_call, GIVE, frame_of(&holder_give), vault_place());
-        let CallAnswer::Done {
-            receipt: hg_rec, ..
-        } = hg_ans
-        else {
-            panic!("give holder failed: {hg_ans:?}");
-        };
-        let holder_grant_id = GrantId::of(&[&hg_rec.acts[0].0.to_stored()]);
-
-        let h_drift = match b.hold_direct(
-            &agent,
-            CallId::of(&[b"drift-hold"]),
+        ));
+        let (id, _) = held_of(vault.hold_direct(
+            agent,
+            "drift-nope",
             VERB_DO,
-            frame_of(&"drift-nope".to_string()),
             vault_place(),
             RiskCause::MissingPower,
             None,
-        ) {
-            CallAnswer::Held { held, .. } => held,
-            other => panic!("expected Held: {other:?}"),
-        };
-        // HolderBob sees the non-risky missing-power ask (without ApproveAlways because Bob lacks GIVE!).
-        let bob_asks_raw = match b.dev_call(
-            &holder_dev,
-            CallId::of(&[b"bob-asks"]),
-            OPEN_ASKS,
-            frame_of(&()),
-            vault_place(),
-        ) {
-            CallAnswer::Done { output, .. } => output,
-            other => panic!("bob open_asks: {other:?}"),
-        };
-        let bob_asks: Vec<OpenAskSeen> = postcard::from_bytes(&bob_asks_raw).unwrap();
-        assert_eq!(bob_asks.len(), 1);
-        assert!(!bob_asks[0].risky);
-        let pb = bob_asks[0].opening.as_ref().expect("bob preview");
+        ));
+        let asks: Vec<OpenAskSeen> =
+            decode(vault.call_as(&bob, OPEN_ASKS, plain(&()), vault_place(), None));
+        assert_eq!(asks.len(), 1);
+        assert!(!asks[0].risky);
+        let preview = asks[0].opening.as_ref().expect("holder preview");
         assert!(
-            pb.choices.iter().all(|c| c.choice != Reply::ApproveAlways),
-            "holder without grant.give cannot be offered ApproveAlways"
+            preview
+                .choices
+                .iter()
+                .all(|c| c.choice != Reply::ApproveAlways),
+            "Bob lacks grant.give"
         );
-        let bob_once = pb
-            .choices
-            .iter()
-            .find(|c| c.choice == Reply::ApproveOnce && c.proof == ProofKind::HolderKey)
-            .expect("bob ApproveOnce");
-        let (ask_dr, _) = core_checkin::read_ask(&b.gate.store.snapshot(), pb.ask).unwrap();
-        let bob_ans = b.dev_call(
-            &holder_dev,
-            bob_once.call_id,
+        let once = offered(preview, Reply::ApproveOnce);
+        let args = AnswerArgs {
+            ask: preview.ask,
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::HolderKey,
+            effect: vault.ask_for(preview).act.effect,
+        };
+        done(vault.call_as(
+            &bob,
             ANSWER,
-            frame_of(&AnswerArgs {
-                ask: pb.ask,
-                reply: Reply::ApproveOnce,
-                proof: ProofKind::HolderKey,
-                effect: ask_dr.act.effect,
-            }),
+            plain(&args),
             vault_place(),
-        );
-        assert!(matches!(bob_ans, CallAnswer::Done { .. }), "{bob_ans:?}");
-        // Revoke HolderBob's Grant BEFORE resume -> authority drift must refuse!
-        b.owner_call_done(
-            "revoke-holder-bob",
-            TAKE_BACK,
-            frame_of(&TakeBack {
-                grant: holder_grant_id,
-            }),
-            vault_place(),
-        );
-        let t_dr = b.next_time();
-        let drift_res = resume_held(&mut b.gate, h_drift, t_dr);
-        assert!(
-            matches!(drift_res, CallAnswer::Refused { ref refusal, .. } if refusal.word == crate::call::words::OWNER_ACCESS_CHANGED),
-            "authority drift must refuse: {drift_res:?}"
-        );
-        assert!(b.item("drift-nope").is_none());
-
-        // 7. Multi-machine vault: signed ApproveOnce IS offered (default), executes once across
-        //    machines, and leaves no standing Grant on either machine!
-        let mut peer = b.pair_second_machine();
-        let runs_before_multi = b.runs.load(Ordering::SeqCst);
-        let grants_before_multi = b
-            .gate
-            .folded
-            .grant
-            .standing_of(&Holder::person(agent.id))
-            .len();
-        let h_multi = match b.hold_direct(
-            &agent,
-            CallId::of(&[b"multi-machine-hold"]),
-            VERB_DO,
-            frame_of(&"multi-once".to_string()),
-            vault_place(),
-            RiskCause::RiskyPower,
-            None,
-        ) {
-            CallAnswer::Held { held, .. } => held,
-            other => panic!("expected Held: {other:?}"),
-        };
-        let pm = b.open_asks()[0].opening.clone().unwrap();
+            Some(once.call_id),
+        ));
+        done(vault.call(TAKE_BACK, &TakeBack { grant }));
         assert_eq!(
-            pm.choices[0].choice,
-            Reply::ApproveOnce,
-            "multi-machine vault offers signed ApproveOnce first (default)"
+            refused(vault.resume(id)).0.word,
+            crate::call::words::OWNER_ACCESS_CHANGED
         );
+        assert!(vault.item("drift-nope").is_none());
+    }
+
+    fn off_machine(vault: &mut Vault, agent: &Device, runs: &AtomicUsize) {
+        let mut peer = vault.pair_second_machine();
+        let before = runs.load(Ordering::SeqCst);
+        let grants = standing(&vault.gate, agent);
+        let id = vault.held_work(agent, "multi-once");
+        let preview = vault.preview();
+        assert_eq!(preview.choices[0].choice, Reply::ApproveOnce);
         for expected in [Reply::ApproveOnce, Reply::ApproveAlways, Reply::Deny] {
             assert!(
-                pm.choices.iter().any(|c| c.choice == expected),
-                "multi-machine vault must offer {expected:?}"
+                preview.choices.iter().any(|c| c.choice == expected),
+                "{expected:?}"
             );
         }
-        let multi_once = pm
-            .choices
-            .iter()
-            .find(|c| c.choice == Reply::ApproveOnce && c.proof == ProofKind::HolderKey)
-            .expect("multi-machine ApproveOnce choice");
-        let (ask_m, _) = core_checkin::read_ask(&b.gate.store.snapshot(), pm.ask).unwrap();
-        let ans_m = b.owner_call_with_id(
-            multi_once.call_id,
-            ANSWER,
-            frame_of(&AnswerArgs {
-                ask: pm.ask,
-                reply: Reply::ApproveOnce,
-                proof: ProofKind::HolderKey,
-                effect: ask_m.act.effect,
-            }),
-            vault_place(),
-        );
-        assert!(matches!(ans_m, CallAnswer::Done { .. }), "{ans_m:?}");
-        assert!(b.gate.folded.once_yes.for_ask(&pm.ask).is_some());
-        let rep_m = b.tick();
-        assert!(rep_m.refused.is_empty(), "{:?}", rep_m.refused);
-        let written_m = b.item("multi-once").expect("multi-once item landed");
-        assert_eq!(written_m.actor, Holder::person(agent.id));
-        assert_eq!(b.runs.load(Ordering::SeqCst), runs_before_multi + 1);
+        done(vault.answer_preview(&preview, Reply::ApproveOnce));
+        assert!(vault.gate.folded.once_yes.for_ask(&preview.ask).is_some());
+        vault.tick();
+        let item = vault.item("multi-once").expect("single use");
+        assert_eq!(item.actor, Holder::person(agent.person));
+        assert_eq!(standing(&vault.gate, agent), grants);
+        refused(vault.resume(id));
         assert_eq!(
-            b.gate
-                .folded
-                .grant
-                .standing_of(&Holder::person(agent.id))
-                .len(),
-            grants_before_multi
+            refused(vault.work(agent, "multi-once-2", vault_place()))
+                .0
+                .word,
+            core_grant::words::MISSING_POWER
         );
-        // Second resume refused and second direct call still fails MISSING_POWER (single-use!).
-        let t_mr2 = b.next_time();
-        assert!(matches!(
-            resume_held(&mut b.gate, h_multi, t_mr2),
-            CallAnswer::Refused { .. }
-        ));
-        let multi_again = b.dev_call(
-            &agent,
-            CallId::of(&[b"multi-after-once"]),
-            VERB_DO,
-            frame_of(&"multi-once-2".to_string()),
-            vault_place(),
-        );
-        assert!(matches!(
-            multi_again,
-            CallAnswer::Refused { refusal, .. } if refusal.word == core_grant::words::MISSING_POWER
-        ));
-        // Exchange with peer machine: both machines' folds count checkin.once_yes and hold the item,
-        // with no standing Grant on either machine.
-        let t_ex2 = b.next_time();
-        assert!(crate::receive::exchange_until_quiet(&mut b.gate, &mut peer, t_ex2, 8).quiet);
-        assert!(peer.folded.once_yes.for_ask(&pm.ask).is_some());
-        let peer_item: Option<ItemWritten> = peer
+        assert_eq!(runs.load(Ordering::SeqCst), before + 1);
+        let t = vault.next_time();
+        assert!(crate::receive::exchange_until_quiet(&mut vault.gate, &mut peer, t, 8).quiet);
+        assert!(peer.folded.once_yes.for_ask(&preview.ask).is_some());
+        let peer_item = peer
             .store
             .snapshot()
             .get(&RowKey::new(KIND_ITEM, b"multi-once".to_vec()))
-            .and_then(|r| r.read());
-        assert_eq!(peer_item, Some(written_m));
-        assert_eq!(
-            peer.folded
-                .grant
-                .standing_of(&Holder::person(agent.id))
-                .len(),
-            grants_before_multi
-        );
+            .and_then(|row| row.read());
+        assert_eq!(peer_item, Some(item));
+        assert_eq!(standing(&peer, agent), grants);
     }
 }

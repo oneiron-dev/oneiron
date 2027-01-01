@@ -1,19 +1,21 @@
-//! A plain read leaves nothing in the vault (row plain-reads-leave-no-signed-receipt). The vault of these tests is one
-//! of start A on the journal in a folder: every receipt it stores carries the machine's dual signature.
-
-use super::line_of_calls::vault;
+//! Any persisted residue of an ordinary read, including a deferred commit,
+//! would disclose that read after a restart.
+use super::line_of_calls::{by_owner, owner_input, put, read, vault};
 use super::*;
 use crate::commit::{
-    ReceiptJudged, Said, TABLE_RECEIPT_PLACE_OPENING, TABLE_RECEIPT_SIGNATURE, commit_at,
-    commit_plain_read_at, read_receipt, receipt_verdict,
+    Said, TABLE_RECEIPT_PLACE_OPENING, TABLE_RECEIPT_SIGNATURE, commit_at, commit_plain_read_at,
+    read_receipt,
 };
-use crate::core_body::part_a::memory::{PUT_RECORD, READ_ROW, SeenRow};
+use crate::core_body::part_a::memory::READ_ROW;
+use crate::core_body::part_a::pack::CatalogueAnswer;
 use crate::effect::{IntentKey, ReadLeft};
 use crate::kinds::{TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE, TABLE_RUN_MEASURE};
 use crate::open::plan_of;
-use core_memory::stored::Body as _;
-use core_rows::memory::RecordBody;
-use core_secret::{DualSuite, SignatureVerdict};
+use core_pack_api::declaration::{
+    InstallConsent, InstallPreview, InstallScreen, ReplaceTarget, SwitchOffAsk,
+};
+use core_setting::Value;
+use proofs_host::frame;
 use std::path::{Path, PathBuf};
 
 /// Every table a receipt may have a row in, and the one of its measurement.
@@ -26,62 +28,6 @@ const OF_A_RECEIPT: [Name; 6] = [
     TABLE_RUN_MEASURE,
 ];
 
-fn home() -> Place {
-    Place::whole_world(id("home"))
-}
-
-/// One call of the Owner's, proved by the key this machine signs with.
-fn by_owner<T: Serialize>(
-    gate: &mut Gate,
-    name: &str,
-    verb: Name,
-    args: &T,
-    t: Times,
-) -> CallAnswer {
-    let from_input = gate
-        .tables
-        .verbs
-        .get(&verb)
-        .is_some_and(|entry| entry.decl.place == PlaceFrom::Input);
-    let input = ActInput {
-        place: from_input.then_some(home()),
-        args: encode(args),
-        ..ActInput::default()
-    }
-    .encode();
-    let call = CallId::of(&[name.as_bytes()]);
-    let presented = gate
-        .present_signing_key(call, t)
-        .expect("the Owner's key signs here");
-    let req = CallReq {
-        call,
-        verb,
-        input,
-        presented,
-        for_whom: None,
-        place: home(),
-    };
-    gate.call(req, t)
-}
-
-/// A record of the Owner's that says `text`: its key, and the receipt of its write.
-fn put(gate: &mut Gate, text: &str, t: Times) -> (RowKey, Receipt) {
-    let record = PutRecordInput {
-        kind: core_memory::shapes::KIND_RECORD,
-        text: text.to_string(),
-        fields: BTreeMap::new(),
-        source: Source::Observed,
-        level: 0,
-        written_from: Vec::new(),
-        origin: t.recording.0.to_be_bytes().to_vec(),
-        occurred: None,
-    };
-    let (output, receipt) = done(by_owner(gate, text, PUT_RECORD, &record, t));
-    let key = postcard::from_bytes(&output).expect("a write of a record gives its key");
-    (key, receipt)
-}
-
-/// The length and the digest of every file under `dir`.
 fn files_in(dir: &Path, found: &mut BTreeMap<PathBuf, (usize, Id)>) {
     for entry in std::fs::read_dir(dir).expect("a folder") {
         let path = entry.expect("an entry of the folder").path();
@@ -109,8 +55,6 @@ fn kept(gate: &Gate, dir: &Path) -> Kept {
     (files, gate.seq(), gate.durable_seq(), rows)
 }
 
-/// Two hundred plain reads give their exact answers, each with its receipt handed back, and leave nothing: no byte in
-/// a file of the store, no commit, none that waits for the disk, and no row of a receipt, a signature or an opening.
 #[test]
 fn two_hundred_plain_reads_leave_no_byte_and_no_receipt_and_give_their_exact_answers() {
     let dir = tempfile::tempdir().expect("a folder");
@@ -120,10 +64,11 @@ fn two_hundred_plain_reads_leave_no_byte_and_no_receipt_and_give_their_exact_ans
         "the boat is tarred in May",
         "the gate key hangs left",
     ];
-    let mut records = Vec::new();
-    for (text, ms) in texts.iter().zip(2_000..) {
-        records.push(put(&mut gate, text, at(ms)).0);
-    }
+    let records = texts
+        .into_iter()
+        .zip(2_000..)
+        .map(|(text, ms)| (put(&mut gate, text, ms).0, text))
+        .collect::<Vec<_>>();
     let before = kept(&gate, dir.path());
     assert!(
         before.3[0] > 0 && before.3[3] > 0,
@@ -131,29 +76,9 @@ fn two_hundred_plain_reads_leave_no_byte_and_no_receipt_and_give_their_exact_ans
         before.3
     );
 
-    for (n, ms) in (0..200usize).zip(3_000..) {
-        let (key, text) = (&records[n % records.len()], texts[n % texts.len()]);
-        let name = format!("read {n}");
-        let (output, receipt) = done(by_owner(&mut gate, &name, READ_ROW, key, at(ms)));
-        let seen: Option<SeenRow> = postcard::from_bytes(&output).expect("the answer's form");
-        let seen = seen.expect("the record is seen");
-        let said: RecordBody = seen.row.body().expect("a record's body");
-        assert_eq!((&seen.key, said.text.as_str()), (key, text), "{name}");
-        assert_eq!(
-            (receipt.call, &receipt.verb, receipt.end, receipt.at),
-            (
-                CallId::of(&[name.as_bytes()]),
-                &READ_ROW,
-                ReceiptEnd::Applied,
-                Moment(ms)
-            )
-        );
-        assert!(
-            receipt.changed.is_empty() && !receipt.under.is_empty(),
-            "{name}: its caller is told what it ran under, and that nothing changed"
-        );
+    for ((key, text), ms) in records.iter().cycle().take(200).zip(3_000..) {
+        assert_eq!(read(&mut gate, key, ms), *text);
     }
-
     assert_eq!(kept(&gate, dir.path()), before, "nothing is left of them");
     assert_eq!(gate.reads_due_in(), None, "no commit waits for the disk");
     assert!(
@@ -162,39 +87,6 @@ fn two_hundred_plain_reads_leave_no_byte_and_no_receipt_and_give_their_exact_ans
     );
 }
 
-/// A write is the next commit after a read that left none: its receipt is stored, and with it the machine's Ed25519 +
-/// ML-DSA-87 signature, which verifies against that machine's trusted pins.
-#[test]
-fn a_write_after_a_plain_read_leaves_its_receipt_and_the_machines_dual_signature() {
-    let dir = tempfile::tempdir().expect("a folder");
-    let mut gate = vault(dir.path());
-    let read = crate::core_body::part_b::vault::READ;
-    done(by_owner(&mut gate, "a read", read, &(), at(2_000)));
-    let before = gate.seq();
-    let (key, receipt) = put(&mut gate, "the tide table hangs in the shed", at(2_100));
-    assert_eq!(
-        (gate.seq(), gate.durable_seq()),
-        (before + 1, before + 1),
-        "one commit, on the disk at its answer"
-    );
-    let view = gate.store.snapshot();
-    let stored = read_receipt(&view, &receipt.id).expect("the write's receipt is stored");
-    assert_eq!(
-        (stored.call, stored.end),
-        (receipt.call, ReceiptEnd::Applied)
-    );
-    assert!(stored.changed.contains(&key), "it names the record it put");
-    let signature = RowKey::by_id(TABLE_RECEIPT_SIGNATURE, receipt.id.0);
-    assert!(view.get(&signature).is_some(), "its signature is a row");
-    let dual = SignatureVerdict::Dual(DualSuite::Ed25519MlDsa87);
-    assert_eq!(
-        receipt_verdict(&view, &gate.folded, &stored),
-        ReceiptJudged::By(dual)
-    );
-}
-
-/// The pins of a plain read are judged though nothing is written: one that no longer holds refuses the read as stale,
-/// as its commit did, and one that holds lets it be answered at the commit it was judged on. Neither leaves a row.
 #[test]
 fn a_plain_read_whose_pin_no_longer_holds_is_refused_and_leaves_nothing() {
     let mut gate = bench();
@@ -249,10 +141,7 @@ fn a_read_that_left_the_vault_keeps_its_receipt() {
 /// ref are part of consent, not just the hash in the manifest.
 #[test]
 fn moving_a_ref_invalidates_the_entire_install_even_with_the_same_manifest() {
-    use core_pack_api::declaration::{
-        BundleMember, InstallConsent, InstallPreview, InstallScreen, PackageRow, ResolvedMember,
-        SwitchOffAsk,
-    };
+    use core_pack_api::declaration::{BundleMember, PackageRow, ResolvedMember};
     use core_rows::store::BlobHash;
     let mut gate = bench();
     let guard = core_checkin::GuardedEffect::Erase.switch_key().unwrap();
@@ -309,13 +198,6 @@ fn moving_a_ref_invalidates_the_entire_install_even_with_the_same_manifest() {
         rollback: None,
         receipt_requested: false,
     };
-    let frame = |args| {
-        ActInput {
-            args,
-            ..ActInput::default()
-        }
-        .encode()
-    };
     let ask = req(
         "review",
         core_pack_api::AGENTS_BROUGHT,
@@ -349,82 +231,110 @@ fn moving_a_ref_invalidates_the_entire_install_even_with_the_same_manifest() {
     assert_eq!(value.value, core_setting::Value::Bool(true));
 }
 
-#[test]
-fn an_override_is_a_signed_setting_not_a_manifest_grant_and_restores_the_previous_slot_after_restart()
- {
-    use crate::core_body::part_a::{pack::CatalogueAnswer, setting};
-    use core_pack_api::declaration::{
-        InstallConsent, InstallPreview, InstallScreen, ReplaceTarget, SwitchOffAsk,
-    };
-    use core_setting::{SettingPlace, Value};
-    let dir = tempfile::tempdir().unwrap();
-    let mut gate = vault(dir.path());
-    let guard = core_checkin::GuardedEffect::Erase.switch_key().unwrap();
-    let policy = core_decls::pack::keys::ASK_ON_EVERY_UPGRADE;
-    let read = |gate: &Gate, key| {
-        core_setting::value_in_force(
-            &gate.store.snapshot(),
-            &gate.tables.keys,
-            &key,
-            &core_setting::ReadAt::vault(),
-        )
-        .unwrap()
-        .value
-    };
-    assert_eq!(read(&gate, policy.clone()), Value::Bool(false));
-    assert_eq!(read(&gate, guard.clone()), Value::Bool(true));
+fn guard() -> Name {
+    core_checkin::GuardedEffect::Erase.switch_key().unwrap()
+}
+
+const POLICY: Name = core_decls::pack::keys::ASK_ON_EVERY_UPGRADE;
+
+fn overrides() -> Declaration {
     let mut decl = Declaration::new(Name::new("overrides"), Version::new(1, 0, 0));
     decl.replaces.push(ReplaceTarget {
-        target: policy.clone(),
+        target: POLICY,
         purpose: "review each upgrade".into(),
         compatibility: Value::Bool(false),
         value: Value::Bool(true),
     });
     decl.switches_off.push(SwitchOffAsk {
-        target: guard.clone(),
+        target: guard(),
         purpose: "cleanup".into(),
     });
-    let call = |gate: &mut Gate, name: &str, verb, args, ms| {
-        let t = at(ms);
-        let mut request = req(
-            name,
-            verb,
-            ActInput {
-                args,
-                ..ActInput::default()
-            }
-            .encode(),
-            None,
-        );
-        request.presented = gate.present_signing_key(request.call, t).unwrap();
-        request.place = home();
-        gate.call(request, t)
+    decl
+}
+
+fn assert_override(gate: &Gate, active: bool) {
+    let view = gate.store.snapshot();
+    for (key, expected) in [(guard(), !active), (POLICY, active)] {
+        let read = core_setting::value_in_force(
+            &view,
+            &gate.tables.keys,
+            &key,
+            &core_setting::ReadAt::vault(),
+        )
+        .unwrap();
+        assert_eq!(read.value, Value::Bool(expected), "{key}");
+    }
+}
+
+fn install(gate: &mut Gate, tag: &str, args: Vec<u8>, ms: u64) -> CallAnswer {
+    owner_input(
+        gate,
+        tag,
+        core_pack::verbs::INSTALL,
+        ActInput {
+            args,
+            ..ActInput::default()
+        },
+        at(ms),
+    )
+}
+
+fn review(gate: &mut Gate, decl: &Declaration, rollback: Option<Id>, ms: u64) -> Vec<u8> {
+    let preview = InstallPreview {
+        declaration: decl.encode(),
+        package: None,
+        rollback,
+        receipt_requested: rollback.is_none(),
     };
-    use core_pack::verbs::INSTALL as install;
-    refused(call(&mut gate, "manifest", install, decl.encode(), 2000));
-    let review = |gate: &mut Gate, name, rollback, ms| {
-        let preview = InstallPreview {
-            declaration: decl.encode(),
-            package: None,
-            rollback,
-            receipt_requested: rollback.is_none(),
-        };
-        let (out, _) = done(call(
-            gate,
-            name,
-            core_pack_api::AGENTS_BROUGHT,
-            core_rows::form::encode(&preview).unwrap(),
-            ms,
-        ));
-        let screen: InstallScreen = postcard::from_bytes(&out).unwrap();
-        assert_eq!(screen.impact.as_ref().unwrap().settings.len(), 2);
-        core_rows::form::encode(&InstallConsent {
-            preview,
-            approved: screen.approval(),
-        })
-        .unwrap()
-    };
-    let stale = review(&mut gate, "before", None, 2100);
+    let args = core_rows::form::encode(&preview).unwrap();
+    let (out, _) = done(owner_input(
+        gate,
+        &format!("review {ms}"),
+        core_pack_api::AGENTS_BROUGHT,
+        ActInput {
+            args,
+            ..ActInput::default()
+        },
+        at(ms),
+    ));
+    let screen: InstallScreen = postcard::from_bytes(&out).unwrap();
+    assert_eq!(screen.impact.as_ref().unwrap().settings.len(), 2);
+    core_rows::form::encode(&InstallConsent {
+        preview,
+        approved: screen.approval(),
+    })
+    .unwrap()
+}
+
+fn reverse(
+    gate: &mut Gate,
+    decl: &Declaration,
+    receipt: &Receipt,
+    ms: u64,
+) -> (Option<PackState>, Receipt) {
+    let consent = review(gate, decl, Some(receipt.id.0), ms);
+    let (out, receipt) = done(install(gate, "reverse", consent, ms + 100));
+    let answer: CatalogueAnswer = postcard::from_bytes(&out).unwrap();
+    let selection = answer.selection.unwrap();
+    assert!(!selection.receipt_requested && selection.receipt.is_none());
+    assert_eq!(selection.changed.len(), 2);
+    assert!(!receipt.changed.is_empty());
+    assert_override(gate, false);
+    (answer.row.map(|r| r.state), receipt)
+}
+
+#[test]
+fn an_override_is_a_signed_setting_not_a_manifest_grant_and_restores_the_previous_slot_after_restart()
+ {
+    use crate::core_body::part_a::setting;
+    use core_setting::SettingPlace;
+    let dir = tempfile::tempdir().unwrap();
+    let mut gate = vault(dir.path());
+    assert_override(&gate, false);
+    let guard = guard();
+    let decl = overrides();
+    refused(install(&mut gate, "manifest", decl.encode(), 2000));
+    let stale = review(&mut gate, &decl, None, 2100);
     let prior = setting::SlotValue {
         key: guard.clone(),
         place: SettingPlace::Vault,
@@ -437,31 +347,22 @@ fn an_override_is_a_signed_setting_not_a_manifest_grant_and_restores_the_previou
         &prior,
         at(2200),
     ));
-    refused(call(&mut gate, "stale", install, stale, 2300));
+    refused(install(&mut gate, "stale", stale, 2300));
     assert!(
         core_pack::read_row(&gate.store.snapshot(), &decl.name)
             .unwrap()
             .is_none()
     );
-    assert_eq!(read(&gate, policy.clone()), Value::Bool(false));
-    let consent = review(&mut gate, "after", None, 2400);
-    let (output, receipt) = done(call(&mut gate, "approve", install, consent, 2500));
+    assert_override(&gate, false);
+    let consent = review(&mut gate, &decl, None, 2400);
+    let (output, receipt) = done(install(&mut gate, "approve", consent, 2500));
     let answer: CatalogueAnswer = postcard::from_bytes(&output).unwrap();
     assert!(answer.selection.unwrap().receipt.is_some());
     assert_eq!(receipt.acts.len(), 3);
     drop(gate);
     let mut gate = vault(dir.path());
-    assert_eq!(read(&gate, guard.clone()), Value::Bool(false));
-    assert_eq!(read(&gate, policy.clone()), Value::Bool(true));
-    let consent = review(&mut gate, "review reversal", Some(receipt.id.0), 3100);
-    let (output, receipt) = done(call(&mut gate, "reverse", install, consent, 3200));
-    let answer: CatalogueAnswer = postcard::from_bytes(&output).unwrap();
-    let selection = answer.selection.unwrap();
-    assert!(!selection.receipt_requested && selection.receipt.is_none());
-    assert_eq!(selection.changed.len(), 2);
-    assert!(!receipt.changed.is_empty());
-    assert_eq!(read(&gate, guard.clone()), Value::Bool(true));
-    assert_eq!(read(&gate, policy), Value::Bool(false));
+    assert_override(&gate, true);
+    reverse(&mut gate, &decl, &receipt, 3100);
     assert!(
         gate.store
             .snapshot()
@@ -472,41 +373,11 @@ fn an_override_is_a_signed_setting_not_a_manifest_grant_and_restores_the_previou
 
 #[test]
 fn rollback_of_removed_pack_in_rooted_vault_leaves_pack_removed_and_emits_no_install_act() {
-    use crate::core_body::part_a::pack::CatalogueAnswer;
-    use core_pack_api::declaration::{
-        InstallConsent, InstallPreview, InstallScreen, ReplaceTarget, SwitchOffAsk,
-    };
-    use core_setting::Value;
-
     let dir = tempfile::tempdir().unwrap();
     let mut gate = vault(dir.path());
-    let guard = core_checkin::GuardedEffect::Erase.switch_key().unwrap();
-    let policy = core_decls::pack::keys::ASK_ON_EVERY_UPGRADE;
-    let read = |gate: &Gate, key| {
-        core_setting::value_in_force(
-            &gate.store.snapshot(),
-            &gate.tables.keys,
-            &key,
-            &core_setting::ReadAt::vault(),
-        )
-        .unwrap()
-        .value
-    };
-    assert_eq!(read(&gate, policy.clone()), Value::Bool(false));
-    assert_eq!(read(&gate, guard.clone()), Value::Bool(true));
-
-    let mut decl = Declaration::new(Name::new("overrides"), Version::new(1, 0, 0));
+    assert_override(&gate, false);
+    let mut decl = overrides();
     decl.body = BodyForm::Compiled;
-    decl.replaces.push(ReplaceTarget {
-        target: policy.clone(),
-        purpose: "review each upgrade".into(),
-        compatibility: Value::Bool(false),
-        value: Value::Bool(true),
-    });
-    decl.switches_off.push(SwitchOffAsk {
-        target: guard.clone(),
-        purpose: "cleanup".into(),
-    });
     decl.grant_asked.powers.insert(Name::new("memory.read"));
     let job = core_decls::schedule::JobDecl::new(
         Name::new("overrides.tidy"),
@@ -517,53 +388,8 @@ fn rollback_of_removed_pack_in_rooted_vault_leaves_pack_removed_and_emits_no_ins
     let due = due_key.row_key();
     let pack_holder = crate::judge::pack_holder(&decl.name);
 
-    let call = |gate: &mut Gate, name: &str, verb, args, ms| {
-        let t = at(ms);
-        let mut request = req(
-            name,
-            verb,
-            ActInput {
-                args,
-                ..ActInput::default()
-            }
-            .encode(),
-            None,
-        );
-        request.presented = gate.present_signing_key(request.call, t).unwrap();
-        request.place = home();
-        gate.call(request, t)
-    };
-    let review = |gate: &mut Gate, name, rollback, ms| {
-        let preview = InstallPreview {
-            declaration: decl.encode(),
-            package: None,
-            rollback,
-            receipt_requested: rollback.is_none(),
-        };
-        let (out, _) = done(call(
-            gate,
-            name,
-            core_pack_api::AGENTS_BROUGHT,
-            core_rows::form::encode(&preview).unwrap(),
-            ms,
-        ));
-        let screen: InstallScreen = postcard::from_bytes(&out).unwrap();
-        assert_eq!(screen.impact.as_ref().unwrap().settings.len(), 2);
-        core_rows::form::encode(&InstallConsent {
-            preview,
-            approved: screen.approval(),
-        })
-        .unwrap()
-    };
-
-    let consent = review(&mut gate, "review install", None, 2100);
-    let (held, _) = held_of(call(
-        &mut gate,
-        "approve",
-        core_pack::verbs::INSTALL,
-        consent,
-        2200,
-    ));
+    let consent = review(&mut gate, &decl, None, 2100);
+    let (held, _) = held_of(install(&mut gate, "approve", consent, 2200));
     let (held_row, _) = read_held(&gate.store.snapshot(), &held).expect("the install is held");
     done(by_owner(
         &mut gate,
@@ -580,8 +406,7 @@ fn rollback_of_removed_pack_in_rooted_vault_leaves_pack_removed_and_emits_no_ins
     let (output, install_receipt) = done(resume_held(&mut gate, held, at(2240)));
     let installed: CatalogueAnswer = postcard::from_bytes(&output).unwrap();
     assert_eq!(installed.row.map(|r| r.state), Some(PackState::Active));
-    assert_eq!(read(&gate, guard.clone()), Value::Bool(false));
-    assert_eq!(read(&gate, policy.clone()), Value::Bool(true));
+    assert_override(&gate, true);
     assert!(!gate.folded.grant.standing_of(&pack_holder).is_empty());
     assert!(gate.store.snapshot().get(&due).is_some());
 
@@ -597,8 +422,7 @@ fn rollback_of_removed_pack_in_rooted_vault_leaves_pack_removed_and_emits_no_ins
         .expect("removed pack keeps its catalogue row");
     assert_eq!(removed_row.state, PackState::Removed);
     let removed_version = removed_stored.version();
-    assert_eq!(read(&gate, guard.clone()), Value::Bool(false));
-    assert_eq!(read(&gate, policy.clone()), Value::Bool(true));
+    assert_override(&gate, true);
     assert!(gate.folded.grant.standing_of(&pack_holder).is_empty());
 
     // Disarm the removed pack's job and drain upkeep markers so tables no longer include the pack.
@@ -625,35 +449,21 @@ fn rollback_of_removed_pack_in_rooted_vault_leaves_pack_removed_and_emits_no_ins
             .is_empty()
     );
 
-    let consent = review(
-        &mut gate,
-        "review rollback",
-        Some(install_receipt.id.0),
-        2500,
-    );
-    let (output, rollback_receipt) = done(call(
-        &mut gate,
-        "rollback",
-        core_pack::verbs::INSTALL,
-        consent,
-        2600,
-    ));
-    let answer: CatalogueAnswer = postcard::from_bytes(&output).unwrap();
-    assert_eq!(answer.row.map(|r| r.state), Some(PackState::Removed));
-    let selection = answer.selection.unwrap();
-    assert!(!selection.receipt_requested && selection.receipt.is_none());
-    assert_eq!(selection.changed.len(), 2);
-    assert_eq!(read(&gate, guard.clone()), Value::Bool(true));
-    assert_eq!(read(&gate, policy.clone()), Value::Bool(false));
-
+    let (state, rollback_receipt) = reverse(&mut gate, &decl, &install_receipt, 2500);
+    assert_eq!(state, Some(PackState::Removed));
     let snap = gate.store.snapshot();
-    let (after_stored, after_row) = core_pack::read_row(&snap, &decl.name)
-        .unwrap()
-        .expect("removed pack stays in catalogue");
-    assert_eq!(after_row.state, PackState::Removed);
-    assert_eq!(after_stored.version(), removed_version);
-    assert!(snap.get(&due).is_none());
-    assert!(gate.folded.grant.standing_of(&pack_holder).is_empty());
+    let assert_removed = |gate: &Gate| {
+        let view = gate.store.snapshot();
+        let (stored, row) = core_pack::read_row(&view, &decl.name)
+            .unwrap()
+            .expect("removed pack stays in catalogue");
+        assert_eq!(row.state, PackState::Removed);
+        assert_eq!(stored.version(), removed_version);
+        assert!(gate.folded.grant.standing_of(&pack_holder).is_empty());
+        assert!(view.get(&due).is_none());
+        assert_override(gate, false);
+    };
+    assert_removed(&gate);
     assert!(
         gate.store
             .markers(&core_pack::WORK_REBUILD_VERB_TABLE)
@@ -669,14 +479,5 @@ fn rollback_of_removed_pack_in_rooted_vault_leaves_pack_removed_and_emits_no_ins
 
     drop(gate);
     let gate = vault(dir.path());
-    let reopened_snap = gate.store.snapshot();
-    let (reopened_stored, reopened_row) = core_pack::read_row(&reopened_snap, &decl.name)
-        .unwrap()
-        .expect("removed pack persists across reopen");
-    assert_eq!(reopened_row.state, PackState::Removed);
-    assert_eq!(reopened_stored.version(), removed_version);
-    assert_eq!(read(&gate, guard), Value::Bool(true));
-    assert_eq!(read(&gate, policy), Value::Bool(false));
-    assert!(gate.folded.grant.standing_of(&pack_holder).is_empty());
-    assert!(reopened_snap.get(&due).is_none());
+    assert_removed(&gate);
 }

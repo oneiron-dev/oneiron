@@ -620,7 +620,7 @@ fn finalize_group(
 }
 
 /// Effective band for a plain row in `view::level_of` (fails closed to `SEALED` on unproved).
-pub(crate) fn plain_row_level(base: &Snapshot, key: &RowKey, row: &Row) -> u8 {
+pub(super) fn plain_row_level(base: &dyn View, key: &RowKey, row: &Row) -> u8 {
     match plain_band_of(base, key, row) {
         PlainBand::Stamped(band) => band,
         PlainBand::Unstamped => level::UNSTAMPED,

@@ -1,6 +1,5 @@
 //! A machine's job journal in a folder of the test's, with an issuer whose key signs and a unit manager that starts no
 //! process.
-#![allow(dead_code)]
 
 use core_base::{Id, Purpose};
 use core_machine::MachineId;
@@ -23,16 +22,13 @@ pub struct Host {
     entry: NamedTempFile,
     pub keys: Keystore,
     signer: KeyHandle,
-    /// What the machine observes of itself at each start.
     pub facts: Facts,
-    /// What the manager tells of a unit.
     pub unit: Probe,
     pub created: RefCell<Vec<Record>>,
     pub stops: Cell<usize>,
 }
 
 impl Host {
-    /// The journal of `machine`, or of the machine whose key signs.
     pub fn new(machine: Option<MachineId>) -> (Host, Journal) {
         let (dir, entry) = (tempfile::tempdir().unwrap(), NamedTempFile::new().unwrap());
         std::fs::write(entry.path(), ENTRY).unwrap();
@@ -102,7 +98,6 @@ impl Host {
         journal.start(request, &self.sign(START, request), self, self)
     }
 
-    /// The record on the disk.
     pub fn saved(&self, key: Id) -> Option<Record> {
         committed(self.dir.path(), key).unwrap()
     }

@@ -1,24 +1,14 @@
-//! The compiled body of the room pack. Every entry is called by the Gate after it judged the call; a body answers
-//! output bytes and a batch, and judges no permission.
-//!
-//! - [`claim`]: the claim line, `room.claim` and `room.release` (REWRITE of the old `rooms/mod.rs` and
-//!   `retry_claim.rs`: rows that are never changed and meet as a set).
-//! - [`offer`]: the offer card's five verbs and its age (REWRITE of the old `rooms/offers.rs`, `offer_settle.rs`,
-//!   `offer_activity.rs`, `offer_reopen.rs`).
-//! - [`hear`]: the entry that hears each new turn and asks the wakes, and the hook before `talk`'s two post verbs
-//!   (REWRITE of the old `rooms/witness.rs`).
-//! - [`who`]: `room.who` (REWRITE of the old `context_board/room_verbs/projection.rs`).
-//! - [`turn`]: the one reading of a turn as `talk` writes it, for the four above.
-//! - [`threads`]: `room.threads`, the room's threads by the rule of when a thread is live.
+//! Claims and offers inherit their sources' visibility. Reads combine Talk's stamped turns,
+//! Scope's roster and task assignments inside the caller's grant.
 
-pub(crate) mod claim;
+mod claim;
 mod hear;
 mod offer;
 mod roster;
 mod task;
 mod threads;
 mod turn;
-pub(crate) mod who;
+mod who;
 
 pub use offer::{card_id, card_key};
 pub use turn::{StampedTurn, stamped_turn};
@@ -32,7 +22,7 @@ use core_pack_api::decls::grant::HolderKind;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{KindDecl, RowKey, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InnerCall, Pin, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -64,10 +54,10 @@ impl RoomBody {
         strict_decode(&read_input(verb, &cx.place, input)?.args)
     }
 
-    /// A Setting of the pack's from the values in force; a key not handed in reads as its default.
-    fn setting(&self, cx: &ActContext, key: &Name) -> Value {
-        let default = || self.declaration.keys.iter().find(|decl| &decl.name == key).map_or(Value::Absent, |decl| decl.default.clone());
-        cx.settings.get(key).cloned().unwrap_or_else(default)
+    fn setting<'a>(&'a self, cx: &'a ActContext, key: &Name) -> &'a Value {
+        cx.settings.get(key)
+            .or_else(|| self.declaration.keys.iter().find(|decl| &decl.name == key).map(|decl| &decl.default))
+            .unwrap_or(&Value::Absent)
     }
 
     /// A whole-number Setting; a value that does not read as a number of 0 or more reads as the default.
@@ -75,7 +65,7 @@ impl RoomBody {
         self.setting(cx, key).as_int().filter(|value| *value >= 0).unwrap_or(default) as u64
     }
 
-    fn read_posture(mode: Value, bar: Value) -> Posture {
+    fn read_posture(mode: &Value, bar: &Value) -> Posture {
         Posture {
             mode: mode
                 .as_name()
@@ -99,7 +89,7 @@ impl RoomBody {
     fn posture(&self, cx: &ActContext, core: &dyn CoreCalls, agent: Id) -> Posture {
         let own = |key: &Name| core.setting_of_person(key, agent).unwrap_or(Value::Absent);
         self.posture_here(cx)
-            .stricter(Self::read_posture(own(&keys::POSTURE), own(&keys::BAR)))
+            .stricter(Self::read_posture(&own(&keys::POSTURE), &own(&keys::BAR)))
     }
 }
 
@@ -144,6 +134,28 @@ impl CompiledBody for RoomBody {
 
     fn hook(&self, hook: &Name, cx: &ActContext, view: &dyn View, point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         if hook == &HOOK_GUARD_SPEECH { Ok(vec![hear::guard_speech(self, cx, view, point)]) } else { Err(no_such_entry(hook)) }
+    }
+}
+
+// Reads inherit this act's place and permissions. Preserve the Gate's refusal verbatim.
+fn inner_read<A: Serialize, T: DeserializeOwned>(
+    core: &dyn CoreCalls,
+    verb: &Name,
+    args: &A,
+) -> Result<T, Refusal> {
+    let input = ActInput {
+        args: encode(args),
+        ..ActInput::default()
+    }
+    .encode();
+    match core.call_verb(verb, &input) {
+        // A form grows at its end: what a later build added there is passed over.
+        InnerCall::Done(bytes) => postcard::from_bytes(&bytes)
+            .map_err(|_| unreadable(&format!("the answer of {verb} does not decode as its form"))),
+        InnerCall::Refused(refusal) => Err(refusal),
+        InnerCall::DoneNotAtHand(_) | InnerCall::Held(_) => Err(unreadable(&format!(
+            "{verb} gave no answer inside this read"
+        ))),
     }
 }
 
