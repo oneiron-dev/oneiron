@@ -1,5 +1,6 @@
 //! The pack's own forms: what names an account at Daytona, and the core's frames under this pack's names.
 
+use crate::price::Size;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::{FarAnswer, FormWalker, OutcomeTold, RequestFrame};
@@ -67,6 +68,22 @@ pub struct RequestRow {
     pub told: Option<UpOutcome>,
     /// The id of the box it made or ends, once that is known: the meter names a box by its id alone.
     pub sandbox: Option<String>,
+    /// The box of this create was proved gone when its end was asked for.
+    pub ended: bool,
+}
+
+impl RequestRow {
+    /// Whether the account's key is still needed for it: its box may stand, or its end has no word yet. Only a proof
+    /// ends that, and never the time that passed.
+    pub fn is_open(&self) -> bool {
+        use UpOutcome::{DefinitelyUnsent, RejectedFinal};
+        match self.about {
+            About::Create { .. } => {
+                !self.ended && !matches!(self.told, Some(DefinitelyUnsent | RejectedFinal))
+            }
+            About::End { .. } => self.told.is_none(),
+        }
+    }
 }
 
 /// What a request was for, as its outcome is told by it.
@@ -78,6 +95,11 @@ pub enum About {
         create_key: Id,
         effect: Id,
         offer_digest: Id,
+        /// What was priced: a box of another size, or one made later, is not the one offered.
+        size: Size,
+        accept_by: Moment,
+        /// The last moment anything of it is paid for, its disk too.
+        gone_by: Moment,
     },
     End {
         account: Id,

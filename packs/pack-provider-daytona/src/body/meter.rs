@@ -1,30 +1,26 @@
 //! `compute.rent.meter`: what the organization used, what stands in it and what is left of its limits, in one page.
 //!
-//! Daytona certifies no moment up to which every charge is posted, and shows no balance: the page says neither. A
-//! charge counts as final once its box is gone and the meter has had the time it trails by. Any part that does not
-//! read makes the page not whole, and what it would have said is left out of it.
+//! Daytona certifies no moment up to which every charge is posted, and shows no balance: the page says neither, and
+//! `through` stays where the period starts. A charge is final when Daytona itself says so and never because time passed:
+//! until then the hold of its box stands, and the scheduler counts the whole time since `through` as not shown. Any part
+//! that does not read makes the page not whole, and what it would have said is left out of it.
 
-use super::quote::READS_LIMITS;
+use super::account::Bound;
+use super::quote::{READS_LIMITS, dollars};
 use super::{Entry, answer};
+use crate::forms::{About, RequestRow};
 use crate::price;
 use crate::wire::{self, BoxSeen, Limit, RegionLimits, Spent};
-use crate::{PACK, guard, words};
+use crate::{PACK, words};
 use core_pack_api::Answer;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::Batch;
-use forms_compute::kit::{label, moment};
-use forms_compute::names::{unit, words as said};
+use forms_compute::kit::label;
+use forms_compute::names::words as said;
 use forms_compute::rent::{
     BoxObs, BoxPhase, FundReading, MeterAsk, MeterPage, PostingObs, QuotaReading,
 };
-use forms_compute::{BillUnit, BillUnitClass, CashRisk, Switch, V1};
-
-fn dollars() -> BillUnit {
-    BillUnit {
-        class: BillUnitClass::Credit,
-        name: unit::USD_MICRO,
-    }
-}
+use forms_compute::{CashRisk, Switch, V1};
 
 impl Entry<'_> {
     pub(super) fn meter(&self, ask: MeterAsk) -> Result<Answer, Refusal> {
@@ -64,11 +60,30 @@ impl Entry<'_> {
         if boxes.iter().any(kept) {
             flags.push(words::STOPPED_DISK_BILLS);
         }
+        // It stands after the last moment its hold pays for.
+        let late = |(_, _, row): &(_, _, RequestRow)| {
+            let About::Create {
+                create_key,
+                gone_by,
+                ..
+            } = &row.about
+            else {
+                return false;
+            };
+            let its = label::key_label(create_key);
+            let stands = |one: &BoxSeen| one.vault_tag == bound.tag && one.lease_tag == its;
+            *gone_by <= now && boxes.iter().any(stands)
+        };
+        if self.requests().iter().any(late) {
+            flags.push(said::UNCOVERED_COST);
+        }
         if !whole {
             flags.push(said::PARTIAL_READING);
         }
         let spent = spent.unwrap_or_default();
-        let postings = spent.iter().map(|one| self.posting(one, &boxes, whole));
+        let postings = spent
+            .iter()
+            .map(|one| self.posting(&bound, one, &boxes, whole));
         let page = MeterPage {
             v: V1,
             sequence: now.0,
@@ -98,29 +113,28 @@ impl Entry<'_> {
     }
 
     /// What one box cost. The meter names it by its id: its lease is read from the box while it stands, and from the
-    /// row of its create or its end after that.
-    fn posting(&self, one: &Spent, boxes: &[BoxSeen], whole: bool) -> PostingObs {
+    /// row of its create or its end after that, when that left under the same account.
+    fn posting(&self, bound: &Bound, one: &Spent, boxes: &[BoxSeen], whole: bool) -> PostingObs {
         let stands = boxes.iter().find(|seen| seen.id == one.id);
         let lease_tag = match stands {
             Some(seen) => seen.lease_tag.clone(),
             None => {
                 let mut rows = self.requests().into_iter();
-                let row = rows.find(|(_, _, row)| row.sandbox.as_ref() == Some(&one.id));
+                let row = rows.find(|(_, _, row)| {
+                    row.about.account() == bound.account && row.sandbox.as_ref() == Some(&one.id)
+                });
                 row.map_or_else(String::new, |(_, _, row)| {
                     label::key_label(&row.about.create_key())
                 })
             }
         };
-        let trailed = moment::between(one.to, self.cx.at);
         PostingObs {
             id: format!("{}/{}", one.id, one.from.0),
             lease_tag,
             unit: dollars(),
             amount: one.amount,
             at: one.to,
-            settled: whole
-                && stands.is_none()
-                && trailed.is_some_and(|ms| ms >= guard::METER_LAG_MS),
+            settled: whole && stands.is_none() && one.is_final,
         }
     }
 }

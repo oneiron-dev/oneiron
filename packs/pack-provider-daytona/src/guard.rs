@@ -1,8 +1,8 @@
 //! What must hold before anything is answered, and before anything leaves.
 //!
-//! How a box ends: Daytona ends no sandbox at a moment of ours: it stops an idle one and deletes a stopped one at
-//! once. The scheduler's own armed end stands beside it, and the offer's maximum covers the whole idle time and the
-//! disk.
+//! How a box ends: Daytona ends no sandbox at a moment of ours: it stops an idle one, and is asked to delete a stopped
+//! one at once. That it does so at once is not proved, so the offer's maximum covers the whole idle time and, after
+//! that, the disk for as long as the vault's own armed delete may take.
 
 use crate::words;
 use core_pack_api::CoreCalls;
@@ -17,11 +17,13 @@ pub const ISOLATION: IsolationTier = IsolationTier::Container;
 const MINUTE_MS: u64 = 60_000;
 /// A box nobody touched from outside for so long is stopped. A process inside it is no touch.
 pub const IDLE_STOP_MS: u64 = 15 * MINUTE_MS;
-/// A stopped box is deleted at once: its disk bills, and holds data, for no longer.
-pub const DELETE_AFTER_STOP_MS: u64 = 0;
+/// The longest a stopped box may stand before it is surely deleted: Daytona is told to delete it at its stop, and when
+/// it does not, the scheduler's armed end asks for the delete until the box is gone. Its disk is paid for so long, and
+/// one that stands for longer is told of as a cost nobody holds.
+pub const DELETED_WITHIN_MS: u64 = 24 * 60 * MINUTE_MS;
 pub const TERMINATION: TerminationMode = TerminationMode::IdleStopPlusArmedGuard {
     idle_stop_ms: IDLE_STOP_MS,
-    delete_after_stop_ms: DELETE_AFTER_STOP_MS,
+    delete_after_stop_ms: DELETED_WITHIN_MS,
 };
 
 /// How far the meter trails what was used.
@@ -31,13 +33,13 @@ pub const METER_LAG_MS: u64 = 3_600_000;
 pub const STOP_NEW_FLOOR: u64 = 30_000_000;
 pub const END_ALL_FLOOR: u64 = 15_000_000;
 
-/// The minutes to send as `autoStopInterval`. None for any end but this pack's: 0 would switch the stop off, and a
-/// stopped box that is kept bills its disk with no end.
+/// The minutes to send as `autoStopInterval`. None for any end but this pack's: 0 would switch the stop off, and the
+/// disk of a stopped box is priced for this pack's own bound alone.
 pub fn stop_minutes(termination: &TerminationMode) -> Option<u64> {
     match termination {
         TerminationMode::IdleStopPlusArmedGuard {
             idle_stop_ms,
-            delete_after_stop_ms: DELETE_AFTER_STOP_MS,
+            delete_after_stop_ms: DELETED_WITHIN_MS,
         } if *idle_stop_ms >= IDLE_STOP_MS && idle_stop_ms.is_multiple_of(MINUTE_MS) => {
             Some(idle_stop_ms / MINUTE_MS)
         }

@@ -3,7 +3,7 @@
 
 use super::account::Bound;
 use super::{Entry, answer, unreadable};
-use crate::forms::RequestRow;
+use crate::forms::{About, RequestRow};
 use crate::wire::{self, BoxSeen, Boxes};
 use crate::{guard, words};
 use core_pack_api::Answer;
@@ -18,11 +18,16 @@ use forms_compute::rent::{
 };
 
 /// A create leaves well within this time of its act.
-const LEAVES_WITHIN_MS: u64 = 60_000;
+pub(super) const LEAVES_WITHIN_MS: u64 = 60_000;
+
+/// How far Daytona's clock may run before this one.
+const SKEW_MS: u64 = 5_000;
 
 impl Entry<'_> {
     pub(super) fn look_up(&self, ask: LookUp) -> Result<Answer, Refusal> {
         let bound = self.bound(&ask.ctx)?;
+        // What another organization lists says nothing of this one's boxes.
+        self.key_of(&bound)?;
         let name = label::key_label(&ask.create_key);
         let far = self.read(&bound, wire::boxes())?;
         let listed = wire::boxes_seen(&far).ok_or_else(|| unreadable("Daytona's boxes"))?;
@@ -49,7 +54,8 @@ impl Entry<'_> {
                 word: said::UNKNOWN_RESOURCE,
             },
             [] => self.not_listed(&ask, row.as_ref()),
-            _ => RentState::Refused {
+            // Under another vault's tag, or more than one: it may be ours and may bill.
+            _ => RentState::CannotTell {
                 word: words::NOT_ITS_OWN,
             },
         };
@@ -102,7 +108,7 @@ impl Entry<'_> {
                 word: said::UNKNOWN_RESOURCE,
             };
         };
-        if !as_offered(one) {
+        if !as_offered(one, &row.about) {
             return RentState::CannotTell {
                 word: words::NOT_AS_OFFERED,
             };
@@ -127,13 +133,23 @@ impl Entry<'_> {
     }
 }
 
-/// Whether the box ends as it was asked to, and is shown to nobody. What it does not say is not taken for yes.
-pub(super) fn as_offered(one: &BoxSeen) -> bool {
+/// Whether the box is the one that was priced: it ends as it was asked to, has the size and was made in time, and is
+/// shown to nobody. What it does not say is not taken for yes.
+pub(super) fn as_offered(one: &BoxSeen, about: &About) -> bool {
+    let About::Create {
+        size, accept_by, ..
+    } = about
+    else {
+        return false;
+    };
     let stop = guard::stop_minutes(&guard::TERMINATION);
+    let made_in_time = |at| moment::between(*accept_by, at).is_none_or(|late| late <= SKEW_MS);
     one.stop_minutes.is_some()
         && one.stop_minutes == stop
         && one.delete_minutes == Some(0)
-        && !one.public
+        && one.public == Some(false)
+        && one.size == Some(*size)
+        && one.created.is_some_and(made_in_time)
 }
 
 /// Daytona gives no id twice, so the id is the incarnation too.

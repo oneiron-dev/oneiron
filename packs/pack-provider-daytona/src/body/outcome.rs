@@ -5,10 +5,10 @@ use super::look_up::{as_offered, resource};
 use super::{Entry, answer, request_id, unreadable};
 use crate::forms::{About, RequestRow};
 use crate::wire::{self, evidence};
-use crate::{kinds, words};
+use crate::words;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::{Batch, Draft, Expected};
+use core_pack_api::rows::store::{Batch, Expected};
 use core_pack_api::{Answer, FarAnswer, OutcomeTold, OutsideOutcome, PortCall};
 use forms_compute::kit::label;
 use forms_compute::names::{PACK_COMPUTE, RENT, op, words as said};
@@ -33,12 +33,7 @@ impl Entry<'_> {
             About::Create { .. } => self.tell_create(&mut row, &word)?,
             About::End { .. } => word.sent_or_not(),
         });
-        let draft = Draft::in_form(key.clone(), kinds::REQUEST, self.cx.place, &row);
-        let draft = draft.map_err(|_| unreadable("the request's row"))?;
-        let batch = Batch::new()
-            .expect(key, Expected::Version(version))
-            .put(draft);
-        answer(&(), batch)
+        answer(&(), self.keep(key, Expected::Version(version), &row)?)
     }
 
     /// Tells the scheduler of a create; the box it made, when the answer names it, is kept with the word.
@@ -48,17 +43,21 @@ impl Entry<'_> {
             create_key,
             effect,
             offer_digest,
+            ..
         } = &row.about
         else {
             return Err(unreadable("the create's row"));
         };
-        let name = label::key_label(create_key);
-        // An answer that names a box of another create says nothing of this one.
+        let (vault, name) = (
+            label::vault_tag(&ctx.scope, &ctx.account),
+            label::key_label(create_key),
+        );
+        // An answer that names a box of another create, or of another vault, says nothing of this one.
         let made = word.far.as_ref().and_then(wire::box_seen);
-        let made = made.filter(|one| one.lease_tag == name);
+        let made = made.filter(|one| one.lease_tag == name && one.vault_tag == vault);
         let resource = made.as_ref().map(|one| resource(one, *create_key, *effect));
         let (outcome, why) = match (word.sent_or_not(), &made) {
-            (UpOutcome::Sent, Some(one)) if as_offered(one) => (UpOutcome::Sent, None),
+            (UpOutcome::Sent, Some(one)) if as_offered(one, &row.about) => (UpOutcome::Sent, None),
             // It stands, and it is not the box that was offered: nobody may use it, and it is there to be deleted.
             (UpOutcome::Sent, Some(_)) => (UpOutcome::NotConfirmed, Some(words::NOT_AS_OFFERED)),
             (UpOutcome::Sent, None) => (UpOutcome::NotConfirmed, Some(said::NOT_CONFIRMED)),

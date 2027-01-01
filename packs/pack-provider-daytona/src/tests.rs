@@ -6,6 +6,7 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::{Callers, CompiledBody, Declaration, FarAnswer, FormNames};
 use core_secret::broker::{Classified, OutsideRequest, classify};
 use forms_compute::TerminationMode;
+use forms_compute::kit::money;
 use forms_compute::names::{RENT, op};
 use proptest::prelude::*;
 
@@ -16,7 +17,7 @@ mod declaration_pin;
 fn declaration_pin() {
     declaration_pin::holds(
         &[declaration()],
-        "0.1.0 9937b99ee42116e8d22f1c4893fec926be320024caa52d5f171698c2e01cefff",
+        "0.1.0 d8b6a23bdf0a4f11109df4d3cc73cc98e5b272289a0d68957ce635637c37fd6c",
     );
 }
 
@@ -150,13 +151,14 @@ fn every_request_has_its_class_and_no_other_leaves() {
     }
 }
 
-/// The worked prices: the run, 15 minutes idle and a minute at each end, in millionths of a dollar.
+/// The worked prices: the run, 15 minutes idle and a minute at each end, and a day of the disk of a stopped box that is
+/// not deleted, in millionths of a dollar.
 #[test]
 fn the_maximum_is_the_tariff_over_the_whole_time_a_box_can_stand() {
     for (cpu, memory_gib, disk_gib, hours, expected) in [
-        (4, 8, 10, 1, 425_733),
-        (4, 8, 10, 4, 1_420_953),
-        (2, 4, 10, 1, 213_213),
+        (4, 8, 10, 1, 438_693),
+        (4, 8, 10, 4, 1_433_913),
+        (2, 4, 10, 1, 226_173),
         (4, 8, 5, 1, 425_040),
     ] {
         let size = Size {
@@ -178,9 +180,29 @@ fn the_maximum_is_the_tariff_over_the_whole_time_a_box_can_stand() {
     assert_eq!(price::facts(size(10), u64::MAX, Moment(0)), None);
 }
 
+/// The armed end came too late and the delete a day after the stop: 75 minutes of the whole rate and 24 hours of the
+/// disk alone are still within the maximum, which they were not when a stop was taken for a delete.
+#[test]
+fn a_delete_that_comes_a_day_late_is_paid_for() {
+    let size = Size {
+        cpu: 4,
+        memory_gib: 8,
+        disk_gib: 10,
+    };
+    let cost = |rate: Option<u64>, ms| money::for_time(rate.unwrap(), ms, 1_000, 0).unwrap();
+    let ran = cost(price::running_per_hour(size), 75 * 60_000);
+    let stood = cost(price::stopped_per_hour(size), 24 * 3_600_000);
+    assert_eq!((ran, stood, ran + stood), (414_675, 12_960, 427_635));
+    let facts = price::facts(size, 3_600_000, Moment(0)).unwrap();
+    assert_eq!(facts.storage_max, stood);
+    let without = facts.run_max + facts.startup_max + facts.teardown_max;
+    assert!(without == 425_733 && without < ran + stood);
+    assert!(price::maximum(&facts).unwrap() >= ran + stood);
+}
+
 proptest! {
-    /// The maximum is never under the tariff over the whole span, and never above it by more than a rounding of each
-    /// of its four parts.
+    /// The maximum is never under the tariff over the whole span and the disk after it, and never above that by more
+    /// than a rounding of each of its four parts.
     #[test]
     fn the_maximum_covers_every_end_of_a_box(
         cpu in 1u32..64, memory_gib in 1u64..512, disk_gib in 0u64..4_096, run_ms in 1u64..86_400_000,
@@ -189,7 +211,8 @@ proptest! {
         let facts = price::facts(size, run_ms, Moment(0)).unwrap();
         let maximum = u128::from(price::maximum(&facts).unwrap());
         let rate = u128::from(price::running_per_hour(size).unwrap());
-        let exact = rate * u128::from(price::span_ms(run_ms).unwrap());
+        let disk = u128::from(price::stopped_per_hour(size).unwrap()) * u128::from(guard::DELETED_WITHIN_MS);
+        let exact = rate * u128::from(price::span_ms(run_ms).unwrap()) + disk;
         prop_assert!(maximum * 3_600_000 >= exact);
         let second = rate * 1_000;
         prop_assert!(maximum * 3_600_000 <= exact + second + 4 * 3_600_000);
@@ -199,18 +222,25 @@ proptest! {
 
 #[test]
 fn a_box_is_made_only_with_an_idle_stop_and_a_delete_at_its_stop() {
+    const DAY: u64 = guard::DELETED_WITHIN_MS;
+    assert_eq!(DAY, 86_400_000);
     let end = |idle_stop_ms, delete_after_stop_ms| {
         guard::stop_minutes(&TerminationMode::IdleStopPlusArmedGuard {
             idle_stop_ms,
             delete_after_stop_ms,
         })
     };
-    assert_eq!((end(900_000, 0), end(1_800_000, 0)), (Some(15), Some(30)));
+    assert_eq!(
+        (end(900_000, DAY), end(1_800_000, DAY)),
+        (Some(15), Some(30))
+    );
     for (idle, kept) in [
-        (0, 0),
-        (840_000, 0),
-        (900_001, 0),
-        (900_000, 1),
+        (0, DAY),
+        (840_000, DAY),
+        (900_001, DAY),
+        // Another bound on the disk is not the one that was priced, a shorter one too.
+        (900_000, 0),
+        (900_000, DAY + 1),
         (900_000, u64::MAX),
     ] {
         assert_eq!(end(idle, kept), None, "{idle} {kept}");

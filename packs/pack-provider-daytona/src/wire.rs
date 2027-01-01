@@ -273,7 +273,8 @@ pub struct BoxSeen {
     pub size: Option<Size>,
     pub stop_minutes: Option<u64>,
     pub delete_minutes: Option<i64>,
-    pub public: bool,
+    /// `None`: it does not say, or not as a boolean.
+    pub public: Option<bool>,
     pub created: Option<Moment>,
     pub touched: Option<Moment>,
 }
@@ -308,7 +309,7 @@ fn a_box(value: &Value) -> Option<BoxSeen> {
         size: size(),
         stop_minutes: number(value, "autoStopInterval"),
         delete_minutes: value.get("autoDeleteInterval").and_then(Value::as_i64),
-        public: value.get("public").and_then(Value::as_bool) == Some(true),
+        public: value.get("public").and_then(Value::as_bool),
         created: maybe_at(value, "createdAt")?,
         touched: maybe_at(value, "lastActivityAt")?,
     })
@@ -341,6 +342,8 @@ pub struct Spent {
     pub to: Moment,
     /// In millionths of a dollar, rounded up.
     pub amount: u64,
+    /// Daytona itself says that nothing is added to it any more. No answer read so far says it.
+    pub is_final: bool,
 }
 
 pub fn spent_seen(far: &FarAnswer) -> Option<Vec<Spent>> {
@@ -351,6 +354,7 @@ pub fn spent_seen(far: &FarAnswer) -> Option<Vec<Spent>> {
             from: moment::read(one.get("firstStart")?.as_str()?)?,
             to: moment::read(one.get("lastEnd")?.as_str()?)?,
             amount: price(one.get("totalPrice")?)?,
+            is_final: one.get("final").and_then(Value::as_bool) == Some(true),
         })
     };
     value.as_array()?.iter().map(one).collect()

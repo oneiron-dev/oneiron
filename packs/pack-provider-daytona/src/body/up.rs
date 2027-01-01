@@ -1,18 +1,19 @@
 //! `compute.rent.up`: one box for one key. The create leaves after the act, once, and never again.
 
-use super::quote::{egress_held, no_room, size_offered, snapshot};
+use super::look_up::LEAVES_WITHIN_MS;
+use super::quote::{never, no_room, offer, size_of, snapshot};
 use super::{Entry, answer, unreadable};
 use crate::forms::About;
-use crate::price::{self, Size};
+use crate::price::Size;
 use crate::wire::{self, Create};
-use crate::{PACK, guard, ports, words};
+use crate::{guard, ports, words};
 use core_pack_api::Answer;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::Batch;
 use forms_compute::NetworkEgress;
-use forms_compute::kit::{idem, label};
+use forms_compute::kit::{idem, label, moment};
 use forms_compute::names::words as said;
-use forms_compute::rent::{RentState, Up, UpOutcome};
+use forms_compute::rent::{ComputeOffer, RentState, Up, UpOutcome};
 
 /// What of an offer goes into its create.
 struct Checked {
@@ -82,6 +83,10 @@ impl Entry<'_> {
         });
         let about = About::Create {
             offer_digest: idem::offer_digest(offer),
+            size: checked.size,
+            accept_by: offer.latest_accept,
+            gone_by: moment::after(offer.ends_at, guard::DELETED_WITHIN_MS)
+                .ok_or_else(|| unreadable("the offer's times"))?,
             ctx: ask.ctx,
             create_key: ask.create_key,
             effect: ask.effect,
@@ -91,35 +96,31 @@ impl Entry<'_> {
         answer(&RentState::Requested, batch)
     }
 
-    /// What this exact offer makes, or why it makes nothing: it is not one of this pack's, its box would not end by
-    /// itself, its time is over, or its maximum is not what its own size comes to.
+    /// What this exact offer makes, or why it makes nothing: its box would not end by itself, it is not the one this
+    /// pack makes for the workload at its own moment, today, whole, or its time is over. What the scheduler wrote into
+    /// it is not looked at.
     fn checked(&self, ask: &Up) -> Result<Checked, Name> {
-        let (offer, ext, now) = (&ask.offer, &ask.spec.ext, self.cx.at);
-        let stop_minutes = guard::stop_minutes(&offer.termination).ok_or(words::NO_IDLE_STOP)?;
-        let size = size_offered(offer).ok_or(said::OFFER_CHANGED)?;
-        let snapshot = snapshot(&offer.image).ok_or(said::OFFER_CHANGED)?;
-        let facts = price::facts(size, ext.run_ms, offer.facts.tariff_as_of);
-        let ours = offer.provider == PACK
-            && (offer.account, offer.workspace, offer.project)
-                == (ask.ctx.account, ask.ctx.workspace, ask.ctx.project)
-            && offer.isolation == guard::ISOLATION
-            && ext.isolation_tier == guard::ISOLATION
-            && offer.egress == ext.network_egress
-            && egress_held(&offer.egress)
-            && offer.termination == guard::TERMINATION
-            && offer.image == ext.image
-            && ext.volume_mounts.is_empty()
-            && facts.as_ref() == Some(&offer.facts)
-            && price::maximum(&offer.facts) == Some(offer.maximum)
-            && ask.link.is_empty();
-        if !ours {
+        let (spec, now) = (&ask.spec, self.cx.at);
+        let asked = ComputeOffer {
+            bucket: None,
+            pay: None,
+            ..ask.offer.clone()
+        };
+        let stop_minutes = guard::stop_minutes(&asked.termination).ok_or(words::NO_IDLE_STOP)?;
+        let snapshot = snapshot(&asked.image).ok_or(said::OFFER_CHANGED)?;
+        let at = (&*asked.region, &*asked.class);
+        let ours = offer(&ask.ctx, spec, at, &asked.funding, asked.quoted_at);
+        let held = ask.link.is_empty() && never(spec, &asked.unit, &asked.funding).is_empty();
+        if !held || asked.quoted_at > now || ours.as_ref() != Ok(&asked) {
             return Err(said::OFFER_CHANGED);
         }
-        if now >= offer.expires || now >= offer.latest_accept {
+        // Daytona takes no last moment with a create, so one that may leave too late is not asked for.
+        let leaves = moment::after(now, LEAVES_WITHIN_MS).ok_or(said::OFFER_EXPIRED)?;
+        if leaves >= asked.expires || leaves >= asked.latest_accept {
             return Err(said::OFFER_EXPIRED);
         }
         Ok(Checked {
-            size,
+            size: size_of(spec),
             stop_minutes,
             snapshot,
         })

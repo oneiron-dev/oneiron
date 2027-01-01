@@ -10,7 +10,7 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::Batch;
 use forms_compute::kit::{idem, moment};
 use forms_compute::names::{unit, words as said};
-use forms_compute::rent::{Caps, ComputeOffer, QuoteAsk, QuoteReply};
+use forms_compute::rent::{Caps, ComputeOffer, QuoteAsk, QuoteReply, RequestCtx};
 use forms_compute::seen::Blocked;
 use forms_compute::{
     Arch, BillUnit, BillUnitClass, Capacity, CashRisk, ComputeSpec, FundingTier, NetworkEgress, Os,
@@ -44,17 +44,30 @@ fn blocked(word: Name, needs: Option<u64>, has: Option<u64>) -> Blocked {
     }
 }
 
-/// What no box here ever has.
-fn never(ask: &QuoteAsk) -> Vec<Blocked> {
-    let (ext, res) = (&ask.spec.ext, &ask.spec.resources);
-    let no = |has_not: bool, word: Name| has_not.then(|| blocked(word, None, None));
-    let dollars = BillUnit {
+pub(super) fn dollars() -> BillUnit {
+    BillUnit {
         class: BillUnitClass::Credit,
         name: unit::USD_MICRO,
+    }
+}
+
+/// What no box here ever has.
+pub(super) fn never(spec: &ComputeSpec, unit: &BillUnit, funding: &FundingTier) -> Vec<Blocked> {
+    let (ext, res) = (&spec.ext, &spec.resources);
+    let no = |has_not: bool, word: Name| has_not.then(|| blocked(word, None, None));
+    let over = |needs: u64, has: u64| {
+        (needs > has).then(|| blocked(said::DEADLINE, Some(needs), Some(has)))
     };
     [
         no(ext.isolation_tier != guard::ISOLATION, said::ISOLATION),
-        no(!egress_held(&ext.network_egress), said::EGRESS),
+        // A box reaches everything or nothing: no list and no relay is held here.
+        no(
+            !matches!(
+                ext.network_egress,
+                NetworkEgress::None | NetworkEgress::Direct
+            ),
+            said::EGRESS,
+        ),
         no(
             ext.preemptible == Preemptible::Required,
             said::INTERRUPTIBLE,
@@ -73,27 +86,23 @@ fn never(ask: &QuoteAsk) -> Vec<Blocked> {
         ),
         // No hard end, so no cash: the box ends by being idle.
         no(
-            matches!(ask.funding, FundingTier::OnDemandCash { .. }),
+            matches!(funding, FundingTier::OnDemandCash { .. }),
             said::UNSUPPORTED,
         ),
-        no(ask.unit != dollars, said::UNPRICED),
+        no(*unit != dollars(), said::UNPRICED),
         no(ext.cold_start_ms_max.is_some(), said::NO_START_BOUND),
         no(ext.run_ms == 0, said::BAD_FORM),
-        (ext.run_ms > RUN_MS_MAX)
-            .then(|| blocked(said::DEADLINE, Some(ext.run_ms), Some(RUN_MS_MAX))),
+        over(ext.run_ms, RUN_MS_MAX),
+        // Nothing is kept here for longer than its disk is paid for.
+        over(ext.keep_ms, guard::DELETED_WITHIN_MS),
     ]
     .into_iter()
     .flatten()
     .collect()
 }
 
-/// A box reaches everything or nothing: no list and no relay is held here.
-pub(super) fn egress_held(egress: &NetworkEgress) -> bool {
-    matches!(egress, NetworkEgress::None | NetworkEgress::Direct)
-}
-
 /// The least box that holds the workload: whole vCPUs and whole GiB, one of each at the least.
-fn size_of(spec: &ComputeSpec) -> Size {
+pub(super) fn size_of(spec: &ComputeSpec) -> Size {
     let gib = |mib: u64| mib.div_ceil(1_024).max(1);
     let (res, scratch) = (&spec.resources, spec.ext.scratch_mib);
     Size {
@@ -121,7 +130,7 @@ pub(super) fn no_room(size: Size, region: &RegionLimits) -> Option<Blocked> {
 impl Entry<'_> {
     pub(super) fn quote(&self, ask: QuoteAsk) -> Result<Answer, Refusal> {
         let bound = self.bound(&ask.ctx)?;
-        let mut denials = never(&ask);
+        let mut denials = never(&ask.spec, &ask.unit, &ask.funding);
         let mut offers = Vec::new();
         if denials.is_empty() {
             match self.room(&bound)? {
@@ -131,7 +140,10 @@ impl Entry<'_> {
                             && (ask.class.is_empty() || ask.class == region.class)
                     };
                     for region in regions.iter().filter(asked) {
-                        match offer(&ask, region, self.cx.at) {
+                        let size = size_of(&ask.spec);
+                        let at = (&*region.region, &*region.class);
+                        let made = || offer(&ask.ctx, &ask.spec, at, &ask.funding, self.cx.at);
+                        match no_room(size, region).map_or_else(made, Err) {
                             Ok(offer) => offers.push(offer),
                             Err(why) => denials.push(why),
                         }
@@ -175,11 +187,16 @@ impl Entry<'_> {
     }
 }
 
-fn offer(ask: &QuoteAsk, region: &RegionLimits, now: Moment) -> Result<ComputeOffer, Blocked> {
-    let (ext, size) = (&ask.spec.ext, size_of(&ask.spec));
-    if let Some(why) = no_room(size, region) {
-        return Err(why);
-    }
+/// The one offer of a workload in a region and a class at a moment: the same things always make the same offer, so a
+/// create is checked against it whole.
+pub(super) fn offer(
+    ctx: &RequestCtx,
+    spec: &ComputeSpec,
+    (region, class): (&str, &str),
+    funding: &FundingTier,
+    now: Moment,
+) -> Result<ComputeOffer, Blocked> {
+    let (ext, size) = (&spec.ext, size_of(spec));
     let unpriced = || blocked(said::UNPRICED, None, None);
     let facts = price::facts(size, ext.run_ms, now).ok_or_else(unpriced)?;
     let maximum = price::maximum(&facts).ok_or_else(unpriced)?;
@@ -196,11 +213,11 @@ fn offer(ask: &QuoteAsk, region: &RegionLimits, now: Moment) -> Result<ComputeOf
         v: V1,
         provider: PACK,
         provider_pin: idem::provider_pin(&declaration().pin()),
-        account: ask.ctx.account,
-        workspace: ask.ctx.workspace,
-        project: ask.ctx.project,
-        class: region.class.clone(),
-        region: region.region.clone(),
+        account: ctx.account,
+        workspace: ctx.workspace,
+        project: ctx.project,
+        class: class.into(),
+        region: region.into(),
         isolation: guard::ISOLATION,
         preemptible: false,
         egress: ext.network_egress.clone(),
@@ -215,10 +232,10 @@ fn offer(ask: &QuoteAsk, region: &RegionLimits, now: Moment) -> Result<ComputeOf
             os: Os::Linux,
             empty: true,
         },
-        unit: ask.unit.clone(),
+        unit: dollars(),
         maximum,
         facts,
-        funding: ask.funding.clone(),
+        funding: funding.clone(),
         // No answer of Daytona says whether a card stands behind the credit.
         cash: CashRisk::Unknown,
         termination: guard::TERMINATION,
@@ -230,16 +247,6 @@ fn offer(ask: &QuoteAsk, region: &RegionLimits, now: Moment) -> Result<ComputeOf
         ends_at,
         bucket: None,
         pay: None,
-    })
-}
-
-/// The size of an offer of this pack, as the box is made with it.
-pub(super) fn size_offered(offer: &ComputeOffer) -> Option<Size> {
-    let gib = |mib: u64| (mib > 0 && mib.is_multiple_of(1_024)).then_some(mib / 1_024);
-    Some(Size {
-        cpu: Some(offer.capacity.threads).filter(|cpu| *cpu > 0)?,
-        memory_gib: gib(offer.capacity.memory_mib)?,
-        disk_gib: gib(offer.capacity.disk_mib)?,
     })
 }
 

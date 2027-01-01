@@ -198,14 +198,19 @@ impl Entry<'_> {
             asked_at: self.cx.at,
             told: None,
             sandbox,
+            ended: false,
         };
-        let key = RowKey::by_id(kinds::REQUEST, subject);
         let before = self.request(&subject);
         let expected = before.map_or(Expected::Absent, |(row, _)| {
             Expected::Version(row.version())
         });
-        let draft = Draft::in_form(key.clone(), kinds::REQUEST, self.cx.place, &row);
+        self.keep(RowKey::by_id(kinds::REQUEST, subject), expected, &row)
+    }
+
+    /// The row of a request, written over the one that was read.
+    fn keep(&self, key: RowKey, was: Expected, row: &RequestRow) -> Result<Batch, Refusal> {
+        let draft = Draft::in_form(key.clone(), kinds::REQUEST, self.cx.place, row);
         let draft = draft.map_err(|_| unreadable("the request's row"))?;
-        Ok(Batch::new().expect(key, expected).put(draft))
+        Ok(Batch::new().expect(key, was).put(draft))
     }
 }

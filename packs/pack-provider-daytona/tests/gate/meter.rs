@@ -21,15 +21,15 @@ fn a_quote_holds_the_idle_time_and_says_what_it_cannot_do() {
     let [offer] = reply.offers.as_slice() else {
         panic!("one region, one offer: {reply:?}");
     };
-    // 0.33174 dollars an hour: one hour, 15 minutes idle, and a minute at each end.
-    assert_eq!(offer.maximum, 425_733);
+    // 0.33174 dollars an hour: one hour, 15 minutes idle, and a minute at each end; then a day of 5 GiB of disk.
+    assert_eq!(offer.maximum, 438_693);
     assert_eq!(
         (offer.facts.peak_per_hour, offer.facts.storage_max),
-        (331_740, 0)
+        (331_740, 12_960)
     );
     let idle = TerminationMode::IdleStopPlusArmedGuard {
         idle_stop_ms: 900_000,
-        delete_after_stop_ms: 0,
+        delete_after_stop_ms: 24 * HOUR,
     };
     assert_eq!(
         (offer.termination, offer.settle),
@@ -39,6 +39,7 @@ fn a_quote_holds_the_idle_time_and_says_what_it_cannot_do() {
         (offer.isolation, offer.cash),
         (IsolationTier::Container, CashRisk::Unknown)
     );
+    // The stop is armed by this, so the disk's day is no part of it.
     let span = RUN_MS + 900_000 + 120_000;
     assert_eq!(offer.ends_at, Moment(offer.latest_accept.0 + span));
     assert!(offer.ends_at <= ask.spec.ext.deadline);
@@ -79,12 +80,14 @@ fn a_quote_holds_the_idle_time_and_says_what_it_cannot_do() {
     assert_eq!(word(&mut b, |ask| ask.region = "eu".into()), said::REGION);
     let short = |ask: &mut QuoteAsk| ask.spec.ext.deadline.0 -= 9 * RUN_MS;
     assert_eq!(word(&mut b, short), said::DEADLINE);
+    let kept = |ask: &mut QuoteAsk| ask.spec.ext.keep_ms = 24 * HOUR + 1;
+    assert_eq!(word(&mut b, kept), said::DEADLINE);
 }
 
-/// The meter names a box by its id alone. After its end the lease is known by the row of its create, and the charge is
-/// final once the meter had the time it trails by.
+/// The meter names a box by its id alone. After its end the lease is known by the row of its create. No time that passes
+/// makes its charge final: Daytona's own word does.
 #[test]
-fn a_charge_is_final_once_its_box_is_gone_and_the_meter_caught_up() {
+fn a_charge_is_final_only_when_daytona_says_so() {
     let mut b = Bench::new();
     let resource = b.a_box("a box");
     b.later(600_000);
@@ -104,7 +107,14 @@ fn a_charge_is_final_once_its_box_is_gone_and_the_meter_caught_up() {
     b.down(&delete);
     let young = b.meter("");
     assert!(young.boxes.is_empty() && !young.postings[0].settled);
-    b.later(HOUR);
+    for _ in 0..3 {
+        b.later(30 * 24 * HOUR);
+        let page = b.meter("");
+        assert!(page.whole && !page.postings[0].settled);
+        // A later posting may still come, and nothing says up to when none does.
+        assert_eq!(page.through, Moment(0));
+    }
+    b.far.far().of(ORG_A).certifies = true;
     let page = b.meter("");
     let [posting] = page.postings.as_slice() else {
         panic!("one box, one charge");
@@ -138,6 +148,38 @@ fn a_stopped_box_bills_its_disk_alone() {
     assert!((5_400..5_800).contains(&more), "{more}");
     assert_eq!(page.flags, [words::STOPPED_DISK_BILLS]);
     assert!(!page.postings[0].settled);
+}
+
+/// Nobody asked for the end in time and Daytona does not delete at the stop. What it posts a day later is still within
+/// what was held, and past that the page says that nobody holds the rest.
+#[test]
+fn a_missed_end_and_a_late_delete_stay_within_the_maximum() {
+    let mut b = Bench::new();
+    b.far.far().of(ORG_A).keeps_stopped = true;
+    let ask = b.up_ask("a box");
+    b.up(&ask);
+    let resource = b.told().resource.unwrap();
+    // Touched until the last moment of its run, and then left alone.
+    let made = b.v.now();
+    for _ in 0..6 {
+        b.later(600_000);
+        let now = b.v.now();
+        let mut far = b.far.far();
+        far.of(ORG_A).boxes.get_mut(&resource.id).unwrap()["_touched"] = json!(now);
+    }
+    b.later(15 * 60_000 + 24 * HOUR);
+    let page = b.meter("");
+    assert_eq!(page.flags, [words::STOPPED_DISK_BILLS]);
+    let posted = page.postings[0].amount;
+    assert!((427_635..ask.offer.maximum).contains(&posted), "{posted}");
+    let gone_by = ask.offer.ends_at.0 + 24 * HOUR;
+    b.later(gone_by - b.v.now());
+    let page = b.meter("");
+    assert_eq!(
+        page.flags,
+        [words::STOPPED_DISK_BILLS, said::UNCOVERED_COST]
+    );
+    assert!(b.v.now() - made > 25 * HOUR && !page.postings[0].settled);
 }
 
 #[test]

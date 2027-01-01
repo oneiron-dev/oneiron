@@ -55,6 +55,10 @@ pub struct Organization {
     pub boxes: BTreeMap<String, Value>,
     /// What ended boxes cost, in millionths of a dollar: (id, from, to, amount).
     pub spent: Vec<(String, u64, u64, u64)>,
+    /// It does not delete a box at its stop, whatever the box was made with.
+    pub keeps_stopped: bool,
+    /// Its charges say that they are final.
+    pub certifies: bool,
     pub creates: usize,
     pub ends: usize,
 }
@@ -75,6 +79,8 @@ impl Default for Organization {
             }),
             boxes: BTreeMap::new(),
             spent: Vec::new(),
+            keeps_stopped: false,
+            certifies: false,
             creates: 0,
             ends: 0,
         }
@@ -85,7 +91,7 @@ const MINUTE: u64 = 60_000;
 const HOUR: u64 = 60 * MINUTE;
 
 fn whole(one: &Value, field: &str) -> u64 {
-    one[field].as_u64().unwrap()
+    one[field].as_u64().unwrap_or(0)
 }
 
 /// What a box cost until `to`: its whole rate while it ran, and its disk above 5 GiB alone once it was stopped.
@@ -115,7 +121,10 @@ impl Organization {
             .filter_map(|(id, one)| over(one).map(|at| (id.clone(), at)))
             .collect();
         for (id, at) in ids {
-            self.end(&id, at);
+            match self.boxes.get_mut(&id).filter(|_| self.keeps_stopped) {
+                Some(one) => (one["state"], one["_stopped"]) = (json!("stopped"), json!(at)),
+                None => self.end(&id, at),
+            }
         }
     }
 
@@ -149,12 +158,16 @@ impl Organization {
         let rows = self.spent.iter().cloned().chain(standing);
         let row = |(id, from, to, amount): (String, u64, u64, u64)| {
             let price = format!("{}.{:06}", amount / 1_000_000, amount % 1_000_000);
-            json!({
+            let mut row = json!({
                 "sandboxId": id,
                 "firstStart": moment::write(Moment(from)),
                 "lastEnd": moment::write(Moment(to)),
                 "totalPrice": serde_json::from_str::<Value>(&price).unwrap(),
-            })
+            });
+            if self.certifies {
+                row["final"] = json!(true);
+            }
+            row
         };
         rows.map(row).collect()
     }

@@ -12,7 +12,19 @@ State: every entry is built; `exec` and `exec_read` refuse, and every offer says
   connection alike stand for "nobody can tell". `look_up` finds the box by its label; when a whole listing does not
   show one that nobody confirmed, it may have come and gone, and the hold waits for the Owner.
 - The meter trails by an hour and certifies nothing, so `through` stays at the start of the period. A charge is called
-  settled when its box is gone from a whole listing and its last end is an hour old.
+  settled only when its box is gone from a whole listing and Daytona's own row says `final: true`. No answer we know of
+  says so today: until one does, a hold waits for the Owner or for an invoice, and no time that passes lets it go.
+- A box stands until it is proved gone, so the maximum holds 24 hours of its disk after the last stop
+  (`guard::DELETED_WITHIN_MS`), and the offer says so in `termination.delete_after_stop_ms`. The stop itself is not
+  moved: `ends_at` is what the scheduler arms its end by. Whoever asks how long the money must last adds the two. The
+  24 hours are a bound we hold money for, not a promise of Daytona's: a box of ours that stands longer puts
+  `compute.uncovered_cost` on the meter's page.
+- `up` makes the offer again from the workload at the offer's own moment and takes nothing that differs from it, and
+  none whose last moment is less than a minute away. Daytona takes no last moment with a create, so a frame that the
+  core sends later than that is not stopped (CORE-CHANGE-REQUESTS.md); a box made after the offer's last moment is not
+  handed out.
+- An account is let go only when every create of it is known to have made nothing or its box is proved gone. One create
+  that nobody can confirm keeps the account for good. Another key of the same organization can be bound over it.
 - Daytona shows no balance and no card: `cash` and `auto_top_up` are `Unknown`, and the Owner's word on the account
   decides. Floors of 30 dollars (nothing new) and 15 (end all) are a proposal (`guard.rs`).
 - A listing of exactly 200 boxes is not whole: no cursor is known.

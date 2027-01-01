@@ -86,12 +86,100 @@ fn a_key_of_another_organization_reads_and_makes_nothing() {
     );
     b.ticks();
     assert_eq!(b.far.asked(On::Create), 0);
-
     b.far.far().lay(On::Key, Fault::Status(401));
     assert_eq!(
         b.ask::<QuoteReply>(op::QUOTE, &ask),
         Err(words::LOGIN_REFUSED)
     );
+}
+
+/// A box stands and bills, and the Owner binds the other organization's key over the account. That organization lists no
+/// such box: this is no proof that it is gone, and nothing of what is known of it changes.
+#[test]
+fn another_organizations_empty_list_ends_no_box() {
+    let mut b = Bench::new();
+    let resource = b.a_box("a box");
+    let good = b.ctx.clone();
+    b.ctx = bound(&mut b.v, ORG_A, &key_of(ORG_B));
+    let (listed, found) = (b.far.asked(On::List), b.far.asked(On::OneBox));
+    let wrong = words::WRONG_ORGANIZATION;
+    let look_up = b.look_up_ask("a box");
+    let with_resource = LookUp {
+        resource: Some(resource.clone()),
+        ..look_up.clone()
+    };
+    for ask in [look_up, with_resource] {
+        let heard = b.ask::<LookupReply>(op::LOOK_UP, &ask);
+        assert_eq!(heard.err(), Some(wrong.clone()));
+    }
+    for action in [DownAction::Stop, DownAction::DeleteBox] {
+        let ask = b.down_ask(&resource, action, "an end");
+        let heard = b.ask::<RentState>(op::DOWN, &ask);
+        assert_eq!(heard.err(), Some(wrong.clone()));
+    }
+    b.ticks();
+    // It was not even asked for its boxes.
+    assert_eq!(
+        (b.far.asked(On::List), b.far.asked(On::OneBox)),
+        (listed, found)
+    );
+    // No end was written down either: the account is still needed, and its own key finds the box.
+    let unbind = UnbindArgs {
+        v: V1,
+        account: b.ctx.account,
+    };
+    let kept = b.v.owner_answer(verbs::ACCOUNT_UNBIND, &unbind, home());
+    assert_eq!(refused(kept).word, said::IN_DOUBT);
+    b.ctx = bound(&mut b.v, ORG_A, &key_of(ORG_A));
+    assert_ne!(b.ctx.binding_commit, good.binding_commit);
+    assert!(matches!(b.look_up("a box").state, RentState::Up { .. }));
+    assert_eq!(b.far.far().of(ORG_A).ends, 0);
+}
+
+/// Two organizations may each have a box of one id. A charge of the one is not laid on the lease of the other.
+#[test]
+fn a_charge_is_matched_within_its_own_account() {
+    let mut b = Bench::new();
+    let resource = b.a_box("a box of a");
+    let delete = b.down_ask(&resource, DownAction::DeleteBox, "its end");
+    b.down(&delete);
+    let now = b.v.now();
+    let same = (resource.id.clone(), now - 1_000, now, 7);
+    b.far.far().of(ORG_B).spent.push(same);
+    let [own] = &b.meter("").postings[..] else {
+        panic!("one charge");
+    };
+    assert_eq!(own.lease_tag, b.label_of("a box of a"));
+    b.swap();
+    let page = b.meter("");
+    assert_eq!(page.postings.len(), 1);
+    assert_eq!(
+        (page.postings[0].lease_tag.as_str(), page.postings[0].amount),
+        ("", 7)
+    );
+}
+
+/// An account is let go only once every box of it is proved gone.
+#[test]
+fn an_account_with_a_box_that_may_stand_is_not_let_go() {
+    let mut b = Bench::new();
+    let resource = b.a_box("a box");
+    assert_eq!(b.told().outcome, UpOutcome::Sent);
+    let args = UnbindArgs {
+        v: V1,
+        account: b.ctx.account,
+    };
+    let word = |b: &mut Bench| {
+        let heard = b.v.owner_answer(verbs::ACCOUNT_UNBIND, &args, home());
+        refused(heard).word
+    };
+    assert_eq!(word(&mut b), said::IN_DOUBT);
+    // Its time is long over, and nobody proved anything.
+    b.later(100 * 24 * 3_600_000);
+    assert_eq!(word(&mut b), said::IN_DOUBT);
+    let delete = b.down_ask(&resource, DownAction::DeleteBox, "its end");
+    assert!(matches!(b.down(&delete), RentState::Gone { .. }));
+    let () = b.v.owner(verbs::ACCOUNT_UNBIND, &args, home());
 }
 
 /// Every operation, the reads too, is the scheduler's alone, and names the account exactly as it is bound.

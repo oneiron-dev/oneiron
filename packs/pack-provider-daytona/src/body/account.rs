@@ -32,7 +32,7 @@ pub(super) struct Bound {
     pub organization: String,
     /// The tag on everything of this vault and account.
     pub tag: String,
-    account: Id,
+    pub account: Id,
     login: Id,
 }
 
@@ -111,7 +111,9 @@ impl Entry<'_> {
         answer(&seen(&self.cx.place, account, row), batch)
     }
 
-    /// Lets an account go. One that a request still waits for an end of is kept: its box could not be deleted.
+    /// Lets an account go. One that a box may still stand under, or that a request has no word for yet, is kept: its key
+    /// is the only one that can delete that box. Another key is bound over it, and nothing new is made when the
+    /// scheduler's own row of the account says so.
     pub(super) fn unbind(&self, args: &[u8]) -> Result<Answer, Refusal> {
         self.by_the_owner()?;
         let asked: UnbindArgs = ask(args)?;
@@ -122,8 +124,8 @@ impl Entry<'_> {
             .filter(|row| row.kind == kinds::ACCOUNT && row.place == self.cx.place)
             .ok_or_else(|| Refusal::new(words::NO_SUCH_ACCOUNT, "the account is not bound"))?;
         let mut waits = self.requests().into_iter();
-        if waits.any(|(_, _, row)| row.about.account() == asked.account && row.told.is_none()) {
-            let why = "a request of the account has no end yet";
+        if waits.any(|(_, _, row)| row.about.account() == asked.account && row.is_open()) {
+            let why = "a box of the account is not proved gone, or a request has no end yet";
             return Err(Refusal::new(said::IN_DOUBT, why));
         }
         let expected = Expected::Version(row.version());

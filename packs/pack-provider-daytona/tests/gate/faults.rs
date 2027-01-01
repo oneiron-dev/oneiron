@@ -87,7 +87,33 @@ fn a_create_that_never_arrived_stays_in_doubt() {
     );
 }
 
-/// A box that is shown to others, or that would not stop when idle, is used by nobody and can be deleted.
+/// An answer that names a box without this vault's tag is no proof of ours: it is not handed out, and stays in doubt.
+#[test]
+fn a_box_without_the_vaults_tag_is_not_handed_out() {
+    for tag in [json!(null), json!("vanother")] {
+        let mut b = Bench::new();
+        let ask = b.up_ask("a box");
+        let name = b.label_of("a box");
+        b.a_box("a good one");
+        let mut one = b.far.far().of(ORG_A).boxes.values().next().unwrap().clone();
+        (one["id"], one["name"]) = (json!("sbx-odd"), json!(name));
+        one["labels"] = json!({ "oneiron-lease": name, "oneiron-vault": tag });
+        b.far.far().lay(On::Create, Fault::Says(one.clone()));
+        b.up_then(&ask, |far| {
+            far.of(ORG_A).boxes.insert("sbx-odd".into(), one.clone());
+        });
+        let told = b.told();
+        assert_eq!(
+            (told.outcome, told.word, told.resource),
+            (UpOutcome::NotConfirmed, Some(said::NOT_CONFIRMED), None)
+        );
+        let word = words::NOT_ITS_OWN;
+        assert_eq!(b.look_up("a box").state, RentState::CannotTell { word });
+    }
+}
+
+/// A box that is shown to others, that would not stop when idle or that is not the one priced is used by nobody and can
+/// be deleted.
 #[test]
 fn a_box_that_is_not_the_one_offered_is_not_handed_out() {
     for (field, value) in [
@@ -95,6 +121,17 @@ fn a_box_that_is_not_the_one_offered_is_not_handed_out() {
         ("autoStopInterval", json!(0)),
         ("autoStopInterval", json!(null)),
         ("autoDeleteInterval", json!(-1)),
+        // What it does not say is not taken for what was asked.
+        ("public", json!(null)),
+        ("public", json!("false")),
+        ("public", json!(0)),
+        // A box that bills more than the one priced, one of a size nobody knows, and one made too late.
+        ("cpu", json!(8)),
+        ("memory", json!(16)),
+        ("disk", json!(11)),
+        ("disk", json!(null)),
+        ("createdAt", json!("2100-01-01T00:00:00Z")),
+        ("createdAt", json!(null)),
     ] {
         let mut b = Bench::new();
         let ask = b.up_ask("a box");

@@ -3,10 +3,10 @@
 use crate::bench::Bench;
 use crate::service::{Fault, ORG_A, On, key_of};
 use core_pack_api::rows::scope::Moment;
-use forms_compute::kit::label;
+use forms_compute::kit::{idem, label};
 use forms_compute::names::{op, words as said};
 use forms_compute::rent::*;
-use forms_compute::{NetworkEgress, TerminationMode, V1};
+use forms_compute::{NetworkEgress, SettleBasis, TerminationMode, V1};
 use pack_provider_daytona::words;
 use proofs_host::models::id;
 use serde_json::{Value, json};
@@ -89,19 +89,39 @@ fn an_offer_that_is_not_exactly_this_packs_own_makes_nothing() {
             change(|up| up.offer.egress = NetworkEgress::Direct),
             changed.clone(),
         ),
+        // Another pin of this pack, other times, and a unit, a class and a basis it does not offer.
+        (
+            change(|up| up.offer.provider_pin = id("an older pack")),
+            changed.clone(),
+        ),
+        (change(|up| up.offer.ends_at.0 += 60_000), changed.clone()),
+        (change(|up| up.offer.latest_accept.0 += 1), changed.clone()),
+        (change(|up| up.offer.expires.0 += 1), changed.clone()),
+        (change(|up| up.offer.quoted_at.0 += 60_000), changed.clone()),
+        (
+            change(|up| up.offer.class = "large".into()),
+            changed.clone(),
+        ),
+        (
+            change(|up| up.offer.settle = SettleBasis::TariffTimesProviderClock),
+            changed.clone(),
+        ),
+        (change(|up| up.offer.facts.storage_max = 0), changed.clone()),
+        (
+            change(|up| up.spec.ext.cold_start_ms_max = Some(1)),
+            changed.clone(),
+        ),
         (change(|up| up.link = vec![1]), changed),
     ];
-    // No idle stop, one that is too short or no whole minute, and a stopped box that is kept.
-    for (idle, kept) in [(0, 0), (60_000, 0), (900_001, 0), (900_000, 86_400_000)] {
+    // No idle stop, one that is too short or no whole minute, and another bound on the disk than the priced one.
+    const DAY: u64 = 86_400_000;
+    for (idle, kept) in [(0, DAY), (60_000, DAY), (900_001, DAY), (900_000, 0)] {
         let mut one = good.clone();
         one.offer.termination = end(idle, kept);
         asks.push((one, words::NO_IDLE_STOP));
     }
-    let mut over = good.clone();
-    over.offer.latest_accept = Moment(b.v.now());
-    asks.push((over, said::OFFER_EXPIRED));
-    for (ask, word) in asks {
-        assert_eq!(b.up(&ask), RentState::Refused { word });
+    for (at, (ask, word)) in asks.into_iter().enumerate() {
+        assert_eq!(b.up(&ask), RentState::Refused { word }, "{at}");
     }
     let other = Up {
         create_key: id("a key of its own"),
@@ -114,6 +134,17 @@ fn an_offer_that_is_not_exactly_this_packs_own_makes_nothing() {
     b.ticks();
     assert_eq!(b.told().outcome, UpOutcome::DefinitelyUnsent);
     assert_eq!(b.look_up("a box").state, RentState::NeverCreated);
+
+    // So near the offer's last moment that the create may leave after it.
+    b.later(good.offer.latest_accept.0 - 60_000 - b.v.now());
+    let effect = id("a late one");
+    let late = Up {
+        create_key: idem::create_key(&effect),
+        effect,
+        ..good
+    };
+    let word = said::OFFER_EXPIRED;
+    assert_eq!(b.up(&late), RentState::Refused { word });
     assert_eq!(b.far.asked(On::Create), 0);
 }
 
@@ -209,5 +240,5 @@ fn what_is_not_held_here_is_refused_and_no_command_leaves() {
     // A key that two boxes carry, or a box of our lease that is another vault's, is nobody's to use.
     b.far.far().of(ORG_A).boxes.values_mut().next().unwrap()["labels"][label::VAULT] = json!("v");
     let word = words::NOT_ITS_OWN;
-    assert_eq!(b.look_up("a box").state, RentState::Refused { word });
+    assert_eq!(b.look_up("a box").state, RentState::CannotTell { word });
 }

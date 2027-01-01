@@ -233,7 +233,9 @@ impl Bench {
                     generation: paying.generation,
                     hold,
                 },
-                effect: call.0,
+                // Another for each call: the issuer refuses a second hold for one effect, and what the pack itself does
+                // with a create that comes again is proved here.
+                effect: id(&call.0.to_hex()),
                 client: paying.issuer,
                 person: paying.payer,
                 provider: PACK.to_string(),
