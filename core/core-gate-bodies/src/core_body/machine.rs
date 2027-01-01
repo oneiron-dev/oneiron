@@ -1,4 +1,4 @@
-//! A machine joins with the Owner's consent. Pairing grants only
+//! A machine joins with the Owner's approval. Pairing grants only
 //! `machine.hold` (MA-4), so the new machine still needs authority to run work.
 //! Removing it revokes its grants in the same act. A rooted vault signs
 //! residence changes as Setting acts so they replicate.
