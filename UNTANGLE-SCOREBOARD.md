@@ -1,19 +1,21 @@
 # Untangle scoreboard
 
-At `5448aa7584`, the branch has removed **613 test lines (0.07%)** and **1,033 production and other Rust lines** since `6bc42dd2fb`. Net change across tracked Rust is **1.646 KLOC removed**. The target is 45–55% fewer test lines.
+At `c0afb182d8`, the branch has removed **788 test lines (0.09%)** and **3,946 production and other Rust lines** since `6bc42dd2fb`. Net change across tracked Rust is **4.734 KLOC removed**. The target is 45–55% fewer test lines.
+
+Beyond Rust, the diff totals +236 Lean lines, +188 Python lines and +51 other text lines, excluding this scoreboard. The net change across all those files is **-4,259 lines**.
 
 | Area | Prod before | Prod now | Test before | Test now | Test lines cut | Test attributes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | leaves | 29,981 | 29,372 | 12,310 | 12,075 | 235 | 206 → 203 |
-| core | 334,197 | 333,773 | 319,331 | 318,953 | 378 | 3,331 → 3,331 |
-| packs | 310,233 | 310,233 | 218,038 | 218,038 | 0 | 3,695 → 3,695 |
+| core | 334,197 | 333,563 | 319,331 | 318,769 | 562 | 3,331 → 3,328 |
+| packs | 310,233 | 310,049 | 218,038 | 218,038 | 0 | 3,695 → 3,695 |
 | hosts | 202,288 | 202,288 | 234,104 | 234,104 | 0 | 2,385 → 2,385 |
 | proofs | 0 | 0 | 36,883 | 36,883 | 0 | 108 → 108 |
-| components | 42,063 | 42,063 | 25,670 | 25,670 | 0 | 438 → 438 |
+| components | 42,063 | 39,544 | 25,670 | 25,679 | -9 | 438 → 438 |
 | import | 2,758 | 2,758 | 1,742 | 1,742 | 0 | 46 → 46 |
 | tools | 0 | 0 | 43 | 43 | 0 | 0 → 0 |
 | workspace-hack | 1 | 1 | 0 | 0 | 0 | 0 → 0 |
-| **All Rust** | 921,521 | 920,488 | 848,121 | 847,508 | 613 | 10,209 → 10,206 |
+| **All Rust** | 921,521 | 917,575 | 848,121 | 847,333 | 788 | 10,209 → 10,203 |
 
 ## Verification in progress
 
@@ -23,12 +25,29 @@ At `5448aa7584`, the branch has removed **613 test lines (0.07%)** and **1,033 p
 | Core | Entity edits share authorization, machine state has one fold, and schedule eligibility has one decision path. The value types share framing, name lookup, wire visitors and restriction rules. | The original package tests passed. The new property suites are being tested separately. |
 | Gate integration | The seven test binaries each share one lab. This removes 76 repeated lab inclusions and consolidates reopen, pairing and signing paths. | All 438 active cases passed on macOS with six pre-existing ignores. All 444 names and ignore states match the base. |
 | Guard verification | A moved test can be found by its exact qualified name in a unique suite. A dedicated Cargo profile keeps mutation artifacts out of ordinary builds. | The synthetic workspace caught three consecutive breaks and rejected ambiguous and ineffective cases. An ordinary test passed after each repeat. |
+| First pack changes | Storage preview and moves use the same policy. Alarms and watches share one settlement path. Linux scope shares input decoding and journal observations. | Original package suites passed. The storage pass had 70 tests, the Linux scope pass had 17. |
+| Neon | Each backend uses the same quantized layouts and aliases. Sampling streams the room state, and score passes share matrix bounds. | The original full-feature Mac run had 494 passes and 21 ignored cases. The structural pass had 498 passes and 21 ignored cases including doctests in the Cargo log. |
+| Base properties | Framed identifiers now use laws and exhaustive small-domain checks. | The base and derive selection passed 33 tests. |
 
-### What remains to verify
+### Guard evidence
 
-The base has 680 valid guard edit locations. Sixteen guard references point to tests now in shared binaries. Two point to absent crates. Of the 1,032 non-documentation trial names, 469 are absent and three match only unrelated paths at the base. The final audit compares against those original gaps.
+The base has 680 valid edit locations. Sixteen guard references point to tests now in shared binaries. Two point to absent crates. Of the 1,032 non-documentation trial names, 469 are absent and three match only unrelated paths at the base. Source comparison against all 1,883 protected selectors found no new losses at this checkpoint.
 
-The repository has shrinking property tests through `proptest`. Anneal capture requires Linux. At the base, the authority and wave 8 families have stale source pins and the stamp proof models an earlier refusal. Candidate proofs and their negative controls are running in isolation. Replayed proofs and pending work will be reported separately.
+On macOS, 37 of 38 guards across rows, declarations, machines, projects, schedules and lines caught three successive breaks at `5f261c9`. A project refactor introduced another `None` before the intended one, making the broken build fail to compile. Commit `3b04e2e` bound the edit to the non-convergence return. The correct guard then passed on plain code and failed on all three breaks. These checks cover the tested revisions only.
+
+### Linux proof replay
+
+The pinned Anneal fork is `3271719cf1c85ee5730dc9a7789bfcfa999d080b`. Rust capture requires Linux. Each control must reach Lean and fail its audit. A compile failure, timeout or missing input is inconclusive.
+
+| Committed work | Verified scope | Negative controls rejected |
+| --- | --- | ---: |
+| [Authority](tools/price_proof/AUTHORITY.md) | All 13 decision projections match their historical bytes after updating eight stale source pins and extraction ranges. | 27 of 27 |
+| [Publication stamp](tools/price_proof/wave6/stamp/Spec.lean) | Six combinations of taint state and publication policy, including unconditional refusal for live taint. | 4 of 4 |
+| [Keystore](leaves/leaf-keystore/tests/presence_mir/Spec.lean) | Wall and monotonic clocks must both stay inside the presence window. The selected predicate preserves caller memory. | 2 of 2 |
+
+Schedule retry and tensor extent proofs passed on isolated candidates. They await committed source comparison. Wave 8 replay is in progress. The proofs cover only their named functions or projections.
+
+### Platform inventory
 
 The base Engine has 9,613 eligible registrations on Apple Silicon macOS, including 38 ignored, and 9,881 on x86-64 Linux, including 36 ignored. Neon and the 13-test CPU training recipe use separate Cargo workspaces. The named platform inventory below records exclusions until final test logs are available.
 
@@ -38,26 +57,36 @@ The table includes crates with committed Rust changes. A negative cut means the 
 
 | Crate or path | Prod before | Prod now | Test before | Test now | Test lines cut | Test attributes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `core/core-base` | 1,267 | 1,231 | 717 | 717 | 0 | 27 → 27 |
+| `components/neon-decode` | 39,665 | 37,146 | 25,670 | 25,679 | -9 | 438 → 438 |
+| `core/core-base` | 1,267 | 1,231 | 717 | 531 | 186 | 27 → 24 |
 | `core/core-base-derive` | 411 | 387 | 0 | 0 | 0 | 0 → 0 |
 | `core/core-decls` | 2,767 | 2,719 | 669 | 669 | 0 | 29 → 29 |
 | `core/core-gate-tests` | 11 | 11 | 57,445 | 57,067 | 378 | 444 → 444 |
+| `core/core-line` | 1,996 | 1,966 | 1,343 | 1,343 | 0 | 40 → 40 |
 | `core/core-machine` | 4,613 | 4,430 | 2,796 | 2,796 | 0 | 62 → 62 |
 | `core/core-pack-api` | 12,540 | 12,479 | 4,248 | 4,248 | 0 | 66 → 66 |
+| `core/core-people` | 5,149 | 5,090 | 2,689 | 2,691 | -2 | 63 → 63 |
 | `core/core-project` | 2,708 | 2,666 | 2,060 | 2,060 | 0 | 48 → 48 |
 | `core/core-rows` | 5,336 | 5,326 | 1,319 | 1,319 | 0 | 46 → 46 |
 | `core/core-schedule` | 2,083 | 2,063 | 921 | 921 | 0 | 34 → 34 |
+| `core/core-scope` | 5,585 | 5,513 | 3,830 | 3,830 | 0 | 86 → 86 |
+| `core/core-vault` | 2,664 | 2,615 | 1,135 | 1,135 | 0 | 35 → 35 |
 | `leaves/leaf-analyzer` | 4,765 | 4,361 | 921 | 921 | 0 | 18 → 18 |
 | `leaves/leaf-crypto` | 11,687 | 11,659 | 6,094 | 6,094 | 0 | 70 → 70 |
 | `leaves/leaf-cuda` | 1,553 | 1,531 | 427 | 190 | 237 | 11 → 8 |
 | `leaves/leaf-keystore` | 5,471 | 5,290 | 3,899 | 3,901 | -2 | 85 → 85 |
 | `leaves/leaf-temporal` | 1,023 | 1,049 | 367 | 367 | 0 | 12 → 12 |
+| `packs/pack-app-runtime` | 1,384 | 1,387 | 460 | 460 | 0 | 7 → 7 |
+| `packs/pack-grant-slate` | 1,717 | 1,709 | 577 | 577 | 0 | 22 → 22 |
+| `packs/pack-linux-scope` | 711 | 697 | 1,610 | 1,610 | 0 | 17 → 17 |
+| `packs/pack-storage-tiers` | 1,678 | 1,608 | 4,177 | 4,177 | 0 | 70 → 70 |
+| `packs/pack-timers` | 1,584 | 1,489 | 2,740 | 2,740 | 0 | 19 → 19 |
 
 ## How to read the counts
 
 Each snapshot counts newlines in every tracked `*.rs` blob. The base has 3,803 files and 1,769,642 lines. The brief's rounded estimate used a different inventory. The same rules apply at both revisions.
 
-* Start with the test spans and test modules identified by `tools/rust_workspace.py`, per member. Count standalone `#[test]` functions as well. Include integration suites, `*_tests.rs`, proof harnesses under `proofs/`, shared declaration and kept-byte tests, and the opened-items compile probe.
+* Start with the test spans and test modules identified by `tools/rust_workspace.py`, per member. Count standalone `#[test]` functions as well. Include integration suites, `*_tests.rs`, proof harnesses under `proofs/`, shared declaration, recall and kept-byte tests, and the opened-items compile probe.
 * The production column includes benchmarks, examples and build scripts. When an integration test includes a production module by path, count its own test spans, without charging the entire implementation to tests.
 * Count literal `#[test]` attributes after masking comments and strings. Test registrations vary by platform, features, macros, repeated module imports and doctests. Runtime pass counts are separate.
 * A passing list check validates a guard's edit location. It does not demonstrate that the mutation failed its expected test. An ignored, filtered, unsupported or unexecuted case never contributes to passed tests.
