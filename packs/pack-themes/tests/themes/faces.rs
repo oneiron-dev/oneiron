@@ -141,7 +141,7 @@ fn higher_layers_override_per_member_and_spares_follow_the_pick_place() {
     let personal = add(&mut v, cabin, Some(alice), Face::Index(5), "");
     wear(&mut v, WEAR, cabin);
     let child = Place {
-        project: Axis::One(id("child")),
+        facet: Axis::One(id("child")),
         ..home()
     };
     pick(&mut v, house, bob, b, child);

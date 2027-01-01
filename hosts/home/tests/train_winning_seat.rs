@@ -88,11 +88,12 @@ fn served(server: &DecisionServer) -> Served {
         first: None,
     };
     home.runs_jobs(&often, &often);
-    home.set(
+    let machine = json!({"Machine": home.status["machine"]});
+    home.set_at(
         "gpu.scope.filled_by",
+        &machine,
         json!({"Text": trainer_scope::FILLER}),
     );
-    home.set("gpu.machine.execution", json!({"Name": "on"}));
     home
 }
 
