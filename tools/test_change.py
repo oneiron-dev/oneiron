@@ -181,12 +181,11 @@ def members_run(lines):
 
 
 def shared_rust_owners(files, ws, folders):
-    """Direct #[path] and include! inputs outside the member folders, relative to the source that names them."""
+    """Members using a literal #[path] or include! across a crate boundary."""
     shared = {f: set() for f in files if f.endswith(".rs")}
     if not shared:
         return {}
     reference = re.compile(r'(?:#\s*\[\s*path\s*=\s*|\binclude\s*!\s*[({\[]\s*)(?:r#*)?"([^"]+)"')
-    ws = os.path.realpath(ws)
     for name, folder in folders.items():
         for directory, dirs, names in os.walk(folder):
             dirs[:] = [d for d in dirs if not d.startswith(".") and d not in SKIPPED_FOLDER_NAMES]
@@ -194,11 +193,19 @@ def shared_rust_owners(files, ws, folders):
                 if not source.endswith(".rs"):
                     continue
                 text = Path(directory, source).read_text(encoding="utf-8", errors="replace")
-                if ".." not in text:
+                if "../" not in text:
                     continue
+                code = None
                 for match in reference.finditer(text):
-                    owners = shared.get(os.path.relpath(os.path.join(directory, match[1]), ws))
-                    if owners is not None and not mask_rust(text)[match.start()].isspace():
+                    path = os.path.normpath(os.path.join(directory, match[1]))
+                    if path.startswith(folder + os.sep):
+                        continue
+                    owners = shared.get(os.path.relpath(path, ws))
+                    if owners is None:
+                        continue
+                    if code is None:
+                        code = mask_rust(text)
+                    if not code[match.start()].isspace():
                         owners.add(name)
     return shared
 
@@ -207,22 +214,24 @@ def members_changed(files, ws, folders, layers):
     """(members the changed `files` change, the root files among them, the files left out: they reach no test).
 
     A file belongs to the member whose folder holds it. A root file of ROOT_FILES changes every member that is no
-    pack (the canaries follow by the rule). An external Rust source belongs to its direct users.
+    pack (the canaries follow by the rule). A Rust source also belongs to members that include it directly.
     """
+    ws = os.path.realpath(ws)
+    files = list(filter(None, files))
+    shared = shared_rust_owners(files, ws, folders)
     members, root, left_out = set(), [], []
-    for f in filter(None, files):
+    for f in files:
+        users = shared.get(f, ())
+        members.update(users)
         owners = [n for n, d in folders.items() if os.path.join(ws, f).startswith(d + os.sep)]
         if f in ROOT_FILES:
             root.append(f)
             members |= {n for n in layers if layers[n] != "pack"}
         elif owners:
             members.add(max(owners, key=lambda n: len(folders[n])))
-        else:
+        elif not users:
             left_out.append(f)
-    shared = shared_rust_owners(left_out, ws, folders)
-    for owners in shared.values():
-        members.update(owners)
-    return members, root, [f for f in left_out if not shared.get(f)]
+    return members, root, left_out
 
 
 def changed_files(ws, commit):
@@ -572,7 +581,7 @@ def self_test():
         shared_folders = {}
         for name, source in [
             ("pack-small", '#[path = "../../shared.rs"] mod shared;'),
-            ("pack-wire", 'include!("../../shared.rs");'),
+            ("pack-wire", 'include!("../../shared.rs"); include!("../../pack-small/src/forms.rs");'),
             ("pack-third", '// #[path = "../../shared.rs"]\nconst SAMPLE: &str = r#"include!("../../shared.rs");"#;'),
         ]:
             member = Path(temp, name)
@@ -582,6 +591,9 @@ def self_test():
         case("a deleted shared source changes all its users, excluding comments and strings", "shared.rs",
              members_changed(["shared.rs", "other.rs"], temp, shared_folders, layers),
              ({"pack-small", "pack-wire"}, [], ["other.rs"]))
+        case("a form included from a sibling changes both crates", "pack-small/src/forms.rs",
+             members_changed(["pack-small/src/forms.rs"], temp, shared_folders, layers),
+             ({"pack-small", "pack-wire"}, [], []))
 
     # --after-merge: the verdict over fixed lines of cargo's output (exit code, failed tests, no build, no pack)
     packs = ["pack-small", "pack-third", "pack-wire"]
