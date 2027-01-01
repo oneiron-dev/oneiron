@@ -167,13 +167,17 @@ pub fn vault_with(offers: &[Offered]) -> Vault {
         model::put(&mut vault, home(), verbs::OFFER_PUT, &row);
         bound.push(row.name);
     }
+    bind_season_chat(&mut vault, bound);
+    vault
+}
+
+pub fn bind_season_chat(vault: &mut Vault, bound: Vec<String>) {
     let season = Season {
         name: "latest".into(),
         roles: [("chat".into(), bound.clone()), ("choose".into(), bound)].into(),
         replaced: None,
     };
-    model::put(&mut vault, home(), verbs::SEASON_PUT, &season);
-    vault
+    model::put(vault, home(), verbs::SEASON_PUT, &season);
 }
 
 pub fn chat() -> CallAsked {

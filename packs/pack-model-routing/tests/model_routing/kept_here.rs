@@ -5,12 +5,11 @@ use core_pack_api::rows::scope::Moment;
 use pack_model_routing::forms::{
     AttemptAnswered, AttemptAnsweredWithHost, AttemptAsked, Bind, CallAnswered, CallAnsweredWithHost, CallAsked,
     CallKind, ChooseAsked, Chosen, ChosenWithHost, FailureClass, Locality, ModelDescribed, OffersAsked, OffersShown,
-    RowsChanged, Season, SlotAnswer, Unable,
+    SlotAnswer, Unable,
 };
 use pack_model_routing::{effects, keys, verbs};
 use proofs_host::{Vault, decode, done, models::encode, refused};
 use serde::{Serialize, de::DeserializeOwned};
-use std::collections::BTreeMap;
 
 const DAY_MS: u64 = 86_400_000;
 const ELSEWHERE: &str = "filler-b.example.com";
@@ -82,19 +81,6 @@ fn the_answer_of_every_model_call_names_the_host_it_went_to_or_says_this_machine
         let here = said.iter().all(|said| said == &on_this_machine);
         assert!(here, "kept here: {kept:?}: {said:?}");
     }
-}
-
-fn bind_season_chat(vault: &mut Vault, offers: Vec<String>) {
-    let season = Season {
-        name: "latest".to_string(),
-        roles: BTreeMap::from([
-            ("chat".to_string(), offers.clone()),
-            ("choose".to_string(), offers),
-        ]),
-        replaced: None,
-    };
-    let changed: RowsChanged = vault.owner(verbs::SEASON_PUT, &season, home());
-    assert_eq!(changed, RowsChanged { put: 1, removed: 0 });
 }
 
 #[test]

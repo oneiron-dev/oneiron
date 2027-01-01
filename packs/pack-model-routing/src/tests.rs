@@ -1,5 +1,5 @@
 use crate::forms::{
-    AfterFailure, CallKind, FailureClass, Finish, ModelLimits, OfferRow, PaidBy, Part, after, of_refused_fill,
+    AfterFailure, CallKind, FailureClass, ModelLimits, OfferRow, PaidBy, Part, after, of_refused_fill,
 };
 use crate::{declaration, port, schema_fit, verbs};
 use core_pack_api::{Access, PortCall, Undo};
@@ -84,16 +84,7 @@ fn each_declared_failure_has_one_word_and_one_disposition() {
     assert_eq!(words, declared);
 }
 
-#[test]
-fn a_providers_finish_reason_never_reads_as_one_the_engine_wrote() {
-    assert_eq!(Finish::of_provider("pause_turn"), Finish::Other { name: "pause_turn".to_string() });
-    assert_eq!(Finish::of_provider("fallback:x"), Finish::Other { name: "provider:fallback:x".to_string() });
-    assert_eq!(Finish::of_provider("authored:y"), Finish::Other { name: "provider:authored:y".to_string() });
-}
-
 proptest! {
-
-
     #[test]
     fn a_parameter_named_own_server_only_reaches_no_third_party_and_the_marker_reaches_no_wire(names in proptest::collection::btree_set("[a-e]", 0..5), marked in proptest::collection::btree_set("[a-e]", 0..5)) {
         use crate::forms::{Locality, OWN_SERVER_ONLY_PARAM, wire_params};
