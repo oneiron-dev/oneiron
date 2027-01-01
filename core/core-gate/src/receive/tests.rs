@@ -437,21 +437,16 @@ fn a_signed_act_that_arrives_before_its_parent_is_held_aside_and_counts_when_the
 }
 
 // RP-3, RP-4, ME-3/4/8, PK-1. Late arrivals after erasure on unlike machines.
-fn first_proof(b_knows_pack: bool) {
-    let mut f = fixture(b_knows_pack, Reach::Vault);
+#[test]
+fn rank_1_late_arrivals_against_erase_when_b_does_not_know_the_kind_and_holds_no_index() {
+    let mut f = fixture(false, Reach::Vault);
     let memo = put_memo(&mut f.a, &f.o, "m1", "words to be erased", Vec::new(), 50);
     assert!(has_index_entries(&f.a, &memo));
     sync(&mut f.a, &mut f.b, 51);
     sync(&mut f.a, &mut f.c, 52);
     assert!(raw(&f.b, &memo).is_some(), "B carries the row");
-    if b_knows_pack {
-        assert!(has_index_entries(&f.b, &memo), "B indexed it on arrival, in the commit that took it in");
-    } else {
-        assert!(f.b.store.shown().get(&memo).is_none(), "B shows a row of a kind it does not know to nobody (ST-7)");
-        assert!(!has_index_entries(&f.b, &memo), "and holds no index of it");
-    }
-    // B can derive a row offline only if it knows the memo kind.
-    let derived = b_knows_pack.then(|| put_memo(&mut f.b, &f.o, "d1", "derived words", vec![memo.clone()], 60));
+    assert!(f.b.store.shown().get(&memo).is_none(), "B shows a row of a kind it does not know to nobody (ST-7)");
+    assert!(!has_index_entries(&f.b, &memo), "and holds no index of it");
 
     let (_, first) = erase_begin(&f.a.store.snapshot(), &f.o.writes(70), &memo).expect("the erase begins");
     write(&mut f.a, &f.o, "erase", first, 70);
@@ -463,11 +458,6 @@ fn first_proof(b_knows_pack: bool) {
     assert!(raw(&f.b, &memo).is_none(), "the bytes are destroyed on B");
     assert!(!has_index_entries(&f.b, &memo), "ME-8: every index entry of it is gone on B");
     assert!(matches!(mark_of(&f.b.store.snapshot(), &memo), Some(Mark::Erased { .. })), "the erase mark is kept (RP-3)");
-    if let Some(d) = &derived {
-        // Erasure also applies to derivatives known only to B.
-        assert!(raw(&f.b, d).is_none(), "the row derived on B goes with the erase");
-        assert!(!has_index_entries(&f.b, d));
-    }
 
     // C still has the old copy. Its later arrival must leave the erasure intact.
     let (mb, ma, mc) = (me(&f.b), me(&f.a), me(&f.c));
@@ -479,11 +469,6 @@ fn first_proof(b_knows_pack: bool) {
         assert!(raw(target, &memo).is_none(), "the old copy does not bring the row back");
         assert!(!has_index_entries(target, &memo));
     }
-}
-
-#[test]
-fn rank_1_late_arrivals_against_erase_when_b_does_not_know_the_kind_and_holds_no_index() {
-    first_proof(false);
 }
 
 #[test]
