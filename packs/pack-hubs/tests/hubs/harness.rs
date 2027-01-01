@@ -108,11 +108,7 @@ impl Vault {
             .reaching(market::HOST_A, &market)
             .reaching(market::HOST_B, &market)
             .reaching(ADVISORY_HOST, &advisory);
-        let declarations = build.compiled.clone();
-        let mut inner = proofs_host::Vault::open(build);
-        for d in declarations {
-            inner.install(&d);
-        }
+        let inner = crate::test_pack::installed(build);
         Self { inner, shelf, market, advisory, kept, steps }
     }
 

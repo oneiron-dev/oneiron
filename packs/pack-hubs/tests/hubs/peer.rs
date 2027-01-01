@@ -1,15 +1,10 @@
 //! Three independent pack declarations. Recording calls outside the vault distinguishes
 //! an untouched taker from a rolled-back write.
-use crate::market;
-use core_pack_api::base::{
-    Id, Purpose,
-    register::{Name, Refusal},
-};
+use crate::{market, test_pack};
+use core_pack_api::base::{Id, Purpose, register::Name};
 use core_pack_api::decls::{checkin::classes, grant::roles};
-use core_pack_api::rows::store::View;
 use core_pack_api::{
-    ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin,
-    PortCall, RolePreset, Undo, VerbDecl, Version, read_input,
+    Answer, BodyForm, Declaration, EffectDecl, PortCall, RolePreset, Undo, VerbDecl, Version, read_input,
 };
 use pack_hubs::{
     forms::{Fetched, Taken, names as form},
@@ -59,44 +54,27 @@ pub fn peers(build: Build, calls: &Calls) -> Build {
 
     [market::declaration(), saver, keeper].into_iter().fold(build, |b, mut d| {
         d.body = BodyForm::Compiled;
-        b.with_pack(d.clone(), Peer(d, calls.clone()))
+        let calls = calls.clone();
+        let verbs = d.verbs.clone();
+        let peer = test_pack::probe(&d, move |call| {
+            let name = call.name;
+            let decl = verbs.iter().find(|v| v.name == *name).unwrap();
+            let args = read_input(decl, &call.cx.place, call.input)?.args;
+            let output = if name == &SCAN_SAVED {
+                let port = PortCall::new(ports::SCANNER, ports::SCANNER_SCAN).filled_by(pack_hubs::PACK);
+                call.core.call_port(&port, &args, None).answered()?
+            } else if name == &TAKE {
+                let fetched: Fetched = decode(&args);
+                let version = version_of(&fetched.content_hash);
+                calls.lock().unwrap().push(fetched);
+                encode(&Taken { version, state: KEPT })
+            } else if name == &FORGET {
+                Vec::new()
+            } else {
+                market::answer(call.core, name, &args)?
+            };
+            Ok(Answer { output, ..Default::default() })
+        });
+        b.with_pack(d, peer)
     })
-}
-
-struct Peer(Declaration, Calls);
-
-impl CompiledBody for Peer {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        _: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let decl = self.0.verbs.iter().find(|v| v.name == *name).unwrap();
-        let args = read_input(decl, &cx.place, input)?.args;
-        let output = if name == &SCAN_SAVED {
-            let port = PortCall::new(ports::SCANNER, ports::SCANNER_SCAN).filled_by(pack_hubs::PACK);
-            core.call_port(&port, &args, None).answered()?
-        } else if name == &TAKE {
-            let fetched: Fetched = decode(&args);
-            let version = version_of(&fetched.content_hash);
-            self.1.lock().unwrap().push(fetched);
-            encode(&Taken { version, state: KEPT })
-        } else if name == &FORGET {
-            Vec::new()
-        } else {
-            market::answer(core, name, &args)?
-        };
-        Ok(Answer { output, ..Default::default() })
-    }
-
-    fn hook(&self, _: &Name, _: &ActContext, _: &dyn View, _: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
 }
