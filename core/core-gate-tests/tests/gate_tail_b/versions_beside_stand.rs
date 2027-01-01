@@ -5,8 +5,8 @@ use crate::laboratory::*;
 use core_base::register::Name;
 use core_decls::grant::{Holder, Reach, powers};
 use core_gate::core_body::part_a::memory::{
-    DELETE, DocumentEditForm, EDIT_DOCUMENT, ERASE, PUT_ENTITY, PUT_RECORD, PutEntityInput,
-    PutRecordInput, READ_DOCUMENT, REDACT, Redaction, SEARCH, SearchHit,
+    DELETE, DocumentEditForm, EDIT_DOCUMENT, ERASE, PUT_ENTITY, PutEntityInput, READ_DOCUMENT,
+    REDACT, Redaction, SEARCH, SearchHit,
 };
 use core_gate::core_body::part_b::replica_versions::{
     RowVersions, SETTLE_VERSIONS, SettleVersionsArgs, SettleVersionsDone, VERSIONS_BESIDE,
@@ -542,14 +542,6 @@ fn reader_visibility_unauthorized_settle_and_never_waits() {
     );
 }
 
-fn record(lab: &mut Lab, place: Place, text: &str) -> RowKey {
-    let args = PutRecordInput {
-        kind: KIND_SRC_RECORD,
-        ..stated_record(text, lab.clock.to_le_bytes())
-    };
-    lab.read_at(OWNER, PUT_RECORD, &args, place)
-}
-
 fn entity(kind: Name, origin: &str, label: &str, source: Option<&RowKey>) -> PutEntityInput {
     PutEntityInput {
         written_from: source.cloned().into_iter().collect(),
@@ -592,7 +584,9 @@ fn erase_wipes_versions_beside_and_redaction_seals_derived_version() {
     }
 
     let member = desks.lab.let_in("Member", &[powers::READ]);
-    let source = record(&mut desks.lab, place, "sensitive-source");
+    let source = desks
+        .lab
+        .keep(OWNER, KIND_SRC_RECORD, "sensitive-source", place);
     desks.meet();
     let key = apart(&mut desks, "derived", Some(&source));
     let [_, derived] = versions::<2>(desks.same_versions([Some(&member); 2], Some(&key), place));
@@ -766,7 +760,7 @@ fn settle_versions_refuses_later_stands_records_undeclared_and_core_tables() {
         place,
     ));
     let plain = RowKey::new(KIND_PLAIN, b"plain".to_vec());
-    let source = record(&mut lab, place, "immutable-record");
+    let source = lab.keep(OWNER, KIND_SRC_RECORD, "immutable-record", place);
     let mut put = |args: PutEntityInput| {
         done(lab.call_at(OWNER, PUT_ENTITY, &args, place));
         core_memory::entity_key(core_memory::entity_id(&args.kind, &args.origin))

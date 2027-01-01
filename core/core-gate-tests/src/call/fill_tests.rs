@@ -1,7 +1,6 @@
-use crate::g1::{at, call, call_framed, done, quiet_tick, refused, with_packs};
-use crate::laboratory::{Pack, declared, decode, encode, grant_of, pack_of, table, world, writes};
-use crate::open::vault_place;
-use crate::{CallId, Gate, judge};
+use super::installed;
+use crate::laboratory::*;
+use crate::{CallId, judge};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_decls::grant::powers;
@@ -123,18 +122,6 @@ fn said(answer: crate::CallAnswer) -> String {
     String::from_utf8(done(answer).0).unwrap()
 }
 
-fn record(gate: &mut Gate, ms: u64) {
-    let record = crate::laboratory::stated_record("private record", "record 1");
-    done(call(
-        gate,
-        "a record",
-        "memory.put_record",
-        &record,
-        home(),
-        at(ms),
-    ));
-}
-
 // Legacy rows ended before the optional answer and seed. Preserve both byte layouts.
 #[test]
 fn a_waiting_row_written_before_the_handed_answer_reads_as_before() {
@@ -209,125 +196,41 @@ fn a_waiting_row_written_before_the_handed_answer_reads_as_before() {
 
 #[test]
 fn g1_a_done_fill_found_again_is_judged_with_the_outer_audience_as_it_stands_now() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = with_packs(&dir, &[board(), filler("alpha")]);
-    let second = crate::g1::second_person(&mut gate);
-    let mut give = grant_of(second.holder(), &[powers::READ]);
-    give.reach = core_grant::Reach::At(home());
-    done(call(
-        &mut gate,
-        "allow",
-        "grant.give",
-        &give,
-        vault_place(),
-        at(1_500),
-    ));
-    record(&mut gate, 1_550);
-    let shown = |gate: &mut Gate, ms: u64| {
-        let args = encode(&"count");
-        call_framed(
-            gate,
-            "shown to the second person",
-            &SHOW_ENCODE,
-            ActInput {
-                audience: vec![core_pack_api::Audience::Person(second.person.0)],
-                args,
-                ..ActInput::default()
-            },
-            home(),
-            at(ms),
-        )
+    let mut lab = installed(vec![board(), filler("alpha")]);
+    let second = lab.let_in("Bob", &[]);
+    let grant = lab.give_at(second.holder(), &[powers::READ], home());
+    lab.keep(
+        OWNER,
+        core_memory::shapes::KIND_RECORD,
+        "private record",
+        home(),
+    );
+    let input = ActInput {
+        audience: vec![core_pack_api::Audience::Person(second.person.0)],
+        ..plain_input(&"count")
     };
-    let first = refused(shown(&mut gate, 2_000));
-    assert!(
-        first.why.ends_with("1 records"),
-        "the second person may see the record, and the filler's answer was made from it: {first}"
-    );
-
-    let list: crate::core_body::part_b::grant::Shown = postcard::from_bytes(
-        &done(call(
-            &mut gate,
-            "show",
-            "grant.show",
-            &(),
-            vault_place(),
-            at(2_040),
-        ))
-        .0,
-    )
-    .expect("Grant's own list");
-    let person = second.holder();
-    for (grant, _) in list
-        .grants
-        .into_iter()
-        .filter(|(g, state)| g.holder == person && *state == core_grant::GrantState::Standing)
-    {
-        done(call(
-            &mut gate,
-            &format!("take back {:?}", grant.id),
-            "grant.take_back",
-            &core_grant::fold::TakeBack { grant: grant.id },
-            vault_place(),
-            at(2_050),
-        ));
-    }
-    let again = said(shown(&mut gate, 2_100));
-    assert!(
-        again.contains("not at hand"),
-        "the done fill's answer was handed into an answer shown to someone who may no longer see what it was made from: {again}"
-    );
+    let request = lab.request(SHOW_ENCODE, input.encode(), home());
+    let first = refused(lab.tell(OWNER, &request));
+    assert!(first.why.ends_with("1 records"), "{first}");
+    lab.take_back(grant);
+    let again = said(lab.tell(OWNER, &request));
+    assert!(again.contains("not at hand"), "{again}");
 }
 
 #[test]
 fn g1_a_call_refused_at_the_door_takes_its_number_so_a_later_fill_is_not_done_twice() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = with_packs(&dir, &[board(), filler("alpha"), filler("beta")]);
-    let marks = |gate: &Gate, pack: &str| {
-        let kind = Name::parse(&format!("{pack}.mark")).unwrap();
-        gate.store.snapshot().scan(&kind, b"").len()
-    };
-    let retry = |gate: &mut Gate, ms| {
-        let r = refused(call(
-            gate,
-            "two fillers",
-            SEND.as_str(),
-            &"mark",
-            home(),
-            at(ms),
-        ));
-        assert_eq!(r.word, Name::new("board.refused_after_the_answer"));
-    };
-    done(call(
-        &mut gate,
-        "off",
-        "pack.switch_off",
-        &Name::new("beta"),
-        vault_place(),
-        at(1_500),
-    ));
-    quiet_tick(&mut gate, 1_550);
-    retry(&mut gate, 2_000);
-    assert_eq!(
-        (marks(&gate, "alpha"), marks(&gate, "beta")),
-        (1, 0),
-        "beta is off, alpha did the work"
-    );
-    done(call(
-        &mut gate,
-        "on",
-        "pack.switch_on",
-        &Name::new("beta"),
-        vault_place(),
-        at(2_100),
-    ));
-    quiet_tick(&mut gate, 2_150);
-    retry(&mut gate, 2_200);
-    assert_eq!(marks(&gate, "beta"), 1);
-    assert_eq!(
-        marks(&gate, "alpha"),
-        1,
-        "alpha's fill was done a second time when the act ran again"
-    );
+    use core_pack::verbs::{SWITCH_OFF, SWITCH_ON};
+    let mut lab = installed(vec![board(), filler("alpha"), filler("beta")]);
+    let request = lab.request_at(SEND, &"mark", home());
+    for (switch, beta) in [(SWITCH_OFF, 0), (SWITCH_ON, 1)] {
+        done(lab.call(OWNER, switch, &Name::new("beta")));
+        lab.tick_ok();
+        let denial = refused(lab.tell(OWNER, &request));
+        assert_eq!(denial.word, Name::new("board.refused_after_the_answer"));
+        let marks = |kind: Name| lab.rows().scan(&kind, b"").len();
+        assert_eq!(marks(Name::new("alpha.mark")), 1, "alpha runs only once");
+        assert_eq!(marks(Name::new("beta.mark")), beta);
+    }
 }
 
 #[test]
@@ -339,37 +242,25 @@ fn g1_a_called_verbs_origin_keeps_its_audience_and_its_depth_through_the_frozen_
         Purpose::new("test.gate.fill"),
         &[b"a contact"],
     ))];
-    let carrying = Origin::Nested {
+    let nested = |in_fill, audience| Origin::Nested {
         outer,
         chain: Vec::new(),
         fills: None,
-        in_fill: 3,
-        audience: audience.clone(),
+        in_fill,
+        audience,
         bound: Vec::new(),
         read: Vec::new(),
         carried: None,
         ordinal: 0,
     };
-    let stored =
-        postcard::to_allocvec(&FrozenOrigin::freeze(&carrying)).expect("the frozen origin encodes");
-    let thawed = postcard::from_bytes::<FrozenOrigin>(&stored)
-        .expect("and reads")
-        .thaw();
+    let carrying = nested(3, audience.clone());
+    let stored = encode(&FrozenOrigin::freeze(&carrying));
+    let thawed = decode::<FrozenOrigin>(&stored).thaw();
     assert!(
         matches!(&thawed, Origin::Nested { outer: o, fills: None, in_fill: 3, audience: a, .. } if *o == outer && *a == audience),
         "{thawed:?}"
     );
-    let plain = Origin::Nested {
-        outer,
-        chain: Vec::new(),
-        fills: None,
-        in_fill: 0,
-        audience: Vec::new(),
-        bound: Vec::new(),
-        read: Vec::new(),
-        carried: None,
-        ordinal: 0,
-    };
+    let plain = nested(0, Vec::new());
     assert_eq!(
         FrozenOrigin::freeze(&plain),
         FrozenOrigin::Nested {
@@ -383,33 +274,20 @@ fn g1_a_called_verbs_origin_keeps_its_audience_and_its_depth_through_the_frozen_
 // Guards against a verb two levels down reading rows for a person the outer caller excluded.
 #[test]
 fn g1_the_outer_acts_audience_narrows_the_view_of_a_verb_two_levels_down() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = with_packs(&dir, &[board(), filler("alpha")]);
-    record(&mut gate, 1_500);
-    let contact = core_pack_api::Audience::Contact(Id::of(
-        Purpose::new("test.gate.fill"),
-        &[b"a contact with no scope"],
-    ));
-    let shown = |gate: &mut Gate, name: &str, audience: Vec<core_pack_api::Audience>, ms: u64| {
-        said(call_framed(
-            gate,
-            name,
-            &DEEP_COUNT,
-            ActInput {
-                audience,
-                ..ActInput::default()
-            },
-            home(),
-            at(ms),
-        ))
-    };
-    assert_eq!(
-        shown(&mut gate, "to its caller alone", Vec::new(), 2_000),
-        "1 records"
+    let mut lab = installed(vec![board(), filler("alpha")]);
+    lab.keep(
+        OWNER,
+        core_memory::shapes::KIND_RECORD,
+        "private record",
+        home(),
     );
-    assert_eq!(
-        shown(&mut gate, "to a contact", vec![contact], 2_100),
-        "0 records",
-        "the inner verb's view was not narrowed by the outer audience"
-    );
+    let contact = core_pack_api::Audience::Contact(id("a contact with no scope"));
+    for (audience, expected) in [(vec![], "1 records"), (vec![contact], "0 records")] {
+        let input = ActInput {
+            audience,
+            ..ActInput::default()
+        };
+        let req = lab.request(DEEP_COUNT, input.encode(), home());
+        assert_eq!(said(lab.tell(OWNER, &req)), expected);
+    }
 }

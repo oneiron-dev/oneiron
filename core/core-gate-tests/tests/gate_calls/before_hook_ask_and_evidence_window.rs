@@ -14,7 +14,6 @@ use core_rows::memory::{EntityBody, TABLE_ENTITY, entity_draft};
 use core_rows::readers::Readers;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
-use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -211,13 +210,14 @@ fn after_hook_propose_commits_authorized_and_refuses_unauthorized() {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct EmitTaskArgs {
-    task: Id,
-    attempt: Id,
-    result: Id,
-    read_record: Option<RowKey>,
-}
+const TASK: Name = Name::new("producer.task");
+const EMIT: Name = Name::new("producer.emit_task");
+const CARD: Name = Name::new("observer.card");
+const SCAN: Name = Name::new("observer.scan");
+const MAKE: Name = Name::new("observer.make_card");
+const BIND: Name = Name::new("observer.bind_card");
+const UNPRIV_SCAN: Name = Name::new("unpriv.scan");
+const UNPRIV_BIND: Name = Name::new("unpriv.bind");
 
 fn entity(kind: Name, id: Id, place: Place, label: &str) -> Answer {
     let key = RowKey::by_id(TABLE_ENTITY, id);
@@ -235,23 +235,19 @@ fn entity(kind: Name, id: Id, place: Place, label: &str) -> Answer {
 }
 
 fn observer(run: Run) -> Result<Answer, core_base::register::Refusal> {
-    match run.verb.as_str() {
-        "observer.scan" | "unpriv.scan" => Ok(says(&run.core.run_evidence(&run.args())?)),
-        "observer.make_card" => Ok(entity(
-            Name::new("observer.card"),
-            run.args(),
-            run.cx.place,
-            "evidence-card",
-        )),
-        "observer.bind_card" | "unpriv.bind" => {
-            let (anchor, refs): (RowKey, Vec<EvidenceRef>) = run.args();
-            let batch = run.core.bind_run_source(&anchor, &refs)?;
-            Ok(Answer {
-                batch,
-                ..says(&true)
-            })
-        }
-        other => panic!("unexpected observation {other}"),
+    let verb = run.verb;
+    if verb == &SCAN || verb == &UNPRIV_SCAN {
+        Ok(says(&run.core.run_evidence(&run.args())?))
+    } else if verb == &MAKE {
+        Ok(entity(CARD, run.args(), run.cx.place, "evidence-card"))
+    } else {
+        assert!(verb == &BIND || verb == &UNPRIV_BIND);
+        let (anchor, refs): (RowKey, Vec<EvidenceRef>) = run.args();
+        let batch = run.core.bind_run_source(&anchor, &refs)?;
+        Ok(Answer {
+            batch,
+            ..says(&true)
+        })
     }
 }
 
@@ -260,77 +256,47 @@ fn core_calls_run_evidence_reads_facts_and_bind_run_source_cascades_erase() {
     let place_a = world("ev-world-a");
     let place_b = world("ev-world-b");
 
-    let producer_pack = Name::new("producer");
-    let producer_task_kind = Name::new("producer.task");
-    let emit_task = Name::new("producer.emit_task");
-    let mut producer_decl = declared(producer_pack.clone(), &[]);
-    producer_decl.kinds = vec![KindDecl::new(
-        producer_task_kind,
-        TABLE_ENTITY,
-        Shape::Entity { document: None },
-    )];
-    producer_decl.verbs = vec![writes(&producer_pack, &emit_task)];
-    producer_decl.grant_asked.powers.insert(powers::READ);
-    let producer = pack_of(producer_decl, |run| {
-        let args: EmitTaskArgs = run.args();
-        if let Some(key) = args.read_record {
+    let kind = |name| KindDecl::new(name, TABLE_ENTITY, Shape::Entity { document: None });
+    let mut producer = declared(Name::new("producer"), &[]);
+    producer.kinds.push(kind(TASK));
+    producer.verbs.push(writes(&producer.name, &EMIT));
+    producer.grant_asked.powers.insert(powers::READ);
+    let producer = pack_of(producer, |run| {
+        let (fact, read): (TaskFact, Option<RowKey>) = run.args();
+        if let Some(key) = read {
             assert!(run.view.get(&key).is_some());
         }
-        run.core.note_run_fact(ProducerFact::Task(TaskFact {
-            task: args.task,
+        run.core.note_run_fact(ProducerFact::Task(fact));
+        Ok(entity(TASK, fact.task, run.cx.place, "task"))
+    });
+
+    let mut watcher = declared(Name::new("observer"), &[SCAN]);
+    watcher.kinds.push(kind(CARD));
+    watcher.verbs.push(writes(&watcher.name, &MAKE));
+    watcher.verbs.push(writes(&watcher.name, &BIND));
+    watcher
+        .grant_asked
+        .powers
+        .extend([powers::READ_RUN_EVIDENCE, powers::READ, powers::WORK]);
+    let mut unpriv = declared(Name::new("unpriv"), &[UNPRIV_SCAN]);
+    unpriv.verbs.push(writes(&unpriv.name, &UNPRIV_BIND));
+    let mut lab = Lab::with_packs(vec![
+        producer,
+        pack_of(watcher, observer),
+        pack_of(unpriv, observer),
+    ]);
+    let emit = |lab: &mut Lab, label: &str, place, read: Option<RowKey>| {
+        let fact = TaskFact {
+            task: id(&format!("task-{label}")),
             attempt: Some(AttemptRef {
-                attempt: args.attempt,
+                attempt: id(&format!("att-{label}")),
                 work: None,
                 generation: 1,
             }),
-            result: Some(args.result),
-        }));
-        Ok(entity(
-            Name::new("producer.task"),
-            args.task,
-            run.cx.place,
-            "task",
-        ))
-    });
-
-    let observer_pack = Name::new("observer");
-    let observer_card_kind = Name::new("observer.card");
-    let scan_verb = Name::new("observer.scan");
-    let make_card = Name::new("observer.make_card");
-    let bind_card = Name::new("observer.bind_card");
-    let mut observer_decl = declared(observer_pack.clone(), std::slice::from_ref(&scan_verb));
-    observer_decl.kinds = vec![KindDecl::new(
-        observer_card_kind,
-        TABLE_ENTITY,
-        Shape::Entity { document: None },
-    )];
-    observer_decl.verbs.push(writes(&observer_pack, &make_card));
-    observer_decl.verbs.push(writes(&observer_pack, &bind_card));
-    observer_decl.grant_asked.powers.extend([
-        powers::READ_RUN_EVIDENCE,
-        powers::READ,
-        powers::WORK,
-    ]);
-    let unpriv_pack = Name::new("unpriv");
-    let unpriv_scan = Name::new("unpriv.scan");
-    let unpriv_bind = Name::new("unpriv.bind");
-    let mut unpriv_decl = declared(unpriv_pack.clone(), std::slice::from_ref(&unpriv_scan));
-    unpriv_decl.verbs.push(writes(&unpriv_pack, &unpriv_bind));
-    let mut lab = Lab::with_packs(vec![
-        producer,
-        pack_of(observer_decl, observer),
-        pack_of(unpriv_decl, observer),
-    ]);
-    let emit = |lab: &mut Lab, label: &str, place, read_record| {
-        let task = id(&format!("task-{label}"));
-        let args = EmitTaskArgs {
-            task,
-            attempt: id(&format!("att-{label}")),
-            result: id(&format!("res-{label}")),
-            read_record,
+            result: Some(id(&format!("res-{label}"))),
         };
-        let (output, receipt) = done(lab.call_at(OWNER, emit_task.clone(), &args, place));
-        (task, decode::<RowKey>(&output), receipt.id.0)
+        let (output, receipt) = done(lab.call_at(OWNER, EMIT, &(fact, read), place));
+        (fact.task, decode::<RowKey>(&output), receipt.id.0)
     };
     let (task_a, ent_a, rec_a) = emit(&mut lab, "a", place_a, None);
     let (task_b, _, rec_b) = emit(&mut lab, "b", place_b, None);
@@ -347,20 +313,18 @@ fn core_calls_run_evidence_reads_facts_and_bind_run_source_cascades_erase() {
         after: None,
     };
 
-    // 2. Pack without gate.read_run_evidence is refused pack.no_receipt_read on both calls.
-    let err_scan = refused(lab.call_at(OWNER, unpriv_scan, &all_window, place_a));
+    let err_scan = refused(lab.call_at(OWNER, UNPRIV_SCAN, &all_window, place_a));
     assert_eq!(err_scan.word, core_pack_api::words::NO_RECEIPT_READ);
     let err_bind = refused(lab.call_at(
         OWNER,
-        unpriv_bind,
+        UNPRIV_BIND,
         &(ent_a.clone(), vec![EvidenceRef::new(id("fake"))]),
         place_a,
     ));
     assert_eq!(err_bind.word, core_pack_api::words::NO_RECEIPT_READ);
 
-    // 3. Owner sees all three receipt-grouped task facts across place_a, place_b, and Private row.
     let scan = |lab: &mut Lab, who: Option<&Device>| {
-        decode::<RunPage>(&done(lab.call_at(who, scan_verb.clone(), &all_window, place_a)).0)
+        lab.read_at::<_, RunPage>(who, SCAN, &all_window, place_a)
     };
     let owner = scan(&mut lab, OWNER);
     let item = owner.items.iter().find(|it| it.receipt == rec_a).unwrap();
@@ -368,14 +332,14 @@ fn core_calls_run_evidence_reads_facts_and_bind_run_source_cascades_erase() {
     assert!(
         item.facts
             .iter()
-            .any(|f| matches!(f, RunFact::Call(c) if c.verb == emit_task))
+            .any(|f| matches!(f, RunFact::Call(c) if c.verb == EMIT))
     );
     assert!(!item.evidence_refs.is_empty());
 
     let bob = lab.let_in("Bob", &[]);
     lab.give_at(
         bob.holder(),
-        &[scan_verb.clone(), powers::READ, powers::READ_RUN_EVIDENCE],
+        &[SCAN, powers::READ, powers::READ_RUN_EVIDENCE],
         place_a,
     );
     let bob_page = scan(&mut lab, Some(&bob));
@@ -394,45 +358,28 @@ fn core_calls_run_evidence_reads_facts_and_bind_run_source_cascades_erase() {
         assert_eq!(observed.map(|it| it.task), visible.then_some(Some(task)));
     }
 
-    let carol = lab.let_in("Carol", &[scan_verb.clone(), powers::READ]);
-    let err_carol = refused(lab.call_at(&carol, scan_verb.clone(), &all_window, place_a));
+    let carol = lab.let_in("Carol", &[SCAN, powers::READ]);
+    let err_carol = refused(lab.call_at(&carol, SCAN, &all_window, place_a));
     assert_eq!(err_carol.word, core_pack_api::words::NO_RECEIPT_READ);
 
-    // 5. bind_run_source binds derived anchor to the opaque evidence refs so erasing ent_a
-    //    cascades erase directly to anchor.
-    let (anchor_raw, _) = done(lab.call_at(OWNER, make_card, &id("card-1"), place_a));
-    let anchor: RowKey = decode(&anchor_raw);
+    let anchor: RowKey = lab.read_at(OWNER, MAKE, &id("card-1"), place_a);
     done(lab.call_at(
         OWNER,
-        bind_card,
+        BIND,
         &(anchor.clone(), item.evidence_refs.clone()),
         place_a,
     ));
     assert!(lab.rows().get(&ent_a).is_some());
     assert!(lab.rows().get(&anchor).is_some());
 
-    let (erase_held, erase_rec) = held(lab.call_at(OWNER, ERASE, &ent_a, place_a));
-    done(lab.answer(OWNER, erase_held, Reply::ApproveOnce));
-    let erase_report = lab.tick();
-    assert!(
-        erase_report
-            .receipts
-            .iter()
-            .any(|r| r.call == erase_rec.call && r.end == ReceiptEnd::Applied),
-        "erase must commit: {:?}",
-        erase_report.receipts
-    );
-
-    assert!(
-        lab.rows().get(&ent_a).is_none(),
-        "backing source entity must be erased"
-    );
+    let erase = lab.call_at(OWNER, ERASE, &ent_a, place_a);
+    assert!(matches!(erase, core_gate::CallAnswer::Held { .. }));
+    assert_eq!(lab.settled(erase).end, ReceiptEnd::Applied);
+    assert!(lab.rows().get(&ent_a).is_none());
     assert!(
         lab.rows().get(&anchor).is_none(),
-        "bind_run_source must cascade erase from backing source to anchor"
+        "erase cascades to the derived card"
     );
-
-    // Erased backing source also drops the dependent receipt from subsequent run_evidence reads.
     let after_erase = scan(&mut lab, OWNER);
     assert!(
         after_erase.items.iter().all(|it| it.receipt != rec_a),

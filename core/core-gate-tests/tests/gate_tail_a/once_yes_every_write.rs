@@ -1209,37 +1209,30 @@ fn a_pack_upgrade_that_changes_role_presets_does_not_change_how_a_past_once_yes_
 }
 
 #[test]
-fn a_lead_who_holds_the_power_by_a_grant_answers_and_the_act_runs() {
-    check_lead(&[LEDGER_WRITE]);
-}
-
-#[test]
-fn a_lead_by_a_preset_an_admitted_install_carries_is_on_its_rung_and_its_answer_runs_the_act() {
-    check_lead(&[]);
-}
-
-fn check_lead(powers: &[Name]) {
-    let pack = ledger(0, Write);
-    let mut lab = Lab::bare(Rooting::Rooted, vec![pack.clone()]);
-    lab.install(&pack.0);
-    let project = Project::new(&mut lab, powers, &[]);
-    let held = project.lead_asked(&mut lab);
-    let asks = lab.asks(&project.lead);
-    assert_eq!(asks.len(), 1);
-    assert_eq!(asks[0].ask, lab.pending(held).ask);
-    assert!(asks[0].reached);
-    let owner = lab.asks(OWNER);
-    assert_eq!(owner.len(), 1);
-    assert!(!owner[0].reached);
-    assert!(lab.rows().scan(&LEDGER_ROW, b"").is_empty());
-    let entry = project.approve(&mut lab, held);
-    // A preset needs the project rows to resolve role scope. A direct grant stands on the log alone.
-    if !powers.is_empty() {
-        let mut peer = lab.pair_in_full();
-        log_only(&mut lab, &mut peer);
-        counted(&peer, &entry);
+fn a_lead_with_a_grant_or_an_admitted_preset_can_approve_the_write() {
+    for powers in [&[LEDGER_WRITE][..], &[]] {
+        let pack = ledger(0, Write);
+        let mut lab = Lab::bare(Rooting::Rooted, vec![pack.clone()]);
+        lab.install(&pack.0);
+        let project = Project::new(&mut lab, powers, &[]);
+        let held = project.lead_asked(&mut lab);
+        let asks = lab.asks(&project.lead);
+        assert_eq!(asks.len(), 1);
+        assert_eq!(asks[0].ask, lab.pending(held).ask);
+        assert!(asks[0].reached);
+        let owner = lab.asks(OWNER);
+        assert_eq!(owner.len(), 1);
+        assert!(!owner[0].reached);
+        assert!(lab.rows().scan(&LEDGER_ROW, b"").is_empty());
+        let entry = project.approve(&mut lab, held);
+        // A preset needs the project rows to resolve role scope. A direct grant stands on the log alone.
+        if !powers.is_empty() {
+            let mut peer = lab.pair_in_full();
+            log_only(&mut lab, &mut peer);
+            counted(&peer, &entry);
+        }
+        counted(&packless_peer(&mut lab), &entry);
     }
-    counted(&packless_peer(&mut lab), &entry);
 }
 
 #[test]
@@ -1391,33 +1384,6 @@ fn a_once_yes_by_a_preset_an_admitted_install_carries_is_counted_alike_on_both_m
     lab.owner(verbs::REMOVE, &LEDGER);
     lab.tick_ok();
     counted(&lab.reopen().gate, &entry);
-}
-
-fn check_dropped(mut lab: Lab, project: &Project, past: &CountedOnceYes) {
-    let (ask, act) = project.reject_new(&mut lab);
-    counted(&lab.gate, past);
-    let peer = packless_peer(&mut lab);
-    let reopened = lab.reopen();
-    for gate in [&peer, &reopened.gate] {
-        counted(gate, past);
-        rejected(gate, ask, act);
-        assert_eq!(gate.folded.install_presets_of(&LEDGER), None);
-    }
-}
-
-#[test]
-fn after_an_admitted_upgrade_that_drops_a_preset_the_past_yes_counts_and_a_new_one_does_not() {
-    let mut lab = Lab::open(Rooting::Rooted, vec![ledger(0, Write)]);
-    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
-    let project = Project::new(&mut lab, &[], &[LEDGER_WRITE]);
-    let held = project.request(&mut lab);
-    let past = project.approve(&mut lab, held);
-    let next = ledger(1, Absent);
-    lab = lab.reopen_with(vec![next.clone()]);
-    submit(&mut lab, verbs::ACCEPT_UPGRADE, &next);
-    lab.tick_ok();
-    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
-    check_dropped(lab, &project, &past);
 }
 
 #[test]
@@ -1665,27 +1631,42 @@ fn an_upgrade_that_unguards_an_effect_carries_its_presets_in_the_install_act() {
 }
 
 #[test]
-fn an_upgrade_that_guards_an_effect_drops_its_presets_from_the_install_act() {
-    let initial = ledger(0, Write);
-    let effect = initial.0.effects[0].name.clone();
-    let mut lab = Lab::open(Rooting::Rooted, vec![initial]);
-    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
-    assert!(!lab.gate.tables.effects.get(&effect).unwrap().guarded);
-    assert_eq!(
-        lab.gate.folded.install_presets_of(&LEDGER),
-        Some(&member_presets(LEDGER_WRITE))
-    );
-    let project = Project::new(&mut lab, &[], &[LEDGER_WRITE]);
-    let held = project.request(&mut lab);
-    let past = project.approve(&mut lab, held);
-    let next = ledger(1, GuardedWrite);
-    submit(&mut lab, verbs::ACCEPT_UPGRADE, &next);
-    lab.tick_ok();
-    assert_install(&lab, &next, None);
-    assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
-    lab = lab.reopen_with(vec![next]);
-    assert!(lab.gate.tables.effects.get(&effect).unwrap().guarded);
-    check_dropped(lab, &project, &past);
+fn after_an_admitted_upgrade_that_drops_a_preset_the_past_yes_counts_and_a_new_one_does_not() {
+    for preset in [Absent, GuardedWrite] {
+        let initial = ledger(0, Write);
+        let effect = initial.0.effects[0].name.clone();
+        let mut lab = Lab::open(Rooting::Rooted, vec![initial]);
+        lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+        assert!(!lab.gate.tables.effects.get(&effect).unwrap().guarded);
+        assert_eq!(
+            lab.gate.folded.install_presets_of(&LEDGER),
+            Some(&member_presets(LEDGER_WRITE))
+        );
+        let project = Project::new(&mut lab, &[], &[LEDGER_WRITE]);
+        let held = project.request(&mut lab);
+        let past = project.approve(&mut lab, held);
+        let next = ledger(1, preset);
+        if preset == Absent {
+            lab = lab.reopen_with(vec![next.clone()]);
+        }
+        submit(&mut lab, verbs::ACCEPT_UPGRADE, &next);
+        lab.tick_ok();
+        assert_install(&lab, &next, None);
+        assert_eq!(lab.gate.folded.install_presets_of(&LEDGER), None);
+        if preset == GuardedWrite {
+            lab = lab.reopen_with(vec![next]);
+            assert!(lab.gate.tables.effects.get(&effect).unwrap().guarded);
+        }
+        let (ask, act) = project.reject_new(&mut lab);
+        counted(&lab.gate, &past);
+        let peer = packless_peer(&mut lab);
+        let reopened = lab.reopen();
+        for gate in [&peer, &reopened.gate] {
+            counted(gate, &past);
+            rejected(gate, ask, act);
+            assert_eq!(gate.folded.install_presets_of(&LEDGER), None);
+        }
+    }
 }
 
 #[test]

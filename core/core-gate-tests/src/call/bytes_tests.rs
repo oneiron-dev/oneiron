@@ -1,7 +1,4 @@
-use crate::g1::{at, call, done, refused, with_packs};
-use crate::laboratory::{Pack, declared, pack_of, table, world, writes};
-use crate::tick::TickBudget;
-use crate::{CallAnswer, Gate};
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_decls::grant::powers;
 use core_pack_api::{ActInput, Answer};
@@ -131,53 +128,38 @@ fn keeper(pack: &'static str) -> Pack {
     })
 }
 
-pub(super) fn installed(dir: &tempfile::TempDir) -> Gate {
-    with_packs(dir, &[keeper("shelf"), keeper("bin")])
+pub(super) fn shelves() -> Lab {
+    super::installed(vec![keeper("shelf"), keeper("bin")])
 }
 
-pub(super) fn ask(
-    gate: &mut Gate,
-    id: &str,
-    pack: &str,
-    item: &str,
-    ask: Ask,
-    ms: u64,
-) -> CallAnswer {
-    call(
-        gate,
-        id,
-        of(pack, item).as_str(),
-        &ask,
-        world("keeper"),
-        at(ms),
-    )
-}
+impl Ask {
+    pub(super) fn named(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            ..Self::default()
+        }
+    }
 
-pub(super) fn named(name: &str) -> Ask {
-    Ask {
-        name: name.into(),
-        ..Ask::default()
+    pub(super) fn bytes(name: &str, bytes: &[u8]) -> Self {
+        Self {
+            bytes: bytes.to_vec(),
+            ..Self::named(name)
+        }
+    }
+
+    pub(super) fn call(&self, lab: &mut Lab, pack: &str, verb: &str) -> crate::CallAnswer {
+        lab.call_at(OWNER, of(pack, verb), self, world("keeper"))
     }
 }
 
-fn keep(gate: &mut Gate, pack: &str, name: &str, bytes: &[u8], ms: u64) -> BlobHash {
-    let output = done(ask(
-        gate,
-        &format!("keep {name} in {pack}"),
-        pack,
-        "keep",
-        Ask {
-            bytes: bytes.to_vec(),
-            ..named(name)
-        },
-        ms,
-    ))
-    .0;
-    assert_eq!(output, BlobHash::of(bytes).0, "the answer is the hash");
-    BlobHash::of(bytes)
+fn keep(lab: &mut Lab, name: &str, bytes: &[u8]) -> BlobHash {
+    let answer = Ask::bytes(name, bytes).call(lab, "shelf", "keep");
+    let hash = BlobHash::of(bytes);
+    assert_eq!(done(answer).0, hash.0);
+    hash
 }
 
-pub(super) fn files_under(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+fn files_under(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir)
         .expect("a folder of the vault")
@@ -196,8 +178,8 @@ pub(super) fn files_under(dir: &std::path::Path) -> Vec<(String, Vec<u8>)> {
     found
 }
 
-pub(super) fn kept_on_disk(dir: &tempfile::TempDir, bytes: &[u8]) -> bool {
-    files_under(&dir.path().join("vault"))
+pub(super) fn kept_on_disk(lab: &Lab, bytes: &[u8]) -> bool {
+    files_under(&lab.store_folder())
         .iter()
         .any(|(name, _)| name.starts_with(&BlobHash::of(bytes).to_hex()))
 }
@@ -206,94 +188,45 @@ use crate::g1::kept::holds;
 
 #[test]
 fn g3_a_reader_whose_view_hides_the_row_is_refused_as_for_a_row_that_does_not_exist() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let bytes = b"for the shelf alone".repeat(20);
-    let hash = keep(&mut gate, "shelf", "page", &bytes, 2_000);
-    let other = keep(
-        &mut gate,
-        "shelf",
-        "other",
-        b"other bytes of the shelf",
-        2_050,
-    );
-    let hidden = refused(ask(
-        &mut gate,
-        "another pack's row",
-        "bin",
-        "read",
-        Ask {
+    let mut lab = shelves();
+    let hash = keep(&mut lab, "page", &b"for the shelf alone".repeat(20));
+    let other = keep(&mut lab, "other", b"other bytes of the shelf");
+    let mut read = |pack: &str, name: &str, hash, of| {
+        let ask = Ask {
             hash: Some(hash),
-            of: Some("shelf".into()),
+            of,
             len: 4,
-            ..named("page")
-        },
-        2_100,
-    ));
-    let absent = refused(ask(
-        &mut gate,
-        "no such row",
-        "bin",
-        "read",
-        Ask {
-            hash: Some(hash),
-            of: Some("shelf".into()),
-            len: 4,
-            ..named("never written")
-        },
-        2_200,
-    ));
-    assert_eq!(hidden.word, super::words::NO_SUCH_LARGE_BYTES, "{hidden}");
+            ..Ask::named(name)
+        };
+        refused(ask.call(&mut lab, pack, "read"))
+    };
+    let hidden = read("bin", "page", hash, Some("shelf".into()));
+    assert_eq!(hidden.word, super::words::NO_SUCH_LARGE_BYTES);
     assert_eq!(
-        (hidden.word.clone(), hidden.why.clone()),
-        (absent.word, absent.why),
-        "the hidden row and the row that is not there are told alike"
+        hidden,
+        read("bin", "never written", hash, Some("shelf".into()))
     );
-    let not_its_bytes = refused(ask(
-        &mut gate,
-        "bytes of another row",
-        "shelf",
-        "read",
-        Ask {
-            hash: Some(other),
-            len: 4,
-            ..named("page")
-        },
-        2_300,
-    ));
-    assert_eq!(
-        (not_its_bytes.word, not_its_bytes.why),
-        (hidden.word, hidden.why),
-        "a row that does not use those bytes is told alike"
-    );
+    assert_eq!(hidden, read("shelf", "page", other, None));
 }
 
 #[test]
 fn g3_the_bytes_are_in_no_receipt_no_row_and_no_kept_answer() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
+    let mut lab = shelves();
     let bytes: Vec<u8> = b"the words of a private letter, page "
         .iter()
         .copied()
         .cycle()
         .take(4_000)
         .collect();
-    keep(&mut gate, "shelf", "letter", &bytes, 2_000);
-    let read = ask(
-        &mut gate,
-        "read once",
-        "shelf",
-        "read",
-        Ask {
-            len: 64,
-            ..named("letter")
-        },
-        2_100,
-    );
-    assert_eq!(done(read).0, &bytes[..64]);
-    gate.tick(at(2_200), TickBudget::default());
+    keep(&mut lab, "letter", &bytes);
+    let ask = Ask {
+        len: 64,
+        ..Ask::named("letter")
+    };
+    assert_eq!(done(ask.call(&mut lab, "shelf", "read")).0, &bytes[..64]);
+    lab.tick_ok();
     let marker = &bytes[..24];
-    let snapshot = gate.store.snapshot();
+    let snapshot = lab.rows();
     let in_a_row: Vec<Name> = core_rows::store::WholeView::raw_rows(&snapshot)
         .filter(|(_, row)| holds(&row.body, marker))
         .map(|(key, _)| key.table.clone())
@@ -303,8 +236,9 @@ fn g3_the_bytes_are_in_no_receipt_no_row_and_no_kept_answer() {
         "a row holds a stretch of the bytes: {in_a_row:?}"
     );
     drop(snapshot);
-    drop(gate);
-    let in_a_file: Vec<String> = files_under(&dir.path().join("vault"))
+    let folder = lab.store_folder();
+    drop(lab.gate);
+    let in_a_file: Vec<String> = files_under(&folder)
         .into_iter()
         .filter(|(_, body)| holds(body, marker))
         .map(|(name, _)| name)

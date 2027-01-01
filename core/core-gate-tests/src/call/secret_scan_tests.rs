@@ -1,10 +1,8 @@
-use super::bytes_tests::{Ask, ask, installed, kept_on_disk, named, scan_key};
+use super::bytes_tests::{Ask, kept_on_disk, scan_key, shelves};
 use super::hook_reach_tests::{home, installed_with};
 use crate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
-use crate::g1::{at, call, done, refused};
-use crate::g1::{kept::holds, with_packs};
-use crate::laboratory::{Pack, declared, pack_of, pack_with_hooks, writes};
-use crate::laboratory::{hook_decl, on_verb};
+use crate::g1::kept::holds;
+use crate::laboratory::*;
 use core_base::register::{Name, Refusal};
 use core_pack_api::{ActInput, Answer, Callers, HookAt, HookOutcome, OutcomeKind, Undo, WorkDecl};
 use core_rows::store::View;
@@ -32,21 +30,10 @@ fn a_record_holds(gate: &crate::Gate, text: &str) -> bool {
 #[test]
 fn skill_n4_a_put_holding_a_key_shaped_string_in_its_text_or_its_bytes_is_refused_and_nothing_is_stored()
  {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    // A record Memory keeps for the pack holds the scan's name in its text.
-    let page = b"bytes of a scan".to_vec();
-    let in_text = refused(ask(
-        &mut gate,
-        "a key in a row's text",
-        "shelf",
-        "keep_scan",
-        Ask {
-            bytes: page.clone(),
-            ..named(&aws_shaped())
-        },
-        2_000,
-    ));
+    let mut lab = shelves();
+    let page = b"bytes of a scan";
+    let text = Ask::bytes(&aws_shaped(), page);
+    let in_text = refused(text.call(&mut lab, "shelf", "keep_scan"));
     assert_eq!(in_text.word, CONTENT_HOLDS_A_SECRET, "{in_text}");
     assert!(
         in_text.why.contains(AWS_ACCESS_KEY_ID.as_str())
@@ -65,26 +52,14 @@ fn skill_n4_a_put_holding_a_key_shaped_string_in_its_text_or_its_bytes_is_refuse
         "the refusal names which put held it: {in_text}"
     );
     assert!(
-        gate.store
-            .snapshot()
-            .get(&scan_key("shelf", &aws_shaped()))
-            .is_none(),
+        lab.rows().get(&scan_key("shelf", &aws_shaped())).is_none(),
         "no record is stored"
     );
-    assert!(!kept_on_disk(&dir, &page), "nor the bytes it staged");
+    assert!(!kept_on_disk(&lab, page), "nor the bytes it staged");
 
     let blob = format!("settings of a tool\n{}\n", github_shaped()).into_bytes();
-    let in_bytes = refused(ask(
-        &mut gate,
-        "a key in staged bytes",
-        "shelf",
-        "keep",
-        Ask {
-            bytes: blob.clone(),
-            ..named("tool.conf")
-        },
-        2_100,
-    ));
+    let file = Ask::bytes("tool.conf", &blob);
+    let in_bytes = refused(file.call(&mut lab, "shelf", "keep"));
     assert_eq!(in_bytes.word, CONTENT_HOLDS_A_SECRET, "{in_bytes}");
     assert!(
         in_bytes.why.contains(GITHUB_TOKEN.as_str())
@@ -94,41 +69,19 @@ fn skill_n4_a_put_holding_a_key_shaped_string_in_its_text_or_its_bytes_is_refuse
         "the refusal names the staged bytes by their hash: {in_bytes}"
     );
     assert!(
-        !kept_on_disk(&dir, &blob) && gate.store.blobs_in_use().is_empty(),
+        !kept_on_disk(&lab, &blob) && lab.gate.store.blobs_in_use().is_empty(),
         "no file of the bytes is kept"
     );
 
-    done(ask(
-        &mut gate,
-        "clean bytes",
-        "shelf",
-        "keep",
-        Ask {
-            bytes: b"a plain page".to_vec(),
-            ..named("page")
-        },
-        2_200,
-    ));
+    done(Ask::bytes("page", b"a plain page").call(&mut lab, "shelf", "keep"));
 }
 
 /// BIP39's public reference phrase of an entropy of zero bits: test data, no wallet.
-fn reference_phrase() -> String {
-    format!("{}about", "abandon ".repeat(11))
-}
-
 #[test]
 fn skill_n4_a_recovery_phrase_that_is_a_records_whole_text_is_refused() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed(&dir);
-    let phrase = reference_phrase();
-    let whole = refused(ask(
-        &mut gate,
-        "a phrase as a record's text",
-        "shelf",
-        "keep_by_core",
-        named(&phrase),
-        2_000,
-    ));
+    let mut lab = shelves();
+    let phrase = format!("{}about", "abandon ".repeat(11));
+    let whole = refused(Ask::named(&phrase).call(&mut lab, "shelf", "keep_by_core"));
     assert!(
         whole.word == CONTENT_HOLDS_A_SECRET && whole.why.contains(RECOVERY_PHRASE.as_str()),
         "{whole}"
@@ -137,15 +90,15 @@ fn skill_n4_a_recovery_phrase_that_is_a_records_whole_text_is_refused() {
         !whole.why.contains("abandon"),
         "the refusal names no byte of the content: {whole}"
     );
-    assert!(!a_record_holds(&gate, &phrase), "no record is stored");
+    assert!(!a_record_holds(&lab.gate, &phrase), "no record is stored");
 }
 
 const SCRIBE: Name = Name::new("scribe");
 const COPY: Name = Name::new("scribe.copy");
 
-fn scribe() -> Pack {
-    let mut d = declared(SCRIBE, &[]);
-    let mut entry = writes(&SCRIBE, &COPY);
+fn worker(pack: Name, work: Name) -> core_pack_api::Declaration {
+    let mut d = declared(pack.clone(), &[]);
+    let mut entry = writes(&pack, &work);
     entry.access = core_pack_api::Access::Write {
         class: core_checkin::classes::STANDING_GRANT_WORK,
         undo: Undo::Unstated,
@@ -155,7 +108,12 @@ fn scribe() -> Pack {
         .powers
         .extend([core_decls::grant::powers::WORK, entry.power.clone()]);
     d.verbs.push(entry);
-    d.work.push(WorkDecl::new(COPY));
+    d.work.push(WorkDecl::new(work));
+    d
+}
+
+fn scribe() -> Pack {
+    let mut d = worker(SCRIBE, COPY);
     d.hooks = vec![
         hook_decl(
             "scribe.before",
@@ -195,27 +153,20 @@ fn scribe() -> Pack {
                     verb: COPY,
                     input: aws_shaped().into_bytes(),
                 }],
-                // A key in the stored form with a byte `A` after it, which the raw read glues to the key.
-                ("scribe.after", "enqueue framed") => vec![HookOutcome::Enqueue {
-                    verb: COPY,
-                    input: framed_key(),
-                }],
                 _ => vec![HookOutcome::Continue],
             })
         },
     )
 }
 
-fn put(gate: &mut crate::Gate, id: &str, text: &str, ms: u64) -> crate::types::CallAnswer {
-    let record = crate::laboratory::stated_record(text, id);
-    call(gate, id, PUT_RECORD.as_str(), &record, home(), at(ms))
+fn put(lab: &mut Lab, text: &str) -> crate::CallAnswer {
+    let record = stated_record(text, lab.clock.to_le_bytes());
+    lab.call_at(OWNER, PUT_RECORD, &record, home())
 }
 
-fn notes_of(gate: &crate::Gate, id: &str) -> Vec<String> {
-    let measured = super::measurement::read_measurement(
-        &gate.store.snapshot(),
-        &crate::types::CallId::of(&[id.as_bytes()]),
-    );
+fn notes_of(lab: &mut Lab, text: &str) -> Vec<String> {
+    let (_, receipt) = done(put(lab, text));
+    let measured = super::measurement::read_measurement(&lab.rows(), &receipt.call);
     measured
         .expect("measured hook call")
         .hooks
@@ -226,25 +177,25 @@ fn notes_of(gate: &crate::Gate, id: &str) -> Vec<String> {
 
 #[test]
 fn skill_n4_a_core_write_verbs_input_a_packs_hook_rewrote_is_scanned_as_rewritten() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed_with(&dir, scribe());
-    let rewritten = refused(put(&mut gate, "rewritten", "rewrite me", 2_000));
+    let mut lab = installed_with(scribe());
+    let rewritten = refused(put(&mut lab, "rewrite me"));
     assert!(
         rewritten.word == CONTENT_HOLDS_A_SECRET
             && rewritten.why.contains(AWS_ACCESS_KEY_ID.as_str())
             && rewritten.why.contains("the body of row"),
         "{rewritten}"
     );
-    assert!(!a_record_holds(&gate, &aws_shaped()), "no record keeps it");
-    done(put(&mut gate, "the Owner's own", &aws_shaped(), 2_100));
+    assert!(
+        !a_record_holds(&lab.gate, &aws_shaped()),
+        "no record keeps it"
+    );
+    done(put(&mut lab, &aws_shaped()));
 }
 
 #[test]
 fn skill_n4_a_hooks_note_and_a_hooks_work_are_scanned_and_the_act_goes_on() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut gate = installed_with(&dir, scribe());
-    done(put(&mut gate, "noted", "note me", 2_000));
-    let noted = notes_of(&gate, "noted");
+    let mut lab = installed_with(scribe());
+    let noted = notes_of(&mut lab, "note me");
     assert!(
         noted
             .iter()
@@ -252,12 +203,11 @@ fn skill_n4_a_hooks_note_and_a_hooks_work_are_scanned_and_the_act_goes_on() {
             && !noted.iter().any(|note| note.contains(&aws_shaped())),
         "{noted:?}"
     );
-    done(put(&mut gate, "enqueued", "enqueue me", 2_100));
+    let enqueued = notes_of(&mut lab, "enqueue me");
     assert!(
-        core_run::pack_work_queued(&gate.store.snapshot()).is_empty(),
+        core_run::pack_work_queued(&lab.rows()).is_empty(),
         "no work is made"
     );
-    let enqueued = notes_of(&gate, "enqueued");
     assert!(
         enqueued
             .iter()
@@ -267,70 +217,39 @@ fn skill_n4_a_hooks_note_and_a_hooks_work_are_scanned_and_the_act_goes_on() {
     );
 }
 
-/// A key-shaped text in the stored form, and after it the number 65, stored as the one byte `A`.
-fn framed_key() -> Vec<u8> {
-    core_rows::form::encode(&(aws_shaped(), 65u8)).expect("a pair encodes")
-}
-
 // Guards against a secret-shaped value being kept in queued work and reaching the pack's next try.
 #[test]
 fn skill_n4_the_key_and_bytes_of_work_a_pack_enqueues_are_scanned_too() {
     const MILL: Name = Name::new("mill");
     const ORDER: Name = Name::new("mill.order");
     const GRIND: Name = Name::new("mill.grind");
-    let mut d = declared(MILL, &[]);
-    let mut grind = writes(&MILL, &GRIND);
-    grind.callers = Callers::CoreOnly;
-    grind.access = core_pack_api::Access::Write {
-        class: core_checkin::classes::STANDING_GRANT_WORK,
-        undo: Undo::Unstated,
-    };
-    d.grant_asked
-        .powers
-        .extend([core_decls::grant::powers::WORK, grind.power.clone()]);
-    d.verbs = vec![writes(&MILL, &ORDER), grind];
-    d.work.push(WorkDecl::new(GRIND));
+    let mut d = worker(MILL, GRIND);
+    d.verbs.insert(0, writes(&MILL, &ORDER));
     let mill = pack_of(d, |run| {
         assert_eq!(*run.verb, ORDER);
         let (key, bytes): (String, String) = run.args();
         Ok(Answer::default().enqueuing(GRIND, key.as_bytes(), bytes.into_bytes()))
     });
-    let dir = tempfile::tempdir().unwrap();
-    let mut gate = with_packs(&dir, &[mill]);
-    let order = |gate: &mut crate::Gate, key: &str, bytes: &str, ms| {
-        call(
-            gate,
-            &format!("order {ms}"),
-            ORDER.as_str(),
-            &(key, bytes),
-            home(),
-            at(ms),
-        )
-    };
-    for (key, bytes, pattern, part, ms) in [
-        (
-            "sack",
-            aws_shaped().as_str(),
-            AWS_ACCESS_KEY_ID,
-            "work 0",
-            2_000,
-        ),
+    let mut lab = super::installed(vec![mill]);
+    let order =
+        |lab: &mut Lab, key: &str, bytes: &str| lab.call_at(OWNER, ORDER, &(key, bytes), home());
+    for (key, bytes, pattern, part) in [
+        ("sack", aws_shaped().as_str(), AWS_ACCESS_KEY_ID, "work 0"),
         (
             github_shaped().as_str(),
             "plain",
             GITHUB_TOKEN,
             "the key of work 0",
-            2_100,
         ),
     ] {
-        let denial = refused(order(&mut gate, key, bytes, ms));
+        let denial = refused(order(&mut lab, key, bytes));
         assert_eq!(denial.word, CONTENT_HOLDS_A_SECRET);
         assert!(
             denial.why.contains(pattern.as_str()) && denial.why.contains(part),
             "{denial}"
         );
-        assert!(core_run::pack_work_queued(&gate.store.snapshot()).is_empty());
+        assert!(core_run::pack_work_queued(&lab.rows()).is_empty());
     }
-    done(order(&mut gate, "sack", "plain", 2_200));
-    assert_eq!(core_run::pack_work_queued(&gate.store.snapshot()).len(), 1);
+    done(order(&mut lab, "sack", "plain"));
+    assert_eq!(core_run::pack_work_queued(&lab.rows()).len(), 1);
 }

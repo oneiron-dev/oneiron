@@ -1,10 +1,5 @@
-use crate::Gate;
-use crate::g1::{at, call, done, kept::holds, refused, with_packs};
-use crate::laboratory::{
-    Pack, declared, decode, grant_of, pack_of, pack_with_hooks, table, world, writes,
-};
-use crate::laboratory::{hook_decl, on_verb};
-use crate::open::vault_place;
+use crate::g1::kept::holds;
+use crate::laboratory::*;
 use core_base::register::Name;
 use core_pack_api::{ActInput, Answer, HookAt, HookOutcome, OutcomeKind, PlaceFrom};
 use core_rows::scope::Place;
@@ -36,11 +31,11 @@ fn diary() -> Pack {
     })
 }
 
-pub(super) fn installed_with(dir: &tempfile::TempDir, hook: Pack) -> Gate {
+pub(super) fn installed_with(hook: Pack) -> Lab {
     let name = hook.0.name.clone();
-    let gate = with_packs(dir, &[diary(), hook]);
-    assert!(gate.tables.hooks.iter().any(|h| h.owner == name));
-    gate
+    let lab = super::installed(vec![diary(), hook]);
+    assert!(lab.gate.tables.hooks.iter().any(|h| h.owner == name));
+    lab
 }
 
 pub(super) enum Authority {
@@ -81,59 +76,30 @@ pub(super) fn rewrite_denied(authority: Authority) {
             Ok(vec![HookOutcome::Continue])
         },
     );
-    let dir = tempfile::tempdir().unwrap();
-    let mut gate = installed_with(&dir, hooks);
-    let mut give = grant_of(core_decls::grant::pack_holder(&pack), &[WRITE_AT]);
-    give.reach = core_grant::Reach::At(granted_at);
-    done(call(
-        &mut gate,
-        "power",
-        "grant.give",
-        &give,
-        vault_place(),
-        at(1_500),
-    ));
-
-    let entry = |gate: &Gate, text: &str| {
-        gate.store
-            .snapshot()
+    let mut lab = installed_with(hooks);
+    lab.give_at(
+        core_decls::grant::pack_holder(&pack),
+        &[WRITE_AT],
+        granted_at,
+    );
+    let entry = |lab: &Lab, text: &str| {
+        lab.rows()
             .get(&RowKey::new(ENTRY, text.as_bytes().to_vec()))
             .map(|row| row.place)
     };
-    done(call(
-        &mut gate,
-        "plain",
-        WRITE_AT.as_str(),
-        &"plain entry",
-        home(),
-        at(2_000),
-    ));
+    done(lab.call_at(OWNER, WRITE_AT, &"plain entry", home()));
     assert!(holds(&handed.lock().unwrap(), b"plain entry"));
-    assert_eq!(entry(&gate, "plain entry"), Some(home()));
-    let refusal = refused(call(
-        &mut gate,
-        "steered",
-        WRITE_AT.as_str(),
-        &"steered entry",
-        home(),
-        at(2_100),
-    ));
+    assert_eq!(entry(&lab, "plain entry"), Some(home()));
+    let refusal = refused(lab.call_at(OWNER, WRITE_AT, &"steered entry", home()));
     assert_eq!(
         refusal.word,
         crate::words::HOOK_REWROTE_OUT_OF_REACH,
         "{refusal}"
     );
-    assert_eq!(entry(&gate, "steered entry"), None);
+    assert_eq!(entry(&lab, "steered entry"), None);
 
-    done(call(
-        &mut gate,
-        "owner",
-        WRITE_AT.as_str(),
-        &"owner entry",
-        elsewhere,
-        at(2_200),
-    ));
-    assert_eq!(entry(&gate, "owner entry"), Some(elsewhere));
+    done(lab.call_at(OWNER, WRITE_AT, &"owner entry", elsewhere));
+    assert_eq!(entry(&lab, "owner entry"), Some(elsewhere));
     assert_eq!(
         holds(&handed.lock().unwrap(), b"owner entry"),
         granted_at == elsewhere

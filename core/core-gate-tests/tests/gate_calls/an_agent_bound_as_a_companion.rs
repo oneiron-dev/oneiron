@@ -22,7 +22,7 @@ use core_rows::scope::Moment;
 use core_rows::store::View;
 use core_vault::{Verdict, log};
 
-fn bind<'a>(
+pub(super) fn bind<'a>(
     lab: &mut Lab,
     who: impl Into<Option<&'a Device>>,
     agent: PersonId,
@@ -31,7 +31,11 @@ fn bind<'a>(
     lab.call(who, BIND_COMPANION, &BindCompanionArgs { agent, behind })
 }
 
-fn unbind<'a>(lab: &mut Lab, who: impl Into<Option<&'a Device>>, agent: PersonId) -> CallAnswer {
+pub(super) fn unbind<'a>(
+    lab: &mut Lab,
+    who: impl Into<Option<&'a Device>>,
+    agent: PersonId,
+) -> CallAnswer {
     lab.call(who, UNBIND_COMPANION, &UnbindCompanionArgs { agent })
 }
 
@@ -39,8 +43,6 @@ fn unbind<'a>(lab: &mut Lab, who: impl Into<Option<&'a Device>>, agent: PersonId
 fn behind(lab: &mut Lab, agent: PersonId) -> Option<PersonId> {
     lab.people().companion_of(&agent)
 }
-
-// ---- who binds, changes and unbinds ----
 
 #[test]
 fn the_person_who_brought_an_agent_binds_reads_changes_and_unbinds_it() {
@@ -130,22 +132,6 @@ fn a_member_given_the_power_by_a_grant_binds_changes_and_unbinds() {
 }
 
 #[test]
-fn the_agent_unbinds_itself() {
-    let mut lab = Lab::rooted();
-    let owner = lab.owner;
-    let pip = lab.let_in_agent("Pip", &[]);
-    done(bind(&mut lab, OWNER, pip.person, owner));
-    let receipt = done(unbind(&mut lab, &pip, pip.person)).1;
-    assert!(receipt.under.is_empty(), "it stands on the agent alone");
-    assert_eq!(behind(&mut lab, pip.person), None);
-    let again = refused(unbind(&mut lab, &pip, pip.person));
-    assert_eq!(again.word, NOT_BOUND);
-    // It leaves who is behind it, and chooses nobody.
-    let chosen = refused(bind(&mut lab, &pip, pip.person, owner));
-    assert_eq!(chosen.word, MAY_NOT_BIND_COMPANION);
-}
-
-#[test]
 fn an_unrelated_member_cannot_bind_unbind_or_rename_even_with_asks_enabled() {
     let mut lab = Lab::rooted();
     let mika = lab.let_in("Mika", &[]).person;
@@ -183,18 +169,24 @@ fn an_unrelated_member_cannot_bind_unbind_or_rename_even_with_asks_enabled() {
 #[test]
 fn every_bind_and_unbind_stays_in_the_history_with_who_and_when() {
     let mut lab = Lab::rooted();
-    let (owner, mika) = (lab.owner, lab.let_in("Mika", &[]).person);
+    let owner = lab.owner;
+    let mika = lab.let_in("Mika", &[]).person;
     let nora = lab.let_in("Nora", &[BIND_COMPANION]);
     let pip = lab.let_in_agent("Pip", &[]);
     let agent = pip.person;
-    // Who did it, which agent, whom it is bound to from then on, and when.
-    let mut made = Vec::new();
     done(bind(&mut lab, OWNER, agent, mika));
-    made.push((owner, agent, Some(mika), Moment(lab.clock)));
+    let bound = (owner, agent, Some(mika), Moment(lab.clock));
     done(bind(&mut lab, &nora, agent, nora.person));
-    made.push((nora.person, agent, Some(nora.person), Moment(lab.clock)));
-    done(unbind(&mut lab, &pip, agent));
-    made.push((agent, agent, None, Moment(lab.clock)));
+    let changed = (nora.person, agent, Some(nora.person), Moment(lab.clock));
+    done(bind(&mut lab, OWNER, agent, owner));
+    let to_owner = (owner, agent, Some(owner), Moment(lab.clock));
+    let receipt = done(unbind(&mut lab, &pip, agent)).1;
+    let unbound = (agent, agent, None, Moment(lab.clock));
+    assert!(receipt.under.is_empty());
+    assert_eq!(behind(&mut lab, agent), None);
+    assert_eq!(refused(unbind(&mut lab, &pip, agent)).word, NOT_BOUND);
+    let chosen = refused(bind(&mut lab, &pip, agent, owner));
+    assert_eq!(chosen.word, MAY_NOT_BIND_COMPANION);
 
     let lab = lab.reopen();
     let mut kept = Vec::new();
@@ -212,10 +204,8 @@ fn every_bind_and_unbind_stays_in_the_history_with_who_and_when() {
         kept.push((who.unwrap(), agent, behind, act.body.at));
     }
     kept.sort_by_key(|(_, _, _, at)| *at);
-    assert_eq!(kept, made);
+    assert_eq!(kept, [bound, changed, to_owner, unbound]);
 }
-
-// ---- the three places that read it ----
 
 #[test]
 fn people_read_hands_the_person_behind_an_agent_and_the_agents_bound_to_a_person() {
@@ -224,6 +214,16 @@ fn people_read_hands_the_person_behind_an_agent_and_the_agents_bound_to_a_person
     let vera = lab.let_in("Vera", &[powers::READ]);
     let agents = ["Pip", "Echo", "Lone"].map(|name| lab.let_in_agent(name, &[]).person);
     let [pip, echo, _] = agents;
+    let before: WhoIsIn = lab.read(&vera, READ, &());
+    let mut lab = lab.reopen();
+    let after: WhoIsIn = lab.read(&vera, READ, &());
+    assert!(after.companion_of.is_empty());
+    assert_eq!(after, before);
+    let mut old = serde_json::to_value(&after).unwrap();
+    old.as_object_mut().unwrap().remove("companion_of");
+    assert_eq!(serde_json::from_value::<WhoIsIn>(old).unwrap(), after);
+    assert_eq!(refused(lab.rename(&vera, pip, "Mine")).word, MISSING_POWER);
+
     let mut peer = lab.pair();
     for agent in [pip, echo] {
         done(bind(&mut lab, OWNER, agent, mika));
@@ -372,23 +372,4 @@ fn an_agent_whose_person_behind_is_put_out_reads_as_bound_to_nobody() {
     };
     lab.owner(LET_BACK_IN, &back);
     assert_eq!(lab.people().companion_of, [(pip, mika)]);
-}
-
-#[test]
-fn a_vault_of_todays_format_opens_with_nobody_bound_and_answers_as_before() {
-    let mut lab = Lab::rooted();
-    let mika = lab.let_in("Mika", &[powers::READ]);
-    let pip = lab.let_in_agent("Pip", &[]).person;
-    let before: WhoIsIn = lab.read(&mika, READ, &());
-    let mut lab = lab.reopen();
-    let after: WhoIsIn = lab.read(&mika, READ, &());
-    assert!(after.companion_of.is_empty());
-    assert_eq!(after, before);
-    // An answer kept from before the field reads as this one.
-    let mut old = serde_json::to_value(&after).unwrap();
-    old.as_object_mut().unwrap().remove("companion_of");
-    assert_eq!(serde_json::from_value::<WhoIsIn>(old).unwrap(), after);
-    // The name of an agent bound to nobody is refused to a member by the word of before.
-    let refusal = refused(lab.rename(&mika, pip, "Mine"));
-    assert_eq!(refusal.word, MISSING_POWER);
 }

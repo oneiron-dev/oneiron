@@ -1,14 +1,11 @@
 use super::super::bench::*;
 use crate::Gate;
-use super::super::item_05_memory::put;
-use crate::laboratory::stated_record as record;
 use crate::core_body::part_b::machine::{MachineArgs, ResidenceArgs, ShowLinkArgs};
 use crate::open::Start;
 use crate::receive::{Exchanged, exchange_until_quiet};
 use core_grant::Reach;
 use core_machine::pairing::{ChallengeBoundPin, LinkAnswer};
 use core_machine::{MachineClass, MachineId, ResidenceLevel};
-use core_rows::store::RowKey;
 
 pub(crate) struct Joined {
     pub gate: Gate,
@@ -42,12 +39,6 @@ pub(crate) fn set_residence(a: &mut Gate, m: MachineId, level: ResidenceLevel, t
 pub(crate) fn pick_home(a: &mut Gate, m: MachineId, t: u64) -> crate::CallAnswer {
     let me = owner(a);
     call(a, me, &format!("home {t}"), "machine.pick_home", &MachineArgs { machine: m }, vault_place(), at(t))
-}
-
-/// A record the Owner keeps at the home world (a row of content: a shallow copy is sent none).
-pub(crate) fn keep_record(a: &mut Gate, text: &str, t: u64) -> RowKey {
-    let input = record(text, &format!("walk record {t}"));
-    put(a, &format!("record {t}"), &input, home(), at(t))
 }
 
 /// Rounds of the base host's one driver until both copies rest.

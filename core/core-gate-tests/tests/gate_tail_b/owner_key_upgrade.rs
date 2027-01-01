@@ -292,52 +292,8 @@ fn non_widening_upgrade_auto_lands_and_is_readable_by_owner() {
     assert_eq!(lab.gate.seq(), seq);
     assert_eq!(lit(&mut lab, &mina), Some(2));
     assert_eq!(lantern_entry(&mut lab, OWNER).auto_landed, landed(1, 2));
-}
 
-fn check_waits(strict: bool, asks: &[Name]) -> (Lab, Device) {
-    let mut lab = first_lantern();
-    let mina = lab.let_in("Mina", &[LIT]);
-    if strict {
-        lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
-    }
-    let v2 = lantern(2, asks);
-    let mut lab = lab.reopen_with(vec![v2.clone()]);
-    let changed = lab.gate.changed_packs();
-    assert_eq!(changed.len(), 1);
-    assert_eq!(changed[0].asks.is_empty(), asks.is_empty());
-    assert_eq!(lit(&mut lab, &mina), None);
-    let entry = lantern_entry(&mut lab, OWNER);
-    assert_eq!(entry.pin_in_force, Some(lantern(1, &[]).0.pin()));
-    assert!(entry.auto_landed.is_empty());
-    let req = accept(&mut lab, &v2);
-    accepted(lab.tell(OWNER, &req));
-    assert_eq!(lit(&mut lab, &mina), Some(2));
-    assert!(lantern_entry(&mut lab, OWNER).auto_landed.is_empty());
-    (lab, mina)
-}
-
-#[test]
-fn widening_upgrade_still_waits_for_accept() {
-    check_waits(false, &[powers::WORK]);
-}
-
-#[test]
-fn strict_pack_setting_holds_non_widening_upgrade_until_accept() {
-    let (mut lab, mina) = check_waits(true, &[]);
-    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(false));
-    let mut lab = lab.reopen_with(vec![lantern(3, &[])]);
-    assert!(lab.gate.changed_packs().is_empty());
-    assert_eq!(lit(&mut lab, &mina), Some(3));
-    assert_eq!(lantern_entry(&mut lab, OWNER).auto_landed, landed(2, 3));
-}
-
-#[test]
-fn older_linked_declaration_never_downgrades_pin() {
-    let mut lab = first_lantern();
-    let mina = lab.let_in("Mina", &[LIT]);
-    let v2 = lantern(2, &[]);
-    let mut lab = lab.reopen_with(vec![v2.clone()]);
-    assert_eq!(lit(&mut lab, &mina), Some(2));
+    // Linking the prior build must leave the auto-landed choice intact.
     let mut lab = lab.reopen_with(vec![lantern(1, &[])]);
     let changed = lab.gate.changed_packs();
     assert_eq!(changed.len(), 1);
@@ -351,6 +307,40 @@ fn older_linked_declaration_never_downgrades_pin() {
     assert!(lab.gate.changed_packs().is_empty());
     assert_eq!(lit(&mut lab, &mina), Some(2));
     assert_eq!(lantern_entry(&mut lab, OWNER).auto_landed, landed(1, 2));
+}
+
+#[test]
+fn strict_pack_setting_holds_non_widening_upgrade_until_accept() {
+    let (mut lab, mina, v2) = waiting_lantern();
+    assert_waiting(&mut lab, &mina, &v2, false);
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(false));
+    let mut lab = lab.reopen_with(vec![lantern(3, &[])]);
+    assert!(lab.gate.changed_packs().is_empty());
+    assert_eq!(lit(&mut lab, &mina), Some(3));
+    assert_eq!(lantern_entry(&mut lab, OWNER).auto_landed, landed(2, 3));
+}
+
+fn assert_waiting(lab: &mut Lab, mina: &Device, v2: &Pack, widening: bool) {
+    let changed = lab.gate.changed_packs();
+    assert_eq!(changed.len(), 1);
+    assert_eq!(!changed[0].asks.is_empty(), widening);
+    assert_eq!(lit(lab, mina), None);
+    let entry = lantern_entry(lab, OWNER);
+    assert_eq!(entry.pin_in_force, Some(lantern(1, &[]).0.pin()));
+    assert!(entry.auto_landed.is_empty());
+    let req = accept(lab, v2);
+    accepted(lab.tell(OWNER, &req));
+    assert_eq!(lit(lab, mina), Some(2));
+    assert!(lantern_entry(lab, OWNER).auto_landed.is_empty());
+}
+
+#[test]
+fn widening_upgrade_still_waits_for_accept() {
+    let mut lab = first_lantern();
+    let mina = lab.let_in("Mina", &[LIT]);
+    let next = lantern(2, &[powers::WORK]);
+    let mut lab = lab.reopen_with(vec![next.clone()]);
+    assert_waiting(&mut lab, &mina, &next, true);
 }
 
 #[test]
@@ -1037,6 +1027,9 @@ fn batch_accept_leaves_all_four_widening_kinds_waiting_with_asks() {
     const READER: Name = Name::new("wreader");
     const TEXT: Name = Name::new("wtext");
     const SURFACE: Name = Name::new("wsurface");
+    const SECOND: Name = Name::new("second");
+    const OLDER: Name = Name::new("older");
+    const OFF: Name = Name::new("turnedoff");
     let verb = |name: Name| Name::parse(&format!("{name}.ver")).unwrap();
     let suite = |n: u32| {
         let mut reader = build(READER, verb(READER), n, &[]).0;
@@ -1064,19 +1057,30 @@ fn batch_accept_leaves_all_four_widening_kinds_waiting_with_asks() {
                 if n == 1 { b"v1\n" } else { b"v2\n" },
             ),
             pack_of(surface, move |_| Ok(says(&n))),
+            build(SECOND, verb(SECOND), n, &[]),
+            build(OLDER, verb(OLDER), if n == 1 { 3 } else { 2 }, &[]),
+            build(OFF, verb(OFF), n, &[]),
         ]
     };
-    let mut lab = Lab::with_packs(suite(1));
-    let mut rights = [SAFE, POWER, READER, TEXT, SURFACE].map(verb).to_vec();
-    rights.push(powers::READ);
-    let mina = lab.let_in("Mina", &rights);
-    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
+    let before = suite(1);
     let next = suite(2);
+    let initial = || {
+        let mut lab = Lab::with_packs(before.clone());
+        lab.owner(SWITCH_OFF, &OFF);
+        let mut rights = [SAFE, POWER, READER, TEXT, SURFACE].map(verb).to_vec();
+        rights.push(powers::READ);
+        let mina = lab.let_in("Mina", &rights);
+        (lab, mina)
+    };
+    let mut automatic = initial().0.reopen_with(next.clone());
+    let (mut lab, mina) = initial();
+    lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
     let mut lab = lab.reopen_with(next.clone());
     let listed = waiting(&mut lab);
-    assert_eq!(listed.len(), 5);
-    let result = owner_batch(&mut lab, listed.into_iter().map(|w| w.pin).collect(), 1, 4);
-    assert_eq!(result.landed[0].pack, SAFE);
+    assert_eq!(listed.len(), next.len());
+    let pins = listed.into_iter().map(|w| w.pin).collect();
+    let result = owner_batch(&mut lab, pins, 2, 6);
+    assert!(result.landed.iter().any(|p| p.pack == SAFE));
     assert_eq!(read_u32(&mut lab, &mina, verb(SAFE)), Some(2));
     let asks = |pack| match reason(&result, pack) {
         UpgradeSkipReason::Widening { asks } => asks,
@@ -1090,68 +1094,37 @@ fn batch_accept_leaves_all_four_widening_kinds_waiting_with_asks() {
     assert_eq!(asks(TEXT).owner_only_texts_changed, ["rules.txt"]);
     assert!(!asks(SURFACE).surface_widened.is_empty());
     assert!(result.skipped.iter().all(|s| !s.why.is_empty()));
-    assert_eq!(lab.gate.changed_packs().len(), 4);
+    // Both policies select the same pins even with a downgrade and a disabled pack.
+    for candidate in [&mut automatic, &mut lab] {
+        let listing = listed_packs(candidate, OWNER);
+        for (old, new) in before.iter().zip(&next) {
+            let name = &old.0.name;
+            let entry = listing.iter().find(|p| &p.name == name).unwrap();
+            let expected = if name == &SAFE || name == &SECOND {
+                new
+            } else {
+                old
+            };
+            assert_eq!(entry.pin_in_force, Some(expected.0.pin()), "{name}");
+        }
+        let pending = candidate
+            .gate
+            .changed_packs()
+            .into_iter()
+            .map(|c| c.pack)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            pending,
+            BTreeSet::from([POWER, READER, TEXT, SURFACE, OFF, OLDER])
+        );
+    }
     for pack in [POWER, READER, TEXT, SURFACE] {
         assert_eq!(read_u32(&mut lab, &mina, verb(pack)), None);
     }
     let single = accept(&mut lab, &next[1]);
     accepted(lab.tell(OWNER, &single));
     assert_eq!(read_u32(&mut lab, &mina, verb(POWER)), Some(2));
-    assert_eq!(lab.gate.changed_packs().len(), 3);
-}
-
-#[test]
-fn batch_accept_and_auto_land_judge_exact_same_set_via_can_auto_land() {
-    const NAMES: [Name; 5] = [
-        Name::new("okone"),
-        Name::new("oktwo"),
-        Name::new("wider"),
-        Name::new("older"),
-        Name::new("turnedoff"),
-    ];
-    let suite = |versions: [u32; 5]| {
-        NAMES
-            .into_iter()
-            .zip(versions)
-            .map(|(name, n)| {
-                let verb = Name::parse(&format!("{name}.ver")).unwrap();
-                let work = [powers::WORK];
-                let wider = name == NAMES[2] && n == 2;
-                build(name, verb, n, if wider { &work } else { &[] })
-            })
-            .collect()
-    };
-    let [auto, batch] = [false, true].map(|strict| {
-        let mut lab = Lab::with_packs(suite([1, 1, 1, 3, 1]));
-        lab.owner(SWITCH_OFF, &NAMES[4]);
-        if strict {
-            lab.set(ASK_ON_EVERY_UPGRADE, Value::Bool(true));
-        }
-        let mut lab = lab.reopen_with(suite([2; 5]));
-        if strict {
-            let pins = waiting(&mut lab)
-                .into_iter()
-                .map(|w| w.pin)
-                .collect::<Vec<_>>();
-            assert_eq!(pins.len(), 5);
-            owner_batch(&mut lab, pins, 2, 3);
-        }
-        let listing = listed_packs(&mut lab, OWNER);
-        for (name, expected) in NAMES.into_iter().zip([2, 2, 1, 3, 1]) {
-            let entry = listing.iter().find(|p| p.name == name).unwrap();
-            assert_eq!(
-                entry.pin_in_force.as_ref().unwrap().version,
-                version(expected),
-                "{name}"
-            );
-        }
-        lab.gate
-            .changed_packs()
-            .into_iter()
-            .map(|c| c.pack)
-            .collect::<BTreeSet<_>>()
-    });
-    assert_eq!(auto, batch);
+    assert_eq!(lab.gate.changed_packs().len(), 5);
 }
 
 fn relayed_upgrade() -> (Lab, Device, Pack) {

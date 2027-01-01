@@ -19,9 +19,7 @@ use core_gate::core_body::part_b::{checkin, people};
 use core_gate::open::vault_place;
 use core_gate::words::{NO_KEY_HERE, STALE};
 use core_grant::{LimitKind, words::MISSING_POWER};
-use core_pack_api::{
-    ActInput, Answer, BodyForm, Declaration, EffectDecl, GrantAsked, Undo, VerbDecl, Version,
-};
+use core_pack_api::{Access, Answer, Undo};
 use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
 use core_people::{PersonId, PersonKind};
 use core_rows::scope::Place;
@@ -42,7 +40,6 @@ const UNDO: Name = Name::new("train.seat_undo");
 const RAW_SET: Name = Name::new("train.raw_set");
 const RAW_CLEAR: Name = Name::new("train.raw_clear");
 
-const EFFECT_SEAT: Name = Name::new("train.seat_effect");
 const WORD_BAD_INPUT: Name = Name::new("train.bad_input");
 
 const TRAIN: [Name; 5] = [READ, REPLACE, UNDO, RAW_SET, RAW_CLEAR];
@@ -57,13 +54,7 @@ struct Replace {
 }
 
 fn model() -> Pack {
-    let mut d = Declaration::new(PACK_MODEL, Version::new(1, 0, 0));
-    d.body = BodyForm::Compiled;
-    d.verbs.push(VerbDecl::read(
-        VERB_MODEL_PING,
-        Name::new("model.ping_in"),
-        Name::new("model.ping_out"),
-    ));
+    let mut d = declared(PACK_MODEL, &[VERB_MODEL_PING]);
     // Exact `model.roles` declaration shape from `pack-model-routing`.
     let empty = Value::Map(BTreeMap::new());
     d.keys.push(
@@ -85,37 +76,22 @@ fn model() -> Pack {
 }
 
 fn train() -> Pack {
-    let mut d = Declaration::new(PACK_TRAIN, Version::new(1, 0, 0));
-    d.body = BodyForm::Compiled;
-    d.effects.push(EffectDecl {
-        name: EFFECT_SEAT,
-        guarded: false,
-    });
+    let mut d = declared(PACK_TRAIN, &[READ]);
     d.words.error_words = vec![WORD_BAD_INPUT];
-    d.verbs.push(VerbDecl::read(
-        READ,
-        Name::new("train.seat_read_in"),
-        Name::new("train.seat_read_out"),
-    ));
-
     for (verb, undo) in [
         (REPLACE, UNDO),
         (UNDO, REPLACE),
         (RAW_SET, RAW_CLEAR),
         (RAW_CLEAR, RAW_SET),
     ] {
-        d.verbs.push(VerbDecl::write(
-            verb.clone(),
-            Name::parse(&format!("{verb}_in")).unwrap(),
-            Name::parse(&format!("{verb}_out")).unwrap(),
-            classes::REVERSIBLE_WORK,
-            Undo::ByVerb { verb: undo },
-            &[EFFECT_SEAT],
-        ));
+        let mut entry = writes(&PACK_TRAIN, &verb);
+        entry.access = Access::Write {
+            class: classes::REVERSIBLE_WORK,
+            undo: Undo::ByVerb { verb: undo },
+        };
+        d.verbs.push(entry);
     }
-    d.grant_asked = GrantAsked {
-        powers: [setting::SET, powers::READ].into(),
-    };
+    d.grant_asked.powers.extend([setting::SET, powers::READ]);
     pack_of(d, |run| {
         let read = |place| {
             let slot = Slot {
@@ -157,12 +133,7 @@ fn train() -> Pack {
                     format!("unknown verb {}", run.verb),
                 ));
             };
-            let args = decode::<ActInput>(run.input).args;
-            let raw = ActInput {
-                args,
-                ..ActInput::default()
-            };
-            run.relay(&verb, &raw.encode())
+            run.relay(&verb, run.input)
         }
     })
 }

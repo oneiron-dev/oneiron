@@ -57,7 +57,6 @@ fn owner_then_agent_rename_keeps_id_and_maps_former_names() {
     lab.exchange(&mut peer);
     let there = call_on(&mut peer, &vera, READ, &(), lab.clock + 1);
     assert_eq!(done_as::<WhoIsIn>(there), after);
-    // An answer kept from before the field reads without it.
     let mut old = serde_json::to_value(&after).unwrap();
     old.as_object_mut().unwrap().remove("aliases");
     let old: WhoIsIn = serde_json::from_value(old).unwrap();
@@ -92,49 +91,20 @@ fn rename_authority_boundaries_and_no_alias_authorization() {
 
 #[test]
 fn aliases_are_set_and_removed_by_exactly_who_may_rename() {
-    use core_gate::core_body::part_b::people::{
-        BIND_COMPANION, BindCompanionArgs, EDIT_ALIASES, EditAliasesArgs, UNBIND_COMPANION,
-        UnbindCompanionArgs,
-    };
+    use super::an_agent_bound_as_a_companion::{bind, unbind};
+    use core_gate::core_body::part_b::people::{EDIT_ALIASES, EditAliasesArgs};
     use core_gate_read::carry::words::DIRECT_ONLY;
-    use core_pack_api::InnerCall;
 
-    const CALLER_PACK: Name = Name::new("alias_caller");
-    const CALLER_VERB: Name = Name::new("alias_caller.run");
-    let mut caller_decl = declared(CALLER_PACK, &[CALLER_VERB]);
-    caller_decl.runs_caller_program = vec![CALLER_VERB];
-    let caller_pack = pack_of(caller_decl, |run| {
-        let (verb, frame): (String, Vec<u8>) = run.args();
-        let inner = match run
-            .core
-            .call_as_caller(&Name::parse(&verb).unwrap(), &frame)
-        {
-            InnerCall::Done(out) => Inner::Done(out),
-            InnerCall::Refused(r) => Inner::Refused(r.word),
-            _ => Inner::Other,
-        };
-        Ok(says(&inner))
-    });
-
-    let mut lab = Lab::open(Rooting::Rooted, vec![probe(), caller_pack]);
-    let mika = lab.let_in("Mika", &[EDIT_ALIASES, RELAY, CALLER_VERB]);
+    let caller = script();
+    let caller_holder = core_decls::grant::pack_holder(&caller.0.name);
+    let mut lab = Lab::with_packs(vec![probe(), caller]);
+    let mika = lab.let_in("Mika", &[EDIT_ALIASES, RELAY, RUN]);
     let otto = lab.let_in("Otto", &[EDIT_ALIASES, RELAY]);
     let [pip, echo] = ["Pip", "Echo"].map(|name| lab.let_in_agent(name, &[EDIT_ALIASES, RELAY]));
     lab.give(core_decls::grant::pack_holder(&PROBE), &[EDIT_ALIASES]);
-    lab.give(
-        core_decls::grant::pack_holder(&CALLER_PACK),
-        &[EDIT_ALIASES],
-    );
-    // Even an Admin role plus an explicit `people.edit_aliases` Grant confers no authority over another person.
+    lab.give(caller_holder, &[EDIT_ALIASES]);
     lab.give_role(mika.holder(), roles::ADMIN);
-    done(lab.call(
-        OWNER,
-        BIND_COMPANION,
-        &BindCompanionArgs {
-            agent: pip.person,
-            behind: mika.person,
-        },
-    ));
+    done(bind(&mut lab, OWNER, pip.person, mika.person));
 
     let edit =
         |lab: &mut Lab, who: Option<&Device>, person: PersonId, add: &[&str], remove: &[&str]| {
@@ -163,7 +133,6 @@ fn aliases_are_set_and_removed_by_exactly_who_may_rename() {
             .unwrap()
     };
 
-    // 1. Person itself directly (human and agent): stands on Basis::Itself (empty `under`), keeps shown name.
     for (who, label, alias) in [(&mika, "Mika", "Mimi"), (&pip, "Pip", "Pippin")] {
         let receipt = done(edit(&mut lab, Some(who), who.person, &[alias], &[])).1;
         assert!(receipt.under.is_empty());
@@ -179,7 +148,6 @@ fn aliases_are_set_and_removed_by_exactly_who_may_rename() {
     assert_eq!(label_of(&mut lab, pip.person), "Scout");
     assert_eq!(aliases_of(&mut lab, pip.person), vec!["Pippin", "Pips"]);
 
-    // 3. Anybody else by a proved Owner directly: stands on the Owner Grant, keeps shown name.
     let by_owner = done(edit(&mut lab, OWNER, echo.person, &["Ech"], &[])).1;
     assert_eq!(by_owner.under, [lab.owner_grant().0]);
     assert_eq!(label_of(&mut lab, echo.person), "Echo");
@@ -187,7 +155,6 @@ fn aliases_are_set_and_removed_by_exactly_who_may_rename() {
     done(edit(&mut lab, OWNER, echo.person, &[], &["Ech"]));
     assert!(aliases_of(&mut lab, echo.person).is_empty());
 
-    // JSON form round-trips with optional `add` and `remove` defaulting to `[]`.
     let add_only: EditAliasesArgs =
         serde_json::from_value(serde_json::json!({"person": echo.person, "add": ["Ec"]})).unwrap();
     assert_eq!(add_only.add, vec!["Ec"]);
@@ -198,7 +165,6 @@ fn aliases_are_set_and_removed_by_exactly_who_may_rename() {
     assert!(remove_only.add.is_empty());
     assert_eq!(remove_only.remove, vec!["Ec"]);
 
-    // 4. Refused for another member (even with Admin + explicit EDIT_ALIASES Grant).
     let before = lab.people();
     for who in [&otto, &mika, &pip] {
         missing(edit(&mut lab, Some(who), echo.person, &["Hijacked"], &[]));
@@ -227,40 +193,22 @@ fn aliases_are_set_and_removed_by_exactly_who_may_rename() {
             Inner::Refused(MISSING_POWER)
         );
     }
-    let owner_frame = lab.frame(&EDIT_ALIASES, encode(&echo_args), vault_place());
-    let via_program: Inner = lab.read(
-        OWNER,
-        CALLER_VERB,
-        &(EDIT_ALIASES.as_str().to_string(), owner_frame),
-    );
-    assert_eq!(via_program, Inner::Refused(DIRECT_ONLY));
-
-    // 7. Refused for a machine key, and refused for Mika once Pip is unbound.
+    let step = lab.step(&EDIT_ALIASES, &echo_args);
+    let via_program: Replies = lab.read(OWNER, RUN, &vec![step]);
+    assert_eq!(via_program, [Err(DIRECT_ONLY)]);
     machine_denied(&mut lab, EDIT_ALIASES, &echo_args);
     assert_eq!(lab.people(), before);
-    done(lab.call(
-        OWNER,
-        UNBIND_COMPANION,
-        &UnbindCompanionArgs { agent: pip.person },
+    done(unbind(&mut lab, OWNER, pip.person));
+    missing(edit(
+        &mut lab,
+        Some(&mika),
+        pip.person,
+        &["AfterUnbind"],
+        &[],
     ));
-    assert_eq!(
-        refused(edit(
-            &mut lab,
-            Some(&mika),
-            pip.person,
-            &["AfterUnbind"],
-            &[]
-        ))
-        .word,
-        MISSING_POWER
-    );
 
-    // 8. Taking the Owner's name as an alias confers no power.
     done(edit(&mut lab, Some(&pip), pip.person, &["Ann"], &[]));
-    assert_eq!(
-        refused(edit(&mut lab, Some(&pip), echo.person, &["Hijacked"], &[])).word,
-        MISSING_POWER
-    );
+    missing(edit(&mut lab, Some(&pip), echo.person, &["Hijacked"], &[]));
     assert!(aliases_of(&mut lab, echo.person).is_empty());
 }
 
@@ -274,7 +222,6 @@ fn a_store_written_before_aliases_opens_with_its_names_and_former_spellings() {
     let mut lab = Lab::rooted();
     let pip = lab.let_in_agent("Pip", &[powers::READ]);
     let vera = lab.let_in("Vera", &[powers::READ]);
-    // Write a pre-row rename (creating `alias.0 = "Pip"`, shown name `"Scout"`) and leave Vera untouched.
     done(lab.rename(OWNER, pip.person, "Scout"));
     let room: Id = lab.read_at(OWNER, MAKE_ROOM, &Nothing, vault_place());
     for person in [pip.person, vera.person] {
@@ -292,7 +239,6 @@ fn a_store_written_before_aliases_opens_with_its_names_and_former_spellings() {
     }
     let before = lab.people();
 
-    // Close and reopen the real on-disk store.
     let mut lab = lab.reopen();
     let after = lab.people();
     assert_eq!(after, before);
@@ -300,7 +246,6 @@ fn a_store_written_before_aliases_opens_with_its_names_and_former_spellings() {
     assert!(after.labels.contains(&(vera.person, "Vera".to_string())));
     assert_eq!(after.aliases, vec![(pip.person, "Pip".to_string())]);
 
-    // `scope.read_roster` with `labels: true` surfaces both shown names and former spellings.
     let roster: Option<ScopeRoster> = lab.read_at(
         &vera,
         READ_ROSTER,
@@ -340,10 +285,7 @@ fn a_store_written_before_aliases_opens_with_its_names_and_former_spellings() {
     assert!(new_read.aliases.is_empty());
 }
 
-/// The owner's ruling of 30 Dec 2026 ("everything owner only is owner grant"): renaming ANOTHER person is the Owner's
-/// by structure and anyone's an Owner gives `people.rename_others` to, a person or an agent. The rename stands on that
-/// Grant (its receipt cites it), replicates to a peer, and ends with the Grant: once it is taken back, the same call is
-/// refused again. A Grant of the verb's own power, or the Admin role, still gives nothing over another person.
+// Owner ruling, 30 Dec 2026. The rename must stand on the granted people.rename_others power.
 #[test]
 fn a_holder_of_people_rename_others_renames_another_person() {
     let mut lab = Lab::rooted();
@@ -1033,7 +975,6 @@ fn grant_fix_hold_decides_owners_texts_checks_for_whom_on_direct_host_call() {
     lab.later(pause_ms + 5_000);
     lab.give(paused_agent.holder(), &verb_set);
 
-    // Owner seeds and activates a fork of `rules.txt` with `for_whom: None`.
     let (entity, branch): (EntityId, DocumentId) =
         lab.read(OWNER, FORK_VERB, &("rules.txt", "v2\n"));
     let active =
