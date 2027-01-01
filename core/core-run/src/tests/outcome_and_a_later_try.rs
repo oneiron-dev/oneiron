@@ -23,8 +23,7 @@ fn a_copy_that_knows_a_later_try_stands_under_an_earlier_stamp() {
         1,
     );
     carry(&a, &mut b, work, 50);
-    let (t2, batch) = next_try(&a.view(), &a.here(3), work, Asker::Person(id("ann"))).unwrap();
-    a.apply(Ok(batch), 3);
+    let t2 = a.land(next_try(&a.view(), &a.here(3), work, Asker::Person(id("ann"))), 3);
     let (row_a, row_b) = (
         a.view().get(&work_key(work)).unwrap(),
         b.view().get(&work_key(work)).unwrap(),

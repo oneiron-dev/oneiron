@@ -1,14 +1,20 @@
 //! Record the same keys before and after a real Run batch, including the Store's stamps.
 
-use super::*;
-use crate::activity::{Activity, Life, Observation, Span, Transition, fold, transition};
+use core_base::register::Name;
 use core_rows::form::{decode, encode};
+use core_rows::scope::Moment;
+use core_rows::store::{RowKey, View};
+use core_run::activity::{Activity, Life, Observation, Span, Transition, fold, transition};
+use core_run::{self as run, *};
+use core_store::Snapshot;
+use serde::Serialize;
 
-fn stamped<T: Serialize + serde::de::DeserializeOwned>(
-    view: &Snapshot,
-    key: RowKey,
-) -> Option<(T, Moment)> {
-    let row = view.get(&key)?;
+#[path = "../src/tests/fixture.rs"]
+mod fixture;
+use fixture::*;
+
+fn stamped<T: Serialize + serde::de::DeserializeOwned>(view: &Snapshot, key: &RowKey) -> Option<(T, Moment)> {
+    let row = view.get(key)?;
     Some((row.read_in_form().unwrap(), row.stamp.when))
 }
 
@@ -20,13 +26,13 @@ struct Image {
 }
 
 impl Image {
-    fn read(view: &Snapshot, t: TryId, entry: u32) -> Option<Self> {
-        let (row, at) = stamped(view, try_key(t))?;
+    fn read(view: &Snapshot, t: TryId, journal: Option<&RowKey>) -> Option<Self> {
+        let (row, at) = stamped(view, &try_key(t))?;
         Some(Self {
             row,
             at,
-            wait: stamped(view, wait::wait_key(t)),
-            journal: stamped(view, rows::journal_key(t, entry)),
+            wait: stamped(view, &RowKey::by_id(TABLE_WAIT, t.0)),
+            journal: journal.and_then(|key| stamped(view, key)),
         })
     }
 
@@ -47,41 +53,29 @@ struct History {
 }
 
 impl History {
-    fn new(a: &mut Bench, kind: WorkKind) -> Self {
+    fn started(a: &mut Bench, kind: WorkKind, holder: Holder) -> Self {
         let previous = a.view();
         let t = a.enqueue(new_work("observed", kind), 1);
-        let mut history = Self {
-            at: a.tr(t).reference(),
-            previous,
-            receipts: vec![],
-        };
+        let mut history = Self { at: a.tr(t).reference(), previous, receipts: vec![] };
+        history.record(a);
+        a.claim(t, holder, 2);
+        history.record(a);
+        a.start(t, holder, 3);
         history.record(a);
         history
     }
 
     fn record(&mut self, a: &Bench) {
         let t = self.at.try_id;
-        let key = read_try(&self.previous, t).map_or(0, |row| row.journal_entries);
+        let feed = a.store.feed_since(self.previous.seq());
+        let mut journal = feed.iter().filter(|e| e.key.table == TABLE_JOURNAL);
+        let key = journal.next().map(|e| &e.key);
+        assert!(journal.next().is_none(), "one move appends at most one entry");
         let old = Image::read(&self.previous, t, key);
-        let view = a.view();
-        let new = Image::read(&view, t, key).unwrap();
+        self.previous = a.view();
+        let new = Image::read(&self.previous, t, key).unwrap();
         let fence = a.work(new.row.work()).executor().unwrap().fence;
-        self.receipts.push(transition(
-            old.as_ref().map(Image::observation),
-            new.observation(),
-            fence,
-        ));
-        self.previous = view;
-    }
-
-    fn started(a: &mut Bench, kind: WorkKind, holder: Holder) -> Self {
-        let mut history = Self::new(a, kind);
-        let t = history.at.try_id;
-        a.claim(t, holder, 2);
-        history.record(a);
-        a.start(t, holder, 3);
-        history.record(a);
-        history
+        self.receipts.push(transition(old.as_ref().map(Image::observation), new.observation(), fence));
     }
 
     fn review(&self, now: u64) -> Activity {
@@ -90,11 +84,7 @@ impl History {
 }
 
 fn span(life: Life, from: u64, until: Option<u64>) -> Span {
-    Span {
-        life,
-        from: Moment(from),
-        until: until.map(Moment),
-    }
+    Span { life, from: Moment(from), until: until.map(Moment) }
 }
 
 #[test]
@@ -123,10 +113,7 @@ fn renewal_is_a_signal_even_with_the_same_deadline_but_provenance_is_not() {
     );
     assert_eq!(h.review(2 + LEASE).lease_end, None);
     assert_eq!(fold(at, None, &h.receipts).lease_end, None);
-    let other = TryRef {
-        fence: at.fence + 1,
-        ..at
-    };
+    let other = TryRef { fence: at.fence + 1, ..at };
     assert_eq!(fold(other, Some(Moment(7)), &h.receipts).lease_end, None);
     let stored = encode(&h.receipts).unwrap();
     assert!(!stored.windows(model.len()).any(|w| w == model.as_bytes()));
@@ -201,25 +188,18 @@ fn restart_records_a_lapse_or_an_unconfirmed_try_never_the_replacements_lease() 
         let mut a = Bench::a();
         let mut h = History::started(&mut a, kind, worker(ma(), "old"));
         let mut recovery = after_restart(&a.view(), &a.here(4), id("new"));
-        let (next, batch) = recovery.pop().unwrap().1.unwrap();
-        a.apply(Ok(batch), 5);
+        let next = a.land(recovery.pop().unwrap().1, 5);
         h.record(&a);
         if let Some(next) = next {
             a.claim(next, worker(ma(), "new"), 6);
             assert_eq!(h.review(7).life, Life::Lapsed);
             assert_eq!(h.review(7).ended_at, Some(Moment(5)));
             let other = a.tr(next).reference();
-            assert_eq!(
-                fold(other, Some(Moment(7)), &h.receipts).life,
-                Life::Unknown
-            );
+            assert_eq!(fold(other, Some(Moment(7)), &h.receipts).life, Life::Unknown);
         } else {
             assert_eq!(h.review(5).life, Life::Unconfirmed);
             assert_eq!(h.review(5).ended_at, None);
-            a.apply(
-                write_off(&a.view(), &a.here(6), h.at.try_id, id("owner")),
-                6,
-            );
+            a.apply(write_off(&a.view(), &a.here(6), h.at.try_id, id("owner")), 6);
             h.record(&a);
             assert_eq!(h.review(7).life, Life::WrittenOff);
             assert_eq!(h.review(7).ended_at, Some(Moment(6)));
