@@ -2831,6 +2831,7 @@ dependencies = [
 name = "host-home"
 version = "0.0.1"
 dependencies = [
+ "blake3",
  "core-gate",
  "core-line",
  "core-memory",
@@ -2839,6 +2840,7 @@ dependencies = [
  "core-people",
  "core-project",
  "core-secret",
+ "flate2",
  "host-built-from",
  "host-job-unit",
  "host-mcp",

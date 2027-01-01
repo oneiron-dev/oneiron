@@ -10,6 +10,7 @@ use super::access::{
     Access, CanonicalUrl, Configured, RESOURCE_METADATA_WELL_KNOWN, Resource, Scheme, Seat, Token,
     parse_origin, parse_url, valid_scope, valid_subject,
 };
+use super::media::MediaResolver;
 use super::parse_json_unique;
 use crate::model_reply::View;
 use crate::{DEFAULT_BUDGET, Replies, Server, validate_exposed_tool_names};
@@ -763,6 +764,7 @@ pub struct BooksAccess {
     forms: Forms,
     endpoint: EndpointSource,
     replies_pool: RepliesPool,
+    media_resolver: Option<Arc<dyn MediaResolver>>,
     active: Option<Seat>,
     /// Strictly single-request snapshot reused only between `resource_for` / `lookup` / `seat`
     /// of the SAME HTTP request (always reloaded fresh on a new `lookup` and consumed on `seat`).
@@ -787,6 +789,7 @@ impl BooksAccess {
             consent: None,
             endpoint: EndpointSource::Fixed(endpoint),
             replies_pool,
+            media_resolver: None,
             active: None,
             loaded: None,
             seeded_for_lookup: false,
@@ -809,10 +812,18 @@ impl BooksAccess {
             consent: None,
             endpoint: EndpointSource::FromBooks(bound),
             replies_pool,
+            media_resolver: None,
             active: None,
             loaded: None,
             seeded_for_lookup: false,
         }
+    }
+
+    /// Attach a shared host-owned [`MediaResolver`] for binary derivative delivery on
+    /// `/media/v1/artifacts/<blob_hash_hex>`.
+    pub fn with_media_resolver(mut self, resolver: Arc<dyn MediaResolver>) -> Self {
+        self.media_resolver = Some(resolver);
+        self
     }
 
     pub(crate) fn books_path(&self) -> &Path {
@@ -998,6 +1009,10 @@ impl Access for BooksAccess {
             replies,
         });
         self.active.as_ref()
+    }
+
+    fn media_resolver(&self) -> Option<Arc<dyn MediaResolver>> {
+        self.media_resolver.clone()
     }
 }
 

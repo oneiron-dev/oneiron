@@ -14,6 +14,9 @@
 //! - The stop ends every wait on the Owner's door ([`DoorWait`]), also when a supplied listener
 //!   still stands there and nobody accepts on it any more.
 
+#[path = "media_cache.rs"]
+mod media_cache;
+
 use host_mcp::Replies;
 use host_mcp::http::books::BooksAccess;
 use host_mcp::http::{DEFAULT_HTTP_IO_TIMEOUT, Limits, serve_verified_books_stream};
@@ -198,6 +201,7 @@ struct WorkerPool {
     books_path: PathBuf,
     forms: Arc<Forms>,
     replies_pool: RepliesPool,
+    media_cache: Arc<media_cache::MediaCache>,
     conn_stop: Arc<AtomicBool>,
     last_limits: Mutex<Option<Limits>>,
     stage: Mutex<Stage>,
@@ -219,6 +223,7 @@ impl WorkerPool {
     ) -> Arc<Self> {
         Arc::new(Self {
             owner_door,
+            media_cache: Arc::new(media_cache::MediaCache::in_keys_dir(&keys_dir)),
             keys_dir,
             books_path,
             forms,
@@ -403,7 +408,8 @@ impl WorkerPool {
                 forms,
                 job.actual,
                 Arc::clone(&self.replies_pool),
-            );
+            )
+            .with_media_resolver(self.media_cache.clone());
             serve_verified_books_stream(
                 job.actual,
                 job.stream,

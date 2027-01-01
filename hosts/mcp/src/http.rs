@@ -8,17 +8,22 @@
 
 mod access;
 pub mod books;
+pub mod media;
 mod post;
 mod routes;
 
 pub use access::{Access, Resource, Seat, Token};
+pub use media::{
+    MEDIA_ARTIFACTS_PREFIX, MediaError, MediaFormat, MediaRequest, MediaResolver, MediaVariant,
+    ResolvedMedia, canonical_etag, canonical_etag_parts,
+};
 pub use post::{
     DEFAULT_HTTP_BODY_BYTES, DEFAULT_HTTP_HEADER_BYTES, DEFAULT_HTTP_IO_TIMEOUT, Limits,
     LoopbackServer, serve_verified_books_stream, serve_verified_stream,
 };
 
 use access::Configured;
-use routes::{Mode, denied_response, handle_configured};
+use routes::{Mode, denied_response, handle_configured, handle_configured_wire};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
 use std::fmt;
@@ -40,6 +45,48 @@ pub struct Response {
     pub body: String,
 }
 
+/// Outgoing HTTP response payload: UTF-8 text/JSON or raw binary bytes (zero JSON-array encoding).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ResponseBody {
+    Text(String),
+    Bytes(Vec<u8>),
+}
+
+impl ResponseBody {
+    pub fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(text) => text.as_bytes(),
+            Self::Bytes(bytes) => bytes.as_slice(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.as_bytes().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Outgoing HTTP response supporting both UTF-8 text/JSON and zero-copy raw binary media streams.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WireResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: ResponseBody,
+}
+
+impl From<Response> for WireResponse {
+    fn from(resp: Response) -> Self {
+        Self {
+            status: resp.status,
+            headers: resp.headers,
+            body: ResponseBody::Text(resp.body),
+        }
+    }
+}
+
 /// Handle one HTTP request against the configured protected resource `host` at Unix time `now`
 /// (seconds), using `access` for fresh local token introspection and issuer-qualified seat lookup.
 pub fn handle(
@@ -53,6 +100,22 @@ pub fn handle(
         Err(denied) => return denied_response(None, denied),
     };
     handle_configured(&configured, request, now, access, Mode::ProtectedResource)
+}
+
+/// Handle one HTTP request against `host`, returning a [`WireResponse`] that streams raw binary
+/// media bytes directly for `/media/v1/artifacts/<blob_hash_hex>` without UTF-8 or JSON-array
+/// encoding.
+pub fn handle_wire(
+    host: &Resource,
+    request: Request<'_>,
+    now: u64,
+    access: &mut dyn Access,
+) -> WireResponse {
+    let configured = match Configured::parse(host) {
+        Ok(configured) => configured,
+        Err(denied) => return denied_response(None, denied).into(),
+    };
+    handle_configured_wire(&configured, request, now, access, Mode::ProtectedResource)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2267,5 +2330,172 @@ mod tests {
         let mut wild_origin = https_res;
         wild_origin.origins = vec!["*".into()];
         assert!(LoopbackServer::new(bound, listener, wild_origin).is_err());
+    }
+
+    #[test]
+    fn media_streams_binary_and_rechecks_the_seat_before_not_modified() {
+        let home = proofs_host::program::Home::with(&["artifacts"]);
+        let reader = home.person("viewer");
+        home.member(&reader);
+        let bytes = [0_u8, 255, 128, 10];
+        let uploaded = home.owner(
+            "artifacts.upload",
+            json!({"file": null, "name": "raw.bin", "media_type": "application/octet-stream",
+                   "bytes": bytes, "fork_from": null, "made_from": null}),
+        );
+        let key = proofs_host::seats::key_of(&uploaded["file"]);
+        let read = home.owner(
+            "artifacts.read",
+            json!({"artifact": {"table": "memory.entity", "key": key}, "version": 1,
+                   "from": 0, "len": 0, "encoding": "media_ref"}),
+        );
+        let target = read["media_ref"]["media_path"].as_str().unwrap();
+        let etag = read["media_ref"]["etag"].as_str().unwrap();
+        let host = resource();
+        let token = valid_token(&host);
+        let mut seat = seat_with(
+            &token.issuer,
+            &token.subject,
+            &host.scope,
+            Some(reader.key()),
+            Some(&home.place.to_string()),
+        );
+        seat.server.door = home.seats.clone();
+        struct MediaAccess {
+            token: Token,
+            seat: Seat,
+            consent: bool,
+        }
+        impl Access for MediaAccess {
+            fn lookup(&mut self, _: &str, _: &str) -> Option<Token> {
+                Some(self.token.clone())
+            }
+
+            fn select_place(&mut self, requested: Option<&Value>) -> bool {
+                assert!(requested.is_none());
+                self.consent
+            }
+
+            fn seat(&mut self, _: &str, _: &str, _: &str) -> Option<&Seat> {
+                Some(&self.seat)
+            }
+        }
+        let mut access = MediaAccess {
+            token,
+            seat,
+            consent: true,
+        };
+        let request = |access: &mut MediaAccess, method: &str, target: &str, validator: &str| {
+            handle_wire(
+                &host,
+                Request {
+                    method,
+                    target,
+                    headers: &[
+                        ("Host", "mcp.example.test"),
+                        ("Authorization", "Bearer reader"),
+                        ("If-None-Match", validator),
+                    ],
+                    body: "",
+                },
+                NOW,
+                access,
+            )
+        };
+        let get = request(&mut access, "GET", target, "\"other\"");
+        assert_eq!(get.status, 200);
+        assert_eq!(get.body, ResponseBody::Bytes(bytes.to_vec()));
+        assert!(get.headers.iter().any(|(k, v)| k == "ETag" && v == etag));
+        let head = request(&mut access, "HEAD", target, "\"other\"");
+        assert_eq!(head.status, 200);
+        assert!(head.body.is_empty());
+        assert!(
+            head.headers
+                .iter()
+                .any(|(k, v)| k == "Content-Length" && v == "4")
+        );
+        let cached = request(&mut access, "GET", target, etag);
+        assert_eq!(cached.status, 304);
+        assert!(cached.body.is_empty());
+        let wrong = target.replace(&blake3::hash(&bytes).to_hex().to_string(), &"0".repeat(64));
+        assert_eq!(request(&mut access, "GET", &wrong, "*").status, 404);
+        access.consent = false;
+        assert_eq!(request(&mut access, "GET", target, etag).status, 403);
+        access.consent = true;
+        home.revoke(&reader);
+        assert_eq!(request(&mut access, "GET", target, etag).status, 403);
+    }
+
+    #[test]
+    fn media_route_enforces_auth_method_hash_and_image_accept_without_json_406() {
+        let host = resource();
+        let hash_hex = "a".repeat(64);
+        let mut spy = SpyAccess::with_token_and_seat(None, None);
+
+        // Missing Bearer on GET /media/v1/artifacts/<hash> with image-only Accept -> 401 (never 406!).
+        let unauth = handle_wire(
+            &host,
+            Request {
+                method: "GET",
+                target: &format!("/media/v1/artifacts/{hash_hex}?variant=thumb&format=auto"),
+                headers: &[
+                    ("Host", "mcp.example.test"),
+                    ("Accept", "image/avif, image/webp"),
+                ],
+                body: "",
+            },
+            NOW,
+            &mut spy,
+        );
+        assert_eq!(unauth.status, 401);
+        assert_eq!((spy.lookups, spy.seat_calls), (0, 0));
+
+        // POST is refused with 405 Allow: GET, HEAD.
+        let bad_method = handle_wire(
+            &host,
+            Request {
+                method: "POST",
+                target: &format!("/media/v1/artifacts/{hash_hex}"),
+                headers: &[("Host", "mcp.example.test"), ("Accept", "image/webp")],
+                body: "",
+            },
+            NOW,
+            &mut spy,
+        );
+        assert_eq!(bad_method.status, 405);
+        assert!(
+            bad_method
+                .headers
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("allow") && v == "GET, HEAD")
+        );
+
+        // Malformed hash or query access_token -> 400 Bad Request before touching Access.
+        let bad_hash = handle_wire(
+            &host,
+            Request {
+                method: "GET",
+                target: "/media/v1/artifacts/not-a-hex-hash",
+                headers: &[("Host", "mcp.example.test"), ("Accept", "image/webp")],
+                body: "",
+            },
+            NOW,
+            &mut spy,
+        );
+        assert_eq!(bad_hash.status, 400);
+
+        let query_token = handle_wire(
+            &host,
+            Request {
+                method: "GET",
+                target: &format!("/media/v1/artifacts/{hash_hex}?access_token=leaked"),
+                headers: &[("Host", "mcp.example.test"), ("Accept", "image/webp")],
+                body: "",
+            },
+            NOW,
+            &mut spy,
+        );
+        assert_eq!(query_token.status, 400);
+        assert_eq!((spy.lookups, spy.seat_calls), (0, 0));
     }
 }

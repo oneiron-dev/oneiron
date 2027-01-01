@@ -16,6 +16,7 @@ mod declaration;
 #[cfg(test)]
 mod tests;
 pub mod forms;
+pub mod media;
 pub mod reattach_rules;
 pub mod restored_anchor;
 pub mod serve_check;

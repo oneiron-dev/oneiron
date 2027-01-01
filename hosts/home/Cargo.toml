@@ -27,12 +27,14 @@ path = "src/bin/bench_replay.rs"
 test = false
 
 [dependencies]
+blake3 = { workspace = true }
 core-gate = { workspace = true }
 core-line = { workspace = true }
 core-pack-api = { workspace = true }
 core-people = { workspace = true }
 core-project = { workspace = true }
 core-secret = { workspace = true }
+flate2 = "1"
 host-job-unit = { path = "../job-unit" }
 host-mcp = { path = "../mcp" }
 host-native-tools = { path = "../native-tools" }

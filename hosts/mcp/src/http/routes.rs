@@ -6,7 +6,7 @@ use super::access::{
     Access, AdmittedSeat, CanonicalUrl, Configured, Denied, RESOURCE_METADATA_WELL_KNOWN,
     bind_seat, trim_ows, verify_token,
 };
-use super::{JsonError, Request, Response, parse_json_unique};
+use super::{JsonError, Request, Response, ResponseBody, WireResponse, parse_json_unique};
 use crate::{PROTOCOL_VERSIONS, Server};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -35,31 +35,59 @@ pub(super) fn handle_configured(
     access: &mut dyn Access,
     mode: Mode,
 ) -> Response {
-    match route(host, request, now, access, mode) {
-        Ok(response) => response,
-        Err(denied) => denied_response(Some(host), denied),
+    let wire = handle_configured_wire(host, request, now, access, mode);
+    let body = match wire.body {
+        ResponseBody::Text(text) => text,
+        ResponseBody::Bytes(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+    };
+    Response {
+        status: wire.status,
+        headers: wire.headers,
+        body,
     }
 }
 
-fn route(
+/// Handle one already-framed HTTP request preserving raw binary payloads for binary media routes.
+pub(super) fn handle_configured_wire(
     host: &Configured<'_>,
     request: Request<'_>,
     now: u64,
     access: &mut dyn Access,
     mode: Mode,
-) -> Result<Response, Denied> {
+) -> WireResponse {
+    match route_wire(host, request, now, access, mode) {
+        Ok(response) => response,
+        Err(denied) => denied_response(Some(host), denied).into(),
+    }
+}
+
+fn route_wire(
+    host: &Configured<'_>,
+    request: Request<'_>,
+    now: u64,
+    access: &mut dyn Access,
+    mode: Mode,
+) -> Result<WireResponse, Denied> {
     let headers = parse_headers(request.headers, request.body.len())?;
     let (path, query) = parse_target(request.target)?;
+    if let Some(blob_hex) = super::media::strip_media_artifact_path(path) {
+        check_place(host, &host.endpoint, &headers)?;
+        return super::media::route_media(host, request, blob_hex, query, &headers, now, access);
+    }
+    if !headers.accept.is_empty() && !accepts_json(&headers.accept) {
+        return Err(Denied::NotAcceptable);
+    }
     if is_metadata_path(host, path) && query.is_none() && request.method == "GET" {
         check_place(host, &host.metadata, &headers)?;
         if !request.body.is_empty() {
             return Err(Denied::BadRequest);
         }
-        return Ok(metadata_response(host));
+        return Ok(metadata_response(host).into());
     }
     if path == host.endpoint.path {
         check_place(host, &host.endpoint, &headers)?;
-        return route_endpoint(host, request, query, &headers, now, access, mode);
+        return route_endpoint(host, request, query, &headers, now, access, mode)
+            .map(WireResponse::from);
     }
     if is_metadata_path(host, path) {
         check_place(host, &host.metadata, &headers)?;
@@ -467,16 +495,18 @@ pub(super) struct McpParamHeader<'a> {
     pub(super) decoded: String,
 }
 
-struct Headers<'a> {
+pub(super) struct Headers<'a> {
     host: &'a str,
     origin: Option<&'a str>,
-    authorization: Option<&'a str>,
+    pub(super) authorization: Option<&'a str>,
     content_type: Option<&'a str>,
     content_encoding: Option<&'a str>,
     protocol_version: Option<&'a str>,
     mcp_method: Option<&'a str>,
     mcp_name: Option<String>,
     mcp_params: Vec<McpParamHeader<'a>>,
+    pub(super) accept: Vec<&'a str>,
+    pub(super) if_none_match: Vec<&'a str>,
 }
 
 fn parse_headers<'a>(raw: &[(&'a str, &'a str)], body_len: usize) -> Result<Headers<'a>, Denied> {
@@ -491,6 +521,7 @@ fn parse_headers<'a>(raw: &[(&'a str, &'a str)], body_len: usize) -> Result<Head
     let mut mcp_name_raw = None;
     let mut has_transfer_encoding = false;
     let mut accept = Vec::new();
+    let mut if_none_match = Vec::new();
     let mut mcp_params = Vec::new();
     let mut seen_param_aliases = BTreeSet::new();
 
@@ -541,6 +572,8 @@ fn parse_headers<'a>(raw: &[(&'a str, &'a str)], body_len: usize) -> Result<Head
             });
         } else if name.eq_ignore_ascii_case("accept") {
             accept.push(value);
+        } else if name.eq_ignore_ascii_case("if-none-match") {
+            if_none_match.push(value);
         }
     }
 
@@ -587,9 +620,6 @@ fn parse_headers<'a>(raw: &[(&'a str, &'a str)], body_len: usize) -> Result<Head
         }
         None => None,
     };
-    if !accept.is_empty() && !accepts_json(&accept) {
-        return Err(Denied::NotAcceptable);
-    }
     Ok(Headers {
         host,
         origin,
@@ -600,6 +630,8 @@ fn parse_headers<'a>(raw: &[(&'a str, &'a str)], body_len: usize) -> Result<Head
         mcp_method,
         mcp_name,
         mcp_params,
+        accept,
+        if_none_match,
     })
 }
 
@@ -790,7 +822,7 @@ fn parse_target(target: &str) -> Result<(&str, Option<&str>), Denied> {
     Ok((path, query))
 }
 
-fn parse_bearer(raw: &str) -> Result<&str, Denied> {
+pub(super) fn parse_bearer(raw: &str) -> Result<&str, Denied> {
     let trimmed = trim_ows(raw);
     let missing = Denied::Unauthorized {
         invalid_token: false,
@@ -873,7 +905,7 @@ fn accepts_json(values: &[&str]) -> bool {
     exact.or(group).or(any).is_some_and(|q| q > 0.0)
 }
 
-fn parse_quality<'a>(params: impl Iterator<Item = &'a str>) -> Option<f32> {
+pub(super) fn parse_quality<'a>(params: impl Iterator<Item = &'a str>) -> Option<f32> {
     let mut q = 1.0_f32;
     for param in params {
         let param = trim_ows(param);

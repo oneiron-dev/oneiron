@@ -15,11 +15,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The forms other packs write or read: the port `artifacts.kind`, and the reads of a published tree.
 pub use forms_artifacts::{
-    Admission, AnchoredQuote, ArtifactAsked, Block, Carried, CarryAsked, CarryDisposition,
-    CarryReport, CarryStage, EntryRead, FileMade, Pinned, Pointer, PointerNamed, PointerPolicy,
-    Replacement, ReviewBasis, ReviewBatch, ReviewBatchDelivery, ReviewPick, RevisionManifest,
-    SettleMode, ShareScope, TextSpan, TreeAt, TreeEntry, TreeReadAsked, Unit, VersionAsked,
-    VersionRow, VersionSeen,
+    Admission, AnchoredQuote, ArtifactAsked, ArtifactMediaRef, Block, Carried, CarryAsked,
+    CarryDisposition, CarryReport, CarryStage, EntryRead, FileMade, MediaDerivativeSpec,
+    MediaFormat, MediaVariant, Pinned, Pointer, PointerNamed, PointerPolicy, Replacement,
+    ReviewBasis, ReviewBatch, ReviewBatchDelivery, ReviewPick, RevisionManifest, SettleMode,
+    ShareScope, TextSpan, TreeAt, TreeEntry, TreeReadAsked, Unit, VersionAsked, VersionRow,
+    VersionSeen,
 };
 
 /// The names of the forms, as the declaration gives them.
@@ -158,6 +159,8 @@ pub struct BytesRead {
     pub etag: Option<String>,
     /// HTTP-style cache directive (`immutable` for pinned versions, `private, no-cache` for mutable heads/pointers).
     pub cache_control: Option<String>,
+    /// Whole-blob descriptor only for `artifacts.read` with `encoding = "media_ref"`.
+    pub media_ref: Option<ArtifactMediaRef>,
 }
 
 impl Serialize for BytesRead {
@@ -166,7 +169,8 @@ impl Serialize for BytesRead {
             let extra = usize::from(self.bytes_b64.is_some())
                 + usize::from(self.not_modified.is_some())
                 + usize::from(self.etag.is_some())
-                + usize::from(self.cache_control.is_some());
+                + usize::from(self.cache_control.is_some())
+                + usize::from(self.media_ref.is_some());
             let mut s = to.serialize_struct("BytesRead", 6 + extra)?;
             s.serialize_field("version", &self.version)?;
             s.serialize_field("hash", &self.hash)?;
@@ -186,9 +190,14 @@ impl Serialize for BytesRead {
             if self.cache_control.is_some() {
                 s.serialize_field("cache_control", &self.cache_control)?;
             }
+            if self.media_ref.is_some() {
+                s.serialize_field("media_ref", &self.media_ref)?;
+            }
             s.end()
         } else {
-            let tail = if self.cache_control.is_some() {
+            let tail = if self.media_ref.is_some() {
+                5
+            } else if self.cache_control.is_some() {
                 4
             } else if self.etag.is_some() {
                 3
@@ -218,6 +227,9 @@ impl Serialize for BytesRead {
             if tail >= 4 {
                 s.serialize_field("cache_control", &self.cache_control)?;
             }
+            if tail >= 5 {
+                s.serialize_field("media_ref", &self.media_ref)?;
+            }
             s.end()
         }
     }
@@ -243,6 +255,8 @@ impl<'de> Deserialize<'de> for BytesRead {
                 etag: Option<String>,
                 #[serde(default)]
                 cache_control: Option<String>,
+                #[serde(default)]
+                media_ref: Option<ArtifactMediaRef>,
             }
             let h = Human::deserialize(from)?;
             Ok(Self {
@@ -256,6 +270,7 @@ impl<'de> Deserialize<'de> for BytesRead {
                 not_modified: h.not_modified,
                 etag: h.etag,
                 cache_control: h.cache_control,
+                media_ref: h.media_ref,
             })
         } else {
             #[derive(Deserialize)]
@@ -274,6 +289,8 @@ impl<'de> Deserialize<'de> for BytesRead {
                 etag: Option<String>,
                 #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
                 cache_control: Option<String>,
+                #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+                media_ref: Option<ArtifactMediaRef>,
             }
             let w = Wire::deserialize(from)?;
             Ok(Self {
@@ -287,6 +304,7 @@ impl<'de> Deserialize<'de> for BytesRead {
                 not_modified: w.not_modified,
                 etag: w.etag,
                 cache_control: w.cache_control,
+                media_ref: w.media_ref,
             })
         }
     }

@@ -352,3 +352,114 @@ fn artifacts_read_base64_encoding_shrinks_json_and_preserves_raw_compat() {
         words::INVALID_ENCODING
     );
 }
+
+#[test]
+fn artifacts_read_media_ref_eliminates_json_byte_arrays_and_enforces_gate_visibility() {
+    let mut v = vault();
+    let place = Place::whole_world(id("gallery"));
+    let reader = v.let_in("viewer", Some(place));
+    // Synthetic PNG payload (640x480 RGBA header + 16 KiB body bytes)
+    let mut png = Vec::with_capacity(16_416);
+    png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+    png.extend_from_slice(&13u32.to_be_bytes());
+    png.extend_from_slice(b"IHDR");
+    png.extend_from_slice(&640u32.to_be_bytes());
+    png.extend_from_slice(&480u32.to_be_bytes());
+    png.extend_from_slice(&[8, 6, 0, 0, 0]);
+    png.resize(16_416, 0xaa);
+
+    let uploaded: Uploaded = v.owner(
+        verbs::UPLOAD,
+        &Upload {
+            file: None,
+            name: "hero.png".into(),
+            media_type: "image/png".into(),
+            bytes: png.clone(),
+            fork_from: None,
+            made_from: None,
+        },
+        place,
+    );
+    let artifact = file_key(uploaded.file);
+
+    let raw_read: BytesRead = v.owner(
+        verbs::READ,
+        &ReadAsked {
+            artifact: artifact.clone(),
+            version: Some(1),
+            from: 0,
+            len: None,
+            encoding: Some("raw".into()),
+        },
+        place,
+    );
+    let ref_read: BytesRead = v.owner(
+        verbs::READ,
+        &ReadAsked {
+            artifact: artifact.clone(),
+            version: Some(1),
+            from: 0,
+            len: Some(0),
+            encoding: Some("media_ref".into()),
+        },
+        place,
+    );
+
+    assert!(ref_read.bytes.is_empty());
+    assert!(ref_read.bytes_b64.is_none());
+    let mref = ref_read.media_ref.as_ref().expect("media_ref populated");
+    assert_eq!(mref.artifact, artifact);
+    assert_eq!(mref.version, 1);
+    assert_eq!(mref.blob_hash, uploaded.hash);
+    assert_eq!(mref.mime, "image/png");
+    assert_eq!((mref.width, mref.height), (Some(640), Some(480)));
+    assert_eq!(mref.byte_len, png.len() as u64);
+    assert_eq!(
+        mref.etag,
+        format!("\"blake3:{}:full:original\"", uploaded.hash.to_hex())
+    );
+    assert!(mref.media_path.starts_with("/media/v1/artifacts/"));
+    assert!(mref.media_path.contains(&uploaded.hash.to_hex()));
+    assert!(
+        mref.derivatives
+            .iter()
+            .any(|d| d.variant == MediaVariant::Thumb && d.format == MediaFormat::Webp)
+    );
+
+    // JSON payload collapses from >50 KiB JSON number array to a tiny <2 KiB media_ref descriptor.
+    let raw_json = serde_json::to_string(&raw_read).unwrap();
+    let ref_json = serde_json::to_string(&ref_read).unwrap();
+    assert!(ref_json.len() * 20 < raw_json.len());
+    let ref_val: serde_json::Value = serde_json::from_str(&ref_json).unwrap();
+    assert!(ref_val.get("bytes_b64").is_none());
+    assert!(ref_val.get("media_ref").is_some());
+
+    // Gate visibility is strictly enforced for `encoding = "media_ref"`.
+    let member_ref: BytesRead = v.done_by(
+        Some(reader.key.clone()),
+        verbs::READ,
+        &ReadAsked {
+            artifact: artifact.clone(),
+            version: Some(1),
+            from: 0,
+            len: Some(0),
+            encoding: Some("media_ref".into()),
+        },
+        place,
+    );
+    assert_eq!(member_ref, ref_read);
+    v.hold_rows(&[artifact.clone()], Readers::named([]));
+    let denied = v.call_as(
+        &reader.key,
+        verbs::READ,
+        &ReadAsked {
+            artifact,
+            version: Some(1),
+            from: 0,
+            len: Some(0),
+            encoding: Some("media_ref".into()),
+        },
+        place,
+    );
+    assert_eq!(refused(denied).word, words::NO_SUCH_ARTIFACT);
+}

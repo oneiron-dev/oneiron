@@ -109,16 +109,25 @@ impl Act<'_> {
         Ok(done(&units, Batch::new()))
     }
 
-    /// `artifacts.read`: a stretch of one version. Both sources use the same wire encoding.
+    /// `artifacts.read`: one stretch in raw or base64, or a whole-version media descriptor.
     pub(super) fn read(&self, asked: ReadAsked) -> Result<Answer, Refusal> {
         let artifact = self.artifact(&asked.artifact)?;
-        let base64 = parse_encoding(asked.encoding.as_deref())?;
         let pinned_version = asked.version.is_some();
-        let from = asked.from;
-        let len = asked.len;
-        let mut read = self.read_range(artifact, asked)?;
-        let range = stretch(read.total, from, len)?;
-        read.etag = Some(content_etag(&read.hash, read.total, range));
+        let mut read = if asked.encoding.as_deref() == Some("media_ref") {
+            self.read_media_ref(artifact, asked)?
+        } else {
+            let base64 = parse_encoding(asked.encoding.as_deref())?;
+            let from = asked.from;
+            let len = asked.len;
+            let mut read = self.read_range(artifact, asked)?;
+            let range = stretch(read.total, from, len)?;
+            read.etag = Some(content_etag(&read.hash, read.total, range));
+            if base64 {
+                read.bytes_b64 = Some(STANDARD.encode(&read.bytes));
+                read.bytes = Vec::new();
+            }
+            read
+        };
         read.cache_control = Some(
             if pinned_version {
                 CACHE_IMMUTABLE
@@ -127,11 +136,33 @@ impl Act<'_> {
             }
             .into(),
         );
-        if base64 {
-            read.bytes_b64 = Some(STANDARD.encode(&read.bytes));
-            read.bytes = Vec::new();
-        }
         Ok(done(&read, Batch::new()))
+    }
+
+    /// Use the same visible version and blob binding as a byte read. Even a request for a
+    /// zero-length stretch needs the start of the file to probe its dimensions.
+    fn read_media_ref(&self, artifact: Row, asked: ReadAsked) -> Result<BytesRead, Refusal> {
+        let probe = ReadAsked {
+            artifact: asked.artifact.clone(),
+            from: 0,
+            len: Some(crate::media::MEDIA_PROBE_MAX_BYTES),
+            ..asked
+        };
+        let mut read = self.read_range(artifact, probe)?;
+        stretch(read.total, asked.from, asked.len)?;
+        let media_ref = crate::media::build_media_ref(
+            asked.artifact,
+            read.version,
+            read.hash,
+            read.name.clone(),
+            read.media_type.clone(),
+            read.total,
+            &read.bytes,
+        );
+        read.bytes = Vec::new();
+        read.etag = Some(media_ref.etag.clone());
+        read.media_ref = Some(media_ref);
+        Ok(read)
     }
 
     /// A plain file's bytes are this pack's own rows'; another kind's filler answers its file whole.
@@ -155,6 +186,7 @@ impl Act<'_> {
                 not_modified: None,
                 etag: None,
                 cache_control: None,
+                media_ref: None,
             });
         }
         let versions: Vec<VersionSeen> = self.ask(&artifact, port::VERSIONS, &ArtifactAsked { artifact: asked.artifact.clone() })?;
@@ -176,6 +208,7 @@ impl Act<'_> {
             not_modified: None,
             etag: None,
             cache_control: None,
+            media_ref: None,
         })
     }
 

@@ -3,9 +3,11 @@
 //! issuer-qualified keyed seat binding. Unverified or unkeyed seats cannot cross this boundary
 //! (never implicit-machine `ask_raw`).
 
+use super::media::MediaResolver;
 use crate::{HttpContext, KeyedServer, Replies, Server};
 use serde_json::Value;
 use std::net::{Ipv6Addr, SocketAddr};
+use std::sync::Arc;
 
 /// RFC 9728 §3.1 standard well-known prefix for OAuth 2.0 Protected Resource Metadata.
 pub(super) const RESOURCE_METADATA_WELL_KNOWN: &str = "/.well-known/oauth-protected-resource";
@@ -50,6 +52,12 @@ pub trait Access {
         true
     }
     fn seat(&mut self, issuer: &str, subject: &str, scope: &str) -> Option<&Seat>;
+
+    /// Optional host-supplied binary media derivative transcoder and content-addressed cache.
+    /// Invoked strictly AFTER Bearer verification, seat binding, and live Gate authorization.
+    fn media_resolver(&self) -> Option<Arc<dyn MediaResolver>> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -360,6 +368,10 @@ impl AdmittedSeat<'_> {
         self.server
             .tool_input_schema(self.replies, self.context.clone(), tool_name)
             .map_err(|_| Denied::BadRequest)
+    }
+
+    pub(super) fn call_verb(&self, verb: &str, args: Value) -> std::io::Result<Value> {
+        self.server.call_verb_raw(self.context.clone(), verb, args)
     }
 }
 

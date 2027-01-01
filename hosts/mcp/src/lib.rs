@@ -484,6 +484,20 @@ impl KeyedServer<'_> {
             })
             .and_then(|mut tool| tool.as_object_mut().and_then(|o| o.remove("inputSchema"))))
     }
+
+    /// Execute one read-only verb call through the door under the authenticated HTTP seat context
+    /// and bound place, returning the raw door JSON-RPC response (`result` or `error`).
+    /// Never uses implicit-machine `ask_raw` because `KeyedServer` guarantees an enrolled seat key.
+    pub(crate) fn call_verb_raw(
+        &self,
+        ctx: HttpContext,
+        verb: &str,
+        args: Value,
+    ) -> io::Result<Value> {
+        let _guard = HttpDispatchGuard::enter_with(Some(ctx));
+        let request = json!({"verb": verb, "place": self.place, "args": args});
+        door::call_as(&self.server.door, self.key, &request.to_string()).map(|(answer, _)| answer)
+    }
 }
 
 static REPLIES_TOUCH_SEQ: AtomicU64 = AtomicU64::new(1);

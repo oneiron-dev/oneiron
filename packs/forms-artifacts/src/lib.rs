@@ -602,3 +602,231 @@ pub struct ReviewBatchDelivery {
     pub sender: Id,
     pub recipient: Id,
 }
+
+/// Relative HTTP prefix for content-addressed binary artifact media delivery.
+pub const MEDIA_ENDPOINT_PREFIX: &str = "/media/v1/artifacts";
+
+/// Output image format for a media derivative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum MediaFormat {
+    Webp,
+    Avif,
+    Original,
+}
+
+impl MediaFormat {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Webp => "webp",
+            Self::Avif => "avif",
+            Self::Original => "original",
+        }
+    }
+
+    pub const fn extension(self) -> &'static str {
+        match self {
+            Self::Webp => "webp",
+            Self::Avif => "avif",
+            Self::Original => "bin",
+        }
+    }
+
+    pub fn mime_type(self, original_mime: &str) -> &str {
+        match self {
+            Self::Webp => "image/webp",
+            Self::Avif => "image/avif",
+            Self::Original => original_mime,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        if raw.eq_ignore_ascii_case("webp") {
+            Some(Self::Webp)
+        } else if raw.eq_ignore_ascii_case("avif") {
+            Some(Self::Avif)
+        } else if raw.eq_ignore_ascii_case("original") {
+            Some(Self::Original)
+        } else {
+            None
+        }
+    }
+}
+
+/// Target size variant for a media derivative.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum MediaVariant {
+    Thumb,
+    Preview,
+    Full,
+}
+
+impl MediaVariant {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Thumb => "thumb",
+            Self::Preview => "preview",
+            Self::Full => "full",
+        }
+    }
+
+    pub const fn default_max_width(self) -> Option<u32> {
+        match self {
+            Self::Thumb => Some(320),
+            Self::Preview => Some(1280),
+            Self::Full => None,
+        }
+    }
+
+    pub const fn default_max_height(self) -> Option<u32> {
+        match self {
+            Self::Thumb => Some(320),
+            Self::Preview => Some(1280),
+            Self::Full => None,
+        }
+    }
+
+    pub const fn default_quality(self) -> u8 {
+        match self {
+            Self::Thumb => 75,
+            Self::Preview => 82,
+            Self::Full => 90,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        if raw.eq_ignore_ascii_case("thumb") {
+            Some(Self::Thumb)
+        } else if raw.eq_ignore_ascii_case("preview") {
+            Some(Self::Preview)
+        } else if raw.eq_ignore_ascii_case("full") {
+            Some(Self::Full)
+        } else {
+            None
+        }
+    }
+}
+
+/// Declarative descriptor for one content-addressed media derivative variant.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct MediaDerivativeSpec {
+    pub variant: MediaVariant,
+    pub format: MediaFormat,
+    pub max_width: Option<u32>,
+    pub max_height: Option<u32>,
+    pub quality: Option<u8>,
+}
+
+impl MediaDerivativeSpec {
+    pub fn for_variant(variant: MediaVariant, format: MediaFormat) -> Self {
+        Self {
+            variant,
+            format,
+            max_width: variant.default_max_width(),
+            max_height: variant.default_max_height(),
+            quality: Some(variant.default_quality()),
+        }
+    }
+
+    pub fn original() -> Self {
+        Self {
+            variant: MediaVariant::Full,
+            format: MediaFormat::Original,
+            max_width: None,
+            max_height: None,
+            quality: None,
+        }
+    }
+
+    pub fn effective_max_width(&self) -> Option<u32> {
+        self.max_width.or_else(|| self.variant.default_max_width())
+    }
+
+    pub fn effective_max_height(&self) -> Option<u32> {
+        self.max_height
+            .or_else(|| self.variant.default_max_height())
+    }
+
+    pub fn effective_quality(&self) -> u8 {
+        self.quality
+            .unwrap_or_else(|| self.variant.default_quality())
+    }
+
+    /// Strong immutable ETag for `blob_hash` under this derivative specification.
+    pub fn etag(&self, blob_hash: &BlobHash) -> String {
+        let hex = blob_hash.to_hex();
+        let w = self.effective_max_width();
+        let h = self.effective_max_height();
+        if self.variant == MediaVariant::Full
+            && self.format == MediaFormat::Original
+            && w.is_none()
+            && h.is_none()
+        {
+            format!("\"blake3:{hex}:full:original\"")
+        } else {
+            format!(
+                "\"blake3:{hex}:{}:{}:w{}:h{}:q{}\"",
+                self.variant.as_str(),
+                self.format.as_str(),
+                w.unwrap_or(0),
+                h.unwrap_or(0),
+                self.effective_quality(),
+            )
+        }
+    }
+
+    /// Query fragment appending this derivative's parameters to [`ArtifactMediaRef::media_path`].
+    pub fn query_params(&self) -> String {
+        let mut out = format!(
+            "variant={}&format={}",
+            self.variant.as_str(),
+            self.format.as_str()
+        );
+        if let Some(w) = self.effective_max_width() {
+            out.push_str(&format!("&w={w}"));
+        }
+        if let Some(h) = self.effective_max_height() {
+            out.push_str(&format!("&h={h}"));
+        }
+        if let Some(q) = self.quality {
+            out.push_str(&format!("&q={q}"));
+        }
+        out
+    }
+}
+
+/// Zero-JSON-array binary media handle returned by `artifacts.read` with `encoding = "media_ref"`.
+/// Carries content-addressed metadata, probed pixel dimensions, strong immutable `ETag`, and the
+/// binary HTTP endpoint path (`media_path`) that re-verifies caller Gate access on every request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArtifactMediaRef {
+    pub artifact: RowKey,
+    pub version: u64,
+    pub blob_hash: BlobHash,
+    pub name: String,
+    pub mime: String,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub byte_len: u64,
+    pub etag: String,
+    pub media_path: String,
+    pub derivatives: Vec<MediaDerivativeSpec>,
+}
+
+/// Strong immutable `ETag` for an artifact blob, optionally specialized to one derivative spec.
+pub fn artifact_media_etag(blob_hash: &BlobHash, spec: Option<&MediaDerivativeSpec>) -> String {
+    match spec {
+        Some(spec) => spec.etag(blob_hash),
+        None => MediaDerivativeSpec::original().etag(blob_hash),
+    }
+}
+
+/// Relative binary HTTP path binding `blob_hash` to its Gate-authorized `artifact` row and
+/// `version` for O(1) live authorization checks at the HTTP media endpoint.
+pub fn artifact_media_path(artifact: &RowKey, version: u64, blob_hash: &BlobHash) -> String {
+    let key_hex = core_pack_api::base::hex::encode(&artifact.key);
+    format!(
+        "{MEDIA_ENDPOINT_PREFIX}/{}?artifact={}:{key_hex}&version={version}",
+        blob_hash.to_hex(),
+        artifact.table.as_str(),
+    )
+}

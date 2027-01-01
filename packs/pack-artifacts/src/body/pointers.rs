@@ -408,6 +408,7 @@ impl Act<'_> {
                 not_modified: Some(true),
                 etag: Some(etag),
                 cache_control: Some(cache_control.into()),
+                media_ref: None,
             };
             return Ok(done(&read, Batch::new()));
         }
@@ -433,6 +434,7 @@ impl Act<'_> {
             not_modified: None,
             etag: Some(etag),
             cache_control: Some(cache_control.into()),
+            media_ref: None,
         };
         Ok(done(&read, Batch::new()))
     }

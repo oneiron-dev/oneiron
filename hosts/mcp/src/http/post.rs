@@ -10,10 +10,10 @@
 
 use super::access::{Access, Configured, Denied, Resource, trim_ows};
 use super::routes::{
-    Mode, denied_response, handle_configured, is_tchar, parse_content_length, valid_header_name,
-    valid_header_value,
+    Mode, denied_response, handle_configured_wire, is_tchar, parse_content_length,
+    valid_header_name, valid_header_value,
 };
-use super::{Request, Response};
+use super::{Request, WireResponse};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::io::{self, ErrorKind, Read, Write};
@@ -376,8 +376,8 @@ fn handle_stream_with_resource<'a>(
         Err(_) => {
             // Fail closed if the Setting snapshot cannot be parsed; never fall back to
             // hardcoded limits and never touch access or vault state.
-            let response = denied_response(None, Denied::InternalError);
-            let _ = write_http_response(
+            let response = WireResponse::from(denied_response(None, Denied::InternalError));
+            let _ = write_http_wire_response(
                 &mut stream,
                 &response,
                 None,
@@ -395,22 +395,32 @@ fn handle_stream_with_resource<'a>(
             close_stream(stream);
             return;
         }
-        WireOutcome::Error(denied) => denied_response(None, denied),
+        WireOutcome::Error(denied) => WireResponse::from(denied_response(None, denied)),
         WireOutcome::Request(owned) => {
             // Evaluate books/resource and clock only AFTER the request has been completely read so
             // every request is judged against the books and time as they are at that moment.
             let Ok((resource, access)) = load_resource() else {
-                let response = denied_response(None, Denied::InternalError);
-                let _ =
-                    write_http_response(&mut stream, &response, deadline, Some(io_timeout), stop);
+                let response = WireResponse::from(denied_response(None, Denied::InternalError));
+                let _ = write_http_wire_response(
+                    &mut stream,
+                    &response,
+                    deadline,
+                    Some(io_timeout),
+                    stop,
+                );
                 close_stream(stream);
                 return;
             };
             let Ok(configured) = Configured::parse_strict_loopback(&resource, configured_addr)
             else {
-                let response = denied_response(None, Denied::InternalError);
-                let _ =
-                    write_http_response(&mut stream, &response, deadline, Some(io_timeout), stop);
+                let response = WireResponse::from(denied_response(None, Denied::InternalError));
+                let _ = write_http_wire_response(
+                    &mut stream,
+                    &response,
+                    deadline,
+                    Some(io_timeout),
+                    stop,
+                );
                 close_stream(stream);
                 return;
             };
@@ -426,12 +436,12 @@ fn handle_stream_with_resource<'a>(
                 headers: &header_refs,
                 body: &owned.body,
             };
-            handle_configured(&configured, req, request_now, access, Mode::LoopbackPost)
+            handle_configured_wire(&configured, req, request_now, access, Mode::LoopbackPost)
         }
     };
     // Write once and close immediately. A lost reply (peer disconnect/write error) is never
     // interpreted as permission to retry dispatch.
-    let _ = write_http_response(&mut stream, &response, deadline, Some(io_timeout), stop);
+    let _ = write_http_wire_response(&mut stream, &response, deadline, Some(io_timeout), stop);
     close_stream(stream);
 }
 
@@ -993,6 +1003,7 @@ fn reason_phrase(status: u16) -> &'static str {
     match status {
         200 => "OK",
         202 => "Accepted",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -1012,9 +1023,9 @@ fn reason_phrase(status: u16) -> &'static str {
     }
 }
 
-fn write_http_response(
+fn write_http_wire_response(
     stream: &mut TcpStream,
-    response: &Response,
+    response: &WireResponse,
     deadline: Option<Instant>,
     io_timeout: Option<Duration>,
     stop: Option<&AtomicBool>,
@@ -1028,9 +1039,10 @@ fn write_http_response(
         (None, Some(dur)) => Some(Instant::now() + dur),
         (None, None) => None,
     };
-    let mut wire = Vec::with_capacity(256 + response.body.len());
+    let body = response.body.as_bytes();
+    let mut head = Vec::with_capacity(256);
     let _ = write!(
-        wire,
+        head,
         "HTTP/1.1 {} {}\r\n",
         response.status,
         reason_phrase(response.status)
@@ -1043,23 +1055,35 @@ fn write_http_response(
         if name.eq_ignore_ascii_case("content-length") {
             has_content_length = true;
         }
-        let _ = write!(wire, "{name}: {value}\r\n");
+        let _ = write!(head, "{name}: {value}\r\n");
     }
-    if !has_content_length {
-        let _ = write!(wire, "Content-Length: {}\r\n", response.body.len());
+    if !has_content_length && response.status != 304 {
+        let _ = write!(head, "Content-Length: {}\r\n", body.len());
     }
-    wire.extend_from_slice(b"Connection: close\r\n\r\n");
-    wire.extend_from_slice(response.body.as_bytes());
+    head.extend_from_slice(b"Connection: close\r\n\r\n");
 
+    write_slice_with_deadline(stream, &head, write_deadline, stop)?;
+    if response.status != 304 && !body.is_empty() {
+        write_slice_with_deadline(stream, body, write_deadline, stop)?;
+    }
+    stream.flush()
+}
+
+fn write_slice_with_deadline(
+    stream: &mut TcpStream,
+    data: &[u8],
+    write_deadline: Option<Instant>,
+    stop: Option<&AtomicBool>,
+) -> io::Result<()> {
     let mut written = 0usize;
-    while written < wire.len() {
+    while written < data.len() {
         if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
             return Err(io::Error::new(ErrorKind::Interrupted, "server stopping"));
         }
         let timeout = next_read_timeout(write_deadline, stop)
             .map_err(|_| io::Error::new(ErrorKind::TimedOut, "write timed out"))?;
         stream.set_write_timeout(timeout)?;
-        match stream.write(&wire[written..]) {
+        match stream.write(&data[written..]) {
             Ok(0) => return Err(io::Error::new(ErrorKind::WriteZero, "write zero")),
             Ok(n) => written += n,
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
@@ -1072,5 +1096,5 @@ fn write_http_response(
             Err(e) => return Err(e),
         }
     }
-    stream.flush()
+    Ok(())
 }
