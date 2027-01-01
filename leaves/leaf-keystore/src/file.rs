@@ -28,8 +28,8 @@ use std::path::{Path, PathBuf};
 
 use zeroize::Zeroizing;
 
-use crate::key_dir::{self, SweepHold, TempFile};
-use crate::sealed_bytes::check_sealed_len;
+use crate::key_dir::{self, SweepHold, TempFile, io_error as io};
+use crate::sealed_bytes::{check_sealed_len, sealed_file_name};
 use crate::{
     DeviceKeystore, KeystoreError, KeystoreLocality, KeystoreSlot, Result, SEALED_BYTES_MAX,
     SealedBytesName, SealedBytesStore,
@@ -65,20 +65,13 @@ impl LocalFileKeystore {
         if !tag.exists() {
             fs::write(&tag, CACHEDIR_TAG).map_err(io)?;
         }
-        let this = Self { dir };
-        // FIX 8019: sweep every slot's and sealed value's stale temporary
-        // files once; a file it cannot remove waits for a later sweep.
-        let _ = this.sweep_temps(None);
-        Ok(this)
+        // Stale files that cannot be swept at open are retried on erase.
+        let _ = key_dir::sweep_temps(&dir, None);
+        Ok(Self { dir })
     }
 
     fn path(&self, slot: &KeystoreSlot) -> PathBuf {
         self.dir.join(format!("{}.key", slot.name()))
-    }
-
-    /// The file of one sealed value, under a suffix no slot file has.
-    fn sealed_path(&self, name: &SealedBytesName) -> PathBuf {
-        self.dir.join(sealed_file_name(name))
     }
 
     /// The key directory, checked and canonical: the hardware tier keeps its
@@ -92,14 +85,7 @@ impl LocalFileKeystore {
         File::open(&self.dir).and_then(|d| d.sync_all()).map_err(io)
     }
 
-    /// A private temporary file holding `bytes`, beside the file it will
-    /// become, written under the writer's hold on the key directory
-    /// ([`key_dir::write_temp`]): its own shared one, or `swept`, the hold
-    /// of the sweep before a write over an old value. `stem` is that file's
-    /// name. The hardware tier writes its own through this one. On Apple a
-    /// file that inherited an access control list from the directory is
-    /// refused before `bytes` reach it.
-    pub(crate) fn write_temp(
+    fn write_temp(
         &self,
         stem: &str,
         bytes: &[u8],
@@ -112,18 +98,53 @@ impl LocalFileKeystore {
         key_dir::write_temp(&self.dir, stem, bytes, swept, refuse_new)
     }
 
-    /// Removes stale temporary files for one slot, or for every slot and
-    /// sealed value (FIX 8019, [`key_dir::sweep_temps`]), and reports a file
-    /// it could not remove.
-    pub(crate) fn sweep_temps(&self, slot: Option<&KeystoreSlot>) -> std::io::Result<()> {
-        key_dir::sweep_temps(&self.dir, slot.map(KeystoreSlot::name).as_deref())
+    /// Hard links never replace a filled slot. An unsuccessful sweep is
+    /// retried by delete, since create never retires an old secret.
+    pub(crate) fn create_file<B: AsRef<[u8]>>(
+        &self,
+        path: &Path,
+        stem: &str,
+        prepare: impl FnOnce() -> Result<B>,
+    ) -> Result<()> {
+        let _ = key_dir::sweep_temps(&self.dir, Some(stem));
+        let bytes = prepare()?;
+        let (tmp, written) = self.write_temp(stem, bytes.as_ref(), None);
+        let linked = written.and_then(|()| fs::hard_link(&tmp.path, path));
+        let _ = fs::remove_file(&tmp.path);
+        match linked {
+            Ok(()) => self.sync_dir(),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(KeystoreError::AlreadyExists),
+            Err(e) => Err(io(e)),
+        }
     }
 
-    /// Ends an erase: syncs the directory, so neither the removal of the
-    /// file nor of a stale copy comes back after a crash, then reports a
-    /// stale copy that `swept` could not remove. A key directory that is gone
-    /// took every file in it along.
-    pub(crate) fn sync_erase(&self, swept: std::io::Result<()>) -> Result<()> {
+    /// Sweep before asking the TPM to seal anything. Keep the exclusive
+    /// hold through rename so a concurrent writer cannot leave an old copy.
+    pub(crate) fn overwrite_file<B: AsRef<[u8]>>(
+        &self,
+        path: &Path,
+        stem: &str,
+        prepare: impl FnOnce() -> Result<B>,
+    ) -> Result<()> {
+        let swept = key_dir::sweep_and_hold(&self.dir, stem).map_err(io)?;
+        let bytes = prepare()?;
+        let (tmp, written) = self.write_temp(stem, bytes.as_ref(), Some(swept));
+        if let Err(e) = written.and_then(|()| fs::rename(&tmp.path, path)) {
+            let _ = fs::remove_file(&tmp.path);
+            return Err(io(e));
+        }
+        self.sync_dir()
+    }
+
+    /// Sweep even an absent entry. Sync any successful removals before
+    /// reporting a stale copy that could not be removed.
+    pub(crate) fn delete_file(&self, path: &Path, stem: &str) -> Result<()> {
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(io(e)),
+        }
+        let swept = key_dir::sweep_temps(&self.dir, Some(stem));
         match File::open(&self.dir).and_then(|d| d.sync_all()) {
             Ok(()) => {}
             Err(e) if e.kind() == ErrorKind::NotFound => {}
@@ -165,44 +186,15 @@ impl DeviceKeystore for LocalFileKeystore {
         Ok(Some(secret))
     }
 
-    /// Writes a private temporary file, then links it into place. A crash leaves
-    /// either no slot or a whole one, and the link never replaces a filled slot.
     fn create(&self, slot: &KeystoreSlot, secret: &[u8; 32]) -> Result<()> {
-        // FIX 8019: sweep this slot's stale temporary files before writing.
-        // The slot is empty, so a file that stays holds no value the slot
-        // has now; the slot's delete reports such a file.
-        let _ = self.sweep_temps(Some(slot));
-        let path = self.path(slot);
-        let (tmp, written) = self.write_temp(&slot.name(), secret, None);
-        let linked = written.and_then(|()| fs::hard_link(&tmp.path, &path));
-        // FIX 8019: a failed removal is swept by a later open, create or delete.
-        let _ = fs::remove_file(&tmp.path);
-        match linked {
-            Ok(()) => self.sync_dir(),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => Err(KeystoreError::AlreadyExists),
-            Err(e) => Err(io(e)),
-        }
+        self.create_file(&self.path(slot), &slot.name(), || Ok(secret))
     }
 
-    /// Removes the slot's file, and then every stale temporary copy of it
-    /// (FIX 8019), also when the slot's file is gone already. A copy that
-    /// stays is an error.
     fn delete(&self, slot: &KeystoreSlot) -> Result<()> {
-        match fs::remove_file(self.path(slot)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(io(e)),
-        }
-        self.sync_erase(self.sweep_temps(Some(slot)))
+        self.delete_file(&self.path(slot), &slot.name())
     }
 
-    /// Writes a private temporary file, then renames it over the filled slot:
-    /// one rename, so a reader opens the old file or the new one, never none.
-    /// An empty slot is `Ok(false)` and nothing is written; a delete racing
-    /// the rename may leave the slot holding `secret`. A stale copy of the
-    /// old secret goes first, and one that stays is an error before
-    /// anything is written. The sweep's hold lasts until the new file is in
-    /// place, so no writer's copy appears between the two.
+    // A delete racing the rename may leave the slot holding `secret`.
     fn replace(&self, slot: &KeystoreSlot, secret: &[u8; 32]) -> Result<bool> {
         let path = self.path(slot);
         match fs::symlink_metadata(&path) {
@@ -211,15 +203,7 @@ impl DeviceKeystore for LocalFileKeystore {
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
             Err(e) => return Err(io(e)),
         }
-        let swept = key_dir::sweep_and_hold(&self.dir, &slot.name()).map_err(io)?;
-        // `tmp` keeps the sweep's hold until it is dropped, after the rename.
-        let (tmp, written) = self.write_temp(&slot.name(), secret, Some(swept));
-        let renamed = written.and_then(|()| fs::rename(&tmp.path, &path));
-        if renamed.is_err() {
-            let _ = fs::remove_file(&tmp.path);
-        }
-        renamed.map_err(io)?;
-        self.sync_dir()?;
+        self.overwrite_file(&path, &slot.name(), || Ok(secret))?;
         Ok(true)
     }
 
@@ -232,14 +216,9 @@ impl DeviceKeystore for LocalFileKeystore {
     }
 }
 
-/// `<name>.sealed`: the file of one sealed value in the key directory.
-fn sealed_file_name(name: &SealedBytesName) -> String {
-    format!("{}.sealed", name.name())
-}
-
 impl SealedBytesStore for LocalFileKeystore {
     fn get_sealed(&self, name: &SealedBytesName) -> Result<Option<Vec<u8>>> {
-        let file = match File::open(self.sealed_path(name)) {
+        let file = match File::open(self.dir.join(sealed_file_name(name))) {
             Ok(file) => file,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(io(e)),
@@ -262,42 +241,16 @@ impl SealedBytesStore for LocalFileKeystore {
         Ok(Some(sealed))
     }
 
-    /// Writes a private temporary file, then renames it into place: one
-    /// rename, so a reader opens the old file or the new one, and a crash
-    /// leaves one of the two whole.
     fn put_sealed(&self, name: &SealedBytesName, sealed: &[u8]) -> Result<()> {
         check_sealed_len(sealed)?;
-        // A stale copy of an earlier value under this name goes first, and
-        // one that stays is an error before anything is written. `tmp`
-        // keeps the sweep's hold until the new file is in place.
-        let swept = key_dir::sweep_and_hold(&self.dir, &sealed_file_name(name)).map_err(io)?;
-        let (tmp, written) = self.write_temp(&sealed_file_name(name), sealed, Some(swept));
-        let renamed = written.and_then(|()| fs::rename(&tmp.path, self.sealed_path(name)));
-        if renamed.is_err() {
-            let _ = fs::remove_file(&tmp.path);
-        }
-        renamed.map_err(io)?;
-        self.sync_dir()
+        let stem = sealed_file_name(name);
+        self.overwrite_file(&self.dir.join(&stem), &stem, || Ok(sealed))
     }
 
-    /// Removes the value's file, and then every stale temporary copy of it,
-    /// also when the value's file is gone already. A copy that stays is an
-    /// error.
     fn delete_sealed(&self, name: &SealedBytesName) -> Result<()> {
-        match fs::remove_file(self.sealed_path(name)) {
-            Ok(()) => {}
-            Err(e) if e.kind() == ErrorKind::NotFound => {}
-            Err(e) => return Err(io(e)),
-        }
-        self.sync_erase(key_dir::sweep_temps(
-            &self.dir,
-            Some(&sealed_file_name(name)),
-        ))
+        let stem = sealed_file_name(name);
+        self.delete_file(&self.dir.join(&stem), &stem)
     }
-}
-
-fn io(e: std::io::Error) -> KeystoreError {
-    KeystoreError::Platform("io", e.raw_os_error().map_or(-1, i64::from))
 }
 
 #[cfg(target_vendor = "apple")]

@@ -49,6 +49,18 @@ impl SealedBytesName {
     }
 }
 
+/// A slot name starts with hex. The "s" keeps these Apple accounts and
+/// Windows DPAPI bindings separate even for a value named after its slot.
+#[cfg(any(target_vendor = "apple", windows, test))]
+pub(crate) fn tagged_name(name: &SealedBytesName) -> String {
+    format!("sealed-bytes:{}", name.name())
+}
+
+#[cfg(any(unix, windows, test))]
+pub(crate) fn sealed_file_name(name: &SealedBytesName) -> String {
+    format!("{}.sealed", name.name())
+}
+
 /// A this-device-only home for bytes the caller sealed. A keystore that has
 /// one hands it out through [`crate::DeviceKeystore::sealed_bytes`]. Its
 /// methods carry `sealed` in their names, so a keystore that is both homes

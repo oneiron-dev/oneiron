@@ -1,21 +1,10 @@
 // COPIED FROM crates/oneiron-keystore/src/dpapi_names.rs @ fc850abbb26
-//! The Windows tier's names: the file each slot and each sealed value rests
-//! in, and the extra entropy DPAPI seals it with. They are here, and not with
-//! the DPAPI calls, so that every platform's tests run them: the calls
-//! themselves run only on Windows.
-//!
-//! A slot's file is `<slot name>.dpapi` and its entropy is the slot's name
-//! (OF-168). A sealed value's file is `<name>.sealed`, and its entropy is its
-//! name behind a tag that no slot's name starts with. So a sealed value shares
-//! no file with a slot, and neither one's file opens as the other, also for a
-//! slot and the sealed value kept under that slot's own name.
+//! Windows DPAPI files bind their contents to the slot name or its
+//! tagged counterpart. Existing records need both names to remain stable.
 
+pub(crate) use crate::sealed_bytes::sealed_file_name;
+use crate::sealed_bytes::tagged_name;
 use crate::{KeystoreSlot, SealedBytesName};
-
-/// What a sealed value's entropy starts with. A slot's name starts with its
-/// vault id in hex, and `s` is no hex digit, so no slot's entropy starts with
-/// this.
-const SEALED_ENTROPY_TAG: &str = "sealed-bytes:";
 
 /// The file of one slot in the key directory.
 pub(crate) fn slot_file_name(slot: &KeystoreSlot) -> String {
@@ -27,16 +16,8 @@ pub(crate) fn slot_entropy(slot: &KeystoreSlot) -> Vec<u8> {
     slot.name().into_bytes()
 }
 
-/// The file of one sealed value in the key directory, under a suffix no slot
-/// file has.
-pub(crate) fn sealed_file_name(name: &SealedBytesName) -> String {
-    format!("{}.sealed", name.name())
-}
-
-/// The extra entropy one sealed value's file is sealed with: the tag, then
-/// the value's name.
 pub(crate) fn sealed_entropy(name: &SealedBytesName) -> Vec<u8> {
-    format!("{SEALED_ENTROPY_TAG}{}", name.name()).into_bytes()
+    tagged_name(name).into_bytes()
 }
 
 #[cfg(test)]

@@ -37,7 +37,7 @@ use windows_sys::Win32::Security::Cryptography::{
 use zeroize::{Zeroize, Zeroizing};
 
 use crate::dpapi_names::{sealed_entropy, sealed_file_name, slot_entropy, slot_file_name};
-use crate::key_dir::{self, SweepHold, TempFile};
+use crate::key_dir::{self, SweepHold, TempFile, io_error as io};
 use crate::sealed_bytes::check_sealed_len;
 use crate::{
     DeviceKeystore, KeystoreAssurance, KeystoreError, KeystoreLocality, KeystoreSlot, Result,
@@ -372,8 +372,4 @@ fn last_error(call: &'static str) -> KeystoreError {
             .raw_os_error()
             .map_or(-1, i64::from),
     )
-}
-
-fn io(e: std::io::Error) -> KeystoreError {
-    KeystoreError::Platform("io", e.raw_os_error().map_or(-1, i64::from))
 }

@@ -58,6 +58,7 @@
 
 use std::borrow::Cow;
 
+use core_base::hex::encode_into;
 use zeroize::Zeroizing;
 
 #[cfg(target_vendor = "apple")]
@@ -189,16 +190,12 @@ impl SlotKind {
             Self::KitPiece(slot) => return slot.label(),
             Self::LegalCloneOrder(order) => {
                 let mut label = String::from("legal-clone-order-");
-                for byte in order {
-                    push_hex(&mut label, byte);
-                }
+                encode_into(&order, &mut label);
                 return Cow::Owned(label);
             }
             Self::RecoveryHold(successor) => {
                 let mut label = String::from("recovery-hold-");
-                for byte in successor {
-                    push_hex(&mut label, byte);
-                }
+                encode_into(&successor, &mut label);
                 return Cow::Owned(label);
             }
         };
@@ -262,9 +259,7 @@ impl KitPieceSlot {
             Self::RecoveryRootPendingInstall(kit) => (kit, "install"),
         };
         let mut label = String::from("kit-piece-recovery-root-pending-");
-        for byte in kit {
-            push_hex(&mut label, byte);
-        }
+        encode_into(&kit, &mut label);
         label.push('-');
         label.push_str(half);
         Cow::Owned(label)
@@ -292,21 +287,13 @@ impl KeystoreSlot {
     pub fn name(&self) -> String {
         let label = self.kind.label();
         let mut name = String::with_capacity(64 + 1 + 32 + 1 + label.len());
-        for byte in self.vault_id {
-            push_hex(&mut name, byte);
-        }
+        encode_into(&self.vault_id, &mut name);
         name.push('.');
-        for byte in self.install {
-            push_hex(&mut name, byte);
-        }
+        encode_into(&self.install, &mut name);
         name.push('.');
         name.push_str(&label);
         name
     }
-}
-
-fn push_hex(name: &mut String, byte: u8) {
-    core_base::hex::encode_into(&[byte], name);
 }
 
 /// Where a backend's secrets can travel.
@@ -483,9 +470,7 @@ pub fn platform_keystore(
     #[cfg(all(unix, not(target_vendor = "apple")))]
     {
         let _ = service;
-        Ok(std::sync::Arc::new(LocalFileKeystore::open(
-            dir, vault_dirs,
-        )?))
+        file_keystore(dir, vault_dirs)
     }
     #[cfg(windows)]
     {

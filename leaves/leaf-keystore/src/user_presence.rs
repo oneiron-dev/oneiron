@@ -1,6 +1,5 @@
 // COPIED FROM crates/oneiron-keystore/src/user_presence.rs @ fc850abbb26
-//! Confirming that this device's user is present now (row OWNER-CONFIRM-SHEET;
-//! owner ruling 15 Nov, OWNER-KEY-PRESENCE = B).
+//! User presence checks before signing an owner action.
 //!
 //! The engine asks before it signs an owner's act with the owner key. The
 //! question goes through whatever unlocks the device: biometry, else the
@@ -39,12 +38,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use gate::{PresenceConfirmation, PresenceGate};
 pub use platform_codes::WindowsScreenSession;
+pub use timing::{DEVICE_PIN_WAIT_SECS, PRESENCE_WINDOW_SECS, PresenceInstant};
 
 mod gate;
 mod platform_codes;
-
-/// How long one confirm lasts, in seconds: the owner's 15 minutes.
-pub const PRESENCE_WINDOW_SECS: u64 = 15 * 60;
+mod timing;
 
 /// How long a device's prompt stays up with no answer, in seconds. After it
 /// the prompt is taken down and the confirm answers
@@ -59,10 +57,6 @@ pub const SCREEN_LOCK_POLL_MS: u64 = 1000;
 /// starts the wait of [`DEVICE_PIN_WAIT_SECS`] (Engine ruling 15 Nov,
 /// OCS-PIN-WRONG-TRIES = A).
 pub const DEVICE_PIN_WRONG_TRIES: u32 = 5;
-
-/// How long a device takes no device PIN after [`DEVICE_PIN_WRONG_TRIES`]
-/// wrong ones in a row, in seconds.
-pub const DEVICE_PIN_WAIT_SECS: u64 = 15 * 60;
 
 /// Whether a device can ask its user to confirm.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -231,18 +225,6 @@ pub fn platform_user_presence() -> Arc<dyn UserPresence> {
     Arc::new(crate::macos_presence::MacosUserPresence::new())
 }
 
-/// One reading of this device's two clocks, both in milliseconds.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PresenceInstant {
-    /// The wall clock, since the Unix epoch. It counts the time the device
-    /// slept, and the user or the network may set it.
-    pub wall_ms: u64,
-    /// The monotonic clock, since an origin the clock fixed when it was
-    /// made. It never goes back, and on most platforms it stands still
-    /// while the device sleeps.
-    pub monotonic_ms: u64,
-}
-
 /// The clocks a [`PresenceWindow`] reads.
 pub trait PresenceClock: Send + Sync + 'static {
     /// Both clocks now. The window reads it while it holds its own lock, so
@@ -338,24 +320,19 @@ impl PresenceWindow {
         Self::new(Arc::new(SystemPresenceClock::new()))
     }
 
-    /// Whether a confirm still holds. A window found ended stays ended: a
-    /// clock that moves back later never opens it again.
+    /// An expired window stays closed even if the clock moves back.
+    /// Expiry also releases any key held by the backend.
     #[must_use]
     pub fn is_open(&self) -> bool {
+        // A reading taken before the lock could predate a concurrent
+        // confirmation and look like a clock rollback.
         let mut state = self.state();
-        self.still_open(&mut state)
-    }
-
-    /// Whether a confirm still holds now, for a caller that holds the
-    /// window's lock. A window found over is closed.
-    fn still_open(&self, state: &mut WindowState) -> bool {
-        // Read under the lock. A reading taken before it could be older than
-        // a confirm stored meanwhile, and would end that confirm as a clock
-        // set back.
         let now = self.clock.now();
-        let open = state.confirmed.is_some_and(|at| within_window(at, now));
+        let open = state
+            .confirmed
+            .is_some_and(|at| timing::within_window(at, now));
         if !open {
-            self.close(state);
+            self.close(&mut state);
         }
         open
     }
@@ -368,13 +345,6 @@ impl PresenceWindow {
         {
             backend.window_ended();
         }
-    }
-
-    /// Closes a window whose time is over. The watch calls it when no act
-    /// comes to read the window, so the backend is told all the same.
-    fn close_when_over(&self) {
-        let mut state = self.state();
-        let _open = self.still_open(&mut state);
     }
 
     /// Begins a confirm. Call it before the prompt shows, and hand the
@@ -412,19 +382,6 @@ impl PresenceWindow {
     fn state(&self) -> MutexGuard<'_, WindowState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
-}
-
-/// Whether `now` is less than [`PRESENCE_WINDOW_SECS`] after `at` on both
-/// clocks. A clock behind `at` was set back, which ends the window.
-fn within_window(at: PresenceInstant, now: PresenceInstant) -> bool {
-    let window_ms = PRESENCE_WINDOW_SECS * 1000;
-    let (Some(wall), Some(monotonic)) = (
-        now.wall_ms.checked_sub(at.wall_ms),
-        now.monotonic_ms.checked_sub(at.monotonic_ms),
-    ) else {
-        return false;
-    };
-    wall < window_ms && monotonic < window_ms
 }
 
 #[cfg(any(test, feature = "test-keystore"))]

@@ -1,37 +1,16 @@
 // COPIED FROM crates/oneiron-keystore/src/apple_names.rs @ fc850abbb26
-//! The Apple tiers' names: the keychain account each slot's item and each
-//! sealed value's item is filed under. They are here, and not with the
-//! Security framework calls, so that every platform's tests run them: the
-//! calls themselves run only on an Apple device.
-//!
-//! A slot's account is the slot's name (OF-168). A sealed value's account is
-//! its name behind a tag that no slot's name starts with. The hardware tier
-//! files one more item beside its slots: the record that selects its enclave
-//! key, under an account of its own. So under one keychain service a sealed
-//! value shares no item with a slot or with that record, also for a slot and
-//! the sealed value kept under that slot's own name.
+//! Stable keychain accounts for both Apple tiers.
 
-use crate::{KeystoreSlot, SealedBytesName};
+use crate::KeystoreSlot;
+#[cfg(test)]
+use crate::SealedBytesName;
+pub(crate) use crate::sealed_bytes::tagged_name as sealed_account;
 
 /// The account of the record that selects the hardware tier's enclave key.
-/// A slot's account starts with its vault and install ids in hex, and a
-/// sealed value's with the tag below, so neither is ever this one.
 pub(crate) const SELECTOR_ACCOUNT: &str = "enclave-key-selector.v1";
 
-/// What a sealed value's account starts with. A slot's name starts with its
-/// vault id in hex, and `s` is no hex digit, so no slot's account starts with
-/// this.
-const SEALED_ACCOUNT_TAG: &str = "sealed-bytes:";
-
-/// The account one slot's item is filed under: the slot's name.
 pub(crate) fn slot_account(slot: &KeystoreSlot) -> String {
     slot.name()
-}
-
-/// The account one sealed value's item is filed under: the tag, then the
-/// value's name.
-pub(crate) fn sealed_account(name: &SealedBytesName) -> String {
-    format!("{SEALED_ACCOUNT_TAG}{}", name.name())
 }
 
 #[cfg(test)]

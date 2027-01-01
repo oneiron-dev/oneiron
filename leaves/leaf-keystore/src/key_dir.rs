@@ -428,7 +428,7 @@ fn temp_name_parts(name: &str) -> Option<(&str, u32)> {
     Some((stem, pid.parse().ok()?))
 }
 
-fn io_error(e: io::Error) -> KeystoreError {
+pub(crate) fn io_error(e: io::Error) -> KeystoreError {
     KeystoreError::Platform("io", e.raw_os_error().map_or(-1, i64::from))
 }
 
