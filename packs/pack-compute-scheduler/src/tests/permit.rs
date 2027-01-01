@@ -4,7 +4,7 @@ use super::made_up::*;
 use crate::forms::rent::UpOutcome;
 use crate::forms::*;
 use crate::names::{data, provider, words};
-use crate::permit::{self, Move, Stuck, step};
+use crate::permit::{self, Choice, Move, Stuck, step};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::Moment;
 use proofs_host::models::id;
@@ -45,6 +45,9 @@ pub fn waiting() -> PermitRow {
         since: NOW,
         plan: None,
         effect: None,
+        approved: Vec::new(),
+        placed: false,
+        quotes_from: 0,
         domains: Vec::new(),
         meter: None,
         yes: None,
@@ -130,15 +133,18 @@ impl Ev {
         let offer = |n: u8| Box::new(offer(u64::from(n) + 1));
         match self {
             Ev::Local => Move::TakeOwned,
-            Ev::Choose(n) => Move::Choose {
+            Ev::Choose(n) => Move::Choose(Choice {
                 offer: offer(n),
                 effect: ids("effect", n),
                 domains: vec![id("billing")],
-            },
-            Ev::AskCash(n) => Move::AskCash {
+                approved: vec![permit.draw_rule_rev.clone()],
+            }),
+            Ev::AskCash(n) => Move::AskCash(Choice {
                 offer: offer(n),
                 effect: ids("effect", n),
-            },
+                domains: Vec::new(),
+                approved: vec![permit.draw_rule_rev.clone()],
+            }),
             Ev::Withdraw => Move::Withdraw,
             Ev::Deny | Ev::NeverStarted => Move::Deny(denial(permit.round)),
             Ev::Request => Move::Request {
@@ -206,6 +212,8 @@ proptest! {
             // A cancelled attempt is never chosen for again.
             prop_assert!(permit.cancel.is_none() || next.phase != AttemptPhase::Waiting);
             prop_assert_eq!(next.plan.is_some(), next.effect.is_some());
+            // The rows a choice was approved under are pinned with it, and go with it.
+            prop_assert!(next.plan.is_some() || next.approved.is_empty() && next.domains.is_empty());
             permit = next;
         }
         // No round is paid under twice: the effect of each has the round in it.
@@ -235,10 +243,13 @@ fn a_word_frees_no_money_and_a_doubt_asks_nobody_else() {
         assert_eq!(to(P::Active, Move::Told(outcome)), Ok(P::Active));
         assert_eq!(to(P::Finished, Move::Told(outcome)), Ok(P::Finished));
     }
-    let choose = || Move::Choose {
-        offer: Box::new(offer(2)),
-        effect: id("another"),
-        domains: Vec::new(),
+    let choose = || {
+        Move::Choose(Choice {
+            offer: Box::new(offer(2)),
+            effect: id("another"),
+            domains: Vec::new(),
+            approved: Vec::new(),
+        })
     };
     for phase in [
         P::Requested,
@@ -281,6 +292,22 @@ fn a_word_frees_no_money_and_a_doubt_asks_nobody_else() {
         to(P::AwaitYes, Ev::RequestOnAYes.of(&waiting())),
         Ok(P::Requested)
     );
+}
+
+/// The issuer may be reserving for what is taken back: it is followed by what it would draw on until the Gate says
+/// what became of the money. A choice nobody reserves for is simply over.
+#[test]
+fn what_is_taken_back_while_it_is_issued_stays_to_be_found() {
+    let chosen = step(&waiting(), Ev::Choose(0).of(&waiting()), NOW).unwrap();
+    let back = step(&chosen, Ev::Cancel.of(&chosen), NOW).unwrap();
+    assert_eq!(back.phase, AttemptPhase::Cancelled);
+    assert_eq!(
+        (&back.effect, &back.domains),
+        (&chosen.effect, &chosen.domains)
+    );
+    assert!(permit::is_unsettled(&back) && !permit::is_unsettled(&chosen));
+    let waited = step(&waiting(), Ev::Cancel.of(&waiting()), NOW).unwrap();
+    assert!(!permit::is_unsettled(&waited));
 }
 
 #[test]

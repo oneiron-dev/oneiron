@@ -6,6 +6,7 @@ use crate::forms::seen::{
     Blocked, Candidate, CashOption, FundingView, Pick, Plan, RankKey, Take, Why, WhyKind,
 };
 use crate::forms::{BillUnit, FundingTier, V1};
+use crate::offer::is_cash;
 use crate::rank;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
@@ -29,8 +30,24 @@ pub struct Bid {
 }
 
 impl Bid {
+    /// Nothing that could be taken there, for these reasons.
+    pub fn none((provider, account): (&Name, &Id), blocked: Vec<Blocked>) -> Bid {
+        Bid {
+            provider: provider.clone(),
+            account: *account,
+            class: String::new(),
+            region: String::new(),
+            funding: FundingTier::FreeLocal,
+            unit: None,
+            maximum: 0,
+            take: None,
+            key: None,
+            blocked,
+        }
+    }
+
     fn is_cash(&self) -> bool {
-        matches!(self.funding, FundingTier::OnDemandCash { .. })
+        is_cash(&self.funding)
     }
 
     /// Its key, if it may be taken.
@@ -40,17 +57,8 @@ impl Bid {
     }
 
     fn candidate(&self) -> Candidate {
-        Candidate {
-            provider: self.provider.clone(),
-            account: self.account,
-            class: self.class.clone(),
-            region: self.region.clone(),
-            funding: self.funding.clone(),
-            unit: self.unit.clone(),
-            maximum: self.maximum,
-            key: self.open().cloned(),
-            blocked: self.blocked.clone(),
-        }
+        made!(Candidate: self => provider account class region funding unit maximum blocked;
+            key: self.open().cloned())
     }
 }
 
@@ -70,35 +78,23 @@ fn cash_option(bid: &Bid) -> Option<CashOption> {
 /// Chooses. `most` bounds what is listed, and never what is looked at.
 pub fn decide(bids: &[Bid], view: FundingView, most: usize, now: Moment) -> Plan {
     let (cash, free): (Vec<&Bid>, Vec<&Bid>) = bids.iter().partition(|bid| bid.is_cash());
-    let mut open: Vec<(&RankKey, &Bid)> = free
-        .iter()
-        .filter_map(|bid| Some((bid.open()?, *bid)))
-        .collect();
+    let open = free.iter().filter_map(|bid| Some((bid.open()?, *bid)));
+    let mut open: Vec<(&RankKey, &Bid)> = open.collect();
     open.sort_by(|a, b| a.0.cmp(b.0));
     open.dedup_by(|a, b| a.0 == b.0);
     let best = open.first();
     let pick = best.and_then(|(key, bid)| {
-        let take = bid.take.clone()?;
-        Some(Pick {
-            key: (*key).clone(),
-            take,
-        })
+        let (key, take) = ((*key).clone(), bid.take.clone()?);
+        Some(Pick { key, take })
     });
-    let mut shut: Vec<Candidate> = free
-        .iter()
-        .filter(|bid| bid.open().is_none())
-        .map(|bid| bid.candidate())
-        .collect();
-    shut.sort_by_key(|one| crate::forms::encode(one));
+    let shut = free.iter().filter(|bid| bid.open().is_none());
+    let mut shut: Vec<Candidate> = shut.map(|bid| bid.candidate()).collect();
+    shut.sort_by_key(crate::forms::encode);
     shut.dedup();
-    let free_by = shut
-        .iter()
-        .filter(|_| pick.is_none())
-        .flat_map(|one| &one.blocked);
-    let free_by = free_by
-        .filter_map(|why| why.clears_at)
-        .filter(|at| *at > now)
-        .min();
+    let waits = shut.iter().filter(|_| pick.is_none());
+    let waits = waits.flat_map(|one| &one.blocked);
+    let clears = waits.filter_map(|why| why.clears_at);
+    let free_by = clears.filter(|at| *at > now).min();
     let mut options: Vec<CashOption> = Vec::new();
     if view == FundingView::ShowCash || pick.is_none() {
         options = cash.iter().filter_map(|bid| cash_option(bid)).collect();
@@ -106,10 +102,8 @@ pub fn decide(bids: &[Bid], view: FundingView, most: usize, now: Moment) -> Plan
         options.dedup();
     }
     let mut why = Vec::new();
-    if !open
-        .iter()
-        .any(|(_, bid)| bid.funding == FundingTier::FreeLocal)
-    {
+    let owned = |bid: &Bid| bid.funding == FundingTier::FreeLocal;
+    if !open.iter().any(|(_, bid)| owned(bid)) {
         why.push(Why {
             kind: WhyKind::NoOwnedFit,
             over: None,
@@ -118,12 +112,8 @@ pub fn decide(bids: &[Bid], view: FundingView, most: usize, now: Moment) -> Plan
         });
     }
     if let Some((first, _)) = best {
-        why.extend(
-            open.iter()
-                .skip(1)
-                .take(most)
-                .map(|(key, _)| rank::why(first, key)),
-        );
+        let rest = open.iter().skip(1).take(most);
+        why.extend(rest.map(|(key, _)| rank::why(first, key)));
     }
     let all = open.iter().map(|(_, bid)| bid.candidate()).chain(shut);
     let mut candidates: Vec<Candidate> = all.take(most.saturating_add(1)).collect();

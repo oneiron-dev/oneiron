@@ -1,4 +1,4 @@
-//! The statement of a balance, against the one it was copied from and against a wide count of its own (CS-4).
+//! What a balance owes, against the count it was copied from and against a wide count of its own (CS-4).
 
 use super::made_up::near;
 use crate::ledger::fold::*;
@@ -7,20 +7,21 @@ use pack_gpu_jobs::quote::credit as first;
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 
-const SCOPE: Scope<'static> = Scope {
-    project: "ws-a",
-    account: "acct-promo",
-    period: "one",
-    unit: "usd",
-};
 const EFFECTS: [&str; 5] = ["e0", "e1", "e2", "e3", "e4"];
 
 #[derive(Clone, Debug)]
 struct Book {
-    snapshot: Snapshot<'static>,
-    policy: Policy,
+    as_of: Moment,
+    through: Moment,
+    max_age_ms: u64,
     now: Moment,
-    entries: Vec<Entry<'static>>,
+    entries: Vec<(&'static str, Charge)>,
+}
+
+impl Book {
+    fn statement(&self, entries: &[(&str, Charge)], through: Moment) -> Result<Statement, Denial> {
+        statement((self.as_of, through), entries, self.max_age_ms, self.now)
+    }
 }
 
 fn kind() -> impl Strategy<Value = Kind> {
@@ -32,124 +33,77 @@ fn kind() -> impl Strategy<Value = Kind> {
 }
 
 fn charge(through: u64) -> impl Strategy<Value = Charge> {
-    let vcpus = || prop_oneof![9 => 0u32..4, 1 => Just(u32::MAX)];
     prop_oneof![
         4 => (near(through), near(100)).prop_map(|(at, amount)| Charge::Settled { at: Moment(at), amount }),
-        4 => (kind(), near(100), vcpus()).prop_map(|(kind, bound, vcpus)| Charge::Held { kind, bound, vcpus }),
-        1 => (kind(), prop::option::weighted(0.8, near(100)), vcpus())
-            .prop_map(|(kind, cap, vcpus)| Charge::Unreadable { kind, cap, vcpus }),
+        4 => (kind(), near(100)).prop_map(|(kind, bound)| Charge::Held { kind, bound }),
+        1 => (kind(), prop::option::weighted(0.8, near(100))).prop_map(|(kind, cap)| Charge::Unreadable { kind, cap }),
     ]
 }
 
 fn book() -> impl Strategy<Value = Book> {
     let times = prop_oneof![
-        8 => (1_000u64..2_000, 0u64..50, near(900), near(5_000)).prop_map(|(w, lag, age, left)| {
-            let as_of = w + lag;
-            let now = as_of.saturating_add(age);
-            (w, as_of, now, now.saturating_add(left))
-        }),
-        2 => any::<(u64, u64, u64, u64)>(),
+        8 => (1_000u64..2_000, 0u64..50, near(900)).prop_map(|(w, lag, age)| (w, w + lag, (w + lag).saturating_add(age))),
+        2 => any::<(u64, u64, u64)>(),
     ];
-    let scope = prop_oneof![
-        30 => Just(SCOPE),
-        1 => Just(Scope { unit: "jpy", ..SCOPE }),
-        1 => Just(Scope { account: "acct-other", ..SCOPE }),
-    ];
-    times.prop_flat_map(move |(through, as_of, now, ends_at)| {
-        let entry = (
-            scope.clone(),
-            prop::sample::select(&EFFECTS[..]),
-            charge(through),
-        )
-            .prop_map(|(scope, effect, charge)| Entry {
-                scope,
-                effect,
-                charge,
-            });
+    times.prop_flat_map(move |(through, as_of, now)| {
+        let entry = (prop::sample::select(&EFFECTS[..]), charge(through));
         // Some entries stand twice, as a replay tells them.
         let entries = prop::collection::vec((entry, prop::bool::weighted(0.3)), 0..6);
-        let bounds = (Just(900u64), near(4_000), near(50), near(1_000));
-        (entries, bounds).prop_map(
-            move |(entries, (max_age_ms, margin_ms, floor, credit))| Book {
-                snapshot: Snapshot {
-                    scope: SCOPE,
-                    as_of: Moment(as_of),
-                    through: Moment(through),
-                    ends_at: Moment(ends_at),
-                    credit,
-                    vcpu_cap: 8,
-                },
-                policy: Policy {
-                    max_age_ms,
-                    margin_ms,
-                    floor,
-                },
-                now: Moment(now),
-                entries: entries
-                    .into_iter()
-                    .flat_map(|(one, twice)| vec![one; 1 + usize::from(twice)])
-                    .collect(),
-            },
-        )
+        entries.prop_map(move |entries| Book {
+            as_of: Moment(as_of),
+            through: Moment(through),
+            max_age_ms: 900,
+            now: Moment(now),
+            entries: entries
+                .into_iter()
+                .flat_map(|(one, twice)| vec![one; 1 + usize::from(twice)])
+                .collect(),
+        })
     })
 }
 
-/// The one it was copied from, asked the same.
+/// The one it was copied from, asked the same: of one balance, with no floor and nothing to count beside.
 fn by_the_first(book: &Book) -> Result<first::Statement, first::Denial> {
-    let scope = |s: Scope<'static>| first::Scope {
-        project: s.project,
-        account: s.account,
-        period: s.period,
-        unit: s.unit,
+    let scope = first::Scope {
+        project: "ws-a",
+        account: "acct-promo",
+        period: "one",
+        unit: "usd",
     };
-    let kind = |kind| match kind {
+    let of = |kind| match kind {
         Kind::Own => first::Kind::Own,
         Kind::Independent => first::Kind::Independent,
         Kind::Retained => first::Kind::Retained,
     };
-    let entry = |one: &Entry<'static>| first::Entry {
-        scope: scope(one.scope),
-        effect: one.effect,
-        charge: match one.charge {
+    let entry = |(effect, charge): &(&'static str, Charge)| first::Entry {
+        scope,
+        effect,
+        charge: match *charge {
             Charge::Settled { at, amount } => first::Charge::Settled { at, amount },
-            Charge::Held {
-                kind: k,
+            Charge::Held { kind, bound } => first::Charge::Held {
+                kind: of(kind),
                 bound,
-                vcpus,
-            } => first::Charge::Held {
-                kind: kind(k),
-                bound,
-                vcpus,
+                vcpus: 0,
             },
-            Charge::Unreadable {
-                kind: k,
+            Charge::Unreadable { kind, cap } => first::Charge::Unreadable {
+                kind: of(kind),
                 cap,
-                vcpus,
-            } => first::Charge::Unreadable {
-                kind: kind(k),
-                cap,
-                vcpus,
+                vcpus: 0,
             },
         },
     };
-    let s = &book.snapshot;
     let snapshot = first::Snapshot {
-        scope: scope(s.scope),
-        as_of: s.as_of,
-        through: s.through,
-        ends_at: s.ends_at,
-        credit: s.credit,
-        vcpu_cap: s.vcpu_cap,
+        scope,
+        as_of: book.as_of,
+        through: book.through,
+        ends_at: Moment(u64::MAX),
+        credit: 0,
+        vcpu_cap: 8,
     };
-    let Policy {
-        max_age_ms,
-        margin_ms,
-        floor,
-    } = book.policy;
     let policy = first::Policy {
-        max_age_ms,
-        margin_ms,
-        floor,
+        max_age_ms: book.max_age_ms,
+        margin_ms: 0,
+        floor: 0,
         max_span_ms: 1,
     };
     let entries: Vec<_> = book.entries.iter().map(entry).collect();
@@ -157,60 +111,34 @@ fn by_the_first(book: &Book) -> Result<first::Statement, first::Denial> {
 }
 
 /// The same count in numbers that hold any sum; `None`: it is denied, for one reason or another.
-fn by_hand(book: &Book) -> Option<(i128, u128, u128)> {
-    let s = &book.snapshot;
-    let fresh = book.now >= s.as_of && book.now.0 - s.as_of.0 <= book.policy.max_age_ms;
-    let ends = s.ends_at.0 >= book.policy.margin_ms;
-    let ours = book.entries.iter().all(|one| one.scope == SCOPE);
+fn by_hand(book: &Book) -> Option<(u128, u128)> {
+    let fresh = book.now >= book.as_of && book.now.0 - book.as_of.0 <= book.max_age_ms;
     let mut by_effect: BTreeMap<&str, (Option<Charge>, Option<Charge>)> = BTreeMap::new();
     let mut one_word = true;
-    for one in &book.entries {
-        let (held, settled) = by_effect.entry(one.effect).or_default();
-        let slot = if matches!(one.charge, Charge::Settled { .. }) {
+    for (effect, charge) in &book.entries {
+        let (held, settled) = by_effect.entry(effect).or_default();
+        let slot = if matches!(charge, Charge::Settled { .. }) {
             settled
         } else {
             held
         };
-        one_word &= slot.is_none_or(|before| before == one.charge);
-        *slot = Some(one.charge);
+        one_word &= slot.is_none_or(|before| before == *charge);
+        *slot = Some(*charge);
     }
-    let (mut spent, mut held, mut vcpus) = (0u128, [0u128; 3], 0u128);
+    let (mut spent, mut held) = (0u128, 0u128);
     for (hold, settled) in by_effect.values() {
         match settled.or(*hold)? {
-            Charge::Settled { at, amount } => {
-                spent += if at > s.through {
-                    u128::from(amount)
-                } else {
-                    0
-                }
-            }
-            Charge::Held {
-                kind,
-                bound: amount,
-                vcpus: v,
-            }
+            Charge::Settled { at, amount } if at > book.through => spent += u128::from(amount),
+            Charge::Settled { .. } => {}
+            Charge::Held { bound: amount, .. }
             | Charge::Unreadable {
-                kind,
-                cap: Some(amount),
-                vcpus: v,
-            } => {
-                held[kind as usize] += u128::from(amount);
-                vcpus += u128::from(v);
-            }
+                cap: Some(amount), ..
+            } => held += u128::from(amount),
             Charge::Unreadable { cap: None, .. } => return None,
         }
     }
-    let owed = spent + held.iter().sum::<u128>();
-    let whole = owed + u128::from(book.policy.floor) <= u128::from(u64::MAX)
-        && vcpus <= u128::from(u32::MAX);
-    let holds = fresh && ends && ours && one_word && whole;
-    holds.then(|| {
-        (
-            i128::from(s.credit) - owed as i128 - i128::from(book.policy.floor),
-            spent,
-            owed,
-        )
-    })
+    let owed = spent + held;
+    (fresh && one_word && owed <= u128::from(u64::MAX)).then_some((spent, owed))
 }
 
 proptest! {
@@ -218,32 +146,31 @@ proptest! {
 
     #[test]
     fn the_copy_says_what_the_first_says_and_what_a_wide_count_says(book in book(), turn in 0usize..8) {
-        let said = statement(&book.snapshot, &book.entries, book.policy, book.now);
+        let said = book.statement(&book.entries, book.through);
         let first = by_the_first(&book);
+        // A denial is the same one on both sides.
         prop_assert_eq!(said.as_ref().map_err(|d| format!("{d:?}")).err(), first.as_ref().map_err(|d| format!("{d:?}")).err());
         if let (Ok(a), Ok(b)) = (&said, &first) {
-            prop_assert_eq!((a.credit, a.spent, a.committed, a.independent, a.retained, a.floor),
-                            (b.credit, b.spent, b.committed, b.independent, b.retained, b.floor));
-            prop_assert_eq!((a.free, a.used_vcpus, a.vcpu_cap, a.stop_at), (b.free, b.used_vcpus, b.vcpu_cap, b.stop_at));
+            prop_assert_eq!((a.spent, a.committed, a.independent, a.retained), (b.spent, b.committed, b.independent, b.retained));
+            prop_assert_eq!(i128::from(a.owed().unwrap()), -b.free);
         }
-        let counted = said.as_ref().ok().map(|s| (s.free, u128::from(s.spent), u128::from(s.owed().unwrap())));
+        let counted = said.as_ref().ok().map(|s| (u128::from(s.spent), u128::from(s.owed().unwrap())));
         prop_assert_eq!(counted, by_hand(&book));
         // The order of the entries is no part of it.
         let mut turned = book.entries.clone();
         turned.reverse();
         turned.rotate_left(turn.min(book.entries.len()));
-        prop_assert_eq!(statement(&book.snapshot, &turned, book.policy, book.now).ok(), said.ok());
+        prop_assert_eq!(book.statement(&turned, book.through), said);
     }
 
     /// As the reading comes to hold more, what was posted moves into it: less is counted beside it, never more.
     #[test]
     fn a_later_reading_counts_no_charge_twice(book in book(), by in 0u64..3) {
-        let later = Snapshot { through: Moment(book.snapshot.through.0.saturating_add(by)), ..book.snapshot };
-        let now = statement(&book.snapshot, &book.entries, book.policy, book.now);
-        let then = statement(&later, &book.entries, book.policy, book.now);
+        let now = book.statement(&book.entries, book.through);
+        let then = book.statement(&book.entries, Moment(book.through.0.saturating_add(by)));
         if let (Ok(now), Ok(then)) = (now, then) {
             prop_assert!(then.spent <= now.spent);
-            prop_assert_eq!(then.free - now.free, i128::from(now.spent) - i128::from(then.spent));
+            prop_assert_eq!(now.owed().unwrap() - then.owed().unwrap(), now.spent - then.spent);
         }
     }
 }

@@ -12,9 +12,10 @@ use crate::forms::seen::{
 };
 use crate::forms::stored::{self, Kept};
 use crate::forms::{
-    AccountRow, AttemptPhase, CashRisk, DomainStatus, DrawRuleRow, LeaseRow, MeterFailRow,
-    Revision, Switch, UnknownRow, V1, VolumeUsageRow,
+    AccountRow, AttemptPhase, CashRisk, DomainStatus, DrawRuleRow, LeaseRow, OfAccount, Switch,
+    UnknownRow, V1, VolumeUsageRow,
 };
+use crate::leak::Stored;
 use crate::ledger::chain::drain;
 use crate::names::words;
 use crate::spec;
@@ -22,7 +23,8 @@ use crate::{leak, permit};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::store::{Batch, Row};
+use core_pack_api::rows::scope::Place;
+use core_pack_api::rows::store::Batch;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The leases of one page.
@@ -32,23 +34,16 @@ impl Entry<'_> {
     /// The rules that let the caller draw here now.
     fn his_rules(&self) -> Vec<DrawRuleRow> {
         let him = [self.cx.actor.id, self.cx.for_whom.id];
-        let rules = self.all::<DrawRuleRow>(&[], Cut::Around(&self.cx.place));
-        let rules = rules.into_iter().map(|(_, rule)| rule);
-        rules
-            .filter(|rule| {
-                him.contains(&rule.subject) && !rule.revoked && rule.expires > self.cx.at
-            })
-            .collect()
+        let rules = self.rules_of(&self.cx.place, &him);
+        rules.map(|(_, rule)| rule).collect()
     }
 
     /// `compute.plan`: where it would run now. An order of the same words is chosen for in the same way.
     pub(super) fn plan(&self) -> Result<Answer, Refusal> {
         Settings(self.cx).must_be_enabled()?;
         let a: ComputeAsk = self.args()?;
-        spec::well_formed(&a.spec).map_err(|why| {
-            let text = "the workload cannot run anywhere as it is written";
-            refuse(why.word, text)
-        })?;
+        let why = "the workload cannot run anywhere as it is written";
+        spec::well_formed(&a.spec).map_err(|no| refuse(no.word, why))?;
         let rules = self.his_rules();
         let mut rules = rules.iter();
         let rule = match a.draw_rule {
@@ -59,7 +54,7 @@ impl Entry<'_> {
             place: &self.cx.place,
             workload: a.workload_pin.as_ref(),
             spec: &a.spec,
-            trust: spec::trust_of(self.by_the_owner().is_ok()),
+            trust: self.trust_in(a.workload_pin.as_ref()),
             class: a.class,
             limits: &a.limits,
             rule,
@@ -81,7 +76,8 @@ impl Entry<'_> {
     pub(super) fn credits_status(&self) -> Result<Answer, Refusal> {
         let a: CreditsAsk = self.args()?;
         let (book, owner) = (Book::read(self), self.is_owner());
-        let rules = self.his_rules();
+        let rules = self.his_rules().into_iter();
+        let named: Vec<Id> = rules.flat_map(|rule| rule.buckets).collect();
         let here = &self.cx.place;
         let wanted = |provider: &Name| a.provider.as_ref().is_none_or(|one| one == provider);
         let chains = match owner {
@@ -90,25 +86,20 @@ impl Entry<'_> {
         };
         let mut buckets = Vec::new();
         for chain in chains.iter().filter(|one| wanted(&one.account.provider)) {
-            let named = |one| {
-                let mut ids = rules.iter().flat_map(|rule| &rule.buckets);
-                ids.any(|id| catalog::names(one, id))
-            };
-            if owner || chain.tranches.iter().all(|(bucket, _)| named(bucket)) {
+            if owner || catalog::names_all(chain, &named) {
                 self.bucket_lines(&book, chain, owner, &mut buckets);
             }
         }
-        let accounts = book.accounts.iter().filter(|(row, one)| {
+        let accounts = book.accounts.rows().filter(|(row, one)| {
             let near = here.is_inside(&row.place) || row.place.is_inside(here);
             owner && near && wanted(&one.provider)
         });
+        let accounts = accounts.map(|(_, one)| self.account_line(&book, one));
         let seen = CreditsSeen {
             v: V1,
             at: self.cx.at,
             buckets,
-            accounts: accounts
-                .map(|(_, one)| self.account_line(&book, one))
-                .collect(),
+            accounts: accounts.collect(),
         };
         Ok(answer(&seen, Batch::new()))
     }
@@ -158,50 +149,28 @@ impl Entry<'_> {
             let figure = |n: u64| if owner { n } else { 0 };
             let is = (bucket.bucket, bucket.period);
             let free = left.as_ref().and_then(|left| left.get(&is).copied());
-            into.push(BucketLine {
-                bucket: bucket.bucket,
-                period: bucket.period,
-                provider: bucket.provider.clone(),
-                account: bucket.account,
-                funding: bucket.tier.clone(),
-                unit: bucket.pay.as_ref().map(|pay| pay.unit.clone()),
-                granted: figure(bucket.granted),
-                free_now: free.filter(|_| owner),
-                stop_new_floor: figure(policy.stop_new_floor),
-                end_all_floor: figure(policy.end_all_floor),
-                burn_by: Some(bucket.closes_at),
-                status,
+            into.push(made!(BucketLine: bucket => bucket period provider account; funding: bucket.tier.clone(),
+                unit: bucket.pay.as_ref().map(|pay| pay.unit.clone()), granted: figure(bucket.granted),
+                free_now: free.filter(|_| owner), stop_new_floor: figure(policy.stop_new_floor),
+                end_all_floor: figure(policy.end_all_floor), burn_by: Some(bucket.closes_at), status,
                 cash: reading.map_or(CashRisk::Unknown, |one| one.cash),
                 auto_top_up: reading.map_or(Switch::Unknown, |one| one.auto_top_up),
-                as_of: standing.as_ref().map(|one| one.as_of),
-                through: standing.as_ref().map(|one| one.through),
-                blocked: reasons.clone(),
-            });
+                as_of: standing.as_ref().map(|one| one.as_of), through: standing.as_ref().map(|one| one.through),
+                blocked: reasons.clone()));
         }
     }
 
     fn account_line(&self, book: &Book, one: &AccountRow) -> AccountLine {
-        let at = stored::meter_fail(&one.provider, &one.account);
-        let failed = self.find::<MeterFailRow>(&at, Cut::All);
-        let failed = failed.map(|(_, failed)| failed);
-        AccountLine {
-            provider: one.provider.clone(),
-            account: one.account,
-            label: one.label.clone(),
-            enabled_for_create: one.enabled_for_create,
-            open: book.open_of(one, None),
-            max_open: one.max_open,
-            read_at: book.reading(&one.billing_domain).map(|one| one.as_of),
-            failing_since: failed.as_ref().map(|one| one.failed_since),
-            word: failed.map(|one| one.word),
-        }
+        let meter = book.meter(one.at());
+        let (failing_since, word) = meter.and_then(|one| one.failing.clone()).unzip();
+        made!(AccountLine: one => provider account label enabled_for_create max_open;
+            open: book.open_of(one, None), read_at: meter.and_then(|one| one.read_at), failing_since, word)
     }
 
     // ---- Leases ----
 
-    fn lease_seen(&self, lease: LeaseRow, it: &Leased) -> Option<LeaseSeen> {
-        let at = stored::lease_state(&lease.lease);
-        let row = self.view.get(&at)?;
+    fn lease_seen(&self, lease: &LeaseRow, it: &Leased) -> Option<LeaseSeen> {
+        let row = self.view.get(&stored::lease_state(&lease.lease))?;
         let state = it.state.as_ref()?;
         // The attempt went on without it: nothing had been made, or it is paid.
         let phase = match (it.is_its_round(), it.is_given_back()) {
@@ -209,33 +178,16 @@ impl Entry<'_> {
             (false, true) => AttemptPhase::Cancelled,
             (false, false) => AttemptPhase::Finished,
         };
-        Some(LeaseSeen {
-            v: V1,
-            lease: lease.lease,
-            lease_rev: Revision {
-                row: at,
-                version: row.version(),
-            },
-            key: lease.key,
-            provider: lease.provider,
-            account: lease.account,
-            class: lease.class,
-            region: lease.region,
-            isolation: lease.isolation,
-            phase,
-            state: state.state.clone(),
-            unit: lease.unit,
-            maximum: lease.maximum,
-            started_at: state.started_at,
-            stop_by: lease.stop_by,
-            done: state.done,
-        })
+        Some(
+            made!(LeaseSeen: lease => lease key provider account class region isolation unit maximum stop_by,
+            state => state started_at done; v: V1, lease_rev: state.rev(&row), phase),
+        )
     }
 
     pub(super) fn read_lease(&self) -> Result<Answer, Refusal> {
         let a: LeaseRefArgs = self.args()?;
         let (lease, it) = self.his_lease(&a.lease, None)?;
-        let seen = self.lease_seen(lease, &it);
+        let seen = self.lease_seen(&lease, &it);
         let seen = seen.ok_or_else(|| not_found("lease"))?;
         Ok(answer(&seen, Batch::new()))
     }
@@ -244,18 +196,17 @@ impl Entry<'_> {
     pub(super) fn list_leases(&self) -> Result<Answer, Refusal> {
         let a: LeasesAsk = self.args()?;
         let all = self.all::<LeaseRow>(&[], Cut::Inside).into_iter();
-        let mut his = all
-            .map(|(_, lease)| lease)
-            .filter(|lease| a.after.is_none_or(|after| lease.lease > after))
-            .filter(|lease| a.provider.as_ref().is_none_or(|one| *one == lease.provider))
-            .filter_map(|lease| {
-                let it = Leased::of(self, &lease.create_key)?;
-                let his = self.holds(&it.permit.actor, &lease.holder);
-                let open =
-                    !it.is_gone() && !matches!(it.state.as_ref()?.state, RentState::Gone { .. });
-                (his && (open || !a.open_only)).then(|| self.lease_seen(lease, &it))?
-            })
-            .collect::<Vec<_>>();
+        let wanted = all.map(|(_, lease)| lease).filter(|lease| {
+            a.after.is_none_or(|after| lease.lease > after)
+                && a.provider.as_ref().is_none_or(|one| *one == lease.provider)
+        });
+        let his = wanted.filter_map(|lease| {
+            let it = Leased::of(self, &lease.create_key)?;
+            let his = self.holds(&it.permit.actor, &lease.holder);
+            let open = !it.is_gone() && !matches!(it.state.as_ref()?.state, RentState::Gone { .. });
+            (his && (open || !a.open_only)).then(|| self.lease_seen(&lease, &it))?
+        });
+        let mut his: Vec<LeaseSeen> = his.collect();
         his.sort_by_key(|one| one.lease);
         let more = his.len() > LEASES_PAGE;
         his.truncate(LEASES_PAGE);
@@ -280,103 +231,60 @@ impl Entry<'_> {
         let book = Book::read(self);
         let wanted = |domain: &Id| a.storage_domain.is_none_or(|one| one == *domain);
         let mut volumes = Vec::new();
-        let mut counted: BTreeMap<Id, u64> = BTreeMap::new();
-        let mut count = |domain: Id, bytes: u64| {
-            let sum = counted.entry(domain).or_default();
-            *sum = sum.saturating_add(bytes);
-        };
-        let rev = |row: &Row, key| Revision {
-            row: key,
-            version: row.version(),
-        };
         for (row, one) in self.all::<VolumeUsageRow>(&[], Cut::Inside) {
-            if !wanted(&one.storage_domain) {
-                continue;
-            }
-            count(one.storage_domain, one.peak_bytes);
-            let made = book
-                .boxes()
-                .find(|made| made.create_key == one.resource.create_key);
+            let made = book.made(&one.resource.create_key);
             let policy = made.and_then(|made| self.policy_of(made));
-            volumes.push(VolumeLine {
-                storage_domain: one.storage_domain,
-                volume_rev: rev(&row, one.row_key()),
-                peak_bytes: one.peak_bytes,
-                mounted: one.mounted,
-                scratch: one.scratch,
-                last_used_at: one.last_used_at,
-                reaped_at: policy.and_then(|policy| leak::reaped_at(&one, &policy)),
-                word: one.word.clone(),
-                resource: one.resource,
-            });
+            volumes.push(made!(VolumeLine: one => storage_domain peak_bytes mounted scratch last_used_at word resource;
+                volume_rev: one.rev(&row), reaped_at: policy.and_then(|policy| leak::reaped_at(&one, &policy))));
         }
         for (row, one) in self.all::<UnknownRow>(&[], Cut::Inside) {
-            if !wanted(&one.storage_domain) {
-                continue;
-            }
-            count(one.storage_domain, one.bytes);
-            volumes.push(VolumeLine {
-                storage_domain: one.storage_domain,
-                volume_rev: rev(&row, one.row_key()),
-                peak_bytes: one.bytes,
-                mounted: None,
-                scratch: false,
-                last_used_at: None,
-                reaped_at: None,
-                word: Some(words::UNKNOWN_RESOURCE),
-                resource: one.resource,
-            });
+            volumes.push(made!(VolumeLine: one => storage_domain resource; volume_rev: one.rev(&row),
+                peak_bytes: one.bytes, mounted: None, scratch: false, last_used_at: None, reaped_at: None,
+                word: Some(words::UNKNOWN_RESOURCE)));
         }
-        let accounts = book.accounts.iter().filter(|(row, one)| {
+        volumes.retain(|one| wanted(&one.storage_domain));
+        let accounts = book.accounts.rows().filter(|(row, one)| {
             row.place.is_inside(&self.cx.place) && wanted(&one.storage_domain)
         });
-        let (mut caps, mut whole) = (BTreeMap::<Id, u64>::new(), true);
+        // What is counted, and against what, is what an order is held to.
+        let mut stored = BTreeMap::<Id, Stored>::new();
         for (_, one) in accounts {
-            let cap = book.storage_cap(one);
-            let of_it = caps.entry(one.storage_domain).or_insert(cap);
-            *of_it = cap.min(*of_it);
-            // A domain is opened with its own id in the place of a listing.
-            let domain = book.domain(&one.storage_domain);
-            whole &= domain.is_some_and(|row| row.latest_inventory != row.domain);
-            let failed = stored::meter_fail(&one.provider, &one.account);
-            whole &= self.find::<MeterFailRow>(&failed, Cut::All).is_none();
+            let of_it = || book.stored(&one.storage_domain, self.cx.at, None);
+            stored.entry(one.storage_domain).or_insert_with(of_it);
         }
-        for (domain, _) in caps.iter() {
-            count(*domain, book.pending_in(domain));
-        }
+        let whole = stored.values().all(|one| one.unknown.is_none());
         for one in volumes.iter_mut().filter(|one| one.word.is_none()) {
-            let (has, cap) = (
-                counted.get(&one.storage_domain),
-                caps.get(&one.storage_domain),
-            );
-            let over = has.zip(cap).is_some_and(|(has, cap)| has >= cap);
+            let of_it = stored.get(&one.storage_domain);
+            let over = of_it.is_some_and(|all| all.sum() >= all.cap);
             one.word = over.then_some(words::VOLUME_OVER_CAP);
         }
-        let sum =
-            |all: &BTreeMap<Id, u64>| all.values().fold(0u64, |sum, n| sum.saturating_add(*n));
+        let sum = |of: fn(&Stored) -> u64| stored.values().map(of).fold(0u64, u64::saturating_add);
         let seen = VolumesSeen {
             v: V1,
             volumes,
-            counted_bytes: sum(&counted),
-            cap_bytes: sum(&caps),
+            counted_bytes: sum(Stored::sum),
+            cap_bytes: sum(|all| all.cap),
             whole,
         };
         Ok(answer(&seen, Batch::new()))
     }
 
-    /// `compute.providers.list`. The Owner is told what stands at each in the whole vault; who is no Owner which ones
-    /// may be used here, and how many leases of his own are there.
+    /// `compute.providers.list`. The Owner is told what stands at each at this place and inside it, and that one is
+    /// drained only when nothing of it stands in the whole vault; who is no Owner which ones may be used here, and how
+    /// many leases of his own are there.
     pub(super) fn list_providers(&self) -> Result<Answer, Refusal> {
         let (book, owner, settings) = (Book::read(self), self.is_owner(), Settings(self.cx));
-        let here = |place| owner || self.cx.place.is_inside(place);
-        let accounts = book.accounts.iter().filter(|(row, _)| here(&row.place));
+        let here = |place: &Place| {
+            self.cx.place.is_inside(place) || (owner && place.is_inside(&self.cx.place))
+        };
+        let accounts = book.accounts.rows().filter(|(row, _)| here(&row.place));
         let accounts: Vec<&AccountRow> = accounts.map(|(_, one)| one).collect();
         let mut names: BTreeSet<Name> = accounts.iter().map(|one| one.provider.clone()).collect();
         if owner {
             names.extend(settings.providers_allowed());
         }
-        let volumes = self.all::<VolumeUsageRow>(&[], Cut::All);
-        let unknown = self.all::<UnknownRow>(&[], Cut::All);
+        let volumes = self.all::<VolumeUsageRow>(&[], Cut::Inside);
+        let unknown = self.all::<UnknownRow>(&[], Cut::Inside);
         let count = |all: usize| u32::try_from(all).unwrap_or(u32::MAX);
         let line = |provider: Name| {
             let his = |key: &crate::forms::AttemptKey| {
@@ -385,34 +293,29 @@ impl Entry<'_> {
                     one.key.place == self.cx.place && self.holds(&one.actor, &one.beneficiary)
                 })
             };
-            let open = book.boxes().filter(|one| {
+            let open = book.boxes.iter().filter(|one| {
                 let stands = one.gone_at.is_none() && one.closed.is_none();
-                one.provider == provider && stands && (owner || his(&one.key))
+                let near = owner && one.key.place.is_inside(&self.cx.place);
+                one.provider == provider && stands && (near || his(&one.key))
             });
             let open = count(open.count());
             let of_it = |one: &&Name| owner && **one == provider;
             let volumes = volumes.iter().map(|(_, one)| &one.provider);
             let unknown = unknown.iter().map(|(_, one)| &one.provider);
             let (volumes, unknown) = (volumes.filter(of_it).count(), unknown.filter(of_it).count());
-            let under_way = book.permits().any(|(_, one)| {
-                let chosen = one
-                    .plan
-                    .as_ref()
-                    .is_some_and(|offer| offer.provider == provider);
-                chosen && !permit::is_over(one.phase)
+            let elsewhere = owner && self.stands_of(&provider, Cut::All);
+            let under_way = book.permits.iter().any(|one| {
+                let mut chosen = one.plan.iter();
+                chosen.any(|one| one.provider == provider) && !permit::is_over(one.phase)
             });
+            let of_it = accounts.iter().filter(|one| one.provider == provider);
             ProviderLine {
                 allowed: settings.allows(&provider),
-                accounts: count(
-                    accounts
-                        .iter()
-                        .filter(|one| one.provider == provider)
-                        .count(),
-                ),
+                accounts: count(of_it.count()),
                 open_leases: open,
                 volumes: count(volumes),
                 unknown: count(unknown),
-                drained: owner && !under_way && open == 0 && volumes == 0 && unknown == 0,
+                drained: owner && !under_way && !elsewhere,
                 provider,
             }
         };

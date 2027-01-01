@@ -56,7 +56,16 @@ fn every_part_of_an_offer_is_checked() {
         Some(words::UNPRICED)
     );
     assert_eq!(
-        word(|o, _| o.ends_at = Moment(NOW.0 + 599_999)),
+        word(|o, _| o.ends_at = Moment(o.latest_accept.0 + 629_999)),
+        Some(words::DEADLINE)
+    );
+    assert_eq!(
+        word(|o, _| o.ends_at = Moment(o.latest_accept.0 + 630_000)),
+        None
+    );
+    // One that ends when it can last be taken leaves no time at all to whoever takes it then.
+    assert_eq!(
+        word(|o, _| o.latest_accept = o.ends_at),
         Some(words::DEADLINE)
     );
     assert_eq!(
@@ -110,6 +119,55 @@ fn somebody_ends_every_box() {
         sound(&one, &account, wanted, NOW).unwrap_err()[0].word,
         words::UNSUPPORTED
     );
+}
+
+/// The open host is for machines of the vault's own, a fence inside a program is for a program alone, and a whole rented
+/// machine is no fence around foreign code.
+#[test]
+fn a_rented_place_holds_only_what_its_fence_can() {
+    let said = |tier, trust, change: fn(&mut ComputeSpec, &mut ComputeOffer)| {
+        let (mut one, mut spec) = (offer(100), spec());
+        (one.isolation, spec.ext.isolation_tier) = (tier, tier);
+        change(&mut spec, &mut one);
+        let wanted = Wanted {
+            spec: &spec,
+            trust,
+            unit: &one.unit,
+            funding: &one.funding,
+            volumes: true,
+        };
+        sound(&one, &account(), wanted, NOW).map_err(|why| why[0].word.clone())
+    };
+    let (own, foreign, no) = (CodeTrust::Own, CodeTrust::Foreign, Some(words::ISOLATION));
+    let as_is: fn(&mut ComputeSpec, &mut ComputeOffer) = |_, _| {};
+    for trust in [own, foreign] {
+        assert_eq!(said(IsolationTier::Host, trust, as_is).err(), no);
+        assert_eq!(said(IsolationTier::MicroVm, trust, as_is).err(), None);
+        assert_eq!(said(IsolationTier::InProgram, trust, as_is).err(), no);
+        let runner: fn(&mut ComputeSpec, &mut ComputeOffer) =
+            |s, _| s.ext.workload_kind = WorkloadKind::InteractiveSandbox;
+        assert_eq!(said(IsolationTier::InProgram, trust, runner).err(), None);
+        let on_a_device: fn(&mut ComputeSpec, &mut ComputeOffer) = |s, o| {
+            s.ext.workload_kind = WorkloadKind::InteractiveSandbox;
+            o.capacity.devices.push(DeviceSlot {
+                id: "dev-0".into(),
+                kind: Name::new("gpu"),
+                memory_mib: 1,
+                free_mib: 1,
+                features: Vec::new(),
+                shareable: false,
+                held_alone: false,
+                sharers: 0,
+            });
+        };
+        assert_eq!(said(IsolationTier::InProgram, trust, on_a_device).err(), no);
+    }
+    assert_eq!(said(IsolationTier::DedicatedVm, own, as_is).err(), None);
+    assert_eq!(said(IsolationTier::DedicatedVm, foreign, as_is).err(), no);
+    // A whole machine is not the small one that was asked for.
+    let wants_micro: fn(&mut ComputeSpec, &mut ComputeOffer) =
+        |s, _| s.ext.isolation_tier = IsolationTier::MicroVm;
+    assert_eq!(said(IsolationTier::DedicatedVm, own, wants_micro).err(), no);
 }
 
 #[test]

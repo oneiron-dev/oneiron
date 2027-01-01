@@ -73,65 +73,43 @@ pub fn key(facts: Facts<'_>, asked: &Asked) -> Option<RankKey> {
     let waits = asked.class == OrderClass::Interactive;
     let bound = facts.start_bound_ms.unwrap_or(u64::MAX);
     let steps = u32::try_from(bound.div_ceil(START_STEP_MS)).unwrap_or(u32::MAX);
-    let mut devices = facts.devices;
+    let mut devices = facts.devices.clone();
     devices.sort();
-    Some(RankKey {
-        band,
-        burn_by_ms: facts
-            .burn_by
-            .filter(|_| burns)
-            .map_or(u64::MAX, |end| end.0),
-        owner_pref: facts.owner_pref,
-        interactive_start_step: if waits { steps } else { 0 },
-        interruption_penalty: u8::from(asked.allows_interruption && facts.preemptible),
-        ready_bound_ms: bound,
-        provider: facts.provider,
-        billing_domain: facts.billing_domain,
-        account: facts.account,
-        workspace: facts.workspace,
-        project: facts.project,
-        chain: facts.chain,
-        marginal_bucket: facts.bucket,
-        period: facts.period,
-        unit_class_tag: facts.unit.map_or(0, |unit| unit.class as u8 + 1),
+    let burn_by = facts.burn_by.filter(|_| burns);
+    Some(
+        made!(RankKey: facts => owner_pref provider billing_domain account workspace project chain period maximum
+            region class offer_digest;
+        band, burn_by_ms: burn_by.map_or(u64::MAX, |end| end.0), interactive_start_step: if waits { steps } else { 0 },
+        interruption_penalty: u8::from(asked.allows_interruption && facts.preemptible), ready_bound_ms: bound,
+        marginal_bucket: facts.bucket, unit_class_tag: facts.unit.map_or(0, |unit| unit.class as u8 + 1),
         unit_name: facts.unit.map_or(crate::PACK, |unit| unit.name.clone()),
-        maximum: facts.maximum,
-        leftover_above_floor: facts.left_above_floor,
-        region: facts.region,
-        class: facts.class,
-        machine_or_slot: facts.machine,
-        sorted_device_ids: devices,
-        offer_digest: facts.offer_digest,
-    })
+        leftover_above_floor: facts.left_above_floor, machine_or_slot: facts.machine, sorted_device_ids: devices),
+    )
 }
 
 /// The first part in which the pick and one that lost to it differ.
 pub fn why(pick: &RankKey, other: &RankKey) -> Why {
-    let first: [(WhyKind, u64, u64); 6] = [
-        (WhyKind::Tier, pick.band.into(), other.band.into()),
-        (WhyKind::BurnsFirst, pick.burn_by_ms, other.burn_by_ms),
-        (
-            WhyKind::OwnerPref,
-            pick.owner_pref.into(),
-            other.owner_pref.into(),
-        ),
-        (
-            WhyKind::StartsSooner,
-            pick.interactive_start_step.into(),
-            other.interactive_start_step.into(),
-        ),
-        (
-            WhyKind::NotInterruptible,
-            pick.interruption_penalty.into(),
-            other.interruption_penalty.into(),
-        ),
-        (
-            WhyKind::StartsSooner,
-            pick.ready_bound_ms,
-            other.ready_bound_ms,
-        ),
+    // In the order of the key.
+    let parts = |key: &RankKey| {
+        let (pref, step) = (key.owner_pref.into(), key.interactive_start_step.into());
+        let (stops, bound) = (key.interruption_penalty.into(), key.ready_bound_ms);
+        [key.band.into(), key.burn_by_ms, pref, step, stops, bound]
+    };
+    use WhyKind::{BurnsFirst, NotInterruptible, OwnerPref, StartsSooner, Tier};
+    let kinds = [
+        Tier,
+        BurnsFirst,
+        OwnerPref,
+        StartsSooner,
+        NotInterruptible,
+        StartsSooner,
     ];
-    let differs = first.into_iter().find(|(_, picked, other)| picked != other);
+    let pairs = parts(pick).into_iter().zip(parts(other));
+    let mut first = kinds
+        .into_iter()
+        .zip(pairs)
+        .map(|(kind, (one, two))| (kind, one, two));
+    let differs = first.find(|(_, picked, other)| picked != other);
     let (kind, picked, than) = differs.unwrap_or_else(|| {
         // From here on the order only has to be one: a name decides, unless nothing but the price is left.
         let at_price = |key: &RankKey| RankKey {
@@ -145,10 +123,9 @@ pub fn why(pick: &RankKey, other: &RankKey) -> Why {
             ..key.clone()
         };
         let by_price = at_price(pick) == at_price(other) && pick.maximum != other.maximum;
-        let kind = if by_price {
-            WhyKind::CheaperSameUnit
-        } else {
-            WhyKind::Tie
+        let kind = match by_price {
+            true => WhyKind::CheaperSameUnit,
+            false => WhyKind::Tie,
         };
         (kind, pick.maximum, other.maximum)
     });

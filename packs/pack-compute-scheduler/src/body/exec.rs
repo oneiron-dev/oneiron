@@ -6,7 +6,7 @@ use crate::forms::kit::whole;
 use crate::forms::rent::{ExecAsk, ExecRead, ExecSeen, ExecState, RentState};
 use crate::forms::seen::{ExecReadArgs, LeaseExecArgs};
 use crate::forms::stored::{self, Kept};
-use crate::forms::{ExecRow, Revision, V1, read_whole};
+use crate::forms::{ExecRow, V1, read_whole};
 use crate::names::{op, words};
 use crate::{leak, offer, purposes};
 use core_pack_api::Answer;
@@ -48,16 +48,7 @@ impl Entry<'_> {
             return Err(super::stale("the lease"));
         }
         let id = exec_id(&lease.lease, &a.exec_id);
-        let seen = |run: &ExecRow| ExecSeen {
-            v: V1,
-            exec_id: a.exec_id,
-            state: run.state,
-            exit: run.exit,
-            took_ms: run.took_ms,
-            from: 0,
-            out: Vec::new(),
-            out_len: run.out_len,
-        };
+        let seen = |run: &ExecRow| made!(ExecSeen: a => exec_id, run => state exit took_ms out_len; v: V1, from: 0, out: Vec::new());
         // One id is one command: it is never run again.
         if let Some((_, run)) = self.find::<ExecRow>(&stored::exec(&lease.lease, &id), Cut::Inside)
         {
@@ -66,10 +57,8 @@ impl Entry<'_> {
         let now = self.cx.at;
         let busy = |why: &str| refuse(words::BUSY, why);
         let state = it.state.as_mut().ok_or_else(|| not_found("lease"))?;
-        let runs = matches!(
-            state.state,
-            RentState::Starting { .. } | RentState::Up { .. }
-        );
+        use RentState::{Starting, Up};
+        let runs = matches!(state.state, Starting { .. } | Up { .. });
         if !runs || state.done || state.ending.is_some() || it.permit.cancel.is_some() {
             return Err(busy("the box does not run, or is being ended"));
         }
@@ -83,18 +72,13 @@ impl Entry<'_> {
             return Err(refuse(words::DEADLINE, why));
         }
         let (provider, place) = (&it.made.provider, it.made.key.place);
-        let account = self.account_of(provider, &it.made.account);
-        let (_, account) = account.ok_or_else(|| not_found("account"))?;
         let lease_row = self.view.get(&lease.row_key());
         let lease_row = lease_row.ok_or_else(|| not_found("lease"))?;
         let ask = ExecAsk {
             v: V1,
-            ctx: offer::ctx(&place, &account),
+            ctx: offer::ctx_of(&it.made),
             resource,
-            lease_rev: Revision {
-                row: lease.row_key(),
-                version: lease_row.version(),
-            },
+            lease_rev: lease.rev(&lease_row),
             op_id: id,
             command: a.command.clone(),
             cwd: a.cwd.clone(),
@@ -122,7 +106,7 @@ impl Entry<'_> {
             state.last_used = now;
         }
         let batch = run.over(place, None).and(it.writes());
-        Ok(super::answer(&seen(&run), batch))
+        Ok(self.guarding(super::answer(&seen(&run), batch), &it, Some(&run)))
     }
 
     /// A stretch of a command's output, from the provider. Reading uses no box.
@@ -135,11 +119,9 @@ impl Entry<'_> {
         let resource = it.made.resource.clone();
         let resource = resource.ok_or_else(|| not_found("box"))?;
         let provider = &it.made.provider;
-        let account = self.account_of(provider, &it.made.account);
-        let (_, account) = account.ok_or_else(|| not_found("account"))?;
         let ask = ExecRead {
             v: V1,
-            ctx: offer::ctx(&it.made.key.place, &account),
+            ctx: offer::ctx_of(&it.made),
             resource,
             exec_id: id,
             from: a.from,
@@ -149,14 +131,9 @@ impl Entry<'_> {
         let seen = read_whole::<ExecSeen>(&said).filter(|seen| {
             seen.exec_id == id && u64::try_from(seen.out.len()).is_ok_and(|len| len <= ask.len)
         });
-        let seen = seen.ok_or_else(|| {
-            let why = "the provider's answer does not read";
-            refuse(words::BAD_FORM, why)
-        })?;
-        let seen = ExecSeen {
-            exec_id: a.exec_id,
-            ..seen
-        };
+        let why = "the provider's answer does not read";
+        let mut seen = seen.ok_or_else(|| refuse(words::BAD_FORM, why))?;
+        seen.exec_id = a.exec_id;
         Ok(super::answer(&seen, Batch::new()))
     }
 }

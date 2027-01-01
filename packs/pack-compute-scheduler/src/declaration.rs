@@ -124,6 +124,10 @@ fn rent_port() -> PortDecl {
         .with(op(op::EXEC_TOLD, form::EXEC_TOLD, form::ACK))
 }
 
+fn write([name, input, output, class]: [Name; 4], undo: Undo, effects: &[Name]) -> VerbDecl {
+    VerbDecl::write(name, input, output, class, undo, effects)
+}
+
 /// The verb, allowed to call these operations of the port.
 fn renting(verb: VerbDecl, operations: &[Name]) -> VerbDecl {
     let call = |verb: VerbDecl, operation: &Name| verb.calling(RENT, operation.clone());
@@ -160,39 +164,25 @@ fn reads() -> Vec<VerbDecl> {
 
 /// A write of the pack's own rows, which asks nobody.
 fn plain(name: Name, input: Name, undo: Undo) -> VerbDecl {
-    VerbDecl::write(
-        name,
-        input,
-        form::WRITTEN,
-        REVERSIBLE_WORK,
-        undo,
-        &[effect::ROWS],
-    )
+    let of = [name, input, form::WRITTEN, REVERSIBLE_WORK];
+    write(of, undo, &[effect::ROWS])
 }
 
 fn orders() -> Vec<VerbDecl> {
     // A command runs in a box of somebody else and may reach out of it: a send, which nothing takes back.
-    let exec = VerbDecl::write(
+    let exec = [
         verb::LEASE_EXEC,
         form::LEASE_EXEC,
         form::EXEC_SEEN,
         OUTBOUND_SEND,
-        Undo::OneWay,
-        &[effect::ROWS],
-    );
+    ];
+    let exec = write(exec, Undo::OneWay, &[effect::ROWS]);
+    let (submit, done) = (by(verb::ORDER_CANCEL), by(verb::LEASE_UNDO_DONE));
     vec![
-        plain(
-            verb::ORDER_SUBMIT,
-            form::ORDER_SUBMIT,
-            by(verb::ORDER_CANCEL),
-        ),
+        plain(verb::ORDER_SUBMIT, form::ORDER_SUBMIT, submit),
         // A cancelled order is not opened again: a new one is placed.
         plain(verb::ORDER_CANCEL, form::ORDER_CANCEL, Undo::Unstated),
-        plain(
-            verb::LEASE_DONE,
-            form::LEASE_DONE,
-            by(verb::LEASE_UNDO_DONE),
-        ),
+        plain(verb::LEASE_DONE, form::LEASE_DONE, done),
         plain(verb::LEASE_UNDO_DONE, form::LEASE_DONE, Undo::Unstated),
         renting(exec, &[op::EXEC]),
     ]
@@ -211,62 +201,44 @@ fn paid() -> Vec<VerbDecl> {
         verb
     };
     let credit = |name: Name, unit: Name| {
-        let verb = VerbDecl::write(
-            name,
-            form::RENT_CREDIT,
-            form::WRITTEN,
-            REVERSIBLE_WORK,
-            Undo::Unstated,
-            &[effect::ROWS, effect::RENT],
-        );
-        paid(verb, unit)
+        let of = [name, form::RENT_CREDIT, form::WRITTEN, REVERSIBLE_WORK];
+        paid(
+            write(of, Undo::Unstated, &[effect::ROWS, effect::RENT]),
+            unit,
+        )
     };
-    let cash = VerbDecl::write(
-        verb::LEASE_RENT_CASH_USD,
-        form::RENT_CASH,
-        form::WRITTEN,
-        SPEND_ABOVE_CAP,
-        Undo::OneWay,
-        &[effect::ROWS, effect::RENT, effect::CASH],
-    );
+    let cash = |name: Name, input: Name, effects: &[Name]| {
+        write(
+            [name, input, form::WRITTEN, SPEND_ABOVE_CAP],
+            Undo::OneWay,
+            effects,
+        )
+    };
+    let rent = [effect::ROWS, effect::RENT, effect::CASH];
+    let rent = cash(verb::LEASE_RENT_CASH_USD, form::RENT_CASH, &rent);
+    let ask = [effect::ROWS, effect::CASH_REQUEST];
     vec![
         credit(verb::LEASE_RENT_CREDIT_USD, unit::USD_MICRO),
         credit(verb::LEASE_RENT_CREDIT_JPY, unit::JPY_MICRO),
         credit(verb::LEASE_RENT_SECONDS, unit::SECOND),
         // It asks, and holds and pays nothing: the Owner's yes to it lets the Owner pay, in an act of his own.
-        VerbDecl::write(
-            verb::CASH_REQUEST,
-            form::CASH_REQUEST,
-            form::WRITTEN,
-            SPEND_ABOVE_CAP,
-            Undo::OneWay,
-            &[effect::ROWS, effect::CASH_REQUEST],
-        ),
-        paid(cash, unit::USD_CENT),
+        cash(verb::CASH_REQUEST, form::CASH_REQUEST, &ask),
+        paid(rent, unit::USD_CENT),
     ]
 }
 
 /// The Owner's own acts.
 fn owners() -> Vec<VerbDecl> {
     let policy = |name: Name, input: Name| {
-        VerbDecl::write(
-            name,
-            input,
-            form::WRITTEN,
-            BILLING,
+        write(
+            [name, input, form::WRITTEN, BILLING],
             Undo::Unstated,
             &[effect::POLICY],
         )
     };
     let deletes = |name: Name, input: Name, what: Name| {
-        deleting(VerbDecl::write(
-            name,
-            input,
-            form::WRITTEN,
-            DELETE_ITEMS,
-            Undo::OneWay,
-            &[effect::ROWS, what],
-        ))
+        let of = [name, input, form::WRITTEN, DELETE_ITEMS];
+        deleting(write(of, Undo::OneWay, &[effect::ROWS, what]))
     };
     vec![
         policy(verb::ACCOUNT_BIND, form::ACCOUNT_BIND),
@@ -283,7 +255,7 @@ fn owners() -> Vec<VerbDecl> {
 
 /// A verb that takes a box, a volume or a snapshot down: what stood on it and nowhere else is gone.
 fn deleting(verb: VerbDecl) -> VerbDecl {
-    let mut verb = renting(verb, &[op::LOOK_UP, op::DOWN]);
+    let mut verb = renting(verb, &[op::LOOK_UP, op::DOWN, op::METER]);
     verb.losses = vec![Loss::DataWithNoCopy];
     verb
 }
@@ -291,32 +263,23 @@ fn deleting(verb: VerbDecl) -> VerbDecl {
 /// What the pack's own jobs run.
 fn jobs() -> Vec<VerbDecl> {
     let pass = |name: Name, input: Name| {
-        VerbDecl::write(
-            name,
-            input,
-            form::PASS_SEEN,
-            REVERSIBLE_WORK,
-            Undo::Unstated,
-            &[effect::ROWS],
-        )
+        let of = [name, input, form::PASS_SEEN, REVERSIBLE_WORK];
+        write(of, Undo::Unstated, &[effect::ROWS])
     };
     // The end of one lease is the class of act it is, also when nobody is there to ask: a row of the Owner's for this
     // pack alone lets it pass.
-    let expire = VerbDecl::write(
+    let expire = [
         verb::LEASE_EXPIRE,
         form::ARMED,
         form::PASS_SEEN,
         DELETE_ITEMS,
-        Undo::OneWay,
-        &[effect::ROWS, effect::RELEASE],
-    );
+    ];
+    let expire = write(expire, Undo::OneWay, &[effect::ROWS, effect::RELEASE]);
+    let sweep = renting(pass(verb::LOOP_SWEEP, form::NOTHING), &[op::LOOK_UP]);
     vec![
         money_seen(renting(pass(verb::LOOP_PLACE, form::NOTHING), &[op::QUOTE])),
         pass(verb::LOOP_METER, form::NOTHING),
-        money_seen(renting(
-            pass(verb::LOOP_SWEEP, form::NOTHING),
-            &[op::LOOK_UP],
-        )),
+        money_seen(sweep),
         // One account a firing: what one provider fails at stops no other account.
         renting(pass(verb::METER_ACCOUNT, form::ARMED), &[op::METER]),
         // One attempt that an owned machine may take, at its own place: a call of the pack `gpu` runs there alone.
@@ -328,15 +291,8 @@ fn jobs() -> Vec<VerbDecl> {
 /// What a provider's pack tells back.
 fn told() -> Vec<VerbDecl> {
     let told = |name: Name, input: Name, operation: Name| {
-        VerbDecl::write(
-            name,
-            input,
-            form::ACK,
-            STANDING_GRANT_WORK,
-            Undo::Unstated,
-            &[effect::ROWS],
-        )
-        .filling(RENT, operation)
+        let of = [name, input, form::ACK, STANDING_GRANT_WORK];
+        write(of, Undo::Unstated, &[effect::ROWS]).filling(RENT, operation)
     };
     vec![
         told(verb::RENT_TOLD, form::UP_TOLD, op::UP_TOLD),
@@ -382,12 +338,8 @@ fn declared_keys() -> Vec<KeyDecl> {
         KeyDecl::new(key, none.clone(), none, CompareRule::SubsetIsStricter).risky()
     };
     let at_most = |key: Name, usual: i64| {
-        KeyDecl::new(
-            key,
-            Value::Int(usual),
-            Value::Int(0),
-            CompareRule::SmallerIsStricter,
-        )
+        let (usual, none) = (Value::Int(usual), Value::Int(0));
+        KeyDecl::new(key, usual, none, CompareRule::SmallerIsStricter)
     };
     let every = |key: Name, period_ms: u64, job: Name| {
         let value = Trigger::Every {

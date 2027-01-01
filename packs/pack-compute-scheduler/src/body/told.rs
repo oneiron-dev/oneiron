@@ -2,16 +2,17 @@
 //! about exactly what it was asked for. It moves the attempt and the lease, and frees no money.
 
 use super::leased::Leased;
-use super::{Cut, Entry, answer, refuse};
+use super::{Cut, Entry, answer, refuse, row_of};
 use crate::forms::kit::idem;
 use crate::forms::rent::{Ack, ExecState, ExecTold, RentState, RequestCtx, UpOutcome, UpTold};
 use crate::forms::stored::{self, Kept};
 use crate::forms::{
-    AttemptPhase, BoxUsageRow, DomainRow, DomainStatus, ExecRow, LeaseRow, NoticeRow, V1,
+    AttemptPhase, BoxUsageRow, DomainRow, ExecRow, LeaseRow, NoticeRow, OfAccount, V1,
 };
 use crate::leak;
 use crate::names::{verb, words};
-use crate::permit::Move;
+use crate::offer;
+use crate::permit::{self, Move};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -26,10 +27,7 @@ fn not_its_own() -> Refusal {
 impl Entry<'_> {
     /// The word is about this account of the provider that says it, at the place the create was made for.
     fn said_about(&self, ctx: &RequestCtx, teller: Option<Name>, made: &BoxUsageRow) -> bool {
-        teller.as_ref() == Some(&made.provider)
-            && (&ctx.provider, &ctx.account) == (&made.provider, &made.account)
-            && ctx.place == made.key.place
-            && ctx.scope == stored::vault_scope(&made.key.place)
+        teller.as_ref() == Some(&made.provider) && *ctx == offer::ctx_of(made)
     }
 
     pub(super) fn rent_told(&self, teller: Option<Name>) -> Result<Answer, Refusal> {
@@ -39,7 +37,8 @@ impl Entry<'_> {
         if a.effect != it.made.effect || !self.said_about(&a.ctx, teller, &it.made) {
             return Err(not_its_own());
         }
-        if a.resource.as_ref().is_some_and(|one| !it.is_its_box(one)) {
+        let not_its = |one| !it.is_its_box(one) || self.is_anothers(&it.made, one);
+        if a.resource.as_ref().is_some_and(not_its) {
             return Err(refuse(words::BAD_FORM, "the box is not that of the create"));
         }
         let (stands, now) = (a.outcome == UpOutcome::Sent, self.cx.at);
@@ -75,6 +74,12 @@ impl Entry<'_> {
         if it.made.resource.is_none() {
             it.made.resource = a.resource.clone();
         }
+        // What the hold is given back on outlives this act and the process that asked.
+        it.made.no_send = match a.outcome {
+            UpOutcome::DefinitelyUnsent => Some(a.evidence),
+            UpOutcome::Sent => None,
+            _ => it.made.no_send,
+        };
         if let Some(state) = it.state.as_ref().map(|one| state_told(&a, &one.state)) {
             it.saw(state);
         }
@@ -96,14 +101,8 @@ impl Entry<'_> {
         for domain in domains {
             let found = self.find::<DomainRow>(&stored::domain(&domain), Cut::All);
             let Some((row, one)) = found else { continue };
-            // One on which every lease ends is not to end fewer.
-            if matches!(one.status, DomainStatus::Open | DomainStatus::StopNew) {
-                let shut = DomainRow {
-                    status: DomainStatus::Quarantined,
-                    epoch: one.epoch.saturating_add(1),
-                    ..one
-                };
-                batch = batch.and(shut.over(row.place, Some(&row)));
+            if let Some(shut) = permit::quarantine(&one) {
+                batch = batch.and(shut.again(&row));
             }
         }
         batch
@@ -111,22 +110,34 @@ impl Entry<'_> {
 
     /// One notice of a thing and a word: told again, it is the same one.
     pub(super) fn noticed(&self, made: &BoxUsageRow, word: Name, place: &Place) -> Batch {
-        self.notice(NoticeRow {
-            about: made.lease,
+        self.notice(self.notice_on(made.lease, place, word, Some(made.at())))
+    }
+
+    /// The notice itself. `at`: the account it is of, where it is of one.
+    pub(super) fn notice_on(
+        &self,
+        about: Id,
+        place: &Place,
+        word: Name,
+        at: Option<(&Name, &Id)>,
+    ) -> NoticeRow {
+        let (provider, account) = at.unzip();
+        NoticeRow {
+            about,
             place: *place,
             word,
-            provider: Some(made.provider.clone()),
-            account: Some(made.account),
+            provider: provider.cloned(),
+            account: account.copied(),
             first_at: self.cx.at,
             last_at: self.cx.at,
-        })
+        }
     }
 
     pub(super) fn notice(&self, new: NoticeRow) -> Batch {
         let old = self.find::<NoticeRow>(&new.row_key(), Cut::All);
         let first_at = old.as_ref().map_or(new.first_at, |(_, old)| old.first_at);
         let place = new.place;
-        NoticeRow { first_at, ..new }.over(place, old.as_ref().map(|(row, _)| row))
+        NoticeRow { first_at, ..new }.over(place, row_of(&old))
     }
 
     pub(super) fn exec_told(&self, teller: Option<Name>) -> Result<Answer, Refusal> {
@@ -139,22 +150,19 @@ impl Entry<'_> {
         if !self.said_about(&a.ctx, teller, &it.made) {
             return Err(not_its_own());
         }
-        let new = ExecRow {
-            state: a.state,
-            exit: a.exit,
-            took_ms: a.took_ms,
-            out_len: a.out_len.max(run.out_len),
-            ..run.clone()
-        };
+        let out_len = a.out_len.max(run.out_len);
+        let new = made!(ExecRow: a => state exit took_ms; out_len, ..run.clone());
         // The first end that is told stands.
         if leak::is_over(run.state) || a.state == ExecState::Asked || new == run {
             return Ok(ack(false, Batch::new()));
         }
-        // The box was in use until now.
-        if let Some(state) = &mut it.state {
+        // The box was in use until now. Nobody has to wait for the end of a command that is over.
+        if let Some(state) = it.state.as_mut().filter(|one| !one.done) {
             state.last_used = state.last_used.max(self.cx.at);
         }
-        Ok(ack(true, new.over(row.place, Some(&row)).and(it.writes())))
+        it.touched = true;
+        let said = ack(true, new.again(&row).and(it.writes()));
+        Ok(self.guarding(said, &it, Some(&new)))
     }
 }
 

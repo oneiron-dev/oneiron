@@ -4,10 +4,8 @@
 use super::book::Book;
 use super::leased::Leased;
 use super::{Entry, answer};
-use crate::forms::rent::RentState;
-use crate::forms::seen::PassSeen;
+use crate::forms::AttemptPhase;
 use crate::forms::stored::Kept;
-use crate::forms::{AttemptPhase, V1};
 use crate::names::{verb, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
@@ -21,35 +19,21 @@ use std::collections::btree_map::Entry as Slot;
 const LOOKS_MAX: usize = 32;
 /// How long a create is left alone before it is looked up: its word is on its way.
 const NEW_MS: u64 = 60_000;
-const MINUTE_MS: u64 = 60_000;
 
 impl Entry<'_> {
     pub(super) fn sweep_pass(&self) -> Result<Answer, Refusal> {
         let now = self.cx.at;
         let book = Book::read(self);
         let old = |at: Moment| now.0.saturating_sub(at.0) >= NEW_MS;
-        let mut stand: Vec<Id> = book
-            .boxes()
-            .filter(|one| one.gone_at.is_none() && old(one.made_at))
-            .map(|one| one.create_key)
-            .collect();
-        // Where there are more than one pass asks about, each pass starts where the one before ended.
-        let passes = usize::try_from(now.0 / MINUTE_MS).unwrap_or(0);
-        if let Some(from) = passes
-            .wrapping_mul(LOOKS_MAX)
-            .checked_rem(stand.len())
-            .filter(|_| stand.len() > LOOKS_MAX)
-        {
-            stand.rotate_left(from);
-        }
-        let mut seen = PassSeen {
-            v: V1,
-            looked_at: 0,
-            moved: 0,
-            missed: Vec::new(),
-        };
+        let stand = book.boxes.iter();
+        let stand = stand.filter(|one| one.gone_at.is_none() && old(one.made_at));
+        let mut stand: Vec<_> = stand.map(|one| (one.looked_at, one.create_key)).collect();
+        // Where there are more than one pass asks about, the ones that waited longest are next.
+        stand.sort();
+        let many = stand.len() > LOOKS_MAX;
+        let mut seen = super::pass(0);
         let (mut batch, mut read) = (Batch::new(), BTreeMap::<Id, Leased>::new());
-        for key in stand.into_iter().take(LOOKS_MAX) {
+        for (_, key) in stand {
             let Some(mut it) = Leased::of(self, &key) else {
                 continue;
             };
@@ -57,30 +41,29 @@ impl Entry<'_> {
             if it.is_gone() {
                 continue;
             }
-            seen.looked_at += 1;
-            let wrong = match self.look_up(&it) {
-                Ok(reply) => it.answered(&reply, now),
-                Err(word) => Some(word),
-            };
-            if let Some(word) = wrong {
+            if (seen.looked_at as usize) < LOOKS_MAX {
+                seen.looked_at += 1;
+                let wrong = match self.look_up(&it) {
+                    Ok(reply) => it.answered(&reply, now),
+                    Err(word) => Some(word),
+                };
                 let doubt = [words::UNKNOWN_RESOURCE, words::EXCESS, words::IN_DOUBT];
-                if doubt.contains(&word) {
-                    batch = batch.and(self.noticed(&it.made, word.clone(), &it.made.key.place));
+                let told = wrong.clone().filter(|word| doubt.contains(word));
+                if let Some(word) = told.or(it.disputed().filter(|_| it.is_changed())) {
+                    batch = batch.and(self.noticed(&it.made, word, &it.made.key.place));
                 }
-                seen.missed.push((it.made.lease, word));
+                seen.missed.extend(wrong.map(|word| (it.made.lease, word)));
+                seen.moved += u32::from(it.is_changed());
+                it.made.looked_at = many.then_some(now).or(it.made.looked_at);
             }
-            seen.moved += u32::from(it.is_changed());
-            let state = it.state.as_ref();
-            let ending = state.is_some_and(|one| one.ending.is_some());
-            let stopped = state.is_some_and(|one| matches!(one.state, RentState::Stopped { .. }));
-            let late = it.made.stop_by <= now || it.permit.cancel.is_some();
-            let stands = it.permit.phase != AttemptPhase::AwaitInvoice;
-            // The guard did not end it, or it stopped before its time: its disk bills on.
-            it.touched =
-                !it.is_gone() && stands && !ending && (stopped || late || it.is_given_back());
+            // The guard did not end what it has to, by the guard's own rule.
+            let due = self.policy_of(&it.made);
+            let due = due.is_some_and(|policy| self.guards(&it, &policy, None).0.is_some());
+            it.touched = !it.is_gone() && it.permit.phase != AttemptPhase::AwaitInvoice && due;
             read.insert(key, it);
         }
-        let (judged, ended) = self.judged(&book, &book.domains().map(|one| one.domain).collect());
+        let (judged, ended) =
+            self.judged(&book, &book.domains.iter().map(|one| one.domain).collect());
         batch = batch.and(judged);
         for key in ended {
             if let Slot::Vacant(one) = read.entry(key)
@@ -92,9 +75,8 @@ impl Entry<'_> {
                 it.touched = !it.is_gone();
             }
         }
-        batch = read
-            .values()
-            .fold(batch, |batch, it| batch.and(it.writes()));
+        let all = read.values();
+        batch = all.fold(batch, |batch, it| batch.and(it.writes()));
         let due = read.values().filter(|it| it.touched);
         let due: Vec<_> = due.map(|it| it.made.row_key()).collect();
         if batch.is_empty() && due.is_empty() && seen.missed.is_empty() {

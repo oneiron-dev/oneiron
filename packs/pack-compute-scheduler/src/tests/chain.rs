@@ -5,9 +5,8 @@ use crate::forms::rent::{ComputeOffer, ResourceKind, ResourceRef};
 use crate::forms::*;
 use crate::ledger::chain::{self, Draw, Short, Tail, Tranche};
 use crate::ledger::{
-    Owed, Purse,
+    Owed, Purse, Takes, UnderWay,
     fold::{Charge, Kind},
-    owed,
 };
 use crate::names::words;
 use core_pack_api::base::register::Name;
@@ -23,10 +22,8 @@ fn held(bound: u64) -> Owed {
         charge: Charge::Held {
             kind: Kind::Own,
             bound,
-            vcpus: 0,
         },
         tail: None,
-        slots: 0,
     }
 }
 
@@ -43,9 +40,11 @@ fn one(
         tranches: vec![(&bucket, &policy)],
         reading: Some(&reading),
         owed: vec![held(debits)],
+        counts: vec![&reading],
+        takes: Vec::new(),
     };
     let said = purse
-        .admit(offer, NOW)
+        .admit(offer, 0, NOW)
         .map(|(_, reached)| reached.left_above_floor);
     (purse.status(NOW).0, said.map_err(|why| why.word))
 }
@@ -81,6 +80,15 @@ fn a_reading_that_is_late_partial_or_risky_lets_nothing_new_start() {
     assert_eq!(
         case(|r, _, _| (r.as_of, r.through) = (Moment(NOW.0 - 900_000), Moment(NOW.0 - 900_000))),
         open
+    );
+    // What is final cannot be later than the word itself, and no word from before the tranche opened is about it.
+    assert_eq!(
+        case(|r, _, _| r.as_of = Moment(NOW.0 - 1)),
+        stop(words::STALE_READING)
+    );
+    assert_eq!(
+        case(|r, _, b| (r.through, b.opens_at) = (Moment(NOW.0 - 1), NOW)),
+        stop(words::STALE_READING)
     );
     assert_eq!(
         case(|r, p, _| {
@@ -157,12 +165,14 @@ fn a_reading_that_is_late_partial_or_risky_lets_nothing_new_start() {
     let prepaid = FundingTier::PrepaidCredit {
         auto_top_up_must_be_off: true,
     };
-    for switch in [Switch::On, Switch::Unknown] {
-        let change =
-            |r: &mut BucketSnapshotRow, _: &mut FundingPolicyRow, b: &mut CreditBucketRow| {
-                (r.auto_top_up, b.tier) = (switch, prepaid.clone());
-            };
-        assert_eq!(one(1_000, 0, &offer(10), change), stop(words::AUTO_TOP_UP));
+    for tier in [prepaid, promo(END)] {
+        for switch in [Switch::On, Switch::Unknown] {
+            let change =
+                |r: &mut BucketSnapshotRow, _: &mut FundingPolicyRow, b: &mut CreditBucketRow| {
+                    (r.auto_top_up, b.tier) = (switch, tier.clone());
+                };
+            assert_eq!(one(1_000, 0, &offer(10), change), stop(words::AUTO_TOP_UP));
+        }
     }
     let risky = ComputeOffer {
         cash: CashRisk::Unknown,
@@ -209,6 +219,119 @@ fn nothing_is_made_that_outlives_its_credit() {
         p.max_span_ms = HOUR - 1
     };
     assert_eq!(one(1_000, 0, &offer(10), long).1, Err(words::DEADLINE));
+}
+
+/// A balance nobody reads is one the Owner vouches for: for each of the two things apart, and for every tranche.
+#[test]
+fn silence_about_a_card_or_a_top_up_is_no_word_that_it_costs_nothing() {
+    let said = |attests: [OwnerAttests; 2], seen: Option<BucketSnapshotRow>| {
+        let policy = policy();
+        let mut tranches = [bucket("a", 1, END), bucket("b", 2, END)];
+        for (one, word) in tranches.iter_mut().zip(attests) {
+            (one.meter, one.owner_attests, one.attested_at) = (MeterSource::Attested, word, NOW);
+        }
+        let purse = Purse {
+            tranches: tranches.iter().map(|one| (one, &policy)).collect(),
+            reading: seen.as_ref(),
+            owed: Vec::new(),
+            counts: Vec::new(),
+            takes: Vec::new(),
+        };
+        purse.admit(&offer(10), 0, NOW).err().map(|why| why.word)
+    };
+    let word = |no_card_on_file, auto_top_up_off| OwnerAttests {
+        no_card_on_file,
+        auto_top_up_off,
+        billing_stop_proved: false,
+    };
+    let both = word(true, true);
+    assert_eq!(said([both, both], None), None);
+    for (lacks, why) in [
+        (word(false, true), words::CASH_POSSIBLE),
+        (word(true, false), words::AUTO_TOP_UP),
+        (word(false, false), words::CASH_POSSIBLE),
+    ] {
+        assert_eq!(said([lacks, both], None), Some(why.clone()));
+        assert_eq!(said([both, lacks], None), Some(why));
+    }
+    // What a provider says now goes before what the Owner said once.
+    let on = BucketSnapshotRow {
+        auto_top_up: Switch::On,
+        ..reading(&[1_000, 1_000])
+    };
+    assert_eq!(said([both, both], Some(on)), Some(words::AUTO_TOP_UP));
+}
+
+/// Credit pays for what a new box may cost while nobody looks, beside its hold, and for what it leaves behind.
+#[test]
+fn a_new_draw_brings_its_own_margin_and_what_is_kept_after_it() {
+    let as_is = |_: &mut BucketSnapshotRow, _: &mut FundingPolicyRow, _: &mut CreditBucketRow| {};
+    // 91 seconds go by unseen: 2,275 at this peak, of which the hold covers 900.
+    let mut asked = offer(900);
+    asked.facts.peak_per_hour = 90_000;
+    assert_eq!(one(2_374, 0, &asked, as_is).1, Err(words::NO_ROOM));
+    assert_eq!(one(2_375, 0, &asked, as_is).1, Ok(0));
+    let (policy, mut bucket, reading) = (policy(), bucket("b", 1, END), reading(&[1_000]));
+    bucket.closes_at = Moment(NOW.0 + 2 * HOUR + 5);
+    let purse = Purse {
+        tranches: vec![(&bucket, &policy)],
+        reading: Some(&reading),
+        owed: Vec::new(),
+        counts: Vec::new(),
+        takes: Vec::new(),
+    };
+    let kept = |ms| purse.admit(&offer(10), ms, NOW).err().map(|why| why.word);
+    assert_eq!(kept(5), None);
+    assert_eq!(kept(6), Some(words::EXPIRING));
+    assert_eq!(kept(u64::MAX), Some(words::EXPIRING));
+}
+
+/// Two balances with one quota between them: what either reads, and what either has under way, takes of the same.
+#[test]
+fn a_quota_is_one_whichever_balance_pays() {
+    let (policy, bucket, mut mine) = (policy(), bucket("b", 1, END), reading(&[1_000]));
+    mine.quota[0].name = Name::new("provider.standin.quota.slots");
+    (mine.quota[0].used, mine.quota[0].limit) = (0, 1);
+    let mut other = BucketSnapshotRow {
+        billing_domain: id("another"),
+        ..mine.clone()
+    };
+    let word = |counts: Vec<&BucketSnapshotRow>, takes: &[Takes]| {
+        let purse = Purse {
+            tranches: vec![(&bucket, &policy)],
+            reading: Some(&mine),
+            owed: Vec::new(),
+            counts,
+            takes: takes.to_vec(),
+        };
+        purse.admit(&offer(10), 0, NOW).err().map(|why| why.word)
+    };
+    let taken = |since| Takes {
+        vcpus: 2,
+        slots: 1,
+        since,
+    };
+    let full = Some(words::QUOTA_EXHAUSTED);
+    assert_eq!(word(vec![&mine, &other], &[]), None);
+    assert_eq!(word(vec![&mine, &other], &[taken(None)]), full);
+    assert_eq!(word(vec![&mine, &other], &[taken(Some(NOW))]), full);
+    other.quota[0].used = 1;
+    assert_eq!(word(vec![&mine, &other], &[]), full);
+    // What the provider counts already is not counted again, and what it cannot have seen is counted beside it.
+    (mine.quota[0].limit, mine.quota[0].used) = (2, 1);
+    let word = |since| {
+        let purse = Purse {
+            tranches: vec![(&bucket, &policy)],
+            reading: Some(&mine),
+            owed: Vec::new(),
+            counts: vec![&mine],
+            takes: vec![taken(since)],
+        };
+        purse.admit(&offer(10), 0, NOW).err().map(|why| why.word)
+    };
+    assert_eq!(word(Some(NOW)), None);
+    assert_eq!(word(Some(Moment(NOW.0 + 1))), full);
+    assert_eq!(word(None), full);
 }
 
 /// What runs at a peak above its hold is counted for as long as nobody can surely end it.
@@ -270,34 +393,10 @@ fn what_is_owed_is_every_thing_once() {
     let usage = |effect: &str, closed| BoxUsageRow {
         create_key: id(effect),
         effect: id(effect),
-        lease: id("lease"),
-        key: AttemptKey {
-            place: home(),
-            order: id("order"),
-            attempt: 0,
-        },
-        provider: crate::names::provider::STANDIN,
-        account: id("acct-promo"),
-        billing_domain: id("billing"),
-        storage_domain: id("storage"),
-        quota_domain: id("quota"),
-        unit: credit(),
-        maximum: 100,
-        peak_per_hour: 0,
-        vcpus: 2,
-        slots: 1,
-        resource: None,
-        machine: None,
         made_at: NOW,
         stop_by: END,
-        policy: Revision {
-            row: stored::policy(&id("policy"), 1),
-            version: id("v"),
-        },
-        gone_at: None,
-        billed_ms: None,
-        invoice: None,
         closed,
+        ..super::meter::made(100)
     };
     let boxes = [
         usage("open", None),
@@ -314,20 +413,47 @@ fn what_is_owed_is_every_thing_once() {
             ..usage("elsewhere", None)
         },
     ];
-    let count = |unknown: &[UnknownRow]| {
+    // An attempt whose box stands is that box; one that is chosen for, or was taken back while it was issued, is owed.
+    let permit = |effect: &str, phase| PermitRow {
+        phase,
+        plan: Some(offer(30)),
+        effect: Some(id(effect)),
+        domains: vec![id("billing"), id("quota")],
+        ..super::permit::waiting()
+    };
+    let permits = [
+        permit("open", AttemptPhase::Requested),
+        permit("chosen", AttemptPhase::Issuing),
+        permit("back", AttemptPhase::Cancelled),
+        permit("asks for cash", AttemptPhase::AwaitYes),
+    ];
+    let way = UnderWay {
+        boxes: boxes.iter().collect(),
+        permits: permits.iter().collect(),
+        ..UnderWay::default()
+    };
+    let slots: u32 = way.takes(&id("quota")).iter().map(|one| one.slots).sum();
+    assert_eq!(slots, 4);
+    let count = |unknown: &[UnknownRow], kept: &[(&VolumeUsageRow, Option<u64>)]| {
         let (policy, bucket, reading) = (policy(), bucket("b", 1, END), reading(&[1_000]));
-        let owed = owed(&id("billing"), &boxes, &[], unknown, NOW, None);
+        let way = UnderWay {
+            unknown: unknown.iter().collect(),
+            retained: kept.to_vec(),
+            ..way.clone()
+        };
         let purse = Purse {
             tranches: vec![(&bucket, &policy)],
             reading: Some(&reading),
-            owed,
+            owed: way.owed(&id("billing"), NOW),
+            counts: Vec::new(),
+            takes: Vec::new(),
         };
         purse
             .standing(NOW)
-            .map(|s| (s.debits, s.posted, s.used_vcpus, s.used_slots))
+            .map(|s| (s.debits, s.posted))
             .map_err(|why| why.word)
     };
-    assert_eq!(count(&[]), Ok((107, 7, 2, 1)));
+    assert_eq!(count(&[], &[]), Ok((167, 7)));
     let resource = |kind| ResourceRef {
         kind,
         id: "box-9".into(),
@@ -347,11 +473,14 @@ fn what_is_owed_is_every_thing_once() {
         last_seen: NOW,
         let_go: false,
     };
-    assert_eq!(count(&[unknown(ResourceKind::Volume)]), Ok((107, 7, 2, 1)));
-    assert_eq!(
-        count(&[unknown(ResourceKind::Box)]),
-        Err(words::UNKNOWN_RESOURCE)
-    );
+    for kind in [ResourceKind::Volume, ResourceKind::Box] {
+        let said = count(&[unknown(kind)], &[]);
+        assert_eq!(said, Err(words::UNKNOWN_RESOURCE));
+    }
+    // What was kept of ours bills at what its maker billed, for as long as nobody looks.
+    let volume = super::leak::volume();
+    assert_eq!(count(&[], &[(&volume, Some(3_600_000))]), Ok((91_167, 7)));
+    assert_eq!(count(&[], &[(&volume, None)]), Err(words::UNKNOWN_RESOURCE));
 }
 
 // ---- Chains, against a draw of one unit at a time ----

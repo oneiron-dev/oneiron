@@ -10,7 +10,7 @@ pub mod work;
 
 pub use catalog::*;
 pub use forms_compute::*;
-pub use stored::Kept;
+pub use stored::{Kept, OfAccount};
 pub use work::*;
 
 use core_pack_api::FormWalker;
@@ -19,51 +19,27 @@ use forms_compute::names::form;
 use forms_compute::rent::{Ack, ExecTold, SnapshotAsk, UpTold, WarmClaim};
 use forms_compute::seen::*;
 
+macro_rules! walked {
+    ($w:ident; $($name:ident: $form:ty),+) => { $($w.form::<$form>(form::$name);)+ };
+}
+
 /// Every form the declaration names, once each.
 pub fn walk<W: FormWalker>(w: &mut W) {
     rent::walk_box(w);
     rent::walk_exec(w);
-    w.form::<WarmClaim>(form::WARM_CLAIM);
-    w.form::<SnapshotAsk>(form::SNAPSHOT_ASK);
-    w.form::<UpTold>(form::UP_TOLD);
-    w.form::<ExecTold>(form::EXEC_TOLD);
-    w.form::<Ack>(form::ACK);
-    w.form::<()>(form::NOTHING);
-    w.form::<RowKey>(form::ARMED);
-    w.form::<ComputeAsk>(form::COMPUTE_ASK);
-    w.form::<Plan>(form::PLAN);
-    w.form::<CashRequest>(form::CASH_REQUEST);
-    w.form::<CashExplainArgs>(form::CASH_EXPLAIN);
-    w.form::<AskExplained>(form::ASK_EXPLAINED);
-    w.form::<RentCreditArgs>(form::RENT_CREDIT);
-    w.form::<RentCashArgs>(form::RENT_CASH);
-    w.form::<OrderSubmitArgs>(form::ORDER_SUBMIT);
-    w.form::<OrderCancelArgs>(form::ORDER_CANCEL);
-    w.form::<OrderStatusArgs>(form::ORDER_ASK);
-    w.form::<OrderStatusSeen>(form::ORDER_STATUS);
-    w.form::<LeaseRefArgs>(form::LEASE_ASK);
-    w.form::<LeaseDoneArgs>(form::LEASE_DONE);
-    w.form::<LeaseReleaseArgs>(form::LEASE_RELEASE);
-    w.form::<LeaseExecArgs>(form::LEASE_EXEC);
-    w.form::<ExecReadArgs>(form::EXEC_READ_ARGS);
-    w.form::<LeasesAsk>(form::LEASES_ASK);
-    w.form::<LeaseSeen>(form::LEASE_SEEN);
-    w.form::<LeasesSeen>(form::LEASES_SEEN);
-    w.form::<AccountBindArgs>(form::ACCOUNT_BIND);
-    w.form::<BucketEnrollArgs>(form::BUCKET_ENROLL);
-    w.form::<PolicyPutArgs>(form::POLICY_PUT);
-    w.form::<PolicyRevokeArgs>(form::POLICY_REVOKE);
-    w.form::<DrawRulePutArgs>(form::DRAW_RULE_PUT);
-    w.form::<ProviderDrainArgs>(form::PROVIDER_DRAIN);
-    w.form::<VolumeDestroyArgs>(form::VOLUME_DESTROY);
-    w.form::<UnknownLetGoArgs>(form::UNKNOWN_LET_GO);
-    w.form::<Written>(form::WRITTEN);
-    w.form::<PassSeen>(form::PASS_SEEN);
-    w.form::<CreditsAsk>(form::CREDITS_ASK);
-    w.form::<CreditsSeen>(form::CREDITS_SEEN);
-    w.form::<VolumesAsk>(form::VOLUMES_ASK);
-    w.form::<VolumesSeen>(form::VOLUMES_SEEN);
-    w.form::<ProvidersSeen>(form::PROVIDERS_SEEN);
-    w.form::<SetupAsk>(form::SETUP_ASK);
-    w.form::<SetupDraft>(form::SETUP_DRAFT);
+    walked! { w;
+        WARM_CLAIM: WarmClaim, SNAPSHOT_ASK: SnapshotAsk, UP_TOLD: UpTold, EXEC_TOLD: ExecTold, ACK: Ack,
+        NOTHING: (), ARMED: RowKey, COMPUTE_ASK: ComputeAsk, PLAN: Plan, CASH_REQUEST: CashRequest,
+        CASH_EXPLAIN: CashExplainArgs, ASK_EXPLAINED: AskExplained, RENT_CREDIT: RentCreditArgs,
+        RENT_CASH: RentCashArgs, ORDER_SUBMIT: OrderSubmitArgs, ORDER_CANCEL: OrderCancelArgs,
+        ORDER_ASK: OrderStatusArgs, ORDER_STATUS: OrderStatusSeen, LEASE_ASK: LeaseRefArgs,
+        LEASE_DONE: LeaseDoneArgs, LEASE_RELEASE: LeaseReleaseArgs, LEASE_EXEC: LeaseExecArgs,
+        EXEC_READ_ARGS: ExecReadArgs, LEASES_ASK: LeasesAsk, LEASE_SEEN: LeaseSeen, LEASES_SEEN: LeasesSeen,
+        ACCOUNT_BIND: AccountBindArgs, BUCKET_ENROLL: BucketEnrollArgs, POLICY_PUT: PolicyPutArgs,
+        POLICY_REVOKE: PolicyRevokeArgs, DRAW_RULE_PUT: DrawRulePutArgs, PROVIDER_DRAIN: ProviderDrainArgs,
+        VOLUME_DESTROY: VolumeDestroyArgs, UNKNOWN_LET_GO: UnknownLetGoArgs, WRITTEN: Written,
+        PASS_SEEN: PassSeen, CREDITS_ASK: CreditsAsk, CREDITS_SEEN: CreditsSeen, VOLUMES_ASK: VolumesAsk,
+        VOLUMES_SEEN: VolumesSeen, PROVIDERS_SEEN: ProvidersSeen, SETUP_ASK: SetupAsk,
+        SETUP_DRAFT: SetupDraft
+    }
 }

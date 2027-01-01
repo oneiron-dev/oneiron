@@ -7,15 +7,15 @@ use crate::forms::kit::idem;
 use crate::forms::rent::{ComputeOffer, QuoteAsk, QuoteReply};
 use crate::forms::seen::{Blocked, FundingView, Plan, Take};
 use crate::forms::{
-    CodeTrust, ComputeSpec, DenialAt, DomainStatus, DrawRuleRow, FundingTier, Limits, OrderClass,
-    PermitRow, Preemptible, V1, encode, read_whole,
+    AccountRow, CodeTrust, ComputeSpec, DenialAt, DomainStatus, DrawRuleRow, Limits, OfAccount,
+    OrderClass, PermitRow, Preemptible, V1, encode, read_whole,
 };
-use crate::ledger::Purse;
+use crate::ledger::{Purse, chain::Reached};
 use crate::names::{RENT, key, op, words};
 use crate::offer::{self, Wanted};
 use crate::plan::{Bid, decide};
 use crate::rank::{self, Asked, Facts};
-use crate::spec::{blocked, short};
+use crate::spec::{Fit, at_most, blocked, short};
 use crate::{permit, spec};
 use core_pack_api::PortCall;
 use core_pack_api::base::fingerprint::Id;
@@ -53,6 +53,11 @@ impl Quotes {
     pub fn are_used_up(&self) -> bool {
         self.0.borrow().len() >= QUOTES_MAX
     }
+
+    /// The pass asked as many as it may, and this one was not among them.
+    fn is_full(why: &Blocked) -> bool {
+        why.word == words::BUSY && why.has == Some(QUOTES_MAX as u64)
+    }
 }
 
 impl Entry<'_> {
@@ -71,20 +76,20 @@ impl Entry<'_> {
         self.core.call_port(&call, &encode(ask), None).answered()
     }
 
-    fn quote(&self, ask: &QuoteAsk, quotes: &Quotes) -> Result<QuoteReply, Name> {
+    fn quote(&self, ask: &QuoteAsk, quotes: &Quotes) -> Result<QuoteReply, Blocked> {
         let asked = encode(ask);
         if let Some(said) = quotes.0.borrow().get(&asked) {
-            return said.clone();
+            return said.clone().map_err(blocked);
         }
         if quotes.are_used_up() {
-            return Err(words::BUSY);
+            let most = QUOTES_MAX as u64;
+            return Err(short(words::BUSY, most + 1, most));
         }
-        let said = self
-            .ask_provider(op::QUOTE, &ask.ctx.provider, &ask.ctx.place, ask)
-            .map_err(|refusal| refusal.word)
-            .and_then(|bytes| read_whole::<QuoteReply>(&bytes).ok_or(words::BAD_FORM));
+        let said = self.ask_provider(op::QUOTE, &ask.ctx.provider, &ask.ctx.place, ask);
+        let read = |bytes: Vec<u8>| read_whole::<QuoteReply>(&bytes).ok_or(words::BAD_FORM);
+        let said = said.map_err(|refusal| refusal.word).and_then(read);
         quotes.0.borrow_mut().insert(asked, said.clone());
-        said
+        said.map_err(blocked)
     }
 
     /// What would be chosen for the work now, and why. No row is written.
@@ -95,29 +100,64 @@ impl Entry<'_> {
         view: FundingView,
         quotes: Option<&Quotes>,
     ) -> Plan {
+        self.plan_from(work, book, view, quotes).0
+    }
+
+    /// The same, and the place in the list of chains from which the next pass goes on, when this one could not ask
+    /// every provider.
+    pub(super) fn plan_from(
+        &self,
+        work: Work<'_>,
+        book: &Book,
+        view: FundingView,
+        quotes: Option<&Quotes>,
+    ) -> (Plan, u32) {
         let settings = Settings(self.cx);
         let most = settings.candidates_max();
-        let mut bids = self.bids(work, book, quotes, false);
+        let mut from = work.permit.map_or(0, |permit| permit.quotes_from);
+        let mut bids = self.bids(work, book, quotes, false, &mut from);
         // Another pack is asked at the act's own place alone.
         if self.cx.place == *work.place {
             bids.extend(self.home_bids(work, book));
         }
         let free = decide(&bids, view, most, self.cx.at);
-        // A cash price is asked for only where it will be shown.
-        if free.pick.is_some() && view == FundingView::NonCash {
-            return free;
+        // A cash price is asked for only where it will be shown, and once all that costs none was asked for.
+        let all = work.permit.is_none_or(|permit| permit.quotes_from == from);
+        if (free.pick.is_some() || !all) && view == FundingView::NonCash {
+            return (free, from);
         }
-        bids.extend(self.bids(work, book, quotes, true));
-        decide(&bids, view, most, self.cx.at)
+        bids.extend(self.bids(work, book, quotes, true, &mut from));
+        (decide(&bids, view, most, self.cx.at), from)
     }
 
-    fn bids(&self, work: Work<'_>, book: &Book, quotes: Option<&Quotes>, cash: bool) -> Vec<Bid> {
+    fn bids(
+        &self,
+        work: Work<'_>,
+        book: &Book,
+        quotes: Option<&Quotes>,
+        cash: bool,
+        from: &mut u32,
+    ) -> Vec<Bid> {
         let mut bids = Vec::new();
-        for chain in book.chains(work.place, self.cx.at) {
-            let purse = book.purse(&chain, self.cx.at, work.permit);
+        let chains = book.chains(work.place, self.cx.at);
+        let first = (*from as usize).checked_rem(chains.len()).unwrap_or(0);
+        let mut turn: Vec<usize> = (0..chains.len()).collect();
+        turn.rotate_left(first);
+        let mut stopped = None;
+        for n in turn {
+            let chain = &chains[n];
+            let purse = book.purse(chain, self.cx.at, work.permit);
             if purse.is_cash() == cash {
-                bids.extend(self.bids_of(work, book, &chain, &purse, quotes));
+                let full = quotes.is_some_and(Quotes::are_used_up);
+                let of_it = self.bids_of(work, book, chain, &purse, quotes);
+                let mut why = of_it.iter().flat_map(|one| &one.blocked);
+                let busy = full && why.any(Quotes::is_full);
+                stopped = stopped.or(busy.then_some(n));
+                bids.extend(of_it);
             }
+        }
+        if let Some(n) = stopped.and_then(|n| u32::try_from(n).ok()) {
+            *from = n;
         }
         bids
     }
@@ -133,22 +173,14 @@ impl Entry<'_> {
     ) -> Vec<Bid> {
         let (account, now) = (chain.account, self.cx.at);
         // The tranche a draw reaches is the first that has anything left: what is drawn there does not move it.
-        let marginal = purse
-            .standing(now)
-            .ok()
-            .and_then(|standing| standing.marginal());
+        let standing = purse.standing(now).ok();
+        let marginal = standing.and_then(|standing| standing.marginal());
         let (bucket, policy) = chain.tranches[marginal.unwrap_or(0)];
-        let none = |blocked: Vec<Blocked>| Bid {
-            provider: account.provider.clone(),
-            account: account.account,
-            class: String::new(),
-            region: String::new(),
+        let unit = bucket.pay.as_ref().map(|pay| pay.unit.clone());
+        let none = |blocked| Bid {
             funding: bucket.tier.clone(),
-            unit: bucket.pay.as_ref().map(|pay| pay.unit.clone()),
-            maximum: 0,
-            take: None,
-            key: None,
-            blocked,
+            unit: unit.clone(),
+            ..Bid::none(account.at(), blocked)
         };
         if let Err(why) = self.before_the_quote(work, book, chain, purse) {
             return vec![none(vec![why])];
@@ -169,7 +201,7 @@ impl Entry<'_> {
         };
         let reply = match self.quote(&ask, quotes) {
             Ok(reply) => reply,
-            Err(word) => return vec![none(vec![blocked(word)])],
+            Err(why) => return vec![none(vec![why])],
         };
         let wanted = Wanted {
             spec: work.spec,
@@ -180,41 +212,28 @@ impl Entry<'_> {
         };
         let mut bids: Vec<Bid> = Vec::new();
         for mut one in reply.offers.into_iter().take(OFFERS_MAX as usize) {
-            let mut bid = Bid {
-                class: one.class.clone(),
-                region: one.region.clone(),
-                maximum: one.maximum,
-                ..none(Vec::new())
+            let mut bid = made!(Bid: one => class region maximum; ..none(Vec::new()));
+            let drawn = || {
+                work.rule.map_or(Ok(()), |rule| offer::ruled(&one, rule))?;
+                let (_, reached) = purse.admit(&one, work.spec.ext.keep_ms, now)?;
+                if purse.is_cash() {
+                    self.cash_fits(&one, book, bucket, policy)?;
+                }
+                Ok(reached)
             };
-            let fit = offer::sound(&one, account, wanted, now).and_then(|_| {
-                let ruled = work.rule.map_or(Ok(()), |rule| offer::ruled(&one, rule));
-                ruled
-                    .and_then(|()| purse.admit(&one, now))
-                    .map_err(|why| vec![why])
-            });
-            let fit = fit.and_then(|fit| match purse.is_cash() {
-                true => self
-                    .cash_fits(&one, book, bucket, policy)
-                    .map(|()| fit)
-                    .map_err(|why| vec![why]),
-                false => Ok(fit),
-            });
+            let fit = offer::sound(&one, account, wanted, now)
+                .and_then(|fit| Ok((fit, drawn().map_err(|why| vec![why])?)));
             one.bucket = Some((bucket.bucket, bucket.period));
             one.pay = Some(pay.clone());
             match fit {
-                Ok((_, reached)) => {
-                    let burn_by = Some(reached.burn_by);
-                    let left = reached.left_above_floor;
-                    bid.key = rank::key(
-                        facts(&one, chain, bucket.owner_pref, burn_by, left),
-                        &asked(self, work),
-                    );
+                Ok((fit, reached)) => {
+                    let facts = facts(&one, fit, chain, bucket.owner_pref, &reached);
+                    bid.key = rank::key(facts, &asked(self, work));
                 }
                 Err(why) => bid.blocked = why,
             }
-            bid.take = Some(Take::Remote {
-                offer: Box::new(one),
-            });
+            let offer = Box::new(one);
+            bid.take = Some(Take::Remote { offer });
             bids.push(bid);
         }
         if !reply.denials.is_empty() {
@@ -266,19 +285,13 @@ impl Entry<'_> {
             }
         } else {
             let rule = work.rule.ok_or_else(|| blocked(words::NO_DRAW_RULE))?;
-            let named = |bucket| {
-                rule.buckets
-                    .iter()
-                    .any(|id| super::catalog::names(bucket, id))
-            };
-            if !chain.tranches.iter().all(|(bucket, _)| named(bucket)) {
+            if !super::catalog::names_all(chain, &rule.buckets) {
                 return no(words::DRAW_RULE);
             }
         }
         for domain in permit::domains_of(account) {
-            let row = book
-                .domain(&domain)
-                .ok_or_else(|| blocked(words::NOT_BOUND))?;
+            let row = book.domain(&domain);
+            let row = row.ok_or_else(|| blocked(words::NOT_BOUND))?;
             // A plan places nothing: that another order is being placed there now is nothing against it.
             match work.permit {
                 Some(permit) => permit::may_lock(row, &permit.key)?,
@@ -286,23 +299,17 @@ impl Entry<'_> {
             }
         }
         let denied = work.permit.map_or(&[][..], |permit| &permit.rejected);
-        if let Some(until) = cooling(denied, &account.provider, &account.account, now) {
+        if let Some(until) = cooling(denied, account, now) {
             return Err(Blocked {
                 clears_at: Some(until),
                 ..blocked(words::COOLDOWN)
             });
         }
-        let open = book.open_of(account, work.permit);
-        if open >= account.max_open {
-            return Err(short(
-                words::ACCOUNT_FULL,
-                u64::from(open) + 1,
-                u64::from(account.max_open),
-            ));
-        }
+        let open = u64::from(book.open_of(account, work.permit)) + 1;
+        at_most(words::ACCOUNT_FULL, open, account.max_open.into())?;
         spec::well_formed(work.spec)?;
         if !work.spec.ext.volume_mounts.is_empty() {
-            book.stores(account, work.spec, work.permit)?;
+            book.stores(account, work.spec, now, work.permit)?;
         }
         match purse.status(now) {
             (DomainStatus::Open, _) => Ok(()),
@@ -319,21 +326,23 @@ pub(super) fn without_figures(plan: &mut Plan) {
         &mut one.blocked
     });
     candidates.chain(cash).flatten().for_each(without_needs);
+    let keys = plan.candidates.iter_mut();
+    let keys = keys.filter_map(|one| one.key.as_mut());
+    keys.chain(plan.pick.as_mut().map(|one| &mut one.key))
+        .for_each(|key| key.leftover_above_floor = 0);
 }
 
 pub(super) fn without_needs(why: &mut Blocked) {
     (why.needs, why.has) = (None, None);
 }
 
-/// Until when a denial of this account holds for the attempt.
-fn cooling(denied: &[DenialAt], provider: &Name, account: &Id, now: Moment) -> Option<Moment> {
-    let of_it = denied
-        .iter()
-        .filter(|one| one.provider == *provider && one.account == *account);
-    of_it
-        .filter_map(|one| one.clears_at)
-        .filter(|at| *at > now)
-        .max()
+/// Until when a denial holds for the account: one of its own, or one of the balance it shares with others.
+fn cooling(denied: &[DenialAt], account: &AccountRow, now: Moment) -> Option<Moment> {
+    let of_it = denied.iter();
+    let of_it =
+        of_it.filter(|one| one.domain == account.billing_domain || one.at() == account.at());
+    let until = of_it.filter_map(|one| one.clears_at);
+    until.filter(|at| *at > now).max()
 }
 
 pub(super) fn asked(entry: &Entry<'_>, work: Work<'_>) -> Asked {
@@ -347,34 +356,15 @@ pub(super) fn asked(entry: &Entry<'_>, work: Work<'_>) -> Asked {
 
 fn facts<'a>(
     one: &'a ComputeOffer,
+    fit: Fit,
     chain: &Chain<'a>,
     owner_pref: u16,
-    burn_by: Option<Moment>,
-    left_above_floor: u64,
+    reached: &Reached,
 ) -> Facts<'a> {
-    let tier: &FundingTier = &one.funding;
     let (bucket, period) = one.bucket.unwrap_or((one.account, one.account));
-    Facts {
-        tier,
-        burn_by,
-        owner_pref,
-        start_bound_ms: one.start_bound_ms,
-        preemptible: one.preemptible,
-        provider: one.provider.clone(),
-        billing_domain: chain.account.billing_domain,
-        account: one.account,
-        workspace: one.workspace,
-        project: one.project,
-        chain: chain.tranches[0].0.chain,
-        bucket,
-        period,
-        unit: Some(&one.unit),
-        maximum: one.maximum,
-        left_above_floor,
-        region: one.region.clone(),
-        class: one.class.clone(),
-        machine: one.account,
-        devices: Vec::new(),
-        offer_digest: idem::offer_digest(one),
-    }
+    made!(Facts: one => start_bound_ms preemptible provider account workspace project maximum region class,
+        chain.account => billing_domain, reached => left_above_floor;
+        tier: &one.funding, burn_by: Some(reached.burn_by), owner_pref, chain: chain.tranches[0].0.chain, bucket,
+        period, unit: Some(&one.unit), machine: one.account, devices: fit.devices,
+        offer_digest: idem::offer_digest(one))
 }

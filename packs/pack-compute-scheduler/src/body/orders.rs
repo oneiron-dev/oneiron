@@ -11,8 +11,8 @@ use crate::forms::seen::{
 };
 use crate::forms::stored::{self, Kept};
 use crate::forms::{
-    AttemptKey, AttemptPhase, DrawRuleRow, LeaseRow, PermitRow, Revision, Route, RouteRow, V1,
-    WorkRequest, encode,
+    AttemptKey, AttemptPhase, DrawRuleRow, LeaseRow, PermitRow, Route, RouteRow, V1, WorkRequest,
+    encode,
 };
 use crate::names::{verb, words};
 use crate::permit::{self, Move};
@@ -46,23 +46,28 @@ impl Entry<'_> {
         id: &Id,
         persons: &[Id],
     ) -> Option<(Row, DrawRuleRow)> {
+        let mut rules = self.rules_of(place, persons);
+        rules.find(|(_, rule)| rule.id == *id)
+    }
+
+    /// Every rule that lets one of these persons draw at the place now.
+    pub(super) fn rules_of(
+        &self,
+        place: &Place,
+        persons: &[Id],
+    ) -> impl Iterator<Item = (Row, DrawRuleRow)> {
         let rules = self.all::<DrawRuleRow>(&[], Cut::Around(place)).into_iter();
-        let mut stand = rules.filter(|(_, rule)| {
-            rule.id == *id
-                && persons.contains(&rule.subject)
-                && !rule.revoked
-                && rule.expires > self.cx.at
-        });
-        stand.next()
+        rules.filter(|(_, one)| {
+            persons.contains(&one.subject) && !one.revoked && one.expires > self.cx.at
+        })
     }
 
     /// The last attempt of an order, when it is here and the caller's.
     fn order(&self, order: &Id) -> Result<(Row, PermitRow), Refusal> {
         let mut attempts = self.all::<PermitRow>(&order.to_stored(), Cut::Inside);
-        attempts
-            .pop()
-            .filter(|(_, permit)| self.holds(&permit.actor, &permit.beneficiary))
-            .ok_or_else(|| not_found("order"))
+        let last = attempts.pop();
+        let his = last.filter(|(_, permit)| self.holds(&permit.actor, &permit.beneficiary));
+        his.ok_or_else(|| not_found("order"))
     }
 
     pub(super) fn submit_order(&self) -> Result<Answer, Refusal> {
@@ -74,30 +79,16 @@ impl Entry<'_> {
         }
         whole::text(&a.purpose, PURPOSE_MAX)
             .ok_or_else(|| bad("the label is empty, too long or holds a control character"))?;
-        spec::well_formed(&a.spec).map_err(|why| {
-            refuse(
-                why.word,
-                "the workload cannot run anywhere as it is written",
-            )
-        })?;
+        let why = "the workload cannot run anywhere as it is written";
+        spec::well_formed(&a.spec).map_err(|no| refuse(no.word, why))?;
         let (actor, whom) = (self.cx.actor.id, self.cx.for_whom.id);
         let key = AttemptKey {
             place: self.cx.place,
             order: order_id(&self.cx.place, &actor, &a.order_key),
             attempt: 0,
         };
-        let work = WorkRequest {
-            v: V1,
-            order: key.order,
-            attempt: key.attempt,
-            workload_pin: a.workload_pin,
-            spec: a.spec,
-            limits: a.limits,
-            class: a.class,
-            draw_rule: a.draw_rule,
-            purpose: a.purpose,
-            output_to: a.output_to,
-        };
+        let work = made!(WorkRequest: key => order attempt,
+            a => workload_pin spec limits class draw_rule purpose output_to; v: V1);
         // The same key is the same order, and never a second one.
         if let Some((_, placed)) = self.find::<PermitRow>(&stored::permit(&key), Cut::Inside) {
             return if placed.work == work {
@@ -111,23 +102,18 @@ impl Entry<'_> {
             let why = "the workload cannot end before its deadline";
             return Err(refuse(words::DEADLINE, why));
         }
-        let (rule_row, rule) = self
-            .rule(&key.place, &work.draw_rule, &[actor, whom])
-            .ok_or_else(|| {
-                let why = "no draw rule of this id stands here for the caller";
-                refuse(words::NO_DRAW_RULE, why)
-            })?;
+        let why = "no draw rule of this id stands here for the caller";
+        let rule = self.rule(&key.place, &work.draw_rule, &[actor, whom]);
+        let (rule_row, rule) = rule.ok_or_else(|| refuse(words::NO_DRAW_RULE, why))?;
+        let trust = self.trust_in(Some(&work.workload_pin));
         let permit = PermitRow {
             key,
             work,
-            trust: spec::trust_of(self.by_the_owner().is_ok()),
+            trust,
             round: 0,
             phase: AttemptPhase::Waiting,
             order_version: 1,
-            draw_rule_rev: Revision {
-                row: rule.row_key(),
-                version: rule_row.version(),
-            },
+            draw_rule_rev: rule.rev(&rule_row),
             actor,
             beneficiary: whom,
             submitted_at: self.cx.at,
@@ -139,9 +125,12 @@ impl Entry<'_> {
             yes: None,
             rejected: Vec::new(),
             cancel: None,
+            approved: Vec::new(),
+            placed: false,
+            quotes_from: 0,
         };
         let said = written(key.order, words::PLACED, permit.over(key.place, None));
-        Ok(match may_run_at_home(&Work::of(&permit)) {
+        Ok(match may_run_at_home(&Work::of(&permit, None)) {
             Ok(()) => said.arming(ORDER_HOME, permit.row_key(), self.cx.at),
             Err(_) => said,
         })
@@ -169,15 +158,12 @@ impl Entry<'_> {
         let route = self.find::<RouteRow>(&stored::route(&permit.key), Cut::Inside);
         let lease = permit.effect.map(|effect| lease_id(&effect));
         let stands = |id: &Id| {
-            self.find::<LeaseRow>(&stored::lease(id), Cut::Inside)
-                .is_some()
+            let at = stored::lease(id);
+            self.find::<LeaseRow>(&at, Cut::Inside).is_some()
         };
         let mut blocked = Vec::new();
-        for one in plan
-            .iter()
-            .flat_map(|plan| &plan.candidates)
-            .flat_map(|one| &one.blocked)
-        {
+        let all = plan.iter().flat_map(|plan| &plan.candidates);
+        for one in all.flat_map(|one| &one.blocked) {
             if !blocked.contains(one) {
                 blocked.push(one.clone());
             }
@@ -202,10 +188,7 @@ impl Entry<'_> {
     /// What is known of an attempt's chances without asking a provider.
     fn known_of(&self, permit: &PermitRow, book: &Book) -> Plan {
         let rule = self.rule_of(permit);
-        let work = Work {
-            rule: rule.as_ref(),
-            ..Work::of(permit)
-        };
+        let work = Work::of(permit, rule.as_ref());
         let mut plan = self.plan_for(work, book, FundingView::NonCash, None);
         if !self.is_owner() {
             super::offers::without_figures(&mut plan);
@@ -232,21 +215,19 @@ impl Entry<'_> {
             order_version: permit.order_version.saturating_add(1),
             ..next
         };
-        let mut batch = next.over(row.place, Some(row));
+        let mut batch = next.again(row);
         for domain in &permit.domains {
             let held = self.find(&stored::domain(domain), Cut::Inside);
             let held = held.or_else(|| self.find(&stored::domain(domain), Cut::Around(&row.place)));
             let Some((row, domain)) = held else { continue };
             if let Some(freed) = permit::unlock(&domain, &permit.key) {
-                batch = batch.and(freed.over(row.place, Some(&row)));
+                batch = batch.and(freed.again(&row));
             }
         }
         // What may stand for it is ended by the lease's own end, now.
-        let made = permit
-            .effect
-            .map(|effect| stored::box_usage(&idem::create_key(&effect)));
-        let ends = made.filter(|_| permit::may_stand(permit.phase));
-        let ends = ends.map(|about| (verb::LEASE_EXPIRE, about));
+        let stands = permit.effect.filter(|_| permit::may_stand(permit.phase));
+        let made = stands.map(|effect| stored::box_usage(&idem::create_key(&effect)));
+        let ends = made.map(|about| (verb::LEASE_EXPIRE, about));
         let home = permit.phase == AttemptPhase::LocalChosen;
         let home = home.then(|| (ORDER_HOME, permit.row_key()));
         let now = |(job, about)| ArmMove::Arm {
@@ -270,8 +251,8 @@ fn spec_in_time(work: &WorkRequest, now: u64) -> bool {
 }
 
 impl<'a> Work<'a> {
-    /// The work of an attempt, with no rule: the entry finds the one that stands.
-    pub fn of(permit: &'a PermitRow) -> Work<'a> {
+    /// The work of an attempt, and the rule it draws under as that stands now.
+    pub fn of(permit: &'a PermitRow, rule: Option<&'a DrawRuleRow>) -> Work<'a> {
         Work {
             place: &permit.key.place,
             workload: Some(&permit.work.workload_pin),
@@ -279,7 +260,7 @@ impl<'a> Work<'a> {
             trust: permit.trust,
             class: permit.work.class,
             limits: &permit.work.limits,
-            rule: None,
+            rule,
             permit: Some(permit),
         }
     }

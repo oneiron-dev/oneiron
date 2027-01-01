@@ -5,7 +5,7 @@
 //! find nothing to do, and say nothing.
 
 mod book;
-mod cash;
+pub(crate) mod cash;
 mod catalog;
 mod end;
 mod exec;
@@ -26,7 +26,7 @@ pub use exec::exec_id;
 pub use orders::{lease_id, order_id};
 pub use settings::{METER_EVERY_MS, Settings};
 
-use crate::forms::seen::Written;
+use crate::forms::seen::{PassSeen, Written};
 use crate::forms::stored::Kept;
 use crate::forms::{V1, Versioned, encode, read_whole};
 use crate::names::unit::{JPY_MICRO, SECOND, USD_MICRO};
@@ -35,7 +35,7 @@ use crate::{ORDER_HOME, PACK, declaration};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, Expected, Row, RowKey, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, InputRead,
     Pin, read_input,
@@ -145,10 +145,7 @@ impl CompiledBody for ComputeBody {
             n if n == &verbs::LOOP_METER => entry.meter_pass(),
             n if n == &verbs::METER_ACCOUNT => entry.meter_account(),
             n if n == &verbs::LOOP_SWEEP => entry.sweep_pass(),
-            _ => Err(refuse(
-                words::NOT_BUILT,
-                format!("{name} is declared and its body is not written yet"),
-            )),
+            _ => Err(refuse(words::NOT_BUILT, format!("{name} has no body yet"))),
         }
     }
 
@@ -169,10 +166,8 @@ pub(crate) fn refuse(word: Name, why: impl Into<String>) -> Refusal {
 
 /// The row is not as the caller saw it.
 pub(crate) fn stale(what: &str) -> Refusal {
-    refuse(
-        words::STALE_ROW,
-        format!("{what} changed since it was read: read it again"),
-    )
+    let why = format!("{what} changed since it was read: read it again");
+    refuse(words::STALE_ROW, why)
 }
 
 pub(crate) fn not_found(what: &str) -> Refusal {
@@ -188,6 +183,26 @@ pub(crate) fn answer<T: Serialize>(value: &T, batch: Batch) -> Answer {
         batch,
         ..Answer::default()
     }
+}
+
+/// What a pass of a loop says, before it did anything.
+pub(crate) fn pass(looked_at: u32) -> PassSeen {
+    PassSeen {
+        v: V1,
+        looked_at,
+        moved: 0,
+        missed: Vec::new(),
+    }
+}
+
+pub(crate) fn row_of<T>(found: &Option<(Row, T)>) -> Option<&Row> {
+    found.as_ref().map(|(row, _)| row)
+}
+
+/// The row is taken away, as it was read.
+pub(crate) fn gone(key: RowKey, row: &Row) -> Batch {
+    let is = Expected::Version(row.version());
+    Batch::new().expect(key.clone(), is).delete(key)
 }
 
 /// What a write answers: ids and words alone.
@@ -210,11 +225,8 @@ fn own_act(cx: &ActContext, core: &dyn CoreCalls) -> Result<(), Refusal> {
 fn told_by_a_provider(cx: &ActContext, core: &dyn CoreCalls) -> Result<Name, Refusal> {
     let told = core.calling_pack().filter(|pack| cx.is_own_act_of(pack));
     told.ok_or_else(|| {
-        let why = format!(
-            "{} and {} are said by a provider's pack, in its own act",
-            op::UP_TOLD,
-            op::EXEC_TOLD
-        );
+        let (up, exec) = (op::UP_TOLD, op::EXEC_TOLD);
+        let why = format!("{up} and {exec} are said by a provider's pack, in its own act");
         refuse(words::NOT_THE_PROVIDER, why)
     })
 }
@@ -233,13 +245,8 @@ pub(crate) enum Cut<'a> {
 impl Entry<'_> {
     /// The arguments: whole, and of this version.
     fn args<T: Versioned>(&self) -> Result<T, Refusal> {
-        let bad = || {
-            refuse(
-                words::BAD_FORM,
-                "the arguments do not read as the verb's form",
-            )
-        };
-        read_whole(&self.input.args).ok_or_else(bad)
+        let why = "the arguments do not read as the verb's form";
+        read_whole(&self.input.args).ok_or_else(|| refuse(words::BAD_FORM, why))
     }
 
     fn own(&self) -> bool {
@@ -282,8 +289,7 @@ impl Entry<'_> {
             && self.cx.actor_is_owner(&self.core.owners()?)
             && self.core.grant_basis().is_direct_owner();
         let why = "only an Owner does this, in person and for himself";
-        direct
-            .then_some(())
-            .ok_or_else(|| refuse(words::NOT_OWNER, why))
+        let no = || refuse(words::NOT_OWNER, why);
+        direct.then_some(()).ok_or_else(no)
     }
 }

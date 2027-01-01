@@ -5,7 +5,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
 pub use forms_gpu::{
     Blocker, CancelArgs, Decision, OrderOutcome, OrderRef, OrderSeen, OrderState, PlaceArgs,
-    Request, Wait, Wishes,
+    Request, Wait, Wishes, WorkloadPin, WorkloadRef,
 };
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +53,19 @@ pub struct Machine {
     pub blocked: Vec<Blocker>,
     pub offered_at: Option<Moment>,
     pub sampled_at: Option<Moment>,
+}
+
+// COPY: `pack_gpu_jobs::forms::{WorkloadSeen, WorkloadRow}`, held against the first by the same test.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkloadSeen {
+    pub workload: Id,
+    pub row: WorkloadRow,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkloadRow {
+    pub pin: WorkloadPin,
+    pub withdrawn: bool,
 }
 
 /// That pack's purpose of the id of an order placed under a caller's key.

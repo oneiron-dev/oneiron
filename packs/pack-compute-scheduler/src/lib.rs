@@ -8,6 +8,13 @@
 //! [`spec`], [`ledger`], [`offer`], [`rank`], [`plan`], [`permit`], [`meter`] and [`leak`] the pure rules; [`body`] the entries.
 //! The names are the crate `forms-compute`'s ([`names`]).
 
+/// A form made of others: these fields as they stand in each of them, and after the `;` the rest as it is written.
+macro_rules! made {
+    ($form:ident: $($from:expr => $($same:ident)+),+; $($rest:tt)*) => {
+        $form { $($($same: Clone::clone(&$from.$same),)+)+ $($rest)* }
+    };
+}
+
 pub mod body;
 pub mod declaration;
 pub mod forms;
@@ -32,7 +39,7 @@ pub use forms_compute::names;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = names::PACK_COMPUTE;
 
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// What the Owner does himself before the scheduler can use an account, beside its own verbs: a draft names them, and
 /// this pack asks for none of them.
@@ -67,15 +74,18 @@ pub mod gpu {
     pub const ORDER_PLACE_OPEN: Name = Name::new("gpu.order.place_open");
     pub const ORDER_CANCEL: Name = Name::new("gpu.order.cancel");
     pub const ORDER_READ: Name = Name::new("gpu.order.read");
+    /// What a workload was pinned as.
+    pub const WORKLOAD_READ: Name = Name::new("gpu.workload.read");
     /// Its words: no order of this id is here, and the workload opens a network.
     pub const NO_SUCH_ORDER: Name = Name::new("gpu.no_such_order");
     pub const NEEDS_PLACE_OPEN: Name = Name::new("gpu.needs_place_open");
-    pub const ALL: [Name; 5] = [
+    pub const ALL: [Name; 6] = [
         MACHINE_PICK,
         ORDER_PLACE,
         ORDER_PLACE_OPEN,
         ORDER_CANCEL,
         ORDER_READ,
+        WORKLOAD_READ,
     ];
 }
 
@@ -93,5 +103,7 @@ pub mod purposes {
     pub const END: Purpose = Purpose::new("compute.end.v1");
     /// A command: its lease and the caller's own id of it.
     pub const EXEC: Purpose = Purpose::new("compute.exec.v1");
-    pub const ALL: [Purpose; 5] = [ORDER, LEASE, SCOPE, END, EXEC];
+    /// What one create comes to by one reading: the reading, its effect and the postings for it.
+    pub const INVOICE: Purpose = Purpose::new("compute.invoice.v1");
+    pub const ALL: [Purpose; 6] = [ORDER, LEASE, SCOPE, END, EXEC, INVOICE];
 }

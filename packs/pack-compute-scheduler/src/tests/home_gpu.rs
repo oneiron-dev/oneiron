@@ -59,6 +59,35 @@ fn each_side_reads_the_other_side_of_a_pick() {
 }
 
 #[test]
+fn each_side_reads_the_other_side_of_a_workload() {
+    use pack_gpu_jobs::forms as first;
+    for withdrawn in [false, true] {
+        let pin = ours::WorkloadPin {
+            spec: vec![1, 2],
+            scope_form: Name::new("made_up.scope"),
+            args: vec!["--one".into()],
+            request: ours::Request::default(),
+            network: Name::new("made_up.none"),
+            require: Vec::new(),
+            outputs: Vec::new(),
+            retry_safe: true,
+            resumable: false,
+        };
+        let seen = first::WorkloadSeen {
+            workload: id("workload"),
+            row: first::WorkloadRow { pin, withdrawn },
+        };
+        let read: ours::WorkloadSeen =
+            postcard::from_bytes(&encode(&seen)).expect("the answer reads");
+        assert_eq!(encode(&read), encode(&seen));
+        assert_eq!(
+            (read.workload, read.row.withdrawn),
+            (seen.workload, withdrawn)
+        );
+    }
+}
+
+#[test]
 fn the_names_are_that_packs_own() {
     use pack_gpu_jobs::{purposes, verbs, words};
     assert_eq!(crate::gpu::PACK, pack_gpu_jobs::PACK);
@@ -68,6 +97,7 @@ fn the_names_are_that_packs_own() {
         (crate::gpu::ORDER_PLACE_OPEN, verbs::ORDER_PLACE_OPEN),
         (crate::gpu::ORDER_CANCEL, verbs::ORDER_CANCEL),
         (crate::gpu::ORDER_READ, verbs::ORDER_READ),
+        (crate::gpu::WORKLOAD_READ, verbs::WORKLOAD_READ),
         (crate::gpu::NO_SUCH_ORDER, words::NO_SUCH_ORDER),
         (crate::gpu::NEEDS_PLACE_OPEN, words::NEEDS_PLACE_OPEN),
     ];

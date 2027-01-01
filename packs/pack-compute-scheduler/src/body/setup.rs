@@ -4,8 +4,9 @@
 use super::{Entry, answer, refuse};
 use crate::forms::kit::whole;
 use crate::forms::seen::{SetupAsk, SetupDraft, SetupStep};
-use crate::forms::{BillUnitClass, FundingTier, V1};
+use crate::forms::{BillUnitClass, V1};
 use crate::names::{key, verb, words};
+use crate::offer::{credit_ends, is_cash};
 use crate::owner_acts;
 use core_pack_api::Answer;
 use core_pack_api::base::register::{Name, Refusal};
@@ -36,19 +37,13 @@ impl Entry<'_> {
         let connect = Name::parse(&format!("{}.account.connect", a.provider))
             .map_err(|_| bad("no pack has this name"))?;
         let (provider, unit) = (a.provider.as_str(), a.unit.name.as_str());
-        let cash = matches!(a.funding, FundingTier::OnDemandCash { .. });
+        let cash = is_cash(&a.funding);
         let class = match a.unit.class {
             BillUnitClass::Cash => "cash",
             BillUnitClass::Credit => "credit",
             BillUnitClass::ComputeSeconds => "compute seconds",
         };
-        let ends = match &a.funding {
-            FundingTier::GrantPool { period_end } | FundingTier::FreeMonthly { period_end, .. } => {
-                Some(*period_end)
-            }
-            FundingTier::PromoGrant { expires_at, .. } => Some(*expires_at),
-            _ => None,
-        };
+        let ends = credit_ends(&a.funding);
         let ends = ends.map_or_else(|| MISSING.to_string(), |at| at.0.to_string());
         let mut steps = vec![
             step(

@@ -1,16 +1,17 @@
 //! How a lease ends: by the one it is for, by the Owner, or by itself. The guard of each create is armed when it is
 //! paid and again at each firing, until the provider proved that nothing stands.
 
+use super::book::Book;
 use super::leased::Leased;
 use super::{Cut, Entry, not_found, refuse, stale, written};
-use crate::forms::rent::{Down, DownAction, RentState, ResourceKind, ResourceRef};
+use crate::forms::rent::{Down, DownAction, RentState, RequestCtx, ResourceKind, ResourceRef};
 use crate::forms::seen::{
     LeaseDoneArgs, LeaseReleaseArgs, PassSeen, UnknownLetGoArgs, VolumeDestroyArgs,
 };
 use crate::forms::stored::{self, Kept};
 use crate::forms::{
-    DomainRow, DomainStatus, ExecRow, FundingPolicyRow, LeaseRow, Revision, UnknownRow, V1,
-    VolumePhase, VolumeUsageRow, encode, read_exact,
+    BoxUsageRow, CreditBucketRow, DomainRow, DomainStatus, ExecRow, FundingPolicyRow, LeaseRow,
+    OfAccount, Revision, UnknownRow, V1, VolumePhase, VolumeUsageRow, encode, read_exact,
 };
 use crate::leak::{self, Guarded};
 use crate::names::{op, verb, words};
@@ -50,29 +51,42 @@ impl Entry<'_> {
     /// Asks the provider to take one thing down. Its answer is no proof that it is gone, unless it says so.
     fn take_down(
         &self,
-        provider: &Name,
-        account: &Id,
-        place: &Place,
+        ctx: RequestCtx,
         resource: &ResourceRef,
         disposal_rev: Option<Revision>,
     ) -> Result<RentState, Name> {
-        let bound = self.account_of(provider, account);
-        let (_, bound) = bound.ok_or(words::NOT_BOUND)?;
+        let (provider, place) = (ctx.provider.clone(), ctx.place);
         let ask = Down {
             v: V1,
-            ctx: offer::ctx(place, &bound),
+            ctx,
             op_id: end_id(resource, self.cx.at),
             resource: resource.clone(),
             action: action(resource.kind),
             not_after: Moment(self.cx.at.0.saturating_add(LEAVES_WITHIN_MS)),
             disposal_rev,
         };
-        let said = self.ask_provider(op::DOWN, provider, place, &ask);
+        let said = self.ask_provider(op::DOWN, &provider, &place, &ask);
         let bytes = said.map_err(|refusal| refusal.word)?;
         match read_exact::<RentState>(&bytes).ok_or(words::BAD_FORM)? {
             RentState::Refused { word } | RentState::CannotTell { word } => Err(word),
             state => Ok(state),
         }
+    }
+
+    /// Whom a request about what stands beside a box goes to: as its create went, and as the account is bound where
+    /// nobody here made it.
+    fn ctx_for(
+        &self,
+        create_key: &Id,
+        at: (&Name, &Id),
+        place: &Place,
+    ) -> Result<RequestCtx, Name> {
+        let made = self.find::<BoxUsageRow>(&stored::box_usage(create_key), Cut::All);
+        if let Some((_, made)) = made {
+            return Ok(offer::ctx_of(&made));
+        }
+        let bound = self.account_of(at).map(|(_, one)| offer::ctx(place, &one));
+        bound.ok_or(words::NOT_BOUND)
     }
 
     /// Ends the lease: looks at what stands, and asks for its delete. What is done of it is in `it`, and a word says
@@ -90,8 +104,7 @@ impl Entry<'_> {
         let Some(resource) = it.made.resource.clone().filter(|_| !it.is_gone()) else {
             return wrong;
         };
-        let (made, place) = (&it.made, it.made.key.place);
-        match self.take_down(&made.provider, &made.account, &place, &resource, None) {
+        match self.take_down(offer::ctx_of(&it.made), &resource, None) {
             Ok(RentState::Gone { at, billed_ms }) => {
                 let evidence = Id::of(purposes::END, &[&encode(&(at, billed_ms))]);
                 it.gone(at.min(now), billed_ms, evidence, now);
@@ -107,15 +120,65 @@ impl Entry<'_> {
         }
     }
 
-    /// The commands of a lease.
-    fn commands(&self, lease: &Id) -> Vec<ExecRow> {
-        let rows = self.all::<ExecRow>(&lease.to_stored(), Cut::All);
-        rows.into_iter().map(|(_, one)| one).collect()
-    }
-
     fn status_of(&self, domain: &Id) -> DomainStatus {
         let found = self.find::<DomainRow>(&stored::domain(domain), Cut::All);
         found.map_or(DomainStatus::StopNew, |(_, one)| one.status)
+    }
+
+    /// Until when the credit a create was made on is there, as it is enrolled now.
+    fn funded_until(&self, it: &Leased) -> Moment {
+        let drawn = it.permit.plan.as_ref().filter(|_| it.is_its_round());
+        let drawn = drawn.and_then(|offer| offer.bucket);
+        let bucket = drawn.and_then(|(bucket, period)| {
+            self.find::<CreditBucketRow>(&stored::bucket(&bucket, &period), Cut::All)
+        });
+        bucket.map_or(Moment(u64::MAX), |(_, one)| one.closes_at)
+    }
+
+    /// Why a create ends now, if it does, and when its guard looks at it next: one rule for the guard, for the sweep
+    /// that finds what the guard missed, and for every act that changes how it stands. `run`: a command as this act
+    /// writes it.
+    pub(super) fn guards(
+        &self,
+        it: &Leased,
+        policy: &FundingPolicyRow,
+        run: Option<&ExecRow>,
+    ) -> (Option<Name>, Moment) {
+        let idle = RentState::Requested;
+        let rest = |at: Moment| Moment(at.0.saturating_add(DONE_REST_MS));
+        let (state, last_used, ending, done) = match &it.state {
+            Some(one) => {
+                let done = one.done.then(|| rest(one.last_used));
+                (&one.state, one.last_used, one.ending.as_ref(), done)
+            }
+            // Its lease was erased: nobody uses it.
+            None => (&idle, it.made.made_at, None, Some(it.made.made_at)),
+        };
+        let written = self.all::<ExecRow>(&it.made.lease.to_stored(), Cut::All);
+        let written = written.iter().map(|(_, one)| one);
+        let written = written.filter(|one| run.is_none_or(|run| run.exec_id != one.exec_id));
+        let guarded = Guarded {
+            stop_by: it.made.stop_by.min(self.funded_until(it)),
+            last_use: leak::last_use(last_used, written.chain(run)),
+            state,
+            ending,
+            cancel: it.permit.cancel.as_ref().filter(|_| it.is_its_round()),
+            done,
+            unpaid: it.is_given_back(),
+            status: self.status_of(&it.made.billing_domain),
+        };
+        let why = leak::why_end(&guarded, policy, self.cx.at);
+        (why, leak::looks_at(&guarded, policy))
+    }
+
+    /// The answer, with the guard of the create due at the earliest end it has now.
+    pub(super) fn guarding(&self, said: Answer, it: &Leased, run: Option<&ExecRow>) -> Answer {
+        let Some(policy) = self.policy_of(&it.made).filter(|_| !it.is_gone()) else {
+            return said;
+        };
+        let (why, next) = self.guards(it, &policy, run);
+        let due = why.map_or(next, |_| self.cx.at);
+        said.arming(verb::LEASE_EXPIRE, it.made.row_key(), due)
     }
 
     /// `compute.lease.expire`: the guard of one create. It ends what has to end, asks again until it is gone, and
@@ -129,41 +192,23 @@ impl Entry<'_> {
         };
         let policy = self.policy_of(&it.made);
         let policy = policy.ok_or_else(|| not_found("policy"))?;
-        let mut seen = PassSeen {
-            v: V1,
-            looked_at: 1,
-            moved: 0,
-            missed: Vec::new(),
-        };
+        let mut seen = super::pass(1);
         if it.is_gone() {
             return Ok(self.reap(&it, &policy, seen, about));
         }
-        let idle = RentState::Requested;
-        let (state, last_used, ending, done) = match &it.state {
-            Some(one) => (&one.state, one.last_used, one.ending.as_ref(), one.done),
-            // Its lease was erased: nobody uses it.
-            None => (&idle, it.made.made_at, None, true),
-        };
-        let last_use = leak::last_use(last_used, &self.commands(&it.made.lease));
-        let guarded = Guarded {
-            stop_by: it.made.stop_by,
-            last_use,
-            state,
-            ending,
-            cancel: it.permit.cancel.as_ref().filter(|_| it.is_its_round()),
-            done,
-            unpaid: it.is_given_back(),
-            status: self.status_of(&it.made.billing_domain),
-        };
-        let Some(why) = leak::why_end(&guarded, &policy, now) else {
-            let ends = leak::ends_at(it.made.stop_by, last_use, &policy);
-            return Ok(Answer::default().arming(verb::LEASE_EXPIRE, about, ends));
+        let why = match self.guards(&it, &policy, None) {
+            (Some(why), _) => why,
+            (None, next) => {
+                return Ok(Answer::default().arming(verb::LEASE_EXPIRE, about, next));
+            }
         };
         let wrong = self.end(&mut it, why);
-        let mut batch = it.writes();
+        let mut batch = self.settled(&it);
         seen.moved = u32::from(it.is_changed());
         if let Some(word) = wrong {
-            batch = batch.and(self.noticed(&it.made, word.clone(), &it.made.key.place));
+            if it.disputed().as_ref() != Some(&word) {
+                batch = batch.and(self.noticed(&it.made, word.clone(), &it.made.key.place));
+            }
             seen.missed.push((it.made.lease, word));
         }
         let again = policy.guard_interval_ms.max(LOOK_AGAIN_MS);
@@ -171,7 +216,10 @@ impl Entry<'_> {
         Ok(super::answer(&seen, batch).arming(verb::LEASE_EXPIRE, about, again))
     }
 
-    /// Deletes the scratch volumes of a lease whose box is gone, each once its time has come.
+    /// Deletes the scratch volumes of a lease whose box is gone, each once its time has come. A volume is first
+    /// written as one that is being deleted, over the very row that showed it free: work that would mount it writes
+    /// that row too, so only one of the two goes through. The next firing then asks for its delete and names that
+    /// row's version.
     fn reap(
         &self,
         it: &Leased,
@@ -181,6 +229,7 @@ impl Entry<'_> {
     ) -> Answer {
         let (made, now) = (&it.made, self.cx.at);
         let of_it = self.all::<VolumeUsageRow>(&made.storage_domain.to_stored(), Cut::All);
+        let book = Book::read(self);
         let mut batch = Batch::new();
         let mut next: Option<Moment> = None;
         for (row, volume) in of_it {
@@ -190,20 +239,26 @@ impl Entry<'_> {
             let Some(mut due) = leak::reaped_at(&volume, policy) else {
                 continue;
             };
+            // An old listing says nothing of who mounted it since.
+            let meter = book.meter(volume.at());
+            let fresh = now.0.saturating_sub(volume.seen_at.0) <= policy.max_age_ms
+                && meter.is_some_and(|one| one.failing.is_none());
             if due <= now {
                 due = Moment(now.0.saturating_add(LEAVES_WITHIN_MS));
-                let (place, it) = (&made.key.place, &volume.resource);
-                let asked = self.take_down(&volume.provider, &volume.account, place, it, None);
-                match asked {
-                    Ok(_) => {
-                        seen.moved += 1;
-                        let phase = VolumePhase::Deleting;
-                        if volume.phase != phase {
-                            let new = VolumeUsageRow { phase, ..volume };
-                            batch = batch.and(new.over(row.place, Some(&row)));
-                        }
+                if !fresh || book.mounts(&volume) {
+                    // The next listing says more.
+                } else if volume.phase != VolumePhase::Deleting {
+                    let phase = VolumePhase::Deleting;
+                    batch = batch.and(VolumeUsageRow { phase, ..volume }.again(&row));
+                    seen.moved += 1;
+                    due = Moment(now.0.saturating_add(1));
+                } else {
+                    let (place, it) = (&made.key.place, &volume.resource);
+                    let free = self.is_free_now(volume.at(), place, it);
+                    let ask = |()| self.take_down(offer::ctx_of(made), it, Some(volume.rev(&row)));
+                    if let Err(word) = free.and_then(ask) {
+                        seen.missed.push((made.lease, word));
                     }
-                    Err(word) => seen.missed.push((made.lease, word)),
                 }
             }
             next = Some(next.map_or(due, |next| next.min(due)));
@@ -253,15 +308,8 @@ impl Entry<'_> {
             return Ok(written(lease.lease, word, Batch::new()));
         }
         (state.done, state.last_used) = (done, now);
-        let due = if done {
-            Moment(now.0.saturating_add(DONE_REST_MS))
-        } else {
-            let policy = self.policy_of(&it.made);
-            let policy = policy.ok_or_else(|| not_found("policy"))?;
-            leak::ends_at(it.made.stop_by, now, &policy)
-        };
         let said = written(lease.lease, word, it.writes());
-        Ok(said.arming(verb::LEASE_EXPIRE, it.made.row_key(), due))
+        Ok(self.guarding(said, &it, None))
     }
 
     /// `compute.lease.release`: the Owner ends it now, used or not.
@@ -276,7 +324,7 @@ impl Entry<'_> {
         let wrong = self.end(&mut it, a.why);
         let word = wrong.map_or(words::RELEASED, |_| words::ASKED);
         let again = Moment(self.cx.at.0.saturating_add(LOOK_AGAIN_MS));
-        let said = written(lease.lease, word, it.writes());
+        let said = written(lease.lease, word, self.settled(&it));
         Ok(said.arming(verb::LEASE_EXPIRE, it.made.row_key(), again))
     }
 
@@ -284,16 +332,47 @@ impl Entry<'_> {
     fn shown_lately(&self, seen_at: Moment) -> Result<(), Refusal> {
         let fresh = self.cx.at.0.saturating_sub(seen_at.0) <= SHOWN_WITHIN_MS;
         let why = "no reading of late shows it: wait for the next one";
-        fresh
-            .then_some(())
-            .ok_or_else(|| refuse(words::STALE_READING, why))
+        let no = || refuse(words::STALE_READING, why);
+        fresh.then_some(()).ok_or_else(no)
     }
 
-    fn taken(&self, word: Name) -> Refusal {
-        refuse(
-            words::DENIED_BY_PROVIDER,
-            format!("the provider does not take it down: {word}"),
-        )
+    /// The thing is listed by its provider now, whole, as the very one, and nothing has it mounted.
+    fn is_free_now(&self, at: (&Name, &Id), place: &Place, it: &ResourceRef) -> Result<(), Name> {
+        let (_, bound) = self.account_of(at).ok_or(words::NOT_BOUND)?;
+        let page = self.reading_of(place, &bound, &Book::read(self))?.page;
+        let id = (&it.id, &it.incarnation);
+        let (mut boxes, mut volumes) = (page.boxes.iter(), page.volumes.iter());
+        let listed = match it.kind {
+            ResourceKind::Box => boxes.any(|one| (&one.id, &one.incarnation) == id),
+            _ => match volumes.find(|one| (&one.id, &one.incarnation) == id) {
+                Some(one) if one.mounted != Some(false) => return Err(words::VOLUME_HELD),
+                found => found.is_some(),
+            },
+        };
+        listed.then_some(()).ok_or(words::NOT_FOUND)
+    }
+
+    /// Lets one thing go on the Owner's word: as he saw it, while a reading of late shows it, and only where a fresh
+    /// listing shows it free.
+    fn disposed(
+        &self,
+        (row, at): (&Row, (&Name, &Id)),
+        it: &ResourceRef,
+        (seen_at, seen, is): (Moment, Revision, Revision),
+    ) -> Result<(), Refusal> {
+        if seen != is {
+            return Err(stale("the thing"));
+        }
+        self.shown_lately(seen_at)?;
+        let free = self.is_free_now(at, &row.place, it);
+        let asked = free
+            .and_then(|()| self.ctx_for(&it.create_key, at, &row.place))
+            .and_then(|ctx| self.take_down(ctx, it, Some(seen)));
+        let no = |word| {
+            let why = format!("the provider does not take it down: {word}");
+            refuse(words::DENIED_BY_PROVIDER, why)
+        };
+        asked.map(drop).map_err(no)
     }
 
     /// `compute.volume.destroy`: the Owner lets a volume go, with what is on it. One that is mounted is not taken.
@@ -305,27 +384,15 @@ impl Entry<'_> {
         let (row, volume) = found
             .filter(|(row, one)| row.place == self.cx.place && one.resource == a.resource)
             .ok_or_else(|| not_found("volume"))?;
-        self.as_it_stood(&a.volume_rev, &at, &row)?;
-        if volume.mounted != Some(false) {
+        if volume.mounted != Some(false) || Book::read(self).mounts(&volume) {
             let why = "a box may have it mounted";
             return Err(refuse(words::VOLUME_HELD, why));
         }
-        self.shown_lately(volume.seen_at)?;
-        let (of, rev) = ((&volume.provider, &volume.account), Some(a.volume_rev));
-        self.take_down(of.0, of.1, &row.place, &volume.resource, rev)
-            .map_err(|word| self.taken(word))?;
-        let new = VolumeUsageRow {
-            phase: VolumePhase::Deleting,
-            ..volume
-        };
-        let batch = new.over(row.place, Some(&row));
+        let seen = (volume.seen_at, a.volume_rev, volume.rev(&row));
+        self.disposed((&row, volume.at()), &volume.resource, seen)?;
+        let phase = VolumePhase::Deleting;
+        let batch = VolumeUsageRow { phase, ..volume }.again(&row);
         Ok(written(a.storage_domain, words::ASKED, batch))
-    }
-
-    fn as_it_stood(&self, seen: &Revision, at: &RowKey, row: &Row) -> Result<(), Refusal> {
-        ((&seen.row, seen.version) == (at, row.version()))
-            .then_some(())
-            .ok_or_else(|| stale("the thing"))
     }
 
     /// `compute.unknown.let_go`: the Owner lets go what no row here knows, as the very thing that was listed of late:
@@ -333,18 +400,14 @@ impl Entry<'_> {
     pub(super) fn let_go(&self) -> Result<Answer, Refusal> {
         self.by_the_owner()?;
         let a: UnknownLetGoArgs = self.args()?;
-        let at = a.unknown_rev.row.clone();
-        let found = self.find::<UnknownRow>(&at, Cut::Inside);
+        let found = self.find::<UnknownRow>(&a.unknown_rev.row, Cut::Inside);
         let (row, it) = found
             .filter(|(row, one)| row.place == self.cx.place && one.resource == a.resource)
             .ok_or_else(|| not_found("thing"))?;
-        self.as_it_stood(&a.unknown_rev, &at, &row)?;
-        self.shown_lately(it.last_seen)?;
-        let rev = Some(a.unknown_rev);
-        self.take_down(&it.provider, &it.account, &row.place, &it.resource, rev)
-            .map_err(|word| self.taken(word))?;
+        let seen = (it.last_seen, a.unknown_rev, it.rev(&row));
+        self.disposed((&row, it.at()), &it.resource, seen)?;
         let about = it.storage_domain;
-        let batch = UnknownRow { let_go: true, ..it }.over(row.place, Some(&row));
+        let batch = UnknownRow { let_go: true, ..it }.again(&row);
         Ok(written(about, words::ASKED, batch))
     }
 }

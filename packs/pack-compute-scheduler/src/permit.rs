@@ -20,22 +20,24 @@ use core_pack_api::rows::scope::Moment;
 /// The denials an attempt keeps: the last ones, which are the ones that still hold.
 const DENIALS_KEPT: usize = 32;
 
+/// The one offer of a round, what it is paid under and what it holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    pub offer: Box<ComputeOffer>,
+    pub effect: Id,
+    pub domains: Vec<Id>,
+    pub approved: Vec<Revision>,
+}
+
 /// What happens to an attempt.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Move {
     /// An owned machine was chosen.
     TakeOwned,
     /// A provider's offer that costs no cash was chosen, over what the accounts share.
-    Choose {
-        offer: Box<ComputeOffer>,
-        effect: Id,
-        domains: Vec<Id>,
-    },
-    /// Nothing without cash fits: this one offer waits for the Owner's yes. It holds nothing.
-    AskCash {
-        offer: Box<ComputeOffer>,
-        effect: Id,
-    },
+    Choose(Choice),
+    /// Nothing without cash fits: this one offer waits for the Owner's yes. It holds nothing, and no domain.
+    AskCash(Choice),
     /// The offer that waits for a yes is over.
     Withdraw,
     /// What was chosen may not be drawn, or was proved never to have been.
@@ -72,21 +74,14 @@ pub fn step(permit: &PermitRow, what: Move, now: Moment) -> Result<PermitRow, St
             fresh(permit, &mut next)?;
             P::LocalChosen
         }
-        (
-            P::Waiting | P::AwaitYes,
-            Move::Choose {
-                offer,
-                effect,
-                domains,
-            },
-        ) => {
+        (P::Waiting | P::AwaitYes, Move::Choose(it)) => {
             fresh(permit, &mut next)?;
-            (next.plan, next.effect, next.domains) = (Some(*offer), Some(effect), domains);
+            chosen(&mut next, it);
             P::Issuing
         }
-        (P::Waiting | P::AwaitYes, Move::AskCash { offer, effect }) => {
+        (P::Waiting | P::AwaitYes, Move::AskCash(it)) => {
             fresh(permit, &mut next)?;
-            (next.plan, next.effect) = (Some(*offer), Some(effect));
+            chosen(&mut next, it);
             P::AwaitYes
         }
         (P::AwaitYes, Move::Withdraw) => {
@@ -139,10 +134,10 @@ pub fn step(permit: &PermitRow, what: Move, now: Moment) -> Result<PermitRow, St
         (P::Active | P::AwaitInvoice, Move::Stands) => P::Active,
         (P::Active | P::Ending | P::AwaitInvoice, Move::Gone) => P::AwaitInvoice,
         (P::AwaitInvoice | P::LocalChosen, Move::Charged) => P::Finished,
-        // Nobody was asked: an issuer that holds money for it finds another version of the row, and is refused.
+        // Nobody was asked: an issuer that holds money for it finds another version of the row, and is refused. What it
+        // may hold is followed until it is given back ([`is_unsettled`]).
         (P::Waiting | P::AwaitYes | P::Issuing, Move::Cancel(why)) => {
             next.cancel = Some(why);
-            next.domains.clear();
             P::Cancelled
         }
         // Something may stand: it is ended, and only then is the attempt over.
@@ -163,13 +158,18 @@ pub fn step(permit: &PermitRow, what: Move, now: Moment) -> Result<PermitRow, St
 fn clear(next: &mut PermitRow) -> Result<(), Stuck> {
     next.round = next.round.checked_add(1).ok_or(Stuck)?;
     (next.plan, next.effect, next.meter, next.yes) = (None, None, None, None);
-    next.domains.clear();
+    (next.domains, next.approved, next.placed) = (Vec::new(), Vec::new(), false);
     Ok(())
+}
+
+fn chosen(next: &mut PermitRow, it: Choice) {
+    (next.plan, next.effect) = (Some(*it.offer), Some(it.effect));
+    (next.domains, next.approved) = (it.domains, it.approved);
 }
 
 /// The round of a new choice. One that was denied or withdrawn counted it already.
 fn fresh(permit: &PermitRow, next: &mut PermitRow) -> Result<(), Stuck> {
-    permit.plan.is_some().then(|| clear(next)).unwrap_or(Ok(()))
+    permit.plan.as_ref().map_or(Ok(()), |_| clear(next))
 }
 
 /// The round the next choice of this attempt is made in.
@@ -180,6 +180,12 @@ pub fn next_round(permit: &PermitRow) -> Option<u32> {
 /// Nothing happens to it any more.
 pub fn is_over(phase: AttemptPhase) -> bool {
     matches!(phase, AttemptPhase::Finished | AttemptPhase::Cancelled)
+}
+
+/// It was taken back while the issuer may have been reserving for it: what it draws on stays in its row until the Gate
+/// said what became of the money.
+pub fn is_unsettled(permit: &PermitRow) -> bool {
+    permit.phase == AttemptPhase::Cancelled && permit.meter.is_none() && !permit.domains.is_empty()
 }
 
 /// Something may stand at a provider for it, or may still have to be paid.
@@ -229,6 +235,15 @@ pub fn lock(row: &DomainRow, by: &AttemptKey) -> Result<DomainRow, Blocked> {
     Ok(DomainRow {
         epoch: row.epoch.saturating_add(1),
         locked_by: Some(*by),
+        ..row.clone()
+    })
+}
+
+/// The row shut until the Owner looked. `None`: it is, or every lease on it ends, which is not to end fewer.
+pub fn quarantine(row: &DomainRow) -> Option<DomainRow> {
+    matches!(row.status, DomainStatus::Open | DomainStatus::StopNew).then(|| DomainRow {
+        epoch: row.epoch.saturating_add(1),
+        status: DomainStatus::Quarantined,
         ..row.clone()
     })
 }

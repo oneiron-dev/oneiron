@@ -143,15 +143,18 @@ pub struct BucketSnapshotRow {
     pub source_evidence: Id,
 }
 
-/// An account whose meter cannot be read (`compute.meter_fail`, by provider and account). The last reading stays.
+/// How the reading of one account's meter goes (`compute.meter_fail`, by provider and account). Accounts of one balance
+/// are told apart here: that one of them is read says nothing of what stands at another.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MeterFailRow {
     pub provider: Name,
     pub account: Id,
-    pub failed_since: Moment,
+    /// The last whole reading of this very account; no failure takes it away.
+    pub read_at: Option<Moment>,
     /// When it was last tried.
     pub last_at: Moment,
-    pub word: Name,
+    /// Since when it cannot be read, and why; `None`: the last try was whole.
+    pub failing: Option<(Moment, Name)>,
 }
 
 /// What accounts share: a balance, a storage cap or a quota (`compute.domain`, by its id). An attempt that would draw

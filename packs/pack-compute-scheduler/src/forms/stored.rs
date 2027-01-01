@@ -1,10 +1,11 @@
 //! Where each row stands. A key is made here and nowhere else, so that a host that reads a row finds the one this
 //! pack wrote.
 
+use super::rent::ComputeOffer;
 use super::{
-    AccountRow, AttemptKey, BoxUsageRow, BucketSnapshotRow, CashYesRow, CreditBucketRow, DomainRow,
-    DrawRuleRow, ExecRow, FundingPolicyRow, LeaseRow, LeaseStateRow, MeterFailRow, NoticeRow,
-    PermitRow, RouteRow, UnknownRow, VolumeUsageRow, encode,
+    AccountRow, AttemptKey, BoxUsageRow, BucketSnapshotRow, CashYesRow, CreditBucketRow, DenialAt,
+    DomainRow, DrawRuleRow, ExecRow, FundingPolicyRow, LeaseRow, LeaseStateRow, MeterFailRow,
+    NoticeRow, PermitRow, Revision, RouteRow, UnknownRow, VolumeUsageRow, encode,
 };
 use crate::names::kind;
 use crate::purposes::SCOPE;
@@ -35,9 +36,8 @@ pub trait Kept: Serialize + DeserializeOwned {
 
     /// The row as it stands, when it is of this kind and reads whole.
     fn of(row: &Row) -> Option<Self> {
-        (row.kind == Self::KIND)
-            .then(|| row.read_in_form().ok())
-            .flatten()
+        let form = (row.kind == Self::KIND).then(|| row.read_in_form());
+        form?.ok()
     }
 
     /// The row written at `place`. Plain data always has a form.
@@ -45,12 +45,22 @@ pub trait Kept: Serialize + DeserializeOwned {
         Draft::in_form(self.row_key(), Self::KIND, place, self).expect("a row is plain data")
     }
 
+    /// The row at the version that was read.
+    fn rev(&self, row: &Row) -> Revision {
+        let (row, version) = (self.row_key(), row.version());
+        Revision { row, version }
+    }
+
     /// Writes the row over the one read, or where none stood.
     fn over(&self, place: Place, before: Option<&Row>) -> Batch {
         let is = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
-        Batch::new()
-            .expect(self.row_key(), is)
-            .put(self.draft(place))
+        let batch = Batch::new().expect(self.row_key(), is);
+        batch.put(self.draft(place))
+    }
+
+    /// Writes the row over the one read, where that one stands.
+    fn again(&self, row: &Row) -> Batch {
+        self.over(row.place, Some(row))
     }
 }
 
@@ -148,6 +158,24 @@ fn thing(kind: Name, domain: &Id, id: &str, incarnation: &str) -> RowKey {
 
 pub fn notice(about: &Id, word: &Name) -> RowKey {
     ids(kind::NOTICE, &[about], word.as_str().as_bytes())
+}
+
+/// What is of one account of one provider.
+pub trait OfAccount {
+    fn at(&self) -> (&Name, &Id);
+}
+
+macro_rules! of_account {
+    ($($form:ty)+) => {$(
+        impl OfAccount for $form {
+            fn at(&self) -> (&Name, &Id) { (&self.provider, &self.account) }
+        }
+    )+};
+}
+
+of_account! {
+    AccountRow CreditBucketRow BucketSnapshotRow MeterFailRow BoxUsageRow VolumeUsageRow UnknownRow
+    ComputeOffer DenialAt
 }
 
 macro_rules! kept {

@@ -10,6 +10,7 @@ mod declaration_pin;
 
 mod chain;
 mod fold;
+mod held;
 mod home_gpu;
 mod leak;
 mod made_up;
@@ -23,7 +24,7 @@ mod spec;
 fn declaration_pin() {
     declaration_pin::holds(
         &[declaration()],
-        "0.2.0 66ee96ea1489034577e98fc75c77055df961e86c20d6e56054be00bb75116335",
+        "0.3.0 7e2632db508d11cc6b458eab127198bd5291495921b374ecf63109c846682bfd",
     );
 }
 

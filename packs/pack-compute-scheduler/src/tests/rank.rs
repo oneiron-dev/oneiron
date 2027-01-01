@@ -180,7 +180,7 @@ impl Cand {
             if free { self.expires_in } else { u64::MAX },
             self.pref,
             if asked.class == OrderClass::Interactive {
-                bound / 5_000 + u64::from(bound % 5_000 > 0)
+                bound / 5_000 + u64::from(!bound.is_multiple_of(5_000))
             } else {
                 0
             },
@@ -259,16 +259,31 @@ proptest! {
             return Ok(());
         }
         let said = rank::why(&first, &second).kind;
+        // Each part in the written order, and whether the two are one in it. Nothing before the named part differs.
+        let same = [
+            first.band == second.band,
+            first.burn_by_ms == second.burn_by_ms,
+            first.owner_pref == second.owner_pref,
+            first.interactive_start_step == second.interactive_start_step,
+            first.interruption_penalty == second.interruption_penalty,
+            first.ready_bound_ms == second.ready_bound_ms,
+        ];
+        let upto = |n: usize| same[..n].iter().all(|one| *one);
         let holds = match said {
             WhyKind::BurnWindow => first.band == 0 && second.band > 0,
             WhyKind::OwnedFits => first.band == 1 && second.band > 1,
-            WhyKind::Tier => first.band < second.band,
-            WhyKind::BurnsFirst => first.band == second.band && first.burn_by_ms < second.burn_by_ms,
-            WhyKind::OwnerPref => first.burn_by_ms == second.burn_by_ms && first.owner_pref < second.owner_pref,
-            WhyKind::StartsSooner => first.owner_pref == second.owner_pref && first.ready_bound_ms < second.ready_bound_ms,
-            WhyKind::NotInterruptible => first.interruption_penalty < second.interruption_penalty,
-            WhyKind::CheaperSameUnit => first.unit_name == second.unit_name && first.maximum < second.maximum,
-            WhyKind::Tie => first.ready_bound_ms == second.ready_bound_ms,
+            WhyKind::Tier => first.band > 1 && first.band < second.band,
+            WhyKind::BurnsFirst => upto(1) && first.burn_by_ms < second.burn_by_ms,
+            WhyKind::OwnerPref => upto(2) && first.owner_pref < second.owner_pref,
+            WhyKind::StartsSooner => {
+                (upto(3) && first.interactive_start_step < second.interactive_start_step)
+                    || (upto(5) && first.ready_bound_ms < second.ready_bound_ms)
+            }
+            WhyKind::NotInterruptible => upto(4) && first.interruption_penalty < second.interruption_penalty,
+            WhyKind::CheaperSameUnit => {
+                upto(6) && first.unit_name == second.unit_name && first.maximum < second.maximum
+            }
+            WhyKind::Tie => upto(6) && (first.account != second.account || first.unit_name != second.unit_name || first.maximum == second.maximum),
             WhyKind::NoOwnedFit => false,
         };
         prop_assert!(holds, "{said:?}");

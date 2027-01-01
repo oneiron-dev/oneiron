@@ -3,12 +3,13 @@
 
 use super::{Cut, Entry};
 use crate::forms::kit::{label, whole};
-use crate::forms::rent::{LookupReply, RentState, ResourceKind, ResourceRef, UpOutcome};
+use crate::forms::rent::{LookUp, LookupReply, RentState, ResourceKind, ResourceRef, UpOutcome};
 use crate::forms::stored::{self, Kept};
 use crate::forms::{
-    AccountRow, AttemptPhase, BoxUsageRow, Closed, FundingPolicyRow, LeaseStateRow, PermitRow,
+    AccountRow, AttemptPhase, BoxUsageRow, Closed, FundingPolicyRow, LeaseStateRow, PermitRow, V1,
+    read_whole,
 };
-use crate::names::words;
+use crate::names::{op, words};
 use crate::permit::{self, Move};
 use crate::{meter, offer};
 use core_pack_api::base::fingerprint::Id;
@@ -52,15 +53,15 @@ impl Leased {
     pub fn writes(&self) -> Batch {
         let mut batch = Batch::new();
         if self.touched || self.made != self.was.0 {
-            batch = batch.and(self.made.over(self.rows.0.place, Some(&self.rows.0)));
+            batch = batch.and(self.made.again(&self.rows.0));
         }
         if self.permit != self.was.1 {
-            batch = batch.and(self.permit.over(self.rows.1.place, Some(&self.rows.1)));
+            batch = batch.and(self.permit.again(&self.rows.1));
         }
         if let (Some(state), Some(row)) = (&self.state, &self.rows.2)
             && Some(state) != self.was.2.as_ref()
         {
-            batch = batch.and(state.over(row.place, Some(row)));
+            batch = batch.and(state.again(row));
         }
         batch
     }
@@ -82,6 +83,13 @@ impl Leased {
     /// Nothing stands of it, for all that anybody said.
     pub fn is_gone(&self) -> bool {
         self.made.gone_at.is_some() || (self.is_given_back() && self.made.resource.is_none())
+    }
+
+    /// What its provider asks for it can not be charged as it is: more than was held, or no amount at all.
+    pub fn disputed(&self) -> Option<Name> {
+        let asks = self.made.invoice.map_or(0, |one| one.amount);
+        let bad = self.made.bad_posting.map(|_| words::UNPRICED);
+        bad.or((asks > self.made.maximum).then_some(words::EXCESS))
     }
 
     /// Moves the attempt, when it can go there and is still about this create.
@@ -118,8 +126,11 @@ impl Leased {
         self.made.gone_at = Some(at);
         self.made.billed_ms = billed_ms;
         if let Some(offer) = self.permit.plan.as_ref().filter(|_| self.is_its_round()) {
-            let asked = meter::by_tariff(offer, self.made.made_at, at, billed_ms, evidence);
-            self.made.invoice = asked.or(self.made.invoice);
+            let (made_at, effect) = (self.made.made_at, self.made.effect);
+            match meter::by_tariff(offer, &effect, made_at, at, billed_ms, evidence) {
+                Ok(asked) => self.made.invoice = asked.or(self.made.invoice),
+                Err(_) => self.made.bad_posting = Some(evidence),
+            }
         }
         self.moved(Move::Gone, now);
     }
@@ -138,6 +149,7 @@ impl Leased {
                 return Some(words::UNKNOWN_RESOURCE);
             }
             self.made.resource = Some(resource.clone());
+            self.made.no_send = None;
             self.moved(Move::Stands, now);
             self.saw(reply.state.clone());
             return self.is_given_back().then_some(words::EXCESS);
@@ -161,7 +173,7 @@ impl Leased {
             }
             RentState::NeverCreated if reply.whole => {
                 self.gone(now, Some(0), evidence, now);
-                self.made.invoice = None;
+                (self.made.invoice, self.made.no_send) = (None, Some(evidence));
                 self.saw(RentState::NeverCreated);
             }
             RentState::Requested => {}
@@ -180,7 +192,10 @@ impl Leased {
 }
 
 impl Entry<'_> {
-    pub(super) fn account_of(&self, provider: &Name, account: &Id) -> Option<(Row, AccountRow)> {
+    pub(super) fn account_of(
+        &self,
+        (provider, account): (&Name, &Id),
+    ) -> Option<(Row, AccountRow)> {
         self.find(&stored::account(provider, account), Cut::All)
     }
 
@@ -190,12 +205,30 @@ impl Entry<'_> {
         found.map(|(_, policy)| policy)
     }
 
+    /// The writes of a create, and with them what is told and shut when its provider asks for what was not held.
+    pub(super) fn settled(&self, it: &Leased) -> Batch {
+        match it.disputed().filter(|_| it.is_changed()) {
+            None => it.writes(),
+            Some(word) => (it.writes())
+                .and(self.quarantined([it.made.billing_domain]))
+                .and(self.noticed(&it.made, word, &it.made.key.place)),
+        }
+    }
+
+    /// Another create has this very thing already: one thing at a provider is made by one create.
+    pub(super) fn is_anothers(&self, made: &BoxUsageRow, it: &ResourceRef) -> bool {
+        let all = self.all::<BoxUsageRow>(&[], Cut::All);
+        all.iter().any(|(_, one)| {
+            let known = one.resource.as_ref();
+            one.create_key != made.create_key
+                && one.billing_domain == made.billing_domain
+                && known.is_some_and(|one| (&one.id, &one.incarnation) == (&it.id, &it.incarnation))
+        })
+    }
+
     /// Asks the provider what became of a create.
     pub(super) fn look_up(&self, it: &Leased) -> Result<LookupReply, Name> {
-        use crate::forms::rent::LookUp;
         let made = &it.made;
-        let account = self.account_of(&made.provider, &made.account);
-        let (_, account) = account.ok_or(words::NOT_BOUND)?;
         let told = it.state.as_ref().and_then(|state| match &state.state {
             RentState::NeverCreated => Some(UpOutcome::DefinitelyUnsent),
             RentState::Refused { .. } => Some(UpOutcome::RejectedFinal),
@@ -204,20 +237,21 @@ impl Entry<'_> {
             _ => Some(UpOutcome::Sent),
         });
         let ask = LookUp {
-            v: crate::forms::V1,
-            ctx: offer::ctx(&made.key.place, &account),
+            v: V1,
+            ctx: offer::ctx_of(made),
             create_key: made.create_key,
             op_id: None,
             resource: made.resource.clone(),
             up_told: told,
         };
-        let said = self.ask_provider(
-            crate::names::op::LOOK_UP,
-            &made.provider,
-            &made.key.place,
-            &ask,
-        );
+        let said = self.ask_provider(op::LOOK_UP, &made.provider, &made.key.place, &ask);
         let bytes = said.map_err(|refusal| refusal.word)?;
-        crate::forms::read_whole::<LookupReply>(&bytes).ok_or(words::BAD_FORM)
+        let reply = read_whole::<LookupReply>(&bytes).ok_or(words::BAD_FORM)?;
+        let shown = match &reply.state {
+            RentState::Starting { resource } | RentState::Up { resource, .. } => Some(resource),
+            _ => None,
+        };
+        let anothers = shown.is_some_and(|one| self.is_anothers(made, one));
+        (!anothers).then_some(reply).ok_or(words::UNKNOWN_RESOURCE)
     }
 }

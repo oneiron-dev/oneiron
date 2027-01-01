@@ -13,12 +13,22 @@ use proptest::prelude::*;
 
 const TIB: u64 = 1_099_511_627_776;
 
+/// As the book makes one: the strictest cap, and never more than the bound.
+fn stored(peaks: &[u64], pending: u64, cap: u64) -> Stored {
+    Stored {
+        peaks: peaks.iter().copied().fold(0, u64::saturating_add),
+        pending,
+        unseen: 0,
+        cap: cap.min(STORAGE_BOUND),
+        unknown: None,
+    }
+}
+
 /// The bound, by the numbers around it.
 #[test]
 fn a_tebibyte_is_over_the_bound_and_a_byte_less_is_not() {
-    let fits = |peaks: &[u64], pending, growth, cap| {
-        storage_fits(peaks.iter().copied(), pending, growth, cap).is_ok()
-    };
+    let fits =
+        |peaks: &[u64], pending, growth, cap| stored(peaks, pending, cap).fits(growth).is_ok();
     assert_eq!(STORAGE_BOUND, TIB);
     assert!(fits(&[TIB - 1], 0, 0, u64::MAX));
     assert!(!fits(&[TIB], 0, 0, u64::MAX));
@@ -49,7 +59,13 @@ proptest! {
     fn storage_is_let_in_exactly_below_both_caps((peaks, pending, growth, cap) in total()) {
         let sum: u128 = peaks.iter().chain([&pending, &growth]).map(|n| u128::from(*n)).sum();
         let below = sum < u128::from(cap.min(TIB));
-        prop_assert_eq!(storage_fits(peaks, pending, growth, cap).is_ok(), below);
+        prop_assert_eq!(stored(&peaks, pending, cap).fits(growth).is_ok(), below);
+        // What may have been written unseen takes the same room, and nothing grows beside what nobody can count.
+        let unseen = Stored { unseen: growth, ..stored(&peaks, pending, cap) };
+        prop_assert_eq!(unseen.fits(0).is_ok(), below);
+        let unknown = Some(crate::spec::blocked(words::UNKNOWN_RESOURCE));
+        let blind = Stored { unknown, ..stored(&peaks, pending, cap) };
+        prop_assert!(blind.fits(growth).is_err());
     }
 
     /// Scratch of ours that nobody mounts goes once its time is over. Anything else stays, whatever it costs.
@@ -78,7 +94,7 @@ proptest! {
     #[test]
     fn a_lease_ends_exactly_when_its_time_or_its_use_is_over(
         stop_by in near(NOW.0 + HOUR), last in near(NOW.0), now in near(NOW.0 + 900_000),
-        idle in 1u64..2_000_000,
+        idle in 1u64..2_000_000, done in near(NOW.0 + 900_000),
     ) {
         let policy = FundingPolicyRow { max_idle_ms: idle, ..policy() };
         let (stop_by, last) = (Moment(stop_by), Moment(last));
@@ -86,6 +102,11 @@ proptest! {
         let it = guarded(&state, stop_by, last);
         let over = why_end(&it, &policy, Moment(now)).is_some();
         prop_assert_eq!(over, ends_at(stop_by, last, &policy) <= Moment(now));
+        prop_assert_eq!(looks_at(&it, &policy), ends_at(stop_by, last, &policy));
+        // A word that it is no longer needed ends it when nobody took it back in time, and no later than the rest.
+        let it = Guarded { done: Some(Moment(done)), ..it };
+        let over = why_end(&it, &policy, Moment(now)).is_some();
+        prop_assert_eq!(over, looks_at(&it, &policy) <= Moment(now));
     }
 }
 
@@ -127,6 +148,7 @@ fn row(seen: &VolumeObs) -> VolumeUsageRow {
         account: id("acct-promo"),
         resource: resource(ResourceKind::Volume),
         peak_bytes: peak(seen, 0),
+        bytes_max: seen.bytes_max,
         phase: VolumePhase::Detached,
         scratch: seen.scratch,
         mounted: seen.mounted,
@@ -137,6 +159,10 @@ fn row(seen: &VolumeObs) -> VolumeUsageRow {
     }
 }
 
+pub fn volume() -> VolumeUsageRow {
+    row(&observed(false, Some(false), 5, None))
+}
+
 fn guarded(state: &RentState, stop_by: Moment, last_use: Moment) -> Guarded<'_> {
     Guarded {
         stop_by,
@@ -144,7 +170,7 @@ fn guarded(state: &RentState, stop_by: Moment, last_use: Moment) -> Guarded<'_> 
         state,
         ending: None,
         cancel: None,
-        done: false,
+        done: None,
         unpaid: false,
         status: DomainStatus::Open,
     }
@@ -166,7 +192,7 @@ fn the_reason_of_an_end_is_the_first_that_holds() {
         why_end(&it, &policy, NOW)
     };
     assert_eq!(why(&|_| {}), None);
-    assert_eq!(why(&|it| it.done = true), Some(words::DONE));
+    assert_eq!(why(&|it| it.done = Some(NOW)), Some(words::DONE));
     assert_eq!(why(&|it| it.unpaid = true), Some(words::EXCESS));
     assert_eq!(why(&|it| it.stop_by = NOW), Some(words::EXPIRED));
     assert_eq!(why(&|it| it.last_use = Moment(0)), Some(words::IDLE));
@@ -212,6 +238,57 @@ fn a_command_that_may_still_run_is_a_use_and_one_that_ended_is_none() {
     }
     for state in [ExecState::Exited, ExecState::TimedOut, ExecState::Refused] {
         assert_eq!(last_use(NOW, &[run(state, later)]), NOW);
+    }
+}
+
+/// A volume is mounted only as it was listed of late, by nobody else, and to be written only where it cannot outgrow
+/// what its provider holds it to.
+#[test]
+fn a_volume_is_mounted_by_one_at_a_time_and_written_only_within_a_bound() {
+    let mount = |mode| {
+        let mut asked = spec();
+        asked.ext.volume_mounts.push(VolumeMount {
+            volume: id("create"),
+            version: id("v"),
+            target: "/data".into(),
+            mode,
+            scratch: false,
+            write_growth_mib: 1,
+        });
+        asked
+    };
+    let free = VolumeUsageRow {
+        bytes_max: Some(9),
+        ..row(&observed(false, Some(false), 5, None))
+    };
+    let said = |mode, rows: &[VolumeUsageRow]| {
+        mounts_fit(&mount(mode), &account(), rows.iter()).map_err(|why| why.word)
+    };
+    let (ro, rw) = (MountMode::ReadOnly, MountMode::ReadWrite);
+    assert_eq!(said(rw, std::slice::from_ref(&free)), Ok(()));
+    let with = |change: &dyn Fn(&mut VolumeUsageRow)| {
+        let mut one = free.clone();
+        change(&mut one);
+        [one]
+    };
+    let unbounded = with(&|v| v.bytes_max = None);
+    assert_eq!(said(rw, &unbounded), Err(words::MOUNT));
+    assert_eq!(said(ro, &unbounded), Ok(()));
+    for mode in [ro, rw] {
+        assert_eq!(said(mode, &[]), Err(words::MOUNT));
+        assert_eq!(
+            said(mode, &with(&|v| v.account = id("other"))),
+            Err(words::MOUNT)
+        );
+        for held in [
+            with(&|v| v.phase = VolumePhase::Deleting),
+            with(&|v| v.mounted = Some(true)),
+            with(&|v| v.mounted = None),
+        ] {
+            assert_eq!(said(mode, &held), Err(words::VOLUME_HELD));
+        }
+        let twice = [free.clone(), free.clone()];
+        assert_eq!(said(mode, &twice), Err(words::VOLUME_HELD));
     }
 }
 

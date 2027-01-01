@@ -26,6 +26,8 @@ pub struct Site<'a> {
     pub start_bound_ms: Option<u64>,
     /// It can mount a volume.
     pub volumes: bool,
+    /// What is made there is gone by then.
+    pub until: Moment,
 }
 
 /// What a fit takes of the place.
@@ -53,10 +55,16 @@ pub fn short(word: Name, needs: u64, has: u64) -> Blocked {
     }
 }
 
-/// Whose code an order runs. Only an Owner who placed it in person, through no program, vouches for the workload he
-/// pinned; everybody else's order runs code that is foreign to the machine it lands on. No caller says it of himself.
-pub fn trust_of(placed_by_an_owner_in_person: bool) -> CodeTrust {
-    if placed_by_an_owner_in_person {
+pub fn at_most(word: Name, needs: u64, has: u64) -> Result<(), Blocked> {
+    let over = (needs > has).then(|| short(word, needs, has));
+    over.map_or(Ok(()), Err)
+}
+
+/// Whose code an order runs. It is the vault's own only where the vault's store holds the workload it names, pinned and
+/// not withdrawn, and an Owner placed it in person, through no program: then the very bytes he vouches for are the ones
+/// that run. Everything else is foreign to the machine it lands on. No caller says it of himself.
+pub fn trust_of(pinned_here: bool, placed_by_an_owner_in_person: bool) -> CodeTrust {
+    if pinned_here && placed_by_an_owner_in_person {
         CodeTrust::Own
     } else {
         CodeTrust::Foreign
@@ -73,8 +81,8 @@ pub fn well_formed(spec: &ComputeSpec) -> Result<(), Blocked> {
     mounts(&ext.volume_mounts)
 }
 
-/// The disk it needs: what it keeps, what ends with it, and what its own volumes may grow by.
-fn disk(spec: &ComputeSpec) -> Option<u64> {
+/// The disk it needs: what it keeps and what ends with it.
+pub fn disk(spec: &ComputeSpec) -> Option<u64> {
     spec.resources.disk_mib.checked_add(spec.ext.scratch_mib)
 }
 
@@ -151,7 +159,7 @@ pub fn fits(
     if !ext.volume_mounts.is_empty() && !site.volumes {
         why.push(blocked(words::MOUNT));
     }
-    why.extend(start(ext, site.start_bound_ms, now).err());
+    why.extend(start(ext, site.start_bound_ms, now, site.until).err());
     why.extend(sizes(&spec.resources, disk(spec), has));
     let devices = match devices(&spec.resources, &has.devices) {
         Ok(devices) => devices,
@@ -167,8 +175,10 @@ pub fn fits(
     }
 }
 
-/// Ready in time, on a bound that was proved, and done before the deadline.
-fn start(ext: &SpecExt, bound: Option<u64>, now: Moment) -> Result<(), Blocked> {
+/// Ready in time, on a bound that was proved, and done before its deadline and before it is gone. Asked when a place is
+/// chosen and again whenever something leaves: what waited meanwhile may fit no more.
+pub fn start(ext: &SpecExt, bound: Option<u64>, now: Moment, until: Moment) -> Result<(), Blocked> {
+    let until = until.min(ext.deadline);
     let timed = ext.cold_start_ms_max.is_some() || ext.ready_by.is_some();
     let bound = match bound {
         Some(bound) => bound,
@@ -185,12 +195,8 @@ fn start(ext: &SpecExt, bound: Option<u64>, now: Moment) -> Result<(), Blocked> 
     }
     let done = ready.and_then(|ready| ready.checked_add(ext.run_ms));
     match done {
-        Some(done) if done <= ext.deadline.0 => Ok(()),
-        done => Err(short(
-            words::DEADLINE,
-            done.unwrap_or(u64::MAX),
-            ext.deadline.0,
-        )),
+        Some(done) if done <= until.0 => Ok(()),
+        done => Err(short(words::DEADLINE, done.unwrap_or(u64::MAX), until.0)),
     }
 }
 

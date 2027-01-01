@@ -29,6 +29,7 @@ fn site<'a>(capacity: &'a Capacity, egress: &'a NetworkEgress) -> Site<'a> {
         image: "",
         start_bound_ms: Some(30_000),
         volumes: true,
+        until: Moment(u64::MAX),
     }
 }
 
@@ -135,6 +136,13 @@ fn a_start_is_in_time_only_on_a_bound_that_was_proved() {
         [words::DEADLINE]
     );
     assert_eq!(case(None, Some(u64::MAX), None, HOUR), [words::DEADLINE]);
+    // What is made there is gone at a moment of its own, and the earlier of the two holds.
+    let until = |ms| Site {
+        until: Moment(NOW.0 + ms),
+        ..site(&capacity, &egress)
+    };
+    assert!(word_of(&spec(), &until(run + 30_000)).is_empty());
+    assert_eq!(word_of(&spec(), &until(run + 29_999)), [words::DEADLINE]);
 }
 
 #[test]
@@ -346,6 +354,10 @@ proptest! {
         };
         let before = fit(&asked, &has, trust).is_some();
         let mut trust_after = trust;
+        // Two devices of one id are none, so taking one of the two away leaves one: the only step that gives.
+        let twice = step == 8 && has.devices.get(n).is_some_and(|gone| {
+            has.devices.iter().filter(|one| one.id == gone.id).count() == 2
+        });
         match step {
             0 => asked.resources.threads += 1,
             1 => asked.resources.memory_mib += 1,
@@ -360,8 +372,6 @@ proptest! {
             10 => has.tools.clear(),
             _ => trust_after = CodeTrust::Foreign,
         }
-        // Two devices of one id are none, so taking one of them away leaves one: the only step that gives.
-        let twice = has.devices.len() < 4 && step == 8;
         let after = fit(&asked, &has, trust_after).is_some();
         prop_assert!(before || !after || twice, "step {step} made it fit");
     }

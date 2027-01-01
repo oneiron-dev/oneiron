@@ -38,6 +38,13 @@ pub struct PermitRow {
     pub rejected: Vec<DenialAt>,
     /// It was cancelled while something may stand: it ends, and asks for nothing more.
     pub cancel: Option<Name>,
+    /// What the Owner set that the choice was made under, each at its version: the issuer holds the money under these
+    /// very rows, and the paid act stands on no other.
+    pub approved: Vec<Revision>,
+    /// The order of this round was placed on an owned machine: from then on it is followed, and never placed again.
+    pub placed: bool,
+    /// Where the next pass goes on asking for quotes, when one pass could not ask everybody.
+    pub quotes_from: u32,
 }
 
 /// Which of the two ways an attempt went (`compute.route`, by [`AttemptKey`]). It is written once, before anything is
@@ -140,6 +147,11 @@ pub struct BoxUsageRow {
     pub billing_domain: Id,
     pub storage_domain: Id,
     pub quota_domain: Id,
+    /// Where at the provider it was asked for, and under which binding: it is looked for and ended there, whatever
+    /// the account is bound to by then.
+    pub workspace: Id,
+    pub project: Id,
+    pub binding_commit: Id,
     pub unit: BillUnit,
     /// What is held for it until it is closed.
     pub maximum: u64,
@@ -158,6 +170,12 @@ pub struct BoxUsageRow {
     pub billed_ms: Option<u64>,
     /// What the provider asks for it, as far as it said so.
     pub invoice: Option<Invoice>,
+    /// The reading whose postings for it cannot be added up. Nothing is charged on such a word: its hold stays.
+    pub bad_posting: Option<Id>,
+    /// The proof that nothing was ever sent or made, for the issuer to give the hold back on.
+    pub no_send: Option<Id>,
+    /// When the sweep last asked about it: the one that waited longest is next.
+    pub looked_at: Option<Moment>,
     pub closed: Option<Closed>,
 }
 
@@ -169,7 +187,11 @@ pub struct Invoice {
     /// Nothing more is posted for it: the box is gone, and every charge up to its end is final.
     pub last: bool,
     pub as_of: Moment,
+    /// Its own: made from the reading, the effect and what was posted for it, so that no two creates of one reading
+    /// are closed on one proof.
     pub evidence: Id,
+    /// The whole reading, or the provider's answer, it was taken from.
+    pub source: Id,
 }
 
 /// How the issuer closed the hold of a create.
@@ -177,9 +199,13 @@ pub struct Invoice {
 pub enum Closed {
     /// It was proved that nothing was sent or made.
     Returned { at: Moment },
-    /// The Gate says that a hold was charged and not how much of it: this is the whole of what was held, which counts
-    /// against the balance until a reading holds the charge itself.
+    /// The Gate says that a hold was charged and not how much of it: this is the last invoice, which the issuer
+    /// charges, or the whole of what was held where there is none. It counts against the balance until a reading holds
+    /// the charge itself.
     Charged { at: Moment, amount: u64 },
+    /// The provider asks for more than was held: this is all it asks for. The hold is charged, the rest is the
+    /// Owner's to settle, and the balance stays shut until he does.
+    Disputed { at: Moment, amount: u64 },
 }
 
 /// One volume or snapshot (`compute.volume_usage`, by storage domain, id and incarnation).
@@ -191,6 +217,8 @@ pub struct VolumeUsageRow {
     pub resource: ResourceRef,
     /// The most it was seen at, or is held to by the provider.
     pub peak_bytes: u64,
+    /// The size the provider holds it to; `None`: nothing but the work itself bounds what is written to it.
+    pub bytes_max: Option<u64>,
     pub phase: VolumePhase,
     pub scratch: bool,
     pub mounted: Option<bool>,
