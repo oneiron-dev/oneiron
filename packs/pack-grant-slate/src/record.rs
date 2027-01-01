@@ -23,7 +23,7 @@ fn named<T: Copy>(table: &[(T, &'static str)], word: &str) -> Option<T> {
 }
 
 fn hex(id: Id) -> String {
-    id.to_stored().iter().map(|b| format!("{b:02x}")).collect()
+    core_pack_api::base::hex::encode(&id.to_stored())
 }
 
 fn id(text: &str) -> Option<Id> {
