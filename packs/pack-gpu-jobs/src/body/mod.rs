@@ -28,7 +28,7 @@ pub(crate) use results::{call_fact, home_identity};
 pub(crate) use waits::{proved_starts, waits_of};
 
 use crate::declaration::declaration;
-use crate::forms::{AttemptRow, OrderRef, OrderState, OrderStateRow, PlacementRow};
+use crate::forms::{AttemptRow, End, OpenRow, OrderRef, OrderState, OrderStateRow, PlacementRow};
 use crate::{fleet, jobs, keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -100,6 +100,15 @@ pub(crate) fn numbered(kind: Name, order: Id, n: u16) -> RowKey {
 pub(crate) fn parted(key: &[u8]) -> Option<(Id, &[u8])> {
     let (id, rest) = key.split_at_checked(33)?;
     Some((Id::from_stored(id)?, rest.strip_prefix(b"/")?))
+}
+
+fn ended_at_zero(cause: Name) -> End {
+    End {
+        cause,
+        occupied_ms: 0,
+        exit: None,
+        checkpoint: None,
+    }
 }
 
 impl Call<'_> {
@@ -240,6 +249,21 @@ impl Call<'_> {
             Some(stands) if self.own => call.at(stands.place),
             _ => call,
         }
+    }
+
+    pub(crate) fn open_order_ids(&self) -> impl Iterator<Item = Id> {
+        self.rows::<OpenRow>(&kinds::OPEN, &[])
+            .into_iter()
+            .filter_map(|(key, _)| Some(parted(&key)?.0))
+    }
+
+    // A retry elsewhere supersedes this machine's earlier placement, so
+    // select the latest placement before filtering by machine.
+    fn latest_placements_on(&self, machine: Id) -> impl Iterator<Item = (Id, u16, PlacementRow)> {
+        self.open_order_ids().filter_map(move |id| {
+            let (n, placement) = self.placements(id).pop()?;
+            (placement.machine == machine).then_some((id, n, placement))
+        })
     }
 
     /// The placements and the attempts of an order, by their number.

@@ -4,7 +4,7 @@
 
 use super::super::body::{Call, numbered, parted, refuse};
 use super::snapshot::{Load, Probe, Sample, Stamp};
-use crate::forms::{OpenRow, PlacementRow};
+use crate::forms::PlacementRow;
 use crate::{fit, kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -238,9 +238,8 @@ fn placed_on(c: &Call, machine: Id, keys: &BTreeMap<Id, Measured>) -> Vec<(Id, u
     let mine = |order: Id, n: u16, row: PlacementRow| {
         (row.machine == machine).then_some((order, n, row.key))
     };
-    let open = c.rows::<OpenRow>(&kinds::OPEN, &[]);
-    let open = open.iter().filter_map(|(key, _)| Some(parted(key)?.0));
-    let runs: Vec<_> = open
+    let runs: Vec<_> = c
+        .open_order_ids()
         .flat_map(|order| {
             let placed = c.placements(order).into_iter();
             placed.filter_map(move |(n, row)| mine(order, n, row))

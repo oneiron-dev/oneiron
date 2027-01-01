@@ -6,13 +6,14 @@
 //! and fits beside them as a free card with the memory that is left. To every other order it is taken, and so it is
 //! when a run this pack does not know is on it.
 
-use super::{Call, numbered, parted};
+use super::{Call, numbered};
 use crate::device::is_met_by;
+use crate::fleet::disk::Book;
 use crate::forms::{
-    AttemptPhase, AttemptRow, DeviceClaim, DeviceFacts, OfferRow, OpenRow, OrderRow, PlacementRow,
-    Request, Sharing,
+    AttemptPhase, AttemptRow, DeviceClaim, DeviceFacts, OfferRow, OrderRow, PlacementRow, Request,
+    Sharing,
 };
-use crate::kinds;
+use crate::{fit, kinds};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
@@ -83,14 +84,7 @@ impl Cards {
     /// nothing there.
     pub fn of_machine(call: &Call, offer: &OfferRow) -> Cards {
         let mut cards = Cards::default();
-        let here = |placement: &PlacementRow| placement.machine == offer.facts.machine;
-        for (key, _) in call.rows::<OpenRow>(&kinds::OPEN, &[]) {
-            let Some((id, _)) = parted(&key) else {
-                continue;
-            };
-            let Some((n, placement)) = call.placements(id).pop().filter(|(_, at)| here(at)) else {
-                continue;
-            };
+        for (id, n, placement) in call.latest_placements_on(offer.facts.machine) {
             let attempt: Option<AttemptRow> = call.row(&numbered(kinds::ATTEMPT, id, n));
             let order: Option<OrderRow> = call.row(&RowKey::by_id(kinds::ORDER, id));
             let open = attempt.filter(|attempt| attempt.end.is_none());
@@ -104,6 +98,22 @@ impl Cards {
             }
         }
         cards
+    }
+
+    // Both loops must reserve capacity and card shares together. A lease
+    // on another volume consumes none of the offer's scratch space.
+    pub(super) fn reserve(
+        &mut self,
+        book: &Book,
+        offer: &mut OfferRow,
+        machine: Id,
+        devices: &[String],
+        request: &Request,
+        by: &Holder,
+    ) {
+        let scalar = book.borne_by_scalar(by.key, request);
+        fit::hold(offer, &scalar, devices, by.key, by.until);
+        self.take(machine, devices, request, by);
     }
 
     /// `by` has `devices` of `machine`, the first of them for the first unit `request` claims, and so on.

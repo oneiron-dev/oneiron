@@ -6,15 +6,14 @@
 use super::cards::{Cards, Holder};
 use super::orders::output_key;
 use super::place_exit;
-use super::{Call, answer, encode, not_answered, numbered, parted, refuse};
+use super::{Call, answer, encode, ended_at_zero, not_answered, numbered, refuse};
 use crate::fleet::disk::Book;
 use crate::fleet::window::{self, Terms};
 use crate::forms::{
     AttemptPhase, AttemptRef, AttemptRow, CancelRow, DrainClearRow, End, KeepFree, OfferRow,
-    OpenRow, OrderOutcome, OrderRow, OrderState, OrderStateRow, OutputStored, PassReport,
-    PlacementRow, RanOn, ScopeFacts, ScopeKey, ScopeLaunch, ScopeLookedUp, ScopeOutput,
-    ScopeOutputAsk, ScopeSignal, ScopeState, ScopeStop, ScopeTold, Signal, StopKind, WorkloadPin,
-    WorkloadRow,
+    OrderOutcome, OrderRow, OrderState, OrderStateRow, OutputStored, PassReport, PlacementRow,
+    RanOn, ScopeFacts, ScopeKey, ScopeLaunch, ScopeLookedUp, ScopeOutput, ScopeOutputAsk,
+    ScopeSignal, ScopeState, ScopeStop, ScopeTold, Signal, StopKind, WorkloadPin, WorkloadRow,
 };
 use crate::{blocker, fit, keys, kinds, ports, step, stop, words, write_off};
 use core_pack_api::base::fingerprint::Id;
@@ -85,7 +84,6 @@ pub(super) fn offer_now(call: &Call, facts: ScopeFacts) -> OfferRow {
     }
 }
 
-/// The attempt row of a state the scope answered, or `None` when the state leaves the row as it is.
 fn settled(attempt: &AttemptRow, state: &ScopeState, now: Moment, window_ms: u64) -> AttemptRow {
     let (phase, end, cutoff_at) = match state {
         // A stop the scope took is not taken back by a look-up that still says running: the attempt stays stopping.
@@ -97,7 +95,6 @@ fn settled(attempt: &AttemptRow, state: &ScopeState, now: Moment, window_ms: u64
         ScopeState::Ended { end, .. } => {
             (AttemptPhase::Ended, Some(end.clone()), attempt.cutoff_at)
         }
-        // A launch that was asked and whose answer is not known: "not known" once is no proof that nothing started.
         // An absent key proves nothing after a launch request. Only this
         // machine knows whether it ever asked its scope to launch the key.
         ScopeState::NotKnown if attempt.launch_not_asked => (
@@ -176,15 +173,6 @@ fn refused_launch(reason: &Name) -> Name {
         words::NEVER_STARTED
     } else {
         reason.clone()
-    }
-}
-
-fn ended_at_zero(cause: Name) -> End {
-    End {
-        cause,
-        occupied_ms: 0,
-        exit: None,
-        checkpoint: None,
     }
 }
 
@@ -325,9 +313,6 @@ fn lookup_result(
     settled(attempt, state, call.cx.at, call.window_ms())
 }
 
-/// The launch of one placed attempt on the machine of `offer`: the attempt's row as the scope's answer leaves it,
-/// or the answer that waits on a held act of the scope's filler. Nothing starts on a machine the placement does
-/// not name, or whose own Setting does not say `on`: there the attempt ends at zero seconds.
 fn clear_suspension(call: &Call, batch: &mut Batch, susp_key: &RowKey) {
     if call.view.get(susp_key).is_some() {
         *batch = call
@@ -496,18 +481,18 @@ fn launched(
     // Several placing passes may have seen the same free capacity. Reserve it
     // for starts in this pass too, without rewriting the scope's measurements.
     if attempt.end.is_none() {
-        fit::hold(
-            offer,
-            &book.borne_by_scalar(attempt.key, &order.request),
-            &placement.devices,
-            attempt.key,
-            attempt.cutoff_at,
-        );
         let by = Holder {
             until: attempt.cutoff_at,
             ..Holder::placed(id, &order, placement)
         };
-        cards.take(placement.machine, &placement.devices, &order.request, &by);
+        cards.reserve(
+            book,
+            offer,
+            placement.machine,
+            &placement.devices,
+            &order.request,
+            &by,
+        );
     }
     Ok(Ok(Some(attempt)))
 }
@@ -849,18 +834,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     // The keys of the attempts that have an end, each with the key of the attempt's row it was read from: a stop or
     // a forget of such a key is bound to that row.
     let (mut known, mut settled_keys) = (BTreeSet::new(), BTreeMap::new());
-    // The open orders only, by their index `gpu.open`, and of each its last placement: an order that closed owes
-    // this machine nothing more, and attempt n + 1 is placed only after attempt n ended.
-    for (key, _) in call.rows::<OpenRow>(&kinds::OPEN, &[]) {
-        let Some((id, _)) = parted(&key) else {
-            continue;
-        };
-        let Some((n, placement)) = call.placements(id).pop() else {
-            continue;
-        };
-        if placement.machine != machine {
-            continue;
-        }
+    for (id, n, placement) in call.latest_placements_on(machine) {
         known.insert(placement.key);
         let attempt_key = numbered(kinds::ATTEMPT, id, n);
         let order_key = RowKey::by_id(kinds::ORDER, id);

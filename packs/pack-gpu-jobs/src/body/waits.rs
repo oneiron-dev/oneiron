@@ -902,11 +902,7 @@ impl Queue {
 }
 
 fn observations(call: &Call, batch: &mut Batch, queue: &QueueWaitCursor, now: Moment) -> Vec<Seen> {
-    let mut ids: BTreeSet<Id> = call
-        .rows::<OpenRow>(&kinds::OPEN, &[])
-        .into_iter()
-        .filter_map(|(key, _)| Some(parted(&key)?.0))
-        .collect();
+    let mut ids: BTreeSet<Id> = call.open_order_ids().collect();
     ids.extend(&queue.members);
     for (bytes, id) in call.rows::<Id>(&CHANGE, &[]) {
         let key = RowKey::new(CHANGE, bytes);
