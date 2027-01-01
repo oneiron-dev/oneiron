@@ -295,10 +295,8 @@ impl Ran {
 }
 
 impl RunState {
-    // A direct call whose caller holds the verb's power (`codemode.power.status`, `.execute`, `.resume`: the Owner's,
-    // and shipped with the member's and the agent delegate's roles) is told the held act's id. A call by a body is not, nor is a caller without
-    // that power. Knowing the id settles nothing: an ask is judged at its own verb.
-    // Project the stored end for each reader, not just for the starter at execution.
+    // Recheck the reader on every projection. Knowing the held id gives
+    // no authority to settle it.
     fn visible_to(self, core: &dyn CoreCalls) -> Self {
         match self {
             Self::EndedOnHeld { held } => Self::EndedOnHeld {
@@ -359,13 +357,8 @@ impl CodeModeBody {
         })
     }
 
-    /// `codemode.execute`: every program screened first; the run's record put at the call's place; while the review
-    /// key is on, every program not of the Owner's own hand kept unrun for review (a record of his own hand, named
-    /// by his direct call, runs: the Owner is sovereign in his own vault);
-    /// else the program run through the runner port, each import answered by the real nested call, journalled, and
-    /// the run's end written. Code is the vault's own ONLY when the call names a record of the vault's that the body
-    /// reads itself through the act's view; bytes handed in with the call are outside code, whatever label stands
-    /// beside them.
+    /// Only a record read through the act's own view can establish vault ownership.
+    /// A label beside caller-supplied bytes cannot.
     fn execute(
         &self,
         cx: &ActContext,
@@ -406,7 +399,7 @@ impl CodeModeBody {
         drop(prep_span);
         let seed = seed_of(cx.act, None);
         let guest_input = GuestInput {
-            input: args.input.clone(),
+            input: args.input,
             frozen_unix_ms: cx.at.0,
             seed,
         };
@@ -417,23 +410,10 @@ impl CodeModeBody {
             if vault_own { "vault" } else { "outside" }.to_owned(),
         );
         fields.insert(field::ORIGIN.to_owned(), origin);
-        fields.insert(
-            field::IMPORTS.to_owned(),
-            args.imports
-                .iter()
-                .map(Name::as_str)
-                .collect::<Vec<_>>()
-                .join(","),
-        );
+        let names = |names: &[Name]| names.iter().map(Name::as_str).collect::<Vec<_>>().join(",");
+        fields.insert(field::IMPORTS.to_owned(), names(&args.imports));
         if !args.framed.is_empty() {
-            fields.insert(
-                field::FRAMED.to_owned(),
-                args.framed
-                    .iter()
-                    .map(Name::as_str)
-                    .collect::<Vec<_>>()
-                    .join(","),
-            );
+            fields.insert(field::FRAMED.to_owned(), names(&args.framed));
         }
         match args.language {
             ProgramLanguage::Python => {}
@@ -448,7 +428,7 @@ impl CodeModeBody {
         if let Some(kept) = ids.kept() {
             fields.insert(field::MODEL_IDS.to_owned(), kept.to_owned());
         }
-        fields.insert(field::INPUT.to_owned(), hex::encode(&args.input));
+        fields.insert(field::INPUT.to_owned(), hex::encode(&guest_input.input));
         fields.insert(field::CLOCK.to_owned(), cx.at.0.to_string());
         fields.insert(field::SEED.to_owned(), hex::encode(&seed));
         let wcx = write_context(cx, core);
@@ -493,9 +473,7 @@ impl CodeModeBody {
         )
     }
 
-    /// The run kept, unrun, awaiting review: its end row says so and no guest is started. CHOICE[CMODE-4]: the yes is
-    /// Check-in's ask, stored on this run (G171, G110 not built), and nothing else releases it. `calls` is the
-    /// number of call rows its journal already holds.
+    /// CHOICE[CMODE-4] Only the reviewer's answer on this run can release it.
     fn park_for_review(
         &self,
         cx: &ActContext,
@@ -523,13 +501,9 @@ impl CodeModeBody {
         ))
     }
 
-    /// `codemode.resume`: the stored program run again. Re-read through the Gate, recover a write's answer
-    /// without repeating its effect, and journal only calls past the old end. A call that differs
-    /// from its entry stops the act with `codemode.diverged` (CHOICE[CMODE-3]). A resume reads the review key as
-    /// an opening does: while it is on, a run with no reviewer's yes stored on it is parked for review, never run,
-    /// whatever the key was when the run was opened (the reading of code-mode-4). A run that its
-    /// program's own error ended keeps that state, word and text where this attempt comes no further:
-    /// the Gate's refusal stops the replay, or it fails with the same word and no new call.
+    /// CHOICE[CMODE-3] Check the current review setting before replay.
+    /// A replay may repeat reads but must recover writes without repeating
+    /// their effects. A stopped replay preserves the prior failure.
     fn resume(
         &self,
         cx: &ActContext,
@@ -896,8 +870,7 @@ impl CodeModeBody {
         })
     }
 
-    /// `codemode.calls.read`: a stretch of the calls a run has settled, through the reader's view: each entry as its
-    /// row holds it, its answer as [`CallAnswer::shown`] shows it. It opens no kept answer and writes nothing.
+    /// Never open a kept answer to show a journal entry.
     fn calls_read(
         &self,
         cx: &ActContext,
@@ -945,7 +918,7 @@ fn review_waits_at(core: &dyn CoreCalls, place: &Place) -> bool {
 /// Check before keeping even a parked program, and again on every start from storage.
 enum Screened {
     // An empty Python allowlist must be resolved before the screen. Reuse its listing at START.
-    Python(String, Option<InnerCall>),
+    Python(Option<InnerCall>),
     JavaScript(String),
 }
 
@@ -964,7 +937,7 @@ fn prepare(
                 Some(InnerCall::Done(bytes)) => screen(code, &granted(&catalogue(bytes)))?,
                 _ => screen(code, imports)?,
             }
-            Ok(Screened::Python(code.to_owned(), listed))
+            Ok(Screened::Python(listed))
         }
         ProgramLanguage::JavaScript | ProgramLanguage::TypeScript => {
             std::str::from_utf8(input).map_err(|_| unreadable("the JavaScript input"))?;
@@ -1045,7 +1018,7 @@ fn stage_guest(
     // Even a whole-frame verb needs a read/write classification for replay. A framed Python
     // `help` is not a catalogue verb and needs neither that classification nor a place.
     let listing = match &mut screened {
-        Screened::Python(_, listed @ Some(_)) => listed.take(),
+        Screened::Python(listed @ Some(_)) => listed.take(),
         Screened::Python(..)
             if stored.imports.iter().all(|name| {
                 *name == runner::HELP
@@ -1079,8 +1052,8 @@ fn stage_guest(
     }
     let mut preamble_lines = 0;
     let (program, input, declarations_dts, placed_by_input, help) = match screened {
-        Screened::Python(code, _) => (
-            code.into_bytes(),
+        Screened::Python(_) => (
+            std::borrow::Cow::Borrowed(stored.code.as_bytes()),
             forms::encode(&stored.guest_input),
             None,
             listing
@@ -1121,7 +1094,7 @@ fn stage_guest(
                 ));
             }
             (
-                runnable.into_bytes(),
+                std::borrow::Cow::Owned(runnable.into_bytes()),
                 input.clone(),
                 declarations_dts,
                 placed_by_input,
@@ -1161,10 +1134,8 @@ fn screen(code: &str, imports: &[Name]) -> Result<(), Refusal> {
     }
 }
 
-/// The bytes the Gate is handed for an import's call. Program bytes are ALWAYS the args of a frame at the call's
-/// place: nothing here reads them to guess what they are. Only an import the run named in `Execute::framed` hands
-/// its bytes as the whole frame, unread and unchanged (the Gate judges it as the same frame called directly), and
-/// never when a body asked for this act (the lead's ruling 3 of the third mend): then every import is args.
+/// Never infer a whole frame from guest bytes. Only a direct caller can
+/// opt into one by naming the import in `Execute::framed`.
 pub(crate) fn frame_of(
     import: &Name,
     args: &[u8],
@@ -1257,12 +1228,8 @@ fn program_of(
     })
 }
 
-/// The text of a record of the vault the call names, read through the act's view at the call's place, and its lane by
-/// what the row is (the ported `lane_for`; the lead's ruling 2 of the second mend): the free lane's tier is the
-/// Owner's own hand only, never a body's call (and the lane itself is closed: [`review_waits`]). The vault's own tier is a record whose writer is a human among `core.owners()`, and not a run's record
-/// (whose text was handed in); it is trusted only when it is that human's own statement written from no other row
-/// (`sources_of` names none). A member's record, an agent's, one written from rows, a run's own, and every record
-/// when the core tells of no Owners (`pack.owners_not_told`) take the review lane.
+/// Only an Owner's original statement can bypass review. A run may carry
+/// bytes supplied by someone else, even when an Owner wrote its row.
 fn program_of_record(
     cx: &ActContext,
     view: &dyn View,
@@ -1459,16 +1426,12 @@ pub(crate) fn source_of(writer: &Writer) -> Source {
     }
 }
 
-/// A word under one of the core's notions (`CORE_PREFIXES`: grant, gate, pack, memory, scope, checkin, setting and
-/// the rest) is the Gate's WHATEVER verb was called, and a replay stops on it (old `replay/cursor.rs`, 206 to 214,
-/// stopped on the gate's own word); so is any word outside the called verb's own pack. Only a word of the called
-/// verb's own pack, not a core notion's, is the verb's, which a replay hands the program again. The exact answer of
-/// whose a refusal is waits on CMODE-REFUSED-BY.
+/// A replay returns a verb's own refusal to the program. Core words stop
+/// replay even when the verb and word have the same prefix.
 pub(crate) fn journalled_refusal(import: &Name, word: &Name) -> CallAnswer {
-    let pack_of = |name: &Name| name.as_str().split('.').next().unwrap().to_owned();
     let word_text = word.as_str().to_owned();
     let core_word = CORE_PREFIXES.iter().any(|prefix| word.is_under(prefix));
-    if pack_of(import) == pack_of(word) && !core_word {
+    if !core_word && import.first_segment() == word.first_segment() {
         CallAnswer::VerbRefused { word: word_text }
     } else {
         CallAnswer::GateRefused { word: word_text }
@@ -1620,7 +1583,7 @@ fn shown_run(
     let body = row
         .read::<RecordBody>()
         .ok_or_else(|| unreadable("the run's record"))?;
-    let get = |name: &str| body.fields.get(name).cloned().unwrap_or_default();
+    let get = |name: &str| body.fields.get(name).map_or("", String::as_str);
     let vault_own = get(field::SOURCE) == "vault";
     let names = |field: &str, what: &str| {
         get(field)
@@ -1632,20 +1595,20 @@ fn shown_run(
     };
     let imports = names(field::IMPORTS, "the run's imports")?;
     let framed = names(field::FRAMED, "the run's framed imports")?;
-    let input = hex::decode_vec(&get(field::INPUT)).ok_or_else(|| unreadable("the run's input"))?;
+    let input = hex::decode_vec(get(field::INPUT)).ok_or_else(|| unreadable("the run's input"))?;
     let frozen_unix_ms = get(field::CLOCK)
         .parse()
         .map_err(|_| unreadable("the run's clock"))?;
-    let seed = hex::decode::<32>(&get(field::SEED)).ok_or_else(|| unreadable("the run's seed"))?;
+    let seed = hex::decode::<32>(get(field::SEED)).ok_or_else(|| unreadable("the run's seed"))?;
     // Runs written before language selection were always Python.
-    let language = match get(field::LANGUAGE).as_str() {
+    let language = match get(field::LANGUAGE) {
         "" => ProgramLanguage::Python,
         name => {
             typed_prepare::parse_language(name).map_err(|_| unreadable("the run's language"))?
         }
     };
     let ids =
-        IdView::read(&get(field::MODEL_IDS)).ok_or_else(|| unreadable("the run's view of ids"))?;
+        IdView::read(get(field::MODEL_IDS)).ok_or_else(|| unreadable("the run's view of ids"))?;
     Ok(StoredRun {
         run,
         key,
