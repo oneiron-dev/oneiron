@@ -28,6 +28,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 #[path = "settlement.rs"]
 mod settlement;
 
+/// `entity-resolution`'s read of a name, and the kind of the entity its "someone new" answer puts, which says in its
+/// field `kind` what it stands for. Another pack's, by name alone: this pack works without it.
+pub(crate) const RESOLVE_BIND_NAME: Name = Name::new("resolve.bind_name");
+const RESOLVE_SOMEONE: Name = Name::new("resolve.someone");
+
 /// The purpose of a cohort by exact key, of the cursor's key and of a marker's origin.
 const EXACT_COHORT: Purpose = Purpose::new("consolidate.cohort.exact");
 const CURSOR_KEY: Purpose = Purpose::new("consolidate.cursor.key");
@@ -156,7 +161,10 @@ struct RoundReads<'a> {
     core: &'a dyn CoreCalls,
     rows: HashMap<RowKey, Option<Row>>,
     texts: HashMap<RowKey, Option<String>>,
+    /// The entities at the round's place by each name they go by.
     entities: Option<HashMap<String, Vec<(Name, EntityId)>>>,
+    /// What `resolve.bind_name` gave, by the kind, the name and the source it was read in.
+    bound: HashMap<(String, String, RowKey), Option<EntityId>>,
 }
 
 impl RoundReads<'_> {
@@ -193,7 +201,8 @@ impl RoundReads<'_> {
         };
         let subject = match &candidate.subject {
             Subject::Entity { entity } if entity.table == TABLE_ENTITY => Id::from_stored(&entity.key).map(EntityId),
-            Subject::Named { kind, name } if same_place => self.named(kind, name, &candidate.source.key),
+            // A name is looked for only for a candidate that stands on its quote: any other is refused whoever it is about.
+            Subject::Named { kind, name } if same_place && read == SourceRead::QuoteAtSpan => self.named(kind, name, candidate),
             _ => None,
         };
         let labels: Vec<_> = [&candidate.source.key, &candidate.text_row]
@@ -258,8 +267,11 @@ impl RoundReads<'_> {
         (read, age_ms)
     }
 
-    fn named(&mut self, kind: &str, name: &str, source_key: &RowKey) -> Option<EntityId> {
-        let folded = name.trim().to_lowercase();
+    /// The one entity at the round's place a name stands for: by its own names, else as `entity-resolution` knows it,
+    /// else the entity the words were written in. No entity is ever made here.
+    fn named(&mut self, kind: &str, name: &str, candidate: &Candidate) -> Option<EntityId> {
+        let source_key = &candidate.source.key;
+        let folded = normal_form(name);
         if !folded.is_empty() {
             let by_name = self.entities.get_or_insert_with(|| {
                 let filter = Filter {
@@ -277,23 +289,29 @@ impl RoundReads<'_> {
                     let Some(body) = seen.row.read::<EntityBody>() else {
                         continue;
                     };
-                    let label = body.label.trim().to_lowercase();
-                    if !label.is_empty() {
-                        map.entry(label).or_default().push((body.kind, id));
+                    // One entity is one answer, by however many of its names it is found.
+                    let names: BTreeSet<String> = names_of(&body).map(normal_form).filter(|name| !name.is_empty()).collect();
+                    for name in names {
+                        map.entry(name).or_default().push((body.kind.clone(), id));
                     }
                 }
                 map
             });
-            if let Some(candidates) = by_name.get(&folded) {
-                let mut matched = candidates
-                    .iter()
-                    .filter(|(entity_kind, _)| entity_kind_matches(entity_kind.as_str(), kind))
-                    .map(|(_, id)| *id);
-                if let Some(first) = matched.next()
-                    && matched.next().is_none()
-                {
-                    return Some(first);
-                }
+            let matched: BTreeSet<EntityId> = by_name
+                .get(&folded)
+                .into_iter()
+                .flatten()
+                .filter(|(entity_kind, _)| entity_kind_matches(entity_kind.as_str(), kind))
+                .map(|(_, id)| *id)
+                .collect();
+            let found = match matched.len() {
+                0 => self.bound_name(kind, &folded, candidate),
+                1 => matched.first().copied(),
+                // Two of one name here: nobody else's answer makes it one.
+                _ => None,
+            };
+            if found.is_some() {
+                return found;
             }
         }
         let place = self.cx.place;
@@ -305,6 +323,55 @@ impl RoundReads<'_> {
         }
         None
     }
+
+    /// The name as `entity-resolution` knows it (a name a person confirmed as someone new, which no label gives
+    /// away). Asked once a round for each name and source. Without that pack, or without its power, nobody is known.
+    fn bound_name(&mut self, kind: &str, name: &str, candidate: &Candidate) -> Option<EntityId> {
+        let asked = (kind.trim().to_lowercase(), name.to_owned(), candidate.source.key.clone());
+        if let Some(known) = self.bound.get(&asked) {
+            return *known;
+        }
+        let found = self.ask_bound_name(kind, name, &candidate.source);
+        self.bound.insert(asked, found);
+        found
+    }
+
+    fn ask_bound_name(&self, kind: &str, name: &str, source: &SourceAt) -> Option<EntityId> {
+        let args = encode(&BindNameArgs { kind: kind.into(), name: name.into(), witnesses: vec![source.clone()] });
+        let InnerCall::Done(bytes) = self.core.call_verb(&RESOLVE_BIND_NAME, &ActInput { args, ..ActInput::default() }.encode()) else {
+            return None;
+        };
+        let BindName::Known(entity) = postcard::from_bytes::<BindNameOutput>(&bytes).ok()?.bind else { return None };
+        // Another pack's answer is taken as far as this act is itself shown it: the entity, here, of the kind asked.
+        let row = self.core.memory().read_row(self.view, &RowKey::by_id(TABLE_ENTITY, entity.0))?;
+        let body = row.read::<EntityBody>()?;
+        let of_kind = if row.kind == RESOLVE_SOMEONE {
+            body.fields.get("kind").is_some_and(|stood_for| entity_kind_matches(stood_for, kind))
+        } else {
+            entity_kind_matches(row.kind.as_str(), kind)
+        };
+        (row.place == self.cx.place && of_kind).then_some(entity)
+    }
+}
+
+/// A name as two writings of it are compared: lower case, its parts joined by one space (as `entity-resolution`).
+fn normal_form(name: &str) -> String {
+    name.split_whitespace().map(str::to_lowercase).collect::<Vec<_>>().join(" ")
+}
+
+/// Whether a kind names a person: one whose other names (`alias.<decimal>`) are its own as its label is.
+fn is_person_kind(kind: &str) -> bool {
+    kind == "memory.contact" || kind.rsplit('.').next().is_some_and(|last| last.eq_ignore_ascii_case("person"))
+}
+
+/// The names an entity is found by: its label, and a person's aliases.
+fn names_of(body: &EntityBody) -> impl Iterator<Item = &str> {
+    let is_alias = |field: &str| {
+        field.strip_prefix("alias.").is_some_and(|n| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit()))
+    };
+    let person = is_person_kind(body.kind.as_str());
+    let aliases = body.fields.iter().filter(move |(field, _)| person && is_alias(field)).map(|(_, name)| name.as_str());
+    std::iter::once(body.label.as_str()).chain(aliases)
 }
 
 /// The compiled body. It holds its own declaration, so the defaults of its keys are read from the one source.
@@ -438,6 +505,7 @@ impl ConsolidateBody {
                 rows: HashMap::new(),
                 texts: HashMap::new(),
                 entities: None,
+                bound: HashMap::new(),
             };
             asked.candidates.iter().map(|c| reads.plan(c)).collect()
         };

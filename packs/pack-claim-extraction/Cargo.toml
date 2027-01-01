@@ -37,6 +37,8 @@ proofs-test-client = { path = "../../proofs/proofs-test-client" }
 pack-model-routing = { path = "../pack-model-routing" }
 # The keeper of the core's kinds of a conversation: the turns this pack hears, written by the real pack.
 pack-talk = { path = "../pack-talk" }
+# The keeper of a note's kinds, seal and policy: what `note_policy` mirrors, held to the real pack.
+pack-notes = { path = "../pack-notes" }
 
 [[test]]
 name = "claim_extraction"

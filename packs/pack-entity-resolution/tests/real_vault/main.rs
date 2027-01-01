@@ -1,5 +1,6 @@
 //! Test the real resolver and the Gate against tag observations stored as Memory records.
 
+mod bind_name;
 mod former_person_name;
 mod inside_work;
 mod resolve_turn;

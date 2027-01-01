@@ -23,6 +23,7 @@ core-memory = { workspace = true }
 core-pack = { workspace = true }
 core-setting = { workspace = true }
 proofs-host = { workspace = true }
+pack-entity-resolution = { path = "../pack-entity-resolution" }
 proptest = { workspace = true }
 
 [[test]]

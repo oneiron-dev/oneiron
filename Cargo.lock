@@ -5463,6 +5463,7 @@ dependencies = [
  "icu_casemap",
  "icu_normalizer",
  "pack-model-routing",
+ "pack-notes",
  "pack-talk",
  "postcard",
  "proofs-host",
@@ -5565,6 +5566,39 @@ dependencies = [
  "proptest",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "pack-dreamer"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-grant",
+ "core-memory",
+ "core-pack",
+ "core-pack-api",
+ "core-people",
+ "core-schedule",
+ "core-secret",
+ "core-setting",
+ "core-vault",
+ "forms-claim-extraction",
+ "forms-dispatch",
+ "forms-model-call",
+ "pack-agent-dispatch",
+ "pack-claim-extraction",
+ "pack-entity-resolution",
+ "pack-memory-consolidation",
+ "pack-model-routing",
+ "pack-notes",
+ "pack-tagging",
+ "pack-talk",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
@@ -5744,6 +5778,7 @@ dependencies = [
  "core-pack-api",
  "core-setting",
  "forms-claim-extraction",
+ "pack-entity-resolution",
  "postcard",
  "proofs-host",
  "proptest",

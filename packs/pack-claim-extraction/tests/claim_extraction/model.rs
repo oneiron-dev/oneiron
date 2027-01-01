@@ -135,10 +135,15 @@ pub(super) fn open(
 }
 
 pub(super) fn records() -> Build {
-    Build::default().with_pack(
-        proofs_test_client::declaration(),
+    // The test client stands in for the pack `notes`, so it declares the two other kinds this pack hears.
+    let mut client = proofs_test_client::declaration();
+    client.kinds.extend([super::test_notes::seal(), super::test_notes::registered()]);
+    let body = proofs_host::openings::overlaid(
+        &client,
         proofs_test_client::body(),
-    )
+        |_, _, _, _, _, _| None,
+    );
+    Build::default().with_pack(client, body)
 }
 
 fn vault(routes: &[Route]) -> Vault {

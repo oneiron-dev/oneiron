@@ -63,6 +63,10 @@ pub enum UnreadWhy {
     /// No saved tags, and the words are not public: no route is proved allowed for them (G109), so no model is
     /// handed them and nothing leaves.
     RouteNotProved,
+    /// A note whose policy in force keeps it from extraction: a diary, a disabled kind or note, a note of a kind that is
+    /// read after its seal and is not sealed, or one of a kind nobody registered. Settled while the policy stands: a
+    /// seal or a change of the policy makes it readable, not a later try (added at the end).
+    ExcludedByNotePolicy,
 }
 
 /// Why one relation of a source's saved tags gave no candidate.

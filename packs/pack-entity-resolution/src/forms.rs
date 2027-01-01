@@ -8,10 +8,10 @@ use core_pack_api::rows::store::RowKey;
 use core_pack_api::{FormWalker, HeardChanges};
 use serde::{Deserialize, Deserializer, Serialize};
 
-/// The forms of `resolve.read` and of a stored link, written once in the crate `forms-claim-extraction` beside those of
+/// The forms of `resolve.read`, of `resolve.bind_name` and of a stored link, written once in the crate `forms-claim-extraction` beside those of
 /// the pack that asks for them.
 pub use forms_claim_extraction::{
-    Binding, Earlier, Link, LinkState, MentionAt, ReadArgs, ReadOutput, Rung,
+    BindName, BindNameArgs, BindNameOutput, Binding, Earlier, Link, LinkState, MentionAt, ReadArgs, ReadOutput, Rung, SourceAt,
 };
 
 /// The names of the forms, as the verbs' declarations give them.
@@ -19,6 +19,8 @@ pub mod names {
     use core_pack_api::base::register::Name;
         pub const READ_ARGS: Name = Name::new("resolve.form.read_args");
     pub const READ_OUTPUT: Name = Name::new("resolve.form.read_output");
+    pub const BIND_NAME_ARGS: Name = Name::new("resolve.form.bind_name_args");
+    pub const BIND_NAME_OUTPUT: Name = Name::new("resolve.form.bind_name_output");
     pub const NEED_ARGS: Name = Name::new("resolve.form.need_args");
     pub const NEED_OUTPUT: Name = Name::new("resolve.form.need_output");
     pub const SETTLE_ARGS: Name = Name::new("resolve.form.settle_args");
@@ -203,6 +205,8 @@ pub fn provisional_key(id: &Id, observation: &RowKey) -> RowKey {
 pub fn walk<W: FormWalker>(w: &mut W) {
     w.form::<ReadArgs>(names::READ_ARGS);
     w.form::<ReadOutput>(names::READ_OUTPUT);
+    w.form::<BindNameArgs>(names::BIND_NAME_ARGS);
+    w.form::<BindNameOutput>(names::BIND_NAME_OUTPUT);
     w.form::<NeedArgs>(names::NEED_ARGS);
     w.form::<NeedOutput>(names::NEED_OUTPUT);
     w.form::<SettleArgs>(names::SETTLE_ARGS);

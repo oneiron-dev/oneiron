@@ -17,7 +17,7 @@ use core_pack_api::{
 };
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 4, 0);
+pub const VERSION: Version = Version::new(0, 5, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -180,8 +180,8 @@ pub fn declaration() -> Declaration {
             RolePreset { role: roles::MEMBER, powers: reads.iter().cloned().chain([verbs::REVERT]).collect() },
         ],
     };
-    // Both the pack and the caller must hold the powers of the nested Memory verbs.
-    let powers = [JOB_UPKEEP, verbs::UPKEEP_HEARD, powers::READ, powers::WORK, powers::ARCHIVE];
+    // Both the pack and the caller must hold the powers of the nested Memory verbs, and of the one read of a name.
+    let powers = [JOB_UPKEEP, verbs::UPKEEP_HEARD, powers::READ, powers::WORK, powers::ARCHIVE, crate::body::RESOLVE_BIND_NAME];
     d.grant_asked = GrantAsked { powers: powers.into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d

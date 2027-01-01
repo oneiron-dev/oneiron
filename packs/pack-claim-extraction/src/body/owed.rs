@@ -6,6 +6,7 @@
 use super::reads::ScreenReading;
 use super::{ExtractBody, done, encode, imported, write_context};
 use crate::forms::{OwedPage, OwedPageAsked, OwedRow, OwedSeen, OwedState, RecheckAt, SourceAt, SpansChanged, SpansNamed, Swept, TextRead, TurnOf};
+use crate::note_policy::sealed_note;
 use crate::talk::{NoText, said_now, said_of, texts_of, turn_of_message};
 use crate::sieve_rules::{Carry, Rules, SieveBounds};
 use crate::{keys, kinds, theirs, words};
@@ -76,11 +77,11 @@ fn recheck_at_key(owed: &[u8]) -> RowKey {
 }
 
 /// The owed row's source still stands at the version scored, and every text row scored still SAYS what was read.
-fn says_as_read(view: &dyn View, memory: &dyn MemoryCalls, owed: &OwedRow) -> bool {
+fn says_as_read(view: &dyn View, core: &dyn CoreCalls, owed: &OwedRow) -> bool {
     view.get(&owed.source.key).is_some_and(|r| r.version() == owed.source.version)
         && owed.scored_from.iter().all(|at| {
             at.said
-                .is_some_and(|said| said_now(view, memory, &at.key) == Some((at.version, said)))
+                .is_some_and(|said| said_now(view, core, &at.key) == Some((at.version, said)))
         })
 }
 
@@ -165,7 +166,10 @@ impl ExtractBody {
     /// `memory.edit_document` moves no version and is heard by nobody) is scored again, and owed again. No model, no
     /// text kept.
     pub(super) fn sweep(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, input: &[u8]) -> Result<Answer, Refusal> {
-        let heard = HeardChanges::read(input)?;
+        let mut heard = HeardChanges::read(input)?;
+        // A seal is taken after every other row: where its note changed or went in this same stretch, the note's own
+        // change decides.
+        heard.changes.sort_by_key(|change| change.kind == theirs::NOTES_SEAL);
         let memory = core.memory();
         let wcx = write_context(cx, core);
         let rules = self.sieve(cx);
@@ -182,6 +186,10 @@ impl ExtractBody {
             .map(|change| change.key.clone())
             .collect();
         for change in heard.changes {
+            // Heard to be read, not to be owed: a kind is no source.
+            if change.kind == theirs::NOTES_KIND {
+                continue;
+            }
             // A message heard: the turn it names is scored again (texts_of checks the turn names it back). Its erase
             // took the turn's owed row with it (the message is one of its sources).
             // A message erased (or archived) is told by its key alone: its turn is found by the pack's own tie row,
@@ -205,6 +213,10 @@ impl ExtractBody {
                     }
                     _ => continue,
                 }
+            } else if change.kind == theirs::NOTES_SEAL {
+                // Set or gone, the note it hangs on is judged again by the seal as it stands now.
+                let Some(note) = sealed_note(&change.key) else { continue };
+                note
             } else {
                 change.key.clone()
             };
@@ -212,7 +224,7 @@ impl ExtractBody {
                 continue;
             }
             let standing = owed_of(view, &source);
-            if change.kind != theirs::MESSAGE && matches!(change.how, HeardHow::Archived | HeardHow::Erased) {
+            if ![theirs::MESSAGE, theirs::NOTES_SEAL].contains(&change.kind) && matches!(change.how, HeardHow::Archived | HeardHow::Erased) {
                 for (key, _, _) in standing {
                     batch = batch.delete(key);
                 }
@@ -234,7 +246,7 @@ impl ExtractBody {
         for (_, row) in &looked {
             let Some(owed) = owed_row(row).filter(|owed| !scored_now.contains(&owed.source.key)) else { continue };
             // No longer says what was scored: scored again (the new row carries no read mark).
-            if says_as_read(view, memory, &owed) {
+            if says_as_read(view, core, &owed) {
                 continue;
             }
             let source = &owed.source.key;
@@ -449,7 +461,7 @@ impl ExtractBody {
             // A read mark is set only against what was read as it STILL SAYS it: the source at the version named, and
             // every text row scored at the version scored and with the same text (an edit by `memory.edit_document`
             // moves no version). A change since makes the span owed again at the sweep's next stretch.
-            if owed.source.version != span.version || (read && !says_as_read(view, memory, &owed)) {
+            if owed.source.version != span.version || (read && !says_as_read(view, core, &owed)) {
                 moved += 1;
                 unchanged += 1;
                 continue;
