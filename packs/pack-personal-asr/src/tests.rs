@@ -218,6 +218,41 @@ fn a_removed_hesitation_leaves_no_stray_punctuation() {
 }
 
 #[test]
+fn token_stream_keeps_sentence_stop_after_non_word_and_protected_literals() {
+    for (raw, expected) in [
+        (
+            "Sales rose 50% um. Then they fell.",
+            "Sales rose 50%. Then they fell.",
+        ),
+        ("Did you run `cargo test` um?", "Did you run `cargo test`?"),
+        ("Did you run `cargo test`, um?", "Did you run `cargo test`?"),
+        ("Check (draft) uh! Next step.", "Check (draft)! Next step."),
+        (
+            "See src/post_edit.rs, um. Done.",
+            "See src/post_edit.rs. Done.",
+        ),
+        ("Okay. Um. Let's go.", "Okay. Let's go."),
+        ("Um? Start now.", "Start now."),
+        (
+            "Use `foo bar` uh, then run `.env` check.",
+            "Use `foo bar` then run `.env` check.",
+        ),
+        (
+            "See https://example.org/um, uh",
+            "See https://example.org/um",
+        ),
+        ("Note: um? try again.", "Note: try again."),
+        (
+            "Check `uh  oh`, um the the uh! next.",
+            "Check `uh  oh`! Next.",
+        ),
+    ] {
+        let edit = post_edit_deterministic(raw, &[], &PostEditOptions::default());
+        assert_eq!(edit.edited_text, expected, "{raw}");
+    }
+}
+
+#[test]
 fn a_dot_prefix_keeps_its_space_but_a_full_stop_does_not() {
     for (raw, expected) in [
         ("open the .env file", "Open the .env file"),

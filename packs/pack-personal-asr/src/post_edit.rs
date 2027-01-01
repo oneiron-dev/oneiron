@@ -97,13 +97,73 @@ fn word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-// Keep compounds together for filler and stutter detection, including in lookahead.
-fn speech_char(c: char) -> bool {
-    word_char(c) || matches!(c, '-' | '\u{ad}' | '\u{2010}' | '\u{2011}' | '\u{2013}')
+#[derive(Clone, Copy)]
+enum Token<'a> {
+    Literal(&'a str),
+    Word(&'a str),
+    Punct(char),
+    Space(&'a str),
+    Newline(&'a str),
 }
 
-fn take_word(text: &str, part: impl Fn(char) -> bool) -> (&str, &str) {
-    text.split_at(text.find(|c| !part(c)).unwrap_or(text.len()))
+use Token::{Literal, Newline, Punct, Space, Word};
+
+// Only internal hyphens join a compound. A dash on its own is punctuation.
+fn speech_char(c: char, tail: &str) -> bool {
+    word_char(c)
+        || matches!(c, '-' | '\u{ad}' | '\u{2010}' | '\u{2011}' | '\u{2013}')
+            && tail.starts_with(word_char)
+}
+
+fn speech_word(text: &str) -> &str {
+    for (at, c) in text.char_indices() {
+        if !speech_char(c, &text[at + c.len_utf8()..]) {
+            return &text[..at];
+        }
+    }
+    text
+}
+
+fn tokenize(text: &str, preserve_code_like: bool) -> Vec<Token<'_>> {
+    let mut tokens = Vec::new();
+    let mut spans = literals(text);
+    let mut next = if preserve_code_like {
+        spans.next()
+    } else {
+        None
+    };
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        if let Some(span) = &next
+            && span.start == text.len() - rest.len()
+        {
+            // In dictation, the comma in "src/file.rs, um" belongs to the sentence.
+            // The protected-span check still compares the entire non-space run.
+            let mut literal = &text[span.clone()];
+            if !literal.starts_with('`') {
+                literal = literal.trim_end_matches([',', '.', '?', '!', ':', ';']);
+            }
+            tokens.push(Literal(literal));
+            rest = &rest[literal.len()..];
+            next = spans.next();
+        } else if word_char(c) {
+            let word = speech_word(rest);
+            tokens.push(Word(word));
+            rest = &rest[word.len()..];
+        } else if matches!(c, ' ' | '\t') {
+            let tail = rest.trim_start_matches([' ', '\t']);
+            tokens.push(Space(&rest[..rest.len() - tail.len()]));
+            rest = tail;
+        } else if matches!(c, '\r' | '\n') {
+            let len = if rest.starts_with("\r\n") { 2 } else { 1 };
+            tokens.push(Newline(&rest[..len]));
+            rest = &rest[len..];
+        } else {
+            tokens.push(Punct(c));
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    tokens
 }
 
 fn filler(word: &str) -> bool {
@@ -126,114 +186,168 @@ fn stutter(word: &str, next: &str) -> bool {
     word.eq_ignore_ascii_case(next) && FUNCTION_WORDS.iter().any(|w| word.eq_ignore_ascii_case(w))
 }
 
-fn after_hesitation<'a>(tail: &'a str, out: &mut String) -> &'a str {
-    // Keep the stop after actual prose ("I went, um.") but not after another stop.
-    if tail.starts_with(['.', '?', '!']) {
-        let prose = out.trim_end_matches([' ', '\t']).trim_end_matches(',');
-        if prose.ends_with(word_char) {
-            out.truncate(prose.len());
-            return tail;
+fn sentence_stop(tokens: &[Token<'_>]) -> bool {
+    match tokens {
+        [Punct('.'), Word(_), ..] => false,
+        [Punct('.' | '?' | '!'), ..] => true,
+        _ => false,
+    }
+}
+
+fn skip_space<'a, 's>(tokens: &'a [Token<'s>]) -> &'a [Token<'s>] {
+    match tokens {
+        [Space(_), rest @ ..] => rest,
+        _ => tokens,
+    }
+}
+
+fn after_hesitation<'a, 's>(tail: &'a [Token<'s>], out: &mut Vec<Token<'s>>) -> &'a [Token<'s>] {
+    let mut tail = skip_space(tail);
+    let followed_by_comma = matches!(tail.first(), Some(Punct(',')));
+    while let [Punct(','), rest @ ..] = tail {
+        tail = skip_space(rest);
+    }
+    let stop = sentence_stop(tail);
+    if !followed_by_comma && !stop && !matches!(tail.first(), None | Some(Newline(_))) {
+        return tail;
+    }
+
+    let space = out.pop_if(|t| matches!(t, Space(_)));
+    let comma = out.pop_if(|t| matches!(t, Punct(',')));
+    if comma.is_some() {
+        out.pop_if(|t| matches!(t, Space(_)));
+    }
+    let has_clause_content_before = !matches!(
+        out.last(),
+        None | Some(Newline(_) | Punct('.' | '?' | '!' | '(' | '[' | '{' | ':' | ';' | '—'))
+    );
+    if stop && has_clause_content_before {
+        return tail;
+    }
+    while sentence_stop(tail) || matches!(tail.first(), Some(Punct(','))) {
+        tail = &tail[1..];
+    }
+    tail = skip_space(tail);
+    if !matches!(tail.first(), None | Some(Newline(_))) {
+        // A pair of commas around a mid-clause filler leaves one separator.
+        if has_clause_content_before && followed_by_comma && comma.is_some() {
+            out.push(Punct(','));
+            out.push(space.unwrap_or(Space(" ")));
+        } else {
+            out.extend(space);
         }
     }
-    tail.trim_start_matches([',', '.', '?', '!'])
-        .trim_start_matches([' ', '\t'])
+    tail
 }
 
 /// A repetition normally keeps one copy. A repeated article between two hesitations
 /// ("um the the uh") is a false start: discard the whole run, not the following noun.
-fn without_fillers(mut text: &str, removed: &mut usize) -> String {
-    let mut out = String::with_capacity(text.len());
+fn without_fillers<'s>(mut tokens: &[Token<'s>], removed: &mut usize) -> Vec<Token<'s>> {
+    let mut out = Vec::with_capacity(tokens.len());
     let mut after_filler = false;
-    while let Some(start) = text.find(speech_char) {
-        let (gap, words) = text.split_at(start);
-        out.push_str(gap);
-        let (word, mut tail) = take_word(words, speech_char);
-        let mut repeats = 0;
-        while tail.starts_with([' ', '\t']) {
-            let (next, rest) = take_word(tail.trim_start_matches([' ', '\t']), speech_char);
-            if !stutter(word, next) {
-                break;
-            }
-            tail = rest;
-            repeats += 1;
+    while let Some((&token, tail)) = tokens.split_first() {
+        tokens = tail;
+        let Word(word) = token else {
+            out.push(token);
+            after_filler = false;
+            continue;
+        };
+        let mut repeated = false;
+        while let [Space(_), Word(next), rest @ ..] = tokens
+            && stutter(word, next)
+        {
+            tokens = rest;
+            repeated = true;
+            *removed += 1;
         }
-        *removed += repeats;
         let restart = after_filler
-            && gap.is_empty()
-            && repeats > 0
+            && repeated
             && ["a", "an", "the"]
                 .iter()
                 .any(|a| word.eq_ignore_ascii_case(a))
-            && filler(take_word(tail.trim_start_matches([' ', '\t']), speech_char).0);
+            && matches!(skip_space(tokens), [Word(next), ..] if filler(next));
         after_filler = filler(word);
         if after_filler || restart {
             *removed += 1;
-            text = after_hesitation(tail, &mut out);
+            tokens = after_hesitation(tokens, &mut out);
         } else {
-            out.push_str(word);
-            text = tail;
+            out.push(token);
         }
     }
-    out.push_str(text);
     out
 }
 
-fn sentence_end(c: char, rest: &str) -> bool {
-    matches!(c, '?' | '!' | '\n') || c == '.' && !rest.starts_with(word_char)
-}
-
-/// A prose slice may have literal neighbors. Leave a single separating space there.
-fn tidy_spaces(text: &str, at_start: bool, at_end: bool) -> String {
-    let mut result = String::with_capacity(text.len());
+fn tidy_spaces<'s>(tokens: &[Token<'s>]) -> Vec<Token<'s>> {
+    let mut out = Vec::with_capacity(tokens.len());
     let mut space = false;
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if matches!(c, ' ' | '\t') {
-            space = !(at_start && result.is_empty() || result.ends_with('\n'));
+    for (i, &token) in tokens.iter().enumerate() {
+        if matches!(token, Space(_)) {
+            space = !matches!(out.last(), None | Some(Newline(_)));
             continue;
         }
-        if space && !matches!(c, ',' | ';' | ':' | '\r') && !sentence_end(c, chars.as_str()) {
-            result.push(' ');
-        }
-        space = false;
-        result.push(c);
-    }
-    if space && !at_end {
-        result.push(' ');
-    }
-    result
-}
-
-/// Consume a single optional space at each CamelCase boundary, without enumerating
-/// the combinations. Word starts are supplied by the caller; check the end here.
-fn match_term<'a>(mut text: &'a str, term: &str) -> Option<&'a str> {
-    let mut previous = ' ';
-    let mut letters = term.chars().peekable();
-    while let Some(c) = letters.next() {
-        if c.is_uppercase()
-            && (previous.is_lowercase()
-                || previous.is_uppercase() && letters.peek().is_some_and(|n| n.is_lowercase()))
+        let adjacent = matches!(
+            (out.last(), token),
+            (Some(Literal(_)), Word(_)) | (Some(Word(_)), Literal(_))
+        );
+        if adjacent
+            || space
+                && !matches!(token, Newline(_) | Punct(',' | ';' | ':'))
+                && !sentence_stop(&tokens[i..])
         {
-            text = text.strip_prefix(' ').unwrap_or(text);
+            out.push(Space(" "));
         }
-        let actual = text.chars().next()?;
-        if !c.to_lowercase().eq(actual.to_lowercase()) {
-            return None;
-        }
-        text = &text[actual.len_utf8()..];
-        previous = c;
+        out.push(token);
+        space = false;
     }
-    (!text.starts_with(word_char)).then_some(text)
+    out
 }
 
-fn ordinary_word(word: &str, tail: &str) -> bool {
-    word.chars().all(char::is_lowercase)
-        && !tail.starts_with(['(', '[', '=', '@'])
-        && (!tail.starts_with('-') || filler(word))
-        && !tail.starts_with("::")
-        && !tail
-            .strip_prefix('.')
-            .is_some_and(|s| s.starts_with(word_char))
+fn camel_boundary(previous: char, term: &str) -> bool {
+    let mut letters = term.chars();
+    letters.next().is_some_and(char::is_uppercase)
+        && (previous.is_lowercase()
+            || previous.is_uppercase() && letters.next().is_some_and(char::is_lowercase))
+}
+
+/// Match whole tokens, allowing one optional space per CamelCase boundary.
+/// A literal ends a match even if the glossary contains its exact spelling.
+fn match_term(tokens: &[Token<'_>], term: &str) -> Option<usize> {
+    let mut previous = ' ';
+    let mut letters = term.chars();
+    for (i, &token) in tokens.iter().enumerate() {
+        let mut mark = [0; 4];
+        let text = match token {
+            Literal(_) => return None,
+            Space(" ") if camel_boundary(previous, letters.as_str()) => continue,
+            Space(text) | Newline(text) | Word(text) => text,
+            Punct(c) => c.encode_utf8(&mut mark),
+        };
+        for actual in text.chars() {
+            let c = letters.next()?;
+            if !c.to_lowercase().eq(actual.to_lowercase()) {
+                return None;
+            }
+            previous = c;
+        }
+        if letters.as_str().is_empty() {
+            return (!matches!(tokens.get(i + 1), Some(Word(_)))).then_some(i + 1);
+        }
+    }
+    None
+}
+
+fn ordinary_word(word: &str, tail: &[Token<'_>]) -> bool {
+    let first = word
+        .split_once(|c| !word_char(c))
+        .map_or(word, |(head, _)| head);
+    first.chars().all(char::is_lowercase)
+        && (first == word || filler(first))
+        && !matches!(
+            tail,
+            [Punct('(' | '[' | '=' | '@' | '-'), ..]
+                | [Punct(':'), Punct(':'), ..]
+                | [Punct('.'), Word(_), ..]
+        )
 }
 
 #[derive(Default)]
@@ -245,47 +359,50 @@ struct Cleanup<'a> {
 }
 
 impl<'a> Cleanup<'a> {
-    fn prose(&mut self, text: &str, terms: &[&'a str], options: &PostEditOptions, at_end: bool) {
-        let stripped;
-        let text = if !self.verified_reply && options.remove_fillers {
-            stripped = without_fillers(text, &mut self.removed);
-            stripped.as_str()
-        } else {
-            text
-        };
-        let spaced;
-        let mut rest = if options.clean_punctuation {
-            spaced = tidy_spaces(text, self.text.is_empty(), at_end);
-            spaced.as_str()
-        } else {
-            text
-        };
-        let capitalize = !self.verified_reply && options.clean_punctuation;
-        let mut first = self.text.is_empty() || self.text.ends_with(['.', '!', '?', '\n']);
-        while let Some(c) = rest.chars().next() {
-            if word_char(c) {
-                rest = self.word(rest, terms, first && capitalize);
-                first = false;
-                continue;
+    fn render(&mut self, mut tokens: &[Token<'_>], terms: &[&'a str], capitalize: bool) {
+        let mut first = true;
+        while let Some(&token) = tokens.first() {
+            let mut consumed = 1;
+            match token {
+                Literal(text) => {
+                    self.text.push_str(text);
+                    first = false;
+                }
+                Word(word) => {
+                    consumed = self.word(word, tokens, terms, first && capitalize);
+                    first = false;
+                }
+                Space(text) => self.text.push_str(text),
+                Newline(text) => {
+                    self.text.push_str(text);
+                    first = true;
+                }
+                Punct(c) => {
+                    self.text.push(c);
+                    if matches!(c, '.' | '?' | '!') {
+                        first = sentence_stop(tokens);
+                    }
+                }
             }
-            rest = &rest[c.len_utf8()..];
-            self.text.push(c);
-            if sentence_end(c, rest) {
-                first = true;
-            }
+            tokens = &tokens[consumed..];
         }
     }
 
-    fn word<'s>(&mut self, text: &'s str, terms: &[&'a str], capitalize: bool) -> &'s str {
+    fn word(
+        &mut self,
+        word: &str,
+        tokens: &[Token<'_>],
+        terms: &[&'a str],
+        capitalize: bool,
+    ) -> usize {
         for &term in terms {
-            if let Some(tail) = match_term(text, term) {
+            if let Some(count) = match_term(tokens, term) {
                 self.hits.insert(term);
                 self.text.push_str(term);
-                return tail;
+                return count;
             }
         }
-        let (word, tail) = take_word(text, word_char);
-        if capitalize && ordinary_word(word, tail) {
+        if capitalize && ordinary_word(word, &tokens[1..]) {
             let mut chars = word.chars();
             if let Some(c) = chars.next() {
                 self.text.extend(c.to_uppercase());
@@ -294,7 +411,7 @@ impl<'a> Cleanup<'a> {
         } else {
             self.text.push_str(word);
         }
-        tail
+        1
     }
 }
 
@@ -315,15 +432,18 @@ fn cleanup(
         verified_reply: reply.is_some(),
         ..Cleanup::default()
     };
-    let mut start = 0;
-    if options.preserve_code_like {
-        for range in literals(source) {
-            edit.prose(&source[start..range.start], &terms, options, false);
-            start = range.end;
-            edit.text.push_str(&source[range]);
-        }
+    let mut tokens = tokenize(source, options.preserve_code_like);
+    if !edit.verified_reply && options.remove_fillers {
+        tokens = without_fillers(&tokens, &mut edit.removed);
     }
-    edit.prose(&source[start..], &terms, options, true);
+    if options.clean_punctuation {
+        tokens = tidy_spaces(&tokens);
+    }
+    edit.render(
+        &tokens,
+        &terms,
+        !edit.verified_reply && options.clean_punctuation,
+    );
     PostEditResult {
         raw_text: raw.to_owned(),
         changed: edit.text != raw,
