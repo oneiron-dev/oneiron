@@ -295,11 +295,22 @@ fn shallow_machine_thin_index_fetch_auth_offline_follow_and_partial_search() {
     }
     assert_eq!(word(&private.raw(&shallow, &bob)), "notes.no_such_note");
 
+    let commit = || {
+        shallow.ask("status", json!({}))["result"]["commit"]
+            .as_u64()
+            .unwrap()
+    };
+    let mut seen = commit();
     link.up();
     workshop.post(&home, &alice, FOLLOWED);
     archive.post(&home, &alice, UNOPENED);
-    // Only an offline read distinguishes automatic following from a fresh fetch.
+    // Keep the link up between commits. Read offline so a fetch cannot supply the turn.
     wait_within(SYNC, "the opened room to follow", || {
+        let next = commit();
+        if next == seen {
+            return None;
+        }
+        seen = next;
         link.cut();
         if turns.get(&shallow, &alice).to_string().contains(FOLLOWED) {
             return Some(());
