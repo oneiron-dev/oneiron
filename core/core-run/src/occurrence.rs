@@ -2,8 +2,8 @@
 //! (gate-g7-tick-10: "`started()` gives no occurrence, so I rebuild Run's work id myself"), and
 //! the answer to the Schedule for a started row, with the close of a try in the same batch.
 
-use crate::due::{ScheduleAnswer, never_started, schedule_answer_batch};
-use crate::rows::{ClosedAs, EndHow, Holder, TryRef, WorkRow, read_work};
+use crate::due::{ScheduleAnswer, answer_after_close, never_started, schedule_answer_batch};
+use crate::rows::{EndHow, Holder, TryRef, read_work};
 use crate::signed::{EndVerdict, signed_here};
 use crate::tries::ended;
 use core_machine::MachinePart;
@@ -59,27 +59,11 @@ pub fn started_work(view: &dyn View) -> Vec<StartedOccurrence> {
 /// next firing is the same work's next try (`claim_due` allows it: nothing ran).
 pub fn answer_for_started(view: &dyn View, started: &StartedOccurrence) -> Result<ScheduleAnswer, Refusal> {
     let row = read_work(view, started.work).ok_or_else(|| Refusal::new(words::NO_SUCH_WORK, format!("no work {}", started.work)))?;
-    let cut_short = row.latest().is_some_and(|latest| never_started(view, latest));
-    Ok(answer_of(&row, cut_short))
-}
-
-/// The answer from the work's row as it stands (or as a move leaves it in memory).
-pub(crate) fn answer_of(row: &WorkRow, cut_short: bool) -> ScheduleAnswer {
     if row.open_try().is_some() {
-        return ScheduleAnswer::Wait;
+        return Ok(ScheduleAnswer::Wait);
     }
-    if row.outcome().is_some() {
-        return ScheduleAnswer::Finish;
-    }
-    if cut_short {
-        return ScheduleAnswer::Fail;
-    }
-    let retried = row.kind().may_be_taken_again;
-    match row.latest().and_then(|s| s.closed_as.as_ref()) {
-        Some(ClosedAs::Revoked) => ScheduleAnswer::Refuse,
-        Some(ClosedAs::Ended(EndHow::Failed { .. }) | ClosedAs::Lapsed) if retried => ScheduleAnswer::Fail,
-        _ => ScheduleAnswer::Finish,
-    }
+    let cut_short = row.latest().is_some_and(|latest| never_started(view, latest));
+    Ok(answer_after_close(&row, cut_short))
 }
 
 /// The end of a firing's try AND the Schedule's answer, in ONE batch: Run's end (the try closed,
@@ -100,7 +84,7 @@ pub fn close_and_answer(
     signed: Option<(&EndVerdict, &MachinePart)>,
 ) -> Result<(ScheduleAnswer, Batch), Refusal> {
     let closing = ended(view, here, at, holder, how)?;
-    let answer = answer_of(&closing.work, false);
+    let answer = answer_after_close(&closing.work, false);
     let schedule = schedule_answer_batch(view, key, here.now, answer)?;
     let batch = match signed {
         Some((verdict, machines)) => signed_here(closing, here, verdict, machines)?,

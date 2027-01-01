@@ -133,11 +133,8 @@ pub struct DueClaim {
     pub batch: Batch,
 }
 
-/// Claims a due item for this machine. One batch, in the order the Schedule's notes state: its
-/// start marker (written before the work, SC-6) and then Run's claim, which lands with it; the
-/// try is then started through `call`, where the armer's power is looked up again, and its
-/// "started" is a commit of its own before the effect. A new occurrence makes the work and try 1;
-/// a firing again after a back-off makes the next try of the same work (schedule-10).
+/// Schedule's start marker precedes the claim (SC-6). Starting the try is a
+/// separate commit that checks the armer's power again.
 pub fn claim_due(
     view: &dyn View,
     here: &Here,
@@ -146,21 +143,12 @@ pub fn claim_due(
     machines: &MachinePart,
     start: DueStart<'_>,
 ) -> Result<DueClaim, Refusal> {
-    // The Gate judged the armer's Grant when it admitted the firing, and `call` looks it up again at the start (SC-7).
-    let rows = claimed_due(view, here, item, job, machines, &start, true)?;
-    let batch = rows.steps.put(try_draft(rows.place, &rows.tr)?).put(work_draft(rows.place, &rows.row)?);
-    Ok(DueClaim { work: rows.work, try_id: rows.tr.id, batch })
+    claimed_due(view, here, item, job, machines, &start, true)?.finish()
 }
 
-/// Claims a due item AND starts its try in ONE batch: the Schedule's start marker first, then
-/// Run's work, try, claim and "started" (journal entry 0, expected absent). The firing's act comes
-/// after this commit, so "started" is still committed before the work exists (RN-1, RN-9). A
-/// commit fewer than [`claim_due`] then `start`; a crash can no longer fall between the claim and
-/// the start (gate-g7-tick's first crash case). `grant_live` is the Gate's look-up of the armer's
-/// Grant (SC-7, RN-10): a Grant that is gone refuses the claim with `run.grant_gone`, and the Gate
-/// answers the due row with `core_schedule::refuse` (the row "due, the armer no longer holds the
-/// power | refuse", CHOICE C35) instead of a try closed as revoked.
-// CHOICE[T19]: Schedule's start marker, Run's claim and Run's "started" in one commit; step 3 1.12 says the marker is "a transaction of its own, before the work".
+/// Store the claim and journal entry zero atomically, after the schedule
+/// marker and before the effect (RN-1, RN-9, `CHOICE[T19]`). When the armer's Grant has gone,
+/// the Gate must refuse the firing through Schedule (SC-7).
 pub fn claim_due_and_start(
     view: &dyn View,
     here: &Here,
@@ -173,13 +161,11 @@ pub fn claim_due_and_start(
     let mut rows = claimed_due(view, here, item, job, machines, &start, grant_live)?;
     let entry = start_in_memory(&mut rows.row, &mut rows.tr, rows.executor, here, &start.holder, start.hold)?;
     let journal = journal_key(rows.tr.id, 0);
-    let batch = rows
+    rows.steps = rows
         .steps
         .expect(journal.clone(), Expected::Absent)
-        .put(in_form(journal, KIND_JOURNAL, rows.place, &entry)?)
-        .put(try_draft(rows.place, &rows.tr)?)
-        .put(work_draft(rows.place, &rows.row)?);
-    Ok(DueClaim { work: rows.work, try_id: rows.tr.id, batch })
+        .put(in_form(journal, KIND_JOURNAL, rows.place, &entry)?);
+    rows.finish()
 }
 
 /// A due item's claim in memory: the Schedule's start marker and Run's expectations in `steps`,
@@ -191,6 +177,16 @@ struct ClaimedDue {
     executor: Executor,
     place: Place,
     steps: Batch,
+}
+
+impl ClaimedDue {
+    fn finish(self) -> Result<DueClaim, Refusal> {
+        let batch = self
+            .steps
+            .put(try_draft(self.place, &self.tr)?)
+            .put(work_draft(self.place, &self.row)?);
+        Ok(DueClaim { work: self.work, try_id: self.tr.id, batch })
+    }
 }
 
 fn claimed_due(
@@ -205,10 +201,10 @@ fn claimed_due(
     may_claim_here(view, item, job, here.machine, here.copy, machines, start.home)?;
     let schedule = core_schedule::start(view, &item.key, here.now, &this_copy(here.copy))?;
     let work = work_of_due(item);
-    // Where the Store keeps the run's rows. The firing is judged at `item.location`, by the Gate.
-    let place = item.place;
-    match read_work(view, work) {
+    let (mut row, mut tr, place, batch) = match read_work(view, work) {
+        Some(_) => fired_again(view, here, work, start)?,
         None => {
+            let place = item.place;
             // CHOICE[C12]: every firing claims a Run; a job wanted once in the vault is named only for the home machine.
             let new = NewWork {
                 work,
@@ -225,31 +221,30 @@ fn claimed_due(
                 started_under: StartedUnder { act: start.act, grant: item.armed_by.and_then(|a| a.grant) },
                 parent: None,
             };
-            let (mut row, mut tr, batch) = first_try(view, here, new, start.lease_ms)?;
-            let executor =
-                claim_in_memory(&mut row, None, &mut tr, here, start.holder, start.lease_ms, grant_stands, start.hold)?;
-            let steps = schedule.and(batch.expect(try_key(tr.id), Expected::Absent).put(open_draft(place, tr.id)?));
-            Ok(ClaimedDue { work, row, tr, executor, place, steps })
+            let (row, tr, batch) = first_try(view, here, new, start.lease_ms)?;
+            (row, tr, place, batch)
         }
-        Some(_) => {
-            let again = fired_again(view, here, work, start, grant_stands)?;
-            Ok(ClaimedDue { steps: schedule.and(again.steps), ..again })
-        }
-    }
+    };
+    let executor = claim_in_memory(
+        &mut row, None, &mut tr, here, start.holder, start.lease_ms, grant_stands, start.hold,
+    )?;
+    let steps = schedule.and(batch.expect(try_key(tr.id), Expected::Absent).put(open_draft(place, tr.id)?));
+    Ok(ClaimedDue { work, row, tr, executor, place, steps })
 }
 
 /// The firing of an occurrence whose work exists: the Schedule backed off after a failure and
 /// fires it again. The executor here renews its lease, or takes the work again when it ran out
-/// between firings, then makes and claims the next try.
+/// between firings, then prepares the next try for claiming.
 fn fired_again(
     view: &dyn View,
     here: &Here,
     work: WorkId,
     start: &DueStart<'_>,
-    grant_stands: bool,
-) -> Result<ClaimedDue, Refusal> {
+) -> Result<(WorkRow, TryRow, Place, Batch), Refusal> {
     let stored = load_work(view, work)?;
-    let mut row = stored.value.clone();
+    let place = stored.place();
+    let batch = stored.expect_unchanged(Batch::new());
+    let mut row = stored.value;
     if row.open_try.is_some() {
         return Err(Refusal::new(words::IN_FLIGHT, "a try of this occurrence is not closed"));
     }
@@ -274,11 +269,7 @@ fn fired_again(
     let mut tr = new_try(&mut row, executor, here, Some(latest.id));
     // The act is this firing's; the Grant stays the one the work started under (RN-10).
     tr.record.act = start.act;
-    let executor = claim_in_memory(&mut row, None, &mut tr, here, start.holder, start.lease_ms, grant_stands, start.hold)?;
-    let place = stored.place();
-    let steps =
-        stored.expect_unchanged(Batch::new()).expect(try_key(tr.id), Expected::Absent).put(open_draft(place, tr.id)?);
-    Ok(ClaimedDue { work, row, tr, executor, place, steps })
+    Ok((row, tr, place, batch))
 }
 
 /// True when the try a status names was closed before it started: lapsed or given back, with no
@@ -312,15 +303,22 @@ pub fn answer_for_schedule(view: &dyn View, work: WorkId) -> Result<ScheduleAnsw
     if row.open_try().is_some() {
         return Ok(ScheduleAnswer::Wait);
     }
+    Ok(answer_after_close(&row, false))
+}
+
+pub(crate) fn answer_after_close(row: &WorkRow, cut_short: bool) -> ScheduleAnswer {
     if row.outcome().is_some() {
-        return Ok(ScheduleAnswer::Finish);
+        return ScheduleAnswer::Finish;
+    }
+    if cut_short {
+        return ScheduleAnswer::Fail;
     }
     let retried = row.kind().may_be_taken_again;
-    Ok(match row.latest().and_then(|s| s.closed_as.as_ref()) {
+    match row.latest().and_then(|s| s.closed_as.as_ref()) {
         Some(ClosedAs::Revoked) => ScheduleAnswer::Refuse,
         Some(ClosedAs::Ended(EndHow::Failed { .. }) | ClosedAs::Lapsed) if retried => ScheduleAnswer::Fail,
         _ => ScheduleAnswer::Finish,
-    })
+    }
 }
 
 /// The Schedule's move for an answer, as a batch for the Gate; `None` for [`ScheduleAnswer::Wait`].
