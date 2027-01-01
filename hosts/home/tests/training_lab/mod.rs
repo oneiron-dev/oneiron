@@ -1,7 +1,7 @@
 //! A lead trains through its own ticket, real staging CLI and company loop.
-use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
-use core_pack_api::base::register::Name;
-use core_pack_api::rows::{memory::Source, scope::level, store::BlobHash};
+mod rows;
+use core_gate::core_body::part_a::memory::PUT_RECORD;
+use core_pack_api::rows::{memory::Source, store::BlobHash};
 use host_home::linked::linked;
 use pack_model_training::forms::{
     Base, Destination, FileKind, InputsSeen, Layout, Prepared, ProbeCase, ProbePlan, RunOutcome,
@@ -67,17 +67,8 @@ impl Lab {
         let rows = lines
             .lines()
             .map(|text| {
-                let record = PutRecordInput {
-                    kind: Name::new("memory.record"),
-                    text: text.into(),
-                    fields: Default::default(),
-                    source: Source::Generated,
-                    level: level::PRIVATE,
-                    written_from: vec![],
-                    origin: vec![],
-                    occurred: None,
-                };
-                c.by(&c.team.lead, PUT_RECORD.as_str(), json!(record))
+                let record = rows::private(text, Source::Generated);
+                c.by(&c.team.lead, PUT_RECORD.as_str(), record)
             })
             .collect();
         Self { c, skill, rows }

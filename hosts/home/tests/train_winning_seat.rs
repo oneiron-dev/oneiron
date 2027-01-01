@@ -9,12 +9,12 @@ use crate::train_paired_result::{
     decision::{self, BASE, EXPORT, EXPORTED, HELD_OUT, PROBE, file},
     trainer_scope,
 };
-use core_gate::core_body::part_a::memory::PutRecordInput;
+#[path = "training_lab/rows.rs"]
+mod rows;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Name;
 use core_pack_api::decls::schedule::Trigger;
 use core_pack_api::decls::setting::{SeatSlotPrevious, SettingPlace};
-use core_pack_api::rows::{memory::Source, scope::level};
+use core_pack_api::rows::memory::Source;
 use host_home::{linked::linked, training_serve::DeviceEvaluator};
 use pack_model_routing::forms::{Bind, CallAnswered, CallAsked, Message, Part, Role};
 use pack_model_training::forms::{
@@ -126,17 +126,8 @@ fn catalogue(home: &Served) {
 fn train(home: &Served, agent: &Seat) -> (Id, Id) {
     let rows: Vec<_> = decision::records()
         .map(|text| {
-            let record = PutRecordInput {
-                kind: Name::new("memory.record"),
-                text,
-                fields: Default::default(),
-                source: Source::Generated,
-                level: level::PRIVATE,
-                written_from: vec![],
-                origin: vec![],
-                occurred: None,
-            };
-            home.by(agent, "memory.put_record", json!(record))
+            let record = rows::private(text, Source::Generated);
+            home.by(agent, "memory.put_record", record)
         })
         .collect();
     let cut = json!({

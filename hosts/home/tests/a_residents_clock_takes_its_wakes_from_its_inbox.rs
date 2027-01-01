@@ -245,24 +245,16 @@ fn a_timer_of_its_own_starts_a_turn() {
 }
 
 #[test]
-fn a_kept_jobs_end_starts_a_turn() {
-    let (home, a, path) = desk();
-    let job_id = 3;
-    let wake = event(&home, &a, "the job ended", Some(job_id));
-    let turn = cause(&path, &home.machine);
-    assert_eq!(turn["wake"], wake);
-    assert_eq!(turn["job"], job_id);
-    assert!(tick(&path, &home.machine).is_empty());
-}
-
-#[test]
 fn two_wakes_during_a_turn_come_together_oldest_first_and_once() {
     let (home, a, path) = desk();
-    let first = event(&home, &a, "begin", None);
+    let job_id = 3;
+    let first = event(&home, &a, "the job ended", Some(job_id));
     let mut expected = Vec::new();
     let mut while_running = |d: Delivery| {
-        let causes: Value = serde_json::from_str(&d.task).unwrap();
-        assert_eq!(causes[0]["wake"], first);
+        assert!(d.permission.is_live());
+        let started = only(serde_json::from_str(&d.task).unwrap());
+        assert_eq!(started["wake"], first);
+        assert_eq!(started["job"], job_id);
         for words in ["one", "two"] {
             home.machine.later(1_000);
             expected.push(event(&home, &a, words, None));

@@ -1,7 +1,10 @@
 //! The lead stages the shipped decision program twice, first from scratch and then with its own weight.
+#[path = "training_lab/shipped.rs"]
+mod shipped;
 #[path = "training_lab/mod.rs"]
 mod training_lab;
-use training_lab::{Lab, ROWS, Run, SETTINGS, destination};
+use shipped::{COMPANION, LINES, RESULT, SCRIPT, pin};
+use training_lab::{Lab, ROWS, Run, SETTINGS};
 
 use core_pack_api::{ContentHash, rows::store::BlobHash};
 use pack_model_training::forms::skills::SKILL_FILE;
@@ -13,15 +16,11 @@ use proofs_host::program::{read, said};
 use proofs_host::shows;
 use serde_json::json;
 use std::{fs, path::Path};
-const SCRIPT: &str = "scripts/train.py";
-const COMPANION: &str = "examples/rows.jsonl";
-const RESULT: &str = "model.safetensors";
 
-/// The lead's rows, one a line, in the order it trains on them. The other way round the first weight would be 0.5.
-const LINES: &str = "{\"x\":1,\"y\":1}\n{\"x\":1,\"y\":0}\n";
 #[test]
 fn train_fenced_job() {
-    let lab = Lab::open();
+    let lab = Lab::decision();
+    lab.c.unit.runs_entries();
     let first = lab.staged("from scratch", Base::Scratch);
     lab.a_starter_reads_an_input_by_its_range(&first);
     let weight = lab.trained(&first, "rows 2, rate 0.5, weight 0.0 -> 0.25\n");
@@ -34,31 +33,14 @@ fn train_fenced_job() {
 }
 
 impl Lab {
-    fn open() -> Self {
-        let files = [(SCRIPT, DECISION_PROGRAM), (COMPANION, LINES)];
-        let lab = Self::load(DECISION_SKILL, &files, LINES, "");
-        lab.c.unit.runs_entries();
-        lab
-    }
-
     fn staged(&self, label: &str, base: Base) -> Run {
         let c = &self.c;
-        let cut = self.cut(json!("None"));
-        let made = c.ticket(&c.team, label, 8_000, |_, _| ());
-        let args = [SCRIPT, ROWS, SETTINGS, RESULT];
-        let mut plan = self.plan(
-            &args,
-            b"{\"rate\":0.5}\n".to_vec(),
-            destination(&made),
-            "decision/paired@1",
-            RESULT,
-        );
+        let (cut, made, mut plan) = self.decision_ticket(label);
         if matches!(base, Base::Content(_)) {
             plan.argv.push(format!("base/{RESULT}"));
             plan.layout.base = Some("base".into());
         }
         plan.base = base;
-        plan.evaluation.settings = b"more than twice the noise".to_vec();
         plan.evaluation.cases[0].input = BlobHash::of(br#"{"x":0.8}"#);
         let mut files = vec![
             pin(SKILL_FILE, DECISION_SKILL.as_bytes()),
@@ -106,8 +88,6 @@ impl Lab {
         assert_eq!(rival, "train.no_such_run");
     }
 
-    /// The lead authorizes the run's ticket and its carrier places the order. The unit is shown what the run pinned and
-    /// runs its command, which prints `words`; the lead takes the run: the file with the weight.
     fn trained(&self, run: &Run, words: &str) -> Vec<u8> {
         let (c, lead) = (&self.c, &self.c.team.lead);
         let order = c.order_of(&c.team, &run.ticket);
@@ -138,7 +118,6 @@ impl Lab {
         weight
     }
 
-    /// The Owner keeps a weight as a base that a run may start from.
     fn kept(&self, weight: &[u8]) -> Base {
         let (model, kind) = ("decision/first@1".to_string(), FileKind::Weights);
         let file = pin(RESULT, weight);
@@ -154,8 +133,6 @@ impl Lab {
         Base::Content(read(&self.c.owner("train.base.keep", keep)))
     }
 
-    /// Another row in the place of one the run pinned: the stage is not taken for the run's again, and its order ends
-    /// with nothing launched and nothing spent.
     fn a_changed_stage_runs_nothing(&self) {
         let c = &self.c;
         let run = self.staged("a changed row", Base::Scratch);
@@ -168,14 +145,6 @@ impl Lab {
 
         assert_eq!(self.ended(&run), Err("gpu.invalid_binding".into()));
         assert_eq!((c.unit.launches().len(), c.line()), before);
-    }
-}
-
-fn pin(name: &str, bytes: &[u8]) -> FilePin {
-    FilePin {
-        name: name.into(),
-        bytes: bytes.len() as u64,
-        hash: BlobHash::of(bytes),
     }
 }
 

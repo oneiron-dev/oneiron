@@ -1,6 +1,9 @@
 //! Pinned disk shards, whole checkpoint retention, retry and the checkpoint timing benchmark.
+#[path = "training_lab/shipped.rs"]
+mod shipped;
 #[path = "training_lab/mod.rs"]
 mod training_lab;
+use shipped::{LINES, pin};
 use training_lab::{Lab, ROWS, Run, SETTINGS, destination};
 #[path = "training_lab/counting.rs"]
 mod counting_lab;
@@ -13,11 +16,9 @@ use counting_lab::{CHECKPOINT, CHECKPOINT_BYTES, COUNTER, counted};
 use host_node::outside::local_scope::training::kept_at;
 
 use pack_model_training::forms::{
-    Destination, DiskData, DiskStart, FilePin, OnDisk, PinnedPlan, PinnedVersion, RunOutcome,
-    RunState, SkillStart, StartPlan,
+    Destination, DiskData, DiskStart, OnDisk, PinnedPlan, PinnedVersion, RunOutcome, RunState,
+    SkillStart, StartPlan,
 };
-use pack_model_training::{DECISION_PROGRAM, DECISION_SKILL};
-use pack_skills::forms::Saved;
 use proofs_host::program::read;
 use proofs_host::seats::key_of;
 use serde_json::{Value, json};
@@ -68,9 +69,6 @@ const RESULT: &str = "count.safetensors";
 const SHARDS: [(&str, u8); 2] = [("shard-a.bin", 7), ("shard-b.bin", 11)];
 const SHARD_BYTES: usize = 64 << 10;
 const OTHER: &str = "other.bin";
-
-/// The lead's rows, one a line.
-const LINES: &str = "{\"x\":1,\"y\":1}\n{\"x\":1,\"y\":0}\n";
 
 /// A run of 30,000 counts with a checkpoint of 64 KiB every 10,000: three whole ones.
 fn counting() -> Value {
@@ -324,36 +322,15 @@ fn a_stopped_run_goes_on_from_its_last_whole_checkpoint_and_ends_with_the_bytes_
 #[test]
 fn a_decision_runs_pinned_plan_keeps_its_bytes() {
     apart("a_decision_runs_pinned_plan_keeps_its_bytes", || {
-        let lab = Lab::open();
-        let (c, lead) = (&lab.c, &lab.c.team.lead);
-        let files = [
-            ("scripts/train.py", DECISION_PROGRAM),
-            ("examples/rows.jsonl", LINES),
-        ]
-        .map(|(path, text)| json!({"path": path, "bytes": text.as_bytes()}));
-        let save =
-            json!({"file": DECISION_SKILL, "files": files, "protected": false, "shipped_by": null});
-        let decision: Saved = read(&c.owner("skills.save", save));
-
-        let cut = lab.cut(json!("None"));
-        let made = c.ticket(&c.team, "decision", 8_000, |_, _| ());
-        let output = "model.safetensors";
-        let argv = ["scripts/train.py", ROWS, SETTINGS, output];
-        let mut plan = lab.plan(
-            &argv,
-            b"{\"rate\":0.5}\n".to_vec(),
-            destination(&made),
-            "decision/paired@1",
-            output,
-        );
-        plan.evaluation.settings = b"more than twice the noise".to_vec();
+        let lab = Lab::decision();
+        let (cut, _, plan) = lab.decision_ticket("decision");
         let start = SkillStart {
             run: cut.run,
-            skill: decision.skill,
+            skill: lab.skill.skill,
             program: None,
             plan,
         };
-        let started: RunOutcome = read(&c.by(lead, "train.start", json!(start)));
+        let started: RunOutcome = lab.call("train.start", json!(start));
         assert!(
             matches!(started.state, RunState::Ticketed { .. }),
             "{started:?}"
@@ -591,14 +568,6 @@ impl Lab {
         let run = self.started("stopped", on_disk, &settings, true);
         let (order, attempts) = self.ran(&run);
         (run, order, attempts)
-    }
-}
-
-fn pin(name: &str, bytes: &[u8]) -> FilePin {
-    FilePin {
-        name: name.into(),
-        bytes: bytes.len() as u64,
-        hash: BlobHash::of(bytes),
     }
 }
 

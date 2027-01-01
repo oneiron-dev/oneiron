@@ -1,6 +1,4 @@
-//! The kit's outbox: from one completed answer of the lead's, the private, immutable delivery manifest of
-//! the files beside it. Each file is read once and scanned whole; a pin holds the very bytes scanned; one
-//! hit holds a file back and is never quoted; and nothing is stored without its own release.
+//! A delivery manifest must pin exactly the bytes the scanner approved.
 use proofs_host::kit::{
     Kit, Reply, TREE, artifact, cases, hex, list, names_in, put, python, sha256,
 };
@@ -11,8 +9,7 @@ use std::process::Command;
 
 const HIT: &str = "PLUM-7731";
 const REST: &str = "held:7:refused:5";
-/// Starts the piece with a scanner on descriptor 7: it writes down all it reads, and once it has scanned
-/// the file `s-swap.txt` another stands at its name.
+/// The scanner on descriptor 7 replaces `s-swap.txt` at its original path after scanning it.
 const LAUNCH: &str = r#"
 import base64, json, os, socket, sys
 revision, folder, *piece = sys.argv[1:]
@@ -65,71 +62,19 @@ for line in sys.stdin:
     sys.stdout.buffer.write(zlib.decompress(data))
 "#;
 
-struct Desk {
-    kit: Kit,
-    lead: Seat,
-    room: Value,
-    transfer: Value,
-    profile: Value,
-}
-
-impl Desk {
-    fn frame(&self, by: &Seat, words: &str, mode: Value) -> Value {
-        let turn = self.kit.post(&self.room, words, json!([]));
-        let turn = self.kit.by(by, "talk.turn.post", turn);
-        let about = json!({"note":"answer-41", "pin":{"answer":41, "edit":3}});
-        let settings = json!({"phone":{"policy_revision":"policy-7", "outbox_items":10}});
-        let input = json!({"binding":{"phone":"ann-phone"}, "turn":turn["turn"], "request":"request-17",
-            "digest":sha256(words.as_bytes()), "mode":mode, "status":"success"});
-        self.kit
-            .frame(&self.lead, &self.room, "after", &about, settings, input)
+fn scanned(kit: &Kit, piece: &Command, frame: &Value, revision: &str, answers: &[&str]) -> Reply {
+    let mut command = Command::new("/usr/bin/python3");
+    command.current_dir(TREE).env_clear();
+    command.args(["-I", "-c", LAUNCH, revision]);
+    command.arg(kit.machine.folder()).args(piece.get_args());
+    for (name, value) in piece.get_envs() {
+        command.env(name, value.unwrap());
     }
-
-    /// One run with a scanner of this policy revision, none answering when it is empty.
-    fn scanned(&self, frame: &Value, revision: &str, answers: &[&str]) -> Reply {
-        let piece = self.kit.command(&self.lead, "preflight", &self.profile);
-        let mut command = Command::new("/usr/bin/python3");
-        command.current_dir(TREE).env_clear();
-        command.args(["-I", "-c", LAUNCH, revision]);
-        command
-            .arg(self.kit.machine.folder())
-            .args(piece.get_args());
-        for (name, value) in piece.get_envs() {
-            command.env(name, value.unwrap());
-        }
-        let release = frame["revision"].to_string();
-        let answer = |ask| format!("{}\n", answers.get(ask).unwrap_or(&&*release));
-        let reply = self.kit.heard(command, frame, answer);
-        assert!(!format!("{reply:?}").contains(HIT));
-        reply
-    }
-
-    fn run(&self, frame: &Value) -> Reply {
-        self.scanned(frame, "policy-7", &[])
-    }
-
-    fn read(&self, pin: &Value) -> Vec<u8> {
-        let whole = json!({"artifact":artifact(&pin["artifact"]),
-            "version":pin["version"], "from":0, "len":null});
-        let read = (self.kit).by_at(&self.lead, &self.transfer, "artifacts.read", whole);
-        serde_json::from_value(read["bytes"].clone()).unwrap()
-    }
-
-    fn delivery(&self, reply: &Reply) -> Value {
-        assert_eq!(reply.refs.as_array().unwrap().len(), 1);
-        serde_json::from_slice(&self.read(&reply.refs[0])).unwrap()
-    }
-
-    fn stored(&self) -> Vec<String> {
-        let all = json!({"after":null, "count":100});
-        let files = (self.kit).by_at(&self.lead, &self.transfer, "artifacts.list", all);
-        let names = list(&files)
-            .iter()
-            .map(|file| text(&file["name"]).to_owned());
-        let mut names: Vec<_> = names.collect();
-        names.sort();
-        names
-    }
+    let release = frame["revision"].to_string();
+    let answer = |ask: usize| format!("{}\n", answers.get(ask).copied().unwrap_or(&release));
+    let reply = kit.heard(command, frame, answer);
+    assert!(!format!("{reply:?}").contains(HIT));
+    reply
 }
 
 #[test]
@@ -143,71 +88,94 @@ fn kit_piece() {
     fs::create_dir(&root).unwrap();
     python(FILES, &[root.to_str().unwrap()], b"");
     let profile = json!({"outbox_root":root, "transfer_place":transfer, "scanner_fd":7});
-    let desk = Desk {
-        kit,
-        lead,
-        room,
-        transfer,
-        profile,
+    let posted = |by: &Seat, words: &str| {
+        let turn = kit.post(&room, words, json!([]));
+        let turn = kit.by(by, "talk.turn.post", turn);
+        let about = json!({"note":"answer-41", "pin":{"answer":41, "edit":3}});
+        let settings = json!({"phone":{"policy_revision":"policy-7", "outbox_items":10}});
+        let input = json!({"binding":{"phone":"ann-phone"}, "turn":turn["turn"], "request":"request-17",
+            "digest":sha256(words.as_bytes()), "mode":"automatic", "status":"success"});
+        kit.frame(&lead, &room, "after", &about, settings, input)
+    };
+
+    let scan = |frame: &Value, revision: &str, answers: &[&str]| {
+        let piece = kit.command(&lead, "preflight", &profile);
+        scanned(&kit, &piece, frame, revision, answers)
+    };
+    let run = |frame: &Value| scan(frame, "policy-7", &[]);
+    let transferred = |verb: &str, args: Value| kit.by_at(&lead, &transfer, verb, args);
+    let stored = || {
+        let files = transferred("artifacts.list", json!({"after":null,"count":100}));
+        let mut names: Vec<_> = list(&files)
+            .iter()
+            .map(|file| text(&file["name"]).to_owned())
+            .collect();
+        names.sort();
+        names
     };
     let words = "The beds are watered.";
-    let frame = desk.frame(&desk.lead, words, json!("automatic"));
+    let frame = posted(&lead, words);
     let moded = |mode: Value| put(&frame, "/input/mode", mode);
 
-    // Only the lead's own finished turn, by its words' digest, has a delivery; nothing is read before.
-    let theirs = desk.frame(&other, "Not the lead.", json!("automatic"));
-    let tainted = desk.frame(&desk.lead, &format!("It leaks {HIT}"), json!("automatic"));
-    desk.run(&theirs).because("refused", "turn.wrong_author");
-    desk.run(&tainted).because("refused", "turn.held");
+    let theirs = posted(&other, "Not the lead.");
+    let tainted = posted(&lead, &format!("It leaks {HIT}"));
+    run(&theirs).because("refused", "turn.wrong_author");
+    run(&tainted).because("refused", "turn.held");
     for [pointer, value, reason] in cases(
         json!([["/input/status", "failed", "turn.not_success"], ["/phase", "before", "phase.before"],
         ["/input/digest", "0".repeat(64), "turn.digest_mismatch"], ["/input/mode", {"photo":"../outside.txt"}, "input.invalid_name"],
         ["/input/mode", {"document":"/etc/hostname"}, "input.invalid_name"], ["/input/mode", {"photo":"b-notes.txt"}, "input.not_photo"]]),
     ) {
-        let reply = desk.run(&put(&frame, text(&pointer), value));
+        let reply = run(&put(&frame, text(&pointer), value));
         assert_eq!(reply.because("refused", text(&reason)).gos, 0);
     }
-    // A scanner that ends or answers for another policy holds the whole plan; a dry plan writes nothing.
-    desk.scanned(&frame, "", &[])
-        .because("waiting", "scanner.no_answer");
-    desk.scanned(&frame, "policy-6", &[])
-        .because("waiting", "scanner.stale_revision");
+    // A missing or stale scanner blocks the entire plan.
+    scan(&frame, "", &[]).because("waiting", "scanner.no_answer");
+    scan(&frame, "policy-6", &[]).because("waiting", "scanner.stale_revision");
     let before = names_in(&root);
-    let dry = desk
-        .run(&moded(json!("dry")))
-        .because("waiting", &format!("dry:planned:6:waiting:0:{REST}"));
+    let dry =
+        run(&moded(json!("dry"))).because("waiting", &format!("dry:planned:6:waiting:0:{REST}"));
     assert_eq!((dry.gos, names_in(&root)), (0, before));
-    // Every place a hit can hide was read, but not the part of a caption that is never sent.
-    let scanned = fs::read_to_string(desk.kit.file("scanned")).unwrap();
+
+    let scanned = fs::read_to_string(kit.file("scanned")).unwrap();
     for unit in ["PLUM-7731.txt", "PLUM-7731 at the gate", HIT] {
         let read = scanned.lines().any(|line| line == hex(unit.as_bytes()));
         assert!(read, "{unit}");
     }
     assert!(!scanned.contains(&hex(b"not sent")));
-    let moved = desk.scanned(&frame, "policy-7", &["{\"answer\":41,\"edit\":4}"]);
+    let moved = scan(&frame, "policy-7", &["{\"answer\":41,\"edit\":4}"]);
     assert_eq!(moved.because("waiting", "control.revision_moved").gos, 1);
-    assert!(desk.stored().is_empty());
+    assert!(stored().is_empty());
 
-    // Stopped after two parts they stay private pins, and there is no delivery.
+    // An interrupted batch leaves private pins without a delivery.
     let pin = r#"{ "edit" : 3, "answer" : 41 }"#;
     fs::write(root.join("s-swap.txt"), "the bytes scanned\n").unwrap();
-    desk.scanned(&frame, "policy-7", &[pin, pin, "stop"])
-        .because("unknown", "control.stop");
-    assert_eq!(desk.stored(), ["a-chart.png", "b-notes.txt"]);
-    // The whole batch in the order of its names, a tall photo as its panels: each pin holds the bytes that
-    // were scanned, whatever stands at the name by then.
+    scan(&frame, "policy-7", &[pin, pin, "stop"]).because("unknown", "control.stop");
+    assert_eq!(stored(), ["a-chart.png", "b-notes.txt"]);
+
     fs::write(root.join("s-swap.txt"), "the bytes scanned\n").unwrap();
-    let all = desk
-        .run(&frame)
-        .because("done", &format!("planned:6:waiting:0:{REST}"));
+    let all = run(&frame).because("done", &format!("planned:6:waiting:0:{REST}"));
     assert_eq!(all.gos, 7);
-    let delivery = desk.delivery(&all);
+
+    let read = |pin: &Value| -> Vec<u8> {
+        let whole = json!({"artifact":artifact(&pin["artifact"]),
+            "version":pin["version"], "from":0, "len":null});
+        let mut file = transferred("artifacts.read", whole);
+        serde_json::from_value(file["bytes"].take()).unwrap()
+    };
+    let manifest = |reply: &Reply| {
+        let [pin] = list(&reply.refs) else {
+            panic!("expected one delivery: {reply:?}")
+        };
+        serde_json::from_slice::<Value>(&read(pin)).unwrap()
+    };
+    let delivery = manifest(&all);
     for field in ["binding", "turn", "request", "digest"] {
         assert_eq!(delivery[field], frame["input"][field]);
     }
-    let files = delivery["files"].as_array().unwrap();
-    let scanned = fs::read_to_string(desk.kit.file("scanned")).unwrap();
-    let bytes: Vec<_> = files.iter().map(|file| desk.read(file)).collect();
+    let files = list(&delivery["files"]);
+    let scanned = fs::read_to_string(kit.file("scanned")).unwrap();
+    let bytes: Vec<_> = files.iter().map(&read).collect();
     assert!(bytes.iter().all(|bytes| scanned.contains(&hex(bytes))));
     let of = |field: &str| -> Vec<_> { files.iter().map(|file| file[field].clone()).collect() };
     assert_eq!(
@@ -224,7 +192,7 @@ fn kit_piece() {
         fs::read(root.join("s-swap.txt")).unwrap(),
         b"REPLACED after the scan"
     );
-    // The panels hold the photo's every row, top-down.
+    // The panels must reproduce every row of the original image in order.
     let tall = fs::read(root.join("c-tall.png")).unwrap();
     let panels: String = bytes[2..5].iter().map(|panel| hex(panel) + "\n").collect();
     assert_eq!(
@@ -232,13 +200,11 @@ fn kit_piece() {
         python(ROWS, &[], hex(&tall).as_bytes())
     );
 
-    // A batch takes what fits; a file sent by its name goes whole.
-    let four = desk.run(&put(&frame, "/settings/phone/outbox_items", json!(4)));
+    // An explicitly named document is delivered whole, even if a batch would split it.
+    let four = run(&put(&frame, "/settings/phone/outbox_items", json!(4)));
     four.because("done", &format!("planned:2:waiting:2:{REST}"));
-    let whole = desk
-        .run(&moded(json!({"document":"c-tall.png"})))
-        .is("done");
-    assert_eq!(desk.read(&desk.delivery(&whole)["files"][0]), tall);
-    // No row of the vault holds the hit but the turn that said it.
-    assert!(desk.stored().iter().all(|name| !name.contains(HIT)));
+    let whole = run(&moded(json!({"document":"c-tall.png"}))).is("done");
+    assert_eq!(read(&manifest(&whole)["files"][0]), tall);
+
+    assert!(stored().iter().all(|name| !name.contains(HIT)));
 }
