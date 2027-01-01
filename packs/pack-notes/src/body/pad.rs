@@ -2,9 +2,9 @@
 //! its place reads it, as every note that is not locked.
 //! The mark stands in the line's head; the board shows the newest and the pinned lines whole and older ones as
 //! titles (NOTE-I2).
-// PORTED FROM crates/oneiron/src/context_board/scratchpad.rs (one pad for each run, FIX 9748; the lines' rules are `pad_lines`).
 
-use super::note::{Note, PAD_KIND, ROW_KINDS, field, id_of_hex, note_key, row_kind};
+use super::note::{Note, PAD_KIND, ROW_KINDS, field, fields_of, id_of_hex, note_key, row_kind};
+use super::writes::NoteWrite;
 use super::{Act, by_rule, no_such_note, read, wrote};
 use crate::forms::{Mark, PadLineArgs, PadMarkArgs, PadOpenArgs, PadRecallArgs, PadRecalled, PadState};
 use crate::note_kinds::{Level, NoteOverrides};
@@ -54,11 +54,22 @@ impl Act<'_> {
         Ok((note, run, text))
     }
 
-    /// The pad with its whole text after a change, by Memory's move on the same entity.
+    fn pad_source(&self) -> Source {
+        if self.writer().class == WriterClass::Human { Source::UserStated } else { Source::Generated }
+    }
+
     fn put_pad(&self, note: &Note, run: Id, text: String) -> Result<Answer, Refusal> {
         let lines = line_count(&text);
-        let source = if self.writer().class == WriterClass::Human { Source::UserStated } else { Source::Generated };
-        let (pad, batch) = self.put_note(&note.row.kind, pad_origin(self.cx.actor.id, &note.row.place, run), PAD_KIND, note.body.label.clone(), text, &note.tags(), &note.about(), &note.overrides(), Some(run), source, Vec::new())?;
+        let write = NoteWrite {
+            origin: pad_origin(self.cx.actor.id, &note.row.place, run),
+            place: self.cx.place,
+            title: note.body.label.clone(),
+            text,
+            fields: note.copied_fields(Some(run)),
+            source: self.pad_source(),
+            written_from: Vec::new(),
+        };
+        let (pad, batch) = self.put_note(&note.row.kind, write)?;
         wrote(&PadState { pad, lines }, batch)
     }
 }
@@ -81,11 +92,18 @@ pub fn open(act: &Act, args: PadOpenArgs) -> Result<Answer, Refusal> {
         }
         act.not_archived(pad)?;
     }
-    let source = if act.writer().class == WriterClass::Human { Source::UserStated } else { Source::Generated };
-    let title = format!("Scratchpad {}", &args.run.to_hex()[2..10]);
+    let write = NoteWrite {
+        origin,
+        place: act.cx.place,
+        title: format!("Scratchpad {}", &args.run.to_hex()[2..10]),
+        text: String::new(),
+        fields: fields_of(PAD_KIND, &[], &[], &NoteOverrides::default(), Some(args.run)),
+        source: act.pad_source(),
+        written_from: Vec::new(),
+    };
     let pad_kind = act.kind_in_force(PAD_KIND, &act.cx.place);
     let writer_only = pad_kind.is_none_or(|pad| pad.level == Level::WriterOnly);
-    let (pad, batch) = act.put_note(&row_kind(writer_only), origin, PAD_KIND, title, String::new(), &[], &[], &NoteOverrides::default(), Some(args.run), source, Vec::new())?;
+    let (pad, batch) = act.put_note(&row_kind(writer_only), write)?;
     wrote(&PadState { pad, lines: 0 }, batch)
 }
 

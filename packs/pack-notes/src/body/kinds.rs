@@ -1,6 +1,4 @@
-//! The kinds of note: a kind is a row, not an enum arm. Six ship; every other is registered. Its three defaults
-//! are the row's, and a Setting at the row replaces each.
-// PORTED FROM crates/oneiron/src/note/kinds.rs, kind_contract.rs and overrides.rs (the rules; the side tables are rows).
+//! Settings override kind defaults at the registration key, independently for each field.
 
 use super::note::{EXTRACTIONS, LEVELS, SEALS, of_word};
 use super::project_kind::{
@@ -40,10 +38,22 @@ fn refusal(why: KindRefusal) -> Refusal {
     })
 }
 
+fn choice<T: Copy>(value: &Value, choices: &[(&'static str, T)]) -> Option<T> {
+    let word = value.as_text().filter(|word| *word != AS_THE_KIND_SAYS)?;
+    of_word(choices, word)
+}
+
 impl Act<'_> {
-    fn kind_row(&self, kind: &str) -> Option<KindRow> {
-        let (_, row) = registration_for(self.view, kind, &self.cx.place)?;
-        row.read_in_form::<KindRow>().ok()
+    // The scan supplies names only. Registrations are resolved again at the call's place.
+    pub(super) fn kind_names(&self) -> impl Iterator<Item = String> {
+        let shipped = SHIPPED_KINDS.map(|(name, _)| name.to_owned());
+        let custom = self.view.scan(&kinds::KIND, b"")
+            .into_iter()
+            .filter(|(_, row)| row.kind == kinds::KIND)
+            .filter_map(|(key, _)| name_of_key(&key))
+            .filter(|name| shipped_kind_defaults(name).is_none())
+            .collect::<std::collections::BTreeSet<_>>();
+        shipped.into_iter().chain(custom)
     }
 
     /// Resolves one `notes.kind.*` Setting from the standing registration rows (nearest first for
@@ -76,11 +86,7 @@ impl Act<'_> {
         Ok(self.cx.settings.get(&key).and_then(parse))
     }
 
-    /// The defaults in force for a kind at `place` (a note's own, or the one a note is about to be written at): the
-    /// shipped kind's own or those of the row that stands for that place; then each Setting that somebody set, at that
-    /// row where one stands (for a shipped kind, walking broader rows past the unset sentinel),
-    /// else at
-    /// the vault. `None`: the kind is not in force there (`notes.kind_unknown`).
+    /// Writes treat an unavailable kind as unknown. Reads propagate missing row settings.
     pub fn kind_in_force(&self, kind: &str, place: &Place) -> Option<KindDefaults> {
         self.read_kind_in_force(kind, place).ok().flatten()
     }
@@ -116,25 +122,16 @@ impl Act<'_> {
                 .into_iter()
                 .collect()
         };
-        let stands = rows.first();
-        let registered = stands
+        let registered = rows.first()
             .filter(|(_, row)| !row.archived)
             .map(|(_, row)| row.defaults);
         let Some(mut defaults) = kind_defaults(kind, registered) else {
             return Ok(None);
         };
-        if let Some(extraction) = self.kind_setting(shipped, &rows, keys::KIND_EXTRACTION, |v| {
-            v.as_text()
-                .filter(|w| *w != AS_THE_KIND_SAYS)
-                .and_then(|w| of_word(&EXTRACTIONS, w))
-        })? {
+        if let Some(extraction) = self.kind_setting(shipped, &rows, keys::KIND_EXTRACTION, |v| choice(v, &EXTRACTIONS))? {
             defaults.extraction = extraction;
         }
-        if let Some(level) = self.kind_setting(shipped, &rows, keys::KIND_LEVEL, |v| {
-            v.as_text()
-                .filter(|w| *w != AS_THE_KIND_SAYS)
-                .and_then(|w| of_word(&LEVELS, w))
-        })? {
+        if let Some(level) = self.kind_setting(shipped, &rows, keys::KIND_LEVEL, |v| choice(v, &LEVELS))? {
             defaults.level = level;
         }
         // Days set for a kind: it is archived after them. Unset: the kind's own time stands.
@@ -146,11 +143,7 @@ impl Act<'_> {
             defaults.retention = Retention::ArchiveAfterDays;
             defaults.archive_after_days = Some(days);
         }
-        if let Some(seal) = self.kind_setting(shipped, &rows, keys::KIND_SEAL, |v| {
-            v.as_text()
-                .filter(|w| *w != AS_THE_KIND_SAYS)
-                .and_then(|w| of_word(&SEALS, w))
-        })? {
+        if let Some(seal) = self.kind_setting(shipped, &rows, keys::KIND_SEAL, |v| choice(v, &SEALS))? {
             defaults.seal = seal;
         }
         Ok(Some(defaults))
@@ -228,36 +221,22 @@ pub fn archive(act: &Act, args: KindNamed) -> Result<Answer, Refusal> {
 
 /// `notes.kind.list`: every kind in force at the call's place that the caller is shown, by name.
 pub fn list(act: &Act) -> Result<Answer, Refusal> {
-    let shipped = SHIPPED_KINDS
-        .iter()
-        .map(|(kind, _)| (kind.to_string(), kind.to_string(), true));
-    // A kind registered at several homes is listed once, as it stands for the act's place.
-    let custom = act
-        .view
-        .scan(&kinds::KIND, b"")
-        .into_iter()
-        .filter(|(_, row)| row.kind == kinds::KIND)
-        .filter_map(|(key, _)| name_of_key(&key))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .filter(|kind| shipped_kind_defaults(kind).is_none())
-        .filter_map(|kind| {
-            let stored = act.kind_row(&kind)?;
-            (!stored.archived).then_some((kind, stored.name, false))
-        });
     let mut seen = Vec::new();
-    for (kind, name, shipped) in shipped.chain(custom) {
+    for kind in act.kind_names() {
         let Some(d) = act.read_kind_in_force(&kind, &act.cx.place)? else {
             continue;
         };
-        let key = registration_for(act.view, &kind, &act.cx.place)
-            .filter(|(_, row)| {
-                shipped
-                    || row
-                        .read_in_form::<KindRow>()
-                        .is_ok_and(|stored| !stored.archived)
-            })
-            .map(|(key, _)| key);
+        let shipped = shipped_kind_defaults(&kind).is_some();
+        let row = registration_for(act.view, &kind, &act.cx.place);
+        let name = if shipped {
+            kind.clone()
+        } else {
+            let Some(stored) = row.as_ref().and_then(|(_, row)| row.read_in_form::<KindRow>().ok()) else {
+                continue;
+            };
+            stored.name
+        };
+        let key = row.map(|(key, _)| key);
         seen.push(KindSeen {
             kind,
             name,

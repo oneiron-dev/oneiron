@@ -48,58 +48,40 @@ pub fn name_of_key(key: &[u8]) -> Option<String> {
     String::from_utf8(key.split(|b| *b == 0).next()?.to_vec()).ok()
 }
 
-/// The registration that stands for a kind at `place`, with its key, of those this view shows: the one made at the
-/// place's own home, else the one its world made outside every project, else an older one, which stood for the whole
-/// vault. What another project registered under its own key is not looked at.
-pub fn registration_for(view: &dyn View, kind: &str, place: &Place) -> Option<(RowKey, Row)> {
-    let home = Home::of(place);
-    let outside = Home {
-        project: Axis::Whole,
-        ..home
-    };
-    let at = |key: RowKey| {
-        let row = view.get(&key).filter(|row| row.kind == kinds::KIND)?;
-        Some((key, row))
-    };
-    at(home.key(kind)).or_else(|| {
-        let [by_world, by_name] = home.older_keys(kind);
-        let shown = [outside.key(kind), by_world, by_name].into_iter();
-        // The nearest of them; of two as near, the first.
-        shown.filter_map(at).min_by_key(|(_, row)| {
-            let made_at = Home::of(&row.place);
-            (made_at != home, made_at != outside)
-        })
-    })
+fn at(view: &dyn View, key: RowKey) -> Option<(RowKey, Row)> {
+    let row = view.get(&key).filter(|row| row.kind == kinds::KIND)?;
+    Some((key, row))
 }
 
-/// Every registration of `kind` standing for `place`, nearest first: the place's own home, then
-/// its world outside every project, then older keys that stood for the whole vault. What another
-/// project registered under its own key is not looked at.
+// Older keys may hold registrations made at any home. Prefer this home, then the
+// world outside projects. Keep key order for equal distances.
+fn broader_rows(view: &dyn View, kind: &str, home: Home) -> Vec<(RowKey, Row)> {
+    let outside = Home { project: Axis::Whole, ..home };
+    let mut rows: Vec<_> = (home != outside)
+        .then(|| outside.key(kind))
+        .into_iter()
+        .chain(home.older_keys(kind))
+        .filter_map(|key| at(view, key))
+        .collect();
+    rows.sort_by_key(|(_, row)| {
+        let made_at = Home::of(&row.place);
+        (made_at != home, made_at != outside)
+    });
+    rows
+}
+
+/// A home with a standing registration need not read any broader rows.
+pub fn registration_for(view: &dyn View, kind: &str, place: &Place) -> Option<(RowKey, Row)> {
+    let home = Home::of(place);
+    at(view, home.key(kind)).or_else(|| broader_rows(view, kind, home).into_iter().next())
+}
+
 pub fn registrations_for(view: &dyn View, kind: &str, place: &Place) -> Vec<(RowKey, Row)> {
     let home = Home::of(place);
-    let outside = Home {
-        project: Axis::Whole,
-        ..home
-    };
-    let own = home.key(kind);
-    let [by_world, by_name] = home.older_keys(kind);
-    let keys = [
-        Some(own.clone()),
-        (home != outside).then(|| outside.key(kind)),
-        Some(by_world),
-        Some(by_name),
-    ];
-    let mut rows = Vec::new();
-    for key in keys.into_iter().flatten() {
-        if let Some(row) = view.get(&key).filter(|row| row.kind == kinds::KIND) {
-            rows.push((key, row));
-        }
-    }
-    if rows.len() > 1 {
-        rows.sort_by_key(|(key, row)| {
-            let made_at = Home::of(&row.place);
-            (*key != own, made_at != home, made_at != outside)
-        });
+    let own = at(view, home.key(kind));
+    let mut rows = broader_rows(view, kind, home);
+    if let Some(own) = own {
+        rows.insert(0, own);
     }
     rows
 }
