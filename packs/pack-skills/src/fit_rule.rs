@@ -297,32 +297,25 @@ mod tests {
     }
 
     #[test]
-    fn with_no_bound_set_the_analysis_names_every_item() {
-        let many: Vec<String> = (0..200)
-            .map(|i| format!("scripts/file-{i:03}.js"))
-            .collect();
-        let paths: Vec<&str> = many.iter().map(String::as_str).collect();
-        let none = CapabilitySurface::default();
-        let whole = fit(&CLEAN, &paths, &none, &["GHSA-0001"], usize::MAX).analysis;
-        assert_eq!(whole.matches("scripts/").count(), 200);
-        assert!(whole.ends_with("GHSA-0001"), "{whole}");
-    }
-
-    /// Whatever the bound and however wide the characters, the analysis stays within it and is whole text.
-    #[test]
     fn the_analysis_stays_within_any_bound() {
-        let ids: Vec<String> = (0..100).map(|i| format!("GHSA-ü{i:04}")).collect();
-        let long = "é".repeat(400);
+        let scripts: Vec<_> = (0..200).map(|i| format!("scripts/ä-{i:03}.js")).collect();
+        let ids: Vec<_> = (0..100).map(|i| format!("GHSA-ü{i:04}")).collect();
+        let paths: Vec<_> = scripts.iter().map(String::as_str).collect();
+        let advisories: Vec<_> = ids.iter().map(String::as_str).collect();
+        let none = CapabilitySurface::default();
+        let whole = fit(&CLEAN, &paths, &none, &advisories, usize::MAX).analysis;
+        assert_eq!(whole.matches("scripts/").count(), paths.len());
+        assert!(whole.ends_with("GHSA-ü0099"), "{whole}");
         for bound in 0..=600 {
-            let (_, analysis) = with_advisories(FitOutcome::Ready, long.clone(), &ids, true, bound);
-            let kept = cut_at_char(&analysis, bound);
-            assert!(kept.len() <= bound);
-            let decision = fit(&CLEAN, &["scripts/ä.js"; 50], &CapabilitySurface::default(), &["GHSA-1"; 60], bound);
-            assert!(decision.analysis.len() <= bound, "{bound}");
+            for paths in [&paths[..], &[]] {
+                let decision = fit(&CLEAN, paths, &none, &advisories, bound);
+                assert_eq!(decision.outcome, FitOutcome::Ask);
+                assert!(decision.analysis.len() <= bound, "{bound}");
+                if bound == 512 {
+                    let note = decision.analysis.rsplit_once("; ").unwrap().1;
+                    assert!(note.len() >= 200 && note.contains("GHSA-"), "{note}");
+                }
+            }
         }
-        // At the default bound the advisory note keeps at least half of it.
-        let (_, analysis) = with_advisories(FitOutcome::Ready, long, &ids, true, 512);
-        assert!(analysis.len() <= 512 && analysis.contains("GHSA-"));
-        assert!(analysis.split("; ").nth(1).is_some_and(|note| note.len() >= 200), "{analysis}");
     }
 }

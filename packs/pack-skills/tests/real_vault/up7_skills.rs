@@ -62,6 +62,11 @@ fn when_two_machines_each_admitted_another_candidate_the_version_both_saw_stays_
     let mut there = here.pair_a_second_machine();
     here.give_a_full_copy(&mut there);
     there.reopen();
+    let lookup = |vault: &mut Vault, skill| {
+        let got: Got = vault.done_by(writer, verbs::GET, &GetArgs { skill, text: false }, home());
+        assert_eq!(got.seen.skill, skill);
+        got.seen.state
+    };
     let mut rivals = Vec::new();
     for (vault, label) in [(&mut here, "2.0.0"), (&mut there, "3.0.0")] {
         for name in ["triage-inbox", "plain-advice"] {
@@ -76,16 +81,7 @@ fn when_two_machines_each_admitted_another_candidate_the_version_both_saw_stays_
             assert_eq!(moved.state, SkillState::InUse);
             rivals.push(saved.skill);
         }
-        let prior: Got = vault.done_by(
-            writer,
-            verbs::GET,
-            &GetArgs {
-                skill: shared,
-                text: false,
-            },
-            home(),
-        );
-        assert_eq!(prior.seen.state, SkillState::Replaced);
+        assert_eq!(lookup(vault, shared), SkillState::Replaced);
     }
     here.exchange_with(&mut there);
     for vault in [&mut here, &mut there] {
@@ -94,9 +90,7 @@ fn when_two_machines_each_admitted_another_candidate_the_version_both_saw_stays_
             (&rivals[..], SkillState::Candidate),
         ] {
             for &skill in ids {
-                let got: Got =
-                    vault.done_by(writer, verbs::GET, &GetArgs { skill, text: false }, home());
-                assert_eq!((got.seen.skill, got.seen.state), (skill, state));
+                assert_eq!(lookup(vault, skill), state);
             }
             let list = if state == SkillState::InUse {
                 ListArgs::default()
@@ -263,8 +257,26 @@ fn a_protected_branch_excludes_the_entire_lineage_even_when_marked_later() {
     for one in [&merge, &reverse] {
         assert!(get(&mut vault, one.skill).seen.protected);
     }
+    let trial = RecordOutputArgs {
+        campaign: run("identity"),
+        skill: b.skill,
+        case: vault.keep_record("letter", home()),
+        output: vault.keep_record("signature", home()),
+        measures: Vec::new(),
+    };
+    let _: OutputRecorded = vault.owner(verbs::RECORD_OUTPUT, &trial, home());
+    let request = RunRequest {
+        campaign: trial.campaign,
+        thing: key(&b),
+        version: hex::decode(&b.hash).unwrap(),
+        case: trial.case,
+    };
     let skills = body();
     let training = target(&skills, &mut vault);
+    let denial = training
+        .call(&verbs::TARGET_RUN, encode(&request))
+        .unwrap_err();
+    assert_eq!(denial.word, words::PROTECTED);
     for (root, parent, change) in [
         (&a, &a, &merge),
         (&merge, &merge, &child),
@@ -364,20 +376,11 @@ fn up7_fix_hold_merged_callable_inherits_foreign_tier_in_either_parent_order() {
         assert_eq!(resolved.tier, tier);
         args
     };
-    let left = merge(
-        &mut vault,
-        local.skill,
-        taken.version,
-        "merge-local-hub",
-        Tier::Foreign,
-    );
-    let right = merge(
-        &mut vault,
-        taken.version,
-        local.skill,
-        "merge-hub-local",
-        Tier::Foreign,
-    );
+    let foreign = [
+        (local.skill, taken.version, "merge-local-hub"),
+        (taken.version, local.skill, "merge-hub-local"),
+    ]
+    .map(|(parent, also, name)| merge(&mut vault, parent, also, name, Tier::Foreign));
     let root: Saved = vault.owner(
         verbs::SAVE,
         &save_args(skill_file("diamond-root", "Shared local root.")),
@@ -396,7 +399,7 @@ fn up7_fix_hold_merged_callable_inherits_foreign_tier_in_either_parent_order() {
     let denial = refused(vault.owner_answer(verbs::CALL, &diamond, home()));
     assert_eq!(denial.word, words::NOT_CALLABLE);
     vault.erase(&RowKey::by_id(TABLE_ENTITY, taken.version), home());
-    for args in [left, right] {
+    for args in foreign {
         assert_eq!(
             refused(vault.owner_answer(verbs::CALL, &args, home())).word,
             words::NOT_CALLABLE

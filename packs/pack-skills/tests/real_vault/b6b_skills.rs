@@ -1,6 +1,6 @@
 //! Conversation provenance, scoped discovery and ordinary skills in the experiment loop.
 
-use super::{board, up7_skills::target};
+use super::board;
 use crate::gate::{
     admit, call, elsewhere, fork, get, hold_code, home, installed, key, load_record, run,
     save_args, skill_file, version,
@@ -14,7 +14,6 @@ use pack_context_board::forms::{Frame, Part};
 use pack_experiment_loop::{forms as exp, verbs as experiment};
 use pack_skills::forms::*;
 use pack_skills::{PACK, body, declaration, receipt_words, verbs, words};
-use proofs_host::models::encode;
 use proofs_host::openings::at;
 use proofs_host::{Build, Steered, Steps, Vault, decode, done, refused};
 
@@ -105,29 +104,6 @@ fn owner_proposes_both_supplied_and_extracted_files_with_exact_sources_before_ad
 }
 
 #[test]
-fn secret_scan_marks_the_proposal_before_the_gate_refuses_the_secret() {
-    let (mut vault, steps) = observed();
-    let secret = format!("sk-{}", "a1B2c3D4".repeat(6));
-    let args = FromTalkArgs {
-        messages: vec![vault.keep_record("Use a private key.", home())],
-        file: Some(skill_file("leaky", &format!("Key: {secret}"))),
-        ..Default::default()
-    };
-    let (send, seen) = std::sync::mpsc::channel();
-    steps.next(verbs::FROM_TALK, move |call| {
-        let answer = call.answer()?;
-        let result: FromTalkSaved = decode(&answer.output);
-        send.send((result.saved, answer.ends_in.clone())).unwrap();
-        Ok(answer)
-    });
-    refused(vault.owner_answer(verbs::FROM_TALK, &args, home()));
-    let (saved, word) = seen.try_recv().unwrap();
-    assert_eq!(saved.state, SkillState::Candidate);
-    assert!(saved.hits > 0);
-    assert_eq!(word, Some(receipt_words::CANDIDATE_ON_HIT));
-}
-
-#[test]
 fn talk_requires_a_valid_visible_selection_even_for_a_supplied_file() {
     let mut vault = installed();
     let here = vault.start_project("one", home().world);
@@ -170,27 +146,6 @@ fn talk_requires_a_valid_visible_selection_even_for_a_supplied_file() {
     }
 }
 
-#[test]
-fn losing_a_cited_message_blocks_loading_and_allows_marking_stale() {
-    let mut vault = installed();
-    let message = vault.keep_record("Start with oats.", home());
-    let args = FromTalkArgs {
-        messages: vec![message.clone()],
-        name: Some("breakfast".into()),
-        ..Default::default()
-    };
-    let made: FromTalkSaved = vault.owner(verbs::FROM_TALK, &args, home());
-    let id = version(made.saved.skill);
-    let _: Moved = vault.owner(verbs::ADMIT, &id, home());
-    // Delete the message alone: a cascading erase would also take the derived skill.
-    let delete = vault.owner_frame(DELETE, at(home(), &message), home());
-    vault.done_or_confirmed(delete, &DELETE);
-    let answer = vault.owner_answer(verbs::LOAD, &load(&made.saved), home());
-    assert_eq!(refused(answer).word, words::SOURCE_GONE);
-    let moved: Moved = vault.owner(verbs::MARK_STALE, &id, home());
-    assert_eq!(moved.state, SkillState::Stale);
-}
-
 fn discover(vault: &mut Vault, place: Place, step: &str, words: &str, expected: Option<&Saved>) {
     let args = FindArgs {
         words: words.into(),
@@ -213,8 +168,7 @@ fn discover(vault: &mut Vault, place: Place, step: &str, words: &str, expected: 
 #[test]
 fn projects_read_call_load_and_fork_the_world_tree_but_not_a_siblings_copy() {
     let mut vault = board::with_the_board();
-    let here = vault.start_project("one", home().world);
-    let sibling = vault.start_project("two", home().world);
+    let [here, sibling] = ["one", "two"].map(|name| vault.start_project(name, home().world));
     let mut args = save_args(
         concat!(
             "---\nname: plover\ndescription: Count birds.\nrole: callable\n",
@@ -234,6 +188,17 @@ fn projects_read_call_load_and_fork_the_world_tree_but_not_a_siblings_copy() {
     ];
     let world: Saved = vault.owner(verbs::SAVE, &args, home());
     assert_eq!(world.state, SkillState::InUse);
+    for verb in [
+        verbs::ADMIT,
+        verbs::REJECT,
+        verbs::REVERT,
+        verbs::ARCHIVE,
+        verbs::RESTORE,
+        verbs::MARK_STALE,
+    ] {
+        let answer = vault.owner_answer(verb, &version(world.skill), here);
+        assert_eq!(refused(answer).word, words::NO_SUCH_SKILL);
+    }
     let got: Got = vault.owner(
         verbs::GET,
         &GetArgs {
@@ -310,9 +275,8 @@ fn b6b_fix_world_call_keeps_world_skill_when_one_or_two_projects_override_it() {
     use core_pack_api::rows::scope::Axis;
 
     let mut vault = board::with_the_board();
-    let one = vault.start_project("one", home().world);
-    let two = vault.start_project("two", home().world);
-    let three = vault.start_project("three", home().world);
+    let [one, two, three] =
+        ["one", "two", "three"].map(|name| vault.start_project(name, home().world));
     // Project IDs are separate on the project axis. Narrow a facet to call strictly inside one.
     let inside_one = Place {
         facet: Axis::One(proofs_host::models::id("survey")),
@@ -400,28 +364,6 @@ fn a_run_keeps_one_world_lookup_and_distinct_whole_load_records_across_projects(
     }
 }
 
-#[test]
-fn no_project_life_move_can_touch_a_world_skill() {
-    let mut vault = installed();
-    let world: Saved = vault.owner(
-        verbs::SAVE,
-        &save_args(skill_file("shared", "Read.")),
-        home(),
-    );
-    let here = vault.start_project("one", home().world);
-    for verb in [
-        verbs::ADMIT,
-        verbs::REJECT,
-        verbs::REVERT,
-        verbs::ARCHIVE,
-        verbs::RESTORE,
-        verbs::MARK_STALE,
-    ] {
-        let answer = vault.owner_answer(verb, &version(world.skill), here);
-        assert_eq!(refused(answer).word, words::NO_SUCH_SKILL);
-    }
-}
-
 fn measure(axis: &str, value: u32) -> exp::RunMeasure {
     exp::RunMeasure {
         axis: axis.into(),
@@ -442,14 +384,15 @@ fn an_ordinary_world_skill_and_its_project_candidate_score_without_training() {
     vault.install(&declaration());
     vault.never_ask_for_reversible_work();
     let here = vault.start_project("one", home().world);
+    let message = vault.keep_record("Count letters.", home());
     let args = FromTalkArgs {
-        messages: vec![vault.keep_record("Count letters.", home())],
+        messages: vec![message.clone()],
         name: Some("count".into()),
         ..Default::default()
     };
     let result: FromTalkSaved = vault.owner(verbs::FROM_TALK, &args, home());
     let original = result.saved;
-    let _: Moved = vault.owner(verbs::ADMIT, &version(original.skill), home());
+    admit(&mut vault, &original);
     hold_code(&mut vault);
     let change = ForkArgs {
         files: Some(vec![FilePart {
@@ -538,6 +481,14 @@ fn an_ordinary_world_skill_and_its_project_candidate_score_without_training() {
     };
     assert_eq!(axis("quality"), (0, exp::MILLION));
     assert_eq!(axis("speed"), (100_000, 800_000));
+
+    // A completed trial does not excuse a missing source. Erasing would also take the skill.
+    let delete = vault.owner_frame(DELETE, at(home(), &message), home());
+    vault.done_or_confirmed(delete, &DELETE);
+    let answer = vault.owner_answer(verbs::LOAD, &load(&original), home());
+    assert_eq!(refused(answer).word, words::SOURCE_GONE);
+    let stale: Moved = vault.owner(verbs::MARK_STALE, &version(original.skill), home());
+    assert_eq!(stale.state, SkillState::Stale);
 }
 
 #[test]
@@ -548,8 +499,7 @@ fn trials_require_visible_sources_and_unique_bounded_axes() {
         &save_args(skill_file("count", "Count.")),
         home(),
     );
-    let here = vault.start_project("one", home().world);
-    let sibling = vault.start_project("two", home().world);
+    let [here, sibling] = ["one", "two"].map(|name| vault.start_project(name, home().world));
     let other = vault.keep_record("hidden", sibling);
     let mut trial = RecordOutputArgs {
         campaign: run("count"),
@@ -558,16 +508,15 @@ fn trials_require_visible_sources_and_unique_bounded_axes() {
         output: vault.keep_record("two", here),
         measures: Vec::new(),
     };
-    for hidden in [
-        RecordOutputArgs {
-            case: other.clone(),
-            ..trial.clone()
-        },
-        RecordOutputArgs {
-            output: other,
-            ..trial.clone()
-        },
+    for (case, output) in [
+        (other.clone(), trial.output.clone()),
+        (trial.case.clone(), other),
     ] {
+        let hidden = RecordOutputArgs {
+            case,
+            output,
+            ..trial.clone()
+        };
         let answer = vault.owner_answer(verbs::RECORD_OUTPUT, &hidden, here);
         assert_eq!(refused(answer).word, words::INPUT_UNREADABLE);
     }
@@ -584,32 +533,4 @@ fn trials_require_visible_sources_and_unique_bounded_axes() {
     trial.measures = vec![measure("quality", 0); 65];
     let answer = vault.owner_answer(verbs::RECORD_OUTPUT, &trial, here);
     assert_eq!(refused(answer).word, words::PAST_CEILING);
-}
-
-#[test]
-fn a_recorded_trial_does_not_make_a_protected_skill_a_target() {
-    let mut vault = installed();
-    let mut args = save_args(skill_file("identity", "How to sign."));
-    args.protected = true;
-    let skill: Saved = vault.owner(verbs::SAVE, &args, home());
-    let trial = RecordOutputArgs {
-        campaign: run("identity"),
-        skill: skill.skill,
-        case: vault.keep_record("letter", home()),
-        output: vault.keep_record("signature", home()),
-        measures: Vec::new(),
-    };
-    let _: OutputRecorded = vault.owner(verbs::RECORD_OUTPUT, &trial, home());
-    let request = exp::RunRequest {
-        campaign: trial.campaign,
-        thing: key(&skill),
-        version: hex::decode(&skill.hash).unwrap(),
-        case: trial.case,
-    };
-    let skills = body();
-    let target = target(&skills, &mut vault);
-    let denial = target
-        .call(&verbs::TARGET_RUN, encode(&request))
-        .unwrap_err();
-    assert_eq!(denial.word, words::PROTECTED);
 }

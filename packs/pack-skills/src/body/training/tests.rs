@@ -5,7 +5,7 @@ use crate::forms::FilePart;
 use crate::needs::CapabilitySurface;
 use crate::training_forms::{self, RunSeen, Runs, occurrence};
 use crate::words;
-use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, HolderKind};
 use core_pack_api::decls::setting::{SeatSlotPrevious, SettingPlace, Value};
@@ -17,9 +17,7 @@ use pack_model_training::{assessment, timeline, verbs};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-fn id(of: &str) -> Id {
-    Id::of(Purpose::new("test.skill_target"), &[of.as_bytes()])
-}
+use proofs_host::models::{encode, id};
 
 fn row(of: &str) -> RowKey {
     RowKey::new(Name::new("memory.record"), of.as_bytes().to_vec())
@@ -31,10 +29,9 @@ fn place() -> Place {
 
 /// Another pack's value read as this crate spells its form, and written back: the same bytes.
 fn same_bytes<A: Serialize, B: Serialize + DeserializeOwned>(theirs: &A) -> B {
-    let bytes = postcard::to_allocvec(theirs).expect("plain data");
-    let read: B = postcard::from_bytes(&bytes).expect("this crate reads the other pack's bytes");
-    let written = postcard::to_allocvec(&read).expect("plain data");
-    assert_eq!(written, bytes, "and writes them back byte for byte");
+    let bytes = encode(theirs);
+    let read: B = proofs_host::decode(&bytes);
+    assert_eq!(encode(&read), bytes, "and writes them back byte for byte");
     read
 }
 
@@ -474,7 +471,7 @@ fn a_run_and_its_tests_are_spelt_as_the_training_pack_publishes_them() {
             .eq(theirs.runs.iter().map(told))
     );
 
-    let whole = followed("a recipe", vec![tested("campaign", "plan", 5, "whole")]);
+    let mut whole = followed("a recipe", vec![tested("campaign", "plan", 5, "whole")]);
     let read: RunSeen = same_bytes(&whole);
     assert_eq!((read.run, read.recipe.as_str()), (whole.run, "a recipe"));
     assert_eq!(occupied_ms(&read), Some(1_250));
@@ -484,7 +481,12 @@ fn a_run_and_its_tests_are_spelt_as_the_training_pack_publishes_them() {
         (id("campaign"), id("result"), Moment(5))
     );
 
-    // The other word of each list that has one, and nothing where a field may hold nothing.
+    // A run with a binding can also have a device record, including unread fields.
+    for machine in machines() {
+        whole.row.receipt.as_mut().unwrap().take.ran_on = Some(machine);
+        let _: RunSeen = same_bytes(&whole);
+    }
+    whole.row.receipt.as_mut().unwrap().take.ran_on = None;
     let mut bare = whole;
     bare.binding = None;
     bare.row.seat = train::Seat::Role {
@@ -525,10 +527,7 @@ fn a_run_and_its_tests_are_spelt_as_the_training_pack_publishes_them() {
     assert_eq!(occurrence(&source, version), theirs);
 }
 
-/// What a run's take heard it ran on stands after the binding, as the training pack writes it: on a card with every
-/// text read, and on no card with nothing read.
-#[test]
-fn what_a_run_ran_on_is_spelt_after_its_binding_as_the_training_pack_publishes_it() {
+fn machines() -> [gpu::RanOn; 2] {
     let told = |text: &str| gpu::MachineText::Read(text.into());
     let on_a_card = gpu::RanOn {
         card: Some(gpu::GivenCard {
@@ -544,12 +543,7 @@ fn what_a_run_ran_on_is_spelt_after_its_binding_as_the_training_pack_publishes_i
         kernel: gpu::MachineText::NotRead,
         tools: vec![("python3".into(), gpu::MachineText::NotRead)],
     };
-    for ran_on in [on_a_card, not_read] {
-        let mut run = followed("a recipe", Vec::new());
-        let receipt = run.row.receipt.as_mut().expect("a receipt");
-        receipt.take.ran_on = Some(ran_on);
-        let _: RunSeen = same_bytes(&run);
-    }
+    [on_a_card, not_read]
 }
 
 /// The record a campaign's tests hold for a version and a case, by the name [`tested`] gave it, with what it cost.

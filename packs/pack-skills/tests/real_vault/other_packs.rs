@@ -279,7 +279,7 @@ fn skill_save_trips_secret_scan_and_hubs_taker_enforces_advisory_ask() {
         body(),
         move |inner, verb, cx, view, bytes, core| {
             Some(inner.call(verb, cx, view, bytes, core).inspect(|answer| {
-                if verb == &verbs::SAVE || verb == &verbs::TAKE_FETCHED {
+                if [verbs::SAVE, verbs::TAKE_FETCHED, verbs::FROM_TALK].contains(verb) {
                     send.send((verb.clone(), answer.ends_in.clone(), answer.output.clone()))
                         .unwrap();
                 }
@@ -298,6 +298,16 @@ fn skill_save_trips_secret_scan_and_hubs_taker_enforces_advisory_ask() {
         out
     };
     let secret = format!("sk-{}", "a1B2c3D4".repeat(6));
+    let talk = FromTalkArgs {
+        messages: vec![v.keep_record("Use a private key.", home())],
+        file: Some(skill_file("leaky", &format!("Key: {secret}"))),
+        ..Default::default()
+    };
+    refused(v.owner_answer(verbs::FROM_TALK, &talk, home()));
+    let proposal: FromTalkSaved = decode(&candidate(verbs::FROM_TALK));
+    assert_eq!(proposal.saved.state, SkillState::Candidate);
+    assert!(proposal.saved.hits > 0);
+
     let base = package("heron-count", "Counts herons.", "1.2.0");
     for side in [false, true] {
         let mut args = save_args(String::from_utf8(base.bytes.clone()).unwrap());
