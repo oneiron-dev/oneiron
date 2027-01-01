@@ -20,25 +20,20 @@ pub fn resolve_config() -> ReadPoolConfig {
     resolve_config_from(workers.as_deref(), queue_capacity.as_deref())
 }
 
-/// Pure, deterministic parser for read-pool overrides (tested without mutating process env).
+/// Invalid overrides fall back to the defaults. Only an explicit zero disables the pool.
 pub fn resolve_config_from(workers: Option<&str>, queue_capacity: Option<&str>) -> ReadPoolConfig {
-    let default = ReadPoolConfig::default();
-    let parsed_workers = workers
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| s.parse::<usize>().ok());
-    if parsed_workers == Some(0) {
-        return ReadPoolConfig::disabled();
+    fn number(value: Option<&str>) -> Option<usize> {
+        value?.trim().parse().ok()
     }
-    let effective_workers = parsed_workers.unwrap_or(default.workers);
-    let parsed_queue = queue_capacity
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| s.parse::<usize>().ok())
-        .filter(|&n| n > 0);
-    let effective_queue = parsed_queue
-        .unwrap_or_else(|| ReadPoolConfig::default_queue_capacity_for(effective_workers));
-    ReadPoolConfig::bounded(effective_workers, effective_queue)
+    let workers = match number(workers) {
+        Some(0) => return ReadPoolConfig::disabled(),
+        Some(n) => n,
+        None => ReadPoolConfig::default().workers,
+    };
+    let capacity = number(queue_capacity)
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| ReadPoolConfig::default_queue_capacity_for(workers));
+    ReadPoolConfig::bounded(workers, capacity)
 }
 
 /// Resolves and installs the read-pool configuration into `host_node`.
