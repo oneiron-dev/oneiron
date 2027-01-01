@@ -1,37 +1,33 @@
-//! A model asked by the name of an own server: what it says is heard while it says it, the credit it may take is the
-//! Owner's signed limit at that very moment, and a cut in the middle is neither asked again nor given back.
-#[path = "../src/inference.rs"]
-mod inference;
+//! One reservation per send, including a stream that breaks after visible text.
+use crate::inference;
 
 use core_gate::effect::{IntentKey, LookUp, OutsidePort, SendOutcome};
 use core_gate::host::named::Job;
 use core_gate::live::Receiver;
 use core_gate::meter::{self, Stage};
 use core_gate::{CallAnswer, CallId, CallReq, ReadState, Times, tick::TickBudget};
-use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId};
+use core_line::LineId;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::outside::named::{Endpoint, Frame};
 use core_pack_api::rows::scope::{Moment, Place};
 use host_home::linked::linked;
-use host_node::Host;
 use host_node::outside::{HttpPort, Network, Resolver};
 use pack_budget_presets::policy::{Change, Entry};
 use pack_model_routing::forms::{CallAnswered, StreamEvent};
 use pack_model_wire::Wire;
-use proofs_host::program::{read, wait_for};
+use proofs_host::program::{read, wait_for, with};
 use proofs_host::seats::{Served, id};
 use proofs_host::{Answer, Authority, Route, Service, decode, done, frame, owner_call, refused};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, OnceLock, mpsc};
 use std::time::Duration;
 
 const TAKE: u64 = 7;
 const SERVER: &str = "models.home.arpa";
 
-/// The events of an answer in two pieces, as each wire writes them, and its end.
 fn events(wire: Wire) -> Vec<Value> {
     match wire {
         Wire::Chat => {
@@ -54,7 +50,7 @@ fn events(wire: Wire) -> Vec<Value> {
                 json!({"type": "response.completed", "response": end}),
             ]
         }
-        _ => {
+        Wire::Messages => {
             let delta = |text: &str| json!({"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}});
             let start = json!({"role": "assistant", "content": [], "usage": {"input_tokens": 11, "output_tokens": 0}});
             vec![
@@ -67,6 +63,7 @@ fn events(wire: Wire) -> Vec<Value> {
                 json!({"type": "message_stop"}),
             ]
         }
+        _ => panic!("unsupported wire"),
     }
 }
 
@@ -89,13 +86,12 @@ fn server(wire: Wire, authority: Option<&Authority>) -> Service {
     let path = match wire {
         Wire::Chat => "/v1/chat/completions",
         Wire::Responses => "/v1/responses",
-        _ => "/v1/messages",
+        Wire::Messages => "/v1/messages",
+        _ => panic!("unsupported wire"),
     };
     let mut sent = written(&events(wire));
     if wire == Wire::Chat {
-        sent += "data: [DONE]
-
-";
+        sent += "data: [DONE]\n\n";
     }
     let answer = stream(&sent, sent.len());
     let routes = vec![Route::new("POST", path, move |_| {
@@ -113,7 +109,7 @@ fn breaks_off() -> (SocketAddr, impl FnOnce()) {
     let (address, (breaks, told)) = (listener.local_addr().unwrap(), mpsc::channel());
     let server = std::thread::spawn(move || {
         let (mut client, _) = listener.accept().unwrap();
-        let _ = client.read(&mut [0; 1 << 14]);
+        assert!(client.read(&mut [0; 1 << 14]).unwrap() > 0);
         // The comment behind the first words pushes them through.
         let first = stream(&written(&events(Wire::Chat)[..1]), 1 << 16);
         write!(client, "{first}:{}\n\n", " ".repeat(1 << 15)).unwrap();
@@ -136,8 +132,7 @@ fn breaks_off() -> (SocketAddr, impl FnOnce()) {
 struct Quoted {
     http: HttpPort,
     wire: Wire,
-    line: Mutex<Option<LineId>>,
-    quoted: Mutex<Option<IntentKey>>,
+    line: OnceLock<LineId>,
 }
 
 impl OutsidePort for Quoted {
@@ -155,35 +150,19 @@ impl OutsidePort for Quoted {
         bytes: &[u8],
         _: Moment,
     ) -> Result<meter::Quote, Refusal> {
-        let (key, line) = (
-            IntentKey { call, number: 0 },
-            self.line.lock().unwrap().unwrap(),
-        );
-        *self.quoted.lock().unwrap() = Some(key);
+        let key = IntentKey { call, number: 0 };
+        let line = *self.line.get().unwrap();
         let row = core_line::read_line(&read.snapshot, &line).unwrap();
-        let hold = HoldRequest {
-            line,
-            amount: TAKE,
-            unit: row.unit,
-            held_for: HeldFor::Act(call.0),
-        };
-        Ok(meter::Quote {
-            request: IssuerRequest {
-                issuer: row.issuer,
-                generation: row.generation,
-                hold,
-            },
-            effect: key.sent_under(),
-            client: row.issuer,
+        assert_eq!(row.line, line);
+        Ok(crate::seat_window_support::chat::measured(
+            row,
+            call,
+            key.sent_under(),
             person,
-            provider: Frame::read(bytes)?.name,
-            account: "own".into(),
-            parents: vec![],
-            mode: meter::Mode::Measured,
-            quantum_ms: 1,
-            units: 1,
-            restrictions: vec![],
-        })
+            TAKE,
+            Frame::read(bytes)?.name,
+            "own".into(),
+        ))
     }
 
     fn start_named(
@@ -207,7 +186,6 @@ impl OutsidePort for Quoted {
 /// A home whose role `near` is served by one own server, and what the Owner signed for it.
 struct Desk {
     home: Served,
-    port: Arc<Quoted>,
 }
 
 impl Desk {
@@ -222,8 +200,7 @@ impl Desk {
         let port = Arc::new(Quoted {
             http: HttpPort::new(network),
             wire,
-            line: Mutex::default(),
-            quoted: Mutex::default(),
+            line: OnceLock::new(),
         });
         let own = port.clone();
         let filler = wire.pack();
@@ -240,7 +217,7 @@ impl Desk {
         );
         let line = home.owner("line.open", json!({"payer": home.first_person(), "unit": {"class": "Credit", "name": "test.credit"}, "place": home.place, "issuer": null}));
         home.set_at("line.cap", json!({"Item": line}), json!({"Int": 1000}));
-        *port.line.lock().unwrap() = Some(read(&line));
+        port.line.set(read(&line)).unwrap();
 
         // A server with a login is reached over TLS alone, its key kept by the vault.
         let mut entry = json!({"transport": {"Text": "sse"}});
@@ -269,19 +246,21 @@ impl Desk {
             json!({"Map": {"near": {"List": [{"Text": "near"}]}}}),
         );
         home.owner("model.here.report", Value::Null);
-        Desk { home, port }
+        Desk { home }
     }
 
     /// The Owner signs how much credit the server may take, one request at a time.
     fn limit(&mut self, revision: u32, replaces: Value, cap: u64) -> Value {
-        let (owner, place) = (self.home.first_person().clone(), self.home.place.clone());
         self.home.machine.later(10);
-        let line =
-            json!({"provider": "own", "payer": owner, "class": "Credit", "unit": "test.credit"});
-        let scope = json!({"line": line, "place": place, "account": null, "person": null, "tree": null, "project": null, "purpose": null});
-        let limit = json!({"scope": scope, "aliases": [], "owner": owner, "kind": "Ceiling", "from": 0, "until": u64::MAX / 2, "zone": "UTC", "windows": [], "cap": cap, "max_price": null, "slots": 1, "permission": id("limit")});
+        let base = self
+            .home
+            .limit_on(["own", "Credit", "test.credit"], None, cap);
+        let limit = with(
+            &base,
+            json!({"kind":"Ceiling","slots":1,"permission":id("limit")}),
+        );
         let change: Change = read(
-            &json!({"source": "own", "place": place, "revision": revision, "replaces": replaces, "words": "The own server's credit.", "spoken_at": self.home.machine.now(), "limits": [limit]}),
+            &json!({"source": "own", "place": self.home.place, "revision": revision, "replaces": replaces, "words": "The own server's credit.", "spoken_at": self.home.machine.now(), "limits": [limit]}),
         );
         let name = format!("limit {revision}");
         let (signed, _) = owner_call(self.home.stop(), &name, "budget.limits.change", &change);
@@ -324,18 +303,19 @@ impl Desk {
         };
         let (answer, heard) = host.call_observing(request.clone());
         assert!(matches!(answer, CallAnswer::Held { .. }), "{answer:?}");
-        (request, self.port.quoted.lock().unwrap().unwrap(), heard)
+        (request, IntentKey { call, number: 0 }, heard)
     }
 
     fn again(&mut self, asked: &CallReq) -> CallAnswer {
-        let host: &mut Host = self.home.stop();
-        host.call_with_this_machines_key(
-            asked.call,
-            asked.verb.clone(),
-            asked.input.clone(),
-            asked.place,
-        )
-        .unwrap()
+        self.home
+            .stop()
+            .call_with_this_machines_key(
+                asked.call,
+                asked.verb.clone(),
+                asked.input.clone(),
+                asked.place,
+            )
+            .unwrap()
     }
 
     /// The end of a question, and every event heard on the way.
@@ -343,20 +323,10 @@ impl Desk {
         let mut events = vec![];
         let answer = wait_for("the answer's end", || {
             self.turn();
-            events.extend(
-                heard
-                    .drain()
-                    .iter()
-                    .map(|bytes| decode::<StreamEvent>(bytes)),
-            );
+            events.extend(drain(heard));
             Some(self.again(asked)).filter(|answer| !matches!(answer, CallAnswer::Held { .. }))
         });
-        events.extend(
-            heard
-                .drain()
-                .iter()
-                .map(|bytes| decode::<StreamEvent>(bytes)),
-        );
+        events.extend(drain(heard));
         (answer, events)
     }
 
@@ -373,6 +343,10 @@ impl Desk {
         let read = read.unwrap().unwrap();
         (read.stage, read.count.held, read.count.spent)
     }
+}
+
+fn drain(heard: &Receiver) -> Vec<StreamEvent> {
+    heard.drain().iter().map(|bytes| decode(bytes)).collect()
 }
 
 fn said(events: &[StreamEvent]) -> String {
@@ -399,8 +373,8 @@ fn messages_by_role() {
         let (bytes, _) = done(answer, &asked.verb);
         let answered: CallAnswered = decode(&bytes);
         assert_eq!(
-            (said(&events).as_str(), &answered.served.offer),
-            ("The plum flowers.", &"near".to_string())
+            (said(&events).as_str(), answered.served.offer.as_str()),
+            ("The plum flowers.", "near")
         );
         assert!(
             matches!(events.last(), Some(StreamEvent::Done { message, .. }) if message.parts == answered.parts)
@@ -452,8 +426,7 @@ fn disconnect_after_visible_text_never_replays_or_gives_back_the_take() {
     let heard = heard.unwrap();
     let first = wait_for("the first words", || {
         desk.turn();
-        let events: Vec<StreamEvent> = heard.drain().iter().map(|bytes| decode(bytes)).collect();
-        Some(said(&events)).filter(|words| !words.is_empty())
+        Some(said(&drain(&heard))).filter(|words| !words.is_empty())
     });
     assert_eq!(first, "The plum ");
     assert!(matches!(desk.again(&asked), CallAnswer::Held { .. }));

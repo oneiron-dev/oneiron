@@ -1,26 +1,10 @@
 //! A guide that teaches a false thing is worse than none: what the Code Mode guide says is run here as it stands, by a
 //! seat's harness at its own server.
+use crate::code::{example, execute, finished};
 use host_node::code_mode_guide;
 use proofs_host::mcp::Mcp;
 use proofs_host::program::{Home, Seat, text};
 use serde_json::{Value, json};
-
-/// The run of a program: its state and the text it gave.
-fn run(mcp: &mut Mcp, code: &str) -> (Value, String) {
-    let reply = mcp.call("execute", json!({ "code": code }));
-    let run = &reply["structuredContent"]["output"];
-    assert!(run.is_object(), "{code}: {reply}");
-    (
-        run["state"].clone(),
-        run["output"].as_str().unwrap().to_string(),
-    )
-}
-
-fn finished(mcp: &mut Mcp, code: &str) -> String {
-    let (state, output) = run(mcp, code);
-    assert_eq!(state, "Finished", "{code}: {output}");
-    output
-}
 
 fn help(mcp: &mut Mcp, asked: Value) -> String {
     let reply = mcp.call("help", asked);
@@ -28,11 +12,9 @@ fn help(mcp: &mut Mcp, asked: Value) -> String {
 }
 
 fn guide() -> String {
-    let lines = code_mode_guide::lines().iter();
-    lines.map(|line| format!("{line}\n")).collect()
+    code_mode_guide::lines().join("\n") + "\n"
 }
 
-/// A vault with a plan in it, and a seat that may run programs there.
 fn desk() -> (Home, Seat) {
     let home = Home::with(&["notes", "talk", "board", "codemode"]);
     home.never_ask();
@@ -64,7 +46,6 @@ fn what_the_guide_says_is_so() {
     let mut mcp = home.mcp(&seat, &[]);
     let guide = help(&mut mcp, json!({}));
 
-    // A seat that may run programs is shown the guide at its start, and `help` gives it whole.
     let start = home.hooked(
         &seat,
         &room,
@@ -75,10 +56,7 @@ fn what_the_guide_says_is_so() {
         assert!(guide.contains(line) && start.contains(line), "{line}");
     }
 
-    // Its own example picks the fields of a plan, which a program of the seat's is shown by its short number; without
-    // `finish` nothing is given, and `return` is no way to.
-    let (_, rest) = guide.split_once("\n```js\n").unwrap();
-    let (example, _) = rest.split_once("\n```\n").unwrap();
+    let example = example(&guide);
     let picked: Value = serde_json::from_str(&finished(&mut mcp, example)).unwrap();
     let number = home.number(&seat, &plan, "notes.list", json!({}));
     assert_eq!(picked, json!([{"id": number, "title": "Orchard plan"}]));
@@ -89,7 +67,6 @@ fn what_the_guide_says_is_so() {
     let verb = "const called = notes.find({ words: 'plan' }); finish(`${typeof called.then} ${(await called).length}`);";
     assert_eq!(finished(&mut mcp, verb), "function 1");
 
-    // Its list is of the branches. The calls of `help` it names, as it writes them.
     assert!(
         guide.contains("\nnotes (") && !guide.contains("\nnotes."),
         "{guide}"
@@ -124,7 +101,6 @@ fn what_the_guide_says_is_so() {
     );
     assert!(asked.next().is_none());
 
-    // A refused call throws `Denied`, a held one `Held`; not caught, the run ends there.
     let caught = |call: &str| {
         format!(
             "try {{ await {call}; }} catch (e) {{ finish(`${{e.constructor.name}} ${{e.word}}`); }}"
@@ -135,13 +111,13 @@ fn what_the_guide_says_is_so() {
         finished(&mut mcp, &caught(&archive)),
         "Denied grant.missing_power"
     );
-    let (state, output) = run(
-        &mut mcp,
-        &format!("await {archive}; finish('not reached');"),
-    );
+    let uncaught =
+        |mcp: &mut Mcp, call: &str| execute(mcp, &format!("await {call}; finish('not reached');"));
+    let denied = uncaught(&mut mcp, &archive);
     assert!(
-        state["Failed"].is_object() && output.starts_with("Denied: grant.missing_power"),
-        "{state} {output}"
+        denied["state"]["Failed"].is_object()
+            && text(&denied["output"]).starts_with("Denied: grant.missing_power"),
+        "{denied}"
     );
     let create = "notes.create({ kind: 'observation', title: 'Medlar', text: 'The medlar is late this year.', tags: [], about: [], source: 'Generated',
         written_from: [], origin: null, overrides: { extraction: null, level: null, retention: null, archive_after_days: null } })";
@@ -153,17 +129,13 @@ fn what_the_guide_says_is_so() {
         .replace("Medlar", "Quince")
         .replace("medlar", "quince");
     assert!(finished(&mut mcp, &caught(&another)).starts_with("Held "));
-    let (state, output) = run(
-        &mut mcp,
-        &format!("await {another}; finish('not reached');"),
-    );
+    let held = uncaught(&mut mcp, &another);
     assert!(
-        state["EndedOnHeld"].is_object() && output.is_empty(),
-        "{state} {output}"
+        held["state"]["EndedOnHeld"].is_object() && held["output"] == "",
+        "{held}"
     );
 }
 
-/// The setup of a seat's server: its own words, and the start it gives at the door.
 fn setup(mcp: &mut Mcp) -> (String, String) {
     let told = mcp.result("initialize", json!({}))["instructions"].take();
     let told = text(&told);
@@ -216,7 +188,7 @@ fn a_long_charter_costs_the_start_at_the_door_no_line_of_the_guide() {
 fn a_full_door_gives_the_guide_in_its_setup_and_no_help_read_in_its_start() {
     let (home, seat) = desk();
     home.set("board.start.bytes", json!({"Int": 900}));
-    let mut given = |flags: &[&str]| {
+    let given = |flags: &[&str]| {
         let (own, start) = setup(&mut home.mcp(&seat, flags));
         assert!(
             start.contains("Orchard plan") && !start.contains(&guide()),

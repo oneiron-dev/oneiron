@@ -1,13 +1,11 @@
-//! The holder of a task wakes on having taken it and advances its run one step at a time: a step is opened, then sent
-//! to the model once, whatever is held, replayed, raced or reopened; and only the holder, on the try that stands, at
-//! the task's own place and not before the wait is over.
-use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Name;
-use core_pack_api::rows::store::{Row, View};
+//! A task attempt can send each step once, even across a held move and a reopen.
+use core_gate::core_body::part_a::memory::SeenRow;
+use core_pack_api::base::hex;
 use host_home::linked::linked;
 use pack_tasks::facts::Fact;
 use pack_tasks::forms::FactRow;
-use proofs_host::program::{Seat, read, with, word};
+use proofs_host::kit::list;
+use proofs_host::program::{Seat, output, read, text, with, word};
 use proofs_host::seats::{Served, id};
 use proofs_host::{Answer, Build, Route, Service};
 use proofs_host::{refuses, shows};
@@ -61,39 +59,37 @@ fn scene(proposes: bool) -> Scene {
 }
 
 impl Scene {
-    /// A task taken by the holder in `place`: the task, its try, and the row that says it was taken.
-    fn taken(&mut self, place: &Value, line: &str) -> (Value, Value, Value) {
+    fn taken(&self, place: &Value, line: &str) -> (Value, Value, Value) {
         let brief = json!({"brief": {"objective": BRIEF, "intent": "", "limits": [], "read_first": [], "done_means": [], "ask_when": []}});
         let task = self.home.task(place, line, Some(&self.holder), brief);
         let (attempt, cause) = self.take(place, &task);
         (task, attempt, cause)
     }
 
-    fn take(&mut self, place: &Value, task: &Value) -> (Value, Value) {
+    fn take(&self, place: &Value, task: &Value) -> (Value, Value) {
         let taken = self
             .home
             .call_as(&self.holder, place, "tasks.take", json!({"task": task}));
-        let attempt = taken["result"]["output"]["attempt"].clone();
-        let (table, attempt_id) = (Name::new("tasks.fact"), read::<Id>(&attempt));
-        let rows = self
-            .home
-            .stop()
-            .gate()
-            .store_snapshot()
-            .scan(&table, &read::<Id>(task).to_stored());
-        self.home.serve();
-        let says = |row: &Row| {
-            let fact = row.read_in_form::<FactRow>().ok()?.fact;
-            matches!(fact, Fact::Accepted { attempt, .. } if attempt == attempt_id).then_some(())
-        };
-        let (key, _) = rows
-            .into_iter()
-            .find(|(_, row)| says(row).is_some())
-            .unwrap();
-        (
-            attempt,
-            json!({"kind": "tasks.fact", "row": {"table": "tasks.fact", "key": key}}),
-        )
+        let changed = list(&taken["result"]["receipt"]["changed"]);
+        let attempt = &taken["result"]["output"]["attempt"];
+        assert!(attempt.is_string(), "{taken}");
+        // A retake can add an assignment as well as the new acceptance.
+        let mut accepted = changed
+            .iter()
+            .filter(|key| key["table"] == "tasks.fact")
+            .filter(|key| {
+                let row = self
+                    .home
+                    .owner_act(place, "memory.read_row", (*key).clone());
+                let bytes = hex::decode_vec(text(&row["output_raw"])).unwrap();
+                let row = proofs_host::decode::<Option<SeenRow>>(&bytes).unwrap().row;
+                let fact: FactRow = row.read_in_form().unwrap();
+                assert_eq!(fact.task, read(task));
+                matches!(fact.fact, Fact::Accepted{attempt:id,..} if id == read(attempt))
+            });
+        let fact = accepted.next().expect("accepted task receipt");
+        assert!(accepted.next().is_none());
+        (attempt.clone(), json!({"kind":"tasks.fact","row":fact}))
     }
 
     fn wake(&self, place: &Value, cause: &Value) -> Value {
@@ -116,15 +112,14 @@ impl Scene {
             if told["result"]["answer"] != "held" {
                 return Some(told);
             }
-            for ask in home.owner("checkin.open_asks", Value::Null).as_array().unwrap() {
-                let reply = answers(ask["verb"].as_str().unwrap_or_default());
+            for ask in list(&home.owner("checkin.open_asks", Value::Null)) {
+                let reply = answers(text(&ask["verb"]));
                 home.owner("checkin.answer", json!({"ask": ask["ask"], "effect": ask["effect"], "reply": reply, "proof": "ConfirmByHand"}));
             }
             None
         })
     }
 
-    /// The word another telling of the advance is refused with.
     fn refused(&self, who: &Seat, run: Run, expected: u64) -> String {
         self.home.machine.later(1);
         let name = format!("refused at {}", self.home.machine.now());
@@ -179,12 +174,9 @@ fn holder_enters_the_real_seat() {
     });
     let wait: u64 = read(&landed(&sent, 2)["seat"]["end"]["Parked"]["after_ms"]);
     let heard = s.model.seen();
-    let words = String::from_utf8_lossy(&heard[0].body).into_owned();
-    assert_eq!(
-        (heard.len(), words.matches(BRIEF).count()),
-        (1, 1),
-        "{words}"
-    );
+    assert_eq!(heard.len(), 1);
+    let words = std::str::from_utf8(&heard[0].body).unwrap();
+    assert_eq!(words.matches(BRIEF).count(), 1, "{words}");
     refuses!(s.refused(&holder, run, 2) => "dispatch.not_due");
     s.home.machine.later(wait);
     landed(&s.advanced(run, 2, yes), 3);
@@ -202,9 +194,9 @@ fn holder_enters_the_real_seat() {
 
 #[test]
 fn hold_fixes_prepare_settlement_and_enclosing_place() {
-    let mut s = scene(true);
+    let s = scene(true);
     let place = s.home.place.clone();
-    let holder = s.holder.clone();
+    let holder = &s.holder;
     let (_, _, kept) = s.taken(&place, "kept");
     let (lost_task, lost_attempt, lost) = s.taken(&place, "lost");
     let (_, _, denied) = s.taken(&place, "denied");
@@ -213,17 +205,20 @@ fn hold_fixes_prepare_settlement_and_enclosing_place() {
     }
     // The act that prepares the step waits for the Owner, and the step is taken when he says yes.
     s.home.always_ask_about("dispatch.run_rows");
-    let mut asked = String::new();
+    let mut asked = vec![];
     let told = s.advanced((&place, &kept), 0, |verb| {
-        asked += verb;
+        asked.push(verb.to_owned());
         "ApproveOnce"
     });
     landed(&told, 1);
-    assert!(asked.contains("dispatch.cursor.move"), "{asked}");
+    assert!(
+        asked.iter().any(|verb| verb == "dispatch.cursor.move"),
+        "{asked:?}"
+    );
     // Given back while it waits: the yes comes too late.
     let told = s.advanced((&place, &lost), 0, |_| {
         let args = json!({"task": lost_task, "text": "not mine", "attempt": lost_attempt});
-        s.home.call_as(&holder, &place, "tasks.give_back", args);
+        output(s.home.call_as(holder, &place, "tasks.give_back", args));
         "ApproveOnce"
     });
     assert_eq!(word(&told), "dispatch.stale_attempt");
@@ -240,7 +235,7 @@ fn hold_fixes_prepare_settlement_and_enclosing_place() {
     assert_eq!(s.model.seen().len(), 0);
 
     // A task in a room of the place: its holder has no run in the place around it.
-    let mut s = scene(false);
+    let s = scene(false);
     let wide = s.home.place.clone();
     let narrow = with(&wide, json!({"relationship": {"One": id("a room")}}));
     let (_, _, cause) = s.taken(&narrow, "in the room");

@@ -1,10 +1,16 @@
-//! The door gives the form of a verb's words at either side, from the packs the program links, without a look at the
-//! vault.
+use core_pack_api::base::register::Name;
+use host_home::linked::{STOCK_PACKS, linked};
 use host_node::door::ask;
 use host_node::forms::Forms;
 use pack_tasks::forms::names::ANSWER_ARGS;
 use proofs_host::program::{Home, said};
 use serde_json::{Value, json};
+
+pub(crate) fn assert_tool(name: &Name, schema: &Value) {
+    let args = json!({"type":"object","properties":{"args":schema}});
+    let tool = json!({"name":name,"inputSchema":args});
+    assert_eq!(host_mcp::Server::tool_schema_fault(&tool), None, "{name}");
+}
 
 #[test]
 fn both_sides_return_walked_schemas_without_store_access() {
@@ -37,89 +43,193 @@ fn both_sides_return_walked_schemas_without_store_access() {
 
 #[test]
 fn every_linked_pack_verb_has_walked_forms_and_valid_tool_schema() {
-    let home = host_home::linked::linked();
-    let core = core_gate::tables::core_decl().unwrap();
-    let forms = Forms::of(&core, &home.compiled, &home.forms);
-
-    for verb in home.compiled.iter().flat_map(|pack| &pack.verbs) {
-        for form in [&verb.input, &verb.output] {
-            let schema = forms
-                .schema(form)
-                .unwrap_or_else(|| panic!("{}: no schema for {form}", verb.name));
-            let args = json!({"type": "object", "properties": {"args": schema}});
-            let tool = json!({"name": verb.name, "inputSchema": args});
-            assert_eq!(host_mcp::Server::tool_schema_fault(&tool), None, "{form}");
-        }
-    }
-}
-
-#[test]
-fn pack_tagging_is_linked_installs_and_walks_door_form_schemas() {
-    let linked = host_home::linked::linked();
-    let tag = linked
+    let home = linked();
+    let packs: Vec<_> = home
         .compiled
         .iter()
-        .find(|decl| decl.name == pack_tagging::PACK)
-        .expect("pack-tagging is linked in host-home");
-    assert!(!tag.verbs.is_empty());
+        .map(|pack| pack.name.as_str())
+        .collect();
+    let optional = packs
+        .strip_prefix(STOCK_PACKS)
+        .expect("stock packs in install order");
+    assert_eq!(optional[0], "documents");
+    for name in ["recall_physics", "recall_graph"] {
+        assert!(
+            !STOCK_PACKS.contains(&name) && optional.contains(&name),
+            "{name}"
+        );
+    }
+    assert_eq!(home.compiled.len(), home.bodies.len());
+    for (pack, body) in home.compiled.iter().zip(&home.bodies) {
+        assert_eq!(pack.pin(), body.pin(), "{}", pack.name);
+    }
 
     let core = core_gate::tables::core_decl().unwrap();
-    let forms = Forms::of(&core, &linked.compiled, &linked.forms);
-    let mut checked = 0usize;
-    for verb in &tag.verbs {
-        for form in [&verb.input, &verb.output] {
-            if !form.as_str().starts_with("tag.form.") {
-                continue;
+    let forms = Forms::of(&core, &home.compiled, &home.forms);
+    check_paging(&forms, std::iter::once(&core).chain(&home.compiled));
+
+    let mut rpc_verbs = 0;
+    let mut walked_tag = false;
+    for pack in &home.compiled {
+        for verb in &pack.verbs {
+            rpc_verbs += usize::from(forms.rpc_binding(&verb.name).is_some());
+            for form in [&verb.input, &verb.output] {
+                let schema = forms
+                    .schema(form)
+                    .unwrap_or_else(|| panic!("{}: no schema for {form}", verb.name));
+                assert_tool(&verb.name, &schema);
+                walked_tag |=
+                    pack.name == pack_tagging::PACK && form.as_str().starts_with("tag.form.");
             }
-            let schema = forms
-                .schema(form)
-                .unwrap_or_else(|| panic!("{}: no schema for {form}", verb.name));
-            let args = json!({"type": "object", "properties": {"args": schema}});
-            let tool = json!({"name": verb.name, "inputSchema": args});
-            assert_eq!(host_mcp::Server::tool_schema_fault(&tool), None, "{form}");
-            checked += 1;
         }
     }
-    assert!(checked > 0);
-
+    assert!(rpc_verbs > 300, "{rpc_verbs} RPC bindings");
+    assert!(walked_tag, "tag must supply walked forms");
     let read_args_form = pack_tagging::forms::names::READ_ARGS;
-    let walked_read_args = forms
-        .schema(&read_args_form)
-        .expect("tag.form.read_args walked schema");
+    let walked_read_args = forms.schema(&read_args_form).unwrap();
     assert!(walked_read_args.is_object());
 
     let home = Home::with(&[]);
     let shown: Value =
         serde_json::from_str(&said(home.run(["form-schema", read_args_form.as_str()]))).unwrap();
-    assert!(shown["schema"].is_object());
     assert_eq!(shown["schema"], walked_read_args);
-
     let installed = home.run(["install", "tag"]);
-    let stdout = String::from_utf8_lossy(&installed.stdout);
-    let stderr = String::from_utf8_lossy(&installed.stderr);
-    assert!(
-        installed.status.success(),
-        "oneiron install tag failed: stdout={stdout} stderr={stderr}"
-    );
-    assert!(
-        !stdout.contains("pack.unknown_reference") && !stderr.contains("pack.unknown_reference"),
-        "unexpected pack.unknown_reference: stdout={stdout} stderr={stderr}"
-    );
-
+    for stream in [&installed.stdout, &installed.stderr] {
+        assert!(
+            !String::from_utf8_lossy(stream).contains("pack.unknown_reference"),
+            "{installed:?}"
+        );
+    }
+    said(installed);
     let verbs = home.owner("pack.list_verbs", Value::Null);
-    let names: Vec<&str> = verbs
-        .as_array()
-        .expect("pack.list_verbs returns an array")
-        .iter()
-        .filter_map(|entry| entry["name"].as_str())
-        .collect();
-    assert!(names.contains(&"tag.read"), "tag.read missing: {names:?}");
-    assert!(
-        names.contains(&"tag.status"),
-        "tag.status missing: {names:?}"
-    );
+    for name in ["tag.read", "tag.status"] {
+        assert!(
+            verbs
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["name"] == name),
+            "{name}: {verbs}"
+        );
+    }
     assert_eq!(
-        home.owner("tag.status", json!({ "turns": [] }))["armed"],
+        home.owner("tag.status", json!({"turns":[]}))["armed"],
         json!([])
+    );
+}
+
+/// Paths are relative to a JSON schema. A numeric component indexes a sequence,
+/// while anyOf covers nullable objects and enum payloads.
+fn field<'a>(schema: &'a Value, path: &str) -> Option<&'a Value> {
+    path.split('.').try_fold(schema, |at, name| {
+        let within = |form: &'a Value| match name.parse::<usize>() {
+            Ok(index) => form["prefixItems"].get(index).or(form.get("items")),
+            Err(_) => form["properties"].get(name),
+        };
+        within(at).or_else(|| at["anyOf"].as_array()?.iter().find_map(within))
+    })
+}
+
+fn check_page(name: &str, row: &Value, input: &Value, output: &Value) {
+    let kind = row["kind"].as_str().expect("SDK page kind");
+    // Two verbs intentionally carry arbitrary JSON in one direction.
+    if name != "talk.read.session" {
+        let key = row["listKey"].as_str();
+        let items = key
+            .map_or(Some(output), |key| field(output, key))
+            .unwrap_or_else(|| panic!("{name}: missing {key:?}"));
+        let piece = key.is_some_and(|s| s.ends_with("bytes") || s.ends_with("text"));
+        assert!(piece || items["type"] == "array", "{name}: {key:?}");
+        if let Some(cursor) = row["outKey"].as_str() {
+            let from = if kind == "last" {
+                &items["items"]
+            } else {
+                output
+            };
+            assert!(field(from, cursor).is_some(), "{name}: no output {cursor}");
+        }
+    }
+    if let Some(cursor) = row["inKey"].as_str() {
+        assert!(
+            name == "program.read" || field(input, cursor).is_some(),
+            "{name}: no input {cursor}"
+        );
+        for key in input["required"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if [cursor, "count", "len", "limit", "size"].contains(&key) {
+                assert!(
+                    row["first"].get(key).is_some(),
+                    "{name}: first page lacks {key}"
+                );
+            }
+        }
+    }
+    assert_eq!(
+        row.get("first").is_some_and(Value::is_null),
+        input["type"] == "null",
+        "{name}"
+    );
+}
+
+fn check_paging<'a>(forms: &Forms, packs: impl Iterator<Item = &'a core_pack_api::Declaration>) {
+    use core_pack_api::{Access, runner::GuestStep};
+    use std::collections::BTreeMap;
+
+    let mut guest = proofs_host::javascript::guest("finish(__PAGED_VERBS);");
+    let GuestStep::Done { output } = guest.step(None, &mut 0) else {
+        panic!(
+            "cannot read the SDK page catalogue: {:?}",
+            guest.trap_text()
+        )
+    };
+    let mut rows: BTreeMap<String, Value> = serde_json::from_slice(&output).unwrap();
+    // A page size, a web page or a range bound can have the same name as a cursor.
+    let not_paged = [
+        "skills.find",
+        "talk.read.span",
+        "talk.read.threads",
+        "talk.wake.read",
+        "tasks.get",
+    ];
+    let cursors = ["after", "from", "page", "offset", "cursor", "handle"];
+    for verb in packs.flat_map(|pack| &pack.verbs) {
+        let name = verb.name.as_str();
+        let row = rows.remove(name);
+        if verb.access != Access::Read || verb.fills.is_some() {
+            assert!(row.is_none(), "{name} is not a public read");
+            continue;
+        }
+        let Some(form) = forms.rpc_binding(&verb.name) else {
+            assert!(row.is_none(), "{name} has no RPC binding");
+            continue;
+        };
+        let (input, output) = (&form.input_schema, &form.output_schema);
+        let Some(row) = row else {
+            let cursor = cursors.iter().any(|key| field(input, key).is_some());
+            let bare_list = input["type"] == "null" && output["type"] == "array";
+            assert!(
+                !bare_list && (!cursor || not_paged.contains(&name)),
+                "missing {name}"
+            );
+            continue;
+        };
+        for (schema, raw) in [(input, "program.read"), (output, "talk.read.session")] {
+            let any = schema.get("type").is_none() && schema.get("anyOf").is_none();
+            assert_eq!(any, name == raw, "{name}: {schema}");
+        }
+        check_page(name, &row, input, output);
+        for change in row["with"].as_object().into_iter().flat_map(|m| m.values()) {
+            let variant = proofs_host::program::with(&row, change.clone());
+            check_page(name, &variant, input, output);
+        }
+    }
+    assert!(
+        rows.is_empty(),
+        "page rows without verbs: {:?}",
+        rows.keys()
     );
 }

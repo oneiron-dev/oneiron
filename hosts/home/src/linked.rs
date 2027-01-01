@@ -333,29 +333,3 @@ fn with_wire(linked: Linked, wire: Wire) -> Linked {
         pack_model_wire::forms,
     )
 }
-
-#[cfg(test)]
-#[test]
-fn recall_physics_is_linked_opt_in_after_documents() {
-    let physics = "recall_physics";
-    assert!(!STOCK_PACKS.contains(&physics));
-    assert!(linked().compiled.iter().any(|d| d.name.as_str() == physics));
-    let rest = rest_of_the_tree();
-    assert_eq!(rest.compiled[0].name.as_str(), "documents");
-    assert!(
-        rest.compiled[1..]
-            .iter()
-            .any(|d| d.name.as_str() == physics)
-    );
-}
-
-#[cfg(test)]
-#[test]
-fn recall_graph_is_linked_opt_in_after_documents() {
-    let graph = "recall_graph";
-    assert!(!STOCK_PACKS.contains(&graph));
-    assert!(linked().compiled.iter().any(|d| d.name.as_str() == graph));
-    let rest = rest_of_the_tree();
-    assert_eq!(rest.compiled[0].name.as_str(), "documents");
-    assert!(rest.compiled[1..].iter().any(|d| d.name.as_str() == graph));
-}

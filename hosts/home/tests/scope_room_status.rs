@@ -1,21 +1,17 @@
-//! A room's status through the signed Gate: set by whoever may set the room's roles, kept when the
-//! vault is opened again and on a second machine, and changing nothing in the room but itself.
-
+//! Signed room status changes must survive restart and replication without revealing hidden rooms.
 use core_gate::CallAnswer;
 use core_gate::core_body::part_a::scope::*;
-use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Axis, Place, Window};
 use core_pack_api::{ActInput, READ_ROSTER, ScopeRoster, ScopeRosterQuery};
-use pack_talk::forms::{End, PartArgs, PostArgs, Posted, ReadRoomArgs, RoomPage, TurnPlacing};
+use pack_talk::forms::{PostArgs, Posted, ReadRoomArgs, RoomPage};
 use pack_talk::verbs::{READ_ROOM, TURN_POST};
 use proofs_host::{Build, LetIn, Vault, decode, done, refused};
 use serde::Serialize;
 use serde_json::{Value, json};
 
-fn id(name: &str) -> Id {
-    Id::of(Purpose::new("test.scope_room_status"), &[name.as_bytes()])
-}
+use proofs_host::{program::read, seats::id};
 
 fn world() -> Place {
     Place::whole_world(id("world"))
@@ -66,21 +62,22 @@ fn add(v: &mut Vault, room: Room, who: &LetIn, role: &'static str) {
     v.done_or_confirmed(answer, &ADD_TO_ROOM);
 }
 
-/// A move on a room that takes its id alone. A member's own key signs it; `None` is the Owner.
 fn moved(v: &mut Vault, who: Option<&LetIn>, verb: Name, room: Room) -> CallAnswer {
-    let frame = at(room.place, &room.id);
-    match who {
-        Some(who) => v.call_frame_signed(Some(who.key), verb, frame, room.place),
-        None => v.owner_frame(verb, frame, room.place),
-    }
+    v.call_frame_signed(
+        who.map(|p| p.key),
+        verb,
+        at(room.place, &room.id),
+        room.place,
+    )
+}
+
+fn accepted(v: &mut Vault, who: Option<&LetIn>, verb: Name, room: Room) {
+    done(moved(v, who, verb.clone(), room), &verb);
 }
 
 /// `scope.read_rooms` over the world: its bytes, and the JSON the door gives for them.
-fn listed(v: &mut Vault, who: Option<&LetIn>) -> (Vec<u8>, Value) {
-    let answer = match who {
-        Some(who) => v.call_signed(&who.key, READ_ROOMS, &Nothing, world()),
-        None => v.owner_answer(READ_ROOMS, &Nothing, world()),
-    };
+fn listed(v: &mut Vault, who: &LetIn) -> (Vec<u8>, Value) {
+    let answer = v.call_signed(&who.key, READ_ROOMS, &Nothing, world());
     let bytes = done(answer, &READ_ROOMS).0;
     let json = v.host().forms().output(&READ_ROOMS, &bytes).unwrap();
     (bytes, json)
@@ -110,7 +107,7 @@ fn scene(mut v: Vault) -> Scene {
 
 impl Scene {
     fn bens_list(&mut self) -> Value {
-        listed(&mut self.v, Some(&self.ben)).1
+        listed(&mut self.v, &self.ben).1
     }
 
     /// The whole answer with these statuses: every field, in the order of the rooms' ids.
@@ -136,30 +133,23 @@ impl Scene {
 #[test]
 fn a_member_who_sets_the_roles_archives_one_room_of_two_and_restores_it() {
     let mut s = scene(Vault::open(Build::default()));
-    let before = listed(&mut s.v, Some(&s.ben));
+    let before = listed(&mut s.v, &s.ben);
     assert_eq!(before.1, s.list(None, None), "no room was ever archived");
 
-    done(
-        moved(&mut s.v, Some(&s.ben), ARCHIVE_ROOM, s.garden),
-        &ARCHIVE_ROOM,
-    );
-    let one_archived = s.list(Some("archived"), Some("active"));
-    assert_eq!(s.bens_list(), one_archived);
-    s.v.reopen();
-    let after = listed(&mut s.v, Some(&s.ben));
-    assert_eq!(after.1, one_archived, "kept when the vault is opened again");
-    let rooms: Vec<ScopeRoom> = decode(&after.0);
-    let as_before: Vec<ScopeRoom> = decode(&before.0);
-    assert_eq!(rooms, as_before, "one who knows no status reads the rooms");
-
-    done(
-        moved(&mut s.v, Some(&s.ben), RESTORE_ROOM, s.garden),
-        &RESTORE_ROOM,
-    );
-    let both_active = s.list(Some("active"), Some("active"));
-    assert_eq!(s.bens_list(), both_active);
-    s.v.reopen();
-    assert_eq!(s.bens_list(), both_active);
+    let legacy: Vec<ScopeRoom> = decode(&before.0);
+    for (verb, status) in [(ARCHIVE_ROOM, "archived"), (RESTORE_ROOM, "active")] {
+        accepted(&mut s.v, Some(&s.ben), verb, s.garden);
+        let expected = s.list(Some(status), Some("active"));
+        assert_eq!(s.bens_list(), expected);
+        s.v.reopen();
+        let (bytes, rooms) = listed(&mut s.v, &s.ben);
+        assert_eq!(rooms, expected);
+        assert_eq!(
+            decode::<Vec<ScopeRoom>>(&bytes),
+            legacy,
+            "a client predating status"
+        );
+    }
 }
 
 #[test]
@@ -178,10 +168,10 @@ fn who_may_not_set_the_roles_is_refused_and_the_vaults_owner_need_not_be_in_the_
         "a refusal changes nothing"
     );
 
-    done(moved(&mut s.v, None, LEAVE_ROOM, s.attic), &LEAVE_ROOM);
-    done(moved(&mut s.v, None, ARCHIVE_ROOM, s.attic), &ARCHIVE_ROOM);
+    accepted(&mut s.v, None, LEAVE_ROOM, s.attic);
+    accepted(&mut s.v, None, ARCHIVE_ROOM, s.attic);
     assert_eq!(s.bens_list(), s.list(Some("active"), Some("archived")));
-    done(moved(&mut s.v, None, RESTORE_ROOM, s.attic), &RESTORE_ROOM);
+    accepted(&mut s.v, None, RESTORE_ROOM, s.attic);
     assert_eq!(s.bens_list(), s.list(Some("active"), Some("active")));
 }
 
@@ -194,36 +184,15 @@ fn an_archived_room_is_read_and_written_as_before() {
     let mut s = scene(v);
     let (garden, ben) = (s.garden, Some(s.ben.key));
     let post = |v: &mut Vault, head: Option<Id>| {
-        let post = PostArgs {
-            placing: TurnPlacing {
-                room: garden.id,
-                thread: None,
-                head,
-                answers: None,
-                addressed: Vec::new(),
-                once_for: None,
-                continues: None,
-                regenerates: None,
-                started_session: None,
-            },
-            parts: vec![PartArgs {
-                text: "the beans are up".into(),
-                quote: None,
-            }],
-            end: End::Complete,
-            level: None,
-        };
+        let post: PostArgs = read(&json!({
+            "placing":{"room":garden.id,"head":head,"addressed":[]},
+            "parts":[{"text":"the beans are up"}],"end":"Complete"
+        }));
         let answer = v.call(ben, TURN_POST, at(garden.place, &post), garden.place);
         decode::<Posted>(&done(answer, &TURN_POST).0).turn
     };
     let turns = |v: &mut Vault| {
-        let read = ReadRoomArgs {
-            room: garden.id,
-            after: None,
-            rows: None,
-            order: None,
-            limit: None,
-        };
+        let read: ReadRoomArgs = read(&json!({"room":garden.id}));
         let page: RoomPage = v.done_by(ben, READ_ROOM, &read, garden.place);
         page.turns.len()
     };
@@ -239,10 +208,7 @@ fn an_archived_room_is_read_and_written_as_before() {
     let first = post(&mut s.v, None);
     let people = roster(&mut s.v);
 
-    done(
-        moved(&mut s.v, Some(&s.ben), ARCHIVE_ROOM, garden),
-        &ARCHIVE_ROOM,
-    );
+    accepted(&mut s.v, Some(&s.ben), ARCHIVE_ROOM, garden);
     assert_eq!(turns(&mut s.v), 1);
     assert_eq!(roster(&mut s.v), people);
     post(&mut s.v, Some(first));
@@ -251,10 +217,7 @@ fn an_archived_room_is_read_and_written_as_before() {
     add(&mut s.v, garden, &cleo, "scope.room_role.member");
     assert_eq!(roster(&mut s.v).members.len(), people.members.len() + 1);
     // None of it made the room active again, and archiving it twice is no refusal.
-    done(
-        moved(&mut s.v, Some(&s.ben), ARCHIVE_ROOM, garden),
-        &ARCHIVE_ROOM,
-    );
+    accepted(&mut s.v, Some(&s.ben), ARCHIVE_ROOM, garden);
     assert_eq!(s.bens_list(), s.list(Some("archived"), Some("active")));
 }
 
@@ -262,23 +225,19 @@ fn an_archived_room_is_read_and_written_as_before() {
 fn the_status_travels_with_the_room_and_a_room_out_of_sight_shows_nothing() {
     let mut s = scene(Vault::open(Build::default()));
     let mut other = s.v.pair_a_second_machine();
-    let before = listed(&mut s.v, Some(&s.ben));
+    let before = listed(&mut s.v, &s.ben);
     let cellar = made(&mut s.v, "cellar", Value::Null);
-    done(moved(&mut s.v, None, ARCHIVE_ROOM, cellar), &ARCHIVE_ROOM);
-    let after = listed(&mut s.v, Some(&s.ben));
+    accepted(&mut s.v, None, ARCHIVE_ROOM, cellar);
+    let after = listed(&mut s.v, &s.ben);
     assert_eq!(after, before, "Ben is not in the cellar");
 
-    done(
-        moved(&mut s.v, Some(&s.ben), ARCHIVE_ROOM, s.garden),
-        &ARCHIVE_ROOM,
-    );
+    accepted(&mut s.v, Some(&s.ben), ARCHIVE_ROOM, s.garden);
     s.v.exchange_with(&mut other);
-    let there = listed(&mut other, Some(&s.ben));
+    let there = listed(&mut other, &s.ben);
     assert_eq!(there.1, s.list(Some("archived"), Some("active")));
-    assert_eq!(there, listed(&mut s.v, Some(&s.ben)));
+    assert_eq!(there, listed(&mut s.v, &s.ben));
 
-    let restored = moved(&mut other, Some(&s.ben), RESTORE_ROOM, s.garden);
-    done(restored, &RESTORE_ROOM);
+    accepted(&mut other, Some(&s.ben), RESTORE_ROOM, s.garden);
     s.v.exchange_with(&mut other);
     assert_eq!(s.bens_list(), s.list(Some("active"), Some("active")));
 }

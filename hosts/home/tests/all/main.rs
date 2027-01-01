@@ -1,5 +1,6 @@
 //! Tests run under their file stem. Files listed in tests/own_process.txt run separately.
 
+mod code;
 mod far;
 #[path = "../../src/inference.rs"]
 mod inference;
@@ -12,6 +13,7 @@ mod native;
 mod project;
 mod quickjs;
 mod recall;
+mod sandbox;
 #[path = "../seat_window_support/mod.rs"]
 mod seat_window_support;
 

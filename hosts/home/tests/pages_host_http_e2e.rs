@@ -8,9 +8,10 @@ use proofs_host::kit::artifact;
 use proofs_host::program::{Home, Staying, read, text};
 use serde_json::{Value, json};
 use std::net::SocketAddr;
+use std::path::Path;
 
-fn start(home: &Home) -> PagesHost {
-    let mut config = PagesConfig::new(&home.seats, home.owner_key("review").folder);
+fn start(home: &Home, door: &Path) -> PagesHost {
+    let mut config = PagesConfig::new(door, home.owner_key("review").folder);
     config.place = home.place.clone();
     PagesHost::start(config).unwrap()
 }
@@ -40,9 +41,9 @@ fn publish(home: &Home, uploaded: &Value, pointer: &str) {
 fn pages_host_serves_shell_and_isolated_content_origin_with_strict_csp() {
     let home = Home::with(&["artifacts"]);
     let html = b"<!doctype html><script>document.title='Report'</script>";
-    let upload = upload(&home, "text/html", html);
-    let file = text(&upload["file"]);
-    let host = start(&home);
+    let report = upload(&home, "text/html", html);
+    let file = text(&report["file"]);
+    let host = start(&home, &home.seats);
     let shell = reviewer(host.shell_addr);
     let content = reviewer(host.content_addr);
     let origin = format!("http://{}", host.content_addr);
@@ -65,7 +66,7 @@ fn pages_host_serves_shell_and_isolated_content_origin_with_strict_csp() {
     let path = format!("/u/{file}");
     assert_eq!(shell.get(&path).status, 404);
     assert_eq!(content.get(&path).status, 404, "not published yet");
-    publish(&home, &upload, "Published");
+    publish(&home, &report, "Published");
     let served = content.header("Cookie", "private=secret").get(&path);
     assert_eq!(served.status, 200);
     assert_eq!(served.body, html);
@@ -94,20 +95,9 @@ fn pages_host_serves_shell_and_isolated_content_origin_with_strict_csp() {
         assert_eq!(headers["x-content-type-options"], "nosniff");
         assert_eq!(headers["referrer-policy"], "no-referrer");
     }
-    let addresses = [host.shell_addr, host.content_addr];
-    host.shutdown();
-    for addr in addresses {
-        assert!(std::net::TcpStream::connect(addr).is_err());
-    }
-}
-
-#[test]
-fn a_page_is_shown_from_its_preview_until_it_is_published() {
-    let home = Home::with(&["artifacts"]);
     let draft = upload(&home, "text/html", b"draft");
-    let host = start(&home);
-    let content = reviewer(host.content_addr);
     let path = format!("/u/{}", text(&draft["file"]));
+    let content = reviewer(host.content_addr);
     publish(&home, &draft, "Preview");
     assert_eq!(content.get(&path).body, b"draft");
     publish(&home, &draft, "Published");
@@ -116,17 +106,21 @@ fn a_page_is_shown_from_its_preview_until_it_is_published() {
     });
     publish(&home, &home.owner("artifacts.upload", next), "Preview");
     assert_eq!(content.get(&path).body, b"draft");
+    let addresses = [host.shell_addr, host.content_addr];
+    host.shutdown();
+    for addr in addresses {
+        assert!(std::net::TcpStream::connect(addr).is_err());
+    }
 }
 
 #[test]
-fn pages_host_binary_media_streams_raw_bytes_etag_and_304_not_modified() {
+fn media_requires_identity_supports_cache_validation_and_never_serves_html() {
     let home = Home::with(&["artifacts"]);
     let bytes: Vec<_> = (0..=255u8).cycle().take(70_003).collect();
     let uploaded = upload(&home, "image/webp", &bytes);
     let path = format!("/media/artifact/{}", text(&uploaded["file"]));
-    let host = start(&home);
-    let shell = reviewer(host.shell_addr);
-    let media = shell.get(&path);
+    let host = start(&home, &home.seats);
+    let media = reviewer(host.shell_addr).get(&path);
     assert_eq!(media.status, 200);
     assert_eq!(media.body, bytes);
     let hash = BlobHash::of(&bytes).to_hex();
@@ -138,7 +132,7 @@ fn pages_host_binary_media_streams_raw_bytes_etag_and_304_not_modified() {
         media.headers["cache-control"],
         "private, max-age=31536000, immutable"
     );
-    let cache = shell.header("If-None-Match", &tag);
+    let cache = reviewer(host.shell_addr).header("If-None-Match", &tag);
     let hit = cache.get(&path);
     assert_eq!(hit.status, 304);
     assert!(hit.body.is_empty());
@@ -150,12 +144,7 @@ fn pages_host_binary_media_streams_raw_bytes_etag_and_304_not_modified() {
         assert_eq!(preview.headers["x-oneiron-preview"], "original");
         assert_eq!(preview.body, bytes);
     }
-}
 
-#[test]
-fn pages_host_rejects_missing_tailnet_identity_and_never_serves_html_on_media() {
-    let home = Home::with(&["artifacts"]);
-    let host = start(&home);
     let shell = reviewer(host.shell_addr);
     assert_eq!(Client::new(host.shell_addr).get("/").status, 403);
     assert_eq!(Client::new(host.content_addr).get("/u/").status, 403);
@@ -205,7 +194,7 @@ fn pages_host_reads_a_file_part_in_its_turn() {
     let turn = home.owner("talk.turn.post", post)["turn"].take();
     let seen = home.owner("talk.read.turn", json!({"room":room, "turn":turn}));
     let part = text(&seen["turn_files"][0]["parts"][0]["part"]);
-    let host = start(&home);
+    let host = start(&home, &home.seats);
     let path = format!("/media/turn/{}/{}/{part}", text(&room), text(&turn));
     let media = reviewer(host.shell_addr).get(&path);
     assert_eq!(media.body, bytes);
@@ -231,9 +220,7 @@ fn review_uses_the_configured_place_and_only_the_shell_can_call_it() {
     );
     let file = text(&revision["manifest"]["file"]);
     let between = Between::new(&home.seats, |_| None);
-    let mut config = PagesConfig::new(&between.door, home.owner_key("reader").folder);
-    config.place = home.place.clone();
-    let host = PagesHost::start(config).unwrap();
+    let host = start(&home, &between.door);
     let shell = reviewer(host.shell_addr);
     let content = reviewer(host.content_addr);
     let page = format!("/api/page/{file}");
@@ -285,6 +272,7 @@ fn tree_root_redirects_to_trailing_slash_so_relative_paths_resolve() {
     let index = br#"<img src="img/a%20b.png"><a href="two.html">Next</a>"#;
     let png = b"\x89PNG\r\n\x1a\n picture";
     let two = b"<p>Second page</p>";
+    // No stock kind exports a tree. Substitute only the published fixture.
     let between = Between::new(&home.seats, move |call| {
         let args = &call["args"];
         if call["verb"] != "artifacts.tree.read"
@@ -304,9 +292,7 @@ fn tree_root_redirects_to_trailing_slash_so_relative_paths_resolve() {
             "total":bytes.len(),"hash":BlobHash::of(bytes)
         }}}))
     });
-    let mut config = PagesConfig::new(&between.door, home.owner_key("reader").folder);
-    config.place = home.place.clone();
-    let host = PagesHost::start(config).unwrap();
+    let host = start(&home, &between.door);
     let content = reviewer(host.content_addr);
 
     let redirect = content.get(&format!("/u/{}", text(file)));
@@ -321,54 +307,31 @@ fn tree_root_redirects_to_trailing_slash_so_relative_paths_resolve() {
     assert!(csp.contains("sandbox allow-scripts"));
     assert!(redirect.body.is_empty());
 
-    let root = content.get(location);
-    assert_eq!(root.status, 200);
-    assert_eq!(root.headers["content-type"], "text/html; charset=utf-8");
-    assert_eq!(root.body, index);
-    let image = content.get(&format!("{location}img/a%20b.png"));
-    assert_eq!(image.status, 200);
-    assert_eq!(image.headers["content-type"], "image/png");
-    assert_eq!(image.body, png);
-    let next = content.get(&format!("{location}two.html"));
-    assert_eq!(next.status, 200);
-    assert_eq!(next.headers["content-type"], "text/html; charset=utf-8");
-    assert_eq!(next.body, two);
+    for (suffix, kind, body) in [
+        ("", "text/html; charset=utf-8", index.as_slice()),
+        ("img/a%20b.png", "image/png", png),
+        ("two.html", "text/html; charset=utf-8", two),
+    ] {
+        let response = content.get(&format!("{location}{suffix}"));
+        assert_eq!(response.status, 200);
+        assert_eq!(response.headers["content-type"], kind);
+        assert_eq!(response.body, body);
+    }
 
     let page = content.get(&format!("/u/{}", text(&single["file"])));
     assert_eq!(page.status, 200);
     assert_eq!(page.body, b"single page");
     let unpublished = content.get(&format!("/u/{}", text(&missing["file"])));
     assert_eq!(unpublished.status, 404);
-}
 
-#[test]
-fn content_reads_only_normalized_paths_under_the_published_tree() {
-    let home = Home::with(&["artifacts"]);
-    let file = home.first_person();
-    let key = artifact(file);
-    // No stock kind exports a tree. Answer this one entry at the laboratory door.
-    let between = Between::new(&home.seats, move |call| {
-        let args = &call["args"];
-        if call["verb"] != "artifacts.tree.read"
-            || args["artifact"] != key
-            || args["at"] != json!({"Pointer":"Published"})
-            || args["path"] != "img/a b.png"
-        {
-            return None;
-        }
-        let bytes = b"a picture";
-        Some(json!({"result":{"answer":"done","output":{
-            "version":1,"path":args["path"],"bytes":bytes,
-            "total":bytes.len(),"hash":BlobHash::of(bytes)
-        }}}))
-    });
+    // A second host with its default place must reject malformed paths before asking the door.
     let config = PagesConfig::new(&between.door, home.owner_key("reader").folder);
     let host = PagesHost::start(config).unwrap();
     let content = reviewer(host.content_addr);
     let path = format!("/u/{}", text(file));
     let image = content.get(&format!("{path}/img/a%20b.png"));
     assert_eq!(image.headers["content-type"], "image/png");
-    assert_eq!(image.body, b"a picture");
+    assert_eq!(image.body, png);
     let before = between.asked().len();
     for bad in ["../key", "a/%2e%2E/b", "a%00b", "x%5cy", "%ff", "bad%"] {
         assert_eq!(content.get(&format!("{path}/{bad}")).status, 400);

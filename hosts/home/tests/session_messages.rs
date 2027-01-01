@@ -1,25 +1,25 @@
-//! `oneiron session-messages SESSION` prints a kept session as one Messages history: read whole over its pages and the
-//! payloads kept apart, every secret out of every field with the words around it left, calls and results still linked;
-//! and nothing at all when a part of it cannot be read. The door stands in for `talk.read.session`.
+//! Session export must fetch every page and binding before it can redact across message boundaries.
 use proofs_host::program::program;
 use proofs_host::seats::at_a_door;
 use proofs_host::shows;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::process::{Command, Output};
+
+type Payloads = BTreeMap<&'static str, Vec<u8>>;
 
 const SESSION: &str = "session-tides-1";
 const MARK: &str = "[redacted]";
 /// The most bytes of a payload one read gives: it cuts through letters and through a secret.
 const CHUNK: usize = 1021;
 
-/// What the program prints of a session kept in these pages, its payloads apart.
-fn export(session: &str, pages: &[Value], payloads: &Value) -> Output {
+fn export(session: &str, pages: &[Value], payloads: &Payloads) -> Output {
     let read = |args: &Value| -> Option<Value> {
         if args["session"] != SESSION {
             return None;
         }
         if let Some(binding) = args.get("binding") {
-            let payload = payloads[binding.as_str()?].as_str()?.as_bytes();
+            let payload = payloads.get(binding.as_str()?)?;
             let from = args["offset"].as_u64()? as usize;
             let to = payload.len().min(from + CHUNK);
             let next = (to < payload.len()).then_some(to);
@@ -45,8 +45,7 @@ fn export(session: &str, pages: &[Value], payloads: &Value) -> Output {
     })
 }
 
-fn history(pages: &[Value], payloads: &Value) -> Value {
-    let out = export(SESSION, pages, payloads);
+fn history(out: Output) -> Value {
     assert!(out.status.success() && out.stderr.is_empty(), "{out:?}");
     serde_json::from_slice(&out.stdout).unwrap()
 }
@@ -90,8 +89,11 @@ fn pages_and_payloads_are_read_whole_before_they_are_told() {
     let long = "Der Zähler läuft: \u{1f30a} höchster Stand.\n".repeat(100);
     let output = format!("{long}then {} and the last line", key("Cd46"));
     let input = json!({"files": ["ä".repeat(600)], "dry": true});
-    let payloads = json!({"output": output, "input": input.to_string()});
-    let apart = |binding: &str| json!({"binding": binding, "length": payloads[binding].as_str().unwrap().len()});
+    let payloads = Payloads::from([
+        ("output", output.into_bytes()),
+        ("input", serde_json::to_vec(&input).unwrap()),
+    ]);
+    let apart = |binding: &str| json!({"binding": binding, "length": payloads[binding].len()});
     let pages = [
         json!([message("user", json!([text("Only said.")]))]),
         json!([message(
@@ -111,14 +113,14 @@ fn pages_and_payloads_are_read_whole_before_they_are_told() {
         )]),
     ];
     let kept = format!("{long}then {MARK} and the last line");
-    shows!(history(&pages, &payloads), {"messages": [
+    shows!(history(export(SESSION, &pages, &payloads)), {"messages": [
         {"role": "user", "content": [block("Only said.")]},
         {"role": "assistant", "content": [used("c-1", input), used("c-2", json!({"input": "ls -la"})), used("c-3", json!({"input": null}))]},
         {"role": "user", "content": [told("c-1", &kept), told("c-2", "[1.5,null]")]}
     ]});
     // One payload short of its length, one that is gone, another session: nothing on stdout, no name on stderr.
     let mut short = apart("output");
-    short["length"] = json!(output.len() + 1);
+    short["length"] = json!(payloads["output"].len() + 1);
     let gone = json!({"binding": "gone", "length": 9});
     for (session, part) in [
         (SESSION, short),
@@ -131,6 +133,27 @@ fn pages_and_payloads_are_read_whole_before_they_are_told() {
         let why = String::from_utf8_lossy(&out.stderr);
         assert!(!why.contains("session-other"), "{why}");
     }
+}
+
+#[test]
+fn binary_tool_outputs_keep_their_bytes_in_standard_base64() {
+    let parts = (1..=3)
+        .map(|n| {
+            result(
+                &n.to_string(),
+                json!({"binding": n.to_string(), "length": n}),
+            )
+        })
+        .collect();
+    let page = json!([message("tool", Value::Array(parts))]);
+    let payloads = Payloads::from([
+        ("1", vec![255]),
+        ("2", vec![255, 238]),
+        ("3", vec![255, 238, 0]),
+    ]);
+    shows!(history(export(SESSION, &[page], &payloads)), {"messages": [
+        {"role": "user", "content": [told("1", "/w=="), told("2", "/+4="), told("3", "/+4A")]}
+    ]});
 }
 
 #[test]
@@ -161,7 +184,7 @@ fn no_field_lets_a_secret_out_and_the_words_around_it_stay() {
             json!([result(&second, json!({"private_key": pem, "scopes": ["read"]})), result(&first, json!(format!("ann is in\nwith {password}\tas asked"))), {"kind": "image", "url": format!("https://tide.example/{key}/map.png")}])
         ),
     ]);
-    let out = export(SESSION, std::slice::from_ref(&page), &Value::Null);
+    let out = export(SESSION, &[page], &Payloads::new());
     for bytes in [&out.stdout, &out.stderr] {
         let bytes = String::from_utf8_lossy(bytes);
         for secret in [&key, &other, &password, head, tail, "MIIEvAbc09"] {
@@ -170,7 +193,7 @@ fn no_field_lets_a_secret_out_and_the_words_around_it_stay() {
     }
     let [first, second] = ["", "-2"].map(|n| format!("call_{MARK}{n}"));
     let account = json!({"private_key": MARK, "scopes": ["read"]}).to_string();
-    shows!(history(&[page], &Value::Null), {"system": format!("Never print {MARK}."), "messages": [
+    shows!(history(out), {"system": format!("Never print {MARK}."), "messages": [
         {"role": "user", "content": [block(&format!("My first half is {MARK}"))]},
         {"role": "user", "content": [block(&format!("{MARK} and that was all of it."))]},
         {"role": "assistant", "content": [{"type": "thinking", "thinking": format!("They gave {MARK}"), "signature": MARK}, used(&first, sign_in(MARK)), used(&second, json!({}))]},

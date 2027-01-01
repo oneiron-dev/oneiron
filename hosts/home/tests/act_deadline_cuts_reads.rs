@@ -1,8 +1,7 @@
-//! A deadline ends the core's reads on their way, and not once they are through (row
-//! an-acts-deadline-cuts-the-cores-reads). What a cut read gives is told on a clock that moves a millisecond with each
-//! look at it, so a deadline meets every look of a read in turn, on a fast machine and on a slow one. That the answer
-//! comes in time is measured at the door of the program itself, over ten thousand long turns.
+//! A simulated clock advances each read through every possible cutoff.
+//! The served vault has a separate wall-clock latency requirement.
 
+use crate::recall::{alone, ms, report};
 use core_gate::core_body::part_a::memory::{
     PUT_RECORD, PutRecordInput, SEARCH, SearchHit, SearchQuery,
 };
@@ -15,6 +14,7 @@ use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::RowKey;
 use pack_recall_ranking::forms::{ArmAsked, ArmRows, AskArgs, Mark, Reply, Why};
 use pack_recall_ranking::{arms, body, declaration, verbs};
+use proofs_host::kit::list;
 use proofs_host::program::{Home, shown};
 use proofs_host::{Build, MillisecondALook, Vault, decode, done};
 use serde::Serialize;
@@ -22,7 +22,6 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// More records than a read still looks at when its time is over.
 const RECORDS: usize = 40;
 
 fn place() -> Place {
@@ -30,9 +29,7 @@ fn place() -> Place {
     Place::whole_world(world)
 }
 
-/// The output of an act of the Owner's whose frame carries this deadline, and whether its receipt says that it is of a
-/// part. An act that is refused or held fails the test. The core's search acts at the place of the call: its frame names
-/// none.
+/// The search frame inherits the place of its call. Other frames specify it.
 fn act<T: Serialize>(
     vault: &mut Vault,
     verb: Name,
@@ -49,12 +46,11 @@ fn act<T: Serialize>(
     (output, receipt.partial)
 }
 
-/// Asks with a deadline of 1 ms, then of 2, and so on, up to the first that is not met. Every answer is of rows of the
-/// whole one, and the one no deadline cut is the whole: what is given with no deadline.
+/// Every partial result is a subset of the complete result.
 fn cut_at_every_look(mut ask: impl FnMut(Option<u64>) -> (Vec<RowKey>, bool)) {
     let (whole, cut) = ask(None);
     assert_eq!((whole.len(), cut), (RECORDS, false), "with no deadline");
-    let mut found = Vec::new();
+    let mut partial_hit = false;
     for ms in 1.. {
         let (rows, cut) = ask(Some(ms));
         if !cut {
@@ -62,19 +58,17 @@ fn cut_at_every_look(mut ask: impl FnMut(Option<u64>) -> (Vec<RowKey>, bool)) {
             break;
         }
         assert!(rows.iter().all(|row| whole.contains(row)), "{ms} ms");
-        found.push(rows.len());
+        if ms == 1 {
+            assert!(rows.is_empty(), "1 ms ends before the first hit");
+        }
+        partial_hit |= (1..RECORDS).contains(&rows.len());
     }
-    assert_eq!(found.first(), Some(&0), "1 ms ends before the first hit");
-    let a_part = |rows: &usize| (1..RECORDS).contains(rows);
     assert!(
-        found.iter().any(a_part),
-        "a later one on the way: {found:?}"
+        partial_hit,
+        "at least one partial answer must contain a hit"
     );
 }
 
-/// `memory.search` and an arm of the pack asked as a verb by the deadline of their own frame, and `recall.ask` by the
-/// one it is asked with, which the pack hands on to the core's reads: none is ever refused for it. Of a deadline in the
-/// frame and one in the question the sooner holds. A write is never cut: the records are put under a deadline of 1 ms.
 #[test]
 fn a_tight_deadline_ends_a_read_of_the_core_on_its_way_and_the_act_gives_what_it_found() {
     let build = Build::default().with_pack(declaration(), body());
@@ -146,17 +140,10 @@ fn a_tight_deadline_ends_a_read_of_the_core_on_its_way_and_the_act_gives_what_it
     assert_eq!((reply.mark, partial), (Mark::Partial, true));
 }
 
-/// How many turns the served vault holds: the ten thousand the bar is set for, or, in a debug build, whose times say
-/// nothing, a few.
+// The release bar uses 10,000 turns of about 2,100 characters each.
 const TURNS: usize = if cfg!(debug_assertions) { 300 } else { 10_000 };
-
-/// How many of them one line of the door carries.
 const A_LINE: usize = 100;
-
 const DEADLINE_MS: u64 = 5;
-
-/// Within so long an ask with that deadline is answered, at the 95th percentile, as its caller at the door sees it.
-const WITHIN: Duration = Duration::from_millis(15);
 
 /// Made-up talk by a fixed rule: each run writes the same turns and asks the same questions. As in any talk, a few of
 /// its words are said all the time and most of them seldom.
@@ -193,17 +180,9 @@ impl Talk {
     }
 }
 
-fn list(value: &Value) -> &Vec<Value> {
-    value
-        .as_array()
-        .unwrap_or_else(|| panic!("a list: {value}"))
-}
-
-/// Over ten thousand turns of some 2,100 characters each, an ask with a deadline of 5 ms is answered within 15 ms at the
-/// 95th percentile: `partial` and naming the deadline, or whole and with its caller by then, and never with an error.
-/// With no deadline named the ask is what it was: the rows of one whose deadline is an hour off, and not `partial`.
 #[test]
 fn a_recall_with_a_deadline_of_5_ms_is_answered_in_time_over_ten_thousand_long_turns() {
+    let _serial = alone();
     let home = Home::with(&["recall"]);
     let mut talk = Talk(0x2545_f491_4f6c_dd1d);
     for line in 0..TURNS / A_LINE {
@@ -217,6 +196,7 @@ fn a_recall_with_a_deadline_of_5_ms_is_answered_in_time_over_ten_thousand_long_t
         let answer = home.ask("calls", json!({ "calls": calls }));
         let answers = &answer["result"]["answers"];
         let done = |turn: &Value| turn["result"]["answer"] == "done";
+        assert_eq!(list(answers).len(), A_LINE);
         assert!(list(answers).iter().all(done), "{}", shown(&answer));
     }
     let questions: Vec<String> = (0..100).map(|_| talk.words(8)).collect();
@@ -239,7 +219,7 @@ fn a_recall_with_a_deadline_of_5_ms_is_answered_in_time_over_ten_thousand_long_t
     let named = json!({"Deadline": {"deadline_ms": DEADLINE_MS}});
     let round = || {
         let (mut partial, mut late) = (0, 0);
-        let mut times: Vec<Duration> = Vec::new();
+        let mut times = Vec::new();
         for question in &questions {
             let started = Instant::now();
             let reply = ask(question, Some(DEADLINE_MS));
@@ -253,14 +233,12 @@ fn a_recall_with_a_deadline_of_5_ms_is_answered_in_time_over_ten_thousand_long_t
             );
             partial += usize::from(cut);
             late += usize::from(!cut && took > Duration::from_millis(DEADLINE_MS));
-            times.push(took);
+            times.push(ms(took));
         }
-        times.sort();
-        let p95 = times[times.len() * 95 / 100 - 1];
-        println!(
-            "{TURNS} turns, a deadline of {DEADLINE_MS} ms: p95 {p95:?}, {partial} partial, {late} whole and late"
+        let label = format!(
+            "{TURNS} turns, {DEADLINE_MS} ms deadline, {partial} partial, {late} whole and late"
         );
-        p95 <= WITHIN && late == 0
+        report(&label, times) <= 15.0 && late == 0
     };
     // What else the machine does can only make a round longer: the best of three counts.
     let in_time = (0..3).any(|_| round() || cfg!(debug_assertions));

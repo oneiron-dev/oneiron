@@ -22,11 +22,14 @@ FA=$1 PA=$2 KA=$3 SEAT_A=$4 COMPANY=$5 ROOM=$6 LEAD=$7 KB=$3 OWNER=owner A_VAULT
 
 fn installer(kit: &Kit, copy: &Path, mode: &str) -> Command {
     let mut install = Command::new("python3");
-    install.current_dir(TREE).env_clear();
-    install.env("HOME", kit.file("home"));
-    install.args(["-I", "kits/claude/install.py", "--mode", mode]);
-    install.arg("--kit").arg(kit.file("kit.txt"));
-    install.arg("--seat").arg(copy);
+    install
+        .current_dir(TREE)
+        .env_clear()
+        .env("HOME", kit.file("home"))
+        .args(["-I", "kits/claude/install.py", "--mode", mode, "--kit"])
+        .arg(kit.file("kit.txt"))
+        .arg("--seat")
+        .arg(copy);
     install
 }
 
@@ -38,22 +41,17 @@ struct Claude<'a> {
 }
 
 impl Claude<'_> {
-    /// Installed twice, the second time over what stands: the same files.
     fn install<'a>(kit: &'a Kit, mode: &str) -> Claude<'a> {
         let copy = kit.file(&format!("{mode} copy"));
         fs::create_dir(&copy).unwrap();
-        let read = |name: &str| -> Value {
-            serde_json::from_slice(&fs::read(copy.join(name)).unwrap()).unwrap()
-        };
-        let mut before = Value::Null;
-        for _ in 0..2 {
+        let install = || {
             said(installer(kit, &copy, mode).output().unwrap());
-            let files = json!([read(".claude/settings.json"), read(".mcp.json")]);
-            assert!(before.is_null() || files == before);
-            before = files;
-        }
-        let server = before[1]["mcpServers"]["oneiron"].take();
-        let settings = before[0].take();
+            [".claude/settings.json", ".mcp.json"].map(|path| fs::read(copy.join(path)).unwrap())
+        };
+        let files = install();
+        assert_eq!(install(), files, "reinstall changed kit files");
+        let [settings, mut mcp] = files.map(|file| serde_json::from_slice::<Value>(&file).unwrap());
+        let server = mcp["mcpServers"]["oneiron"].take();
         Claude {
             kit,
             copy,
@@ -78,7 +76,6 @@ impl Claude<'_> {
         out
     }
 
-    /// The one command the settings have for this event.
     fn send(&self, event: &Value) -> String {
         let groups = list(&self.settings["hooks"][text(&event["hook_event_name"])]);
         assert_eq!((groups.len(), &groups[0]["matcher"]), (1, &event["source"]));
@@ -151,14 +148,12 @@ fn claude_kit_events() {
     claude.send(&stop);
     let turns = kit.said_in(&room);
     assert_eq!((turns.len(), &turns[0]["end"]), (1, &json!("Complete")));
-    let kept = words(&turns[0]);
-    for part in [
-        "Count pears",
-        "Nine baskets",
-        text(&written["output"]["note"]),
-    ] {
-        assert!(kept.contains(part), "{kept}");
-    }
+    let note = text(&written["output"]["note"]);
+    crate::kept::words(
+        &words(&turns[0]),
+        &["Count pears", "Nine baskets", note],
+        &[],
+    );
 
     // Far: the same over ssh, each word as it was written; a failed turn carries no word of its error.
     script(&kit.file("home"), "ssh", SSH);
@@ -203,8 +198,7 @@ fn a_line_that_may_run_for_another_seat_stops_the_installer() {
     let settings = claude.copy.join(".claude/settings.json");
     let mcp = claude.copy.join(".mcp.json");
     let own = json!({"ONEIRON_DOOR": kit.seats, "ONEIRON_AS": seat.folder, "ONEIRON_PLACE": kit.place.to_string(), "ONEIRON_ROOM": room});
-    let mut other = own.clone();
-    other["ONEIRON_AS"] = json!("/other/key");
+    let other = proofs_host::program::with(&own, json!({"ONEIRON_AS":"/other/key"}));
     let leave = |settings_are: &Value, servers: &Value| {
         fs::write(&settings, settings_are.to_string()).unwrap();
         fs::write(&mcp, json!({ "mcpServers": servers }).to_string()).unwrap();

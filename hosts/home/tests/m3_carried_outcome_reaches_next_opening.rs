@@ -2,6 +2,9 @@
 //! into the room by the carrier, never as the Owner's word, and shown again until a turn of the lead's is complete.
 // Carrying runs a shell turn under the Linux clock's private PID namespace.
 #![cfg(target_os = "linux")]
+#[path = "all/handoffs.rs"]
+mod handoffs;
+use handoffs::{HANDLERS, authorized_requests};
 use host_node::clock::handoff::{Outcome, Request, Status};
 use proofs_host::program::{kit_env, text};
 use proofs_host::seats::clock::{Carrying, Clock};
@@ -9,7 +12,6 @@ use proofs_host::seats::key_of;
 use proofs_host::shows;
 use serde_json::{Value, json};
 
-const KINDS: [&str; 3] = ["fetch", "queue-order", "picture"];
 const ANSWER: &str = "an answer in the room";
 /// A lead that keeps its opening and ends its turn, or breaks off while the test says so.
 const HARNESS: &str = "cat > \"../prompt-$ONEIRON_SESSION\"
@@ -33,7 +35,7 @@ fn accepted(l: &Carrying) -> (Clock, Vec<Value>) {
         l.home
             .asks_for(&l.team.lead, kind, &format!("The words of {kind}"))
     };
-    let requests = KINDS.iter().map(|kind| request(kind)).collect();
+    let requests = HANDLERS.iter().map(|kind| request(kind)).collect();
     l.home.wakes("resumed");
     let mut clock = l.start();
     clock.until("every request", || l.all_accepted());
@@ -49,8 +51,12 @@ fn opening(l: &Carrying, clock: &mut Clock, n: usize, reason: &str, complete: bo
     let won = &l.home.clock_events("won")[n - 1];
     shows!(won, {"reason": reason, "takes": n, "session": end["session"]});
     assert_eq!(end["outcome"] == "complete", complete, "{end}");
-    let prompt = format!("prompt-{}", text(&end["session"]));
-    std::fs::read_to_string(l.home.file(&prompt)).unwrap()
+    prompt(l, &end)
+}
+
+fn prompt(l: &Carrying, end: &Value) -> String {
+    let path = format!("prompt-{}", text(&end["session"]));
+    std::fs::read_to_string(l.home.file(&path)).unwrap()
 }
 
 fn turns_of_the_carrier(l: &Carrying) -> Vec<Value> {
@@ -140,7 +146,7 @@ fn job_outcome_returns_once_by_named_h7_call() {
 /// to the same request is.
 #[test]
 fn carried_answers_return_once_each_to_entry_lead() {
-    let l = carrying(&KINDS);
+    let l = carrying(&HANDLERS);
     let (mut clock, requests) = accepted(&l);
     for (i, status) in [Status::Done, Status::Failed].into_iter().enumerate() {
         let words = format!("Result {i}: keep <literal> & $words");
@@ -163,7 +169,7 @@ fn carried_answers_return_once_each_to_entry_lead() {
 /// says so once and comes with the next; and what a complete turn read is not shown a third time.
 #[test]
 fn answer_reappears_until_complete_lead_turn_ends() {
-    let l = carrying(&KINDS);
+    let l = carrying(&HANDLERS);
     l.home.wake_limits(1, 1);
     let interrupt = l.home.file("interrupt");
     std::fs::write(&interrupt, "").unwrap();
@@ -195,18 +201,18 @@ fn answer_reappears_until_complete_lead_turn_ends() {
 /// to its words and to the rule; and a carrier whose key is gone hands over nothing more.
 #[test]
 fn open_items_go_to_the_one_handler_the_rule_names() {
-    let l = carrying(&KINDS);
+    let l = carrying(&HANDLERS);
     let (home, team) = (&l.home, &l.team);
     let ask = l.ask_owner();
     let words = "Handle this new request";
-    let requests = KINDS.map(|kind| home.asks_for(&team.lead, kind, words));
+    let requests = HANDLERS.map(|kind| home.asks_for(&team.lead, kind, words));
     home.wakes("paused");
     let mut clock = l.start();
     clock.idles();
     assert!(l.peers.iter().all(|peer| peer.heard().is_empty()));
     home.wakes("resumed");
     clock.until("every request", || l.all_accepted());
-    for ((peer, item), kind) in l.peers.iter().zip(&requests).zip(KINDS) {
+    for ((peer, item), kind) in l.peers.iter().zip(&requests).zip(HANDLERS) {
         let [(accepted, told)] = &peer.accepted()[..] else {
             panic!("one item each")
         };
@@ -226,11 +232,11 @@ fn open_items_go_to_the_one_handler_the_rule_names() {
 /// What finishes while the clock is paused stays open and wakes nobody; after the resume each outcome comes once.
 #[test]
 fn outcomes_of_a_pause_come_once_after_the_resume() {
-    let l = carrying(&KINDS);
+    let l = carrying(&HANDLERS);
     let (mut clock, requests) = accepted(&l);
     l.home.wakes("paused");
     clock.idles();
-    let ends = l.peers.iter().zip(&requests).zip(KINDS);
+    let ends = l.peers.iter().zip(&requests).zip(HANDLERS);
     let outcomes: Vec<_> = ends
         .map(|((peer, item), kind)| peer.finishes(item, Status::Done, &format!("The {kind}")))
         .collect();
@@ -255,15 +261,11 @@ fn outcomes_of_a_pause_come_once_after_the_resume() {
     clock.stop();
     let ends = l.home.clock_taken_ends();
     assert_eq!(l.home.wake(&l.team)["takes"], ends.len());
-    let prompt = |end: &Value| {
-        let name = format!("prompt-{}", text(&end["session"]));
-        std::fs::read_to_string(l.home.file(&name)).unwrap()
-    };
-    let shown: String = ends.iter().map(prompt).collect();
+    let shown: String = ends.iter().map(|end| prompt(&l, end)).collect();
     outcomes
         .iter()
         .for_each(|outcome| carried(&l, &shown, outcome));
-    assert_eq!(turns_of_the_carrier(&l).len(), KINDS.len());
+    assert_eq!(turns_of_the_carrier(&l).len(), HANDLERS.len());
 }
 
 /// Two tickets a lead leaves during one turn are two orders after it, and a second clock makes no third.
@@ -277,11 +279,7 @@ fn two_tickets_left_during_a_turn_become_two_orders() {
     let mut clock = l.start();
     let at_work = home.file("at-work");
     clock.until("the turn", || at_work.exists().then_some(()));
-    let tickets = ["alpha", "beta"].map(|label| {
-        let ticket = home.ticket(team, label, 1_000, |_, order| order["wait"] = json!("No"));
-        home.authorized(team, &ticket);
-        ticket
-    });
+    let requests = authorized_requests(&l);
     let orders = || home.by(&team.lead, "gpu.order.list", Value::Null);
     let count = || orders().as_array().unwrap().len();
     assert_eq!(count(), 0);
@@ -289,8 +287,8 @@ fn two_tickets_left_during_a_turn_become_two_orders() {
     clock.until("both orders", || (count() == 2).then_some(()));
     clock.stop();
     let of_each = || {
-        tickets.each_ref().map(|ticket| {
-            let key = key_of(&ticket["target"]["request"]);
+        requests.each_ref().map(|request| {
+            let key = key_of(request);
             home.by(&team.lead, "gpu.order.by_key", key)["order"].take()
         })
     };
