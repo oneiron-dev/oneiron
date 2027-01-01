@@ -297,23 +297,20 @@ mod tests {
         use std::collections::BTreeMap;
 
         let pair = |packing, spot| Pair { packing, spot };
+        let tier = |name: &str, pairs| Tier {
+            name: name.into(),
+            pairs,
+        };
+        let local = pair(PLAIN, Spot::Memory);
+        let archive = pair(zstd(-1, 0, true), Spot::Folder);
         let custom = Tiers {
             list: vec![
-                Tier {
-                    name: "mine".into(),
-                    pairs: vec![
-                        pair(PLAIN, Spot::Memory),
-                        pair(zstd(-1, 0, true), Spot::Folder),
-                    ],
-                },
-                Tier {
-                    name: WARM.into(),
-                    pairs: vec![pair(zstd(0, 1, false), Spot::Folder)],
-                },
-                Tier {
-                    name: "deep".into(),
-                    pairs: vec![pair(zstd(19, 1024 * 1024, false), Spot::Memory)],
-                },
+                tier("mine", vec![local, archive]),
+                tier(WARM, vec![pair(zstd(0, 1, false), Spot::Folder)]),
+                tier(
+                    "deep",
+                    vec![pair(zstd(19, 1024 * 1024, false), Spot::Memory)],
+                ),
             ],
         };
         for tiers in [Tiers::shipped(), custom, Tiers { list: Vec::new() }] {
@@ -337,32 +334,23 @@ mod tests {
                 ("place".to_owned(), Value::Text(place.to_owned())),
             ]))
         };
-        let good_pair = || pair_value("zstd", 3, 65_536, "folder");
-        let bad: Vec<Value> = vec![
-            Value::Text("hot".into()),
-            Value::List(vec![Value::Text("hot".into())]),
-            Value::List(vec![
-                tier_value("mine", vec![good_pair()]),
-                tier_value("mine", vec![good_pair()]),
-            ]),
-            Value::List(vec![tier_value("", vec![good_pair()])]),
-            Value::List(vec![tier_value("mine", Vec::new())]),
-            Value::List(vec![tier_value(
-                "mine",
-                vec![pair_value("zip", 3, 1, "folder")],
-            )]),
-            Value::List(vec![tier_value(
-                "mine",
-                vec![pair_value("none", 0, 0, "disk")],
-            )]),
-            Value::List(vec![tier_value(
-                "mine",
-                vec![pair_value("zstd", 3, -1, "folder")],
-            )]),
-        ];
-        for value in &bad {
-            assert_eq!(Tiers::of_value(value), None, "{value:?}");
-            assert_eq!(Tiers::in_force(Some(value)), Tiers::shipped(), "{value:?}");
+        let reject = |value: Value| {
+            assert_eq!(Tiers::of_value(&value), None, "{value:?}");
+            assert_eq!(Tiers::in_force(Some(&value)), Tiers::shipped(), "{value:?}");
+        };
+        reject(Value::Text("hot".into()));
+        reject(Value::List(vec![Value::Text("hot".into())]));
+        let valid = pair_value("zstd", 3, 65_536, "folder");
+        let mine = tier_value("mine", vec![valid.clone()]);
+        reject(Value::List(vec![mine.clone(), mine]));
+        reject(Value::List(vec![tier_value("", vec![valid])]));
+        reject(Value::List(vec![tier_value("mine", vec![])]));
+        for bad in [
+            pair_value("zip", 3, 1, "folder"),
+            pair_value("none", 0, 0, "disk"),
+            pair_value("zstd", 3, -1, "folder"),
+        ] {
+            reject(Value::List(vec![tier_value("mine", vec![bad])]));
         }
         assert_eq!(Tiers::in_force(None), Tiers::shipped());
     }
