@@ -560,6 +560,20 @@ impl Words {
         Ok(true)
     }
 
+    /// Refuses words that were read whole from the lists and postings of the file `stand` names, where they come to
+    /// something else than the sums that file holds: a row of it that is not there is never left out in quiet. `pages`:
+    /// the file has entries of the index in pages.
+    pub fn hold_reread(&self, stand: &Stand, pages: bool) -> Result<(), Unread> {
+        let Some(open) = &stand.words else { return Ok(()) };
+        let Some((said, as_many)) = Base::of(open, stand, 0).said_in_all(pages)? else { return Ok(()) };
+        let rows = (self.lists as u64, self.postings as u64, self.kept_documents) == (said.lists, said.postings, said.kept_documents);
+        let documents = if as_many { self.standing == said.standing } else { self.standing <= said.standing };
+        match rows && documents {
+            true => Ok(()),
+            false => Err(damaged("other rows than its sums count")),
+        }
+    }
+
     /// A compaction takes the words to write them: what changes from here on is told apart.
     pub fn freeze(&mut self) {
         self.since = Some(Since {

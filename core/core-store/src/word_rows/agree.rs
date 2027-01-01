@@ -23,8 +23,8 @@ fn mark(of: impl Hash) -> u64 {
 }
 
 /// What the postings of a document are weighed by: a stretch of postings names the number and not the row.
-fn weight(document: u32) -> u64 {
-    mixed(u64::from(document)) | 1
+fn weight(document: u32) -> u128 {
+    u128::from(mixed(u64::from(document)) | 1)
 }
 
 /// What the documents say of the other parts, or the other parts themselves.
@@ -41,11 +41,11 @@ struct Sums {
     /// Each document of a row, under the key of the row.
     of_row: u64,
     /// Each posting under its term, weighed by its document.
-    words: u64,
+    words: u128,
 }
 
 impl Sums {
-    fn list(&mut self, of: &[u8], seq: u64, length: ByChannel, terms: u64, words: u64, large: u64) {
+    fn list(&mut self, of: &[u8], seq: u64, length: ByChannel, terms: u64, words: u128, large: u64) {
         self.lists += 1;
         self.postings += terms;
         add(&mut self.list, mark((of, seq, length, terms, words, large)));
@@ -111,8 +111,13 @@ impl<'a> Agreeing<'a> {
                 let (mut documents, mut frequency) = (Vec::new(), Vec::new());
                 chunk_read(bytes, &mut documents, &mut frequency)?;
                 self.held.under_terms += documents.len() as u64;
+                // Most postings of a term are as frequent as the one before.
+                let (mut of, mut mark) = (frequency[0], word_mark(&term, frequency[0]));
                 for (document, packed) in documents.into_iter().zip(frequency) {
-                    add(&mut self.held.words, word_mark(&term, packed).wrapping_mul(weight(document)));
+                    if packed != of {
+                        (of, mark) = (packed, word_mark(&term, packed));
+                    }
+                    self.held.words = self.held.words.wrapping_add(mark.wrapping_mul(weight(document)));
                 }
             }
             _ => {}
@@ -139,7 +144,7 @@ impl<'a> Agreeing<'a> {
             self.told.alone(&of, doc.seq, doc.length, &term.to_stored(), frequency);
         }
         self.told.under_terms += u64::from(told.terms);
-        add(&mut self.told.words, told.words.wrapping_mul(weight(number)));
+        self.told.words = self.told.words.wrapping_add(told.words.wrapping_mul(weight(number)));
         add(&mut self.told.of_row, mark((&encoded(&doc.of.0)[..], number)));
         Ok(())
     }

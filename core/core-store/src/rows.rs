@@ -758,7 +758,7 @@ impl Rows {
             Posting(RowKey, Row, u64),
             Guard(Vec<u8>, Vec<u8>),
             Kinds(Name, Vec<u8>, Vec<u8>),
-            /// What the lists say again in pages.
+            /// What the lists say again in pages: its sums are held against them in the end.
             Paged,
         }
 
@@ -782,7 +782,7 @@ impl Rows {
             (PART_WORD_META..=PART_WORD_LOTS, Held::Bytes(_)) => Ok(Said::Paged),
             _ => Err(unread("an entry that is none of its own")),
         };
-        let (mut commits, mut sides) = (Vec::new(), Sides::default());
+        let (mut commits, mut sides, mut pages) = (Vec::new(), Sides::default(), false);
         file.each_page(
             stand.files.as_ref(),
             &stand.key,
@@ -800,7 +800,7 @@ impl Rows {
                         }
                         Said::Guard(key, bytes) => drop(sides.guards.insert(key, bytes)),
                         Said::Kinds(table, key, bytes) => sides.kinds.push((table, key, bytes)),
-                        Said::Paged => {}
+                        Said::Paged => pages = true,
                     }
                 }
                 Ok(())
@@ -810,7 +810,7 @@ impl Rows {
             self.words.commit_of(&key, seq);
         }
         match self.words.settle_from(sides, &self.kept) {
-            true => Ok(()),
+            true => self.words.hold_reread(stand, pages),
             false => Err(unread("a count that cannot be read")),
         }
     }

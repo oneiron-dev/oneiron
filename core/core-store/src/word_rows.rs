@@ -287,11 +287,13 @@ impl Doc {
     }
 
     fn document_key(&self) -> Vec<u8> {
-        let (row, place, _, level, marks) = &self.of;
-        let sources = (!marks.is_empty()).then(|| bytes_of(marks));
-        let mut key = partition_key(&row.table, place, *level, sources.as_deref());
-        key.extend(encoded(row));
-        key
+        document_key(&self.of)
+    }
+
+    /// True when this is the count of the word document `kept` at `key`: that row says the same, of the same commit.
+    fn is_count_of(&self, key: &RowKey, kept: &Kept) -> bool {
+        let same = |(of, length): (Header, ByChannel)| of == self.of && length == self.length;
+        self.document.as_deref() == Some(key) && kept.seq == self.seq && document_read(key, &kept.row).is_some_and(same)
     }
 
     /// The whole list with the words in it, as Memory writes it.
@@ -384,6 +386,21 @@ fn total(length: ByChannel) -> u32 {
 fn posting_parts(key: &[u8]) -> Option<(Id, &[u8])> {
     let (term, row) = key.split_at_checked(TERM)?;
     Some((Id::from_stored(term)?, row))
+}
+
+/// The key of the word document of a row with this header.
+fn document_key((row, place, _, level, marks): &Header) -> Vec<u8> {
+    let sources = (!marks.is_empty()).then(|| bytes_of(marks));
+    let mut key = partition_key(&row.table, place, *level, sources.as_deref());
+    key.extend(encoded(row));
+    key
+}
+
+/// What a word document that is a row of its own says; `None` when it does not read as one Memory writes: another kind,
+/// a key that is not the one of its header, bytes that are not the one form of what they hold.
+fn document_read(key: &RowKey, row: &Row) -> Option<(Header, ByChannel)> {
+    let (of, length) = whole::<(Header, ByChannel)>(&row.body)?;
+    (row.kind == TABLE_DOCUMENT && key.table == TABLE_DOCUMENT && key.key == document_key(&of)).then_some((of, length))
 }
 
 /// The encoded key of the row a word document's key ends with.
@@ -828,7 +845,7 @@ impl Words {
         if key.table == TABLE_DOCUMENT {
             self.unfold(rows, row_of_document_key(&key.key));
             self.forget_document(rows, key);
-            match whole::<(Header, ByChannel)>(&row.body).filter(|_| row.kind == TABLE_DOCUMENT) {
+            match document_read(key, row) {
                 Some((of, length)) => {
                     let document = Some(Box::new(key.clone()));
                     self.add(rows, kinds, Doc { document, ..Doc::empty(of, row, seq, length) });
@@ -886,11 +903,20 @@ impl Words {
     }
 
     /// Everything the word index holds of `row` goes: its list says all of it, so a whole list put in its place, or
-    /// the list's delete, takes out also what was written before a list held the words.
+    /// the list's delete, takes out also what was written before a list held the words. A row that a document names and
+    /// that is not the one it counts is not touched: that is damage, and the write is refused.
     fn remove_words(&mut self, rows: &mut KeptRows, row: &[u8]) {
         for number in self.docs_of(row).into_owned() {
-            if let Some(document) = self.said(number).and_then(|said| said.doc.document.clone()) {
-                rows.drop_key(&document);
+            if let Some(said) = self.said(number)
+                && let Some(document) = said.doc.document.as_deref()
+            {
+                if !rows.get(document).is_some_and(|kept| said.doc.is_count_of(document, &kept)) {
+                    if self.fault.seen().is_none() {
+                        self.fault.note(below::damaged("a word document that is not the row kept of it"));
+                    }
+                    return;
+                }
+                rows.drop_key(document);
             }
             self.kill(number);
         }
@@ -946,10 +972,9 @@ impl Words {
     /// where its document is not found the file could not give it or does not say it, and no count is changed for that.
     fn forget_document(&mut self, rows: &KeptRows, key: &RowKey) {
         let Some(kept) = rows.get(key) else { return };
-        let of = whole::<(Header, ByChannel)>(&kept.row.body).filter(|_| kept.row.kind == TABLE_DOCUMENT);
-        let Some((of, _)) = of else { return self.misread(false) };
+        let Some((of, _)) = document_read(key, &kept.row) else { return self.misread(false) };
         let docs = self.docs_of(&encoded(&of.0)).into_owned();
-        let counted = docs.into_iter().find(|n| self.said(*n).is_some_and(|said| said.doc.document.as_deref() == Some(key)));
+        let counted = docs.into_iter().find(|n| self.said(*n).is_some_and(|said| said.doc.is_count_of(key, &kept)));
         match counted {
             Some(number) => self.kill(number),
             None if self.fault.seen().is_some() => {}

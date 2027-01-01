@@ -2,11 +2,11 @@
 //! holds, or be carried over where its parts do not agree. Each file here is either one page that does not open, or
 //! one whose pages all open and say something that another part of it denies.
 
-use super::paged::{CHUNK, Meta, PAGED, ToldPlain, columns_plain, columns_read};
+use super::paged::{CHUNK, Meta, PAGED, PAGED_V2, PAGED_V3, ToldPlain, columns_plain, columns_read};
 use super::paged_tests::*;
 use super::*;
 use crate::pages::file::{Entry, FileName, Held, Slot};
-use crate::pages::{PART_ROWS, PART_WORD_BY_ROW, PART_WORD_COLS, PART_WORD_DOC, PART_WORD_LOTS, PART_WORD_META};
+use crate::pages::{PART_ROWS, PART_WORD_BY_ROW, PART_WORD_COLS, PART_WORD_DOC, PART_WORD_KINDS, PART_WORD_LOTS, PART_WORD_META};
 use crate::tests::*;
 use crate::*;
 use core_base::register::Refusal;
@@ -74,6 +74,10 @@ impl Bench {
 
     fn name(&self) -> FileName {
         words_file(self.store())
+    }
+
+    fn named(self) -> (FileName, Bench) {
+        (self.name(), self)
     }
 
     /// The file of the words is written again in place as `make` leaves it, and the store is opened on it.
@@ -686,7 +690,7 @@ fn no_file_is_written_over_parts_that_deny_each_other() {
     bench.erase();
 }
 
-/// A file whose mark is that of the form before this one is read whole, and nothing of its pages is believed.
+/// A file whose mark is that of a form before this one is read whole, and nothing of its pages is believed but the sums.
 #[test]
 fn a_file_of_the_pages_of_before_is_read_whole_and_written_again() {
     let (dir, fk) = (tempfile::tempdir().unwrap(), Arc::new(FileKey::generate()));
@@ -699,8 +703,8 @@ fn a_file_of_the_pages_of_before_is_read_whole_and_written_again() {
     drop((store, w));
     rewritten_as(dir.path(), &fk, name, |mut slot, mut entry| {
         if slot.key == PAGED {
-            slot.key = b"paged index v2".to_vec();
-        } else if [PART_WORD_COLS, PART_WORD_DOC, PART_WORD_META].contains(&slot.part) {
+            slot.key = PAGED_V2.to_vec();
+        } else if [PART_WORD_COLS, PART_WORD_DOC].contains(&slot.part) {
             *bytes(&mut entry) = vec![1];
         }
         Some((slot, entry))
@@ -711,6 +715,232 @@ fn a_file_of_the_pages_of_before_is_read_whole_and_written_again() {
         assert!(store.snapshot().fault().is_none());
         w.compact_past_image(u64::MAX).unwrap();
         assert!(store.now().rows.words.base.is_some());
+    }
+}
+
+/// What makes an open read a file whole: the mark of a form before, no mark at all, or most numbers being of documents
+/// that have gone.
+const READ_WHOLE: [Option<&[u8]>; 4] = [Some(PAGED_V2), Some(PAGED_V3), Some(b""), None];
+
+/// `entry` as such a file holds it; `None`: it is left out.
+fn read_whole(form: Option<&[u8]>, mut slot: Slot, mut entry: Entry) -> Option<(Slot, Entry)> {
+    match form {
+        Some(b"") if slot.key == PAGED => return None,
+        Some(form) if slot.key == PAGED => slot.key = form.to_vec(),
+        None if slot.part == PART_WORD_META => edited_meta(&mut entry, |meta| meta.next = 70_000),
+        _ => {}
+    }
+    Some((slot, entry))
+}
+
+fn edited_meta(entry: &mut Entry, edit: impl Fn(&mut Meta)) {
+    let mut meta: Meta = postcard::from_bytes(bytes(entry)).unwrap();
+    edit(&mut meta);
+    *bytes(entry) = bytes_of(&meta);
+}
+
+/// A file that is read whole comes to what its sums say, or the open is refused: a list, a posting or a word document
+/// that is not there is never left out in quiet, and no file is written without it.
+#[test]
+fn a_file_read_whole_that_lacks_a_row_its_sums_count_refuses_the_open() {
+    let (key, row) = posting_of(5, 7);
+    let steps = || {
+        let (document, of_it) = document_of(70, [4, 0, 0, 0]);
+        [lists(100, 40), vec![Op::Put { key: key.clone(), row: row.clone() }, Op::Put { key: document, row: of_it }]].concat()
+    };
+    let posting = Slot { part: PART_ROWS, table: TABLE_POSTING, key: key.key.clone() };
+    let list = Slot { part: PART_ROWS, table: TABLE_LIST, key: encoded(&of_row(120)) };
+    let meta = own(PART_WORD_META, super::paged::META);
+    let kept = own(PART_WORD_KINDS, super::image::KEPT_AS_ROWS);
+    let opened = |form: Option<&[u8]>, edit: &dyn Fn(&Slot, &mut Entry) -> bool| {
+        let (name, Bench { dir, fk, open }) = Bench::compacted(steps()).named();
+        drop(open);
+        rewritten_as(dir.path(), &fk, name, |slot, mut entry| {
+            edit(&slot, &mut entry).then(|| read_whole(form, slot, entry)).flatten()
+        });
+        let open = (JOURNAL.open_on)(Arc::new(FolderFiles::new(dir.path())), fk.clone(), BUILD);
+        open.map(|open| Bench { dir, fk, open: Some(open) })
+    };
+    for form in READ_WHOLE {
+        let mut bench = opened(form, &|_, _| true).expect("it is all there");
+        assert!(bench.store().now().rows.words.base.is_none(), "read whole: {form:?}");
+        let postings = |bench: &Bench| bench.store().snapshot().raw_rows().filter(|(key, _)| key.table == TABLE_POSTING).count();
+        assert_eq!(postings(&bench), 121);
+        bench.erase();
+        bench.reopen();
+        assert!(bench.store().now().rows.words.base.is_some());
+        assert_eq!(postings(&bench), 121);
+
+        for lacks in [&posting, &list, &meta, &kept] {
+            damaged_by(opened(form, &|slot, _| slot != lacks).err());
+        }
+        if form.is_some() {
+            let cut = opened(form, &|slot, entry| {
+                if *slot == meta {
+                    *bytes(entry) = vec![1];
+                }
+                true
+            });
+            damaged_by(cut.err());
+        }
+        let edits: [fn(&mut Meta); 4] =
+            [|meta| meta.postings += 1, |meta| meta.lists -= 1, |meta| meta.kept_documents = 0, |meta| (meta.standing, meta.next) = (meta.standing + 1, meta.next + 1)];
+        for (n, edit) in edits.into_iter().enumerate() {
+            let refused = opened(form, &|slot, entry| {
+                if *slot == meta {
+                    edited_meta(entry, edit);
+                }
+                true
+            });
+            // A build that wrote the second form held some documents apart that are one now.
+            if n == 3 && form == Some(PAGED_V2) {
+                assert!(refused.is_ok());
+            } else {
+                damaged_by(refused.err());
+            }
+        }
+    }
+}
+
+/// The same with most numbers really gone, as erases and deletes leave them, and not by an edit of the sums.
+#[test]
+fn a_posting_that_is_not_there_refuses_the_open_that_numbers_the_documents_anew() {
+    let (key, row) = posting_of(5, 7);
+    let lacks = Slot { part: PART_ROWS, table: TABLE_POSTING, key: key.key.clone() };
+    let many = 66_000;
+    for whole in [true, false] {
+        let mut bench = Bench::compacted(lists(1_000, many));
+        bench.write((1_000..1_000 + many).map(gone).collect()).unwrap();
+        bench.write([lists(100, 40), vec![Op::Put { key: key.clone(), row: row.clone() }]].concat()).unwrap();
+        bench.erase();
+        let (name, Bench { dir, fk, open }) = bench.named();
+        drop(open);
+        rewritten(dir.path(), &fk, name, |slot, _| whole || *slot != lacks);
+        let open = (JOURNAL.open_on)(Arc::new(FolderFiles::new(dir.path())), fk.clone(), BUILD);
+        if whole {
+            let (store, _w) = open.unwrap();
+            assert!(store.now().rows.words.base.is_none(), "numbered anew");
+            assert_eq!(store.snapshot().raw_rows().filter(|(key, _)| key.table == TABLE_POSTING).count(), 121);
+        } else {
+            damaged_by(open.err());
+        }
+    }
+}
+
+/// A document that is the count of a kept word document names that row alone: no write for its row takes another.
+#[test]
+fn a_write_never_drops_a_kept_row_that_its_document_does_not_count() {
+    let (of_5, other) = (document_of(5, [4, 0, 0, 0]), document_of(6, [4, 0, 0, 0]));
+    let put = |(key, row): &(RowKey, Row)| Op::Put { key: key.clone(), row: row.clone() };
+    let list = RowKey::new(TABLE_LIST, encoded(&of_row(7)));
+    let nowhere = RowKey::new(TABLE_DOCUMENT, [&of_5.0.key[..], b"x"].concat());
+    let plain = RowKey::new(TABLE_RECORD, of_5.0.key.clone());
+    for named in [other.0.clone(), list, nowhere, plain] {
+        let mut bench = Bench::compacted([vec![put(&of_5), put(&other)], lists(7, 1)].concat());
+        let number = {
+            let now = bench.store().now();
+            now.rows.words.docs_of(&encoded(&of_row(5)))[0]
+        };
+        bench.rewrite(|slot, entry| {
+            edited_document(slot, entry, number, |told| {
+                assert_eq!(told.1.1.as_ref(), Some(&of_5.0));
+                told.1.1 = Some(named.clone());
+            });
+            true
+        });
+        for step in [lists(5, 1), vec![put(&of_5)], vec![Op::Delete { key: of_5.0.clone() }]] {
+            assert_eq!(bench.write(step).expect_err("of another row").word, words::DAMAGED);
+        }
+        // Row 5 has no list: the delete of none takes nothing.
+        bench.write(vec![gone(5)]).unwrap();
+        let view = bench.store().snapshot();
+        assert_eq!((view.get(&of_5.0).as_ref(), view.get(&other.0).as_ref()), (Some(&of_5.1), Some(&other.1)), "both stand");
+        bench.compaction_refused();
+    }
+
+    // Where the row has a list, kept without the words, the delete of that list is refused too.
+    let header: Header = (of_row(5), place(), Moment(5), 0, vec![]);
+    let body: ListBody = (header, vec![term(0)], Some(4), vec![], true, None);
+    let bare = (RowKey::new(TABLE_LIST, encoded(&of_row(5))), Row::new(TABLE_LIST, place(), stamp(), bytes_of(&body)));
+    for whole in [true, false] {
+        let mut bench = Bench::compacted(vec![put(&bare), put(&of_5), put(&other)]);
+        let number = bench.store().now().rows.words.docs_of(&encoded(&of_row(5)))[0];
+        bench.rewrite(|slot, entry| {
+            if !whole {
+                edited_document(slot, entry, number, |told| told.1.1 = Some(other.0.clone()));
+            }
+            true
+        });
+        let written = bench.write(vec![gone(5)]);
+        let view = bench.store().snapshot();
+        assert_eq!(view.get(&other.0).as_ref(), Some(&other.1));
+        assert_eq!((view.get(&bare.0).is_some(), view.get(&of_5.0).is_some()), (!whole, !whole));
+        match whole {
+            true => drop(written.unwrap()),
+            false => damaged_by(written.err()),
+        }
+    }
+
+    // The key is its own and the row kept there is not the one it counts.
+    for edit in [(|told| told.0.3 += 1) as fn(&mut ToldPlain), |told| told.0.0.2 = Moment(77)] {
+        let mut bench = Bench::compacted(vec![put(&of_5), put(&other)]);
+        let number = bench.store().now().rows.words.docs_of(&encoded(&of_row(5)))[0];
+        bench.rewrite(|slot, entry| {
+            edited_document(slot, entry, number, edit);
+            true
+        });
+        assert_eq!(bench.write(lists(5, 1)).expect_err("another row").word, words::DAMAGED);
+        assert!(bench.store().snapshot().get(&of_5.0).is_some());
+    }
+
+    // Whole, the list takes its own word document out and no other.
+    let mut bench = Bench::compacted(vec![put(&of_5), put(&other)]);
+    bench.write(lists(5, 1)).unwrap();
+    assert_eq!(bench.store().snapshot().get(&other.0).as_ref(), Some(&other.1));
+    bench.erase();
+}
+
+/// Every byte of a term counts where the parts are held against each other, and not its last alone.
+#[test]
+fn a_term_changed_in_any_byte_in_one_part_alone_is_not_written_over() {
+    let changed = |of: Id, at: usize| {
+        let mut stored = of.to_stored();
+        stored[at] ^= 1;
+        Id::from_stored(&stored).unwrap()
+    };
+    let list = Slot { part: PART_ROWS, table: TABLE_LIST, key: encoded(&of_row(5)) };
+    let stretch = [&own_term(5).to_stored()[..], &0u32.to_be_bytes()].concat();
+    for at in [1, 2, 12, 24, 32] {
+        let mut bench = Bench::compacted(lists(0, 40));
+        bench.rewrite(|slot, entry| {
+            if let (true, Held::Row(row)) = (*slot == list, &mut entry.held) {
+                let mut body: ListBody = postcard::from_bytes(&row.body).unwrap();
+                assert_eq!(body.1[1], own_term(5));
+                body.1[1] = changed(own_term(5), at);
+                row.body = bytes_of(&body);
+            }
+            true
+        });
+        let posting = RowKey::new(TABLE_POSTING, [&changed(own_term(5), at).to_stored()[..], &encoded(&of_row(5))].concat());
+        damaged_by(bench.write(vec![Op::Delete { key: posting }]).err());
+        // Last: a store whose compaction was refused takes no write any more.
+        bench.compaction_refused();
+    }
+    // The same under the term: the byte is one that leaves it in its place among the others.
+    for at in [12, 24, 32] {
+        let (name, Bench { dir, fk, open }) = Bench::compacted(lists(0, 40)).named();
+        drop(open);
+        rewritten_as(dir.path(), &fk, name, |mut slot, entry| {
+            if slot.part == PART_WORD_LOTS && slot.key == stretch {
+                slot.key[at] ^= 1;
+            }
+            Some((slot, entry))
+        });
+        let mut bench = Bench { open: Some(open_at(dir.path(), &fk)), dir, fk };
+        bench.compaction_refused();
+    }
+    for at in 1..TERM {
+        assert_ne!(super::paged::word_mark(&own_term(5), 1), super::paged::word_mark(&changed(own_term(5), at), 1));
     }
 }
 

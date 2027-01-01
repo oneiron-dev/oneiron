@@ -2,7 +2,7 @@
 //! count until all are there, and the vaults of before, whose every posting was a row of its own.
 
 use super::{
-    Doc, Guard, Header, Kinds, ListRead, ListReader, PAGE, Segment, Words, encoded, posting_parts,
+    Doc, Guard, Header, Kinds, ListRead, ListReader, PAGE, Segment, Words, document_read, encoded, posting_parts,
     posting_read, whole,
 };
 use crate::rows::{Kept, KeptRows};
@@ -11,7 +11,7 @@ use crate::{Row, RowKey};
 use core_base::fingerprint::Id;
 use core_base::register::Name;
 use core_rows::scope::Place;
-use core_rows::words::{ByChannel, TABLE_DOCUMENT, TABLE_LIST, TABLE_POSTING};
+use core_rows::words::{TABLE_DOCUMENT, TABLE_LIST, TABLE_POSTING};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -256,7 +256,7 @@ impl Words {
 
     /// The mark of a word document kept as a row, uncounted; [`Words::settle`] counts it.
     fn count_document(&mut self, key: &RowKey, Kept { row, seq }: &Kept) {
-        match whole::<(Header, ByChannel)>(&row.body).filter(|_| row.kind == TABLE_DOCUMENT) {
+        match document_read(key, row) {
             Some((of, length)) => {
                 let document = Some(Box::new(key.clone()));
                 self.place(Doc { document, ..Doc::empty(of, row, *seq, length) }, None);

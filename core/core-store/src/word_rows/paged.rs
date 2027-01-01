@@ -7,7 +7,7 @@
 //! under a new number. A read that fails is noted in the moment's [`crate::pages::stand::Fault`], like one of a row.
 
 use super::below::damaged;
-use super::{Doc, Header, Id, LARGE, PAGE, Rest, Sum, TERM, unpacked};
+use super::{Doc, Header, Id, LARGE, PAGE, Rest, Sum, TERM, document_key, unpacked};
 use crate::files::StoreFiles;
 use crate::pages::cache::Cache;
 use crate::pages::file::{Entry, Held, Slot, TOGETHER, Unread};
@@ -18,16 +18,21 @@ use crate::pages::{
 };
 use crate::state::over::OWN;
 use crate::{Row, RowKey, Stamp};
+use core_base::fingerprint::file_hash;
 use core_base::register::Name;
 use core_rows::readers::Readers;
-use core_rows::words::{ByChannel, Facet, NO_FACET, Page, TABLE_LIST, TABLE_POSTING};
+use core_rows::words::{ByChannel, Facet, NO_FACET, Page, TABLE_DOCUMENT, TABLE_LIST, TABLE_POSTING};
 use core_secret::FileKey;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 /// The key of the one entry that says the file holds the index in pages.
-pub(super) const PAGED: &[u8] = b"paged index v3";
+pub(super) const PAGED: &[u8] = b"paged index v4";
+/// The forms in pages of the builds before. A file of one is read whole and written again: of its pages only the sums are
+/// believed ([`Base::said_in_all`]).
+pub(super) const PAGED_V3: &[u8] = b"paged index v3";
+pub(super) const PAGED_V2: &[u8] = b"paged index v2";
 pub(super) const META: &[u8] = b"meta";
 /// The most postings one entry of the file holds.
 pub(super) const CHUNK: usize = 4096;
@@ -121,7 +126,7 @@ pub(super) struct Told {
     pub doc: Doc,
     pub terms: u32,
     /// What its postings sum to ([`word_mark`]): its list, or they themselves, say the same.
-    pub words: u64,
+    pub words: u128,
     /// The terms of postings that came as rows of their own, each with its packed frequency.
     alone: Vec<(Id, u32)>,
     /// The frequencies too large to pack.
@@ -131,20 +136,27 @@ pub(super) struct Told {
 pub(super) type ToldPlain = (
     (Header, Stamp, Option<Readers>, u64, ByChannel),
     (bool, Option<RowKey>),
-    (u32, u64, Vec<(Id, u32)>, Vec<(Id, ByChannel)>),
+    (u32, u128, Vec<(Id, u32)>, Vec<(Id, ByChannel)>),
 );
 
-/// What the posting of `term` with this packed frequency adds to the sum of its document ([`Told::words`]). It lies on
-/// the file, so it is never changed but with [`PAGED`].
-pub(super) fn word_mark(term: &Id, packed: u32) -> u64 {
-    let stored: [u8; TERM] = term.to_stored();
-    let id = stored.last_chunk::<8>().map_or(0, |last| u64::from_le_bytes(*last));
-    mixed(id ^ mixed(u64::from(packed)))
+const MARK_TAG: [u8; 16] = *b"oneiron.wordmark";
+
+/// What the posting of `term` with this packed frequency adds to the sum of its document ([`Told::words`]): the first
+/// half of a BLAKE3 hash over every byte of the stored term, so that no term stands for another. Which document it is of
+/// is no part of it, for a list does not know its number; where that counts, the sum is weighed by it
+/// (`word_rows/agree.rs`). It lies on the file, so it is never changed but with [`PAGED`].
+pub(super) fn word_mark(term: &Id, packed: u32) -> u128 {
+    let mut said = [0u8; 16 + 4 + TERM];
+    said[..16].copy_from_slice(&MARK_TAG);
+    said[16..20].copy_from_slice(&packed.to_le_bytes());
+    said[20..].copy_from_slice(&term.to_stored());
+    let hash = file_hash(&said);
+    u128::from_le_bytes(*hash.first_chunk().expect("a hash is 32 bytes"))
 }
 
 /// What the postings `of` one document sum to.
-pub(super) fn words_sum<'a>(of: impl Iterator<Item = (&'a Id, u32)>) -> u64 {
-    of.fold(0, |sum, (term, packed)| sum.wrapping_add(word_mark(term, packed)))
+pub(super) fn words_sum<'a>(of: impl Iterator<Item = (&'a Id, u32)>) -> u128 {
+    of.fold(0u128, |sum, (term, packed)| sum.wrapping_add(word_mark(term, packed)))
 }
 
 /// Every bit of `n` in every bit (the last step of SplitMix64).
@@ -176,11 +188,12 @@ impl Told {
     fn read(bytes: &[u8]) -> Option<Told> {
         let (said, (list, document), (terms, words, alone, large)): ToldPlain = postcard::from_bytes(bytes).ok()?;
         let (of, stamp, readers, seq, length) = said;
-        // A list says its words itself, and a word document kept as a row has none.
+        // A list says its words itself, and a word document kept as a row has none: its key is the one its own header
+        // makes, so it never names a row of another.
         let says = match (list, &document) {
             (true, Some(_)) => false,
             (true, None) => alone.is_empty() && large.len() <= terms as usize,
-            (false, Some(_)) => terms == 0 && words == 0 && alone.is_empty() && large.is_empty(),
+            (false, Some(key)) => key.table == TABLE_DOCUMENT && key.key == document_key(&of) && terms == 0 && words == 0 && alone.is_empty() && large.is_empty(),
             (false, None) => {
                 let named = |(id, packed): &(Id, u32)| *packed != LARGE || large.iter().any(|(of, _)| of == id);
                 let sum = words_sum(alone.iter().map(|(id, packed)| (id, *packed)));
@@ -276,7 +289,20 @@ impl Base {
     }
 
     pub fn is_paged(&self) -> Result<bool, Unread> {
-        Ok(self.at(&own(PART_WORD_KINDS, PAGED.to_vec()))?.is_some())
+        self.is_marked(PAGED)
+    }
+
+    fn is_marked(&self, form: &[u8]) -> Result<bool, Unread> {
+        Ok(self.at(&own(PART_WORD_KINDS, form.to_vec()))?.is_some())
+    }
+
+    /// The sums of a file that is read whole, and whether as many documents must come of it: a build that wrote
+    /// [`PAGED_V2`] could hold the postings of one commit in several documents, which are one now. `None` for a file of the
+    /// form before the pages, which has none: one that says it has pages, or has some (`pages`), has sums that read.
+    pub fn said_in_all(&self, pages: bool) -> Result<Option<(Meta, bool)>, Unread> {
+        let of_v2 = self.is_marked(PAGED_V2)?;
+        let has_pages = pages || of_v2 || self.is_marked(PAGED_V3)? || self.is_paged()?;
+        has_pages.then(|| Ok((self.meta()?, !of_v2))).transpose()
     }
 
     pub fn meta(&self) -> Result<Meta, Unread> {

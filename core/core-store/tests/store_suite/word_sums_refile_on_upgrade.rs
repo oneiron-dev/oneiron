@@ -7,7 +7,7 @@ use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Register, RegisterBuilder};
 use core_rows::memory::{Holders, KIND_HOLDERS, TABLE_HOLDERS, TABLE_RECORD};
 use core_rows::scope::{Moment, Place};
-use core_rows::words::{Corpus, Counts, Facet, TABLE_DOCUMENT, TABLE_LINEAGE, TABLE_POSTING};
+use core_rows::words::{Corpus, Counts, Facet, TABLE_DOCUMENT, TABLE_LINEAGE, TABLE_POSTING, partition_key};
 use core_secret::FileKey;
 use core_store::{
     Batch, Change, Draft, KindDecl, ReaderRule, Row, RowKey, Shape, Stamp, Store, View, WriteHandle,
@@ -66,11 +66,10 @@ fn record(name: &str, kind: Name, written: u64) -> (RowKey, Batch) {
     let row = RowKey::by_id(TABLE_RECORD, id(name));
     let of = (row.clone(), place(), Moment(written), 0u8, Vec::<()>::new());
     let length: [u32; 4] = [3, 0, 0, 0];
-    let mut posting = term().to_stored().to_vec();
-    posting.extend(row.table.as_str().as_bytes());
-    posting.push(0);
-    posting.extend(&row.key);
-    let document = RowKey::new(TABLE_DOCUMENT, postcard::to_allocvec(&row).unwrap());
+    let encoded = [row.table.as_str().as_bytes(), &[0], &row.key].concat();
+    let posting = [&term().to_stored()[..], &encoded].concat();
+    let document = [partition_key(&row.table, &place(), 0, None), encoded].concat();
+    let document = RowKey::new(TABLE_DOCUMENT, document);
     let batch = Batch::new()
         .put(Draft::of(row.clone(), kind, place(), &name.to_string()))
         .put(Draft::of(document, TABLE_DOCUMENT, place(), &(&of, length)))
