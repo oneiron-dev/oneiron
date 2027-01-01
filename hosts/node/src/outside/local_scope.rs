@@ -4756,17 +4756,23 @@ pub(in crate::outside) mod tests {
         start: impl Fn(&str) -> Command + Send + Sync + 'static,
     ) -> (LocalScopePort, Arc<Unit>) {
         let root = machine.folder();
-        let clock = machine.opening().clock;
-        let read = machine.open().gate().read_state(clock.now());
-        let scope = descriptor(root, read.machine, core_vault::log::log_place());
+        let id = machine.open().gate().machine();
+        let scope = descriptor(root, id, core_vault::log::log_place());
         for dir in [&scope.mirror, &scope.state, &scope.scratch] {
             ensure_protected_dir(dir).unwrap();
         }
         fs::write(scope.mirror.join("run.sh"), b"run").unwrap();
         let unit = Arc::new(Unit::default());
         let node = measure::Node::at(root).with_programs(start);
-        let port = LocalScopePort::new(scope, unit.clone(), clock, Some(node));
-        port.on_open(&read).unwrap();
+        let mut opening = machine.opening();
+        let clock = opening.clock.clone();
+        let port = Arc::new(LocalScopePort::new(scope, unit.clone(), clock, Some(node)));
+        opening
+            .ports
+            .outside
+            .insert(Name::new(HOST_PORT), port.clone());
+        drop(proofs_host::open(opening));
+        let port = Arc::into_inner(port).expect("the host released the scope");
         {
             let mut guard = port.lock_runtime();
             let facts = &mut guard.as_mut().unwrap().facts;
@@ -4864,6 +4870,32 @@ pub(in crate::outside) mod tests {
         ask.request.devices = vec![claim; cards.len()];
         ask.devices = cards.iter().map(|card| card.to_string()).collect();
         placed(port, tid("order"), 1, ask)
+    }
+
+    #[test]
+    fn recovered_launch_receipt_does_not_answer_an_unrelated_request_number() {
+        let machine = Machine::new();
+        let (port, _) = scope_on(&machine, two_cards());
+        let key = tid("live");
+        let act = tid("reconcile");
+        let mut probe = crate::outside::post(act, HOST_PORT, "/scope/receipt", vec![]);
+        probe.is_look_up = true;
+        probe.method = "GET".into();
+        probe.query = vec![
+            ("key".into(), key.to_hex()),
+            ("op".into(), "launch".into()),
+            ("act".into(), act.to_hex()),
+        ];
+        assert_eq!(port.look_up(act, &encode(&probe)), LookUp::CannotTell);
+        let started: ScopeState = answered(launch(&port, key, &[]));
+        assert!(matches!(started, ScopeState::Running { .. }));
+        let recovered = port.look_up(act, &encode(&probe));
+        assert!(matches!(recovered, LookUp::Answered { .. }));
+        assert_eq!(port.look_up(act, &encode(&probe)), recovered);
+        probe.query[2].1 = key.to_hex();
+        assert_eq!(port.look_up(act, &encode(&probe)), LookUp::CannotTell);
+        let fresh = crate::outside::post(act, HOST_PORT, "/scope/launch", vec![]);
+        assert_eq!(port.look_up(act, &encode(&fresh)), LookUp::CannotTell);
     }
 
     #[test]

@@ -180,15 +180,16 @@ pub(super) fn declared_refusal(
 mod tests {
     use super::super::Side;
     use super::*;
-    use crate::{Opening, forms::Forms};
+    use crate::Opening;
     use core_pack_api::forms::FormWalker;
-    use core_pack_api::{ActInput, BodyForm, Declaration, VerbDecl, Version};
+    use core_pack_api::{BodyForm, FormDecl, FormShape, VerbDecl, Version};
+    use proofs_host::{frame, models::encode};
     use serde_json::json;
 
-    // Only the optional field matters to the door. The Code Mode pack itself
-    // belongs to the linking host, not to host-node.
+    // The Code Mode pack itself belongs to the linking host.
     #[derive(serde::Serialize, serde::Deserialize)]
     struct Execute {
+        #[serde(default)]
         code: String,
         #[serde(default)]
         model_ids: bool,
@@ -205,38 +206,39 @@ mod tests {
         const EXECUTE: Name = Name::new("codemode.execute");
         const FORM: Name = Name::new("codemode.input");
         decl.verbs.push(VerbDecl::read(EXECUTE, FORM, FORM));
+        // The walked Rust form takes precedence over a declared shape.
+        decl.forms.push(FormDecl {
+            name: FORM,
+            shape: FormShape::Text,
+        });
         opening.compiled.push(decl);
-        opening
-            .forms
-            .push(|forms: &mut Forms| forms.form::<Execute>(FORM));
+        opening.forms.push(|forms| forms.form::<Execute>(FORM));
         let host = Host::open(opening).unwrap();
-        let frame = |params: Value| {
+        let forms = host.forms();
+        let flag = |text| {
+            let bytes = forms.model_args(&EXECUTE, text, None).unwrap().unwrap();
+            proofs_host::decode::<Execute>(&bytes).model_ids
+        };
+        assert!(!flag(r#"{"model_ids":false}"#));
+        assert!(flag("{}"));
+
+        let input = |params: Value| {
             let params = serde_json::from_value(params).unwrap();
             host.call_parts(params, Side::Owners).unwrap().2
         };
         let expected = |model_ids| {
-            let args = postcard::to_allocvec(&Execute {
+            frame(encode(&Execute {
                 code: "en1".into(),
                 model_ids,
-            })
-            .unwrap();
-            ActInput {
-                args,
-                ..ActInput::default()
-            }
-            .encode()
+            }))
         };
         let mut params = json!({"verb":EXECUTE, "args":{"code":"en1"}});
-        assert_eq!(frame(params.clone()), expected(false));
+        assert_eq!(input(params.clone()), expected(false));
         params["id_view"] = json!("model");
-        assert_eq!(frame(params.clone()), expected(true));
+        assert_eq!(input(params.clone()), expected(true));
         params["args"]["model_ids"] = json!(false);
-        assert_eq!(frame(params.clone()), expected(false));
+        assert_eq!(input(params.clone()), expected(false));
         params["args_raw"] = json!("ab12");
-        let raw = ActInput {
-            args: vec![0xab, 0x12],
-            ..ActInput::default()
-        };
-        assert_eq!(frame(params), raw.encode());
+        assert_eq!(input(params), frame(vec![0xab, 0x12]));
     }
 }

@@ -1364,32 +1364,6 @@ mod tests {
     }
 
     #[test]
-    fn up4_model_args_preserves_explicit_model_ids_false_and_defaults_when_omitted() {
-        #[derive(serde::Serialize, serde::Deserialize)]
-        struct Execute {
-            #[serde(default)]
-            model_ids: bool,
-        }
-        const EXECUTE: Name = Name::new("codemode.execute");
-        const INPUT: Name = Name::new("codemode.input");
-        let mut pack = Declaration::new(Name::new("codemode"), Version::new(1, 0, 0));
-        pack.body = BodyForm::Compiled;
-        pack.verbs.push(VerbDecl::read(EXECUTE, INPUT, INPUT));
-        // A declared shape cannot replace the walked Rust form.
-        pack.forms.push(FormDecl {
-            name: INPUT,
-            shape: S::Text,
-        });
-        let forms = Forms::of(&pack, &[], &[|forms| forms.form::<Execute>(INPUT)]);
-        let flag = |text| {
-            let bytes = forms.model_args(&EXECUTE, text, None).unwrap().unwrap();
-            postcard::from_bytes::<Execute>(&bytes).unwrap().model_ids
-        };
-        assert!(!flag(r#"{"model_ids":false}"#));
-        assert!(flag("{}"));
-    }
-
-    #[test]
     fn typed_and_rpc_open_row_bodies_and_only_the_model_shortens_ids() {
         use core_gate_bodies::core_body::part_a::memory::{READ_BY_KIND, READ_ROW, SeenRow};
         use core_gate_bodies::core_body::part_a::pack::LIST_VERBS;
