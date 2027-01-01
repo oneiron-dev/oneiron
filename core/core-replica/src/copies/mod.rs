@@ -51,7 +51,10 @@ pub use home::{
     take_cancel, travelling_version, what_the_vault_holds,
 };
 pub(crate) use home::{arriving_handover_holds, handover_that_stands};
-pub use image::{ImageForm, KeyCustody, RestoreFacts, RestoreReport, RestoreStep, Restored, SavedImage, land_into_empty, restore_over_live, seal_image};
+pub use image::{
+    IMAGE_FORMAT_WITH_BLOBS, ImageForm, KeyCustody, RestoreFacts, RestoreReport, RestoreStep,
+    Restored, SavedImage, land_into_empty, restore_over_live, seal_image, seal_image_with_blobs,
+};
 #[cfg(test)]
 pub(crate) use image::restore_over_live_under;
 pub use join::{

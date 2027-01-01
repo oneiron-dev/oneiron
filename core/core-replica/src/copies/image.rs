@@ -32,7 +32,9 @@ use core_base::register::{Name, Refusal};
 use core_machine::MachineId;
 use core_memory::WayIn;
 use core_rows::scope::Moment;
-use core_rows::store::{Batch, Change, Draft, Expected, KindDecl, OverLive, Row, RowKey, Stamp};
+use core_rows::store::{
+    Batch, BlobHash, Change, Draft, Expected, KindDecl, Op, OverLive, Row, RowKey, Stamp,
+};
 use core_schedule::KnownZones;
 use core_secret::custody::{CustodyRecord, TABLE_CUSTODY};
 use core_secret::{FileKey, WrapKeyHandle};
@@ -90,11 +92,23 @@ impl SavedImage {
     }
 }
 
-/// The rows of an image, read from either of its formats.
+/// An opened image. Older formats carry neither blobs nor bindings.
 pub(crate) struct ImageRows {
     storage: Id,
     seq: u64,
     rows: Vec<(RowKey, Row)>,
+    blobs: Vec<(BlobHash, Vec<u8>)>,
+    attached_to: Vec<(RowKey, BlobHash)>,
+}
+
+/// Format 3 always writes readers. Borrow the large bytes when sealing, own them on open.
+#[derive(Serialize, Deserialize)]
+struct ImageWithBlobs<B = Vec<u8>> {
+    storage: Id,
+    seq: u64,
+    rows: Vec<(RowKey, RowWithReaders)>,
+    blobs: Vec<(BlobHash, B)>,
+    attached_to: Vec<(RowKey, BlobHash)>,
 }
 
 /// The rows of an image as they are sealed, each row in the form `R` (`crate::unit::RowForm`).
@@ -105,11 +119,13 @@ struct ImageRowsIn<R> {
     rows: Vec<(RowKey, R)>,
 }
 
-/// The first byte of the sealed rows of an image at least one of whose rows names readers (the served floor): every
-/// row is then written with its readers ALWAYS. An image whose rows name none is sealed in the layout of a build from
+/// The first byte of the sealed rows of a blob-free image at least one of whose rows names readers (the served floor):
+/// every row is written with its readers ALWAYS. With neither blobs nor readers the layout is that of a build from
 /// before, byte for byte, which begins with the length of the storage id (33) and never with this byte; a build from
 /// before reads this byte as that length and refuses the image as unreadable, so no held row comes back open there.
 pub const IMAGE_FORMAT_NAMES_READERS: u8 = 2;
+/// The first byte of the plaintext when the image carries large bytes.
+pub const IMAGE_FORMAT_WITH_BLOBS: u8 = 3;
 
 fn refuse(word: Name, why: impl Into<String>) -> Refusal {
     Refusal::new(word, why)
@@ -126,7 +142,23 @@ pub fn seal_image(
     quorum: Option<QuorumPolicy>,
     at: Moment,
 ) -> Result<SavedImage, Refusal> {
-    let (storage, plain) = image_plain(view, kinds)?;
+    seal_image_with_blobs(view, form, kinds, &[], &[], key, quorum, at)
+}
+
+/// Seals rows and their large bytes in the same envelope. A blob without a binding has a
+/// use of its own. Callers should supply only the blobs of imaged rows and such unbound uses.
+#[allow(clippy::too_many_arguments)]
+pub fn seal_image_with_blobs(
+    view: &dyn WholeView,
+    form: ImageForm,
+    kinds: &[KindDecl],
+    blobs: &[(BlobHash, Vec<u8>)],
+    attached_to: &[(RowKey, BlobHash)],
+    key: &FileKey,
+    quorum: Option<QuorumPolicy>,
+    at: Moment,
+) -> Result<SavedImage, Refusal> {
+    let (storage, plain) = image_plain_with_blobs(view, kinds, blobs, attached_to)?;
     Ok(saved_image(
         view,
         form,
@@ -148,7 +180,7 @@ pub(crate) fn seal_image_for(
     binding: &[u8],
     at: Moment,
 ) -> Result<SavedImage, Refusal> {
-    let (storage, plain) = image_plain(view, kinds)?;
+    let (storage, plain) = image_plain_with_blobs(view, kinds, &[], &[])?;
     Ok(saved_image(
         view,
         ImageForm::HandOver,
@@ -162,7 +194,12 @@ pub(crate) fn seal_image_for(
 /// Every row of every kind, kinds this machine does not know included, except the kinds that
 /// declare `not_imaged` (made again on each machine).
 // TRIAL[seam-with-the-home]: card T26 has the hand-over image hold only what the next home lacks (the kinds declared "with the home" and the home's custody); `KindDecl` has no such class yet, so every image carries every row and the restore's `OverLive` classes decide what is taken.
-fn image_plain(view: &dyn WholeView, kinds: &[KindDecl]) -> Result<(Id, Vec<u8>), Refusal> {
+fn image_plain_with_blobs(
+    view: &dyn WholeView,
+    kinds: &[KindDecl],
+    blobs: &[(BlobHash, Vec<u8>)],
+    attached_to: &[(RowKey, BlobHash)],
+) -> Result<(Id, Vec<u8>), Refusal> {
     let storage = core_rows::store::read_storage_id(view)
         .ok_or_else(|| refuse(words::NO_STORAGE_ID, "the store has had no first commit"))?;
     let rows: Vec<(RowKey, Row)> = view
@@ -173,7 +210,37 @@ fn image_plain(view: &dyn WholeView, kinds: &[KindDecl]) -> Result<(Id, Vec<u8>)
         })
         .collect();
     let seq = view.seq();
-    let plain = if rows.iter().any(|(_, r)| r.readers.is_some()) {
+    let plain = if !blobs.is_empty() || !attached_to.is_empty() {
+        let mut files = BTreeMap::new();
+        for (hash, bytes) in blobs {
+            if BlobHash::of(bytes) != *hash
+                || files.insert(*hash, bytes).is_some_and(|old| old != bytes)
+            {
+                return Err(bad_image("the bytes disagree with the blob hash"));
+            }
+        }
+        let keys: BTreeSet<_> = rows.iter().map(|(key, _)| key).collect();
+        let mut bindings = BTreeSet::new();
+        for (key, hash) in attached_to {
+            if !files.contains_key(hash) {
+                return Err(bad_image("a row names a blob absent from the image"));
+            }
+            if keys.contains(key) {
+                bindings.insert((key.clone(), *hash));
+            }
+        }
+        let image = ImageWithBlobs {
+            storage,
+            seq,
+            rows: rows
+                .into_iter()
+                .map(|(k, r)| (k, RowWithReaders::of(&r)))
+                .collect(),
+            blobs: files.into_iter().collect(),
+            attached_to: bindings.into_iter().collect(),
+        };
+        postcard::to_extend(&image, vec![IMAGE_FORMAT_WITH_BLOBS]).expect("an image encodes")
+    } else if rows.iter().any(|(_, r)| r.readers.is_some()) {
         let rows = rows
             .iter()
             .map(|(k, r)| (k.clone(), RowWithReaders::of(r)))
@@ -264,10 +331,41 @@ fn rows_of(image: &SavedImage, plain: &[u8]) -> Result<ImageRows, Refusal> {
                 .into_iter()
                 .map(|(k, r)| (k, r.into_row()))
                 .collect(),
+            blobs: Vec::new(),
+            attached_to: Vec::new(),
         })
     }
     let rows = match plain.split_first() {
-        // The one way this build writes it: only an image a row of which names readers.
+        Some((&IMAGE_FORMAT_WITH_BLOBS, rest)) => {
+            let (img, trailing) = postcard::take_from_bytes::<ImageWithBlobs>(rest)
+                .map_err(|_| bad_image("the image with blobs does not read"))?;
+            if !trailing.is_empty() || img.blobs.is_empty() {
+                return Err(bad_image("expected one image carrying blobs"));
+            }
+            let mut hashes = BTreeSet::new();
+            for (hash, bytes) in &img.blobs {
+                if !hashes.insert(*hash) || BlobHash::of(bytes) != *hash {
+                    return Err(bad_image(
+                        "a blob hash is repeated or disagrees with its bytes",
+                    ));
+                }
+            }
+            if img.attached_to.iter().any(|(_, h)| !hashes.contains(h)) {
+                return Err(bad_image("a row names a blob absent from the image"));
+            }
+            Some(ImageRows {
+                storage: img.storage,
+                seq: img.seq,
+                rows: img
+                    .rows
+                    .into_iter()
+                    .map(|(k, r)| (k, r.into_row()))
+                    .collect(),
+                blobs: img.blobs,
+                attached_to: img.attached_to,
+            })
+        }
+        // Format 2 is only for an image at least one row of which names readers.
         Some((&IMAGE_FORMAT_NAMES_READERS, rest)) => {
             read::<RowWithReaders>(rest).filter(|i| i.rows.iter().any(|(_, r)| r.readers.is_some()))
         }
@@ -382,9 +480,39 @@ pub struct Restored {
     pub steps: Vec<(RestoreStep, Batch)>,
     /// The stamp each row taken from the image had there (second pass).
     pub first_stamps: BTreeMap<RowKey, Stamp>,
+    /// Large bytes to stage before applying `into_change_with_blobs`.
+    pub blobs: Vec<(BlobHash, Vec<u8>)>,
+    /// Only bindings to rows taken from this image.
+    pub attached_to: Vec<(RowKey, BlobHash)>,
 }
 
 impl Restored {
+    fn from_landed(
+        report: RestoreReport,
+        steps: Vec<(RestoreStep, Batch)>,
+        first_stamps: BTreeMap<RowKey, Stamp>,
+        landed: &[(RowKey, Name)],
+        mut img: ImageRows,
+    ) -> Self {
+        if !img.attached_to.is_empty() {
+            // Remember attribution BEFORE filtering: dropping a row must never turn its
+            // bytes into an unbound use, even when all the rows sharing them stay out.
+            let landed_keys: BTreeSet<_> = landed.iter().map(|(k, _)| k).collect();
+            let attributed_hashes: BTreeSet<_> = img.attached_to.iter().map(|(_, h)| *h).collect();
+            img.attached_to.retain(|(k, _)| landed_keys.contains(k));
+            let bound: BTreeSet<_> = img.attached_to.iter().map(|(_, h)| *h).collect();
+            img.blobs
+                .retain(|(h, _)| bound.contains(h) || !attributed_hashes.contains(h));
+        }
+        Self {
+            report,
+            steps,
+            first_stamps,
+            blobs: img.blobs,
+            attached_to: img.attached_to,
+        }
+    }
+
     /// Every step's batch, joined in order, for a caller that reads it. Applied under one stamp, its rows would
     /// lose their first stamps: apply [`Restored::into_change`].
     pub fn batch(&self) -> Batch {
@@ -396,6 +524,33 @@ impl Restored {
     /// (see `BroughtIn::into_change`).
     pub fn into_change(&self, stamp: &Stamp) -> Change {
         with_first_stamps(self.batch(), stamp, &self.first_stamps)
+    }
+
+    /// Bind the staged bytes after their rows. An unbound file needs just one use, even
+    /// when restoring the same image over this store again.
+    pub fn into_change_with_blobs(
+        &self,
+        stamp: &Stamp,
+        existing_blobs: &BTreeSet<BlobHash>,
+    ) -> Change {
+        let mut change = self.into_change(stamp);
+        let mut rows = BTreeMap::<BlobHash, Vec<&RowKey>>::new();
+        for (key, hash) in &self.attached_to {
+            rows.entry(*hash).or_default().push(key);
+        }
+        for &(hash, _) in &self.blobs {
+            if let Some(keys) = rows.remove(&hash) {
+                for key in keys {
+                    change.ops.push(Op::UseBlobFor {
+                        key: key.clone(),
+                        hash,
+                    });
+                }
+            } else if !existing_blobs.contains(&hash) {
+                change.ops.push(Op::UseBlob { hash });
+            }
+        }
+        change
     }
 }
 
@@ -1198,11 +1353,13 @@ pub(crate) fn restore_opened(
                 .put(draft),
         ),
     ));
-    Ok(Restored {
+    Ok(Restored::from_landed(
         report,
         steps,
         first_stamps,
-    })
+        &landed,
+        img,
+    ))
 }
 
 /// The highest revision of the policy of encryption an act states ([`RestoreReport::backup_policy`]).
@@ -1333,9 +1490,11 @@ pub fn land_into_empty(
         .expect(state_key, state_is)
         .put(copy_state_draft(&state));
     steps.push((RestoreStep::Record, p.take(b)));
-    Ok(Restored {
+    Ok(Restored::from_landed(
         report,
         steps,
         first_stamps,
-    })
+        &landed,
+        img,
+    ))
 }

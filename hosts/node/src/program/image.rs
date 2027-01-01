@@ -8,16 +8,17 @@ use core_gate::host::{Clock, ScheduleRules};
 use core_gate::open::{FORMAT_STAMP, PURPOSE_STORAGE_ID};
 use core_gate::tables::{core_decl, open_tables_from};
 use core_pack_api::Declaration;
-use core_replica::copies::{self, ImageForm, KeyCustody, RestoreFacts, RestoreReport, SavedImage};
+use core_replica::copies::{self, ImageForm, KeyCustody, RestoreFacts, Restored, SavedImage};
 use core_secret::custody::{TABLE_CUSTODY, ValueState, read_custody_record};
 use core_secret::{FILE_KEY_NAME_FILE, FileKey, FileKeyName, Keystore};
 use core_store::{
-    Batch, Change, FolderFiles, KindDecl, OpenedAs, Relaxed, Snapshot, Stamp, Store, View,
-    read_storage_id, storage_id_draft,
+    Batch, BlobHash, Change, Committed, FolderFiles, KindDecl, OpenedAs, OverLive, Relaxed, RowKey,
+    Snapshot, Stamp, Store, View, WriteHandle, read_storage_id, storage_id_draft,
 };
 use core_vault::log;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -185,6 +186,48 @@ fn kinds(view: &Snapshot, compiled: &[Declaration]) -> Result<Vec<KindDecl>> {
         .collect())
 }
 
+// Count even the bindings that do not travel: a machine-local row's use is not an
+// unbound use. Walk the same snapshot that supplies the image's rows.
+fn image_bindings(
+    view: &Snapshot,
+    kinds: &[KindDecl],
+) -> (BTreeSet<BlobHash>, Vec<(RowKey, BlobHash)>) {
+    let not_imaged: BTreeSet<_> = kinds
+        .iter()
+        .filter(|kind| kind.over_live == OverLive::NotImaged)
+        .map(|kind| &kind.name)
+        .collect();
+    let mut all_row_use_counts = BTreeMap::<BlobHash, u64>::new();
+    let mut imaged_attached_to = Vec::new();
+    let mut required = BTreeSet::new();
+    let mut after = None;
+    loop {
+        let page = view.rows_with_blobs(after.as_ref(), 256);
+        if page.is_empty() {
+            break;
+        }
+        for (key, hashes) in page {
+            let imaged = view
+                .get(&key)
+                .is_some_and(|row| !not_imaged.contains(&row.kind));
+            for hash in hashes {
+                *all_row_use_counts.entry(hash).or_default() += 1;
+                if imaged {
+                    imaged_attached_to.push((key.clone(), hash));
+                    required.insert(hash);
+                }
+            }
+            after = Some(key);
+        }
+    }
+    for (hash, uses) in view.blobs_in_use() {
+        if uses > all_row_use_counts.get(&hash).copied().unwrap_or(0) {
+            required.insert(hash);
+        }
+    }
+    (required, imaged_attached_to)
+}
+
 fn write_backup(
     data: &Path,
     keys: &Path,
@@ -212,10 +255,22 @@ fn write_backup(
     let store = reader(data, key.clone(), writer.as_ref())?;
     let view = store.snapshot();
     let kinds = kinds(&view, compiled)?;
-    let image = copies::seal_image(
+    let (required, imaged_attached_to) = image_bindings(&view, &kinds);
+    let mut blobs = Vec::with_capacity(required.len());
+    for hash in required {
+        let bytes = store.blob(&hash)?.context("missing blob in use")?;
+        ensure!(BlobHash::of(&bytes) == hash, "wrong hash for blob in use");
+        blobs.push((hash, bytes));
+    }
+    if let Some(fault) = view.fault() {
+        return Err(fault.into());
+    }
+    let image = copies::seal_image_with_blobs(
         &view,
         ImageForm::Backup,
         &kinds,
+        &blobs,
+        &imaged_attached_to,
         &key,
         None,
         SystemClock.now().recording,
@@ -228,6 +283,7 @@ fn write_backup(
     Ok(json!({
         "form": "Backup", "storage": image.storage.to_hex(), "seq": image.seq,
         "content": image.content.to_hex(), "bytes": bytes.len(), "image": file,
+        "blobs": blobs.len(),
     }))
 }
 
@@ -314,13 +370,40 @@ fn open_preview(
     bail!("replica.image_unreadable: changed image or wrong keys")
 }
 
-fn summary(mode: &str, storage: Id, seq: u64, report: &RestoreReport) -> Value {
+fn apply_restored(
+    writer: &mut WriteHandle,
+    restored: &Restored,
+    stamp: &Stamp,
+    existing_blobs: &BTreeSet<BlobHash>,
+) -> Result<Committed> {
+    let mut staged = Vec::with_capacity(restored.blobs.len());
+    let result = (|| -> Result<Committed> {
+        for (hash, bytes) in &restored.blobs {
+            let actual = writer.stage_blob_until_taken_back(bytes)?;
+            staged.push(actual);
+            ensure!(actual == *hash, "wrong hash for staged blob");
+        }
+        let change = restored.into_change_with_blobs(stamp, existing_blobs);
+        let commit = writer.apply(change);
+        commit.map_err(Into::into)
+    })();
+    // Release every hold, including on a partial staging or a failed commit. As at
+    // archive import, the next open sweeps any unused file we could not remove.
+    for hash in staged {
+        let _ = writer.unstage_blob(&hash);
+    }
+    result
+}
+
+fn summary(mode: &str, storage: Id, seq: u64, restored: &Restored) -> Value {
+    let report = &restored.report;
     json!({
         "mode": mode, "storage": storage.to_hex(), "seq": seq,
         "brought_back": report.brought_back.map(|id| id.to_hex()),
         "taken": report.taken.values().sum::<u64>(),
         "kept_live": report.stood.values().sum::<u64>(),
         "acts_added": report.acts_taken_in,
+        "blobs_taken": restored.blobs.len(),
     })
 }
 
@@ -353,15 +436,10 @@ fn into_empty(
         let (store, mut writer) = Store::open(&tmp, key.clone(), FORMAT_STAMP)?;
         writer.apply(first_commit(stamp))?;
         let restored = copies::land_into_empty(&store.snapshot(), image, &key, facts)?;
-        let commit = writer.apply(restored.into_change(stamp))?;
+        let commit = apply_restored(&mut writer, &restored, stamp, &BTreeSet::new())?;
         fs::rename(&tmp, data)?;
         File::open(folder)?.sync_all()?;
-        Ok(summary(
-            "empty",
-            stamp.machine,
-            commit.seq,
-            &restored.report,
-        ))
+        Ok(summary("empty", stamp.machine, commit.seq, &restored))
     })();
     if result.is_err() {
         let _ = fs::remove_dir_all(tmp);
@@ -463,16 +541,16 @@ fn restore_backup(
         "store changed during restore"
     );
     let restored = copies::restore_over_live(&view, &image, &image_key, &facts)?;
+    let existing_blobs = view
+        .blobs_in_use()
+        .into_iter()
+        .map(|(hash, _)| hash)
+        .collect();
     if let Some(fault) = view.fault() {
         return Err(fault.into());
     }
-    let commit = writer.apply(restored.into_change(&stamp))?;
-    Ok(summary(
-        "over_live",
-        stamp.machine,
-        commit.seq,
-        &restored.report,
-    ))
+    let commit = apply_restored(&mut writer, &restored, &stamp, &existing_blobs)?;
+    Ok(summary("over_live", stamp.machine, commit.seq, &restored))
 }
 
 #[cfg(test)]
@@ -481,6 +559,152 @@ mod tests {
     use core_rows::memory::RecordBody;
     use core_store::Op;
     use proofs_host::{Machine, Vault, log_place};
+
+    fn bind_bytes(machine: &Machine, files: &[(Option<&RowKey>, &[u8])]) {
+        let (_, mut writer) = machine.closed_store_with_writer();
+        let mut ops = Vec::new();
+        for &(row, bytes) in files {
+            let hash = writer.stage_blob(bytes).unwrap();
+            ops.push(match row {
+                Some(key) => Op::UseBlobFor {
+                    key: key.clone(),
+                    hash,
+                },
+                None => Op::UseBlob { hash },
+            });
+        }
+        writer
+            .apply(Change {
+                expects: vec![],
+                ops,
+            })
+            .unwrap();
+    }
+
+    #[test]
+    fn sealed_image_cli_backup_and_restore_preserves_projects_and_blobs() {
+        use core_base::register::Name;
+        use core_gate::company_frame::ProjectId;
+        use core_gate::core_body::part_a::memory;
+        use proofs_host::{Build, decode, done, openings, owner_call};
+
+        let build = Build::default().with_pack(pack_notes::declaration(), pack_notes::body());
+        let mut vault = Vault::open(build.clone());
+        vault.install(&pack_notes::declaration());
+        let child = vault.start_project("Orchard", log_place().world);
+        let row = vault.keep_record("fruit", child);
+        let in_force = Name::new("project.in_force");
+        let projects = vault.host().gate().store_snapshot().scan(&in_force, b"");
+        assert_eq!(projects.len(), 2);
+        vault.close();
+
+        let png = hex::decode_vec(concat!(
+            "89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de",
+            "0000000c49444154789c63105030000000a4006134667d720000000049454e44ae426082",
+        ))
+        .unwrap();
+        let unbound = b"standalone file";
+        let machine = &vault.machine;
+        bind_bytes(machine, &[(Some(&row), &png), (None, unbound)]);
+        let file = machine.folder().join("saved");
+        let saved = write_backup(
+            &machine.data(),
+            &machine.keys(),
+            &file,
+            false,
+            &build.compiled,
+        )
+        .unwrap();
+        assert_eq!(saved["blobs"], 2);
+        let fresh = Machine::beside(machine);
+        copy_folder_files(&machine.keys(), &fresh.keys());
+        let taken =
+            restore_backup(&fresh.data(), &fresh.keys(), &file, false, &build.compiled).unwrap();
+        assert_eq!(taken["blobs_taken"], 2);
+
+        let mut opening = fresh.opening();
+        opening.compiled = build.compiled;
+        opening.bodies = build.bodies;
+        let mut host = proofs_host::open(opening);
+        let view = host.gate().store_snapshot();
+        assert_eq!(view.scan(&in_force, b"").len(), projects.len());
+        // The project verb requires a link built by read_in_force, not just a stored row.
+        for (key, _) in projects {
+            let id = ProjectId(Id::from_stored(&key).unwrap());
+            fresh.later(10);
+            owner_call(&mut host, &id.0.to_hex(), "project.read_parent_chain", &id);
+        }
+        fresh.later(10);
+        let answer = host
+            .call_with_this_machines_key(
+                core_gate::CallId::of(&[b"read restored fruit"]),
+                memory::READ_ROW,
+                openings::plain(&row).encode(),
+                child,
+            )
+            .unwrap();
+        let seen: Option<memory::SeenRow> = decode(&done(answer, &memory::READ_ROW).0);
+        assert_eq!(
+            seen.unwrap().row.read::<RecordBody>().unwrap().text,
+            "fruit"
+        );
+        assert_eq!(view.blobs_of_row(&row), vec![BlobHash::of(&png)]);
+        let uses = view.blobs_in_use();
+        drop(view);
+        host.close();
+        let store = fresh.closed_store();
+        for bytes in [png.as_slice(), unbound.as_slice()] {
+            let hash = BlobHash::of(bytes);
+            assert!(uses.contains(&(hash, 1)));
+            assert_eq!(store.blob(&hash).unwrap().as_deref(), Some(bytes));
+        }
+    }
+
+    #[test]
+    fn sealed_image_cli_restore_over_live_blobs_respects_erase_and_missing_blob_fails_closed() {
+        let mut vault = Vault::open(Default::default());
+        let lost = vault.keep_record("lost", log_place());
+        let erased = vault.keep_record("erased", log_place());
+        vault.close();
+        let (data, keys) = (vault.machine.data(), vault.machine.keys());
+        let file = vault.machine.folder().join("saved");
+        bind_bytes(
+            &vault.machine,
+            &[(Some(&lost), b"return"), (Some(&erased), b"forget")],
+        );
+        let kept = BlobHash::of(b"return");
+        let gone = BlobHash::of(b"forget");
+        write_backup(&data, &keys, &file, false, &[]).unwrap();
+        vault.reopen();
+        vault.erase(&erased, log_place());
+        vault.close();
+        {
+            let (store, mut writer) = vault.machine.closed_store_with_writer();
+            writer
+                .apply(Change {
+                    expects: vec![],
+                    ops: vec![Op::Delete { key: lost.clone() }],
+                })
+                .unwrap();
+            assert_eq!(store.blob(&kept).unwrap(), None);
+            assert_eq!(store.blob(&gone).unwrap(), None);
+        }
+        let taken = restore_backup(&data, &keys, &file, true, &[]).unwrap();
+        assert_eq!(taken["blobs_taken"], 1);
+        {
+            let store = vault.machine.closed_store();
+            assert!(store.snapshot().get(&lost).is_some());
+            assert_eq!(store.blobs_of_row(&lost), vec![kept]);
+            assert_eq!(store.blob(&kept).unwrap(), Some(b"return".to_vec()));
+            assert!(store.snapshot().get(&erased).is_none());
+            assert_eq!(store.blob(&gone).unwrap(), None);
+            assert_eq!(store.blob_uses(&gone), 0);
+        }
+        fs::remove_file(data.join("blobs").join(kept.to_hex())).unwrap();
+        let missing = vault.machine.folder().join("missing");
+        assert!(write_backup(&data, &keys, &missing, false, &[]).is_err());
+        assert!(!missing.exists());
+    }
 
     #[test]
     fn sealed_image_cli_backup_and_restore_into_empty_roundtrips_vault() {

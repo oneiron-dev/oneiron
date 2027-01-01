@@ -406,6 +406,89 @@ fn pk_4_a_compiled_pack_is_in_the_tables_and_its_verbs_are_inert_until_it_is_ins
 }
 
 #[test]
+fn restored_image_open_folds_projects_in_force_and_refolds_grants() {
+    use core_replica::copies::{self, ImageForm, KeyCustody, RestoreFacts};
+    use core_rows::store::Stamp;
+    use proofs_host::{Machine, Vault};
+
+    let mut vault = Vault::open(Default::default());
+    let owner = vault.owner_person();
+    let child = vault.start_project("Orchard", vault_place().world);
+    let member = vault.let_in("Jo", Some(child));
+    let source = vault.host().gate().store_snapshot();
+    let projects = core_project::read::held_projects(&source);
+    assert_eq!(projects.len(), 2);
+    let now = vault.now() + 1;
+    vault.close();
+
+    let machine = Machine::new();
+    let opening = |start| {
+        let mut request = args(
+            StoreAt::Folder(machine.data()),
+            Keystore::open(&machine.keys()).unwrap(),
+            start,
+        );
+        request.times = at(now);
+        request
+    };
+    let joining = opened(Gate::open(opening(Start::Joining)));
+    let kinds: Vec<_> = joining
+        .tables
+        .kinds
+        .iter()
+        .map(|e| e.what.clone())
+        .collect();
+    let storage = joining.copy.storage;
+    drop(joining);
+    let key = FileKey::generate();
+    let image =
+        copies::seal_image(&source, ImageForm::Backup, &kinds, &key, None, Moment(now)).unwrap();
+    let facts = RestoreFacts {
+        kinds: &kinds,
+        custody: &KeyCustody::default(),
+        now: Moment(now),
+        by: owner.0,
+        zones: &core_schedule::NO_ZONE,
+    };
+    {
+        let (store, mut writer) = machine.closed_store_with_writer();
+        let restored = copies::land_into_empty(&store.snapshot(), &image, &key, &facts).unwrap();
+        let stamp = Stamp {
+            who: owner.0,
+            when: facts.now,
+            basis: image.content,
+            machine: storage,
+        };
+        writer.apply(restored.into_change(&stamp)).unwrap();
+        let view = store.snapshot();
+        assert!(read_local(&view).is_none());
+        assert!(view.scan(&core_project::TABLE_IN_FORCE, b"").is_empty());
+    }
+    let reopen = || opened(Gate::open_existing(opening(Start::OwnersKey).into()));
+    let gate = reopen();
+    let view = gate.store.snapshot();
+    assert_eq!(
+        view.scan(&core_project::TABLE_IN_FORCE, b"").len(),
+        projects.len()
+    );
+    for project in projects {
+        assert!(core_project::read_in_force(&view, project).is_some());
+    }
+    assert!(
+        gate.folded
+            .grant
+            .standing_of(&Holder::person(member.person))
+            .iter()
+            .any(|grant| grant.reach == core_grant::Reach::At(child))
+    );
+    let seq = gate.seq();
+    assert_eq!(gate.folded.store_seq, seq);
+    drop(view);
+    drop(gate);
+    assert_eq!(reopen().seq(), seq, "the projects already stand");
+}
+
+#[test]
 fn a_machine_that_joins_later_writes_only_its_storage_row_and_roots_nothing() {
     let mut gate = open(Start::Joining);
     let rows = tables_with_rows(&gate);

@@ -1311,10 +1311,13 @@ fn auto_land_packs(
 fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     let view = gate.store.snapshot();
     match read_local(&view) {
-        None => return Ok(()),
+        // A restored copy has no local row either, but already holds the vault to project.
+        None if !gate.folded.rooted && core_replica::copies::copy_state_row(&view).is_none() => {
+            return Ok(());
+        }
         // A copy that joined writes the defaults of its build only once its log is in.
         Some(l) if l.made_with == MadeWith::Joining && !gate.folded.rooted => return Ok(()),
-        Some(_) => {}
+        _ => {}
     }
     let keys = &gate.tables.keys;
     let new_keys = match core_setting::keys_new_in_build(&view, keys) {
@@ -1361,17 +1364,37 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     batch = batch.and(core_memory::index::order_owed(&view, vault_place().world));
     // The views of the fold that stay on one machine, where one is missing or differs (GRANT-ROW, need LANE-N4):
     // Grant's rows and Project's states in force, as a copy that joined folded them before it held their places.
+    let projects_folded = core_project::moves::fold_unfolded(
+        &view,
+        &core_gate_read::fold::project_handed(&gate.folded),
+    );
+    let refold_projects = !projects_folded.is_empty();
     batch = batch
         .and(grant_rows_missing(gate))
         .and(core_gate_read::fold::house_agents_rows(&view, &gate.folded))
-        .and(core_project::moves::fold_unfolded(
-            &view,
-            &core_gate_read::fold::project_handed(&gate.folded),
-        ));
+        .and(projects_folded);
     if batch.is_empty() {
         return Ok(());
     }
-    let call = CallId::of(&[b"open", &gate.boot.to_stored()]);
+    commit_upkeep(gate, times, b"open", batch)?;
+    if refold_projects {
+        // Judge Grants and room links again now that their projects are in force.
+        let step =
+            gate.with_mldsa87(|| core_gate_read::fold::refold(&gate.read_state(times), 0))?;
+        let mut next = step.next;
+        next.store_seq = if step.batch.is_empty() {
+            gate.folded.store_seq
+        } else {
+            commit_upkeep(gate, times, b"open projects", step.batch)?
+        };
+        gate.folded = Arc::new(next);
+        gate.refresh_read_handle();
+    }
+    Ok(())
+}
+
+fn commit_upkeep(gate: &mut Gate, times: Times, tag: &[u8], batch: Batch) -> Result<u64, Refusal> {
+    let call = CallId::of(&[tag, &gate.boot.to_stored()]);
     let plan = plan_of(
         call,
         VERB_OPEN,
@@ -1380,8 +1403,7 @@ fn upkeep(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
         ReceiptEnd::Applied,
         batch,
     );
-    commit::commit_at(gate, plan, times)?;
-    Ok(())
+    Ok(commit::commit_at(gate, plan, times)?.committed.seq)
 }
 
 /// Grant's rows of a rooted vault that the fold holds and the store does not (or holds otherwise): Grant's

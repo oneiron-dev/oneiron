@@ -311,6 +311,217 @@ fn image_of(store: &Store, key: &FileKey) -> SavedImage {
     seal_image(&store.snapshot(), ImageForm::Backup, &kinds_here(), key, None, Moment(3)).expect("an image")
 }
 
+fn commit_image(store: &Store, wh: &mut WriteHandle, restored: &Restored) {
+    let existing = store
+        .blobs_in_use()
+        .into_iter()
+        .map(|(hash, _)| hash)
+        .collect();
+    for (hash, bytes) in &restored.blobs {
+        assert_eq!(wh.stage_blob(bytes).unwrap(), *hash);
+    }
+    wh.apply(restored.into_change_with_blobs(&stamp(), &existing))
+        .unwrap();
+}
+
+#[test]
+fn image_with_blobs_roundtrip_and_zero_blob_format_parity() {
+    use core_rows::readers::Readers;
+    use core_rows::store::BlobHash;
+    use core_vault::checkpoint::PURPOSE_CHECKPOINT_IMAGE;
+
+    let (store, mut wh) = new_store("source");
+    let key = FileKey::generate();
+    let kinds = kinds_here();
+    let facts = RestoreFacts {
+        kinds: &kinds,
+        custody: &KeyCustody::default(),
+        now: Moment(9),
+        by: id("owner"),
+        zones: &core_schedule::NO_ZONE,
+    };
+    let seal = |blobs: &[(BlobHash, Vec<u8>)], bindings: &[(RowKey, BlobHash)]| {
+        seal_image_with_blobs(
+            &store.snapshot(),
+            ImageForm::Backup,
+            &kinds,
+            blobs,
+            bindings,
+            &key,
+            None,
+            Moment(3),
+        )
+    };
+    let note = row(NOTE, "a", &"words");
+    let a = note.key.clone();
+    put(&mut wh, note);
+    // FileKey seals with fresh randomness: compare the exact plaintext on both legacy paths.
+    for readers in [false, true] {
+        if readers {
+            put(
+                &mut wh,
+                row(NOTE, "b", &"held").with_readers(Some(Readers::named([id("ann")]))),
+            );
+        }
+        let old = key.open(0, &image_of(&store, &key).sealed).unwrap();
+        assert_eq!(
+            old[0],
+            if readers {
+                image::IMAGE_FORMAT_NAMES_READERS
+            } else {
+                33
+            }
+        );
+        assert_eq!(key.open(0, &seal(&[], &[]).unwrap().sealed).unwrap(), old);
+    }
+    let bound = BlobHash::of(b"bound");
+    let free = BlobHash::of(b"free");
+    let files = [(bound, b"bound".to_vec()), (free, b"free".to_vec())];
+    let bindings = [(a.clone(), bound)];
+    let image = seal(&files, &bindings).unwrap();
+    let plain = key.open(0, &image.sealed).unwrap();
+    assert_eq!(plain[0], IMAGE_FORMAT_WITH_BLOBS);
+    let local = core_rows::store::storage_id_draft(id("source"), place()).key;
+    let same = seal(
+        &[files[1].clone(), files[0].clone(), files[1].clone()],
+        &[(local, free), bindings[0].clone(), bindings[0].clone()],
+    )
+    .unwrap();
+    assert_eq!(key.open(0, &same.sealed).unwrap(), plain);
+
+    for live in [false, true] {
+        let (target, mut writer) = new_store("target");
+        let view = target.snapshot();
+        let restored = if live {
+            put(&mut writer, row(NOTE, "a", &"lost"));
+            restore_over_live(&target.snapshot(), &image, &key, &facts)
+        } else {
+            land_into_empty(&view, &image, &key, &facts)
+        }
+        .unwrap();
+        commit_image(&target, &mut writer, &restored);
+        assert_eq!(
+            target.snapshot().scan(&NOTE, b""),
+            store.snapshot().scan(&NOTE, b"")
+        );
+        assert_eq!(target.blobs_of_row(&a), vec![bound]);
+        for (hash, bytes) in &files {
+            assert_eq!(target.blob(hash).unwrap().as_ref(), Some(bytes));
+            assert_eq!(target.blob_uses(hash), 1);
+        }
+    }
+
+    let wrong = [(bound, b"wrong".to_vec())];
+    assert_eq!(
+        seal(&wrong, &bindings).unwrap_err().word,
+        words::IMAGE_UNREADABLE
+    );
+    assert_eq!(
+        seal(&files[1..], &bindings).unwrap_err().word,
+        words::IMAGE_UNREADABLE
+    );
+
+    // Seal malformed payloads under the right key and fingerprint, so it is the decoder
+    // that must refuse, not just the envelope or the content check.
+    type Header = (Id, u64, Vec<(RowKey, crate::unit::RowWithReaders)>);
+    let (header, _) = postcard::take_from_bytes::<Header>(&plain[1..]).unwrap();
+    let unreadable = |blobs: &[(BlobHash, Vec<u8>)], attached: &[(RowKey, BlobHash)]| {
+        let plain = postcard::to_extend(&(&header, blobs, attached), vec![IMAGE_FORMAT_WITH_BLOBS])
+            .unwrap();
+        let mut bad = image.clone();
+        bad.sealed = key.seal(0, &plain);
+        bad.content = Id::of(PURPOSE_CHECKPOINT_IMAGE, &[&bad.sealed]);
+        let err = restore_over_live(&store.snapshot(), &bad, &key, &facts).unwrap_err();
+        assert_eq!(err.word, words::IMAGE_UNREADABLE);
+    };
+    unreadable(&wrong, &bindings);
+    unreadable(&files[1..], &bindings);
+    unreadable(&[files[0].clone(), files[0].clone()], &bindings);
+    unreadable(&[], &[]);
+}
+
+#[test]
+fn image_with_blobs_respects_erase_and_delete_marks() {
+    use core_memory::{Mark, entity_key, mark_key_of};
+    use core_rows::store::BlobHash;
+
+    let (source, mut wh) = new_store("source");
+    let deleted = row(NOTE, "deleted", &"deleted");
+    let gone = deleted.key.clone();
+    put(&mut wh, deleted);
+    put(
+        &mut wh,
+        Draft::of(
+            mark_key_of(&gone),
+            core_memory::shapes::KIND_DELETE_MARK,
+            place(),
+            &Mark::Deleted {
+                at: Moment(2),
+                by_retention: false,
+                parts: Vec::new(),
+                kind: Some(NOTE),
+            },
+        ),
+    );
+    let ann = EntityId::of(&[b"ann"]);
+    let entity = entity_draft(ann, place(), &EntityBody::new(KIND_CONTACT, "Ann"));
+    put(&mut wh, entity.clone());
+    let kept = row(NOTE, "kept", &"survives");
+    let here = kept.key.clone();
+    put(&mut wh, kept);
+    let files = [b"deleted".as_slice(), b"erased", b"kept", b"unbound"]
+        .map(|b| (BlobHash::of(b), b.to_vec()));
+    let bindings = [
+        (gone.clone(), files[0].0),
+        (entity_key(ann), files[1].0),
+        (here.clone(), files[2].0),
+        (gone.clone(), files[2].0),
+    ];
+    let key = FileKey::generate();
+    let mut facts = RestoreFacts {
+        kinds: &kinds_here(),
+        custody: &KeyCustody::default(),
+        now: Moment(9),
+        by: id("owner"),
+        zones: &core_schedule::NO_ZONE,
+    };
+    let image = seal_image_with_blobs(
+        &source.snapshot(),
+        ImageForm::Backup,
+        facts.kinds,
+        &files,
+        &bindings,
+        &key,
+        None,
+        Moment(3),
+    )
+    .unwrap();
+    let (empty, mut writer) = new_store("empty");
+    let restored = land_into_empty(&empty.snapshot(), &image, &key, &facts).unwrap();
+    commit_image(&empty, &mut writer, &restored);
+    assert!(empty.snapshot().get(&gone).is_none());
+    assert_eq!(empty.blob(&files[0].0).unwrap(), None);
+    assert_eq!(empty.blobs_of_row(&here), vec![files[2].0]);
+
+    let (live, mut writer) = new_store("live");
+    put(&mut writer, entity);
+    let cx = core_rows::memory::WriteContext {
+        writer: self::writer(),
+        at: Moment(4),
+    };
+    let (_, erase) = core_memory::erase_taken(&live.snapshot(), &cx, &entity_key(ann)).unwrap();
+    apply(&mut writer, erase);
+    for now in [Moment(9), Moment(10)] {
+        facts.now = now;
+        let restored = restore_over_live(&live.snapshot(), &image, &key, &facts).unwrap();
+        commit_image(&live, &mut writer, &restored);
+        assert!(live.snapshot().get(&entity_key(ann)).is_none());
+        assert_eq!(live.blob(&files[1].0).unwrap(), None);
+        assert_eq!(live.blobs_of_row(&here), vec![files[2].0]);
+        assert_eq!(live.blob_uses(&files[3].0), 1);
+    }
+}
+
 /// The join with Schedule: a restore hands the zone rules this machine knows to Schedule's rebase.
 /// A stored wall time whose zone is not among them refuses the whole restore with Schedule's word,
 /// and nothing is written; with its zone the same restore lands.
