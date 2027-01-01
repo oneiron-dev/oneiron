@@ -1,8 +1,4 @@
-//! H1 Laws: one generic test per kind of law (design chapter 5). A type joins by claiming the trait; a step
-//! joins by being named in the line. A law gives one of three things for free: any order, twice, or apart and
-//! merged later.
-//!
-//! The traits here hold no rule: each points at the type's own operation, which stays where it is.
+//! H1 tests the operations each type supplies for its laws (design chapter 5).
 
 use crate::{Held, claim, hold};
 use proptest::strategy::Strategy;
@@ -31,17 +27,15 @@ pub trait Monoid: Sized {
     fn add(&self, other: &Self) -> Self;
 }
 
-/// The meet of two results, where "they share nothing" absorbs.
-fn meet_of<T: Meet>(a: &Option<T>, b: &Option<T>) -> Option<T> {
-    a.as_ref().zip(b.as_ref()).and_then(|(a, b)| a.meet(b))
-}
-
 /// LAW-1: a meet is the same either way round, in any grouping, and applied to itself.
 pub fn meet<T: Meet + Clone + PartialEq + Debug>(values: impl Strategy<Value = T> + Clone) -> Held {
     hold(H1, (values.clone(), values.clone(), values), |(a, b, c)| {
-        claim(a.meet(&b) == b.meet(&a), "the meet differs with the side a value stands on")?;
-        claim(a.meet(&a) == Some(a.clone()), "the meet of a value with itself is not that value")?;
-        claim(meet_of(&a.meet(&b), &Some(c.clone())) == meet_of(&Some(a), &b.meet(&c)), "the meet differs with the grouping")
+        let ab = a.meet(&b);
+        claim(ab == b.meet(&a), "the meet differs with the side a value stands on")?;
+        claim(a.meet(&a).as_ref() == Some(&a), "the meet of a value with itself is not that value")?;
+        let left = ab.and_then(|ab| ab.meet(&c));
+        let right = b.meet(&c).and_then(|bc| a.meet(&bc));
+        claim(left == right, "the meet differs with the grouping")
     })
 }
 
@@ -49,18 +43,20 @@ pub fn meet<T: Meet + Clone + PartialEq + Debug>(values: impl Strategy<Value = T
 /// in the same rows agree, in any order of arrival, with repeats.
 pub fn join<T: Join + Clone + PartialEq + Debug>(values: impl Strategy<Value = T> + Clone) -> Held {
     hold(H1, (values.clone(), values.clone(), values), |(a, b, c)| {
-        claim(a.join(&b) == b.join(&a), "the join differs with the side a value stands on")?;
+        let ab = a.join(&b);
+        claim(ab == b.join(&a), "the join differs with the side a value stands on")?;
         claim(a.join(&a) == a, "the join of a value with itself is not that value")?;
-        claim(a.join(&b).join(&c) == a.join(&b.join(&c)), "the join differs with the grouping")
+        claim(ab.join(&c) == a.join(&b.join(&c)), "the join differs with the grouping")
     })
 }
 
 /// A sum or a sequence: any grouping, and `nothing` changes nothing; for a sum also any order.
 pub fn monoid<T: Monoid + Clone + PartialEq + Debug>(values: impl Strategy<Value = T> + Clone) -> Held {
     hold(H1, (values.clone(), values.clone(), values), |(a, b, c)| {
-        claim(a.add(&b).add(&c) == a.add(&b.add(&c)), "the sum differs with the grouping")?;
+        let ab = a.add(&b);
+        claim(ab.add(&c) == a.add(&b.add(&c)), "the sum differs with the grouping")?;
         claim(T::nothing().add(&a) == a && a.add(&T::nothing()) == a, "adding nothing changes the value")?;
-        claim(!T::ANY_ORDER || a.add(&b) == b.add(&a), "the sum differs with the order of its parts")
+        claim(!T::ANY_ORDER || ab == b.add(&a), "the sum differs with the order of its parts")
     })
 }
 
@@ -73,7 +69,7 @@ where
     hold(H1, (values.clone(), values), |(a, b)| {
         let Some(narrower) = a.meet(&b) else { return Ok(()) };
         let stepped = step(&narrower);
-        claim(stepped.meet(&step(&a)) == Some(stepped.clone()), "a narrower value went to a wider one")
+        claim(stepped.meet(&step(&a)) == Some(stepped), "a narrower value went to a wider one")
     })
 }
 

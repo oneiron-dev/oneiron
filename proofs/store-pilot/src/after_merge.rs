@@ -1,8 +1,4 @@
-//! The pilot's program after a merge: the main run with `CASES_AFTER_MERGE` cases. Its manifest
-//! says `test = false`, so `cargo test` and the tests a change runs before its merge neither build
-//! nor run it; `tools/test_change.py --after-merge` runs it, and what it says blocks no merge (the
-//! owner's rule of 1 Dec 2026: tests run after merge and never block one). It compiles the pilot's
-//! modules once more as its own: the crate has no library surface.
+//! Explicit `--test after_merge` runs the longer sequence budget on the same pilot.
 
 #[allow(dead_code)]
 #[path = "calls.rs"]

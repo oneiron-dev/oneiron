@@ -1,8 +1,4 @@
-//! H6 Change equals whole: old whole plus change equals new whole, with lost, repeated and late messages
-//! (VW-3, VW-4; design chapter 6, "A view and its change").
-//!
-//! A view with a reader sends the whole, a change, or a gap. Any message may be lost, repeated or late: the
-//! reader still ends with the value as it is now, or asks for the whole. It holds no value that no moment had.
+//! H6 checks recovery from lost, repeated or late messages (VW-3, VW-4).
 
 use crate::{Held, claim, hold};
 use proptest::arbitrary::any;
@@ -58,8 +54,9 @@ pub fn equals<V: Sent>() -> Held {
         for by in &steps {
             let change = V::step(&mut source, by);
             let taken = change.as_ref().is_none_or(|change| V::receive(&mut in_turn, change));
-            claim(taken && V::held(&in_turn) == Some(V::now(&source)), "old whole plus change is not the new whole")?;
-            wholes.push(V::now(&source));
+            let now = V::now(&source);
+            claim(taken && V::held(&in_turn).as_ref() == Some(&now), "old whole plus change is not the new whole")?;
+            wholes.push(now);
             changes.extend(change);
         }
         let Some(newest) = changes.len().checked_sub(1) else { return Ok(()) };
@@ -69,6 +66,9 @@ pub fn equals<V: Sent>() -> Held {
             }
             claim(V::held(&reader).is_some_and(|held| wholes.contains(&held)), "the reader holds a value that no moment had")?;
         }
-        claim(V::held(&reader) == Some(V::now(&source)), "the newest change arrived and the reader does not hold the value as it is now")
+        claim(
+            V::held(&reader).as_ref() == wholes.last(),
+            "the newest change arrived and the reader does not hold the value as it is now",
+        )
     })
 }

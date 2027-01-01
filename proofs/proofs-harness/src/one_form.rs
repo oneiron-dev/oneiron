@@ -1,8 +1,4 @@
-//! H7 One form: two different values never share a form; one value has one form; one pinned example per form
-//! (design chapter 7, "Four ways to make a name"; CF-2, CF-3, 1.18).
-//!
-//! The form of a value is the core's canonical bytes (`core_base::fingerprint::canonical_bytes`). A form joins
-//! by giving its golden bytes, and reads them back.
+//! H7 checks canonical forms against round trips and pinned bytes (CF-2, CF-3).
 
 use crate::{Fault, Held, claim, hold};
 use core_pack_api::base::fingerprint::canonical_bytes;
@@ -46,18 +42,18 @@ pub fn holds<T: Form>(values: impl Strategy<Value = T> + Clone) -> Held {
     hold(H7, (values.clone(), values, any::<Index>(), any::<u8>()), |(a, b, at, byte)| {
         let form = a.form();
         claim(a == b || form != b.form(), "two different values share a form")?;
-        claim(T::read(&form) == Some(a.clone()), "a form does not read back as its value")?;
+        claim(T::read(&form).as_ref() == Some(&a), "a form does not read back as its value")?;
         if !T::EXACT {
             return Ok(());
         }
         claim(a != b || form == b.form(), "one value has two forms")?;
-        // Bytes near the form: one more byte, a cut, or one byte changed.
-        let mut near = form.clone();
+        let len = form.len();
+        let mut near = form;
         match byte % 3 {
             0 => near.push(byte),
-            1 => near.truncate(at.index(form.len().max(1))),
-            _ if near.is_empty() => {}
-            _ => near[at.index(form.len())] ^= byte | 1,
+            1 => near.truncate(at.index(len.max(1))),
+            _ if len > 0 => near[at.index(len)] ^= byte | 1,
+            _ => {}
         }
         claim(T::read(&near).is_none_or(|read| read.form() == near), "bytes that are not a value's form were read as that value")
     })

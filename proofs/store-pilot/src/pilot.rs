@@ -1,22 +1,17 @@
-//! The system under test: the real Store on disk in a temporary folder, the model beside it, and
-//! the comparison of the two after every call.
-//!
-//! The model lives here, not in the reference state machine of `proptest-state-machine`: that
-//! state is computed before the Store runs, and after a crash the model must follow what the
-//! Store really kept (the change whole, or nothing of it).
+//! The model follows the recovered image after each crash. The state machine generates
+//! calls before the Store runs, so its generation state cannot make that decision.
 
 use crate::calls::{
-    Call, ChangePlan, ExpectPlan, OpPlan, Plan, ScanView, Source, StoreCalls, StoreCallsLargeFiles,
-    StoreCallsWithBrokenModel, Target,
+    Call, ChangePlan, ExpectPlan, OpPlan, PackingPlan, PairsPlan, Plan, ScanView, Source,
+    StoreCalls, Target,
 };
-use crate::calls::{PackingPlan, PairsPlan};
 use crate::model::{self, Model, Token};
-use core_store::{CopyPacking, CopyPair, CopyPlace, FolderFiles, LargeKept, PackCodec, unpack};
+use core_store::{CopyPacking, CopyPair, CopyPlace, FolderFiles, LargeKept, PackCodec, Unpacked, unpack};
 use core_store::{StepFiles, StopAfter};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_rows::scope::{Axis, Moment, Place};
-use core_secret::{CommitProof, CommitWitness, FileKey, Keystore};
+use core_secret::{CommitProof, FileKey, Keystore};
 use core_rows::store::{BlobHash, Change, Expectation, Expected, FeedEntry, KindDecl, Marker, Op, Row, RowKey, Shape, Stamp, View, words};
 use core_store::{
     Carrier, CommitStep, Compacted, CompactionStep, FeedItem, Removal, Snapshot, SnapshotMode,
@@ -31,7 +26,6 @@ use std::sync::Arc;
 const P: Purpose = Purpose::new("pilot.store");
 pub const BUILD: &str = "pilot-build-1";
 const OTHER_BUILD: &str = "pilot-build-2";
-/// Snapshots held at once (ST-5); the oldest goes first.
 pub(crate) const HELD: usize = 4;
 const TAKEN: usize = 8;
 
@@ -47,8 +41,8 @@ fn row_key(i: usize) -> RowKey {
         _ => RowKey::new(table(1), &b"k0"[..]),
     }
 }
-fn key_space() -> Vec<RowKey> {
-    (0..4).map(row_key).collect()
+fn key_space() -> [RowKey; 4] {
+    std::array::from_fn(row_key)
 }
 /// Kind 2 is declared only when a table of kinds names it: bytes of a kind nobody knows (ST-7).
 fn kind(i: usize) -> Name {
@@ -97,11 +91,17 @@ fn table_of_kinds(known: &BTreeSet<Name>) -> Register<KindDecl> {
     }
     b.close()
 }
+fn single(op: Op) -> Change {
+    Change { expects: Vec::new(), ops: vec![op] }
+}
+
+fn delete(key: usize) -> Change {
+    single(Op::Delete { key: row_key(key) })
+}
+
 fn made_up() -> Id {
     Id::of(P, &[b"a token or a version the Store never gave"])
 }
-/// The packing of one copy of a move: the thing whole and not packed, or zstd at level 3 in pieces
-/// of the smallest size (the pilot's large bytes are a few dozen: one piece).
 fn copy_packing(plan: PackingPlan) -> CopyPacking {
     let packing = match plan {
         PackingPlan::Whole => CopyPacking::new(PackCodec::Plain, 0, 0, false),
@@ -111,13 +111,10 @@ fn copy_packing(plan: PackingPlan) -> CopyPacking {
     };
     packing.expect("each packing of the pilot is one the Store keeps a copy in")
 }
-/// The packing of the pilot's cold unit: zstd at its hardest shipped level, in pieces of the smallest
-/// size, as ONE UNIT.
 fn unit_packing() -> CopyPacking {
     let packing = CopyPacking::new(PackCodec::Zstd, 19, CopyPacking::SMALLEST_PIECE, true);
     packing.expect("the packing of the pilot's unit is one the Store keeps a copy in")
 }
-/// The pairs of a move, in the order a read takes them.
 fn copy_pairs(plan: PairsPlan) -> Vec<CopyPair> {
     let pair = |packing, place| CopyPair { packing: copy_packing(packing), place };
     let (folder, memory) = (CopyPlace::Folder, CopyPlace::Memory);
@@ -127,17 +124,13 @@ fn copy_pairs(plan: PairsPlan) -> Vec<CopyPair> {
         PairsPlan::MemoryWithFolder(a, b) => vec![pair(a, memory), pair(b, folder)],
     }
 }
-/// The pairs of the copies the Store says it keeps, in the order a read takes them.
 fn pairs_of(kept: &LargeKept) -> Vec<CopyPair> {
     kept.copies.iter().map(|copy| copy.pair).collect()
 }
 
-/// What the pilot's journal store may hold of its files of pages: less than any page (even a
-/// single-row body page is larger than 1 byte, so no page read stays cached).
+/// Keep less than a page so even a one-row read must touch disk on the next access.
 const TINY_MEMORY: u64 = 1;
 
-/// The engine on disk the run goes through: `STORE_PILOT_ENGINE=lmdb` (with the feature `lmdb`)
-/// for `Store::open_lmdb`; else the journal, `Store::open`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DiskEngine {
     Journal,
@@ -158,8 +151,6 @@ impl DiskEngine {
             DiskEngine::Journal => {
                 let files = Arc::new(StepFiles::new(folder));
                 let (store, mut handle) = Store::open_on(files, key, build)?;
-                // The one number of memory, far under one page: no page read stays, and every answer is as the
-                // reference model says.
                 handle.hold_pages_under(Some(TINY_MEMORY));
                 Ok((store, handle))
             }
@@ -170,9 +161,7 @@ impl DiskEngine {
         }
     }
 
-    /// The first step of a commit after which the commit is there at the next open (the
-    /// Store's notes, "What the two engines differ in"): the journal counts a whole frame not
-    /// yet flushed, LMDB only a committed transaction.
+    /// The journal counts an unflushed whole frame. LMDB requires a committed transaction.
     pub fn lands_from_commit_step(self) -> usize {
         match self {
             DiskEngine::Journal => 4,
@@ -180,51 +169,38 @@ impl DiskEngine {
         }
     }
 
-    /// True for the engine that keeps files of pages, the journal: only there a large file moves
-    /// (`WriteHandle::move_large` is refused `store.stopped` where "the engine keeps no files of
-    /// pages", and `Store::large_kept` is `None` "on an engine that keeps no copies to move").
+    /// LMDB has no page files and must refuse moves.
     pub fn keeps_pages(self) -> bool {
         self == DiskEngine::Journal
     }
 }
 
-/// The first step of a compaction after which an open reads the new image: "the fresh log in
-/// place is the switch", in both engines.
+/// For both engines installing the fresh log switches to the new image.
 const SWITCHES_FROM_COMPACTION_STEP: usize = 6;
 
-/// What the runs counted, per test thread (each test runs on its own thread; proptest runs its
-/// cases on that thread).
+/// Counters are thread-local so each test includes only its own cases and shrinks.
 #[derive(Clone, Debug, Default)]
 pub struct Tally {
     pub cases: u64,
     pub transitions: u64,
     pub commits: u64,
     pub refusals: u64,
-    /// Refusals by their word, as the Store gave them.
     pub refused_by: BTreeMap<String, u64>,
     pub reopens: u64,
     pub second_opens: u64,
     pub gaps_told: u64,
     pub resyncs: u64,
-    /// Crash points of a commit (a change, a table of kinds, a prune) that cut their call.
     pub crashes: u64,
-    /// By the step the engine stopped after (1 to 7): the change was there after the open.
+    /// Step counts use indices 1 through 7. Indistinguishable outcomes count separately.
     pub crash_landed: [u64; 8],
-    /// By step: nothing of the change was there.
     pub crash_lost: [u64; 8],
-    /// A crash point armed for a call that ended without reaching it (it refused, had nothing to
-    /// write, or has no such step): the store went on, and the point was gone with the call.
+    /// A refused or short operation must disarm its stop.
     pub armed_not_reached: u64,
-    /// A crash whose call changed nothing a reader can see, so both outcomes look alike.
     pub crash_alike: u64,
-    /// Proofs of commit given and checked; and changes cut at a crash point that gave none.
     pub proofs: u64,
     pub no_proof_at_crash: u64,
-    /// Fourth pass: proofs whose witness the keystore checked for every body; and proofs of
-    /// another store with the same rows, and of a type outside the Store, that it refused.
     pub witnessed: u64,
     pub foreign_refused: u64,
-    /// Uses that name their row, committed; scrubs, and the blob files they removed.
     pub uses_by_row: u64,
     pub scrubs: u64,
     pub scrub_files_removed: u64,
@@ -232,50 +208,32 @@ pub struct Tally {
     /// `compact_when_larger` that found the log not larger than its limit.
     pub compactions_skipped: u64,
     pub compaction_crashes: u64,
-    /// By step: after the open, the store follows the new image (the log after it is empty).
     pub compaction_switched: [u64; 8],
-    /// By step: after the open, the store follows the old log, whole.
     pub compaction_kept: [u64; 8],
-    /// A compaction cut with an empty log before it: both outcomes look alike.
     pub compaction_alike: u64,
     pub scans: u64,
-    /// Puts that changed the kind of a row: told as a delete, then the put (rule (a)).
     pub kind_changes: u64,
-    /// Tables of kinds that changed what is shown: every reader in a gap (rule (b)).
     pub shown_changes: u64,
-    /// Objective 52: calls of `move_large` (whole or with a stop armed), and the moves that
-    /// landed whole.
     pub move_calls: u64,
     pub moves: u64,
-    /// Moves cut at a stop, then an open.
     pub move_crashes: u64,
-    /// By step: after the open the bytes are at the move's new pairs, or at the old ones.
     pub move_switched: [u64; 8],
     pub move_kept: [u64; 8],
-    /// A move cut whose new pairs are its old ones: both outcomes look alike.
     pub move_alike: u64,
-    /// Objective 52, piece A2: calls of `move_texts` (whole or with a stop armed), the bodies that
-    /// moved, the moves cut at a stop then an open, and by step where the body lay after the open:
-    /// where the move put it, or where it was.
     pub text_move_calls: u64,
     pub text_moves: u64,
     pub text_move_crashes: u64,
     pub text_switched: [u64; 8],
     pub text_kept: [u64; 8],
     pub text_alike: u64,
-    /// Objective 52, piece A3: the wakes of a unit after which no thing of it asked the disk for a
-    /// piece, and the pieces `Store::wake_units` read.
     pub unit_wakes: u64,
     pub unit_pieces_woken: u64,
-    /// Opens, scrubs and erases after which every piece of the folder was opened and looked through.
     pub folders_looked_through: u64,
-    /// Objective 52, row 2: clean erases (S2), erases stopped in their delete commit or in their
-    /// compaction, and one-list + copy-presence checks run after calls, stops and opens.
     pub erases: u64,
     pub erase_commit_crashes: u64,
     pub erase_compaction_crashes: u64,
     pub one_list_checks: u64,
-    /// Cases begun, and the one that failed first (shrinking runs more after it): C of P1.
+    /// Keep the first failure separate from subsequent shrinking attempts.
     pub started: u64,
     pub first_failed: u64,
 }
@@ -290,7 +248,6 @@ pub fn take_tally() -> Tally {
 fn count(f: impl FnOnce(&mut Tally)) {
     TALLY.with(|t| f(&mut t.borrow_mut()));
 }
-/// A refusal the model allows, counted by its word.
 fn count_refusal(r: &Refusal) {
     count(|t| {
         t.refusals += 1;
@@ -298,13 +255,9 @@ fn count_refusal(r: &Refusal) {
     });
 }
 
-/// What a reader holds when it applies every page it acknowledged on top of the state it
-/// resynced from: per key, the kind, place and written moment it was told (ST-8 end to end).
-/// Since card T8 it is held to every row of the moment on every key, whatever its kind: the feed
-/// passes over nothing, so a reader never holds a row that is gone.
+/// ST-8 / T8 applies every acknowledged page to the last resync, including unknown kinds.
 type CopyRows = BTreeMap<RowKey, (Name, Place, Moment)>;
 
-/// The reader applies what it was told, in order.
 fn take<'a>(copy: &mut CopyRows, told: impl IntoIterator<Item = &'a FeedItem>) {
     for i in told {
         if i.entry.deleted {
@@ -319,23 +272,25 @@ fn rows_of(view: &Snapshot) -> CopyRows {
     let tables = [table(0), table(1)];
     view.raw_rows()
         .filter(|(k, _)| tables.contains(&k.table))
-        .map(|(k, row)| (k.clone(), (row.kind.clone(), row.place, row.stamp.when)))
+        .map(|(k, row)| (k, (row.kind, row.place, row.stamp.when)))
         .collect()
 }
-fn rows_differ(store: &BTreeMap<RowKey, Row>, model: &BTreeMap<RowKey, Row>) -> String {
-    let mut out = Vec::new();
-    for k in store.keys().chain(model.keys()).collect::<BTreeSet<_>>() {
-        let (a, b) = (store.get(k), model.get(k));
-        if a != b {
-            let show = |r: Option<&Row>| r.map(|r| format!("{} {:?} at {}", r.kind, r.body, r.stamp.when.0)).unwrap_or("none".into());
-            out.push(format!("{}/{}: Store {}, model {}", k.table, String::from_utf8_lossy(&k.key), show(a), show(b)));
+
+/// ST-7 promises key order. Collecting the Store rows in a map would hide duplicates and reordering.
+fn check_rows<'a>(
+    mut store: impl Iterator<Item = (RowKey, Row)>,
+    mut model: impl Iterator<Item = (&'a RowKey, &'a Row)>,
+) -> Result<(), String> {
+    loop {
+        match (store.next(), model.next()) {
+            (None, None) => return Ok(()),
+            (Some((k, r)), Some((key, row))) if &k == key && &r == row => {}
+            (got, want) => return Err(format!("Store {got:?}, model {want:?}")),
         }
     }
-    out.join("; ")
 }
 
-/// A view with only the three methods every view must have, so that `scan_range` is the
-/// provided body of the trait, checked on the same calls as the Snapshot's own range read.
+/// Also test the trait's default scan_range against the same reference rows.
 struct ProvidedScan<'a>(&'a Snapshot);
 
 impl View for ProvidedScan<'_> {
@@ -350,62 +305,79 @@ impl View for ProvidedScan<'_> {
     }
 }
 
+type Readable = BTreeMap<Vec<u8>, Vec<FeedItem>>;
+
+#[derive(Clone, Copy)]
+enum Cut<'a> {
+    Commit(&'a Readable),
+    Move(Material),
+}
+
+#[derive(Clone, Copy)]
+enum Material {
+    Blob,
+    Text,
+}
+
+enum TextTarget<'a> {
+    Single(Option<CopyPacking>),
+    Copies(&'a [CopyPacking]),
+}
+
+enum Sweep {
+    OpenOrScrub,
+    Erase,
+}
+
 pub struct Pilot {
     folder: tempfile::TempDir,
     key: Arc<FileKey>,
     engine: DiskEngine,
-    open: Option<(Store, WriteHandle)>,
+    open: Option<Session>,
     model: Model,
-    /// The Store's token for each of the model's.
     real_of: BTreeMap<Token, Id>,
     token_of: BTreeMap<Id, Token>,
-    /// Markers as a worker took them.
     taken: Vec<Marker>,
-    /// Snapshots held, each with the model of its moment and whether it came from a closed or
-    /// crashed open before a reopen (ST-5).
+    /// ST-5 keeps the model from the same moment. The flag marks an earlier Store open.
     pub(crate) held: Vec<(Snapshot, Model, bool)>,
-    /// The last cursor seen per reader (ST-8: never back).
     seen: BTreeMap<Vec<u8>, u64>,
     copies: BTreeMap<Vec<u8>, CopyRows>,
-    /// The pilot's clock: one tick per call. Stamps, acknowledges and prunes read it.
+    /// Each step advances time by one, including refusals.
     clock: u64,
-    calls: usize,
-    /// The keystore whose witness key the open handle holds (a new one at each open: one key per
-    /// keystore per process).
-    keystore: Keystore,
-    /// Another store, witnessed by another keystore under the same name, that commits the same
-    /// rows as each witnessed proof: its proof must be refused.
-    other: (Store, WriteHandle),
-    /// An open or a scrub since the last comparison: the folder is then looked through.
+    /// A proof of identical rows witnessed by another keystore must fail.
+    other: Session,
     swept: bool,
 }
 
-/// The name the Gate gives the store when it asks for the witness key.
 fn store_name() -> Id {
     Id::of(P, &[b"the pilot's store"])
 }
 
-/// A type outside the Store that says yes to every body.
-struct Believed(Option<CommitWitness>);
+/// A foreign proof that claims every body.
+struct Believed;
 
 impl CommitProof for Believed {
     fn holds_body(&self, _: &Id) -> bool {
         true
     }
-    fn witness(&self) -> Option<&CommitWitness> {
-        self.0.as_ref()
+}
+
+/// Each open gets a fresh witness key. The verifier lives only as long as its writer.
+struct Session {
+    store: Store,
+    write: WriteHandle,
+    keys: Keystore,
+}
+
+impl Session {
+    fn new((store, mut write): (Store, WriteHandle)) -> Result<Self, String> {
+        let mut keys = Keystore::in_memory();
+        let key = keys.commit_witness_key(store_name()).map_err(|r| format!("no witness key: {r}"))?;
+        write.take_witness_key(key);
+        Ok(Self { store, write, keys })
     }
 }
 
-fn witnessed(mut opened: (Store, WriteHandle)) -> Result<((Store, WriteHandle), Keystore), String> {
-    let mut keystore = Keystore::in_memory();
-    let key = keystore.commit_witness_key(store_name()).map_err(|r| format!("no witness key: {r}"))?;
-    opened.1.take_witness_key(key);
-    Ok((opened, keystore))
-}
-
-/// Where the stores of the run are made: `STORE_PILOT_TMPDIR` when set (a folder on a real
-/// disk), else the system's temporary folder.
 fn scratch() -> PathBuf {
     std::env::var_os("STORE_PILOT_TMPDIR").filter(|v| !v.is_empty()).map(PathBuf::from).unwrap_or_else(std::env::temp_dir)
 }
@@ -419,17 +391,12 @@ impl Pilot {
         let key = Arc::new(FileKey::generate());
         let engine = DiskEngine::chosen();
         let open = engine.open(folder.path(), key.clone(), BUILD).map_err(|r| format!("a new store does not open: {r}"))?;
-        let (open, keystore) = witnessed(open)?;
-        let mut other = Store::open_in_memory();
-        let mut other_keystore = Keystore::in_memory();
-        other.1.take_witness_key(other_keystore.commit_witness_key(store_name()).map_err(|r| format!("no witness key: {r}"))?);
         let mut pilot = Pilot {
-            keystore,
-            other,
+            open: Some(Session::new(open)?),
+            other: Session::new(Store::open_in_memory())?,
             folder,
             key,
             engine,
-            open: Some(open),
             model: Model { broken: plan.broken, ..Model::default() },
             real_of: BTreeMap::new(),
             token_of: BTreeMap::new(),
@@ -438,29 +405,32 @@ impl Pilot {
             seen: BTreeMap::new(),
             copies: BTreeMap::new(),
             clock: 0,
-            calls: 0,
             swept: false,
         };
         pilot.check()?;
-        // The Gate hands the Store its table of kinds at open (step 2, 4.3): the pilot's two
-        // kinds; the third stays unknown until a call declares it. Before the first commit it
-        // takes no commit number. The Gate gives a reader its first place before its first
-        // read: reader-a here; reader-b starts with no cursor.
+        // Leave the third kind unknown and the second reader without a cursor.
         pilot.call(&Call::SetKinds { known: 0b011 })?;
         pilot.call(&Call::Resync { reader: 0, from: Source::Fresh })?;
         pilot.check()?;
         Ok(pilot)
     }
 
+    fn session(&self) -> &Session {
+        self.open.as_ref().expect("the pilot holds an open store between calls")
+    }
+
     fn store(&self) -> &Store {
-        &self.open.as_ref().expect("the pilot holds an open store between calls").0
+        &self.session().store
     }
+
     fn handle(&mut self) -> &mut WriteHandle {
-        &mut self.open.as_mut().expect("the pilot holds an open store between calls").1
+        &mut self.open.as_mut().expect("the pilot holds an open store between calls").write
     }
+
     fn log_bytes(&self) -> u64 {
-        self.open.as_ref().expect("the pilot holds an open store between calls").1.log_bytes()
+        self.session().write.log_bytes()
     }
+
     pub(crate) fn hold_pages_under(&mut self, bytes: Option<u64>) {
         self.handle().hold_pages_under(bytes);
     }
@@ -471,31 +441,34 @@ impl Pilot {
         self.held.len()
     }
 
-    /// Makes one call at the door, then compares the Store with the model.
     pub fn step(&mut self, call: &Call) -> Result<(), String> {
         self.clock += 1;
-        self.calls += 1;
         count(|t| t.transitions += 1);
-        self.call(call).map_err(|e| format!("call {} ({call:?}): {e}", self.calls))?;
-        self.check().map_err(|e| format!("after call {} ({call:?}): {e}", self.calls))
+        self.call(call).map_err(|e| format!("call {} ({call:?}): {e}", self.clock))?;
+        self.check().map_err(|e| format!("after call {} ({call:?}): {e}", self.clock))
     }
 
     fn call(&mut self, call: &Call) -> Result<(), String> {
         match call {
-            Call::Apply(plan) => {
+            Call::Apply(plan) | Call::ApplyProved(plan) => {
                 let change = self.resolve(plan);
-                self.apply(change).map(|_| ())
-            }
-            Call::ApplyProved(plan) => {
-                let change = self.resolve(plan);
-                self.apply_with(change, true).map(|_| ())
+                self.apply_with(change, matches!(call, Call::ApplyProved(_))).map(drop)
             }
             Call::CrashApply { change, step, proved } => {
                 let change = self.resolve(change);
                 self.crash_apply(change, *step, *proved)
             }
-            Call::CrashSetKinds { known, step } => self.crash_set_kinds(kinds_of(*known), *step),
-            Call::CrashPrune { prune, step } => self.crash_prune(self.clock + prune.later, prune.retention, *step),
+            Call::CrashSetKinds { known, step } => {
+                let kinds = kinds_of(*known);
+                let table = table_of_kinds(&kinds);
+                self.crash_metadata(*step, "set_kinds", self.model.set_kinds(kinds),
+                    |w| w.set_kinds(&table), |c, m| c.seq == m.seq)
+            }
+            Call::CrashPrune { prune, step } => {
+                let now = self.clock + prune.later;
+                self.crash_metadata(*step, "prune_feed", self.model.prune(now, prune.retention),
+                    |w| w.prune_feed(Moment(now), prune.retention), |through, m| *through == m.pruned_through)
+            }
             Call::Compact => {
                 let log_before = self.log_bytes();
                 let done = self.handle().compact().map_err(|r| format!("compact: {r}"))?;
@@ -524,7 +497,6 @@ impl Pilot {
                 if self.log_bytes() != log_before {
                     return Err(format!("the log is {} bytes after an open again, {log_before} before the close", self.log_bytes()));
                 }
-                self.model = self.model.at_open();
                 Ok(())
             }
             Call::SecondOpen => {
@@ -551,11 +523,11 @@ impl Pilot {
             }
             Call::ClearTaken { pick, made_up } => {
                 let op = self.clear_op(*pick, *made_up);
-                self.apply(Change { expects: vec![], ops: vec![op] }).map(|_| ())
+                self.apply(single(op)).map(drop)
             }
             Call::Acknowledge { reader: r, to } => {
                 let op = self.acknowledge_op(*r, *to);
-                self.apply(Change { expects: vec![], ops: vec![op] }).map(|_| ())
+                self.apply(single(op)).map(drop)
             }
             Call::ReadFeed { reader: r, limit, then_acknowledge } => self.read_feed(&reader(*r), *limit, *then_acknowledge),
             Call::Prune(prune) => {
@@ -602,8 +574,7 @@ impl Pilot {
             Call::Scrub => {
                 let log_before = self.log_bytes();
                 let next = self.model.scrubbed();
-                // A scrub writes when the log holds a record, or when a file of pages may hold a version of a row
-                // that a newer file has again: the store says so itself among its old carriers.
+                // Replaced versions can survive in old pages even with an empty log.
                 let carriers = self
                     .store()
                     .old_carriers()
@@ -649,31 +620,37 @@ impl Pilot {
                 self.model.staged.insert(h);
                 Ok(())
             }
-            Call::MoveLarge { blob, pairs } => self.move_large(*blob, &copy_pairs(*pairs)),
+            Call::MoveLarge { blob, pairs } => self.move_large(*blob, &copy_pairs(*pairs), None),
             Call::CrashMoveLarge { blob, pairs, step } => {
-                self.crash_move(*blob, &copy_pairs(*pairs), *step)
+                self.move_large(*blob, &copy_pairs(*pairs), Some(*step))
             }
-            Call::Erase { key } => self.erase(*key),
-            Call::CrashErase { key, in_compaction, step } => {
-                self.crash_erase(*key, *in_compaction, *step)
+            Call::Erase { key } => {
+                self.apply(delete(*key))?;
+                self.erase_compaction()
             }
-            Call::MoveText { key, packing } => self.move_text(*key, packing.map(copy_packing)),
+            Call::CrashErase { key, in_compaction: true, step } => {
+                self.apply(delete(*key))?;
+                self.stop_erase_compaction(*step)
+            }
+            Call::CrashErase { key, in_compaction: false, step } => {
+                count(|t| t.erase_commit_crashes += 1);
+                self.crash_apply(delete(*key), *step, false)
+            }
+            Call::MoveText { key, packing } => {
+                self.move_texts(&[row_key(*key)], TextTarget::Single(packing.map(copy_packing)), None)
+            }
             Call::CrashMoveText { key, packing, step } => {
-                self.crash_move_text(*key, packing.map(copy_packing), *step)
+                self.move_texts(&[row_key(*key)], TextTarget::Single(packing.map(copy_packing)), Some(*step))
             }
             Call::MoveTextTwo { key, first, second, step } => {
                 let packings = [copy_packing(*first), copy_packing(*second)];
-                self.move_texts_to(&[*key], &packings, *step)
+                self.move_texts(&[row_key(*key)], TextTarget::Copies(&packings), *step)
             }
             Call::ReadDamagedCopy { key, step } => self.read_damaged_copy(*key, *step),
-            Call::PackUnit { step } => self.move_texts_to(&[0, 1, 2, 3], &[unit_packing()], *step),
+            Call::PackUnit { step } => self.move_texts(&key_space(), TextTarget::Copies(&[unit_packing()]), *step),
             Call::WakeUnit { key, step } => self.wake_unit(*key, *step),
         }
     }
-
-    // -----------------------------------------------------------------------------------------
-    // Turning a plan into the Store's values
-    // -----------------------------------------------------------------------------------------
 
     fn stamp(&self) -> Stamp {
         let who = Id::of(P, &[b"the gate"]);
@@ -746,19 +723,18 @@ impl Pilot {
         Op::Acknowledge { reader, through, at: Moment(self.clock) }
     }
 
-    // -----------------------------------------------------------------------------------------
-    // Calls with an outcome to compare
-    // -----------------------------------------------------------------------------------------
-
-    /// What each reader at a place could read now, all of it: what an acknowledge in the next
-    /// change says the reader has taken.
-    fn readable(&self) -> BTreeMap<Vec<u8>, Vec<FeedItem>> {
-        readers().into_iter().filter_map(|r| self.store().read_feed(&r, usize::MAX).ok().map(|p| (r, p.items))).collect()
+    /// The feed available to each reader before the next acknowledgment.
+    fn readable(&self) -> Result<Readable, String> {
+        let mut pages = Readable::new();
+        for reader in readers() {
+            if let Some(items) = self.checked_page(&self.model, &reader)? {
+                pages.insert(reader, items);
+            }
+        }
+        Ok(pages)
     }
 
-    /// The model moves to `next`; a reader whose cursor moved forward has taken what it could
-    /// read up to its new place.
-    fn adopt(&mut self, next: Model, readable: &BTreeMap<Vec<u8>, Vec<FeedItem>>) {
+    fn adopt(&mut self, next: Model, readable: &Readable) {
         for (r, copy) in self.copies.iter_mut() {
             let from = self.model.cursors.get(r).map(|c| c.through);
             let to = next.cursors.get(r).map(|c| c.through);
@@ -781,9 +757,9 @@ impl Pilot {
         self.apply_with(change, false)
     }
 
-    /// Applies a change to both, through `apply_proved` when `proved`; true when it committed.
+    /// Returns whether the change committed.
     fn apply_with(&mut self, change: Change, proved: bool) -> Result<bool, String> {
-        let readable = self.readable();
+        let readable = self.readable()?;
         let expected = self.model_apply(&change);
         let got = if proved {
             self.handle().apply_proved(change.clone()).map(|p| (p.committed(), Some(p)))
@@ -815,10 +791,7 @@ impl Pilot {
                 Ok(true)
             }
             (Err(words), Err(r)) if words.contains(&r.word) => {
-                count(|t| {
-                    t.refusals += 1;
-                    *t.refused_by.entry(r.word.to_string()).or_insert(0) += 1;
-                });
+                count_refusal(&r);
                 Ok(false)
             }
             (Err(words), Err(r)) => Err(format!("the Store refused with {r}, the model with one of {words:?}")),
@@ -827,39 +800,37 @@ impl Pilot {
         }
     }
 
-    /// The witness of a proof (fourth pass, store-15): the keystore that gave the open handle its
-    /// key checks every body the proof lists; a body it does not list is refused; a proof of
-    /// another store with the same rows, and a type outside the Store, are refused.
+    /// Store-15 checks every listed body, an unlisted body, and two foreign proofs.
     fn check_witness(&mut self, proof: &core_store::ProofOfCommit, change: &Change, bodies: &BTreeSet<Id>) -> Result<(), String> {
         let seq = proof.seq();
-        for d in bodies {
-            let w = self.keystore.verify_commit(proof, d).map_err(|r| format!("SE-7: the witness of commit {seq} is refused: {r}"))?;
+        let keys = &self.open.as_ref().expect("the pilot holds an open store between calls").keys;
+        for digest in bodies {
+            let w = keys.verify_commit(proof, digest)
+                .map_err(|r| format!("SE-7: the witness of commit {seq} is refused: {r}"))?;
             if (w.store, w.seq) != (store_name(), seq) {
-                return Err(format!("SE-7: the witness names {:?}", w));
+                return Err(format!("SE-7: the witness names {w:?}"));
             }
         }
-        match self.keystore.verify_commit(proof, &made_up()) {
-            Err(r) if r.word == core_secret::words::NOT_COMMITTED => {}
-            other => return Err(format!("SE-7: a body the commit did not put: {other:?}")),
-        }
-        if let Some(d) = bodies.first() {
-            match self.keystore.verify_commit(&Believed(None), d) {
-                Err(r) if r.word == core_secret::words::WITNESS_MISSING => {}
-                other => return Err(format!("SE-7: a type outside the Store: {other:?}")),
+        let refused = |proof: &dyn CommitProof, digest: &Id, word: Name, what: &str| {
+            match keys.verify_commit(proof, digest) {
+                Err(r) if r.word == word => Ok(()),
+                other => Err(format!("SE-7: {what}: {other:?}")),
             }
-            let puts: Vec<Op> = change.ops.iter().filter(|o| matches!(o, Op::Put { .. })).cloned().collect();
-            let foreign = self.other.1.apply_proved(Change { expects: vec![], ops: puts }).map_err(|r| format!("the other store: {r}"))?;
-            match self.keystore.verify_commit(&foreign, d) {
-                Err(r) if r.word == core_secret::words::WITNESS_INVALID => {}
-                other => return Err(format!("SE-7: a proof of another store with the same rows: {other:?}")),
-            }
+        };
+        use core_secret::words::{NOT_COMMITTED, WITNESS_INVALID, WITNESS_MISSING};
+        refused(proof, &made_up(), NOT_COMMITTED, "a body the commit did not put")?;
+        if let Some(digest) = bodies.first() {
+            refused(&Believed, digest, WITNESS_MISSING, "a type outside the Store")?;
+            let ops = change.ops.iter().filter(|o| matches!(o, Op::Put { .. })).cloned().collect();
+            let foreign = self.other.write.apply_proved(Change { expects: Vec::new(), ops })
+                .map_err(|r| format!("the other store: {r}"))?;
+            refused(&foreign, digest, WITNESS_INVALID, "a proof of another store with the same rows")?;
             count(|t| t.foreign_refused += 1);
         }
         count(|t| t.witnessed += 1);
         Ok(())
     }
 
-    /// Closes the store (drops it) and opens it again.
     fn reopen(&mut self, wrong_stamp_first: bool) -> Result<(), String> {
         count(|t| t.reopens += 1);
         self.open = None;
@@ -871,9 +842,8 @@ impl Pilot {
             }
         }
         let opened = self.engine.open(self.folder.path(), self.key.clone(), BUILD).map_err(|r| format!("the store does not open again: {r}"))?;
-        let (opened, keystore) = witnessed(opened)?;
-        self.open = Some(opened);
-        self.keystore = keystore;
+        self.open = Some(Session::new(opened)?);
+        self.model.at_open();
         self.swept = true;
         self.check_one_list_and_copies("after open")?;
         for (_, _, earlier) in &mut self.held {
@@ -884,42 +854,68 @@ impl Pilot {
         self.held_let_go(true)
     }
 
-    /// After a crash and an open: the Store holds the model before the call or the model after
-    /// it, whole (ST-2); the model follows what the Store kept.
-    fn settle(&mut self, before: Model, after: Model, step: usize, readable: &BTreeMap<Vec<u8>, Vec<FeedItem>>) -> Result<(), String> {
-        let (before, after) = (before.at_open(), after.at_open());
-        match (self.differences(&after), self.differences(&before)) {
-            (Ok(binds), Err(_)) => {
-                count(|t| t.crash_landed[step] += 1);
-                self.bind(binds);
-                self.adopt(after, readable);
-                Ok(())
-            }
-            (Err(_), Ok(binds)) => {
-                count(|t| t.crash_lost[step] += 1);
-                self.bind(binds);
-                self.model = before;
-                Ok(())
-            }
-            // The call changed nothing a reader can see (a first table of kinds that declares
-            // nothing): either model is the Store.
-            (Ok(binds), Ok(_)) => {
-                count(|t| t.crash_alike += 1);
-                self.bind(binds);
-                self.adopt(after, readable);
-                Ok(())
-            }
-            (Err(not_after), Err(not_before)) => Err(format!(
-                "ST-2: after a crash after step {step} ({}) the Store holds neither the model before the change ({not_before}) nor after it ({not_after})",
-                CommitStep::ALL[step - 1].name()
-            )),
-        }
+    fn arm_commit(&mut self, step: usize) -> Result<(), String> {
+        self.handle().stop_after_step(step).then_some(())
+            .ok_or_else(|| format!("the Store has no commit step {step}"))
     }
 
-    /// The dead engine takes nothing more until it is opened again.
+    fn arm_compaction(&mut self, step: Option<usize>) -> Result<(), String> {
+        if let Some(s) = step && !self.handle().stop_after_compaction_step(s) {
+            return Err(format!("the Store has no compaction step {s}"));
+        }
+        Ok(())
+    }
+
+    /// ST-2 permits either complete image. Comparing both also identifies cuts where
+    /// the call made no observable change. Bind tokens only from the accepted image.
+    fn settle(&mut self, mut after: Model, step: usize, cut: Cut<'_>) -> Result<(), String> {
+        self.reopen(false)?;
+        after.at_open();
+        let (landed, alike, binds) = match (self.differences(&after), self.differences(&self.model)) {
+            (Ok(binds), before) => (true, before.is_ok(), binds),
+            (Err(_), Ok(binds)) => (false, false, binds),
+            (Err(not_after), Err(not_before)) => {
+                let what = match cut {
+                    Cut::Commit(_) => {
+                        let name = CommitStep::ALL[step - 1].name();
+                        format!("ST-2: after a crash after step {step} ({name}) the Store holds neither the model before the change")
+                    }
+                    Cut::Move(_) => {
+                        let name = CompactionStep::ALL[step - 1].name();
+                        let of = if matches!(cut, Cut::Move(Material::Text)) { " of a text" } else { "" };
+                        format!("after a move{of} cut at step {step} ({name}) the Store holds neither the model before the move")
+                    }
+                };
+                return Err(format!("{what} ({not_before}) nor after it ({not_after})"));
+            }
+        };
+        count(|t| {
+            let (new, old, same) = match cut {
+                Cut::Commit(_) => (&mut t.crash_landed, &mut t.crash_lost, &mut t.crash_alike),
+                Cut::Move(Material::Blob) => (&mut t.move_switched, &mut t.move_kept, &mut t.move_alike),
+                Cut::Move(Material::Text) => (&mut t.text_switched, &mut t.text_kept, &mut t.text_alike),
+            };
+            if alike {
+                *same += 1;
+            } else if landed {
+                new[step] += 1;
+            } else {
+                old[step] += 1;
+            }
+        });
+        self.bind(binds);
+        if landed {
+            match cut {
+                Cut::Commit(readable) => self.adopt(after, readable),
+                Cut::Move(_) => self.model = after,
+            }
+        }
+        Ok(())
+    }
+
     fn dead_takes_nothing(&mut self) -> Result<(), String> {
         let row = Row::new(kind(0), place(0), self.stamp(), body(9));
-        let late = Change { expects: vec![], ops: vec![Op::Put { key: row_key(0), row }] };
+        let late = single(Op::Put { key: row_key(0), row });
         match self.handle().apply(late) {
             Err(r) if r.word == words::STOPPED => Ok(()),
             other => Err(format!("ST-2: a store stopped at a crash point answered {other:?} to the next change")),
@@ -927,18 +923,12 @@ impl Pilot {
     }
 
     fn crash_apply(&mut self, change: Change, step: usize, proved: bool) -> Result<(), String> {
-        let readable = self.readable();
-        let before = self.model.clone();
+        let readable = self.readable()?;
         let expected = self.model_apply(&change);
-        if !self.handle().stop_after_step(step) {
-            return Err(format!("the Store has no commit step {step}"));
-        }
+        self.arm_commit(step)?;
         let got = if proved { self.handle().apply_proved(change).map(|p| p.committed()) } else { self.handle().apply(change) };
         match (expected, got) {
             (Err(words), Err(r)) if words.contains(&r.word) => {
-                // Refused before the first step: nothing to cut. The point goes with the call
-                // (the third pass's mend of the seam), so the store goes on: the next commit
-                // of the run must land.
                 count(|t| t.armed_not_reached += 1);
                 Ok(())
             }
@@ -952,81 +942,44 @@ impl Pilot {
                 });
                 self.check_one_list_and_copies("at commit stop")?;
                 self.dead_takes_nothing()?;
-                self.reopen(false)?;
-                self.settle(before, after, step, &readable)
+                self.settle(after, step, Cut::Commit(&readable))
             }
             (Ok(_), other) => Err(format!("ST-2: a change with the crash point after step {step} answered {other:?}, not {}", words::STOPPED)),
         }
     }
 
-    fn crash_set_kinds(&mut self, known: BTreeSet<Name>, step: usize) -> Result<(), String> {
-        let before = self.model.clone();
-        let after = before.set_kinds(known.clone());
-        let nothing_to_write = before.kinds.as_ref() == Some(&known);
-        if !self.handle().stop_after_step(step) {
-            return Err(format!("the Store has no commit step {step}"));
-        }
-        let got = self.handle().set_kinds(&table_of_kinds(&known));
-        match got {
-            Ok(c) if nothing_to_write && c.seq == before.seq => {
-                count(|t| t.armed_not_reached += 1);
-                Ok(())
-            }
-            // A table of kinds has no step 7 ("blobs freed"): the call ends whole and the point
-            // goes with it.
-            Ok(c) if !nothing_to_write && step == 7 && c.seq == after.seq => {
-                count(|t| {
-                    t.armed_not_reached += 1;
-                    t.shown_changes += 1;
-                });
-                self.model = after;
-                Ok(())
-            }
-            Err(r) if !nothing_to_write && step < 7 && r.word == words::STOPPED => {
-                count(|t| t.crashes += 1);
-                self.check_one_list_and_copies("at set_kinds stop")?;
-                self.reopen(false)?;
-                self.settle(before.clone(), after.clone(), step, &BTreeMap::new())?;
-                if self.model.kinds == after.kinds {
-                    count(|t| t.shown_changes += 1);
-                }
-                Ok(())
-            }
-            other => Err(format!("ST-2: set_kinds with the crash point after step {step} answered {other:?}")),
-        }
-    }
-
-    fn crash_prune(&mut self, now: u64, retention: u64, step: usize) -> Result<(), String> {
-        let before = self.model.clone();
-        let after = before.prune(now, retention);
-        let nothing_to_write = after.pruned_through == before.pruned_through;
-        if !self.handle().stop_after_step(step) {
-            return Err(format!("the Store has no commit step {step}"));
-        }
-        let got = self.handle().prune_feed(Moment(now), retention);
-        match got {
-            Ok(through) if nothing_to_write && through == before.pruned_through => {
-                count(|t| t.armed_not_reached += 1);
-                Ok(())
-            }
-            // A prune has no step 7 ("blobs freed"): the call ends whole.
-            Ok(through) if !nothing_to_write && step == 7 && through == after.pruned_through => {
+    /// Neither updating the kind table nor pruning frees blobs. A no-op reaches no
+    /// stop, and even an effective change must finish before step seven.
+    fn crash_metadata<T: std::fmt::Debug>(
+        &mut self, step: usize, name: &str, after: Model,
+        write: impl FnOnce(&mut WriteHandle) -> Result<T, Refusal>,
+        correct: fn(&T, &Model) -> bool,
+    ) -> Result<(), String> {
+        let previous = self.model.kinds.clone();
+        let kinds = previous != after.kinds;
+        let changed = kinds || self.model.pruned_through != after.pruned_through;
+        self.arm_commit(step)?;
+        let got = write(self.handle());
+        let stops = changed && step < 7;
+        match &got {
+            Ok(result) if !stops && correct(result, &after) => {
                 count(|t| t.armed_not_reached += 1);
                 self.model = after;
-                Ok(())
             }
-            Err(r) if !nothing_to_write && step < 7 && r.word == words::STOPPED => {
+            Err(r) if stops && r.word == words::STOPPED => {
                 count(|t| t.crashes += 1);
-                self.check_one_list_and_copies("at prune stop")?;
-                self.reopen(false)?;
-                self.settle(before, after, step, &BTreeMap::new())
+                self.check_one_list_and_copies(if kinds { "at set_kinds stop" } else { "at prune stop" })?;
+                self.dead_takes_nothing()?;
+                self.settle(after, step, Cut::Commit(&Readable::new()))?;
             }
-            other => Err(format!("ST-2: prune_feed with the crash point after step {step} answered {other:?}")),
+            _ => return Err(format!("ST-2: {name} with the crash point after step {step} answered {got:?}")),
         }
+        if previous != self.model.kinds {
+            count(|t| t.shown_changes += 1);
+        }
+        Ok(())
     }
 
-    /// A clean compaction: the image holds the moment the model is at, and the log after it is
-    /// empty. The comparison after the call shows the moment did not change.
     fn compacted(&mut self, done: Compacted, log_before: u64) -> Result<(), String> {
         count(|t| t.compactions += 1);
         if done.seq != self.model.seq {
@@ -1039,29 +992,21 @@ impl Pilot {
                 self.log_bytes()
             ));
         }
-        // A merge on a newly opened store removes replaced files that only a snapshot of an earlier
-        // open still points to: those earlier snapshots either still read whole or end `moment_gone`.
-        // Snapshots of the current open stay strictly checked in `held_moments_hold`.
         self.held_let_go(true)?;
         self.no_leftovers()
     }
 
-    /// A compaction (or `compact_when_larger(limit)`) with the engine made to stop after its step
-    /// `step`, then an open: the moment is the one before, which is the one after (ST-2); the
-    /// store follows the old log whole before the switch and the new image from it.
+    /// ST-2 preserves the moment on either side of a compaction switch.
     fn crash_compact(&mut self, step: usize, when_larger: Option<u64>) -> Result<(), String> {
         let log_before = self.log_bytes();
         let compacts = when_larger.is_none_or(|limit| log_before > limit);
-        if !self.handle().stop_after_compaction_step(step) {
-            return Err(format!("the Store has no compaction step {step}"));
-        }
+        self.arm_compaction(Some(step))?;
         let got = match when_larger {
             Some(limit) => self.handle().compact_when_larger(limit).map(|c| c.is_some()),
             None => self.handle().compact().map(|_| true),
         };
         match got {
             Ok(false) if !compacts => {
-                // Nothing to compact: the point goes with the call, and the store goes on.
                 count(|t| {
                     t.armed_not_reached += 1;
                     t.compactions_skipped += 1;
@@ -1076,7 +1021,6 @@ impl Pilot {
         self.differences(&self.model).map_err(|e| format!("a compaction cut at step {step} changed what readers see: {e}"))?;
         self.dead_takes_nothing()?;
         self.reopen(false)?;
-        self.model = self.model.at_open();
         let log_after = self.log_bytes();
         let name = CompactionStep::ALL[step - 1].name();
         if log_before == 0 {
@@ -1097,264 +1041,158 @@ impl Pilot {
         self.no_leftovers()
     }
 
-    /// No temporary file and at most one image beside the store (what an interrupted compaction
-    /// leaves is removed at open).
+    fn unpack(&self) -> Result<Unpacked, String> {
+        unpack(&FolderFiles::new(self.folder.path()), &self.key)
+            .map_err(|r| format!("the folder does not unpack: {r}"))
+    }
+
     fn no_leftovers(&self) -> Result<(), String> {
-        let names: Vec<String> = std::fs::read_dir(self.folder.path())
-            .map_err(|e| format!("the store's folder cannot be listed: {e}"))?
-            .filter_map(|e| e.ok().and_then(|e| e.file_name().into_string().ok()))
-            .collect();
-        if names.iter().any(|n| n.ends_with(".tmp")) || names.iter().filter(|n| n.starts_with("oneiron.image.")).count() > 1 {
+        let list = || -> std::io::Result<Vec<String>> {
+            std::fs::read_dir(self.folder.path())?
+                .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned())).collect()
+        };
+        let names = list().map_err(|e| format!("the store's folder cannot be listed: {e}"))?;
+        let images = names.iter().filter(|n| n.starts_with("oneiron.image.")).count();
+        if images > 1 || names.iter().any(|n| n.ends_with(".tmp")) {
             return Err(format!("files left over beside the store: {names:?}"));
         }
         Ok(())
     }
 
-    /// After an open or a scrub (objective 52, row 1): no file of the folder holds the bytes of a
-    /// blob no row uses. Every piece of the folder is opened with the store's key
-    /// (`core_store::unpack`), so the bytes are looked for unpacked, in every copy; a piece that
-    /// does not open could hide them, and so could a temporary file, whose sealed bytes no number
-    /// opens.
-    fn no_file_holds_a_blob_no_row_uses(&self) -> Result<(), String> {
+    /// Inspect every copy. An unopened piece could hide stale bytes, and only an
+    /// erase may leave an unused file still protected by active staging.
+    fn check_sweep(&self, sweep: Sweep) -> Result<(), String> {
         count(|t| t.folders_looked_through += 1);
-        let files = FolderFiles::new(self.folder.path());
-        let folder = unpack(&files, &self.key)
-            .map_err(|r| format!("the folder does not unpack: {r}"))?;
+        let folder = self.unpack()?;
         if folder.unopened > 0 {
-            let why = "pieces of the folder do not open with its key";
-            return Err(format!("{} {why}", folder.unopened));
+            let when = if matches!(sweep, Sweep::Erase) { " after erase" } else { "" };
+            return Err(format!("{} pieces of the folder do not open with its key{when}", folder.unopened));
+        }
+        if matches!(sweep, Sweep::Erase) && !folder.unlisted.is_empty() {
+            return Err(format!("files of pages no head names are left after erase: {:?}", folder.unlisted));
         }
         for i in 0..2 {
             let bytes = blob_bytes(i);
-            if !self.model.blob_uses.contains_key(&BlobHash::of(bytes)) && folder.holds(bytes) {
-                let why = "no row uses it, and a file of the folder holds its bytes";
-                return Err(format!("blob {i}: {why}"));
+            let hash = BlobHash::of(bytes);
+            if !folder.holds(bytes) {
+                continue;
+            }
+            match sweep {
+                Sweep::OpenOrScrub if !self.model.blob_uses.contains_key(&hash) => {
+                    return Err(format!("blob {i}: no row uses it, and a file of the folder holds its bytes"));
+                }
+                Sweep::Erase if !self.model.blob_files.contains(&hash) => {
+                    return Err(format!(
+                        "S2: blob {i} has no use and no active staging after erase, yet a file of the folder holds its bytes"
+                    ));
+                }
+                _ => {}
             }
         }
         self.no_leftovers()
     }
 
-    /// A move of a large file (objective 52, `WriteHandle::move_large`): the bytes a row uses are
-    /// kept from here on as `pairs`; no record is written and no commit number moves. A large file
-    /// moves only once the journal's head names a list, which a compaction writes: a snapshot of an
-    /// earlier open may then end `store.moment_gone`, as after any compaction.
-    fn move_large(&mut self, blob: usize, pairs: &[CopyPair]) -> Result<(), String> {
+    fn move_refused(&self, refusal: &Refusal, step: Option<usize>) -> Result<(), String> {
+        if step.is_some() {
+            count(|t| t.armed_not_reached += 1);
+        } else {
+            count_refusal(refusal);
+        }
+        Ok(())
+    }
+
+    fn stopped_move(&mut self, after: Model, step: usize, material: Material, when: &str) -> Result<(), String> {
+        count(|t| match material {
+            Material::Blob => t.move_crashes += 1,
+            Material::Text => t.text_move_crashes += 1,
+        });
+        self.check_one_list_and_copies(when)?;
+        self.dead_takes_nothing()?;
+        self.settle(after, step, Cut::Move(material))?;
+        let folder = self.unpack()?;
+        if !folder.unlisted.is_empty() {
+            let name = CompactionStep::ALL[step - 1].name();
+            let left = &folder.unlisted;
+            return Err(format!("after a move cut at step {step} ({name}) and an open, files no head names are left: {left:?}"));
+        }
+        self.no_leftovers()
+    }
+
+    fn move_large(&mut self, blob: usize, pairs: &[CopyPair], step: Option<usize>) -> Result<(), String> {
         count(|t| t.move_calls += 1);
-        let (hash, at) = (BlobHash::of(blob_bytes(blob)), Moment(self.clock));
+        let hash = BlobHash::of(blob_bytes(blob));
         let expected = self.model.move_large(&hash, pairs, self.engine.keeps_pages());
+        self.arm_compaction(step)?;
+        let at = Moment(self.clock);
         let got = self.handle().move_large(&hash, pairs, at);
-        match (expected, got) {
-            (Ok(next), Ok(_)) => {
+        match (expected, got, step) {
+            (Ok(next), Ok(_), None) => {
                 count(|t| t.moves += 1);
                 self.model = next;
                 self.held_let_go(true)
             }
-            (Err(words), Err(r)) if words.contains(&r.word) => {
-                count_refusal(&r);
-                Ok(())
+            (Err(words), Err(r), _) if words.contains(&r.word) => self.move_refused(&r, step),
+            (Ok(after), Err(r), Some(s)) if r.word == words::STOPPED => {
+                self.stopped_move(after, s, Material::Blob, "at move stop")
             }
-            (expected, got) => {
+            (expected, got, None) => {
                 let expected = expected.map(|_| "moved");
-                let call = format!("move_large of blob {blob} to {pairs:?}");
-                Err(format!("{call} answered {got:?}, the model {expected:?}"))
+                Err(format!("move_large of blob {blob} to {pairs:?} answered {got:?}, the model {expected:?}"))
+            }
+            (expected, got, Some(s)) => {
+                let expected = expected.map(|_| "moved");
+                let call = format!("a move of blob {blob} to {pairs:?} stopped after step {s}");
+                Err(format!("{call} answered {got:?}, not {}: the model {expected:?}", words::STOPPED))
             }
         }
     }
 
-    /// The move with the engine made to stop after its step `step`, then an open (objective 52):
-    /// "Stopped at any step before the switch the store has all it had, and the next open removes
-    /// what was written; stopped after it the next open removes the old bytes." The store holds the
-    /// model before the move or after it, whole, with nothing left over; the model follows what the
-    /// Store kept.
-    fn crash_move(&mut self, blob: usize, pairs: &[CopyPair], step: usize) -> Result<(), String> {
-        count(|t| t.move_calls += 1);
-        let (hash, at) = (BlobHash::of(blob_bytes(blob)), Moment(self.clock));
-        let before = self.model.clone();
-        let expected = before.move_large(&hash, pairs, self.engine.keeps_pages());
-        if !self.handle().stop_after_compaction_step(step) {
-            return Err(format!("the Store has no compaction step {step}"));
-        }
-        let got = self.handle().move_large(&hash, pairs, at);
-        match (expected, got) {
-            (Err(words), Err(r)) if words.contains(&r.word) => {
-                // Refused before its first step: the point goes with the call, and the store goes
-                // on.
-                count(|t| t.armed_not_reached += 1);
-                Ok(())
-            }
-            (Ok(after), Err(r)) if r.word == words::STOPPED => {
-                count(|t| t.move_crashes += 1);
-                self.check_one_list_and_copies("at move stop")?;
-                self.dead_takes_nothing()?;
-                self.reopen(false)?;
-                self.settle_move(before, after, step)?;
-                self.what_the_cut_move_wrote_is_gone(step)?;
-                self.no_leftovers()
-            }
-            (expected, got) => {
-                let expected = expected.map(|_| "moved");
-                let call = format!("a move of blob {blob} to {pairs:?} stopped after step {step}");
-                let stopped = words::STOPPED;
-                Err(format!("{call} answered {got:?}, not {stopped}: the model {expected:?}"))
-            }
-        }
-    }
-
-    /// A move of a text (objective 52, piece A2, `WriteHandle::move_texts`): the body of row `key` is
-    /// kept from here on packed as `packing` says, or in its page again; nothing a reader sees
-    /// changes, which the check after the call holds against the model's rows. The move writes
-    /// files of rows again ("the newest changes become a file first", then "the files they were
-    /// written from go"): a snapshot of an earlier open may then end `store.moment_gone`, as after
-    /// any compaction and any move of a large file.
-    fn move_text(&mut self, key: usize, packing: Option<CopyPacking>) -> Result<(), String> {
+    fn move_texts(&mut self, keys: &[RowKey], target: TextTarget<'_>, step: Option<usize>) -> Result<(), String> {
         count(|t| t.text_move_calls += 1);
-        let (key, at) = (row_key(key), Moment(self.clock));
-        let expected = self.model.move_text(&key, packing, self.engine.keeps_pages());
-        let got = self.handle().move_texts(std::slice::from_ref(&key), packing, at);
-        match (expected, got) {
-            (Ok(next), Ok(moved)) => {
-                let changed = next.texts.get(&key) != self.model.texts.get(&key);
-                if moved.moved != u64::from(changed) {
-                    let call = format!("move_texts of {key:?} to {packing:?}");
-                    let said = moved.moved;
-                    let model = format!("in the model it changes: {changed}");
-                    return Err(format!("{call} moved {said} bodies; {model}"));
-                }
-                count(|t| t.text_moves += moved.moved);
-                self.model = next;
-                self.held_let_go(true)
-            }
-            (Err(words), Err(r)) if words.contains(&r.word) => {
-                count_refusal(&r);
-                Ok(())
-            }
-            (expected, got) => {
-                let expected = expected.map(|_| "moved");
-                let call = format!("move_texts of {key:?} to {packing:?}");
-                Err(format!("{call} answered {got:?}, the model {expected:?}"))
-            }
-        }
-    }
-
-    /// The move of a text with the engine made to stop after its step `step`, then an open:
-    /// "Stopped at any step before the switch the store has all it had, and the next open removes
-    /// what was written; stopped after it the next open removes the old files." Where the journal
-    /// holds a record, "the newest changes become a file first", a compaction with the same steps:
-    /// the stop then cuts that, and the body lies where it lay.
-    fn crash_move_text(
-        &mut self,
-        key: usize,
-        packing: Option<CopyPacking>,
-        step: usize,
-    ) -> Result<(), String> {
-        count(|t| t.text_move_calls += 1);
-        let (key, at) = (row_key(key), Moment(self.clock));
-        let before = self.model.clone();
-        let expected = before.move_text(&key, packing, self.engine.keeps_pages());
-        if !self.handle().stop_after_compaction_step(step) {
-            return Err(format!("the Store has no compaction step {step}"));
-        }
-        let got = self.handle().move_texts(std::slice::from_ref(&key), packing, at);
-        match (expected, got) {
-            (Err(words), Err(r)) if words.contains(&r.word) => {
-                count(|t| t.armed_not_reached += 1);
-                Ok(())
-            }
-            // Nothing to move and no record to write as a file first: no step is reached, and the
-            // point goes with the call.
-            (Ok(after), Ok(moved)) if moved.moved == 0 && after.texts == before.texts => {
-                count(|t| t.armed_not_reached += 1);
-                Ok(())
-            }
-            (Ok(after), Err(r)) if r.word == words::STOPPED => {
-                count(|t| t.text_move_crashes += 1);
-                self.check_one_list_and_copies("at text move stop")?;
-                self.dead_takes_nothing()?;
-                self.reopen(false)?;
-                self.settle_text_move(before, after, step)?;
-                self.what_the_cut_move_wrote_is_gone(step)?;
-                self.no_leftovers()
-            }
-            (expected, got) => {
-                let expected = expected.map(|_| "moved");
-                let cut = format!("stopped after step {step}");
-                let call = format!("a move of the text {key:?} to {packing:?} {cut}");
-                let stopped = words::STOPPED;
-                Err(format!("{call} answered {got:?}, not {stopped}: the model {expected:?}"))
-            }
-        }
-    }
-
-    /// Objective 52, piece A3: `WriteHandle::move_texts_to`, the bodies of the rows `keys` kept from
-    /// here on as `packings` say, one copy for each, or (a first packing of one unit) as one unit in
-    /// one file. With `step` the engine is made to stop after that step, then the store is opened:
-    /// "nothing is removed before the switch", so it holds the model before the move or after it.
-    fn move_texts_to(
-        &mut self,
-        keys: &[usize],
-        packings: &[CopyPacking],
-        step: Option<usize>,
-    ) -> Result<(), String> {
-        count(|t| t.text_move_calls += 1);
-        let keys: Vec<RowKey> = keys.iter().map(|key| row_key(*key)).collect();
+        let packings = match &target {
+            TextTarget::Single(packing) => packing.as_slice(),
+            TextTarget::Copies(copies) => *copies,
+        };
+        let expected = self.model.move_texts_to(keys, packings, self.engine.keeps_pages());
+        self.arm_compaction(step)?;
         let at = Moment(self.clock);
-        let before = self.model.clone();
-        let expected = before.move_texts_to(&keys, packings, self.engine.keeps_pages());
-        if let Some(step) = step
-            && !self.handle().stop_after_compaction_step(step)
-        {
-            return Err(format!("the Store has no compaction step {step}"));
-        }
-        let got = self.handle().move_texts_to(&keys, packings, at);
-        let call = format!("move_texts_to of {keys:?} to {packings:?} with the stop {step:?}");
+        let (call, got, when) = match target {
+            TextTarget::Single(packing) => ("move_texts", self.handle().move_texts(keys, packing, at), "at text move stop"),
+            TextTarget::Copies(copies) => (
+                "move_texts_to", self.handle().move_texts_to(keys, copies, at), "at the stop of a move into copies",
+            ),
+        };
         match (expected, got, step) {
-            (Err(words), Err(r), step) if words.contains(&r.word) => {
-                match step {
-                    Some(_) => count(|t| t.armed_not_reached += 1),
-                    None => count_refusal(&r),
-                }
-                Ok(())
-            }
+            (Err(words), Err(r), _) if words.contains(&r.word) => self.move_refused(&r, step),
             (Ok(after), Ok(moved), step) => {
                 let unit = packings.first().is_some_and(|packing| packing.one_unit());
-                let differs = |key: &&RowKey| after.texts.get(*key) != before.texts.get(*key);
+                let differs = |key: &&RowKey| after.texts.get(*key) != self.model.texts.get(*key);
                 let changed = keys.iter().filter(differs).count() as u64;
-                let of_the_unit = keys.iter().filter(|key| after.texts.contains_key(*key));
-                let of_the_unit = of_the_unit.count() as u64;
-                // A unit: "passed over only when one file holds them all, packed as told; else all
-                // of them move into one file".
-                let as_told = match unit {
-                    true => moved.moved == of_the_unit || (changed == 0 && moved.moved == 0),
-                    false => moved.moved == changed,
+                let members = keys.iter().filter(|key| after.texts.contains_key(*key)).count() as u64;
+                // Repacking a unit moves every member, even when only one changed.
+                let correct = if unit {
+                    moved.moved == members || (changed == 0 && moved.moved == 0)
+                } else {
+                    moved.moved == changed
                 };
-                if !as_told {
-                    let said = moved.moved;
-                    let model = format!("in the model {changed} change, of {of_the_unit}");
-                    return Err(format!("{call} moved {said} bodies; {model}"));
-                }
-                if step.is_some() && moved.moved > 0 {
-                    return Err(format!("{call} moved {} bodies past its stop", moved.moved));
+                if !correct {
+                    return Err(format!("{call} moved {} bodies; in the model {changed} change, of {members}", moved.moved));
                 }
                 if step.is_some() {
-                    // Nothing to move: no step is reached, and the point goes with the call.
+                    if moved.moved > 0 {
+                        return Err(format!("{call} moved {} bodies past its stop", moved.moved));
+                    }
                     count(|t| t.armed_not_reached += 1);
                 }
                 count(|t| t.text_moves += moved.moved);
                 self.model = after;
                 if unit {
-                    self.the_unit_is_one_file(&keys)?;
+                    self.the_unit_is_one_file(keys)?;
                 }
-                // As after any move of a text: the files it was written from went.
                 self.held_let_go(true)
             }
             (Ok(after), Err(r), Some(step)) if r.word == words::STOPPED => {
-                count(|t| t.text_move_crashes += 1);
-                self.check_one_list_and_copies("at the stop of a move into copies")?;
-                self.dead_takes_nothing()?;
-                self.reopen(false)?;
-                self.settle_text_move(before, after, step)?;
-                self.what_the_cut_move_wrote_is_gone(step)?;
-                self.no_leftovers()
+                self.stopped_move(after, step, Material::Text, when)
             }
             (expected, got, _) => {
                 let expected = expected.map(|_| "moved");
@@ -1363,8 +1201,6 @@ impl Pilot {
         }
     }
 
-    /// "They are passed over only when one file holds them all": after a unit was packed, every
-    /// body of `keys` that left its page lies in the same file of bodies.
     fn the_unit_is_one_file(&self, keys: &[RowKey]) -> Result<(), String> {
         let store = self.store();
         let kept = keys.iter().filter_map(|key| store.text_kept(key));
@@ -1378,19 +1214,11 @@ impl Pilot {
         Ok(())
     }
 
-    /// A DAMAGED FIRST COPY'S READ (objective 52, piece A3). `Stand::body` and `Open::open` by their
-    /// contract in `WriteHandle::move_texts_to` and `CopyKept::missing`: "A copy that could not give
-    /// its piece COUNTS AS MISSING [...] and the next one answers"; "The next good copy answers and
-    /// the mover writes this one again; nothing is removed for it". One byte of the first copy's
-    /// file is changed while the store is closed; after the open every row reads as the model has
-    /// it, the list names the copies it named, and their files lie in the folder. Then the copy is
-    /// written again by the one way to move, with `step` under a stop and an open, and every piece
-    /// of the folder opens again.
+    /// A damaged first copy must yield to the next, remain listed and be repaired by the mover.
     fn read_damaged_copy(&mut self, key: usize, step: Option<usize>) -> Result<(), String> {
         let key = row_key(key);
         let kept = self.store().text_kept(&key);
         let Some(kept) = kept.filter(|kept| kept.files.len() >= 2) else {
-            // Not kept in two copies: there is no first copy to damage.
             return Ok(());
         };
         let packings: Vec<CopyPacking> = kept.copies.iter().map(|copy| copy.pair.packing).collect();
@@ -1402,8 +1230,6 @@ impl Pilot {
         bytes[middle] ^= 0x55;
         std::fs::write(&first, &bytes).map_err(|e| format!("the first copy is not written: {e}"))?;
         self.reopen(false)?;
-        self.model = self.model.at_open();
-        // The read: every row as the model has it. The second copy answers.
         let binds = self.differences(&self.model)?;
         self.bind(binds);
         let now = self.store().text_kept(&key);
@@ -1420,20 +1246,14 @@ impl Pilot {
             let read = "after a read of a damaged first copy";
             return Err(format!("{read} the copies count missing: {missing:?}"));
         }
-        // The mover writes the missing copy again as it writes any other.
         let at = Moment(self.clock);
-        if let Some(step) = step
-            && !self.handle().stop_after_compaction_step(step)
-        {
-            return Err(format!("the Store has no compaction step {step}"));
-        }
+        self.arm_compaction(step)?;
         count(|t| t.text_move_calls += 1);
         let mut written = self.handle().move_texts_to(std::slice::from_ref(&key), &packings, at);
         if step.is_some() && written.as_ref().is_err_and(|r| r.word == words::STOPPED) {
             count(|t| t.text_move_crashes += 1);
             self.check_one_list_and_copies("at the stop of a copy written again")?;
             self.reopen(false)?;
-            self.model = self.model.at_open();
             let binds = self.differences(&self.model)?;
             self.bind(binds);
             self.no_leftovers()?;
@@ -1452,8 +1272,7 @@ impl Pilot {
             let again = "after a copy was written again";
             return Err(format!("{again} the good copies are {good:?}, not {packings:?}"));
         }
-        let folder = unpack(&FolderFiles::new(self.folder.path()), &self.key)
-            .map_err(|r| format!("the folder does not unpack: {r}"))?;
+        let folder = self.unpack()?;
         if folder.unopened != 0 {
             let unopened = folder.unopened;
             let again = "after a copy was written again";
@@ -1462,26 +1281,11 @@ impl Pilot {
         self.held_let_go(true)
     }
 
-    /// A UNIT'S WAKE (objective 52, piece A3), `Store::wake_units`: "of every file of bodies packed
-    /// as one unit of which a thing was opened from the disk since the last call, the pieces not
-    /// held in memory are read, so the next thing opened of that unit asks the disk for nothing";
-    /// "Nothing is written and no answer changes". Then `WriteHandle::keep_good_reads`: "one switch
-    /// of the journal's head writes when each copy was last read good, with every record carried as
-    /// it is", after which the one list holds as after every call. With `step` a stop is armed that
-    /// no step of a wake reaches, and the store is opened: it holds the model.
-    ///
-    /// The pilot's store holds no page ([`TINY_MEMORY`]), and of that `Store::wake_units` says
-    /// "under a number too small for a piece the unit stays asleep and every thing of it is still
-    /// opened, each with its own piece", which every other call of a run reads by. For this one
-    /// call every page read stays (`hold_pages_under(None)`), and the number is the tiny one again
-    /// when it ends.
+    /// Keep a whole unit in memory for this call only. A wake reads without writing,
+    /// so an armed stop must remain unreached.
     fn wake_unit(&mut self, key: usize, step: Option<usize>) -> Result<(), String> {
         let key = row_key(key);
-        if let Some(step) = step
-            && !self.handle().stop_after_compaction_step(step)
-        {
-            return Err(format!("the Store has no compaction step {step}"));
-        }
+        self.arm_compaction(step)?;
         self.handle().hold_pages_under(None);
         let woken = self.the_unit_wakes(&key);
         self.handle().hold_pages_under(Some(TINY_MEMORY));
@@ -1495,18 +1299,15 @@ impl Pilot {
             Some(_) => {
                 count(|t| t.armed_not_reached += 1);
                 self.reopen(false)?;
-                self.model = self.model.at_open();
                 Ok(())
             }
         }
     }
 
-    /// The first thing of a unit opened, the unit's wake, and every thing of it opened after.
     fn the_unit_wakes(&self, key: &RowKey) -> Result<(), String> {
         let store = self.store();
         store.reads_at(Moment(self.clock));
-        // The first thing opened.
-        if store.snapshot().get(key) != self.model.rows.get(key).cloned() {
+        if store.snapshot().get(key).as_ref() != self.model.rows.get(key) {
             let first = "the first thing opened of a unit";
             return Err(format!("{first}, {key:?}, is not the model's row"));
         }
@@ -1521,7 +1322,7 @@ impl Pilot {
             let before = asked();
             for other in key_space() {
                 if store.text_kept(&other).is_some_and(|kept| kept.files == unit.files)
-                    && store.snapshot().get(&other) != self.model.rows.get(&other).cloned()
+                    && store.snapshot().get(&other).as_ref() != self.model.rows.get(&other)
                 {
                     let woke = "a thing of a unit that woke";
                     return Err(format!("{woke}, {other:?}, is not the model's row"));
@@ -1537,86 +1338,7 @@ impl Pilot {
         Ok(())
     }
 
-    /// After a move of a text cut at a stop and an open: the Store holds the model before the move
-    /// or after it, whole: every row reads as it did, and the body lies where it lay before the
-    /// switch, or where the move put it from the switch on.
-    fn settle_text_move(&mut self, before: Model, after: Model, step: usize) -> Result<(), String> {
-        let (before, after) = (before.at_open(), after.at_open());
-        let (kept, binds) = match (self.differences(&after), self.differences(&before)) {
-            (Ok(binds), Err(_)) => {
-                count(|t| t.text_switched[step] += 1);
-                (after, binds)
-            }
-            (Err(_), Ok(binds)) => {
-                count(|t| t.text_kept[step] += 1);
-                (before, binds)
-            }
-            (Ok(binds), Ok(_)) => {
-                count(|t| t.text_alike += 1);
-                (after, binds)
-            }
-            (Err(not_after), Err(not_before)) => {
-                let name = CompactionStep::ALL[step - 1].name();
-                return Err(format!(
-                    "after a move of a text cut at step {step} ({name}) the Store holds \
-                     neither the \
-                     model before the move ({not_before}) nor after it ({not_after})"
-                ));
-            }
-        };
-        self.bind(binds);
-        self.model = kept;
-        Ok(())
-    }
-
-    /// After a move cut at a stop and the open after it: "the next open removes what was written"
-    /// (stopped before the switch) or "the old bytes" (stopped after it), so no file of pages is
-    /// left that the journal's head does not name.
-    fn what_the_cut_move_wrote_is_gone(&self, step: usize) -> Result<(), String> {
-        let files = FolderFiles::new(self.folder.path());
-        let folder = unpack(&files, &self.key)
-            .map_err(|r| format!("the folder does not unpack: {r}"))?;
-        if !folder.unlisted.is_empty() {
-            let name = CompactionStep::ALL[step - 1].name();
-            let left = &folder.unlisted;
-            let why = format!("files no head names are left: {left:?}");
-            return Err(format!("after a move cut at step {step} ({name}) and an open, {why}"));
-        }
-        Ok(())
-    }
-
-    /// After a move cut at a stop and an open: the Store holds the model before the move or after
-    /// it, whole: the bytes at the old pairs before the switch, at the new ones from it.
-    fn settle_move(&mut self, before: Model, after: Model, step: usize) -> Result<(), String> {
-        let (before, after) = (before.at_open(), after.at_open());
-        let (kept, binds) = match (self.differences(&after), self.differences(&before)) {
-            (Ok(binds), Err(_)) => {
-                count(|t| t.move_switched[step] += 1);
-                (after, binds)
-            }
-            (Err(_), Ok(binds)) => {
-                count(|t| t.move_kept[step] += 1);
-                (before, binds)
-            }
-            (Ok(binds), Ok(_)) => {
-                count(|t| t.move_alike += 1);
-                (after, binds)
-            }
-            (Err(not_after), Err(not_before)) => {
-                let name = CompactionStep::ALL[step - 1].name();
-                return Err(format!(
-                    "after a move cut at step {step} ({name}) the Store holds neither the model \
-                     before the move ({not_before}) nor after it ({not_after})"
-                ));
-            }
-        };
-        self.bind(binds);
-        self.model = kept;
-        Ok(())
-    }
-
-    /// Objective 52, row 2 (a) and (b): the list of large files in memory equals the list of the
-    /// head on the disk, and every copy file the disk's head names exists in the folder.
+    /// Objective 52 requires identical memory and disk lists, with every named file present.
     #[cfg(feature = "one-list")]
     fn check_one_list_and_copies(&self, when: &str) -> Result<(), String> {
         if !self.engine.keeps_pages() {
@@ -1647,7 +1369,6 @@ impl Pilot {
                 }
             }
         }
-        // Piece A2: the same two for the files of bodies, which the list of the files of rows names.
         let in_memory = store
             .text_list_in_memory()
             .ok_or_else(|| format!("{when}: no in-memory list of files of bodies"))?;
@@ -1680,13 +1401,7 @@ impl Pilot {
         Ok(())
     }
 
-    /// Objective 52, row 2 (S2): an erase of row `key` (delete the row, then `compact_erasing`
-    /// from before the delete). Once it says done, no file of the folder holds any blob not kept by
-    /// a live row or an active staging, every piece opens, and no unlisted file remains.
-    fn erase(&mut self, key: usize) -> Result<(), String> {
-        let rk = row_key(key);
-        let delete = Change { expects: Vec::new(), ops: vec![Op::Delete { key: rk }] };
-        self.apply(delete)?;
+    fn erase_compaction(&mut self) -> Result<(), String> {
         let done = self
             .handle()
             .compact_erasing(0)
@@ -1704,58 +1419,15 @@ impl Pilot {
             ));
         }
         self.held_let_go(false)?;
-        self.no_erased_copy_left()?;
+        self.check_sweep(Sweep::Erase)?;
         count(|t| t.erases += 1);
         Ok(())
     }
 
-    /// S2: after an erase says done, no file of the folder holds the bytes of a blob not kept by a
-    /// live row or an active staging, every piece opens under the key, and no unlisted file of pages
-    /// remains.
-    fn no_erased_copy_left(&self) -> Result<(), String> {
-        count(|t| t.folders_looked_through += 1);
-        let files = FolderFiles::new(self.folder.path());
-        let folder =
-            unpack(&files, &self.key).map_err(|r| format!("the folder does not unpack: {r}"))?;
-        if folder.unopened > 0 {
-            return Err(format!(
-                "{} pieces of the folder do not open with its key after erase",
-                folder.unopened
-            ));
-        }
-        if !folder.unlisted.is_empty() {
-            return Err(format!(
-                "files of pages no head names are left after erase: {:?}",
-                folder.unlisted
-            ));
-        }
-        for i in 0..2 {
-            let bytes = blob_bytes(i);
-            let h = BlobHash::of(bytes);
-            if !self.model.blob_files.contains(&h) && folder.holds(bytes) {
-                return Err(format!(
-                    "S2: blob {i} has no use and no active staging after erase, yet a file of the folder holds its bytes"
-                ));
-            }
-        }
-        self.no_leftovers()
-    }
-
-    /// An erase stopped after step `step` of its delete commit (`!in_compaction`) or of its
-    /// `compact_erasing` (`in_compaction`), then an open.
-    fn crash_erase(&mut self, key: usize, in_compaction: bool, step: usize) -> Result<(), String> {
-        let rk = row_key(key);
-        let delete = Change { expects: Vec::new(), ops: vec![Op::Delete { key: rk }] };
-        if !in_compaction {
-            count(|t| t.erase_commit_crashes += 1);
-            return self.crash_apply(delete, step, false);
-        }
-        self.apply(delete)?;
+    fn stop_erase_compaction(&mut self, step: usize) -> Result<(), String> {
         self.check_one_list_and_copies("after erase delete")?;
         let log_before = self.log_bytes();
-        if !self.handle().stop_after_compaction_step(step) {
-            return Err(format!("the Store has no compaction step {step}"));
-        }
+        self.arm_compaction(Some(step))?;
         match self.handle().compact_erasing(0) {
             Err(r) if r.word == words::STOPPED => {}
             other => {
@@ -1769,7 +1441,6 @@ impl Pilot {
         self.check_one_list_and_copies("at erase compaction stop")?;
         self.dead_takes_nothing()?;
         self.reopen(false)?;
-        self.model = self.model.at_open();
         let log_after = self.log_bytes();
         let name = CompactionStep::ALL[step - 1].name();
         if log_before != 0 && (log_after == 0) != (step >= SWITCHES_FROM_COMPACTION_STEP) {
@@ -1777,9 +1448,7 @@ impl Pilot {
                 "an erase compaction cut at step {step} ({name}): the switch is step 6, but log is {log_after} bytes (was {log_before})"
             ));
         }
-        let files = FolderFiles::new(self.folder.path());
-        let folder =
-            unpack(&files, &self.key).map_err(|r| format!("the folder does not unpack: {r}"))?;
+        let folder = self.unpack()?;
         if !folder.unlisted.is_empty() {
             return Err(format!(
                 "after an erase compaction cut at step {step} ({name}) and an open, unlisted files remain: {:?}",
@@ -1789,19 +1458,17 @@ impl Pilot {
         self.no_leftovers()
     }
 
-    /// A bounded range read (schedule-8) of the moment `view` names, against the model's rows of
-    /// that moment; the provided body of `View::scan_range` must give the same.
     fn scan_range(&mut self, t: &Name, from: &[u8], to: Option<&[u8]>, limit: usize, view: ScanView) -> Result<(), String> {
         count(|t| t.scans += 1);
-        let (snapshot, rows) = match view {
-            ScanView::Raw => (self.store().snapshot(), self.model.rows.clone()),
+        let (snapshot, model, mode) = match view {
+            ScanView::Raw => (self.store().snapshot(), &self.model, SnapshotMode::Raw),
             ScanView::Held(i) if !self.held.is_empty() => {
-                let (s, m, _) = &self.held[i % self.held.len()];
-                (s.clone(), if s.mode() == SnapshotMode::Shown { m.shown_rows() } else { m.rows.clone() })
+                let (snapshot, model, _) = &self.held[i % self.held.len()];
+                (snapshot.clone(), model, snapshot.mode())
             }
-            ScanView::Shown | ScanView::Held(_) => (self.store().shown(), self.model.shown_rows()),
+            ScanView::Shown | ScanView::Held(_) => (self.store().shown(), &self.model, SnapshotMode::Shown),
         };
-        let want = model::scan_range(&rows, t, from, to, limit);
+        let want = model.scan(mode, t, from, to, limit);
         let got = snapshot.scan_range(t, from, to, limit);
         let label = |rows: &[(Vec<u8>, Row)]| rows.iter().map(|(k, _)| String::from_utf8_lossy(k).into_owned()).collect::<Vec<_>>();
         if got != want {
@@ -1830,43 +1497,44 @@ impl Pilot {
                 return Ok(());
             }
             (Ok(page), Ok((all, last))) => {
-                let after = self.model.cursors.get(reader).map(|c| c.through).unwrap_or(0);
-                self.page_holds(&page.items, page.through, &all, after, last, limit)?;
+                let after = self.model.cursors[reader].through;
+                Self::page_holds(&page.items, page.through, all, after, last, limit)?;
                 page
             }
             (got, expected) => return Err(format!("ST-8: read_feed answered {got:?}, the model {expected:?}")),
         };
         if then_acknowledge {
             let ack = Op::Acknowledge { reader: reader.to_vec(), through: page.through, at: Moment(self.clock) };
-            if !self.apply(Change { expects: vec![], ops: vec![ack] })? {
+            if !self.apply(single(ack))? {
                 return Err(format!("ST-8: acknowledging the page just read (through {}) was refused", page.through));
             }
         }
         Ok(())
     }
 
-    /// A page of the feed (ST-8): whole commits after the cursor, every entry of a known kind in
-    /// them and nothing else, in commit order; it moves on when there is something to read; and
-    /// it ends at the first commit's end where it holds `limit` items.
-    fn page_holds(&self, items: &[FeedItem], through: u64, all: &[FeedItem], after: u64, last: u64, limit: usize) -> Result<(), String> {
+    /// ST-8 pages end on a whole commit, including changes of unknown kinds.
+    fn page_holds(
+        items: &[FeedItem], through: u64, all: &[FeedItem], after: u64, last: u64, limit: usize,
+    ) -> Result<(), String> {
         if through < after || through > last {
             return Err(format!("ST-8: a page ends at commit {through}, outside the cursor {after} and the last commit {last}"));
         }
-        let want: Vec<FeedItem> = all.iter().filter(|i| i.entry.seq <= through).cloned().collect();
-        if items != want.as_slice() {
-            return Err(format!("ST-8: a page through {through} holds {:?}, the model {:?}", seqs(items), seqs(&want)));
+        let want = &all[..all.partition_point(|i| i.entry.seq <= through)];
+        if items != want {
+            let labels = |items: &[FeedItem]| items.iter().map(|i| entry_label(&i.entry)).collect::<Vec<_>>();
+            return Err(format!("ST-8: a page through {through} holds {:?}, the model {:?}", labels(items), labels(want)));
         }
         if !all.is_empty() && items.is_empty() {
             return Err("ST-8: a page is empty while there are entries to read".into());
         }
-        let in_page: Vec<u64> = self.model.feed.iter().map(|i| i.entry.seq).filter(|s| *s > after && *s <= through).collect();
-        if let Some(final_commit) = in_page.last() {
-            let before_final = items.iter().filter(|i| i.entry.seq < *final_commit).count();
+        let final_commit = want.last().map(|item| item.entry.seq);
+        if let Some(end) = final_commit {
+            let before_final = items.partition_point(|i| i.entry.seq < end);
             if before_final >= limit.max(1) {
                 return Err(format!("ST-8: a page of limit {limit} runs past a commit's end where it was full"));
             }
         }
-        if through < last && (items.len() < limit.max(1) || in_page.last() != Some(&through)) {
+        if through < last && (items.len() < limit.max(1) || final_commit != Some(through)) {
             return Err(format!("ST-8: a page stops at commit {through} before it is full or not at a commit's end"));
         }
         Ok(())
@@ -1880,17 +1548,13 @@ impl Pilot {
         };
         let through = source.as_ref().map(|s| s.seq()).unwrap_or(self.model.seq + 1);
         let op = Op::Resync { reader: reader.to_vec(), through, at: Moment(self.clock) };
-        if self.apply(Change { expects: vec![], ops: vec![op] })? {
+        if self.apply(single(op))? {
             count(|t| t.resyncs += 1);
             let source = source.ok_or("ST-8: a resync to a commit that does not exist was taken")?;
             self.copies.insert(reader.to_vec(), rows_of(&source));
         }
         Ok(())
     }
-
-    // -----------------------------------------------------------------------------------------
-    // The comparison
-    // -----------------------------------------------------------------------------------------
 
     fn bind(&mut self, binds: Vec<(Token, Id)>) {
         for (t, id) in binds {
@@ -1899,15 +1563,12 @@ impl Pilot {
         }
     }
 
-    /// After every call: the Store is the model, every held snapshot still shows its moment, no
-    /// cursor moved back, and every reader that applies what it was told sees what is shown. After
-    /// an open or a scrub, no file of the folder holds a blob no row uses.
     fn check(&mut self) -> Result<(), String> {
         self.check_one_list_and_copies("after call")?;
         let binds = self.differences(&self.model)?;
         self.bind(binds);
         if std::mem::take(&mut self.swept) {
-            self.no_file_holds_a_blob_no_row_uses()?;
+            self.check_sweep(Sweep::OpenOrScrub)?;
         }
         self.held_moments_hold()?;
         self.cursors_only_move_forward()?;
@@ -1916,20 +1577,23 @@ impl Pilot {
 
     /// How the open Store differs from `m`, or the tokens it gave for markers `m` names first.
     fn differences(&self, m: &Model) -> Result<Vec<(Token, Id)>, String> {
+        self.compare_rows(m)?;
+        let markers: Vec<_> = (0..2).flat_map(|w| self.store().markers(&work(w))).collect();
+        let binds = self.marker_tokens(&markers, m, true)?;
+        self.compare_feed(m)?;
+        self.compare_blobs(m)?;
+        Ok(binds)
+    }
+
+    fn compare_rows(&self, m: &Model) -> Result<(), String> {
         let store = self.store();
         let raw = store.snapshot();
         let shown = store.shown();
         if raw.seq() != m.seq {
             return Err(format!("the Store is at commit {}, the model at {}", raw.seq(), m.seq));
         }
-        let rows: BTreeMap<RowKey, Row> = raw.raw_rows().map(|(k, r)| (k.clone(), r.clone())).collect();
-        if rows != m.rows {
-            return Err(format!("ST-2/ST-7 rows: {}", rows_differ(&rows, &m.rows)));
-        }
-        let want_shown = m.shown_rows();
+        check_rows(raw.raw_rows(), m.rows.iter()).map_err(|e| format!("ST-2/ST-7 rows: {e}"))?;
         for k in key_space() {
-            // Piece A2: where the body of each row lies, as the core knows it (`Store::text_kept`).
-            // From piece A3 every copy of it, in the order a read takes them.
             let packings = |kept: core_store::TextKept| -> Vec<CopyPacking> {
                 kept.copies.iter().map(|copy| copy.pair.packing).collect()
             };
@@ -1938,40 +1602,40 @@ impl Pilot {
             if kept != want {
                 return Err(format!("the body of {k:?} is kept as {kept:?}, the model {want:?}"));
             }
-            if raw.get(&k) != m.rows.get(&k).cloned() {
+            if raw.get(&k).as_ref() != m.rows.get(&k) {
                 return Err(format!("the raw view's get of {k:?} differs"));
             }
-            if shown.get(&k) != want_shown.get(&k).cloned() {
+            if shown.get(&k).as_ref() != m.row(SnapshotMode::Shown, &k) {
                 return Err(format!("ST-7: the shown view's get of {k:?} differs"));
             }
         }
         for t in [table(0), table(1)] {
-            for (view, want) in [(&raw, &m.rows), (&shown, &want_shown)] {
-                let expected: Vec<(Vec<u8>, Row)> = want.iter().filter(|(k, _)| k.table == t).map(|(k, r)| (k.key.clone(), r.clone())).collect();
+            for (view, mode) in [(&raw, SnapshotMode::Raw), (&shown, SnapshotMode::Shown)] {
+                let expected = m.scan(mode, &t, b"", None, usize::MAX);
                 if view.scan(&t, b"") != expected {
                     return Err(format!("ST-7: a scan of {t} in mode {:?} differs", view.mode()));
                 }
             }
         }
-        let unknown: BTreeMap<RowKey, Row> = raw
-            .raw_rows()
-            .filter(|(_, r)| !raw.is_known(&r.kind))
-            .map(|(k, r)| (k.clone(), r.clone()))
-            .collect();
-        let want_unknown: BTreeMap<RowKey, Row> = m.rows.iter().filter(|(_, r)| !m.knows(&r.kind)).map(|(k, r)| (k.clone(), r.clone())).collect();
-        if unknown != want_unknown {
-            return Err(format!("ST-7: the rows of unknown kinds differ: {}", rows_differ(&unknown, &want_unknown)));
-        }
+        let unknown = raw.raw_rows().filter(|(_, r)| !raw.is_known(&r.kind));
+        let expected = m.rows.iter().filter(|(_, r)| !m.knows(&r.kind));
+        check_rows(unknown, expected).map_err(|e| format!("ST-7: the rows of unknown kinds differ: {e}"))?;
         for k in (0..3).map(kind) {
             if store.kind(&k).is_some() != m.knows(&k) || raw.is_known(&k) != m.knows(&k) {
                 return Err(format!("ST-7: the Store and the model disagree whether {k} is known"));
             }
         }
-        let binds = self.marker_tokens(&(0..2).flat_map(|w| store.markers(&work(w))).collect::<Vec<_>>(), m, true)?;
+        Ok(())
+    }
+
+    fn compare_feed(&self, m: &Model) -> Result<(), String> {
+        let store = self.store();
         let feed = store.feed_since(0);
-        let want: Vec<FeedEntry> = m.feed.iter().map(|i| i.entry.clone()).collect();
-        if feed != want {
-            return Err(format!("ST-2/ST-8: the feed kept is {:?}, the model's {:?}", entries(&feed), entries(&want)));
+        let want = m.feed.iter().map(|i| &i.entry);
+        if !feed.iter().eq(want.clone()) {
+            let feed: Vec<_> = feed.iter().map(entry_label).collect();
+            let want: Vec<_> = want.map(entry_label).collect();
+            return Err(format!("ST-2/ST-8: the feed kept is {feed:?}, the model's {want:?}"));
         }
         if store.feed_pruned_through() != m.pruned_through {
             return Err(format!("ST-8: the feed is pruned through {}, the model's through {}", store.feed_pruned_through(), m.pruned_through));
@@ -1980,12 +1644,24 @@ impl Pilot {
             if store.cursor(&r) != m.cursors.get(&r).copied() {
                 return Err(format!("ST-8: the cursor of {} is {:?}, the model's {:?}", label(&r), store.cursor(&r), m.cursors.get(&r)));
             }
-            let real = store.read_feed(&r, usize::MAX).map(|p| (p.items, p.through)).map_err(|e| e.word);
-            let want = m.read_all(&r);
-            if real != want {
-                return Err(format!("ST-8: what {} may read next is {:?}, the model's {:?}", label(&r), real, want));
-            }
+            self.checked_page(m, &r)?;
         }
+        Ok(())
+    }
+
+    fn checked_page(&self, m: &Model, reader: &[u8]) -> Result<Option<Vec<FeedItem>>, String> {
+        let page = self.store().read_feed(reader, usize::MAX);
+        let real = page.as_ref().map(|p| (p.items.as_slice(), p.through)).map_err(|e| e.word.clone());
+        let want = m.read_all(reader);
+        if real != want {
+            return Err(format!("ST-8: what {} may read next is {real:?}, the model's {want:?}", label(reader)));
+        }
+        // Only a matching model refusal (a gap or an absent cursor) can omit a page.
+        Ok(page.ok().map(|p| p.items))
+    }
+
+    fn compare_blobs(&self, m: &Model) -> Result<(), String> {
+        let store = self.store();
         for i in 0..2 {
             let bytes = blob_bytes(i);
             let h = BlobHash::of(bytes);
@@ -1997,16 +1673,12 @@ impl Pilot {
             if read.as_deref() != (uses > 0).then_some(bytes) {
                 return Err(format!("blob {i}: the Store gives {read:?} with {uses} uses"));
             }
-            // The file as staged lies beside the rows until a move: the move removes the old bytes,
-            // and staging bytes it keeps writes nothing.
             let as_staged = m.blob_files.contains(&h) && !m.moved.contains_key(&h);
             let file = self.folder.path().join("blobs").join(h.to_hex()).exists();
             if file != as_staged {
                 let why = format!("its file as staged is there: {file}; in the model: {as_staged}");
                 return Err(format!("blob {i}: {why}"));
             }
-            // Objective 52, where large files move: bytes a row uses are kept as staged before
-            // their first move, then at the pairs of the last move, in the order a read takes them.
             if self.engine.keeps_pages() {
                 let kept = store.large_kept(&h).map(|k| pairs_of(&k));
                 let as_moved = || m.moved.get(&h).cloned().unwrap_or(vec![CopyPair::AS_STAGED]);
@@ -2016,7 +1688,6 @@ impl Pilot {
                 }
             }
         }
-        // Fourth pass: the blobs in use, each row's uses, and the unused files as an old carrier.
         let in_use: Vec<(BlobHash, u64)> = m.blob_uses.iter().map(|(h, n)| (*h, *n)).collect();
         if store.blobs_in_use() != in_use {
             return Err(format!("blobs in use: the Store {:?}, the model {in_use:?}", store.blobs_in_use()));
@@ -2037,20 +1708,21 @@ impl Pilot {
         if listed.unwrap_or_default() != unused {
             return Err(format!("old carriers {carriers:?}; the model's unused blob files {unused:?}"));
         }
-        Ok(binds)
+        Ok(())
     }
 
-    /// The Store's markers against the model's, token by token (ST-3). A token the model gave
-    /// first must be one the Store never gave before: a rewritten marker has a new token.
+    /// ST-3 forbids reusing a token even for a rewrite of the same marker.
     fn marker_tokens(&self, real: &[Marker], m: &Model, may_bind: bool) -> Result<Vec<(Token, Id)>, String> {
-        let want: Vec<(&(Name, Vec<u8>), &Token)> = m.markers.iter().collect();
-        let real_keys: Vec<(Name, Vec<u8>)> = real.iter().map(|k| (k.work.clone(), k.key.clone())).collect();
-        let want_keys: Vec<(Name, Vec<u8>)> = want.iter().map(|(k, _)| (*k).clone()).collect();
-        if real_keys != want_keys {
-            return Err(format!("ST-3: the markers are {:?}, the model's {:?}", marker_labels(&real_keys), marker_labels(&want_keys)));
+        let actual = real.iter().map(|marker| (&marker.work, marker.key.as_slice()));
+        let expected = m.markers.keys().map(|(work, key)| (work, key.as_slice()));
+        if !actual.clone().eq(expected.clone()) {
+            let labels = |(work, key): (&Name, &[u8])| format!("{work}/{}", label(key));
+            let actual: Vec<_> = actual.map(labels).collect();
+            let expected: Vec<_> = expected.map(labels).collect();
+            return Err(format!("ST-3: the markers are {actual:?}, the model's {expected:?}"));
         }
-        let mut binds: Vec<(Token, Id)> = Vec::new();
-        for (marker, (_, t)) in real.iter().zip(want) {
+        let mut binds = Vec::new();
+        for (marker, t) in real.iter().zip(m.markers.values()) {
             match self.real_of.get(t) {
                 Some(id) if *id == marker.token => {}
                 Some(_) => return Err(format!("ST-3: the token of the marker {} changed with no write of it", marker.work)),
@@ -2066,10 +1738,7 @@ impl Pilot {
         Ok(binds)
     }
 
-    /// Retires held snapshots that lawfully ended `store.moment_gone` (after a scrub for any
-    /// snapshot, or after a reopen/merge for snapshots of a closed or crashed open). Any snapshot
-    /// checked here must either still read its whole moment or report `store.moment_gone`, never
-    /// another refusal or silent missing rows.
+    /// Only a scrub or erase may retire current snapshots. A reopen or merge may retire old ones.
     fn held_let_go(&mut self, only_earlier: bool) -> Result<(), String> {
         let mut still = Vec::new();
         for (s, m, earlier) in std::mem::take(&mut self.held) {
@@ -2078,21 +1747,11 @@ impl Pilot {
                 continue;
             }
             let read = s.raw_rows().count();
-            if s.fault().is_none() {
-                for k in key_space() {
-                    let _ = s.get(&k);
-                    if s.fault().is_some() {
-                        break;
-                    }
-                }
+            for k in key_space().into_iter().take_while(|_| s.fault().is_none()) {
+                let _ = s.get(&k);
             }
-            if s.fault().is_none() {
-                for w in 0..2 {
-                    let _ = s.markers(&work(w));
-                    if s.fault().is_some() {
-                        break;
-                    }
-                }
+            for w in (0..2).take_while(|_| s.fault().is_none()) {
+                let _ = s.markers(&work(w));
             }
             if s.fault().is_none() {
                 let _ = s.raw_rows().count();
@@ -2112,31 +1771,24 @@ impl Pilot {
         Ok(())
     }
 
-    /// ST-5: a snapshot keeps one moment, whatever was written, compacted, closed or crashed since.
     fn held_moments_hold(&self) -> Result<(), String> {
         for (s, m, _) in &self.held {
             let moment = |why: String| format!("ST-5: the snapshot of commit {} no longer shows its moment: {why}", m.seq);
-            if let Some(refusal) = s.fault() {
-                return Err(moment(format!("a read of it ended {refusal}")));
-            }
+            let readable = || match s.fault() {
+                Some(refusal) => Err(moment(format!("a read of it ended {refusal}"))),
+                None => Ok(()),
+            };
+            readable()?;
             if s.seq() != m.seq {
                 return Err(moment(format!("it says commit {}", s.seq())));
             }
-            let rows: BTreeMap<RowKey, Row> = s.raw_rows().map(|(k, r)| (k.clone(), r.clone())).collect();
-            // A read that could not be given says so: it is never told as rows that are not there.
-            if let Some(refusal) = s.fault() {
-                return Err(moment(format!("a read of it ended {refusal}")));
-            }
-            if rows != m.rows {
-                return Err(moment(rows_differ(&rows, &m.rows)));
-            }
-            let want = if s.mode() == SnapshotMode::Shown { m.shown_rows() } else { m.rows.clone() };
+            let rows = check_rows(s.raw_rows(), m.rows.iter());
+            readable()?;
+            rows.map_err(moment)?;
             for k in key_space() {
                 let got = s.get(&k);
-                if let Some(refusal) = s.fault() {
-                    return Err(moment(format!("a read of it ended {refusal}")));
-                }
-                if got != want.get(&k).cloned() {
+                readable()?;
+                if got.as_ref() != m.row(s.mode(), &k) {
                     return Err(moment(format!("its get of {k:?} differs")));
                 }
             }
@@ -2146,15 +1798,12 @@ impl Pilot {
                 }
             }
             let markers: Vec<Marker> = (0..2).flat_map(|w| s.markers(&work(w))).collect();
-            if let Some(refusal) = s.fault() {
-                return Err(moment(format!("a read of it ended {refusal}")));
-            }
+            readable()?;
             self.marker_tokens(&markers, m, false).map_err(moment)?;
         }
         Ok(())
     }
 
-    /// ST-8: a cursor never moves back, across crashes, compactions and opens too.
     fn cursors_only_move_forward(&mut self) -> Result<(), String> {
         for r in readers() {
             let now = self.store().cursor(&r).map(|c| c.through);
@@ -2172,9 +1821,7 @@ impl Pilot {
         Ok(())
     }
 
-    /// ST-8 end to end: a reader that resynced from a state and applied every page it
-    /// acknowledged, and then reads what is left, holds exactly the rows the moment holds, on
-    /// every key and of every kind (the regression of PF-1, held as card T8 decided it).
+    /// PF-1 / T8 compares complete reader copies after replay, across every kind.
     fn reader_copies_hold(&self) -> Result<(), String> {
         let shown = rows_of(&self.store().snapshot());
         for (r, copy) in &self.copies {
@@ -2201,82 +1848,33 @@ impl Pilot {
 fn label(r: &[u8]) -> String {
     String::from_utf8_lossy(r).into_owned()
 }
-fn seqs(items: &[FeedItem]) -> Vec<(u64, String)> {
-    items.iter().map(|i| (i.entry.seq, format!("{}{}", String::from_utf8_lossy(&i.entry.key.key), if i.entry.deleted { "-" } else { "+" }))).collect()
-}
-fn entries(feed: &[FeedEntry]) -> Vec<(u64, String)> {
-    feed.iter().map(|e| (e.seq, format!("{}{}", String::from_utf8_lossy(&e.key.key), if e.deleted { "-" } else { "+" }))).collect()
-}
-fn marker_labels(keys: &[(Name, Vec<u8>)]) -> Vec<String> {
-    keys.iter().map(|(w, k)| format!("{w}/{}", String::from_utf8_lossy(k))).collect()
+fn entry_label(e: &FeedEntry) -> (u64, String) {
+    let suffix = if e.deleted { "-" } else { "+" };
+    (e.seq, format!("{}{suffix}", label(&e.key.key)))
 }
 
-// ---------------------------------------------------------------------------------------------
-// The pilot as proptest-state-machine's system under test
-// ---------------------------------------------------------------------------------------------
-
-fn run_call(mut pilot: Pilot, call: Call) -> Pilot {
-    if let Err(e) = pilot.step(&call) {
-        // The first case that fails, before shrinking begins any other.
-        count(|t| {
-            if t.first_failed == 0 {
-                t.first_failed = t.started;
-            }
-        });
-        panic!("{e}");
-    }
-    pilot
-}
-
-impl StateMachineTest for Pilot {
+impl<const LARGE: bool> StateMachineTest for StoreCalls<LARGE> {
     type SystemUnderTest = Pilot;
-    type Reference = StoreCalls;
+    type Reference = Self;
 
     fn init_test(plan: &Plan) -> Pilot {
         count(|t| t.started += 1);
         Pilot::new(*plan).unwrap_or_else(|e| panic!("{e}"))
     }
-    fn apply(pilot: Pilot, _: &Plan, call: Call) -> Pilot {
-        run_call(pilot, call)
-    }
-    fn teardown(_: Pilot, _: Plan) {
-        count(|t| t.cases += 1);
-    }
-}
 
-/// The pilot run with the large-file mix (`StoreCallsLargeFiles`).
-#[allow(dead_code)] // used by the large-file mix, not by `after_merge`
-pub struct LargeFilePilot;
-
-impl StateMachineTest for LargeFilePilot {
-    type SystemUnderTest = Pilot;
-    type Reference = StoreCallsLargeFiles;
-
-    fn init_test(plan: &Plan) -> Pilot {
-        count(|t| t.started += 1);
-        Pilot::new(*plan).unwrap_or_else(|e| panic!("{e}"))
+    fn apply(mut pilot: Pilot, _: &Plan, call: Call) -> Pilot {
+        if let Err(e) = pilot.step(&call) {
+            // Preserve the original case number through shrinking.
+            count(|t| {
+                if t.first_failed == 0 {
+                    t.first_failed = t.started;
+                }
+            });
+            panic!("{e}");
+        }
+        pilot
     }
-    fn apply(pilot: Pilot, _: &Plan, call: Call) -> Pilot {
-        run_call(pilot, call)
-    }
-    fn teardown(_: Pilot, _: Plan) {
-        count(|t| t.cases += 1);
-    }
-}
 
-/// The pilot run against a model broken on purpose (`StoreCallsWithBrokenModel`).
-pub struct BrokenPilot<const BREAK: u8>;
-
-impl<const BREAK: u8> StateMachineTest for BrokenPilot<BREAK> {
-    type SystemUnderTest = Pilot;
-    type Reference = StoreCallsWithBrokenModel<BREAK>;
-
-    fn init_test(plan: &Plan) -> Pilot {
-        Pilot::new(*plan).unwrap_or_else(|e| panic!("{e}"))
-    }
-    fn apply(pilot: Pilot, _: &Plan, call: Call) -> Pilot {
-        run_call(pilot, call)
-    }
     fn teardown(_: Pilot, _: Plan) {
         count(|t| t.cases += 1);
     }

@@ -1,5 +1,4 @@
-//! H5 Fold equals stored: every kept copy equals its function of the ground rows, also after a way back in
-//! (VW-2; design chapter 6, "Five ways a view is kept").
+//! H5 checks that kept views agree with a fresh fold, including across restores (VW-2).
 
 use crate::{Held, claim, hold};
 use proptest::arbitrary::any;
@@ -38,20 +37,19 @@ pub trait KeptView {
 /// back in, taken once at any point of the sequence, and after every act that follows it.
 pub fn equals<V: KeptView>() -> Held {
     hold(H5, (vec(V::acts(), 0..24), any::<Index>()), |(acts, back_in_at)| {
-        let back_in_at = back_in_at.index(acts.len() + 1);
+        let (before, after) = acts.split_at(back_in_at.index(acts.len() + 1));
         let same = |state: &V::State, or: &str| claim(V::stored(state) == V::fold(state), or);
+        let apply = |state: &mut V::State, acts: &[V::Act]| {
+            acts.iter().try_for_each(|act| {
+                V::apply(state, act);
+                same(state, "the kept copy differs from the fold of the ground rows")
+            })
+        };
         let mut state = V::start();
         same(&state, "the kept copy differs from the fold before any act")?;
-        for done in 0..=acts.len() {
-            if done == back_in_at {
-                state = V::back_in(state);
-                same(&state, "the kept copy differs from the fold after a way back in")?;
-            }
-            if let Some(act) = acts.get(done) {
-                V::apply(&mut state, act);
-                same(&state, "the kept copy differs from the fold of the ground rows")?;
-            }
-        }
-        Ok(())
+        apply(&mut state, before)?;
+        state = V::back_in(state);
+        same(&state, "the kept copy differs from the fold after a way back in")?;
+        apply(&mut state, after)
     })
 }

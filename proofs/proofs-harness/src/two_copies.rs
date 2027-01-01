@@ -1,7 +1,4 @@
-//! H2 Two copies: two machines act apart, then meet; the copies converge and the marked rules hold on each.
-//!
-//! This is the property twin. The model check that explores every order of events comes after gate G1 and
-//! joins by the same trait.
+//! H2 checks convergence after independent moves and replayed messages.
 
 use crate::{Held, claim, hold};
 use proptest::collection::vec;

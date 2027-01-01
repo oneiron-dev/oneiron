@@ -1,6 +1,6 @@
-//! `proofs-harness`: the eight harnesses that hold the rules (design chapter 3, "The eight harnesses, and how
-//! 301 rules are held"). This is the joining side: for each harness the trait a type, a view, a verb or a move
-//! claims, and the property every claim is held to.
+//! Property tests for Oneiron types, views, verbs and moves. Join with a [`join!`] line
+//! in the calling crate's tests. The `hN_` prefix keeps registrations visible to
+//! `cargo test -- --list`.
 //!
 //! | Harness | Module | Who joins, by what | The line |
 //! |---|---|---|---|
@@ -13,14 +13,8 @@
 //! | H7 one form | [`one_form`] | a form, by [`one_form::Form`] and its golden bytes | `join!(h7_x: one_form::holds(values()));` |
 //! | H8 it ends | [`it_ends`] | a loop, by its measure ([`it_ends::Measured`]) or its row on the wait list ([`it_ends::Declared`]) | `join!(h8_x: it_ends::within_its_measure::<X>());` |
 //!
-//! A joining crate names this crate under `[dev-dependencies]` and writes one [`join!`] line in its tests; the
-//! test's name starts with the harness (`h4_`), so `cargo test -- --list` is the list of who joined what. This
-//! crate names the value crates only and gets everything else handed in. The model checks inside H2 and H3
-//! (every order of events) come after gate G1; until then each runs its twin as a property test.
-//!
-//! Beside the harnesses, [`recording`] holds the two helpers the tests of several crates share: a sandbox and a
-//! recipient that record what they are handed, and the search of a value in bytes. For the first it names Secret,
-//! whose two port traits it fills.
+//! H2 and H3 sample event orders. Neither exhausts all schedules.
+//! [`recording`] provides the shared secret sandbox and recipient fixtures.
 
 pub mod change_whole;
 pub mod fold_stored;
@@ -32,7 +26,6 @@ pub mod twin_vaults;
 pub mod two_copies;
 pub mod used_once;
 
-/// The generator of cases. A joining crate takes it from here and needs no line of its own for it.
 pub use proptest;
 
 use proptest::strategy::Strategy;
@@ -52,10 +45,8 @@ impl fmt::Display for Fault {
     }
 }
 
-/// What every check of a harness answers with.
 pub type Held = Result<(), Fault>;
 
-/// One rule inside a property: `Err(rule)` when it does not hold.
 pub fn claim(holds: bool, rule: &str) -> Result<(), String> {
     if holds { Ok(()) } else { Err(rule.to_string()) }
 }

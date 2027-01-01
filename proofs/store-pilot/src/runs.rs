@@ -1,27 +1,17 @@
-//! What the runs of the pilot share: the length of a case, the case counts before and after a merge
-//! (constants: no variable or feature changes them), the configuration and the report, and the main
-//! run itself. `tests.rs` runs it before a merge, `after_merge.rs` after one.
+//! The pre-merge and long runs use identical generators and shrinkers.
 
-use crate::pilot::{DiskEngine, LargeFilePilot, Pilot, Tally, take_tally};
-use crate::calls::{StoreCalls, StoreCallsLargeFiles};
+use crate::pilot::{DiskEngine, Tally, take_tally};
+use crate::calls::StoreCalls;
 use proptest::test_runner::{Config, TestError, TestRunner};
 use proptest_state_machine::{ReferenceStateMachine, StateMachineTest};
 use std::time::Instant;
 
 pub(crate) const LENGTH: std::ops::RangeInclusive<usize> = 1..=60;
 
-/// The cases of the main run in the tests a change runs before its merge (`tools/test_change.py`):
-/// few, so that the edit to green stays quick (4.8 s of the pilot's 26.7 s measured per test on the
-/// builders' host). A longer run is a change of this line, as the runs under `runs/` were.
+// The replay scripts substitute longer budgets at these declarations.
 pub(crate) const CASES_BEFORE_MERGE: u32 = 16;
-
-/// The cases of the large-file mix in the tests a change runs before its merge (`done.sh`).
-#[allow(dead_code)] // used by the large-file mix test, not by `after_merge`
 pub(crate) const LARGE_FILE_CASES_BEFORE_MERGE: u32 = 32;
-
-/// The cases of the main run after a merge (`tools/test_change.py --after-merge`, which never
-/// blocks a merge): sixteen times the run before it.
-#[allow(dead_code)] // the program after the merge uses it, the unit tests do not
+#[allow(dead_code)] // Only the explicitly selected after_merge target uses this.
 pub(crate) const CASES_AFTER_MERGE: u32 = 256;
 
 pub(crate) fn config(cases: u32) -> Config {
@@ -99,15 +89,12 @@ pub(crate) fn report(what: &str, t: &Tally, seconds: f64) {
     }
 }
 
-/// `config.cases` call sequences on the real Store beside the reference model, from the seed the
-/// configuration names (`PROPTEST_RNG_SEED`, else a random one); panics with the first difference
-/// (shrunk). Gives what the run counted.
-pub(crate) fn run_cases(what: &str, config: Config) -> Tally {
+fn mix<const LARGE: bool>(what: &str, config: Config) -> Tally {
     let started = Instant::now();
     take_tally();
     let mut runner = TestRunner::new(config.clone());
-    let result = runner.run(&StoreCalls::sequential_strategy(LENGTH), |(plan, calls, seen)| {
-        Pilot::test_sequential(config.clone(), plan, calls, seen);
+    let result = runner.run(&StoreCalls::<LARGE>::sequential_strategy(LENGTH), |(plan, calls, seen)| {
+        StoreCalls::<LARGE>::test_sequential(config.clone(), plan, calls, seen);
         Ok(())
     });
     let tally = take_tally();
@@ -122,39 +109,14 @@ pub(crate) fn run_cases(what: &str, config: Config) -> Tally {
     tally
 }
 
-/// The main run: `cases` call sequences on the real Store beside the reference model; panics with
-/// the first difference (shrunk).
+pub(crate) fn run_cases(what: &str, config: Config) -> Tally {
+    mix::<false>(what, config)
+}
+
 pub(crate) fn main_run(what: &str, cases: u32) {
     run_cases(what, config(cases));
 }
 
-/// The large-file mix: `config.cases` call sequences heavy in large files (stage, use, move, drop,
-/// erase, file again, open) on the real Store beside the reference model.
-#[allow(dead_code)] // used by the large-file mix test, not by `after_merge`
-pub(crate) fn run_large_file_cases(what: &str, config: Config) -> Tally {
-    let started = Instant::now();
-    take_tally();
-    let mut runner = TestRunner::new(config.clone());
-    let result = runner.run(
-        &StoreCallsLargeFiles::sequential_strategy(LENGTH),
-        |(plan, calls, seen)| {
-            LargeFilePilot::test_sequential(config.clone(), plan, calls, seen);
-            Ok(())
-        },
-    );
-    let tally = take_tally();
-    eprintln!("{what}: seed {}", config.rng_seed);
-    report(what, &tally, started.elapsed().as_secs_f64());
-    if let Err(e) = result {
-        if let TestError::Fail(_, (_, calls, _)) = &e {
-            eprintln!("{what}: the shrunk sequence, {} calls: {calls:?}", calls.len());
-        }
-        panic!("{e}");
-    }
-    tally
-}
-
-#[allow(dead_code)]
 pub(crate) fn large_file_run(what: &str, cases: u32) {
-    run_large_file_cases(what, config(cases));
+    mix::<true>(what, config(cases));
 }
