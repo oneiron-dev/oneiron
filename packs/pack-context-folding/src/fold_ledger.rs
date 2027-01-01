@@ -376,24 +376,8 @@ impl FoldRecord {
     pub fn output_stub(&self, seq: u64, with_note: bool) -> Option<String> {
         let kind = self.kind?;
         let output = self.outputs.iter().find(|output| output.step == seq)?;
-        if kind == FoldKind::Program {
-            return self.program_stub(seq, with_note, |_| None);
-        }
-        let mut stub = format!("⟨{} · {} folded⟩", fold_handle(self.fold), kind.as_str());
-        if with_note && let Some(note) = &self.note {
-            stub.push_str("\nnote: ");
-            stub.push_str(&escape_compacted_text(note));
-        }
-        for handle in &output.handles {
-            stub.push('\n');
-            stub.push_str(handle);
-        }
-        if !output.ids.is_empty() {
-            stub.push_str("\nids: ");
-            let ids: Vec<&str> = output.ids.iter().map(String::as_str).collect();
-            push_ids(&mut stub, &ids, self.fold);
-        }
-        Some(stub)
+        let note = self.note.as_deref().filter(|_| with_note);
+        Some(output.stub_text(kind, self.fold, note))
     }
 
     /// A folded program's stub for step `seq`: comment lines, so the frame it stands in still holds a program.
@@ -406,33 +390,60 @@ impl FoldRecord {
         text_of: impl Fn(&FoldedSpeech) -> Option<String>,
     ) -> Option<String> {
         let output = self.outputs.iter().find(|output| output.step == seq)?;
+        let note = self.note.as_deref().filter(|_| with_note);
+        Some(output.program_text(self.fold, note, text_of))
+    }
+}
+
+impl FoldedOutput {
+    pub(super) fn stub_text(&self, kind: FoldKind, fold: u64, note: Option<&str>) -> String {
+        if kind == FoldKind::Program {
+            return self.program_text(fold, note, |_| None);
+        }
+        let mut stub = format!("⟨{} · {} folded⟩", fold_handle(fold), kind.as_str());
+        if let Some(note) = note {
+            stub.push_str("\nnote: ");
+            stub.push_str(&escape_compacted_text(note));
+        }
+        for handle in &self.handles {
+            stub.push('\n');
+            stub.push_str(handle);
+        }
+        if !self.ids.is_empty() {
+            stub.push_str("\nids: ");
+            let ids: Vec<&str> = self.ids.iter().map(String::as_str).collect();
+            push_ids(&mut stub, &ids, fold);
+        }
+        stub
+    }
+
+    fn program_text(
+        &self,
+        fold: u64,
+        note: Option<&str>,
+        text_of: impl Fn(&FoldedSpeech) -> Option<String>,
+    ) -> String {
         let quote = |text: &str| serde_json::to_string(text).unwrap_or_default();
-        let handle = fold_handle(self.fold);
+        let handle = fold_handle(fold);
         let mut lines = vec![format!(
             "⟨{handle} · program folded⟩ self.unfold({{fold: \"{handle}\"}}) brings it back"
         )];
-        if with_note && let Some(note) = &self.note {
+        if let Some(note) = note {
             lines.push(format!("note: {}", quote(note)));
         }
-        for speech in &output.said {
+        for speech in &self.said {
             lines.push(match text_of(speech) {
                 Some(text) => format!("{}: {}", speech.verb, quote(&text)),
                 None => format!("{} (call {})", speech.verb, speech.call),
             });
         }
-        if !output.ids.is_empty() {
+        if !self.ids.is_empty() {
             lines.push(format!(
                 "ids: {}",
-                output.ids[..output.ids.len().min(STUB_IDS)].join(", ")
+                self.ids[..self.ids.len().min(STUB_IDS)].join(", ")
             ));
         }
-        Some(
-            lines
-                .iter()
-                .map(|line| format!("// {line}"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        )
+        format!("// {}", lines.join("\n// "))
     }
 }
 
