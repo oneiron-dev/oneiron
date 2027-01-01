@@ -574,7 +574,9 @@ pub struct Host {
     clock: Arc<dyn Clock + Send + Sync>,
     path: SharedPath,
     /// The moment each challenge handed out was made for, until its call comes in or its window ends.
-    asked: challenges::Challenges,
+    asked: challenges::HostChallenges,
+    /// Close direct admission before draining workers and handing over the door.
+    stopping: Arc<AtomicBool>,
     /// While a door stops, and at no other time: the challenges it handed out behind its stop, oldest first, each
     /// with when. A supplied door waits a while for their proofs (`Host::awaits_proof` of [`door`]).
     asked_behind_stop: Option<Vec<(CallId, Instant)>>,
@@ -928,7 +930,8 @@ impl Host {
             native,
             vault_ids,
             report_intake: None,
-            asked: challenges::Challenges::left_in(&keys, clock.clone()),
+            asked: challenges::HostChallenges::left_in(&keys, clock.clone()),
+            stopping: Arc::default(),
             clock,
             path,
             started_as: None,

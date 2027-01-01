@@ -19,13 +19,15 @@
 
 use super::connection::{BoundKey, ReadsAnswered};
 use super::{
-    callers_admit_at, challenge_for_parts, face_body, hands, held, last_uses, required_power,
-    vault_serves_verb, versions_beside_for_served,
+    callers_admit_at, face_body, hands, held, last_uses, required_power, vault_serves_verb,
+    versions_beside_for_served,
 };
 use crate::Gate;
 use crate::commit;
 use crate::judge::{self, Judged, Money, Waits};
-use crate::types::{CallAnswer, CallReq, CoreFacts, Origin, ReadState, Receipt, ReceiptEnd, Times};
+use crate::types::{
+    CallAnswer, CallId, CallReq, CoreFacts, Origin, ReadState, Receipt, ReceiptEnd, Times,
+};
 use crate::verbs::{VerbBody, VerbRow};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -36,6 +38,7 @@ use core_pack_api::{
     Access, ActInput, BoundEnvelope, Callers, CoreCalls, InnerCall, Phase, PortAnswer, PortCall,
     VerbMark,
 };
+use core_people::Challenge;
 use core_rows::scope::Place;
 use core_rows::store::{BlobHash, ByteRange, RowKey, View};
 use core_rows::time::StepClock;
@@ -126,6 +129,30 @@ impl GateReadView {
     /// Machine id of the Gate that produced this view.
     pub fn machine(&self) -> Id {
         self.machine
+    }
+
+    /// The caller proof message for this vault, machine, call and authority moment.
+    pub fn challenge_for(&self, call: CallId, times: Times) -> Challenge {
+        super::challenge_for_parts(
+            self.folded.vault.vault(),
+            self.machine,
+            call,
+            times.authority,
+        )
+    }
+
+    /// Installed host observers, in the same firing order as [`Gate::active_host_moments`].
+    pub fn active_host_moments(&self) -> Vec<(core_pack_api::HostMoment, Phase)> {
+        let mut active = Vec::new();
+        for hook in &self.tables.hooks {
+            if let core_pack_api::HookAt::Host { moment, phase } = hook.decl.at
+                && self.verbs.runs_here(&hook.owner)
+                && !active.contains(&(moment, phase))
+            {
+                active.push((moment, phase));
+            }
+        }
+        active
     }
 
     /// Checks whether `verb` is statically eligible for off-loop pure-read execution on this view.
@@ -330,12 +357,7 @@ impl GateReadView {
                 }
             },
             None => {
-                let challenge = challenge_for_parts(
-                    read.folded.vault.vault(),
-                    read.machine,
-                    req.call,
-                    asked.authority,
-                );
+                let challenge = self.challenge_for(req.call, asked);
                 match judge::prove_actor(read, &req, &Origin::Host, &challenge) {
                     Ok(actor) => actor,
                     Err(refusal) => {
@@ -773,6 +795,43 @@ mod tests {
     use core_people::Presented;
     use core_rows::scope::Moment;
     use core_secret::Signature;
+
+    #[test]
+    fn read_view_matches_gate_challenge_and_installed_host_moments() {
+        use core_pack_api::{ContentHash, HookAt, HookDecl, HostMoment, OutcomeKind};
+
+        let mut gate = open_bench();
+        let observer = |owner, moment| core_pack::HookEntry {
+            owner,
+            decl: HookDecl {
+                name: Name::new("observer.open"),
+                at: HookAt::Host {
+                    moment,
+                    phase: Phase::Before,
+                },
+                actors: Vec::new(),
+                priority: 0,
+                outcomes: vec![OutcomeKind::Continue],
+            },
+            tie: ContentHash::of(b"observer"),
+        };
+        Arc::make_mut(&mut gate.tables).hooks.extend([
+            observer(core_pack::CORE, HostMoment::SessionOpen),
+            observer(Name::new("uninstalled"), HostMoment::Wake),
+            observer(core_pack::CORE, HostMoment::SessionOpen),
+        ]);
+        let view = gate.read_view();
+        let call = CallId::of(&[b"view challenge"]);
+        let times = Times {
+            recording: Moment(1_200),
+            ..at(1_100)
+        };
+        assert_eq!(
+            view.challenge_for(call, times).message(),
+            gate.challenge_for(call, times).message()
+        );
+        assert_eq!(view.active_host_moments(), gate.active_host_moments());
+    }
 
     fn assert_send_sync<T: Clone + Send + Sync>() {}
 

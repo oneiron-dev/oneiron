@@ -430,7 +430,7 @@ impl DoorQueue<'_> {
         let fallback = pool.try_recv_fallback()?;
         self.drain_waiting_reads(host, pool);
         if let Some((call, at)) = fallback.restored_asked {
-            host.asked.insert(call, at);
+            host.asked.restore(call, at);
         }
         Some(fallback.one)
     }
@@ -862,6 +862,7 @@ impl Host {
         seats_door: Option<&Path>,
         listening: impl FnOnce(ws_rpc::Route) -> io::Result<Vec<Listening>>,
     ) -> io::Result<()> {
+        self.stopping = Arc::default();
         self.start_phase("host_ready");
         if self.steps.as_ref().is_some_and(|steps| steps.is_on()) {
             say_probe_cost(self.steps.as_deref());
@@ -1155,6 +1156,9 @@ impl Host {
             self.sync_mcp_http_listener(mcp_http.as_mut(), &mut mcp_http_sync);
             self.sync_step_profile(&mut profile_sync);
         }
+        // Close the connection-thread path before draining the queue. From here
+        // on, challenges must go through Host::challenge for the stop handover.
+        self.stopping.store(true, Ordering::Release);
         self.start_phase("stop_door");
         ws_manager.stop_accepting();
         self.ws_bound = None;
@@ -1164,7 +1168,7 @@ impl Host {
         self.mcp_http_bound = None;
         read_pool.shutdown_draining(|fallback| {
             if let Some((call, at)) = fallback.restored_asked {
-                self.asked.insert(call, at);
+                self.asked.restore(call, at);
             }
             if let Some(stop) = self.take_up(
                 fallback.one,
@@ -1715,7 +1719,7 @@ impl Host {
         self.asked_behind_stop = None;
         // Nobody this door took is left who could prove what is still out: such a proof comes to
         // the next host, which opens these keys once this one closed them.
-        if let Err(e) = self.asked.leave() {
+        if let Err(e) = self.asked.lock().leave() {
             log_line(format!(
                 "host.door: the challenges that wait for their calls were not left to the next host: {e}"
             ));
@@ -1730,14 +1734,15 @@ impl Host {
     /// time, while a slow line was answered, is still taken. One whose window ended is let go first
     /// and never waited for: its proof is refused whenever it comes.
     fn awaits_proof(&mut self, began: Instant, looked: Instant, grace: Option<Duration>) -> bool {
-        self.asked.run_out();
+        let mut asked = self.asked.lock();
+        asked.run_out();
         let Some(handed_out) = &mut self.asked_behind_stop else {
             return false;
         };
-        handed_out.retain(|(call, _)| self.asked.contains_key(call));
+        handed_out.retain(|(call, _)| asked.contains_key(call));
         match grace {
-            Some(limit) => !self.asked.is_empty() && began.elapsed() < limit,
-            None if looked < began + TALK_QUIET => !self.asked.is_empty(),
+            Some(limit) => !asked.is_empty() && began.elapsed() < limit,
+            None if looked < began + TALK_QUIET => !asked.is_empty(),
             None => proof_may_come(handed_out, looked),
         }
     }
@@ -1938,29 +1943,8 @@ impl Host {
     }
 
     /// Advertise only installed observers, on replies a start already needs.
-    fn with_host_moments(&self, mut reply: Value) -> Value {
-        use core_pack_api::{HostMoment, Phase};
-
-        let active = self.gate.active_host_moments();
-        if !active.is_empty() {
-            let keys = active.into_iter().map(|(moment, phase)| {
-                let moment = match moment {
-                    HostMoment::TurnGenerate => "turn_generate",
-                    HostMoment::SessionOpen => "session_open",
-                    HostMoment::SessionClose => "session_close",
-                    HostMoment::Compact => "compact",
-                    HostMoment::Wake => "wake",
-                    HostMoment::BudgetHit => "budget_hit",
-                };
-                let phase = match phase {
-                    Phase::Before => "before",
-                    Phase::After => "after",
-                };
-                Value::String(format!("{moment}:{phase}"))
-            });
-            reply["host_moments"] = Value::Array(keys.collect());
-        }
-        reply
+    fn with_host_moments(&self, reply: Value) -> Value {
+        with_host_moments(reply, self.gate.active_host_moments())
     }
 
     /// Ephemeral presence/cursor lane at the door: pure in-memory routing with ZERO Store mutations,
@@ -2823,31 +2807,8 @@ impl Host {
     }
 
     fn door_challenge(&mut self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
-        let Some(names) = &params.calls else {
-            let challenge = self.challenge_of(call_id(params));
-            return Ok(self.with_host_moments(challenge));
-        };
-        let mut challenges = Vec::new();
-        for name in names {
-            let name: String = serde_json::from_str(name.get()).map_err(|_| {
-                (
-                    -32602,
-                    "`calls` of a challenge is a list of the calls' names".to_string(),
-                    None,
-                )
-            })?;
-            challenges.push(self.challenge_of(CallId::of(&[name.as_bytes()])));
-        }
-        Ok(self.with_host_moments(json!({"challenges": challenges})))
-    }
-
-    fn challenge_of(&mut self, call: CallId) -> Value {
-        let challenge = self.challenge(call);
-        json!({
-            "call": serde_json::to_value(call).unwrap_or(Value::Null),
-            "message": core_base::hex::encode(&challenge.message()),
-            "challenge": serde_json::to_value(challenge).unwrap_or(Value::Null),
-        })
+        let reply = challenge_reply(params, |call| self.challenge(call))?;
+        Ok(self.with_host_moments(reply))
     }
 
     /// A line of `calls` ([`Host::calls_of_line`]), whose acts reach the disk together (row
@@ -3234,6 +3195,14 @@ impl Host {
         let consent = consent::Consent::prepare(&verb, &mut input);
         let called = verb.clone();
         let answer = self.with_report_intake(&called, |host| match presented {
+            // No challenge is a pre-proof refusal, not a call proved at the current clock.
+            Some(_) if !host.asked.reserve(call) => Ok(CallAnswer::Refused {
+                refusal: core_base::register::Refusal::new(
+                    core_people::words::BAD_PROOF,
+                    "the signature over the challenge does not verify",
+                ),
+                receipt: None,
+            }),
             Some(presented) => Ok(host.call(CallReq {
                 call,
                 verb,
@@ -3413,6 +3382,63 @@ impl Host {
         }
         true
     }
+}
+
+fn with_host_moments(
+    mut reply: Value,
+    active: Vec<(core_pack_api::HostMoment, core_pack_api::Phase)>,
+) -> Value {
+    use core_pack_api::{HostMoment, Phase};
+
+    if !active.is_empty() {
+        let keys = active.into_iter().map(|(moment, phase)| {
+            let moment = match moment {
+                HostMoment::TurnGenerate => "turn_generate",
+                HostMoment::SessionOpen => "session_open",
+                HostMoment::SessionClose => "session_close",
+                HostMoment::Compact => "compact",
+                HostMoment::Wake => "wake",
+                HostMoment::BudgetHit => "budget_hit",
+            };
+            let phase = match phase {
+                Phase::Before => "before",
+                Phase::After => "after",
+            };
+            Value::String(format!("{moment}:{phase}"))
+        });
+        reply["host_moments"] = Value::Array(keys.collect());
+    }
+    reply
+}
+
+/// The writer and connection thread use the same call ids and wire format.
+fn challenge_reply(
+    params: &Params,
+    mut issue: impl FnMut(CallId) -> core_people::Challenge,
+) -> Result<Value, (i64, String, Option<Value>)> {
+    let mut challenge_of = |call| {
+        let challenge = issue(call);
+        json!({
+            "call": serde_json::to_value(call).unwrap_or(Value::Null),
+            "message": core_base::hex::encode(&challenge.message()),
+            "challenge": serde_json::to_value(challenge).unwrap_or(Value::Null),
+        })
+    };
+    let Some(names) = &params.calls else {
+        return Ok(challenge_of(call_id(params)));
+    };
+    let mut challenges = Vec::with_capacity(names.len());
+    for name in names {
+        let name: String = serde_json::from_str(name.get()).map_err(|_| {
+            (
+                -32602,
+                "`calls` of a challenge is a list of the calls' names".to_string(),
+                None,
+            )
+        })?;
+        challenges.push(challenge_of(CallId::of(&[name.as_bytes()])));
+    }
+    Ok(json!({"challenges": challenges}))
 }
 
 /// Frame a Unix call identically on a connection thread and on the writer.
@@ -4702,10 +4728,9 @@ fn conversation(
         let direct = if verified_peer_read.is_none()
             && steps.is_none()
             && !batch
-            && side == Side::Owners
             && let Some(pool) = &read_pool
         {
-            pool.try_offload_owner_line(line, side, &talk.stream, came)
+            pool.try_offload_direct_line(line, side, &talk.stream, came)
         } else {
             Err(line)
         };

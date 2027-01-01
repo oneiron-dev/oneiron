@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 /// How long a challenge waits for its call. No caller in this tree waits longer for the answer to
@@ -24,6 +24,86 @@ const WINDOW: Duration = Duration::from_secs(600);
 /// two clocks' moments it was made for. No secret is in it, and one that does not read, cut short
 /// by a full disk, holds none.
 const FILE: &str = "challenges-waiting";
+
+/// The host and its door share one set of outstanding challenges. A worker that
+/// returns a line has already taken its challenge. Only that line on the writer
+/// may take it back, even if a new challenge for the same id has since arrived.
+pub(crate) struct HostChallenges {
+    pub(crate) shared: Arc<Mutex<Challenges>>,
+    restored: Option<(CallId, Times)>,
+    #[cfg(test)]
+    indexed: std::sync::OnceLock<BTreeMap<CallId, Times>>,
+}
+
+impl HostChallenges {
+    pub fn left_in(keys: &Path, clock: Arc<dyn Clock + Send + Sync>) -> Self {
+        Self {
+            shared: Arc::new(Mutex::new(Challenges::left_in(keys, clock))),
+            restored: None,
+            #[cfg(test)]
+            indexed: Default::default(),
+        }
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, Challenges> {
+        self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub fn insert(&mut self, call: CallId, at: Times) {
+        #[cfg(test)]
+        self.indexed.take();
+        self.lock().insert(call, at);
+    }
+
+    pub fn restore(&mut self, call: CallId, at: Times) {
+        self.restored = Some((call, at));
+    }
+
+    /// Reserve a live challenge for the immediately following Host::call. Unlike
+    /// a local call made at dispatch time, a signed door call needs an issuance
+    /// even when the clock hasn't advanced since the previous use.
+    pub fn reserve(&mut self, call: CallId) -> bool {
+        let at = match self.restored.take() {
+            Some((id, at)) => (id == call && in_time(&at, self.lock().clock.now())).then_some(at),
+            None => self.lock().remove(&call),
+        };
+        self.restored = at.map(|at| (call, at));
+        at.is_some()
+    }
+
+    pub fn remove(&mut self, call: &CallId) -> Option<Times> {
+        #[cfg(test)]
+        self.indexed.take();
+        if let Some((_, at)) = self.restored.take_if(|(id, _)| id == call) {
+            return Some(at);
+        }
+        self.lock().remove(call)
+    }
+
+    #[cfg(test)]
+    pub fn contains_key(&self, call: &CallId) -> bool {
+        self.lock().contains_key(call)
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+}
+
+// The standalone WebSocket handshake tests borrow a timestamp by index. Keep
+// their snapshot valid for the borrow without lending a reference past a lock.
+#[cfg(test)]
+impl std::ops::Index<&CallId> for HostChallenges {
+    type Output = Times;
+
+    fn index(&self, call: &CallId) -> &Times {
+        let live = self.lock();
+        let at = &self.indexed.get_or_init(|| live.asked.clone())[call];
+        assert_eq!(live[call], *at);
+        at
+    }
+}
 
 /// The moment of each challenge by its call: a map that lets go of those whose window ended.
 pub(crate) struct Challenges {
@@ -71,6 +151,12 @@ impl Challenges {
     pub fn insert(&mut self, call: CallId, now: Times) {
         self.run_out();
         self.asked.insert(call, now);
+    }
+
+    /// Publish the whole validated list together, expiring old entries only once.
+    pub fn insert_all(&mut self, calls: &[CallId], now: Times) {
+        self.run_out();
+        self.asked.extend(calls.iter().map(|&id| (id, now)));
     }
 
     /// The moment the challenge of `call` was made for, which the call's proof must be over: once,

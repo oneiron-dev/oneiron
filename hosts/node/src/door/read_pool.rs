@@ -23,6 +23,7 @@ use super::{
     What, call_parts_with, error, log_name, needs_report_reconcile, refused_call_for_declared,
     result, unix_ms,
 };
+use crate::challenges::Challenges;
 use crate::forms::Forms;
 use crate::{Host, ws};
 use core_base::register::Name;
@@ -360,7 +361,7 @@ struct LineReadJob {
     asked: Times,
     times: Times,
     restored_asked: Option<(CallId, Times)>,
-    pending: mpsc::Sender<()>,
+    pending: Option<mpsc::Sender<()>>,
 }
 
 struct DirectLineReadJob {
@@ -385,7 +386,7 @@ struct QueueState {
 /// The host's clock and framing rules stay the same across snapshot publications.
 pub(super) struct ReadContext<'a> {
     // Borrowed only during pool startup, never shared with a connection or worker.
-    gate: Option<&'a Gate>,
+    host: Option<&'a Host>,
     forms: Arc<Forms>,
     clock: Arc<dyn Clock + Send + Sync>,
     place_from_input: BTreeSet<Name>,
@@ -394,7 +395,7 @@ pub(super) struct ReadContext<'a> {
 impl<'a> From<&'a Host> for ReadContext<'a> {
     fn from(host: &'a Host) -> Self {
         Self {
-            gate: Some(&host.gate),
+            host: Some(host),
             forms: host.forms.clone(),
             clock: host.clock.clone(),
             place_from_input: host.place_from_input.clone(),
@@ -407,7 +408,7 @@ impl<'a> From<&'a Host> for ReadContext<'a> {
 impl From<Arc<Forms>> for ReadContext<'_> {
     fn from(forms: Arc<Forms>) -> Self {
         Self {
-            gate: None,
+            host: None,
             forms,
             clock: Arc::new(crate::outside::SystemClock),
             place_from_input: BTreeSet::new(),
@@ -421,6 +422,8 @@ struct PoolShared {
     available: Condvar,
     slot: SnapshotSlot,
     receiving: AtomicBool,
+    asked: Option<Arc<Mutex<Challenges>>>,
+    stopping: Arc<AtomicBool>,
     forms: Arc<Forms>,
     clock: Arc<dyn Clock + Send + Sync>,
     place_from_input: BTreeSet<Name>,
@@ -444,6 +447,72 @@ impl PoolShared {
             return None;
         }
         Some((times, self.slot.load()))
+    }
+
+    fn direct_challenge(&self, request: Request<'_>) -> Option<(String, AnswerMeta)> {
+        let params: Params = request
+            .params
+            .map(|raw| serde_json::from_str(raw.get()))
+            .transpose()
+            .ok()?
+            .unwrap_or_default();
+        let (times, snapshot) = self.direct_snapshot()?;
+        // Validate every name and build the reply outside the critical section.
+        // A malformed list must go back to the writer without publishing a prefix.
+        let mut calls = Vec::new();
+        let reply = super::challenge_reply(&params, |call| {
+            calls.push(call);
+            snapshot.view.challenge_for(call, times)
+        })
+        .ok()?;
+        {
+            let mut asked = self
+                .asked
+                .as_ref()?
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self.stopping.load(Ordering::Acquire) {
+                return None;
+            }
+            asked.insert_all(&calls, times);
+        }
+        let reply = super::with_host_moments(reply, snapshot.view.active_host_moments());
+        let mut meta = AnswerMeta::single(Some("challenge"), params.verb.as_deref());
+        meta.result(&reply);
+        Some((result(request.id.unwrap_or(Value::Null), reply), meta))
+    }
+
+    /// Take and enqueue as one operation with respect to other challenges. A full
+    /// queue must not leave a gap in which a caller can miss its live challenge.
+    #[allow(clippy::result_large_err)]
+    fn enqueue_signed(
+        &self,
+        line: LineRead,
+        times: Times,
+        pending: Option<&mpsc::Sender<()>>,
+    ) -> Result<(), Asked> {
+        let Some(shared) = &self.asked else {
+            return Err(line.one);
+        };
+        let mut waiting = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        let call = line.req.call;
+        if self.stopping.load(Ordering::Acquire) {
+            return Err(line.one);
+        }
+        let Some(asked) = waiting.remove(&call) else {
+            return Err(line.one);
+        };
+        let job = LineReadJob {
+            line,
+            asked,
+            times,
+            restored_asked: Some((call, asked)),
+            pending: pending.cloned(),
+        };
+        self.enqueue(job, PoolJob::Line).map_err(|job| {
+            waiting.insert(call, asked);
+            job.line.one
+        })
     }
 
     fn enqueue<T>(&self, job: T, wrap: fn(T) -> PoolJob) -> Result<(), T> {
@@ -493,7 +562,10 @@ impl PoolShared {
 }
 
 fn line_call(line: &str) -> Option<(Value, Params)> {
-    let request = serde_json::from_str::<Request<'_>>(line).ok()?;
+    call_request(serde_json::from_str(line).ok()?)
+}
+
+fn call_request(request: Request<'_>) -> Option<(Value, Params)> {
     if request.method.as_deref() != Some("call") {
         return None;
     }
@@ -525,9 +597,9 @@ impl ReadPoolHandle {
         self.0.upgrade().filter(|shared| shared.config.is_enabled())
     }
 
-    /// Only an unprofiled, single Owner call can borrow this snapshot's bound identity.
-    /// A declined submission gives the original bytes back to the conversation.
-    pub(super) fn try_offload_owner_line(
+    /// An unprofiled single request on either Unix socket. Only an unproved
+    /// Owners call can borrow the snapshot's bound machine key.
+    pub(super) fn try_offload_direct_line(
         &self,
         line: String,
         side: Side,
@@ -537,17 +609,26 @@ impl ReadPoolHandle {
         let Some(shared) = self.enabled() else {
             return Err(line);
         };
-        if side != Side::Owners || line.trim_start().starts_with('[') {
+        if shared.stopping.load(Ordering::Acquire) || line.trim_start().starts_with('[') {
             return Err(line);
         }
-        let Some((id, params)) = line_call(&line) else {
+        let Ok(request) = serde_json::from_str::<Request<'_>>(&line) else {
+            return Err(line);
+        };
+        if request.method.as_deref() == Some("challenge") {
+            let Some((reply, meta)) = shared.direct_challenge(request) else {
+                return Err(line);
+            };
+            let (one, answer) = Asked::line(What::Line { line, side, meta }, stream, came, None);
+            one.answer_with(reply, Ends::Nothing, None);
+            return Ok(answer);
+        }
+        let Some((id, params)) = call_request(request) else {
             return Err(line);
         };
         let model = params.model_view();
         let omit_raw = params.omits_raw();
-        // A proof (or an unreadable one) belongs to the writer, which alone can
-        // consume its challenge. Only accept the unproved case from call_parts_with.
-        let Ok((call, verb, input, place, None)) =
+        let Ok((call, verb, input, place, presented)) =
             call_parts_with(&shared.forms, &shared.place_from_input, params, side)
         else {
             return Err(line);
@@ -561,20 +642,20 @@ impl ReadPoolHandle {
         if !snapshot.view.is_offloadable_read(&verb) {
             return Err(line);
         }
-        let Some(owner_bound) = snapshot.owner_bound.clone() else {
-            return Err(line);
-        };
-        let req = CallReq {
-            call,
-            verb,
-            input,
-            // As in ws_rpc::Call::bound_req, only the bound entry accepts this placeholder.
-            presented: Presented::Key {
-                key: owner_bound.key(),
-                signature: Signature::from_stored(&[0]).expect("a format byte"),
-            },
-            for_whom: None,
-            place,
+        let (presented, owner_bound) = match presented {
+            Some(proof) => (proof, None),
+            None if side == Side::Owners => {
+                let Some(bound) = snapshot.owner_bound.clone() else {
+                    return Err(line);
+                };
+                // Only the bound entry accepts this placeholder.
+                let proof = Presented::Key {
+                    key: bound.key(),
+                    signature: Signature::from_stored(&[0]).expect("a format byte"),
+                };
+                (proof, Some(bound))
+            }
+            None => return Err(line),
         };
         let what = What::Line {
             line,
@@ -582,25 +663,52 @@ impl ReadPoolHandle {
             meta: AnswerMeta::default(),
         };
         let (one, answer) = Asked::line(what, stream, came, None);
-        let job = DirectLineReadJob {
-            line: LineRead {
-                one,
-                id,
-                req,
-                model,
-                omit_raw,
-                snapshot,
+        let line = LineRead {
+            one,
+            id,
+            req: CallReq {
+                call,
+                verb,
+                input,
+                presented,
+                for_whom: None,
+                place,
             },
-            times,
-            owner_bound,
+            model,
+            omit_raw,
+            snapshot,
         };
-        shared.enqueue(job, PoolJob::DirectLine).map_err(|job| {
-            let What::Line { line, .. } = job.line.one.what else {
+        let queued = match owner_bound {
+            Some(owner_bound) => {
+                let job = DirectLineReadJob {
+                    line,
+                    times,
+                    owner_bound,
+                };
+                shared
+                    .enqueue(job, PoolJob::DirectLine)
+                    .map_err(|job| job.line.one)
+            }
+            None => shared.enqueue_signed(line, times, None),
+        };
+        queued.map_err(|one| {
+            let What::Line { line, .. } = one.what else {
                 unreachable!("only a Unix line is submitted here")
             };
             line
         })?;
         Ok(answer)
+    }
+
+    #[cfg(test)]
+    fn try_offload_owner_line(
+        &self,
+        line: String,
+        side: Side,
+        stream: &Arc<UnixStream>,
+        came: Instant,
+    ) -> Result<mpsc::Receiver<Answer>, String> {
+        self.try_offload_direct_line(line, side, stream, came)
     }
 
     #[allow(clippy::result_large_err)]
@@ -713,7 +821,7 @@ impl ReadPool {
         let config = ReadPoolConfig::bounded(config.workers, config.queue_capacity);
         let (fallback_tx, fallback_rx) = mpsc::channel();
         let ReadContext {
-            gate,
+            host,
             forms,
             clock,
             place_from_input,
@@ -722,9 +830,9 @@ impl ReadPool {
             retry_after: AtomicU64::new(u64::MAX),
             nonce: Cell::new(0),
         };
-        let owner_bound = gate
+        let owner_bound = host
             .filter(|_| config.is_enabled())
-            .and_then(|gate| owner.bind_owner_key(gate, clock.now(), 1));
+            .and_then(|host| owner.bind_owner_key(&host.gate, clock.now(), 1));
         let shared = Arc::new(PoolShared {
             config,
             queue: Mutex::new(QueueState {
@@ -734,6 +842,10 @@ impl ReadPool {
             available: Condvar::new(),
             slot: SnapshotSlot::new_with_owner(view, owner_bound),
             receiving: AtomicBool::new(false),
+            asked: host.map(|host| Arc::clone(&host.asked.shared)),
+            stopping: host
+                .map(|host| Arc::clone(&host.stopping))
+                .unwrap_or_default(),
             forms,
             clock,
             place_from_input,
@@ -986,18 +1098,10 @@ impl ReadPool {
         };
 
         let times = host.clock.now();
-        let (presented, asked, restored_asked) = match presented {
-            Some(presented) => {
-                let removed = host.asked.remove(&call);
-                let asked = removed.unwrap_or(times);
-                (presented, asked, removed.map(|at| (call, at)))
-            }
-            None => {
-                let Some(signed) = host.gate.present_signing_key(call, times) else {
-                    return Err(one);
-                };
-                (signed, times, None)
-            }
+        let signed = presented.is_some();
+        let Some(presented) = presented.or_else(|| host.gate.present_signing_key(call, times))
+        else {
+            return Err(one);
         };
 
         let line = LineRead {
@@ -1015,18 +1119,17 @@ impl ReadPool {
             omit_raw,
             snapshot,
         };
+        if signed {
+            return self.shared.enqueue_signed(line, times, Some(pending));
+        }
         let job = LineReadJob {
             line,
-            asked,
+            asked: times,
             times,
-            restored_asked,
-            pending: pending.clone(),
+            restored_asked: None,
+            pending: Some(pending.clone()),
         };
-
         self.shared.enqueue(job, PoolJob::Line).map_err(|job| {
-            if let Some((call, at)) = job.restored_asked {
-                host.asked.insert(call, at);
-            }
             self.shared.wake_door_loop();
             job.line.one
         })
@@ -1159,7 +1262,7 @@ fn execute_line_job(shared: &PoolShared, job: LineReadJob) {
         shared,
         job.line,
         job.restored_asked,
-        Some(&job.pending),
+        job.pending.as_ref(),
         |view, req| view.eval_pure_read(req, job.asked, job.times),
     );
 }
@@ -1571,6 +1674,194 @@ pub(super) mod tests {
         };
         assert_eq!(*at, side);
         assert_eq!(line, sent);
+    }
+
+    fn caller(host: &Host) -> core_secret::PurposeSigner {
+        host.gate
+            .keystore
+            .signer_for(
+                &host.gate.signing_key.unwrap(),
+                core_people::proof::PURPOSE_CALLER_PROOF,
+            )
+            .unwrap()
+    }
+
+    fn signed_read(signer: &core_secret::PurposeSigner, name: &str, reply: &Value) -> Value {
+        let challenge: core_people::Challenge = proofs_host::program::read(&reply["challenge"]);
+        let message = challenge.message();
+        assert_eq!(reply["message"], core_base::hex::encode(&message));
+        let mut params = records(name);
+        params["as"] = json!({"key": signer.public(), "signature": signer.sign(&message)});
+        params
+    }
+
+    fn challenge_line(params: Value) -> String {
+        json!({"jsonrpc":"2.0", "id":2, "method":"challenge", "params":params}).to_string()
+    }
+
+    #[test]
+    fn seats_challenge_and_signed_read_finish_while_the_writer_is_blocked() {
+        let machine = Machine::new();
+        let (mut host, _) = bound_machine(&machine);
+        let signer = caller(&host);
+        let door = machine.keys().join("door");
+        let seats = machine.keys().join("seats");
+        let (at_write, entered) = mpsc::channel();
+        let (resume, blocked) = mpsc::channel();
+        let (owner_path, seats_path) = (door.clone(), seats.clone());
+        let arm = Arc::new(AtomicBool::new(false));
+        let armed = arm.clone();
+        let serving = std::thread::spawn(move || {
+            // Only the Owners socket is profiled. Skip its connection's Queue
+            // marks and stop at Parse in take_up on the writer itself.
+            let writer = std::thread::current().id();
+            let latch = Mutex::new(blocked);
+            host.steps = Some(Arc::new(StepObserver::new(Arc::new(move || {
+                if armed.load(Ordering::Acquire)
+                    && std::thread::current().id() == writer
+                    && armed.swap(false, Ordering::AcqRel)
+                {
+                    at_write.send(()).unwrap();
+                    latch.lock().unwrap().recv().unwrap();
+                }
+                0
+            }))));
+            host.serve_with_seats(&owner_path, Some(&seats_path))
+        });
+        let mut owner = UnixPeer::new(wait_for("owner door", || UnixStream::connect(&door).ok()));
+        owner.send(r#"{"id":0,"method":"status"}"#);
+        assert!(owner.reply()["result"].is_object());
+        arm.store(true, Ordering::Release);
+        owner.send(&call_line(put_record("blocked write")));
+        entered.recv_timeout(UNIX_WAIT).unwrap();
+        let mut peer = UnixPeer::new(UnixStream::connect(seats).unwrap());
+        peer.send(&challenge_line(json!({"call":"beside write"})));
+        let params = signed_read(&signer, "beside write", &peer.reply()["result"]);
+        machine.later(1);
+        assert_eq!(peer.call(params), json!([]));
+        resume.send(()).unwrap();
+        assert_eq!(owner.reply()["result"]["answer"], "done");
+        owner.send(r#"{"id":3,"method":"stop"}"#);
+        assert_eq!(owner.reply()["result"]["stopping"], true);
+        serving.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn listed_challenges_are_shared_and_signed_reads_consume_them_once() {
+        let machine = Machine::new();
+        let (mut host, _) = bound_machine(&machine);
+        let (pool, _, asked) = with_pool(&host);
+        let signer = caller(&host);
+        let (mut owner, owners) = unix_pair(&pool, Side::Owners, None);
+        let (mut seat, seats) = unix_pair(&pool, Side::Seats, None);
+        owner.send(&challenge_line(json!({"calls":["first", "second"]})));
+        let reply = owner.reply();
+        let list = &reply["result"]["challenges"];
+        owner.call(signed_read(&signer, "first", &list[0]));
+        let params = signed_read(&signer, "second", &list[1]);
+        seat.call(params.clone());
+        assert_eq!(pool.metrics().dispatched, 2);
+        assert!(host.asked.is_empty());
+
+        // Replay in the same clock tick. Neither offload path may substitute now.
+        let line = call_line(params);
+        seat.send(&line);
+        let one = asked.recv_timeout(UNIX_WAIT).unwrap();
+        assert_line(&one, Side::Seats, &line);
+        let (pending, _) = mpsc::channel();
+        let one = pool.try_offload(&mut host, one, &pending).unwrap_err();
+        host.take_up(one, false, &pending, None, None, None, Some(&pool));
+        assert_eq!(
+            proofs_host::program::word(&seat.reply()),
+            "people.bad_proof"
+        );
+        drop((owner, seat));
+        owners.join().unwrap();
+        seats.join().unwrap();
+    }
+
+    #[test]
+    fn signed_seats_fallback_and_backpressure_keep_the_original_proofs() {
+        let machine = Machine::new();
+        let (mut host, _) = bound_machine(&machine);
+        let (pool, _, asked) = pool_with_capacity(&host, 1);
+        let signer = caller(&host);
+        let (mut seat, served) = unix_pair(&pool, Side::Seats, None);
+        seat.send(&challenge_line(json!({"calls":["refused", "full"]})));
+        let reply = seat.reply();
+        let list = &reply["result"]["challenges"];
+        let mut params = signed_read(&signer, "refused", &list[0]);
+        // The body refuses after proof: only the writer may commit the receipt.
+        params["args"]["kind"] = "memory.unknown".into();
+        let refused = call_line(params);
+        machine.later(1);
+        seat.send(&refused);
+        assert!(matches!(
+            asked.recv_timeout(UNIX_WAIT).unwrap().what,
+            What::PeerWake
+        ));
+        let (pending, _) = mpsc::channel();
+
+        // Until the writer takes that fallback back, the only queue slot is full.
+        let (mut other, second) = unix_pair(&pool, Side::Seats, None);
+        let full = call_line(signed_read(&signer, "full", &list[1]));
+        other.send(&full);
+        let one = asked.recv_timeout(UNIX_WAIT).unwrap();
+        assert_line(&one, Side::Seats, &full);
+        assert_eq!(pool.metrics().inline_fallback, 2);
+        host.take_up(one, false, &pending, None, None, None, Some(&pool));
+        assert_eq!(other.reply()["result"]["answer"], "done");
+
+        // A new issuance for that name must neither overwrite the returned proof
+        // nor be spent by it.
+        let call = CallId::of(&[b"refused"]);
+        host.challenge(call);
+        let mut lines = crate::door::DoorQueue {
+            asked: &asked,
+            pending: &pending,
+            deferred: VecDeque::new(),
+        };
+        let one = lines.next_fallback(&mut host, &pool).unwrap();
+        assert_line(&one, Side::Seats, &refused);
+        host.take_up(one, false, &pending, None, None, None, Some(&pool));
+        let answer = seat.reply();
+        assert_eq!(proofs_host::program::word(&answer), "gate.unknown_kind");
+        assert!(answer["error"]["data"]["receipt"].is_object());
+        assert_eq!(host.asked.remove(&call), Some(host.clock.now()));
+        assert!(host.asked.is_empty());
+        drop((other, seat));
+        second.join().unwrap();
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn malformed_or_stopping_challenges_are_left_wholly_to_the_writer() {
+        let machine = Machine::new();
+        let (mut host, _) = bound_machine(&machine);
+        let (pool, _, asked) = with_pool(&host);
+        let (mut seat, served) = unix_pair(&pool, Side::Seats, None);
+        let (pending, _) = mpsc::channel();
+        let bad = challenge_line(json!({"calls":["prefix", 3]}));
+        seat.send(&bad);
+        let one = asked.recv_timeout(UNIX_WAIT).unwrap();
+        assert_line(&one, Side::Seats, &bad);
+        assert!(host.asked.is_empty());
+        host.take_up(one, false, &pending, None, None, None, Some(&pool));
+        assert_eq!(seat.reply()["error"]["code"], -32602);
+
+        host.stopping.store(true, Ordering::Release);
+        host.asked_behind_stop = Some(Vec::new());
+        let late = challenge_line(json!({"call":"late"}));
+        seat.send(&late);
+        let one = asked.recv_timeout(UNIX_WAIT).unwrap();
+        assert_line(&one, Side::Seats, &late);
+        host.take_up(one, false, &pending, None, None, None, None);
+        let reply = seat.reply();
+        let call = CallId::of(&[b"late"]);
+        assert_eq!(reply["result"]["call"], json!(call));
+        assert_eq!(host.asked_behind_stop.as_ref().unwrap()[0].0, call);
+        drop(seat);
+        served.join().unwrap();
     }
 
     #[test]
