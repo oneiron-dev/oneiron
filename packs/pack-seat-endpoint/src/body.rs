@@ -1,10 +1,5 @@
-//! The body: one read of the endpoints, and the three entries of `dispatch.seat`.
-//!
-//! A try (old `dispatch_byoa/dispatcher/execution.rs`, the endpoint arm) is: read the agent's definition
-//! (`agentdef.get`), take the ONE slug it names, read whether that slug is an offer bound to the role
-//! [`crate::ROLE`] here (`model.offers`), and make ONE unkept attempt at that offer (the Gate keeps
-//! no copy of the agent's words). What the endpoint answered is handed back as the try's exhaust, bytes as they came: the
-//! seat runs nothing and calls no verb for the agent (DISP-I7).
+//! Each try makes at most one unkept request to the endpoint in the definition.
+//! The answer is data. The seat never executes it (DISP-I7).
 
 mod fork;
 
@@ -34,37 +29,27 @@ fn decode<T: DeserializeOwned>(bytes: &[u8], what: &str) -> Result<T, Refusal> {
     postcard::from_bytes(bytes).map_err(|_| Refusal::new(words::UNREADABLE, format!("{what} does not read as its form")))
 }
 
-/// The frame of a nested call: the arguments alone, at the act's own place.
 fn frame<T: Serialize>(args: &T) -> Vec<u8> {
     ActInput { args: encode(args), ..ActInput::default() }.encode()
 }
 
-/// What a try is about, as far as the seat may say it: the names of its child's need and of the kinds that woke it.
-/// The seat reads no row's words (JUDGE-N1), so these names are the situation the persona's kit is compiled for.
+/// The seat may name needs and causes but must not read their rows (JUDGE-N1).
 pub fn situation(run: &SeatRun) -> String {
     let names = run.child.iter().map(|child| child.need.as_str()).chain(run.wakes.iter().map(|wake| wake.cause.kind.as_str()));
     names.collect::<Vec<_>>().join(" ")
 }
 
-/// Where a kit handed to `slug` leaves to, from the offer's locality as `model-routing` shows it. An offer whose
-/// locality the seat is not shown (one marked as an outside agent) reads as hosted: the side on which less leaves.
+/// Unknown locality gets the most restrictive kit.
 pub fn leaves_to(shown: &OffersShown, slug: &str) -> LeavesTo {
-    match shown.able.iter().find(|offer| offer.offer == slug).map(|offer| offer.locality) {
-        Some(Locality::OnDevice) => LeavesTo::Home,
-        Some(Locality::OwnServer) => LeavesTo::OwnMachines,
-        Some(Locality::ThirdParty) | None => LeavesTo::Hosted,
-    }
+    attempt_for(shown, slug).map_or(LeavesTo::Hosted, |attempt| attempt.leaves_to)
 }
 
-/// A try that ends with `word`, with no stream: no word of the endpoint's is handed on.
 fn failed(word: Name) -> Answer {
     Answer { output: encode(&SeatEnded { end: SeatEnd::Failed { word }, undone: Vec::new(), streams: Vec::new() }), ..Answer::default() }
 }
 
-/// The bytes of a nested call that ended done, or the word a try ends `Failed` with. A HELD call ends the entry
-/// REFUSED: the core keeps a held inner act of an act that ends done and drops it, with its ask, when the act ends
-/// refused, so no yes is left to send a request no run waits for. The entry never waits: a try of work cannot
-/// (NAMES[agent-dispatch]).
+/// Refuse the entire entry when held, so Gate drops the outstanding ask. A done
+/// entry would let a later yes send a request for a try that has already ended.
 fn done_bytes(answer: InnerCall) -> Result<Result<Vec<u8>, Name>, Refusal> {
     match answer {
         InnerCall::Done(bytes) => Ok(Ok(bytes)),
@@ -99,38 +84,54 @@ pub fn may_attempt(shown: &OffersShown, slug: &str) -> Result<(), Name> {
     attempt_for(shown, slug).map(|_| ())
 }
 
-enum Attempt {
-    Free,
-    Paid,
+struct Attempt {
+    paid: PaidBy,
+    leaves_to: LeavesTo,
 }
 
-/// Only an offer shown as payable by use can draw on the payer's line. A plan is
-/// already paid for. A passed-over offer carries no price: respect the hub's explicit
-/// refusal, and let its free attempt judge marked outside agents and resting offers.
 fn attempt_for(shown: &OffersShown, slug: &str) -> Result<Attempt, Name> {
     if let Some(offer) = shown.able.iter().find(|offer| offer.offer == slug) {
-        return Ok(match offer.paid {
-            PaidBy::Use => Attempt::Paid,
-            PaidBy::Free | PaidBy::Plan => Attempt::Free,
-        });
+        let leaves_to = match offer.locality {
+            Locality::OnDevice => LeavesTo::Home,
+            Locality::OwnServer => LeavesTo::OwnMachines,
+            Locality::ThirdParty => LeavesTo::Hosted,
+        };
+        return Ok(Attempt { paid: offer.paid, leaves_to });
     }
+    // A passed-over offer advertises neither price nor locality. Let the hub
+    // decide marked and resting offers without authority to draw on a line.
     match shown.unable.iter().find(|passed| passed.offer == slug) {
         Some(PassedOver { why: Unable::PaidNotCarried, .. }) => Err(Name::new("model.paid_not_carried")),
-        Some(_) => Ok(Attempt::Free),
+        Some(_) => Ok(Attempt { paid: PaidBy::Free, leaves_to: LeavesTo::Hosted }),
         None => Err(words::SLUG_NOT_BOUND),
     }
 }
 
 impl Attempt {
-    fn call(self, core: &dyn CoreCalls, asked: &AttemptAsked) -> InnerCall {
-        // The paid verb requires a quote in micro-USD. Neither the offer nor the run
-        // supplies a price, so bound the request to the smallest positive line hold.
-        let (verb, amount) = match self {
-            Self::Free => (outside::MODEL_ATTEMPT_FREE_UNKEPT, None),
-            Self::Paid => (outside::MODEL_ATTEMPT_PAID_UNKEPT, Some(1)),
+    fn send(self, core: &dyn CoreCalls, asked: &AttemptAsked, answered_as: Name) -> Result<Answer, Refusal> {
+        // Neither offer nor run supplies a price. Bound the paid verb's required
+        // quote to the smallest positive line hold, one micro-USD.
+        let (verb, amount) = match self.paid {
+            PaidBy::Free | PaidBy::Plan => (outside::MODEL_ATTEMPT_FREE_UNKEPT, None),
+            PaidBy::Use => (outside::MODEL_ATTEMPT_PAID_UNKEPT, Some(1)),
         };
         let input = ActInput { args: encode(asked), amount, ..ActInput::default() };
-        core.call_verb(&verb, &input.encode())
+        let bytes = match done_bytes(core.call_verb(&verb, &input.encode()))? {
+            Ok(bytes) => bytes,
+            Err(word) => return Ok(Answer { ends_in: receipt_of_an_attempts_word(&word), ..failed(word) }),
+        };
+        let answered: AttemptAnswered = decode(&bytes, "the answer of the attempt")?;
+        if let SlotAnswer::Failed(failure) = answered.answer {
+            // Keep provider detail out of the try's streams.
+            return Ok(Answer {
+                ends_in: receipt_of_a_failure(failure.class),
+                ..failed(failure.class.word())
+            });
+        }
+        // The seat cannot tell whether a remote broker supplied a login.
+        let stream = StreamLeft { label: STREAM_ANSWER, used_a_secret: answered.locality != Locality::OnDevice, bytes };
+        let ended = SeatEnded { end: SeatEnd::Ended, undone: Vec::new(), streams: vec![stream] };
+        Ok(Answer { output: encode(&ended), ..Answer::default() }.ending_in(answered_as))
     }
 }
 
@@ -144,10 +145,7 @@ fn class_word(class: MessageClass) -> &'static str {
     }
 }
 
-/// How a failed answer ends, told apart by whether the request left (old `dispatcher/execution.rs:38, :64-73`: no
-/// text of the provider's is handed on, only the class's word). `None`: nothing left, no receipt word says the
-/// endpoint was reached: `Unsupported` and `InvalidRequest` are made before any send (by model-routing before its
-/// filler is called, by the filler while it builds the request).
+/// Unsupported and InvalidRequest are raised while constructing a request, before any send.
 pub fn receipt_of_a_failure(class: FailureClass) -> Option<Name> {
     use FailureClass::*;
     match class {
@@ -157,30 +155,24 @@ pub fn receipt_of_a_failure(class: FailureClass) -> Option<Name> {
     }
 }
 
-/// How a try ends that its attempt ended with a WORD (a refusal, or an answer not at hand): `model.not_confirmed`, and
-/// an attempt that ran before whose answer is not at hand, say that a request may have left, so the end is not known
-/// and the seat does not send again. Every other word of the attempt is said before any send (the hub's names: it
-/// never says that nothing was sent where it may run again after a wait), and the seat hands it on as it is.
+/// Missing answers and unconfirmed attempts can both follow a send. Never retry either.
 pub fn receipt_of_an_attempts_word(word: &Name) -> Option<Name> {
     (word == &outside::MODEL_NOT_CONFIRMED || word == &words::ANSWER_NOT_AT_HAND).then_some(words::END_NOT_KNOWN)
 }
 
-/// The one request of a try: the definition's instructions, then what fills its persona hole (`kit`: the text
-/// `persona.kit.compile` answered, a second system part), then the try's wakes and its child's prompt BY REFERENCE
-/// (kind and key), never a row's words: the seat reads no other pack's rows (JUDGE-N1).
+/// Name prompt and wake rows by reference. A seat cannot read another pack's rows (JUDGE-N1).
 pub fn request(definition: &Definition, run: &SeatRun, kit: Option<&str>) -> Vec<Message> {
-    let text = |text: String| Part::Text { text, signature: None };
+    let message = |role, text| Message { role, parts: vec![Part::Text { text, signature: None }] };
     let key = |row: &core_pack_api::rows::store::RowKey| format!("{}/{}", row.table.as_str(), row.key.iter().map(|b| format!("{b:02x}")).collect::<String>());
     let mut references: Vec<String> = run.wakes.iter().map(|wake| format!("{{\"wake\":\"{}\",\"kind\":\"{}\",\"row\":\"{}\",\"class\":\"{}\"}}", wake.wake.to_hex(), wake.cause.kind.as_str(), key(&wake.cause.row), class_word(wake.class))).collect();
     references.extend(run.child.iter().map(|child| format!("{{\"prompt\":\"{}\",\"need\":\"{}\"}}", key(&child.prompt), child.need.as_str())));
     let mut messages = Vec::new();
-    if !definition.instructions.is_empty() {
-        messages.push(Message { role: Role::System, parts: vec![text(definition.instructions.clone())] });
+    for system in [Some(definition.instructions.as_str()), kit].into_iter().flatten() {
+        if !system.is_empty() {
+            messages.push(message(Role::System, system.to_owned()));
+        }
     }
-    if let Some(kit) = kit.filter(|kit| !kit.is_empty()) {
-        messages.push(Message { role: Role::System, parts: vec![text(kit.to_string())] });
-    }
-    messages.push(Message { role: Role::User, parts: vec![text(format!("[{}]", references.join(",")))] });
+    messages.push(message(Role::User, format!("[{}]", references.join(","))));
     messages
 }
 
@@ -242,16 +234,11 @@ impl SeatEndpoint {
             Ok(None) => {}
             Err(word) => return Ok(failed(word)),
         }
-        // THE PERSONA HOLE (the continuity plan, N3): a definition that names one is sent the kit of its agent, as
-        // `persona` compiles it for this try, in every request: a try of this seat is ONE request, the first model
-        // call of its session, and nothing folds inside it. An absent compiler or an empty kit lets the try run
-        // without its person. Other refusals stop it before any send. An endpoint with a host the Owner chose is
-        // served the kit as one on his own machines is. The seat knows no window of the endpoint, so it names
-        // no room: the kit's own Setting bounds it where the Owner set one.
+        // The endpoint supplies no context limit, so the kit's own Setting bounds it.
         let kit = match &seen.fields.persona_hole {
             None => None,
             Some(_) => {
-                let asked = KitCompileArgs { person: run.agent, situation: situation(&run), room_tokens: u32::MAX, reader: slug.clone(), leaves_to: leaves_to(&shown, slug) };
+                let asked = KitCompileArgs { person: run.agent, situation: situation(&run), room_tokens: u32::MAX, reader: slug.clone(), leaves_to: attempt.leaves_to };
                 let framed = ActInput { place: Some(place), args: encode(&asked), ..ActInput::default() }.encode();
                 match done_bytes(core.call_verb(&outside::PERSONA_KIT_COMPILE, &framed))? {
                     Ok(bytes) => Some(decode::<Kit>(&bytes, "the answer of persona.kit.compile")?),
@@ -273,32 +260,7 @@ impl SeatEndpoint {
         };
         let call = CallAsked { bind: Bind::Role(ROLE.to_string()), messages: request(&seen.fields, &run, kit.as_ref().map(|kit| kit.text.as_str())), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
         let asked = AttemptAsked { offer: slug.clone(), kind: CallKind::Generate, call, ends_when_held: false };
-        let bytes = match done_bytes(attempt.call(core, &asked))? {
-            Ok(bytes) => bytes,
-            // The hub's word as it is, translated into nothing; the receipt says whether a request may have left.
-            Err(word) => {
-                let receipt = receipt_of_an_attempts_word(&word);
-                let answer = failed(word);
-                return Ok(match receipt {
-                    Some(receipt) => answer.ending_in(receipt),
-                    None => answer,
-                });
-            }
-        };
-        let answered: AttemptAnswered = decode(&bytes, "the answer of the attempt")?;
-        if let SlotAnswer::Failed(failure) = &answered.answer {
-            // The streams stay empty: the provider's own text (`Failure.detail`) is not handed on. Whatever the end,
-            // the run reads failed and the seat sends nothing again.
-            let answer = failed(failure.class.word());
-            return Ok(match receipt_of_a_failure(failure.class) {
-                Some(receipt) => answer.ending_in(receipt),
-                None => answer,
-            });
-        }
-        // The answer is data: its bytes as model-routing handed them, for the try's exhaust. A provider with a host
-        // is reached with the login the broker places (the seat cannot see whether its row names one: the safe side).
-        let stream = StreamLeft { label: STREAM_ANSWER, used_a_secret: answered.locality != Locality::OnDevice, bytes };
-        Ok(Answer { output: encode(&SeatEnded { end: SeatEnd::Ended, undone: Vec::new(), streams: vec![stream] }), ..Answer::default() }.ending_in(answered_as))
+        attempt.send(core, &asked, answered_as)
     }
 }
 

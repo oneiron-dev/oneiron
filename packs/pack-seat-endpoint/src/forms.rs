@@ -1,8 +1,5 @@
-//! The forms this pack reads and writes. Its own (the answer of `seatendpoint.describe`), and the path here to those of
-//! the packs it meets. Those are written once, each in the crate of its port: the port `dispatch.seat`
-//! (`forms-dispatch`), a definition and what a run was started with (`forms-agentdef`), the offers and an attempt
-//! (`forms-model-call`). `persona`'s kit has no such crate yet: it is spelt again below, field for field (postcard: fields
-//! in this order, variants numbered from 0 in this order), and a test compares it with that pack's own byte for byte.
+//! Persona has no forms crate. Its kit fields and variant order must match the
+//! persona.kit.compile wire contract.
 
 use core_pack_api::FormWalker;
 use core_pack_api::base::fingerprint::Id;
@@ -39,8 +36,6 @@ pub mod names {
     pub const SEAT_NOTE: Name = Name::new("dispatch.form.seat_note");
     pub const SEAT_NOTED: Name = Name::new("dispatch.form.seat_noted");
 }
-
-// ---- this pack's own ----
 
 /// The answer of `seatendpoint.describe`: the offers bound to the role `seat_endpoint` at the call's place.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
