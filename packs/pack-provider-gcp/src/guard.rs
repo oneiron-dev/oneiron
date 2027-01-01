@@ -60,7 +60,6 @@ pub fn trial_never_pays(ask: &QuoteAsk) -> bool {
 pub fn trial_pays(one: &Listed) -> bool {
     !one.spot()
         && one.devices == 0
-        && one.accelerator.is_empty()
         && TRIAL_FAMILIES.contains(&one.family())
         && one.threads <= TRIAL_VCPUS
         && one.trial_covers

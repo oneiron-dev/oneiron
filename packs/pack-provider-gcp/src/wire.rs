@@ -4,7 +4,7 @@
 //! A create names its own end: `maxRunDuration` with `instanceTerminationAction: DELETE`, and a disk that goes with the
 //! machine. An insert, a stop and a delete answer an Operation, whose `targetId` is the machine's own number.
 
-use crate::{price::Listed, purposes};
+use crate::{price::Listed, purposes, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::secret::{RequestClass, RequestShape, RequestTable};
@@ -12,7 +12,8 @@ use core_pack_api::rows::scope::Moment;
 use core_pack_api::{FarAnswer, LookUpFrame, RequestFrame};
 use forms_compute::kit::{label, moment, money};
 use forms_compute::names::unit;
-use forms_compute::rent::{BoxObs, BoxPhase, ResourceKind, ResourceRef, VolumeObs};
+use forms_compute::rent::{BoxObs, BoxPhase, VolumeObs};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub const COMPUTE: &str = "compute.googleapis.com";
@@ -20,107 +21,36 @@ pub const BILLING: &str = "cloudbilling.googleapis.com";
 pub const PUBSUB: &str = "pubsub.googleapis.com";
 
 /// Every request that may leave, by its host, method and path. What is not here does not leave.
+#[rustfmt::skip]
 pub fn requests() -> RequestTable {
-    let shape = |host: &str, method: &str, path: &str, class| RequestShape {
-        host: host.into(),
-        method: method.into(),
-        path: path.into(),
-        class,
-    };
-    let shapes = vec![
-        shape(
-            COMPUTE,
-            "GET",
-            "/compute/v1/projects/*/zones/*/instances/*",
-            RequestClass::Read,
-        ),
-        shape(
-            COMPUTE,
-            "GET",
-            "/compute/v1/projects/*/aggregated/instances",
-            RequestClass::Read,
-        ),
-        shape(
-            COMPUTE,
-            "GET",
-            "/compute/v1/projects/*/aggregated/operations",
-            RequestClass::Read,
-        ),
-        shape(
-            COMPUTE,
-            "GET",
-            "/compute/v1/projects/*/aggregated/disks",
-            RequestClass::Read,
-        ),
-        shape(
-            COMPUTE,
-            "GET",
-            "/compute/v1/projects/*/zones/*/disks/*",
-            RequestClass::Read,
-        ),
-        shape(
-            COMPUTE,
-            "POST",
-            "/compute/v1/projects/*/zones/*/instances",
-            RequestClass::Pay,
-        ),
-        shape(
-            COMPUTE,
-            "POST",
-            "/compute/v1/projects/*/zones/*/instances/*/stop",
-            RequestClass::Write,
-        ),
-        shape(
-            COMPUTE,
-            "DELETE",
-            "/compute/v1/projects/*/zones/*/instances/*",
-            RequestClass::Destructive,
-        ),
-        shape(
-            COMPUTE,
-            "DELETE",
-            "/compute/v1/projects/*/zones/*/disks/*",
-            RequestClass::Destructive,
-        ),
-        shape(
-            BILLING,
-            "GET",
-            "/v1/projects/*/billingInfo",
-            RequestClass::Read,
-        ),
-        shape(
-            PUBSUB,
-            "POST",
-            "/v1/projects/*/subscriptions/oneiron-readout:pull",
-            RequestClass::Write,
-        ),
-        shape(
-            PUBSUB,
-            "POST",
-            "/v1/projects/*/subscriptions/oneiron-readout:acknowledge",
-            RequestClass::Write,
-        ),
-        shape(
-            PUBSUB,
-            "POST",
-            "/v1/projects/*/subscriptions/oneiron-stop:pull",
-            RequestClass::Write,
-        ),
-        shape(
-            PUBSUB,
-            "POST",
-            "/v1/projects/*/subscriptions/oneiron-stop:acknowledge",
-            RequestClass::Write,
-        ),
+    use RequestClass::{Destructive, Pay, Read, Write};
+    let shapes = [
+        (COMPUTE, "GET", "/compute/v1/projects/*/zones/*/instances/*", Read),
+        (COMPUTE, "GET", "/compute/v1/projects/*/zones/*/disks/*", Read),
+        (COMPUTE, "GET", "/compute/v1/projects/*/aggregated/instances", Read),
+        (COMPUTE, "GET", "/compute/v1/projects/*/aggregated/operations", Read),
+        (COMPUTE, "GET", "/compute/v1/projects/*/aggregated/disks", Read),
+        (COMPUTE, "POST", "/compute/v1/projects/*/zones/*/instances", Pay),
+        (COMPUTE, "POST", "/compute/v1/projects/*/zones/*/instances/*/stop", Write),
+        (COMPUTE, "DELETE", "/compute/v1/projects/*/zones/*/instances/*", Destructive),
+        (COMPUTE, "DELETE", "/compute/v1/projects/*/zones/*/disks/*", Destructive),
+        (BILLING, "GET", "/v1/projects/*/billingInfo", Read),
+        (PUBSUB, "POST", "/v1/projects/*/subscriptions/oneiron-readout:pull", Write),
+        (PUBSUB, "POST", "/v1/projects/*/subscriptions/oneiron-readout:acknowledge", Write),
+        (PUBSUB, "POST", "/v1/projects/*/subscriptions/oneiron-stop:pull", Write),
+        (PUBSUB, "POST", "/v1/projects/*/subscriptions/oneiron-stop:acknowledge", Write),
     ];
-    RequestTable { shapes }
+    let shape = |(host, method, path, class): (&str, &str, &str, RequestClass)| {
+        RequestShape { host: host.into(), method: method.into(), path: path.into(), class }
+    };
+    RequestTable { shapes: shapes.map(shape).into() }
 }
 
 /// The metadata key the pairing link rides under.
 pub const PAIRING_LINK: &str = "oneiron-pairing-link";
 
 /// The two budgets of a billing account, by their names, and the subscription each tells its cost through.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Budget {
     /// The cost before any credit.
     Readout,
@@ -155,8 +85,8 @@ pub fn place_id(zone: &str, name: &str) -> String {
 }
 
 pub fn read_place_id(id: &str) -> Option<(&str, &str)> {
-    id.split_once('.')
-        .filter(|(zone, name)| plain(zone) && plain(name))
+    let parts = id.split_once('.');
+    parts.filter(|(zone, name)| plain(zone) && plain(name))
 }
 
 /// The id Google keeps a request by (`requestId`, a UUID): the same one is the same request.
@@ -186,7 +116,9 @@ fn with_body(mut frame: RequestFrame, body: &Value) -> RequestFrame {
     frame
 }
 
-fn aggregated(project: &str, what: &str, filter: &str, page: &str) -> RequestFrame {
+/// Everything of a sort in the project (`instances`, `disks` or `operations`), ours or not, that the filter lets
+/// through: over every zone, a page at a time.
+pub fn all(project: &str, what: &str, filter: &str, page: &str) -> RequestFrame {
     let path = format!("/compute/v1/projects/{project}/aggregated/{what}");
     let said = [("filter", filter), ("pageToken", page)];
     let said: Vec<_> = said.into_iter().filter(|(_, v)| !v.is_empty()).collect();
@@ -197,38 +129,9 @@ fn item(project: &str, zone: &str, what: &str, name: &str) -> String {
     format!("/compute/v1/projects/{project}/zones/{zone}/{what}/{name}")
 }
 
-/// Every machine of the project, ours or not, a page at a time.
-pub fn instances(project: &str, page: &str) -> RequestFrame {
-    aggregated(project, "instances", "", page)
-}
-
-/// Every disk of the project, a page at a time.
-pub fn disks(project: &str, page: &str) -> RequestFrame {
-    aggregated(project, "disks", "", page)
-}
-
-/// The machine of one name, in whatever zone.
-pub fn find(project: &str, name: &str) -> RequestFrame {
-    aggregated(project, "instances", &format!("name = \"{name}\""), "")
-}
-
-/// What became of a request of ours, by its `requestId`.
-pub fn operation_of(project: &str, request_id: &str) -> RequestFrame {
-    let filter = format!("clientOperationId = \"{request_id}\"");
-    aggregated(project, "operations", &filter, "")
-}
-
-/// Everything that was done to one machine, by its number: also what Google did by itself.
-pub fn operations_on(project: &str, target: &str) -> RequestFrame {
-    aggregated(project, "operations", &format!("targetId = {target}"), "")
-}
-
-pub fn instance(project: &str, zone: &str, name: &str) -> RequestFrame {
-    request(COMPUTE, "GET", item(project, zone, "instances", name), &[])
-}
-
-pub fn disk(project: &str, zone: &str, name: &str) -> RequestFrame {
-    request(COMPUTE, "GET", item(project, zone, "disks", name), &[])
+/// One machine or one disk (`instances` or `disks`).
+pub fn one(project: &str, zone: &str, what: &str, name: &str) -> RequestFrame {
+    request(COMPUTE, "GET", item(project, zone, what, name), &[])
 }
 
 pub fn billing_info(project: &str) -> RequestFrame {
@@ -250,7 +153,7 @@ pub struct Create<'a> {
 }
 
 pub fn create(ask: &Create) -> RequestFrame {
-    let (one, zone) = (ask.listed, &ask.listed.zone);
+    let (one, zone, project) = (ask.listed, &ask.listed.zone, ask.project);
     let labels = json!({ label::VAULT: ask.vault_tag, label::LEASE: ask.name });
     let mut body = json!({
         "name": ask.name,
@@ -278,19 +181,10 @@ pub fn create(ask: &Create) -> RequestFrame {
     if !ask.link.is_empty() {
         body["metadata"] = json!({ "items": [{ "key": PAIRING_LINK, "value": ask.link }] });
     }
-    // A machine type that brings its own devices names none here.
-    if !one.accelerator.is_empty() {
-        let kind = format!("zones/{zone}/acceleratorTypes/{}", one.accelerator);
-        body["guestAccelerators"] =
-            json!([{ "acceleratorType": kind, "acceleratorCount": one.devices }]);
-    }
-    let path = format!(
-        "/compute/v1/projects/{}/zones/{zone}/instances",
-        ask.project
-    );
+    let path = format!("/compute/v1/projects/{project}/zones/{zone}/instances");
     let id = request_id(ask.create_key);
     let mut frame = with_body(request(COMPUTE, "POST", path, &[("requestId", &id)]), &body);
-    frame.look_up = Some(seen_at(item(ask.project, zone, "instances", ask.name)));
+    frame.look_up = Some(seen_at(item(project, zone, "instances", ask.name)));
     frame
 }
 
@@ -303,42 +197,22 @@ fn seen_at(path: String) -> LookUpFrame {
     }
 }
 
-pub fn stop(project: &str, zone: &str, name: &str, op_id: &Id) -> RequestFrame {
-    let path = item(project, zone, "instances", name);
-    let id = request_id(op_id);
-    let stop = request(
-        COMPUTE,
-        "POST",
-        format!("{path}/stop"),
-        &[("requestId", &id)],
-    );
+/// The stop of a machine, or the delete of a machine or a disk.
+pub fn end(project: &str, zone: &str, what: &str, name: &str, stop: bool, op: &Id) -> RequestFrame {
+    let path = item(project, zone, what, name);
+    let (method, asked) = match stop {
+        true => ("POST", format!("{path}/stop")),
+        false => ("DELETE", path.clone()),
+    };
     RequestFrame {
         look_up: Some(seen_at(path)),
-        ..stop
+        ..request(COMPUTE, method, asked, &[("requestId", &request_id(op))])
     }
-}
-
-fn delete(path: String, op_id: &Id) -> RequestFrame {
-    let id = request_id(op_id);
-    RequestFrame {
-        look_up: Some(seen_at(path.clone())),
-        ..request(COMPUTE, "DELETE", path, &[("requestId", &id)])
-    }
-}
-
-pub fn delete_instance(project: &str, zone: &str, name: &str, op_id: &Id) -> RequestFrame {
-    delete(item(project, zone, "instances", name), op_id)
-}
-
-pub fn delete_disk(project: &str, zone: &str, name: &str, op_id: &Id) -> RequestFrame {
-    delete(item(project, zone, "disks", name), op_id)
 }
 
 fn subscription(project: &str, budget: Budget, act: &str, body: &Value) -> RequestFrame {
-    let path = format!(
-        "/v1/projects/{project}/subscriptions/{}:{act}",
-        budget.name()
-    );
+    let name = budget.name();
+    let path = format!("/v1/projects/{project}/subscriptions/{name}:{act}");
     with_body(request(PUBSUB, "POST", path, &[]), body)
 }
 
@@ -367,10 +241,8 @@ fn at(value: &Value, field: &str) -> Option<Moment> {
 
 /// The name a link ends in.
 fn last<'a>(value: &'a Value, field: &str) -> Option<&'a str> {
-    text(value, field)?
-        .rsplit('/')
-        .next()
-        .filter(|end| plain(end))
+    let end = text(value, field)?.rsplit('/').next();
+    end.filter(|end| plain(end))
 }
 
 /// A number Google writes as a text.
@@ -392,11 +264,23 @@ pub struct Listing<T> {
     pub next: Option<String>,
 }
 
-fn listing<T>(
-    far: &FarAnswer,
-    what: &str,
-    read: impl Fn(&Value) -> Option<T>,
-) -> Option<Listing<T>> {
+impl<T> Listing<T> {
+    /// Every zone answered, and no page follows.
+    pub fn complete(&self) -> bool {
+        self.whole && self.next.is_none()
+    }
+}
+
+/// How one thing is read where it stands.
+pub type Read<T> = fn(&Value) -> Option<T>;
+
+/// The one thing an answer shows.
+pub fn seen<T>(far: &FarAnswer, read: Read<T>) -> Option<T> {
+    read(&body(far)?)
+}
+
+/// What a listing shows of this sort (`instances`, `disks` or `operations`).
+pub fn listing<T>(far: &FarAnswer, what: &str, read: Read<T>) -> Option<Listing<T>> {
     let list = body(far)?;
     let empty = serde_json::Map::new();
     // A listing with nothing in it may leave `items` out, and then it says what it is.
@@ -420,32 +304,26 @@ fn listing<T>(
     Some(Listing { items, whole, next })
 }
 
-/// A machine as Google shows it.
+/// A machine as Google shows it. Its incarnation is its own number: no other machine has it, one made later under the
+/// same name neither.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Machine {
-    pub zone: String,
-    pub name: String,
-    /// Its own number: no other machine has it, one made later under the same name neither.
-    pub number: String,
-    pub vault_tag: String,
-    pub lease_tag: String,
-    pub class: String,
-    pub phase: BoxPhase,
+    pub seen: BoxObs,
     pub address: String,
-    pub created: Option<Moment>,
     pub started: Option<Moment>,
     pub stopped: Option<Moment>,
 }
 
-fn machine(value: &Value) -> Option<Machine> {
+pub fn machine(value: &Value) -> Option<Machine> {
     let address = value.pointer("/networkInterfaces/0/accessConfigs/0/natIP");
-    Some(Machine {
-        zone: last(value, "zone")?.to_owned(),
-        name: text(value, "name")?.to_owned(),
-        number: digits(value, "id")?,
+    let zone = last(value, "zone")?;
+    let seen = BoxObs {
+        id: place_id(zone, text(value, "name")?),
+        incarnation: digits(value, "id")?,
         vault_tag: label_of(value, label::VAULT),
         lease_tag: label_of(value, label::LEASE),
         class: last(value, "machineType").unwrap_or_default().to_owned(),
+        region: region_of(zone).to_owned(),
         phase: match text(value, "status")? {
             "PROVISIONING" | "STAGING" | "REPAIRING" => BoxPhase::Starting,
             "RUNNING" => BoxPhase::Running,
@@ -453,41 +331,15 @@ fn machine(value: &Value) -> Option<Machine> {
             "STOPPING" | "SUSPENDING" | "PENDING_STOP" => BoxPhase::Deleting,
             _ => BoxPhase::Unknown,
         },
-        address: address
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned(),
-        created: at(value, "creationTimestamp"),
-        started: at(value, "lastStartTimestamp"),
+        created_at: at(value, "creationTimestamp"),
+        last_activity: None,
+    };
+    Some(Machine {
+        address: address.and_then(Value::as_str).unwrap_or("").to_owned(),
+        started: at(value, "lastStartTimestamp").or(seen.created_at),
         stopped: at(value, "lastStopTimestamp"),
+        seen,
     })
-}
-
-impl Machine {
-    pub fn resource(&self, create_key: Id, original_effect: Id) -> ResourceRef {
-        ResourceRef {
-            kind: ResourceKind::Box,
-            id: place_id(&self.zone, &self.name),
-            incarnation: self.number.clone(),
-            owner_tag: self.vault_tag.clone(),
-            create_key,
-            original_effect,
-        }
-    }
-
-    pub fn seen(self) -> BoxObs {
-        BoxObs {
-            id: place_id(&self.zone, &self.name),
-            incarnation: self.number,
-            vault_tag: self.vault_tag,
-            lease_tag: self.lease_tag,
-            class: self.class,
-            region: region_of(&self.zone).to_owned(),
-            phase: self.phase,
-            created_at: self.created,
-            last_activity: None,
-        }
-    }
 }
 
 /// `us-central1` of `us-central1-a`.
@@ -495,15 +347,7 @@ pub fn region_of(zone: &str) -> &str {
     zone.rsplit_once('-').map_or(zone, |(region, _)| region)
 }
 
-pub fn machine_seen(far: &FarAnswer) -> Option<Machine> {
-    machine(&body(far)?)
-}
-
-pub fn machines_seen(far: &FarAnswer) -> Option<Listing<Machine>> {
-    listing(far, "instances", machine)
-}
-
-fn a_disk(value: &Value) -> Option<VolumeObs> {
+pub fn disk(value: &Value) -> Option<VolumeObs> {
     const GIB: u64 = 1 << 30;
     let size: u64 = text(value, "sizeGb")?.parse().ok()?;
     let users = value.get("users").and_then(Value::as_array);
@@ -523,51 +367,31 @@ fn a_disk(value: &Value) -> Option<VolumeObs> {
     })
 }
 
-pub fn disk_seen(far: &FarAnswer) -> Option<VolumeObs> {
-    a_disk(&body(far)?)
-}
-
-pub fn disks_seen(far: &FarAnswer) -> Option<Listing<VolumeObs>> {
-    listing(far, "disks", a_disk)
-}
-
 /// Something Google did or does, for us or by itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Operation {
     pub kind: String,
     pub done: bool,
-    /// It ended in an error, and changed nothing; for the project's quota, when that is why.
-    pub failed: Option<Failure>,
+    /// It ended in an error, and changed nothing; its word says whether for the project's quota.
+    pub failed: Option<Name>,
     pub target: Option<String>,
-    /// The zone and the name of what it is about.
-    pub about: Option<(String, String)>,
+    /// What it is about, by its zone and name.
+    pub about: Option<String>,
     pub began: Option<Moment>,
     pub ended: Option<Moment>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Failure {
-    Quota,
-    Other,
-}
-
-impl Operation {
-    pub fn succeeded(&self) -> bool {
-        self.done && self.failed.is_none()
-    }
-}
-
-fn operation(value: &Value) -> Option<Operation> {
+pub fn operation(value: &Value) -> Option<Operation> {
     let errors = value.pointer("/error/errors").and_then(Value::as_array);
     let quota = |one: &Value| text(one, "code").is_some_and(|code| code.contains("QUOTA"));
     let failed = match errors {
-        Some(errors) if errors.iter().any(quota) => Some(Failure::Quota),
-        _ => value.get("error").map(|_| Failure::Other),
+        Some(errors) if errors.iter().any(quota) => Some(words::QUOTA),
+        _ => value.get("error").map(|_| words::PROVIDER_REFUSED),
     };
     let about = || {
         let mut parts = text(value, "targetLink")?.rsplit('/');
         let (name, _, zone) = (parts.next()?, parts.next()?, parts.next()?);
-        (plain(name) && plain(zone)).then(|| (zone.to_owned(), name.to_owned()))
+        (plain(name) && plain(zone)).then(|| place_id(zone, name))
     };
     Some(Operation {
         kind: text(value, "operationType").unwrap_or_default().to_owned(),
@@ -580,52 +404,47 @@ fn operation(value: &Value) -> Option<Operation> {
     })
 }
 
-pub fn operations_seen(far: &FarAnswer) -> Option<Listing<Operation>> {
-    listing(far, "operations", operation)
-}
-
-/// What a create that Google took is known by.
-pub enum Made {
-    /// The operation that makes it.
-    Making(Operation),
-    /// The machine itself, as a question about the create finds it.
-    Stands(Machine),
-}
-
-pub fn made(far: &FarAnswer) -> Option<Made> {
-    let value = body(far)?;
-    match text(&value, "kind")? {
-        "compute#operation" => operation(&value).map(Made::Making),
-        "compute#instance" => machine(&value).map(Made::Stands),
-        _ => None,
+/// What a create that Google took answers: why it failed, or the id and the number of the machine of this name and tag.
+/// It is the operation that makes the machine, or the machine itself, as a question about the create finds it.
+pub fn made(far: &FarAnswer, name: &str, tag: &str) -> (Option<Name>, Option<(String, String)>) {
+    let value = body(far).unwrap_or_default();
+    let called = |id: &String| read_place_id(id).is_some_and(|(_, called)| called == name);
+    if let Some(one) = machine(&value).map(|one| one.seen) {
+        let ours = one.vault_tag == tag && one.lease_tag == name;
+        return (None, ours.then_some((one.id, one.incarnation)));
     }
+    let Some(op) = operation(&value) else {
+        return (None, None);
+    };
+    (op.failed, op.about.filter(called).zip(op.target))
 }
 
 /// The billing account a project is on, and whether billing is on.
 pub fn billing_seen(far: &FarAnswer) -> Option<(String, bool)> {
     let value = body(far)?;
-    // Google leaves a field out that is empty or false.
-    let on = match value.get("billingEnabled") {
-        Some(on) => on.as_bool()?,
-        None => false,
-    };
     text(&value, "name")?;
     let account = text(&value, "billingAccountName").unwrap_or_default();
+    // Google leaves a field out that is empty or false.
+    let on = value.get("billingEnabled").is_some_and(|on| on == true);
     Some((account.to_owned(), on))
 }
 
 /// One cost message, whole. Each is a reading of its budget's whole month: two are never added up.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cost {
     pub budget: Budget,
     /// The billing account it is about, when it says one.
     pub billing_account: Option<String>,
+    /// The unit of credit its currency is counted in.
     pub unit: Name,
     pub cost: u64,
+    /// The amount the Owner gave the budget.
     pub amount: u64,
     pub published: Moment,
 }
 
+/// What a pull brought.
+#[derive(Default)]
 pub struct Pulled {
     /// What each message acknowledges by, the ones that do not read too.
     pub ack_ids: Vec<String>,
@@ -640,73 +459,47 @@ pub fn pulled(far: &FarAnswer) -> Option<Pulled> {
         Some(messages) => messages.as_array()?.as_slice(),
         None => &[],
     };
-    let mut out = Pulled {
-        ack_ids: Vec::new(),
-        costs: Vec::new(),
-        unread: false,
-    };
+    let mut out = Pulled::default();
     for one in messages {
         out.ack_ids.push(text(one, "ackId")?.to_owned());
-        match one.get("message").map(cost) {
-            Some(Message::Cost(cost)) => out.costs.push(cost),
-            Some(Message::OfAnotherBudget) => {}
-            Some(Message::Unread) | None => out.unread = true,
+        match one.get("message").and_then(cost) {
+            Some(cost) => out.costs.extend(cost),
+            None => out.unread = true,
         }
     }
     Some(out)
 }
 
-enum Message {
-    Cost(Cost),
-    OfAnotherBudget,
-    Unread,
-}
-
-fn cost(message: &Value) -> Message {
-    let data = text(message, "data").and_then(base64);
-    let Some(said) = data.and_then(|data| serde_json::from_slice::<Value>(&data).ok()) else {
-        return Message::Unread;
-    };
-    let Some(name) = text(&said, "budgetDisplayName") else {
-        return Message::Unread;
-    };
+/// `None`: it does not read. `Some(None)`: it is another budget's.
+fn cost(message: &Value) -> Option<Option<Cost>> {
+    let said: Value = serde_json::from_slice(&base64(text(message, "data")?)?).ok()?;
+    let name = text(&said, "budgetDisplayName")?;
     let Some(budget) = Budget::ALL.into_iter().find(|one| one.name() == name) else {
-        return Message::OfAnotherBudget;
+        return Some(None);
     };
-    let read = || {
-        // The shortest text that is this number, read by its digits: nothing is worked out in floating point.
-        let amount = |field: &str| money::decimal_up(&said.get(field)?.as_number()?.to_string(), 6);
-        let unit = match text(&said, "currencyCode")? {
+    // The shortest text that is this number, read by its digits: nothing is worked out in floating point.
+    let amount = |field: &str| money::decimal_up(&said.get(field)?.as_number()?.to_string(), 6);
+    let account = message.pointer("/attributes/billingAccountId");
+    Some(Some(Cost {
+        budget,
+        billing_account: account.and_then(Value::as_str).map(str::to_owned),
+        unit: match text(&said, "currencyCode")? {
             "USD" => unit::USD_MICRO,
             "JPY" => unit::JPY_MICRO,
             _ => return None,
-        };
-        let account = message.pointer("/attributes/billingAccountId");
-        Some(Cost {
-            budget,
-            billing_account: account.and_then(Value::as_str).map(str::to_owned),
-            unit,
-            cost: amount("costAmount")?,
-            amount: amount("budgetAmount")?,
-            published: at(message, "publishTime")?,
-        })
-    };
-    read().map_or(Message::Unread, Message::Cost)
+        },
+        cost: amount("costAmount")?,
+        amount: amount("budgetAmount")?,
+        published: at(message, "publishTime")?,
+    }))
 }
 
 /// Standard base 64, padded or not.
 fn base64(text: &str) -> Option<Vec<u8>> {
-    let (mut out, mut held, mut bits) = (Vec::new(), 0u32, 0u32);
+    const DIGITS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (mut out, mut held, mut bits) = (Vec::new(), 0, 0);
     for byte in text.trim_end_matches('=').bytes() {
-        let digit = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            _ => return None,
-        };
-        held = (held << 6) | u32::from(digit);
+        held = (held << 6) | DIGITS.iter().position(|digit| *digit == byte)?;
         bits += 6;
         if bits >= 8 {
             bits -= 8;

@@ -1,6 +1,6 @@
 //! The pack's own forms: what names an account at Google Cloud, and the core's frames under this pack's names.
 
-use crate::wire::Budget;
+use crate::wire::{Budget, Cost};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
@@ -8,6 +8,7 @@ use core_pack_api::{FarAnswer, FormWalker, OutcomeTold, RequestFrame};
 use forms_compute::Versioned;
 use forms_compute::rent::{self, RequestCtx, UpOutcome};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The names of the forms that are not the port's.
 pub mod names {
@@ -25,14 +26,7 @@ pub mod names {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConnectArgs {
     pub v: u16,
-    /// The project.
-    pub project: String,
-    /// The billing account the project must be on: another one is another bucket.
-    pub billing_account: String,
-    /// The handle of the kept login, which renews itself by its client (never a value).
-    pub login: Id,
-    /// Which kinds of machine the credit may pay for.
-    pub sku_policy: Name,
+    pub row: AccountRow,
 }
 
 /// An account as the pack's verbs answer it: with no handle of a login.
@@ -51,9 +45,12 @@ pub struct AccountSeen {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountRow {
     pub project: String,
-    /// As Google names it: `billingAccounts/` and the number.
+    /// The billing account the project must be on, as Google names it (`billingAccounts/` and the number): another one
+    /// is another bucket.
     pub billing_account: String,
+    /// The handle of the kept login, which renews itself by its client (never a value).
     pub login: Id,
+    /// Which kinds of machine the credit may pay for.
     pub sku_policy: Name,
 }
 
@@ -72,39 +69,27 @@ pub struct RequestRow {
 /// What a request was for, as its outcome is told by it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum About {
-    Create {
-        ctx: RequestCtx,
-        create_key: Id,
-        effect: Id,
-        offer_digest: Id,
-    },
-    End {
-        op_id: Id,
-    },
-    Pull {
-        account: Id,
-        budget: Budget,
-    },
+    Create(Box<Create>),
+    /// The end of this id.
+    End(Id),
+    /// The cost messages of a budget of an account.
+    Pull(Id, Budget),
 }
 
-/// The last figures the cost messages of an account told.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Create {
+    pub ctx: RequestCtx,
+    pub create_key: Id,
+    pub effect: Id,
+    pub offer_digest: Id,
+}
+
+/// The last figure of each budget of an account, as a message told it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReadoutRow {
-    pub readout: Option<Figure>,
-    pub stop: Option<Figure>,
-}
-
-/// One budget's month up to a moment.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Figure {
-    /// The unit of credit its currency is counted in.
-    pub unit: Name,
-    pub cost: u64,
-    /// The amount the Owner gave the budget.
-    pub amount: u64,
-    pub published: Moment,
-    /// A message came after it that did not read: what it says may be less than what stands.
-    pub in_doubt: bool,
+    pub costs: BTreeMap<Budget, Cost>,
+    /// The budgets a message came from that did not read: their figures may be less than what stands.
+    pub in_doubt: BTreeSet<Budget>,
 }
 
 /// An input of the pack's own says its version, as one of the port does.

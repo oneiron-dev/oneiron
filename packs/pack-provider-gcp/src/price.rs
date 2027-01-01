@@ -3,6 +3,7 @@
 
 use crate::{purposes, wire};
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use forms_compute::kit::{moment, money};
@@ -40,10 +41,11 @@ pub struct Listed {
     pub disk_gb: u64,
     pub usd: Option<Rate>,
     pub jpy: Option<Rate>,
+    /// What its devices are called in an ask (`gpu`); none when it has no device. Only a type that brings its own is
+    /// listed with one: nothing is attached beside a machine.
+    pub device_kind: Option<Name>,
     pub devices: u32,
     pub device_memory_mib: u64,
-    /// The devices Google attaches beside the machine; empty for a type that brings its own.
-    pub accelerator: String,
     pub startup_ms: u64,
     pub teardown_ms: u64,
     /// The Owner found it, in this region, outside Google's list of what the free trial does not pay for.
@@ -88,19 +90,14 @@ impl Listed {
 
 /// Every class of the Setting's value: class, then region, then its fields. A row that breaks a rule is not offered.
 pub fn listed(value: Option<&Value>) -> Vec<Listed> {
-    let Some(Value::Map(classes)) = value else {
-        return Vec::new();
+    let map = |value: &Value| match value {
+        Value::Map(fields) => Some(fields.clone()),
+        _ => None,
     };
     let mut out = Vec::new();
-    for (class, regions) in classes {
-        let Value::Map(regions) = regions else {
-            continue;
-        };
-        for (region, fields) in regions {
-            if let Value::Map(fields) = fields {
-                out.extend(row(class, region, fields));
-            }
-        }
+    for (class, regions) in value.and_then(map).unwrap_or_default() {
+        let regions = map(&regions).unwrap_or_default().into_iter();
+        out.extend(regions.filter_map(|(region, fields)| row(&class, &region, &map(&fields)?)));
     }
     out
 }
@@ -130,24 +127,25 @@ fn row(class: &str, region: &str, fields: &BTreeMap<String, Value>) -> Option<Li
         disk_gb: number("disk_gb")?,
         usd: rate("usd_micro_per_hour", "usd_micro_disk_per_hour")?,
         jpy: rate("jpy_micro_per_hour", "jpy_micro_disk_per_hour")?,
+        device_kind: match text("device_kind")?.as_str() {
+            "" => None,
+            kind => Some(Name::parse(kind).ok()?),
+        },
         devices: u32::try_from(number("devices")?).ok()?,
         device_memory_mib: number("device_memory_mib")?,
-        accelerator: text("accelerator")?,
         startup_ms: number("startup_ms")?,
         teardown_ms: number("teardown_ms")?,
         trial_covers: matches!(fields.get("trial_covers"), Some(Value::Bool(true))),
         as_of: moment::read(&text("as_of")?)?,
         source: text("source")?,
     };
+    let sizes = [one.memory_mib, one.disk_gb, one.startup_ms, one.teardown_ms];
     let good = wire::plain(one.machine_type())
         && wire::plain(&one.zone)
         && wire::region_of(&one.zone) == region
         && one.threads > 0
-        && one.memory_mib > 0
-        && one.disk_gb > 0
-        && one.startup_ms > 0
-        && one.teardown_ms > 0
-        && (one.accelerator.is_empty() || (wire::plain(&one.accelerator) && one.devices > 0))
+        && !sizes.contains(&0)
+        && one.device_kind.is_some() == (one.devices > 0)
         && !one.source.trim().is_empty();
     good.then_some(one)
 }
@@ -157,16 +155,21 @@ pub fn span_ms(one: &Listed, run_ms: u64) -> Option<u64> {
     money::sum([one.startup_ms, run_ms, one.teardown_ms])
 }
 
-/// Each part of the maximum by itself, rounded up. A class with no rate in this unit has no price, and no currency is
-/// turned into another.
-pub fn facts(one: &Listed, asked: &BillUnit, run_ms: u64) -> Option<OfferFacts> {
+/// Each part of the maximum by itself, rounded up, and the maximum. A class with no rate in this unit has no price, and no
+/// currency is turned into another.
+pub fn facts(one: &Listed, asked: &BillUnit, run_ms: u64) -> Option<(OfferFacts, u64)> {
     let rate = one.rate(asked)?;
     let cost = |per_hour, ms, least| money::for_time(per_hour, ms, ROUNDING_MS, least);
-    Some(OfferFacts {
-        run_max: cost(rate.machine, run_ms, LEAST_BILLED_MS)?,
-        startup_max: cost(rate.machine, one.startup_ms, 0)?,
-        storage_max: cost(rate.disk, span_ms(one, run_ms)?, LEAST_BILLED_MS)?,
-        teardown_max: cost(rate.machine, one.teardown_ms, 0)?,
+    let run_max = cost(rate.machine, run_ms, LEAST_BILLED_MS)?;
+    let startup_max = cost(rate.machine, one.startup_ms, 0)?;
+    let storage_max = cost(rate.disk, span_ms(one, run_ms)?, LEAST_BILLED_MS)?;
+    let teardown_max = cost(rate.machine, one.teardown_ms, 0)?;
+    let maximum = money::sum([run_max, startup_max, storage_max, teardown_max])?;
+    let facts = OfferFacts {
+        run_max,
+        startup_max,
+        storage_max,
+        teardown_max,
         peak_per_hour: money::sum([rate.machine, rate.disk])?,
         rounding_ms: ROUNDING_MS,
         least_billed_ms: LEAST_BILLED_MS,
@@ -174,14 +177,6 @@ pub fn facts(one: &Listed, asked: &BillUnit, run_ms: u64) -> Option<OfferFacts> 
         slots: 1,
         tariff: one.tariff(),
         tariff_as_of: one.as_of,
-    })
-}
-
-pub fn maximum(facts: &OfferFacts) -> Option<u64> {
-    money::sum([
-        facts.run_max,
-        facts.startup_max,
-        facts.storage_max,
-        facts.teardown_max,
-    ])
+    };
+    Some((facts, maximum))
 }

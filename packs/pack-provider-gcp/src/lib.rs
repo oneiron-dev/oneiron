@@ -28,7 +28,9 @@ pub const VERSION: Version = Version::new(0, 1, 0);
 
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> body::ProviderBody {
-    body::ProviderBody::new()
+    body::ProviderBody {
+        declaration: declaration(),
+    }
 }
 
 /// Walks every form the declaration names, once each.
@@ -143,10 +145,6 @@ pub mod words {
     pub const QUOTA: Name = Name::new("provider.gcp.quota");
     /// The project is on another billing account than the one enrolled.
     pub const BILLING_ACCOUNT_CHANGED: Name = Name::new("provider.gcp.billing_account_changed");
-    /// Billing is off for the project: nothing is made, and nothing here switches it on.
-    pub const BILLING_OFF: Name = Name::new("provider.gcp.billing_off");
-    /// A cost stands that no credit covers.
-    pub const UNCOVERED_COST: Name = Name::new("provider.gcp.uncovered_cost");
     /// The credit does not pay for this kind of machine.
     pub const SKU_NOT_COVERED: Name = Name::new("provider.gcp.sku_not_covered");
     /// `provider.gcp.boot_image` is not set: no machine is asked for.
@@ -161,10 +159,7 @@ pub mod words {
     pub const TOO_LATE: Name = Name::new("provider.gcp.too_late");
     /// The create's key does not follow from the offer and the effect.
     pub const WRONG_KEYS: Name = Name::new("provider.gcp.wrong_keys");
-    /// The body of this entry is not written yet.
-    pub const NOT_BUILT: Name = Name::new("provider.gcp.not_built");
-    pub const ALL: [Name; 17] = [
-        NOT_BUILT,
+    pub const ALL: [Name; 14] = [
         UNREADABLE,
         NO_SUCH_ENTRY,
         NO_SUCH_ACCOUNT,
@@ -172,8 +167,6 @@ pub mod words {
         LOGIN_REFUSED,
         QUOTA,
         BILLING_ACCOUNT_CHANGED,
-        BILLING_OFF,
-        UNCOVERED_COST,
         SKU_NOT_COVERED,
         NO_BOOT_IMAGE,
         WRONG_ACCOUNT,
