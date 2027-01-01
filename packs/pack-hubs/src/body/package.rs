@@ -1,9 +1,5 @@
-//! A fetched package: `hubs.fetch`, `hubs.drop`, `hubs.origin`. Old rules: a package is kept only whole and by
-//! its content hash (`package_tree`), under the bounds of a package (`skill_archive`); bytes that are not the
-//! bytes a ref is pinned to are dropped before anything reads them; the same content through two hubs is one
-//! set of bytes with two origin rows. A package's row is its source's (the hub and the ref it was fetched from);
-//! an origin that was taken carries a durable link to its holder (old `source_custody`: kept rows hold holder
-//! and hash, not source bytes).
+//! Validate fetched bytes before staging them. Sources have distinct package and origin
+//! rows even when the store shares the same bytes. A take leaves its holder on the origin.
 
 use super::hub_rows::hub_shown;
 use super::{
@@ -12,7 +8,7 @@ use super::{
     under_hash,
 };
 use crate::forms::{FetchRequest, FetchedPackage, HubKind, HubPin, OriginKept, OriginRow, PackageArgs, PackageDone, PackageFile, PackageOfRef, PackageRow, RefArgs, RefRow};
-use crate::package_tree::tree_hash;
+use crate::package_tree::canonical_tree_hash;
 use crate::ref_policy::{check_content_hash_hex, check_hub_text};
 use crate::skill_archive::{PackageBounds, encoded_file_bytes};
 use crate::{PACK, keys, kinds, ports, receipt_words, words};
@@ -56,8 +52,7 @@ pub(crate) fn checked_package(mut files: Vec<PackageFile>, bounds: &PackageBound
     if encoded > bounds.expanded_max_bytes {
         return Err(package_invalid(format!("the package's files are larger than {} allows ({} bytes)", keys::PACKAGE_EXPANDED_MAX_BYTES, bounds.expanded_max_bytes)));
     }
-    let hash = tree_hash(files.iter().map(|file| (file.path.as_str(), file.content.as_slice()))).map_err(package_invalid)?;
-    files.sort_by(|a, b| a.path.as_bytes().cmp(b.path.as_bytes()));
+    let hash = canonical_tree_hash(&mut files, |file| (&file.path, &file.content)).map_err(package_invalid)?;
     Ok((files, hash))
 }
 
@@ -81,6 +76,12 @@ pub(super) fn package_shown(view: &dyn View, cx: &ActContext, of: &PackageOfRef)
     Ok((key, row, package))
 }
 
+// A cached package can only stand for its original source and taker.
+pub(super) fn matches_source(package: &PackageRow, of: &PackageOfRef, followed: &RefRow) -> bool {
+    package.hub == of.hub && package.ref_string == of.ref_string
+        && package.kind == followed.kind && package.taker == followed.taker
+}
+
 /// The files of a package, read from the large bytes its row uses.
 pub(super) fn files_of(view: &dyn View, core: &dyn CoreCalls, key: &RowKey, package: &PackageRow) -> Result<Vec<PackageFile>, Refusal> {
     let bytes = core.read_blob(view, key, &package.blob, ByteRange { from: 0, len: package.bytes_len })?;
@@ -96,9 +97,8 @@ fn keep_origin(
     fetched: OriginKept,
 ) -> Result<(RowKey, Batch), Refusal> {
     let prefix = origin_prefix(&fetched.content_hash, &fetched.hub, &fetched.ref_string);
-    let existing_origins = own_rows(view, cx, &kinds::ORIGIN, &prefix);
     let mut previous = None;
-    for (key, row) in existing_origins {
+    for (key, row) in own_rows(view, cx, &kinds::ORIGIN, &prefix) {
         let origin: OriginKept = stored(&row)?;
         if origin.revision == fetched.revision && origin.pin == fetched.pin {
             return Ok((key, Batch::new()));
@@ -148,7 +148,7 @@ impl HubsBody {
         match self.fetch_ref(cx, view, core, &args)? {
             Fetching::Waiting(held) => Ok(Answer::waiting_on(held)),
             Fetching::Kept { kept, batch, seen, .. } => {
-                Ok(done(&kept, batch.and(seen))?.ending_in(receipt_words::FETCHED))
+                Ok(done(&kept, batch.and(seen)).ending_in(receipt_words::FETCHED))
             }
         }
     }
@@ -304,27 +304,31 @@ impl HubsBody {
         let (key, _, _) = package_shown(view, cx, &args)?;
         let mut batch = Batch::new().delete(key.clone());
         let of_this_source = origin_prefix(&args.content_hash, &args.hub, &args.ref_string);
-        let mut origins_left = 0usize;
+        let mut has_origin = false;
         for (origin_key, row) in own_rows(view, cx, &kinds::ORIGIN, &under_hash(&args.content_hash)) {
             if origin_key.key.starts_with(&of_this_source) && stored::<OriginKept>(&row)?.holder.is_none() {
                 batch = batch.delete(origin_key);
             } else {
-                origins_left += 1;
+                has_origin = true;
             }
         }
-        let other_packages = own_rows(view, cx, &kinds::PACKAGE, &[]).iter().filter(|(other, _)| *other != key && other.key.ends_with(args.content_hash.as_bytes())).count();
-        if origins_left == 0 && other_packages == 0 {
+        if !has_origin && !own_rows(view, cx, &kinds::PACKAGE, &[])
+            .any(|(other, _)| other != key && other.key.ends_with(args.content_hash.as_bytes()))
+        {
             for (signal_key, _) in own_rows(view, cx, &kinds::SIGNAL, &under_hash(&args.content_hash)) {
                 batch = batch.delete(signal_key);
             }
         }
-        done(&PackageDone { content_hash: args.content_hash, package_changed: true, origin_written: false }, batch)
+        Ok(done(&PackageDone { content_hash: args.content_hash, package_changed: true, origin_written: false }, batch))
     }
 
     /// `hubs.origin`: where a hash came from, one row per hub and ref.
     pub(super) fn origins(&self, cx: &ActContext, view: &dyn View, args: PackageArgs) -> Result<Answer, Refusal> {
         check_content_hash_hex(&args.content_hash).map_err(invalid)?;
-        let origins: Vec<OriginRow> = own_rows(view, cx, &kinds::ORIGIN, &under_hash(&args.content_hash)).iter().filter_map(|(_, row)| stored::<OriginKept>(row).ok()).map(OriginKept::origin).collect();
+        let origins: Vec<OriginRow> = own_rows(view, cx, &kinds::ORIGIN, &under_hash(&args.content_hash))
+            .filter_map(|(_, row)| stored::<OriginKept>(&row).ok())
+            .map(OriginKept::origin)
+            .collect();
         Ok(Answer { output: encode(&origins), ..Answer::default() })
     }
 }

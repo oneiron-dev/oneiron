@@ -1,7 +1,5 @@
-//! Signals by hash: `hubs.scan`, `hubs.signals`, and the entry that fills `hubs.scanner` with the static pass.
-//! Old rules: a scanner's word is a signal and holds no take; of two words of one scanner the newer scan stands; a
-//! stamp from the future is clamped (`signal`); the advisory service is asked by dependency name and version
-//! only, and a lookup that failed keeps an unknown, partial signal, never a clean one (`advisory`).
+//! Keep the latest signal per provider and content hash. Advisory requests carry
+//! dependency coordinates only. Failed lookups remain partial.
 
 use super::package::{bounds, checked_package, files_of, package_shown};
 use super::{
@@ -15,7 +13,7 @@ use crate::ref_policy::check_content_hash_hex;
 use crate::signal::{ScanCompleteness, SignalReceipt, SignalStanding, check_provider, receipt_for_keeping, standing_after, static_input_digest};
 use crate::skill_archive::PackageBounds;
 use crate::static_scan::{
-    DeclaredSurface, STATIC_PACK_SCAN_PROVIDER, STATIC_SCAN_PROVIDER, ScanBudget,
+    STATIC_PACK_SCAN_PROVIDER, STATIC_SCAN_PROVIDER, ScanBudget,
     parse_declared_surface, static_pack_scan, static_skill_scan,
 };
 use crate::{ADVISORY_HOST, ADVISORY_PATH, PACK, keys, kinds, ports, words};
@@ -47,10 +45,7 @@ pub(super) fn input_digest(files: &[PackageFile]) -> String {
     static_input_digest(&parts)
 }
 
-/// The static pass over a package's files, backed by `core.first_secret_pattern` (fail closed on error).
-/// Skills (`skills.skill`) parse their declared surface from `SKILL.md` and run `static_skill_scan`;
-/// other kinds run `static_pack_scan`. Completeness is `Complete` when the static pass and core secret
-/// detector ran cleanly, and `Partial` only when incomplete or the detector errored.
+// Detector errors signal a hit and an incomplete scan. The caller binds the result to its digest.
 pub(crate) fn static_receipt(
     core: &dyn CoreCalls,
     kind: &Name,
@@ -73,44 +68,32 @@ pub(crate) fn static_receipt(
         package_max_bytes: bounds.max_bytes,
     };
     let mut receipt = if *kind == forms_skills::kinds::SKILL {
-        match files.iter().find(|file| file.path == SKILL_RECORD) {
-            Some(record) => {
-                let surface = parse_declared_surface(&record.content);
-                static_skill_scan(
-                    &contents,
-                    &record.content,
-                    surface,
-                    budget,
-                    scanned_at,
-                    carries_credential,
-                )
-            }
-            None => {
-                let mut r = static_skill_scan(
-                    &contents,
-                    &[],
-                    DeclaredSurface::default(),
-                    budget,
-                    scanned_at,
-                    carries_credential,
-                );
-                r.completeness = ScanCompleteness::Partial;
-                r
-            }
+        let record = files.iter().find(|file| file.path == SKILL_RECORD)
+            .map(|file| file.content.as_slice());
+        let mut result = static_skill_scan(
+            &contents,
+            record.unwrap_or_default(),
+            record.map(parse_declared_surface).unwrap_or_default(),
+            budget,
+            scanned_at,
+            carries_credential,
+        );
+        if record.is_none() {
+            result.completeness = ScanCompleteness::Partial;
         }
+        result
     } else {
         static_pack_scan(&contents, scanned_at, carries_credential)
     };
     if detector_failed.get() {
         receipt.completeness = ScanCompleteness::Partial;
     }
-    receipt.static_input_digest = Some(input_digest(files));
     receipt
 }
 
 /// The signals that stand for a hash, as the call may see them: one row per scanner.
 pub(super) fn standing(view: &dyn View, cx: &ActContext, content_hash: &str) -> Vec<SignalRow> {
-    own_rows(view, cx, &kinds::SIGNAL, &under_hash(content_hash)).iter().filter_map(|(_, row)| stored(row).ok()).collect()
+    own_rows(view, cx, &kinds::SIGNAL, &under_hash(content_hash)).filter_map(|(_, row)| stored(&row).ok()).collect()
 }
 
 /// Keeps a scanner's receipt for a hash by the old rules: a stamp further in the future than
@@ -122,15 +105,26 @@ pub(super) fn keep(view: &dyn View, cx: &ActContext, place: Place, content_hash:
     let skew = bound(cx, &keys::SIGNAL_FUTURE_SKEW_SECONDS, defaults::SIGNAL_FUTURE_SKEW_SECONDS) as u64;
     let receipt = receipt_for_keeping(receipt, seconds(cx), skew);
     let prefix = signal_prefix(content_hash, &receipt.provider);
-    let earlier = own_rows(view, cx, &kinds::SIGNAL, &prefix);
-    let earlier_at: Vec<u64> = earlier.iter().filter_map(|(_, row)| stored::<SignalRow>(row).ok()).map(|row| row.signal.scanned_at).collect();
+    let mut earlier = Vec::new();
+    let mut earlier_at = Vec::new();
+    for (key, row) in own_rows(view, cx, &kinds::SIGNAL, &prefix) {
+        if let Ok(signal) = stored::<SignalRow>(&row) {
+            earlier_at.push(signal.signal.scanned_at);
+        }
+        earlier.push(key);
+    }
     match standing_after(&earlier_at, receipt.scanned_at) {
         SignalStanding::EarlierStands { .. } => Ok((batch, None)),
         // The new word stands at a key of this act, and the scanner's earlier rows go: one row per scanner.
         SignalStanding::NewStands { .. } => {
             let row = SignalRow::of(receipt, advisory_ids);
             let key = key_of_this_act(kinds::SIGNAL, &prefix, cx);
-            let batch = earlier.into_iter().filter(|(earlier_key, _)| *earlier_key != key).fold(batch.put(draft(key.clone(), kinds::SIGNAL, place, &row)?), |batch, (earlier_key, _)| batch.delete(earlier_key));
+            let mut batch = batch.put(draft(key.clone(), kinds::SIGNAL, place, &row)?);
+            for old in earlier {
+                if old != key {
+                    batch = batch.delete(old);
+                }
+            }
             Ok((batch, Some(row)))
         }
     }
@@ -169,10 +163,7 @@ impl HubsBody {
         let (key, package_row, package) = package_shown(view, cx, &args)?;
         let files = files_of(view, core, &key, &package)?;
         let mut providers: std::collections::BTreeSet<String> = standing(view, cx, &args.content_hash).into_iter().map(|row| row.signal.provider).collect();
-        let scan_request = ScanRequest {
-            kind: package.kind.clone(),
-            files: files.clone(),
-        };
+        let scan_request = ScanRequest { kind: package.kind, files };
         let scan_answer = core
             .call_port(
                 &PortCall::new(ports::SCANNER, ports::SCANNER_SCAN).filled_by(PACK),
@@ -186,6 +177,7 @@ impl HubsBody {
                 "the scanner's answer does not read as a signal",
             )
         })?;
+        let files = &scan_request.files;
         let receipt = SignalReceipt {
             provider: signal.provider,
             scanned_at: signal.scanned_at,
@@ -194,7 +186,7 @@ impl HubsBody {
             completeness: signal.completeness,
             governance: signal.governance,
             scanned_at_declared: None,
-            static_input_digest: Some(input_digest(&files)),
+            static_input_digest: Some(input_digest(files)),
         };
         let (mut batch, kept) = keep(
             view,
@@ -217,7 +209,7 @@ impl HubsBody {
             batch = with_advisory;
             providers.extend(kept.map(|row| row.signal.provider));
         }
-        done(&Scanned { signals: u32::try_from(providers.len()).unwrap_or(u32::MAX) }, batch)
+        Ok(done(&Scanned { signals: u32::try_from(providers.len()).unwrap_or(u32::MAX) }, batch))
     }
 
     /// The advisory lookup under the bounds in force for this act.

@@ -59,14 +59,23 @@ const TREE_HASH_DOMAIN: &[u8] = b"oneiron.skill.tree.v1\0";
 /// # Errors
 /// The tree breaks a rule of [`check_tree_paths`].
 pub fn tree_hash<'a>(files: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Result<String, &'static str> {
+    let mut entries: Vec<_> = files.into_iter().collect();
+    canonical_tree_hash(&mut entries, |&(path, content)| (path, content))
+}
+
+// Validate in transport order, then keep the files in exactly the order that was hashed.
+pub(crate) fn canonical_tree_hash<T>(
+    entries: &mut [T],
+    parts: impl Fn(&T) -> (&str, &[u8]),
+) -> Result<String, &'static str> {
     use sha2::{Digest, Sha256};
-    let mut entries: Vec<(&str, &[u8])> = files.into_iter().collect();
-    check_tree_paths(entries.iter().map(|(path, _)| *path))?;
-    entries.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+    check_tree_paths(entries.iter().map(|entry| parts(entry).0))?;
+    entries.sort_unstable_by(|a, b| parts(a).0.cmp(parts(b).0));
     let mut digest = Sha256::new();
     digest.update(TREE_HASH_DOMAIN);
     digest.update((entries.len() as u64).to_be_bytes());
-    for (path, content) in entries {
+    for entry in entries {
+        let (path, content) = parts(entry);
         digest.update((path.len() as u64).to_be_bytes());
         digest.update(path.as_bytes());
         digest.update((content.len() as u64).to_be_bytes());
