@@ -24,17 +24,23 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
+#[cfg(target_os = "linux")]
 use std::thread;
-use std::time::{Duration, Instant};
+#[cfg(target_os = "linux")]
+use std::time::Duration;
+use std::time::Instant;
 
 /// The native clock's fixed lease constant (`hosts/node/src/clock/mod.rs`).
+#[cfg(target_os = "linux")]
 const LEASE: Duration = Duration::from_secs(10);
 
 /// Small margin past the last recorded door answer so the clock's 10 s lease has strictly lapsed.
+#[cfg(target_os = "linux")]
 const PAST_LEASE: Duration = Duration::from_millis(10_500);
 
 /// How long to hold after an event (e.g. a late word or an in-flight answer settling) to verify
 /// that the clock's monitor loop (250 ms poll) did not spuriously begin a step.
+#[cfg(target_os = "linux")]
 const QUIET_LOOK: Duration = Duration::from_millis(600);
 
 fn reply(words: &str) -> Value {
@@ -196,6 +202,7 @@ impl Gate {
 
     /// Lets exactly one blocked wake poll reach the real door now, captures its reply before
     /// returning it to the clock, and waits until the real door has answered it.
+    #[cfg(target_os = "linux")]
     fn capture_one_pre_lapse(&self) -> u64 {
         let mut st = self.state.lock().unwrap();
         st.mode = Mode::CaptureOne;
@@ -216,6 +223,7 @@ impl Gate {
     /// Delivers the previously captured pre-lapse answer to the clock while keeping the door
     /// silent for the following poll, and waits until that following poll hits the gate (proving
     /// the clock's poll thread handed the late answer to its monitor).
+    #[cfg(target_os = "linux")]
     fn deliver_captured_and_keep_silent(&self) {
         let mut st = self.state.lock().unwrap();
         let next_blocked = st.blocked_polls + 1;
@@ -255,7 +263,22 @@ impl Drop for Gate {
     }
 }
 
+// The installed Home CLI dispatches native clock profiles only on Linux.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_installed_clock_refuses_a_native_profile_before_taking_the_wake() {
+    let lead = NativeLead::open(&[LEAD_READS]);
+    lead.is_asked("When is high water?");
+    let gate = Gate::new(&lead.home.seats);
+    let profile = lead.profile_at(&gate.door(), json!({}));
+    host_node::clock::read_profile(&profile).unwrap();
+    crate::home::house_clock_refused(&lead.home, &lead.team, &profile);
+    assert!(gate.between.asked().is_empty());
+    assert!(lead.turns().is_empty());
+}
+
 /// Waits until `since` is strictly older than the 10 s lease.
+#[cfg(target_os = "linux")]
 fn wait_past_lease(since: Instant) {
     if let Some(left) = PAST_LEASE.checked_sub(since.elapsed()) {
         thread::sleep(left);
@@ -263,6 +286,7 @@ fn wait_past_lease(since: Instant) {
 }
 
 /// Waits until the first `model` step in the clock's journal is settled as `Applied`.
+#[cfg(target_os = "linux")]
 fn wait_model_applied(lead: &NativeLead) {
     wait_for("the in-flight model ask to be taken", || {
         let steps = lead.steps();
@@ -275,6 +299,7 @@ fn wait_model_applied(lead: &NativeLead) {
 
 /// (a) Silent past the lease, then "stands": at the base the turn ends; after the row it ends
 /// WHOLE, with one take, one start and one end, and its journal shows no step begun in the silence.
+#[cfg(target_os = "linux")]
 #[test]
 fn silent_past_the_lease_then_stands_ends_whole() {
     let mut lead = NativeLead::open(&[LEAD_READS]);
@@ -326,6 +351,7 @@ fn silent_past_the_lease_then_stands_ends_whole() {
 }
 
 /// (b) Silent, then ENDED: the turn stops at that word; nothing begun between.
+#[cfg(target_os = "linux")]
 #[test]
 fn silent_then_ended_stops_at_that_word() {
     let mut lead = NativeLead::open(&[LEAD_READS]);
@@ -373,6 +399,7 @@ fn silent_then_ended_stops_at_that_word() {
 
 /// (c) Silent for good: nothing begun after the lapse; the turn ends at its deadline, with the
 /// deadline outcome.
+#[cfg(target_os = "linux")]
 #[test]
 fn silent_for_good_begins_nothing_and_ends_at_its_deadline() {
     let deadline_s = 35u64;
@@ -421,6 +448,7 @@ fn silent_for_good_begins_nothing_and_ends_at_its_deadline() {
 }
 
 /// (d) A pause heard while the door answers stops the turn as fast as today.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pause_heard_while_the_door_answers_is_as_fast_as_today() {
     let mut lead = NativeLead::open(&[LEAD_READS]);
@@ -446,6 +474,7 @@ fn a_pause_heard_while_the_door_answers_is_as_fast_as_today() {
 
 /// (e) An ask of a model in flight at the lapse: its answer is taken when it comes; the next
 /// step waits for the door.
+#[cfg(target_os = "linux")]
 #[test]
 fn an_ask_in_flight_at_the_lapse_is_taken_and_the_next_step_waits() {
     let mut lead = NativeLead::open(&[LEAD_READS]);
@@ -505,6 +534,7 @@ fn an_ask_in_flight_at_the_lapse_is_taken_and_the_next_step_waits() {
 
 /// (f) A word read before the lapse that arrives late renews nothing (even when its own lease
 /// would still extend past `now`); a subsequent fresh word read after the lapse resumes the turn.
+#[cfg(target_os = "linux")]
 #[test]
 fn a_late_word_renews_nothing() {
     let mut lead = NativeLead::open(&[LEAD_READS]);
@@ -559,6 +589,35 @@ fn a_late_word_renews_nothing() {
     assert_eq!(lead.home.clock_events("end").len(), 1);
     lead.rests(1);
     lead.clock_stops();
+}
+
+#[cfg(target_os = "macos")]
+#[path = "../src/inference.rs"]
+mod inference;
+
+// The installed macOS host omits the native quote port. Serve the same model
+// inside this test process so the Gate verifies its signed limits on each send.
+#[cfg(target_os = "macos")]
+fn served_lead(line: Line, grants: &[&str]) -> Rc<NativeLead> {
+    let serving = proofs_host::seats::native_lead::Serving {
+        linked: host_home::linked::linked,
+        ports: |ports| {
+            inference::configure_ports(ports);
+            native::ports::configure_ports(ports);
+        },
+        quote: native::ports::quote,
+    };
+    Rc::new(NativeLead::here(
+        line,
+        grants,
+        serving,
+        proofs_host::program::now_ms(),
+    ))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn served_lead(line: Line, grants: &[&str]) -> Rc<NativeLead> {
+    Rc::new(NativeLead::of(line, grants))
 }
 
 /// Use the real journal and lease in this process so we can stop on either side
@@ -624,10 +683,10 @@ fn after_a_hold_the_lead_program_proves_again_before_its_effect() {
         module_path!(),
         "after_a_hold_the_lead_program_proves_again_before_its_effect",
         |home| {
-            let lead = Rc::new(NativeLead::of(
+            let lead = served_lead(
                 Line::Program,
                 &[LEAD_READS, LEAD_PROGRAMS, LEAD_WORKS, "notes.find"],
-            ));
+            );
             lead.is_asked("Rule on the tide table.");
             lead.answers(
                 "await rule('The tide table', 'The June paper stands.');\nawait reply('Ruled.');",
@@ -685,7 +744,7 @@ fn a_hold_that_ends_between_a_refused_begin_and_the_check_does_not_fail_the_turn
         module_path!(),
         "a_hold_that_ends_between_a_refused_begin_and_the_check_does_not_fail_the_turn",
         |home| {
-            let lead = Rc::new(NativeLead::open(&[LEAD_READS]));
+            let lead = served_lead(Line::OneAct, &[LEAD_READS]);
             lead.is_asked("When is high water?");
             lead.says(reply("At nine."));
             let attempts = Rc::new(Cell::new(0));
@@ -729,10 +788,7 @@ fn a_prompt_door_proves_again_after_a_hold() {
         module_path!(),
         "a_prompt_door_proves_again_after_a_hold",
         |home| {
-            let lead = Rc::new(NativeLead::of(
-                Line::Program,
-                &[LEAD_READS, LEAD_PROGRAMS, LEAD_WORKS],
-            ));
+            let lead = served_lead(Line::Program, &[LEAD_READS, LEAD_PROGRAMS, LEAD_WORKS]);
             let order = lead.approves("the tide table");
             lead.is_asked("Have the tide table made.");
             assert!(!lead.approvals_file().exists());
@@ -770,7 +826,7 @@ fn ask_holds_when_door_drops_during_opening_read_before_lease_lapses() {
         module_path!(),
         "ask_holds_when_door_drops_during_opening_read_before_lease_lapses",
         |home| {
-            let lead = Rc::new(NativeLead::open(&[LEAD_READS]));
+            let lead = served_lead(Line::OneAct, &[LEAD_READS]);
             lead.is_asked("When is high water?");
             lead.says(reply("At nine."));
             let retried = Rc::new(Cell::new(false));
@@ -810,7 +866,7 @@ fn a_door_read_that_meets_a_hold_holds_and_does_not_fail() {
         module_path!(),
         "a_door_read_that_meets_a_hold_holds_and_does_not_fail",
         |home| {
-            let lead = Rc::new(NativeLead::of(Line::Program, &[LEAD_READS, LEAD_PROGRAMS]));
+            let lead = served_lead(Line::Program, &[LEAD_READS, LEAD_PROGRAMS]);
             lead.is_asked("When is high water?");
             lead.answers("await reply('At nine.');");
             let held = Rc::new(Cell::new(false));
