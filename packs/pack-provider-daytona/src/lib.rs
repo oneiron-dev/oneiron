@@ -43,7 +43,7 @@ pub mod verbs {
     pub const QUOTE: Name = Name::new("provider.daytona.quote");
     /// Fills `compute.rent.up`. Makes one box for one key.
     pub const UP: Name = Name::new("provider.daytona.up");
-    /// Fills `compute.rent.down`. Ends a box, or deletes a volume.
+    /// Fills `compute.rent.down`. Stops or deletes a box.
     pub const DOWN: Name = Name::new("provider.daytona.down");
     /// Fills `compute.rent.look_up`. What became of the box of a key.
     pub const LOOK_UP: Name = Name::new("provider.daytona.look_up");
@@ -55,8 +55,10 @@ pub mod verbs {
     pub const EXEC_READ: Name = Name::new("provider.daytona.exec_read");
     /// Where the core tells what became of a request that left: only the core calls it.
     pub const OUTCOME: Name = Name::new("provider.daytona.outcome");
-    /// The Owner names an account at Daytona and the handle of its kept login.
-    pub const ACCOUNT_CONNECT: Name = Name::new("provider.daytona.account.connect");
+    /// The Owner names an organization at Daytona and the handle of its kept key.
+    pub const ACCOUNT_BIND: Name = Name::new("provider.daytona.account.bind");
+    /// The Owner lets an account go: nothing is asked for it any more.
+    pub const ACCOUNT_UNBIND: Name = Name::new("provider.daytona.account.unbind");
     /// The accounts inside the call's place.
     pub const ACCOUNT_LIST: Name = Name::new("provider.daytona.account.list");
 }
@@ -66,7 +68,8 @@ pub mod kinds {
     use core_pack_api::base::register::Name;
     /// An account and the handle of its kept login (never a value).
     pub const ACCOUNT: Name = Name::new("provider.daytona.account");
-    /// A request that left and was not told yet: what it was about, under the request's own key.
+    /// A request that left, under the create's key or the id of the end: what it was about, and what the core said
+    /// of it.
     pub const REQUEST: Name = Name::new("provider.daytona.request");
 }
 
@@ -114,29 +117,47 @@ pub mod words {
     /// An ask, a row or an answer of Daytona does not read as its form.
     pub const UNREADABLE: Name = Name::new("provider.daytona.unreadable");
     pub const NO_SUCH_ENTRY: Name = Name::new("provider.daytona.no_such_entry");
-    /// The account is not connected inside the call's place.
+    /// The account is not bound inside the call's place.
     pub const NO_SUCH_ACCOUNT: Name = Name::new("provider.daytona.no_such_account");
     /// The port is answered to the pack `compute` alone.
     pub const NOT_THE_SCHEDULER: Name = Name::new("provider.daytona.not_the_scheduler");
-    /// The body of this entry is not written yet.
-    pub const NOT_BUILT: Name = Name::new("provider.daytona.not_built");
-    /// Daytona refused the login: connect the account again.
+    /// Daytona refused the key: bind the account again.
     pub const LOGIN_REFUSED: Name = Name::new("provider.daytona.login_refused");
-    /// Daytona refused for its quota, and made nothing.
-    pub const QUOTA: Name = Name::new("provider.daytona.quota");
     /// The key is of another organization than the account names.
     pub const WRONG_ORGANIZATION: Name = Name::new("provider.daytona.wrong_organization");
     /// The sandbox would not be stopped when idle: it is not made.
     pub const NO_IDLE_STOP: Name = Name::new("provider.daytona.no_idle_stop");
-    pub const ALL: [Name; 9] = [
+    /// The request names an account, or an enrolment of it, that this pack does not hold.
+    pub const WRONG_ACCOUNT: Name = Name::new("provider.daytona.wrong_account");
+    /// The key may not make a sandbox, or may not delete one: one that nobody can delete is not made.
+    pub const KEY_TOO_WEAK: Name = Name::new("provider.daytona.key_too_weak");
+    /// The key may not read the organization's limits: what is left of them is not known, and not taken for nothing.
+    pub const QUOTA_UNKNOWN: Name = Name::new("provider.daytona.quota_unknown");
+    /// A sandbox stands that is not the one offered: it is shown to others, or does not end as it was asked to.
+    pub const NOT_AS_OFFERED: Name = Name::new("provider.daytona.not_as_offered");
+    /// A stopped sandbox of this vault still stands, and its disk bills.
+    pub const STOPPED_DISK_BILLS: Name = Name::new("provider.daytona.stopped_disk_bills");
+    /// The sandbox stands under another vault's tag.
+    pub const NOT_ITS_OWN: Name = Name::new("provider.daytona.not_its_own");
+    /// The request could not leave in time.
+    pub const TOO_LATE: Name = Name::new("provider.daytona.too_late");
+    /// The create's key does not follow from its effect.
+    pub const WRONG_KEYS: Name = Name::new("provider.daytona.wrong_keys");
+    pub const ALL: [Name; 15] = [
         UNREADABLE,
         NO_SUCH_ENTRY,
         NO_SUCH_ACCOUNT,
         NOT_THE_SCHEDULER,
-        NOT_BUILT,
         LOGIN_REFUSED,
-        QUOTA,
         WRONG_ORGANIZATION,
         NO_IDLE_STOP,
+        WRONG_ACCOUNT,
+        KEY_TOO_WEAK,
+        QUOTA_UNKNOWN,
+        NOT_AS_OFFERED,
+        STOPPED_DISK_BILLS,
+        NOT_ITS_OWN,
+        TOO_LATE,
+        WRONG_KEYS,
     ];
 }

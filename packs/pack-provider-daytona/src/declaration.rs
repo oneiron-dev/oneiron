@@ -170,11 +170,17 @@ fn declared_verbs() -> Vec<VerbDecl> {
             op::EXEC_READ,
         ),
         outcome,
-        // A connect again replaces the login's handle; no verb takes the first connect back.
+        // A bind again replaces the login's handle, and an unbind takes the first bind back.
         own(
-            verbs::ACCOUNT_CONNECT,
-            own::CONNECT_ARGS,
+            verbs::ACCOUNT_BIND,
+            own::BIND_ARGS,
             own::ACCOUNT_SEEN,
+            effects::ACCOUNT_ROWS,
+        ),
+        own(
+            verbs::ACCOUNT_UNBIND,
+            own::UNBIND_ARGS,
+            own::NOTHING,
             effects::ACCOUNT_ROWS,
         ),
         VerbDecl::read(verbs::ACCOUNT_LIST, own::NOTHING, own::ACCOUNTS),
