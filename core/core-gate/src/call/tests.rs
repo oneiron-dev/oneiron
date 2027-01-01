@@ -728,6 +728,24 @@ fn rewrite_held(gate: &mut Gate, row: &HeldAct, version: Id) {
     commit::commit_at(gate, plan, at(41)).expect("replace held row");
 }
 
+/// The word a resume of `held` at `ms` is refused with.
+fn resume_word(gate: &mut Gate, held: HeldId, ms: u64) -> Name {
+    refused(resume_held(gate, held, at(ms))).0.word
+}
+
+#[track_caller]
+fn assert_no_note(gate: &Gate, text: &str, why: &str) {
+    assert!(gate.store.snapshot().get(&note(text)).is_none(), "{why}");
+}
+
+/// A note job held on a fresh [`pack_gate`] and approved by the Owner.
+fn approved_note() -> (Gate, HeldId) {
+    let mut gate = pack_gate();
+    let held = hold_note(&mut gate, "by the job", vec![], 30);
+    approve(&mut gate, "approve", &held);
+    (gate, held)
+}
+
 #[test]
 fn ga_4_a_held_act_is_admitted_once_and_the_second_resume_is_refused() {
     let mut gate = pack_gate();
@@ -738,15 +756,9 @@ fn ga_4_a_held_act_is_admitted_once_and_the_second_resume_is_refused() {
         core_checkin::read_ask(&snap, row.ask).is_ok(),
         "its ask is a row of the same commit"
     );
-    assert!(
-        snap.get(&note("by the job")).is_none(),
-        "nothing of the act yet"
-    );
+    assert_no_note(&gate, "by the job", "nothing of the act yet");
 
-    assert_eq!(
-        refused(resume_held(&mut gate, held, at(35))).0.word,
-        core_checkin::words::NOT_A_GO
-    );
+    assert_eq!(resume_word(&mut gate, held, 35), core_checkin::words::NOT_A_GO);
     approve(&mut gate, "approve", &held);
     let (output, applied) = done(resume_held(&mut gate, held, at(50)));
     assert_eq!(
@@ -796,32 +808,20 @@ fn an_unkept_answer_is_not_kept_for_a_repeat_of_its_call() {
 
 #[test]
 fn a_held_act_is_not_admitted_for_another_frozen_input_than_the_one_asked_about() {
-    let mut gate = pack_gate();
-    let held = hold_note(&mut gate, "by the job", vec![], 30);
-    approve(&mut gate, "approve", &held);
-
+    let (mut gate, held) = approved_note();
     let snap = gate.store.snapshot();
     let (mut row, version) = read_held(&snap, &held).expect("the held act is a row");
     row.input = text_frame("another job");
     rewrite_held(&mut gate, &row, version);
     let (refusal, _) = refused(resume_held(&mut gate, held, at(50)));
     assert_eq!(refusal.word, core_checkin::words::OTHER_EFFECT, "{refusal}");
-    let snap = gate.store.snapshot();
-    assert!(
-        snap.get(&note("another job")).is_none(),
-        "the other effect never landed"
-    );
-    assert!(
-        snap.get(&note("by the job")).is_none(),
-        "nothing of the act landed"
-    );
+    assert_no_note(&gate, "another job", "the other effect never landed");
+    assert_no_note(&gate, "by the job", "nothing of the act landed");
 }
 
 #[test]
 fn a_resumed_held_act_whose_row_changed_under_it_lands_nothing() {
-    let mut gate = pack_gate();
-    let held = hold_note(&mut gate, "by the job", vec![], 30);
-    approve(&mut gate, "approve", &held);
+    let (mut gate, held) = approved_note();
     let (row, version) = read_held(&gate.store.snapshot(), &held).expect("the held act is a row");
     let read = gate.read_state(at(42));
     let verb = read
@@ -840,15 +840,9 @@ fn a_resumed_held_act_whose_row_changed_under_it_lands_nothing() {
     rewrite_held(&mut gate, &row, version);
     let (refusal, _) = refused(write(&mut gate, &flight, &judged, out, Vec::new(), at(43)));
     assert_eq!(refusal.word, crate::words::STALE, "{refusal}");
+    assert_no_note(&gate, "by the job", "nothing of the act landed");
     let snap = gate.store.snapshot();
-    assert!(
-        snap.get(&note("by the job")).is_none(),
-        "nothing of the act landed"
-    );
-    assert!(
-        read_held(&snap, &held).is_some(),
-        "the changed held row stands"
-    );
+    assert!(read_held(&snap, &held).is_some(), "the changed held row stands");
 }
 
 #[test]
@@ -871,15 +865,9 @@ fn a_held_act_whose_named_row_was_put_after_the_ask_ends_at_the_seams_resume() {
         "{refusal}"
     );
     assert_eq!(receipt.map(|r| r.end), Some(ReceiptEnd::Dropped));
+    assert_no_note(&gate, "by the job", "nothing of the act landed");
     let snap = gate.store.snapshot();
-    assert!(
-        snap.get(&note("by the job")).is_none(),
-        "nothing of the act landed"
-    );
-    assert!(
-        read_held(&snap, &held).is_none(),
-        "the held act ended with its word"
-    );
+    assert!(read_held(&snap, &held).is_none(), "the held act ended with its word");
 }
 
 #[test]
@@ -989,18 +977,10 @@ fn ga_9_an_answer_bound_to_one_act_is_spent_by_no_other() {
     let (mut row_b, version_b) = read_held(&snap, &b).expect("b");
     row_b.ask = row_a.ask;
     rewrite_held(&mut gate, &row_b, version_b);
-    assert_eq!(
-        refused(resume_held(&mut gate, b, at(42))).0.word,
-        core_checkin::words::OTHER_ACT
-    );
-
+    assert_eq!(resume_word(&mut gate, b, 42), core_checkin::words::OTHER_ACT);
     done(resume_held(&mut gate, a, at(43)));
-    assert_eq!(
-        refused(resume_held(&mut gate, b, at(44))).0.word,
-        core_checkin::words::OTHER_ACT
-    );
-    let snap = gate.store.snapshot();
-    assert!(snap.get(&note("b")).is_none(), "B never took effect");
+    assert_eq!(resume_word(&mut gate, b, 44), core_checkin::words::OTHER_ACT);
+    assert_no_note(&gate, "b", "B never took effect");
 }
 
 #[test]
