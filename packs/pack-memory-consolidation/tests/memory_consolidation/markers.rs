@@ -46,7 +46,7 @@ fn two_live_replacements() -> (Vault, EntityId, [RowKey; 2]) {
                 stake: Stake::Ordinary,
                 level: level::PRIVATE,
                 written_from: vec![],
-                origin: value.as_bytes().to_vec(),
+                origin: call.cx.act.to_stored().to_vec(),
             };
             let (id, batch) = match action {
                 Action::State => {

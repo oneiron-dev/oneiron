@@ -90,7 +90,12 @@ fn claim(
 }
 
 // A steward's call and the nested Memory act can ask separately. Each approval must make progress.
-fn confirmed(v: &mut Vault, answer: CallAnswer) -> Result<(), Name> {
+fn agent_act<T: Serialize>(v: &mut Vault, who: LetIn, verb: Name, args: &T) -> Result<(), Name> {
+    let answer = if verb.is_under(&PACK) {
+        v.call_as(&who.key, verb, args, home())
+    } else {
+        v.call_at(Some(who), verb, args, home())
+    };
     let held = match answer {
         CallAnswer::Done { .. } => return Ok(()),
         CallAnswer::Refused { refusal, .. } => return Err(refusal.word),
@@ -109,11 +114,6 @@ fn confirmed(v: &mut Vault, answer: CallAnswer) -> Result<(), Name> {
             }
         }
     }
-}
-
-fn agent_act<T: Serialize>(v: &mut Vault, who: LetIn, verb: Name, args: &T) -> Result<(), Name> {
-    let answer = v.call_at(Some(who), verb, args, home());
-    confirmed(v, answer)
 }
 
 fn generated_claim(v: &mut Vault, agent: &LetIn, subject: EntityId, value: &str, from: &[RowKey]) -> RowKey {
