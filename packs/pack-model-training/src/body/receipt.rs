@@ -2,8 +2,7 @@
 //! it pinned, a take from what the compute told, and the rest from the row itself at each write
 //! (`TrainBody::put_run`). Beside it, the files that the reading of a run joins.
 
-use super::beside_run;
-use crate::formats::KeptFile;
+use super::transfer::{pin_and_parts, result_key};
 use crate::forms::{
     Attempt, AttemptEnd, Controls, Evidence, FilePin, Measure, PinnedPlan, Prepared, ProbeOutcome,
     RunDetails, RunReceipt, RunRow, RunState, gpu,
@@ -154,9 +153,12 @@ fn pinned(mut timeline: DataTimeline) -> Option<DataTimeline> {
 /// Adds what a launch pinned in the row, the plan of a start by a skill's version, and the Settings in force for its
 /// act. No erase reaches the row, so a value that may hold what a person typed (a text, a list, a map) stays out of it.
 pub(super) fn add_pinned(cx: &ActContext, body: &mut RunRow, plan: Option<PinnedPlan>) {
-    let typed = |value: &Value| matches!(value, Value::Text(_) | Value::List(_) | Value::Map(_));
-    let mut settings = cx.settings.clone();
-    settings.retain(|_, value| !typed(value));
+    let settings = cx
+        .settings
+        .iter()
+        .filter(|(_, value)| !matches!(value, Value::Text(_) | Value::List(_) | Value::Map(_)))
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
     let program = match body.state {
         RunState::Dispatching { workload, .. } => workload,
         RunState::Ticketed { workload, .. } => Some(workload),
@@ -204,17 +206,12 @@ pub(super) fn completed(row: &Row, body: &RunRow) -> RunRow {
     body
 }
 
-/// The files a take kept beside a run, in path order. A row of before files were kept by kind and in parts holds the
-/// pin alone.
+/// Files of the run's result in path order.
 pub(super) fn files_beside(view: &dyn View, run: Id) -> Vec<FilePin> {
-    let pin = |row: Row| match row.read_in_form() {
-        Ok(KeptFile(_, pin, _)) => Some(pin),
-        Err(_) => row.read_in_form().ok(),
-    };
     let mut files: Vec<FilePin> = view
-        .scan(&kinds::TABLE_RUN, &beside_run(run, b"result/").key)
+        .scan(&kinds::TABLE_RUN, &result_key(run, "").key)
         .into_iter()
-        .filter_map(|(_, row)| pin(row))
+        .filter_map(|(_, row)| pin_and_parts(&row).map(|(pin, _)| pin))
         .collect();
     files.sort_by(|a, b| a.name.cmp(&b.name));
     files

@@ -6,7 +6,7 @@
 //! own, shown the run's result and the held-out part alone; `train.records` reads all of it, and `train.judge` gives
 //! the verdict over two versions' runs, one run a seed, as a goal names it (`verdict.rs`).
 
-use super::inputs::held_out;
+use super::inputs::part_file;
 use super::{
     RunAccess, TrainBody, beside_run, decode, done, nested, nested_bound, receipt, recipe, refuse,
     run_key,
@@ -14,7 +14,8 @@ use super::{
 use crate::forms::{
     CardsAsk, CardsSeen, Destination, EvaluateArgs, EvaluationOutcome, EvaluationPinned,
     EvaluationRow, EvaluationState, Evidence, FilePin, GoalNumber, HostRecord, JudgeArgs,
-    JudgeSeen, Judging, Named, RecordOf, RunJudged, RunRecords, RunRow, RunState, SEED_WORD, gpu,
+    JudgeSeen, Judging, Named, RecordOf, RunJudged, RunRecords, RunRow, RunState, SEED_WORD,
+    SetSide, gpu,
 };
 use crate::{gpu as gpu_names, keys, kinds, ports, pure, verdict, words};
 use core_pack_api::base::fingerprint::Id;
@@ -526,7 +527,7 @@ impl TrainBody {
                 "only a run whose result was kept is evaluated",
             );
         };
-        let (part, part_key) = held_out(view, core, body, &asked.held_out)?;
+        let (part, part_key) = part_file(view, core, body, SetSide::HeldOut, &asked.held_out)?;
         let selected = match recipe::selected(core, body)? {
             Ok(Some(selected)) => selected,
             Ok(None) => return refuse(words::WRONG_STATE, "the run pinned no plan"),

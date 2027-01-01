@@ -19,12 +19,11 @@ mod transfer;
 use crate::declaration::declaration;
 use crate::formats;
 use crate::forms::{
-    Base, BuildSeen, BuildStep, CheckpointPin, ComputeAsk, ComputeKey, ComputeState, Content,
-    Destination, FileKind, JudgedPin, Judging, OnDisk, PartPin, PinDispatchArgs, PinInput,
-    PinnedPlan, Pinning, PrepareArgs, PrepareChoices, PrepareChosen, Prepared, RunDetails,
-    RunOutcome, RunRead, RunRef, RunRow, RunSeen, RunState, Runs, RunsOn, SET_BYTES,
-    SET_MEDIA_TYPE, SET_OCCURRENCES, Score, Selected, SetSide, SkillStart, StartArgs, StartInput,
-    StartOutsideArgs, TRAINER_SCOPE, TrainerSpec, gpu,
+    Base, BuildSeen, CheckpointPin, ComputeAsk, ComputeKey, ComputeState, Content, Destination,
+    FileKind, JudgedPin, Judging, OnDisk, PartPin, PinDispatchArgs, PinInput, PinnedStep, Pinning,
+    PrepareArgs, PrepareChoices, PrepareChosen, Prepared, RunDetails, RunOutcome, RunRead, RunRef,
+    RunRow, RunSeen, RunState, Runs, RunsOn, SET_BYTES, SET_MEDIA_TYPE, SET_OCCURRENCES, Score,
+    Selected, SetSide, StartArgs, StartInput, StartOutsideArgs, TRAINER_SCOPE, TrainerSpec, gpu,
 };
 use crate::pure::{self, Side};
 use crate::set_layout::{self, Laid, Layout, Places, Split};
@@ -57,9 +56,8 @@ pub struct TrainBody {
 /// What a first start here pins, how its run is judged, and the workload it asks `gpu-jobs` to pin.
 type Chosen = (Pinning, Option<Judging>, gpu::WorkloadPin);
 
-/// What a start by a skill's version names beside its plan: what it names on the machine's own disk, its build steps,
-/// and how its run is judged.
-type Beside = (Option<OnDisk>, Vec<BuildStep>, Option<Judging>);
+/// Only a skill plan has rows stored beside its dispatch.
+type PlanRows = (Option<OnDisk>, Vec<PinnedStep>, Option<Judging>);
 
 impl Default for TrainBody {
     fn default() -> Self {
@@ -182,10 +180,10 @@ pub(crate) fn run_key(run: Id) -> RowKey {
 
 /// The key of a row that goes with a run (a result's file, the score): the run's stored id, `/`, then the rest.
 pub(crate) fn beside_run(run: Id, rest: &[u8]) -> RowKey {
-    let mut key = run.to_stored().to_vec();
-    key.push(b'/');
-    key.extend_from_slice(rest);
-    RowKey::new(kinds::TABLE_RUN, key)
+    RowKey::new(
+        kinds::TABLE_RUN,
+        [run.to_stored().as_slice(), b"/", rest].concat(),
+    )
 }
 
 /// Where a run keeps what its start pinned on the machine's own disk, beside its own row.
@@ -261,21 +259,25 @@ impl<'a> RunAccess<'a> {
     }
 }
 
-/// How a private inner continuation (`train.pin_dispatch`, `train.pin_test`, `train.pin_seat` or
-/// `train.mark_discarding`) was authorized by its same-pack outer verb.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ContinuationAuth {
-    /// Synchronous same-stack nested call from the outer verb, which just verified `RunAccess`.
     Synchronous,
-    /// Resumed held inner act verified durably against the Gate's persisted `gate.waiting` row;
-    /// the inner verb must freshly re-evaluate `RunAccess` on the live Vault state.
     ResumedHeld,
 }
 
-/// One checked start, test, bind or discard authorizes just its own synchronous inner commit via `PENDING`.
-/// When Check-in holds the inner act, nothing is cached in process RAM: on resume, the Gate
-/// verifies the durable `gate.waiting` row against this exact act, actor, `for_whom`, place,
-/// verb, and arguments, and the inner verb re-evaluates live `RunAccess`.
+impl ContinuationAuth {
+    /// A held act can outlive its original grant. The Gate authenticates the
+    /// continuation, but the run must still be visible under current grants.
+    fn row(self, access: &RunAccess, view: &dyn View, run: Id) -> Result<(Row, RunRow), Refusal> {
+        match self {
+            Self::Synchronous => TrainBody::run_at(access.cx, view, run),
+            Self::ResumedHeld => access.row(view, run),
+        }
+    }
+}
+
+/// PENDING authorizes only a synchronous child with these exact arguments.
+/// A resumed act must match the Gate's durable `gate.waiting` row.
 #[derive(PartialEq)]
 struct Continuation {
     actor: Holder,
@@ -440,13 +442,9 @@ impl TrainBody {
     fn run_at(cx: &ActContext, view: &dyn View, run: Id) -> Result<(Row, RunRow), Refusal> {
         let row = view
             .get(&run_key(run))
-            .filter(|row| row.kind == kinds::RUN && row.place.is_inside(&cx.place));
-        let body = row
-            .as_ref()
-            .and_then(|row| row.read_in_form::<RunRow>().ok());
-        let (Some(row), Some(body)) = (row, body) else {
-            return Err(Self::no_run());
-        };
+            .filter(|row| row.kind == kinds::RUN && row.place.is_inside(&cx.place))
+            .ok_or_else(Self::no_run)?;
+        let body = row.read_in_form().map_err(|_| Self::no_run())?;
         Ok((row, body))
     }
 
@@ -467,9 +465,8 @@ impl TrainBody {
         RunAccess::new(cx, core).row(view, run)
     }
 
-    /// Every part of the run's set as it stands NOW, record and large bytes: an erased or discarded part stops a
-    /// start (old `connector.rs` line 247 read the pinned corpus before the dispatch); the stored hash admits nothing.
-    /// A run cut for training alone has its training part alone: its held-out pin names no row.
+    /// The pins are historical. Starting requires live access to each
+    /// record and its blob, including the held-out part when one was cut.
     fn parts_stand(
         &self,
         view: &dyn View,
@@ -482,11 +479,9 @@ impl TrainBody {
                 "a part of the run's set was erased or discarded, or is sealed from this act (a member's own part waits for OWN-SEALED): prepare the run again",
             )
         };
-        let mut pins = vec![&body.training];
-        if body.held_out.rows > 0 {
-            pins.push(&body.held_out);
-        }
-        if body.sets.len() != pins.len() {
+        let pins = [&body.training, &body.held_out];
+        let count = if body.held_out.rows == 0 { 1 } else { 2 };
+        if body.sets.len() != count {
             return gone();
         }
         for (id, pin) in body.sets.iter().zip(pins) {
@@ -684,10 +679,8 @@ impl TrainBody {
         )
     }
 
-    /// `train.pin_dispatch`: commits a start's binding (where the run runs, the base, the recipe, the spec, the key,
-    /// and the plan of a start by a skill's version, with its build steps) as `Dispatching`, or as `Ticketed` when a
-    /// ticket places the order, in an act of its own, before the start asks a filler or `gpu-jobs` (the filler's act and
-    /// an order commit before the start's own batch: a stop between them must find the binding). Reached from a body.
+    /// Persist the full binding before the service or GPU order can commit.
+    /// A restart must settle the same key against the same provider.
     fn pin_dispatch(
         &self,
         cx: &ActContext,
@@ -707,33 +700,24 @@ impl TrainBody {
             &[verbs::START, verbs::START_OUTSIDE],
         )?;
         let (args, judging) = args.split();
-        let (row, body) = match auth {
-            ContinuationAuth::Synchronous => Self::run_at(cx, view, args.pin.run)?,
-            ContinuationAuth::ResumedHeld => RunAccess::new(cx, core).row(view, args.pin.run)?,
-        };
+        let run = args.pin.run;
+        let (row, mut body) = auth.row(&RunAccess::new(cx, core), view, run)?;
         if body.state != RunState::Prepared {
             return refuse(
                 words::WRONG_STATE,
                 "only a prepared run is pinned for a dispatch",
             );
         }
-        let run = args.pin.run;
-        // What the plan names on the machine's disk stands beside the run, pinned with it in the same act, and so do
-        // the build steps beside the plan.
-        let planned = args.pin.plan.is_some();
-        let on_disk = args.pin.on_disk.clone().filter(|_| planned);
-        let steps = args.build.clone();
-        let build = (planned && !steps.is_empty()).then(|| BuildSeen {
-            steps,
-            ran: Vec::new(),
-        });
-        // So does how the run is judged, which only a start by a skill's version names.
-        let judged = judging.clone().filter(|_| planned);
-        let mut answer = self.outcome(run, &row, Self::pinned(cx, body, args, judging.as_ref()))?;
-        if let Some(build) = build {
+        let (on_disk, steps, judging) = Self::apply_pin(cx, &mut body, args, judging);
+        let mut answer = self.outcome(run, &row, body)?;
+        if !steps.is_empty() {
+            let build = BuildSeen {
+                steps,
+                ran: Vec::new(),
+            };
             answer.batch = answer.batch.put(build::row(run, row.place, &build));
         }
-        if let Some(judging) = judged {
+        if let Some(judging) = judging {
             let beside = Draft::in_form(
                 beside_run(run, judging::JUDGING),
                 kinds::JUDGING,
@@ -758,36 +742,43 @@ impl TrainBody {
         Ok(answer)
     }
 
-    /// The row as a pin leaves it: what the start chose, the spec made of it, and the state its dispatch is settled
-    /// from.
-    fn pinned(
+    /// The committing act and the continuing start must see the same run.
+    /// After computing the spec, only the committing act stores the side rows.
+    fn apply_pin(
         cx: &ActContext,
-        body: RunRow,
-        Pinning { pin: args, build }: Pinning,
-        judging: Option<&Judging>,
-    ) -> RunRow {
-        let spec = match &args.plan {
+        body: &mut RunRow,
+        Pinning { pin, build }: Pinning,
+        judging: Option<Judging>,
+    ) -> PlanRows {
+        body.state = ticket::state_pinned(&pin, body.started_by);
+        let (spec, rows) = match &pin.plan {
             Some(plan) => {
-                let on_disk = args.on_disk.as_ref();
-                pure::spec_of_judged(&body.training.hash, plan, on_disk, &build, judging)
+                let spec = pure::spec_of_judged(
+                    &body.training.hash,
+                    plan,
+                    pin.on_disk.as_ref(),
+                    &build,
+                    judging.as_ref(),
+                );
+                (spec, (pin.on_disk, build, judging))
             }
-            None => Self::spec_of(&body, &args.base, &args.recipe, args.probes.as_ref()),
+            None => (
+                Self::spec_of(body, &pin.base, &pin.recipe, pin.probes.as_ref()),
+                PlanRows::default(),
+            ),
         };
-        let state = ticket::state_pinned(&args, body.started_by);
-        let from_scratch = |pinned: &PinnedPlan| pinned.plan.base == Base::Scratch;
-        let from_scratch = args.plan.as_ref().is_some_and(from_scratch);
-        let mut body = RunRow {
-            spec: Some(spec),
-            runs_on: args.runs_on,
-            base: (!from_scratch).then_some(args.base),
-            recipe: args.recipe,
-            probes: args.probes,
-            writes: args.writes,
-            state,
-            ..body
-        };
-        receipt::add_pinned(cx, &mut body, args.plan);
-        body
+        let scratch = pin
+            .plan
+            .as_ref()
+            .is_some_and(|p| p.plan.base == Base::Scratch);
+        body.spec = Some(spec);
+        body.runs_on = pin.runs_on;
+        body.base = (!scratch).then_some(pin.base);
+        body.recipe = pin.recipe;
+        body.probes = pin.probes;
+        body.writes = pin.writes;
+        receipt::add_pinned(cx, body, pin.plan);
+        rows
     }
 
     /// What a first start checks: both parts stand now, and the base is a pinned, immutable checkpoint.
@@ -812,31 +803,28 @@ impl TrainBody {
         Self::base_kept(view, core, base)
     }
 
-    /// The first start of a prepared run: its parts stand, its base is pinned, and its binding is committed by the
-    /// pack's own nested act before anything is dispatched. `Ok(Err(answer))`: the pin waits on a held act.
-    /// A start that names how its run is judged commits that with its binding, in the same act.
+    /// A held dispatch leaves the in-memory run unchanged until its pin commits.
     fn pin_first(
         cx: &ActContext,
         core: &dyn CoreCalls,
         body: &mut RunRow,
         args: Pinning,
         judging: Option<Judging>,
-    ) -> Result<Result<(), Answer>, Refusal> {
+    ) -> Result<Option<Answer>, Refusal> {
         let pin = RunOutcome {
             run: args.pin.run,
             state: ticket::state_pinned(&args.pin, body.started_by),
         };
-        let input = match &judging {
-            None => PinInput::Plain(args.clone()),
-            Some(judging) => {
-                PinInput::Judged(Box::new(JudgedPin::of(args.clone(), judging.clone())))
-            }
+        let input = match judging {
+            None => PinInput::Plain(args),
+            Some(judging) => PinInput::Judged(Box::new(JudgedPin::of(args, judging))),
         };
         if let Some(wait) = Continuation::new(cx, verbs::PIN_DISPATCH, &input).commit(core, &pin)? {
-            return Ok(Err(wait));
+            return Ok(Some(wait));
         }
-        *body = Self::pinned(cx, body.clone(), args, judging.as_ref());
-        Ok(Ok(()))
+        let (args, judging) = input.split();
+        let _ = Self::apply_pin(cx, body, args, judging);
+        Ok(None)
     }
 
     /// The trainer's workload for a run (gpu-jobs' names page, "An order of the scope `train.scope.trainer`"): every
@@ -888,11 +876,8 @@ impl TrainBody {
         }
     }
 
-    /// `train.start`: an order of `gpu-jobs` on the owner's own machines. The binding is committed first; the order
-    /// is placed under the run's own key, and its id comes back from `gpu.order.place` as the only proof of
-    /// "ordered". A run left dispatching by a stop is placed again under the same key: the standing order answers.
-    /// A run whose order a ticket places is answered with the workload, the lead and the request the ticket names, and
-    /// a later start follows the ticket to its order.
+    /// GPU jobs deduplicate orders by run key. A ticket places its own
+    /// order, so a later start must follow the ticket.
     fn start(
         &self,
         cx: &ActContext,
@@ -998,7 +983,7 @@ impl TrainBody {
             other => return refuse(words::ORDER_REFUSED, format!("{verb}: {other:?}")),
         };
         pin.pin.workload = Some(workload.workload);
-        if let Err(wait) = Self::pin_first(cx, core, body, pin, judging)? {
+        if let Some(wait) = Self::pin_first(cx, core, body, pin, judging)? {
             return Ok(Some(wait));
         }
         // The lead names this workload in the ticket now: there is no order to look for yet.
@@ -1008,8 +993,7 @@ impl TrainBody {
         answer.transpose()
     }
 
-    /// What a first start here pins, checked, and the workload it asks `gpu-jobs` to pin for it, which the pin then
-    /// names. `Ok(Err(answer))`: a read of a skill, or a call of the build cache, waits on a held act.
+    /// Validate and key all inputs before pinning a workload or taking a card.
     fn start_here(
         &self,
         cx: &ActContext,
@@ -1018,68 +1002,47 @@ impl TrainBody {
         body: &RunRow,
         args: StartInput<StartArgs>,
     ) -> Result<Result<Chosen, Answer>, Refusal> {
-        let args = match args {
-            StartInput::Named(args) => args,
-            StartInput::Skill(start) => {
-                let beside = (None, Vec::new(), None);
-                return self.start_by_skill(cx, view, core, body, *start, beside);
+        let (mut start, on_disk, steps, judging) = match args {
+            StartInput::Named(args) => {
+                self.startable(view, core, body, &args.base, &args.recipe)?;
+                formats::writes_well_formed(&args.writes)
+                    .or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
+                let spec = Self::spec_of(body, &args.base, &args.recipe, None);
+                let workload = Self::workload_of(
+                    body,
+                    spec,
+                    &args.base,
+                    &args.recipe,
+                    args.request,
+                    &args.writes,
+                );
+                let pin = PinDispatchArgs {
+                    run: args.run,
+                    runs_on: RunsOn::Here,
+                    base: args.base,
+                    recipe: args.recipe,
+                    workload: None,
+                    probes: None,
+                    writes: args.writes,
+                    plan: None,
+                    on_disk: None,
+                };
+                return Ok(Ok((Pinning::from(pin), None, workload)));
             }
+            StartInput::Skill(start) => (*start, None, Vec::new(), None),
             StartInput::OnDisk(start) => {
                 let (start, on_disk) = start.split();
-                let beside = (Some(on_disk), Vec::new(), None);
-                return self.start_by_skill(cx, view, core, body, start, beside);
+                (start, Some(on_disk), Vec::new(), None)
             }
             StartInput::Build(start) => {
                 let (start, on_disk, steps) = start.split();
-                let beside = (on_disk, steps, None);
-                return self.start_by_skill(cx, view, core, body, start, beside);
+                (start, on_disk, steps, None)
             }
             StartInput::Judged(start) => {
                 let (start, on_disk, steps, judging) = start.split();
-                let beside = (on_disk, steps, Some(judging));
-                return self.start_by_skill(cx, view, core, body, start, beside);
+                (start, on_disk, steps, Some(judging))
             }
         };
-        self.startable(view, core, body, &args.base, &args.recipe)?;
-        formats::writes_well_formed(&args.writes)
-            .or_else(|why| refuse(words::INPUT_UNREADABLE, why))?;
-        let spec = Self::spec_of(body, &args.base, &args.recipe, None);
-        let workload = Self::workload_of(
-            body,
-            spec,
-            &args.base,
-            &args.recipe,
-            args.request,
-            &args.writes,
-        );
-        let pin = PinDispatchArgs {
-            run: args.run,
-            runs_on: RunsOn::Here,
-            base: args.base,
-            recipe: args.recipe,
-            workload: None,
-            probes: None,
-            writes: args.writes,
-            plan: None,
-            on_disk: None,
-        };
-        Ok(Ok((Pinning::from(pin), None, workload)))
-    }
-
-    /// A start by a skill's version, here or at a ticket: its plan, with what it names on the machine's own disk, the
-    /// build steps beside it and how its run is judged, checked and pinned, each step with its key and how the build
-    /// cache makes it, and the workload that runs it. A judged start's seed takes the place of each `{seed}` of its
-    /// command first, and a checkpoint it goes on from has to be one a run kept: else nothing is pinned, no step is
-    /// looked up and no card is taken.
-    fn start_by_skill(
-        &self,
-        cx: &ActContext,
-        view: &dyn View,
-        core: &dyn CoreCalls,
-        body: &RunRow,
-        mut start: SkillStart,
-        (on_disk, steps, judging): Beside,
-    ) -> Result<Result<Chosen, Answer>, Refusal> {
         if let Some(judging) = &judging {
             judging::seeded(&mut start.plan.argv, judging.seed)?;
         }
@@ -1114,11 +1077,8 @@ impl TrainBody {
         Ok(Ok((Pinning { pin, build }, judging, workload)))
     }
 
-    /// `train.start.outside`: the training part, the base pin and the recipe go to a service on the owner's key,
-    /// through the filler of `train.compute` the caller names. The binding (filler, spec, key) is committed before
-    /// the filler is asked (old `connector.rs` lines 231 to 269); a run left dispatching is settled with THAT
-    /// filler about THAT key first (old line 303), and sent again under the same key only when the service does not
-    /// know it. A run that pinned a skill is sent its plan and its program as well.
+    /// A retry polls the pinned service. Only an explicit NotKnown permits
+    /// another send under that key, after checking current data rights.
     fn start_outside(
         &self,
         cx: &ActContext,
@@ -1215,7 +1175,6 @@ impl TrainBody {
         self.outcome(run, &row, body)
     }
 
-    /// A first start at a service: its binding is pinned. `Some`: the answer of a start that waits on a held act.
     fn pin_there(
         &self,
         cx: &ActContext,
@@ -1228,11 +1187,9 @@ impl TrainBody {
             Ok(pin) => pin,
             Err(wait) => return Ok(Some(wait)),
         };
-        Ok(Self::pin_first(cx, core, body, Pinning::from(pin), None)?.err())
+        Self::pin_first(cx, core, body, Pinning::from(pin), None)
     }
 
-    /// What a service is sent of a run: its binding, as the pin left it. From scratch the row names no base, and the
-    /// ask's first form a pin of none.
     fn ask_of(run: Id, body: &RunRow, selected: Option<Selected>) -> Result<ComputeAsk, Refusal> {
         let planned = selected.as_ref().map(|sent| sent.plan.plan.base.pin());
         let base = body.base.clone().or(planned);
@@ -1501,30 +1458,12 @@ impl TrainBody {
             core,
             &[verbs::DISCARD],
         )?;
-        let (row, mut body) = match auth {
-            ContinuationAuth::Synchronous => {
-                let (row, body) = Self::run_at(cx, view, run)?;
-                if Self::running(&body.state) {
-                    return refuse(
-                        words::WRONG_STATE,
-                        "a bound or running run is unbound or cancelled first",
-                    );
-                }
-                (row, body)
-            }
-            ContinuationAuth::ResumedHeld => {
-                let access = RunAccess::new(cx, core);
-                let (row, body) = access.row(view, run)?;
-                if Self::running(&body.state) {
-                    return refuse(
-                        words::WRONG_STATE,
-                        "a bound or running run is unbound or cancelled first",
-                    );
-                }
-                Self::check_discard_parts(view, core, &body, &access, true)?;
-                (row, body)
-            }
-        };
+        let access = RunAccess::new(cx, core);
+        let (row, mut body) = auth.row(&access, view, run)?;
+        Self::discardable(&body.state)?;
+        if auth == ContinuationAuth::ResumedHeld {
+            Self::check_discard_parts(view, core, &body, &access, true)?;
+        }
         body.state = RunState::Discarding;
         self.outcome(run, &row, body)
     }
@@ -1563,11 +1502,10 @@ impl TrainBody {
         Ok(parts)
     }
 
-    /// Whether something goes on behind the run once the act that wrote its state is over. Nothing does behind
-    /// `Testing`: a test is evaluated inside one act, which holds the Gate to its end, so no other act finds one under
-    /// way. One that was stopped can never go on once an erase took a part or a case of its set: a discard ends it.
-    fn running(state: &RunState) -> bool {
-        matches!(
+    /// Testing only runs inside a single Gate act. An interrupted test
+    /// cannot keep using the training data once the run is discarded.
+    fn discardable(state: &RunState) -> Result<(), Refusal> {
+        if matches!(
             state,
             RunState::Binding
                 | RunState::Bound
@@ -1576,13 +1514,17 @@ impl TrainBody {
                 | RunState::Ticketed { .. }
                 | RunState::SentOut { .. }
                 | RunState::SentUnconfirmed { .. }
-        )
+        ) {
+            return refuse(
+                words::WRONG_STATE,
+                "a bound or running run is unbound or cancelled first",
+            );
+        }
+        Ok(())
     }
 
-    /// `train.discard`: ONE plan (as pack `build-cache`'s remove): `Discarding` is committed first; then each part of
-    /// the set that still stands in the store goes by Memory's own delete (an ARCHIVED part is hidden from a read and
-    /// keeps its bytes: it is not gone); only then does the run's row go, with the rows beside it (result, score)
-    /// and their large bytes. A discard stopped half-way leaves the run `Discarding`, and a later discard goes on.
+    /// Commit Discarding before asking Memory to delete anything. On retry
+    /// archived parts still need deletion, already deleted parts do not.
     fn discard(
         &self,
         cx: &ActContext,
@@ -1592,12 +1534,7 @@ impl TrainBody {
     ) -> Result<Answer, Refusal> {
         let access = RunAccess::new(cx, core);
         let (_, body) = access.row(view, run)?;
-        if Self::running(&body.state) {
-            return refuse(
-                words::WRONG_STATE,
-                "a bound or running run is unbound or cancelled first",
-            );
-        }
+        Self::discardable(&body.state)?;
         let parts = Self::check_discard_parts(view, core, &body, &access, false)?;
         let memory = core.memory();
         // What a test wrote is sealed, as the parts are. A record an erase took is not given either: as for a part, its
@@ -1758,7 +1695,7 @@ impl CompiledBody for TrainBody {
         input: &[u8],
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        let run_ref = |me: &Self| me.args::<RunRef>(name, cx, input).map(|r| r.run);
+        let run_ref = || self.args::<RunRef>(name, cx, input).map(|r| r.run);
         if name == &verbs::PREPARE {
             self.prepare(cx, view, core, self.prepare_args(cx, input)?)
         } else if name == &verbs::START {
@@ -1768,25 +1705,25 @@ impl CompiledBody for TrainBody {
         } else if name == &verbs::PIN_DISPATCH {
             self.pin_dispatch(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::MARK_DISCARDING {
-            self.mark_discarding(cx, view, core, run_ref(self)?)
+            self.mark_discarding(cx, view, core, run_ref()?)
         } else if name == &verbs::TAKE {
-            self.take(cx, view, core, run_ref(self)?)
+            self.take(cx, view, core, run_ref()?)
         } else if name == &verbs::TEST {
             self.test(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::PIN_TEST {
             self.pin_test(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::CANCEL {
-            self.cancel(cx, view, core, run_ref(self)?)
+            self.cancel(cx, view, core, run_ref()?)
         } else if name == &verbs::BASE_KEEP_FILE {
             self.keep_base_file(cx, core, self.args(name, cx, input)?)
         } else if name == &verbs::BASE_KEEP {
             self.keep_base(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::GIVE_UP {
-            self.give_up(cx, view, core, run_ref(self)?)
+            self.give_up(cx, view, core, run_ref()?)
         } else if name == &verbs::DISCARD {
-            self.discard(cx, view, core, run_ref(self)?)
+            self.discard(cx, view, core, run_ref()?)
         } else if name == &verbs::READ {
-            self.read(cx, view, core, run_ref(self)?)
+            self.read(cx, view, core, run_ref()?)
         } else if name == &verbs::LIST {
             self.list(cx, view, core)
         } else if name == &verbs::INPUTS {
@@ -1796,7 +1733,7 @@ impl CompiledBody for TrainBody {
         } else if name == &verbs::BIND {
             self.bind(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::UNBIND {
-            self.unbind(cx, view, core, run_ref(self)?)
+            self.unbind(cx, view, core, run_ref()?)
         } else if name == &verbs::PIN_SEAT {
             self.pin_seat(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::HEARD {
@@ -1804,7 +1741,7 @@ impl CompiledBody for TrainBody {
         } else if name == &verbs::EVALUATE {
             self.evaluate(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::RECORDS {
-            self.records(cx, view, core, run_ref(self)?)
+            self.records(cx, view, core, run_ref()?)
         } else if name == &verbs::JUDGE {
             self.judge(cx, view, core, self.args(name, cx, input)?)
         } else {

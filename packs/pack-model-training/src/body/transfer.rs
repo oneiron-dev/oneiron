@@ -2,15 +2,47 @@
 
 use super::{PART_BYTES, TrainBody, beside_run, done, refuse};
 use crate::formats::KeptFile;
-use crate::forms::{FilePin, ResultAsk, ResultSeen};
+use crate::forms::{FilePin, ResultAsk, ResultSeen, RunRow};
 use crate::{kinds, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Row, View};
+use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls};
 
+pub(super) fn result_key(run: Id, name: &str) -> RowKey {
+    let mut key = beside_run(run, b"result/");
+    key.key.extend_from_slice(name.as_bytes());
+    key
+}
+
+pub(super) fn result_file_at(
+    view: &dyn View,
+    run: Id,
+    name: &str,
+) -> Option<(FilePin, RowKey, Vec<BlobHash>)> {
+    let key = result_key(run, name);
+    let row = view.get(&key).filter(|row| row.kind == kinds::RESULT)?;
+    let (pin, parts) = pin_and_parts(&row)?;
+    Some((pin, key, parts))
+}
+
 impl TrainBody {
-    /// For the run's starter and the Owner, at the run's own place alone: `train.read` tells of the run to a call above
-    /// that place as well, but no file leaves the place by one.
+    /// The starter or an authorized reader may see the run from above its
+    /// place. Files can leave only through a call at the exact place.
+    pub(super) fn run_for_files(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        run: Id,
+    ) -> Result<RunRow, Refusal> {
+        let (row, body) = self.run_row(cx, view, core, run)?;
+        if row.place != cx.place {
+            return Err(Self::no_run());
+        }
+        Ok(body)
+    }
+
     pub(super) fn result_file(
         &self,
         cx: &ActContext,
@@ -18,26 +50,26 @@ impl TrainBody {
         core: &dyn CoreCalls,
         ask: ResultAsk,
     ) -> Result<Answer, Refusal> {
-        let (row, run) = self.run_row(cx, view, core, ask.run)?;
-        if row.place != cx.place {
-            return Err(Self::no_run());
-        }
+        let run = self.run_for_files(cx, view, core, ask.run)?;
         let Some(result) = run.checkpoint else {
             return refuse(words::WRONG_STATE, "no result of this run was taken");
         };
-        let key = beside_run(
-            ask.run,
-            &[b"result/".as_slice(), ask.name.as_bytes()].concat(),
-        );
-        let kept = view.get(&key).filter(|row| row.kind == kinds::RESULT);
-        let Some((file, parts)) = kept.and_then(|row| pin_and_parts(&row)) else {
+        let Some((file, key, parts)) = result_file_at(view, ask.run, &ask.name) else {
             return refuse(
                 words::NOT_THIS_RESULT,
                 "the run's result holds no file of that name",
             );
         };
-        let read = |part: &BlobHash, range| core.read_blob(view, &key, part, range);
-        let bytes = across(&parts, PART_BYTES as u64, ask.from, ask.len, read)?;
+        let bytes = read_parts(
+            view,
+            core,
+            &key,
+            &parts,
+            ByteRange {
+                from: ask.from,
+                len: ask.len,
+            },
+        )?;
         let seen = ResultSeen {
             result,
             training: run.training,
@@ -49,8 +81,7 @@ impl TrainBody {
     }
 }
 
-/// What a kept file's row holds of it: its pin, and the parts its bytes lie in. A row of before files were kept by kind
-/// and in parts holds the pin alone: its bytes are one part, under the pin's hash.
+/// Legacy result rows store a bare pin for a single blob.
 pub(super) fn pin_and_parts(row: &Row) -> Option<(FilePin, Vec<BlobHash>)> {
     if let Ok(KeptFile(_, pin, parts)) = row.read_in_form() {
         return Some((pin, parts));
@@ -58,6 +89,22 @@ pub(super) fn pin_and_parts(row: &Row) -> Option<(FilePin, Vec<BlobHash>)> {
     let pin: FilePin = row.read_in_form().ok()?;
     let whole = pin.hash;
     Some((pin, vec![whole]))
+}
+
+pub(super) fn read_parts(
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    key: &RowKey,
+    parts: &[BlobHash],
+    range: ByteRange,
+) -> Result<Vec<u8>, Refusal> {
+    across(
+        parts,
+        PART_BYTES as u64,
+        range.from,
+        range.len,
+        |part, bytes| core.read_blob(view, key, part, bytes),
+    )
 }
 
 /// The `len` bytes from `from` of a file in parts of `size` bytes, its last part of any length. No part is opened that
@@ -71,6 +118,9 @@ pub(super) fn across<P>(
 ) -> Result<Vec<u8>, Refusal> {
     let mut bytes = Vec::new();
     for (n, part) in parts.iter().enumerate() {
+        if len == 0 {
+            break;
+        }
         let here = if n + 1 == parts.len() {
             len
         } else {
@@ -79,7 +129,6 @@ pub(super) fn across<P>(
         if here > 0 {
             bytes.extend(read(part, ByteRange { from, len: here })?);
         }
-        // What is left of the stretch, from the start of the next part.
         from = from.saturating_sub(size);
         len -= here;
     }
