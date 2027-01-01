@@ -1,30 +1,9 @@
-//! The Gate's own move for opening a held row (`memory.open_held`): stands beside Memory's birth
-//! move (`check::held_rows_as_memory_made`), leaving the three pack-batch invariants
-//! (`with_served_floor`, `held_rows_as_memory_made`, and `land_with_outcomes` stamping body batches
-//! with the acting caller) completely intact for every ordinary body batch.
-//!
-//! A held row becomes a shared row in one atomic commit:
-//! - its `readers` field (and those of its document, lineage, archive, and pack hanging companions)
-//!   is cleared;
-//! - its `memory.holders` row is deleted;
-//! - its kind becomes the declared open pair where a pack has two (e.g. `notes.private_note` ->
-//!   `notes.note`);
-//! - its shared index entries (order, word postings, word document, vector/graph if declared) are
-//!   rebuilt via `core_memory::index_arrived`;
-//! - its `id`, document text, and original writer (`stamp.who`) stay identical.
-//!
-//! Stamp time: two-machine vault replication (`core_replica::merge::later`) orders `LaterStamp`
-//! rows (entities, tables, documents, lineages) by `(stamp.when, stamp.machine, version)`. Keeping
-//! the old `stamp.when` would tie on `(when, machine)` and break ties by content hash on a peer,
-//! risking a two-machine version fork where the old held row beats the opened row. Every opened
-//! row therefore takes a strictly newer `stamp.when` (at least `now` and past every rewritten
-//! row's prior `stamp.when` and any stamp-ordered delete mark via `core_replica::stamp_from`),
-//! while preserving `stamp.who` as the original writer.
-//!
-//! Who may call it: whoever reads the held row today — its holders and the vault's Owner
-//! (`core_memory::may_open_held`). No "Owner only" restriction is coded here, so a holder may
-//! open its own held row directly while any non-holder non-Owner is refused with `memory.not_shown`.
+//! Opening a held row preserves its writer and content and clears named locks atomically.
+//! These writes bypass a body batch, which cannot widen readers or change the original writer.
+//! A peer orders LaterStamp rows by (time, machine, version). Reusing the held timestamp would
+//! let a content hash choose the winner, so opened rows must also outdate previous delete marks.
 
+use super::check::KindedView;
 use crate::core_body::part_a::memory::{FieldMatch, OpenHeldArgs, OpenHeldDone};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal, Register};
@@ -67,71 +46,6 @@ impl OpenHeldPlan {
             opened: self.opened,
         })
         .expect("OpenHeldDone encodes")
-    }
-}
-
-/// View wrapper that resolves `View::kind_of` from the Gate's table of kinds in force.
-struct KindedView<'a> {
-    inner: &'a dyn View,
-    kinds: &'a Register<KindDecl>,
-}
-
-impl View for KindedView<'_> {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        self.inner.get(key)
-    }
-
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        self.inner.scan(table, prefix)
-    }
-
-    fn seq(&self) -> u64 {
-        self.inner.seq()
-    }
-
-    fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
-        self.kinds.get(kind).map(|decl| decl.readers)
-    }
-}
-
-/// Post-open overlay over `before` used solely to compute `core_memory::index_arrived`.
-struct OpenOverlay<'a> {
-    before: &'a dyn View,
-    staged: BTreeMap<RowKey, Option<Row>>,
-    kinds: &'a Register<KindDecl>,
-}
-
-impl View for OpenOverlay<'_> {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        match self.staged.get(key) {
-            Some(row) => row.clone(),
-            None => self.before.get(key),
-        }
-    }
-
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        let mut out: BTreeMap<Vec<u8>, Row> = self.before.scan(table, prefix).into_iter().collect();
-        for (key, row) in &self.staged {
-            if key.table == *table && key.key.starts_with(prefix) {
-                match row {
-                    Some(r) => {
-                        out.insert(key.key.clone(), r.clone());
-                    }
-                    None => {
-                        out.remove(&key.key);
-                    }
-                }
-            }
-        }
-        out.into_iter().collect()
-    }
-
-    fn seq(&self) -> u64 {
-        self.before.seq()
-    }
-
-    fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
-        self.kinds.get(kind).map(|decl| decl.readers)
     }
 }
 
@@ -257,7 +171,7 @@ fn collect_companions(
     old_decl: &KindDecl,
 ) -> (BTreeMap<RowKey, Row>, Vec<RowKey>) {
     let mut out = BTreeMap::new();
-    let mut primary_companions = Vec::new();
+    let mut sources = vec![key.clone()];
     insert_if_held(view, key, &mut out, core_memory::lineage_key(key));
     insert_if_held(view, key, &mut out, core_memory::archive_key_of(key));
     if key.table == TABLE_ENTITY
@@ -268,6 +182,8 @@ fn collect_companions(
                 out.insert(dkey.clone(), drow);
             }
             insert_if_held(view, key, &mut out, core_memory::lineage_key(&dkey));
+            // A shared edit may still depend on a different held row.
+            sources.push(dkey);
         }
     }
     if stands.readers.is_some() {
@@ -288,14 +204,14 @@ fn collect_companions(
                         {
                             out.insert(lkey, lrow);
                         }
-                        primary_companions.push(hkey.clone());
+                        sources.push(hkey.clone());
                         out.insert(hkey, hrow);
                     }
                 }
             }
         }
     }
-    (out, primary_companions)
+    (out, sources)
 }
 
 /// Plans the Gate's open-held-row move for `args`, validating authorization, invariants, guards,
@@ -357,8 +273,7 @@ pub(crate) fn plan_open_held(
         let matches = args.key.table == TABLE_ENTITY
             && stands
                 .body::<EntityBody>()
-                .and_then(|b| b.fields.get(field).cloned())
-                .is_some_and(|v| values.contains(&v));
+                .is_some_and(|b| b.fields.get(field).is_some_and(|v| values.contains(v)));
         if !matches {
             return Ok(OpenHeldPlan::unchanged(args.key.clone()));
         }
@@ -371,13 +286,12 @@ pub(crate) fn plan_open_held(
         ));
     };
     let target_kind = target_open_kind(kinds, &stands, old_decl, args.open_kind.as_ref())?;
-    let (companions, companion_primary_keys) =
+    let (companions, mut dependency_targets) =
         collect_companions(&view, kinds, &args.key, &stands, old_decl);
     let hkey = core_memory::holders_key(&args.key);
     let existing_holders = view.get(&hkey);
 
-    // Check whether the row is actually held BEFORE mutating `body` (such as
-    // `clear_writer_only_field`) or rewriting the row, so already-open rows return `unchanged`.
+    // Opening an already-shared row never authorizes editing its writer-only field.
     let row_itself_held = existing_holders.is_some()
         || old_decl.readers == ReaderRule::Holders
         || stands.readers.is_some();
@@ -394,22 +308,8 @@ pub(crate) fn plan_open_held(
         }
     }
 
-    let mut opening_set: BTreeSet<RowKey> = BTreeSet::from([args.key.clone()]);
-    let mut dependency_targets: Vec<RowKey> = vec![args.key.clone()];
-    if args.key.table == TABLE_ENTITY
-        && let Some(id) = Id::from_stored(&args.key.key)
-    {
-        for (dkey, _) in core_memory::document_rows(&view, EntityId(id)) {
-            if opening_set.insert(dkey.clone()) {
-                dependency_targets.push(dkey);
-            }
-        }
-    }
-    for hkey_dep in companion_primary_keys {
-        if opening_set.insert(hkey_dep.clone()) {
-            dependency_targets.push(hkey_dep);
-        }
-    }
+    let mut opening_set = BTreeSet::new();
+    dependency_targets.retain(|key| opening_set.insert(key.clone()));
     if dependency_targets
         .iter()
         .any(|k| core_memory::has_other_held_dependency_outside(&view, k, &opening_set))
@@ -439,8 +339,6 @@ pub(crate) fn plan_open_held(
     let target_changes =
         target_kind != stands.kind || new_body != stands.body || stands.readers.is_some();
 
-    // Choose a strictly newer stamp moment so two-machine replication (`MergeRule::LaterStamp`)
-    // deterministically prefers the opened row over the prior held copy on every peer machine.
     let mut probe = Batch::new().put(Draft::new(
         args.key.clone(),
         target_kind.clone(),
@@ -464,65 +362,36 @@ pub(crate) fn plan_open_held(
 
     let mut gate_ops = Vec::with_capacity(1 + companions.len());
     let mut bound = Batch::new();
-    let mut staged: BTreeMap<RowKey, Option<Row>> = BTreeMap::new();
-
+    let stamp = |who| Stamp {
+        who,
+        when: new_when,
+        basis: next_basis,
+        machine,
+    };
     if target_changes {
-        let opened_row = Row::new(
-            target_kind,
-            stands.place,
-            Stamp {
-                who: stands.stamp.who,
-                when: new_when,
-                basis: next_basis,
-                machine,
-            },
-            new_body,
-        );
         bound = bound.expect(args.key.clone(), Expected::Version(stands.version()));
         gate_ops.push(Op::Put {
             key: args.key.clone(),
-            row: opened_row.clone(),
+            row: Row::new(target_kind, stands.place, stamp(stands.stamp.who), new_body),
         });
-        staged.insert(args.key.clone(), Some(opened_row));
     }
-    for (ckey, crow) in companions {
-        let cver = crow.version();
-        let opened_c = Row::new(
-            crow.kind,
-            crow.place,
-            Stamp {
-                who: crow.stamp.who,
-                when: new_when,
-                basis: next_basis,
-                machine,
-            },
-            crow.body,
-        );
-        bound = bound.expect(ckey.clone(), Expected::Version(cver));
+    for (key, row) in companions {
+        bound = bound.expect(key.clone(), Expected::Version(row.version()));
         gate_ops.push(Op::Put {
-            key: ckey.clone(),
-            row: opened_c.clone(),
+            key,
+            row: Row::new(row.kind, row.place, stamp(row.stamp.who), row.body),
         });
-        staged.insert(ckey, Some(opened_c));
     }
     if let Some(hrow) = existing_holders {
         bound = bound
             .expect(hkey.clone(), Expected::Version(hrow.version()))
-            .delete(hkey.clone());
-        staged.insert(hkey, None);
+            .delete(hkey);
     }
-
-    let overlay = OpenOverlay {
-        before: &view,
-        staged,
-        kinds,
-    };
-    bound = bound.and(core_memory::index_arrived(&overlay, &args.key, kinds));
-
+    let index = view.reindex(&args.key, &gate_ops, &bound);
     Ok(OpenHeldPlan {
         key: args.key.clone(),
         opened: true,
         gate_ops,
-        bound,
+        bound: bound.and(index),
     })
 }

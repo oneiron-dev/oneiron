@@ -22,10 +22,50 @@ use core_rows::memory::TABLE_ENTITY;
 use core_pack_api::VerbDecl;
 use core_pack::{CORE, CORE_PREFIXES, Tables};
 use crate::view::MadeByMemory;
-use core_base::register::{Name, Refusal};
+use core_base::register::{Name, Refusal, Register};
 use core_rows::scope::Place;
-use core_rows::store::{Batch, Draft, RowKey, Shape, View, Want, key_in_parts};
+use core_rows::store::{Batch, Draft, KindDecl, Op, ReaderRule, Row, RowKey, Shape, View, Want, key_in_parts};
 use std::collections::BTreeSet;
+
+/// The reader rules come from the Gate, even when Memory reads a proposed row.
+pub(super) struct KindedView<'a> {
+    pub inner: &'a dyn View,
+    pub kinds: &'a Register<KindDecl>,
+}
+
+impl View for KindedView<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.inner.get(key)
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.inner.scan(table, prefix)
+    }
+
+    fn seq(&self) -> u64 {
+        self.inner.seq()
+    }
+
+    fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
+        self.kinds.get(kind).map(|decl| decl.readers)
+    }
+}
+
+impl KindedView<'_> {
+    /// Only live rows and their companion changes belong in the shared index.
+    /// Versions retained beside them are private to replica reconciliation.
+    pub(super) fn reindex(&self, key: &RowKey, live: &[Op], bound: &Batch) -> Batch {
+        let mut after = core_gate_read::overlay::Overlay::new(self.inner);
+        after.lay(live);
+        for want in &bound.wants {
+            if let Want::Delete(key) = want {
+                after.lay(&[Op::Delete { key: key.clone() }]);
+            }
+        }
+        let view = KindedView { inner: &after, kinds: self.kinds };
+        core_memory::index_arrived(&view, key, self.kinds)
+    }
+}
 
 /// Tables no body writes, the core's own bodies included: the Gate's (receipts, keys of calls, held
 /// acts, intents) are made by the entries and this door; the Store's by `open`.

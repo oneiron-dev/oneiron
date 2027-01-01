@@ -13,14 +13,16 @@
 use crate::call::session::{self, Terms, Ticket};
 use crate::effect::broker::{self, Leaving};
 use crate::effect::rows::{
-    IntentKey, IntentOutcome, IntentRow, IntentState, Pending, Released, marker_of, read_intent,
+    IntentKey, IntentOutcome, IntentRow, IntentState, Pending, Released, read_intent,
 };
-use crate::effect::step::named::{Attempt, access, awaited_remaining_ms, issue, quote_for};
-use crate::effect::step::{TryAt, land, put_intent, record, refused_before_send};
-use crate::effect::{EffectReport, OutsidePort, words};
+use crate::effect::step::named::{
+    Attempt, access, awaited_remaining_ms, consume_uncovered, reauthorize,
+};
+use crate::effect::step::{TryAt, record, refused_before_send};
+use crate::effect::{EffectReport, OutsidePort, wipe, words};
 use crate::host::named::End as NamedEnd;
 use crate::live::{self, DuplexPreview};
-use crate::types::{CallId, HeldId, Receipt, ReceiptEnd, Times};
+use crate::types::{CallId, HeldId, Receipt, Times};
 use crate::verbs::VerbBody;
 use crate::{Gate, budget, call, meter};
 use core_base::fingerprint::{Id, Purpose};
@@ -175,11 +177,6 @@ impl Drop for PendingDuplex {
         wipe(&mut self.codec_state);
         wipe(&mut self.prior_clean);
     }
-}
-
-fn wipe(bytes: &mut [u8]) {
-    bytes.fill(0);
-    std::hint::black_box(bytes);
 }
 
 fn request_digest(bytes: &[u8]) -> Id {
@@ -439,19 +436,8 @@ pub(crate) fn launch(
         .as_deref()
         .cloned()
         .ok_or_else(meter::conflict)?;
-    let meter_reading = gate.read_metered(effect, times)?;
-    if row.tries != 0
-        || row.state != IntentState::IntentWritten
-        || meter_reading
-            .as_ref()
-            .is_some_and(|m| m.stage != meter::Stage::Intended)
-    {
-        return Err(meter::conflict());
-    }
-    let lease = meter_reading.as_ref().map(|m| &m.admission.lease);
-    if (attempt.amount != 0) != lease.is_some() || lease.map(|l| l.hold) != row.hold {
-        return Err(meter::conflict());
-    }
+    let lease = attempt.launch_lease(gate, &row, times)?;
+    let lease = lease.as_ref();
 
     // Check access (Grants, waiting row, read rows, bound envelope, deadline) BEFORE I/O.
     if let Err(r) = access(gate, &row, times) {
@@ -500,42 +486,24 @@ pub(crate) fn launch(
         }
     };
 
-    // Re-authorize with the trusted issuer & fence the meter BEFORE any I/O.
-    // Policy denials NEVER detour to HTTP and mark `denied` so rerun opens policy_hold / stops walk.
-    let mut authorize = || -> Result<(), Refusal> {
-        let quote = quote_for(port.as_ref(), &read, &row, &checked.named)?;
-        let (_, _, fresh) = issue(gate, &read, &row, &checked.named, &quote)?;
-        if quote != attempt.quote || fresh.amount != attempt.amount {
-            return Err(budget::unavailable());
-        }
-        if let Some(lease) = lease {
-            meter::named::fence(gate, lease, times)?;
-        }
-        Ok(())
-    };
-    if let Err(r) = authorize() {
+    // Issuer denials must not fall back to HTTP.
+    if let Err((r, _)) = reauthorize(
+        gate,
+        &read,
+        &row,
+        &attempt,
+        lease,
+        port.as_ref(),
+        &checked.named,
+    ) {
         let end_rec = DuplexEndRecord::Unavailable {
             word: r.word.clone(),
         };
         return finish_before_launch(gate, row, lease, end_rec, true, r, times, report);
     }
 
-    // Uncovered sends consume their single launch durably before calling the port.
     if lease.is_none() {
-        let mut started = row.clone();
-        started.tries = 1;
-        let batch = put_intent(gate, &started)?;
-        let clear = marker_of(&read.snapshot, &row.key).into_iter().collect();
-        report.receipts.push(land(
-            gate,
-            &row,
-            ReceiptEnd::IntentWritten,
-            None,
-            batch,
-            clear,
-            None,
-            times,
-        )?);
+        consume_uncovered(gate, &read, &row, report)?;
     }
     if port.observes_vault() {
         port.observe_vault(&gate.read_state(times));

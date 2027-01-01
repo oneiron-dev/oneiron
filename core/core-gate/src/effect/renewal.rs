@@ -11,7 +11,7 @@
 
 use super::broker::Leaving;
 use super::rows::WireRequest;
-use super::{OutsidePort, SendOutcome, words};
+use super::{OutsidePort, SendOutcome, wipe, words};
 use crate::Gate;
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
@@ -578,12 +578,6 @@ fn buy(
     let read = read_renewal_answer(far.status, &far.body);
     wipe(&mut far.body);
     read
-}
-
-/// Overwrites bytes that held a secret value: a best effort with no `unsafe`, as the broker's own.
-fn wipe(bytes: &mut [u8]) {
-    bytes.fill(0);
-    std::hint::black_box(bytes);
 }
 
 #[cfg(test)]

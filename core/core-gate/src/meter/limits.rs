@@ -186,10 +186,6 @@ pub(super) fn authorize(
 }
 
 pub(super) fn meters_in(view: &dyn View, q: &Quote, payer: Id) -> Result<Vec<Meter>, Refusal> {
-    meters(view, q, payer)
-}
-
-fn meters(view: &dyn View, q: &Quote, payer: Id) -> Result<Vec<Meter>, Refusal> {
     let mut same = Vec::new();
     for (_, row) in view.scan(&TABLE, b"e") {
         let m: Meter = row.read_in_form().map_err(|_| unavailable())?;
@@ -216,7 +212,7 @@ pub(super) fn slots(view: &dyn View, q: &Quote, payer: Id) -> Result<u32, Refusa
     if q.slots().is_none() {
         return Ok(0);
     }
-    occupied(&meters(view, q, payer)?, q)
+    occupied(&meters_in(view, q, payer)?, q)
 }
 
 impl Meter {
@@ -360,7 +356,7 @@ fn policy(
     adding: bool,
     now: Moment,
 ) -> Result<(Batch, budget::Room), Refusal> {
-    let all = meters(view, q, line.payer)?;
+    let all = meters_in(view, q, line.payer)?;
     // Recheck at use: the issuer may have suspended this scope since reservation.
     if all.iter().any(|m| m.blocks(q)) {
         return Err(no_room());

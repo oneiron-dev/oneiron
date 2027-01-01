@@ -4,6 +4,7 @@
 //! the sealed capsule.
 
 use super::*;
+use crate::effect::wipe;
 use crate::types::ReadState;
 use core_base::fingerprint::Purpose;
 use core_secret::{Envelope, seal_for_machine};
@@ -80,6 +81,152 @@ impl EgressDecision {
     }
 }
 
+/// Borrow the same facts at reservation and dispatch. Only a recorded decision
+/// needs owned provider data and a digest of the policy in that snapshot.
+pub(crate) struct Assessment<'a> {
+    pub(super) gate: &'a Gate,
+    pub(super) read: &'a ReadState,
+    pub(super) key: IntentKey,
+    verb: &'a Name,
+    pub(super) place: Place,
+    pub(super) person: Option<Id>,
+    pub(crate) hold: Option<HoldId>,
+    quote: Option<&'a Quote>,
+    line: Option<LineId>,
+    pub(crate) amount: Option<u64>,
+    pub(crate) room: Option<u64>,
+}
+
+impl<'a> Assessment<'a> {
+    pub(crate) fn new(
+        gate: &'a Gate,
+        read: &'a ReadState,
+        key: IntentKey,
+        verb: &'a Name,
+        place: Place,
+        person: Option<Id>,
+        hold: Option<HoldId>,
+    ) -> Self {
+        Self {
+            gate,
+            read,
+            key,
+            verb,
+            place,
+            person,
+            hold,
+            quote: None,
+            line: None,
+            amount: None,
+            room: None,
+        }
+    }
+
+    pub(crate) fn for_row(gate: &'a Gate, read: &'a ReadState, row: &'a IntentRow) -> Self {
+        Self::new(
+            gate,
+            read,
+            row.key,
+            &row.verb,
+            row.place,
+            row.for_whom.person_id(),
+            row.hold,
+        )
+    }
+
+    pub(crate) fn quoted(mut self, quote: &'a Quote) -> Self {
+        self.line = Some(quote.request.hold.line);
+        self.amount = Some(quote.request.hold.amount);
+        self.quote = Some(quote);
+        self
+    }
+
+    pub(super) fn reserved(mut self, meter: &'a Meter) -> Self {
+        self = self.quoted(&meter.quote);
+        self.line = Some(meter.admission.lease.line);
+        self
+    }
+
+    pub(crate) fn decision(&self, outcome: EgressOutcome, word: Option<Name>) -> EgressDecision {
+        let (policy_version, policy_digest) =
+            policy_stamp(self.gate, &self.read.snapshot, self.line);
+        let shortfall = self
+            .amount
+            .zip(self.room)
+            .map(|(amount, room)| amount.saturating_sub(room));
+        EgressDecision {
+            effect: self.key.sent_under(),
+            call: self.key.call,
+            verb: self.verb.clone(),
+            place: self.place,
+            person: self.person,
+            provider: self.quote.map(|q| q.provider.clone()),
+            account: self.quote.map(|q| q.account.clone()),
+            line: self.line,
+            hold: self.hold,
+            quote_amount: self.amount,
+            room: self.room,
+            shortfall,
+            policy_version,
+            policy_digest,
+            outcome,
+            word,
+            at: self.read.times.authority,
+        }
+    }
+
+    pub(crate) fn refused(
+        &self,
+        outcome: EgressOutcome,
+        r: Refusal,
+    ) -> (Refusal, Option<EgressDecision>) {
+        let decision = self.decision(outcome, Some(r.word.clone()));
+        (r, Some(decision))
+    }
+
+    pub(crate) fn admitted(&self, after_hold: bool) -> EgressDecision {
+        let outcome = if after_hold {
+            EgressOutcome::ApprovedAfterHold
+        } else {
+            EgressOutcome::Admitted
+        };
+        EgressDecision {
+            shortfall: Some(0),
+            ..self.decision(outcome, None)
+        }
+    }
+}
+
+pub(crate) fn decision_for_intent(
+    gate: &Gate,
+    read: &ReadState,
+    row: &IntentRow,
+    outcome: EgressOutcome,
+    word: Option<Name>,
+) -> EgressDecision {
+    let view = &read.snapshot;
+    let mut review = Assessment::for_row(gate, read, row);
+    let meter = row
+        .hold
+        .and_then(|h| pointer(view, &key(b'h', h.0)).ok().flatten())
+        .and_then(|effect| find(view, effect).ok().flatten());
+    if let Some((m, _)) = &meter {
+        review = review.reserved(m);
+    } else if let Some(hold) = row.hold.and_then(|h| core_line::read_hold_row(view, &h)) {
+        review.line = Some(hold.line);
+        review.amount = Some(hold.amount);
+    }
+    if let Some(id) = review.line
+        && let Some(line) = core_line::read_line(view, &id)
+        && gate.tables.keys.get(&core_line::KEY_CAP).is_some()
+        && let Ok(core_line::Cap::AtMost(cap)) = budget::limit_in(gate, view, &line)
+    {
+        let count = core_line::read_line_count(view, &id).unwrap_or_default();
+        review.room = Some(cap.saturating_sub(count.held.saturating_add(count.spent)));
+    }
+    review.decision(outcome, word)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct StoredEgressDecision {
     reference: EgressDecisionRef,
@@ -110,11 +257,6 @@ fn next_ordinal(view: &dyn View, effect: Id) -> Result<u32, Refusal> {
         .scan(&crate::kinds::TABLE_LOCAL, &key_prefix(effect))
         .len();
     u32::try_from(count).map_err(|_| no_room())
-}
-
-fn wipe(bytes: &mut [u8]) {
-    bytes.fill(0);
-    std::hint::black_box(bytes);
 }
 
 fn scrub_opt(gate: &Gate, value: Option<String>) -> Option<String> {
@@ -207,20 +349,17 @@ pub(crate) fn record_batch(
     let ordinal = next_ordinal(&read.snapshot, decision.effect)?;
     let row_key = egress_decision_key(decision.effect, ordinal);
     let bind = binding(&row_key)?;
-    let mut plain = core_rows::form::encode(&decision).map_err(|_| unavailable())?;
     let to = gate.keystore.receiving_key()?;
+    let mut plain = core_rows::form::encode(&decision).map_err(|_| unavailable())?;
     let sealed = seal_for_machine(
         &read.crypto_policy(),
         &to,
         PURPOSE_EGRESS_DECISION,
         &bind,
         &plain,
-    )?
-    .sealed()
-    .map_err(|_| unavailable())?
-    .into_parts()
-    .0;
+    );
     wipe(&mut plain);
+    let sealed = sealed?.sealed().map_err(|_| unavailable())?.into_parts().0;
     let stored = StoredEgressDecision {
         reference: decision.safe_ref(),
         sealed,
@@ -233,32 +372,6 @@ pub(crate) fn record_batch(
     )
     .map_err(|_| unavailable())?;
     Ok(Batch::new().expect(row_key, Expected::Absent).put(draft))
-}
-
-/// Evaluates room and shortfall against `budget.limits` and `line_cap` for sealed decision facts.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn room_and_shortfall(
-    snapshot_bytes: &[u8],
-    quote: &Quote,
-    place: Place,
-    payer: Id,
-    at: Moment,
-    line_cap: Option<u64>,
-    active_uses: &[crate::host::named::ActiveUse],
-    project: Option<&str>,
-    purpose: Option<&str>,
-) -> (Option<u64>, Option<u64>) {
-    period::policy_room_and_shortfall(
-        snapshot_bytes,
-        quote,
-        place,
-        payer,
-        at,
-        line_cap,
-        active_uses,
-        project,
-        purpose,
-    )
 }
 
 impl Gate {
@@ -297,9 +410,9 @@ impl Gate {
                 &bind,
                 &stored.sealed,
             )?;
-            let decision: EgressDecision =
-                core_rows::form::decode(&plain).map_err(|_| unavailable())?;
+            let decision = core_rows::form::decode::<EgressDecision>(&plain);
             wipe(&mut plain);
+            let decision = decision.map_err(|_| unavailable())?;
             if decision.safe_ref() != stored.reference {
                 return Err(conflict());
             }

@@ -10,7 +10,7 @@
 
 use super::plain_read::PlainRead;
 use super::rows::{Carried, IntentRow, RequestFrame, WireRequest};
-use super::{LookUp, OutsidePort, SendOutcome, renewal, words};
+use super::{LookUp, OutsidePort, SendOutcome, renewal, wipe, words};
 use crate::Gate;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -691,13 +691,6 @@ fn wire_of(leaving: &Leaving, frame: Option<RequestFrame>, placed: Option<&Place
             within_ms: leaving.within_ms,
         },
     }
-}
-
-/// Overwrites bytes that held a secret value. A best effort with no `unsafe` and no outside crate
-/// (as Secret's own wipe; its notes, secret-2).
-fn wipe(bytes: &mut [u8]) {
-    bytes.fill(0);
-    std::hint::black_box(bytes);
 }
 
 fn check_embedder_placement(placement: &core_secret::broker::Placement) -> Result<(), Refusal> {

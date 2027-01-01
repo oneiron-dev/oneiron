@@ -1,17 +1,7 @@
-//! The door's side of a plain read (`call::plain_read` judges it). One that would leave its receipt alone makes no
-//! commit at all ([`Writer::apply_nothing`]; row plain-reads-leave-no-signed-receipt). One a hook left a note on has a
-//! commit, which waits for the disk (row read-receipts-reach-disk-as-one-group): the door checks it again on its final
-//! ops, which may hold only the receipt's own rows, its signature and at most one measurement row of its call, and
-//! applies it with [`core_store::WriteHandle::apply_or_wait`]. A commit that waits gives no `ProofOfCommit`, so it does
-//! not move [`Writer::last_proof`]. The Gate's calls here write the commits that wait, as a host must before anything
-//! leaves the machine, at `stop`, and at the age bound of its loop.
-//!
-//! The acts of one line of calls wait the same way (row the-calls-of-one-line-reach-the-disk-together): from
-//! [`Gate::begin_line`] to [`Gate::end_line`] the commit of an act that writes rows of the vault alone
-//! ([`only_rows_of_the_vault`]) waits for the others of its line, and the line's end writes them as one record with one
-//! sync, before any of them is answered. Each act is still checked, signed and published in its own commit, so whoever
-//! reads the Store while the line runs is handed no receipt without its signature. A crash before the line's end may
-//! lose acts of it, whole ones and the last first; none of them was answered.
+//! A plain read without a receipt still checks its expectations. Reads leaving
+//! only receipt rows may wait for a group sync, as may vault-only writes in a
+//! line of calls. Each commit is signed and published independently. A host must
+//! drain the line before answering any call because a crash can lose its tail.
 
 use super::{TABLE_RECEIPT_PLACE_OPENING, TABLE_RECEIPT_SIGNATURE, Writer, receipt_key};
 use crate::Gate;
@@ -22,8 +12,7 @@ use core_rows::time::{Step, StepHandle};
 use core_store::Landed;
 use std::time::Duration;
 
-/// True when every op puts a row of the receipt `receipt` ([`is_its_row`]), and at most one puts the measurement
-/// row of `call`: the only final ops a plain read's commit waits with.
+/// A receipt may carry at most one measurement for this call.
 fn only_its_receipt(ops: &[Op], receipt: &ReceiptId, call: &CallId) -> bool {
     let measurement = crate::call::measurement::measurement_key(call);
     let mut measured = false;
@@ -37,7 +26,6 @@ fn only_its_receipt(ops: &[Op], receipt: &ReceiptId, call: &CallId) -> bool {
     })
 }
 
-/// A row of the receipt `receipt`: its head, its signature, one of its lines or of its places' openings.
 fn is_its_row(key: &RowKey, receipt: &ReceiptId) -> bool {
     let its = [
         crate::kinds::TABLE_RECEIPT_LINE,
@@ -50,9 +38,7 @@ fn is_its_row(key: &RowKey, receipt: &ReceiptId) -> bool {
         || *key == RowKey::by_id(TABLE_RECEIPT_SIGNATURE, receipt.0)
 }
 
-/// True when every op puts or deletes a row of Memory's or of the Gate's own tables or the nonce of a proved call, or
-/// owes work: the only final ops an act of a line of calls waits with. An act that writes any other table (a pack's,
-/// Secret's, Run's) or uses large bytes is on the disk before the next call begins, as outside a line.
+/// Pack, Secret, Run and blob writes must reach disk before the next call.
 fn only_rows_of_the_vault(ops: &[Op]) -> bool {
     let of_the_vault = [
         Name::new("memory"),

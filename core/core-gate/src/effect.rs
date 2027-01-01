@@ -1,43 +1,10 @@
-//! G7-effect: an effect that leaves the Store (step 2, 4.4 item 2 and seam 5; step 3, 1.17 the
-//! rows from "bind and journal" to "send again; or ask"; GA-5, GA-9): a send, a charge, a key
-//! handed out. It cannot be in the commit. Three steps: a commit that binds the answer and
-//! journals the intent; the effect; a commit with the outcome, the receipt and the spent answer.
+//! An effect leaves the Store between two durable commits. The first binds any
+//! held answer and journals each request under its act and request number.
+//! The second records the outcome and spends the answer. A lost acknowledgement
+//! is an unknown outcome until a lookup or the owner's decision settles it.
 //!
-//! SEAM (keep the names and signatures): [`OutsideRequest`], [`SendOutcome`], [`LookUp`],
-//! [`OutsidePort`], [`journal`], [`work`].
-//!
-//! For the builders of `call` and `tick` (all `pub(crate)`):
-//! - [`journal`]`(view, header, requests, hold, times)`: "bind and journal", joined into the act's
-//!   own commit (end `IntentWritten`): one row of `gate.intent` per request, keyed by the act's id
-//!   and the request's number, with the marker `gate.intent_open` each; for an act resumed from a
-//!   held act (`Origin::HeldResume`) the settled answer is bound to it in the same batch (`call`
-//!   does not bind it again). [`journal_with`] is the same with [`JournalFacts`]: what the request
-//!   carries out (the route and the rows the view served), which the seam's header does not carry.
-//!   Whether a request is safe to send again and the envelope it is bound to come with each request.
-//! - [`read_outside`]`(gate, header, carried, port, operation, number, request, times)`: a read
-//!   outside, sent inside the act; that it leaves is committed first ([`ReadLeft`]).
-//!   [`read_outside_of_act`] is the same with the act's hold and the rows it read, for a PAID read (need WEB-N2):
-//!   sent once for its act, whose row ([`PaidRead`]) hands an act run again the first answer.
-//! - [`work`]`(gate, times)`: once per tick; [`work_report`] gives the same with what waits, what
-//!   is not available here, what the fence stopped, and the count of sends and look-ups.
-//! - [`route_settled`]`(gate, ask, times)`: `tick` calls it FIRST for every `checkin.settled`
-//!   marker. `Some(..)`: the ask was the Gate's own ask about an unknown send and is settled here
-//!   ([`settle_unknown`]; the marker is cleared in that commit). `None`: not an intent's ask; hand
-//!   it to `call::resume_held` / `call::drop_held`.
-//! - [`settle_unknown`]`(gate, intent, decision, times)`: the owner's proved decision.
-//! - [`outcomes_of`]`(view, call)`: the outcomes of an act's requests, for a host.
-//! - [`hold_move_for_act`]`(gate, view, call)`: for `receive` on a line's issuer, the hold's move
-//!   once an arrived act's intents all have outcomes (this machine settles only as the issuer).
-//! - The tries of the Run work kind `gate.send` ([`rows::KIND_SEND_WORK`]) are this module's:
-//!   `tick` must not claim or start them; Run's `lease_over` on them is harmless.
-//!
-//! The lower notions' own moves do the work: Run (`enqueue`, `claim`, `start`, `fence_check`,
-//! `end`, `confirm`, `after_restart`, `lease_over`, `next_try`, `take_again`, `write_off`), Line
-//! (`settle`, `give_back`, `on_unknown_outcome`), Check-in (`bind`, `spend`, `open`), Secret
-//! (`admit_use`, `place`, `strip_answer`, `mask_known_values`), Scope (`Route::check_all`).
-
-// The entries that call this module (`call`, `tick`) are built by other builders in this wave.
-#![cfg_attr(not(test), allow(dead_code))]
+//! `tick` routes settled asks here before resuming held acts. Run tries of kind
+//! `gate.send` belong to this module and must not be claimed by ordinary workers.
 
 pub mod broker;
 pub mod duplex;
@@ -82,6 +49,22 @@ pub(crate) use read::{OfItsAct, read_outside_of_act};
 pub(crate) use step::named::PrepareError;
 pub(crate) use rows::settle_proposal_hold;
 pub(crate) use step::{end_unconfirmed, proved_unsent, this_machine, verified_limits};
+
+/// Called only after excluding sent and unknown outcomes. Line records
+/// whether no bytes could have left or a later check established absence.
+pub(crate) fn unsent_reason(outcomes: &[(u16, IntentOutcome)]) -> core_line::NotHappened {
+    if outcomes.iter().all(|(_, o)| matches!(o, IntentOutcome::Failed { before_send: true, .. })) {
+        core_line::NotHappened::RefusedBeforeSent
+    } else {
+        core_line::NotHappened::SurelyNotSent
+    }
+}
+
+/// Best-effort clearing of temporary secret-bearing buffers.
+pub(crate) fn wipe(bytes: &mut [u8]) {
+    bytes.fill(0);
+    std::hint::black_box(bytes);
+}
 
 /// One effect outside a body asks for, through an operation of a declared port whose reach is an effect outside
 /// (`core_pack_api::CoreCalls::call_port`). The Gate does not send it then: it is journalled with the act's commit
@@ -1095,11 +1078,6 @@ pub mod words {
     }
 }
 
-/// The words of this module, for `tables::gate_word_lists` (see `NOTES-J1.md`).
-pub(crate) fn words() -> Vec<Name> {
-    words::words()
-}
-
 /// The purposes this module makes ids under (for the check that no purpose is declared twice).
 pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
     vec![
@@ -1395,8 +1373,7 @@ fn recipients_as_judged(envelope: &core_pack_api::BoundEnvelope, judged_for: &[c
     ))
 }
 
-/// "Bind and journal": the rows of the intents of one act (the act's id, each request, the id of
-/// its hold), to be joined into the act's commit; with the marker `gate.intent_open` for `tick`.
+#[cfg(test)]
 pub(crate) fn journal(
     view: &dyn View,
     header: &ActHeader,
@@ -1407,7 +1384,7 @@ pub(crate) fn journal(
     journal_with(view, header, requests, hold, &JournalFacts::default(), times)
 }
 
-/// [`journal`], with what the header does not carry.
+/// Intents and their open markers must land in the act's own commit.
 pub(crate) fn journal_with(
     view: &dyn View,
     header: &ActHeader,
