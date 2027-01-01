@@ -1017,10 +1017,12 @@ mod tests {
             data["result"]["output"].clone()
         }
 
-        fn listen(&mut self, id: u64, verb: Name, ms: Option<u64>) {
-            let open = self.open(1, id, verb, ms);
+        fn listen(&mut self, conn: u64, id: u64, verb: Name, ms: Option<u64>) -> CoalescePolicy {
+            let open = self.open(conn, id, verb, ms);
+            let policy = open.policy;
             self.answer(open);
-            self.update(1, id);
+            self.update(conn, id);
+            policy
         }
 
         fn answer(&mut self, open: SubOpen) {
@@ -1083,29 +1085,27 @@ mod tests {
     }
 
     #[test]
-    fn plain_sub_open_without_batch_opt_in_sends_sub_data_not_sub_batch() {
-        let mut readers = Readers::new();
-        for (id, ms) in [(1, Some(0)), (2, Some(0)), (3, None)] {
-            readers.listen(id, READ_INVITATIONS, ms);
-        }
-        readers.invite("LegacyAgent");
-        readers.flush();
-        for id in 1..=3 {
-            readers.update(1, id);
-        }
-        readers.stop();
-    }
-
-    #[test]
     fn oversized_sub_close_returns_an_rpc_error_and_keeps_subscriptions_live() {
         let mut readers = Readers::new();
-        readers.listen(1, READ_INVITATIONS, None);
+        for (id, delay, policy) in [
+            (1, None, CoalescePolicy::default()),
+            (2, Some(0), CoalescePolicy::immediate()),
+            (3, Some(0), CoalescePolicy::immediate()),
+        ] {
+            assert_eq!(readers.listen(1, id, READ_INVITATIONS, delay), policy);
+        }
+        let unbatched_updates = |readers: &mut Readers, label| {
+            readers.invite(label);
+            readers.flush();
+            for id in 1..=3 {
+                readers.update(1, id);
+            }
+        };
+        unbatched_updates(&mut readers, "LegacyAgent");
         let close = json!({"ids": (1..=257).collect::<Vec<_>>()});
         readers.peer(1).send("sub.close_batch", 42, close);
         assert_eq!(readers.read(1, "rpc.response", 42)["error"]["code"], -32600);
-        readers.invite("Still live");
-        readers.flush();
-        readers.update(1, 1);
+        unbatched_updates(&mut readers, "Still live");
         readers.stop();
     }
 
@@ -1115,7 +1115,7 @@ mod tests {
         let mut entries = Vec::new();
         let bytes = sub_line(Ok(json!({"text":"x".repeat(600*1024)})), 1).into_bytes();
         for id in 1..=2 {
-            readers.listen(id, READ_INVITATIONS, Some(16));
+            readers.listen(1, id, READ_INVITATIONS, Some(16));
             let sub = &readers.book.active[&(ConnId(1), id)];
             entries.push(SubBatchEntry {
                 id,
@@ -1138,8 +1138,8 @@ mod tests {
     fn burst_coalesces_into_one_eval_and_respects_max_wait_and_batch_frame() {
         for budget in [FLUSH_TURN_BUDGET, Duration::ZERO] {
             let mut readers = Readers::new();
-            readers.listen(1, READ_INVITATIONS, None);
-            readers.listen(2, PEOPLE_READ, None);
+            readers.listen(1, 1, READ_INVITATIONS, None);
+            readers.listen(1, 2, PEOPLE_READ, None);
             let start = Instant::now();
             for (round, count, gap, due, total) in [(1, 10, 2, 40, 10), (2, 6, 10, 50, 16)] {
                 let at = start + ms(round * 100);
@@ -1258,9 +1258,7 @@ mod tests {
         let mut readers = Readers::new();
         for conn in 1..=2 {
             for id in 1..=3 {
-                let open = readers.open(conn, id, READ_INVITATIONS, None);
-                readers.answer(open);
-                readers.update(conn, id);
+                readers.listen(conn, id, READ_INVITATIONS, None);
             }
         }
         readers.invite("Barrier");
@@ -1313,21 +1311,10 @@ mod tests {
     }
 
     #[test]
-    fn coalesce_policy_validates_bounds_and_zero_immediate_mode() {
+    fn coalescing_caps_the_delay_and_rejects_out_of_range_requests() {
         let mut readers = Readers::new();
-        for (id, delay, policy) in [
-            (1, Some(0), CoalescePolicy::immediate()),
-            (2, None, CoalescePolicy::default()),
-        ] {
-            let open = readers.open(1, id, READ_INVITATIONS, delay);
-            assert_eq!(open.policy, policy);
-            readers.answer(open);
-            readers.update(1, id);
-        }
-        let long = readers.open(1, 3, READ_INVITATIONS, Some(100));
-        assert_eq!(long.policy.debounce, ms(DEFAULT_MAX_WAIT_MS));
-        readers.answer(long);
-        readers.update(1, 3);
+        let long = readers.listen(1, 3, READ_INVITATIONS, Some(100));
+        assert_eq!(long.debounce, ms(DEFAULT_MAX_WAIT_MS));
         for (name, limit) in [
             ("coalesce_ms", MAX_COALESCE_MS),
             ("max_wait_ms", MAX_MAX_WAIT_MS),

@@ -179,13 +179,13 @@ fn steps() -> impl Strategy<Value = Vec<(bool, Step)>> {
 type Turns = BTreeSet<String>;
 type Checked = Result<(), TestCaseError>;
 
-/// The lead, its room and the key folder of its starts, with what the law says of them.
+#[derive(Default)]
 struct Lead {
     room: Room,
-    folder: tempfile::TempDir,
+    // No folder until the first start, or after moving to another machine.
+    folder: Option<tempfile::TempDir>,
     /// Each opening, with the words it showed.
     opened: Vec<(String, Vec<String>)>,
-    /// What is owed.
     owes: Turns,
     /// What landed since the last start that read the room, and what had not ended on the pages it read.
     fresh: Turns,
@@ -200,30 +200,11 @@ struct Lead {
     /// Those that a turn on another machine showed, of which a start was told that could not read all: they may be
     /// shown once more.
     again: Turns,
-    /// Whether the next start has another key folder, and whether it has the room alone to go by.
-    moved: bool,
+    /// Until a start reads the room successfully it cannot rely on a previous read.
     alone: bool,
 }
 
 impl Lead {
-    fn new() -> Self {
-        Self {
-            room: Room::default(),
-            folder: tempfile::tempdir().unwrap(),
-            opened: Vec::new(),
-            owes: Turns::new(),
-            fresh: Turns::new(),
-            open: Turns::new(),
-            late: Turns::new(),
-            untold: Turns::new(),
-            waits: Turns::new(),
-            slow: Turns::new(),
-            again: Turns::new(),
-            moved: true,
-            alone: true,
-        }
-    }
-
     fn step(&mut self, step: Step) -> Checked {
         let now = self.now();
         match step {
@@ -260,10 +241,9 @@ impl Lead {
                 self.room.ends(openings, which);
             }
             Step::Moves => {
-                self.folder = tempfile::tempdir().unwrap();
+                self.folder = None;
                 self.owes.clear();
                 self.waits.clear();
-                (self.moved, self.alone) = (true, true);
             }
             Step::Starts(most, meets) => self.starts(most, &meets)?,
         }
@@ -283,7 +263,7 @@ impl Lead {
         let between = meets.between.then(|| self.arrived(self.now()));
         self.untold.extend(between.clone());
         self.late.extend(self.untold.iter().cloned());
-        let lost = meets.cut || self.moved;
+        let lost = meets.cut || self.folder.is_none();
         self.alone |= lost;
 
         let mut came = std::mem::take(&mut self.untold);
@@ -296,9 +276,13 @@ impl Lead {
             ..Arrived::default()
         };
         let (mut pages, mut unread) = (Pages::new(&newest, &self.room), Vec::new());
-        let (folder, me) = (Some(self.folder.path()), json!("lead"));
+        let folder = self
+            .folder
+            .get_or_insert_with(|| tempfile::tempdir().unwrap())
+            .path();
+        let me = json!("lead");
         self.room.refuses.set(meets.refused);
-        let mut words = Words::find(folder, ROOM, &me, &mut pages, &arrived, &mut unread);
+        let mut words = Words::find(Some(folder), ROOM, &me, &mut pages, &arrived, &mut unread);
         let first = words.next(ROOM, most, SIZE);
         if let Ok(read) = self.room.whole(&first) {
             words.take(&first, &read, &|_| false);
@@ -309,11 +293,9 @@ impl Lead {
         let read: Turns = pages.turns().map(|t| text_of(&t["turn"])).collect();
         prop_assert!(!words.again);
 
-        self.moved = false;
-
         let owed: Vec<String> = words.owed.iter().map(|w| w.spot.turn.clone()).collect();
         // What could not be looked at waits for the next start, and what waited has been.
-        let file = Kept::file(self.folder.path(), ROOM).unwrap();
+        let file = Kept::file(folder, ROOM).unwrap();
         let kept = Kept::read(&file, &me).unwrap();
         prop_assert!(kept.late.is_empty() || !unread.is_empty());
         let told: Turns = self.waits.union(&came).cloned().collect();
@@ -347,7 +329,6 @@ impl Lead {
         }
 
         let count = words.whole.len();
-        // It reads whole as many as it has room for.
         let used = chars_of(&words.said(ROOM).concat());
         prop_assert!(!all || used > most || count == owed.len());
         let refs = words.refs(count);
@@ -455,7 +436,7 @@ proptest! {
     /// incomplete reads keep their outstanding words for the next start.
     #[test]
     fn a_word_is_owed_until_a_turn_that_showed_it_has_ended(steps in steps()) {
-        let mut lead = Lead::new();
+        let mut lead = Lead::default();
         for (moves, step) in steps {
             lead.room.now += u64::from(moves);
             lead.step(step)?;
@@ -550,7 +531,6 @@ fn reading_leaves_a_start_half_of_its_time() {
     assert_eq!((pages.older.len(), unread.len()), (1, 1));
     assert_eq!(words.owed.len(), 7);
     assert_eq!(words.refs(0), ["words owed from 0"]);
-    // It has room for all of them, and reads whole what one read brings.
     words.read_on(&room, ROOM, 100_000, SIZE).unwrap();
     assert_eq!((words.whole.len(), words.owed.len()), (2, 7));
 }
@@ -622,7 +602,6 @@ fn a_word_is_shown_whole_with_its_author_and_how_it_came() {
             "  | three"
         ]
     );
-    // A mark that stands on it is told in its line, as in every line that shows a turn.
     turn["messages"][1]["reactions"] =
         json!([{"mark": "👍", "by": [{"reactor": {"Person": "0d"}}]}]);
     word.relayed = true;
@@ -630,7 +609,6 @@ fn a_word_is_shown_whole_with_its_author_and_how_it_came() {
         word.lines(&turn, "0a")[0],
         "- turn 0b in room 0a, by 0c, relayed (not Owner-signed), at 5, marked \"👍\" by 0d (4 lines):"
     );
-    // A long text is kept in full pieces: it reads on where it was cut.
     let long = "x".repeat(PIECE);
     let turn = json!({"messages": [{"text": long}, {"text": "y"}]});
     assert!(words_in(&turn).ends_with("xy"));

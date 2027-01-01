@@ -1847,12 +1847,8 @@ mod tests {
     }
 
     #[test]
-    fn a_route_with_no_prefix_has_the_space_its_model_had_before_an_offer_could_state_one() {
+    fn offers_without_body_fields_preserve_the_legacy_space_with_or_without_prefixes() {
         assert_eq!(space("", ""), Id::of(PURPOSE_SPACE, &[b"fam/m", b"m"]));
-    }
-
-    #[test]
-    fn a_route_with_no_body_field_keeps_the_space_it_had_by_its_prefixes() {
         for (question, document) in [("query: ", "passage: "), ("query: ", ""), ("", "passage: ")] {
             let parts = ["fam/m", "m", question, document].map(str::as_bytes);
             assert_eq!(space(question, document), Id::of(PURPOSE_SPACE, &parts));

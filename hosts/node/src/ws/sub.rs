@@ -1042,7 +1042,6 @@ mod tests {
             route.active_subs.insert(sub_id, 1);
             route.pending_rpc.insert(rpc_id);
             let sink = route.sink();
-            // Enqueue: SubData(v1), then RpcResponse, then newer SubData(v2) before drain.
             sink.push_sub(sub_id, 1, v1, true, false).unwrap();
             route.back.send(Outbound::RpcResponse {
                 id: rpc_id,
@@ -1051,23 +1050,15 @@ mod tests {
             sink.push_sub(sub_id, 1, v2.clone(), true, false).unwrap();
 
             route.drain_ready();
-            // Exactly two items remain: SubData(v2) FIRST (causal order preserved!), RpcResponse SECOND.
-            prop_assert_eq!(route.queue.len(), 2);
-            match route.queue.pop_front().unwrap() {
-                Outbound::SubData { id, generation, bytes, .. } => {
-                    prop_assert_eq!(id, sub_id);
-                    prop_assert_eq!(generation, 1);
-                    prop_assert_eq!(bytes, v2);
-                }
-                _ => prop_assert!(false, "expected coalesced SubData before RpcResponse"),
-            }
-            match route.queue.pop_front().unwrap() {
-                Outbound::RpcResponse { id, answer } => {
-                    prop_assert_eq!(id, rpc_id);
-                    prop_assert_eq!(answer.unwrap().into_parts().0, rpc_body);
-                }
-                _ => prop_assert!(false, "expected RpcResponse second"),
-            }
+            let Some(Outbound::SubData { id, generation, bytes, .. }) = route.pop_outbound() else {
+                panic!("expected coalesced SubData before RpcResponse");
+            };
+            prop_assert_eq!((id, generation, bytes), (sub_id, 1, v2));
+            let Some(Outbound::RpcResponse { id, answer }) = route.pop_outbound() else {
+                panic!("expected RpcResponse second");
+            };
+            prop_assert_eq!((id, answer.unwrap().into_parts().0), (rpc_id, rpc_body));
+            prop_assert!(route.pop_outbound().is_none());
         }
         #[test]
         fn a_newer_single_push_replaces_its_batch_slot_ahead_of_the_rpc(

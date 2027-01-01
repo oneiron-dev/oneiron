@@ -1347,22 +1347,11 @@ mod tests {
     }
 
     fn suffix(whole: &TranscriptScan, from: u64) -> TranscriptScan {
-        TranscriptScan {
-            from,
-            bytes: whole.bytes,
-            inputs: whole
-                .inputs
-                .iter()
-                .filter(|row| row.row >= from)
-                .cloned()
-                .collect(),
-            work_rows: whole
-                .work_rows
-                .iter()
-                .copied()
-                .filter(|&(r, _)| r >= from)
-                .collect(),
-        }
+        let mut scan = whole.clone();
+        scan.from = from;
+        scan.inputs.retain(|row| row.row >= from);
+        scan.work_rows.retain(|&(row, _)| row >= from);
+        scan
     }
 
     fn check_stretch(

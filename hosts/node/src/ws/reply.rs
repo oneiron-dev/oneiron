@@ -80,21 +80,16 @@ mod tests {
             });
 
             for &(id, expected) in answers {
-                let mut received = Vec::new();
-                let count = expected.len().div_ceil(chunk).max(1);
+                let mut pieces = expected.chunks(chunk);
+                let count = pieces.len().max(1);
                 for seq in 0..count {
                     let frame = receive(&mut peer);
                     assert_eq!(frame.kind, "rpc.response");
                     assert_eq!(frame.id, id);
                     assert_eq!(frame.seq, seq as u64);
                     assert_eq!(frame.last, Some(seq + 1 == count));
-                    assert_eq!(
-                        frame.payload.len(),
-                        chunk.min(expected.len() - received.len())
-                    );
-                    received.extend(frame.payload);
+                    assert_eq!(frame.payload, pieces.next().unwrap_or_default());
                 }
-                assert_eq!(received, expected);
             }
         });
     }

@@ -106,16 +106,20 @@ mod tests {
     use super::*;
     use crate::forms::Forms;
 
-    /// Whoever asks for the schema of `setting.set`'s input reads there how `recall.floor` is
-    /// written: the three ways to name an entry, the pair it holds, and the unit.
     #[test]
-    fn the_schema_of_a_set_says_how_the_floors_of_ranked_search_are_written() {
+    fn setting_set_describes_ranked_search_floors_store_defaults_and_the_fence_disclaimer() {
+        use core_gate::tables::{FREE, MEMORY_DEFAULT, keys};
+
         let forms = Forms::of(&core_gate::tables::core_decl().unwrap(), &[], &[]);
         let schema = forms.schema(&Name::new(SLOT_VALUE)).unwrap();
         let says = schema["description"].as_str().unwrap();
-        let (_, of_floors) = says
-            .split_once(pack_recall_ranking::keys::FLOOR.as_str())
-            .unwrap();
+        let after = |key: Name| {
+            let (_, text) = says
+                .split_once(key.as_str())
+                .unwrap_or_else(|| panic!("missing {key:?} in {says}"));
+            text
+        };
+        let of_floors = after(pack_recall_ranking::keys::FLOOR);
         for word in [
             "`<space>`",
             "`<space>/<kind>`",
@@ -128,17 +132,8 @@ mod tests {
         ] {
             assert!(of_floors.contains(word), "{word}: {says}");
         }
-    }
 
-    /// Row a-vault-is-larger-than-its-memory: whoever asks for the schema of `setting.set`'s input reads the
-    /// default of the store's number of memory and of its room, each in the words the Setting itself gives.
-    #[test]
-    fn the_schema_of_a_set_says_the_defaults_of_the_stores_memory_and_of_its_room() {
-        use core_gate::tables::{FREE, MEMORY_DEFAULT, keys};
-        let forms = Forms::of(&core_gate::tables::core_decl().unwrap(), &[], &[]);
-        let schema = forms.schema(&Name::new(SLOT_VALUE)).unwrap();
-        let says = schema["description"].as_str().unwrap();
-        let (_, of_memory) = says.split_once(keys::MEMORY_BYTES.as_str()).unwrap();
+        let of_memory = after(keys::MEMORY_BYTES);
         let (of_memory, of_room) = of_memory.split_once(keys::ROOM_BYTES.as_str()).unwrap();
         assert!(
             of_memory.contains(&format!("Its default is {MEMORY_DEFAULT}.")),
@@ -147,16 +142,8 @@ mod tests {
         let room_default = format!("Its default is the disk's own end (\"{FREE}\").");
         assert!(of_room.contains(&room_default), "{says}");
         assert!(of_room.contains("store.no_room"), "{says}");
-    }
 
-    #[test]
-    fn the_schema_of_a_set_explains_disclaim_responsibility_in_plain_words() {
-        let forms = Forms::of(&core_gate::tables::core_decl().unwrap(), &[], &[]);
-        let schema = forms.schema(&Name::new(SLOT_VALUE)).unwrap();
-        let says = schema["description"].as_str().unwrap();
-        let (_, of_disclaim) = says
-            .split_once(pack_sandbox_runner::keys::UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY.as_str())
-            .unwrap();
+        let of_disclaim = after(pack_sandbox_runner::keys::UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY);
         for phrase in [
             "off by default",
             "macOS asks for permissions in the program's own name",
