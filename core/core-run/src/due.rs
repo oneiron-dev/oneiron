@@ -300,13 +300,14 @@ pub enum ScheduleAnswer {
 /// Run about each started due row).
 pub fn answer_for_schedule(view: &dyn View, work: WorkId) -> Result<ScheduleAnswer, Refusal> {
     let row = read_work(view, work).ok_or_else(|| Refusal::new(words::NO_SUCH_WORK, format!("no work {work}")))?;
-    if row.open_try().is_some() {
-        return Ok(ScheduleAnswer::Wait);
-    }
-    Ok(answer_after_close(&row, false))
+    Ok(answer_of(&row, false))
 }
 
-pub(crate) fn answer_after_close(row: &WorkRow, cut_short: bool) -> ScheduleAnswer {
+/// A carried work row may already name a newer try on the same fence.
+pub(crate) fn answer_of(row: &WorkRow, cut_short: bool) -> ScheduleAnswer {
+    if row.open_try().is_some() {
+        return ScheduleAnswer::Wait;
+    }
     if row.outcome().is_some() {
         return ScheduleAnswer::Finish;
     }
