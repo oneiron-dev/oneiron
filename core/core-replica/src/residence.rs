@@ -71,7 +71,7 @@ pub const RESIDENCE_LEVELS: &[ResidenceLevelRow] = &[
         level: Level::FollowWorlds,
         holds: "every row of the worlds it follows",
         may_become_home: false,
-        sent: "the base, and every row of each world it follows",
+        sent: "the base and every row in the worlds and places it follows; when it follows places, the window alone gives only thin-index entries",
         source: "ARCH-0023b `#partial-sync`: \"Window documents are keyed by world (project) as well as by month, so a device follows only the projects it picks\"; `#predicted-residence`: a per-world \"follow fully\"",
         missing: Some("whether a followed world brings its whole history or only its recent windows; built: every row of the world"),
     },

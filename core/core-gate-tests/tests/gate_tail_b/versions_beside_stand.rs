@@ -1408,6 +1408,7 @@ fn promoted_version_beside_serves_own_blob_and_never_leaks_unadmitted_blob() {
     c.say_follows(
         core_gate::core_body::part_b::replica::SayFollowsArgs {
             worlds: [place_shared.world].into_iter().collect(),
+            places: Default::default(),
             since: None,
             opened: Default::default(),
         },

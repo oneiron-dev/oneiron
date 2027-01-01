@@ -654,6 +654,37 @@ fn rp_6_b_is_sent_only_what_its_grant_admits() {
     assert!(raw(&f.b, &outside).is_none());
 }
 
+#[test]
+fn follow_worlds_places_gate_sync_and_grant_check() {
+    use crate::core_body::part_b::replica::SayFollowsArgs;
+    use core_rows::scope::Axis;
+
+    let w = world("w1");
+    let alpha = Place { project: Axis::One(id("alpha")), ..w };
+    let beta = Place { project: Axis::One(id("beta")), ..w };
+    let mut f = fixture(true, Reach::At(w));
+    let level = residence(&f.a, me(&f.b), ResidenceLevel::FollowWorlds);
+    acts(&mut f.a, &f.o, vec![level], Batch::new(), 40);
+    sync(&mut f.a, &mut f.b, 41);
+
+    let notes = Batch::new()
+        .put(Draft::of(note("alpha"), NOTE, alpha, &"in alpha"))
+        .put(Draft::of(note("beta"), NOTE, beta, &"in beta"));
+    write(&mut f.a, &f.o, "project notes", notes, 50);
+    let follow = |place| SayFollowsArgs {
+        places: BTreeSet::from([place]),
+        ..Default::default()
+    };
+    let outside = Place { world: id("w2"), ..alpha };
+    let refused = f.b.say_follows(follow(outside), t(51)).unwrap_err();
+    assert_eq!(refused.word, core_replica::words::NOT_CARRIED_HERE);
+
+    f.b.say_follows(follow(alpha), t(52)).expect("B follows only alpha");
+    sync(&mut f.a, &mut f.b, 53);
+    assert!(raw(&f.b, &note("alpha")).is_some());
+    assert!(raw(&f.b, &note("beta")).is_none());
+}
+
 /// `replica.say_follows` on `g`, for itself (`Gate::say_follows`; TRIAL[gate-j7b-1]).
 fn say_follows(g: &mut Gate, worlds: std::collections::BTreeSet<Id>, at: u64) -> Result<(), Name> {
     let args = crate::core_body::part_b::replica::SayFollowsArgs { worlds, ..Default::default() };

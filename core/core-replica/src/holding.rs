@@ -156,8 +156,8 @@ pub fn holding_of(view: &dyn View, machine: MachineId) -> Option<Holding> {
 // What a machine follows (third pass, item 5a; gate-g7r-11)
 // ---------------------------------------------------------------------------------------------
 
-/// What one machine says it follows, beside its level: the worlds it picked, the start of its
-/// window, and what it opened. Its own word, written by that machine alone ([`say_follows`],
+/// What one machine says it follows, beside its level: the worlds and places it picked, the start
+/// of its window, and what it opened. Written by that machine alone ([`say_follows`],
 /// [`say_opened`]); it travels, so every machine that sends to it reads it in `units_for_peer`.
 /// It is a wish and never a reach: the sender bounds it by the machine's Grant and level, as it
 /// judges them itself from its own fold (RP-6: decided by the machine that sends).
@@ -168,6 +168,9 @@ pub struct Follows {
     /// keyed by world (project) as well as by month, so a device follows only the projects it
     /// picks", ARCH-0023b `#partial-sync`).
     pub worlds: BTreeSet<Id>,
+    /// Places it follows in addition to whole worlds, such as one project in a shared world.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub places: BTreeSet<Place>,
     /// The start of its window: the thin index of the current windows (every level above thin)
     /// and every row written since ("recent N months").
     // TRIAL[replica-24]: a window of "the last N months" slides with a clock the sender does not read; built: a start moment the machine says again to move it.
@@ -182,7 +185,14 @@ pub struct Follows {
 impl Follows {
     /// A machine that follows nothing beyond its level's own rule.
     pub fn nothing(machine: MachineId, at: Moment) -> Follows {
-        Follows { machine, worlds: BTreeSet::new(), since: None, opened: BTreeSet::new(), at }
+        Follows {
+            machine,
+            worlds: BTreeSet::new(),
+            places: BTreeSet::new(),
+            since: None,
+            opened: BTreeSet::new(),
+            at,
+        }
     }
     /// The entities among what it opened: the seeds of `crate::path::predict` for the predicted
     /// level, which the home machine walks ("Home seeds a machine's walk from that machine's
@@ -206,8 +216,8 @@ fn not_own() -> Refusal {
 }
 
 /// A machine says what it follows: the batch that writes its own row whole. Refused for another
-/// machine's row, and for a world its Grant does not admit now (`this_carries`, as the Gate reads
-/// it for `receive`). What it opened is not judged here (the row may not be held here yet): every
+/// machine's row, and for a world or place its Grant does not admit now (`this_carries`, as the
+/// Gate reads it for `receive`). What it opened is not judged here (it may not be held yet): every
 /// sender leaves out what the machine may not hold.
 pub fn say_follows(view: &dyn View, this: MachineId, this_carries: &Carriage, follows: &Follows) -> Result<Batch, Refusal> {
     if follows.machine != this {
@@ -215,6 +225,12 @@ pub fn say_follows(view: &dyn View, this: MachineId, this_carries: &Carriage, fo
     }
     if let Some(w) = follows.worlds.iter().find(|w| !this_carries.admits_world(**w)) {
         return Err(Refusal::new(words::NOT_CARRIED_HERE, format!("this machine's Grant does not admit the world {}", w.short())));
+    }
+    if follows.places.iter().any(|p| !this_carries.admits(p)) {
+        return Err(Refusal::new(
+            words::NOT_CARRIED_HERE,
+            "this machine's Grant does not admit a place it asked to follow",
+        ));
     }
     let key = follows_key(this);
     let is = view.get(&key).map(|r| Expected::Version(r.version())).unwrap_or(Expected::Absent);

@@ -1628,7 +1628,14 @@ impl Gate {
         let view = self.store.snapshot();
         let this = MachineId(self.machine);
         let carries = core_replica::Carriage::of_at(&self.folded.grant, this, times.authority);
-        let follows = core_replica::Follows { machine: this, worlds: args.worlds, since: args.since, opened: args.opened, at: times.recording };
+        let follows = core_replica::Follows {
+            machine: this,
+            worlds: args.worlds,
+            places: args.places,
+            since: args.since,
+            opened: args.opened,
+            at: times.recording,
+        };
         let batch = core_replica::say_follows(&view, this, &carries, &follows)?;
         let call = CallId(Id::of(PURPOSE_RECEIVE, &[b"say_follows", &self.machine.to_stored(), &self.seq().to_le_bytes()]));
         let verb = crate::core_body::part_b::replica::SAY_FOLLOWS;

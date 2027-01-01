@@ -38,7 +38,7 @@ use core_memory::{
 };
 use core_rows::memory::TABLE_ENTITY;
 use core_rows::memory::{TABLE_CLAIM, TABLE_HOLDERS};
-use core_rows::scope::Moment;
+use core_rows::scope::{Moment, Place};
 use core_rows::store::WholeView;
 use core_rows::store::{Batch, BlobHash, Draft, Expected, KindDecl, Op, Row, RowKey, View};
 use core_vault::log::{TABLE_ACT, log_place};
@@ -54,7 +54,7 @@ pub enum Level {
     Thin,
     /// The default: the vault's structure, and content written since the window's start.
     Shallow,
-    /// Every row of the worlds it follows.
+    /// Every row of the worlds and places it follows.
     FollowWorlds,
     /// Every row written since the window's start.
     RecentMonths,
@@ -83,7 +83,10 @@ pub struct PeerWants {
     pub carriage: Carriage,
     /// The worlds it follows (for [`Level::FollowWorlds`]).
     pub follows: BTreeSet<Id>,
-    /// The start of its window (for [`Level::Shallow`] and [`Level::RecentMonths`]).
+    /// Places it follows within worlds (for [`Level::FollowWorlds`]).
+    pub places: BTreeSet<Place>,
+    /// The start of its window. At [`Level::FollowWorlds`] the window adds entities only
+    /// when neither source names places.
     pub since: Option<Moment>,
     /// The rows predicted for it (for [`Level::Predicted`]; [`crate::path::predict`]).
     pub predicted: BTreeSet<RowKey>,
@@ -131,6 +134,8 @@ pub fn is_content(table: &Name) -> bool {
 struct Wants<'a> {
     peer_follows: &'a BTreeSet<Id>,
     said_worlds: BTreeSet<Id>,
+    peer_places: &'a BTreeSet<Place>,
+    said_places: BTreeSet<Place>,
     since: Option<Moment>,
     /// What it opened, each entity with its parts.
     opened: BTreeSet<RowKey>,
@@ -140,6 +145,17 @@ struct Wants<'a> {
 impl Wants<'_> {
     fn follows_world(&self, world: &Id) -> bool {
         self.peer_follows.contains(world) || self.said_worlds.contains(world)
+    }
+
+    fn has_place_filter(&self) -> bool {
+        !self.peer_places.is_empty() || !self.said_places.is_empty()
+    }
+
+    fn follows_place(&self, place: &Place) -> bool {
+        self.peer_places
+            .iter()
+            .chain(self.said_places.iter())
+            .any(|p| place.is_inside(p))
     }
 }
 
@@ -175,13 +191,14 @@ fn wants_with<'a>(
     said: Option<crate::Follows>,
     opened: BTreeSet<RowKey>,
 ) -> Wants<'a> {
-    let (said_worlds, said_since) = match said {
-        Some(f) => (f.worlds, f.since),
-        None => (BTreeSet::new(), None),
-    };
+    let (said_worlds, said_places, said_since) = said
+        .map(|f| (f.worlds, f.places, f.since))
+        .unwrap_or_default();
     Wants {
         peer_follows: &peer.follows,
         said_worlds,
+        peer_places: &peer.places,
+        said_places,
         since: peer.since.or(said_since),
         opened,
         predicted: &peer.predicted,
@@ -264,7 +281,9 @@ fn level_holds(level: Level, want: &Wants<'_>, key: &RowKey, row: &Row) -> bool 
         Level::Thin | Level::FullCopy => unreachable!(),
         Level::Shallow => key.table == TABLE_ENTITY && in_window,
         Level::FollowWorlds => {
-            (key.table == TABLE_ENTITY && in_window) || want.follows_world(&row.place.world)
+            (key.table == TABLE_ENTITY && in_window && !want.has_place_filter())
+                || want.follows_world(&row.place.world)
+                || want.follows_place(&row.place)
         }
         Level::RecentMonths => in_window,
         Level::Predicted => {
@@ -292,7 +311,7 @@ fn kept_out(snapshot: &dyn WholeView, key: &RowKey, row: &Row) -> bool {
 /// writes no mark, so it is never sent as a delete (RP-7). A row's lineage and its holders list
 /// ride beside it in its unit and are never sent as units of their own.
 ///
-/// What the peer follows (its worlds, its window, what it opened) is read from its own row
+/// What the peer follows (worlds, places, window, what it opened) is read from its own row
 /// ([`crate::Follows`]) and joined with what `peer` hands; the peer's word chooses only inside
 /// what its Grant admits (the carriage is checked first) and what its level holds.
 ///
@@ -561,7 +580,7 @@ fn units_at_keys_with(
 }
 
 /// The mark of everything the sender judges `peer` by beside each row: the Gate's [`PeerWants`] (its Grant, level,
-/// worlds, window, predictions), the peer's own word of what it follows, whether it is sent anything at all, and
+/// worlds, places, window, predictions), the peer's own word of what it follows, whether it is sent anything at all, and
 /// this copy's state against it. A hand-over of [`units_for_rows`] since a commit is what the full pass would add
 /// only while this mark is the one of that commit; when it moved, the sender passes over the whole vault again.
 pub fn wants_mark(snapshot: &dyn WholeView, machines: &MachinePart, peer: &PeerWants) -> Id {
@@ -3216,6 +3235,7 @@ mod tests {
         let follows = Follows {
             machine: mid("b"),
             worlds: BTreeSet::from([id("w2")]),
+            places: BTreeSet::new(),
             since: Some(Moment(55)),
             opened: BTreeSet::from([
                 ann_key.clone(),

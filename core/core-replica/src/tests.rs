@@ -153,6 +153,7 @@ impl Vault {
             level: Level::FullCopy,
             carriage: self.carries[&m].clone(),
             follows: BTreeSet::new(),
+            places: BTreeSet::new(),
             since: None,
             predicted: BTreeSet::new(),
         }
@@ -703,6 +704,104 @@ fn rp_14_an_unsent_write_that_gives_way_is_kept_for_its_writer() {
 // ---------------------------------------------------------------------------------------------
 // RP-6, RP-7: what a peer is sent, decided by the machine that sends
 // ---------------------------------------------------------------------------------------------
+
+#[test]
+fn follow_worlds_places_selects_only_matching_project_and_respects_window_guard() {
+    use crate::tests_third_pass::{entity_at, write_as};
+    use core_rows::scope::Axis;
+
+    let v = Vault::of(&["a", "b"]);
+    let mut a = Copy::new("a", true, true);
+    let w = world("w");
+    let alpha = Place { project: Axis::One(id("alpha")), ..w };
+    let beta = Place { project: Axis::One(id("beta")), ..w };
+    let inside_alpha = Place { facet: Axis::One(id("work")), ..alpha };
+    let notes = Batch::new()
+        .put(Draft::of(note_key("alpha"), NOTE, inside_alpha, &"first"))
+        .put(Draft::of(note_key("beta"), NOTE, beta, &"second"));
+    a.write(10, notes);
+    let (_, alpha_entity) = entity_at(&mut a, 20, "Ann", alpha);
+    let (_, beta_entity) = entity_at(&mut a, 21, "Ben", beta);
+
+    let mut peer = PeerWants {
+        level: Level::FollowWorlds,
+        since: Some(Moment(15)),
+        ..v.full(mid("b"))
+    };
+    let send = |view: &Snapshot, peer: &PeerWants| {
+        units_for_peer(view, &v.machines, peer, None)
+            .into_iter()
+            .filter_map(|unit| match unit {
+                Unit::Row(row) => Some(row.key),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>()
+    };
+    let view = a.view();
+    let window = send(&view, &peer);
+    assert!(window.contains(&alpha_entity) && window.contains(&beta_entity));
+    let before = wants_mark(&view, &v.machines, &peer);
+    peer.places.insert(alpha);
+    assert_ne!(before, wants_mark(&view, &v.machines, &peer));
+    let direct = send(&view, &peer);
+    peer.places.clear();
+
+    // Change just the places in B's stored word, keeping even its recording time fixed.
+    let mut record = |said: &Follows| {
+        let batch = say_follows(&a.view(), peer.machine, &peer.carriage, said).unwrap();
+        write_as(&mut a, peer.machine, said.at.0, batch);
+        a.view()
+    };
+    let mut said = Follows::nothing(peer.machine, Moment(30));
+    let empty = record(&said);
+    said.places.insert(alpha);
+    let filtered = record(&said);
+    assert_ne!(
+        wants_mark(&empty, &v.machines, &peer),
+        wants_mark(&filtered, &v.machines, &peer)
+    );
+    let stored = send(&filtered, &peer);
+    for keys in [direct, stored] {
+        assert!(keys.contains(&note_key("alpha")) && keys.contains(&alpha_entity));
+        assert!(!keys.contains(&note_key("beta")) && !keys.contains(&beta_entity));
+        assert!(keys.contains(&thin_index_key(&beta_entity)));
+    }
+
+    peer.follows.insert(w.world);
+    let whole = send(&view, &peer);
+    assert!(whole.contains(&note_key("alpha")) && whole.contains(&note_key("beta")));
+    assert!(whole.contains(&alpha_entity) && whole.contains(&beta_entity));
+}
+
+#[test]
+fn follow_worlds_places_storage_compat_roundtrips_and_decodes_legacy_bytes() {
+    use core_rows::form;
+    use core_rows::scope::Axis;
+
+    #[derive(serde::Serialize)]
+    struct LegacyFollows {
+        machine: MachineId,
+        worlds: BTreeSet<Id>,
+        since: Option<Moment>,
+        opened: BTreeSet<RowKey>,
+        at: Moment,
+    }
+    let legacy = form::encode(&LegacyFollows {
+        machine: mid("b"),
+        worlds: BTreeSet::from([id("w1")]),
+        since: Some(Moment(10)),
+        opened: BTreeSet::from([note_key("open")]),
+        at: Moment(20),
+    })
+    .unwrap();
+    let mut follows: Follows = form::decode(&legacy).unwrap();
+    assert!(follows.places.is_empty());
+    assert_eq!(form::encode(&follows).unwrap(), legacy);
+
+    follows.places.insert(Place { project: Axis::One(id("alpha")), ..world("w2") });
+    let stored = form::encode(&follows).unwrap();
+    assert_eq!(form::decode::<Follows>(&stored).unwrap(), follows);
+}
 
 #[test]
 fn rp_6_a_machine_is_sent_only_what_its_grant_admits() {

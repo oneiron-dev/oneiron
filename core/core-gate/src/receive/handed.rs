@@ -120,8 +120,9 @@ pub(crate) fn peer_wants(gate: &Gate, view: &dyn View, peer: MachineId, times: T
         machine: peer,
         level: residence_level(gate, view, peer, times),
         carriage: carriage_of(&gate.folded.grant, peer, times.authority),
-        // TRIAL[gate-g7r-11]: no notion keeps which worlds a machine follows, the start of its window, or what is predicted for it (replica-6, machine-9); the strictest stand-ins are handed: no world, no window, nothing predicted.
+        // TRIAL[gate-g7r-11]: Replica joins these wishes with the peer's own `Follows` row.
         follows: BTreeSet::new(),
+        places: BTreeSet::new(),
         since: None,
         predicted: BTreeSet::new(),
     }

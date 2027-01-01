@@ -85,13 +85,50 @@ pub struct ThinIndexSeen {
 }
 
 /// `replica.say_follows` (its input form `replica.say_follows_args`): what this machine follows,
-/// in Replica's row `replica.follows` (the worlds, the start of its window, what it opened). The
-/// row is the machine's own word; every sender reads it inside the Grant and the level (RP-6).
+/// in Replica's row `replica.follows` (worlds, places, the start of its window, what it opened).
+/// Every sender reads the machine's own word inside the Grant and the level (RP-6).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SayFollowsArgs {
     pub worlds: BTreeSet<core_base::fingerprint::Id>,
     pub since: Option<core_rows::scope::Moment>,
     pub opened: BTreeSet<core_rows::store::RowKey>,
+    #[serde(deserialize_with = "read_places")]
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub places: BTreeSet<core_rows::scope::Place>,
+}
+
+// Postcard arguments are positional. Old calls end after `opened`, so accept an absent
+// trailing set, but never turn a truncated place into an empty filter.
+fn read_places<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<BTreeSet<core_rows::scope::Place>, D::Error> {
+    use serde::de::{SeqAccess, Visitor, value::SeqAccessDeserializer};
+
+    struct Places<'a>(&'a mut bool);
+
+    impl<'de> Visitor<'de> for Places<'_> {
+        type Value = BTreeSet<core_rows::scope::Place>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a set of followed places")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+            *self.0 = true;
+            BTreeSet::deserialize(SeqAccessDeserializer::new(seq))
+        }
+    }
+
+    let mut started = false;
+    match d.deserialize_seq(Places(&mut started)) {
+        Err(e)
+            if !started
+                && e.to_string() == postcard::Error::DeserializeUnexpectedEnd.to_string() =>
+        {
+            Ok(BTreeSet::new())
+        }
+        result => result,
+    }
 }
 
 /// The input of the hand-over before card T26: the machine the owner picks as the new home, and that machine's signed
@@ -287,7 +324,7 @@ fn thin_index(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
 }
 
 /// Replica's `say_follows` for the machine that calls: only a machine for itself (Replica refuses
-/// another machine's row), and only worlds its Grant admits (`Carriage::of_at`, as `receive` reads it).
+/// another machine's row), and only worlds and places its Grant admits (`Carriage::of_at`).
 fn say_follows(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: SayFollowsArgs = args(&SAY_FOLLOWS, input)?;
     let this = super::this_machine(facts);
@@ -295,7 +332,14 @@ fn say_follows(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
         return Err(Refusal::new(core_replica::words::NOT_OWN_FOLLOWS, "a machine says only what it follows itself, on itself"));
     }
     let carries = core_replica::Carriage::of_at(&facts.folded.grant, this, cx.at);
-    let follows = core_replica::Follows { machine: this, worlds: a.worlds, since: a.since, opened: a.opened, at: cx.at };
+    let follows = core_replica::Follows {
+        machine: this,
+        worlds: a.worlds,
+        places: a.places,
+        since: a.since,
+        opened: a.opened,
+        at: cx.at,
+    };
     let batch = core_replica::say_follows(view, this, &carries, &follows)?;
     Ok(CoreAnswer { output: Vec::new(), batch, acts: Vec::new() })
 }
@@ -517,6 +561,24 @@ mod replica_switch_tests;
 mod tests {
     use super::super::testing::*;
     use super::*;
+
+    #[test]
+    fn say_follows_args_read_the_old_postcard_frame_and_the_trailing_places() {
+        let mut input = SayFollowsArgs {
+            worlds: BTreeSet::from([id("w")]),
+            since: Some(core_rows::scope::Moment(10)),
+            ..Default::default()
+        };
+        let old = frame(&(&input.worlds, input.since, &input.opened));
+        assert_eq!(frame(&input), old);
+        assert_eq!(args::<SayFollowsArgs>(&SAY_FOLLOWS, &old).unwrap(), input);
+
+        input.places.insert(place());
+        assert_eq!(args::<SayFollowsArgs>(&SAY_FOLLOWS, &frame(&input)).unwrap(), input);
+        let mut truncated = postcard::to_allocvec(&input).unwrap();
+        truncated.pop();
+        assert!(postcard::from_bytes::<SayFollowsArgs>(&truncated).is_err());
+    }
 
     #[test]
     fn the_owners_word_is_a_draft_naming_this_copy() {
