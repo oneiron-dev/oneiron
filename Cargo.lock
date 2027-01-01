@@ -5925,7 +5925,6 @@ version = "0.0.1"
 dependencies = [
  "core-gate",
  "core-memory",
- "core-pack",
  "core-pack-api",
  "core-secret",
  "forms-experiment-loop",
@@ -6155,7 +6154,6 @@ name = "pack-themes"
 version = "0.0.1"
 dependencies = [
  "core-gate",
- "core-pack",
  "core-pack-api",
  "forms-themes",
  "host-node",
