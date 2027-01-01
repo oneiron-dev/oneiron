@@ -8,7 +8,7 @@ use proofs_host::Vault;
 
 fn claim(vault: &mut Vault, place: Place, page: &str, name: &str, text: &str, value: &str) -> (Id, Id) {
     let page = vault.owner(verbs::ADD_PAGE, &PageArgs { text: page.into() }, place);
-    let topic = TopicArgs { name: name.into(), text: text.into(), page, made_up_view: false };
+    let topic = TopicArgs { name: name.into(), text: text.into(), page };
     let topic = vault.owner(verbs::PUT_TOPIC, &topic, place);
     let fact = vault.owner(verbs::STATE_FACT, &FactArgs { topic, value: value.into(), page }, place);
     (topic, fact)

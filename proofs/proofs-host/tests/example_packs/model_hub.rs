@@ -4,7 +4,7 @@
 use super::{Act, Example, answer};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
-use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape};
+use core_pack_api::rows::store::{Batch, KindDecl, Shape};
 use core_pack_api::{
     ActInput, Answer, BodyForm, Declaration, EffectDecl, InnerCall, PortDecl, PortOperation, Reach, RolePreset, Undo,
     VerbDecl, Version,
@@ -38,7 +38,7 @@ fn pending(inner: InnerCall, word: Name) -> Result<Answer, Refusal> {
         InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
         InnerCall::Refused(refusal) => Err(refusal),
         InnerCall::DoneNotAtHand(_) => Err(Refusal::new(word, "the inner act is done and its answer is not at hand")),
-        InnerCall::Done(_) => unreachable!("a completed child has a reply"),
+        InnerCall::Done(_) => unreachable!("expected the child to be held or refused"),
     }
 }
 
@@ -58,34 +58,21 @@ pub mod asker {
         d.body = BodyForm::Compiled;
         d.kinds = vec![KindDecl::new(REPLIES, REPLIES, Shape::Table)];
         d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
-        let (form_ask, form_reply) = (Name::new("asker.form.ask"), Name::new("asker.form.reply"));
-        let dispatch = VerbDecl::write(
-            DISPATCH,
-            form_ask.clone(),
-            form_reply.clone(),
-            classes::STANDING_GRANT_WORK,
-            Undo::Unstated,
-            &[ROWS],
-        )
-        .calling(super::hub::SLOT, super::hub::SERVE);
+        let write = |name, class| {
+            VerbDecl::write(
+                name,
+                Name::new("asker.form.ask"),
+                Name::new("asker.form.reply"),
+                class,
+                Undo::Unstated,
+                &[ROWS],
+            )
+        };
+        let dispatch = write(DISPATCH, classes::STANDING_GRANT_WORK).calling(hub::SLOT, hub::SERVE);
         d.verbs = vec![
-            VerbDecl::write(
-                ASK,
-                form_ask.clone(),
-                form_reply.clone(),
-                classes::REVERSIBLE_WORK,
-                Undo::Unstated,
-                &[ROWS],
-            ),
-            VerbDecl::write(
-                POST,
-                form_ask.clone(),
-                form_reply.clone(),
-                classes::REVERSIBLE_WORK,
-                Undo::Unstated,
-                &[ROWS],
-            ),
-            VerbDecl::write(QUOTE, form_ask, form_reply, classes::REVERSIBLE_WORK, Undo::Unstated, &[ROWS]),
+            write(ASK, classes::REVERSIBLE_WORK),
+            write(POST, classes::REVERSIBLE_WORK),
+            write(QUOTE, classes::REVERSIBLE_WORK),
             VerbDecl { callers: core_pack_api::Callers::CoreOnly, ..dispatch },
         ];
         d.work =
@@ -116,18 +103,10 @@ pub mod asker {
         d
     }
 
-    pub(super) fn call(Act { name, cx, core, input, .. }: Act<'_>) -> Result<Answer, Refusal> {
+    pub(super) fn call(Act { name, core, input, .. }: Act<'_>) -> Result<Answer, Refusal> {
         assert_eq!(name, &ASK);
         let (ask, _) = request(input, UNREADABLE)?;
-        let inner = core.call_verb(&ask.verb, &plain(&ask).encode());
-        let InnerCall::Done(bytes) = inner else {
-            return pending(inner, UNREADABLE);
-        };
-        let mut reply: Reply =
-            postcard::from_bytes(&bytes).map_err(|_| Refusal::new(UNREADABLE, "the reply does not read"))?;
-        let row = Draft::of(RowKey::by_id(REPLIES, cx.act), REPLIES, cx.place, &reply);
-        reply.by_a_body.push(core.called_by_a_body());
-        Ok(answer(&reply, Batch::new().put(row)))
+        pending(core.call_verb(&ask.verb, &plain(&ask).encode()), UNREADABLE)
     }
 }
 
@@ -328,28 +307,14 @@ fn server() -> Declaration {
     d
 }
 
-fn serve(Act { cx, view, input, core, .. }: Act<'_>) -> Result<Answer, Refusal> {
-    let (ask, _) = request(input, UNREADABLE)?;
-    let key = RowKey::new(SERVED, b"count".to_vec());
-    let before = view.get(&key);
-    let count = before.as_ref().map_or(0, |row| row.read::<u64>().expect("a count")) + 1;
-    let expected = before.map_or(Expected::Absent, |row| Expected::Version(row.version()));
-    let batch = Batch::new()
-        .expect(key.clone(), expected)
-        .put(Draft::of(key, SERVED, cx.place, &count));
-    let reply = Reply {
-        answer: format!("server served: {}", ask.text),
-        by_a_body: vec![core.called_by_a_body()],
-    };
-    Ok(answer(&reply, batch))
-}
-
 pub fn vault() -> proofs_host::Vault {
     let (asker, hub, server) = (asker::declaration(), hub::declaration(), server());
     let build = proofs_host::Build::default()
         .with_pack(asker.clone(), Example(asker.clone(), asker::call))
         .with_pack(hub.clone(), Example(hub.clone(), hub::call))
-        .with_pack(server.clone(), Example(server.clone(), serve));
+        .with_pack(server.clone(), Example(server.clone(), |act| {
+            panic!("unexpected server dispatch to {}", act.name)
+        }));
     let mut vault = proofs_host::Vault::open(build);
     for declaration in [hub, server, asker] {
         vault.install(&declaration);

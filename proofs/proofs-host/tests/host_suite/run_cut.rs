@@ -1,16 +1,16 @@
 //! Run cuts follow real work through retries, reopening, and nested calls.
 
-use super::runs::{Forward, Run, Verbs, carries, read, refusal};
+use super::runs::{Forward, Run, StepPlan, Verbs, carries, read, refusal};
 use core_gate::core_body::part_b::grant;
 use core_gate::types::{CallAnswer, ReceiptEnd};
-use core_grant::{GrantId, GrantState, Reach};
+use core_grant::{GrantId, Reach};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::body::{AgentRun, NextMove, WorkTry};
 use core_pack_api::carry::RunCut;
 use core_pack_api::decls::grant::{Holder, powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, Callers, CoreCalls, Declaration, EffectDecl, InnerCall,
@@ -66,32 +66,13 @@ fn bridge_note_key(tag: &str) -> RowKey {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-struct StepPlan {
-    tag: String,
-    try_again_first: bool,
-    verb: String,
-    args: Vec<u8>,
-    place: Option<Place>,
-    narrow_place: Option<Place>,
-    enqueue_key: String,
-    #[serde(default)]
-    second_forward: bool,
-    #[serde(default)]
-    write_note_after_forward: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct WriteArgs {
     key: String,
     value: String,
-    /// Optional explicit place stamped on the written Draft (to test overwrite-old-row checks).
-    draft_place: Option<Place>,
     call_nested_ok: bool,
     call_nested_blocked: bool,
     call_fill: bool,
     enqueue_child: Option<String>,
-    try_arm_job: bool,
-    #[serde(default)]
     refuse_run_narrowed: Option<String>,
 }
 
@@ -112,20 +93,8 @@ impl WriteArgs {
 }
 
 impl StepPlan {
-    fn new(tag: &str, verb: Name, args: &impl Serialize, place: Place) -> Self {
-        Self {
-            tag: tag.into(),
-            enqueue_key: format!("{tag}-w"),
-            verb: verb.as_str().into(),
-            args: postcard::to_allocvec(args).expect("step arguments"),
-            place: Some(place),
-            ..Self::default()
-        }
-    }
-
-    fn retry(mut self) -> Self {
-        self.try_again_first = true;
-        self
+    fn write(tag: &str, key: &str, value: &str, place: Place) -> Self {
+        Self::new(tag, TARGET_WRITE_OK, &WriteArgs::new(key, value), place)
     }
 }
 
@@ -180,14 +149,7 @@ fn bridge(
     let frame: ActInput = read(input, "bad bridge frame")?;
     if *name == BRIDGE_START || *name == BRIDGE_HELD_START || *name == BRIDGE_LOOKALIKE {
         let plan: StepPlan = read(&frame.args, "bad plan")?;
-        if plan.enqueue_key.is_empty() {
-            return Ok(Answer::default());
-        }
-        return Ok(Answer::default().enqueuing(
-            BRIDGE_STEP,
-            plan.enqueue_key.as_bytes(),
-            frame.args,
-        ));
+        return Ok(plan.enqueue(BRIDGE_STEP, frame.args));
     }
     if *name != BRIDGE_STEP {
         return Err(Refusal::new(
@@ -210,22 +172,11 @@ fn bridge(
             left: b"second-try".to_vec(),
         }));
     }
-    let frame = ActInput {
-        place: plan.place,
-        args: plan.args,
-        ..ActInput::default()
-    };
-    let result = Forward::run(
-        core,
-        &plan.verb,
-        frame,
-        plan.narrow_place,
-        plan.second_forward,
-    );
+    let result = plan.forward(core, None);
     log.lock().expect("log").forwards.insert(plan.tag, result);
 
     let mut answer = Answer::default();
-    if let Some(tag) = plan.write_note_after_forward {
+    if let Some(tag) = plan.repeat_and_write {
         let key = bridge_note_key(&tag);
         let note = ItemRow {
             tag,
@@ -296,10 +247,6 @@ fn target(
     }
     if *name == TARGET_NESTED_OK || *name == TARGET_NESTED_BLOCKED {
         let tag: String = read(&frame.args, "bad nested tag")?;
-        log.lock()
-            .expect("log")
-            .targets
-            .insert(format!("{name}:{tag}"), core.agent_run());
         let row = ItemRow {
             tag: format!("nested-{tag}"),
             value: "ok".into(),
@@ -359,22 +306,18 @@ fn target(
             .insert(args.key.clone(), result);
     }
 
-    let place = args.draft_place.unwrap_or(cx.place);
     let key = item_key(&args.key);
     let row = ItemRow {
         tag: args.key,
         value: args.value,
     };
     let mut answer = Answer {
-        batch: Batch::new().put(Draft::of(key.clone(), TARGET_ITEM_KIND, place, &row)),
+        batch: Batch::new().put(Draft::of(key, TARGET_ITEM_KIND, cx.place, &row)),
         output: row.tag.into_bytes(),
         ..Answer::default()
     };
     if let Some(tag) = args.enqueue_child {
         answer = answer.enqueuing(TARGET_CHILD_WORK, tag.as_bytes(), tag.as_bytes().to_vec());
-    }
-    if args.try_arm_job {
-        answer = answer.arming(TARGET_ARM_JOB, key, Moment(cx.at.0 + 100));
     }
     Ok(answer)
 }
@@ -477,16 +420,14 @@ impl Run<Log> {
     }
 
     fn launch_grant(&mut self, member: LetIn) -> GrantId {
-        let shown: grant::Shown = self.vault.owner(grant::SHOW, &(), self.home);
-        let ids: Vec<_> = shown
-            .grants
+        let ids: Vec<_> = self
+            .vault
+            .standing_grants()
             .into_iter()
-            .filter(|(g, state)| {
-                *state == GrantState::Standing
-                    && g.holder == Holder::person(member.person)
-                    && g.powers.contains(&TARGET_WRITE_OK)
+            .filter(|g| {
+                g.holder == Holder::person(member.person) && g.powers.contains(&TARGET_WRITE_OK)
             })
-            .map(|(grant, _)| grant.id)
+            .map(|grant| grant.id)
             .collect();
         let [id] = ids.as_slice() else {
             panic!("expected one launch grant: {ids:?}")
@@ -530,12 +471,7 @@ fn gate_cut_follows_agent_work() {
             .call_at(Some(agent), TARGET_WRITE_OK, &direct, alpha),
         &TARGET_WRITE_OK,
     );
-    let lookalike = StepPlan::new(
-        "lookalike",
-        TARGET_WRITE_OK,
-        &WriteArgs::new("lookalike-write", "v"),
-        alpha,
-    );
+    let lookalike = StepPlan::write("lookalike", "lookalike-write", "v", alpha);
     done(
         fx.start_step(&agent.key, BRIDGE_LOOKALIKE, None, &lookalike, fx.home),
         &BRIDGE_LOOKALIKE,
@@ -639,29 +575,21 @@ fn gate_cut_follows_agent_work() {
 
     let denied = [
         (
-            "cut-excl-verb",
+            "excluded-verb",
             TARGET_WRITE_BLOCKED,
             alpha,
-            "should-not-write-v",
             GATE_RUN_NARROWED,
         ),
+        ("excluded-place", TARGET_WRITE_OK, beta, GATE_RUN_NARROWED),
         (
-            "cut-excl-place",
-            TARGET_WRITE_OK,
-            beta,
-            "should-not-write-p",
-            GATE_RUN_NARROWED,
-        ),
-        (
-            "cut-no-grant",
+            "no-grant",
             TARGET_WRITE_NO_GRANT,
             alpha,
-            "should-not-write-g",
             GRANT_MISSING_POWER,
         ),
     ];
-    for (tag, verb, place, key, _) in &denied {
-        let plan = StepPlan::new(tag, verb.clone(), &WriteArgs::new(key, "no"), *place);
+    for (tag, verb, place, _) in &denied {
+        let plan = StepPlan::new(tag, verb.clone(), &WriteArgs::new(tag, "no"), *place);
         fx.launch(agent, Some(&cut), plan, fx.home);
     }
     let read = StepPlan::new("cut-read", TARGET_READ_ITEMS, &(), alpha).retry();
@@ -673,7 +601,8 @@ fn gate_cut_follows_agent_work() {
     assert!(tags.iter().any(|s| s == "in-alpha"));
     assert!(tags.iter().any(|s| s == "cut-ok"));
     assert!(!tags.iter().any(|s| s == "in-beta"));
-    for (tag, verb, _, key, expected) in denied {
+    let rows = fx.vault.rows_and_reopen();
+    for (tag, verb, _, expected) in denied {
         assert_eq!(fx.log().forwards[tag].refusal().word, expected, "{tag}");
         let receipts = fx.receipts_for(&verb);
         assert!(
@@ -683,11 +612,8 @@ fn gate_cut_follows_agent_work() {
             "{tag}: {receipts:?}"
         );
         assert!(
-            !fx.vault
-                .rows_and_reopen()
-                .iter()
-                .any(|(k, _)| *k == item_key(key)),
-            "{tag} still wrote {key}"
+            !rows.iter().any(|(key, _)| *key == item_key(tag)),
+            "{tag} wrote a row"
         );
     }
     let last_run = unrestricted(&mut fx, "plain2", "ok-again");
@@ -744,13 +670,7 @@ fn post_launch_extra_grants_session_place_cut_and_checkin_widening() {
 
     let other = fx.writer("revoke-replace-member", Some(roles::MEMBER));
     let original = fx.launch_grant(other);
-    let replacement = StepPlan::new(
-        "revoked-and-replaced",
-        TARGET_WRITE_OK,
-        &WriteArgs::new("rep-k", "no"),
-        alpha,
-    )
-    .retry();
+    let replacement = StepPlan::write("revoked-and-replaced", "rep-k", "no", alpha).retry();
     fx.launch(other, Some(&wide), replacement, fx.home);
     fx.vault.tick_after(20);
     fx.vault.give(
@@ -779,19 +699,9 @@ fn post_launch_extra_grants_session_place_cut_and_checkin_widening() {
     );
 
     let cut = at_project(alpha);
-    let outside = StepPlan::new(
-        "session-a-forward-b",
-        TARGET_WRITE_OK,
-        &WriteArgs::new("sess-a-b", "no"),
-        beta,
-    );
+    let outside = StepPlan::write("session-a-forward-b", "sess-a-b", "no", beta);
     fx.launch(member, Some(&cut), outside, alpha);
-    let overwrite = StepPlan::new(
-        "body-stage-overwrite",
-        TARGET_WRITE_OK,
-        &WriteArgs::new("beta-guard", "clobber"),
-        alpha,
-    );
+    let overwrite = StepPlan::write("body-stage-overwrite", "beta-guard", "clobber", alpha);
     fx.launch(member, Some(&cut), overwrite, fx.home);
     fx.tick_several();
     for tag in ["session-a-forward-b", "body-stage-overwrite"] {
@@ -811,13 +721,7 @@ fn post_launch_extra_grants_session_place_cut_and_checkin_widening() {
         verbs: Some([TARGET_WRITE_OK].into()),
         ..at_project(fx.proj_a)
     };
-    let plan = StepPlan::new(
-        "after-checkin-widen",
-        TARGET_WRITE_OK,
-        &WriteArgs::new("checkin-widened", "no"),
-        fx.proj_a,
-    )
-    .retry();
+    let plan = StepPlan::write("after-checkin-widen", "checkin-widened", "no", fx.proj_a).retry();
     let launch = fx.start_step(&member.key, BRIDGE_START, Some(&cut), &plan, fx.home);
     let CallAnswer::Held { held, .. } = launch else {
         panic!("a human whose reversible work asks must be held at launch: {launch:?}");
@@ -886,8 +790,7 @@ fn forwarded_target_run_narrowed_is_masked() {
             ..WriteArgs::new(&format!("{tag}-key"), "ignored")
         };
         let plan = StepPlan {
-            second_forward: true,
-            write_note_after_forward: Some(leak.into()),
+            repeat_and_write: Some(leak.into()),
             ..StepPlan::new(tag, TARGET_WRITE_OK, &args, alpha)
         };
         fx.launch(member, scope, plan, alpha);

@@ -25,8 +25,6 @@ pub fn card(page: Id, note: &str) -> CardArgs {
     CardArgs {
         page,
         note: note.to_string(),
-        made_up_view: false,
-        scan: Vec::new(),
         filed_under: None,
     }
 }

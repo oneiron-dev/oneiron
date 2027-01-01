@@ -1,5 +1,6 @@
 use super::home;
 use super::model_hub::{self, Ask, asker, hub};
+use core_gate::core_body::part_b::line::{self, LineArgs, LineSeen};
 use core_gate::types::CallAnswer;
 use core_pack_api::ActInput;
 use core_pack_api::base::register::Name;
@@ -24,7 +25,9 @@ fn ask(verb: Name, text: impl Into<String>) -> Ask {
 fn a_paid_verb_below_a_held_act_whose_own_hold_is_the_amount_of_the_ask_asks_again() {
     let (mut vault, bea) = vault();
     let unit = Unit::new(UnitClass::Credit, hub::CREDIT);
-    vault.open_line_with_cap(bea.person, unit, home(), 100);
+    let line = vault.open_line_with_cap(bea.person, unit, home(), 100);
+    let seen: LineSeen = vault.owner(line::READ, &LineArgs { line }, crate::vault_place());
+    assert_eq!((seen.held, seen.spent), (0, 0), "{seen:?}");
     let frame = ActInput {
         amount: Some(10),
         ..plain(&ask(hub::NOTE, "a petrel"))
@@ -41,6 +44,8 @@ fn a_paid_verb_below_a_held_act_whose_own_hold_is_the_amount_of_the_ask_asks_aga
         vault.confirm_the_one_open_ask();
     }
     assert!(vault.open_asks().is_empty());
+    let cap = core_setting::value_row_key(&core_line::KEY_CAP, &core_line::cap_place(&line));
+    assert!(vault.stored_rows().iter().any(|(key, _)| *key == cap));
 }
 
 #[test]

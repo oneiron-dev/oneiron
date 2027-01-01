@@ -16,9 +16,9 @@ use core_pack_api::{
 use core_people::Presented;
 use core_people::acts::{KeyClass, PURPOSE_KEY_POSSESSION, possession_message};
 use core_secret::{KeyHandle, Keystore};
-use proofs_host::openings::plain;
+use proofs_host::openings::{at, plain};
 use proofs_host::{Build, Vault};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[derive(Clone)]
@@ -105,29 +105,54 @@ pub(super) fn read<T: serde::de::DeserializeOwned>(bytes: &[u8], why: &str) -> R
     postcard::from_bytes(bytes).map_err(|_| Refusal::new(core_pack_api::words::INPUT_FRAME, why))
 }
 
-pub(super) struct Forward {
-    pub first: InnerCall,
-    pub second: Option<InnerCall>,
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct StepPlan {
+    pub tag: String,
+    pub verb: Name,
+    pub frame: ActInput,
+    pub try_again_first: bool,
+    pub repeat_and_write: Option<String>,
+    pub wait_inner_key: Option<String>,
 }
 
-impl Forward {
-    pub fn run(
-        core: &dyn CoreCalls,
-        name: &str,
-        frame: ActInput,
-        place: Option<Place>,
-        repeat: bool,
-    ) -> Self {
-        let verb = Name::parse(name).expect("valid verb name");
-        let bytes = frame.encode();
-        let narrowing = Narrowing { verbs: None, place };
-        let send = || core.forward(&verb, &bytes, &narrowing);
+impl StepPlan {
+    pub fn new(tag: &str, verb: Name, args: &impl Serialize, place: Place) -> Self {
         Self {
-            first: send(),
-            second: repeat.then(send),
+            tag: tag.into(),
+            verb,
+            frame: at(place, args),
+            try_again_first: false,
+            repeat_and_write: None,
+            wait_inner_key: None,
         }
     }
 
+    pub fn retry(mut self) -> Self {
+        self.try_again_first = true;
+        self
+    }
+
+    pub fn enqueue(&self, step: Name, args: Vec<u8>) -> Answer {
+        Answer::default().enqueuing(step, format!("{}-w", self.tag).as_bytes(), args)
+    }
+
+    pub fn forward(&self, core: &dyn CoreCalls, place: Option<Place>) -> Forward {
+        let bytes = self.frame.encode();
+        let narrowing = Narrowing { verbs: None, place };
+        let send = || core.forward(&self.verb, &bytes, &narrowing);
+        Forward {
+            first: send(),
+            second: self.repeat_and_write.as_ref().map(|_| send()),
+        }
+    }
+}
+
+pub(super) struct Forward {
+    pub first: InnerCall,
+    second: Option<InnerCall>,
+}
+
+impl Forward {
     #[track_caller]
     pub fn output(&self) -> &[u8] {
         match &self.first {
@@ -158,10 +183,20 @@ pub(super) fn refusal(call: &InnerCall) -> &Refusal {
 type Call<L> =
     fn(&Mutex<L>, &Name, &ActContext, &dyn View, &[u8], &dyn CoreCalls) -> Result<Answer, Refusal>;
 
-struct Body<L> {
+pub(super) struct Body<L> {
     pin: Pin,
     log: Arc<Mutex<L>>,
     call: Call<L>,
+}
+
+impl<L> Body<L> {
+    pub fn new(decl: &Declaration, log: Arc<Mutex<L>>, call: Call<L>) -> Self {
+        Self {
+            pin: decl.pin(),
+            log,
+            call,
+        }
+    }
 }
 
 impl<L> CompiledBody for Body<L> {
@@ -217,11 +252,7 @@ impl<L: Default + Send + 'static> Run<L> {
         let log = Arc::default();
         let mut build = Build::default();
         for (decl, call) in std::iter::once(&bridge).chain(targets) {
-            let body = Body {
-                pin: decl.pin(),
-                log: Arc::clone(&log),
-                call: *call,
-            };
+            let body = Body::new(decl, Arc::clone(&log), *call);
             build = build.with_pack(decl.clone(), body);
         }
         let mut vault = Vault::open(build);

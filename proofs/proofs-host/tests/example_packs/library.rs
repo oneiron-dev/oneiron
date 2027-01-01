@@ -8,12 +8,12 @@ use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Sync, Value};
 use core_pack_api::rows::memory::{BeliefState, ClaimBody, ClaimId, claim_key};
 use core_pack_api::rows::memory::{
-    EntityId, KIND_ARCHIVE_MARK, KIND_LINEAGE, NewClaim, NewEntity, NewRecord, RecordBody, RecordId, Source, Stake,
-    TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, Writer, WriterClass, record_key,
+    EntityId, KIND_ARCHIVE_MARK, KIND_LINEAGE, NewClaim, NewEntity, NewRecord, RecordId, Source, Stake,
+    TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, record_key,
 };
 use core_pack_api::rows::scope::{Window, level};
-use core_pack_api::rows::store::{Batch, DocumentForm, Draft, KindDecl, ReaderRule, Row, RowKey, Shape, Stamp, View};
-use core_pack_api::{ActContext, Answer, BodyForm, Declaration, EffectDecl, RolePreset, Undo, VerbDecl, Version};
+use core_pack_api::rows::store::{Batch, DocumentForm, Draft, KindDecl, ReaderRule, RowKey, Shape};
+use core_pack_api::{Answer, BodyForm, Declaration, EffectDecl, RolePreset, Undo, VerbDecl, Version};
 use serde::{Deserialize, Serialize};
 
 pub const PACK: Name = Name::new("library");
@@ -61,15 +61,10 @@ pub struct PageArgs {
     pub text: String,
 }
 
-/// A card of a page. `made_up_view`: the body hands Memory a view of its own making that gives a row at the
-/// page's key (what a body that kept an id from an earlier act could do).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardArgs {
     pub page: Id,
     pub note: String,
-    pub made_up_view: bool,
-    /// A scan kept with the card as large bytes; empty: none.
-    pub scan: Vec<u8>,
     /// The card's key, when it is not filed under its own page: a card written from one page and kept under another.
     pub filed_under: Option<Vec<u8>>,
 }
@@ -84,7 +79,6 @@ pub struct TopicArgs {
     pub name: String,
     pub text: String,
     pub page: Id,
-    pub made_up_view: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,43 +195,6 @@ pub fn card_key(page: Id) -> RowKey {
     RowKey::new(kinds::CARD, [page.to_stored().as_slice(), b"/card"].concat())
 }
 
-/// A view of the body's own making: the view it was handed, and one row more at a key of its choosing.
-struct MadeUp<'a>(&'a dyn View, RowKey, Row);
-
-impl View for MadeUp<'_> {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        if *key == self.1 {
-            Some(self.2.clone())
-        } else {
-            self.0.get(key)
-        }
-    }
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        self.0.scan(table, prefix)
-    }
-    fn seq(&self) -> u64 {
-        self.0.seq()
-    }
-}
-
-/// A view of the body's own making that also "gives" a page at `page`'s key.
-fn made_up<'a>(cx: &ActContext, view: &'a dyn View, page: Id) -> MadeUp<'a> {
-    let stamp = Stamp { who: cx.actor.id, when: cx.at, basis: cx.act, machine: cx.act };
-    let fake = RecordBody {
-        text: "a page of the body's own making".into(),
-        fields: Default::default(),
-        writer: Writer { id: cx.actor.id, class: WriterClass::Human },
-        source: Source::UserStated,
-        level: level::PRIVATE,
-        occurred: None,
-    };
-    MadeUp(
-        view,
-        record_key(RecordId(page)),
-        Row::new(kinds::PAGE, cx.place, stamp, postcard::to_allocvec(&fake).expect("plain data")),
-    )
-}
-
 fn call(act: Act<'_>) -> Result<Answer, Refusal> {
     let Act { name, cx, view, core, .. } = act;
     let memory = core.memory();
@@ -261,17 +218,9 @@ fn call(act: Act<'_>) -> Result<Answer, Refusal> {
         let key = card
             .filed_under
             .map_or(card_key(card.page), |key| RowKey::new(kinds::CARD, key));
-        let draft = Draft::of(key.clone(), kinds::CARD, cx.place, &Card { note: card.note });
-        let made_up = made_up(cx, view, card.page);
-        let handed: &dyn View = if card.made_up_view { &made_up } else { view };
-        let batch =
-            memory.put_table_row(handed, act.kind(&kinds::CARD), &writer, draft, &[record_key(RecordId(card.page))])?;
-        // Large bytes are staged through the contract and bound to a row this batch puts: they go when the row goes.
-        let batch = if card.scan.is_empty() {
-            batch
-        } else {
-            batch.use_blob(key, core.stage_blob(&card.scan)?)
-        };
+        let draft = Draft::of(key, kinds::CARD, cx.place, &Card { note: card.note });
+        let source = record_key(RecordId(card.page));
+        let batch = memory.put_table_row(view, act.kind(&kinds::CARD), &writer, draft, &[source])?;
         answer(&(), batch)
     } else if name == &verbs::PUT_SHELF || name == &verbs::BARE_CARD {
         let bare: BareArgs = act.args(UNREADABLE)?;
@@ -294,9 +243,7 @@ fn call(act: Act<'_>) -> Result<Answer, Refusal> {
             source: Source::UserStated,
             written_from: vec![record_key(RecordId(topic.page))],
         };
-        let made_up = made_up(cx, view, topic.page);
-        let handed: &dyn View = if topic.made_up_view { &made_up } else { view };
-        let (EntityId(id), batch) = memory.put_entity(handed, act.kind(&kinds::TOPIC), &writer, new)?;
+        let (EntityId(id), batch) = memory.put_entity(view, act.kind(&kinds::TOPIC), &writer, new)?;
         answer(&id, batch)
     } else if name == &verbs::STATE_FACT || name == &verbs::IMPORT_FACT {
         let fact: FactArgs = act.args(UNREADABLE)?;

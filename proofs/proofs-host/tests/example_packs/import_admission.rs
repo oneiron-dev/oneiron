@@ -47,7 +47,6 @@ fn an_admission_the_owner_set_on_one_machine_settles_an_import_on_another() {
             name: "cellars".into(),
             text: "a text kept elsewhere".into(),
             page: admitted,
-            made_up_view: false,
         },
         elsewhere(),
     );

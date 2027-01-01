@@ -1,6 +1,6 @@
 //! Scoped proposals through the base host. Every approval uses the Check-in door.
 
-use super::runs::{Forward, Owner, Run, Verbs, carries, read, refusal};
+use super::runs::{Forward, Owner, Run, StepPlan, Verbs, carries, read, refusal};
 use core_checkin::{AskRow, ProofKind, Reply};
 use core_gate::core_body::part_a::memory::{self, ARCHIVE};
 use core_gate::core_body::part_b::checkin::{self, AnswerArgs, OpenAskSeen};
@@ -80,42 +80,11 @@ struct WriteArgs {
     enqueue_child_key: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct StepPlan {
-    tag: String,
-    enqueue_key: String,
-    verb: String,
-    args: Vec<u8>,
-    #[serde(default)]
-    binds: Vec<RowKey>,
-    #[serde(default)]
-    place: Option<Place>,
-    #[serde(default)]
-    second_forward: bool,
-    #[serde(default)]
-    write_note_after_forward: Option<String>,
-    #[serde(default)]
-    wait_inner_key: Option<String>,
-}
-
 impl WriteArgs {
     fn new(key: &str, value: &str) -> Self {
         Self {
             key: key.into(),
             value: value.into(),
-            ..Self::default()
-        }
-    }
-}
-
-impl StepPlan {
-    fn new(tag: &str, verb: Name, args: &impl Serialize, place: Place) -> Self {
-        Self {
-            tag: tag.into(),
-            enqueue_key: format!("{tag}-w"),
-            verb: verb.as_str().into(),
-            args: postcard::to_allocvec(args).expect("step arguments"),
-            place: Some(place),
             ..Self::default()
         }
     }
@@ -166,10 +135,10 @@ fn bridge(
     if *name == BRIDGE_START || *name == BRIDGE_WAIT_START {
         let wait = *name == BRIDGE_WAIT_START;
         let plan: StepPlan = read(&frame.args, if wait { "bad wait plan" } else { "bad plan" })?;
-        if wait && let Some(key) = plan.wait_inner_key {
+        if wait && let Some(key) = &plan.wait_inner_key {
             let call = ActInput {
-                place: plan.place,
-                ..proofs_host::openings::plain(&WriteArgs::new(&key, "pre-launch-wait"))
+                place: plan.frame.place,
+                ..proofs_host::openings::plain(&WriteArgs::new(key, "pre-launch-wait"))
             };
             match core.call_verb(&TARGET_WRITE_ONE_WAY, &call.encode()) {
                 InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
@@ -177,11 +146,7 @@ fn bridge(
                 InnerCall::Refused(r) => return Err(r),
             }
         }
-        return Ok(Answer::default().enqueuing(
-            BRIDGE_STEP,
-            plan.enqueue_key.as_bytes(),
-            frame.args,
-        ));
+        return Ok(plan.enqueue(BRIDGE_STEP, frame.args));
     }
     if *name != BRIDGE_STEP {
         return Err(Refusal::new(
@@ -191,17 +156,11 @@ fn bridge(
     }
 
     let plan: StepPlan = read(&WorkTry::read(input)?.bytes, "bad step plan")?;
-    let frame = ActInput {
-        place: plan.place,
-        args: plan.args,
-        binds: plan.binds,
-        ..ActInput::default()
-    };
-    let result = Forward::run(core, &plan.verb, frame, plan.place, plan.second_forward);
+    let result = plan.forward(core, plan.frame.place);
     log.lock().expect("log").forwards.insert(plan.tag, result);
 
     let mut answer = Answer::default();
-    if let Some(tag) = plan.write_note_after_forward {
+    if let Some(tag) = plan.repeat_and_write {
         let key = bridge_note_key(&tag);
         let note = NoteRow {
             tag,
@@ -409,6 +368,18 @@ impl Run<Log> {
         self.tick_several();
     }
 
+    fn forward(
+        &mut self,
+        agent: LetIn,
+        cut: &RunCut,
+        tag: &str,
+        verb: Name,
+        args: &impl Serialize,
+    ) {
+        let plan = StepPlan::new(tag, verb, args, self.proj_a);
+        self.run(agent, Some(cut), plan);
+    }
+
     fn tick_several(&mut self) {
         self.vault.ticks_and_refusals(8);
     }
@@ -500,29 +471,17 @@ fn one_proposal_under_the_same_run() {
         .propose_only(ARCHIVE, doc.clone());
     let row = "ordinary-beside-row";
     let write = WriteArgs::new(row, "written-now");
-    fx.run(
-        agent,
-        Some(&mixed),
-        StepPlan::new("ordinary-beside", TARGET_WRITE_OK, &write, place),
-    );
+    fx.forward(agent, &mixed, "ordinary-beside", TARGET_WRITE_OK, &write);
     assert_eq!(fx.note(note_key(row)).as_deref(), Some("written-now"));
     assert!(fx.open_asks(&owner).is_empty());
 
-    fx.run(
-        agent,
-        Some(&mixed),
-        StepPlan::new("read-beside", TARGET_READ_NOTE, &row, place),
-    );
+    fx.forward(agent, &mixed, "read-beside", TARGET_READ_NOTE, &row);
     assert_eq!(
         decode::<Option<String>>(fx.log().forwards["read-beside"].output()),
         Some("written-now".into())
     );
 
-    fx.run(
-        agent,
-        Some(&mixed),
-        StepPlan::new("archive-decline", ARCHIVE, &doc, place),
-    );
+    fx.forward(agent, &mixed, "archive-decline", ARCHIVE, &doc);
     fx.vault.reopen();
     assert_eq!(fx.doc_visible(&doc), Some(version));
     assert_eq!(fx.held_count(), 1);
@@ -565,11 +524,7 @@ fn one_proposal_under_the_same_run() {
             .any(|r| r.end == ReceiptEnd::Dropped && r.actor == Holder::person(agent.person))
     );
 
-    fx.run(
-        agent,
-        Some(&mixed),
-        StepPlan::new("archive-approve", ARCHIVE, &doc, place),
-    );
+    fx.forward(agent, &mixed, "archive-approve", ARCHIVE, &doc);
     fx.vault.reopen();
     assert_eq!(fx.doc_visible(&doc), Some(version));
     let ask = fx.only_ask(&owner, ARCHIVE);
@@ -611,22 +566,14 @@ fn one_proposal_under_the_same_run() {
     assert_eq!(fx.applied_archives().len(), applied.len());
 
     let all_writes = cut_at(place, [TARGET_WRITE_OK, TARGET_READ_NOTE]).propose_writes();
-    fx.run(
-        agent,
-        Some(&all_writes),
-        StepPlan::new("floor-read", TARGET_READ_NOTE, &row, place),
-    );
+    fx.forward(agent, &all_writes, "floor-read", TARGET_READ_NOTE, &row);
     assert_eq!(
         decode::<Option<String>>(fx.log().forwards["floor-read"].output()),
         Some("written-now".into())
     );
     assert!(fx.open_asks(&owner).is_empty());
     let write = WriteArgs::new("floor-write-row", "proposed-floor");
-    fx.run(
-        agent,
-        Some(&all_writes),
-        StepPlan::new("floor-write", TARGET_WRITE_OK, &write, place),
-    );
+    fx.forward(agent, &all_writes, "floor-write", TARGET_WRITE_OK, &write);
     fx.vault.reopen();
     assert!(fx.note(note_key(&write.key)).is_none());
     let ask = fx.only_ask(&owner, TARGET_WRITE_OK);
@@ -655,10 +602,8 @@ fn exclusion_absent_authority_and_unsupported_shapes_give_no_ask() {
     };
 
     let only_a = cut(ARCHIVE, ARCHIVE);
-    let wrong = StepPlan {
-        binds: vec![doc_a.clone()],
-        ..step("wrong-target", &doc_b)
-    };
+    let mut wrong = step("wrong-target", &doc_b);
+    wrong.frame.binds.push(doc_a.clone());
     check(&mut fx, agent, &only_a, wrong, GATE_RUN_NARROWED);
     assert!(fx.doc_visible(&doc_b).is_some());
     let excluded = step("verb-excluded", &doc_a);
@@ -698,7 +643,7 @@ fn stale_subject_revoked_grant_bridge_isolation_and_resumed_nested_rules() {
     let place = fx.proj_a;
     let archive = |fx: &mut Fixture, tag, doc: &RowKey| {
         let cut = cut_at(place, [ARCHIVE]).propose_only(ARCHIVE, doc.clone());
-        fx.run(agent, Some(&cut), StepPlan::new(tag, ARCHIVE, doc, place));
+        fx.forward(agent, &cut, tag, ARCHIVE, doc);
         fx.only_ask(&owner, ARCHIVE)
     };
 
@@ -726,11 +671,14 @@ fn stale_subject_revoked_grant_bridge_isolation_and_resumed_nested_rules() {
         [TARGET_WRITE_OK, TARGET_WRITE_SECOND, TARGET_CHILD_WORK],
     )
     .propose_writes();
-    let step = |tag, args: &WriteArgs| StepPlan::new(tag, TARGET_WRITE_OK, args, place);
     let leak = StepPlan {
-        second_forward: true,
-        write_note_after_forward: Some("leaked-row".into()),
-        ..step("bridge-leak", &WriteArgs::new("leak-target", "v"))
+        repeat_and_write: Some("leaked-row".into()),
+        ..StepPlan::new(
+            "bridge-leak",
+            TARGET_WRITE_OK,
+            &WriteArgs::new("leak-target", "v"),
+            place,
+        )
     };
     fx.run(agent, Some(&writes), leak);
     {
@@ -758,7 +706,7 @@ fn stale_subject_revoked_grant_bridge_isolation_and_resumed_nested_rules() {
         enqueue_child_key: Some("desc-child-blocked".into()),
         ..WriteArgs::new("resumed-outer", "outer-ok")
     };
-    fx.run(agent, Some(&writes), step("resumed-nested", &nested));
+    fx.forward(agent, &writes, "resumed-nested", TARGET_WRITE_OK, &nested);
     let ask = fx.only_ask(&owner, TARGET_WRITE_OK);
     fx.settle(&owner, &ask, Reply::ApproveOnce);
     fx.vault.reopen();
@@ -787,7 +735,13 @@ fn stale_subject_revoked_grant_bridge_isolation_and_resumed_nested_rules() {
     fx.tick_several();
 
     let revoked = WriteArgs::new("revoked-write-row", "must-not-land");
-    fx.run(agent, Some(&writes), step("revoked-before-yes", &revoked));
+    fx.forward(
+        agent,
+        &writes,
+        "revoked-before-yes",
+        TARGET_WRITE_OK,
+        &revoked,
+    );
     let ask = fx.only_ask(&owner, TARGET_WRITE_OK);
     let grants: Vec<_> = fx
         .vault
@@ -814,10 +768,12 @@ fn waiting_link_scoped_launch_wait_and_stronger_checkin_preserved() {
         wait_on_nested_second: Some("inner-waited-row".into()),
         ..WriteArgs::new("outer-after-wait", "outer-done")
     };
-    fx.run(
+    fx.forward(
         agent,
-        Some(&writes),
-        StepPlan::new("outer-waits-on-inner", TARGET_WRITE_OK, &waiting, place),
+        &writes,
+        "outer-waits-on-inner",
+        TARGET_WRITE_OK,
+        &waiting,
     );
     let ask = fx.only_ask(&owner, TARGET_WRITE_OK);
     fx.settle(&owner, &ask, Reply::ApproveOnce);
@@ -867,10 +823,12 @@ fn waiting_link_scoped_launch_wait_and_stronger_checkin_preserved() {
 
     let guarded = cut_at(place, [TARGET_WRITE_ONE_WAY]).propose_writes();
     let write = WriteArgs::new("guarded-row", "needs-hand");
-    fx.run(
+    fx.forward(
         agent,
-        Some(&guarded),
-        StepPlan::new("guarded-stronger", TARGET_WRITE_ONE_WAY, &write, place),
+        &guarded,
+        "guarded-stronger",
+        TARGET_WRITE_ONE_WAY,
+        &write,
     );
     let ask = fx.only_ask(&owner, TARGET_WRITE_ONE_WAY);
     assert_eq!(ask.class, core_checkin::classes::OUTBOUND_SEND);
