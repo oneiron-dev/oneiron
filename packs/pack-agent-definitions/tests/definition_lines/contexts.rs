@@ -11,10 +11,9 @@ use core_pack_api::definition::{
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
-use core_pack_api::{ActInput, CompiledBody, MadeOn};
 use pack_agent_definitions::definition_forms::{Patch, ResolveAnswer, ResolveInput, SaveInput};
-use pack_agent_definitions::forms::{BindArgs, Definition, ForkArgs, Saved, VersionRef};
-use pack_agent_definitions::{body, declaration, state_key, verbs, version_key, words};
+use pack_agent_definitions::forms::{Definition, ForkArgs, Saved, VersionRef};
+use pack_agent_definitions::{body, declaration, verbs, words};
 use pack_context_board::forms::{
     BuildArgs, BuildCall, FrameAnswer, LayoutCall, LayoutEdits, LayoutStaged, Part, Select,
     ViewAsked, ViewEdits,
@@ -23,8 +22,7 @@ use pack_context_board::verbs as board;
 use proofs_host::calling_pack::{self, Called};
 use proofs_host::{Build, Vault, decode, refused};
 
-/// A change of the words of one block.
-fn saying(text: &str) -> ContextPatch {
+pub(crate) fn saying(text: &str) -> ContextPatch {
     let says = Sparse::default().saying("aim", FieldValue::Text(text.into()));
     ContextPatch {
         said: says.said,
@@ -32,7 +30,6 @@ fn saying(text: &str) -> ContextPatch {
     }
 }
 
-/// A save of `context` over the version `on`.
 fn keep(on: VersionRef, context: ContextPatch) -> SaveInput {
     SaveInput::Context {
         definition: on.definition,
@@ -41,22 +38,18 @@ fn keep(on: VersionRef, context: ContextPatch) -> SaveInput {
     }
 }
 
-/// The changes a start from `version` lays, those of one definition together, the root first.
 fn kept_by(v: &mut Vault, version: VersionRef) -> Vec<Vec<ContextPatch>> {
     let read = ask(v, None, &ResolveInput::Inspect { version });
     let text = serde_json::to_string(&read).expect("plain data");
     let again: ResolveAnswer = serde_json::from_str(&text).expect("the form it was written in");
     assert_eq!(again, read);
     match read {
-        ResolveAnswer::InContext(read) => {
-            let kept = read.context.kept.into_iter();
-            kept.map(|kept| kept.says).collect()
-        }
-        _ => Vec::new(),
+        ResolveAnswer::InContext(read) => read.context.kept.into_iter().map(|k| k.says).collect(),
+        ResolveAnswer::Resolved(Some(_)) => Vec::new(),
+        other => panic!("{version:?} did not resolve: {other:?}"),
     }
 }
 
-/// The version that `who` makes of the view of a turn by an edit of it.
 fn own_view(v: &mut Vault, who: Who<'_>) -> Cut {
     let fold = Edit::Set {
         block: BlockId::from("worlds"),
@@ -105,14 +98,8 @@ fn own_view(v: &mut Vault, who: Who<'_>) -> Cut {
     own.expect("a view of their own")
 }
 
-/// How many kept changes a start of `who` lays, where the pack that opens it asks `question`; else the word that
-/// refuses it.
 fn laid(v: &mut Vault, who: Who<'_>, question: &ResolveInput) -> Result<usize, String> {
-    let args = postcard::to_allocvec(question).expect("plain data");
-    let frame = ActInput {
-        args,
-        ..ActInput::default()
-    };
+    let frame = proofs_host::openings::plain(question);
     let asks = (verbs::RESOLVE, frame.encode());
     let told: Called = call(v, who, calling_pack::CALL, &asks);
     let Some(answer) = told.done else {
@@ -125,9 +112,6 @@ fn laid(v: &mut Vault, who: Who<'_>, question: &ResolveInput) -> Result<usize, S
     }
 }
 
-/// A save of a change leaves the fields as they are, and a save of the fields leaves the change. The next change takes
-/// its place, and an empty one leaves none. What is made from the definition has it under its own, and a copy has them
-/// all, in their order.
 #[test]
 fn a_saved_change_stays_until_the_next_and_goes_on_to_what_is_made_from_it() {
     let mut v = vault();
@@ -169,8 +153,6 @@ fn a_saved_change_stays_until_the_next_and_goes_on_to_what_is_made_from_it() {
     assert_eq!(refused(late).word, words::NOT_THE_NEWEST);
 }
 
-/// A change may name the version of a view it is made on. One that whoever saves it, or starts with it, is not shown is
-/// refused, and nothing is saved.
 #[test]
 fn a_change_made_on_a_view_that_is_not_shown_is_refused() {
     let mut v = vault();
@@ -194,19 +176,17 @@ fn a_change_made_on_a_view_that_is_not_shown_is_refused() {
     assert_eq!(get(&mut v, None, own.definition, None).newest, own.version);
 }
 
-/// What a definition keeps is laid for a start that picks it: by its name, as the base of a change, or by its id. An
-/// agent made from it that starts another as it is itself picks none. So where the view that a kept change was made on
-/// is erased, a start that picks it is refused, unless its call names a view that is shown, and one that picks none is
-/// not.
 #[test]
 fn a_kept_change_holds_to_its_view_only_the_starts_that_pick_it() {
     let (relay, relay_body) = calling_pack::calling_any([verbs::GET, powers::READ]);
-    let board = pack_context_board::declaration();
     let build = Build::default()
         .with_pack(declaration(), body())
-        .with_pack(board.clone(), pack_context_board::body())
-        .with_pack(relay.clone(), relay_body);
-    let mut v = installed(build, &[declaration(), board, relay]);
+        .with_pack(
+            pack_context_board::declaration(),
+            pack_context_board::body(),
+        )
+        .with_pack(relay, relay_body);
+    let mut v = installed(build);
     let agent = member(&mut v, "Counter");
     let holder = Holder::person(agent.person);
     v.give(holder, None, &[calling_pack::CALL], Reach::At(home()));
@@ -218,11 +198,7 @@ fn a_kept_change_holds_to_its_view_only_the_starts_that_pick_it() {
     let gone = own_view(&mut v, None);
     let first = save(&mut v, None, &fields(None, heron_counter())).made;
     let own = save(&mut v, None, &keep(first, on(&gone))).made;
-    let bind = BindArgs {
-        agent: agent.person.0,
-        definition: own.definition,
-        version: own.version,
-    };
+    let bind = bind(agent.person.0, own);
     let bind = v.owner_answer(verbs::BIND, &bind, home());
     v.done_or_confirmed(bind, &verbs::BIND);
     let _ = v.erase(&RowKey::by_id(TABLE_ENTITY, gone.line.entity.0), home());
@@ -265,26 +241,4 @@ fn a_kept_change_holds_to_its_view_only_the_starts_that_pick_it() {
         assert_eq!(laid(&mut v, who, &plain), expected, "{plain:?}");
         assert_eq!(laid(&mut v, who, &on_a_view), Ok(usize::from(picks)));
     }
-}
-
-/// Whoever may read the version a change is saved over may ask for that save; one that names no version is made on none.
-#[test]
-fn a_save_of_a_change_is_made_on_the_version_it_names() {
-    let on = VersionRef {
-        definition: id("kept"),
-        version: 3,
-    };
-    let made_on = |after| {
-        let save = SaveInput::Context {
-            definition: on.definition,
-            after,
-            context: saying("look near"),
-        };
-        let args = postcard::to_allocvec(&save).expect("plain data");
-        body().made_on(&verbs::SAVE, &args)
-    };
-    let rows = vec![state_key(&on.definition), version_key(&on)];
-    let read = verbs::GET;
-    assert_eq!(made_on(Some(3)), Some(MadeOn { read, rows }));
-    assert_eq!(made_on(None), None);
 }

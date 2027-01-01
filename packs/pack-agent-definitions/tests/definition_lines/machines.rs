@@ -10,19 +10,23 @@ use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::store::RowKey;
 use pack_agent_definitions::definition_forms::{Patch, ResolveAnswer, ResolveInput, Resolved};
 use pack_agent_definitions::forms::{
-    AdmitArgs, Admitted, BindArgs, Bound, Definition, DefinitionSeen, SwitchArgs, Switched,
-    VersionRef,
+    Admitted, Bound, Definition, DefinitionSeen, SwitchArgs, Switched, VersionRef,
 };
 use pack_agent_definitions::rules::tree::Entry;
 use pack_agent_definitions::{verbs, version_key};
 use proofs_host::{LetIn, Vault};
 use serde::Serialize;
 
+fn peer(here: &mut Vault) -> Vault {
+    let mut copy = here.pair_a_second_machine();
+    here.give_a_full_copy(&mut copy);
+    copy
+}
+
 fn digest<T: Serialize>(of: &T) -> ContentHash {
     ContentHash::of(&postcard::to_allocvec(of).expect("plain data"))
 }
 
-/// The two blocks a definition starts with, in their order.
 fn at_first() -> [Entry; 2] {
     [
         entry("how", "count them once"),
@@ -30,7 +34,6 @@ fn at_first() -> [Entry; 2] {
     ]
 }
 
-/// Every version saved under `version`, each by itself.
 fn originals(v: &mut Vault, who: &LetIn, version: VersionRef) -> Vec<Resolved> {
     let cuts = match ask(v, Some(who), &ResolveInput::Cuts { version }) {
         ResolveAnswer::Cuts(cuts) => cuts,
@@ -45,10 +48,6 @@ fn originals(v: &mut Vault, who: &LetIn, version: VersionRef) -> Vec<Resolved> {
     read
 }
 
-/// An agent on one machine and a person on the other change two blocks, and each saves version 2. Once the machines
-/// have met there is one version 2 on both, with both changes and one digest, and what each of them saved reads as it
-/// was saved. An agent bound to the first of the two before that is still made from that one. Both go on from there:
-/// two changes of one block meet too, and the next save stands on both.
 #[test]
 fn edits_of_two_blocks_made_apart_both_stand_and_both_originals_read() {
     let mut here = vault();
@@ -58,8 +57,7 @@ fn edits_of_two_blocks_made_apart_both_stand_and_both_originals_read() {
     let new = entries(None, heron_counter(), &at_first());
     let first = save(&mut here, None, &new).made;
     let definition = first.definition;
-    let mut there = here.pair_a_second_machine();
-    here.give_a_full_copy(&mut there);
+    let mut there = peer(&mut here);
 
     let [once, north] = at_first();
     let twice = entry("how", "count them twice");
@@ -69,11 +67,7 @@ fn edits_of_two_blocks_made_apart_both_stand_and_both_originals_read() {
     let second = save(&mut here, Some(&agent), &ours).made;
     assert_eq!(save(&mut there, Some(&person), &theirs).made, second);
     assert_eq!((second.definition, second.version), (definition, 2));
-    let bind = BindArgs {
-        agent: bound.person.0,
-        definition,
-        version: second.version,
-    };
+    let bind = bind(bound.person.0, second);
     let bind = here.owner_answer(verbs::BIND, &bind, home());
     here.done_or_confirmed(bind, &verbs::BIND);
     let apart = [
@@ -119,9 +113,6 @@ fn edits_of_two_blocks_made_apart_both_stand_and_both_originals_read() {
     assert_eq!((now.made.version, now.fields), (4, said));
 }
 
-/// A definition saved before it had a document reads as it was written and is admitted under the digest it always had.
-/// The next save lays out its document. Two machines that each make that save on their own make one document of it, with
-/// what both changed, in one text too; and the old versions stay as they were.
 #[test]
 fn a_definition_from_before_documents_gets_one_document_from_two_machines() {
     let (earlier, mut here) = Earlier::vault();
@@ -147,15 +138,10 @@ fn a_definition_from_before_documents_gets_one_document_from_two_machines() {
         let entity = RowKey::by_id(TABLE_ENTITY, read.version_id);
         assert_eq!(entity, version_key(version));
     }
-    let admit = AdmitArgs {
-        definition: second.definition,
-        version: second.version,
-    };
-    let admitted: Admitted = here.owner(verbs::ADMIT, &admit, home());
+    let admitted: Admitted = here.owner(verbs::ADMIT, &admit(second), home());
     assert_eq!((admitted.from, admitted.digest), (second, digest(&named)));
 
-    let mut there = here.pair_a_second_machine();
-    here.give_a_full_copy(&mut there);
+    let mut there = peer(&mut here);
     let ours = Definition {
         description: "Counts birds at dawn".into(),
         instructions: "quietly count the herons twice".into(),
@@ -184,16 +170,13 @@ fn a_definition_from_before_documents_gets_one_document_from_two_machines() {
     }
 }
 
-/// What a save on one machine calls the models stands beside what one on the other writes of the same version. The
-/// names of the version before are read with it as they were.
 #[test]
 fn names_given_to_the_models_apart_from_a_change_of_the_words_stand_beside_it() {
     let mut here = vault();
     let person = here.let_in("a member", Some(home()));
     let as_first = calling(heron_counter(), &["plan", "count"]);
     let first = save(&mut here, None, &fields(None, as_first.clone())).made;
-    let mut there = here.pair_a_second_machine();
-    here.give_a_full_copy(&mut there);
+    let mut there = peer(&mut here);
 
     let renamed = calling(heron_counter(), &["think", "look"]);
     let renamed = save(&mut here, None, &fields(Some(first), renamed));
@@ -214,12 +197,10 @@ fn names_given_to_the_models_apart_from_a_change_of_the_words_stand_beside_it() 
     }
 }
 
-/// The Owner switches a definition on the first machine.
 fn switch(v: &mut Vault, verb: Name, definition: Id) -> Switched {
     call(v, None, verb, &SwitchArgs { definition })
 }
 
-/// The machines meet, and the definition as both read it then.
 fn met(here: &mut Vault, there: &mut Vault, person: &LetIn, definition: Id) -> DefinitionSeen {
     here.exchange_with(there);
     let read = get(here, None, definition, None);
@@ -227,23 +208,14 @@ fn met(here: &mut Vault, there: &mut Vault, person: &LetIn, definition: Id) -> D
     read
 }
 
-/// Whether a definition is on is not what the machine that wrote last says. Switched off here, it is off though a save
-/// that did not know of it was made there; and a save there that may not stay on without a holder's leave stops it,
-/// though it was switched on here meanwhile by one who did not know of that save. Once he knows, he switches it on.
 #[test]
 fn a_definition_stopped_on_one_machine_is_not_started_by_the_other() {
     let mut here = vault();
-    here.set_role_power(
-        &verbs::SAVE,
-        core_pack_api::decls::grant::roles::MEMBER,
-        core_grant::Reach::Vault,
-        false,
-    );
+    restrict_model_changes(&mut here);
     let person = here.let_in("a member", Some(home()));
     let first = save(&mut here, None, &fields(None, heron_counter())).made;
     let definition = first.definition;
-    let mut there = here.pair_a_second_machine();
-    here.give_a_full_copy(&mut there);
+    let mut there = peer(&mut here);
 
     switch(&mut here, verbs::SET_OFF, definition);
     let mut said = heron_counter();
@@ -267,184 +239,79 @@ fn a_definition_stopped_on_one_machine_is_not_started_by_the_other() {
     assert!(met(&mut here, &mut there, &person, definition).on);
 }
 
-/// On a document that records changes over a base (such as a partial fork where neither machine has edited an entry
-/// yet), one machine rewording a base entry (`Replace`) and the other relabeling it (`Drop` + `Add`, with or without
-/// also rewording it) keep the entry and both machines' words, whichever block lands first in the CRDT layout.
 #[test]
-fn concurrent_reword_and_relabel_of_base_entry_keeps_both_edits() {
-    let mut here = vault();
-    let person = here.let_in("a member", Some(home()));
-    let base_entries = [
-        entry("how", "count them once"),
-        entry("when", "before noon"),
-        entry("where", "at the north shore"),
-    ];
-    let base = save(
-        &mut here,
-        None,
-        &entries(None, heron_counter(), &base_entries),
-    )
-    .made;
-    let fork_patch = Patch {
-        base: Some(base),
-        pin: true,
-        ..Patch::default()
-    };
-    let fork = save(
-        &mut here,
-        None,
-        &partial(None, "Forked counter", fork_patch),
-    )
-    .made;
-    let fork_fields = Definition {
-        name: "Forked counter".into(),
-        ..heron_counter()
-    };
+fn peer_edits_of_a_pinned_fork_keep_both_words_and_independent_metadata() {
+    for rekey in [false, true] {
+        let mut here = vault();
+        let member = here.let_in("a member", Some(home()));
+        let mut start = at_first().to_vec();
+        if !rekey {
+            start.insert(1, entry("when", "before noon"));
+        }
+        let base = save(&mut here, None, &entries(None, heron_counter(), &start)).made;
+        let patch = Patch {
+            base: Some(base),
+            pin: true,
+            ..Patch::default()
+        };
+        let mut fields = Definition {
+            name: "Forked counter".into(),
+            ..heron_counter()
+        };
+        let fork = save(&mut here, None, &partial(None, &fields.name, patch)).made;
+        let mut there = peer(&mut here);
 
-    let mut there = here.pair_a_second_machine();
-    here.give_a_full_copy(&mut there);
+        // Swap rewording and relabeling between the two blocks to exercise both merge orders.
+        let mut ours = start.clone();
+        let mut theirs = start;
+        ours[0].text = Some("quietly count them once".into());
+        theirs[0].text = Some("count them once, then rest".into());
+        ours.last_mut().unwrap().text = Some("at the north shore, at dawn".into());
+        theirs.last_mut().unwrap().text = Some("quietly at the north shore".into());
+        if rekey {
+            ours[0].labels = vec!["north".into()];
+            theirs[0].key = "01-how".into();
+            ours[1].labels = vec!["here".into()];
+            theirs[1].labels = vec!["there".into()];
+        } else {
+            theirs[0].labels = vec!["rule".into()];
+            ours[1].labels = vec!["timing".into()];
+            theirs[1].text = Some("shortly before noon".into());
+            ours[2].labels = vec!["shore".into()];
+        }
+        let edit = |changes: &[Entry]| entries(Some(fork), fields.clone(), changes);
+        let next = save(&mut here, None, &edit(&ours)).made;
+        assert_eq!(save(&mut there, Some(&member), &edit(&theirs)).made, next);
+        here.exchange_with(&mut there);
 
-    // Swap roles across `how` and `where` so one exercises Replace-primary/Add-twin (case a) and the other exercises
-    // Add-primary/Replace-twin (case b), regardless of machine order; `when` also tests a relabel-only edit against
-    // a concurrent reword.
-    let mut here_where = entry("where", "at the north shore, at dawn");
-    here_where.labels = vec!["shore".into()];
-    let mut here_when = entry("when", "before noon");
-    here_when.labels = vec!["timing".into()];
-    let ours = entries(
-        Some(fork),
-        fork_fields.clone(),
-        &[
-            entry("how", "quietly count them once"),
-            here_when,
-            here_where,
-        ],
-    );
-
-    let mut there_how = entry("how", "count them once, then rest");
-    there_how.labels = vec!["rule".into()];
-    let theirs = entries(
-        Some(fork),
-        fork_fields.clone(),
-        &[
-            there_how,
-            entry("when", "shortly before noon"),
-            entry("where", "quietly at the north shore"),
-        ],
-    );
-
-    let second = save(&mut here, None, &ours).made;
-    assert_eq!(save(&mut there, Some(&person), &theirs).made, second);
-    here.exchange_with(&mut there);
-
-    let mut expected_how = entry("how", "quietly count them once, then rest");
-    expected_how.labels = vec!["rule".into()];
-    let mut expected_when = entry("when", "shortly before noon");
-    expected_when.labels = vec!["timing".into()];
-    let mut expected_where = entry("where", "quietly at the north shore, at dawn");
-    expected_where.labels = vec!["shore".into()];
-    let expected = [expected_how, expected_when, expected_where];
-
-    let mut read = Vec::new();
-    for (v, who) in [(&mut here, None), (&mut there, Some(&person))] {
-        let both = inspect(v, who, second);
-        assert_eq!(both.entries, expected);
-        let now = get(v, who, fork.definition, None);
-        assert_eq!(
-            now.fields.instructions,
-            "quietly count them once, then rest\nshortly before noon\nquietly at the north shore, at dawn"
-        );
-        read.push((both, now));
+        let merged = inspect(&mut here, None, next);
+        let seen = get(&mut here, None, fork.definition, None);
+        assert_eq!(inspect(&mut there, Some(&member), next), merged);
+        assert_eq!(get(&mut there, Some(&member), fork.definition, None), seen);
+        let mut how = entry("how", "quietly count them once, then rest");
+        let mut shore = entry("where", "quietly at the north shore, at dawn");
+        if rekey {
+            how.labels = vec!["north".into()];
+            how.key = "01-how".into();
+            assert_eq!(merged.entries.len(), 2);
+            assert_eq!(merged.entries[0], how);
+            assert_eq!(merged.entries[1].id, shore.id);
+            assert_eq!(merged.entries[1].text, shore.text);
+        } else {
+            let mut when = entry("when", "shortly before noon");
+            when.labels = vec!["timing".into()];
+            how.labels = vec!["rule".into()];
+            shore.labels = vec!["shore".into()];
+            let expected = [how, when, shore];
+            assert_eq!(merged.entries, expected);
+            assert_eq!(
+                seen.fields.instructions,
+                "quietly count them once, then rest\nshortly before noon\nquietly at the north shore, at dawn"
+            );
+            fields.description = "Counts birds carefully".into();
+            let third = save(&mut here, None, &entries(Some(next), fields, &expected)).made;
+            here.exchange_with(&mut there);
+            assert_eq!(inspect(&mut there, Some(&member), third).entries, expected);
+        }
     }
-    assert_eq!(read[0], read[1]);
-
-    // A further save on top of the joined version keeps every entry intact across both machines.
-    let mut next_fields = fork_fields;
-    next_fields.description = "Counts birds carefully".into();
-    let third = save(
-        &mut here,
-        None,
-        &entries(Some(second), next_fields, &expected),
-    )
-    .made;
-    here.exchange_with(&mut there);
-    assert_eq!(inspect(&mut there, Some(&person), third).entries, expected);
-}
-
-/// When both machines concurrently relabel/rekey AND reword the same untouched base entry (`Drop` + `Add` on each
-/// side), neither machine's words are lost and both machines converge to the exact same entries.
-#[test]
-fn concurrent_relabel_and_reword_on_both_machines_keeps_both_words() {
-    let mut here = vault();
-    let person = here.let_in("a member", Some(home()));
-    let base = save(
-        &mut here,
-        None,
-        &entries(None, heron_counter(), &at_first()),
-    )
-    .made;
-    let fork_patch = Patch {
-        base: Some(base),
-        pin: true,
-        ..Patch::default()
-    };
-    let fork = save(
-        &mut here,
-        None,
-        &partial(None, "Forked counter", fork_patch),
-    )
-    .made;
-    let fork_fields = Definition {
-        name: "Forked counter".into(),
-        ..heron_counter()
-    };
-
-    let mut there = here.pair_a_second_machine();
-    here.give_a_full_copy(&mut there);
-
-    let mut here_how = entry("how", "quietly count them once");
-    here_how.labels = vec!["north".into()];
-    let mut here_where = entry("where", "at the north shore, at dawn");
-    here_where.labels = vec!["here".into()];
-    let ours = entries(Some(fork), fork_fields.clone(), &[here_how, here_where]);
-
-    let mut there_how = entry("how", "count them once, then rest");
-    there_how.key = "01-how".into();
-    let mut there_where = entry("where", "quietly at the north shore");
-    there_where.labels = vec!["there".into()];
-    let theirs = entries(Some(fork), fork_fields, &[there_how, there_where]);
-
-    let second = save(&mut here, None, &ours).made;
-    assert_eq!(save(&mut there, Some(&person), &theirs).made, second);
-    here.exchange_with(&mut there);
-
-    let here_read = inspect(&mut here, None, second);
-    let there_read = inspect(&mut there, Some(&person), second);
-    assert_eq!(here_read, there_read);
-    assert_eq!(
-        get(&mut here, None, fork.definition, None),
-        get(&mut there, Some(&person), fork.definition, None)
-    );
-
-    let how = here_read
-        .entries
-        .iter()
-        .find(|e| e.id == "how")
-        .expect("how survives");
-    assert_eq!(
-        how.text.as_deref(),
-        Some("quietly count them once, then rest")
-    );
-    assert_eq!(how.labels, ["north"]);
-    assert_eq!(how.key, "01-how");
-
-    let where_entry = here_read
-        .entries
-        .iter()
-        .find(|e| e.id == "where")
-        .expect("where survives");
-    assert_eq!(
-        where_entry.text.as_deref(),
-        Some("quietly at the north shore, at dawn")
-    );
 }
