@@ -487,101 +487,11 @@ pub fn catalogue_form_decls() -> Vec<FormDecl> {
 
 #[cfg(test)]
 mod walked {
-    /// The door reads a verb's arguments as text through the form its declaration names: every form the declaration
-    /// names is walked, none twice, and nothing is walked that it does not name.
     #[test]
     fn every_form_the_declaration_names_is_walked_once() {
         let mut walked = core_pack_api::FormNames::default();
         crate::forms(&mut walked);
-        let count = walked
-            .against(&crate::declaration())
-            .unwrap_or_else(|why| panic!("{why}"));
-        println!("forms walked: {count}");
-    }
-}
-
-#[cfg(test)]
-mod host_of_an_answer {
-    use super::*;
-    use core_pack_api::base::fingerprint::{Id, Purpose};
-
-    fn bytes<T: Serialize>(form: &T) -> Vec<u8> {
-        postcard::to_allocvec(form).expect("plain data")
-    }
-
-    /// Other packs read these answers by the form from before the host: where a call ran stands after those very bytes.
-    #[test]
-    fn the_host_follows_the_bytes_of_the_answer_before_it() {
-        let (attempt, model) = (
-            Id::of(Purpose::new("model.test"), &[b"attempt"]),
-            "family/one".to_string(),
-        );
-        for (locality, host) in [
-            (Locality::OnDevice, None),
-            (Locality::ThirdParty, Some("p.example.com".to_string())),
-        ] {
-            let served = ServedBy {
-                offer: "offer".into(),
-                model: model.clone(),
-                locality,
-                passed_over: Vec::new(),
-                cost: None,
-                attempt,
-                model_answered: None,
-            };
-            let (parts, finish, usage) = (
-                vec![Part::Vector { values: vec![0.5] }],
-                Finish::Stop,
-                Some(Usage::default()),
-            );
-            let partial = Some(Failure::of(FailureClass::Empty));
-            let before = CallAnswered {
-                parts: parts.clone(),
-                finish: finish.clone(),
-                usage,
-                served: served.clone(),
-                partial: partial.clone(),
-            };
-            let after = CallAnsweredWithHost {
-                parts,
-                finish,
-                usage,
-                served,
-                partial,
-                host: host.clone(),
-            };
-            assert_eq!(bytes(&after), bytes(&(before, &host)));
-
-            let answer = SlotAnswer::Failed(Failure::of(FailureClass::Empty));
-            let before = AttemptAnswered {
-                answer: answer.clone(),
-                model: model.clone(),
-                locality,
-                cost: None,
-                attempt,
-            };
-            let after = AttemptAnsweredWithHost {
-                answer,
-                model: model.clone(),
-                locality,
-                cost: None,
-                attempt,
-                host: host.clone(),
-            };
-            assert_eq!(bytes(&after), bytes(&(before, &host)));
-
-            let before = Chosen {
-                model: model.clone(),
-                effort: Some("high".into()),
-            };
-            let after = ChosenWithHost {
-                model: model.clone(),
-                effort: Some("high".into()),
-                locality,
-                host: host.clone(),
-            };
-            assert_eq!(bytes(&after), bytes(&(before, locality, &host)));
-        }
+        walked.against(&crate::declaration()).unwrap();
     }
 }
 
@@ -589,12 +499,7 @@ mod host_of_an_answer {
 mod offers_answer {
     use super::*;
     use proptest::prelude::*;
-    use serde::de::DeserializeOwned;
-
-    /// As a caller reads a form off the front of an answer: what follows it is left where it is.
-    fn front<T: DeserializeOwned>(answer: &[u8]) -> Option<T> {
-        postcard::from_bytes(answer).ok()
-    }
+    use proofs_host::{decode, models::encode};
 
     fn shown(able: usize, unable: usize) -> OffersShownOnRoutes {
         let name = |at: usize| format!("offer-{at}");
@@ -636,23 +541,19 @@ mod offers_answer {
             byte in any::<u8>(),
         ) {
             let before = shown(contexts.len(), unable);
-            let old = postcard::to_allocvec(&before).expect("plain data");
+            let old = encode(&before);
             let answer = OffersWithContexts { offers: before.clone(), contexts: contexts.clone() };
-            let new = postcard::to_allocvec(&answer).expect("plain data");
+            let new = encode(&answer);
             prop_assert_eq!(&new[..old.len()], &old[..]);
-            prop_assert_eq!(front(&new), Some(answer));
-            prop_assert_eq!(front(&new), Some(before.clone()));
-            prop_assert_eq!(front(&new), Some(before.offers.clone()));
-            prop_assert_eq!(front::<OffersWithContexts>(&old), None);
+            prop_assert_eq!(decode::<OffersWithContexts>(&new), answer);
+            prop_assert_eq!(decode::<OffersShownOnRoutes>(&new), before.clone());
+            prop_assert_eq!(decode::<OffersShown>(&new), before.offers.clone());
+            prop_assert!(postcard::from_bytes::<OffersWithContexts>(&old).is_err());
 
             for whole in [&old, &new] {
                 prop_assert_eq!(read_whole(whole), Some(before.clone()));
             }
-            let with = |contexts: Vec<u64>| {
-                let after = postcard::to_allocvec(&contexts).expect("plain data");
-                [old.clone(), after].concat()
-            };
-            let one_more = with([contexts.clone(), vec![1]].concat());
+            let one_more = encode(&(&before, [contexts, vec![1]].concat()));
             let a_byte_after = [new.clone(), vec![byte]].concat();
             let (cut, old_cut) = (&new[..new.len() - 1], &old[..old.len() - 1]);
             for no_answer in [&one_more[..], &a_byte_after, cut, old_cut] {

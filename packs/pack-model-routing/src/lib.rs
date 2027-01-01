@@ -28,6 +28,9 @@ pub mod role_binding;
 pub mod schema_fit;
 
 #[cfg(test)]
+#[path = "../../test_slot.rs"]
+pub mod test_slot;
+#[cfg(test)]
 mod tests;
 
 pub use body::ModelBody;

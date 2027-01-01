@@ -67,128 +67,67 @@ fn a_rate_limit_rests_its_offer_until_its_reset_as_far_as_the_owner_set_the_long
     );
 }
 
-// The old account park: a prepaid provider's spent credit rests every offer of that provider until an Owner clears
-// it, and one clear puts them all back.
 #[test]
-fn a_prepaid_providers_spent_credit_parks_every_offer_of_it_and_one_clear_puts_them_all_back() {
-    use pack_model_routing::forms::{Named, Offer, RowsChanged};
-    let mut vault = vault_with(&[Offered { prepaid: true, ..offered("filler-a", credit_spent) }, offered("filler-b", serves)]);
-    // A second offer of the same provider, bound to no role.
-    let second = Offer { name: "offer-filler-a-second".to_string(), model: "family/filler-a".to_string(), provider: "filler-a".to_string(), wire_model: model_of("filler-a"), kinds: vec![CallKind::Generate], paid: PaidBy::Free };
-    let put: RowsChanged = vault.owner(verbs::OFFER_PUT, &second, home());
-    assert_eq!(put.put, 1);
-    let answered: CallAnswered = vault.owner(verbs::GENERATE, &chat(), home());
-    assert_eq!(answered.served.passed_over, vec![passed("filler-a", Unable::Failed(FailureClass::QuotaSpent))]);
-    let mut rests: Vec<Cooldown> = rows_in_form(&mut vault, &kinds::COOLDOWN);
-    rests.sort_by(|a, b| a.offer.cmp(&b.offer));
-    let parked: Vec<(String, CooldownWhy)> = rests.iter().map(|rest| (rest.offer.clone(), rest.why)).collect();
-    assert_eq!(parked, vec![(offer_of("filler-a"), CooldownWhy::SpentCredit), ("offer-filler-a-second".to_string(), CooldownWhy::SpentCredit)], "every offer of the prepaid provider rests");
-    // A day later it still rests: spent credit waits for an Owner, not for a reset.
-    assert!(vault.tick_after(24 * HOUR_MS).refused.is_empty());
-    let mut again = chat();
-    again.params.insert("temperature".to_string(), "0".to_string());
-    let later: CallAnswered = vault.owner(verbs::GENERATE, &again, home());
-    assert!(matches!(later.served.passed_over.as_slice(), [PassedOver { why: Unable::Cooling { why: CooldownWhy::SpentCredit, .. }, .. }]), "{:?}", later.served.passed_over);
-    let cleared: RowsChanged = vault.owner(verbs::COOLDOWN_CLEAR, &Named { name: offer_of("filler-a") }, home());
-    assert_eq!((cleared.put, cleared.removed), (2, 0), "one clear puts every offer of the account back");
-    let shown: OffersShown = vault.owner(verbs::OFFERS, &OffersAsked { bind: Bind::Role("chat".to_string()), kind: CallKind::Generate }, home());
-    assert_eq!((shown.able.len(), shown.unable.len()), (2, 0), "no offer rests after the clear: {shown:?}");
-    let again_cleared = refused(vault.owner_answer(verbs::COOLDOWN_CLEAR, &Named { name: offer_of("filler-a") }, home()));
-    assert_eq!(again_cleared.word, words::NO_SUCH_ROW, "nothing rests here any more: {again_cleared}");
-    assert_eq!(requests_at(&mut vault, "filler-a"), 1, "the parked offer was not asked while it rested");
-}
-
-// Clearing a spent-credit rest for a removed offer clears only that named offer, never other
-// removed offers whose provider also resolves to None.
-#[test]
-fn clearing_rest_of_removed_offer_does_not_clear_other_removed_offers() {
-    use pack_model_routing::forms::{Named, Offer, RowsChanged};
-    let mut vault = vault_with(&[
-        Offered {
-            prepaid: true,
-            ..offered("filler-a", credit_spent)
-        },
-        Offered {
-            prepaid: true,
-            ..offered("filler-b", credit_spent)
-        },
-        offered("filler-c", serves),
-    ]);
-    let kept = Offer {
-        name: "offer-filler-a-kept".to_string(),
-        model: "family/filler-a".to_string(),
-        provider: "filler-a".to_string(),
-        wire_model: model_of("filler-a"),
-        kinds: vec![CallKind::Generate],
-        paid: PaidBy::Free,
-    };
-    let put: RowsChanged = vault.owner(verbs::OFFER_PUT, &kept, home());
-    assert_eq!(put.put, 1);
-    let answered: CallAnswered = vault.owner(verbs::GENERATE, &chat(), home());
-    assert_eq!(
-        answered.served.passed_over,
-        vec![
-            passed("filler-a", Unable::Failed(FailureClass::QuotaSpent)),
-            passed("filler-b", Unable::Failed(FailureClass::QuotaSpent)),
-        ]
-    );
-    let removed_a: RowsChanged = vault.owner(
-        verbs::OFFER_REMOVE,
-        &Named {
-            name: offer_of("filler-a"),
-        },
-        home(),
-    );
-    let removed_b: RowsChanged = vault.owner(
-        verbs::OFFER_REMOVE,
-        &Named {
-            name: offer_of("filler-b"),
-        },
-        home(),
-    );
-    assert_eq!((removed_a.removed, removed_b.removed), (1, 1));
-    let cleared_a: RowsChanged = vault.owner(
-        verbs::COOLDOWN_CLEAR,
-        &Named {
-            name: offer_of("filler-a"),
-        },
-        home(),
-    );
-    assert_eq!(
-        (cleared_a.put, cleared_a.removed),
-        (1, 0),
-        "clearing a removed offer's credit rest must not clear unrelated removed offers"
-    );
-    let again_a = refused(vault.owner_answer(
-        verbs::COOLDOWN_CLEAR,
-        &Named {
-            name: offer_of("filler-a"),
-        },
-        home(),
-    ));
-    assert_eq!(
-        again_a.word,
-        words::NO_SUCH_ROW,
-        "the named removed offer was cleared: {again_a}"
-    );
-    let cleared_kept: RowsChanged = vault.owner(
-        verbs::COOLDOWN_CLEAR,
-        &Named {
-            name: "offer-filler-a-kept".to_string(),
-        },
-        home(),
-    );
-    assert_eq!((cleared_kept.put, cleared_kept.removed), (1, 0));
-    let cleared_b: RowsChanged = vault.owner(
-        verbs::COOLDOWN_CLEAR,
-        &Named {
-            name: offer_of("filler-b"),
-        },
-        home(),
-    );
-    assert_eq!(
-        (cleared_b.put, cleared_b.removed),
-        (1, 0),
-        "the other removed offer's credit rest must remain until cleared directly"
-    );
+fn prepaid_credit_clears_live_siblings_but_only_the_named_removed_offer() {
+    use crate::model;
+    use pack_model_routing::forms::{Named, RowsChanged};
+    let prepaid = |name| Offered { prepaid: true, ..offered(name, credit_spent) };
+    let named = |pack| Named { name: offer_of(pack) };
+    let a = named("filler-a");
+    let b = named("filler-b");
+    let sibling = Named { name: "offer-filler-a-second".into() };
+    let spent = |pack| passed(pack, Unable::Failed(FailureClass::QuotaSpent));
+    for remove in [false, true] {
+        let mut inputs = vec![prepaid("filler-a")];
+        if remove {
+            inputs.extend([prepaid("filler-b"), offered("filler-c", serves)]);
+        } else {
+            inputs.push(offered("filler-b", serves));
+        }
+        let mut v = vault_with(&inputs);
+        let same = model::model("family/filler-a", CallKind::Generate);
+        let offer = model::offer(&sibling.name, "filler-a", &same, &model_of("filler-a"));
+        model::put(&mut v, home(), verbs::OFFER_PUT, &offer);
+        let answer: CallAnswered = v.owner(verbs::GENERATE, &chat(), home());
+        let mut expected = vec![spent("filler-a")];
+        let mut parked = vec![a.name.clone(), sibling.name.clone()];
+        if remove {
+            expected.push(spent("filler-b"));
+            parked.push(b.name.clone());
+        }
+        assert_eq!(answer.served.passed_over, expected);
+        let mut rests: Vec<Cooldown> = rows_in_form(&mut v, &kinds::COOLDOWN);
+        rests.sort_by(|a, b| a.offer.cmp(&b.offer));
+        assert!(rests.iter().all(|r| r.why == CooldownWhy::SpentCredit));
+        assert_eq!(rests.into_iter().map(|r| r.offer).collect::<Vec<_>>(), parked);
+        let clear = |v: &mut Vault, which: &Named, count| {
+            let changed: RowsChanged = v.owner(verbs::COOLDOWN_CLEAR, which, home());
+            assert_eq!((changed.put, changed.removed), (count, 0));
+            let absent = refused(v.owner_answer(verbs::COOLDOWN_CLEAR, which, home()));
+            assert_eq!(absent.word, words::NO_SUCH_ROW);
+        };
+        if remove {
+            for which in [&a, &b] {
+                let removed: RowsChanged = v.owner(verbs::OFFER_REMOVE, which, home());
+                assert_eq!(removed.removed, 1);
+            }
+            for which in [&a, &sibling, &b] {
+                clear(&mut v, which, 1);
+            }
+        } else {
+            assert!(v.tick_after(24 * HOUR_MS).refused.is_empty());
+            let mut again = chat();
+            again.params.insert("temperature".into(), "0".into());
+            let later: CallAnswered = v.owner(verbs::GENERATE, &again, home());
+            assert!(matches!(
+                later.served.passed_over.as_slice(),
+                [PassedOver { why: Unable::Cooling { why: CooldownWhy::SpentCredit, .. }, .. }]
+            ));
+            clear(&mut v, &a, 2);
+            let asked = OffersAsked { bind: chat().bind, kind: CallKind::Generate };
+            let shown: OffersShown = v.owner(verbs::OFFERS, &asked, home());
+            assert_eq!((shown.able.len(), shown.unable.len()), (2, 0));
+        }
+        assert_eq!(requests_at(&mut v, "filler-a"), 1);
+    }
 }
