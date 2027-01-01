@@ -114,20 +114,25 @@ mod tests {
         "#;
         let budget = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
         let fence = proofs_host::javascript::fence(budget);
+        let run = |code: &str, input: &[u8], expected: &[u8]| {
+            let mut fuel = budget;
+            let mut guest = fence.load(code.as_bytes(), input, &mut fuel).unwrap();
+            let step = guest.step(None, &mut fuel);
+            assert!(
+                matches!(&step, GuestStep::Done { output } if output == expected),
+                "{step:?}"
+            );
+        };
+        run(
+            "const length: number = input.length; finish(length);",
+            b"hello",
+            b"5",
+        );
         for file in ["typed.ts", "guest.js"] {
             let js = compile_ts_to_js(source, file).unwrap();
             let wrapped = format!("finish(await (async () => {{ {js} }})());");
-            for (input, expected) in [("", "0"), ("x", "42")] {
-                let mut fuel = budget;
-                let mut guest = fence
-                    .load(wrapped.as_bytes(), input.as_bytes(), &mut fuel)
-                    .unwrap();
-                let step = guest.step(None, &mut fuel);
-                assert!(
-                    matches!(&step, GuestStep::Done { output } if output == expected.as_bytes()),
-                    "{step:?}"
-                );
-            }
+            run(&wrapped, b"", b"0");
+            run(&wrapped, b"x", b"42");
         }
         let twice = "const x: number = 1; const x: number = 2; return;";
         assert!(compile_ts_to_js(twice, "redeclared.ts").is_err());

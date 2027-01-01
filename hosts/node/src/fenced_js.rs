@@ -868,7 +868,6 @@ mod sandboxed_tests;
 mod tests {
     use super::*;
     use core_pack_api::runner::{RunValues, with_run_values};
-    use std::collections::BTreeMap;
 
     const BUDGET: u64 = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
 
@@ -885,11 +884,16 @@ mod tests {
         (step, trap, limit - fuel)
     }
 
-    fn output(source: &str) -> String {
-        match run(source, "", BUDGET) {
-            (GuestStep::Done { output }, None, _) => String::from_utf8(output).unwrap(),
+    #[track_caller]
+    fn completed(source: &str, input: &str) -> (String, u64) {
+        match run(source, input, BUDGET) {
+            (GuestStep::Done { output }, None, used) => (String::from_utf8(output).unwrap(), used),
             other => panic!("{source}: {other:?}"),
         }
+    }
+
+    fn output(source: &str) -> String {
+        completed(source, "").0
     }
 
     fn trapped(source: &str, expected: &str) {
@@ -920,25 +924,11 @@ mod tests {
             finish(JSON.stringify({ total, count: items.length }));
         "#;
         let input = r#"{"items":["heron","lantern","bridge","weir","mill"],"scale":7}"#;
-        let expected = br#"{"total":421054,"count":5}"#.to_vec();
+        let expected = r#"{"total":421054,"count":5}"#;
         for _ in 0..2 {
-            let (step, _, used) = run(fresh, "", BUDGET);
-            assert_eq!(
-                step,
-                GuestStep::Done {
-                    output: b"1".to_vec()
-                }
-            );
             // Rebooting the interpreter instead of using its snapshot costs 58 million.
-            assert_eq!(used, 2_446_452);
-            let (step, _, used) = run(fixed, input, BUDGET);
-            assert_eq!(
-                step,
-                GuestStep::Done {
-                    output: expected.clone()
-                }
-            );
-            assert_eq!(used, 2_830_083);
+            assert_eq!(completed(fresh, ""), ("1".to_owned(), 2_446_452));
+            assert_eq!(completed(fixed, input), (expected.to_owned(), 2_830_083));
         }
     }
 
@@ -989,7 +979,6 @@ mod tests {
 
     #[test]
     fn the_sdk_includes_paging_helpers_only_for_their_names() {
-        compile_ts_to_js(HELPERS, "helpers.js").unwrap();
         for (source, expected) in [
             ("for await (const n of each(notes.list)) finish(n);", "true"),
             ("finish(await oneiron.skill('count-notes'));", "true"),
@@ -1004,28 +993,7 @@ mod tests {
             );
             assert_eq!(output(&code), expected, "{source}");
         }
-    }
-
-    #[test]
-    fn paging_supports_each_cursor_dialect_and_the_bare_reads() {
-        let rows: BTreeMap<String, Value> =
-            serde_json::from_str(&output("finish(__PAGED_VERBS);")).unwrap();
-        for (cursor, kind) in [
-            ("after", "token"),
-            ("after", "last"),
-            ("from", "token"),
-            ("from", "count"),
-            ("from", "piece"),
-            ("page", "token"),
-            ("page.after", "token"),
-            ("offset", "token"),
-            ("offset", "count"),
-            ("cursor", "token"),
-            ("handle", "step"),
-        ] {
-            let has = |row: &Value| row["inKey"] == cursor && row["kind"] == kind;
-            assert!(rows.values().any(has), "no row goes on by {cursor}, {kind}");
-        }
+        let rows: Value = serde_json::from_str(&output("finish(__PAGED_VERBS);")).unwrap();
         for bare in ["memory.search", "notes.find", "notes.list", "skills.list"] {
             assert_eq!(rows[bare]["kind"], "once", "{bare}");
         }

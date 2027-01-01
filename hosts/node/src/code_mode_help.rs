@@ -644,7 +644,7 @@ mod tests {
             assert!(text.contains(&format!("await {verb}({arg}).")), "{text}");
         }
         let raw = told(json!({"path":"notes.find", "schema":true}));
-        let schema = input_schema(&json!({"input":"notes.form.find_args"}), &forms).unwrap();
+        let schema = forms.schema(&Name::new("notes.form.find_args")).unwrap();
         assert!(raw.contains(&format!(" input: {schema}\n")));
         assert!(raw.contains("\ntype Input = {\n"));
         for off in [json!(false), Value::Null] {

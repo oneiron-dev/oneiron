@@ -5,15 +5,15 @@ use crate::guest_tests::{call, open, sandbox};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use core_base::register::Name;
 use core_gate::call::{HookNote, read_measurement};
-use core_gate::types::{CallAnswer, CallId};
+use core_gate::types::CallId;
 use core_pack_api::decls::grant::powers;
-use core_pack_api::runner::{GuestStep, IMPORT_NOT_NAMED};
+use core_pack_api::runner::IMPORT_NOT_NAMED;
 use core_pack_api::{
     ActInput, Declaration, HookAt, HookDecl, HostMoment, OutcomeKind, OutcomeKind::*, Phase,
     VerbDecl, VerbPattern, VerbSelector,
 };
 use core_vault::log::log_place;
-use proofs_host::{Build, Vault, done, refused};
+use proofs_host::{Build, Vault, done, refused, refused_with_receipt};
 use serde_json::{Value, json};
 
 const READ: Name = Name::new("example.inspect");
@@ -55,39 +55,15 @@ fn select(verbs: impl IntoIterator<Item = Name>) -> VerbSelector {
     }
 }
 
-fn example(build: Build, pin: &str, file: &str) -> Vault {
-    let mut vault = open(build);
-    let mut pack = sandbox("example", pin, [powers::READ]);
-    pack.verbs.push(read(READ));
-    publish(&mut vault, pack, file);
-    vault
-}
-
-#[test]
-fn a_typed_verb_returns_early_or_reads_the_vault_under_its_grant() {
-    let source = r#"
-        interface Listed { name: string; owner: string }
-        const {n}: {n?: number} = JSON.parse(input);
-        if (n === undefined) { finish({early: true}); return; }
-        const rows = await oneiron.call<Listed[]>("pack.list_verbs", null);
-        finish({owner: rows.find(row => row.name === verb)?.owner, answer: n * 2});
-    "#;
-    let mut vault = example(javascript(), source, source);
-    for (args, expected) in [
-        ("{}", json!({"early":true})),
-        (r#"{"n":21}"#, json!({"owner":"example","answer":42})),
-    ] {
-        let (bytes, _) = done(call(&mut vault, READ, args.as_bytes()), &READ);
-        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), expected);
-    }
-}
-
 #[test]
 fn a_file_name_cannot_replace_a_pin_or_confer_imports_or_a_runner() {
     let borrow = r#"try { await oneiron.call("filing.read", "example.ts"); } catch {} finish(1);"#;
     let broken = "const broken: number = ;";
     let run = |build, pin, file| {
-        let mut vault = example(build, pin, file);
+        let mut vault = open(build);
+        let mut pack = sandbox("example", pin, [powers::READ]);
+        pack.verbs.push(read(READ));
+        publish(&mut vault, pack, file);
         refused(call(&mut vault, READ, br#"{"n":21}"#)).word
     };
     assert_eq!(
@@ -103,20 +79,6 @@ fn a_file_name_cannot_replace_a_pin_or_confer_imports_or_a_runner() {
 }
 
 #[test]
-fn the_js_fence_also_accepts_a_typed_snippet() {
-    let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
-    let fence = proofs_host::javascript::fence(fuel);
-    let source = b"const length: number = input.length; finish(length);";
-    let mut guest = fence.load(source, b"hello", &mut fuel).unwrap();
-    assert_eq!(
-        guest.step(None, &mut fuel),
-        GuestStep::Done {
-            output: b"5".to_vec()
-        }
-    );
-}
-
-#[test]
 fn verb_hooks_leave_receipts_without_gaining_imports_or_stopping_pack_management() {
     use HookAt::{After, Before};
     use core_gate::call::words::SKIPPED_BY_HOOK;
@@ -124,10 +86,21 @@ fn verb_hooks_leave_receipts_without_gaining_imports_or_stopping_pack_management
     const BLOCK: Name = Name::new("example.blocked");
     const IMPORT: Name = Name::new("example.import_test");
     let mut vault = open(javascript());
-    let source = "const {n}: {n:number} = JSON.parse(input); finish({verb, answer:n*2});";
+    let source = r#"
+        interface Listed { name: string; owner: string }
+        const {n}: {n?: number} = JSON.parse(input);
+        if (n === undefined) { finish({early: true}); return; }
+        const rows = await oneiron.call<Listed[]>("pack.list_verbs", null);
+        finish({owner: rows.find(row => row.name === verb)?.owner, answer: n * 2});
+    "#;
     let mut target = sandbox("example", source, [powers::READ]);
     target.verbs = [READ, BLOCK, IMPORT].map(read).into();
     publish(&mut vault, target, source);
+    let (early, _) = done(call(&mut vault, READ, b"{}"), &READ);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&early).unwrap(),
+        json!({"early":true})
+    );
 
     let source = r#"
         if (event.verb === "pack.list_verbs") finish({kind:"skip",reason:"must-never-stop-pack"});
@@ -176,13 +149,8 @@ fn verb_hooks_leave_receipts_without_gaining_imports_or_stopping_pack_management
         .push(hook("importer_ts.call", before, 10, vec![Continue, Skip]));
     publish(&mut vault, importer, source);
 
-    let CallAnswer::Refused {
-        refusal,
-        receipt: Some(skipped),
-    } = call(&mut vault, BLOCK, br#"{"n":7}"#)
-    else {
-        panic!("a skipped call must leave a receipt")
-    };
+    let (refusal, skipped) = refused_with_receipt(call(&mut vault, BLOCK, br#"{"n":7}"#));
+    let skipped = skipped.expect("a skipped call must leave a receipt");
     assert_eq!(refusal.word, SKIPPED_BY_HOOK);
     assert!(refusal.why.contains("ts-hook-blocked-verb"));
     assert!(
@@ -192,7 +160,10 @@ fn verb_hooks_leave_receipts_without_gaining_imports_or_stopping_pack_management
     );
 
     let (out, allowed) = done(call(&mut vault, READ, br#"{"n":21}"#), &READ);
-    assert_eq!(serde_json::from_slice::<Value>(&out).unwrap()["answer"], 42);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out).unwrap(),
+        json!({"owner":"example","answer":42})
+    );
     let recorded = notes(&mut vault, &allowed.call);
     assert!(
         recorded
@@ -213,10 +184,7 @@ fn verb_hooks_leave_receipts_without_gaining_imports_or_stopping_pack_management
         refused(call(&mut vault, IMPORT, br#"{"n":1}"#)).word,
         IMPORT_NOT_NAMED
     );
-    done(
-        vault.owner_frame(LIST, ActInput::default(), log_place()),
-        &LIST,
-    );
+    done(call(&mut vault, LIST, b""), &LIST);
 }
 
 #[test]

@@ -2413,6 +2413,17 @@ mod tests {
             })
             .unwrap()
         }
+
+        fn open(peers: &[MachineId]) -> (Machine, Self, Host) {
+            let machine = Machine::new();
+            let wire = Self::default();
+            let mut host = wire.host(&machine);
+            for &peer in peers {
+                host.meet(peer);
+                host.handed.entry(peer).or_default().applied = Some(host.gate.seq());
+            }
+            (machine, wire, host)
+        }
     }
 
     impl Port for Wire {
@@ -2513,18 +2524,10 @@ mod tests {
         assert_eq!(host.handed[peer].retry_at, 0);
     }
 
-    fn met(host: &mut Host, peer: MachineId) {
-        host.meet(peer);
-        host.handed.entry(peer).or_default().applied = Some(host.gate.seq());
-    }
-
     #[test]
     fn a_full_bulk_lane_keeps_pieces_while_control_frames_pass() {
-        let machine = Machine::new();
-        let wire = Wire::default();
-        let mut host = wire.host(&machine);
         let peer = MachineId::of(&[b"peer"]);
-        met(&mut host, peer);
+        let (_machine, wire, mut host) = Wire::open(&[peer]);
         let pieces = [frame::piece(b"one", b"a"), frame::piece(b"two", b"b")];
         let words = [
             word(1, 1, true),
@@ -2550,11 +2553,8 @@ mod tests {
 
     #[test]
     fn a_partial_send_retries_only_the_suffix_and_backs_off_only_without_control_progress() {
-        let machine = Machine::new();
-        let wire = Wire::default();
-        let mut host = wire.host(&machine);
         let peer = MachineId::of(&[b"peer"]);
-        met(&mut host, peer);
+        let (machine, wire, mut host) = Wire::open(&[peer]);
         let pause = host.carriage.first_pause_ms;
         let pieces = [
             frame::piece(b"a", b"1"),
@@ -2624,8 +2624,10 @@ mod tests {
     fn iroh_wireup_a_streaming_piece_stays_asked_until_progress_stalls() {
         let (mut two, asks) = asking_for_files();
         let (from, peer) = (two.a.machine(), two.b.machine());
-        give(&mut two.a, asks.clone());
+        give(&mut two.a, [asks.clone(), asks.clone()].concat());
         let mut pieces = two.a.owed.remove(&peer).unwrap();
+        assert_eq!(pieces.len(), 2, "one piece per distinct ask");
+
         let wire = Wire::default();
         two.b.path = SharedPath::new(wire.clone());
         let late = Instant::now() - ASK_IN_FLIGHT_TIMEOUT - Duration::from_secs(1);
@@ -2651,11 +2653,28 @@ mod tests {
         assert_eq!(give(&mut two.b, Frames::new())[0].1.waiting, 1);
         assert_eq!(two.b.asks_in_flight[&from].len(), 1);
         assert!(two.b.owed.is_empty());
-        two.b.peer_bulk_progress.get_mut(&from).unwrap().1 -= ASK_IN_FLIGHT_TIMEOUT;
+
+        two.b.peer_bulk_progress.get_mut(&from).unwrap().1 = late;
         give(&mut two.b, Frames::new());
         two.b.path = two.wire.clone();
         assert_eq!(two.answers(), asks[1..]);
-        give(&mut two.b, vec![(from, pieces.remove(0))]);
+        give(&mut two.b, Frames::new());
+        assert!(two.answers().is_empty());
+        for sent in two.b.asks_in_flight.get_mut(&from).unwrap().values_mut() {
+            *sent -= ASK_IN_FLIGHT_TIMEOUT;
+        }
+        give(&mut two.b, Frames::new());
+        assert_eq!(two.answers(), asks[1..]);
+        two.b.handed.get_mut(&from).unwrap().reset_for_relink();
+        give(&mut two.b, Frames::new());
+        assert_eq!(two.answers(), asks[1..]);
+
+        two.b.path = SharedPath::new(wire);
+        give(&mut two.b, Frames::new());
+        assert!(two.b.peer_bulk_progress.contains_key(&from));
+        let report = give(&mut two.b, vec![(from, pieces.remove(0))]).remove(0).1;
+        assert!(report.taken > 0 && report.waiting == 0);
+        assert!(two.b.asks_in_flight.is_empty() && two.b.waiting.is_empty());
         assert!(two.b.peer_bulk_progress.is_empty());
     }
 
@@ -2668,13 +2687,10 @@ mod tests {
 
     #[test]
     fn iroh_wireup_carry_out_resumes_at_the_next_peer_after_a_slice() {
-        let machine = Machine::new();
-        let wire = Wire::default();
-        let mut host = wire.host(&machine);
         let mut peers = [MachineId::of(&[b"a"]), MachineId::of(&[b"b"])];
         peers.sort();
+        let (_machine, _wire, mut host) = Wire::open(&peers);
         for peer in peers {
-            met(&mut host, peer);
             host.owed.insert(peer, vec![word(1, 1, true)]);
         }
         let mut passes = Vec::new();
@@ -2693,9 +2709,7 @@ mod tests {
 
     #[test]
     fn iroh_wireup_carry_in_preserves_order_across_slices_and_direct_receives() {
-        let machine = Machine::new();
-        let wire = Wire::default();
-        let mut host = wire.host(&machine);
+        let (_machine, wire, mut host) = Wire::open(&[]);
         let [a, b, c, d] = [1, 2, 3, 4].map(|n| MachineId::of(&[&[n]]));
         let frames = [a, b, c].map(|from| (from, frame::commit(frame::AT, 1)));
         wire.lanes().arrivals.extend(frames.clone());
@@ -2865,36 +2879,6 @@ mod tests {
         give(&mut two.a, vec![(peer, word(cut, 0, true))]);
         assert_eq!(two.a.handed[&peer].applied, Some(cut));
         assert!(two.lot().is_empty() && two.passes.len() == 2);
-    }
-
-    #[test]
-    fn handover_asks_for_a_piece_once_until_it_is_late_or_the_link_is_a_new_one() {
-        let (mut two, asks) = asking_for_files();
-        let (from, peer) = (two.a.machine(), two.b.machine());
-        // Asked twice, `a` answers once.
-        give(&mut two.a, [asks.clone(), asks.clone()].concat());
-        let mut pieces = two.a.owed.remove(&peer).unwrap();
-        assert_eq!(pieces.len(), 2);
-
-        // One piece is here, and the other on its way.
-        let first = vec![(from, pieces.remove(0))];
-        assert_eq!(give(&mut two.b, first)[0].1.waiting, 1);
-        assert!(two.answers().is_empty());
-        for sent in two.b.asks_in_flight.get_mut(&from).unwrap().values_mut() {
-            *sent -= ASK_IN_FLIGHT_TIMEOUT;
-        }
-        give(&mut two.b, Frames::new());
-        assert_eq!(two.answers(), asks[1..]);
-        give(&mut two.b, Frames::new());
-        assert!(two.answers().is_empty());
-        two.b.handed.get_mut(&from).unwrap().reset_for_relink();
-        give(&mut two.b, Frames::new());
-        assert_eq!(two.answers(), asks[1..]);
-
-        let second = vec![(from, pieces.remove(0))];
-        let report = give(&mut two.b, second).remove(0).1;
-        assert!(report.taken > 0 && report.waiting == 0);
-        assert!(two.b.asks_in_flight.is_empty() && two.b.waiting.is_empty());
     }
 
     #[test]

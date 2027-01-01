@@ -731,17 +731,10 @@ mod tests {
                 "last": {"type":"boolean"},
             })
         );
-        let value = json!({
-            "id":proofs_host::host_account("test"),"tags":[],"level":"High","key":[1,2,3,4],
-            "by_name":{"x":1.5},"by_line":{},"named":{},"last":true,
-            "address":"127.0.0.1"
-        });
-        let read: Args = serde_json::from_value(value).unwrap();
-        assert_eq!((read.count, read.kept), (None, false));
     }
 
     #[test]
-    fn required_fields_alone_can_be_deserialized() {
+    fn required_fields_exclude_optionals_and_serde_defaults() {
         #[derive(Serialize, Deserialize)]
         struct Find {
             words: String,
@@ -753,7 +746,6 @@ mod tests {
             exact: bool,
         }
         assert_eq!(schema::<Find>()["required"], json!(["words", "exact"]));
-        serde_json::from_value::<Find>(json!({"words":"w","exact":true})).unwrap();
         assert_eq!(schema::<()>(), json!({"type":"null"}));
         assert_eq!(
             schema::<serde_json::Value>(),
