@@ -100,7 +100,7 @@ fn validate_corpus(corpus_id: &str) -> IngestResult<()> {
 
 fn validate_identity(corpus_id: &str, project_id: &str) -> IngestResult<()> {
     validate_corpus(corpus_id)?;
-    if crate::history::slack::entity_id_from_hex(project_id).is_none() {
+    if crate::entity_id_from_hex(project_id).is_none() {
         return Err(invalid("project_id"));
     }
     Ok(())

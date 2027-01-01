@@ -31,6 +31,11 @@ pub use declaration::{RESCAN_EVERY_MS, VERSION, declaration};
 use core_pack_api::base::fingerprint::Purpose;
 use core_pack_api::base::register::Name;
 
+/// Imports accept either hex case. The row constructor checks reserved IDs.
+fn entity_id_from_hex(text: &str) -> Option<[u8; 16]> {
+    core_pack_api::base::hex::decode_any_case::<16>(text)
+}
+
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = Name::new("import");
 

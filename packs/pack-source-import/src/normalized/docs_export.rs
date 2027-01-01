@@ -63,7 +63,7 @@ impl DocsExport {
     pub fn validate(&self) -> IngestResult<()> {
         let invalid =
             |path: &str| IngestError::InvalidDocumentField { source_id: DOCS_EXPORT_SOURCE_ID, path: path.to_owned() };
-        if crate::history::slack::entity_id_from_hex(&self.project_id).is_none() {
+        if crate::entity_id_from_hex(&self.project_id).is_none() {
             return Err(invalid("project_id"));
         }
         if self.corpus_id.trim().is_empty() || !self.registry.is_object() {
