@@ -36,4 +36,3 @@ postcard = { workspace = true }
 core-store = { workspace = true }
 proofs-host = { workspace = true }
 proofs-harness = { workspace = true }
-tempfile = { workspace = true }

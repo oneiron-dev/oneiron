@@ -25,10 +25,6 @@ core-gate = { workspace = true }
 core-grant = { workspace = true }
 core-memory = { workspace = true }
 core-pack = { workspace = true }
-core-people = { workspace = true }
 core-schedule = { workspace = true }
-core-secret = { workspace = true }
-core-setting = { workspace = true }
 core-store = { workspace = true }
-core-vault = { workspace = true }
 proofs-host = { workspace = true }
