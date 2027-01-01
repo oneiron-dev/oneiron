@@ -5,7 +5,7 @@
 
 use crate::guest_path::{GuestMount, GuestPath, MAX_GUEST_PATH_BYTES, parse_guest_path};
 use crate::proposed_change::ProposedChange;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, btree_map::Entry};
 
 /// The kind of an entry as the walk saw it, without following a link.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,10 +59,8 @@ pub fn opaque_from_attributes(values: [Option<&[u8]>; 2]) -> Result<bool, &'stat
 #[derive(Debug, Clone)]
 pub struct OverlayChanges {
     mount: GuestMount,
-    changes: BTreeMap<OverlayKey, ProposedChange>,
-    /// The files handed back as `SpoolFile` whose spool the caller has not said closed: their writes are kept by no
-    /// list of changes (the old code spooled before it kept the write).
-    unclosed: BTreeSet<String>,
+    // An open spool reserves its path against conflicts but publishes no change yet.
+    changes: BTreeMap<OverlayKey, Option<ProposedChange>>,
 }
 
 impl OverlayChanges {
@@ -71,7 +69,6 @@ impl OverlayChanges {
         Self {
             mount,
             changes: BTreeMap::new(),
-            unclosed: BTreeSet::new(),
         }
     }
 
@@ -83,7 +80,7 @@ impl OverlayChanges {
         let path = parse_guest_path(&self.full_path(prefix))?;
         self.changes.insert(
             OverlayKey::Opaque(path.as_str().to_owned()),
-            ProposedChange::DirectoryOpaque(path),
+            Some(ProposedChange::DirectoryOpaque(path)),
         );
         Ok(())
     }
@@ -103,11 +100,12 @@ impl OverlayChanges {
         if kind == EntryKind::Symlink {
             return Err("overlay entry is a symlink");
         }
-        let relative = if prefix.is_empty() {
+        let below = |name: &str| if prefix.is_empty() {
             name.to_owned()
         } else {
             format!("{prefix}/{name}")
         };
+        let relative = below(name);
         if relative.len() > MAX_GUEST_PATH_BYTES {
             return Err("overlay path exceeds 4096 bytes");
         }
@@ -123,24 +121,18 @@ impl OverlayChanges {
             if target.is_empty() || !empty_file {
                 return Err("invalid whiteout marker");
             }
-            let target = if prefix.is_empty() {
-                target.to_owned()
-            } else {
-                format!("{prefix}/{target}")
-            };
-            self.add(&target, ProposedChange::Delete)?;
+            self.whiteout(&below(target))?;
             return Ok(EntryStep::Recorded);
         }
         match kind {
             EntryKind::CharDevice { rdev: 0 } => {
-                self.add(&relative, ProposedChange::Delete)?;
+                self.whiteout(&relative)?;
                 Ok(EntryStep::Recorded)
             }
             EntryKind::CharDevice { .. } => Err("overlay entry is not a whiteout"),
             EntryKind::Dir => Ok(EntryStep::Descend(relative)),
             EntryKind::File { .. } => {
-                let path = self.add(&relative, ProposedChange::Write)?;
-                self.unclosed.insert(path.as_str().to_owned());
+                let (path, _) = self.reserve(&relative)?;
                 Ok(EntryStep::SpoolFile(path))
             }
             EntryKind::Symlink | EntryKind::Other => Err("overlay entry is not a plain file"),
@@ -152,18 +144,20 @@ impl OverlayChanges {
     /// # Errors
     /// `overlay file is not spooling` when no spool of that path is open.
     pub fn spool_closed(&mut self, path: &GuestPath) -> Result<(), &'static str> {
-        if self.unclosed.remove(path.as_str()) { Ok(()) } else { Err("overlay file is not spooling") }
+        let key = OverlayKey::File(path.as_str().to_owned());
+        match self.changes.get_mut(&key) {
+            Some(slot @ None) => {
+                *slot = Some(ProposedChange::Write(path.clone()));
+                Ok(())
+            }
+            _ => Err("overlay file is not spooling"),
+        }
     }
 
-    /// The proposals, opaque folders first, then by path; a write whose spool never closed is not among them.
+    /// Opaque folders first, then completed changes in path order.
     #[must_use]
     pub fn into_changes(self) -> Vec<ProposedChange> {
-        let unclosed = self.unclosed;
-        self.changes
-            .into_iter()
-            .filter(|(key, _)| !matches!(key, OverlayKey::File(path) if unclosed.contains(path)))
-            .map(|(_, change)| change)
-            .collect()
+        self.changes.into_values().flatten().collect()
     }
 
     fn full_path(&self, relative: &str) -> String {
@@ -174,18 +168,19 @@ impl OverlayChanges {
         }
     }
 
-    fn add(
-        &mut self,
-        relative: &str,
-        change: fn(GuestPath) -> ProposedChange,
-    ) -> Result<GuestPath, &'static str> {
+    fn whiteout(&mut self, relative: &str) -> Result<(), &'static str> {
+        let (path, slot) = self.reserve(relative)?;
+        *slot = Some(ProposedChange::Delete(path));
+        Ok(())
+    }
+
+    fn reserve(&mut self, relative: &str) -> Result<(GuestPath, &mut Option<ProposedChange>), &'static str> {
         let path = parse_guest_path(&self.full_path(relative))?;
         let key = OverlayKey::File(path.as_str().to_owned());
-        if self.changes.contains_key(&key) {
-            return Err("overlay path has conflicting entries");
+        match self.changes.entry(key) {
+            Entry::Occupied(_) => Err("overlay path has conflicting entries"),
+            Entry::Vacant(slot) => Ok((path, slot.insert(None))),
         }
-        self.changes.insert(key, change(path.clone()));
-        Ok(path)
     }
 }
 

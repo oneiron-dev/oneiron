@@ -74,6 +74,12 @@ pub struct FencesHere {
     pub container: bool,
 }
 
+impl FencesHere {
+    pub(crate) const fn has_microvm(self) -> bool {
+        self.kvm_device && self.microvm_installed
+    }
+}
+
 /// The error word when no fence the Setting allows can start here.
 pub const NO_FENCE_HERE: &str = "sandbox.no_fence_here";
 
@@ -94,7 +100,7 @@ pub fn choose_fence(
     // `none` is the Owner's "no fence" (the old merge queue's check on the host): where no strong fence can start it
     // is answered as no fence, never with the in-program fence put in its place.
     let candidates = [
-        (Fence::MicroVm, here.kvm_device && here.microvm_installed),
+        (Fence::MicroVm, here.has_microvm()),
         (Fence::Container, here.container),
         (Fence::InProgram, floor != ForeignFenceFloor::None),
         (Fence::None, true),
@@ -115,13 +121,7 @@ pub fn choose_session_fence(origin: CodeOrigin, here: FencesHere) -> Result<Fenc
     if origin == CodeOrigin::Own {
         return Err(NO_FENCE_HERE);
     }
-    if here.kvm_device && here.microvm_installed {
-        return Ok(Fence::MicroVm);
-    }
-    if here.container {
-        return Ok(Fence::Container);
-    }
-    Err(NO_FENCE_HERE)
+    choose_fence(origin, ForeignFenceFloor::MicroVmElseContainer, here)
 }
 
 /// Whether foreign code on this fence can reach the engine's files and memory: the run's manifest, its receipt and

@@ -81,13 +81,12 @@ impl SandboxBody {
     pub const fn probe(&self) -> HostFenceProbe {
         self.probe
     }
-}
 
-impl SandboxBody {
-    /// A Setting in force: the value the Gate handed in, else the key's default.
-    fn setting(&self, cx: &ActContext, key: &Name) -> Value {
-        let declared = || self.declaration.keys.iter().find(|k| &k.name == key).map(|k| k.default.clone());
-        cx.settings.get(key).cloned().or_else(declared).expect("a key the body reads is a key the pack declares")
+    fn setting<'a>(&'a self, cx: &'a ActContext, key: &Name) -> &'a Value {
+        cx.settings.get(key).unwrap_or_else(|| {
+            let declared = self.declaration.keys.iter().find(|k| &k.name == key);
+            &declared.expect("a key the body reads is a key the pack declares").default
+        })
     }
 
     fn fences(&self, cx: &ActContext, input: &[u8]) -> Result<Answer, Refusal> {
@@ -96,7 +95,7 @@ impl SandboxBody {
         let asked: FencesAsked = forms::read(&frame.args).ok_or_else(|| Refusal::new(words::INPUT_UNREADABLE, "the arguments of sandbox.fences do not read as its input form"))?;
         let mut here = Vec::new();
         let strong = self.probe.fences_here();
-        if strong.kvm_device && strong.microvm_installed {
+        if strong.has_microvm() {
             here.push(FenceHere { fence: fences::MICROVM, proved: false });
         }
         if strong.container {
@@ -110,23 +109,16 @@ impl SandboxBody {
         Ok(Answer { output: forms::encode(&FencesAnswer { here, for_origin }), ..Answer::default() })
     }
 
-    /// The fence's decision for a guest of `origin` under this pack's Settings and the host's
-    /// probed capabilities (`self.probe`). Emits `labels::FENCE_UNPROVEN` only when `!proved`,
-    /// and never silently falls back to a weaker fence.
     fn fence_for(&self, cx: &ActContext, origin: Origin) -> FenceFor {
-        let floor = match self.setting(cx, &keys::FOREIGN_FENCE) {
-            Value::Name(name) => ForeignFenceFloor::from_name(name.as_str()),
-            _ => ForeignFenceFloor::MicroVm,
-        };
+        let floor = foreign_floor(Some(self.setting(cx, &keys::FOREIGN_FENCE)));
         let code = match origin {
             Origin::Own => CodeOrigin::Own,
             Origin::Foreign => CodeOrigin::Foreign,
         };
-        let refused = |word: Name, key: Name| FenceFor::Refused { word, key };
         let strong = self.probe.fences_here();
         let fence = match choose_fence(code, floor, strong) {
             Ok(chosen) => chosen,
-            Err(_) => return refused(words::NO_FENCE_HERE, keys::FOREIGN_FENCE),
+            Err(_) => return FenceFor::Refused { word: words::NO_FENCE_HERE, key: keys::FOREIGN_FENCE },
         };
         // Only the in-program fence executes a live readiness probe today; microVM, container, and
         // `none` stay unproved so `sandbox.unproven_fence` and payment-key gating fail closed.
@@ -138,10 +130,17 @@ impl SandboxBody {
             code,
             fence,
             proved,
-            Some(&self.setting(cx, &keys::UNPROVEN_FENCE)),
-            Some(&self.setting(cx, &keys::UNPROVEN_FENCE_PAYMENT_KEYS)),
-            Some(&self.setting(cx, &keys::NETWORK)),
+            Some(self.setting(cx, &keys::UNPROVEN_FENCE)),
+            Some(self.setting(cx, &keys::UNPROVEN_FENCE_PAYMENT_KEYS)),
+            Some(self.setting(cx, &keys::NETWORK)),
         )
+    }
+}
+
+pub(crate) fn foreign_floor(setting: Option<&Value>) -> ForeignFenceFloor {
+    match setting {
+        Some(Value::Name(name)) => ForeignFenceFloor::from_name(name.as_str()),
+        _ => ForeignFenceFloor::MicroVm,
     }
 }
 

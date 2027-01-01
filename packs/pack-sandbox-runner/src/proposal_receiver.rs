@@ -190,8 +190,14 @@ pub enum ReceiverStep {
     Finished(GuestExit),
 }
 
-/// The receiver's state across one guest's frames. No frame count ends a run: the caller's deadline and cancel bound
-/// it, and each frame is checked as it comes (FIX 8026).
+#[derive(Debug, Clone)]
+struct Spool {
+    path: GuestPath,
+    bytes: u64,
+    // No more frames are valid until the caller confirms the spool has closed.
+    closing: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ProposalReceiver<T: WorkspaceTree + Clone> {
     base_files: BTreeSet<String>,
@@ -201,10 +207,7 @@ pub struct ProposalReceiver<T: WorkspaceTree + Clone> {
     changes: BTreeMap<String, ProposedChange>,
     /// One effect per path: a deleted file or a rename's end is not written again in the same run.
     occupied: BTreeSet<String>,
-    /// The file streaming in, and the bytes appended so far.
-    open: Option<(GuestPath, u64)>,
-    /// The file whose end the guest sent, until the caller says its spool closed: no frame is taken meanwhile.
-    closing: Option<(GuestPath, u64)>,
+    spool: Option<Spool>,
     result_json: Option<String>,
     guest_error: Option<String>,
 }
@@ -218,8 +221,7 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
             tree,
             changes: BTreeMap::new(),
             occupied: BTreeSet::new(),
-            open: None,
-            closing: None,
+            spool: None,
             result_json: None,
             guest_error: None,
         }
@@ -235,7 +237,7 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
     /// # Errors
     /// The reason of the old file's refusal; the exchange ends on any.
     pub fn receive(&mut self, frame: GuestFrame) -> Result<ReceiverStep, &'static str> {
-        if self.closing.is_some() {
+        if self.spool.as_ref().is_some_and(|s| s.closing) {
             return Err("guest frame before its file closed");
         }
         // A step error is terminal: only the guest's nonzero finish follows.
@@ -244,7 +246,7 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
         {
             return Err("guest frame after its step error");
         }
-        if self.open.is_some()
+        if self.spool.is_some()
             && !matches!(
                 frame,
                 GuestFrame::WriteChunk { .. }
@@ -274,23 +276,23 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
             }),
             GuestFrame::WriteOpen { path } => self.open_file(&path),
             GuestFrame::WriteChunk { bytes } => {
-                let Some((path, appended)) = self.open.as_mut() else {
+                let Some(spool) = &mut self.spool else {
                     return Err("guest file frame outside a file proposal");
                 };
-                *appended = appended
+                spool.bytes = spool.bytes
                     .checked_add(
                         u64::try_from(bytes.len()).map_err(|_| "guest proposal length overflow")?,
                     )
                     .ok_or("guest proposal length overflow")?;
-                self.tree.stage_chunk(path, &bytes)?;
+                self.tree.stage_chunk(&spool.path, &bytes)?;
                 Ok(ReceiverStep::AppendToSpool(bytes))
             }
             GuestFrame::WriteClose => {
-                let Some((path, bytes)) = self.open.take() else {
+                let Some(spool) = &mut self.spool else {
                     return Err("guest file end outside a file proposal");
                 };
-                self.closing = Some((path.clone(), bytes));
-                Ok(ReceiverStep::CloseSpool(path))
+                spool.closing = true;
+                Ok(ReceiverStep::CloseSpool(spool.path.clone()))
             }
             GuestFrame::Delete { path } => self.delete_file(&path),
             GuestFrame::Rename { from, to } => self.rename_file(&from, &to),
@@ -328,30 +330,34 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
                 if self.result_json.is_some() {
                     return Err("guest step error after its step result");
                 }
-                // The open spool, every pending proposal and every change to the tree go before the error is kept:
-                // a failed step proposes nothing (FIX 9209), and the caller drops a spool still open.
                 self.drop_proposals();
                 self.guest_error = Some(message);
-                Ok(self.open.take().map_or(ReceiverStep::NoAnswer, |(path, _)| ReceiverStep::DropSpool(path)))
+                Ok(match self.spool.take() {
+                    Some(spool) => ReceiverStep::DropSpool(spool.path),
+                    None => ReceiverStep::NoAnswer,
+                })
             }
             GuestFrame::Finish { status } => self.finish(status),
         }
     }
 
-    /// The caller finished the spool of the file whose end the guest sent: the file is written in the tree and the
-    /// write is kept, in that order (old `firecracker/protocol.rs`).
-    ///
     /// # Errors
-    /// No file was closing; or the tree's reason, and the exchange ends.
+    /// The exchange ends if no spool is closing or the tree rejects the write.
     pub fn spool_closed(&mut self) -> Result<ReceiverStep, &'static str> {
-        let Some((path, bytes)) = self.closing.take() else {
+        let Some(spool) = self.spool.take_if(|s| s.closing) else {
             return Err("no guest file is closing");
         };
-        self.tree.replace_file(&path, bytes)?;
-        let name = path.as_str().to_owned();
-        let change = ProposedChange::Write(path);
+        self.tree.replace_file(&spool.path, spool.bytes)?;
+        self.record(ProposedChange::Write(spool.path))
+    }
+
+    fn record(&mut self, change: ProposedChange) -> Result<ReceiverStep, &'static str> {
         self.tree.checkpoint(&change)?;
-        self.changes.insert(name, change);
+        let path = match &change {
+            ProposedChange::Rename { from, .. } => from,
+            ProposedChange::Write(path) | ProposedChange::Delete(path) | ProposedChange::DirectoryOpaque(path) => path,
+        };
+        self.changes.insert(path.as_str().to_owned(), change);
         Ok(ReceiverStep::Receipt)
     }
 
@@ -368,7 +374,7 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
             return Err("guest proposal path or duplicate refused");
         }
         self.tree.replace_file(&path, 0)?;
-        self.open = Some((path.clone(), 0));
+        self.spool = Some(Spool { path: path.clone(), bytes: 0, closing: false });
         Ok(ReceiverStep::OpenSpool(path))
     }
 
@@ -381,11 +387,7 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
             return Err("guest delete path refused");
         }
         self.tree.remove_file(&path)?;
-        let name = path.as_str().to_owned();
-        let change = ProposedChange::Delete(path);
-        self.tree.checkpoint(&change)?;
-        self.changes.insert(name, change);
-        Ok(ReceiverStep::Receipt)
+        self.record(ProposedChange::Delete(path))
     }
 
     fn rename_file(&mut self, from: &str, to: &str) -> Result<ReceiverStep, &'static str> {
@@ -403,11 +405,7 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
         self.tree.rename_file(&from, &to)?;
         self.occupied.insert(from.as_str().to_owned());
         self.occupied.insert(to.as_str().to_owned());
-        let name = from.as_str().to_owned();
-        let change = ProposedChange::Rename { from, to };
-        self.tree.checkpoint(&change)?;
-        self.changes.insert(name, change);
-        Ok(ReceiverStep::Receipt)
+        self.record(ProposedChange::Rename { from, to })
     }
 
     fn finish(&mut self, status: i32) -> Result<ReceiverStep, &'static str> {
