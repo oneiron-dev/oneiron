@@ -19,35 +19,6 @@ use proofs_host::refused;
 use std::sync::mpsc::channel;
 
 #[test]
-fn an_agent_with_the_power_saves_the_next_version_of_the_same_definition() {
-    let mut v = vault();
-    let first = save(&mut v, None, &fields(None, heron_counter()));
-    let definition = first.made.definition;
-    let agent = member(&mut v, "Rewriter");
-    let revised = Definition {
-        instructions: "count the herons twice, then say how many".into(),
-        ..heron_counter()
-    };
-    let second = fields(Some(first.made), revised.clone());
-    let second = save(&mut v, Some(&agent), &second);
-    assert_eq!(
-        (second.made.definition, second.made.version),
-        (definition, 2)
-    );
-    assert!(second.on && !second.widened);
-
-    let now = get(&mut v, Some(&agent), definition, None);
-    assert_eq!((now.made, now.newest, now.on), (second.made, 2, true));
-    assert_eq!(
-        (now.version_id, now.saved_by),
-        (second.version_id, agent.person.0)
-    );
-    assert_eq!(now.fields, revised);
-    let before = get(&mut v, Some(&agent), definition, Some(1));
-    assert_eq!((before.made, before.fields), (first.made, heron_counter()));
-}
-
-#[test]
 fn a_save_without_the_power_waits_for_a_holder_and_is_made_once_on_what_stands_by_then() {
     let reads = [powers::READ, verbs::GET];
     for by_a_proposal in [true, false] {

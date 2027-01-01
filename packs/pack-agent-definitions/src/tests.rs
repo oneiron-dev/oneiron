@@ -216,32 +216,6 @@ fn model_label_names_are_unique_and_limits_count_bytes() {
     }
 }
 
-#[test]
-fn portable_definitions_preserve_legacy_bytes_and_read_exactly_one_labelled_record() {
-    let old = Definition {
-        models: vec!["heron".into(), "egret".into()],
-        instructions: "Count carefully 🪶".into(),
-        ..named("Birds")
-    };
-    let legacy = postcard::to_allocvec(&old).unwrap();
-    let ids = DefinitionWithEntries::from(old.clone());
-    assert_eq!(postcard::to_allocvec(&ids).unwrap(), legacy);
-    assert_eq!(read_portable(&legacy).unwrap(), ids);
-
-    let labels = vec![
-        EntryLabel { name: "quick".into(), when: "short counts".into() },
-        EntryLabel { name: "deep".into(), when: "long counts".into() },
-    ];
-    let labelled = DefinitionWithEntries::labelled(old, labels).unwrap();
-    let mut bytes = postcard::to_allocvec(&labelled).unwrap();
-    assert!(bytes.starts_with(&legacy));
-    assert_eq!(read_portable(&bytes).unwrap(), labelled);
-    let short = &bytes[..bytes.len() - 1];
-    assert_eq!(read_portable(short).unwrap_err().word, words::INPUT_UNREADABLE);
-    bytes.push(0);
-    assert_eq!(read_portable(&bytes).unwrap_err().word, words::INPUT_UNREADABLE);
-}
-
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

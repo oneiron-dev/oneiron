@@ -89,7 +89,7 @@ fn edits_of_two_blocks_made_apart_both_stand_and_both_originals_read() {
         assert_eq!(saved.len(), 2);
         assert!(apart.iter().all(|original| saved.contains(original)));
         assert_eq!(inspect(v, Some(who), first).entries, at_first());
-        read.push((digest(&(&both.fields, &both.entries)), both, now));
+        read.push((both, now));
     }
     assert_eq!(read[0], read[1]);
     assert_eq!(inspect(&mut here, Some(&bound), second), apart[0]);
@@ -151,15 +151,17 @@ fn a_definition_from_before_documents_gets_one_document_from_two_machines() {
         instructions: "count the herons twice, then rest".into(),
         ..twice
     };
-    let [ours_named, theirs] = [ours.clone(), theirs].map(|said| calling(said, &["plan", "count"]));
-    save(&mut here, None, &fields(Some(second), ours_named));
+    let renamed = calling(ours.clone(), &["think", "look"]);
+    let saved = save(&mut here, None, &fields(Some(second), renamed));
+    assert!(saved.on && !saved.widened);
+    let theirs = calling(theirs, &["plan", "count"]);
     save(&mut there, Some(&person), &fields(Some(second), theirs));
     here.exchange_with(&mut there);
     let both = Definition {
         instructions: "quietly count the herons twice, then rest".into(),
         ..ours
     };
-    let both = calling(both, &["plan", "count"]);
+    let both = calling(both, &["think", "look"]);
     for (v, who) in [(&mut here, None), (&mut there, Some(&person))] {
         let now = get_named(v, who, first.definition, None);
         assert_eq!((now.made.version, &now.fields), (3, &both));
@@ -167,33 +169,6 @@ fn a_definition_from_before_documents_gets_one_document_from_two_machines() {
             let read = get_named(v, who, version.definition, Some(version.version));
             assert_eq!(&read.fields, said);
         }
-    }
-}
-
-#[test]
-fn names_given_to_the_models_apart_from_a_change_of_the_words_stand_beside_it() {
-    let mut here = vault();
-    let person = here.let_in("a member", Some(home()));
-    let as_first = calling(heron_counter(), &["plan", "count"]);
-    let first = save(&mut here, None, &fields(None, as_first.clone())).made;
-    let mut there = peer(&mut here);
-
-    let renamed = calling(heron_counter(), &["think", "look"]);
-    let renamed = save(&mut here, None, &fields(Some(first), renamed));
-    assert!(renamed.on && !renamed.widened);
-    let twice = Definition {
-        instructions: "count the herons twice".into(),
-        ..heron_counter()
-    };
-    let reworded = calling(twice.clone(), &["plan", "count"]);
-    save(&mut there, Some(&person), &fields(Some(first), reworded));
-    here.exchange_with(&mut there);
-    let both = calling(twice, &["think", "look"]);
-    for (v, who) in [(&mut here, None), (&mut there, Some(&person))] {
-        let now = get_named(v, who, first.definition, None);
-        assert_eq!((now.made.version, &now.fields), (2, &both));
-        let before = get_named(v, who, first.definition, Some(1));
-        assert_eq!(before.fields, as_first);
     }
 }
 

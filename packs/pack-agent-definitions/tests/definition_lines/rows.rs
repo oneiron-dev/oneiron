@@ -31,7 +31,9 @@ fn a_definitions_words_are_found_exported_and_erased_with_the_pack_off() {
     for from_before in [false, true] {
         let (earlier, mut v) = Earlier::vault();
         let person = v.let_in("a member", Some(home()));
-        let named = calling(heron_counter(), &["reason", "tally"]);
+        let mut fields_to_save = heron_counter();
+        fields_to_save.models = vec!["fixture-ink".into(), "fixture-oak".into()];
+        let named = calling(fields_to_save, &["run_2.0-fast", "tally"]);
         let made = if from_before {
             earlier.save(&mut v, None, named.clone())
         } else {
@@ -59,8 +61,15 @@ fn a_definitions_words_are_found_exported_and_erased_with_the_pack_off() {
         let tables = v.tables_holding(WORDS.as_bytes());
         assert!(!tables.is_empty());
         assert!(tables.iter().all(|table| !table.starts_with(PACK.as_str())));
+        let guidance = "Whenever they tally";
+        let labels = v.tables_holding(guidance.as_bytes());
+        assert!(!labels.is_empty());
+        assert!(
+            labels
+                .iter()
+                .all(|row| row.starts_with(TABLE_ENTITY.as_str()))
+        );
         v.reopen();
-
         v.erase(&version_key(&made), home());
         for word in ["herons", "tally"] {
             assert!(found(&mut v, word).is_empty(), "{word}");
@@ -72,7 +81,9 @@ fn a_definitions_words_are_found_exported_and_erased_with_the_pack_off() {
             "Heron counter",
             "Counts birds",
             "naturalist",
-            "Whenever they tally",
+            guidance,
+            "run_2.0-fast",
+            "fixture-ink",
             "camera",
             in_a_cell.as_str(),
         ];
@@ -122,7 +133,20 @@ fn an_erase_takes_the_words_of_a_version_and_of_those_after_it() {
         ..heron_counter()
     };
     let swans = calling(swans, &["plan", "tally"]);
-    let second = save(&mut v, Some(&agent), &fields(Some(first), swans)).made;
+    let saved = save(&mut v, Some(&agent), &fields(Some(first), swans.clone()));
+    let second = saved.made;
+    assert_eq!((second.definition, second.version), (first.definition, 2));
+    assert!(saved.on && !saved.widened);
+    let live = get_named(&mut v, Some(&agent), first.definition, None);
+    assert_eq!((live.made, live.newest, live.on), (second, 2, true));
+    assert_eq!(
+        (live.version_id, live.saved_by),
+        (saved.version_id, agent.person.0)
+    );
+    assert_eq!(live.fields, swans);
+    let old = get_named(&mut v, Some(&agent), first.definition, Some(1));
+    assert_eq!((old.made, &old.fields), (first, &as_first));
+
     v.erase(&version_key(&second), home());
     let now = get_named(&mut v, Some(&agent), first.definition, None);
     assert_eq!((now.made, now.newest, now.on), (first, 2, true));

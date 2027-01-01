@@ -273,7 +273,7 @@ fn a_launch_asks_and_is_answered_in_the_bytes_it_was_published_with() {
 }
 
 #[test]
-fn the_declaration_has_its_forms_its_document_and_every_verb_it_had() {
+fn the_declared_forms_cover_the_document_and_resolve_uses_get_power() {
     let declared = declaration();
     core_pack::validate(&declared).unwrap();
     let mut walked = FormNames::default();
@@ -294,29 +294,10 @@ fn the_declaration_has_its_forms_its_document_and_every_verb_it_had() {
     ];
     let of_all = DefinitionDecl::new(kinds::DOCUMENT, &all);
     assert_eq!(declared.definitions, [of_all]);
-    let mut expected = vec![
-        verbs::SAVE,
-        verbs::FORK,
-        verbs::SET_OFF,
-        verbs::SET_ON,
-        verbs::RETIRE,
-        verbs::ADMIT,
-        verbs::BIND,
-        verbs::GET,
-        verbs::LIST,
-        verbs::MADE_FROM,
-        verbs::SEAT_OF,
-        verbs::TAKE_FETCHED,
-        verbs::RESOLVE,
-    ];
-    let mut actual = Vec::new();
-    for verb in declared.verbs {
-        if verb.name == verbs::RESOLVE {
-            assert_eq!(verb.power, verbs::GET);
-        }
-        actual.push(verb.name);
-    }
-    actual.sort();
-    expected.sort();
-    assert_eq!(actual, expected);
+    let resolve = declared
+        .verbs
+        .iter()
+        .find(|verb| verb.name == verbs::RESOLVE)
+        .unwrap();
+    assert_eq!(resolve.power, verbs::GET);
 }

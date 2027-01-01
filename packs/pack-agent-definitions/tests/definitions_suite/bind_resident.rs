@@ -110,28 +110,6 @@ fn out_of_scope_version_invalid_states_and_non_agent_targets_create_nothing() {
 }
 
 #[test]
-fn binding_persists_across_vault_reopen_and_ticks() {
-    let mut v = vault();
-    let at = v.start_project("Company", id("home"));
-    let agent = v.let_in_agent("Lead", Some(at)).person.0;
-    let made = save(&mut v, "Company", None, at);
-    let bound: Vec<MadeSeen> = v.owner(verbs::BIND, &bind(agent, made), at);
-    assert_eq!(bound.len(), 1);
-    v.reopen();
-    v.ticks(3);
-    assert_eq!(residents(&mut v, made, at), bound);
-    let seat: SeatOf = v.owner(verbs::SEAT_OF, &SeatOfArgs { agent }, at);
-    assert_eq!(
-        (seat.definition, seat.version, seat.on, seat.seat),
-        (made.definition, 1, true, Name::new("loop"))
-    );
-    let again: Vec<MadeSeen> = v.owner(verbs::BIND, &bind(agent, made), at);
-    assert_eq!(again, bound);
-    let listed: Vec<DefinitionListed> = v.owner(verbs::LIST, &ListArgs::default(), at);
-    assert_eq!(listed.len(), 1);
-}
-
-#[test]
 fn declaration_and_forms_register_agentdef_bind_in_json_and_postcard_order() {
     let d = declaration();
     let bind_power = pack_agent_definitions::powers::BIND;
@@ -175,8 +153,17 @@ fn wood_clone_lead_bound_at_vault_resolves_seat_and_respects_sibling_isolation()
     let made = save(&mut v, "Lead", None, world);
     let definition = made.definition;
     let bound: Vec<MadeSeen> = v.owner(verbs::BIND, &bind(agent, made), world);
+    assert_eq!(bound.len(), 1);
+    v.reopen();
+    v.ticks(3);
+    assert_eq!(residents(&mut v, made, world), bound);
+    let again: Vec<MadeSeen> = v.owner(verbs::BIND, &bind(agent, made), world);
+    assert_eq!(again, bound);
+    let listed: Vec<DefinitionListed> = v.owner(verbs::LIST, &ListArgs::default(), world);
+    assert_eq!(listed.len(), 1);
     let who = Some(lead.key);
     let seat: SeatOf = v.done_by(who, verbs::SEAT_OF, &SeatOfArgs { agent }, at);
+    assert!(seat.on);
     assert_eq!(
         (seat.definition, seat.version, seat.seat),
         (definition, made.version, Name::new("loop"))

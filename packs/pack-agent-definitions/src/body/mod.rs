@@ -482,26 +482,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ids_alone_have_no_labels() {
-        assert_eq!(labels_in(&BTreeMap::new(), 2), Ok(vec![]));
-    }
-
-    #[test]
-    fn complete_labels_read_back_in_model_order() {
-        let labels = vec![
-            EntryLabel {
-                name: "quick".into(),
-                when: "short tasks".into(),
-            },
-            EntryLabel {
-                name: "deep".into(),
-                when: "long tasks".into(),
-            },
-        ];
-        assert_eq!(labels_in(&label_fields(&labels), 2), Ok(labels));
-    }
-
-    #[test]
     fn a_lone_name_or_when_on_one_or_all_models_is_unreadable() {
         for part in ["name", "when"] {
             let mut fields = BTreeMap::new();

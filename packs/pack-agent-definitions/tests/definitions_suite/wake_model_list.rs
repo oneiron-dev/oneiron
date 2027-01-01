@@ -241,7 +241,11 @@ fn fetched_model_lists_land_off_in_both_wire_formats() {
         };
         v.owner_answer(HAND_OVER, &fetched, home())
     };
-    for portable in [fields.clone(), ids(&["fixture-ink"]).into()] {
+    let legacy = ids(&["fixture-ink", "fixture-oak", "fixture-ink"]);
+    let plain = Listing::from(legacy.clone());
+    assert_eq!(bytes(&plain), bytes(&legacy));
+    assert!(bytes(&fields).starts_with(&bytes(&legacy)));
+    for portable in [fields.clone(), plain] {
         let taken: Taken = decode(&done(hand_over(&mut v, bytes(&portable)), &HAND_OVER).0);
         assert_eq!(taken.state, TAKEN_STATE_OFF);
         let key = RowKey::by_id(TABLE_ENTITY, taken.version);
@@ -260,25 +264,6 @@ fn fetched_model_lists_land_off_in_both_wire_formats() {
         assert_eq!(refusal.word, words::INPUT_UNREADABLE);
     }
     assert_eq!(list(&mut v), before);
-}
-
-#[test]
-fn an_erase_takes_the_names_and_the_guidance() {
-    let mut v = vault();
-    v.never_ask_for_reversible_work();
-    let made = save(&mut v, None, &listing(&[PLAN, RUN])).made;
-    let rows = v.tables_holding(PLAN[2].as_bytes());
-    assert!(!rows.is_empty());
-    let of_the_version = |row: &String| row.starts_with(TABLE_ENTITY.as_str());
-    assert!(rows.iter().all(of_the_version), "one copy: {rows:?}");
-    v.reopen();
-    let off = core_pack::verbs::SWITCH_OFF;
-    done(v.owner_answer(off.clone(), &PACK, log_place()), &off);
-    v.erase(&version_key(&made), home());
-    for gone in [PLAN[2], RUN[0], RUN[2], PLAN[1]] {
-        let rows = v.tables_holding(gone.as_bytes());
-        assert!(rows.is_empty(), "{gone} is still in {rows:?}");
-    }
 }
 
 #[test]
@@ -365,7 +350,9 @@ fn malformed_entries_are_refused_before_any_write() {
 
 #[test]
 fn ids_alone_are_saved_and_answered_in_the_old_bytes() {
-    let mut v = vault();
+    let older = older();
+    let then = Steered::pinned(older.pin(), body(), Steps::default());
+    let mut v = installed(Build::default().with_pack(older, then));
     v.never_ask_for_reversible_work();
     let old = ids(&["fixture-ink", "fixture-oak"]);
     let frame = proofs_host::openings::plain(&request(None, &old));
@@ -385,9 +372,12 @@ fn ids_alone_are_saved_and_answered_in_the_old_bytes() {
     for word in ["model_entries", "legacy-"] {
         assert!(v.tables_holding(word.as_bytes()).is_empty());
     }
+    v.build = Build::default().with_pack(declaration(), body());
     v.reopen();
+    v.accept_upgrade(&declaration());
+    assert_eq!(raw_get(&mut v, definition), raw);
 
-    // Read, changed and saved by a caller that knows the list: old bytes again.
+    // A caller aware of labels can still save an IDs-only version.
     let next = save(
         &mut v,
         Some(first.made),
@@ -403,34 +393,15 @@ fn ids_alone_are_saved_and_answered_in_the_old_bytes() {
 
     // A reader of the old form reads a version with a list as its ids.
     let fields = listing(&[PLAN, UPPER]);
-    save(&mut v, Some(next.made), &fields);
+    let saved = save(&mut v, Some(next.made), &fields);
+    assert!(saved.on && !saved.widened);
+    assert_eq!(get(&mut v, definition, None).fields, fields);
+    assert!(get(&mut v, definition, Some(1)).fields.labels().is_empty());
+
     let raw = raw_get(&mut v, definition);
     let seen: DefinitionSeen = decode(&raw);
     assert_eq!(seen.fields, fields.into_parts().0);
     assert!(raw.len() > bytes(&seen).len());
-}
-
-#[test]
-fn old_rows_are_read_after_the_upgrade() {
-    // Ids alone are written by the same code in both builds.
-    let older = older();
-    let then = Steered::pinned(older.pin(), body(), Steps::default());
-    let before = Build::default().with_pack(older.clone(), then);
-    let mut v = installed(before);
-    let old = ids(&["fixture-ink", "fixture-oak"]);
-    let first: Saved = v.owner(verbs::SAVE, &request(None, old), home());
-    let definition = first.made.definition;
-    let raw = raw_get(&mut v, definition);
-
-    v.build = Build::default().with_pack(declaration(), body());
-    v.reopen();
-    v.accept_upgrade(&declaration());
-    assert_eq!(raw_get(&mut v, definition), raw);
-    let fields = listing(&[PLAN, UPPER]);
-    let second = save(&mut v, Some(first.made), &fields);
-    assert!(second.on && !second.widened, "names for the ids it has");
-    assert_eq!(get(&mut v, definition, None).fields, fields);
-    assert!(get(&mut v, definition, Some(1)).fields.labels().is_empty());
 }
 
 fn older() -> Declaration {
