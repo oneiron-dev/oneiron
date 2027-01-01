@@ -1,10 +1,6 @@
-//! The marks a row leaves behind, and the presence of a row worked out from them.
-//!
-//! A mark sits under the key of the row it is about, in [`TABLE_MARK`]. It outlives the row: a
-//! delete mark and an erase mark are what a late arrival meets (ME-4; RP-3: "A hard delete outranks
-//! any later change that arrives, and its mark is kept for good"). A mark holds the row's key, the
-//! moment and the erase's case, and a delete's and an erase's mark the NAME of the row's kind; never
-//! the row's content or place.
+//! Deletion and erasure marks outlive their rows. A late arrival cannot
+//! restore either row (ME-4, RP-3). A mark retains the key, time, kind and
+//! erase case where applicable. It must never retain content or place.
 
 use crate::stored::Body;
 use crate::life::PresenceState;
@@ -47,7 +43,7 @@ pub enum Mark {
         at: Moment,
         by_retention: bool,
         parts: Vec<RowKey>,
-        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "kind_if_kept")]
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::stored::legacy_tail")]
         kind: Option<Name>,
     },
     /// The row's erase has begun or is done. `case` is the row the erase was asked for; only that
@@ -58,15 +54,9 @@ pub enum Mark {
         case: RowKey,
         stage: PresenceState,
         detail: Option<EraseCase>,
-        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "kind_if_kept")]
+        #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::stored::legacy_tail")]
         kind: Option<Name>,
     },
-}
-
-/// The reader of the last field of a delete's and an erase's mark: the kind's name where one was written, else "not kept".
-// TRIAL[seam-T16]: a body of Memory is positional, so a mark written before the field ENDS where the field would begin, and the derived reader refuses it; this one reads the end of the bytes (or bytes that are no name) as "not kept". When Memory's bodies are stored forms with names, `default` alone does it and this function goes.
-fn kind_if_kept<'de, D: serde::Deserializer<'de>>(reader: D) -> Result<Option<Name>, D::Error> {
-    Ok(Option::<Name>::deserialize(reader).unwrap_or_default())
 }
 
 impl Mark {
@@ -102,38 +92,28 @@ impl Mark {
     pub fn keeps_out(&self) -> bool {
         self.rank() >= 2
     }
-    /// How strong the mark is: a redaction 1, a delete 2, an erase 3. A stronger mark replaces a
-    /// weaker one, never the other way (third pass: Replica's merge copied this order).
+    /// Replica compares these on merge. Redaction has rank one, deletion
+    /// two and erasure three. A weaker mark never supersedes a stronger one.
     pub fn strength(&self) -> u8 {
         self.rank()
     }
 }
 
-/// The key of the mark of a row.
-pub(crate) fn mark_key(row: &RowKey) -> RowKey {
+/// Local or replicated redaction, deletion or erasure mark.
+pub fn mark_key_of(row: &RowKey) -> RowKey {
     RowKey::new(TABLE_MARK, key_bytes(row))
 }
 
-/// The key under which the redaction, delete or erase mark of `row` stands, for Replica to find
-/// and send marks without knowing their layout (replica-4).
-pub fn mark_key_of(row: &RowKey) -> RowKey {
-    mark_key(row)
-}
-
-/// The key of the archive mark of a row.
-pub(crate) fn archive_key(row: &RowKey) -> RowKey {
+/// Local archive mark for this row.
+pub fn archive_key_of(row: &RowKey) -> RowKey {
     RowKey::new(TABLE_ARCHIVED, key_bytes(row))
 }
 
-/// The key of the archive mark of `row` (local to one machine), for the same reason as
-/// [`mark_key_of`].
-pub fn archive_key_of(row: &RowKey) -> RowKey {
-    archive_key(row)
-}
+pub(crate) use self::{archive_key_of as archive_key, mark_key_of as mark_key};
 
 /// The mark of a row, if one stands.
 pub fn mark_of(view: &dyn View, row: &RowKey) -> Option<Mark> {
-    view.get(&mark_key(row))?.body::<Mark>()
+    mark_row(view, row)?.body::<Mark>()
 }
 
 pub(crate) fn mark_row(view: &dyn View, row: &RowKey) -> Option<Row> {
@@ -145,11 +125,8 @@ pub fn is_archived(view: &dyn View, row: &RowKey) -> bool {
     view.get(&archive_key(row)).is_some()
 }
 
-/// The case a row keeps when two erases reach it, whatever order they meet in (fourth pass,
-/// mending Replica's third-pass finding): the row's own erase, the one asked for the row itself,
-/// over any erase that only reached it, so the asked row's case and its details are never lost;
-/// between two erases that only reached it, the one asked for the smaller key, on every machine.
-// TRIAL[memory-23]: a row's mark names one case; a row two erases reach keeps its own, else the smaller asked key (Replica's merge keeps only the second half).
+/// The row's own erase takes precedence. Otherwise every replica selects
+/// the smaller of the two requested keys (TRIAL[memory-23]).
 pub fn case_kept<'a>(row: &RowKey, a: &'a RowKey, b: &'a RowKey) -> &'a RowKey {
     if a == row || b == row {
         return if b == row { b } else { a };
@@ -157,14 +134,10 @@ pub fn case_kept<'a>(row: &RowKey, a: &'a RowKey, b: &'a RowKey) -> &'a RowKey {
     if a <= b { a } else { b }
 }
 
-/// The draft of a mark, or `None` when it would change nothing or weaken what stands. A mark is
-/// never weakened (redacted, then deleted, then erased); the same mark again writes nothing (RP-2:
-/// a repeat is taken in once; before the fourth pass it was written again under a new stamp and
-/// travelled again). Over an erase mark of the same case an erase mark is written only when its
-/// stage is not behind (the stage moves on: the purge, the sweep, a confirmation); over an erase
-/// mark of another case, only when [`case_kept`] keeps the new case. The mark sits at the whole of
-/// the row's world.
-// TRIAL[memory-6]: a mark's place is the whole world of the row, so it reaches every copy of the world and names no facet, relationship or project.
+/// Repeating a mark writes nothing (RP-2). For the same erase case the
+/// stage cannot go back. Different cases are ordered by [`case_kept`].
+/// The whole-world place lets every copy receive the mark without exposing
+/// the row's project, facet or relationship (TRIAL[memory-6]).
 pub(crate) fn mark_draft(view: &dyn View, row: &RowKey, world: Id, mark: &Mark) -> Option<Draft> {
     let old = mark_of(view, row);
     // A delete's and an erase's mark keep the name of the row's kind: as the mark says, else read from the row

@@ -1,17 +1,8 @@
-//! The word index: the rule from text to terms, one posting per (term, row), one word document
-//! per row, the shared counts of a partition, and BM25 over what the reader may see.
-//!
-//! The counts are kept per partition (a table of indexed rows, a place, a level, and the marks of
-//! the rows' sources), not per table (TRIAL[memory-index-2]). Since the fourth pass (gate-j7c-1)
-//! no partition has a shared count row: each row's word document is its count (one document, its
-//! length), keyed by the partition and then the row, and the corpus is summed at read time over
-//! the documents the reader may see. So the corpus a reader is scored against is exactly the rows
-//! it may see, derived rows included (step 2, 3.7 and 5.2 R4), and no writer has to read and
-//! expect a row that the rows of other writers share.
-//!
-//! The Store also totals these per-row contributions in memory. `impact` uses
-//! those totals only for whole facets; a full read below remains independent
-//! of that order and those counts.
+//! BM25 counts only visible documents, including derived rows. Each word
+//! document contributes one length to a partition defined by table, place,
+//! level and source marks (TRIAL[memory-index-2]). This avoids a count row
+//! shared by unrelated writers. The packed index can reuse Store totals
+//! for a fully visible facet. The scan here is independent of those totals.
 
 use crate::stored::Body;
 use super::{IndexedRow, Narrowing, TABLE_POSTING, table_prefix};

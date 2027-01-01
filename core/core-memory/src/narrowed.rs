@@ -1,28 +1,12 @@
-//! The read door for a body behind a view the Gate narrowed (third pass; notes-2, verbs-a-1,
-//! gate-g3-25, gate-g3-27). The same reads as `crate::read` and the one plain search, with no
-//! [`core_scope::ScopeValue`]: they TRUST THE VIEW to have dropped what the reader may not see.
+//! **Only pass Gate-narrowed views to the unscoped functions.** They trust
+//! the view for content, side rows and index entries. Each must be admitted
+//! for every reader of the act.
 //!
-//! **Hand these only a view the Gate narrowed** (G3's `NarrowedView` for a pack's body). That view
-//! gives a content row only where every reader passes Memory's own read (`crate::read_row`), a
-//! side row only where the row it is about is given, and, for the search to be exact, an index
-//! row only where [`crate::index::entry_admitted`] admits it for every reader. What goes wrong
-//! otherwise:
-//! - handed the whole view (a core body's, or the Store's snapshot), these doors show the reader
-//!   every row the store holds and count every row in every score, as if it could see the whole
-//!   vault. The only rule still kept is a row's presence: an archived, deleted, erasing or sealed
-//!   row is withheld, the Owner included, because that is no reader's scope;
-//! - handed a view that narrows rows but gives every index row, the search returns only rows the
-//!   reader may see (each hit is read back through the view), but rows it may not see still count
-//!   in every word's frequency and in the corpus, so they move every score and every rank (#9980,
-//!   #10215): a leak of what exists;
-//! - handed a view that gives no index row (G3 as built, gate-g3-27), the search finds nothing.
-
+//! A full snapshot exposes all present rows. Giving a reader hidden postings
+//! changes corpus counts and ranks even if the hits are filtered afterwards
+//! (#9980, #10215). Withholding the whole index hides all search results.
 //!
-//! Card T13 decided the other way round, and [`scoped`] is that door: a body is handed the
-//! reader's scope SEALED ([`ReaderScope`]) and Memory's reads and search take it with the query,
-//! so every row and every index entry is admitted by that one value, whatever the view gives. The
-//! functions of this module's root that take no scope stay until the pack contract hands the
-//! sealed value over (`MemoryCalls`), then go.
+//! [`scoped`] accepts a sealed [`ReaderScope`] and checks each candidate itself.
 
 // TRIAL[join-T13]: the view-trusting reads below stay only until `MemoryCalls` takes the sealed scope; then `scoped` is this module and they go (with `index::search_narrowed`, `graph_walk_narrowed` and `Narrowing::View`).
 

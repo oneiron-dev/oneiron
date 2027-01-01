@@ -1,13 +1,7 @@
-//! The join of Memory's rows and its index kernels (second pass): what the index is told of each
-//! of Memory's shapes, in one place, for a row being written and for a row already stored (one
-//! that arrived from another machine, came back from an archive, or was restored from Memory's
-//! own archive mark).
-//!
-//! One rule holds every entry to the scoped read: an entry admits a reader only where
-//! `crate::read::read_row` would show the row. So the index holds only rows that are shown (no
-//! archived, deleted, erasing or sealed row), each entry carries the moment of the row's stamp,
-//! and the marks of every source of the words indexed. Then `index::search` narrows exactly, and
-//! `crate::plain_search` may hand it the cut.
+//! Build equivalent index entries on local writes, replica arrivals and
+//! restore. An entry must admit only readers who could read the row and its
+//! sources. Exclude archived, deleted, erasing and sealed rows so that
+//! [`crate::plain_search`] can apply its limit in the index.
 
 use crate::stored::Body;
 use crate::index::{IndexDoc, RowEntries, TABLE_ORDER_ROW, TABLE_ROW, Upkeep, encode_row_key};

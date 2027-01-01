@@ -1,19 +1,11 @@
-//! Need G48: the declared layout of a document (`core_rows::layout`), and the ONE fold that makes its containers.
+//! Layout operations share a document and its fork history with text.
+//! Each [`layout_op_key`] names the entity and a hash of the entire operation.
+//! Unknown or conflicting layouts refuse the read with `memory.layout_mismatch`.
 //!
-//! A layout operation ([`LayoutOp`]) is a row of `memory.document` beside the text operations (no second document
-//! store), under its entity's id, its own id and the part `/layout` ([`layout_op_key`]); its id is a hash of its whole
-//! row ([`layout_op_id`]), and a row whose id does not match is no operation. Every row is read under the kind's ONE
-//! layout: a row that does not read as a layout operation (a layout this build does not know) or that was written
-//! under another layout REFUSES the read ([`crate::words::LAYOUT_MISMATCH`]), never reads as a weaker form. The fold
-//! ([`fold`]) applies a set of operations closed under cause in causal order, two of one depth in the order of their
-//! ids, so two machines that hold the same rows read the same document whatever order the rows came in; Replica
-//! carries the rows as it carries every row. A cell's value is replaced whole; nothing here merges text inside a cell,
-//! and nothing made from other values (a formula's result) is stored (need G127: made again on each machine).
-//!
-//! A layout belongs to the same line of a document as the text (row document-fork-keeps-the-tree): [`line`] says which
-//! operations a line holds (a fork's start at the exact version it was opened at), [`block_text`] keeps the text of
-//! every block as character operations of a line of its own, [`cut`] makes the moves that write both bodies as one,
-//! and [`undo`] takes a change back by new operations.
+//! [`fold`] orders operations by causal depth and id, independent of arrival
+//! order. A cell is replaced whole. Formula results are recomputed locally.
+//! Forks open at an exact layout version. Block text has its own character
+//! operations and [`cut`] writes the two bodies together.
 
 mod block_text;
 mod cut;
@@ -40,7 +32,7 @@ use core_rows::layout::{
 };
 use core_rows::store::{Batch, KindDecl, RowKey, View};
 use line::Lines;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The kind of a layout operation's row, in `memory.document` beside the text operations.
 pub const KIND_LAYOUT_OP: Name = Name::new("memory.layout_op");
@@ -158,7 +150,7 @@ struct Folding<'a> {
     /// The marks of a marked text: per text operation, its spans in the fold's order.
     marks: BTreeMap<OpId, Vec<Marked<'a>>>,
     /// The causal depth of each operation folded.
-    depth: BTreeMap<OpId, u64>,
+    depth: HashMap<OpId, u64>,
 }
 
 impl<'a> Folding<'a> {
@@ -278,7 +270,7 @@ impl<'a> Folding<'a> {
             }
         }
     }
-    /// The children of every parent that stand, in order, from ONE walk of the slots: a parent's slots make a tree
+    /// The children of every parent that stand, in order, from one walk of the slots: a parent's slots make a tree
     /// of "after", each slot's later slots (by depth, then id) first, and a slot is shown where it is its child's
     /// slot now and the child is not taken out.
     fn children_in_order(&self) -> BTreeMap<ContainerId, Vec<ContainerId>> {
@@ -389,7 +381,7 @@ pub struct FoldedLayout {
 fn folding<'a>(entity: EntityId, layout: DocumentLayout, ops: &'a BTreeMap<OpId, LayoutOp>, set: &BTreeSet<OpId>) -> Option<(Folding<'a>, Vec<OpId>)> {
     let chosen = set.iter().map(|id| ops.get(id).map(|op| (*id, op)));
     let chosen: BTreeMap<OpId, &'a LayoutOp> = chosen.collect::<Option<_>>()?;
-    let depth = depths(&chosen)?;
+    let depth = depths(chosen.iter())?;
     let mut order: Vec<(u64, OpId)> = chosen.keys().map(|id| (depth[id], *id)).collect();
     order.sort();
     let root = ContainerId::root(entity);
@@ -408,7 +400,7 @@ fn folding<'a>(entity: EntityId, layout: DocumentLayout, ops: &'a BTreeMap<OpId,
     Some((folding, skipped))
 }
 
-/// THE fold of a document's layout: the containers that the operations `set` (closed under cause, see
+/// Fold a document's layout into the containers that the operations `set` (closed under cause, see
 /// [`closure`]) make, reached from the root, and the marks of a marked text over `text`. Operations are applied in
 /// causal order, two of one depth in the order of their ids; an operation that changes nothing it may change is left
 /// out whole and named. A child taken out stays out, with everything that was in it: no move or edit made at the same
@@ -419,7 +411,7 @@ pub fn fold(entity: EntityId, layout: DocumentLayout, ops: &BTreeMap<OpId, Layou
     Some(FoldedLayout { skipped, ..read })
 }
 
-/// Need G48: the layout of the line `document`, a head or a fork, at the layout version `at` (`None`: as the line
+/// Read the layout of the line `document`, a head or a fork, at the layout version `at` (`None`: as the line
 /// stands), with the text of every block, and for a marked text the text at `text_at` (`None`: the line's as it stands)
 /// with the marks over it; for every layout, whether exactly this cut of both is kept frozen.
 /// Refused: a kind that declares no layout fitting its shape (`memory.layout_not_declared`); an
@@ -463,8 +455,8 @@ pub fn read_layout(view: &dyn View, kind: &KindDecl, document: DocumentId, at: O
     Ok(LayoutRead { version, containers, marks, text, texts, slots, frozen, skipped, waiting })
 }
 
-/// Need G48: `changes` made at the layout version `at` of the line `document`, each one operation caused by the one
-/// before (the first by `at`; on a fork, by its opening too), in ONE batch with their lineage and one rewrite of the
+/// Apply `changes` at the layout version `at` of the line `document`, each one operation caused by the one
+/// before (the first by `at`; on a fork, by its opening too), in one batch with their lineage and one rewrite of the
 /// entity's index entry. A change of a block's text goes in as character operations of that block's own line, with the
 /// step that names them. Refused as [`read_layout`] is, and: a change its layout does not hold
 /// (`memory.layout_mismatch`); a mark over a character the line's text does not give, a text change of a block that does

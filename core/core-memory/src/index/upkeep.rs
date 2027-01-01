@@ -1,15 +1,7 @@
-//! The upkeep of the indexes: the one builder of index changes. It reads the old entries through
-//! the view and gives one batch.
-//!
-//! Every index row it reads is expected unchanged when the batch is applied (an `Expectation`
-//! per row, `Absent` when it was not there), so a batch built on a moment that a newer commit has
-//! passed is refused as stale (GA-6) and never leaves an entry behind.
-//!
-//! Fourth pass (gate-j7c-1): it reads only rows of the rows it is given (their lists and
-//! vectors), never a row every writer of a place shares. The count of a partition is no longer a
-//! shared row: each word document IS the count of its one row, and a search sums the documents
-//! its reader may see (`words::corpus`). So two writers who see different windows of one place
-//! never expect the same row, and no refusal tells a writer that a row it may not see exists.
+//! Each index batch guards the versions of the entries it read, including
+//! absent entries. A stale write must fail atomically (GA-6). A partition
+//! has no shared counter. Otherwise unrelated writers could infer another
+//! row's existence from a stale count, even across disjoint sight windows.
 
 use crate::stored::Body;
 use super::{DocumentHeadSummary, TABLE_DOC_HEAD, doc_head_key};

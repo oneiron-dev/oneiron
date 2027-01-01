@@ -1,16 +1,8 @@
-//! A search by words over the packed index a snapshot keeps ([`WordIndex`]): the documents in columns, the postings of
-//! each term as numbers. It adds up each document's score term by term, in the order of the terms, and gives the hits
-//! best first until its consumer has enough.
-//!
-//! It narrows before any count. A facet (every document of one table, place, level, sources, kind and holder) that its
-//! reader sees whole is counted by its sums; of any other, each document is asked of the view by a row that stands for
-//! it, once, before it is counted, and one the view does not give adds nothing to any number. A hit of a facet seen
-//! whole is asked of the view as it is served. The view reads the row a document stands for whole to say: the rows of
-//! the documents asked next are asked for ahead together, turn by turn, as every reader of a question's bodies asks for
-//! them ([`crate::read::read_back`]).
-//!
-//! Between the documents it counts and the parts of a term's postings it asks the view for the time
-//! ([`View::past_deadline`]). Past the act's deadline it adds up no more, and gives the best of what it scored by then.
+//! Packed BM25 uses whole-facet counts only for fully visible facets.
+//! Otherwise each document must pass the view before it can affect a count.
+//! A hit still goes through the view when served. Fetches are batched ahead
+//! as in [`crate::read::read_back`]. Deadline checks between documents and
+//! posting chunks bound the work done for a partial result.
 
 use super::words::{add_document, channel_terms, contribution, idf, means, term_id, tokenise};
 use super::{Hit, Narrowing, Query, admitted_now, entry_of};

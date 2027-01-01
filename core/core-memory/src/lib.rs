@@ -1,32 +1,32 @@
-//! Notion 7: **Memory** (DESIGN.md 3.5; step 2, 5.1 row 7 and seams 4, 7, 8; step 3, 1.5).
+//! Records, entities, claims and the evidence behind them.
 //!
-//! The one decision it hides: the shape of a remembered row, its lineage and its indexes.
+//! # Writing
 //!
-//! What the rows part holds (the index kernels are the module `index`, by their own builder):
-//! - the three shapes, record, entity (with a text document of stamped edits) and claim
-//!   (bitemporal; a change of belief is a newer claim beside the old one), and the edges between
-//!   entities ([`shapes`]); the contact, a party outside the vault ([`contact`]);
-//! - lineage: a derived row names its sources, and from that alone follow who may read it and
-//!   what an erase, a redaction and a retention drop must reach ([`lineage`]);
-//! - the life of a row, step 3's table 1.5, with its invariants ME-1 to ME-13 ([`life`]), and the
-//!   moves that answer with a batch ([`moves`]); the marks a row leaves behind ([`marks`]);
-//! - the scoped read and the plain search, handed the reader's scope value and narrowing before
-//!   any cut or count ([`read`]);
-//! - how far content is believed ([`belief`]); Memory's own kinds ([`kinds`]);
-//! - the join of the rows and the index kernels ([`indexing`], second pass): what each shape's
-//!   index entry is told, and [`index_arrived`] (and, third pass, [`index_arrived_many`]) for rows
-//!   already stored.
-//! - third pass, for the notions above Memory: the marks that arrive from another machine
-//!   ([`arrived`]: [`erase_arrived`], [`delete_arrived`]); the erase's life to its end at `tick`,
-//!   one step per marker, and its report ([`erase_steps`]); the keys of the side rows and markers
-//!   both ways ([`keys`]) and a public [`level_of`]; the read door for a body behind a view the
-//!   Gate narrowed ([`narrowed`]); the writer classes of the core's upkeep and of a machine.
+//! [`moves`] builds batches for the Gate to commit. A mutation must change
+//! the row, its [`lineage`] and its [`index`] entries together. Each derived
+//! row carries its sources so the reader restrictions survive replication.
+//! [`index_arrived_many`] also revisits dependents whose sources arrived late.
 //!
-//! One list per sort for the Gate: [`kinds`], [`words`], [`purposes`], [`words::work`], and
-//! [`INVARIANTS`]; each holds the index kernels' part too.
+//! A claim retains both when the belief was valid and when it was recorded.
+//! A replacement closes the old claim and preserves its original value.
 //!
-//! A row's four scope keys are its `Place`, four fields with no default, so a write that omits one
-//! cannot be expressed:
+//! # Reading
+//!
+//! [`read`] narrows the candidates before ranking, counting or cutting a page.
+//! Withholding a source must leave no trace in any of those results.
+//! For a document this check also covers its text and layout operations.
+//!
+//! # Removal
+//!
+//! Archiving hides a row until restore. Erasure reaches existing derivatives
+//! and leaves [`marks`] that prevent a late replica from reviving the row.
+//! A row written later from an erased source stays sealed.
+//! [`erase_steps`] tracks purge, sweep and confirmation across commits.
+//!
+//! # Scope
+//!
+//! A row's `Place` always includes its world, relationship, facet and
+//! project. Omitting any field fails at compile time.
 //!
 //! ```compile_fail
 //! let w = core_base::fingerprint::Id::of(core_base::fingerprint::Purpose::new("doc.world"), &[]);
@@ -41,12 +41,6 @@
 //! let place = core_rows::scope::Place { world: w, facet: Whole, relationship: Whole, project: Whole };
 //! assert_eq!(place, core_rows::scope::Place::whole_world(w));
 //! ```
-//!
-//! FIXED SURFACE (other crates are built against it; extend, do not break): [`EntityId`],
-//! [`TABLE_ENTITY`], [`EntityBody`] with `new`, [`entity_draft`], [`read_entity`]; and the module
-//! `index` (written by its own builder) behind the interface this file's builder and the index
-//! builder share (see `ARCHITECTURE.md`, "Memory in two parts"). The two halves are joined since
-//! the second pass (`NOTES.md`, "Second pass").
 
 use core_base::fingerprint::Purpose;
 

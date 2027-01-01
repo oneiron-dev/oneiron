@@ -1,26 +1,14 @@
-//! The vector graph of one embedding space as rows of the Store: the port of the kernel
-//! ([`super::vector_graph`]) over a view, and the upkeep that links a vector's node when the
-//! vector is written and takes it out when the vector goes.
+//! A node key combines the embedding space and encoded source row. The
+//! first key in the space is the entry point. Neighbour lists may name
+//! hidden rows, so a Gate-narrowed view withholds the graph and uses a scan.
 //!
-//! A node is a row of [`TABLE_VECTOR_NODE`], keyed by the space and then by the encoded key of the
-//! row the vector is of; its body is the list of its neighbours. The entry point is the first node
-//! of the space by key, so no row is shared by every writer of a space. A node row names rows its
-//! reader may not see, so it is given to no pack ([`super::entry_of`] reads none): behind a
-//! narrowed view a space has no graph and the scan answers.
+//! Removal deletes only the row's node. Searches skip missing neighbours,
+//! bounded by `Sizes::neighbours_max` per list. The next fill rewrites each
+//! affected list at the version it read and drops obsolete references.
 //!
-//! The lists are mended lazily (fourth run, cw4-1). A writer that takes a vector out deletes the
-//! vector's own node by its key ([`node_gone`]) and reads and expects nothing of the graph, so two
-//! writes of different rows never refuse each other over it, and a pack whose view shows no node
-//! still takes its node out. A list may then name a row that has no node: a search steps over it
-//! (it has no vector), and the next fill that rewrites that list drops it ([`SpaceGraph::link`]).
-//! The bound: a list holds at most `Sizes::neighbours_max` names, so a search pays at most that
-//! many reads that find nothing for each node it walks. Only the fill, the index's own step at
-//! tick, links and rewrites lists, each expected at the version it read.
-//!
-//! Two first fills of one space built on one empty moment both apply and leave two nodes that do
-//! not know each other; no row is shared to stop it, since such a row would outlive the last node
-//! (ME-10: no index row is left when every row is removed). The Gate's drain fills a space's
-//! markers one commit at a time (the notes, cw4-4).
+//! There is no shared graph root left after the final erasure (ME-10).
+//! Two simultaneous first fills can therefore produce disconnected nodes.
+//! The Gate drains a space's markers one commit at a time.
 
 use super::vector::vector_key;
 use super::vector_codec::VectorRow;

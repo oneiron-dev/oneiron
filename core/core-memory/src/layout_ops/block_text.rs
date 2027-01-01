@@ -1,13 +1,7 @@
-//! The text of a layout's blocks (row document-fork-keeps-the-tree): a text line of its own for each, edited by
-//! characters.
-//!
-//! A block's text is no cell, replaced whole by its last writer, and nothing in the block points at one writer's
-//! version of it: the block's id is the handle of its line (`ContainerId::text_line`), and the layout's history says,
-//! step by step (`LayoutStep::Wrote`), which edits of the line a version of the layout holds. The text there is made
-//! of ALL of them and of everything they were made on, by the one fold of text, so two edits made apart both stand once
-//! the layouts that name them meet. A fork branches a block's text with the block: what is written on the fork goes on
-//! a branch of the block's line, the fork's steps name it, and until then the two read the same operations. Nothing is
-//! copied, and one edit made on two lines, alike to the moment, is two.
+//! Each block has a character history keyed by `ContainerId::text_line`.
+//! A layout version names every included edit via `LayoutStep::Wrote`.
+//! Folding their causal closure preserves concurrent edits. A fork shares
+//! the block's past and writes subsequent edits to its own branch.
 
 use super::line::Lines;
 use super::{LayoutOpRow, layout_op_of_key};

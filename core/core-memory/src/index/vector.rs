@@ -1,14 +1,9 @@
-//! The vector index: the text a vector is made from, the vector, its fill from a marker after the
-//! write, and an exact scan by cosine similarity.
+//! The Gate clears the exact marker token it took, and the fill expects
+//! the same version of the text entry (ST-3). Either guard prevents stale
+//! embeddings after a concurrent edit, deletion or kind change.
 //!
-//! The fill keeps ST-3 by two guards: the Gate clears the marker with the token it took (a newer
-//! write of the row owes the work again and so changes the token), and the fill's batch expects
-//! the text entry to be exactly the version it read (a newer write, a removal or a kind that no
-//! longer has a vector changes or deletes it). Either one alone refuses a vector made from text
-//! the row no longer holds.
-//!
-//! The search asks the graph of the query's embedding space when the space has one, and scans
-//! every vector of a small space ([`score`]).
+//! Search stays in the query's embedding space. Small spaces use an exact
+//! cosine scan. Larger spaces can use their neighbour graph.
 
 use crate::stored::Body;
 use super::vector_graph::{BEAM_SEARCH, GraphRead, Node};

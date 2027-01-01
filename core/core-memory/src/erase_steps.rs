@@ -1,20 +1,16 @@
-//! The erase's life to its end on one machine, as values for the Gate's `tick` (third pass;
-//! G7-tick: "as built, an erase never completes": nothing drained `memory.erase.sweep` and
-//! `memory.erase.carry`). One function per marker says what the tick must do with it, so the tick
-//! needs no knowledge of Memory's inside: it commits [`EraseStep::batch`] once
-//! [`EraseStep::needs`] is met, clears the marker in the same commit when [`EraseStep::done`],
-//! hands [`EraseStep::retire`] to Secret, and has Replica confirm when
-//! [`EraseStep::confirm_here`].
+//! The Gate commits [`EraseStep::batch`] once [`EraseStep::needs`] is met and
+//! clears a completed marker in the same commit. Secret retires the named
+//! keys and Replica records local completion.
 //!
 //! | Marker | Written by | Step |
 //! |---|---|---|
 //! | `memory.erase.purge` | `erase_begin` | [`purge_step`] |
-//! | `memory.erase.sweep` | `purge` | [`sweep_step`]: moves the stage to "complete on this machine" |
-//! | `memory.erase.sweep_arrived` | `erase_arrived` | [`sweep_step`]: moves no stage |
-//! | `memory.erase.carry` | `purge` | [`carry_step`], with Replica's and Machine's facts |
+//! | `memory.erase.sweep` | `purge` | [`sweep_step`] advances the stage |
+//! | `memory.erase.sweep_arrived` | `erase_arrived` | [`sweep_step`] leaves the stage alone |
+//! | `memory.erase.carry` | `purge` | [`carry_step`] checks Replica and Machine |
 //!
-//! And [`erase_progress`]: the report an erase owes the owner (DESIGN.md, "What a bare node can
-//! do", item 5: "reported complete only when every machine that held the bytes has confirmed").
+//! [`erase_progress`] reports completion only after every machine that held
+//! the bytes has confirmed.
 
 use crate::keys::row_of_erase_marker;
 use crate::life::PresenceState;

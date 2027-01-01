@@ -1,11 +1,7 @@
-//! The lines of a document's layout: which operations each holds (row document-fork-keeps-the-tree).
-//!
-//! Every line of an entity's document, its head and every fork, keeps its layout operations in the one table; an
-//! operation is of the line its `document` names. A line holds its own operations and everything they were made on:
-//! what a fork took with it when it was opened, and what an import brought in. A fork's first operation
-//! ([`LayoutStep::OpensFork`]) names the exact version it was opened at as its cause, the empty one too, so the fork is
-//! bound to that version by its own id and never to where the other line has moved since. Every question here is
-//! asked of ONE line: an operation of another line neither waits in it nor is one of its versions.
+//! A layout line contains its operations, their causes and any imports.
+//! Opening a fork binds its id to the exact starting version, including an
+//! empty version. A missing operation on another line cannot make this
+//! line wait unless a dependency crosses the boundary.
 
 use super::{FoldedLayout, Folding, LayoutOpRow, fold, folding, layout_ops};
 use crate::EntityId;

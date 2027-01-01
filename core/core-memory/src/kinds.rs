@@ -1,8 +1,6 @@
-//! The declarations of Memory's own kinds: travel class, what is indexed, what is erased with each
-//! (DESIGN.md 4.2 item 1; step 2, 5.2 D1). A pack declares its own kinds of Memory's shapes with
-//! the same tables: records in `memory.record`, entities in `memory.entity`, claims in `memory.claim`.
-//! Since the second pass the list holds the index's kinds too (`index::index_kinds`), so the Gate
-//! reads one list of Memory's kinds.
+//! Memory declares the storage, travel, index and erasure rules for its
+//! own kinds. A pack may declare its own records, entities and claims in
+//! the corresponding Memory tables.
 
 use crate::TABLE_ENTITY;
 use crate::contact::KIND_CONTACT;
