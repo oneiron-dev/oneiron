@@ -219,7 +219,7 @@ impl<'a> Document<'a> {
 }
 
 /// Query term numbers follow lexicographic order, including for sums over sets of terms and pairs.
-struct Query {
+pub(crate) struct Query {
     terms: HashMap<String, usize>,
     pairs: HashSet<[usize; 2]>,
     triples: HashSet<[usize; 3]>,
@@ -245,6 +245,15 @@ impl Query {
             codes: referenced_codes(question, config.code_range_max),
             historical,
         }
+    }
+
+    /// The visible-corpus lookup and the ranker use the same spelling and term order.
+    pub(crate) fn ordered_terms(&self) -> Vec<String> {
+        let mut words = vec![String::new(); self.terms.len()];
+        for (term, &n) in &self.terms {
+            words[n] = term.clone();
+        }
+        words
     }
 
     /// A non-query token still occupies a position. Removing it would invent adjacent terms.
@@ -522,25 +531,31 @@ fn keys_present(question: &str, docs: &[Document], ranked: &[(usize, f64)]) -> b
 }
 
 impl ScopedLexical {
-    pub(crate) fn query_terms(&self, question: &str) -> Vec<String> {
-        let mut unique: BTreeSet<String> = BTreeSet::new();
-        self.for_each_token(question, |_, word, _| {
-            if !unique.contains(word) {
-                unique.insert(word.to_owned());
-            }
-        });
-        unique.into_iter().collect()
+    #[cfg(test)]
+    fn query_terms(&self, question: &str) -> Vec<String> {
+        Query::new(question, self).ordered_terms()
     }
 
-    pub(crate) fn decide(&self, told: &ProgramAsked, links: &[Links]) -> Decision {
-        self.decide_with_stats(told, links, None)
+    #[cfg(test)]
+    fn decide(&self, told: &ProgramAsked, links: &[Links]) -> Decision {
+        self.decide_for(told, links, |_| None)
     }
 
-    pub(crate) fn decide_with_stats(
+    #[cfg(test)]
+    fn decide_with_stats(
         &self,
         told: &ProgramAsked,
         links: &[Links],
         stats: Option<&WordCorpusStats>,
+    ) -> Decision {
+        self.decide_for(told, links, |_| stats)
+    }
+
+    pub(crate) fn decide_for<'a>(
+        &self,
+        told: &ProgramAsked,
+        links: &[Links],
+        visible: impl FnOnce(&Query) -> Option<&'a WordCorpusStats>,
     ) -> Decision {
         if told.question.trim().is_empty() {
             let count = told.rows.len().min(self.rows);
@@ -557,8 +572,9 @@ impl ScopedLexical {
                 });
             return ordered(told, self.tokens, rows.collect());
         }
-        let docs: Vec<_> = told.rows.iter().map(Document::of).collect();
         let query = Query::new(&told.question, self);
+        let stats = visible(&query);
+        let docs: Vec<_> = told.rows.iter().map(Document::of).collect();
         let corpus = Corpus::new(&docs, &query, self, stats);
         let scorer = Scorer {
             config: self,

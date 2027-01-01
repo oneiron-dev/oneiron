@@ -4,8 +4,8 @@
 
 use super::ask::{
     Skip, ask_with_rows_past_budget, check_places, check_required_places, cut_of_the_gate,
-    document_versions_of, effective_places_asked, empty_of, is_by, passes_status_gate, said_of_cuts,
-    status_gate, times_of, vectors_of, words_and_document_version_of,
+    document_versions_of, effective_places_asked, empty_of, is_by, passes_status_gate,
+    said_of_cuts, status_gate, times_of, vectors_of, words_and_document_version_of,
 };
 use super::plan_of::{ChosenBy, OfSetting, plan_handed_in};
 use super::plan_versions::find;
@@ -25,34 +25,31 @@ use core_pack_api::rows::memory::{
 };
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey, View};
-use std::collections::{BTreeMap, BTreeSet};
 use core_pack_api::{ActContext, CoreCalls};
 use serde::Deserialize;
+use std::collections::{BTreeMap, BTreeSet};
 
-/// Ceiling of the code on a handle's bytes (rule 5).
+/// Maximum wire size of a search handle (rule 5).
 pub const HANDLE_BYTES_AT_MOST: usize = 1 << 21;
 
-/// What a handle holds: the ask and the rows passed over for good: each row served so far, and each row longer than
-/// the reader's whole budget on its own. A row the budget cut only because the rows ranked above it filled the budget
-/// is not passed over: the next step offers it again, in its rank order.
+/// Continue skips served rows and rows that cannot fit the entire reader budget. A row displaced by
+/// earlier results remains eligible.
 #[derive(Deserialize)]
 struct Handle {
     #[serde(with = "AskWithoutItsTail")]
     ask: AskArgs,
     passed_over: BTreeSet<RowKey>,
-    /// The tail of the ask, the handle's own tail here: the handle of an ask that says nothing in it is what it was
-    /// before an ask had one.
+    /// The optional tail keeps old handle bytes valid when the caller supplies no extensions.
     #[serde(default, deserialize_with = "read_tail")]
     spread_stretches: Option<u32>,
-    /// A saved plan is held as the version the search ran by, so the steps after it stay on that one.
+    /// Pin a saved plan to the version that ran the search.
     #[serde(default, deserialize_with = "read_tail")]
     plan: Option<PlanAsked>,
-    /// Where the caller named no plan: what `recall.effort.plans` chose for the search, held for the steps after it.
-    /// `None`: the effort's own plan made it.
+    /// Preserve the setting-selected plan when the caller omitted one. An absent value selects the
+    /// effort plan.
     #[serde(default, deserialize_with = "read_tail")]
     of_setting: Option<OfSetting>,
-    /// What came to the tail of the ask after the handle had one of its own, in the order it came. A drill holds to all
-    /// three, an expand to the last two.
+    /// Additional ask fields are appended in wire order. Older handles can end before any of them.
     #[serde(default, deserialize_with = "read_tail")]
     inside: Vec<Place>,
     #[serde(default, deserialize_with = "read_tail")]
@@ -68,7 +65,7 @@ ends_in_a_tail!(
     spread_stretches, plan, of_setting, inside, writer_classes, include_vectors, required_places
 );
 
-/// An ask where more bytes follow it: a tail is read only at the end of all.
+/// Only the outer handle can consume a variable-length tail.
 #[derive(Deserialize)]
 #[serde(remote = "AskArgs")]
 struct AskWithoutItsTail {
@@ -99,7 +96,7 @@ struct AskWithoutItsTail {
 }
 
 impl Handle {
-    /// The ask hands its tail to the handle: what is left of it is written as its twelve fields and no byte more.
+    /// Write the original twelve fields here. The handle owns the extensions.
     fn of(
         mut ask: AskArgs,
         passed_over: BTreeSet<RowKey>,
@@ -123,7 +120,7 @@ impl Handle {
         }
     }
 
-    /// The ask, whole again, the rows passed over, and who chose its plan where its caller named none.
+    /// Recover the complete ask and the source of its plan.
     fn opened(self) -> (AskArgs, BTreeSet<RowKey>, ChosenBy) {
         let Handle {
             ask,
@@ -148,22 +145,45 @@ impl Handle {
         (ask, passed_over, ChosenBy::Search(of_setting))
     }
 
-    /// The classes of the writers whose rows alone the search was for; none: whoever wrote them.
+    /// An absent writer filter admits every visible writer class.
     fn writers(&self) -> &[WriterClass] {
         self.writer_classes.as_deref().unwrap_or_default()
     }
 }
 
-pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepArgs) -> Result<Reply, Refusal> {
+pub fn step(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    args: &StepArgs,
+) -> Result<Reply, Refusal> {
     let handle = || -> Result<Handle, Refusal> {
-        let bytes = args.handle.as_deref().ok_or_else(|| refused(words::NO_SUCH_HANDLE, "this step needs the handle of the last step"))?;
+        let bytes = args.handle.as_deref().ok_or_else(|| {
+            refused(
+                words::NO_SUCH_HANDLE,
+                "this step needs the handle of the last step",
+            )
+        })?;
         if bytes.len() > HANDLE_BYTES_AT_MOST {
-            return Err(refused(words::NO_SUCH_HANDLE, format!("a handle passes the ceiling of {HANDLE_BYTES_AT_MOST} bytes")));
+            return Err(refused(
+                words::NO_SUCH_HANDLE,
+                format!("a handle passes the ceiling of {HANDLE_BYTES_AT_MOST} bytes"),
+            ));
         }
-        postcard::from_bytes(bytes).map_err(|_| refused(words::NO_SUCH_HANDLE, "the handle does not read: start again with a search"))
+        postcard::from_bytes(bytes).map_err(|_| {
+            refused(
+                words::NO_SUCH_HANDLE,
+                "the handle does not read: start again with a search",
+            )
+        })
     };
     let (asked, skip, chosen_by) = match &args.step {
-        Step::Stop => return Ok(Reply { mark: Mark::Stopped, ..Reply::default() }),
+        Step::Stop => {
+            return Ok(Reply {
+                mark: Mark::Stopped,
+                ..Reply::default()
+            });
+        }
         Step::Search(asked) => (asked.clone(), BTreeSet::new(), ChosenBy::Setting),
         Step::Continue => handle()?.opened(),
         Step::Widen => return widen(cx, view, core, handle()?),
@@ -185,7 +205,14 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
             let h = handle()?;
             check_places(&h.required_places)?;
             check_required_places(core, &h.required_places)?;
-            let mut reply = Reply { mark: Mark::Degraded, why: vec![Why::ReadNotMade { read: Read::Ladder, need: "NEW".into() }], ..Reply::default() };
+            let mut reply = Reply {
+                mark: Mark::Degraded,
+                why: vec![Why::ReadNotMade {
+                    read: Read::Ladder,
+                    need: "NEW".into(),
+                }],
+                ..Reply::default()
+            };
             reply.handle = Some(encode(&h)?);
             return Ok(reply);
         }
@@ -193,7 +220,6 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
     search(cx, view, core, asked, skip, chosen_by)
 }
 
-/// The ask, and in its reply the handle the next step goes on from.
 fn search(
     cx: &ActContext,
     view: &dyn View,
@@ -205,12 +231,8 @@ fn search(
     let mut passed_over = skip.clone();
     let (mut reply, longer_than_budget) =
         ask_with_rows_past_budget(cx, view, core, &asked, Some(Skip(skip)), &chosen_by)?;
-    // Passed over for good: a row served, and a row longer than the reader's whole budget (no step under it serves
-    // that row, so no Continue offers it without end). A row the budget cut because the rows ranked above it filled
-    // the budget fits it: the next step offers it again, and over the steps every such row is served once.
     passed_over.extend(reply.rows.iter().map(|row| row.key.clone()));
     passed_over.extend(longer_than_budget);
-    // The steps after this one stay on the version it ran by, whatever its plan's newest is by then.
     if let (Some(PlanAsked::Saved { plan, .. }), Some(version)) =
         (&mut asked.plan, reply.plan_version)
     {
@@ -221,7 +243,7 @@ fn search(
         ChosenBy::Setting if asked.plan.is_none() => OfSetting::told_by(&reply),
         ChosenBy::Setting => None,
     };
-    // A plan that neither the caller nor that Setting names is the one shipped as the default: they stay on it by its name.
+    // Keep using the shipped default by name across steps.
     if asked.plan.is_none() && of_setting.is_none() {
         let by_name = |ran: &PlanRan| PlanAsked::Shipped {
             name: ran.name.clone(),
@@ -232,9 +254,8 @@ fn search(
     Ok(reply)
 }
 
-/// The same question, wider: twice the rows its ask was served under (its own, its plan's, or `recall.rows.default`).
-/// Twice no cut stays no cut, so where no number cut the rows, and where twice the number brings no more of them than it
-/// let through because the reader's budget cuts them, the budget is doubled.
+/// Double the effective row limit. If rows were unlimited or the budget still prevented more
+/// results, double the budget instead.
 fn widen(
     cx: &ActContext,
     view: &dyn View,
@@ -245,7 +266,6 @@ fn widen(
     check_places(&ask.required_places)?;
     check_required_places(core, &ask.required_places)?;
     let of_saved = |version: &Id| Some(find(view, core, *version).ok()?.plan.rows());
-    // The rows its plan says, where that is not the effort's own.
     let of_plan = match (&ask.plan, &chosen_by) {
         (Some(PlanAsked::Saved { plan, .. }), _) => of_saved(plan),
         (Some(_), _) => plan_handed_in(&ask).map(Plan::rows),
@@ -259,20 +279,20 @@ fn widen(
     let said = ask.rows.or(of_plan.flatten());
     let mut rows = said.unwrap_or(keys.rows_default);
     if rows == 0 && ask.rows.is_none() && of_plan.is_some() {
-        // A plan may cut its rows on the way, and a program of it wherever it ends: only a number the caller says wins.
+        // A program can impose its own cut. Only an explicit caller limit overrides it.
         rows = passed_over.len().max(ROWS_AT_FIRST) as u32;
     }
     let search = |ask: AskArgs| search(cx, view, core, ask, BTreeSet::new(), chosen_by.clone());
     let budget = ask
         .reader_tokens
-        .or(keys.reader_tokens(ask.reader.as_deref()));
+        .or_else(|| keys.reader_tokens(ask.reader.as_deref()));
     let mut wider = ask;
     if rows != 0 {
         wider.rows = Some(rows.saturating_mul(2));
         let reply = search(wider.clone())?;
         let cut_by_budget = reply.cut.iter().any(|cut| cut.why == CutWhy::ReaderBudget);
         let more = reply.rows.len() > rows as usize;
-        // Past the deadline nothing more is read.
+        // A partial reply precludes a second search.
         if more || !cut_by_budget || reply.mark == Mark::Partial {
             return Ok(reply);
         }
@@ -281,7 +301,7 @@ fn widen(
     search(wider)
 }
 
-/// What names a row in a reply and opens it whole in a `Step::Expand`: its table and its key.
+/// Expand identifies a row by its table and complete key.
 pub(super) fn reference_of(key: &RowKey) -> String {
     format!("{}/{}", key.table, hex::encode(&key.key))
 }
@@ -290,7 +310,10 @@ pub(super) fn reference_of(key: &RowKey) -> String {
 fn row_of(row: &str) -> Option<RowKey> {
     let (table, key) = row.split_once('/')?;
     let mut served = [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM].into_iter();
-    Some(RowKey::new(served.find(|served| served.as_str() == table)?, hex::decode_vec(key)?))
+    Some(RowKey::new(
+        served.find(|served| served.as_str() == table)?,
+        hex::decode_vec(key)?,
+    ))
 }
 
 /// A document is named by the entity's stored id, alone or in the row reference recall serves.
@@ -316,15 +339,18 @@ fn open_reference(
     h: Option<Handle>,
 ) -> Result<Reply, Refusal> {
     let document = !matches!(reference, LadderRef::Row(_));
-    let scoped = h.as_ref().filter(|h| document || !h.required_places.is_empty());
+    let scoped = h
+        .as_ref()
+        .filter(|h| document || !h.required_places.is_empty());
     let required_scope = if let Some(h) = scoped {
         check_places(&h.inside)?;
         check_places(&h.required_places)?;
         check_required_places(core, &h.required_places)?;
-        let keys = Keys::read(&cx.settings);
-        let Some(effective) = effective_places_asked(&h.required_places, &h.inside, cx, &keys)?
-        else {
-            let reads = vec![ReadMade { read: Read::Ladder, hits: 0 }];
+        let Some(effective) = effective_places_asked(&h.required_places, &h.inside, cx)? else {
+            let reads = vec![ReadMade {
+                read: Read::Ladder,
+                hits: 0,
+            }];
             let handle = Some(encode(h)?);
             return Ok(Reply {
                 mark: Mark::Full,
@@ -427,12 +453,20 @@ fn unranked(view: &dyn View, core: &dyn CoreCalls, key: &RowKey, row: &Row) -> S
 /// source claim the status gate keeps out is not served: it goes to `cut` with its reason, or, when its body does not
 /// decode, is counted and named nowhere. A source outside the places the ask is held to ([`places_asked`]), or that no
 /// writer the search was for wrote, is not served and named nowhere either.
-fn drill(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, row: &RowKey, h: Handle) -> Result<Reply, Refusal> {
+fn drill(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    row: &RowKey,
+    h: Handle,
+) -> Result<Reply, Refusal> {
     check_places(&h.required_places)?;
     check_required_places(core, &h.required_places)?;
-    let keys = Keys::read(&cx.settings);
-    let Some(inside) = effective_places_asked(&h.required_places, &h.inside, cx, &keys)? else {
-        let reads = vec![crate::forms::ReadMade { read: Read::Sources, hits: 0 }];
+    let Some(inside) = effective_places_asked(&h.required_places, &h.inside, cx)? else {
+        let reads = vec![crate::forms::ReadMade {
+            read: Read::Sources,
+            hits: 0,
+        }];
         let handle = Some(encode(&h)?);
         return Ok(Reply {
             mark: Mark::Full,
@@ -461,13 +495,19 @@ fn drill(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, row: &RowKey, h
             Some(unranked(view, core, key, &source))
         })
         .collect();
-    let reads = vec![crate::forms::ReadMade { read: Read::Sources, hits: rows.len() as u32 }];
+    let reads = vec![crate::forms::ReadMade {
+        read: Read::Sources,
+        hits: rows.len() as u32,
+    }];
     let (cut, replaced_by) = said_of_cuts(cut_of_the_gate(gated));
     let vectors = vectors_of(h.include_vectors, core, view, &rows);
     // Drill serves no words. Ask for just the visible head, without folding the text.
     let document_versions = document_versions_of(&rows, |key| {
         let entity = EntityId(Id::from_stored(&key.key)?);
-        memory.head_edited(view, entity).0.filter(|v| !v.heads.is_empty())
+        memory
+            .head_edited(view, entity)
+            .0
+            .filter(|v| !v.heads.is_empty())
     });
     let handle = Some(encode(&h)?);
     Ok(Reply {
@@ -483,5 +523,10 @@ fn drill(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, row: &RowKey, h
 }
 
 fn encode(h: &Handle) -> Result<Vec<u8>, Refusal> {
-    postcard::to_allocvec(h).map_err(|e| refused(words::INPUT_REFUSED, format!("the handle does not encode: {e}")))
+    postcard::to_allocvec(h).map_err(|e| {
+        refused(
+            words::INPUT_REFUSED,
+            format!("the handle does not encode: {e}"),
+        )
+    })
 }

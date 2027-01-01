@@ -1,19 +1,16 @@
-//! `recall.ask`: one ranked search over the rows the act's view gives (the design's 3.8, steps 1 to 7, as far as
-//! the core's reads go today). Here stands what an ask is held to before anything is read (the ceilings, the words it
-//! names, its deadline) and what a plan is run with: the reads of the core, the status gate, the fold of messages into
-//! turns, a served row, the cut to the reader's budget with a row too long to serve whole served as its passage
-//! (`passage`). `plan_of` says which plan the ask runs by, `run_plan` runs it, and `arms` makes its legs.
+//! A ranked ask resolves scope, effort and budget before the first read.
+//! The plan runner owns ranking and packing. Only rows admitted here reach either.
 
 use super::plan_of::{ChosenBy, plan_of};
-use super::run_plan::{Ask, Placed};
-use super::step::reference_of;
-use super::{Keys, refused};
+use super::run_plan::Ask;
+#[cfg(test)]
+pub(super) use super::run_plan::packing::{cut_to_reader_budget, serve_in_budget};
+use super::{Keys, refused, settings};
 use crate::effort_plan::NowAnchor;
 use crate::empty_reply::{DroppedFor, EmptyReason, empty_hint};
-use crate::forms::{AskArgs, Clock, Cut, CutWhy, Empty, Mark, Part, Read, Reply, Served, Signal};
+use crate::forms::{AskArgs, Clock, Cut, CutWhy, Empty, Mark, Read, Reply, Served};
 use crate::forms::{ServedAs, ServedText, StoredVector, TimeWindow, Why};
 use crate::match_rank::{ScorePart, matched_by_question};
-use crate::passage::{Asked, tokens_within};
 use crate::plan::{self, PlanRan, Span};
 use crate::reply_presentation::{AskedEffort, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS, reply_form_from_name, resolve_effort_and_deadline};
 use crate::time_score::{
@@ -22,8 +19,7 @@ use crate::time_score::{
     scoped_word_read_limit, score_by_time, sort_time_scores,
 };
 use crate::time_score::{TimeScore, effective_range_width, window_radius};
-use crate::budget_cut::{critical_claim, critical_field, select_critical_first};
-use crate::turn_fold::{AskedKinds, FoldMode, Folded, MESSAGE, TURN, fold_messages_into_turns, rows_holding_distinct_results};
+use crate::turn_fold::{AskedKinds, FoldMode, Folded, MESSAGE, TURN, rows_holding_distinct_results};
 use crate::words;
 use core_pack_api::base::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -31,39 +27,33 @@ use core_pack_api::document::{DocumentId, Version};
 use crate::claim_decay::{AgingPolicies, access_factor};
 use core_pack_api::rows::memory::{
     ApprovalState, BeliefState, ClaimBody, EntityBody, EntityId, Filter, Query, RecordBody,
-    SourcesOf, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD,
+    TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD,
 };
 use core_pack_api::rows::memory::{ByClocks, Seen, WriterClass, claim_key, occurred_of};
 use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
 use std::cell::{LazyCell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-/// Ceilings of the code on what a caller hands in (rule 5: they keep the process alive; they are no policy).
+/// Input ceilings protect memory independently of plan and profile settings.
 pub const QUESTION_BYTES_AT_MOST: usize = 1 << 20;
 pub const VECTOR_DIMENSIONS_AT_MOST: usize = 1 << 16;
 pub const KINDS_AT_MOST: usize = 1 << 10;
 pub const SEEDS_AT_MOST: usize = 1 << 10;
-/// The places an ask, or a leg of a plan, names.
 pub const PLACES_AT_MOST: usize = 1 << 10;
-/// How far a read is asked again, doubled, when the kinds asked for left too few rows: up to its first limit times
-/// this (the fold cap of the old word read: old `crates/oneiron/src/pipeline/execution/channels/text.rs` 568 to 571,
-/// `PER_SCAN_CAP_FACTOR` of `pipeline/types.rs`).
+/// Maximum over-read when message folding or kind filters leave too few results.
 pub const PER_SCAN_CAP_FACTOR: usize = 4;
-/// The rows the read by time takes from each table at most (old `pipeline/types.rs` `MAX_TEMPORAL_SEEK_BUFFER`): a
-/// window that holds more is read this far, in key order, and the reply says so.
+/// Per-table ceiling for time-window reads, in key order.
 pub const TIME_READ_ROWS_AT_MOST: usize = 8_192;
 
-/// What a step hands down: the rows already served and the rows longer than the reader's whole budget, passed over by
-/// key. A row the budget cut for want of room was not served: it is offered again, in its place, before the rows not
-/// yet ranked so high.
+/// Continue skips served rows and rows too long for the entire budget.
+/// A row displaced by earlier results remains eligible.
 pub struct Skip(pub BTreeSet<RowKey>);
 
-/// What one read hands on: each row with its raw score, best first.
 pub(super) type Hits = Vec<(RowKey, Row, f32)>;
 
-/// One list of the blend: what the legs of one name found, in whatever round each was made.
 #[derive(PartialEq)]
 pub(super) struct List {
     pub(super) name: String,
@@ -71,21 +61,19 @@ pub(super) struct List {
     pub(super) read: Option<Read>,
     /// The active binding fingerprint supplied by a vector leg, if any.
     pub(super) binding: Option<Id>,
-    /// What its scores count for in the blend: 1, but where the leg says otherwise.
     pub(super) weight: f64,
-    /// Its leg names turns and not messages: a message counts for it as its turn or not at all.
+    /// A turn-only leg may find a turn via messages but cannot serve them directly.
     pub(super) turns_only: bool,
 }
 
 impl List {
-    /// Whether a row it holds is a hit of the question by itself, as one of the words is: the rows seeds were written
-    /// from, those of a whole ranked search and those of another pack's read are.
+    /// Sources, ranked searches and external reads count as direct hits.
     pub(super) fn answers(&self) -> bool {
         matches!(self.read, None | Some(Read::Words | Read::Sources))
     }
 }
 
-/// The place, among the lists of a run, of the rows nearest now: no leg found them, so it is no list of the blend.
+/// Recent filler rows have no corresponding leg or blend weight.
 pub(super) const NOW: usize = usize::MAX;
 
 impl Ask<'_> {
@@ -103,13 +91,10 @@ impl Ask<'_> {
     }
 }
 
-/// One row of the set, with what each leg that found it gave it.
 pub(super) struct Candidate {
     pub(super) row: Row,
-    /// Its raw score in each list that holds it, by the list's place in the run.
     pub(super) finds: Vec<(usize, f32)>,
-    /// The part of its own text each list whose arm says one found it by. A message that folds into its turn hands it
-    /// none: a part of the one is no part of the other.
+    /// A span belongs to the original row. A turn cannot inherit its message’s span.
     pub(super) spans: BTreeMap<usize, Span>,
 }
 
@@ -118,14 +103,12 @@ impl Candidate {
         Candidate { row, finds: Vec::new(), spans: BTreeMap::new() }
     }
 
-    /// The part of its text it was found by: that of the first list that says one, of those that hold it.
     pub(super) fn span(&self) -> Option<Span> {
         let held = |at: &usize| self.finds.iter().any(|(list, _)| list == at);
         self.spans.iter().find(|(at, _)| held(at)).map(|(_, span)| *span)
     }
 
-    /// Takes in the score a list gives it, in place of one that list gave before. A row a leg finds is no longer one
-    /// that only stands near now.
+    /// Any direct hit supersedes a recency-only score.
     pub(super) fn find(&mut self, list: usize, score: f32) {
         if self.is_near_now() && list != NOW {
             self.finds.clear();
@@ -140,17 +123,14 @@ impl Candidate {
         self.finds.first().is_some_and(|(at, _)| *at == NOW)
     }
 
-    /// The first list that scores it above zero, and that score.
     pub(super) fn first(&self) -> Option<(usize, f32)> {
         self.finds.iter().copied().filter(|(_, score)| *score > 0.0).min_by_key(|(at, _)| *at)
     }
 
-    /// The best score the legs of one read gave it; 0 where none of them found it.
     pub(super) fn best(&self, lists: &[List], read: Read) -> f32 {
         self.best_of(lists, |list| list.read == Some(read))
     }
 
-    /// The best score of the lists whose rows are hits by themselves ([`List::answers`]).
     pub(super) fn answered(&self, lists: &[List]) -> f32 {
         self.best_of(lists, List::answers)
     }
@@ -160,8 +140,7 @@ impl Candidate {
         theirs.map(|(_, score)| *score).reduce(f32::max).unwrap_or(0.0)
     }
 
-    /// Whether the question matched it. A leg reads by time only where somebody named a window, which is a question;
-    /// the rows nearest now are in no leg's list.
+    /// Only explicit time windows count as matches. Recency fillers have no list.
     pub(super) fn matched(&self, lists: &[List]) -> bool {
         let parts = [
             (ScorePart::Words, self.answered(lists)),
@@ -178,9 +157,7 @@ pub fn ask(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &AskArg
     ask_with_rows_past_budget(cx, view, core, args, skip, &chosen_by).map(|(reply, _)| reply)
 }
 
-/// The ask, and the rows of its `cut` each longer than the reader's WHOLE budget (where rows are served as passages, of
-/// which not one word fits it): no later step under that budget can serve them. A row cut only because the rows ranked
-/// above it filled the budget is not among them. `chosen_by`: who chooses the plan where `args` names none.
+/// Continue needs a separate set of rows too large to fit even on an empty page.
 pub(super) fn ask_with_rows_past_budget(
     cx: &ActContext,
     view: &dyn View,
@@ -197,18 +174,13 @@ pub(super) fn ask_with_rows_past_budget(
         None => None,
         Some(word) => Some(reply_form_from_name(word).ok_or_else(|| refused(words::UNKNOWN_FORM, format!("no form is named {word:?}: {}", crate::reply_presentation::REPLY_FORM_NAMES.join(", "))))?),
     };
-    // The deadline is resolved and a zero refused; it cuts the plan by the time the act has spent
-    // (`CoreCalls::act_spent_micros`, whole milliseconds): past it, no read after the first is made and the reply is
-    // `partial`. One the caller names, here or in the act's frame (the sooner holds), binds the act to its end where the
-    // core holds its reads to it (`CoreCalls::reads_end_by`): the read the core is making stops where it is and gives
-    // what it found, no row is counted in tokens, and a reply too late to be with its caller by then says so. Where none
-    // is named, the effort's own keeps a further read from being made and cuts nothing else. The deadline keys are not
-    // declared yet: today's values stand in code.
+    // A caller or frame deadline cuts the current read and the reply. The effort’s
+    // own deadline only prevents starting another read after the first.
     let (effort, deadline) = resolve_effort_and_deadline(asked, args.deadline_ms, keys.effort_default, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS)
         .map_err(|_| refused(words::INPUT_REFUSED, "a deadline of 0 ms: no read could answer by it; name 1 ms or more, or none for the default"))?;
     let named_deadline = core.reads_end_by(args.deadline_ms);
     let Some(effective_places) =
-        effective_places_asked(&args.required_places, &args.inside, cx, &keys)?
+        effective_places_asked(&args.required_places, &args.inside, cx)?
     else {
         let text = form.map(|form| super::render::rows_in_form(form, &[], &[]));
         return Ok((
@@ -223,12 +195,18 @@ pub(super) fn ask_with_rows_past_budget(
         ));
     };
     let (plan, mut ran) = plan_of(view, core, args, (&keys, effort), chosen_by)?;
-    // `recall.reader_budget` is `none`: no ranked search, no run, whatever number the caller names (the Owner's
-    // Setting says skip). Else the caller's number wins over the Setting's.
-    let Some(budget) = keys.reader_tokens(args.reader.as_deref()).map(|budget| args.reader_tokens.unwrap_or(budget)) else {
-        return Ok((Reply { mark: Mark::Skipped, why: vec![Why::SkippedByProfile], effort: effort.name().into(), empty: Some(empty_of(EmptyReason::SkippedByReader, None)), ..Reply::default() }, BTreeSet::new()));
+    // A disabled reader profile wins even over an explicit token budget.
+    let Some(profile) = keys.reader_tokens(args.reader.as_deref()) else {
+        let reply = Reply {
+            mark: Mark::Skipped,
+            why: vec![Why::SkippedByProfile],
+            effort: effort.name().into(),
+            empty: Some(empty_of(EmptyReason::SkippedByReader, None)),
+            ..Reply::default()
+        };
+        return Ok((reply, BTreeSet::new()));
     };
-    // An entry of `recall.floor` that does not read is told before anything is searched, whatever the plan does.
+    let budget = args.reader_tokens.unwrap_or(profile);
     keys.floors()?;
     let kinds = kinds_asked(&args.kinds);
     let embedded = RefCell::default();
@@ -259,33 +237,21 @@ pub(super) fn ask_with_rows_past_budget(
     };
     let (mut reply, past_budget) = match by_plan {
         Some(answered) => answered,
-        // Nobody's question goes unanswered because of a plan: where none is named or given, or a program of it did not
-        // run or found nothing that holds what was asked for to the letter, the effort's own plan answers the whole ask.
+        // An unavailable plan falls back to the effort’s built-in plan.
         None => asked.run(plan::of_effort(effort), None)?.ok_or_else(|| refused(words::STEP_NOT_RUN, "the effort's own plan holds a program"))?,
     };
-    // That nothing holds it to the letter is what the plan was to find out: no step of it is missing.
+    // The absence of an exact hit is a search result, not a skipped operation.
     let missing = |ran: &PlanRan| ran.not_run.iter().any(|step| step.word != words::NO_EXACT_HIT);
     if reply.mark == Mark::Full && ran.as_ref().is_some_and(missing) {
         reply.mark = Mark::Degraded;
     }
-    // A version is named by the id of the record that holds it.
     let version = ran.as_ref().and_then(|ran| ran.version.as_ref());
     reply.plan_version = version.and_then(|version| Id::from_stored(&version.row.key));
     reply.plan = ran;
     Ok((reply, past_budget))
 }
 
-/// The places an ask is held to: those it `named`, else what `recall.inside_default` says, the place of its act or none,
-/// which is wherever its asker reads.
-pub(super) fn places_asked<'p>(named: &'p [Place], cx: &'p ActContext, keys: &Keys) -> &'p [Place] {
-    if named.is_empty() && keys.inside_frame_place {
-        return std::slice::from_ref(&cx.place);
-    }
-    named
-}
-
-/// Fail-closed authorization check for explicit `required_places` (strict `All` semantics).
-/// Uniform refusal without echoing place IDs and before any Store content reads.
+/// Require every target before reading content. Refuse uniformly without echoing IDs.
 pub(super) fn check_required_places(
     core: &dyn CoreCalls,
     required_places: &[Place],
@@ -301,22 +267,17 @@ pub(super) fn check_required_places(
     Ok(())
 }
 
-/// Effective search places combining opt-in `required_places` with `inside` and `recall.inside_default`.
-/// - When `required_places` is empty, preserves `places_asked(inside, cx, keys)` unchanged.
-/// - When `required_places` is non-empty and `inside` is empty, uses `required_places` directly
-///   (deduplicated) without shrinking via `recall.inside_default = frame_place`.
-/// - When both are non-empty, returns their deduplicated pairwise `Place::stricter` intersection,
-///   or `Ok(None)` when disjoint.
+/// Required places override the frame default. An explicit inside list narrows them.
+/// None means disjoint. An empty slice would authorize an unscoped read.
 pub(super) fn effective_places_asked<'p>(
     required_places: &'p [Place],
     inside: &'p [Place],
     cx: &'p ActContext,
-    keys: &Keys,
-) -> Result<Option<std::borrow::Cow<'p, [Place]>>, Refusal> {
+) -> Result<Option<Cow<'p, [Place]>>, Refusal> {
     if required_places.is_empty() {
-        return Ok(Some(std::borrow::Cow::Borrowed(places_asked(
-            inside, cx, keys,
-        ))));
+        let frame = inside.is_empty() && settings::inside_frame(&cx.settings);
+        let places = if frame { std::slice::from_ref(&cx.place) } else { inside };
+        return Ok(Some(Cow::Borrowed(places)));
     }
     if inside.is_empty() {
         let mut unique = Vec::with_capacity(required_places.len());
@@ -326,7 +287,7 @@ pub(super) fn effective_places_asked<'p>(
                 unique.push(place);
             }
         }
-        return Ok(Some(std::borrow::Cow::Owned(unique)));
+        return Ok(Some(Cow::Owned(unique)));
     }
     let mut shared = Vec::new();
     let mut seen = BTreeSet::new();
@@ -342,10 +303,9 @@ pub(super) fn effective_places_asked<'p>(
             }
         }
     }
-    Ok((!shared.is_empty()).then_some(std::borrow::Cow::Owned(shared)))
+    Ok((!shared.is_empty()).then_some(Cow::Owned(shared)))
 }
 
-/// The effort a word asks for.
 pub(super) fn asked_effort(word: &str) -> Result<AskedEffort, Refusal> {
     let why = || format!("no effort is named {word:?}: light, medium, high, xhigh, max or call");
     AskedEffort::from_name(word).ok_or_else(|| refused(words::UNKNOWN_EFFORT, why()))
@@ -357,9 +317,7 @@ pub(super) fn is_own(row: &Row) -> bool {
     row.kind.is_under(&crate::PACK)
 }
 
-/// At most `limit` rows of a read (0: all), none of them this pack's own. A read that came back full with some of its own
-/// among them is asked again, twice as deep, so that they take no other row's place in the cut; with none among them the
-/// first read is the only one.
+/// Read past the pack’s own records so saved plans and questions cannot fill a page.
 fn read_past_own(limit: usize, read: impl Fn(usize) -> Vec<Seen>) -> Vec<Seen> {
     let mut deep = limit;
     loop {
@@ -376,12 +334,10 @@ fn read_past_own(limit: usize, read: impl Fn(usize) -> Vec<Seen>) -> Vec<Seen> {
     }
 }
 
-/// The kinds an ask or a leg names; none: every kind but the containers.
 pub(super) fn kinds_asked(named: &[Name]) -> AskedKinds {
     AskedKinds::new((!named.is_empty()).then(|| named.iter().map(|kind| kind.as_str().to_owned()).collect()))
 }
 
-/// The kinds a read is told: those named, and messages where they come back as the turns named.
 pub(super) fn kinds_read(named: &[Name], asked: &AskedKinds) -> Vec<Name> {
     let mut kinds = named.to_vec();
     if asked.fold_mode() == FoldMode::TurnsOnly {
@@ -390,8 +346,7 @@ pub(super) fn kinds_read(named: &[Name], asked: &AskedKinds) -> Vec<Name> {
     kinds
 }
 
-/// A number of rows under the ceiling of the code (old `MAX_SEARCH_LIMIT`, or the list depth where deeper), and whether
-/// the ceiling lowered it: 0 is no cut.
+/// Zero requests all rows up to the same hard ceiling.
 pub(super) fn rows_under_ceiling(requested: u32, list_depth: usize) -> (usize, bool) {
     let requested = requested as usize;
     let wanted = if requested == 0 { usize::MAX } else { requested };
@@ -406,8 +361,6 @@ pub(super) fn millis_left(core: &dyn CoreCalls, deadline: Option<u64>) -> u64 {
     deadline_ms.saturating_sub(core.act_spent_micros().unwrap_or(0) / 1_000)
 }
 
-/// Whether the act has spent its deadline, in the whole milliseconds the core measures; the first time, the reply
-/// names it. A core that measures no time of an act cuts nothing.
 pub(super) fn past_deadline(core: &dyn CoreCalls, deadline: Option<u64>, why: &mut Vec<Why>) -> bool {
     late_and_named(core, deadline, 0, why)
 }
@@ -426,7 +379,6 @@ pub(super) fn is_late(core: &dyn CoreCalls, deadline: Option<u64>, needed: u64) 
     })
 }
 
-/// [`is_late`]; the first time it is, the reply names the deadline.
 pub(super) fn late_and_named(
     core: &dyn CoreCalls,
     deadline: Option<u64>,
@@ -453,7 +405,6 @@ pub(super) fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {
     check_named(&args.question, &args.kinds, &args.seeds)
 }
 
-/// The ceilings on what an ask names and a leg of its plan may name again.
 pub(super) fn check_named(question: &str, kinds: &[Name], seeds: &[RowKey]) -> Result<(), Refusal> {
     if question.len() > QUESTION_BYTES_AT_MOST {
         return over("the question's bytes", QUESTION_BYTES_AT_MOST);
@@ -467,7 +418,6 @@ pub(super) fn check_named(question: &str, kinds: &[Name], seeds: &[RowKey]) -> R
     Ok(())
 }
 
-/// The ceiling on the places an ask or a leg names.
 pub(super) fn check_places(places: &[Place]) -> Result<(), Refusal> {
     if places.len() > PLACES_AT_MOST {
         return over("the places named", PLACES_AT_MOST);
@@ -479,13 +429,8 @@ pub(super) fn over<T>(what: &str, ceiling: usize) -> Result<T, Refusal> {
     Err(refused(words::INPUT_REFUSED, format!("{what} passes the ceiling of {ceiling}")))
 }
 
-/// One index read, asked again with twice the limit while it came back full and held fewer distinct results than
-/// wanted (the old word read's rule: it asks again, doubled, until enough). Rows of other kinds are passed over
-/// before they count, so they never fill the list (#10363); so are those of writers the ask does not name, and the
-/// claims the status gate keeps out, which go to `gated`. Messages count as the turns they fold into (`holds_enough`).
-/// It stops at the fold cap (`Ask::reads_at_most`); stopped there still short, it names the ceiling in `why`. Past the
-/// deadline it is not asked again, and one cut on its way takes no row from the read before.
-/// With the rows goes whether the index came back full: it may hold more.
+/// Retry a full page only when it contains too few distinct admitted results.
+/// A deadline can truncate a retry below the previous page. Keep the longer one.
 pub(super) fn read_until_enough(
     search: &Ask,
     mut query: Query,
@@ -519,39 +464,24 @@ pub(super) fn read_until_enough(
     }
 }
 
-/// Whether a read's rows hold `wanted` distinct results once its messages fold into their turns, each message's
-/// turn taken from its field `turn` as `fold_into_turns` folds it (old `pipeline/execution/channels/text.rs` 501 to
-/// 505 and 555 to 566: "several messages of one turn would otherwise fill it and keep later conversations out").
+/// Several message hits for the same turn count once toward the read limit.
+/// The turn's own visibility is checked separately before actually folding.
 pub(super) fn holds_enough(kept: &[(RowKey, Row, f32)], wanted: usize, asked: &AskedKinds) -> bool {
-    let mut ids: HashMap<RowKey, usize> = HashMap::new();
-    let mut id_of = |key: &RowKey| {
-        let next = ids.len();
-        *ids.entry(key.clone()).or_insert(next)
-    };
-    let mut folds: HashMap<usize, Folded<usize>> = HashMap::new();
-    let rows: Vec<usize> = kept
-        .iter()
-        .map(|(key, row, _)| {
-            let at = id_of(key);
-            if row.kind.as_str() == MESSAGE {
-                let fold = match turn_of(key, row).filter(|_| asked.admits(TURN)) {
-                    Some(turn) => Folded::Turn(id_of(&turn)),
-                    None if asked.fold_mode() == FoldMode::TurnsOnly => Folded::Dropped,
-                    None => Folded::Itself,
-                };
-                folds.insert(at, fold);
-            }
-            at
-        })
+    let turns_only = asked.fold_mode() == FoldMode::TurnsOnly;
+    let turns: HashMap<_, _> = kept.iter()
+        .filter(|(_, row, _)| row.kind.as_str() == MESSAGE)
+        .map(|(key, row, _)| (key, turn_of(key, row).filter(|_| asked.admits(TURN))))
         .collect();
-    rows_holding_distinct_results(&rows, wanted, |at| folds.get(at).copied().unwrap_or(Folded::Itself)).is_some()
+    let rows: Vec<_> = kept.iter().map(|(key, _, _)| key).collect();
+    rows_holding_distinct_results(&rows, wanted, |key| match turns.get(key) {
+        Some(Some(turn)) => Folded::Turn(turn),
+        Some(None) if turns_only => Folded::Dropped,
+        _ => Folded::Itself,
+    }).is_some()
 }
 
-/// The rows of Memory's three content tables whose clocks meet the window.
-/// Every row has the learned clock, its write. Only a claim that names a time it holds and a record that says when it
-/// occurred have the occurred clock: so `Occurred` and `Both` read those alone, and `Either` reads what each clock finds.
-/// Each read takes up to `TIME_READ_ROWS_AT_MOST` rows of its table in key order; one that fills it names the ceiling
-/// in `why`.
+/// Only records and claims have an occurrence clock. Either takes the union
+/// with learned-time reads, deduplicated by key.
 pub(super) fn rows_of_window(
     core: &dyn CoreCalls,
     view: &dyn View,
@@ -601,7 +531,6 @@ pub(super) fn rows_of_window(
     rows
 }
 
-/// A read of a table by time took as many rows as one may.
 fn name_ceiling_of_time(why: &mut Vec<Why>) {
     let at_most = TIME_READ_ROWS_AT_MOST as u32;
     let ceiling = Why::ReadCeiling { read: Read::Time, at_most };
@@ -617,11 +546,8 @@ fn moments_of(window: TimeWindow) -> Window {
     }
 }
 
-/// The `limit` rows of a window best by their time, scored as the old read by time scores them: `alpha × proximity +
-/// (1 − alpha) × recency`, alpha by the age of the window's end (`proximity_weights`), ties by the distance from the
-/// window's middle, then as the vault learned them, then by key. `nothing_else`: no other read found a row, so nothing
-/// ranks the records of the window but when each was written; of those that say when they occurred it keeps the first
-/// (`as_they_occurred`).
+/// When time is the only signal, records with an occurrence timestamp exchange
+/// places in chronological order while the scores stay attached to the ranks.
 pub(super) fn nearest_of_window(
     mut rows: BTreeMap<RowKey, Row>,
     window: TimeWindow,
@@ -661,9 +587,7 @@ pub(super) fn nearest_of_window(
     nearest.collect()
 }
 
-/// The `limit` earliest rows of a window: those whose time lies in it, the first of them first. The time of a row is the
-/// one it occurred at, where it says one, else its write; a window on the learned clock goes by the write alone. Rows of
-/// one moment stand as the vault learned them.
+/// The earliest leg checks the time itself, not just overlap with the window.
 pub(super) fn first_of_window(
     rows: BTreeMap<RowKey, Row>,
     window: TimeWindow,
@@ -684,15 +608,8 @@ pub(super) fn first_of_window(
     placed.map(|((_, key, row), place)| (key, row, 1.0 / f32::from(place))).collect()
 }
 
-/// The rows nearest now inside each of `places` (`None`: wherever the asker reads), for the effort's anchor of now,
-/// each with its score by time (a claim's times its decay): the rows written within the anchor's radius
-/// (`window_radius`: seven days) and the claims that say they hold within it, of each read the `limit` written last,
-/// which are the nearest. A record is not asked for when it occurred: it was written after it did, so its write finds it.
-/// At max effort both clocks must meet the anchor, the learned one from the start of time: only the claims that hold
-/// within it are read, and the records that occurred within it. The question ranks none of them, so a claim the status
-/// gate keeps out, or whose time is over, is left out and named nowhere. Where the ask names `fields` or writers, a read
-/// is asked again for twice as many while too few of its rows hold them, up to the ceiling of a read by time, which is
-/// then named in `why`, and not past the deadline. With the rows goes whether a read came back full: it may hold more.
+/// Recent rows only fill unused places. A rejected claim disappears without a cut
+/// because the question never matched it. At maximum effort both clocks must qualify.
 pub(super) fn read_near_now(
     asked: &Ask,
     anchor: NowAnchor,
@@ -718,7 +635,6 @@ pub(super) fn read_near_now(
         until: moment(at.saturating_add(radius)),
     };
     let mut last_written = |inside, table: Name, written: Window, holds: Option<Window>| {
-        // A claim has no fields.
         if table == TABLE_CLAIM && !asked.fields.is_empty() {
             return Vec::new();
         }
@@ -784,7 +700,6 @@ pub(super) fn read_near_now(
     (near, stopped)
 }
 
-/// What the scores of one read by time share, with today's numbers; the clocks and windows in seconds.
 fn time_scoring(
     clock: AnchorClock,
     anchor: (u64, u64),
@@ -805,8 +720,7 @@ fn time_scoring(
     }
 }
 
-/// One row's score in a read by time; rows that score alike stand by their write, then by their key. A row that names no
-/// time it occurred has the learned clock alone.
+/// Equal scores break ties by write time and key.
 fn time_score(key: &RowKey, row: &Row, scoring: &TimeScoring) -> TimeScore<(Moment, RowKey)> {
     let learned_at = row.stamp.when.0 / 1000;
     let by_write = (row.stamp.when, key.clone());
@@ -838,7 +752,6 @@ fn time_score(key: &RowKey, row: &Row, scoring: &TimeScoring) -> TimeScore<(Mome
     )
 }
 
-/// The fields of a record or an entity; none for a row that has none.
 pub(super) fn fields_of(key: &RowKey, row: &Row) -> BTreeMap<String, String> {
     if key.table == TABLE_ENTITY {
         return row.read::<EntityBody>().map(|entity| entity.fields).unwrap_or_default();
@@ -849,8 +762,6 @@ pub(super) fn fields_of(key: &RowKey, row: &Row) -> BTreeMap<String, String> {
     BTreeMap::new()
 }
 
-/// Whether a row's own fields hold each of `fields` with that very value. A row without one of them does not; where none
-/// is named every row does.
 pub(super) fn holds_fields(key: &RowKey, row: &Row, fields: &BTreeMap<String, String>) -> bool {
     if fields.is_empty() {
         return true;
@@ -859,10 +770,7 @@ pub(super) fn holds_fields(key: &RowKey, row: &Row, fields: &BTreeMap<String, St
     fields.iter().all(|(field, value)| held.get(field) == Some(value))
 }
 
-/// Puts the records of `order` that say when they occurred in that order, the first of them first, those of one moment
-/// as the vault learned them and then by their keys, into the places they hold among themselves. Every other row keeps
-/// its place. So a conversation stands as it went, in whatever order it was put. `order` holds numbers of rows, and
-/// `row` gives the row of a number.
+/// Sort only the slots occupied by records carrying occurrence times.
 pub(super) fn as_they_occurred<'r>(
     order: &mut [usize],
     row: impl Fn(usize) -> (&'r RowKey, &'r Row),
@@ -884,8 +792,6 @@ pub(super) fn as_they_occurred<'r>(
     }
 }
 
-/// A row's two times as a served row carries them: when what it says occurred (the moment a record says; the start of the
-/// time a claim holds, or its end where it names no start), and when the vault wrote the version served.
 pub(super) fn times_of(key: &RowKey, row: &Row) -> (Option<Moment>, Moment) {
     (
         occurred_of(&key.table, row).and_then(|holds| holds.from.or(holds.until)),
@@ -893,9 +799,7 @@ pub(super) fn times_of(key: &RowKey, row: &Row) -> (Option<Moment>, Moment) {
     )
 }
 
-/// The read-side decay of a claim, once, after the blend: closed is zero (a claim whose body does not decode never
-/// comes this far: the status gate withheld it); 1 for any other row. A claim whose time is over is closed too, but
-/// for a question that `asks_what_held`.
+/// A historical question may recover a claim whose validity window has closed.
 pub(super) fn decay_of(
     key: &RowKey,
     row: &Row,
@@ -923,21 +827,15 @@ pub(super) fn decay_of(
     )
 }
 
-/// What the status gate makes of a claim it keeps out.
 pub(super) enum Gated {
-    /// Not served; its key goes to `cut` with this reason, and of a replaced claim with the key of the one that replaced
-    /// it, where it names one.
+    /// A named cut can also point to the replacing claim.
     Cut(CutWhy, Option<RowKey>),
-    /// Its body does not decode: not served, named nowhere and not counted in the reply (the frozen form has no
-    /// field for it), and no read fails.
+    /// Malformed claims are omitted without a key, count or refusal.
     Unreadable,
 }
 
-/// The status gate (old `crates/oneiron/src/pipeline/filters.rs` 23 to 156 and `claim/source_trust.rs`
-/// `claim_surfaceable`): a claim the vault no longer believes (replaced or withdrawn) or has not approved is never
-/// served. It is judged as each read hands it in, before any floor, blend or limit, so it takes no row's place. A
-/// claim whose body does not decode is kept out too, fail-closed as the old gate (`filters.rs` 26 to 28): a row out
-/// of the scope fails no read (#10363) and is not served. A row that is no claim passes (`None`).
+/// Exclude withdrawn, replaced, unapproved and unreadable claims before
+/// applying any floor or limit. Rejected rows must not consume a slot.
 pub(super) fn status_gate(key: &RowKey, row: &Row) -> Option<Gated> {
     if key.table != TABLE_CLAIM {
         return None;
@@ -965,10 +863,8 @@ pub(super) fn passes_status_gate(
     false
 }
 
-/// A row cut, and the claim that replaced it, where it is a claim that says by which.
 pub(super) type CutBy = (Cut, Option<RowKey>);
 
-/// The keys the status gate names in `cut`, with their reasons; a claim it withheld unread is named nowhere.
 pub(super) fn cut_of_the_gate(gated: BTreeMap<RowKey, Gated>) -> Vec<CutBy> {
     gated
         .into_iter()
@@ -1031,72 +927,39 @@ pub(super) fn document_versions_of(
     versions
 }
 
-/// A message hit folds into its turn (old `crates/oneiron/src/pipeline/execution/channels/turn_fold.rs`, by
-/// `turn_fold`): the turn takes the message's place with the better score on each read; one reply never holds both. A
-/// message whose turn the reader is not given, or the kinds, the places, the `fields` or the writers asked do not admit,
-/// stands as itself; when the kinds asked name turns and not messages, or no writer asked for wrote it, it comes back as
-/// its turn or not at all.
+/// A turn inherits positive scores, never a message's span. A message can
+/// stand alone only if the search admits both its kind and its writer.
 pub(super) fn fold_into_turns(
     asked: &Ask,
     found: &mut BTreeMap<RowKey, Candidate>,
     gated: &mut BTreeMap<RowKey, Gated>,
 ) {
-    let mut keys: Vec<RowKey> = found.keys().cloned().collect();
-    let mut place: HashMap<RowKey, usize> = keys.iter().cloned().enumerate().map(|(index, key)| (key, index)).collect();
-    let mut turns: HashMap<usize, Row> = HashMap::new();
-    let mut folds: HashMap<usize, Folded<usize>> = HashMap::new();
-    for index in 0..found.len() {
-        let message = &found[&keys[index]].row;
-        if message.kind.as_str() != MESSAGE {
-            continue;
-        }
-        let turn = turn_of(&keys[index], message).and_then(|key| {
-            let turn = turn_to_fold_into(asked, &key, gated)?;
-            Some((key, turn))
+    let messages: Vec<_> = found.iter()
+        .filter(|(_, candidate)| candidate.row.kind.as_str() == MESSAGE)
+        .map(|(key, candidate)| (key.clone(), turn_of(key, &candidate.row)))
+        .collect();
+    let turns_only = asked.kinds.fold_mode() == FoldMode::TurnsOnly;
+    for (key, turn) in messages {
+        let admitted = turn.and_then(|key| {
+            let row = turn_to_fold_into(asked, &key, gated)?;
+            Some((key, row))
         });
-        let fold = match turn {
-            Some((key, turn)) => {
-                let at = *place.entry(key.clone()).or_insert_with(|| {
-                    keys.push(key);
-                    keys.len() - 1
-                });
-                turns.entry(at).or_insert(turn);
-                Folded::Turn(at)
+        let Some((turn_key, row)) = admitted else {
+            if turns_only || !asked.wants_writer(&key) {
+                found.remove(&key);
             }
-            None if asked.kinds.fold_mode() == FoldMode::TurnsOnly => Folded::Dropped,
-            None if !asked.wants_writer(&keys[index]) => Folded::Dropped,
-            None => Folded::Itself,
+            continue;
         };
-        folds.insert(index, fold);
-    }
-    if folds.is_empty() {
-        return;
-    }
-    let mut evidence: HashMap<usize, Vec<(usize, f32)>> = HashMap::new();
-    let mut rows = Vec::with_capacity(found.len());
-    for (index, c) in found.values().enumerate() {
-        evidence.insert(index, c.finds.iter().copied().filter(|(_, score)| *score > 0.0).collect());
-        rows.push((index, 0.0));
-    }
-    fold_messages_into_turns(&mut rows, &mut evidence, |index| folds.get(index).copied().unwrap_or(Folded::Itself));
-    let mut before = std::mem::take(found);
-    for (index, _) in rows {
-        let key = keys[index].clone();
-        let mut candidate = match (before.remove(&key), turns.remove(&index)) {
-            (Some(candidate), _) => candidate,
-            (None, Some(row)) => Candidate::of(row),
-            (None, None) => continue,
-        };
-        for (list, score) in evidence.remove(&index).unwrap_or_default() {
-            candidate.find(list, score);
+        let message = found.remove(&key).expect("message from this search");
+        let turn = found.entry(turn_key).or_insert_with(|| Candidate::of(row));
+        for (list, score) in message.finds {
+            if score > 0.0 && !turn.finds.iter().any(|&(at, prior)| at == list && prior >= score) {
+                turn.find(list, score);
+            }
         }
-        found.insert(key, candidate);
     }
 }
 
-/// The row of the turn at `key`, where a message of it folds into it: the reader is given the turn, and the kinds, the
-/// places, the `fields` and the writers asked admit it. The one rule of the fold, which a leg asks too before it hands a
-/// message on (`Reading::answers_a_seed` of `arms`, `Ask::wants_find`).
 pub(super) fn turn_to_fold_into(
     asked: &Ask,
     key: &RowKey,
@@ -1117,250 +980,14 @@ pub(super) fn turn_of(key: &RowKey, row: &Row) -> Option<RowKey> {
     Some(RowKey::new(TABLE_ENTITY, core_pack_api::base::hex::decode_vec(fields.get("turn")?)?))
 }
 
-/// Cuts the served rows to the reader's budget in o200k_base tokens of their words (the old count,
-/// `oneiron-base/src/tokenizer.rs`): critical rows are offered first, then the rest, each in order; a row past what
-/// is left goes to `cut` and a later, shorter row may still fit (`budget_cut::select_critical_first`). The kept
-/// rows keep their order. It also returns the cut rows each longer than the whole budget on its own.
-/// Once late, count bytes instead, as for an already chosen span. A row that fails this
-/// conservative bound may still fit on the next step.
-fn cut_to_reader_budget_until(
-    served: &mut Vec<Served>,
-    room: (u64, &mut u64),
-    critical: &dyn Fn(&Served) -> bool,
-    late: &dyn Fn() -> bool,
-) -> (Vec<Cut>, BTreeSet<RowKey>) {
-    let mut past_deadline = false;
-    cut_by_cost(served, room, critical, |row, left| {
-        if left == 0 {
-            return row.text.is_empty().then_some(0);
-        }
-        past_deadline = past_deadline || late();
-        if past_deadline {
-            let bytes = row.text.len() as u64;
-            return (bytes <= left).then_some(bytes);
-        }
-        Some(tokens_of(row))
-    })
-}
-
-#[cfg(test)]
-pub(super) fn cut_to_reader_budget(
-    served: &mut Vec<Served>,
-    tokens: u64,
-    critical: &dyn Fn(&Served) -> bool,
-) -> (Vec<Cut>, BTreeSet<RowKey>) {
-    cut_to_reader_budget_until(served, (tokens, &mut { tokens }), critical, &|| false)
-}
-
-/// The tokens of a row's words as they stand in it.
-fn tokens_of(row: &Served) -> u64 {
-    tiktoken_rs::o200k_base_singleton().count_ordinary(&row.text) as u64
-}
-
-/// Cuts a row to the part of its words that was said of it, and tells whether that is all of them. `None`: it is no part of
-/// them, and the row stays as it was.
-pub(super) fn cut_to_span(row: &mut Served, span: Span) -> Option<ServedText> {
-    let part = span.of(&row.text)?;
-    if part.len() == row.text.len() {
-        return Some(ServedText::Whole);
-    }
-    row.text = part.to_owned();
-    Some(ServedText::Passage { whole: reference_of(&row.key) })
-}
-
-/// Decide from the admitted row before replacing its words by a span or passage.
-pub(super) fn is_critical(key: &RowKey, row: &Row) -> bool {
-    if key.table == TABLE_CLAIM {
-        return row
-            .read::<ClaimBody>()
-            .is_some_and(|claim| critical_claim(claim.predicate.as_str(), &claim.value));
-    }
-    fields_of(key, row)
-        .iter()
-        .any(|(name, value)| critical_field(name, value))
-}
-
-/// What the budget must know about the rows beyond the words being served.
-#[derive(Default)]
-pub(super) struct BudgetRows {
-    pub(super) parts: HashMap<RowKey, ServedText>,
-    pub(super) critical: HashSet<RowKey>,
-}
-
-impl BudgetRows {
-    fn critical(&self, row: &Served) -> bool {
-        self.critical.contains(&row.key)
-    }
-}
-
-/// The served rows cut to the reader's budget (`tokens`; 0: no cut), which counts what is served of them: a row that is
-/// one of `parts` as it is, cut to its span before ([`cut_to_span`]); of the others whole rows where `longest` is 0, else
-/// a row too long as its passage ([`cut_with_passages`]), of what the rows served before them `left`. What was cut, which
-/// of it no step under this budget can serve, and for each row still served whether its text is all of its words.
-pub(super) fn serve_in_budget(
-    served: &mut Vec<Served>,
-    (tokens, left): (u64, &mut u64),
-    longest: usize,
-    question: &str,
-    mut ready: BudgetRows,
-    late: &dyn Fn() -> bool,
-) -> (Vec<Cut>, BTreeSet<RowKey>, Vec<ServedText>) {
-    let mut passages = HashMap::new();
-    let (cut, past_budget) = match (longest, tokens) {
-        (0, 0) => (Vec::new(), BTreeSet::new()),
-        (0, _) => {
-            let critical = |row: &Served| ready.critical(row);
-            cut_to_reader_budget_until(served, (tokens, left), &critical, late)
-        }
-        _ => {
-            let room = (tokens, left);
-            cut_with_passages(served, room, longest, question, &ready, late, &mut passages)
-        }
-    };
-    let whole_or_passage = |row: &mut Served| match passages.remove(&row.key) {
-        None => ready.parts.remove(&row.key).unwrap_or(ServedText::Whole),
-        Some(passage) => {
-            row.text = passage;
-            ServedText::Passage { whole: reference_of(&row.key) }
-        }
-    };
-    let texts = served.iter_mut().map(whole_or_passage).collect();
-    (cut, past_budget, texts)
-}
-
-/// What a reply says of how its rows are served: nothing where each is whole and they are not spread, so that such a
-/// reply is the form without its tail.
+/// Omit the optional wire tail for unspread whole rows.
 pub(super) fn said_of(texts: Vec<ServedText>, spread_stretches: Option<u32>) -> Option<ServedAs> {
     let all_whole = texts.iter().all(|text| *text == ServedText::Whole);
     let says = !texts.is_empty() && (spread_stretches.is_some() || !all_whole);
     says.then_some(ServedAs { texts, spread_stretches })
 }
 
-/// As in [`cut_to_reader_budget_until`] (`tokens` 0: no budget), but a row longer than `longest`
-/// or the whole budget is served as a passage bearing on the question, in `passages` by key. A
-/// passage is made only for a row that is then served: one that finds no room for it now is cut with no look at its
-/// words, and the next step offers it again. So the only row longer than the whole budget is one of which not one word
-/// fits it, and that one is offered whole; or one of `parts`, which is never made shorter than what was said of it.
-/// Once it is `late` no further row is counted in tokens: to count the long rows of one reply takes longer than all its
-/// reads. Each byte counts for a token then, so a row is served as a shorter passage and never past the budget; one of
-/// `parts` that so has no room is offered again by the next step.
-fn cut_with_passages(
-    served: &mut Vec<Served>,
-    (tokens, left): (u64, &mut u64),
-    longest: usize,
-    question: &str,
-    ready: &BudgetRows,
-    late: &dyn Fn() -> bool,
-    passages: &mut HashMap<RowKey, String>,
-) -> (Vec<Cut>, BTreeSet<RowKey>) {
-    let budget = if tokens == 0 { u64::MAX } else { tokens };
-    let longest = longest.min(usize::try_from(budget).unwrap_or(usize::MAX));
-    let asked = LazyCell::new(|| Asked::of(question));
-    let critical = |row: &Served| ready.critical(row);
-    cut_by_cost(served, (budget, left), &critical, |row, left| {
-        let said = ready.parts.contains_key(&row.key);
-        // No token is shorter than a byte: with no budget to spend, a row so short is not counted.
-        if tokens == 0 && (said || row.text.len() <= longest) {
-            return Some(0);
-        }
-        let late = late();
-        if said {
-            let bytes = Some(row.text.len() as u64).filter(|bytes| *bytes <= left);
-            return if late { bytes } else { Some(tokens_of(row)) };
-        }
-        let whole = match late {
-            true => Some(row.text.len()).filter(|bytes| *bytes <= longest),
-            false => tokens_within(&row.text, longest),
-        };
-        if let Some(cost) = whole {
-            return Some(cost as u64);
-        }
-        if left < longest as u64 {
-            return None;
-        }
-        let (passage, cost) = match late {
-            true => asked.passage_in_bytes(&row.text, longest),
-            false => asked.passage_of(&row.text, longest),
-        };
-        if passage.is_empty() {
-            return (!late).then(|| tokens_of(row));
-        }
-        passages.insert(row.key.clone(), passage.to_owned());
-        Some(cost as u64)
-    })
-}
-
-/// The cut of the served rows to what is `left` of `tokens` by the cost of each, told what is left before it; no cost: no
-/// room for it now.
-fn cut_by_cost(
-    served: &mut Vec<Served>,
-    (tokens, left): (u64, &mut u64),
-    critical: &dyn Fn(&Served) -> bool,
-    mut cost_of: impl FnMut(&Served, u64) -> Option<u64>,
-) -> (Vec<Cut>, BTreeSet<RowKey>) {
-    let before: Vec<RowKey> = served.iter().map(|row| row.key.clone()).collect();
-    let mut longer_than_budget = BTreeSet::new();
-    select_critical_first(served, critical, |row| {
-        let Some(cost) = cost_of(row, *left) else { return false };
-        let fits = cost <= *left;
-        if fits {
-            *left -= cost;
-        } else if cost > tokens {
-            longer_than_budget.insert(row.key.clone());
-        }
-        fits
-    });
-    let kept: HashSet<&RowKey> = served.iter().map(|row| &row.key).collect();
-    (before.into_iter().filter(|key| !kept.contains(key)).map(|key| Cut { key, why: CutWhy::ReaderBudget }).collect(), longer_than_budget)
-}
-
-/// A served row built from pre-fetched `sources` and `text` so multi-stage runs avoid duplicate
-/// `sources_of` lookups and CRDT document folds.
-pub(super) fn served_row_with(
-    placed: &Placed,
-    c: &Candidate,
-    lists: &[List],
-    sources: SourcesOf,
-    text: String,
-) -> Served {
-    let key = &placed.key;
-    let mut parts = Vec::new();
-    let raw = [
-        (Signal::Words, Read::Words),
-        (Signal::Vector, Read::Vector),
-        (Signal::Walk, Read::Walk),
-    ];
-    for (signal, read) in raw {
-        let value = c.best(lists, read);
-        if value > 0.0 {
-            parts.push(Part { signal, value });
-        }
-    }
-    if let Some((relevance, recency)) = placed.signals {
-        parts.push(Part { signal: Signal::Fused, value: relevance as f32 });
-        parts.push(Part { signal: Signal::Recency, value: recency as f32 });
-    }
-    parts.push(Part { signal: Signal::Matched, value: if c.matched(lists) { 1.0 } else { 0.0 } });
-    let (occurred, learned) = times_of(key, &c.row);
-    Served {
-        key: key.clone(),
-        version: c.row.version(),
-        kind: c.row.kind.clone(),
-        place: c.row.place,
-        sources: sources.shown,
-        sources_not_shown: sources.not_shown as u32,
-        score: placed.score,
-        parts,
-        text,
-        occurred,
-        learned,
-    }
-}
-
-/// The words of a row of Memory's content tables, as the view gives them. An entity with a
-/// document the reader is shown is served with its label and document body (cut to a matching
-/// passage by `serve_in_budget` when long, and opened whole by `Step::Expand`); an entity without
-/// a document (or whose document is not shown) stays its label.
+/// Hidden and absent documents both leave only the visible entity label.
 pub(super) fn words_of(core: &dyn CoreCalls, view: &dyn View, key: &RowKey, row: &Row) -> String {
     words_and_document_version_of(core, view, key, row).0
 }
@@ -1446,19 +1073,18 @@ mod required_places_props {
             candidate in arb_place(),
             inside_frame_place in any::<bool>(),
         ) {
+            use core_pack_api::decls::setting::Value;
+            let policy = if inside_frame_place { "frame_place" } else { "everything" };
             let cx = ActContext {
                 actor: Holder::person(test_id(42)),
                 for_whom: Holder::person(test_id(42)),
                 place: frame,
-                settings: Default::default(),
+                settings: [(crate::keys::INSIDE_DEFAULT, Value::Text(policy.into()))].into(),
                 at: Moment(1),
                 act: test_id(99),
                 scope: ScopeValue::nothing(test_id(99), Moment(1)),
             };
-            let mut keys = Keys::read(&cx.settings);
-            keys.inside_frame_place = inside_frame_place;
-
-            let got = effective_places_asked(&required, &inside, &cx, &keys)
+            let got = effective_places_asked(&required, &inside, &cx)
                 .expect("small sets stay within ceiling");
             let expected_admits = candidate.is_inside_one_of(&required)
                 && (inside.is_empty() || candidate.is_inside_one_of(&inside));

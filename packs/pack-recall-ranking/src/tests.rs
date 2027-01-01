@@ -41,16 +41,17 @@ mod keys_in_force {
             let entry = |(name, value): &(&str, Value)| ((*name).to_owned(), value.clone());
             Value::Map(entries.iter().map(entry).collect())
         };
-        let read = |entries: &[(&str, Value)]| {
-            Keys::read(&[(crate::keys::FLOOR, map(entries))].into())
+        let settings = |entries: &[(&str, Value)]| -> SettingsInForce {
+            [(crate::keys::FLOOR, map(entries))].into()
         };
         let taken = |weak, strong| EvidenceFloors::checked(weak, strong).ok();
 
-        let k = read(&[
+        let values = settings(&[
             ("default", floor_pair(20, 60)),
             ("5f", floor_pair(0, 100)),
             ("5f/memory.claim", floor_pair(15, 15)),
         ]);
+        let k = Keys::read(&values);
         let floors = k.floors().expect("every entry reads");
         assert_eq!(floors.pair, taken(0.2, 0.6));
         assert_eq!(floors.by_space.get("5f").copied(), taken(0.0, 1.0));
@@ -77,7 +78,8 @@ mod keys_in_force {
         ];
         for (entry, value) in unread {
             let beside = |name| (name, floor_pair(20, 60));
-            let k = read(&[beside("5e"), (entry, value.clone()), beside("a//b"), beside("60")]);
+            let values = settings(&[beside("5e"), (entry, value.clone()), beside("a//b"), beside("60")]);
+            let k = Keys::read(&values);
             let refusal = k.floors().expect_err("an entry does not read");
             assert_eq!(refusal.word, words::INPUT_REFUSED);
             let names = |entry: &str| refusal.why.contains(&format!("{entry:?}"));

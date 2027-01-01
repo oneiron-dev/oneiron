@@ -30,9 +30,9 @@
 use crate::plan::{BlockStep, Decision, Next, Operation, ProgramAsked, Ranked, RowAsked, Span};
 use crate::program_synth_v4::ProgramSynthV4;
 use crate::scoped_lexical::ScopedLexical;
+#[cfg(test)]
 use crate::shown_more::Links;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::memory::WordCorpusStats;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::RangeInclusive;
 
@@ -56,18 +56,10 @@ pub fn check(step: &BlockStep) -> Result<(), String> {
     }
 }
 
-/// What the block of a step decides of the rows it is shown. `Err`: the step does not hold together ([`check`]).
+/// Evaluate a standalone block against the supplied rows alone.
 pub fn decide(step: &BlockStep, told: &ProgramAsked) -> Result<Decision, String> {
-    decide_with_links(step, told, &[])
-}
-
-pub(crate) fn decide_with_links(
-    step: &BlockStep,
-    told: &ProgramAsked,
-    links: &[Links],
-) -> Result<Decision, String> {
     if step.name == SCOPED_LEXICAL {
-        Ok(ScopedLexical::of(step)?.decide(told, links))
+        Ok(ScopedLexical::of(step)?.decide_for(told, &[], |_| None))
     } else if step.name == PROGRAM_SYNTH_V4 {
         Ok(ProgramSynthV4::of(step)?.decide(told))
     } else {
@@ -75,13 +67,13 @@ pub(crate) fn decide_with_links(
     }
 }
 
-pub(crate) fn decide_scoped_lexical(
+#[cfg(test)]
+pub(crate) fn decide_with_links(
     step: &BlockStep,
     told: &ProgramAsked,
     links: &[Links],
-    stats: Option<&WordCorpusStats>,
 ) -> Result<Decision, String> {
-    Ok(ScopedLexical::of(step)?.decide_with_stats(told, links, stats))
+    Ok(ScopedLexical::of(step)?.decide_for(told, links, |_| None))
 }
 
 /// Blocks leave the final token budget to the pack, after choosing a row order.
