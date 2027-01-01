@@ -3,6 +3,8 @@
 
 #[path = "../../../test_agent_pack.rs"]
 pub mod harness;
+#[path = "../../../test_memory.rs"]
+pub mod memory;
 mod requests;
 #[path = "../../../test_model.rs"]
 pub mod wire;
@@ -14,8 +16,8 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::powers::{READ, WORK};
 use core_pack_api::decls::grant::{Holder, Reach as GrantReach};
-use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, Source, TABLE_RECORD};
-use core_pack_api::rows::scope::{Place, level};
+use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
+use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Indexed, KindDecl, RowKey, Shape};
 use core_pack_api::{
     ActInput, Answer, BodyForm, CoreCalls, Declaration, EffectDecl, PortAnswer, PortCall, PortDecl,
@@ -300,13 +302,7 @@ impl Loop {
     pub fn message(&mut self, origin: &str, words: &str) -> RowKey {
         let put = PutRecordInput {
             kind: MESSAGE,
-            text: words.into(),
-            fields: BTreeMap::new(),
-            source: Source::UserStated,
-            level: level::PRIVATE,
-            written_from: Vec::new(),
-            origin: origin.as_bytes().to_vec(),
-            occurred: None,
+            ..memory::record_input(origin, words)
         };
         self.v.owner_at(PUT_RECORD, &put, home())
     }
