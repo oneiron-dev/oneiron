@@ -10,7 +10,7 @@ use core_pack_api::rows::store::{RowKey, View};
 
 use super::run_key;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Origin {
     Task { task: Id, attempt: Id },
     Room { room: Id, turn: Id },
@@ -109,7 +109,7 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(PartialEq, Eq)]
 pub(super) struct Run {
     pub id: Id,
     pub agent: Id,
@@ -119,8 +119,7 @@ pub(super) struct Run {
     pub origin: Origin,
 }
 
-#[derive(Clone, Debug)]
-pub(crate) struct Cursor {
+pub(super) struct Cursor {
     pub(super) run: Run,
     pub sources: Vec<RowKey>,
     pub generation: u64,

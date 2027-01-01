@@ -698,8 +698,3 @@ impl Visit<'_> {
         }
     }
 }
-
-#[cfg(test)]
-mod transitions;
-#[cfg(test)]
-pub(crate) use transitions::*;

@@ -3,78 +3,70 @@
 
 use super::seat::*;
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::{Holder, Reach, powers};
-use core_pack_api::rows::store::BlobHash;
-use core_pack_api::{
-    Answer, BodyForm, CompiledBody, Declaration, EffectDecl, Undo, VerbDecl, Version,
-};
-use pack_agent_dispatch::forms::{names as form, *};
-use pack_agent_dispatch::{kinds, ports, verbs};
-use proofs_host::{Steered, Steps, done};
+use core_pack_api::rows::store::{BlobHash, RowKey};
+use pack_agent_definitions::verbs as defs;
+use pack_agent_dispatch::forms::*;
+use pack_agent_dispatch::{kinds, verbs, words};
+use proofs_host::{Build, Steered, Steps, Vault, done, refused};
 
 const ENDPOINT: Name = Name::new("seatendpoint");
 const ATTACH: Name = Name::new("seatattach");
 
-fn entry(pack: &Name, operation: &str) -> Name {
-    Name::parse(&format!("{pack}.seat.{operation}")).unwrap()
+fn outside_seats(steps: &Steps, packs: &[Name]) -> Build {
+    let mut build = scripted(ScriptedSeat::default(), pack_agent_dispatch::body());
+    for pack in packs {
+        let mut decl = seat_declaration(pack.clone(), true, &[]);
+        decl.verbs
+            .iter_mut()
+            .find(|v| v.name == entry(pack, "run"))
+            .unwrap()
+            .answer_not_kept = true;
+        let seat = Steered::pinned(decl.pin(), pack_agent_loop::body(), steps.clone());
+        build = build.with_pack(decl, seat);
+    }
+    build
 }
 
-fn outside_seat(pack: Name, steps: &Steps) -> (Declaration, Box<dyn CompiledBody + Send + Sync>) {
-    let mut d = Declaration::new(pack.clone(), Version::new(0, 1, 0));
-    d.body = BodyForm::Compiled;
-    let effect = Name::parse(&format!("{pack}.rows")).unwrap();
-    d.effects = vec![EffectDecl {
-        name: effect.clone(),
-        guarded: false,
-    }];
-    let mut run = VerbDecl::write(
-        entry(&pack, "run"),
-        form::SEAT_RUN,
-        form::SEAT_ENDED,
-        REVERSIBLE_WORK,
-        Undo::Unstated,
-        &[effect],
-    )
-    .filling(ports::SEAT, ports::SEAT_RUN);
-    run.answer_not_kept = true;
-    d.verbs = vec![
-        run,
-        VerbDecl::read(
-            entry(&pack, "describe"),
-            form::SEAT_NOTHING,
-            form::SEAT_DESCRIBED,
-        )
-        .filling(ports::SEAT, ports::SEAT_DESCRIBE),
-        VerbDecl::read(entry(&pack, "note"), form::SEAT_NOTE, form::SEAT_NOTED)
-            .filling(ports::SEAT, ports::SEAT_NOTE),
-    ];
-    d.ports_filled = vec![ports::SEAT];
-    d.grant_asked.powers = d.verbs.iter().map(|v| v.name.clone()).collect();
-    let seat = Steered::pinned(d.pin(), pack_agent_loop::body(), steps.clone());
-    (d, Box::new(seat))
+fn respond(steps: &Steps, verb: Name, value: impl serde::Serialize) {
+    let reply = answer(&value);
+    steps.next(verb, move |_| Ok(reply));
 }
 
-fn respond(steps: &Steps, verb: Name, answer: impl serde::Serialize) {
-    let output = postcard::to_allocvec(&answer).unwrap();
-    steps.next(verb, move |_| {
-        Ok(Answer {
-            output,
-            ..Answer::default()
-        })
-    });
+fn no_stream_rows(vault: &mut Vault, streams: &[StreamLeft]) {
+    let rows = vault.stored_rows();
+    assert!(rows.iter().any(|(key, _)| key.table == kinds::EXHAUST));
+    for stream in streams {
+        let bytes = &stream.bytes;
+        assert!(!rows.iter().any(|(_, r)| proofs_host::holds(&r.body, bytes)));
+        let hash = BlobHash::of(bytes);
+        assert_eq!(
+            vault.large_bytes_holding(bytes),
+            vec![format!("{} ({})", kinds::EXHAUST, hash.to_hex())]
+        );
+    }
+    vault.reopen();
+}
+
+fn inbox(
+    vault: &mut Vault,
+    agent: core_pack_api::base::Id,
+    who: Option<proofs_host::KeyHandle>,
+    at: core_pack_api::rows::scope::Place,
+) -> Vec<WakeShown> {
+    let args = InboxArgs {
+        agent,
+        cursor: vec![],
+        size: None,
+    };
+    let page: InboxShown = vault.done_by(who, verbs::INBOX, &args, at);
+    page.wakes
 }
 
 #[test]
 fn dispatch_step_persists_seatendpoint_and_seatattach_streams_and_undone() {
     let replies = Steps::default();
-    let mut vault = open_vault_with(
-        ScriptedSeat::new(),
-        vec![
-            outside_seat(ENDPOINT, &replies),
-            outside_seat(ATTACH, &replies),
-        ],
-    );
+    let mut vault = installed(outside_seats(&replies, &[ENDPOINT, ATTACH]));
     let prompt = create_note(&mut vault, "prompt", "do the work", home());
     let outsider = vault.let_in("no run access", None);
     vault.give(
@@ -86,17 +78,9 @@ fn dispatch_step_persists_seatendpoint_and_seatattach_streams_and_undone() {
     for pack in [ENDPOINT, ATTACH] {
         let name = pack.as_str();
         let fields = definition_fields(name, vec![powers::READ], Some(pack.clone()));
-        let (saved, resident) = save_and_admit(&mut vault, fields, home());
-        let args = SpawnArgs {
-            definition: saved.made.definition,
-            version: Some(saved.made.version),
-            need: Name::new("dispatch.test_need"),
-            prompt: prompt.clone(),
-            narrowing: None,
-            id: None,
-        };
+        let (saved, agent) = save_and_admit(&mut vault, fields, home());
+        let args = named(&saved.made, &prompt);
         let child = start_child(&mut vault, None, &args, home()).child;
-        let agent = resident.agent;
         let cause = Cause {
             kind: verbs::SPAWN,
             row: core_pack_api::rows::store::RowKey::by_id(kinds::CHILD, child),
@@ -156,31 +140,14 @@ fn dispatch_step_persists_seatendpoint_and_seatattach_streams_and_undone() {
             outcomes.iter().all(|outcome| outcome == "Done"),
             "{outcomes:?}"
         );
-        assert!(rows.iter().any(|(key, _)| key.table == kinds::EXHAUST));
-        for stream in &streams {
-            let bytes = &stream.bytes;
-            assert!(
-                !rows
-                    .iter()
-                    .any(|(_, r)| r.body.windows(bytes.len()).any(|w| w == bytes))
-            );
-            let hash = BlobHash::of(bytes);
-            assert_eq!(
-                vault.large_bytes_holding(bytes),
-                vec![format!("{} ({})", kinds::EXHAUST, hash.to_hex())]
-            );
-        }
-        vault.reopen();
+        no_stream_rows(&mut vault, &streams);
         let attempt = ExhaustArgs {
             agent,
             run: child,
             landed,
         };
         let denied = vault.call_as(&outsider.key, verbs::EXHAUST, &attempt, home());
-        assert_eq!(
-            proofs_host::refused(denied).word,
-            pack_agent_dispatch::words::NOT_ALLOWED
-        );
+        assert_eq!(refused(denied).word, words::NOT_ALLOWED);
         let shown: ExhaustShown = vault.owner(verbs::EXHAUST, &attempt, home());
         assert_eq!(shown, ExhaustShown { streams, undone });
     }
@@ -188,19 +155,13 @@ fn dispatch_step_persists_seatendpoint_and_seatattach_streams_and_undone() {
 
 #[test]
 fn dispatch_advance_routes_via_agentdef_seat_of_and_calls_describe_note() {
-    use pack_agent_definitions::forms::{BindArgs, MadeSeen, SaveArgs, Saved};
-    use pack_agent_definitions::verbs as defs;
     use pack_tasks::forms::{CreateArgs, Created, TaskRef};
     use pack_tasks::verbs as tasks;
 
     let replies = Steps::default();
-    let mut vault = open_vault_with(
-        ScriptedSeat::new(),
-        vec![
-            outside_seat(ENDPOINT, &replies),
-            (pack_tasks::declaration(), Box::new(pack_tasks::body())),
-        ],
-    );
+    let build = outside_seats(&replies, &[ENDPOINT])
+        .with_pack(pack_tasks::declaration(), pack_tasks::body());
+    let mut vault = installed(build);
     let who = vault.let_in_agent("worker", Some(home()));
     let agent = who.person.0;
     vault.name_agent(who.person);
@@ -213,21 +174,11 @@ fn dispatch_advance_routes_via_agentdef_seat_of_and_calls_describe_note() {
     for bound in [false, true] {
         if bound {
             let fields = definition_fields("worker-seat", vec![powers::READ], Some(ENDPOINT));
-            let save = SaveArgs {
-                definition: None,
-                after: None,
-                fields,
-            };
-            let saved: Saved = vault.owner(defs::SAVE, &save, home());
-            let bind = BindArgs {
-                agent,
-                definition: saved.made.definition,
-                version: saved.made.version,
-            };
-            let _: Vec<MadeSeen> = vault.owner(defs::BIND, &bind, home());
+            let saved = save(&mut vault, fields, home());
+            bind(&mut vault, agent, &saved.made, home());
             respond(
                 &replies,
-                entry(&ENDPOINT, "describe"),
+                entry(&ENDPOINT, "desc"),
                 SeatDescribed { outside: true },
             );
         }
@@ -290,18 +241,12 @@ fn dispatch_advance_routes_via_agentdef_seat_of_and_calls_describe_note() {
         let result: Advanced = vault.done_by(Some(who.key), verbs::ADVANCE, &advance, home());
         assert_eq!(result.landed, 1);
         if !bound {
-            assert!(!receipts_for(&mut vault, &pack_agent_loop::verbs::SEAT_RUN).is_empty());
-            vault.reopen();
+            let effects = Receipts::read(&vault.rows_and_reopen());
+            assert!(!effects.get(&pack_agent_loop::verbs::SEAT_RUN).is_empty());
             continue;
         }
         assert_eq!(result.seat.undone, vec![woken.wake]);
-        let rows = vault.stored_rows();
-        assert!(!rows.iter().any(|(_, r)| {
-            r.body
-                .windows(stream.bytes.len())
-                .any(|w| w == stream.bytes)
-        }));
-        vault.reopen();
+        no_stream_rows(&mut vault, std::slice::from_ref(&stream));
         let attempt = ExhaustArgs {
             agent,
             run: result.run,
@@ -332,16 +277,11 @@ fn wood_clone_lead_bound_resident_spawns_and_failed_child_wakes_asker_inbox() {
     use core_gate::kinds::TABLE_RUN_CUT;
     use core_pack_api::base::fingerprint::Id;
     use core_pack_api::carry::RunCut;
-    use core_pack_api::rows::store::RowKey;
     use pack_agent_definitions::definition_forms::{ResolveInput, Resolved, selector};
-    use pack_agent_definitions::forms::{BindArgs, MadeSeen, SaveArgs, Saved};
-    use pack_agent_definitions::verbs as defs;
     use pack_agent_dispatch::fork_forms::{ForkArgs, SpawnInput};
-    use pack_agent_dispatch::words;
-    use proofs_host::{Vault, refused};
 
     let replies = Steps::default();
-    let mut vault = open_vault_with(ScriptedSeat::new(), vec![outside_seat(ATTACH, &replies)]);
+    let mut vault = installed(outside_seats(&replies, &[ATTACH]));
     let root = core_vault::log::log_place();
     let at = vault.start_project("A", root.world);
     let sibling = vault.start_project("B", root.world);
@@ -352,33 +292,15 @@ fn wood_clone_lead_bound_resident_spawns_and_failed_child_wakes_asker_inbox() {
     let holder = Holder::person(lead.person);
     vault.give(holder, None, &[powers::READ], Reach::At(root));
     vault.give(holder, None, &[verbs::SPAWN], Reach::At(at));
-    let mut save = |name| {
+    let mut resident = |name| {
         let fields = definition_fields(name, vec![powers::READ], Some(ATTACH));
-        let args = SaveArgs {
-            definition: None,
-            after: None,
-            fields,
-        };
-        let saved: Saved = vault.owner(defs::SAVE, &args, root);
-        saved.made
+        save(&mut vault, fields, root).made
     };
-    let lead_def = save("Lead");
-    let template = save("Review");
-    let bind = |agent| BindArgs {
-        agent,
-        definition: lead_def.definition,
-        version: lead_def.version,
-    };
-    let _: Vec<MadeSeen> = vault.owner(defs::BIND, &bind(agent), root);
+    let lead_def = resident("Lead");
+    let template = resident("Review");
+    bind(&mut vault, agent, &lead_def, root);
     let prompt = create_note(&mut vault, "Brief", "review this", at);
-    let legacy = SpawnArgs {
-        definition: lead_def.definition,
-        version: Some(lead_def.version),
-        need: Name::new("dispatch.test_need"),
-        prompt: prompt.clone(),
-        narrowing: None,
-        id: None,
-    };
+    let legacy = named(&lead_def, &prompt);
     let fork = SpawnInput::Fork {
         anchor: None,
         args: ForkArgs {
@@ -397,15 +319,6 @@ fn wood_clone_lead_bound_resident_spawns_and_failed_child_wakes_asker_inbox() {
     let ran: Option<Resolved> = vault.done_by(who, defs::RESOLVE, &trace, at);
     assert_eq!(ran.unwrap().chain, [template]);
 
-    let inbox = |v: &mut Vault| {
-        let args = InboxArgs {
-            agent,
-            cursor: vec![],
-            size: None,
-        };
-        let page: InboxShown = v.done_by(who, verbs::INBOX, &args, at);
-        page.wakes
-    };
     let answer = |end| {
         respond(
             &replies,
@@ -426,7 +339,7 @@ fn wood_clone_lead_bound_resident_spawns_and_failed_child_wakes_asker_inbox() {
         left: vec![],
     });
     vault.tick_after(1);
-    let pending = inbox(&mut vault);
+    let pending = inbox(&mut vault, agent, who, at);
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].cause, cause(verbs::SPAWN));
     answer(SeatEnd::Failed {
@@ -434,7 +347,7 @@ fn wood_clone_lead_bound_resident_spawns_and_failed_child_wakes_asker_inbox() {
     });
     vault.tick_after(1001);
     // The lead is both asker and agent: only the terminal wake may remain.
-    let ended = inbox(&mut vault);
+    let ended = inbox(&mut vault, agent, who, at);
     assert_eq!(ended.len(), 1);
     assert_eq!(ended[0].cause, cause(kinds::CHILD));
     assert_eq!(ended[0].from.as_ref(), Some(&prompt));
@@ -455,7 +368,7 @@ fn wood_clone_lead_bound_resident_spawns_and_failed_child_wakes_asker_inbox() {
         assert!(!cut.allows_place(&sibling));
     }
     let other = vault.let_in_agent("Another", None);
-    let _: Vec<MadeSeen> = vault.owner(defs::BIND, &bind(other.person.0), root);
+    bind(&mut vault, other.person.0, &lead_def, root);
     let ambiguous = vault.call_as(&lead.key, verbs::SPAWN, &legacy, at);
     assert_eq!(refused(ambiguous).word, words::NO_SUCH_AGENT);
 }
@@ -463,14 +376,10 @@ fn wood_clone_lead_bound_resident_spawns_and_failed_child_wakes_asker_inbox() {
 #[test]
 fn wood_clone_lead_admitted_resident_wins_tie_and_unattached_replies_need_a_visible_prompt() {
     use core_gate::types::ReceiptEnd;
-    use core_pack_api::rows::store::RowKey;
-    use pack_agent_definitions::forms::{BindArgs, MadeSeen};
-    use pack_agent_definitions::verbs as defs;
-    use pack_agent_dispatch::words;
     use pack_agent_loop::body::carry::LocalStepPlan;
     use pack_notes::verbs::CREATE;
 
-    let script = ScriptedSeat::new();
+    let script = ScriptedSeat::default();
     let mut vault = open_vault(script.clone());
     let at = vault.start_project("A", home().world);
     let sibling = vault.start_project("B", home().world);
@@ -481,26 +390,19 @@ fn wood_clone_lead_admitted_resident_wins_tie_and_unattached_replies_need_a_visi
     );
     let (saved, admitted) = save_and_admit(&mut vault, fields, home());
     let other = vault.let_in_agent("Bound", None);
-    let definition = saved.made.definition;
-    let bind = BindArgs {
-        agent: other.person.0,
-        definition,
-        version: saved.made.version,
-    };
-    let _: Vec<MadeSeen> = vault.owner(defs::BIND, &bind, home());
+    bind(&mut vault, other.person.0, &saved.made, home());
     let prompt = create_note(&mut vault, "Brief", "work here", at);
     let outside = create_note(&mut vault, "Private", "not a child input", sibling);
-    let start = |prompt| SpawnArgs {
-        definition,
-        version: None,
-        need: Name::new("dispatch.test_need"),
-        prompt,
-        narrowing: None,
-        id: None,
+    let mut start = |prompt: &RowKey| {
+        let args = SpawnArgs {
+            version: None,
+            ..named(&saved.made, prompt)
+        };
+        start_child(&mut vault, None, &args, at).child
     };
-    let success = start_child(&mut vault, None, &start(prompt.clone()), at).child;
-    let failure = start_child(&mut vault, None, &start(prompt), at).child;
-    let hidden = start_child(&mut vault, None, &start(outside), at).child;
+    let success = start(&prompt);
+    let failure = start(&prompt);
+    let hidden = start(&outside);
     let failed = SeatEnd::Failed {
         word: words::SEAT_GAVE_BACK,
     };
@@ -530,34 +432,23 @@ fn wood_clone_lead_admitted_resident_wins_tie_and_unattached_replies_need_a_visi
     vault.tick_reports(6);
     let tries = script.seen_runs();
     assert_eq!(tries.len(), 4);
-    assert!(tries.iter().all(|run| run.agent == admitted.agent));
-    let args = InboxArgs {
-        agent: vault.owner_person().0,
-        cursor: vec![],
-        size: None,
-    };
-    let inbox: InboxShown = vault.owner(verbs::INBOX, &args, at);
-    assert_eq!(inbox.wakes.len(), 2);
+    assert!(tries.iter().all(|run| run.agent == admitted));
+    let owner = vault.owner_person().0;
+    let wakes = inbox(&mut vault, owner, None, at);
+    assert_eq!(wakes.len(), 2);
     for child in [success, failure] {
         let row = RowKey::by_id(kinds::CHILD, child);
         assert!(
-            inbox
-                .wakes
+            wakes
                 .iter()
                 .any(|w| w.cause.kind == kinds::CHILD && w.cause.row == row)
         );
     }
     // Even the failure whose prompt was outside the cut must commit, not refuse the work entry.
-    let steps = receipts_for(&mut vault, &verbs::STEP);
-    assert_eq!(
-        steps
-            .iter()
-            .filter(|r| r.end == ReceiptEnd::Applied)
-            .count(),
-        4
-    );
-    let writes = receipts_for(&mut vault, &CREATE);
-    let own = writes.iter().filter(|r| r.actor.id == admitted.agent);
+    let effects = Receipts::read(&vault.stored_rows());
+    effects.expect(None, verbs::STEP, 4, &[]);
+    let writes = effects.get(&CREATE);
+    let own = writes.iter().filter(|r| r.actor.id == admitted);
     assert_eq!(
         own.clone().filter(|r| r.end == ReceiptEnd::Applied).count(),
         1
