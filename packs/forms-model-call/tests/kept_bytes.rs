@@ -3,6 +3,7 @@
 
 #[path = "../../kept_bytes.rs"]
 mod kept_bytes;
+include!("../../test_form_pairs.rs");
 
 use forms_model_call as forms;
 use pack_model_routing::forms as published;
@@ -43,14 +44,10 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<Vec<forms::ModelAbility>, Vec<published::ModelAbility>>(
         "ModelAbility, every case",
     );
-    kept.holds::<forms::Offer, published::Offer>("Offer");
-    kept.holds::<forms::OfferAble, published::OfferAble>("OfferAble");
-    kept.holds::<forms::OfferRoute, published::OfferRoute>("OfferRoute");
-    kept.holds::<forms::OffersAsked, published::OffersAsked>("OffersAsked");
-    kept.holds::<forms::OffersShown, published::OffersShown>("OffersShown");
-    kept.holds::<forms::OffersShownOnRoutes, published::OffersShownOnRoutes>("OffersShownOnRoutes");
-    kept.holds::<forms::OffersWithContexts, published::OffersWithContexts>("OffersWithContexts");
-    kept.holds::<forms::OutputUsage, published::OutputUsage>("OutputUsage");
+    matching_forms! { kept, forms, published;
+        Offer, OfferAble, OfferRoute, OffersAsked, OffersShown, OffersShownOnRoutes,
+        OffersWithContexts, OutputUsage,
+    }
     kept.holds::<Vec<forms::PaidBy>, Vec<published::PaidBy>>("PaidBy, every case");
     kept.holds::<Vec<forms::Part>, Vec<published::Part>>("Part, every case");
     kept.holds::<forms::PassedOver, published::PassedOver>("PassedOver");

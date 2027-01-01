@@ -3,6 +3,7 @@
 
 #[path = "../../kept_bytes.rs"]
 mod kept_bytes;
+include!("../../test_form_pairs.rs");
 
 use forms_experiment_loop as forms;
 
@@ -12,17 +13,10 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<Vec<forms::AxisKind>, Vec<pack_experiment_loop::forms::AxisKind>>(
         "AxisKind, every case",
     );
-    kept.holds::<forms::AxisMeasured, pack_experiment_loop::forms::AxisMeasured>("AxisMeasured");
-    kept.holds::<forms::CandidateRef, pack_experiment_loop::forms::CandidateRef>("CandidateRef");
-    kept.holds::<forms::CompareBytes, pack_experiment_loop::forms::CompareBytes>("CompareBytes");
-    kept.holds::<forms::CompareRequest, pack_experiment_loop::forms::CompareRequest>(
-        "CompareRequest",
-    );
-    kept.holds::<forms::Made, pack_experiment_loop::forms::Made>("Made");
-    kept.holds::<forms::MakeRequest, pack_experiment_loop::forms::MakeRequest>("MakeRequest");
-    kept.holds::<forms::Ran, pack_experiment_loop::forms::Ran>("Ran");
-    kept.holds::<forms::RunMeasure, pack_experiment_loop::forms::RunMeasure>("RunMeasure");
-    kept.holds::<forms::RunRequest, pack_experiment_loop::forms::RunRequest>("RunRequest");
+    matching_forms! { kept, forms, pack_experiment_loop::forms;
+        AxisMeasured, CandidateRef, CompareBytes, CompareRequest, Made, MakeRequest, Ran,
+        RunMeasure, RunRequest,
+    }
     kept.holds::<Vec<forms::Scorer>, Vec<pack_experiment_loop::forms::Scorer>>(
         "Scorer, every case",
     );

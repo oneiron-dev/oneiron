@@ -3,6 +3,7 @@
 
 #[path = "../../kept_bytes.rs"]
 mod kept_bytes;
+include!("../../test_form_pairs.rs");
 
 use forms_agentdef as forms;
 use pack_agent_definitions::definition_forms;
@@ -10,15 +11,9 @@ use pack_agent_definitions::definition_forms;
 #[test]
 fn kept_bytes_read_and_write_the_same() {
     let mut kept = kept_bytes::Kept::of(include_str!("../kept_bytes.tsv"));
-    kept.holds::<forms::Bound, pack_agent_definitions::forms::Bound>("Bound");
-    kept.holds::<forms::Definition, pack_agent_definitions::forms::Definition>("Definition");
-    kept.holds::<forms::DefinitionListed, pack_agent_definitions::forms::DefinitionListed>(
-        "DefinitionListed",
-    );
-    kept.holds::<forms::DefinitionSeen, pack_agent_definitions::forms::DefinitionSeen>(
-        "DefinitionSeen",
-    );
-    kept.holds::<forms::DialValue, pack_agent_definitions::forms::DialValue>("DialValue");
+    matching_forms! { kept, forms, pack_agent_definitions::forms;
+        Bound, Definition, DefinitionListed, DefinitionSeen, DialValue,
+    }
     kept.holds::<Vec<forms::Edit>, Vec<pack_agent_definitions::rules::tree::Edit>>(
         "Edit, every case",
     );
@@ -41,9 +36,8 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::ResolvedInContext, definition_forms::ResolvedInContext>(
         "ResolvedInContext",
     );
-    kept.holds::<forms::SeatOf, pack_agent_definitions::forms::SeatOf>("SeatOf");
-    kept.holds::<forms::SeatOfArgs, pack_agent_definitions::forms::SeatOfArgs>("SeatOfArgs");
-    kept.holds::<forms::SkillRef, pack_agent_definitions::forms::SkillRef>("SkillRef");
-    kept.holds::<forms::VersionRef, pack_agent_definitions::forms::VersionRef>("VersionRef");
+    matching_forms! { kept, forms, pack_agent_definitions::forms;
+        SeatOf, SeatOfArgs, SkillRef, VersionRef,
+    }
     kept.all_were_read();
 }

@@ -3,6 +3,7 @@
 
 #[path = "../../kept_bytes.rs"]
 mod kept_bytes;
+include!("../../test_form_pairs.rs");
 
 use forms_board as forms;
 
@@ -17,24 +18,13 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<Vec<forms::CellValue>, Vec<pack_context_board::forms::CellValue>>(
         "CellValue, every case",
     );
-    kept.holds::<forms::Count, pack_context_board::forms::Count>("Count");
-    kept.holds::<forms::Cut, pack_context_board::forms::Cut>("Cut");
-    kept.holds::<forms::Delta, pack_context_board::forms::Delta>("Delta");
-    kept.holds::<forms::DeltaLine, pack_context_board::forms::DeltaLine>("DeltaLine");
-    kept.holds::<forms::FoldArgs, pack_context_board::forms::FoldArgs>("FoldArgs");
-    kept.holds::<forms::Folded, pack_context_board::forms::Folded>("Folded");
-    kept.holds::<forms::Frame, pack_context_board::forms::Frame>("Frame");
-    kept.holds::<forms::FrameLine, pack_context_board::forms::FrameLine>("FrameLine");
-    kept.holds::<forms::FrameSection, pack_context_board::forms::FrameSection>("FrameSection");
+    matching_forms! { kept, forms, pack_context_board::forms;
+        Count, Cut, Delta, DeltaLine, FoldArgs, Folded, Frame, FrameLine, FrameSection,
+    }
     kept.holds::<Vec<forms::Part>, Vec<pack_context_board::forms::Part>>("Part, every case");
-    kept.holds::<forms::RowsCut, pack_context_board::forms::RowsCut>("RowsCut");
-    kept.holds::<forms::SectionAnswer, pack_context_board::forms::SectionAnswer>("SectionAnswer");
-    kept.holds::<forms::SectionLayoutState, pack_context_board::forms::SectionLayoutState>(
-        "SectionLayoutState",
-    );
-    kept.holds::<forms::SectionRequest, pack_context_board::forms::SectionRequest>(
-        "SectionRequest",
-    );
+    matching_forms! { kept, forms, pack_context_board::forms;
+        RowsCut, SectionAnswer, SectionLayoutState, SectionRequest,
+    }
     kept.holds::<Vec<forms::SectionView>, Vec<pack_context_board::forms::SectionView>>(
         "SectionView, every case",
     );

@@ -3,6 +3,7 @@
 
 #[path = "../../kept_bytes.rs"]
 mod kept_bytes;
+include!("../../test_form_pairs.rs");
 
 use forms_tag as forms;
 
@@ -16,12 +17,9 @@ fn kept_bytes_read_and_write_the_same() {
         "Freshness, every case",
     );
     kept.holds::<Vec<forms::MadeBy>, Vec<pack_tagging::forms::MadeBy>>("MadeBy, every case");
-    kept.holds::<forms::Mention, pack_tagging::forms::Mention>("Mention");
-    kept.holds::<forms::Mood, pack_tagging::forms::Mood>("Mood");
-    kept.holds::<forms::MoodPart, pack_tagging::forms::MoodPart>("MoodPart");
-    kept.holds::<forms::Observation, pack_tagging::forms::Observation>("Observation");
-    kept.holds::<forms::ReadArgs, pack_tagging::forms::ReadArgs>("ReadArgs");
-    kept.holds::<forms::ReadOutput, pack_tagging::forms::ReadOutput>("ReadOutput");
+    matching_forms! { kept, forms, pack_tagging::forms;
+        Mention, Mood, MoodPart, Observation, ReadArgs, ReadOutput,
+    }
     kept.holds::<Vec<forms::Reading>, Vec<pack_tagging::forms::Reading>>("Reading, every case");
     kept.holds::<forms::Relation, pack_tagging::forms::Relation>("Relation");
     kept.holds::<forms::SpeakerLink, pack_tagging::forms::SpeakerLink>("SpeakerLink");

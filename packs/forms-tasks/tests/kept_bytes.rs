@@ -3,6 +3,7 @@
 
 #[path = "../../kept_bytes.rs"]
 mod kept_bytes;
+include!("../../test_form_pairs.rs");
 
 use core_pack_api::base::register::Name;
 use forms_tasks as forms;
@@ -17,31 +18,24 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::AskSeen, pack_tasks::forms::AskSeen>("AskSeen");
     kept.holds::<forms::AskSpec, pack_tasks::ask_rule::AskSpec>("AskSpec");
     kept.holds::<forms::AskSpecFirst, pack_tasks::ask_rule::AskSpecFirst>("AskSpecFirst");
-    kept.holds::<forms::Asked, pack_tasks::forms::Asked>("Asked");
-    kept.holds::<forms::Brief, pack_tasks::forms::Brief>("Brief");
-    kept.holds::<forms::CreateArgs, pack_tasks::forms::CreateArgs>("CreateArgs");
-    kept.holds::<forms::Created, pack_tasks::forms::Created>("Created");
+    matching_forms! { kept, forms, pack_tasks::forms;
+        Asked, Brief, CreateArgs, Created,
+    }
     kept.holds::<Vec<forms::Decide>, Vec<pack_tasks::ask_rule::Decide>>("Decide, every case");
     kept.holds::<Vec<forms::DefaultBranch>, Vec<pack_tasks::ask_rule::DefaultBranch>>(
         "DefaultBranch, every case",
     );
-    kept.holds::<forms::DispatchQuery, pack_tasks::forms::DispatchQuery>("DispatchQuery");
-    kept.holds::<forms::DispatchSeen, pack_tasks::forms::DispatchSeen>("DispatchSeen");
-    kept.holds::<forms::ExpectedState, pack_tasks::forms::ExpectedState>("ExpectedState");
-    kept.holds::<forms::FinishArgs, pack_tasks::forms::FinishArgs>("FinishArgs");
-    kept.holds::<forms::Judged, pack_tasks::forms::Judged>("Judged");
-    kept.holds::<forms::KeyedAskArgs, pack_tasks::forms::KeyedAskArgs>("KeyedAskArgs");
-    kept.holds::<forms::KeyedAsked, pack_tasks::forms::KeyedAsked>("KeyedAsked");
-    kept.holds::<forms::ListQuery, pack_tasks::forms::ListQuery>("ListQuery");
-    kept.holds::<forms::ListSeen, pack_tasks::forms::ListSeen>("ListSeen");
+    matching_forms! { kept, forms, pack_tasks::forms;
+        DispatchQuery, DispatchSeen, ExpectedState, FinishArgs, Judged, KeyedAskArgs,
+        KeyedAsked, ListQuery, ListSeen,
+    }
     kept.holds::<forms::ListSeen, pack_tasks::forms::ListSeen>("ListSeen, with `short_names`");
     kept.holds::<forms::Moved, pack_tasks::forms::Moved>("Moved");
     kept.holds::<Vec<forms::Outcome>, Vec<pack_tasks::state::Outcome>>("Outcome, every case");
     kept.holds::<forms::Rec, pack_tasks::ask_rule::Rec>("Rec");
-    kept.holds::<forms::ResultRow, pack_tasks::forms::ResultRow>("ResultRow");
-    kept.holds::<forms::ResultSeen, pack_tasks::forms::ResultSeen>("ResultSeen");
-    kept.holds::<forms::ReviseArgs, pack_tasks::forms::ReviseArgs>("ReviseArgs");
-    kept.holds::<forms::Revised, pack_tasks::forms::Revised>("Revised");
+    matching_forms! { kept, forms, pack_tasks::forms;
+        ResultRow, ResultSeen, ReviseArgs, Revised,
+    }
     kept.holds::<Vec<forms::Role>, Vec<pack_tasks::tree::Role>>("Role, every case");
     kept.holds::<Vec<forms::Settled>, Vec<pack_tasks::ask_rule::Settled>>("Settled, every case");
     kept.holds::<forms::SettlementRow, pack_tasks::forms::SettlementRow>("SettlementRow");
