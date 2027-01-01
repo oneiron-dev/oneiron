@@ -266,8 +266,7 @@ impl TasksBody {
             // Every published form of a verb's arguments reads through the real type: a field added at the end of a
             // form reads as its default when a caller's bytes from before end before it (`forms::tail`).
             v if v == &verbs::CREATE => act.create_request(&self.raw_args(name, cx, input)?),
-            v if v == &verbs::ASSIGN => act.assign(v, args!()),
-            v if v == &verbs::REASSIGN => act.reassign(v, args!()),
+            v if v == &verbs::ASSIGN || v == &verbs::REASSIGN => act.assign(v, args!()),
             v if v == &verbs::DISPATCH => act.dispatch(v, args!()),
             v if v == &verbs::STEER => act.steer(v, args!()),
             v if v == &verbs::ACCEPT => act.accept(v, args!(), false),

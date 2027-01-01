@@ -325,14 +325,58 @@ pub struct Loaded {
     /// and never worked out again: an ask whose words meet its rule and that has no stored settlement reads as
     /// answered and not yet settled.
     pub settled: Option<(ask_rule::Settled, Vec<Id>)>,
-    /// The tries a result or a give-back closed, and of them those a give-back or a refusal closed.
+    closing: Option<Id>,
     pub closed: BTreeSet<Id>,
     pub rules: FoldRules,
     pub standing: Standing,
     pub state: TaskState,
 }
 
+struct Projection {
+    standing: Standing,
+    closed: BTreeSet<Id>,
+    closing: Option<Id>,
+    state: TaskState,
+}
+
+// A proposed hand-back can release another try. Preview it under the same rules
+// used to read the committed task, without copying report texts or wait lists.
+fn project(
+    role: Role,
+    rules: &FoldRules,
+    facts: &[FactSeen],
+    results: &[(state::ResultSeen, ResultRow)],
+    reports: &[(state::ReportSeen, ReportRow)],
+    settled: bool,
+    released: impl IntoIterator<Item = Id>,
+) -> Projection {
+    let back: BTreeSet<_> = reports.iter().filter_map(|(seen, _)| seen.released())
+        .chain(released).collect();
+    let closed = results.iter().filter_map(|(seen, _)| seen.attempt)
+        .chain(back.iter().copied()).collect();
+    let standing = facts::fold(facts, &closed, &back, rules);
+    let closing = state::closing_among(
+        &standing,
+        results.iter().map(|(seen, _)| seen),
+        &set_aside(facts),
+    );
+    let state = state::state_with(
+        role, &standing, closing, reports.iter().map(|(seen, _)| seen), settled,
+    );
+    Projection { standing, closed, closing: closing.map(|seen| seen.id), state }
+}
+
 impl Loaded {
+    pub(super) fn preview(
+        &self,
+        facts: &[FactSeen],
+        released: impl IntoIterator<Item = Id>,
+    ) -> (Standing, TaskState) {
+        let after = project(self.meta.role, &self.rules, facts, &self.results, &self.reports,
+            self.settled.is_some(), released);
+        (after.standing, after.state)
+    }
+
     /// Do not certify the remaining rows if a settlement lost an answer,
     /// or if a closing fact, resume, reassignment or disposition lost the row it is about.
     fn parts_complete(&self) -> bool {
@@ -425,9 +469,7 @@ impl Loaded {
 
     /// The result that closes the task, with its text.
     pub fn closing(&self) -> Option<&(state::ResultSeen, ResultRow)> {
-        let seen: Vec<state::ResultSeen> =
-            self.results.iter().map(|(seen, _)| seen.clone()).collect();
-        let closing = state::closing_result(&self.standing, &seen, &set_aside(&self.facts))?.id;
+        let closing = self.closing?;
         self.results.iter().find(|(seen, _)| seen.id == closing)
     }
 
@@ -784,11 +826,6 @@ impl Act<'_> {
             ),
             None => None,
         };
-        let (results_seen, reports_seen): (Vec<_>, Vec<_>) = (
-            results.iter().map(|(seen, _)| seen.clone()).collect(),
-            reports.iter().map(|(seen, _)| seen.clone()).collect(),
-        );
-        let closed = state::closed_tries(&results_seen, &reports_seen);
         let (took, needs_lead) = assignment_rules(&facts, &fact_bases, owner);
         let lead = match row.place.project {
             Axis::One(project) if needs_lead && meta.role != Role::Ask => {
@@ -812,11 +849,8 @@ impl Act<'_> {
             open_to_take: meta.open_to_take || !pauses.history.is_empty() || took,
             is_ask: meta.role == Role::Ask,
         };
-        let standing = facts::fold(
-            &facts,
-            &closed,
-            &state::given_back_tries(&reports_seen),
-            &rules,
+        let Projection { standing, closed, closing, state } = project(
+            meta.role, &rules, &facts, &results, &reports, settled.is_some(), [],
         );
         if !pauses.counted(&standing) || (meta.open_to_take && !pauses.active.is_empty()) {
             return None;
@@ -830,14 +864,6 @@ impl Act<'_> {
                 .into_iter()
                 .collect();
         }
-        let state = state::state_of(
-            meta.role,
-            &standing,
-            &results_seen,
-            &reports_seen,
-            &set_aside,
-            settled.is_some(),
-        );
         Some(Ok(Loaded {
             id: task,
             place: row.place,
@@ -852,6 +878,7 @@ impl Act<'_> {
             reports,
             answers,
             settled,
+            closing,
             closed,
             rules,
             standing,
@@ -938,6 +965,40 @@ impl Act<'_> {
         Ok(walked)
     }
 
+    // Stream through all matching pages when a caller needs a global order or aggregate.
+    pub(super) fn walk_all(
+        &self,
+        first: impl Fn(&Meta) -> bool,
+        keep: impl Fn(&Loaded) -> Reading<bool>,
+        mut visit: impl FnMut(Loaded) -> Reading<()>,
+    ) -> Reading<u32> {
+        let (mut unreadable, mut after) = (0, None);
+        loop {
+            let page = self.walk_where(after, ceilings::TASKS_READ, &first, &keep)?;
+            unreadable += page.unreadable;
+            for row in page.tasks {
+                visit(row)?;
+            }
+            after = page.next;
+            if after.is_none() {
+                return Ok(unreadable);
+            }
+        }
+    }
+
+    pub(super) fn waits_ready(&self, waits: &[Id], states: &BTreeMap<Id, TaskState>) -> Reading<bool> {
+        // Check every dependency even after a miss. Later dependencies can refuse or hold a call.
+        let mut ready = true;
+        for id in waits {
+            let state = match states.get(id) {
+                Some(&state) => Some(state),
+                None => self.try_load(*id)?.map(|task| task.state),
+            };
+            ready &= state::satisfied(state);
+        }
+        Ok(ready)
+    }
+
     /// One task as a read gives it. `states`: the states of the tasks at hand, for "ready"; a task it waits on
     /// that is not among them is read once, and one the reader cannot see counts as not done.
     pub fn seen(
@@ -946,13 +1007,11 @@ impl Act<'_> {
         with_brief: bool,
         states: &BTreeMap<Id, TaskState>,
     ) -> Reading<TaskSeen> {
-        let mut waits = Vec::with_capacity(task.meta.waits_on.len());
-        for on in &task.meta.waits_on {
-            waits.push(match states.get(on) {
-                Some(state) => Some(*state),
-                None => self.try_load(*on)?.map(|on| on.state),
-            });
-        }
+        let ready = self.waits_ready(&task.meta.waits_on, states)?;
+        Ok(self.details(task, with_brief, ready))
+    }
+
+    pub(super) fn details(&self, task: &Loaded, with_brief: bool, ready: bool) -> TaskSeen {
         let closing = task.closing();
         let result = closing.map(|(seen, row)| ResultSeen {
             outcome: row.outcome,
@@ -989,12 +1048,12 @@ impl Act<'_> {
                 settlement: task.settled.as_ref().map(|(how, _)| how.clone()),
             }
         });
-        Ok(TaskSeen {
+        TaskSeen {
             task: task.id,
             line: task.line.clone(),
             role: task.meta.role,
             state: task.state,
-            ready: state::ready(&waits),
+            ready,
             parent: task.meta.parent,
             waits_on: task.meta.waits_on.clone(),
             due: task.meta.due,
@@ -1015,7 +1074,7 @@ impl Act<'_> {
             done_at: (task.state == TaskState::Done)
                 .then(|| closing.map(|(seen, _)| seen.at))
                 .flatten(),
-        })
+        }
     }
 
     /// Every revision of a task's brief, the first one first, read from the entity's document through this act's

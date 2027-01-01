@@ -1,10 +1,10 @@
 //! Pause evidence belongs to the try, not to a particular reading of the task's state.
 
 use super::refuse;
-use super::rows::{Loaded, fact_id, set_aside};
-use crate::facts::{self, Fact, FactSeen, Holder, Standing};
+use super::rows::{Loaded, fact_id};
+use crate::facts::{Fact, FactSeen, Holder, Standing};
 use crate::forms::{HandedInPauseSeen, PauseSeen, ReportRow};
-use crate::state::{self, ReportKind, ReportSeen, TaskState};
+use crate::state::{ReportKind, ReportSeen, TaskState};
 use crate::words;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -43,98 +43,55 @@ impl Pauses {
             })
         };
         for seen in facts {
-            match &seen.fact {
-                Fact::Paused {
-                    by,
-                    attempt,
-                    reason,
-                    head,
-                    session,
-                    session_id,
-                    via,
-                } => {
-                    if *by != seen.written_by || seen.id != fact_id(task, &seen.fact) {
-                        return None;
-                    }
-                    if !has_release(seen, *by, *attempt, reason) {
-                        return None;
-                    }
-                    holders.push((*attempt, *by));
-                    pauses.insert(
-                        seen.id,
-                        PauseSeen {
-                            id: seen.id,
-                            task,
-                            attempt: *attempt,
-                            by: *by,
-                            at: seen.at,
-                            reason: reason.clone(),
-                            head: head.clone(),
-                            session: session.clone(),
-                            session_id: session_id.clone(),
-                            via: via.clone(),
-                            resumes: None,
-                        },
-                    );
-                }
-                Fact::PausedHandedIn {
-                    by,
-                    holder,
-                    attempt,
-                    hand_in,
-                    hand_in_seq,
-                    reason,
-                    head,
-                    session,
-                    session_id,
-                    via,
-                } => {
-                    if *by != seen.written_by
-                        || *by == *holder
-                        || *hand_in_seq == 0
-                        || via != "honest-exit"
-                        || seen.id != fact_id(task, &seen.fact)
-                    {
-                        return None;
-                    }
-                    if !has_release(seen, *by, *attempt, reason) {
-                        return None;
-                    }
-                    holders.push((*attempt, *holder));
-                    pauses.insert(
-                        seen.id,
-                        PauseSeen {
-                            id: seen.id,
-                            task,
-                            attempt: *attempt,
-                            by: *by,
-                            at: seen.at,
-                            reason: reason.clone(),
-                            head: head.clone(),
-                            session: session.clone(),
-                            session_id: session_id.clone(),
-                            via: via.clone(),
-                            resumes: None,
-                        },
-                    );
-                    handed_in.push(HandedInPauseSeen {
-                        id: seen.id,
-                        task,
-                        by: *by,
-                        holder: *holder,
-                        attempt: *attempt,
-                        hand_in: *hand_in,
-                        hand_in_seq: *hand_in_seq,
-                        at: seen.at,
-                        reason: reason.clone(),
-                        head: head.clone(),
-                        session: session.clone(),
-                        session_id: session_id.clone(),
-                        via: via.clone(),
-                    });
-                }
+            let (by, attempt, reason, head, session, session_id, via) = match &seen.fact {
+                Fact::Paused { by, attempt, reason, head, session, session_id, via }
+                | Fact::PausedHandedIn { by, attempt, reason, head, session, session_id, via, .. } =>
+                    (*by, *attempt, reason, head, session, session_id, via),
                 _ => continue,
+            };
+            if by != seen.written_by || seen.id != fact_id(task, &seen.fact)
+                || !has_release(seen, by, attempt, reason)
+            {
+                return None;
             }
+            let pause = PauseSeen {
+                id: seen.id,
+                task,
+                attempt,
+                by,
+                at: seen.at,
+                reason: reason.clone(),
+                head: head.clone(),
+                session: session.clone(),
+                session_id: session_id.clone(),
+                via: via.clone(),
+                resumes: None,
+            };
+            let expected = if let Fact::PausedHandedIn { holder, hand_in, hand_in_seq, .. } = &seen.fact {
+                if by == *holder || *hand_in_seq == 0 || via != "honest-exit" {
+                    return None;
+                }
+                handed_in.push(HandedInPauseSeen {
+                    id: seen.id,
+                    task,
+                    by,
+                    holder: *holder,
+                    attempt,
+                    hand_in: *hand_in,
+                    hand_in_seq: *hand_in_seq,
+                    at: seen.at,
+                    reason: reason.clone(),
+                    head: head.clone(),
+                    session: session.clone(),
+                    session_id: session_id.clone(),
+                    via: via.clone(),
+                });
+                *holder
+            } else {
+                by
+            };
+            holders.push((attempt, expected));
+            pauses.insert(seen.id, pause);
         }
         let mut active: BTreeSet<_> = pauses.keys().copied().collect();
         let mut resumes = BTreeMap::new();
@@ -200,21 +157,7 @@ impl Loaded {
 
     /// A release may let another Accepted count. Simulate it with the same fold as a read.
     pub fn after_release(&self, attempt: Id) -> Result<TaskState, Refusal> {
-        let reports: Vec<_> = self.reports.iter().map(|(seen, _)| seen.clone()).collect();
-        let results: Vec<_> = self.results.iter().map(|(seen, _)| seen.clone()).collect();
-        let mut closed = self.closed.clone();
-        let mut back = state::given_back_tries(&reports);
-        closed.insert(attempt);
-        back.insert(attempt);
-        let standing = facts::fold(&self.facts, &closed, &back, &self.rules);
-        let state = state::state_of(
-            self.meta.role,
-            &standing,
-            &results,
-            &reports,
-            &set_aside(&self.facts),
-            false,
-        );
+        let (standing, state) = self.preview(&self.facts, [attempt]);
         if standing.holder.is_some() || !matches!(state, TaskState::Open | TaskState::Assigned) {
             return Err(refuse(
                 words::NOT_IN_THAT_STATE,

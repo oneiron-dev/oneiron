@@ -1,7 +1,7 @@
 //! `tasks.list` with `newest_first`: the tasks in the order they were made, the newest first. Every task the call asks
 //! for is walked and ordered before the page is cut, so the first page holds the newest of the place, not of one walk.
 
-use super::rows::{Loaded, ceilings};
+use super::rows::Loaded;
 use super::{Act, Reading, refuse};
 use crate::facts::{Fact, FactSeen};
 use crate::forms::ListSeen;
@@ -44,17 +44,11 @@ impl Act<'_> {
         keep: impl Fn(&Loaded) -> Reading<bool>,
     ) -> Reading<ListSeen> {
         let (mut ordered, mut states) = (Vec::new(), BTreeMap::new());
-        let (mut unreadable, mut from) = (0, None);
-        loop {
-            let walked = self.walk_where(from, ceilings::TASKS_READ, |_| true, &keep)?;
-            unreadable += walked.unreadable;
-            ordered.extend(walked.tasks.iter().map(order));
-            states.extend(Self::states(&walked.tasks));
-            match walked.next {
-                Some(next) => from = Some(next),
-                None => break,
-            }
-        }
+        let unreadable = self.walk_all(|_| true, keep, |task| {
+            ordered.push(order(&task));
+            states.insert(task.id, task.state);
+            Ok(())
+        })?;
         ordered.sort_unstable();
         let after = match after {
             None => None,
