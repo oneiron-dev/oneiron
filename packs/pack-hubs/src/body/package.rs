@@ -82,7 +82,6 @@ pub(super) fn matches_source(package: &PackageRow, of: &PackageOfRef, followed: 
         && package.kind == followed.kind && package.taker == followed.taker
 }
 
-/// The files of a package, read from the large bytes its row uses.
 pub(super) fn files_of(view: &dyn View, core: &dyn CoreCalls, key: &RowKey, package: &PackageRow) -> Result<Vec<PackageFile>, Refusal> {
     let bytes = core.read_blob(view, key, &package.blob, ByteRange { from: 0, len: package.bytes_len })?;
     exactly(&bytes).ok_or_else(|| package_invalid("the package's kept bytes do not read as its files"))

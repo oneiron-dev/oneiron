@@ -173,7 +173,6 @@ fn framed<T: Serialize>(
     )
 }
 
-/// The key of a run's row: its id in the pack's table.
 pub(crate) fn run_key(run: Id) -> RowKey {
     RowKey::by_id(kinds::TABLE_RUN, run)
 }

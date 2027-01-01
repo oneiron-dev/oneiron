@@ -268,7 +268,6 @@ impl<'de> Deserialize<'de> for SaveInput {
     }
 }
 
-/// The next field of a form read from bytes.
 fn next<'de, T: Deserialize<'de>, A: SeqAccess<'de>>(seq: &mut A) -> Result<T, A::Error> {
     seq.next_element()?
         .ok_or_else(|| A::Error::custom("the form ends before its last field"))

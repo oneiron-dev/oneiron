@@ -200,7 +200,6 @@ pub(crate) fn document_key(id: Id) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, id)
 }
 
-/// The key of a source's row.
 pub(crate) fn source_key(source: Id) -> RowKey {
     RowKey::by_id(kinds::SOURCE, source)
 }
@@ -210,7 +209,6 @@ pub(crate) fn item_key(source: Id, item: Id) -> RowKey {
     RowKey::new(kinds::ITEM, [source.to_stored(), item.to_stored()].concat())
 }
 
-/// The id of an item: the source and the source's own id of it.
 pub(crate) fn item_id(source: Id, own_id: &str) -> Id {
     Id::of(
         purposes::ITEM_KEY,

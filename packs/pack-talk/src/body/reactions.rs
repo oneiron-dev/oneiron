@@ -57,7 +57,6 @@ struct Said {
     origin: Option<String>,
 }
 
-/// The claims that are entries of reactions.
 fn of_reactions() -> Filter {
     Filter {
         kinds: vec![kinds::REACTION],

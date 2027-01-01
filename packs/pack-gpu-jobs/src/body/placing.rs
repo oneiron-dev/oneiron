@@ -1220,7 +1220,6 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
     })
 }
 
-/// The order waits for an attempt whose end was not confirmed.
 pub(super) fn waits_unconfirmed(state: &OrderState) -> bool {
     matches!(state, OrderState::Open { blocked, .. } if blocked.iter().any(|reason| reason.word == words::ATTEMPT_UNCONFIRMED))
 }

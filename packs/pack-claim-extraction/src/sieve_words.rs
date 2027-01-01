@@ -87,7 +87,6 @@ pub(crate) fn in_sentence_at(text: &str, carried: bool) -> bool {
         .unwrap_or(carried)
 }
 
-/// Whether the word after `ch` opens a sentence.
 const fn opens_next(ch: char) -> bool {
     matches!(ch, '.' | '!' | '?' | '\n' | '。' | '！' | '？')
 }

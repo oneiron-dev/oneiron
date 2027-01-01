@@ -91,7 +91,6 @@ pub enum WakeRefusal {
     NamesCeiling,
 }
 
-/// The agent of `party` when its posture there is chime.
 fn may_chime<A>(party: Option<(&A, bool)>) -> Option<&A> {
     party.filter(|(_, chimes)| *chimes).map(|(agent, _)| agent)
 }

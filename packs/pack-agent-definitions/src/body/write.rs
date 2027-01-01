@@ -183,7 +183,6 @@ impl AgentDefinitionsBody {
         self.put_next(call, over, sheet, content, &[], true)
     }
 
-    /// A save of every field.
     fn save_whole(
         &self,
         call: Call<'_>,

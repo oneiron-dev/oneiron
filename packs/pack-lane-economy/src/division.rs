@@ -349,7 +349,6 @@ fn with_none((ceilings, unallocated): (Vec<(Id, u64)>, u64)) -> (Vec<(Id, u64)>,
     (ceilings, unallocated, None)
 }
 
-/// One family's cost under `invalid_cost`.
 fn family_cost(tally: &SettledTally, invalid_cost: InvalidCost) -> u128 {
     let invalid = match invalid_cost {
         InvalidCost::CountsAsCost => tally.invalid_secs,

@@ -458,7 +458,6 @@ fn encoded<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("the pack's forms encode: every field is plain data")
 }
 
-/// The answer `output`, with the rows the act writes.
 fn answering<T: Serialize>(output: &T, batch: Batch) -> Answer {
     Answer {
         output: encoded(output),

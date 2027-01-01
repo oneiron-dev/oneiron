@@ -396,7 +396,6 @@ impl Thread {
     }
 }
 
-/// The session id the first line that names one carries.
 fn first_session_id<V: Borrow<Value>>(
     mut rows: impl Iterator<Item = (usize, Option<V>)>,
 ) -> Option<String> {

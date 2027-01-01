@@ -23,7 +23,6 @@ use std::collections::BTreeMap;
 /// The Gate's word for a fill whose ask a person answered with a no.
 const ASK_DENIED: &str = "gate.ask_denied";
 
-/// A failure as this pack keeps it: its lists and its text cut to the bounds.
 fn bounded(mut failure: Failure) -> Failure {
     failure.resets_at.truncate(bounds::RESETS);
     failure.detail = failure.detail.chars().take(bounds::NAME_BYTES / 4).collect();

@@ -208,7 +208,6 @@ impl Policy {
     }
 }
 
-/// The policy as it stands for this act.
 fn policy(cx: &ActContext) -> Result<Policy, Refusal> {
     match cx.settings.get(&keys::POLICY) {
         Some(Value::Map(fields)) => Policy::read(fields),

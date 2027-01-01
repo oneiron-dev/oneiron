@@ -253,7 +253,6 @@ fn stored<T: Serialize + DeserializeOwned>(row: &Row) -> Result<T, Refusal> {
     row.read_in_form().map_err(|_| invalid(format!("a stored row of {} does not read as its form", row.kind)))
 }
 
-/// A row of one of the pack's own tables, in its stored form by name.
 fn draft<T: Serialize>(key: RowKey, kind: Name, place: Place, value: &T) -> Result<Draft, Refusal> {
     Draft::in_form(key, kind, place, value).map_err(|_| invalid("a row does not write in its stored form"))
 }
@@ -283,7 +282,6 @@ fn no_such_entry(name: &Name) -> Refusal {
     Refusal::new(words::NO_SUCH_ENTRY, format!("the pack {PACK} has no verb, job or hook {name}"))
 }
 
-/// The two transports of this pack's own that wait for the core.
 fn transport_not_built() -> Refusal {
     Refusal::new(words::TRANSPORT_NOT_BUILT, "a hub over git or in a local folder waits for the core (a git read with no process, a bounded reader of a folder); a hub over HTTP, or one whose row names a pack that fills hubs.transport, is read today")
 }

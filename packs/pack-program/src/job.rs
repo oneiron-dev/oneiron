@@ -239,7 +239,6 @@ pub(crate) fn start(
     Ok(Start::Runs(job, placement))
 }
 
-/// The room of the caller's at `place` that it is in now.
 fn room_at(core: &dyn CoreCalls, place: Place) -> Result<Option<Id>, Refusal> {
     // A room at the head of the answer: its id, its place, whether the caller is in it now.
     let rooms: Vec<(Id, Place, bool)> = ask(core, &ROOMS, None, Vec::new())?;
@@ -251,7 +250,6 @@ fn room_at(core: &dyn CoreCalls, place: Place) -> Result<Option<Id>, Refusal> {
 
 type Platform = Vec<(String, String)>;
 
-/// The inputs as this machine reads them now, and what it is.
 fn inputs_now(
     core: &dyn CoreCalls,
     worktree: &str,

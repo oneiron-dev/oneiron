@@ -404,7 +404,6 @@ fn usage_of(response: &Value) -> Option<Usage> {
         .map(parse_usage)
 }
 
-/// Old `parse_responses_usage`.
 fn parse_usage(usage: &Value) -> Usage {
     let field = |value: &Value, key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
     let input = field(usage, "input_tokens");

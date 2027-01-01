@@ -1014,7 +1014,6 @@ fn vector_of_rows(axes: &[rows::AxisScored]) -> GoalVector {
         .collect()
 }
 
-/// The standing verdict "trade-off" of that id.
 fn standing_tradeoff(call: &Call, of: &VerdictRef) -> Result<VerdictRow, Refusal> {
     let found = verdict_rows(call, of.campaign, &[])?
         .into_iter()

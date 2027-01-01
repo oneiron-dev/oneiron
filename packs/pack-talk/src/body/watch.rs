@@ -122,13 +122,11 @@ impl Rule {
         [conversation.as_slice(), b"/watch/", &self.id().to_stored()].concat()
     }
 
-    /// The row of `subject` that `tail` names.
     fn key(&self, subject: Id, tail: &[u8]) -> RowKey {
         let key = [self.prefix().as_slice(), &subject.to_stored(), tail].concat();
         RowKey::new(kinds::WATCH_HIT, key)
     }
 
-    /// The row of `subject`'s hit of `slot`.
     fn hit_key(&self, subject: Id, slot: u64) -> RowKey {
         self.key(subject, &[HITS, &slot.to_be_bytes()].concat())
     }
@@ -494,7 +492,6 @@ fn due_now(
     }
 }
 
-/// A watch key's subject, and what follows it.
 fn subject_of(tail: &[u8]) -> Option<(Id, &[u8])> {
     let (subject, rest) = tail.split_at_checked(33)?;
     Some((Id::from_stored(subject)?, rest))

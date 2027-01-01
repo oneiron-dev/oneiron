@@ -134,7 +134,6 @@ impl Ask<'_> {
         self.args.writer_classes.as_deref().unwrap_or_default()
     }
 
-    /// Whether the row at `key` is by a writer the ask names.
     pub(super) fn wants_writer(&self, key: &RowKey) -> bool {
         is_by(self.writers(), self.core, self.view, key)
     }

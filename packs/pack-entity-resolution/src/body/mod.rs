@@ -53,7 +53,6 @@ impl ResolveBody {
         self.declaration.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
     }
 
-    /// The arguments of a verb's frame, decoded as its form.
     fn args<T: DeserializeOwned>(&self, name: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
         let verb = self.declaration.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| no_such_entry(name))?;
         let frame = read_input(verb, &cx.place, input)?;

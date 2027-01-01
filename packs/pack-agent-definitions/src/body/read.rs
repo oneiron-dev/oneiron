@@ -70,7 +70,6 @@ impl Stands {
         self.saves.iter().map(|(id, _)| *id)
     }
 
-    /// The saves that stopped it, by their ids.
     pub(super) fn stops(&self) -> impl Iterator<Item = Id> {
         self.saves
             .iter()

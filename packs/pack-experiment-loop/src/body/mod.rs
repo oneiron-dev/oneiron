@@ -166,12 +166,10 @@ pub(crate) fn done<T: Serialize>(output: &T, batch: Batch) -> Result<Answer, Ref
     })
 }
 
-/// A stored row of the pack's, read in its form by name.
 pub(crate) fn stored<T: Serialize + DeserializeOwned>(row: &Row, what: &str) -> Result<T, Refusal> {
     row.read_in_form().map_err(|_| unreadable(what))
 }
 
-/// A row of the pack's in the stored form by name.
 pub(crate) fn draft<T: Serialize>(
     key: RowKey,
     kind: Name,

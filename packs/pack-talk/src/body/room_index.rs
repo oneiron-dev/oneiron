@@ -2331,7 +2331,6 @@ pub(super) fn asks_marker_key(room: Id) -> RowKey {
 
 const ASKS_AND_JOB_ENDS_MARKER: &[u8] = b"indexed by ask and job end";
 
-/// Whether `room` already holds the current ask+job-end index marker.
 pub(super) fn asks_marker_current(call: &Call<'_>, room: Id) -> bool {
     call.view
         .get(&asks_marker_key(room))

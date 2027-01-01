@@ -309,7 +309,6 @@ pub fn longest_fit(text: &str, start: usize, limit: usize, fits: impl Fn(usize) 
     )
 }
 
-/// The char boundary at or before `at`.
 fn floor_boundary(text: &str, at: usize) -> usize {
     let mut at = at.min(text.len());
     while !text.is_char_boundary(at) {

@@ -245,7 +245,6 @@ pub(super) fn open_first(
     Ok(Some((row, batch)))
 }
 
-/// `documents.fork` by file.
 pub(super) fn fork_file(
     act: &Act,
     ForkFile {
@@ -313,7 +312,6 @@ fn quoted(
     replace.iter().map(anchored).collect()
 }
 
-/// `documents.edit` by file.
 pub(super) fn edit_file(
     act: &Act,
     EditFile {

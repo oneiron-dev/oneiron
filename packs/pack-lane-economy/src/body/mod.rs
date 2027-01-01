@@ -963,7 +963,6 @@ fn rule_named(value: &Value) -> Option<ShareRule> {
     ShareRule::of_name(value.as_name().map(Name::as_str).or(value.as_text())?)
 }
 
-/// The id of the lane at the act's place.
 fn lane_id(cx: &ActContext) -> Id {
     Id::of(
         purposes::LANE,
@@ -1001,7 +1000,6 @@ fn index_of(key: &RowKey) -> Option<u32> {
     Some(u32::from_be_bytes(key.key.last_chunk::<4>().copied()?))
 }
 
-/// The newest period the lane minted, with its index.
 fn newest_period(
     view: &dyn View,
     cx: &ActContext,

@@ -195,7 +195,6 @@ fn is_slack_id(id: &str) -> bool {
         && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
-/// The Slack id `value` holds under `key`, if it holds one.
 fn slack_id<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     str_field(value, key).filter(|id| is_slack_id(id))
 }

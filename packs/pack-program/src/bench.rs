@@ -377,7 +377,6 @@ fn lint_env(before: &[String], env: &[(String, String)]) -> Option<BTreeMap<Stri
     Some(lint)
 }
 
-/// The variable a word assigns, and its value.
 fn assignment(word: &str) -> Option<(&str, &str)> {
     let is_name = |name: &str| name.starts_with(|c: char| c == '_' || c.is_ascii_alphabetic());
     word.split_once('=').filter(|(name, _)| is_name(name))
@@ -471,14 +470,12 @@ pub fn plan_placement_with_env(
     }
 }
 
-/// The heavy folder a path of the worktree is, or lies in.
 fn heavy_folder(path: &str) -> Option<&'static str> {
     let path = path.trim_start_matches("./");
     let mut folders = HEAVY_PATH_PREFIXES.iter().copied();
     folders.find(|folder| path.starts_with(*folder) || path == folder.trim_end_matches('/'))
 }
 
-/// What a command's package flags select that is heavy.
 fn heavy_selected(words: &[String]) -> impl Iterator<Item = &'static str> {
     words.iter().enumerate().filter_map(move |(at, word)| {
         let package = match word.as_str() {
@@ -501,7 +498,6 @@ fn subcommands(words: &[String]) -> impl Iterator<Item = &str> {
     })
 }
 
-/// The name of the program a word starts, without its folder.
 fn program(word: &str) -> &str {
     word.rsplit_once('/').map_or(word, |(_, name)| name)
 }

@@ -50,7 +50,6 @@ pub fn count_tokens(text: &str) -> usize {
     frame::tokens_for_bytes(text.len())
 }
 
-/// The short handle a line shows for a row.
 fn handle(row: &RowKey) -> String {
     Id::of(PURPOSE_HANDLE, &[row.table.as_str().as_bytes(), &row.key]).short()
 }
@@ -382,7 +381,6 @@ fn cut_line(settled: &frame::Decision, drafted: &[Drafted], shares_scaled: bool)
     if said.is_empty() { Vec::new() } else { vec![format!("cut: {}", said.join(" · "))] }
 }
 
-/// What the layout asks of one section's filler.
 fn layout_state(layout: &Layout, section: &str) -> SectionLayoutState {
     let (fold, filter) = (layout.fold(section), layout.filter(section));
     SectionLayoutState { folded: fold.is_some(), keep: fold.map(|fold| fold.keep.clone()).unwrap_or_default(), who: filter.and_then(|filter| filter.who.clone()), status: filter.map(|filter| filter.status.clone()).unwrap_or_default() }
@@ -783,7 +781,6 @@ fn shown_section(draft: &Drafted, settled: &SettledSection, laid: &Section, fenc
     (FrameSection { key: draft.key.clone(), heading: laid.header_line(), part: draft.part, view, lines, total: draft.total }, drawn)
 }
 
-/// The rows a drafted section was made from.
 fn rows_of(draft: &Drafted) -> impl Iterator<Item = &RowKey> {
     let lines = draft.lines.iter().filter_map(|line| line.row.as_ref());
     lines.chain(&draft.undrawn).chain(&draft.of.behind)

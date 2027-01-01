@@ -1160,7 +1160,6 @@ pub(crate) struct EpochCount {
     pub watermark: u64,
 }
 
-/// The key of a run's count of epochs.
 fn count_key(run: Id) -> RowKey {
     RowKey::new(
         kinds::RUN_STATE,

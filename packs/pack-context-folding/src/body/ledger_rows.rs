@@ -68,7 +68,6 @@ pub(crate) fn handle_key(run: Id) -> RowKey {
     )
 }
 
-/// Reads the stored high-water mark for `run`, if any.
 fn read_handle_high_water(call: &Call<'_>, run: Id) -> (Option<Row>, u64) {
     let row = call.view.get(&handle_key(run));
     let last = row

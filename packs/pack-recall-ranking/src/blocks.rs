@@ -264,7 +264,6 @@ impl<'a> Said<'a> {
         Ok([self.count(name, within.clone())?, self.count(&cjk, within)?])
     }
 
-    /// Names, each with its weight.
     fn weights(&mut self, name: &str) -> Result<Vec<(&'a str, f64)>, String> {
         let text = self.text(name)?;
         let weights = text.split_whitespace().map(|one| {
@@ -417,7 +416,6 @@ impl Terms<'_> {
         })
     }
 
-    /// The score of each row.
     fn scores(&self, rows: &[RowAsked], held: &[Held], rarity: &[f64]) -> Vec<f64> {
         let words: f64 = held.iter().map(|row| row.words).sum();
         let mean = (words / held.len().max(1) as f64).max(1.0);

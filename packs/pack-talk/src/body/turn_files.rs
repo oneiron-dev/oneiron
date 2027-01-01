@@ -587,7 +587,6 @@ impl<'a> CommentResolver<'a> {
         }
     }
 
-    /// Holds each view under the messages it stands in.
     fn hold<'r>(&mut self, rows: impl Iterator<Item = &'r Row>) {
         for row in rows.filter_map(|row| row.read_in_form::<ViewRow>().ok()) {
             let row = Rc::new(row);

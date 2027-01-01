@@ -91,7 +91,6 @@ impl NotesBody {
         &self.declaration
     }
 
-    /// The verb's own form: the frame read as the verb's declaration says, then its `args` as the form.
     fn args_of<T: DeserializeOwned>(&self, verb: &Name, cx: &ActContext, input: &[u8]) -> Result<T, Refusal> {
         let decl = self.declaration.verbs.iter().find(|v| &v.name == verb).ok_or_else(|| no_such_entry(verb))?;
         let frame = read_input(decl, &cx.place, input)?;
@@ -191,7 +190,6 @@ impl CompiledBody for NotesBody {
     }
 }
 
-/// A read's answer: the output and no batch.
 pub(crate) fn read<T: Serialize>(output: &T) -> Result<Answer, Refusal> {
     wrote(output, Batch::new())
 }

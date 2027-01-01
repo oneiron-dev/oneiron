@@ -503,7 +503,6 @@ pub(super) fn antecedent_of(
     }
 }
 
-/// The mentions of an observation, as places in the turn.
 pub(super) fn mentions_of((turn, observation, _): &TagRead) -> Vec<MentionAt> {
     observation.mentions.iter().map(|m| MentionAt { turn: turn.clone(), message: m.message, start: m.start, end: m.end }).collect()
 }

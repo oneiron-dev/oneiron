@@ -290,7 +290,6 @@ impl Act<'_> {
         self.result_row(place, &row)
     }
 
-    /// The draft of a result, with its own id.
     pub(super) fn result_row(&self, place: Place, row: &ResultRow) -> Result<(Id, Draft), Refusal> {
         self.fits("the result", row.text.len(), ceilings::TEXT_BYTES)?;
         // One result for each try: a second finish of the same try meets the first one's key.
@@ -305,7 +304,6 @@ impl Act<'_> {
         done(&Moved { task, state, attempt }, batch)
     }
 
-    /// A caller's key fits its ceiling.
     pub(super) fn fits_a_callers_key(&self, key: Option<&[u8]>) -> Result<(), Refusal> {
         key.map_or(Ok(()), |key| self.fits("a caller's key", key.len(), ceilings::CALLER_KEY_BYTES))
     }

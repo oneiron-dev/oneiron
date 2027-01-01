@@ -318,7 +318,6 @@ fn asked_key(key: &Id) -> RowKey {
     RowKey::by_id(kinds::DELETE_ASKED, Id::of(purposes::DELETE_ASKED, &[key.as_bytes()]))
 }
 
-/// The key of a box's stop row.
 fn stopped_key(key: &Id) -> RowKey {
     RowKey::by_id(kinds::BOX_STOPPED, Id::of(purposes::BOX_STOPPED, &[key.as_bytes()]))
 }

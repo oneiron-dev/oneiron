@@ -221,7 +221,6 @@ fn guarded_answer(
     }
 }
 
-/// Entry point for `talk.wake.read`.
 pub(crate) fn read(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> {
     let input =
         decode_read_args(raw_args).map_err(|why| refuse(words::INPUT_UNREADABLE, why.into()))?;
@@ -261,7 +260,6 @@ fn guarded_read(call: &Call<'_>, args: WakeArgs) -> Result<Answer, Refusal> {
     Ok(done(&out, Batch::new()))
 }
 
-/// Entry point for `talk.wake.take`.
 pub(crate) fn take(call: &Call<'_>, raw_args: &[u8]) -> Result<Answer, Refusal> {
     let input =
         decode_take_args(raw_args).map_err(|why| refuse(words::INPUT_UNREADABLE, why.into()))?;

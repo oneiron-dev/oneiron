@@ -215,7 +215,6 @@ pub fn bounded(mut failure: Failure) -> Failure {
     failure
 }
 
-/// A failure of `class` whose detail is `detail`.
 fn failed(class: FailureClass, detail: &str) -> SlotAnswer {
     SlotAnswer::Failed(bounded(Failure {
         detail: detail.to_string(),
@@ -599,7 +598,6 @@ impl WireBody {
         (call, bytes)
     }
 
-    /// The port's answer to one request, as `request_out` hands it on.
     fn call_out(
         &self,
         route: &Route,
@@ -966,7 +964,6 @@ impl WireBody {
         Ok((vendor, host))
     }
 
-    /// The route's base path before the vendor's own path.
     fn under_base(route: &Route, built: WireRequest) -> WireRequest {
         WireRequest {
             path: format!("{}{}", route.base_path.trim_end_matches('/'), built.path),
@@ -1238,7 +1235,6 @@ impl WireBody {
     }
 }
 
-/// The hosted speech provider a codec name stands for.
 fn hosted(codec: &str) -> HostedWire {
     match codec {
         "cartesia.speech" => HostedWire::Cartesia,
@@ -1286,7 +1282,6 @@ fn counted(tokens: Option<u64>) -> Terminal {
     }
 }
 
-/// An entry's answer: the form's bytes.
 fn answered<T: Serialize>(value: &T) -> Answer {
     Answer {
         output: postcard::to_allocvec(value).expect("plain data"),

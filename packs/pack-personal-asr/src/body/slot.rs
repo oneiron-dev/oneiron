@@ -22,7 +22,6 @@ impl AsrBody {
         Name::parse(self.text(cx, &keys::RUNTIME_FILLED_BY)).ok()
     }
 
-    /// One call of an operation of `asr.runtime` at its filler.
     pub(crate) fn call_runtime<T: serde::de::DeserializeOwned>(&self, cx: &ActContext, core: &dyn CoreCalls, operation: Name, request: &[u8]) -> Runtime<T> {
         let Some(filler) = self.runtime(cx) else { return Runtime::Not(words::NO_RUNTIME.as_str().to_string()) };
         match core.call_port(&PortCall::new(ports::RUNTIME, operation).filled_by(filler), request, None) {

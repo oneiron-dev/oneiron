@@ -639,7 +639,6 @@ impl Floor {
     }
 }
 
-/// The order and the workload pinned for it.
 fn pinned(c: &Call, order: Id) -> Result<Option<(OrderRow, WorkloadRow)>, Refusal> {
     let row: Option<OrderRow> = stored(c, &RowKey::by_id(kinds::ORDER, order))?;
     let Some(row) = row else { return Ok(None) };
