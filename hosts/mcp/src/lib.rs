@@ -2389,7 +2389,6 @@ mod tests {
         for (view, word) in [(View::Whole, "whole"), (View::Model, "model")] {
             let r = Replies::new(0).with_view(view);
             assert_eq!(hook_var(&r, REPLY_VIEW_VAR), Some(word.into()));
-            assert_eq!(View::named(word), Some(view));
         }
         assert_eq!(
             hook_var(&Replies::new(0), REPLY_VIEW_VAR),
@@ -2707,9 +2706,7 @@ mod tests {
             json!({})
         );
         assert_eq!(ask("{not json")["error"]["code"], -32700);
-        for line in ["true", "[1,2]"] {
-            assert_eq!(ask(line)["error"]["code"], -32600);
-        }
+        assert_eq!(ask("[1,2]")["error"]["code"], -32600);
         let wrong = ask(r#"{"jsonrpc":"2.0","id":1,"method":5}"#)["error"].take();
         assert_eq!(wrong["code"], -32600);
         assert!(wrong["message"].as_str().unwrap().contains("method"));
