@@ -7,12 +7,17 @@
 
 use crate::forms::{
     ChoiceSelection, End, PartArgs, PostArgs, QuoteArgs, TurnPlacing, ViewAnchor, ViewPart,
-    ViewRevision, read_tail,
+    read_tail,
 };
 use crate::kept_forms::turn_row_key;
 use crate::kinds;
 use core_pack_api::base::fingerprint::{Id, Purpose};
+use core_pack_api::document::Version;
 use core_pack_api::rows::store::{BlobHash, RowKey};
+pub use forms_talk::{
+    CommentSeen, FileFacts, FilePartSeen, FileState, NotePartFacts, NotePartSeen, NotePartState,
+    TurnNotes, ViewRow, ViewSeen,
+};
 use serde::de::Error;
 use serde::ser::SerializeStruct;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -68,6 +73,70 @@ pub struct PlacedFile {
     pub elsewhere: bool,
 }
 
+/// The purpose of a note part's id: the act that posted it and its place among that post's notes.
+const PURPOSE_NOTE: Purpose = Purpose::new("talk.turn.note");
+
+/// The id of the note part that is the `index`th of those the act `act` posted.
+pub fn note_part_id(act: Id, index: u32) -> Id {
+    Id::of(
+        PURPOSE_NOTE,
+        &[act.to_stored().as_slice(), index.to_be_bytes().as_slice()],
+    )
+}
+
+/// The prefix of the rows of a turn's note parts: under the turn's kept key, so they go with the turn's erase.
+pub fn note_rows_prefix(room: Id, turn: Id) -> Vec<u8> {
+    [turn_row_key(room, turn).key.as_slice(), b"/note/"].concat()
+}
+
+pub fn note_row_key(room: Id, turn: Id, part: Id) -> RowKey {
+    let key = [note_rows_prefix(room, turn), part.to_stored().to_vec()].concat();
+    RowKey::new(kinds::TURN_NOTE, key)
+}
+
+/// A note as a post's JSON names it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotePart {
+    pub note: Id,
+    /// The version it is carried at; none: the note as it stands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<Version>,
+    /// What the poster's page shows of the note. It is taken so that a page may send its part as it holds it, and
+    /// dropped here: each read takes both from the note, under the reader's own view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+/// A note among the texts and the files of one post. Its bytes hold every field: it stands in a list.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacedNote {
+    /// How many of the post's text parts stand before it.
+    pub after: u32,
+    /// How many of the files and notes between the same two texts stand before it.
+    pub slot: u32,
+    pub note: Id,
+    pub pin: Option<Version>,
+}
+
+/// The body of a `talk.turn.note` row: one note part of a turn. It names the note and holds no word of it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoteRow {
+    /// It stands before the turn's message of this order, and after every message of a smaller one.
+    pub order: u32,
+    /// Its place among the turn's notes.
+    pub index: u32,
+    /// How many of the turn's files and notes of the same `order` stand before it, files taken out since among them.
+    pub slot: u32,
+    /// The note stood at the turn's own place when it was posted.
+    pub here: bool,
+    pub note: Id,
+    pub pin: Option<Version>,
+    /// The row that stands while the note does: what an erase of the note is asked by.
+    pub witness_key: Option<RowKey>,
+}
+
 /// Presentation of a text part, not a second part to index. `at` counts only texts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlacedView {
@@ -101,36 +170,9 @@ pub fn view_key(room: Id, turn: Id, part: Id) -> RowKey {
     RowKey::new(kinds::TURN_VIEW, key)
 }
 
-/// No copy of the lowering. All of these messages must be visible together to show the plan.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ViewRow {
-    pub turn: Id,
-    pub writer: Id,
-    pub messages: Vec<Id>,
-    pub revision: ViewRevision,
-    pub view: ViewPart,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ViewSeen {
-    pub part: Id,
-    pub blocks: Vec<Id>,
-    pub row: ViewRow,
-    /// Only a typed card has option ids. A component label never supplies them.
-    pub options: Vec<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommentSeen {
-    pub by_message: Id,
-    pub source: ViewAnchor,
-    /// Source author followed by the writer of this reply, from the two visible turns.
-    pub authors: [Id; 2],
-}
-
 /// The input of `talk.turn.post`. In the bytes a post of texts alone is [`PostArgs`] and nothing more, as every caller
 /// writes it; its files, in the order they are shown, follow it. In JSON a file stands among the `parts`, where the
-/// turn shows it: `{"text": ..}`, `{"file": ..}`, `{"file": .., "elsewhere": true}`, `{"text": ..}`.
+/// turn shows it: `{"text": ..}`, `{"file": ..}`, `{"file": .., "elsewhere": true}`, `{"note": ..}`, `{"text": ..}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PostInput {
     pub post: PostArgs,
@@ -142,7 +184,29 @@ pub struct PostInput {
     pub views: Vec<PlacedView>,
     pub comment: Option<ViewAnchor>,
     pub choice: Option<ChoiceSelection>,
+    /// The notes it carries, in the order they are shown. In the bytes they stand last, and only when there are some.
+    pub notes: Vec<PlacedNote>,
 }
+
+/// Whether the files and the notes stand in the order of the texts, each between two of them or at an end, and every
+/// note's `slot` is a place among those it stands with.
+fn in_order(files: &[PlacedFile], notes: &[PlacedNote], texts: usize) -> bool {
+    let fits = |last: Option<u32>| last.is_none_or(|after| after as usize <= texts);
+    let in_its_place = |beside: &[PlacedNote]| {
+        let after = beside[0].after;
+        let files = files.partition_point(|file| file.after <= after)
+            - files.partition_point(|file| file.after < after);
+        beside.is_sorted_by(|a, b| a.slot < b.slot)
+            && (beside[beside.len() - 1].slot as usize) < beside.len() + files
+    };
+    files.is_sorted_by_key(|file| file.after)
+        && notes.is_sorted_by_key(|note| note.after)
+        && fits(files.last().map(|file| file.after))
+        && fits(notes.last().map(|note| note.after))
+        && notes.chunk_by(|a, b| a.after == b.after).all(in_its_place)
+}
+
+const OUT_OF_ORDER: &str = "expected files and notes in the order of the texts they stand between";
 
 /// One part of a post's JSON as it is written.
 #[derive(Serialize)]
@@ -159,6 +223,9 @@ enum PartOut<'a> {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         elsewhere: bool,
     },
+    Note {
+        note: NotePart,
+    },
 }
 
 impl Serialize for PostInput {
@@ -170,12 +237,17 @@ impl Serialize for PostInput {
             views,
             comment,
             choice,
+            notes,
         } = self;
-        let extended = !views.is_empty() || comment.is_some() || choice.is_some();
+        let extended =
+            !views.is_empty() || comment.is_some() || choice.is_some() || !notes.is_empty();
         if files.is_empty() && !host_ended && !extended {
             return post.serialize(to);
         }
         if !to.is_human_readable() {
+            if !notes.is_empty() {
+                return (post, files, host_ended, views, comment, choice, notes).serialize(to);
+            }
             if extended {
                 return (post, files, host_ended, views, comment, choice).serialize(to);
             }
@@ -184,15 +256,33 @@ impl Serialize for PostInput {
             }
             return (post, files).serialize(to);
         }
-        let mut parts = Vec::with_capacity(post.parts.len() + files.len());
+        if !in_order(files, notes, post.parts.len()) {
+            return Err(serde::ser::Error::custom(OUT_OF_ORDER));
+        }
+        let mut parts = Vec::with_capacity(post.parts.len() + files.len() + notes.len());
         let mut files = files.iter().peekable();
+        let mut notes = notes.iter().peekable();
         let mut views = views.iter().peekable();
         for before in 0..=post.parts.len() {
-            while let Some(placed) = files.next_if(|placed| placed.after as usize == before) {
-                parts.push(PartOut::File {
-                    file: &placed.part,
-                    elsewhere: placed.elsewhere,
-                });
+            for slot in 0.. {
+                let here = |note: &&PlacedNote| note.after as usize == before && note.slot == slot;
+                if let Some(placed) = notes.next_if(here) {
+                    parts.push(PartOut::Note {
+                        note: NotePart {
+                            note: placed.note,
+                            pin: placed.pin.clone(),
+                            title: None,
+                            kind: None,
+                        },
+                    });
+                } else if let Some(placed) = files.next_if(|file| file.after as usize == before) {
+                    parts.push(PartOut::File {
+                        file: &placed.part,
+                        elsewhere: placed.elsewhere,
+                    });
+                } else {
+                    break;
+                }
             }
             if let Some(part) = post.parts.get(before) {
                 let view = views.next_if(|v| v.at as usize == before).map(|v| &v.view);
@@ -202,11 +292,6 @@ impl Serialize for PostInput {
                     view,
                 });
             }
-        }
-        if files.peek().is_some() {
-            return Err(serde::ser::Error::custom(
-                "expected files in the order of the texts they stand between",
-            ));
         }
         if views.peek().is_some() {
             return Err(serde::ser::Error::custom("expected views in text order"));
@@ -249,7 +334,7 @@ struct PostText {
     choice: Option<ChoiceSelection>,
 }
 
-/// One part of that JSON: a text, with what it quotes, or a file.
+/// One part of that JSON: a text, with what it quotes, a file or a note.
 #[derive(Deserialize)]
 struct PartText {
     #[serde(default)]
@@ -259,22 +344,28 @@ struct PartText {
     #[serde(default)]
     file: Option<FilePart>,
     #[serde(default)]
+    note: Option<NotePart>,
+    #[serde(default)]
     view: Option<ViewPart>,
     #[serde(default)]
     elsewhere: bool,
 }
 
 impl PostText {
-    /// The post with each file taken out from between its texts, as the bytes hold it.
+    /// The post with each file and note taken out from between its texts, as the bytes hold it.
     fn apart<E: Error>(self) -> Result<PostInput, E> {
         let (mut parts, mut files) = (Vec::with_capacity(self.parts.len()), Vec::new());
-        let mut views = Vec::new();
+        let (mut views, mut notes) = (Vec::new(), Vec::new());
+        // How many files and notes stand since the last text.
+        let mut slot = 0;
         for part in self.parts {
+            let after = u32::try_from(parts.len()).unwrap_or(u32::MAX);
             match part {
                 PartText {
                     text: Some(text),
                     quote,
                     file: None,
+                    note: None,
                     elsewhere: false,
                     view,
                 } => {
@@ -285,26 +376,48 @@ impl PostText {
                         });
                     }
                     parts.push(PartArgs { text, quote });
+                    slot = 0;
                 }
                 PartText {
                     text: None,
                     quote: None,
                     file: Some(part),
+                    note: None,
                     view: None,
                     elsewhere,
-                } => files.push(PlacedFile {
-                    after: u32::try_from(parts.len()).unwrap_or(u32::MAX),
-                    part,
-                    elsewhere,
-                }),
+                } => {
+                    files.push(PlacedFile {
+                        after,
+                        part,
+                        elsewhere,
+                    });
+                    slot += 1;
+                }
+                PartText {
+                    text: None,
+                    quote: None,
+                    file: None,
+                    note: Some(NotePart { note, pin, .. }),
+                    view: None,
+                    elsewhere: false,
+                } => {
+                    notes.push(PlacedNote {
+                        after,
+                        slot,
+                        note,
+                        pin,
+                    });
+                    slot += 1;
+                }
                 PartText {
                     text: None,
                     file: None,
+                    note: None,
                     ..
                 } => return Err(E::missing_field("text")),
                 _ => {
                     return Err(E::custom(
-                        "a part is a text, with what it quotes, or a file, kept here or elsewhere, not both",
+                        "a part is a text, with what it quotes, a file, kept here or elsewhere, or a note, and one of them alone",
                     ));
                 }
             }
@@ -322,6 +435,7 @@ impl PostText {
             views,
             comment: self.comment,
             choice: self.choice,
+            notes,
         })
     }
 }
@@ -344,6 +458,8 @@ impl<'de> Deserialize<'de> for PostInput {
             comment: Option<ViewAnchor>,
             #[serde(deserialize_with = "read_tail")]
             choice: Option<ChoiceSelection>,
+            #[serde(deserialize_with = "read_tail")]
+            notes: Vec<PlacedNote>,
         }
         let Wire {
             post,
@@ -352,13 +468,10 @@ impl<'de> Deserialize<'de> for PostInput {
             views,
             comment,
             choice,
+            notes,
         } = Wire::deserialize(from)?;
-        let texts = post.parts.len();
-        let in_order = files.is_sorted_by_key(|placed| placed.after);
-        if !in_order || files.last().is_some_and(|last| last.after as usize > texts) {
-            return Err(D::Error::custom(
-                "expected files in the order of the texts they stand between",
-            ));
+        if !in_order(&files, &notes, post.parts.len()) {
+            return Err(D::Error::custom(OUT_OF_ORDER));
         }
         Ok(PostInput {
             post,
@@ -367,6 +480,7 @@ impl<'de> Deserialize<'de> for PostInput {
             views,
             comment,
             choice,
+            notes,
         })
     }
 }
@@ -384,7 +498,8 @@ pub struct FileRow {
     pub part: Option<FilePart>,
 }
 
-/// The files of one turn as a read gives them.
+/// The files of one turn as a read gives them. Its notes ride here inside this crate alone: a read's answer gives them
+/// beside the files ([`TurnNotes`]), and a turn of notes and nothing else stands among no answer's files.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnFiles {
     pub turn: Id,
@@ -394,67 +509,24 @@ pub struct TurnFiles {
     pub views: Vec<ViewSeen>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<CommentSeen>,
+    #[serde(skip)]
+    pub notes: Vec<NotePartSeen>,
 }
 
-/// One file part as a read gives it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FilePartSeen {
-    /// What `talk.read.turn_file` and the take-out name it by.
-    pub part: Id,
-    /// It stands before the turn's message of this order, and after every message of a smaller one.
-    pub order: u32,
-    pub file: FileState,
-}
-
-/// What a reader is given of a part's file now. Only a file the reader may read has facts to tell.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FileState {
-    Shown(FileFacts),
-    /// This reader is not given the file, whatever the reason: it is kept where he may not read, its bytes are not
-    /// those the part names, or it stands no more and no erase of it is on record.
-    Withheld,
-    /// A file was here, and its erase is on record.
-    Erased,
-}
-
-/// The facts of a part's file, given without its bytes. In JSON what the poster did not state is left out.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct FileFacts {
-    pub file: Id,
-    pub version: u64,
-    pub name: String,
-    pub media_type: String,
-    pub bytes: u64,
-    pub hash: BlobHash,
-    #[serde(default)]
-    pub width: Option<u64>,
-    #[serde(default)]
-    pub height: Option<u64>,
-    #[serde(default)]
-    pub length_ms: Option<u64>,
-}
-
-impl Serialize for FileFacts {
-    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
-        // The bytes hold all three, stated or not: a form's bytes are its fields in order.
-        let all = !to.is_human_readable();
-        let stated = [
-            ("width", self.width),
-            ("height", self.height),
-            ("length_ms", self.length_ms),
-        ];
-        let given = stated.iter().filter(|(_, value)| all || value.is_some());
-        let mut facts = to.serialize_struct("FileFacts", 6 + given.clone().count())?;
-        facts.serialize_field("file", &self.file)?;
-        facts.serialize_field("version", &self.version)?;
-        facts.serialize_field("name", &self.name)?;
-        facts.serialize_field("media_type", &self.media_type)?;
-        facts.serialize_field("bytes", &self.bytes)?;
-        facts.serialize_field("hash", &self.hash)?;
-        for (name, value) in given {
-            facts.serialize_field(name, value)?;
+impl TurnFiles {
+    pub(crate) fn of(turn: Id) -> Self {
+        Self {
+            turn,
+            parts: Vec::new(),
+            views: Vec::new(),
+            comments: Vec::new(),
+            notes: Vec::new(),
         }
-        facts.end()
+    }
+
+    /// Whether it holds anything an answer gives among the files.
+    pub(crate) fn holds_files(&self) -> bool {
+        !self.parts.is_empty() || !self.views.is_empty() || !self.comments.is_empty()
     }
 }
 

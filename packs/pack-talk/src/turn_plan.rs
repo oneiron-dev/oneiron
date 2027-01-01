@@ -366,7 +366,7 @@ pub struct PostAsk {
     pub end: End,
     /// Set by `talk.turn.ask_again`: a request turn.
     pub asks_again: Option<AskAgain>,
-    /// A request turn holds no text, and a post that carries a file may hold none; every other post holds some.
+    /// A request turn holds no text, and a post that carries a file or a note may hold none; every other post holds some.
     pub may_be_empty: bool,
     /// Set by `talk.turn.job_end`: the new turn's named mark.
     pub mark: Option<crate::forms::TurnMark>,
@@ -460,7 +460,7 @@ impl PlanRefused {
     /// The refusal's text. For `talk.already_answered` the first answer's id is the text after the last space.
     pub fn reason(&self) -> String {
         match self {
-            PlanRefused::NothingToPost => "a post holds at least one part with text, or a file".into(),
+            PlanRefused::NothingToPost => "a post holds at least one part with text, a file or a note".into(),
             PlanRefused::Link(why) | PlanRefused::Quote(why) => why.to_string(),
             PlanRefused::MissingHead { head } => format!(
                 "head is left out and the room holds turns: head takes the turn this post follows. The room's head now: {} (talk.read.room gives it as head).",

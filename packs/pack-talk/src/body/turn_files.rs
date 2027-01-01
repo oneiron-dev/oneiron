@@ -3,6 +3,9 @@
 //!
 //! Who reads a file is decided by the place it is kept at, and by nothing here: each read asks the core for the
 //! version's row under the reader's own view (this pack hears `artifacts.version`), and the core gives it or not.
+//!
+//! A note part stands beside them. Who reads a note is the notes pack's to say: each read asks that pack what this
+//! reader is shown of it (`notes.attachment.view`), and a part whose note he is not shown says no more than that.
 
 use super::kept::{Ask, prefix_upper_bound};
 use super::{Call, done, refuse};
@@ -13,25 +16,32 @@ use crate::kept_forms::{
 };
 use crate::turn_files::{
     CommentSeen, FileFacts, FileNamed, FilePart, FilePartSeen, FileRead, FileRow, FileState,
-    PlacedFile, PostInput, ReadFileArgs, TurnFiles, ViewRow, ViewSeen, block_id, part_id, row_key,
-    rows_prefix, view_key, view_part_id,
+    NotePartFacts, NotePartSeen, NotePartState, NoteRow, PlacedFile, PlacedNote, PostInput,
+    ReadFileArgs, TurnFiles, ViewRow, ViewSeen, block_id, note_part_id, note_row_key,
+    note_rows_prefix, part_id, row_key, rows_prefix, view_key, view_part_id,
 };
 use crate::turn_messages::{revision, valid_view};
-use crate::turn_plan::{PlanRefused, PostPlan, pieces_count};
-use crate::{keys, kinds, words};
-use core_pack_api::Answer;
+use crate::turn_plan::{PlanRefused, PostAsk, PostPlan, check_ask, pieces_count};
+use crate::{keys, kinds, leans_on, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::document::Version;
 use core_pack_api::rows::conversation::ConversationId;
 use core_pack_api::rows::memory::{Filter, TABLE_ENTITY};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, ByteRange, Draft, Expected, Row, RowKey, View};
+use core_pack_api::{ActInput, Answer, InnerCall};
 use forms_artifacts::{VersionRow, version_key};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// A file of a post, and whether the vault keeps it at the act's own place.
 pub(crate) type Looked = (PlacedFile, bool);
+
+/// A note the post may carry, and the row that stands while that note does.
+pub(crate) type LookedNote = (PlacedNote, RowKey);
 
 /// A comment uses the normal reply and quote links. It stores no excerpt, label or second
 /// copy of its source. The keeper proves range, thread and branch as for every other quote.
@@ -43,6 +53,7 @@ pub(super) fn post(call: &Call<'_>, input: PostInput) -> Result<Answer, Refusal>
         views,
         comment,
         choice,
+        notes,
     } = input;
     let room = post.placing.room;
     if let Some(anchor) = comment {
@@ -74,15 +85,16 @@ pub(super) fn post(call: &Call<'_>, input: PostInput) -> Result<Answer, Refusal>
     }
     let mut proof = Batch::new();
     if let Some(selection) = choice {
-        if !files.is_empty() || !views.is_empty() || host_ended {
+        if !files.is_empty() || !notes.is_empty() || !views.is_empty() || host_ended {
             return Err(bad_view());
         }
         proof = super::choice::select(call, &mut post, selection)?;
     }
-    let ask = post_ask(call, &post, files, host_ended)?;
+    let ask = post_ask(call, post, files, notes.len(), host_ended)?;
     let mut answer = super::kept::keep(
         &Call {
             views: &views,
+            notes: &notes,
             ..*call
         },
         ask,
@@ -98,18 +110,25 @@ fn bad_view() -> Refusal {
     )
 }
 
-/// The ask of `talk.turn.post`. What needs no stored row is judged here: the texts and the files together are the
-/// parts `talk.turn.parts_max` counts, and each file's stated length is held against `talk.turn.file_bytes_max`.
+/// The ask of `talk.turn.post`. What needs no stored row is judged here: the texts, the files and the notes together are
+/// the parts `talk.turn.parts_max` counts, and each file's stated length is held against `talk.turn.file_bytes_max`. Of a
+/// note nothing is looked up here: whether the poster may post in this room is not known yet.
 fn post_ask(
     call: &Call<'_>,
-    post: &PostArgs,
+    post: PostArgs,
     files: Vec<PlacedFile>,
+    notes: usize,
     host_ended: bool,
 ) -> Result<Ask, Refusal> {
     let ceilings = call.body.ceilings(call.cx)?;
-    let parts = post.parts.len().saturating_add(files.len());
+    let parts = post
+        .parts
+        .len()
+        .saturating_add(files.len())
+        .saturating_add(notes);
     let largest = files.iter().map(|placed| placed.part.bytes).max();
-    let ask = Ask::post_with_files(call.cx, post, ceilings, None, files, host_ended)?;
+    let may_be_empty = !files.is_empty() || notes > 0;
+    check_ask(&post.placing, &post.parts, may_be_empty, ceilings).map_err(super::kept::refused)?;
     let too_many = |key, most, what| {
         Err(super::kept::refused(PlanRefused::TooMany {
             key,
@@ -126,10 +145,29 @@ fn post_ask(
         let what = "the bytes of one file of a post are";
         return too_many(keys::TURN_FILE_BYTES_MAX, most, what);
     }
-    Ok(ask)
+    let ask = PostAsk {
+        writer: call.cx.actor.id,
+        at: call.cx.at,
+        act: call.cx.act,
+        placing: post.placing,
+        parts: post.parts,
+        end: post.end,
+        asks_again: None,
+        may_be_empty,
+        mark: None,
+        from_stream: None,
+    };
+    Ok(Ask::Post {
+        ask: Box::new(ask),
+        stream: None,
+        stated: post.level,
+        files,
+        host_ended,
+    })
 }
 
-/// Each file of a post, looked for where the vault keeps it. Whoever may not post here was refused before this runs.
+/// Each file of a post, looked for where the vault keeps it, and its notes ([`look_for_notes`]). Whoever may not post here
+/// was refused before this runs.
 ///
 /// A file kept at the act's own place is read: its version holds the bytes the pin names. One kept elsewhere is not:
 /// a post reads only what everybody in the room may read, and what it read of another room's place would bar the turn
@@ -161,7 +199,82 @@ pub(super) fn looked_for(call: &Call<'_>, files: Vec<PlacedFile>) -> Result<Vec<
             )),
         }
     };
-    files.into_iter().map(look).collect()
+    let files = files.into_iter().map(look).collect::<Result<_, _>>()?;
+    look_for_notes(call)?;
+    Ok(files)
+}
+
+/// The notes pack's `AttachmentArgs` and `NoteAttachmentView`, field by field.
+#[derive(Serialize)]
+struct NoteAsked<'a> {
+    note: Id,
+    pin: Option<&'a Version>,
+}
+
+#[derive(Clone, Deserialize)]
+struct NoteShown {
+    note: Id,
+    title: String,
+    kind: String,
+    place: Place,
+    shared_at_place: bool,
+    pin_valid: bool,
+    witness_key: RowKey,
+}
+
+/// What the notes pack shows of each note asked for in one act: a note that stands in many turns of a page is asked
+/// for once.
+#[derive(Default)]
+struct NotesShown(BTreeMap<(Id, Option<Version>), Option<NoteShown>>);
+
+impl NotesShown {
+    /// The note as this act's caller is shown it, with a version of its own where one is named. `None` for every other
+    /// outcome: the caller's own power and this pack's are both asked of the call, and a call that waits shows nothing.
+    fn of(&mut self, call: &Call<'_>, note: Id, pin: &Option<Version>) -> Option<&NoteShown> {
+        let shown = self.0.entry((note, pin.clone())).or_insert_with(|| {
+            let asked = NoteAsked {
+                note,
+                pin: pin.as_ref(),
+            };
+            let input = ActInput {
+                args: postcard::to_allocvec(&asked).ok()?,
+                ..ActInput::default()
+            };
+            call.view.inner_read();
+            let verb = &leans_on::NOTES_ATTACHMENT_VIEW;
+            let InnerCall::Done(bytes) = call.core.call_verb(verb, &input.encode()) else {
+                return None;
+            };
+            let shown: NoteShown = postcard::from_bytes(&bytes).ok()?;
+            (shown.note == note && shown.pin_valid).then_some(shown)
+        });
+        shown.as_ref()
+    }
+}
+
+/// Each note of the post, as a turn may carry it: a live note at the turn's very place that every reader of the place
+/// reads, at a version of its own where one is named. A turn is read by everybody in the room, and an act that read a
+/// note of a narrower place, or one kept from some, would put what it read before them.
+fn look_for_notes(call: &Call<'_>) -> Result<(), Refusal> {
+    let mut shown = NotesShown::default();
+    let looked = call.notes.iter().map(|placed| {
+        shown
+            .of(call, placed.note, &placed.pin)
+            .filter(|note| note.shared_at_place && note.place == call.cx.place)
+            .map(|note| (placed.clone(), note.witness_key.clone()))
+            .ok_or_else(note_refused)
+    });
+    let looked = looked.collect::<Result<_, _>>()?;
+    call.validated_notes.replace(looked);
+    Ok(())
+}
+
+fn note_refused() -> Refusal {
+    refuse(
+        words::NOTE_REFUSED,
+        "a note of the post is no live note shared at this room's own place, or the version named is not one of its own"
+            .into(),
+    )
 }
 
 /// The place the file is kept at, when that is the act's own or one inside it and the act is shown the file. Memory
@@ -179,7 +292,7 @@ fn found_inside(call: &Call<'_>, file: Id) -> Option<Place> {
     found.first().map(|seen| seen.row.place)
 }
 
-/// The rows of a post's files, at the turn's place: each stands before the message that begins the text after it.
+/// The rows of a post's views, files and notes, at the turn's place: a file or a note stands before the message that begins the text after it.
 pub(super) fn rows(
     call: &Call<'_>,
     room: Id,
@@ -188,12 +301,14 @@ pub(super) fn rows(
     texts: &[PartArgs],
     files: &[Looked],
 ) -> Result<Vec<Draft>, Refusal> {
-    if files.is_empty() && call.views.is_empty() {
+    let notes = call.validated_notes.borrow();
+    if files.is_empty() && call.views.is_empty() && notes.is_empty() {
         return Ok(Vec::new());
     }
     let split_at = call.body.int(call.cx, &keys::MESSAGE_SPLIT_AT)?;
     let split_at = usize::try_from(split_at).unwrap_or(usize::MAX);
-    // The order each text begins at, and the one after the last text.
+    // The order each text begins at, and the one after the last text. A post always writes a message, one of no text
+    // where it has none, and a post that goes on with a turn counts its messages on from those that stand.
     let mut begins = vec![plan.messages.first().map_or(0, |first| first.row.order)];
     for part in texts {
         let pieces = pieces_count(part, split_at);
@@ -237,16 +352,22 @@ pub(super) fn rows(
                 .push(Draft::in_form(key, kinds::TURN_VIEW, place, &row).map_err(|_| bad_view())?);
         }
     }
-    if files.is_empty() {
+    if files.is_empty() && notes.is_empty() {
         return Ok(drafts);
     }
-    // A post that goes on with a turn goes on with the count of its files.
-    let held = match plan.new_turn {
-        Some(_) => Vec::new(),
-        None => held(call, conversation_of(room), plan.turn),
+    // A post that goes on with a turn goes on with the count of its files and of its notes.
+    let conversation = conversation_of(room);
+    let (held_files, held_notes) = match plan.new_turn {
+        Some(_) => (Vec::new(), Vec::new()),
+        None => (
+            held::<FileRow>(call, conversation, plan.turn),
+            held::<NoteRow>(call, conversation, plan.turn),
+        ),
     };
-    let first = held.iter().map(|(_, row, _)| row.index.saturating_add(1));
-    let first = first.max().unwrap_or(0);
+    let after_the_last = |indexes: &mut dyn Iterator<Item = u32>| {
+        indexes.max().map_or(0, |last| last.saturating_add(1))
+    };
+    let first = after_the_last(&mut held_files.iter().map(|(_, row, _)| row.index));
     let row = |(at, (placed, here)): (u32, &Looked)| {
         let row = FileRow {
             order: begins[placed.after as usize],
@@ -259,6 +380,48 @@ pub(super) fn rows(
     };
     for file in (0u32..).zip(files) {
         drafts.push(row(file)?);
+    }
+    if notes.is_empty() {
+        return Ok(drafts);
+    }
+    let first = after_the_last(&mut held_notes.iter().map(|(_, row, _)| row.index));
+    // How many files and notes stand before each message already, then before each text of this post: a text with no
+    // words makes no message, so what stands on both sides of it stands before the same one.
+    let mut standing: BTreeMap<u32, u32> = BTreeMap::new();
+    let orders = held_files.iter().map(|(_, row, _)| row.order);
+    for order in orders.chain(held_notes.iter().map(|(_, row, _)| row.order)) {
+        *standing.entry(order).or_default() += 1;
+    }
+    let mut beside = vec![0u32; begins.len()];
+    let placed = files.iter().map(|(file, _)| file.after);
+    for after in placed.chain(notes.iter().map(|(note, _)| note.after)) {
+        beside[after as usize] += 1;
+    }
+    let before_it = |(order, here): (&u32, u32)| {
+        let standing = standing.entry(*order).or_default();
+        let before = *standing;
+        *standing += here;
+        before
+    };
+    let before: Vec<u32> = begins.iter().zip(beside).map(before_it).collect();
+    for (at, (placed, witness)) in (0u32..).zip(notes.iter()) {
+        let after = placed.after as usize;
+        let row = NoteRow {
+            order: begins[after],
+            index: first.saturating_add(at),
+            slot: before[after].saturating_add(placed.slot),
+            // No note is carried from another place (`look_for_notes`).
+            here: true,
+            note: placed.note,
+            pin: placed.pin.clone(),
+            witness_key: Some(witness.clone()),
+        };
+        let key = note_row_key(room, plan.turn, note_part_id(call.cx.act, at));
+        let draft = Draft::in_form(key, kinds::TURN_NOTE, place, &row).map_err(|e| {
+            let why = format!("a note part does not encode as its form: {e}");
+            refuse(words::INPUT_UNREADABLE, why)
+        })?;
+        drafts.push(draft);
     }
     Ok(drafts)
 }
@@ -275,10 +438,29 @@ fn under_turn(conversation: ConversationId, turn: Id, family: &[u8]) -> Vec<u8> 
     [turn_row_key_in(conversation, turn).key.as_slice(), family].concat()
 }
 
-/// The rows of a turn's file parts with their ids, those taken out among them.
-fn held(call: &Call<'_>, conversation: ConversationId, turn: Id) -> Vec<(Id, FileRow, Row)> {
-    let prefix = under_turn(conversation, turn, b"/file/");
-    let rows = call.view.scan(&kinds::TURN_FILE, &prefix).into_iter();
+/// A kind of part that stands in a turn of its own right: its table, and its rows' family under the turn's key.
+trait PartRow: Serialize + DeserializeOwned {
+    const TABLE: Name;
+    const FAMILY: &'static [u8; 6];
+}
+
+impl PartRow for FileRow {
+    const TABLE: Name = kinds::TURN_FILE;
+    const FAMILY: &'static [u8; 6] = b"/file/";
+}
+
+impl PartRow for NoteRow {
+    const TABLE: Name = kinds::TURN_NOTE;
+    const FAMILY: &'static [u8; 6] = b"/note/";
+}
+
+/// A part's id, its row, and the row as stored.
+type Held<T> = (Id, T, Row);
+
+/// The rows of a turn's file parts, those taken out among them, or of its note parts, with their ids.
+fn held<T: PartRow>(call: &Call<'_>, conversation: ConversationId, turn: Id) -> Vec<Held<T>> {
+    let prefix = under_turn(conversation, turn, T::FAMILY);
+    let rows = call.view.scan(&T::TABLE, &prefix).into_iter();
     rows.filter_map(|(key, row)| Some((own_id(&key)?, row.read_in_form().ok()?, row)))
         .collect()
 }
@@ -286,15 +468,21 @@ fn held(call: &Call<'_>, conversation: ConversationId, turn: Id) -> Vec<(Id, Fil
 /// Whether the turn holds a file part the view gives: one look at its rows, at most one row read. A turn of files and
 /// no words is still somebody's words to the room (a screenshot dropped with nothing said).
 pub(super) fn holds_a_file(call: &Call<'_>, room: Id, turn: Id) -> bool {
-    let prefix = rows_prefix(room, turn);
-    let end = prefix_upper_bound(&prefix);
-    !call
-        .view
-        .scan_range(&kinds::TURN_FILE, &prefix, end.as_deref(), 1)
-        .is_empty()
+    holds_a_part(call, &kinds::TURN_FILE, &rows_prefix(room, turn))
 }
 
-/// Maximum room-wide file or view rows prefetched in a single bounded scan on multi-turn pages.
+/// [`holds_a_file`] of a note part.
+pub(super) fn holds_a_note(call: &Call<'_>, room: Id, turn: Id) -> bool {
+    holds_a_part(call, &kinds::TURN_NOTE, &note_rows_prefix(room, turn))
+}
+
+fn holds_a_part(call: &Call<'_>, table: &Name, prefix: &[u8]) -> bool {
+    let end = prefix_upper_bound(prefix);
+    let found = call.view.scan_range(table, prefix, end.as_deref(), 1);
+    !found.is_empty()
+}
+
+/// Maximum room-wide file, note or view rows prefetched in a single bounded scan on multi-turn pages.
 const PREFETCH_LIMIT: usize = 64;
 
 enum Lookup<T> {
@@ -303,7 +491,7 @@ enum Lookup<T> {
     Individual,
 }
 
-type Files = BTreeMap<Id, Vec<(Id, FileRow, Row)>>;
+type ByTurn<T> = BTreeMap<Id, Vec<Held<T>>>;
 type ViewLookup = Lookup<BTreeMap<(Id, Id), Row>>;
 
 /// A partial or unfamiliar index cannot rule out a matching part. Use per-turn
@@ -338,7 +526,32 @@ fn prefetch<T: Default>(
     Lookup::Cached(index)
 }
 
-/// The files of each of `turns` that holds one, for the reads that give a turn to their caller, beside its marks.
+/// [`prefetch`] of the file parts or the note parts of a whole room.
+fn prefetch_parts<T: PartRow>(
+    call: &Call<'_>,
+    prefix: &[u8],
+    end: Option<&[u8]>,
+) -> Lookup<ByTurn<T>> {
+    let insert = |parts: &mut ByTurn<T>, turn, part, row: Row| {
+        if let Ok(parsed) = row.read_in_form::<T>() {
+            parts.entry(turn).or_default().push((part, parsed, row));
+        }
+    };
+    prefetch(call, prefix, end, T::TABLE, T::FAMILY, insert)
+}
+
+impl<T: PartRow> Lookup<ByTurn<T>> {
+    /// The parts of one turn of the page; each turn is asked for once.
+    fn take(&mut self, call: &Call<'_>, conversation: ConversationId, turn: Id) -> Vec<Held<T>> {
+        match self {
+            Lookup::Empty => Vec::new(),
+            Lookup::Cached(by_turn) => by_turn.remove(&turn).unwrap_or_default(),
+            Lookup::Individual => held(call, conversation, turn),
+        }
+    }
+}
+
+/// The files and the notes of each of `turns` that holds one, for the reads that give a turn to their caller, beside its marks.
 pub(super) fn beside(call: &Call<'_>, turns: &[TurnSeen]) -> Vec<TurnFiles> {
     if !super::reactions::GIVES_TURNS.contains(call.verb) {
         return Vec::new();
@@ -347,31 +560,21 @@ pub(super) fn beside(call: &Call<'_>, turns: &[TurnSeen]) -> Vec<TurnFiles> {
         return Vec::new();
     };
     let conversation = conversation_of(room);
-    let (mut file_lookup, view_lookup) = if turns.len() == 1 {
+    let (mut file_lookup, mut note_lookup, view_lookup) = if turns.len() == 1 {
         let single = &turns[0];
         let views = if call.headers_only || single.messages.is_empty() {
             Lookup::Empty
         } else {
             Lookup::Individual
         };
-        (Lookup::Individual, views)
+        (Lookup::Individual, Lookup::Individual, views)
     } else {
-        // One bounded look for the whole page: in a room that never held a file/view no turn is
+        // One bounded look for the whole page: in a room that never held a file, a note or a view no turn is
         // asked; in a room with up to PREFETCH_LIMIT rows the single scan serves the entire page.
         let prefix = conversation_prefix_of(conversation);
         let end = prefix_upper_bound(&prefix);
-        let files = prefetch(
-            call,
-            &prefix,
-            end.as_deref(),
-            kinds::TURN_FILE,
-            b"/file/",
-            |files: &mut Files, turn, part, row| {
-                if let Ok(parsed) = row.read_in_form::<FileRow>() {
-                    files.entry(turn).or_default().push((part, parsed, row));
-                }
-            },
-        );
+        let files = prefetch_parts::<FileRow>(call, &prefix, end.as_deref());
+        let notes = prefetch_parts::<NoteRow>(call, &prefix, end.as_deref());
         let views = if call.headers_only {
             Lookup::Empty
         } else {
@@ -386,21 +589,21 @@ pub(super) fn beside(call: &Call<'_>, turns: &[TurnSeen]) -> Vec<TurnFiles> {
                 },
             )
         };
-        (files, views)
+        (files, notes, views)
     };
     let rich = !matches!(view_lookup, Lookup::Empty);
-    if matches!(file_lookup, Lookup::Empty) && !rich {
+    let no_part = matches!(file_lookup, Lookup::Empty) && matches!(note_lookup, Lookup::Empty);
+    if no_part && !rich {
         return Vec::new();
     }
+    let mut notes_shown = NotesShown::default();
     let mut sources = CommentResolver::new(room, conversation, &view_lookup);
     let mut out = Vec::new();
     for seen in turns {
-        let mut held = match &mut file_lookup {
-            Lookup::Empty => Vec::new(),
-            Lookup::Cached(by_turn) => by_turn.remove(&seen.turn).unwrap_or_default(),
-            Lookup::Individual => held(call, conversation, seen.turn),
-        };
+        let mut held = file_lookup.take(call, conversation, seen.turn);
         held.sort_by_key(|(part, row, _)| (row.order, row.index, *part));
+        let held_notes = note_lookup.take(call, conversation, seen.turn);
+        let notes = notes_seen(call, held_notes, &held, &mut notes_shown);
         let parts: Vec<FilePartSeen> = held
             .into_iter()
             .filter_map(|(part, row, stored)| {
@@ -420,16 +623,80 @@ pub(super) fn beside(call: &Call<'_>, turns: &[TurnSeen]) -> Vec<TurnFiles> {
         } else {
             (Vec::new(), Vec::new())
         };
-        if !parts.is_empty() || !views.is_empty() || !comments.is_empty() {
-            out.push(TurnFiles {
-                turn,
-                parts,
-                views,
-                comments,
-            });
+        let given = TurnFiles {
+            turn,
+            parts,
+            views,
+            comments,
+            notes,
+        };
+        if given.holds_files() || !given.notes.is_empty() {
+            out.push(given);
         }
     }
     out
+}
+
+/// The note parts of one turn as this act's reader is given them, in the order the turn shows them. `files`: its file
+/// parts in that order, those taken out among them, which the stored places count and the places given do not.
+fn notes_seen(
+    call: &Call<'_>,
+    mut notes: Vec<Held<NoteRow>>,
+    files: &[Held<FileRow>],
+    shown: &mut NotesShown,
+) -> Vec<NotePartSeen> {
+    notes.sort_by_key(|(part, row, _)| (row.order, row.slot, row.index, *part));
+    let mut files = files.iter().map(|(_, row, _)| row).peekable();
+    // The message the last note stood before, and how many parts stand before it there: stored, and given.
+    let (mut order, mut stored_before, mut given_before) = (None, 0, 0);
+    let mut seen = Vec::with_capacity(notes.len());
+    for (part, row, stored) in notes {
+        if order != Some(row.order) {
+            while files.next_if(|file| file.order < row.order).is_some() {}
+            (order, stored_before, given_before) = (Some(row.order), 0, 0);
+        }
+        while stored_before < row.slot
+            && let Some(file) = files.next_if(|file| file.order == row.order)
+        {
+            stored_before += 1;
+            given_before += u32::from(file.part.is_some());
+        }
+        seen.push(NotePartSeen {
+            part,
+            order: row.order,
+            slot: given_before,
+            state: note_state(call, row, &stored, shown),
+        });
+        stored_before += 1;
+        given_before += 1;
+    }
+    seen
+}
+
+/// What this act's reader is given of the note a part of a turn names. A note he is not shown is named by nothing here:
+/// not its id, nor the version, nor a word.
+fn note_state(
+    call: &Call<'_>,
+    row: NoteRow,
+    stored: &Row,
+    shown: &mut NotesShown,
+) -> NotePartState {
+    if let Some(note) = shown.of(call, row.note, &row.pin) {
+        return NotePartState::Shown(NotePartFacts {
+            note: row.note,
+            pin: row.pin,
+            title: note.title.clone(),
+            kind: Some(note.kind.clone()),
+        });
+    }
+    let stood_at = row.here.then_some(stored.place);
+    let memory = call.core.memory();
+    let erased = |witness: RowKey| memory.erase_recorded(call.view, &witness, stood_at);
+    if row.witness_key.is_some_and(erased) {
+        NotePartState::Erased
+    } else {
+        NotePartState::Withheld
+    }
 }
 
 /// Join only to the messages this read actually returned, not merely to a visible turn.

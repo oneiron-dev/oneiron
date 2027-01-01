@@ -126,7 +126,10 @@ fn the_declared_grants_and_limits_match_the_room_contract() {
     // declaration_pin freezes the exact schemas and defaults. These constraints survive deliberate upgrades.
     assert!(d.kinds.iter().all(|k| !KEPT_TABLES.contains(&k.name)));
     assert!(d.ports_filled.contains(&PORT_CONVERSATION_KEEPER));
-    assert_eq!(d.hears, [forms_artifacts::kinds::VERSION]);
+    assert_eq!(
+        d.hears,
+        [forms_artifacts::kinds::VERSION, crate::leans_on::NOTES_WITNESS]
+    );
     assert!(d.hooks.is_empty());
 
     let risky = [
@@ -678,7 +681,7 @@ fn a_job_end_is_a_named_mark_on_its_turn_and_words_alone_are_none() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.32.0 d53969625db0ab3fec30afc91ca0d324c3b91df251ea89ff11bc3e87d01e24a9",
+        "0.33.0 a643a5268d467dd8ce05cc01e180293cc33fb8d3d727b0cd0b0628f17969d651",
     );
 }
 

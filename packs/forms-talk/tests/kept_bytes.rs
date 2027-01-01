@@ -97,6 +97,13 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::TurnPlacing, pack_talk::forms::TurnPlacing>("TurnPlacing");
     kept.holds::<forms::TurnRead, pack_talk::forms::TurnRead>("TurnRead");
     kept.holds::<forms::TurnSeen, pack_talk::forms::TurnSeen>("TurnSeen");
+    // The parts of a turn that are no message. A note part is given in each of its three states.
+    kept.holds::<forms::CommentSeen, pack_talk::turn_files::CommentSeen>("CommentSeen");
+    kept.holds::<Vec<forms::FilePartSeen>, Vec<pack_talk::turn_files::FilePartSeen>>(
+        "FilePartSeen, every state",
+    );
+    kept.holds::<forms::TurnNotes, pack_talk::turn_files::TurnNotes>("TurnNotes, every state");
+    kept.holds::<forms::ViewSeen, pack_talk::turn_files::ViewSeen>("ViewSeen");
     kept.all_were_read();
 }
 

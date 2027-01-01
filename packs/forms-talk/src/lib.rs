@@ -8,8 +8,10 @@
 //! form: a line is added there and none is ever changed (`tests/kept_bytes.rs`).
 
 use core_pack_api::base::fingerprint::Id;
+use core_pack_api::document::Version;
 use core_pack_api::reaction_chain::Reactor;
 use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::store::BlobHash;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::cmp::Reverse;
 
@@ -500,4 +502,217 @@ fn tail<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Resul
     } else {
         Ok(T::deserialize(d).unwrap_or_default())
     }
+}
+
+/// No copy of the lowering. All of these messages must be visible together to show the plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewRow {
+    pub turn: Id,
+    pub writer: Id,
+    pub messages: Vec<Id>,
+    pub revision: ViewRevision,
+    pub view: ViewPart,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewSeen {
+    pub part: Id,
+    pub blocks: Vec<Id>,
+    pub row: ViewRow,
+    /// Only a typed card has option ids. A component label never supplies them.
+    pub options: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentSeen {
+    pub by_message: Id,
+    pub source: ViewAnchor,
+    /// Source author followed by the writer of this reply, from the two visible turns.
+    pub authors: [Id; 2],
+}
+
+/// One file part as a read gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FilePartSeen {
+    /// What `talk.read.turn_file` and the take-out name it by.
+    pub part: Id,
+    /// It stands before the turn's message of this order, and after every message of a smaller one.
+    pub order: u32,
+    pub file: FileState,
+}
+
+/// What a reader is given of a part's file now. Only a file the reader may read has facts to tell.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum FileState {
+    Shown(FileFacts),
+    /// This reader is not given the file, whatever the reason: it is kept where he may not read, its bytes are not
+    /// those the part names, or it stands no more and no erase of it is on record.
+    Withheld,
+    /// A file was here, and its erase is on record.
+    Erased,
+}
+
+/// The facts of a part's file, given without its bytes. In JSON what the poster did not state is left out.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct FileFacts {
+    pub file: Id,
+    pub version: u64,
+    pub name: String,
+    pub media_type: String,
+    pub bytes: u64,
+    pub hash: BlobHash,
+    #[serde(default)]
+    pub width: Option<u64>,
+    #[serde(default)]
+    pub height: Option<u64>,
+    #[serde(default)]
+    pub length_ms: Option<u64>,
+}
+
+impl Serialize for FileFacts {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        // The bytes hold all three, stated or not: a form's bytes are its fields in order.
+        let all = !to.is_human_readable();
+        let stated = [
+            ("width", self.width),
+            ("height", self.height),
+            ("length_ms", self.length_ms),
+        ];
+        let given = stated.iter().filter(|(_, value)| all || value.is_some());
+        let mut facts = to.serialize_struct("FileFacts", 6 + given.clone().count())?;
+        facts.serialize_field("file", &self.file)?;
+        facts.serialize_field("version", &self.version)?;
+        facts.serialize_field("name", &self.name)?;
+        facts.serialize_field("media_type", &self.media_type)?;
+        facts.serialize_field("bytes", &self.bytes)?;
+        facts.serialize_field("hash", &self.hash)?;
+        for (name, value) in given {
+            facts.serialize_field(name, value)?;
+        }
+        facts.end()
+    }
+}
+
+/// What a message shows of a note its turn carries: the note itself, and its title and kind as they stand now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotePartFacts {
+    pub note: Id,
+    /// The version the turn carries the note at; `None`: the note as it stands.
+    pub pin: Option<Version>,
+    pub title: String,
+    pub kind: Option<String>,
+}
+
+/// What a reader is given of a part's note now. Only a note the reader may read has facts to tell, its id among them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NotePartState {
+    Shown(NotePartFacts),
+    /// This reader is not given the note, whatever the reason: he may not read it, it is archived, or it stands no
+    /// more and no erase of it is on record.
+    Withheld,
+    /// A note was here, and its erase is on record.
+    Erased,
+}
+
+/// One note part of a turn as a read gives it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotePartSeen {
+    pub part: Id,
+    /// It stands before the turn's message of this order, and after every message of a smaller one.
+    pub order: u32,
+    /// Its place among the parts given, files and notes, that stand before that same message: as many of them stand
+    /// before it. The files of that order fill the places no note holds.
+    pub slot: u32,
+    pub state: NotePartState,
+}
+
+/// The notes of one turn as a read gives them, in the order the turn shows them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnNotes {
+    pub turn: Id,
+    pub parts: Vec<NotePartSeen>,
+}
+
+/// `talk.read.turn` with the notes of the turn, which stand last in its answer. [`TurnRead`] is the start of these
+/// bytes; the relay's evidence, the files and the views between the two are read past.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TurnReadWithNotes {
+    pub read: TurnRead,
+    /// Empty, or the one turn read.
+    pub turn_notes: Vec<TurnNotes>,
+}
+
+impl<'de> Deserialize<'de> for TurnReadWithNotes {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            #[derive(Deserialize)]
+            struct Text {
+                turn: Option<TurnSeen>,
+                #[serde(default)]
+                exchange: Option<[ExchangeRun; 2]>,
+                #[serde(default)]
+                turn_notes: Vec<TurnNotes>,
+            }
+            let Text {
+                turn,
+                exchange,
+                turn_notes,
+            } = Text::deserialize(from)?;
+            return Ok(Self {
+                read: TurnRead { turn, exchange },
+                turn_notes,
+            });
+        }
+        // The publisher's `RelayEvidence`, field by field.
+        type Relay = (u32, [Id; 6], RelaySource, Option<Id>, Option<String>);
+        #[derive(Deserialize)]
+        struct Bytes {
+            read: TurnRead,
+            #[serde(rename = "relay", deserialize_with = "read_tail")]
+            _relay: Option<Relay>,
+            #[serde(rename = "files", deserialize_with = "read_tail")]
+            _files: Vec<(Id, Vec<FilePartSeen>)>,
+            #[serde(rename = "rich", deserialize_with = "read_tail")]
+            _rich: Vec<(Id, Vec<ViewSeen>, Vec<CommentSeen>)>,
+            #[serde(deserialize_with = "read_tail")]
+            turn_notes: Vec<TurnNotes>,
+        }
+        let Bytes {
+            read, turn_notes, ..
+        } = Bytes::deserialize(from)?;
+        Ok(Self { read, turn_notes })
+    }
+}
+
+/// Postcard does not apply `serde(default)` at EOF. Ask for one trailing field:
+/// its slice reader gives no size hint for a tuple with fewer bytes left than
+/// fields. For one field that is exactly zero bytes. Even one byte present must
+/// decode as a complete field, never a partial attribution.
+pub fn read_tail<'de, D, T>(from: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    if from.is_human_readable() {
+        return T::deserialize(from);
+    }
+    struct Tail<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de> + Default> serde::de::Visitor<'de> for Tail<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("trailing attribution")
+        }
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            if seq.size_hint().is_none() {
+                return Ok(T::default());
+            }
+            seq.next_element()?
+                .ok_or_else(|| serde::de::Error::missing_field("attribution"))
+        }
+    }
+    from.deserialize_tuple(1, Tail(std::marker::PhantomData))
 }

@@ -1,5 +1,7 @@
 //! A stand-in for another pack that writes entities talk reads (`notes.note`, `tools.event_wake`): one entity kind,
-//! which a caller writes by `<pack>.put` and the pack's own job writes for `<pack>.tell`.
+//! which a caller writes by `<pack>.put` and the pack's own job writes for `<pack>.tell`. It declares what
+//! talk names of the pack it stands for, the kinds talk hears and the powers talk asks for: a build that holds a pack and
+//! not a name another pack uses of it is refused.
 
 use crate::laboratory::{decode, raw};
 use crate::publisher::{Act, Publisher};
@@ -35,6 +37,12 @@ pub(super) fn entities(pack: &str, kind: Name) -> Publisher {
         KindDecl::new(kind, TABLE_ENTITY, Shape::Entity { document }),
         KindDecl::new(name("told"), name("told"), Shape::Table),
     ];
+    let own = format!("{pack}.");
+    let talk = pack_talk::declaration();
+    let named = |name: &Name| name.as_str().starts_with(&own);
+    let heard = talk.hears.into_iter().filter(named);
+    d.kinds
+        .extend(heard.map(|heard| KindDecl::new(heard.clone(), heard, Shape::Table)));
     d.effects = vec![EffectDecl {
         name: name("rows"),
         guarded: false,
@@ -56,6 +64,9 @@ pub(super) fn entities(pack: &str, kind: Name) -> Publisher {
         )
     };
     d.verbs = vec![write("put"), write("tell"), write("job")];
+    let asked = talk.grant_asked.powers.into_iter().filter(named);
+    d.verbs
+        .extend(asked.map(|power| VerbDecl::read(power, name("form"), name("form"))));
     d.grant_asked.powers = [name("job"), READ].into_iter().collect();
     Publisher::new(d, write_entity)
 }

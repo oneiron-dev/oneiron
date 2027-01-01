@@ -17,8 +17,8 @@ mod turn_files;
 mod watch;
 
 use crate::forms::{
-    AskAgainArgs, HeadMoveArgs, ReadRepliesArgs, ReadRoomInput, ReadSpanArgs, ReadThreadInput,
-    ReadTurnArgs, ReadTurnModelsArgs, SessionCloseArgs,
+    AskAgainArgs, HeadMoveArgs, PartsNoteSupported, ReadRepliesArgs, ReadRoomInput, ReadSpanArgs,
+    ReadThreadInput, ReadTurnArgs, ReadTurnModelsArgs, SessionCloseArgs,
 };
 use crate::turn_plan::Ceilings;
 use crate::{declaration, keys, verbs, words};
@@ -54,6 +54,11 @@ pub(crate) struct Call<'a> {
     /// The optional plans for the post's texts. Only the keeper that writes those messages
     /// attaches their views, in the same batch and at the same place.
     pub views: &'a [crate::turn_files::PlacedView],
+    /// The notes of the post as its input names them: nothing is known of them yet.
+    pub notes: &'a [crate::turn_files::PlacedNote],
+    /// The same notes, each once the post may carry it. `turn_files::looked_for` puts them here, after the poster was
+    /// let into the room, and `turn_files::rows` writes these alone.
+    pub validated_notes: &'a std::cell::RefCell<Vec<turn_files::LookedNote>>,
     pub headers_only: bool,
 }
 
@@ -291,6 +296,7 @@ impl CompiledBody for TalkBody {
             strictest: std::cell::Cell::new(None),
             track_strictest: tracks_strictest(name),
         };
+        let validated_notes = Default::default();
         let call = Call {
             body: self,
             verb: name,
@@ -298,6 +304,8 @@ impl CompiledBody for TalkBody {
             view: &served,
             core,
             views: &[],
+            notes: &[],
+            validated_notes: &validated_notes,
             headers_only: false,
         };
         let is = |verb: &Name| name == verb;
@@ -413,6 +421,9 @@ impl CompiledBody for TalkBody {
             )
         } else if is(&verbs::READ_TURN_FILE) {
             turn_files::read(&call, self.args(name, cx, input)?)
+        } else if is(&verbs::PARTS_NOTE) {
+            self.args::<()>(name, cx, input)?;
+            Ok(done(&PartsNoteSupported { supported: true }, Batch::new()))
         } else if is(&verbs::READ_TURN_MODELS) {
             let rows = self.most(cx, &keys::READ_TURN_MODELS_MAX)?;
             kept::keep(

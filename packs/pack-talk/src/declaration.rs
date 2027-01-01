@@ -2,7 +2,9 @@
 
 use crate::forms::names as form;
 use crate::lead_defaults;
-use crate::{PACK, board_section, effects, keys, kinds, ports, powers, receipts, verbs, words};
+use crate::{
+    PACK, board_section, effects, keys, kinds, leans_on, ports, powers, receipts, verbs, words,
+};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles;
@@ -24,7 +26,9 @@ use core_pack_api::{
 // marked `Carried`, the carrier's own, confers no standing).
 // 0.8.0: the read talk.read.last_activity, for each room a caller names the moment of the
 // newest turn it is shown there.
-pub const VERSION: Version = Version::new(0, 32, 0);
+// 0.33.0: a turn carries notes (the kind talk.turn.note, talk.parts.note); the pack hears notes.witness and asks for
+// notes.brief.view.
+pub const VERSION: Version = Version::new(0, 33, 0);
 
 /// Today's values of the keys (the old constants; the design's part 5).
 pub const SESSION_IDLE_AFTER_S: i64 = 1200;
@@ -63,6 +67,7 @@ pub fn declaration() -> Declaration {
     );
     d.kinds.push(reaction());
     d.kinds.push(turn_file());
+    d.kinds.push(turn_note());
     d.kinds.push(
         KindDecl::new(kinds::TURN_VIEW, kinds::TURN_VIEW, Shape::Table).goes_with(&[kinds::TURN]),
     );
@@ -70,7 +75,9 @@ pub fn declaration() -> Declaration {
     d.kinds.push(turn_edit_purge());
     // A file part's name, media type and bytes are the kept version's own. This pack is given that row where every
     // reader of its act may read the file, and nowhere else: the artifacts pack declares who reads it.
-    d.hears = vec![forms_artifacts::kinds::VERSION];
+    // Of a note it hears the row that stands while the note does, which holds no word of it: so it may be told of an
+    // erase. What a note part shows is the notes pack's own answer to the reader.
+    d.hears = vec![forms_artifacts::kinds::VERSION, leans_on::NOTES_WITNESS];
     d.effects = vec![EffectDecl {
         name: effects::ROWS,
         guarded: false,
@@ -132,6 +139,8 @@ pub fn declaration() -> Declaration {
         verbs::BOARD_SECTION,
         core_pack_api::decls::grant::powers::READ,
         Name::new("gpu.result.delivery"),
+        // A note part is read for the turn's reader: under their power and this one, whichever gives less.
+        leans_on::NOTES_BRIEF_VIEW,
     ]
     .into_iter()
     .collect();
@@ -158,6 +167,7 @@ pub fn declaration() -> Declaration {
     // A turn of an old room may need the room's roster, so it is tried on the Gate's own thread first.
     d.verb_marks = vec![
         (verbs::READ_ROOM, VerbMark::ReadBeside),
+        (verbs::PARTS_NOTE, VerbMark::ReadBeside),
         (verbs::READ_TURN, VerbMark::ReadBesideOnTheGatesThread),
     ];
     d
@@ -248,6 +258,11 @@ fn reaction() -> KindDecl {
 /// One file part of a turn (`body::turn_files`), keyed under its turn: it travels with the turn and goes with its erase.
 fn turn_file() -> KindDecl {
     KindDecl::new(kinds::TURN_FILE, kinds::TURN_FILE, Shape::Table).goes_with(&[kinds::TURN])
+}
+
+/// One note part of a turn (`body::turn_files`), keyed under its turn as a file part is.
+fn turn_note() -> KindDecl {
+    KindDecl::new(kinds::TURN_NOTE, kinds::TURN_NOTE, Shape::Table).goes_with(&[kinds::TURN])
 }
 
 /// One edit of a message (`body::edits`), keyed under its turn: it travels with the turn and goes with its erase. The
@@ -507,6 +522,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
             form::READ_TURN_FILE_ARGS,
             form::TURN_FILE_READ,
         ),
+        read(verbs::PARTS_NOTE, form::NOTHING, form::PARTS_NOTE_SUPPORTED),
         read(
             verbs::READ_TURN_MODELS,
             form::READ_TURN_MODELS_ARGS,

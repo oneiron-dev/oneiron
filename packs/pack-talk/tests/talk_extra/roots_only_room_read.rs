@@ -415,6 +415,7 @@ fn roots_and_file_parts_have_unambiguous_page_tails() {
         parts,
         views: vec![],
         comments: vec![],
+        notes: vec![],
     }];
     assert_eq!(decode::<RoomPageWithFiles>(&raw(&page)), page);
     assert_eq!(of_json::<RoomPageWithFiles>(json!(page)), page);
