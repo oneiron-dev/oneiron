@@ -1,6 +1,3 @@
-//! GR29 and GR30: every body of Grant's rows, written by Grant's own writer (`rows::draft`) or in the
-//! stored form, reads back by the one reader (`rows::read_body`) as the value written.
-
 use super::*;
 use crate::pass::{Pass, PassId};
 use crate::replay::{KIND_NONCE, SpentNonce, TABLE_NONCE, nonce_key};
@@ -9,14 +6,31 @@ use core_rows::store::{Draft, RowKey};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// Writes `value` under `key` by both writers in turn and reads it back by the one reader.
-fn reads_back<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(key: RowKey, kind: Name, value: &T) {
-    let drafts = [crate::rows::draft(key.clone(), kind.clone(), vault_place(), value), Draft::in_form(key.clone(), kind.clone(), vault_place(), value).expect("a stored form")];
-    for (n, draft) in drafts.into_iter().enumerate() {
-        let (store, mut write) = Store::open_in_memory();
-        apply(&mut write, Batch::new().put(draft));
-        let row = store.snapshot().get(&key).expect("the row landed");
-        assert_eq!(read_body::<T>(&row).as_ref(), Some(value), "{kind}, writer {n}: read back as written");
+pub(crate) fn reads_back<T>(key: RowKey, kind: Name, value: &T)
+where
+    T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug,
+{
+    let named = Draft::in_form(key.clone(), kind, vault_place(), value).unwrap();
+    let (source, mut writer) = Store::open_in_memory();
+    apply(&mut writer, Batch::new().put(named));
+    let view = source.snapshot();
+    let row = view.get(&key).expect("named row");
+    assert_eq!(read_body::<T>(&row).as_ref(), Some(value));
+
+    let (target, mut writer) = Store::open_in_memory();
+    let batch = if key.table == TABLE_NONCE {
+        let spent = read_body::<SpentNonce>(&row).unwrap();
+        crate::replay::spend_nonce(&target.snapshot(), &spent, vault_place()).unwrap()
+    } else {
+        let (part, bad) = rows::part_from_rows(&view);
+        assert!(bad.is_empty(), "{bad:?}");
+        rows::rewrite_rows(&target.snapshot(), &part, &vault_place())
+    };
+    apply(&mut writer, batch);
+    let emitted = target.snapshot().get(&key).expect("projected row");
+    assert_eq!(read_body::<T>(&emitted).as_ref(), Some(value));
+    if key.table != TABLE_GUEST {
+        assert_eq!(emitted.body, postcard::to_allocvec(value).unwrap());
     }
 }
 
@@ -48,9 +62,6 @@ struct BasePact {
     guests: BTreeMap<GrantId, GuestGrant>,
 }
 
-/// Door (the second MED of the third reading; the lead's rule 2): a pact row written by the base, positionally
-/// and without `moves`, still reads on one machine as the pact it was, with no two-Owner moves; it is not dropped
-/// as unreadable with its guests.
 #[test]
 fn a_pact_row_written_by_the_base_still_reads() {
     let guest = GuestGrant { id: GrantId::of(&[b"g"]), guest: id("guest"), powers: [GuestPower::Read].into(), place: vault_place(), state: GrantState::Standing };
