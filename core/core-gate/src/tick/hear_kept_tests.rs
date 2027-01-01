@@ -2,14 +2,17 @@
 //! writer's membership and the exact places served by this batch of turns.
 
 use super::*;
+use crate::call::tests::encode;
+use crate::call::tests::rooted::Vault;
 use crate::core_body::part_a::scope::{
     ADD_TO_ROOM, ADD_TO_THREAD, History, MAKE_ROOM, Nothing, REMOVE_FROM_ROOM, RoomAdd, RoomMember,
     START_THREAD, ThreadAdd,
 };
-use crate::open::vault_place;
+use crate::open::{Start, vault_place};
 use crate::types::ReceiptEnd;
-use crate::walk::bench::{Bench, at, done, done_as, open_with};
+use crate::walk::bench::{done, done_as};
 use crate::walk::conversation::{Session, insert};
+use crate::walk::paired::disk;
 use crate::walk::verbs::{Call, verbs};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
@@ -22,10 +25,10 @@ use core_pack_api::{
 use core_people::{PersonId, PersonKind};
 use core_rows::conversation::{ConversationId, SessionId, TABLE_TURN, TurnBody, TurnId, Within};
 use core_rows::memory::{WriteContext, Writer, WriterClass};
-use core_rows::scope::{Axis, Moment, Place, ScopeValue, Window, level};
-use core_rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Shape, View};
+use core_rows::scope::{Axis, Place, Sight, Window, level};
+use core_rows::store::{Draft, KindDecl, ReaderRule, RowKey, Shape, View};
 use proofs_host::openings::at as frame_at;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::sync::{Arc, Mutex};
 
 const P: Purpose = Purpose::new("test.gate.hear_kept");
@@ -53,55 +56,36 @@ fn place_rel(tag: &str) -> Place {
     }
 }
 
-fn encode<T: Serialize>(v: &T) -> Vec<u8> {
-    postcard::to_allocvec(v).expect("plain data encodes")
-}
-
 fn decode<T: for<'de> Deserialize<'de>>(bytes: &[u8]) -> T {
     postcard::from_bytes(bytes).expect("plain data decodes")
+}
+
+fn wake_kind() -> KindDecl {
+    KindDecl::new(EAR_WAKE, EAR_WAKE, Shape::Table).read_by(ReaderRule::ReadersOfSources)
 }
 
 fn ear_decl(declare_read_roster: bool) -> Declaration {
     let mut d = Declaration::new(EAR, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
-    d.kinds =
-        vec![KindDecl::new(EAR_WAKE, EAR_WAKE, Shape::Table).read_by(ReaderRule::ReadersOfSources)];
+    d.kinds = vec![wake_kind()];
     d.effects = vec![EffectDecl {
         name: EAR_KEEP,
         guarded: false,
     }];
     d.hears = vec![TABLE_TURN];
-    let heard_verb = VerbDecl {
-        callers: Callers::CoreOnly,
-        ..VerbDecl::write(
-            EAR_HEARD,
-            EAR_FORM,
-            EAR_FORM,
-            core_checkin::classes::STANDING_GRANT_WORK,
-            Undo::Unstated,
-            &[EAR_KEEP],
-        )
-    };
-    let probe_verb = VerbDecl::write(
-        EAR_PROBE,
-        EAR_FORM,
-        EAR_FORM,
-        core_checkin::classes::REVERSIBLE_WORK,
-        Undo::Unstated,
-        &[EAR_KEEP],
-    );
-    let write_wake_verb = VerbDecl {
-        place: core_pack_api::PlaceFrom::Input,
-        ..VerbDecl::write(
-            EAR_WRITE_WAKE,
-            EAR_FORM,
-            EAR_FORM,
-            core_checkin::classes::REVERSIBLE_WORK,
-            Undo::Unstated,
-            &[EAR_KEEP],
-        )
-    };
-    d.verbs = vec![heard_verb, probe_verb, write_wake_verb];
+    let write =
+        |name, class| VerbDecl::write(name, EAR_FORM, EAR_FORM, class, Undo::Unstated, &[EAR_KEEP]);
+    d.verbs = vec![
+        VerbDecl {
+            callers: Callers::CoreOnly,
+            ..write(EAR_HEARD, core_checkin::classes::STANDING_GRANT_WORK)
+        },
+        write(EAR_PROBE, core_checkin::classes::REVERSIBLE_WORK),
+        VerbDecl {
+            place: core_pack_api::PlaceFrom::Input,
+            ..write(EAR_WRITE_WAKE, core_checkin::classes::REVERSIBLE_WORK)
+        },
+    ];
     d.jobs = vec![
         JobDecl::hearing(EAR_HEARD).under_power(EAR_HEARD),
         JobDecl::new(EAR_PROBE, When::PerArming).under_power(EAR_PROBE),
@@ -127,10 +111,10 @@ struct Observed {
 }
 
 impl Observed {
-    fn only_turn(&self, key: &RowKey) {
+    fn only_turn(&self, key: &RowKey) -> &TurnBody {
         assert_eq!(self.turns.len(), 1);
         assert_eq!(&self.turns[0].0, key);
-        assert!(self.turns[0].1.is_some());
+        self.turns[0].1.as_ref().expect("visible turn")
     }
 
     fn roster(&self, index: usize) -> &ScopeRoster {
@@ -180,10 +164,10 @@ fn read_roster(
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 struct Probe {
-    plan: Arc<Mutex<ProbePlan>>,
-    obs: Arc<Mutex<Observed>>,
+    plan: Mutex<ProbePlan>,
+    obs: Mutex<Observed>,
 }
 
 impl Probe {
@@ -209,8 +193,6 @@ impl Probe {
             let frame: ActInput = decode(input);
             let source: RowKey = decode(&frame.args);
             let key = RowKey::by_id(EAR_WAKE, id("derived wake"));
-            let kind = KindDecl::new(EAR_WAKE, EAR_WAKE, Shape::Table)
-                .read_by(ReaderRule::ReadersOfSources);
             let draft = Draft::of(key.clone(), EAR_WAKE, context.place, &"wake".to_string());
             let writer = Writer {
                 id: context.actor.id,
@@ -222,7 +204,7 @@ impl Probe {
             };
             let batch = core
                 .memory()
-                .put_table_row(view, &kind, &wcx, draft, &[source])?;
+                .put_table_row(view, &wake_kind(), &wcx, draft, &[source])?;
             return Ok(Answer {
                 output: encode(&key),
                 batch,
@@ -265,54 +247,33 @@ impl Probe {
         Ok(Answer::default())
     }
 
-    fn hear(&self, b: &mut Bench, ms: u64, plan: ProbePlan) -> Observed {
+    fn hear(&self, b: &mut Vault, plan: ProbePlan) -> Observed {
         *self.plan.lock().unwrap() = plan;
-        for ms in [ms, ms + 10] {
-            b.gate.tick(at(ms), TickBudget::default());
+        for _ in 0..2 {
+            let time = b.next_time();
+            b.gate.tick(time, TickBudget::default());
         }
         std::mem::take(&mut *self.obs.lock().unwrap())
     }
 }
 
-fn setup(declare_roster: bool) -> (Bench, Id, Probe) {
+fn setup(declare_roster: bool) -> (tempfile::TempDir, Vault, Arc<Probe>) {
     let decl = ear_decl(declare_roster);
-    let probe = Probe::default();
+    let probe = Arc::new(Probe::default());
     let listener = probe.clone();
     let body = verbs(decl.pin(), move |call| listener.run(call));
-    let mut b = open_with(vec![decl.clone()], vec![Arc::new(body)]);
-    let owner = b.gate.first_person().unwrap().0;
-    let install = b.call_raw(
-        b.owner,
-        "install ear",
-        core_pack::verbs::INSTALL,
-        decl.encode(),
-        core_vault::log::log_place(),
-        1100,
+    let folder = tempfile::tempdir().unwrap();
+    let args = disk(folder.path(), Start::OwnersKey, 1_000)
+        .compiled(vec![decl])
+        .bodies(vec![Arc::new(body)]);
+    let mut b = Vault::installed(args);
+    b.set_mode(
+        core_checkin::classes::REVERSIBLE_WORK,
+        core_checkin::Whom::Everyone,
+        core_checkin::Mode::NeverAsk,
     );
-    done(install);
-    use crate::core_body::part_b::checkin::{ModeChange, WRITE_MODE_ROW};
-    use core_checkin::mode::{Author, Mode, ModeRow, Subject, Whom, mode_row_id};
-    let author = Author::PolicyHolder(PersonId(owner));
-    let about = Subject::Class(core_checkin::classes::REVERSIBLE_WORK);
-    let reach = core_decls::grant::Reach::Vault;
-    let row = ModeRow {
-        id: mode_row_id(&about, &reach, &Whom::Everyone, &author),
-        about,
-        at: reach,
-        whom: Whom::Everyone,
-        mode: Mode::NeverAsk,
-        author,
-    };
-    done(b.call(
-        b.owner,
-        "never ask reversible",
-        WRITE_MODE_ROW,
-        &ModeChange::Put(row),
-        core_vault::log::log_place(),
-        1120,
-    ));
-    probe.hear(&mut b, 1150, ProbePlan::default());
-    (b, owner, probe)
+    probe.hear(&mut b, ProbePlan::default());
+    (folder, b, probe)
 }
 
 #[derive(Clone, Copy)]
@@ -322,79 +283,51 @@ struct Room {
 }
 
 impl Room {
-    fn make(b: &mut Bench, place: Place, ms: u64) -> Self {
-        let id = done_as(b.call(
-            b.owner,
-            &format!("room {ms}"),
-            MAKE_ROOM,
-            &Nothing,
-            place,
-            ms,
-        ));
+    fn make(b: &mut Vault, place: Place) -> Self {
+        let id = done_as(b.call_at(MAKE_ROOM, frame_at(place, &Nothing), place));
         Self { id, place }
     }
 
-    fn add(self, b: &mut Bench, person: PersonId, history: History, ms: u64) {
+    fn add(self, b: &mut Vault, person: PersonId, history: History) {
         let add = RoomAdd {
             room: self.id,
             who: person.0,
             history,
             role: None,
         };
-        done(b.call(
-            b.owner,
-            &format!("add {} to {}", person.0, self.id),
-            ADD_TO_ROOM,
-            &add,
-            self.place,
-            ms,
-        ));
+        done(b.call_at(ADD_TO_ROOM, frame_at(self.place, &add), self.place));
     }
 
-    fn thread(self, b: &mut Bench, place: Place, people: &[PersonId], ms: u64) -> Id {
-        let thread = done_as(b.call(
-            b.owner,
-            &format!("thread {ms}"),
-            START_THREAD,
-            &self.id,
-            place,
-            ms,
-        ));
-        for (i, person) in people.iter().enumerate() {
+    fn thread(self, b: &mut Vault, place: Place, people: &[PersonId]) -> Id {
+        let thread = done_as(b.call_at(START_THREAD, frame_at(place, &self.id), place));
+        for person in people {
             let add = ThreadAdd {
                 thread,
                 who: person.0,
                 history: History::Full,
             };
-            done(b.call(
-                b.owner,
-                &format!("invite {ms} {i}"),
-                ADD_TO_THREAD,
-                &add,
-                place,
-                ms + 1 + i as u64,
-            ));
+            done(b.call_at(ADD_TO_THREAD, frame_at(place, &add), place));
         }
         thread
     }
 
     fn turn(
         self,
-        b: &mut Bench,
+        b: &mut Vault,
         turn_place: Place,
         stamp_who: Id,
         body_author: Id,
         band: u8,
-        ms: u64,
     ) -> RowKey {
+        let time = b.next_time();
         let gate = &mut b.gate;
-        let tag = format!("turn {ms}");
+        let tag = format!("turn {}", time.recording.0);
         let session = Session {
             conv: ConversationId::of(&[b"conv", &self.id.to_stored()]),
             session: SessionId::of(&[b"sess", tag.as_bytes()]),
             author: body_author,
             place: turn_place,
-            at: Moment(ms),
+            at: time.recording,
             level: band,
         };
         let conversation = Session {
@@ -419,115 +352,44 @@ impl Room {
         let mut c = CoreCommit::new(gate, Name::new("test.turn"), tag.as_bytes()).batch(batch);
         c.actor = Holder::person(stamp_who);
         c.place = turn_place;
-        land(gate, c, at(ms)).expect("turn lands");
+        land(gate, c, time).expect("turn lands");
         t_key
     }
 }
-fn admit_person(gate: &mut Gate, owner: Id, label: &str, kind: PersonKind, ms: u64) -> PersonId {
-    let person = PersonId(id(label));
-    let row = core_people::person::PersonRow {
-        person,
-        kind,
-        standing: core_people::Standing::In,
-        label: label.into(),
-        first: false,
-        face: None,
-    };
-    let draft = core_people::person::person_draft(&row, world());
-    let mut c = CoreCommit::new(gate, Name::new("test.admit"), label.as_bytes())
-        .batch(Batch::new().put(draft));
-    c.actor = Holder::person(owner);
-    land(gate, c, at(ms)).expect("person row lands");
-    std::sync::Arc::make_mut(&mut gate.folded)
-        .people
-        .admit(person, kind);
-    person
-}
-fn scope_for(who: Id, is_owner: bool, at: Moment) -> ScopeValue {
-    if is_owner {
-        core_scope::reader::reader_scope(
-            who,
-            at,
-            core_scope::reader::Proved::Owner {
-                worlds: &[world().world],
-            },
-        )
-    } else {
-        core_scope::reader::reader_scope(
-            who,
-            at,
-            core_scope::reader::Proved::Sights(&[core_rows::scope::Sight {
-                place: world(),
-                window: Window::ALWAYS,
-                floor: level::RESTRICTED,
-            }]),
-        )
-    }
-}
-fn start_project(b: &mut Bench, owner: Id, name: &str, ms: u64) -> Place {
-    use crate::core_body::part_a::project as project_body;
-    use core_project::moves::{NewCard, birth_of, root_id};
-    use core_project::{CardId, SignedRevision, Slice};
 
-    let owner_person = PersonId(owner);
-    let card = NewCard {
+fn start_project(b: &mut Vault, name: &str) -> Place {
+    use core_project::moves::{NewCard, root_id};
+    let project = b.start_project(NewCard {
         name: name.into(),
         goal: None,
         lead: None,
-        board: vec![owner_person],
+        board: vec![b.owner],
         members: Vec::new(),
-        parents: vec![root_id(owner_person)],
+        parents: vec![root_id(b.owner)],
         world: world().world,
-        slice: Slice::default(),
-    };
-
-    let proposal = project_body::CardProposal {
-        card,
-        shown_to: owner_person,
-    };
-    let card_id: CardId = done_as(b.call(
-        b.owner,
-        &format!("propose {name}"),
-        project_body::PROPOSE,
-        &proposal,
-        vault_place(),
-        ms,
-    ));
-    let stored = core_project::moves::card(&b.gate.store.snapshot(), card_id).unwrap();
-    let birth =
-        SignedRevision::sign(birth_of(&stored), owner_person, &b.gate.keystore, &b.owner).unwrap();
-    let start = project_body::StartInput {
-        card: card_id,
-        signed: Some(birth),
-    };
-    let started: project_body::Started = done_as(b.call(
-        b.owner,
-        &format!("start {name}"),
-        project_body::START,
-        &start,
-        vault_place(),
-        ms + 1,
-    ));
+        slice: core_project::Slice::default(),
+    });
     Place {
-        project: Axis::One(started.project.0),
+        project: Axis::One(project.0),
         ..world()
     }
 }
 
 #[test]
 fn room_n3_owner_turn_narrow_sight_and_non_entry_returns_none() {
-    let (mut b, owner, probe) = setup(true);
-    let bob = admit_person(&mut b.gate, owner, "bob", PersonKind::Human, 1200);
-    let ada = admit_person(&mut b.gate, owner, "ada", PersonKind::Agent, 1201);
-    let r1 = Room::make(&mut b, place_rel("room1"), 1300);
-    let r2 = Room::make(&mut b, place_rel("room2"), 1301);
-    r1.add(&mut b, ada, History::Full, 1302);
-    r2.add(&mut b, bob, History::Full, 1303);
-    let earlier = r1.turn(&mut b, r1.place, owner, owner, level::PRIVATE, 1400);
-    let other = r2.turn(&mut b, r2.place, owner, owner, level::PRIVATE, 1401);
-    probe.hear(&mut b, 1450, ProbePlan::default());
-    let sealed = r1.turn(&mut b, r1.place, owner, owner, level::SEALED, 1500);
-    let current = r1.turn(&mut b, r1.place, owner, owner, level::PRIVATE, 1501);
+    let (_folder, mut b, probe) = setup(true);
+    let owner = b.owner.0;
+    let bob = b.admit(PersonKind::Human, "bob");
+    let ada = b.admit(PersonKind::Agent, "ada");
+    let r1 = Room::make(&mut b, place_rel("room1"));
+    let r2 = Room::make(&mut b, place_rel("room2"));
+    r1.add(&mut b, ada, History::Full);
+    r2.add(&mut b, bob, History::Full);
+    let earlier = r1.turn(&mut b, r1.place, owner, owner, level::PRIVATE);
+    let other = r2.turn(&mut b, r2.place, owner, owner, level::PRIVATE);
+    probe.hear(&mut b, ProbePlan::default());
+    let sealed = r1.turn(&mut b, r1.place, owner, owner, level::SEALED);
+    let current = r1.turn(&mut b, r1.place, owner, owner, level::PRIVATE);
     let plan = ProbePlan {
         extra_keys: vec![earlier, other, sealed],
         roster_queries: vec![
@@ -537,7 +399,7 @@ fn room_n3_owner_turn_narrow_sight_and_non_entry_returns_none() {
         ],
         ..Default::default()
     };
-    let heard = probe.hear(&mut b, 1550, plan);
+    let heard = probe.hear(&mut b, plan);
     heard.only_turn(&current);
     assert_eq!(heard.extra_reads, [false; 3]);
     let room = heard.roster(0);
@@ -555,81 +417,66 @@ fn room_n3_owner_turn_narrow_sight_and_non_entry_returns_none() {
     heard.absent_from(1, 2);
 
     // Outside the hearing entry even this pack's own scheduled job cannot see the roster.
+    let time = b.next_time();
     let gate = &mut b.gate;
-    let job = gate
-        .tables
-        .jobs
-        .iter()
-        .find(|d| d.what.name == EAR_PROBE)
-        .unwrap()
-        .what
-        .clone();
     let arming = core_schedule::Arming {
-        now: Moment(1600),
+        now: time.recording,
         place: vault_place(),
         this_copy: gate.copy.storage,
         armed_by: None,
     };
     let batch = core_schedule::arm(
         &gate.store.snapshot(),
-        &job,
+        gate.tables.jobs.get(&EAR_PROBE).unwrap(),
         None,
-        Some(core_schedule::Trigger::At(Moment(1600))),
+        Some(core_schedule::Trigger::At(time.recording)),
         &core_schedule::InForce::new(),
         &arming,
     )
     .unwrap();
     let commit = CoreCommit::new(gate, Name::new("test.arm"), b"probe").batch(batch);
-    land(gate, commit, at(1600)).unwrap();
+    land(gate, commit, time).unwrap();
     let plan = ProbePlan {
         non_entry_query: Some(query(r1.id, vault_place(), false)),
         ..Default::default()
     };
-    assert_eq!(
-        probe.hear(&mut b, 1650, plan).non_entry_roster,
-        Some(Ok(None))
-    );
+    assert_eq!(probe.hear(&mut b, plan).non_entry_roster, Some(Ok(None)));
 }
 
 #[test]
 fn room_n3_writer_left_after_posting_still_heard_and_stamp_wins_over_body_author() {
-    let (mut b, owner, probe) = setup(true);
-    let bob = admit_person(&mut b.gate, owner, "bob", PersonKind::Human, 1200);
-    let room = Room::make(&mut b, place_rel("room1"), 1300);
-    room.add(&mut b, bob, History::FromNow, 1350);
-    let key = room.turn(&mut b, room.place, bob.0, owner, level::PRIVATE, 1400);
+    let (_folder, mut b, probe) = setup(true);
+    let owner = b.owner.0;
+    let bob = b.admit(PersonKind::Human, "bob");
+    let room = Room::make(&mut b, place_rel("room1"));
+    room.add(&mut b, bob, History::FromNow);
+    let key = room.turn(&mut b, room.place, bob.0, owner, level::PRIVATE);
     let remove = RoomMember {
         room: room.id,
         who: bob.0,
     };
-    done(b.call(
-        b.owner,
-        "remove bob",
-        REMOVE_FROM_ROOM,
-        &remove,
-        room.place,
-        1500,
-    ));
+    done(b.call_at(REMOVE_FROM_ROOM, frame_at(room.place, &remove), room.place));
     let plan = ProbePlan {
         roster_queries: vec![query(room.id, room.place, false)],
         ..Default::default()
     };
-    let heard = probe.hear(&mut b, 1600, plan);
-    heard.only_turn(&key);
+    let heard = probe.hear(&mut b, plan);
+    assert_eq!(heard.only_turn(&key).author, owner);
     heard.absent_from(0, 1);
 }
 
 #[test]
 fn room_n3_missing_read_roster_declaration_refuses_entry_with_missing_power() {
-    let (mut b, owner, probe) = setup(false);
-    let room = Room::make(&mut b, place_rel("room1"), 1300);
-    room.turn(&mut b, room.place, owner, owner, level::PRIVATE, 1400);
+    let (_folder, mut b, probe) = setup(false);
+    let owner = b.owner.0;
+    let room = Room::make(&mut b, place_rel("room1"));
+    room.turn(&mut b, room.place, owner, owner, level::PRIVATE);
     let plan = ProbePlan {
         roster_queries: vec![query(room.id, room.place, false)],
         propagate_roster_refusal: true,
         ..Default::default()
     };
-    let heard = probe.hear(&mut b, 1500, plan);
+    let heard = probe.hear(&mut b, plan);
     let word = core_grant::words::MISSING_POWER;
     assert_eq!(heard.rosters, [Err(word.clone())]);
     let receipts = crate::commit::every_receipt(&b.gate.store.snapshot());
@@ -641,44 +488,49 @@ fn room_n3_missing_read_roster_declaration_refuses_entry_with_missing_power() {
     );
 }
 
-fn check_wake(
-    b: &Bench,
-    heard: Observed,
-    ms: u64,
-    owner: Id,
-    admitted: &[PersonId],
-    absent: &[PersonId],
-) {
+fn check_wake(b: &mut Vault, heard: Observed, admitted: &[PersonId], absent: &[PersonId]) {
+    use core_scope::reader::{Proved, reader_scope};
+
+    let at = b.next_time().recording;
     let key = heard.wrote_wake.expect("derived wake row");
     let snap = b.gate.store.snapshot();
     let row = snap.get(&key).unwrap();
     let kind = b.gate.tables.kinds.get(&EAR_WAKE).unwrap();
-    let visible = |who| {
-        let s = scope_for(who, who == owner, Moment(ms));
-        core_memory::plain_row_shown_to(&snap, kind, &key, &row, [&s])
+    let worlds = [world().world];
+    let sights = [Sight {
+        place: world(),
+        window: Window::ALWAYS,
+        floor: level::RESTRICTED,
+    }];
+    let visible = |who, proof| {
+        let scope = reader_scope(who, at, proof);
+        core_memory::plain_row_shown_to(&snap, kind, &key, &row, [&scope])
     };
-    assert!(visible(owner));
-    for person in admitted {
-        assert!(visible(person.0), "{person:?}");
-    }
-    for person in absent {
-        assert!(!visible(person.0), "{person:?}");
+    assert!(visible(b.owner.0, Proved::Owner { worlds: &worlds }));
+    for (people, expected) in [(admitted, true), (absent, false)] {
+        for person in people {
+            assert_eq!(
+                visible(person.0, Proved::Sights(&sights)),
+                expected,
+                "{person:?}"
+            );
+        }
     }
 }
 
 #[test]
 fn room_n3_private_thread_shown_rows_and_derived_row_isolation() {
-    let (mut b, owner, probe) = setup(true);
-    let ana = admit_person(&mut b.gate, owner, "ana", PersonKind::Human, 1200);
-    let bob = admit_person(&mut b.gate, owner, "bob", PersonKind::Human, 1201);
-    let ada = admit_person(&mut b.gate, owner, "ada", PersonKind::Agent, 1202);
-    let room = Room::make(&mut b, place_rel("room1"), 1300);
+    let (_folder, mut b, probe) = setup(true);
+    let ana = b.admit(PersonKind::Human, "ana");
+    let bob = b.admit(PersonKind::Human, "bob");
+    let ada = b.admit(PersonKind::Agent, "ada");
+    let room = Room::make(&mut b, place_rel("room1"));
     for person in [ana, bob, ada] {
-        room.add(&mut b, person, History::Full, 1310);
+        room.add(&mut b, person, History::Full);
     }
     let place = place_rel("private-ana-ada");
-    room.thread(&mut b, place, &[ana, ada], 1320);
-    let key = room.turn(&mut b, place, ana.0, ana.0, level::RESTRICTED, 1400);
+    room.thread(&mut b, place, &[ana, ada]);
+    let key = room.turn(&mut b, place, ana.0, ana.0, level::RESTRICTED);
     let plan = ProbePlan {
         roster_queries: vec![
             query(room.id, place, false),
@@ -687,14 +539,14 @@ fn room_n3_private_thread_shown_rows_and_derived_row_isolation() {
         write_wake_for: Some((key.clone(), place)),
         ..Default::default()
     };
-    let heard = probe.hear(&mut b, 1500, plan);
+    let heard = probe.hear(&mut b, plan);
     heard.only_turn(&key);
     let roster = heard.roster(0);
     assert!(roster.private_thread);
     assert!(roster.members.iter().any(|m| m.who == ada.0 && m.agent));
     assert!(!roster.members.iter().any(|m| m.who == bob.0));
     heard.absent_from(1, 1);
-    check_wake(&b, heard, 1600, owner, &[ana, ada], &[bob]);
+    check_wake(&mut b, heard, &[ana, ada], &[bob]);
 }
 
 fn facet(at: Place, label: &str) -> Place {
@@ -706,21 +558,19 @@ fn facet(at: Place, label: &str) -> Place {
 
 #[test]
 fn room_n3_sub_place_room_turn_reads_room_roster_and_refuses_outside_places() {
-    let (mut b, owner, probe) = setup(true);
-    let ana = admit_person(&mut b.gate, owner, "ana", PersonKind::Human, 1200);
-    let ada = admit_person(&mut b.gate, owner, "ada", PersonKind::Agent, 1201);
-    let outsider = admit_person(&mut b.gate, owner, "outsider", PersonKind::Human, 1202);
-    let wide = Room::make(&mut b, world(), 1300);
-    let rel = Room::make(&mut b, place_rel("room-rel"), 1301);
-    let sib = Room::make(&mut b, place_rel("room-sib"), 1302);
-    for (i, (room, person)) in [(wide, ana), (wide, ada), (rel, ana), (rel, ada), (sib, ana)]
-        .into_iter()
-        .enumerate()
-    {
-        room.add(&mut b, person, History::Full, 1310 + i as u64);
+    let (_folder, mut b, probe) = setup(true);
+    let owner = b.owner.0;
+    let ana = b.admit(PersonKind::Human, "ana");
+    let ada = b.admit(PersonKind::Agent, "ada");
+    let outsider = b.admit(PersonKind::Human, "outsider");
+    let wide = Room::make(&mut b, world());
+    let rel = Room::make(&mut b, place_rel("room-rel"));
+    let sib = Room::make(&mut b, place_rel("room-sib"));
+    for (room, person) in [(wide, ana), (wide, ada), (rel, ana), (rel, ada), (sib, ana)] {
+        room.add(&mut b, person, History::Full);
     }
-    let sub = facet(start_project(&mut b, owner, "proj-a", 1320), "facet-a");
-    let key = wide.turn(&mut b, sub, ana.0, ana.0, level::PRIVATE, 1400);
+    let sub = facet(start_project(&mut b, "proj-a"), "facet-a");
+    let key = wide.turn(&mut b, sub, ana.0, ana.0, level::PRIVATE);
     let plan = ProbePlan {
         roster_queries: vec![
             query(wide.id, sub, true),
@@ -729,7 +579,7 @@ fn room_n3_sub_place_room_turn_reads_room_roster_and_refuses_outside_places() {
         ],
         ..Default::default()
     };
-    let heard = probe.hear(&mut b, 1500, plan);
+    let heard = probe.hear(&mut b, plan);
     heard.only_turn(&key);
     let roster = heard.roster(0);
     assert!(!roster.private_thread);
@@ -755,8 +605,8 @@ fn room_n3_sub_place_room_turn_reads_room_roster_and_refuses_outside_places() {
     );
 
     let sub = facet(rel.place, "facet-b");
-    wide.turn(&mut b, world(), owner, owner, level::PRIVATE, 1600);
-    rel.turn(&mut b, sub, ana.0, ana.0, level::PRIVATE, 1601);
+    wide.turn(&mut b, world(), owner, owner, level::PRIVATE);
+    rel.turn(&mut b, sub, ana.0, ana.0, level::PRIVATE);
     let plan = ProbePlan {
         roster_queries: vec![
             query(rel.id, sub, false),
@@ -767,7 +617,7 @@ fn room_n3_sub_place_room_turn_reads_room_roster_and_refuses_outside_places() {
         ],
         ..Default::default()
     };
-    let heard = probe.hear(&mut b, 1700, plan);
+    let heard = probe.hear(&mut b, plan);
     let roster = heard.roster(0);
     assert!(!roster.private_thread);
     assert!(roster.members.iter().any(|m| m.who == ada.0 && m.agent));
@@ -777,29 +627,30 @@ fn room_n3_sub_place_room_turn_reads_room_roster_and_refuses_outside_places() {
 
 #[test]
 fn room_n3_sub_place_private_thread_and_nested_threads_rosters_and_negative_places() {
-    let (mut b, owner, probe) = setup(true);
-    let ana = admit_person(&mut b.gate, owner, "ana", PersonKind::Human, 1200);
-    let ada = admit_person(&mut b.gate, owner, "ada_both", PersonKind::Agent, 1201);
-    let bob = admit_person(&mut b.gate, owner, "bob_pt1", PersonKind::Agent, 1202);
-    let cara = admit_person(&mut b.gate, owner, "cara_pt2", PersonKind::Agent, 1203);
-    let dan = admit_person(&mut b.gate, owner, "dan_room", PersonKind::Agent, 1204);
-    let wide = Room::make(&mut b, world(), 1300);
-    let room = Room::make(&mut b, place_rel("room-parent"), 1301);
-    for (i, person) in [ana, ada, bob, cara, dan].into_iter().enumerate() {
-        room.add(&mut b, person, History::Full, 1310 + i as u64);
+    let (_folder, mut b, probe) = setup(true);
+    let owner = b.owner.0;
+    let ana = b.admit(PersonKind::Human, "ana");
+    let ada = b.admit(PersonKind::Agent, "ada_both");
+    let bob = b.admit(PersonKind::Agent, "bob_pt1");
+    let cara = b.admit(PersonKind::Agent, "cara_pt2");
+    let dan = b.admit(PersonKind::Agent, "dan_room");
+    let wide = Room::make(&mut b, world());
+    let room = Room::make(&mut b, place_rel("room-parent"));
+    for person in [ana, ada, bob, cara, dan] {
+        room.add(&mut b, person, History::Full);
     }
     let outer = place_rel("pt-outer");
     let inner = Place {
-        project: start_project(&mut b, owner, "pt-inner", 1316).project,
+        project: start_project(&mut b, "pt-inner").project,
         ..outer
     };
-    let thread = room.thread(&mut b, outer, &[ana, ada, bob], 1320);
-    room.thread(&mut b, inner, &[ana, ada, cara], 1330);
+    let thread = room.thread(&mut b, outer, &[ana, ada, bob]);
+    room.thread(&mut b, inner, &[ana, ada, cara]);
 
     // The world turn serves the wider places. The thread itself still limits the roster.
     let sub = facet(outer, "outer-facet");
-    wide.turn(&mut b, world(), owner, owner, level::PRIVATE, 1400);
-    room.turn(&mut b, sub, ana.0, ana.0, level::RESTRICTED, 1401);
+    wide.turn(&mut b, world(), owner, owner, level::PRIVATE);
+    room.turn(&mut b, sub, ana.0, ana.0, level::RESTRICTED);
     let by_room = |place| query(room.id, place, true);
     let by_thread = |place| query(thread, place, true);
     let plan = ProbePlan {
@@ -815,7 +666,7 @@ fn room_n3_sub_place_private_thread_and_nested_threads_rosters_and_negative_plac
         ],
         ..Default::default()
     };
-    let heard = probe.hear(&mut b, 1500, plan);
+    let heard = probe.hear(&mut b, plan);
     let roster = heard.roster(0);
     assert!(roster.private_thread && heard.roster(1).private_thread);
     assert_eq!(roster.members, heard.roster(1).members);
@@ -835,8 +686,8 @@ fn room_n3_sub_place_private_thread_and_nested_threads_rosters_and_negative_plac
     heard.absent_from(2, 6);
 
     let sub = facet(inner, "inner-facet");
-    wide.turn(&mut b, world(), owner, owner, level::PRIVATE, 1600);
-    let turn = room.turn(&mut b, sub, ana.0, ana.0, level::RESTRICTED, 1601);
+    wide.turn(&mut b, world(), owner, owner, level::PRIVATE);
+    let turn = room.turn(&mut b, sub, ana.0, ana.0, level::RESTRICTED);
     let plan = ProbePlan {
         roster_queries: vec![
             by_room(sub),
@@ -848,7 +699,7 @@ fn room_n3_sub_place_private_thread_and_nested_threads_rosters_and_negative_plac
         write_wake_for: Some((turn, sub)),
         ..Default::default()
     };
-    let heard = probe.hear(&mut b, 1700, plan);
+    let heard = probe.hear(&mut b, plan);
     let roster = heard.roster(0);
     assert!(roster.private_thread);
     assert!(roster.members.iter().any(|m| m.who == ana.0));
@@ -857,5 +708,5 @@ fn room_n3_sub_place_private_thread_and_nested_threads_rosters_and_negative_plac
         assert!(!roster.members.iter().any(|m| m.who == person.0));
     }
     heard.absent_from(1, 4);
-    check_wake(&b, heard, 1800, owner, &[ana, ada], &[bob, cara, dan]);
+    check_wake(&mut b, heard, &[ana, ada], &[bob, cara, dan]);
 }
