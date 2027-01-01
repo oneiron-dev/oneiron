@@ -440,14 +440,10 @@ class Workspace:
         return next((m for m in self.members if m.name == name), None)
 
     def member_of(self, path: Path) -> Member | None:
-        best = None
-        for m in self.members:
-            if m.folder == self.root and best is not None:
-                continue
-            if path == m.folder or m.folder in path.parents:
-                if best is None or len(str(m.folder)) > len(str(best.folder)):
-                    best = m
-        return best
+        return max(
+            (m for m in self.members if path.is_relative_to(m.folder)),
+            key=lambda m: len(m.folder.parts), default=None,
+        )
 
     def relative(self, path: Path) -> str:
         try:
@@ -526,11 +522,12 @@ class Workspace:
                         reason = f"pulled in by #[cfg(test)] mod {mod.group(1)} in {f.relative}"
                         under = module_folder(target_file.path)
                         for other in files:
-                            if other is target_file or (under in other.path.parents and other.member is f.member):
-                                if not other.is_test_file:
-                                    other.test_file_reason = reason
-                                    other._test_line_cache = None
-                                    changed = True
+                            if other.is_test_file:
+                                continue
+                            if other is target_file or (other.member is f.member and under in other.path.parents):
+                                other.test_file_reason = reason
+                                other._test_line_cache = None
+                                changed = True
         # A file named tests*.rs that a plain `mod x;` pulls into the crate ships with it.
         for f in files:
             if f.is_test_file:
