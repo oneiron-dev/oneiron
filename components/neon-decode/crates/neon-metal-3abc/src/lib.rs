@@ -776,7 +776,6 @@ mod tests {
 
     // The fixed suite of neon_3abc_cpu_oracle.c: 8 score cases of 6 compared
     // outputs (3 advisory, then 3 gating), then 10 decode cases of 4 gating.
-    const SCORE_CASES: u32 = 8;
     const CASES: u32 = 18;
     const COMPARISONS: u32 = 8 * 3 + 10 * 4;
     const ADVISORY_COMPARISONS: u32 = 8 * 3;
@@ -795,111 +794,82 @@ mod tests {
         "K cache after append",
         "V cache after append",
     ];
-    const NO_DEVICE: &str = "no Metal device is live: this build runs only the C99 oracle on the CPU";
+    const NO_DEVICE: &str =
+        "no Metal device is live: this build runs only the C99 oracle on the CPU";
 
-    /// Gating comparisons of the cases before `case`.
-    fn gating_before(case: u32) -> u32 {
-        if case < SCORE_CASES {
-            case * 3
-        } else {
-            SCORE_CASES * 3 + (case - SCORE_CASES) * 4
-        }
+    fn complete(r: &StartupCheck) {
+        assert!(r.passed, "{r:?}");
+        assert_eq!(r.contract, CONTRACT);
+        assert_eq!((r.cases, r.comparisons), (CASES, COMPARISONS));
+        assert_eq!((r.max_abs_diff, r.bound), (0.0, BOUND));
+        assert_eq!((r.failed_case, &r.failure), (None, &None));
+        assert_eq!(r.advisory_comparisons, ADVISORY_COMPARISONS);
+        assert_eq!(
+            r.advisory_first_mismatch.is_some(),
+            r.advisory_mismatches != 0
+        );
     }
 
     #[test]
     fn oracle_as_candidate_passes_every_comparison() {
         let mut raw = Check::empty();
-        let serial = splitk_oracle();
-        // The bridge borrows the static sources and fills one report.
-        let rc = unsafe { nm_check_selftest(sources().as_ptr(), u32::MAX, u32::MAX, &mut raw) };
-        drop(serial);
+        let rc = {
+            let _serial = splitk_oracle();
+            // SAFETY: the bridge borrows the static sources and fills one report.
+            unsafe { nm_check_selftest(sources().as_ptr(), u32::MAX, u32::MAX, &mut raw) }
+        };
         assert_eq!(rc, 0);
         assert_eq!(text(&raw.contract), CONTRACT);
         assert_eq!(raw.live != 0, metal_live());
-        let r = raw.report();
-        assert!(r.passed, "{r:?}");
-        assert_eq!((r.cases, r.comparisons), (CASES, COMPARISONS));
-        assert_eq!((r.max_abs_diff, r.bound), (0.0, BOUND));
-        assert_eq!((r.failed_case, r.failure), (None, None));
-        assert_eq!(
-            (r.advisory_comparisons, r.advisory_mismatches, r.advisory_first_mismatch),
-            (ADVISORY_COMPARISONS, 0, None)
-        );
+        let report = raw.report();
+        complete(&report);
+        assert_eq!(report.advisory_mismatches, 0);
     }
 
     #[test]
-    fn one_flipped_bit_in_a_gating_output_fails_and_names_the_case() {
-        let mut flips = Vec::new();
-        for (o, name) in (0..).zip(SCORE_OUTPUTS).skip(3) {
-            flips.push((7, o, "score K=32 prefix=33", name));
-        }
-        for (o, name) in (0..).zip(DECODE_OUTPUTS) {
-            flips.push((17, o, "decode q8 W=8 base=32 no gate", name));
-        }
-        flips.push((0, 3, "score K=1 prefix=33 legacy", "log-probs"));
-        flips.push((8, 1, "decode fp16 W=1 base=129", "attention output"));
-        for (case, output, case_name, output_name) in flips {
-            let r = startup_check_with_oracle(Some((case, output)));
-            let failure = r.failure.clone().unwrap_or_default();
-            assert!(!r.passed, "{r:?}");
-            assert_eq!(r.failed_case, Some(case), "{failure}");
-            assert!(
-                failure.starts_with(&format!("case {case} ({case_name}")),
-                "{failure}"
-            );
-            assert!(failure.contains(&format!("): {output_name}: ")), "{failure}");
-            // The suite stops at the flipped output; everything before it passed.
-            let (position, advisory) = if case < SCORE_CASES {
-                (output - 3, 3 * (case + 1))
+    fn flipped_output_names_its_case_and_only_final_outputs_gate() {
+        // (C99 case, name, gating comparisons before it, advisory comparisons through it)
+        for (case, name, before, advisory) in [
+            (0, "score K=1 prefix=33 legacy", 0, 3),
+            (3, "score K=3 prefix=129", 9, 12),
+            (7, "score K=32 prefix=33", 21, 24),
+            (8, "decode fp16 W=1 base=129", 24, 24),
+            (17, "decode q8 W=8 base=32 no gate", 60, 24),
+        ] {
+            let (outputs, first_gate, float) = if case < 8 {
+                (&SCORE_OUTPUTS[..], 3, 3)
             } else {
-                (output, ADVISORY_COMPARISONS)
+                (&DECODE_OUTPUTS[..], 0, 1)
             };
-            assert_eq!(r.cases, case + 1, "{failure}");
-            assert_eq!(r.comparisons, gating_before(case) + position + 1, "{failure}");
-            assert_eq!((r.advisory_comparisons, r.advisory_mismatches), (advisory, 0));
-            let binary32 = if case < SCORE_CASES {
-                output == 3
-            } else {
-                output == 1
-            };
-            if binary32 {
-                assert!(r.max_abs_diff > 0.0 && r.max_abs_diff < 1e-3, "{r:?}");
-            } else {
-                assert_eq!(r.max_abs_diff, 0.0, "{r:?}");
+            for (slot, output) in (0..).zip(outputs) {
+                let r = startup_check_with_oracle(Some((case, slot)));
+                let msg = if slot < first_gate {
+                    complete(&r);
+                    assert_eq!(r.advisory_mismatches, 1);
+                    let msg = r.advisory_first_mismatch.unwrap();
+                    let mismatch = format!("): {output}: bits differ from the C99 oracle at byte 0 of ");
+                    assert!(msg.contains(&mismatch), "{msg}");
+                    assert_eq!(msg.contains("(max |diff| "), slot != 1, "{msg}");
+                    msg
+                } else {
+                    assert!(!r.passed, "{r:?}");
+                    assert_eq!(r.failed_case, Some(case));
+                    assert_eq!(r.cases, case + 1);
+                    assert_eq!(r.comparisons, before + slot - first_gate + 1);
+                    assert_eq!(
+                        (r.advisory_comparisons, r.advisory_mismatches),
+                        (advisory, 0)
+                    );
+                    if slot == float {
+                        assert!(r.max_abs_diff > 0.0 && r.max_abs_diff < 1e-3, "{r:?}");
+                    } else {
+                        assert_eq!(r.max_abs_diff, 0.0);
+                    }
+                    r.failure.unwrap()
+                };
+                assert!(msg.starts_with(&format!("case {case} ({name}")), "{msg}");
+                assert!(msg.contains(&format!("): {output}: ")), "{msg}");
             }
-        }
-    }
-
-    #[test]
-    fn one_flipped_bit_in_an_intermediate_is_one_advisory_mismatch() {
-        let mut flips = Vec::new();
-        for (o, name) in (0..).zip(SCORE_OUTPUTS).take(3) {
-            flips.push((7, o, "score K=32 prefix=33", name));
-        }
-        flips.push((0, 1, "score K=1 prefix=33 legacy", "tile summaries"));
-        flips.push((3, 2, "score K=3 prefix=129", "label logits"));
-        for (case, output, case_name, output_name) in flips {
-            let r = startup_check_with_oracle(Some((case, output)));
-            let first = r.advisory_first_mismatch.clone().unwrap_or_default();
-            assert!(r.passed, "{r:?}");
-            assert_eq!((r.cases, r.comparisons), (CASES, COMPARISONS), "{first}");
-            assert_eq!((r.failed_case, r.failure.clone(), r.max_abs_diff), (None, None, 0.0));
-            assert_eq!(
-                (r.advisory_comparisons, r.advisory_mismatches),
-                (ADVISORY_COMPARISONS, 1),
-                "{first}"
-            );
-            assert!(
-                first.starts_with(&format!("case {case} ({case_name}")),
-                "{first}"
-            );
-            assert!(
-                first.contains(&format!(
-                    "): {output_name}: bits differ from the C99 oracle at byte 0 of "
-                )),
-                "{first}"
-            );
-            assert_eq!(first.contains("(max |diff| "), output != 1, "{first}");
         }
     }
 
@@ -927,9 +897,16 @@ mod tests {
             ),
         ] {
             let _injection = injection::Injection::set(report);
-            let small = Neon3abcContext::small().err().ok_or("context despite a failed check")?;
-            let edges = DecodeSdpaSession::edges().err().ok_or("session despite a failed check")?;
-            assert_eq!((small.as_str(), edges.as_str()), (want.as_str(), want.as_str()));
+            let small = Neon3abcContext::small()
+                .err()
+                .ok_or("context despite a failed check")?;
+            let edges = DecodeSdpaSession::edges()
+                .err()
+                .ok_or("session despite a failed check")?;
+            assert_eq!(
+                (small.as_str(), edges.as_str()),
+                (want.as_str(), want.as_str())
+            );
         }
         // Without the injection this build's own admission applies again.
         Neon3abcContext::small().map(drop)
@@ -939,19 +916,12 @@ mod tests {
     fn startup_report_is_filled() {
         match startup_check() {
             Ok(r) => {
-                assert!(metal_live(), "an oracle-only build reported a device: {r:?}");
-                assert!(r.passed && !r.device.is_empty() && r.apple_family >= 7, "{r:?}");
-                assert_eq!(
-                    (r.cases, r.comparisons, r.max_abs_diff, r.bound),
-                    (CASES, COMPARISONS, 0.0, BOUND)
+                assert!(
+                    metal_live(),
+                    "an oracle-only build reported a device: {r:?}"
                 );
-                assert_eq!((r.contract, r.failed_case, r.failure), (CONTRACT, None, None));
-                // Advisory differences are findings to report, never a failure.
-                assert_eq!(r.advisory_comparisons, ADVISORY_COMPARISONS);
-                assert_eq!(
-                    r.advisory_first_mismatch.is_some(),
-                    r.advisory_mismatches != 0
-                );
+                assert!(!r.device.is_empty() && r.apple_family >= 7, "{r:?}");
+                complete(&r);
                 if let Some(first) = &r.advisory_first_mismatch {
                     eprintln!(
                         "startup check: {} advisory mismatch(es), first: {first}",
@@ -966,7 +936,7 @@ mod tests {
         }
         // The stored C report, after the check above has run.
         let mut raw = Check::empty();
-        // The bridge borrows the static sources and copies its stored report.
+        // SAFETY: the bridge borrows the static sources and copies its stored report.
         let rc = unsafe { nm_startup_check(sources().as_ptr(), &mut raw) };
         assert_eq!(text(&raw.contract), CONTRACT);
         assert_eq!((rc == 0, raw.live != 0), (metal_live(), metal_live()));

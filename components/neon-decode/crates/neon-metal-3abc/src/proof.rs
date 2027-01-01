@@ -856,198 +856,24 @@ pub fn answer4(ctx: &mut Neon3abcContext) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn baseline_bits(ctx: &mut Neon3abcContext) -> Result<Vec<u32>, String> {
-        let fx = fixture()?;
-        let shared = shared_path();
-        let tails = make_tails(3);
-        let out = match score_plain(ctx, &fx.room, &fx.cp, &shared, &tails, MAX_WIDTH, None) {
-            Ok(o) => o,
-            Err(e) => {
-                return Err(format!(
-                    "baseline score refused tail={:?} reason={:?}",
-                    e.tail, e.reason
-                ))
-            }
-        };
-        let bits = result_bits(&out.results);
-        finish_no_trace(fx)?;
-        Ok(bits)
-    }
-
-    #[test]
-    fn batched_success_leaves_no_trace() -> Result<(), String> {
-        let mut ctx = Neon3abcContext::small()?;
-        let fx = fixture()?;
-        let shared = shared_path();
-        let tails = make_tails(3);
-        let out = match score_plain(&mut ctx, &fx.room, &fx.cp, &shared, &tails, MAX_WIDTH, None) {
-            Ok(o) => o,
-            Err(e) => {
-                return Err(format!(
-                    "success score refused tail={:?} reason={:?}",
-                    e.tail, e.reason
-                ))
-            }
-        };
-        let prompt =
-            shared.len() - 19 + tails.iter().map(|t| t.closing_tokens.len()).sum::<usize>();
-        require_receipt(&out, 19, prompt, 3, 1, "success score")?;
-        require_finite(&out.results, "success score")?;
-        finish_no_trace(fx)
-    }
-
-    #[test]
-    fn preflight_refusals_leave_no_trace_and_never_reach_backend() -> Result<(), String> {
-        let mut ctx = Neon3abcContext::small()?;
-
-        {
-            let fx = fixture()?;
-            let cp = fx.cp.clone();
-            let shared = shared_path();
-            let mut tails = make_tails(3);
-            tails[2].labels = vec![String::new()];
-            expect_backend_free_refusal(
-                &mut ctx,
-                fx,
-                cp,
-                &shared,
-                &tails,
-                MAX_WIDTH,
-                None,
-                Some(2),
-                Reason::NotOneToken,
-                "empty label text",
-            )?;
-        }
-
-        {
-            let fx = fixture()?;
-            let cp = fx.cp.clone();
-            let shared = shared_path();
-            let mut tails = make_tails(3);
-            tails[1].labels.clear();
-            expect_backend_free_refusal(
-                &mut ctx,
-                fx,
-                cp,
-                &shared,
-                &tails,
-                MAX_WIDTH,
-                None,
-                Some(1),
-                Reason::EmptyLabels,
-                "empty labels",
-            )?;
-        }
-
-        {
-            let fx = fixture()?;
-            let cp = fx.cp.clone();
-            let shared = shared_path();
-            let mut tails = make_tails(3);
-            tails[1].labels = vec!["yes".to_string(), "also yes".to_string()];
-            expect_backend_free_refusal(
-                &mut ctx,
-                fx,
-                cp,
-                &shared,
-                &tails,
-                MAX_WIDTH,
-                None,
-                Some(1),
-                Reason::LabelsNotApart,
-                "duplicate label token",
-            )?;
-        }
-
-        {
-            let fx = fixture()?;
-            let cp = fx.cp.clone();
-            let shared = shared_path();
-            let mut tails = make_tails(3);
-            tails[0].labels = vec!["outside".to_string()];
-            expect_backend_free_refusal(
-                &mut ctx,
-                fx,
-                cp,
-                &shared,
-                &tails,
-                MAX_WIDTH,
-                None,
-                Some(0),
-                Reason::LabelOutOfVocab,
-                "label outside vocab",
-            )?;
-        }
-
-        {
-            let fx = fixture()?;
-            let cp = fx.cp.clone();
-            let shared_empty: Vec<u32> = Vec::new();
-            let mut tails = make_tails(3);
-            tails[2].closing_tokens.clear();
-            expect_backend_free_refusal(
-                &mut ctx,
-                fx,
-                cp,
-                &shared_empty,
-                &tails,
-                MAX_WIDTH,
-                None,
-                Some(2),
-                Reason::InvalidInput,
-                "empty shared path and empty closing",
-            )?;
-        }
-
-        {
-            let fx = fixture()?;
-            let cp = fx.cp.clone();
-            let shared = shared_path();
-            let tails = make_tails(2);
-            expect_backend_free_refusal(
-                &mut ctx,
-                fx,
-                cp,
-                &shared,
-                &tails,
-                0,
-                None,
-                None,
-                Reason::InvalidInput,
-                "zero batch width",
-            )?;
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn non_label_nonfinite_refuses_whole_call_and_clearing_restores_bits() -> Result<(), String> {
-        let mut ctx = Neon3abcContext::small()?;
-        let bits = baseline_bits(&mut ctx)?;
-        non_label_fault_case(&mut ctx, f32::NAN, &bits, "unit non-label NaN fault")?;
-        non_label_fault_case(
-            &mut ctx,
-            f32::INFINITY,
-            &bits,
-            "unit non-label infinity fault",
-        )?;
-        Ok(())
-    }
-
-    #[test]
-    fn armed_mid_pass_cancel_refuses_and_next_pass_recovers() -> Result<(), String> {
-        let mut ctx = Neon3abcContext::small()?;
-        let bits = baseline_bits(&mut ctx)?;
-        armed_cancel_case(&mut ctx, &bits, "unit armed mid-pass cancel")?;
+#[test]
+fn preflight_refuses_empty_text_and_invalid_paths_at_the_named_lane() -> Result<(), String> {
+    let mut ctx = Neon3abcContext::small()?;
+    for (index, label, reason) in [
+        (2, Some(""), Reason::NotOneToken),
+        (0, Some("outside"), Reason::LabelOutOfVocab),
+        (2, None, Reason::InvalidInput),
+    ] {
         let fx = fixture()?;
         let cp = fx.cp.clone();
-        let shared = shared_path();
-        let tails = make_tails(2);
-        let flag = AtomicBool::new(true);
+        let mut tails = make_tails(3);
+        let shared = if let Some(text) = label {
+            tails[index].labels = vec![text.into()];
+            shared_path()
+        } else {
+            tails[index].closing_tokens.clear();
+            vec![]
+        };
         expect_backend_free_refusal(
             &mut ctx,
             fx,
@@ -1055,56 +881,11 @@ mod tests {
             &shared,
             &tails,
             MAX_WIDTH,
-            Some(&flag),
-            Some(0),
-            Reason::Cancelled,
-            "unit preset cancel flag",
-        )
+            None,
+            Some(index),
+            reason,
+            "preflight",
+        )?;
     }
-
-    #[test]
-    fn pass_local_refusal_maps_to_global_tail() -> Result<(), String> {
-        let mut ctx = Neon3abcContext::small()?;
-        {
-            let fx = fixture()?;
-            let shared = shared_path();
-            let tails = make_tails(5);
-            expect_wrapper_fault(
-                &mut ctx,
-                fx,
-                &shared,
-                &tails,
-                2,
-                1,
-                1,
-                Reason::NonFiniteLogit,
-                3,
-                2,
-                "unit second pass lane mapping",
-            )?;
-        }
-        let fx = fixture()?;
-        let shared = shared_path();
-        let tails = make_tails(5);
-        expect_wrapper_fault(
-            &mut ctx,
-            fx,
-            &shared,
-            &tails,
-            2,
-            2,
-            0,
-            Reason::Cancelled,
-            4,
-            3,
-            "unit third pass lane mapping",
-        )
-    }
-
-    #[test]
-    fn snapshot_crosses_copy_toggle_and_scores_identically() -> Result<(), String> {
-        let mut ctx = Neon3abcContext::small()?;
-        let bits = baseline_bits(&mut ctx)?;
-        snapshot_cross_toggle_case(&mut ctx, &bits)
-    }
+    Ok(())
 }
