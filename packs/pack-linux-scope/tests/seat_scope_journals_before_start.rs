@@ -1,24 +1,19 @@
 //! Every effect on a machine's host is journalled with the act that asks for it, before anything leaves: the two
 //! production packs in one vault, and a loopback host that records what it is sent. No unit is run.
 
-use core_checkin::{Author, Mode, ModeRow, ProofKind, Reply as Said, Subject, Whom, mode_row_id};
-use core_gate::core_body::part_b::checkin::{ANSWER, AnswerArgs, ModeChange, WRITE_MODE_ROW};
 use core_gate::effect::{IntentRow, IntentState};
 use core_gate::kinds::TABLE_INTENT;
-use core_grant::Reach;
-use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{BlobHash, RowKey, View};
-use core_pack_api::{
-    ActContext, Answer, CompiledBody, CoreCalls, FarAnswer, HookOutcome, HookPoint, LookUpVerdict,
-    Pin, RequestFrame,
-};
+use core_pack_api::rows::store::{BlobHash, RowKey};
+use core_pack_api::{Answer, CompiledBody, RequestFrame};
 use pack_gpu_jobs::forms::*;
 use pack_gpu_jobs::{keys, scope_bounds, verbs, words};
-use pack_linux_scope::{self as linux, HOST, LinuxScopeBody, forms as own, forms::JournalRow};
-use proofs_host::{Answer as Reply, Build, Route, Seen, Service, Vault, decode, done};
+use pack_linux_scope::{self as linux, HOST, forms::JournalRow};
+use proofs_host::models::{encode, id};
+use proofs_host::{Answer as Reply, Build, Route, Seen, Service, Steered, Steps, Vault, decode};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::{Arc, Mutex};
 
@@ -30,7 +25,7 @@ const FILE: &str = "result.bin";
 const PASS: u64 = 31_000;
 
 fn world() -> Place {
-    Place::whole_world(Id::of(Purpose::new("linux-scope.test"), &[b"home"]))
+    Place::whole_world(id("home"))
 }
 
 /// The unit as the host knows it, and whether its next launch loses the reply.
@@ -59,9 +54,8 @@ fn ended() -> ScopeState {
 
 impl Unit {
     fn answer(&mut self, request: &Seen) -> Reply {
-        let ok = |bytes: Result<Vec<u8>, _>| Reply::new(200, bytes.unwrap());
         match request.path.strip_prefix("/scope/").unwrap() {
-            "describe" => return ok(postcard::to_allocvec(&self.facts())),
+            "describe" => return Reply::new(200, encode(&self.facts())),
             "output" => return Reply::new(200, DATA),
             "launch" => {
                 let ScopeLaunch { key, cutoff_at, .. } = decode(&request.body);
@@ -75,7 +69,7 @@ impl Unit {
             "forget" => (self.key, self.state) = (None, ScopeState::NotKnown),
             _ => {}
         }
-        ok(postcard::to_allocvec(&self.state))
+        Reply::new(200, encode(&self.state))
     }
 
     fn facts(&self) -> ScopeFacts {
@@ -89,7 +83,7 @@ impl Unit {
             _ => {}
         }
         ScopeFacts {
-            machine: Id::of(Purpose::new("linux-scope.test"), &[b"cpu"]),
+            machine: id("cpu"),
             scopes: vec![UNIT],
             bounds: [REQUIRE_DEFAULT, scope_bounds::MINIMUM_CONTRACT].concat(),
             tools: Vec::new(),
@@ -144,10 +138,9 @@ impl Bench {
         asks: bool,
         cutoff_ms: Option<u64>,
     ) -> Bench {
-        let (key, state) = (None, ScopeState::NotKnown);
         let unit = Arc::new(Mutex::new(Unit {
-            key,
-            state,
+            key: None,
+            state: ScopeState::NotKnown,
             lose_reply,
         }));
         let served = unit.clone();
@@ -164,7 +157,9 @@ impl Bench {
         v.put_setting(keys::SCOPE_FILLED_BY, Value::Text(linux::PACK.to_string()));
         v.put_setting(keys::MACHINE_EXECUTION, Value::Name(Name::new("on")));
         if asks {
-            always_ask(&mut v);
+            for op in ["launch", "stop", "signal", "forget"] {
+                v.always_ask_for_effect(Name::parse(&format!("{HOST}.{op}")).unwrap());
+            }
         } else {
             v.never_ask_for_reversible_work();
         }
@@ -198,7 +193,6 @@ impl Bench {
             .owner(verbs::ORDER_READ, &OrderRef { order }, world())
     }
 
-    /// The order's one attempt.
     fn attempt(&mut self) -> AttemptRow {
         self.seen().attempts[0].1.clone()
     }
@@ -293,22 +287,9 @@ impl Bench {
         );
     }
 
-    /// The Owner says yes to every open ask, and the ticks after it.
     fn yes(&mut self) {
-        for ask in self.v.open_asks() {
-            let answer = AnswerArgs {
-                ask: ask.ask,
-                reply: Said::ApproveOnce,
-                proof: ProofKind::ConfirmByHand,
-                effect: ask.effect,
-            };
-            done(
-                self.v
-                    .owner_answer(ANSWER, &answer, core_vault::log::log_place()),
-                &ANSWER,
-            );
-        }
-        self.v.ticks(8);
+        let (_, refused) = self.v.confirm_every_open_ask();
+        assert!(refused.is_empty(), "{refused:?}");
     }
 }
 
@@ -316,32 +297,6 @@ fn act(intent: &IntentRow) -> String {
     intent.key.call.0.to_hex()
 }
 
-/// The Owner's rows: every effect on the host asks him; the look-ups run free.
-fn always_ask(v: &mut Vault) {
-    let author = Author::PolicyHolder(v.owner_person());
-    for op in ["launch", "stop", "signal", "forget"] {
-        let about = Subject::Effect(Name::parse(&format!("{HOST}.{op}")).unwrap());
-        let (at, whom, mode) = (Reach::Vault, Whom::Everyone, Mode::AlwaysAsk);
-        let id = mode_row_id(&about, &at, &whom, &author);
-        let row = ModeRow {
-            id,
-            about,
-            at,
-            whom,
-            mode,
-            author,
-        };
-        let written = v.owner_answer(
-            WRITE_MODE_ROW,
-            &ModeChange::Put(row),
-            core_vault::log::log_place(),
-        );
-        v.done_or_confirmed(written, &WRITE_MODE_ROW);
-    }
-}
-
-/// An order from its launch to its forget: each effect journalled, then sent once as it was journalled; the reads
-/// carry the key alone; and the host's last word stands in the journal.
 #[test]
 fn seven_scope_operations() {
     let mut b = Bench::of(linux::body(), false, false, Some(150_000));
@@ -355,7 +310,7 @@ fn seven_scope_operations() {
     let cutoff_at = attempt.cutoff_at;
     assert_eq!(
         (first.pending, first.state),
-        (None, own::ScopeState::Running { cutoff_at })
+        (None, ScopeState::Running { cutoff_at })
     );
     let signal = b.until_journalled("signal");
     b.v.tick_after(1);
@@ -421,47 +376,14 @@ fn seven_scope_operations() {
     assert_eq!((last.pending, last.state), (None, ended()));
 }
 
-/// The real body, cut once it has its answer to a launch and before the Gate can commit it.
-struct Cut(LinuxScopeBody);
-
-impl CompiledBody for Cut {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let answer = self.0.call(name, cx, view, input, core)?;
-        if name.as_str() == "linux-scope.launch" {
-            resume_unwind(Box::new(answer));
-        }
-        Ok(answer)
-    }
-    fn hook(
-        &self,
-        hook: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        self.0.hook(hook, cx, view, point)
-    }
-    fn read_look_up(&self, operation: &Name, answer: &FarAnswer) -> LookUpVerdict {
-        self.0.read_look_up(operation, answer)
-    }
-    fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
-        self.0.reads_input(verb, input)
-    }
-}
-
 #[test]
 fn nothing_before_commit() {
-    let mut b = Bench::of(Cut(linux::body()), false, false, Some(150_000));
+    let steps = Steps::default();
+    steps.next(Name::new("linux-scope.launch"), |call| {
+        resume_unwind(Box::new(call.answer()?))
+    });
+    let body = Steered::new(linux::body(), steps);
+    let mut b = Bench::of(body, false, false, Some(150_000));
     let cut = catch_unwind(AssertUnwindSafe(|| b.requested())).unwrap_err();
     let answer = cut
         .downcast::<Answer>()
@@ -479,7 +401,7 @@ fn recover_requested_key() {
     let mut b = Bench::of(linux::body(), true, false, Some(150_000));
     let key = b.requested().key;
     let asked = b.journal();
-    assert_eq!(asked.state, own::ScopeState::CannotTell);
+    assert_eq!(asked.state, ScopeState::CannotTell);
     let launch = b.until_journalled("launch");
     b.v.tick_after(1);
     b.delivered(&launch, "launch", key);
@@ -508,10 +430,10 @@ fn recover_requested_key() {
         if phase != AttemptPhase::Running {
             assert_eq!(
                 (row.state, &row.pending),
-                (own::ScopeState::CannotTell, &asked.pending)
+                (ScopeState::CannotTell, &asked.pending)
             );
         } else {
-            assert_eq!(row.state, own::ScopeState::Running { cutoff_at: None });
+            assert_eq!(row.state, ScopeState::Running { cutoff_at: None });
         }
     }
     assert_eq!(b.sent("launch").len(), 1);
