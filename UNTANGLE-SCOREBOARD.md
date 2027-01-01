@@ -1,27 +1,41 @@
 # Untangle scoreboard
 
-At `70058be01d`, the branch has removed **263,164 test lines (31.03%)** and **27,550 production and other Rust lines** since `6bc42dd2fb`. Net change across tracked Rust is **290.714 KLOC removed**. The target is 45–55% fewer test lines.
+At `b8956a347e`, the branch has removed **264,220 test lines (31.15%)** and **27,550 production and other Rust lines** since `6bc42dd2fb`. Net change across tracked Rust is **291.770 KLOC removed**. The target is 45–55% fewer test lines.
 
-Beyond Rust, the diff totals +2,031 Lean lines, +219 Python lines and +183 other text lines, excluding this scoreboard. The net change across all those files is **-288,281 lines**.
+Beyond Rust, the diff totals +2,031 Lean lines, +219 Python lines and +183 other text lines, excluding this scoreboard. The net change across all those files is **-289,337 lines**.
 
 | Area | Prod before | Prod now | Test before | Test now | Test lines cut | Test attributes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | leaves | 29,981 | 28,876 | 12,310 | 8,129 | 4,181 | 206 → 161 |
 | core | 334,197 | 324,240 | 319,331 | 198,324 | 121,007 | 3,331 → 3,185 |
 | packs | 310,233 | 303,562 | 218,038 | 161,234 | 56,804 | 3,695 → 3,231 |
-| hosts | 202,288 | 195,216 | 234,104 | 167,194 | 66,910 | 2,385 → 2,063 |
+| hosts | 202,288 | 195,216 | 234,104 | 166,209 | 67,895 | 2,385 → 2,032 |
 | proofs | 0 | 0 | 36,883 | 29,266 | 7,617 | 108 → 104 |
 | components | 42,063 | 39,516 | 25,670 | 19,181 | 6,489 | 438 → 278 |
-| import | 2,758 | 2,560 | 1,742 | 1,586 | 156 | 46 → 42 |
+| import | 2,758 | 2,560 | 1,742 | 1,515 | 227 | 46 → 37 |
 | tools | 0 | 0 | 43 | 43 | 0 | 0 → 0 |
 | workspace-hack | 1 | 1 | 0 | 0 | 0 | 0 → 0 |
-| **All Rust** | 921,521 | 893,971 | 848,121 | 584,957 | 263,164 | 10,209 → 9,064 |
+| **All Rust** | 921,521 | 893,971 | 848,121 | 583,901 | 264,220 | 10,209 → 9,028 |
 
 ## Next pass for Nixi
 
 Audit and narrow Rust exports after the current verification pass. This pass preserves the public surface. The source inventory at `8fab312c3b72` found 32,269 reachable names across 128 packages, the same count as the base. This includes modules, methods, alternate paths and proof helpers. A name count alone cannot establish that anything is unused.
 
 Start with `host-node` (1,716), `core-gate` (1,365), `core-pack-api` (1,202), `pack-gpu-jobs` (1,108), `core-memory` (1,064) and `proofs-host` (978). Group aliases by definition. Check downstream, feature-specific, generated and platform callers. Separate test-only exposure from supported public contracts. Prefer private or `pub(crate)` for proven internal details. Review breaking changes separately. Preserve CLI, wire, declaration, authority and refusal contracts.
+
+### Targeted reviews after the concurrent work lands
+
+The hard fence contains **19,761 test lines** in this inventory. The gap from `70058be01d` to the first 350,000 lines of savings is 86,836. Most of the remaining work is ordinary fixture design in Node, Home and Gate. The numbers below measure scope. They do not estimate what can be safely deleted.
+
+| Suggested owner | Scope at `70058be01d` | What to check |
+| --- | --- | --- |
+| Store | 12,328 test lines in `core/core-store/` | After the owner releases the fence, compare repeated setup across rounds. Keep durability and recovery checks. |
+| Artifacts | 3,673 in the two artifacts packages | Check for repeated declaration and fixture setup. Keep schema, pin, private data and refusal checks. |
+| HTTP | 3,304 in MCP HTTP and 456 in the Home HTTP door | Compare independent client and server coverage. Keep wire compatibility, authorization and consent checks. |
+| Proofs | Outside the fence, 3,914 in 12 files listed by [authority.paths](tools/price_proof/authority.paths) and 8,355 in other proof inputs | Start with `act_power.rs`, `run_cut.rs` and `tables.rs`. Verify the extracted bytes, replay on Linux and check the negative controls before accepting any changed pin. |
+| Guard tooling | 1,885 tracked test names and 682 valid mutation locations | Names overlap with the file counts. Move callers, scripts and selectors together. Recheck the unmodified suite and its deliberate break. Reconcile already missing trial names separately. |
+
+The Git backend file and the Home media cache path remain fenced. Neither adds measured test lines at this checkpoint. The reviews above were sent to Nixi for planning. This branch leaves the fence intact.
 
 ## Verification in progress
 
@@ -60,6 +74,8 @@ The tables count committed Rust only. Each run below covers the indicated select
 | Fixture reruns | A shared test helper now calculates bundle digests without a shell utility. Recall physics runs the ranking and stopword laws on the supplied records. | The eight-crate selection covering Memory, dispatch, GPU, model packs and MCP passed 1,036 active tests, with eight ignored. MCP changed during this run. Neon passed 223 with all features, with 19 ignored. All 17 recall-physics Gate tests passed. |
 | Duplex and host checks | A public two-call connection test replaces a second private WebSocket harness. | Both implementations passed before removal. The Home process launch, Node journal lock and outer TLS tests also passed. The latest locked Mac check of all targets passed. The feature check found the same features on all 107 shared dependencies. |
 | Home snapshot | The main suite exercises the real executable. | 595 passed and 28 failed on the earlier frozen snapshot. Follow-up work covers the remote proxy, schema, clock and seat fixtures, project settings, replication and provider metering. Linux process and Python requirements remain open. |
+| Home and Node reruns | The Auto-follow test waits for a local commit before disconnecting for an offline read. Restore tests keep the exact pre-backup rows before the store closes. The RPC checks separate byte ranges and batch arguments from paging. | The first targeted selection passed 44 of 45. The next Node run passed 43 including the corrected restore case. A further Home selection passed 29 of 30, followed by five standalone passes and one Cargo pass for the remaining replication case. The locked all-targets check passed before the last two fixture corrections. A full rerun is pending. |
+| Legacy imports | Public ZIP and signed-log fixtures cover bad entries and missing stamps together. | All 37 active tests passed. |
 
 ### Guard evidence
 
@@ -127,14 +143,14 @@ The table includes crates with committed Rust changes. A negative cut means the 
 | `hosts` | 0 | 107 | 0 | 76 | -76 | 0 → 0 |
 | `hosts/built-from` | 537 | 536 | 0 | 0 | 0 | 0 → 0 |
 | `hosts/door-client` | 7,719 | 7,394 | 2,834 | 2,206 | 628 | 52 → 40 |
-| `hosts/home` | 18,415 | 17,157 | 104,025 | 70,835 | 33,190 | 811 → 716 |
+| `hosts/home` | 18,415 | 17,157 | 104,025 | 70,805 | 33,220 | 811 → 716 |
 | `hosts/host-swarm-history` | 1,415 | 1,316 | 1,479 | 1,116 | 363 | 31 → 9 |
 | `hosts/iroh-transport` | 4,306 | 4,241 | 3,088 | 1,976 | 1,112 | 57 → 47 |
 | `hosts/job-unit` | 3,045 | 2,743 | 4,310 | 1,893 | 2,417 | 40 → 15 |
 | `hosts/mcp` | 19,867 | 18,695 | 14,895 | 9,664 | 5,231 | 162 → 119 |
 | `hosts/native-tools` | 1,512 | 1,507 | 1,513 | 1,210 | 303 | 18 → 15 |
-| `hosts/node` | 145,472 | 141,520 | 101,960 | 78,218 | 23,742 | 1,214 → 1,102 |
-| `import/old` | 2,758 | 2,560 | 1,742 | 1,586 | 156 | 46 → 42 |
+| `hosts/node` | 145,472 | 141,520 | 101,960 | 77,263 | 24,697 | 1,214 → 1,071 |
+| `import/old` | 2,758 | 2,560 | 1,742 | 1,515 | 227 | 46 → 37 |
 | `leaves/leaf-analyzer` | 4,765 | 4,351 | 921 | 692 | 229 | 18 → 11 |
 | `leaves/leaf-crypto` | 11,687 | 11,654 | 6,094 | 4,352 | 1,742 | 70 → 70 |
 | `leaves/leaf-cuda` | 1,553 | 1,531 | 427 | 190 | 237 | 11 → 8 |
@@ -214,7 +230,7 @@ Each snapshot counts newlines in every tracked `*.rs` blob. The base has 3,803 f
 <details>
 <summary>Named tests unavailable on Apple Silicon macOS</summary>
 
-At `70058be01d49`, these named registrations cannot run on Apple Silicon macOS. Linux status comes only from supplied logs. A guard tag identifies a documented check, without implying its mutation was tested.
+At `b8956a347ebc`, these named registrations cannot run on Apple Silicon macOS. Linux status comes only from supplied logs. A guard tag identifies a documented check, without implying its mutation was tested.
 
 ## Workspace Linux targets (165)
 
