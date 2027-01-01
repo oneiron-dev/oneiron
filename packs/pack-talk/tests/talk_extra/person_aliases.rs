@@ -244,10 +244,7 @@ fn an_alias_shows_no_people_row_a_post_or_a_read_was_not_shown_before() {
         (verbs::READ_ROOM, raw(&room_args(room))),
         (
             verbs::READ_TURN,
-            raw(&ReadTurnArgs {
-                room,
-                turn: by_id.turn,
-            }),
+            raw(&turn_args(room, by_id.turn)),
         ),
         (
             verbs::READ_LAST_ACTIVITY,

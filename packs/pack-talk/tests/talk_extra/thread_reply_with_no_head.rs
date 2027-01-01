@@ -57,11 +57,7 @@ fn a_writer_follows_up_under_its_own_root_after_the_trunk_went_on() {
     let last = page.turns.last().expect("three replies");
     assert_eq!((page.count, last.turn), (3, tip));
     let mut quoting = reply(room, &root, None, "as said");
-    quoting.parts[0].quote = Some(QuoteArgs {
-        message: last.messages[0].message,
-        start: 0,
-        end: 5,
-    });
+    quoting.parts[0].quote = Some(quote_of(last.messages[0].message, 0, 5));
     lab.vault.machine.later(1_000);
     let quoted = lab.post_with(Some(writer.key), TURN_POST, &quoting);
     assert_eq!(follows(&mut lab, quoted.turn), Some(tip));
@@ -124,10 +120,7 @@ fn a_private_threads_reply_with_no_head_follows_its_last_turn() {
         let reply = thread_tip(room, root.turn);
         let key = Some(who.key);
         let posted: Posted = lab.done_at(at, key, TURN_POST, &turn(reply, text));
-        let named = ReadTurnArgs {
-            room,
-            turn: posted.turn,
-        };
+        let named = turn_args(room, posted.turn);
         let read: RelayTurnRead = lab.done_at(at, key, READ_TURN, &named);
         let row = read.turn.expect("a member reads it").row;
         assert_eq!(row.follows, tip, "{text}");

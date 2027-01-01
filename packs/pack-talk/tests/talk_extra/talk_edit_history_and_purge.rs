@@ -237,10 +237,7 @@ fn talk_edit_b15_private_thread_edit_history_never_leaks_outside_thread() {
             assert_eq!((&hidden.word, &hidden), (&word, &unknown), "{verb}");
         }
     }
-    let read = ReadTurnArgs {
-        room: trunk.id,
-        turn: of,
-    };
+    let read = turn_args(trunk.id, of);
     lab.assert_refused(outsider, verbs::READ_TURN, &read, words::NOT_IN_ROOM);
     assert_eq!(history(&mut lab, member_key, of), inside_it);
 }
@@ -302,11 +299,7 @@ fn talk_edit_b15_every_read_gives_the_newest_words_of_the_message_edited() {
         lab.vault.machine.later(1_000);
         let in_its_thread = reply_to(room, two.turn, two.turn);
         let mut reply = turn(in_its_thread, "reply");
-        reply.parts[0].quote = Some(QuoteArgs {
-            message: two.messages[1],
-            start: 0,
-            end: 6,
-        });
+        reply.parts[0].quote = Some(quote_of(two.messages[1], 0, 6));
         let reply = lab.post_with(None, verbs::TURN_POST, &reply).turn;
         pack_talk::writes_room_index(true);
 

@@ -101,11 +101,7 @@ fn reactions_probe_and_comment_views_avoid_room_wide_fanout() {
             part: view.part,
             block: view.blocks[block],
             revision: view.row.revision,
-            quote: QuoteArgs {
-                message: view.row.messages[0],
-                start,
-                end,
-            },
+            quote: quote_of(view.row.messages[0], start, end),
         };
         let words = vec![json!({"text": "a comment"})];
         let said = post(&mut lab, Some(bo.key), words, Some(anchor));

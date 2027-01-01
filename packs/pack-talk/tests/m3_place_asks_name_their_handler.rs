@@ -183,11 +183,7 @@ fn place_asks_omits_closed_foreign_and_writer_only_items() {
             ["job", "job", "fetch", "fetch"].map(|kind| o.request(o.lead, kind));
         let room = o.lab.room.id;
         o.lab.post(None, o.lab.answering(&direct, &to), "yes");
-        let carry = CarryArgs {
-            room,
-            ask: carried.turn,
-            text: "yes".into(),
-        };
+        let carry = carry_args(room, carried.turn, "yes");
         let by = Some(o.carrier.key);
         let answered: Posted = o.lab.done(by, verbs::TURN_CARRY_ANSWER, &carry);
         assert!(answered.head_moved);
@@ -596,11 +592,7 @@ fn place_asks_closes_non_return_room_ask_by_direct_answer_only() {
     let ask = o.ask("May we?");
     let request = o.request(o.lead, "fetch");
     let (room, by) = (o.lab.room.id, Some(o.carrier.key));
-    let carry = |ask| CarryArgs {
-        room,
-        ask,
-        text: "yes".into(),
-    };
+    let carry = |ask| carry_args(room, ask, "yes");
     let missing = carry(id("no ask"));
     o.lab
         .assert_refused(by, verbs::TURN_CARRY_ANSWER, &missing, words::NOT_AN_ASK);

@@ -133,11 +133,7 @@ fn relay_press_posts_one_carried_answer_to_lead() {
     }
     // The carrier's free words and a member's reply are no answer to a card.
     let (room, ask) = (c.lab.room.id, card.turn);
-    let carried = CarryArgs {
-        room,
-        ask,
-        text: "yes".into(),
-    };
+    let carried = carry_args(room, ask, "yes");
     let shut = words::RELAY_DENIED;
     assert_eq!(c.lab.refused(by, verbs::TURN_CARRY_ANSWER, &carried), shut);
     let peer = c.lab.person("peer");

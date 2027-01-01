@@ -115,6 +115,30 @@ pub fn room_args(room: Id) -> ReadRoomArgs {
     }
 }
 
+pub fn turn_args(room: Id, turn: Id) -> ReadTurnArgs {
+    ReadTurnArgs { room, turn }
+}
+
+pub fn head_move_args(room: Id, from: Option<Id>, to: Id) -> HeadMoveArgs {
+    HeadMoveArgs { room, from, to }
+}
+
+pub fn quote_of(message: Id, start: u32, end: u32) -> QuoteArgs {
+    QuoteArgs {
+        message,
+        start,
+        end,
+    }
+}
+
+pub fn carry_args(room: Id, ask: Id, text: &str) -> CarryArgs {
+    CarryArgs {
+        room,
+        ask,
+        text: text.into(),
+    }
+}
+
 pub fn turn(placing: TurnPlacing, text: &str) -> PostArgs {
     multipart(placing, &[text])
 }
@@ -433,7 +457,7 @@ impl Lab {
 
     pub fn read_turn(&mut self, who: Who, turn: Id) -> RelayTurnRead {
         let room = self.room.id;
-        self.done(who, verbs::READ_TURN, &ReadTurnArgs { room, turn })
+        self.done(who, verbs::READ_TURN, &turn_args(room, turn))
     }
 
     pub fn note(&mut self, who: Who, title: &str, tags: &[&str], text: &str) -> Id {

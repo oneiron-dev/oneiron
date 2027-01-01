@@ -135,11 +135,7 @@ fn relay_read_shows_only_lead_words_to_bind_giver() {
     lab.post_with(by, verbs::TURN_JOB_END, &ends);
     let request = lab.note(None, "request job: check", &["request", "request-job"], "x");
     let room = lab.room.id;
-    let carried = CarryArgs {
-        room,
-        ask: request,
-        text: "carried".into(),
-    };
+    let carried = carry_args(room, request, "carried");
     let _: Posted = lab.done(by, verbs::TURN_CARRY_ANSWER, &carried);
     let again = make_again(room, root.turn);
     let _: Posted = lab.done(by, verbs::TURN_ASK_AGAIN, &again);

@@ -2,7 +2,6 @@
 
 use crate::laboratory::*;
 use core_pack_api::base::register::Refusal;
-use pack_talk::forms::{HeadMoveArgs, QuoteArgs};
 use pack_talk::{kinds, verbs, words};
 use proofs_host::refused;
 
@@ -28,11 +27,7 @@ fn indexed_room_link_refusals_name_wanted_ids_and_hide_unseen() {
         let mut answer = turn(lab.to(&[]), "reply");
         let mut quote = answer.clone();
         answer.placing.answers = Some(named);
-        quote.parts[0].quote = Some(QuoteArgs {
-            message: named,
-            start: 0,
-            end: 1,
-        });
+        quote.parts[0].quote = Some(quote_of(named, 0, 1));
         for (post, field, code) in [
             (answer, "answers", "talk.link_refused"),
             (quote, "quote", "talk.quote_refused"),
@@ -79,11 +74,7 @@ fn indexed_room_link_refusals_name_wanted_ids_and_hide_unseen() {
             .contains(&format!("set answers to {}", last.to_hex())),
         "{why}"
     );
-    let movement = HeadMoveArgs {
-        room,
-        from: Some(reply.turn),
-        to: one,
-    };
+    let movement = head_move_args(room, Some(reply.turn), one);
     wrong_kind(
         "head.move",
         refused(lab.call(None, verbs::HEAD_MOVE, &movement)),

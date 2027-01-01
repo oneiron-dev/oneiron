@@ -509,11 +509,7 @@ fn private_thread_posts_land_and_stay_isolated_from_non_members_and_vault_wide_r
     lab.private_thread(at, [late]);
     let off = |root| turn(reply_to(room, root, root), "reply");
     let mut quote = off(newer);
-    quote.parts[0].quote = Some(QuoteArgs {
-        message: restricted_msg,
-        start: 0,
-        end: 5,
-    });
+    quote.parts[0].quote = Some(quote_of(restricted_msg, 0, 5));
     let key = Some(late.key);
     for (post, reason) in [
         (off(anchor), words::LINK_REFUSED),
@@ -673,11 +669,7 @@ fn private_thread_reads_preserve_links_in_indexed_room_and_when_place_marker_abs
     lab.plant_at(at, rows);
     lab.vault.machine.later(1_000);
 
-    let quote = QuoteArgs {
-        message,
-        start: 0,
-        end: 6,
-    };
+    let quote = quote_of(message, 0, 6);
     let mut args = pair(ask);
     args.placing.answers = Some(message);
     args.placing.started_session = Some(first.session);
@@ -699,10 +691,7 @@ fn private_thread_reads_preserve_links_in_indexed_room_and_when_place_marker_abs
     for posted in [&first, &reply] {
         let turn = posted.turn;
         let seen = page.turns.iter().find(|t| t.turn == turn).unwrap();
-        let args = ReadTurnArgs {
-            room: room.id,
-            turn,
-        };
+        let args = turn_args(room.id, turn);
         let one: TurnRead = lab.done_at(at, key, verbs::READ_TURN, &args);
         assert_eq!(one.turn.as_ref(), Some(seen));
         assert_eq!(thread.turns.iter().find(|t| t.turn == turn), Some(seen));

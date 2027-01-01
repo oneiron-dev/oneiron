@@ -675,11 +675,7 @@ fn incomplete_frames_keep_prose_and_discard_unvalidated_views_on_cancel_and_idle
         }
         let quote = (!idle).then(|| {
             let anchor = lab.say(None, "anchor");
-            QuoteArgs {
-                message: anchor.messages[0],
-                start: 0,
-                end: 6,
-            }
+            quote_of(anchor.messages[0], 0, 6)
         });
         let mut recover = |quote, frames: &[(&str, &str, bool)], expected: &[&str]| {
             let placing = lab.to(&[]);
@@ -828,11 +824,7 @@ fn a_block_comment_is_a_scoped_reply_and_keeps_no_copy_when_the_plan_goes() {
     let export = json!(read.transcript(|_| true));
     assert_eq!(export.as_array().unwrap().len(), 4);
     assert_eq!(export.to_string().matches("staff").count(), 1);
-    let quote = QuoteArgs {
-        message: posted.messages[1],
-        start: 2,
-        end: 7,
-    };
+    let quote = quote_of(posted.messages[1], 2, 7);
     let anchor = ViewAnchor {
         turn: posted.turn,
         part: score.part,

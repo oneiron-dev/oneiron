@@ -33,11 +33,7 @@ fn owner_word_sources() {
         // The lead is not shown the head of before it came.
         let first = lab.post(None, placing(lab.room.id, None), TEXT);
         let mut quote = turn(lab.to(&[]), TEXT);
-        quote.parts[0].quote = Some(QuoteArgs {
-            message: first.messages[0],
-            start: 0,
-            end: 4,
-        });
+        quote.parts[0].quote = Some(quote_of(first.messages[0], 0, 4));
         lab.post_with(Some(peer.key), verbs::TURN_POST, &quote);
         let to_peer = lab
             .post(None, lab.to(&[peer.person.0]), "for the peer")

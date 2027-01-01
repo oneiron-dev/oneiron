@@ -428,10 +428,7 @@ fn served_band_floor_tracks_all_write_verbs_and_house_access_keeps_empty_check()
     lab.enter(child);
     let child_turn = lab.say(None, "private to child").turn;
     let outsider = Some(seat.key);
-    let turn = ReadTurnArgs {
-        room: child.id,
-        turn: child_turn,
-    };
+    let turn = turn_args(child.id, child_turn);
     lab.assert_refused(outsider, verbs::READ_TURN, &turn, words::NOT_IN_ROOM);
     for (verb, args) in sub_reads(child.id, child_turn, child_turn) {
         assert_eq!(

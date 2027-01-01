@@ -26,10 +26,7 @@ fn related(lab: &mut Lab, at: Place, who: LetIn, turn: Id) -> [(Name, CallAnswer
 }
 
 fn hidden_at(lab: &mut Lab, at: Place, who: LetIn, turn: Id) {
-    let args = ReadTurnArgs {
-        room: lab.room.id,
-        turn,
-    };
+    let args = turn_args(lab.room.id, turn);
     let read = lab.call_at(at, Some(who.key), READ_TURN, &args);
     assert_eq!(word(read), NOT_IN_ROOM);
     for (verb, answer) in related(lab, at, who, turn) {
@@ -38,10 +35,7 @@ fn hidden_at(lab: &mut Lab, at: Place, who: LetIn, turn: Id) {
 }
 
 fn shown_at(lab: &mut Lab, at: Place, who: LetIn, turn: Id) {
-    let args = ReadTurnArgs {
-        room: lab.room.id,
-        turn,
-    };
+    let args = turn_args(lab.room.id, turn);
     let read: TurnRead = lab.done_at(at, Some(who.key), READ_TURN, &args);
     assert_eq!(read.turn.unwrap().turn, turn);
 }
@@ -62,11 +56,7 @@ fn nonmember_with_root_talk_grant_is_isolated_from_child_relationship_and_starte
             hidden_at(&mut lab, at, seat, turn);
             let key = Some(seat.key);
             let room = room.id;
-            let moved = HeadMoveArgs {
-                room,
-                from: None,
-                to: turn,
-            };
+            let moved = head_move_args(room, None, turn);
             let post = lab.call_at(at, key, TURN_POST, &turn_in(room));
             let head = lab.call_at(at, key, HEAD_MOVE, &moved);
             assert_eq!(word(post), NOT_IN_ROOM);
@@ -403,11 +393,7 @@ fn trunk_post_and_room_wide_writes_at_private_thread_place_refuse_not_in_room() 
     let answer = lab.call_at(at, Some(b.key), TURN_ASK_AGAIN, &ask);
     assert_eq!(word(answer), NOT_IN_ROOM);
     for (to, reason) in [(anchor, LINK_REFUSED), (posted.turn, SHAPE_REFUSED)] {
-        let args = HeadMoveArgs {
-            room,
-            from: None,
-            to,
-        };
+        let args = head_move_args(room, None, to);
         assert_eq!(word(lab.call_at(at, author, HEAD_MOVE, &args)), reason);
     }
     let close = lab.call_at(at, author, SESSION_CLOSE, &SessionCloseArgs { room });

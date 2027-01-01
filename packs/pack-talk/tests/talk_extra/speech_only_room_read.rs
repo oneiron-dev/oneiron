@@ -226,10 +226,7 @@ fn speech_only_room_read_omits_tool_traces_keeps_speech_and_metadata_and_leaves_
     let expected: Vec<_> = turns.iter().map(|t| TurnHeader::of(t, limit)).collect();
     assert_eq!(headers.page.page.turn_headers, expected);
 
-    let args = ReadTurnArgs {
-        room,
-        turn: reply.turn,
-    };
+    let args = turn_args(room, reply.turn);
     let own: TurnRead = lab.done(who, verbs::READ_TURN, &args);
     assert_eq!(own.turn.as_ref(), Some(original));
     let texts = post.parts.iter().map(|part| part.text.as_str());
