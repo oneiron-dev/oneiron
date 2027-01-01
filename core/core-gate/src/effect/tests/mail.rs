@@ -38,6 +38,39 @@ pub fn verb(name: Name) -> VerbDecl {
     )
 }
 
+fn base(send: bool) -> Declaration {
+    let mut mail = Declaration::new(MAIL, Version::new(1, 0, 0));
+    mail.body = BodyForm::Compiled;
+    mail.effects = vec![EffectDecl {
+        name: DELIVERED,
+        guarded: false,
+    }];
+    let shape = |method: &str, path: &str, class| RequestShape {
+        host: "smtp.example".into(),
+        method: method.into(),
+        path: path.into(),
+        class,
+    };
+    mail.requests.shapes = vec![shape("GET", "/status", RequestClass::Read)];
+    if send {
+        mail.requests.shapes.push(shape("POST", "/send", RequestClass::Send));
+    }
+    mail
+}
+
+pub(super) fn declaration(send: bool) -> Declaration {
+    const SEND_ONCE: Name = Name::new("mail.smtp.send_once");
+    let mut mail = base(send);
+    let idempotent = verb(MAIL_SEND_IDEMPOTENT).calling(SMTP, SEND_ONCE);
+    let mut unkept = verb(MAIL_SEND_UNKEPT);
+    unkept.answer_not_kept = true;
+    mail.verbs = vec![verb(MAIL_SEND), idempotent, unkept];
+    let mut once = PortOperation::new(SEND_ONCE, Reach::EffectOutside, MESSAGE, SENT);
+    once.safe_to_repeat = true;
+    mail.ports_offered = vec![PortDecl::new(SMTP, MESSAGE, SENT).with(once)];
+    mail
+}
+
 pub fn search_shape() -> RequestShape {
     RequestShape {
         host: "smtp.example".into(),
@@ -59,7 +92,7 @@ pub fn search(body: &[u8]) -> Vec<u8> {
 }
 
 pub fn installed(script: &Arc<Script>) -> (Vault, core_pack_api::Pin) {
-    let mut decl = mail_decl(true);
+    let mut decl = base(true);
     let paid = |name| {
         let mut v = verb(name);
         v.losses = vec![core_decls::setting::Loss::MoneyLeaving];

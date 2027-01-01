@@ -52,22 +52,15 @@ fn a_first_answer_is_handed_to_its_own_act_and_its_own_request_alone() {
 
 #[test]
 fn the_hold_of_an_act_that_paid_for_a_read_is_not_given_back_when_its_request_fails() {
+    // gate_models/paid_read.rs covers the stated cost and spends the leftover balance.
     for (status, paid_charge, ends, expected_charged, expected_reported) in [
-        (200, Some(7), HoldState::Spent, 7, Some(7)),
         (200, None, HoldState::Spent, 50, None),
         (402, Some(7), HoldState::GivenBack, 0, None),
     ] {
-        let answer = FarAnswer {
-            status,
-            ..Default::default()
-        };
-        let read = SendOutcome::Sent {
-            answer: answer.encode(),
-        };
-        let failed = SendOutcome::Failed {
-            why: "no route".into(),
-        };
-        let script = Script::new().on_send(vec![read, failed]);
+        let script = Script::new().on_send(vec![
+            Ends::Answered(status).outcome(),
+            Ends::NeverLeft.outcome(),
+        ]);
         let mut g = gate_that_searches(&script);
         let hold = reserve(&mut g, "act", 50, 50);
         let of_the_act = OfItsAct {
@@ -84,7 +77,7 @@ fn the_hold_of_an_act_that_paid_for_a_read_is_not_given_back_when_its_request_fa
             paid_charge,
             ..JournalFacts::default()
         };
-        journal_act(
+        journal_act_with(
             &mut g,
             &act("act"),
             &[request(b"hello")],

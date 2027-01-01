@@ -175,38 +175,6 @@ fn reading(gate: &Gate, lease: &Lease) -> Reading {
     gate.read_metered(lease.effect, at(2000)).unwrap().unwrap()
 }
 
-fn reports() -> [Reported; 5] {
-    let usage = Some(Usage {
-        input_tokens: 33,
-        cache_read_tokens: 10,
-        cache_write_tokens: 5,
-        output_tokens: 21,
-        reasoning_tokens: 8,
-    });
-    let price = |amount| {
-        Some(Price {
-            amount,
-            unit: Name::new("test.stated"),
-        })
-    };
-    [
-        Reported::default(),
-        Reported {
-            usage: Some(Usage::default()),
-            price: None,
-        },
-        Reported {
-            usage: None,
-            price: price(0),
-        },
-        Reported { usage, price: None },
-        Reported {
-            usage,
-            price: price(u64::MAX),
-        },
-    ]
-}
-
 #[test]
 fn uncertainty_stays_exposed_across_reopen_until_late_answer() {
     let dir = tempfile::tempdir().unwrap();
@@ -227,14 +195,20 @@ fn uncertainty_stays_exposed_across_reopen_until_late_answer() {
     assert!(fence(&mut gate, &lease, at(1400)).is_err());
     finish(&mut gate, &lease, &SendEnd::Unknown, &empty, at(1400)).unwrap();
     assert_eq!(before, reading(&gate, &lease));
-    finish(
-        &mut gate,
-        &lease,
-        &SendEnd::Answered,
-        &reports()[4],
-        at(1500),
-    )
-    .unwrap();
+    let late = Reported {
+        usage: Some(Usage {
+            input_tokens: 33,
+            cache_read_tokens: 10,
+            cache_write_tokens: 5,
+            output_tokens: 21,
+            reasoning_tokens: 8,
+        }),
+        price: Some(Price {
+            amount: u64::MAX,
+            unit: Name::new("test.stated"),
+        }),
+    };
+    finish(&mut gate, &lease, &SendEnd::Answered, &late, at(1500)).unwrap();
     assert!(finish(&mut gate, &lease, &SendEnd::Answered, &empty, at(1501)).is_err());
     assert_eq!(reading(&gate, &lease).count.spent, 7);
 }
