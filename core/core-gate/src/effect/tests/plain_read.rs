@@ -65,9 +65,7 @@ impl OutsidePort for Exit {
         read.outside_the_floor(vec!["203.0.113.9:443".parse().unwrap()])?;
         WireRequest::read(request).expect("a wire request");
         self.sent.fetch_add(1, Ordering::Relaxed);
-        Ok(SendOutcome::Sent {
-            answer: framed(FAKE_KEY.as_bytes()),
-        })
+        Ok(delivered(FAKE_KEY.as_bytes()))
     }
 }
 

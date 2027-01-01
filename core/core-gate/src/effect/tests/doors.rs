@@ -26,7 +26,7 @@ fn a_marked_read_leaves_once_for_its_act_whatever_its_number_in_a_run_again() {
 
 #[test]
 fn a_later_try_refused_at_the_door_after_a_send_nobody_could_tell_is_closed_as_not_confirmed() {
-    let script = Script::new().on_send(vec![SendOutcome::Unknown]);
+    let script = Script::unknown();
     let mut g = gate(&script);
     let hold = hold_for(&mut g, "act");
     let h = header("act", MAIL_SEND_IDEMPOTENT, Origin::Host);
@@ -35,7 +35,7 @@ fn a_later_try_refused_at_the_door_after_a_send_nobody_could_tell_is_closed_as_n
     assert_eq!((script.sends(), intent(&g, key("act", 0)).state), (1, IntentState::IntentWritten), "sent once, its end unknown: it may be sent again");
     g.tables = Arc::new(tables_for(mail::declaration(false)));
     let report = tick(&mut g, 2_000);
-    assert!(report.refused.iter().any(|r| r.word == words::REQUEST_NOT_DECLARED), "the refusal is reported: {:?}", report.refused);
+    assert!(refuses(&report, words::REQUEST_NOT_DECLARED), "the refusal is reported: {:?}", report.refused);
     assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::NotConfirmed), "a try did leave: nobody can tell");
     assert_eq!(hold_state(&g, &hold), HoldState::Held, "LN-5: not confirmed is never given back");
     assert_eq!(script.sends(), 1, "and nothing is sent again");

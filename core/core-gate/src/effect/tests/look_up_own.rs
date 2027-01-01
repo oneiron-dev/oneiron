@@ -15,9 +15,7 @@ fn t12_a_look_up_of_the_packs_own_reaches_the_port_as_its_own_request_and_no_one
         operation: Some(Name::new("mail.smtp.send")),
         ..OutsideRequest::new(SMTP, frame.encode())
     };
-    let script = Script::new()
-        .on_send(vec![SendOutcome::Unknown])
-        .on_look_up(vec![LookUp::Answered { answer: framed(b"{}") }]);
+    let script = Script::unknown().on_look_up(vec![LookUp::Answered { answer: framed(b"{}") }]);
     let mut g = gate(&script);
     queue(&mut g, "act", req, None, 100);
     tick(&mut g, 1_000);

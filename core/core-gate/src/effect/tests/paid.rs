@@ -210,9 +210,7 @@ impl UsedOnce for PaidReadOfOneAct {
     type Outcome = Vec<u8>;
 
     fn fresh() -> Asked {
-        let answers = (0..16).map(|n| SendOutcome::Sent {
-            answer: framed(format!("answer {n}").as_bytes()),
-        });
+        let answers = (0..16).map(|n| delivered(format!("answer {n}").as_bytes()));
         let script = Script::new().on_send(answers.collect());
         Asked(gate_that_searches(&script), script)
     }

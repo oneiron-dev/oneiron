@@ -69,6 +69,9 @@ impl Script {
     pub(crate) fn new() -> Arc<Script> {
         Arc::new(Script::default())
     }
+    fn unknown() -> Arc<Script> {
+        Script::new().on_send(vec![SendOutcome::Unknown])
+    }
     fn worker() -> Arc<Script> {
         Arc::new(Script { permits: Some(Mutex::default()), ..Script::default() })
     }
@@ -139,9 +142,9 @@ impl OutsidePort for Script {
             let wire = WireRequest::read(request).expect("a wire request");
             let mut answer = b"accepted with ".to_vec();
             answer.extend(wire.header.map(|(_, v)| v).unwrap_or_default());
-            return SendOutcome::Sent { answer: framed(&answer) };
+            return delivered(&answer);
         }
-        self.send_answers.lock().unwrap().pop_front().unwrap_or_else(|| SendOutcome::Sent { answer: framed(b"queued as 42") })
+        self.send_answers.lock().unwrap().pop_front().unwrap_or_else(|| delivered(b"queued as 42"))
     }
     fn look_up(&self, act: Id, request: &[u8]) -> LookUp {
         self.look_ups.lock().unwrap().push(act);
@@ -389,11 +392,61 @@ fn answer_ask(g: &mut Gate, ask: AskId, reply: Reply, at: u64) {
 }
 
 fn asks(g: &Gate) -> usize {
-    g.store.snapshot().scan(&core_checkin::TABLE_ASK, &[]).len()
+    count(&g, &core_checkin::TABLE_ASK)
 }
 
 fn framed(body: &[u8]) -> Vec<u8> {
     core_pack_api::FarAnswer { status: 200, body: body.to_vec(), ..Default::default() }.encode()
+}
+
+fn delivered(body: &[u8]) -> SendOutcome {
+    SendOutcome::Sent { answer: framed(body) }
+}
+
+fn found_there(body: &[u8]) -> LookUp {
+    LookUp::Sent { answer: framed(body) }
+}
+
+fn was_sent(row: &IntentRow) -> bool {
+    matches!(row.outcome, Some(IntentOutcome::Sent { .. }))
+}
+
+fn refuses(report: &EffectReport, word: Name) -> bool {
+    report.refused.iter().any(|r| r.word == word)
+}
+
+fn count(g: &Gate, table: &Name) -> usize {
+    g.store.snapshot().scan(table, &[]).len()
+}
+
+fn ask_state(g: &Gate, ask: AskId) -> AskState {
+    core_checkin::read_ask(&g.store.snapshot(), ask).expect("the ask").0.state
+}
+
+/// The act "act" queued with its hold.
+fn held_send(script: &Arc<Script>, req: OutsideRequest) -> (Gate, HoldId) {
+    let mut g = gate(script);
+    let hold = hold_for(&mut g, "act");
+    queue(&mut g, "act", req, Some(hold), 100);
+    (g, hold)
+}
+
+/// The same, its send started by an earlier boot that crashed, then worked once by this one.
+fn crashed_send(script: &Arc<Script>, req: OutsideRequest) -> (Gate, HoldId) {
+    let (mut g, hold) = held_send(script, req);
+    crash_after_start(&mut g, key("act", 0), 200);
+    tick(&mut g, 1_000);
+    (g, hold)
+}
+
+#[track_caller]
+fn conflicts(g: &Gate, h: &ActHeader, body: &[u8], at: u64) {
+    let refused = journal(&g.store.snapshot(), h, &[request(body)], None, times(at)).unwrap_err();
+    assert_eq!(refused.word, words::OBLIGATION_CONFLICT);
+}
+
+fn bound_to(row: RowKey, revision: Id) -> Option<core_pack_api::BoundEnvelope> {
+    Some(core_pack_api::BoundEnvelope { row, revision, recipients: Vec::new(), account: id("mailbox"), attachments: Vec::new() })
 }
 
 // T12 drops the body once no pack needs to hear the outcome.
@@ -438,9 +491,7 @@ fn ga_1_the_intents_of_one_act_land_with_the_acts_own_commit_or_not_at_all() {
 #[test]
 fn ga_1_the_outcome_its_receipt_and_the_cleared_marker_are_one_commit() {
     let script = Script::new();
-    let mut g = gate(&script);
-    let hold = hold_for(&mut g, "act");
-    queue(&mut g, "act", request(b"hello"), Some(hold), 100);
+    let (mut g, hold) = held_send(&script, request(b"hello"));
     let report = tick(&mut g, 1_000);
     assert_eq!(script.sends_under(id("act")), 1, "sent once, under the act's id");
     let outcome = outcome_receipts(&report);
@@ -496,9 +547,7 @@ fn an_unkept_intent_answer_is_not_kept_for_a_repeat_of_its_call() {
 #[test]
 fn ln_4_a_failed_send_gives_the_hold_back() {
     let script = Script::new().on_send(vec![SendOutcome::Failed { why: "mailbox full".into() }]);
-    let mut g = gate(&script);
-    let hold = hold_for(&mut g, "act");
-    queue(&mut g, "act", request(b"hello"), Some(hold), 100);
+    let (mut g, hold) = held_send(&script, request(b"hello"));
     tick(&mut g, 1_000);
     assert_eq!(hold_state(&g, &hold), HoldState::GivenBack);
     let row = core_line::read_hold_row(&g.store.snapshot(), &hold).expect("the hold");
@@ -510,10 +559,8 @@ fn ln_4_a_failed_send_gives_the_hold_back() {
 /// Old-fix property GA5: an uncertain send is retried only with proof that it was not delivered, declared idempotence, or one decision of the owner.
 #[test]
 fn ga_5_an_unknown_send_that_cannot_be_told_is_not_sent_again_and_the_owner_is_asked_once() {
-    let script = Script::new().on_send(vec![SendOutcome::Unknown]).on_look_up(vec![LookUp::CannotTell]);
-    let mut g = gate(&script);
-    let hold = hold_for(&mut g, "act");
-    queue(&mut g, "act", request(b"hello"), Some(hold), 100);
+    let script = Script::unknown().on_look_up(vec![LookUp::CannotTell]);
+    let (mut g, hold) = held_send(&script, request(b"hello"));
     let first = tick(&mut g, 1_000);
     assert_eq!((script.sends(), script.look_ups()), (1, 1), "looked up by its id before anything else");
     let row = intent(&g, key("act", 0));
@@ -534,7 +581,7 @@ fn ga_5_an_unknown_send_that_cannot_be_told_is_not_sent_again_and_the_owner_is_a
 fn retry_script() -> Arc<Script> {
     Script::new().on_send(vec![
         SendOutcome::Unknown,
-        SendOutcome::Sent { answer: framed(b"queued") },
+        delivered(b"queued"),
     ])
 }
 
@@ -613,10 +660,7 @@ fn p04_freeze_worker_epoch_rotation_stops_stale_writes() {
         let before = writes.len();
         match cut {
             0 => g.invalidate_authority_snapshot(AuthorityInvalidation::Wake),
-            1 => g.set_authority_snapshot(AuthoritySnapshot {
-                contact_generation: 2,
-                ..snapshot
-            }),
+            1 => g.set_authority_snapshot(contact_again(snapshot)),
             2 => g.set_authority_snapshot(AuthoritySnapshot {
                 account_epoch: 2,
                 ..snapshot
@@ -634,7 +678,7 @@ fn p04_freeze_worker_epoch_rotation_stops_stale_writes() {
         }
         assert!(cancelled.load(Ordering::Acquire));
         assert!(!grant.valid());
-        port.finish_beside(slot, SendOutcome::Sent { answer: framed(b"late") });
+        port.finish_beside(slot, delivered(b"late"));
         assert!(grant.dispatch(|| writes.push("enqueue")).is_err());
         let pooled = grant.clone();
         assert!(grant.present(|| writes.push("create")).is_none());
@@ -642,10 +686,7 @@ fn p04_freeze_worker_epoch_rotation_stops_stale_writes() {
         assert_eq!(writes.len(), before);
         if cut == 0 {
             assert_eq!(tick(&mut g, 201).fenced, [key("paused", 0)]);
-            g.set_authority_snapshot(AuthoritySnapshot {
-                contact_generation: 2,
-                ..snapshot
-            });
+            g.set_authority_snapshot(contact_again(snapshot));
         }
         assert_eq!(tick(&mut g, 202).look_ups, 1);
         assert_eq!(port.sends_under(slot), 1);
@@ -671,9 +712,7 @@ fn p04_freeze_worker_epoch_rotation_stops_stale_writes() {
             LookUp::CannotTell
         }
     }
-    let token = SendOutcome::Sent {
-        answer: framed(br#"{"access_token":"stand-in-access-0001","expires_in":3600}"#),
-    };
+    let token = delivered(br#"{"access_token":"stand-in-access-0001","expires_in":3600}"#);
     let denied = core_pack_api::FarAnswer {
         status: 401,
         ..Default::default()
@@ -833,10 +872,8 @@ fn p04_durable_marker_before_first_byte_and_recovery_lookup() {
 /// Old-fix property GA5: an uncertain send is looked up by the id of its act.
 #[test]
 fn ga_5_a_look_up_that_finds_it_records_the_outcome_with_no_second_send() {
-    let script = Script::new().on_send(vec![SendOutcome::Unknown]).on_look_up(vec![LookUp::Sent { answer: framed(b"found 42") }]);
-    let mut g = gate(&script);
-    let hold = hold_for(&mut g, "act");
-    queue(&mut g, "act", request(b"hello"), Some(hold), 100);
+    let script = Script::unknown().on_look_up(vec![found_there(b"found 42")]);
+    let (mut g, hold) = held_send(&script, request(b"hello"));
     tick(&mut g, 1_000);
     assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::Sent { answer: status_only() }));
     assert_eq!(hold_state(&g, &hold), HoldState::Spent);
@@ -848,11 +885,7 @@ fn ga_5_a_look_up_that_finds_it_records_the_outcome_with_no_second_send() {
 #[test]
 fn ga_9_an_intent_found_after_a_crash_is_unknown_and_never_sent_by_itself() {
     let script = Script::new();
-    let mut g = gate(&script);
-    let hold = hold_for(&mut g, "act");
-    queue(&mut g, "act", request(b"hello"), Some(hold), 100);
-    crash_after_start(&mut g, key("act", 0), 200);
-    tick(&mut g, 1_000);
+    let (mut g, hold) = crashed_send(&script, request(b"hello"));
     assert_eq!((script.sends(), script.look_ups()), (0, 1), "not sent: looked up by its id");
     let view = g.store.snapshot();
     let work = core_run::read_work(&view, key("act", 0).work()).expect("the work");
@@ -901,11 +934,7 @@ fn ga_9_after_a_crash_a_look_up_that_does_not_find_it_lets_the_one_send_go() {
 #[test]
 fn the_owners_send_again_after_an_unknown_sends_it_once_under_the_same_id() {
     let script = Script::new().on_look_up(vec![LookUp::CannotTell, verified_miss()]);
-    let mut g = gate(&script);
-    let hold = hold_for(&mut g, "act");
-    queue(&mut g, "act", verifiable_request(b"hello"), Some(hold), 100);
-    crash_after_start(&mut g, key("act", 0), 200);
-    tick(&mut g, 1_000);
+    let (mut g, hold) = crashed_send(&script, verifiable_request(b"hello"));
     let asked = intent(&g, key("act", 0)).ask.expect("the owner is asked");
     let early = settle_unknown(
         &mut g, key("act", 0), UnknownSendSettlement::VerifiedRetry, times(1_100),
@@ -935,11 +964,7 @@ fn the_owners_send_again_after_an_unknown_sends_it_once_under_the_same_id() {
 #[test]
 fn leave_it_closes_the_intent_as_not_confirmed_and_the_hold_stays_held() {
     let script = Script::new();
-    let mut g = gate(&script);
-    let hold = hold_for(&mut g, "act");
-    queue(&mut g, "act", request(b"hello"), Some(hold), 100);
-    crash_after_start(&mut g, key("act", 0), 200);
-    tick(&mut g, 1_000);
+    let (mut g, hold) = crashed_send(&script, request(b"hello"));
     let asked = intent(&g, key("act", 0)).ask.expect("the owner is asked");
     answer_ask(&mut g, asked.ask, Reply::Deny, 1_200);
     assert_eq!(
@@ -960,12 +985,8 @@ fn leave_it_closes_the_intent_as_not_confirmed_and_the_hold_stays_held() {
 #[test]
 fn a_send_declared_never_sent_again_whose_end_nobody_can_tell_closes_not_confirmed_with_no_ask_and_is_not_sent_again() {
     let script = Script::new();
-    let mut g = gate(&script);
-    let hold = hold_for(&mut g, "act");
     let once = OutsideRequest { never_sent_again: true, ..request(b"hello") };
-    queue(&mut g, "act", once, Some(hold), 100);
-    crash_after_start(&mut g, key("act", 0), 200);
-    tick(&mut g, 1_000);
+    let (mut g, hold) = crashed_send(&script, once);
     assert_eq!((script.look_ups(), asks(&g)), (1, 0), "looked up once, and nobody is asked to send it again");
     assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::NotConfirmed));
     assert_eq!(hold_state(&g, &hold), HoldState::Held, "LN-5: not confirmed is never zero and never given back");
@@ -1053,7 +1074,7 @@ fn kept_far_answer(
     body: &[u8],
     outgoing: impl FnOnce(core_secret::SecretId) -> OutsideRequest,
 ) -> core_pack_api::FarAnswer {
-    let script = Script::new().on_send(vec![SendOutcome::Sent { answer: framed(body) }]);
+    let script = Script::new().on_send(vec![delivered(body)]);
     let mut g = gate(&script);
     keep_what_was_sent(&mut g);
     let req = outgoing(kept_secret(&mut g));
@@ -1246,7 +1267,7 @@ fn a_started_try_past_its_lease_is_not_sent() {
     let report = tick(&mut g, 1_000);
     assert_eq!(script.sends(), 0, "nothing is sent under a fence that no longer stands");
     assert_eq!(report.fenced, vec![key("act", 0)]);
-    assert!(report.refused.iter().any(|r| r.word == core_run::words::LEASE_OVER), "{:?}", report.refused);
+    assert!(refuses(&report, core_run::words::LEASE_OVER), "{:?}", report.refused);
 }
 
 fn open_disk_home(dir: &tempfile::TempDir, script: Option<&Arc<Script>>, at: u64) -> Gate {
@@ -1291,7 +1312,7 @@ fn sent_on_retry(g: &Gate, k: IntentKey) {
     let row = intent(g, k);
     assert_eq!((row.state, row.tries), (IntentState::Closed, 2));
     assert!(row.ask.is_none() && row.again_by.is_none());
-    assert!(matches!(row.outcome, Some(IntentOutcome::Sent { .. })));
+    assert!(was_sent(&row));
 }
 
 fn reopen_started_mail(
@@ -1469,9 +1490,7 @@ fn p02_fix_lookup_not_there_after_unknown_without_open_try_sends_again() {
         ("expired_lease", 1_000 + SEND_LEASE_MS + 10_000),
     ] {
         let dir = tempfile::tempdir().expect("tempdir");
-        let first_script = Script::new()
-            .on_send(vec![SendOutcome::Unknown])
-            .on_look_up(vec![LookUp::CannotTell]);
+        let first_script = Script::unknown().on_look_up(vec![LookUp::CannotTell]);
         let mut g = open_disk_home(&dir, Some(&first_script), 1);
         queue(&mut g, label, verifiable_request(b"not there body"), None, 100);
         tick(&mut g, 500);
@@ -1485,10 +1504,7 @@ fn p02_fix_lookup_not_there_after_unknown_without_open_try_sends_again() {
         drop(g);
 
         let second_script = Script::new()
-            .on_look_up(vec![verified_miss()])
-            .on_send(vec![SendOutcome::Sent {
-                answer: framed(b"sent after not there"),
-            }]);
+            .on_look_up(vec![verified_miss()]).on_send(vec![delivered(b"sent after not there")]);
         let mut g = open_disk_home(&dir, Some(&second_script), reopen_at);
         assert!(g.reconnected(), "{label}: reopened sole home is Ready");
         let work = core_run::read_work(&g.store.snapshot(), key(label, 0).work())
@@ -1532,6 +1548,13 @@ fn policy_gate(script: &Arc<Script>) -> Gate {
     let defaults = core_setting::first_commit(&keys);
     Arc::make_mut(&mut g.tables).keys = keys;
     commit_rows(&mut g, defaults, 1);
+    g
+}
+
+/// The same on the vault's first machine.
+fn owners_gate(script: &Arc<Script>) -> Gate {
+    let mut g = policy_gate(script);
+    profile(&mut g, crate::open::MadeWith::OwnersKey);
     g
 }
 
@@ -1595,13 +1618,7 @@ fn p03_one_intention_dedup_distinct_repeat_and_conflict_reconciliation() {
     let outgoing = core_setting::default_row_key(&ACCOUNT_SENDERS);
     let revision = g.store.snapshot().get(&outgoing).unwrap().version();
     let mut send = request(b"approved");
-    send.bound = Some(core_pack_api::BoundEnvelope {
-        row: outgoing,
-        revision,
-        recipients: Vec::new(),
-        account: id("mailbox"),
-        attachments: Vec::new(),
-    });
+    send.bound = bound_to(outgoing, revision);
     let laptop = header("laptop", MAIL_SEND, Origin::Host);
     let phone = header("phone", MAIL_SEND, Origin::Host);
     let reqs = std::slice::from_ref(&send);
@@ -1653,23 +1670,10 @@ fn p03_one_intention_dedup_distinct_repeat_and_conflict_reconciliation() {
     let tool = header("tool", MAIL_SEND, run("first"));
     journal_act(&mut g, &tool, &[request(b"A")], None, 300);
     let other = header("tool on phone", MAIL_SEND, run("first"));
-    let conflict = journal(
-        &g.store.snapshot(),
-        &other,
-        &[request(b"B")],
-        None,
-        times(301),
-    );
-    assert_eq!(conflict.unwrap_err().word, words::OBLIGATION_CONFLICT);
+    conflicts(&g, &other, b"B", 301);
     let repeat = header("repeat", MAIL_SEND, run("second"));
     journal_act(&mut g, &repeat, &[request(b"A")], None, 302);
-    assert_eq!(
-        g.store
-            .snapshot()
-            .scan(&crate::kinds::OBLIGATION, &[])
-            .len(),
-        3
-    );
+    assert_eq!(count(&g, &crate::kinds::OBLIGATION), 3);
     tick(&mut g, 400);
     balances(&g, hold, &script, (0, 500, 3));
 }
@@ -1776,7 +1780,7 @@ fn answer_send(g: &Gate, asked: AskRef, decision: UnknownSendSettlement, ms: u64
 
 fn check_attestation() {
     use crate::core_body::part_b::checkin;
-    let script = Script::new().on_send(vec![SendOutcome::Unknown]);
+    let script = Script::unknown();
     let (mut g, hold, asked) = unknown_send(&script, false);
     let k = key("act", 0);
     let mut old = intent(&g, k);
@@ -1814,10 +1818,7 @@ fn check_attestation() {
     let receipt = route_settled(&mut g, asked.ask, times(301))
         .unwrap()
         .unwrap();
-    assert!(matches!(
-        intent(&g, k).outcome,
-        Some(IntentOutcome::Sent { .. })
-    ));
+    assert!(was_sent(&intent(&g, k)));
     balances(&g, hold, &script, (0, 500, 1));
     assert!(answer_send(&g, asked, decision, 300).unwrap().is_empty());
     assert_eq!(
@@ -1841,13 +1842,7 @@ fn check_reissue(acknowledged: bool, fresh: bool) {
     if !fresh || !acknowledged {
         let refused = answer_send(&g, ask, choice, 300).unwrap_err();
         assert_eq!(refused.word, words::REISSUE_REQUIRES_NEW_OBLIGATION);
-        assert_eq!(
-            core_checkin::read_ask(&g.store.snapshot(), ask.ask)
-                .unwrap()
-                .0
-                .state,
-            AskState::Open
-        );
+        assert_eq!(ask_state(&g, ask.ask), AskState::Open);
         balances(&g, hold, &script, (500, 0, 0));
         // Also verify runtime defense-in-depth if answer_unknown_send was called directly:
         let (ask_row, _) = core_checkin::read_ask(&g.store.snapshot(), ask.ask).unwrap();
@@ -1903,9 +1898,7 @@ fn check_reissue(acknowledged: bool, fresh: bool) {
     tick(&mut g, 400);
     assert_eq!(script.sends_under(k.sent_under()), 0);
     balances(&g, hold, &script, (500, 500, 1));
-    script.on_look_up(vec![LookUp::Sent {
-        answer: framed(b"late success"),
-    }]);
+    script.on_look_up(vec![found_there(b"late success")]);
     tick(&mut g, 500);
     balances(&g, hold, &script, (0, 1000, 1));
     assert!(
@@ -1938,8 +1931,7 @@ fn p03_sealed_manifest_late_success_spurious_404_attestation_stale_port_and_reis
         status: 404,
         ..Default::default()
     };
-    let script = Script::new()
-        .on_send(vec![SendOutcome::Unknown])
+    let script = Script::unknown()
         .on_look_up(vec![
             LookUp::Answered {
                 answer: generic.encode(),
@@ -2212,15 +2204,7 @@ fn p03_two_nested_unbound_sends_in_one_outer_act_get_distinct_slots_and_replay_d
             origin: nested_origin(ord, None),
             proved: None,
         };
-        let conflict = journal(
-            &g.store.snapshot(),
-            &h,
-            &[request(b"different-replay")],
-            None,
-            times(1_550 + u64::from(ord)),
-        )
-        .unwrap_err();
-        assert_eq!(conflict.word, words::OBLIGATION_CONFLICT);
+        conflicts(&g, &h, b"different-replay", 1_550 + u64::from(ord));
     }
 
     // 4. Freeze/thaw preserves non-zero `ordinal` on Origin::Nested.
@@ -2251,25 +2235,17 @@ fn p03_two_nested_unbound_sends_in_one_outer_act_get_distinct_slots_and_replay_d
     let h1 = header("lane-send-1", MAIL_SEND, nested_origin(1, Some(lane.clone())));
     journal_act(&mut lg, &h0, &[request(b"lane-A")], None, 100);
     journal_act(&mut lg, &h1, &[request(b"lane-B")], None, 101);
-    assert_eq!(lg.store.snapshot().scan(&crate::kinds::OBLIGATION, &[]).len(), 2);
+    assert_eq!(count(&lg, &crate::kinds::OBLIGATION), 2);
     tick(&mut lg, 200);
     assert_eq!(lane_script.sends(), 2);
     let lane_replay = header("lane-replay-0", MAIL_SEND, nested_origin(0, Some(lane)));
-    let lane_conflict = journal(
-        &lg.store.snapshot(),
-        &lane_replay,
-        &[request(b"lane-A")],
-        None,
-        times(201),
-    )
-    .unwrap_err();
-    assert_eq!(lane_conflict.word, words::OBLIGATION_CONFLICT);
+    conflicts(&lg, &lane_replay, b"lane-A", 201);
 }
 
 fn sent(g: &Gate, key: IntentKey, hold: HoldId) {
     let row = intent(g, key);
     assert_eq!(row.state, IntentState::Closed);
-    assert!(matches!(row.outcome, Some(IntentOutcome::Sent { .. })));
+    assert!(was_sent(&row));
     assert_eq!(hold_state(g, &hold), HoldState::Spent);
 }
 
@@ -2296,14 +2272,7 @@ impl WorkSend {
 
     #[track_caller]
     fn released(&self, g: &Gate, script: &Script, report: &EffectReport, sends: usize) {
-        assert!(
-            report
-                .refused
-                .iter()
-                .any(|r| r.word == words::SENDER_EPOCH_STALE),
-            "{:?}",
-            report.refused
-        );
+        assert!(refuses(&report, words::SENDER_EPOCH_STALE), "{:?}", report.refused);
         failed_before_send(g, self.key, words::SENDER_EPOCH_STALE);
         let row = intent(g, self.key);
         assert!(!row.not_here_reported);
@@ -2329,14 +2298,8 @@ impl WorkSend {
 
 #[test]
 fn p03_sender_handoff_lets_in_flight_and_unknown_sends_finish_and_unstrands_unsent_slot() {
-    let script = Script::new().on_look_up(vec![
-        LookUp::Sent {
-            answer: framed(b"late arrival"),
-        },
-        LookUp::CannotTell,
-    ]);
-    let mut g = policy_gate(&script);
-    profile(&mut g, crate::open::MadeWith::OwnersKey);
+    let script = Script::new().on_look_up(vec![found_there(b"late arrival"), LookUp::CannotTell]);
+    let mut g = owners_gate(&script);
     let inflight = key("inflight", 0);
     let hold = hold_for(&mut g, "inflight");
     queue(&mut g, "inflight", request(b"in flight"), Some(hold), 100);
@@ -2374,12 +2337,7 @@ fn p03_sender_handoff_lets_in_flight_and_unknown_sends_finish_and_unstrands_unse
     assert!(unknown.ask.is_some());
     assert_eq!(hold_state(&g, &ask_hold), HoldState::Held);
 
-    script.finish_beside(
-        inflight.sent_under(),
-        SendOutcome::Sent {
-            answer: framed(b"finished after handoff"),
-        },
-    );
+    script.finish_beside(inflight.sent_under(), delivered(b"finished after handoff"));
     let report = tick(&mut g, 250);
     assert!(report.refused.is_empty(), "{:?}", report.refused);
     sent(&g, inflight, hold);
@@ -2400,13 +2358,7 @@ fn bound_unknown(script: &Arc<Script>, mark_sending: bool) -> (Gate, HoldId, Row
     let revision = g.store.snapshot().get(&rk).unwrap().version();
     let hold = hold_for(&mut g, "act");
     let mut send = verifiable_request(b"bound mail");
-    send.bound = Some(core_pack_api::BoundEnvelope {
-        row: rk.clone(),
-        revision,
-        recipients: Vec::new(),
-        account: id("mailbox"),
-        attachments: Vec::new(),
-    });
+    send.bound = bound_to(rk.clone(), revision);
     let h = header("act", MAIL_SEND, Origin::Host);
     let mut batch = journal(&g.store.snapshot(), &h, &[send], Some(hold), times(100)).unwrap();
     if mark_sending {
@@ -2476,22 +2428,13 @@ fn p03_risky_reissue_of_bound_send_succeeds_after_original_marked_outgoing_row()
         }
         let report = tick(&mut g, 400);
         if edit.is_some() {
-            assert!(
-                report
-                    .refused
-                    .iter()
-                    .any(|r| r.word == words::ENVELOPE_CHANGED),
-                "{report:?}"
-            );
+            assert!(refuses(&report, words::ENVELOPE_CHANGED), "{report:?}");
             failed_before_send(&g, k, words::ENVELOPE_CHANGED);
             balances(&g, hold, &script, (500, 0, 0));
         } else {
             assert!(report.refused.is_empty(), "{:?}", report.refused);
             assert_eq!(script.sends_under(k.sent_under()), 1);
-            assert!(matches!(
-                intent(&g, k).outcome,
-                Some(IntentOutcome::Sent { .. })
-            ));
+            assert!(was_sent(&intent(&g, k)));
             balances(&g, hold, &script, (500, 500, 1));
         }
     }
@@ -2527,7 +2470,7 @@ fn fresh_choice(
     let row = intent(g, k);
     match choice {
         ConfirmedArrived { .. } => {
-            assert!(matches!(row.outcome, Some(IntentOutcome::Sent { .. })));
+            assert!(was_sent(&row));
             balances(g, hold, script, (0, 500, sends));
         }
         LeaveUnresolved => {
@@ -2547,25 +2490,14 @@ fn fresh_choice(
 #[test]
 fn p03_refused_unknown_send_decision_recovers_for_new_choice_and_holdless_reissue_works() {
     use UnknownSendSettlement::*;
-    let script = Script::new().on_send(vec![SendOutcome::Unknown]);
+    let script = Script::unknown();
     let (mut g, hold, ask) = unknown_send(&script, false);
     let old = intent(&g, key("act", 0)).reservation.unwrap().obligation.id;
-    for bad in [
-        RiskyReissue {
-            acknowledged: false,
-            new_obligation: id("unused"),
-        },
-        reissue(old),
-    ] {
+    let unacknowledged = RiskyReissue { acknowledged: false, new_obligation: id("unused") };
+    for bad in [unacknowledged, reissue(old)] {
         let err = answer_send(&g, ask, bad, 300).unwrap_err();
         assert_eq!(err.word, words::REISSUE_REQUIRES_NEW_OBLIGATION);
-        assert_eq!(
-            core_checkin::read_ask(&g.store.snapshot(), ask.ask)
-                .unwrap()
-                .0
-                .state,
-            AskState::Open
-        );
+        assert_eq!(ask_state(&g, ask.ask), AskState::Open);
     }
     let arrived = ConfirmedArrived {
         attestation: owner(),
@@ -2574,8 +2506,7 @@ fn p03_refused_unknown_send_decision_recovers_for_new_choice_and_holdless_reissu
     balances(&g, hold, &script, (0, 500, 1));
 
     for choice in [arrived, reissue(id("recovered-reissue")), LeaveUnresolved] {
-        let script = Script::new()
-            .on_send(vec![SendOutcome::Unknown])
+        let script = Script::unknown()
             .on_look_up(vec![
                 LookUp::CannotTell,
                 LookUp::NotThere,
@@ -2590,7 +2521,7 @@ fn p03_refused_unknown_send_decision_recovers_for_new_choice_and_holdless_reissu
         fresh_choice(&mut g, hold, &script, ask, 1, choice);
     }
 
-    let script = Script::new().on_send(vec![SendOutcome::Unknown]);
+    let script = Script::unknown();
     let mut g = policy_gate(&script);
     queue(
         &mut g,
@@ -2604,21 +2535,10 @@ fn p03_refused_unknown_send_decision_recovers_for_new_choice_and_holdless_reissu
     let fresh = id("holdless-reissue");
     resolve(&mut g, ask, reissue(fresh), 300).unwrap();
     assert_eq!(intent(&g, reissued(fresh)).hold, None);
-    assert_eq!(
-        g.store
-            .snapshot()
-            .scan(&crate::kinds::OBLIGATION, &[])
-            .len(),
-        2
-    );
+    assert_eq!(count(&g, &crate::kinds::OBLIGATION), 2);
     tick(&mut g, 400);
     assert_eq!(script.sends(), 2);
-    assert!(
-        g.store
-            .snapshot()
-            .scan(&core_line::TABLE_HOLD, &[])
-            .is_empty()
-    );
+    assert!(count(&g, &core_line::TABLE_HOLD) == 0);
 }
 
 #[test]
@@ -2631,9 +2551,7 @@ fn p03_settle_unknown_recovers_ask_on_sender_epoch_stale_and_envelope_changed() 
         (VerifiedRetry, arrived),
         (reissue(id("reissue-after-handoff")), LeaveUnresolved),
     ] {
-        let script = Script::new()
-            .on_send(vec![SendOutcome::Unknown])
-            .on_look_up(vec![LookUp::CannotTell, LookUp::CannotTell]);
+        let script = Script::unknown().on_look_up(vec![LookUp::CannotTell, LookUp::CannotTell]);
         let (mut g, hold, ask) = unknown_send(&script, false);
         profile(&mut g, crate::open::MadeWith::OwnersKey);
         move_sender(&mut g, id("phone-settle"), 2, 250);
@@ -2662,17 +2580,13 @@ fn p03_paid_send_becoming_proposal_returns_line_hold_cleanly() {
 
     let check = |g: &Gate, script: &Script, call: CallId, hold| {
         mail::proposal(g, call);
-        assert_eq!(
-            g.store.snapshot().scan(&crate::kinds::PROPOSAL, &[]).len(),
-            1
-        );
+        assert_eq!(count(&g, &crate::kinds::PROPOSAL), 1);
         assert_eq!(hold_state(g, &hold), HoldState::GivenBack);
         balances(g, hold, script, (0, 0, 0));
     };
     let phone = id("sender-phone");
     let script = Script::new();
-    let mut g = policy_gate(&script);
-    profile(&mut g, crate::open::MadeWith::OwnersKey);
+    let mut g = owners_gate(&script);
     move_sender(&mut g, phone, 2, 20);
     let hold = hold_for(&mut g, "paid-proposal");
     assert_eq!(hold_state(&g, &hold), HoldState::Held);
@@ -2711,9 +2625,7 @@ fn p03_proposal_hold_settles_paid_read_and_skips_metered_hold_without_desync() {
     use crate::call::tests::{done, refused, rooted::Caller};
     use crate::meter::{self, Stage};
     let phone = id("sender-phone-proposal");
-    let direct = Script::new().on_send(vec![SendOutcome::Sent {
-        answer: framed(b"paid-lookup"),
-    }]);
+    let direct = Script::new().on_send(vec![delivered(b"paid-lookup")]);
     let mut g = policy_gate(&direct);
     mail::allow_search(&mut g);
     profile(&mut g, crate::open::MadeWith::OwnersKey);
@@ -2739,15 +2651,10 @@ fn p03_proposal_hold_settles_paid_read_and_skips_metered_hold_without_desync() {
         100,
     );
     mail::proposal(&g, h.call);
-    assert_eq!(
-        g.store.snapshot().scan(&crate::kinds::PROPOSAL, &[]).len(),
-        1
-    );
+    assert_eq!(count(&g, &crate::kinds::PROPOSAL), 1);
     mail::spent(&g, hold, 7, &direct);
 
-    let script = Script::new().on_send(vec![SendOutcome::Sent {
-        answer: framed(b"search-ok"),
-    }]);
+    let script = Script::new().on_send(vec![delivered(b"search-ok")]);
     let (mut g, line) = mail::paid(&script);
     let mixed = |g: &mut Gate, ms| {
         Caller::Owner.call(
@@ -2818,9 +2725,7 @@ fn p03_idempotent_send_retries_on_unverified_not_there_while_non_idempotent_asks
         ("non-idem-wrong-epoch", missing_at(2, true)),
         ("non-idem-late-not-excluded", missing_at(1, false)),
     ] {
-        let non_idem_script = Script::new()
-            .on_send(vec![SendOutcome::Unknown])
-            .on_look_up(vec![negative]);
+        let non_idem_script = Script::unknown().on_look_up(vec![negative]);
         let mut g = gate(&non_idem_script);
         queue(&mut g, call, verifiable_request(b"once"), None, 100);
         tick(&mut g, 1_000);
@@ -2837,8 +2742,7 @@ fn p03_idempotent_send_retries_on_unverified_not_there_while_non_idempotent_asks
 #[test]
 fn p03_parked_unsent_intent_after_sender_handoff_frees_slot_and_hold_instead_of_stale_review() {
     let script = Script::new();
-    let mut g = policy_gate(&script);
-    profile(&mut g, crate::open::MadeWith::OwnersKey);
+    let mut g = owners_gate(&script);
     let port = g.ports.outside.remove(&SMTP).unwrap();
     let unsent = WorkSend::queue(&mut g, "parked-unsent", 100);
     let k = unsent.key;
@@ -2853,12 +2757,7 @@ fn p03_parked_unsent_intent_after_sender_handoff_frees_slot_and_hold_instead_of_
     move_sender(&mut g, id("phone"), 2, 230);
     g.ports.outside.insert(SMTP, port);
     let report = tick(&mut g, 260);
-    assert!(
-        !report
-            .refused
-            .iter()
-            .any(|r| r.word == words::STALE_NOT_HERE_REVIEW)
-    );
+    assert!(!refuses(&report, words::STALE_NOT_HERE_REVIEW));
     assert_eq!(asks(&g), 0);
     unsent.released(&g, &script, &report, 0);
     unsent.retry(&mut g, &script, 1);
@@ -2881,7 +2780,7 @@ fn p03_verified_not_there_retry_handoff_while_ready_or_claimed_gives_back_hold()
         (Evidence::OwnerRetry, false),
         (Evidence::OwnerRetry, true),
     ] {
-        let script = Script::new().on_send(vec![SendOutcome::Unknown]);
+        let script = Script::unknown();
         let verified = !matches!(proof, Evidence::Idempotent);
         let k = key("act", 0);
         let (mut g, hold, answer) = match proof {
@@ -2903,8 +2802,7 @@ fn p03_verified_not_there_retry_handoff_while_ready_or_claimed_gives_back_hold()
                     LookUp::CannotTell
                 };
                 script.on_look_up(vec![lookup]);
-                let mut g = policy_gate(&script);
-                profile(&mut g, crate::open::MadeWith::OwnersKey);
+                let mut g = owners_gate(&script);
                 let hold = hold_for(&mut g, "act");
                 let mut req = verifiable_request(b"retry");
                 if !verified {
@@ -2970,10 +2868,7 @@ fn p03_verified_not_there_retry_handoff_while_ready_or_claimed_gives_back_hold()
         move_sender(&mut g, id("phone"), 2, 320);
         let report = tick(&mut g, 350);
         assert!(
-            report
-                .refused
-                .iter()
-                .any(|r| r.word == words::SENDER_EPOCH_STALE),
+            refuses(&report, words::SENDER_EPOCH_STALE),
             "{proof:?}, claimed={claimed}: {:?}",
             report.refused
         );
@@ -3010,6 +2905,11 @@ fn linked() -> crate::AuthoritySnapshot {
         account_epoch: 1,
         expires_at: None,
     }
+}
+
+/// The same authority after the home was reached again.
+fn contact_again(from: crate::AuthoritySnapshot) -> crate::AuthoritySnapshot {
+    crate::AuthoritySnapshot { contact_generation: 2, ..from }
 }
 
 #[test]
@@ -3235,10 +3135,7 @@ fn p04_paid_read_refused_before_send_removes_marker_and_allows_retry() {
     g.set_authority_snapshot(snap);
     g.invalidate_authority_snapshot(AuthorityInvalidation::Wake);
     refused(&mut g, "paid-c", c, 1_340, words::SENDER_EPOCH_STALE, 2);
-    g.set_authority_snapshot(AuthoritySnapshot {
-        contact_generation: 2,
-        ..snap
-    });
+    g.set_authority_snapshot(contact_again(snap));
     assert_eq!(read(&mut g, "paid-c", c, 1_341).unwrap(), answer);
     assert_eq!(script.sends(), 3);
 
@@ -3299,10 +3196,7 @@ fn p04_healthy_named_and_beside_sends_survive_lease_ms_within_call_deadline() {
     assert!(cut_job.permit().cancellation().stopped());
     assert!(!cut_job.permit().authority_valid());
     b.tick_at(b.clock + 20);
-    b.gate.set_authority_snapshot(AuthoritySnapshot {
-        contact_generation: 2,
-        ..linked()
-    });
+    b.gate.set_authority_snapshot(contact_again(linked()));
     assert_eq!(b.finish::<Outcome>(&cut), Outcome::Unknown);
 
     let script = Script::worker();
@@ -3326,17 +3220,12 @@ fn p04_healthy_named_and_beside_sends_survive_lease_ms_within_call_deadline() {
     assert!(permit.authority_valid() && !permit.cancellation().stopped());
     assert!(tick(&mut g, past_try_lease).waiting.contains(&slow));
     assert_eq!(intent(&g, slow).state, IntentState::IntentWritten);
-    script.finish_beside(
-        slow.sent_under(),
-        SendOutcome::Sent {
-            answer: framed(b"slow-beside-ok"),
-        },
-    );
+    script.finish_beside(slow.sent_under(), delivered(b"slow-beside-ok"));
     let completed = tick(&mut g, past_try_lease + 10);
     assert!(completed.refused.is_empty(), "{:?}", completed.refused);
     let done = intent(&g, slow);
     assert_eq!(done.state, IntentState::Closed);
-    assert!(matches!(done.outcome, Some(IntentOutcome::Sent { .. })));
+    assert!(was_sent(&done));
 
     let (cut, permit) = send(&mut g, "cut-beside", past_try_lease + 20);
     g.set_authority_snapshot(AuthoritySnapshot {
