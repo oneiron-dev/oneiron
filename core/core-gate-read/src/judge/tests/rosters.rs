@@ -10,6 +10,14 @@ impl TestStore {
         self.write.keep_index(ROOMS_BY_PLACE);
         self.write.keep_index(THREADS_BY_PLACE);
     }
+
+    fn root_with_guest(&mut self, guest: PersonId) -> (ProjectId, Place, Place) {
+        let vault = core_vault::log::log_place();
+        let sub = relation(vault, "guest-room");
+        let root = self.root(vault);
+        self.room(&room(id("room"), sub, guest, &[]));
+        (root, vault, sub)
+    }
 }
 
 fn root_seats(owner: PersonId, members: &[PersonId]) -> Seats {
@@ -318,26 +326,24 @@ fn root_seats_follow_standing_and_ownership_at_vault_and_subroom() {
     let names = ["owner", "bob", "bob2", "guest"];
     let mut p = People::new(&names, &[]);
     let [owner, bob, bob2, guest] = names.map(|name| p.person(name));
-    let vault = core_vault::log::log_place();
-    let sub = relation(vault, "guest-room");
+    let mut db = TestStore::new(&p, &room_declaration(), &[]);
+    let (root, vault, sub) = db.root_with_guest(guest);
     let other = world("other");
     for place in [vault, other] {
         p.give(Holder::person(guest), &[powers::READ], Reach::At(place));
     }
-    let mut db = TestStore::new(&p, &room_declaration(), &[]);
-    let root = db.root(vault);
-    db.room(&room(id("room"), sub, guest, &[]));
     let before = db.read(&p);
     assert_eq!(
         core_project::read::root_project(&before.snapshot),
         Some(root)
     );
-    assert!(
-        core_project::roster(&before.snapshot, root)
+    let has_seat = |read: &ReadState, person: PersonId| {
+        core_project::roster(&read.snapshot, root)
             .unwrap()
-            .member(&owner.0)
+            .member(&person.0)
             .is_some()
-    );
+    };
+    assert!(has_seat(&before, owner));
     assert_members(&before, vault, &[]);
     assert_members(&before, sub, &[guest]);
     assert!(
@@ -347,12 +353,7 @@ fn root_seats_follow_standing_and_ownership_at_vault_and_subroom() {
     );
     db.change_seats(&p, root, root_seats(owner, &[owner, bob]), 15);
     let seated = db.read(&p);
-    assert!(
-        core_project::roster(&seated.snapshot, root)
-            .unwrap()
-            .member(&bob.0)
-            .is_some()
-    );
+    assert!(has_seat(&seated, bob));
     for place in [vault, sub] {
         assert_changed(&before, &seated, place);
         let audience = show_to(&seated, place, &[]);
@@ -387,37 +388,27 @@ fn root_seats_follow_standing_and_ownership_at_vault_and_subroom() {
     );
     deliver(sub).unwrap();
 
-    p.people.put_out(&bob);
-    let out = db.read(&p);
-    db.change_seats(&p, root, root_seats(owner, &[owner, bob2]), 25);
-    let replacement = db.read(&p);
-    db.change_seats(&p, root, root_seats(owner, &[owner]), 30);
-    let removed = db.read(&p);
-    db.change_seats(&p, root, root_seats(owner, &[owner, bob2]), 35);
-    let restored = db.read(&p);
-    p.make_owner(bob2);
-    let promoted = db.read(&p);
-    for place in [vault, sub] {
-        let mut previous = &seated;
-        for (current, includes_bob2) in [
-            (&out, false),
-            (&replacement, true),
-            (&removed, false),
-            (&restored, true),
-            (&promoted, false),
-        ] {
-            let mut expected = Vec::new();
-            if place == sub {
-                expected.push(guest);
-            }
-            if includes_bob2 {
-                expected.push(bob2);
-            }
-            assert_members(current, place, &expected);
-            assert_changed(previous, current, place);
-            previous = current;
+    let mut previous = seated;
+    let mut check = |read: ReadState, members: &[PersonId]| {
+        for place in [vault, sub] {
+            assert_changed(&previous, &read, place);
         }
+        assert_members(&read, vault, members);
+        let mut in_room = vec![guest];
+        in_room.extend_from_slice(members);
+        assert_members(&read, sub, &in_room);
+        previous = read;
+    };
+    p.people.put_out(&bob);
+    check(db.read(&p), &[]);
+    for (when, members) in [(25, vec![bob2]), (30, vec![]), (35, vec![bob2])] {
+        let mut project_members = vec![owner];
+        project_members.extend_from_slice(&members);
+        db.change_seats(&p, root, root_seats(owner, &project_members), when);
+        check(db.read(&p), &members);
     }
+    p.make_owner(bob2);
+    check(db.read(&p), &[]);
 }
 
 #[test]
@@ -425,11 +416,8 @@ fn non_root_project_members_reach_every_linked_place_including_the_vault() {
     let names = ["owner", "guest", "root-extra", "member", "extra", "other"];
     let p = People::new(&names, &[]);
     let [owner, guest, root_extra, member, extra, other] = names.map(|name| p.person(name));
-    let vault = core_vault::log::log_place();
-    let sub = relation(vault, "guest-room");
     let mut db = TestStore::new(&p, &room_declaration(), &[]);
-    let root = db.root(vault);
-    db.room(&room(id("room"), sub, guest, &[]));
+    let (root, vault, sub) = db.root_with_guest(guest);
     let child = ProjectId(id("real"));
     let place = project_place(world("real"), child);
     db.project(&p, child, place, led_by(member, &[member], &[root]), 12);
@@ -463,12 +451,9 @@ fn owner_only_seat_changes_neither_prove_presence_nor_change_epochs() {
     let mut p = People::new(&names, &[]);
     let [owner, second, guest, bob] = names.map(|name| p.person(name));
     p.make_owner(second);
-    let vault = core_vault::log::log_place();
-    let sub = relation(vault, "guest-room");
     let mut db = TestStore::new(&p, &room_declaration(), &[]);
     db.profile(OwnerPresentTierB);
-    let root = db.root(vault);
-    db.room(&room(id("room"), sub, guest, &[]));
+    let (root, vault, sub) = db.root_with_guest(guest);
     let one = db.read(&p);
     let co_owners = |members: &[PersonId]| Seats {
         lead: Some(second),

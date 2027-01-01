@@ -1,5 +1,15 @@
 use super::*;
 use core_grant::{EndChoice, Giver, Grant, GrantState, roles};
+use core_pack::verbs::ACCEPT_UPGRADE;
+
+fn upgrade_declaration() -> Declaration {
+    let mut core = core_declaration();
+    core.act_powers = vec![core_pack_api::ActPowerDecl::shut(
+        ACCEPT_UPGRADE,
+        core_decls::setting::Loss::SecretLeaving,
+    )];
+    core
+}
 
 #[test]
 fn powers_at_matches_individual_judgements_at_catalogue_scale() {
@@ -36,7 +46,7 @@ fn powers_at_matches_individual_judgements_at_catalogue_scale() {
     let installed = p.give(pack_holder, &[n("notes.list")], Reach::Vault);
     p.give(bob, &[powers::GIVE, n("notes.show")], Reach::Vault);
     let paused = p.give(bot, &[n("notes.post")], Reach::Vault);
-    let upgrade = core_pack::verbs::ACCEPT_UPGRADE;
+    let upgrade = ACCEPT_UPGRADE;
     let branch = core_grant::act_power_name(upgrade.as_str()).unwrap();
     let explicit = p.give(bot, &[n("notes.list"), branch], Reach::Vault);
     for (by, role, names, kind) in [
@@ -102,14 +112,10 @@ fn powers_at_matches_individual_judgements_at_catalogue_scale() {
         .put(last_use_row(owner, Moment(10), &a))
         .put(last_use_row(paused, Moment(10), &a))
         .put(last_use_row(explicit, Moment(90), &a));
-    let mut core = core_declaration();
+    let mut core = upgrade_declaration();
     core.kinds.extend(core_grant::kinds());
     core.kinds.extend(core_people::kinds());
     core.keys.extend(core_grant::access::setting_keys());
-    core.act_powers = vec![core_pack_api::ActPowerDecl::shut(
-        upgrade.clone(),
-        core_decls::setting::Loss::SecretLeaving,
-    )];
     let mut v = vault_with(&core, pack, Some(installed), rows);
     v.activate_notes();
     v.db.pause_after(50);
@@ -217,27 +223,18 @@ fn powers_at_matches_individual_judgements_at_catalogue_scale() {
 
 #[test]
 fn owner_grade_is_required_only_for_the_direct_act_power_route() {
-    use core_pack::verbs::ACCEPT_UPGRADE;
-    let mut core = core_declaration();
-    core.act_powers = vec![core_pack_api::ActPowerDecl::shut(
-        ACCEPT_UPGRADE,
-        core_decls::setting::Loss::SecretLeaving,
-    )];
     let mut p = People::new(&["ann", "bea"], &[]);
-    let bea = p.holder("bea");
     p.make_owner(p.person("bea"));
-    let v = vault();
+    let v = vault_with(&upgrade_declaration(), notes(), None, Batch::new());
     let mut read = v.read(&p);
-    let tables = Arc::new(put_together(&core, &[notes(), mail()]).unwrap());
-    read.tables = tables.clone();
     Arc::make_mut(&mut read.folded).rooted = true;
     assert!(
         read.folded
-            .act_power_descriptor(&tables, &ACCEPT_UPGRADE)
+            .act_power_descriptor(&read.tables, &ACCEPT_UPGRADE)
             .is_some()
     );
-    let accept = &tables.verbs.get(&ACCEPT_UPGRADE).unwrap().decl;
-    let list = &tables.verbs.get(&n("notes.list")).unwrap().decl;
+    let accept = &read.tables.verbs.get(&ACCEPT_UPGRADE).unwrap().decl;
+    let list = &read.tables.verbs.get(&n("notes.list")).unwrap().decl;
     let place = world("a");
     let prove = |name| {
         let req = request(&p, name, "notes.list", ActInput::default());
@@ -259,8 +256,8 @@ fn owner_grade_is_required_only_for_the_direct_act_power_route() {
         }
     }
     let branch = core_pack_api::act_power_name(ACCEPT_UPGRADE.as_str()).unwrap();
-    p.give(bea, &[branch], Reach::At(place));
-    Arc::make_mut(&mut read.folded).grant = p.grants.clone().into();
+    p.give(p.holder("bea"), &[branch], Reach::At(place));
+    Arc::make_mut(&mut read.folded).grant = p.grants.into();
     let actor = ProvedActor::Person(Proved {
         owner_grade: false,
         ..limited
