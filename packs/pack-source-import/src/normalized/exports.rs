@@ -67,7 +67,12 @@ impl ExportSource {
             },
         };
         match self.layout {
-            ExportLayout::Markdown => self.parse_markdown_layout(&mut out, recorded_at, input)?,
+            ExportLayout::Markdown => self.push(
+                &mut out,
+                &serde_json::json!({"text": input}),
+                "document",
+                recorded_at,
+            )?,
             ExportLayout::CharacterLog => {
                 self.parse_character_log_layout(&mut out, recorded_at, input, &mut skipped)?
             }
@@ -75,32 +80,28 @@ impl ExportSource {
                 self.parse_memory_directory_layout(&mut out, recorded_at, input, &mut skipped)?
             }
             ExportLayout::SlackWorkspace => return Err(IngestError::UnsupportedInput),
-            layout => {
-                let doc = self.json(input)?;
-                match layout {
-                    ExportLayout::ConversationTree => {
-                        self.parse_conversation_tree_layout(&mut out, recorded_at, &doc)?
-                    }
-                    ExportLayout::ConversationMessages => {
-                        self.parse_conversation_messages_layout(&mut out, recorded_at, &doc)?
-                    }
-                    ExportLayout::ActivityTakeout => {
-                        self.parse_activity_takeout_layout(&mut out, recorded_at, &doc)?
-                    }
-                    ExportLayout::Knowledge => {
-                        self.parse_knowledge_layout(&mut out, recorded_at, &doc)?
-                    }
-                    ExportLayout::AgentArchive => {
-                        self.parse_agent_archive_layout(&mut out, recorded_at, &doc)?
-                    }
-                    ExportLayout::SessionArchive => {
-                        self.parse_session_archive_layout(&mut out, recorded_at, &doc)?
-                    }
-                    ExportLayout::MemoryArchive => {
-                        self.parse_memory_archive_layout(&mut out, recorded_at, &doc)?
-                    }
-                    _ => unreachable!("handled above"),
-                }
+            ExportLayout::ConversationTree => {
+                self.parse_conversation_tree_layout(&mut out, recorded_at, &self.json(input)?)?
+            }
+            ExportLayout::ConversationMessages => {
+                self.parse_conversation_messages_layout(&mut out, recorded_at, &self.json(input)?)?
+            }
+            ExportLayout::ActivityTakeout => self.messages(
+                &self.json(input)?,
+                "activities",
+                "takeout",
+                &mut out,
+                recorded_at,
+            )?,
+            ExportLayout::Knowledge => self.parse_knowledge_layout(&mut out, &self.json(input)?)?,
+            ExportLayout::AgentArchive => {
+                self.parse_agent_archive_layout(&mut out, recorded_at, &self.json(input)?)?
+            }
+            ExportLayout::SessionArchive => {
+                self.parse_session_archive_layout(&mut out, recorded_at, &self.json(input)?)?
+            }
+            ExportLayout::MemoryArchive => {
+                self.parse_memory_archive_layout(&mut out, recorded_at, &self.json(input)?)?
             }
         }
         let mut ids = BTreeSet::new();
@@ -115,21 +116,6 @@ impl ExportSource {
         }
         out.normalized.records = out.messages.iter().map(ParsedMessage::record).collect();
         Ok((out, skipped))
-    }
-
-    fn parse_markdown_layout(
-        &self,
-        out: &mut ParsedImport,
-        recorded_at: u64,
-        input: &str,
-    ) -> IngestResult<()> {
-        self.push(
-            out,
-            &serde_json::json!({"text": input}),
-            "document",
-            recorded_at,
-        )?;
-        Ok(())
     }
 
     fn parse_character_log_layout(
@@ -279,11 +265,13 @@ impl ExportSource {
                     if !message.is_object() {
                         return Err(self.bad("message"));
                     }
-                    let mut message = message.clone();
-                    if message.get("id").is_none() {
+                    if message.get("id").is_some() {
+                        self.push(out, message, thread, recorded_at)?;
+                    } else {
+                        let mut message = message.clone();
                         message["id"] = Value::from(node_id.as_str());
+                        self.push(out, &message, thread, recorded_at)?;
                     }
-                    self.push(out, &message, thread, recorded_at)?;
                 }
             }
         }
@@ -312,24 +300,7 @@ impl ExportSource {
         Ok(())
     }
 
-    fn parse_activity_takeout_layout(
-        &self,
-        out: &mut ParsedImport,
-        recorded_at: u64,
-        doc: &Value,
-    ) -> IngestResult<()> {
-        for activity in self.array(doc, "activities")? {
-            self.push(out, activity, "takeout", recorded_at)?;
-        }
-        Ok(())
-    }
-
-    fn parse_knowledge_layout(
-        &self,
-        out: &mut ParsedImport,
-        _recorded_at: u64,
-        doc: &Value,
-    ) -> IngestResult<()> {
+    fn parse_knowledge_layout(&self, out: &mut ParsedImport, doc: &Value) -> IngestResult<()> {
         let concepts = doc
             .get("concepts")
             .and_then(Value::as_array)
@@ -371,19 +342,12 @@ impl ExportSource {
         recorded_at: u64,
         doc: &Value,
     ) -> IngestResult<()> {
-        let agents = doc.get("agents").and_then(Value::as_array);
-        if let Some(agents) = agents {
-            for agent in agents {
-                self.messages(
-                    agent,
-                    "messages",
-                    self.id(agent, "id").unwrap_or("agent"),
-                    out,
-                    recorded_at,
-                )?;
-            }
-        } else {
-            self.messages(doc, "messages", "agent", out, recorded_at)?;
+        let Some(agents) = doc.get("agents").and_then(Value::as_array) else {
+            return self.messages(doc, "messages", "agent", out, recorded_at);
+        };
+        for agent in agents {
+            let thread = self.id(agent, "id").unwrap_or("agent");
+            self.messages(agent, "messages", thread, out, recorded_at)?;
         }
         Ok(())
     }
@@ -394,24 +358,13 @@ impl ExportSource {
         recorded_at: u64,
         doc: &Value,
     ) -> IngestResult<()> {
-        if let Some(sessions) = doc.get("sessions").and_then(Value::as_array) {
-            for session in sessions {
-                self.messages(
-                    session,
-                    "messages",
-                    self.id(session, "session_id").unwrap_or("session"),
-                    out,
-                    recorded_at,
-                )?;
-            }
-        } else {
-            self.messages(
-                doc,
-                "messages",
-                self.id(doc, "session_id").unwrap_or("session"),
-                out,
-                recorded_at,
-            )?;
+        let sessions = doc
+            .get("sessions")
+            .and_then(Value::as_array)
+            .map_or(std::slice::from_ref(doc), Vec::as_slice);
+        for session in sessions {
+            let thread = self.id(session, "session_id").unwrap_or("session");
+            self.messages(session, "messages", thread, out, recorded_at)?;
         }
         Ok(())
     }
