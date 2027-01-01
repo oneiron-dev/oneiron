@@ -1,31 +1,24 @@
 // PORTED FROM crates/oneiron/src/setting/set.rs @ fc850abbb26
 // PORTED FROM crates/oneiron/src/setting/change.rs @ fc850abbb26
-//! Who may move a value which way is judged at the Gate (DESIGN.md 3.8; ARCH-0086 1.5, "Who may
-//! make which move"). The classification is Setting's: which way a change moves a row, by the
-//! key's rule, and whether the row is the actor's own, its child's or its own layer, from values
-//! handed in. The Gate then applies the rule: a person who holds the key changes it at once; an
-//! agent tightens at once and its loosening needs a signed yes; a free tightening is only on a row
-//! that is the actor's own, its child's or its own layer.
+//! Setting classifies the direction of a change and the actor's relation
+//! to the slot. The Gate decides whether it needs signed approval (ARCH-0086 1.5).
 
 use crate::compare::{Direction, direction_under};
-use core_decls::setting::{ChangeSigner, KeyDecl, SuppliedRule};
 use crate::key::KeyTable;
-use crate::mark::mark_row_key;
+use crate::mark::{bound_refused, mark_row_key};
 use crate::row::{
-    DefaultRead, SettingPlace, SlotRead, pin_row_key, read_default, read_pin_slot, read_slot,
-    slot_row_key, store_place,
+    DefaultRead, SettingPlace, SlotRead, read_at, read_default, read_pin_slot, read_slot,
+    store_place, write_key,
 };
 use crate::slot::SlotStanding;
-use crate::{KIND_CHANGE, TABLE_CHANGE, Value, words};
+use crate::{KIND_CHANGE, SlotWrite, TABLE_CHANGE, Value, ValueBound, ValueBoundRules, Written, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
-use core_decls::setting::{CompareRule, SetBy};
+use core_decls::setting::{ChangeSigner, CompareRule, KeyDecl, SetBy, SuppliedRule, WriteMode};
 use core_rows::form::encode;
 use core_rows::store::{Batch, Draft, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-
-use crate::{SlotWrite, ValueBound, ValueBoundRules, Written, mark::bound_refused};
 
 pub(crate) fn check_bound(decl: &KeyDecl, bound: &ValueBound) -> Result<(), Refusal> {
     let ordered = decl.rule != CompareRule::NotComparable;
@@ -58,11 +51,9 @@ pub(crate) fn admit_bound(
         Written::Clear if write.place == SettingPlace::Vault => decl.default.clone(),
         Written::Clear | Written::PinSet(_) | Written::PinClear => return Err(bound_refused()),
     };
-    let current = before
-        .as_value(decl)
-        .unwrap_or_else(|| decl.default.clone());
+    let current = before.value_ref(decl).unwrap_or(&decl.default);
     (crate::value_fits(decl, &candidate)
-        && bound.admits(decl, keys.supplied(&decl.name), &current, &candidate))
+        && bound.admits(decl, keys.supplied(&decl.name), current, &candidate))
     .then_some(())
     .ok_or_else(bound_refused)
 }
@@ -127,14 +118,17 @@ pub struct MoveClass {
     pub relation: RowRelation,
 }
 
-/// Which way a set (`after: Some`) or a clear (`after: None`) of one value row moves it: the row
-/// it leaves against the row it replaces (ARCH-0086 1.5, the table under "The rule").
-///
-/// Below the vault: adding a row only narrows; clearing one drops a bound; a change compares the
-/// two values. At the vault: the row it replaces is the prior row, else the accepted default; a
-/// clear leaves the accepted default. A row that cannot be read, and a lost default, stand as the
-/// strictest value. A key with no order has no safe move: anything but "the same" cannot be compared. A key ordered
-/// and never merged takes its direction from the order `supplied` (`KeyTable::supplied`).
+impl DefaultRead {
+    fn value_or_strictest<'a>(&'a self, decl: &'a KeyDecl) -> &'a Value {
+        match self {
+            Self::Accepted(value) => value,
+            Self::Lost | Self::Unreadable => &decl.strictest,
+        }
+    }
+}
+
+/// At the vault, an absent Value uses the accepted default. Elsewhere a Value
+/// adds a bound and clearing it removes that bound (ARCH-0086 1.5).
 pub fn classify_move(
     decl: &KeyDecl,
     supplied: Option<&SuppliedRule>,
@@ -144,16 +138,12 @@ pub fn classify_move(
     default: &DefaultRead,
 ) -> Direction {
     let rule = decl.rule;
-    let default_value = || match default {
-        DefaultRead::Accepted(d) => d.clone(),
-        DefaultRead::Lost | DefaultRead::Unreadable => decl.strictest.clone(),
-    };
+    let before = before.value_ref(decl);
     if *place == SettingPlace::Vault {
-        let from = before.as_value(decl).unwrap_or_else(default_value);
-        let to = after.cloned().unwrap_or_else(default_value);
-        return direction_under(decl, supplied, &from, &to);
+        let fallback = default.value_or_strictest(decl);
+        return direction_under(decl, supplied, before.unwrap_or(fallback), after.unwrap_or(fallback));
     }
-    match (before.as_value(decl), after) {
+    match (before, after) {
         (None, None) => Direction::Same,
         // A new peer might widen the effective value if its alternative is enabled.
         // The slot alone cannot prove a tightening, including in the list of changes.
@@ -165,32 +155,20 @@ pub fn classify_move(
         (None, Some(_)) if rule.has_meet() => Direction::Tightens,
         (Some(_), None) if rule.has_meet() => Direction::Loosens,
         (None, Some(_)) | (Some(_), None) => Direction::CannotCompare,
-        (Some(from), Some(to)) => direction_under(decl, supplied, &from, to),
+        (Some(from), Some(to)) => direction_under(decl, supplied, from, to),
     }
 }
 
 /// Which way a pack's changed default moves the accepted default (ARCH-0086 1.5, "A pack changes
 /// its default"). A lost or unreadable default stands as the strictest.
 pub fn classify_default_change(decl: &KeyDecl, supplied: Option<&SuppliedRule>, before: &DefaultRead, after: &Value) -> Direction {
-    let from = match before {
-        DefaultRead::Accepted(d) => d.clone(),
-        DefaultRead::Lost | DefaultRead::Unreadable => decl.strictest.clone(),
-    };
-    direction_under(decl, supplied, &from, after)
+    direction_under(decl, supplied, before.value_or_strictest(decl), after)
 }
 
-/// The check a key's owning notion supplies (`SuppliedRule::check`), run for a set (`after: Some`) or a clear of one
-/// value row against the row this view holds: the judgement of a change where nothing judges it afterwards (a vault
-/// with no root, a key of one machine). A key that names no rule passes. A row that stands in conflict cannot say
-/// which values its heads hold: like a row that cannot be read, it stands as the key's strictest. In a rooted vault
-/// the answer is the fold's own ([`crate::SettingPart::check_next`]), which [`crate::set_as`] asks instead.
+/// Apply the supplied rule to a local Value. A conflicting row cannot establish
+/// its prior heads, so it contributes the strictest value, just like an unreadable row.
 pub fn check_change(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, after: Option<&Value>, signer: ChangeSigner) -> Result<(), Refusal> {
-    let decl = keys.require(key)?;
-    let Some(rule) = keys.supplied(key) else { return Ok(()) };
-    let (row, standing) = read_slot(view, decl, &place);
-    let row = if standing == SlotStanding::Conflict { SlotRead::Unreadable } else { row };
-    let before: Vec<Value> = row.as_value(decl).into_iter().collect();
-    (rule.check)(&before, after, signer)
+    check_stored_change(view, keys, keys.require(key)?, place, after, signer, WriteMode::Value)
 }
 
 /// Supplied-rule check for a Pin write against the existing Pin row (unrooted / install-synced).
@@ -202,12 +180,26 @@ pub fn check_pin_change(
     after: Option<&Value>,
     signer: ChangeSigner,
 ) -> Result<(), Refusal> {
-    let decl = keys.require(key)?;
-    let Some(rule) = keys.supplied(key) else { return Ok(()) };
-    let (row, standing) = read_pin_slot(view, decl, &place);
-    let row = if standing == SlotStanding::Conflict { SlotRead::Unreadable } else { row };
-    let before: Vec<Value> = row.as_value(decl).into_iter().collect();
-    (rule.check)(&before, after, signer)
+    check_stored_change(view, keys, keys.require(key)?, place, after, signer, WriteMode::Pin)
+}
+
+pub(crate) fn check_stored_change(
+    view: &dyn View,
+    keys: &KeyTable,
+    decl: &KeyDecl,
+    place: SettingPlace,
+    after: Option<&Value>,
+    signer: ChangeSigner,
+    mode: WriteMode,
+) -> Result<(), Refusal> {
+    let Some(rule) = keys.supplied(&decl.name) else { return Ok(()) };
+    let (row, standing) = read_at(view, decl, &place, mode);
+    let before = match standing {
+        SlotStanding::Conflict => Some(&decl.strictest),
+        _ => row.value_ref(decl),
+    };
+    let values: &[Value] = before.map_or(&[], std::slice::from_ref);
+    (rule.check)(values, after, signer)
 }
 
 impl crate::ReadContext<'_> {
@@ -221,16 +213,7 @@ impl crate::ReadContext<'_> {
         place: SettingPlace,
         after: Option<&Value>,
     ) -> Result<MoveClass, Refusal> {
-        self.classify_change_with_mode(
-            view,
-            keys,
-            actor,
-            kin,
-            key,
-            place,
-            after,
-            core_decls::setting::WriteMode::Value,
-        )
+        self.classify_change_with_mode(view, keys, actor, kin, key, place, after, WriteMode::Value)
     }
 
     /// Classifies a value or Pin set/clear. Every Pin set or Pin clear classifies as
@@ -245,7 +228,7 @@ impl crate::ReadContext<'_> {
         key: &Name,
         place: SettingPlace,
         after: Option<&Value>,
-        mode: core_decls::setting::WriteMode,
+        mode: WriteMode,
     ) -> Result<MoveClass, Refusal> {
         if matches!(place, SettingPlace::Circle(_))
             && (!matches!(actor, Actor::Person(id) if self.actor == Some(*id))
@@ -255,18 +238,17 @@ impl crate::ReadContext<'_> {
             return Err(Refusal::new(words::PLACE_NOT_ADMITTED, "not an active circle here"));
         }
         match mode {
-            core_decls::setting::WriteMode::Value => {
-                classify_row(view, keys, actor, kin, key, place, after)
-            }
-            core_decls::setting::WriteMode::Pin => {
-                let _ = keys.require(key)?;
-                Ok(MoveClass {
-                    direction: Direction::Loosens,
-                    relation: relation(actor, &SlotRef::Value { key: key.clone(), place }, kin),
-                })
-            }
+            WriteMode::Value => classify_row(view, keys, actor, kin, key, place, after),
+            WriteMode::Pin => classify_pin(keys, actor, kin, key, place),
         }
     }
+}
+
+fn require_non_circle(place: SettingPlace) -> Result<(), Refusal> {
+    if matches!(place, SettingPlace::Circle(_)) {
+        return Err(Refusal::new(words::PLACE_NOT_ADMITTED, "a circle needs a read context"));
+    }
+    Ok(())
 }
 
 /// Classifies a Pin set or clear (`ARCH-0086:518`: always [`Direction::Loosens`]).
@@ -277,10 +259,18 @@ pub fn classify_pin_change(
     key: &Name,
     place: SettingPlace,
 ) -> Result<MoveClass, Refusal> {
-    if matches!(place, SettingPlace::Circle(_)) {
-        return Err(Refusal::new(words::PLACE_NOT_ADMITTED, "a circle needs a read context"));
-    }
-    let _ = keys.require(key)?;
+    require_non_circle(place)?;
+    classify_pin(keys, actor, kin, key, place)
+}
+
+fn classify_pin(
+    keys: &KeyTable,
+    actor: &Actor,
+    kin: &Kin,
+    key: &Name,
+    place: SettingPlace,
+) -> Result<MoveClass, Refusal> {
+    keys.require(key)?;
     Ok(MoveClass {
         direction: Direction::Loosens,
         relation: relation(actor, &SlotRef::Value { key: key.clone(), place }, kin),
@@ -298,9 +288,7 @@ pub fn classify_change(
     place: SettingPlace,
     after: Option<&Value>,
 ) -> Result<MoveClass, Refusal> {
-    if matches!(place, SettingPlace::Circle(_)) {
-        return Err(Refusal::new(words::PLACE_NOT_ADMITTED, "a circle needs a read context"));
-    }
+    require_non_circle(place)?;
     classify_row(view, keys, actor, kin, key, place, after)
 }
 
@@ -371,7 +359,7 @@ pub fn record_change(
     of: ChangeOf,
     under: Option<Id>,
 ) -> Result<Batch, Refusal> {
-    record_change_with_key(view, keys, batch, key, of, under, false)
+    record_change_with_key(view, keys, batch, key, of, under, WriteMode::Value)
 }
 
 /// Like [`record_change`], but derives the `TABLE_CHANGE` row key and prior version from the Pin
@@ -385,7 +373,7 @@ pub fn record_pin_change(
     of: ChangeOf,
     under: Option<Id>,
 ) -> Result<Batch, Refusal> {
-    record_change_with_key(view, keys, batch, key, of, under, true)
+    record_change_with_key(view, keys, batch, key, of, under, WriteMode::Pin)
 }
 
 fn record_change_with_key(
@@ -395,18 +383,11 @@ fn record_change_with_key(
     key: &Name,
     of: ChangeOf,
     under: Option<Id>,
-    is_pin: bool,
+    mode: WriteMode,
 ) -> Result<Batch, Refusal> {
     let decl = keys.require(key)?;
     let (row_key, to) = match &of {
-        ChangeOf::Value { place, to, .. } => {
-            let rk = if is_pin {
-                pin_row_key(decl, place)
-            } else {
-                slot_row_key(decl, place)
-            };
-            (rk, encode(to))
-        }
+        ChangeOf::Value { place, to, .. } => (write_key(decl, place, mode), encode(to)),
         ChangeOf::Mark { to, .. } => (mark_row_key(key), encode(to)),
     };
     let to = to.map_err(|e| Refusal::new(words::DECLARATION_INVALID, e.to_string()))?;
@@ -486,8 +467,7 @@ pub fn pin_change(
 /// `WriteMode::Value`).
 pub fn decode_write_args<T: Serialize + for<'de> Deserialize<'de>>(
     bytes: &[u8],
-) -> Result<(T, Option<crate::GovernanceProof>, core_decls::setting::WriteMode), Refusal> {
-    use core_decls::setting::WriteMode;
+) -> Result<(T, Option<crate::GovernanceProof>, WriteMode), Refusal> {
     let (args, tail) = postcard::take_from_bytes::<T>(bytes)
         .map_err(|_| Refusal::new(words::ACT_UNREADABLE, "invalid setting arguments"))?;
     if tail.is_empty() {
