@@ -1,5 +1,7 @@
-//! Literal credentials at the two Git transfer boundaries. A match records only
-//! the family and line, never a capture, snippet or copy of the matched value.
+//! Literal credentials at the two Git transfer boundaries: in files, in the names
+//! of files and folders, and in the messages of commits and annotated tags. A match
+//! records only the family and line, never a capture, snippet or copy of the matched
+//! value. A name that holds one is itself never repeated.
 
 use super::GitOrganError;
 use super::admission::{
@@ -16,16 +18,22 @@ use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 const MAX_SCAN_COMMITS: usize = 1024;
+// Files, and tags with their header.
 const MAX_BLOB_BYTES: usize = 2 * 1024 * 1024;
+// Tags from a ref down to its commit. A longer chain is refused, never half read.
+const MAX_TAG_DEPTH: usize = 16;
 const PUSH_SCAN_TIMEOUT: Duration = Duration::from_secs(25);
 const BATCH_BYTES: usize = 8 * 1024 * 1024;
 const BATCH_OBJECTS: usize = 4096;
-// Limit the number of names in rev-parse argv and commits per buffered diff.
+// Limit the number of names in rev-parse argv.
 const BATCH_REVISIONS: usize = 256;
+// A diff also lists folders and deletions, so fewer commits share one buffer.
+const BATCH_DIFFS: usize = 128;
 // Full SHA-256 name, type, decimal size, spaces and both newlines.
 const BATCH_FRAMING: usize = 96;
 const TIMED_OUT: &str = "secret scan timed out";
 const SCAN_FAILED: &str = "secret scan: Git helper failed";
+const SECRET_PATH: &str = "<path containing secret>";
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SecretScanPolicy {
@@ -43,7 +51,9 @@ pub struct SecretMatch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretFinding {
     pub ref_name: String,
+    /// The commit, or the annotated tag whose own text holds the match.
     pub commit: String,
+    /// Never a path that itself holds a credential: a fixed marker stands for it.
     pub path: Option<String>,
     pub rule: &'static str,
     pub line: usize,
@@ -205,6 +215,7 @@ fn field<'a>(bytes: &mut &'a [u8], delimiter: u8) -> Result<&'a [u8], String> {
     Ok(value)
 }
 
+// Also an object that may be a tag, while the chains of tags are followed.
 struct Commit {
     ref_name: String,
     oid: String,
@@ -244,20 +255,26 @@ impl<'a> Blobs<'a> {
         let old_mode = field(&mut raw, b' ')?;
         let mode = field(&mut raw, b' ')?;
         let old = full_oid(field(&mut raw, b' ')?)?;
-        let oid = field(&mut raw, b' ')?;
-        let added = raw == b"A";
-        if !matches!(raw, b"A" | b"M" | b"T")
+        let oid = full_oid(field(&mut raw, b' ')?)?;
+        let (added, deleted) = (raw == b"A", raw == b"D");
+        if !matches!(raw, b"A" | b"D" | b"M" | b"T")
             || !matches!(
                 old_mode,
-                b"000000" | b"100644" | b"100755" | b"120000" | b"160000"
+                b"000000" | b"040000" | b"100644" | b"100755" | b"120000" | b"160000"
             )
             || (old_mode == b"000000") != added
             || old.len() != commit.oid.len()
             || old.bytes().all(|b| b == b'0') != added
+            || (mode == b"000000") != deleted
+            || oid.len() != commit.oid.len()
+            || oid.bytes().all(|b| b == b'0') != deleted
         {
             return Err(SCAN_FAILED.into());
         }
-        self.add(commit, mode, oid, path)
+        if deleted {
+            return scan_path(commit, path);
+        }
+        self.add(commit, mode, oid.as_bytes(), path)
     }
 
     fn add(
@@ -271,8 +288,10 @@ impl<'a> Blobs<'a> {
         if oid.len() != commit.oid.len() || path.is_empty() || oid.bytes().all(|b| b == b'0') {
             return Err(SCAN_FAILED.into());
         }
+        // Before the blob is looked up: a known blob can stand at a new path.
+        scan_path(commit, path)?;
         match mode {
-            b"160000" => return Ok(()), // gitlink, not a blob
+            b"040000" | b"160000" => return Ok(()), // a folder or gitlink, not a blob
             b"100644" | b"100755" | b"120000" => (),
             _ => return Err(SCAN_FAILED.into()),
         }
@@ -288,8 +307,25 @@ impl<'a> Blobs<'a> {
     }
 }
 
+// A path has no NUL, so it is always read as text.
+fn scan_path(commit: &Commit, path: &[u8]) -> Result<(), String> {
+    if path.is_empty() {
+        return Err(SCAN_FAILED.into());
+    }
+    match scan_text(path) {
+        Some(hit) => Err(finding(
+            &commit.ref_name,
+            &commit.oid,
+            Some(SECRET_PATH.as_bytes()),
+            hit,
+        )),
+        None => Ok(()),
+    }
+}
+
 enum Object<'a> {
     Message(&'a Commit),
+    Tag(&'a Commit),
     Blob {
         commit: &'a Commit,
         oid: String,
@@ -300,7 +336,7 @@ enum Object<'a> {
 impl Object<'_> {
     fn oid(&self) -> &str {
         match self {
-            Self::Message(commit) => &commit.oid,
+            Self::Message(named) | Self::Tag(named) => &named.oid,
             Self::Blob { oid, .. } => oid,
         }
     }
@@ -310,6 +346,7 @@ impl Object<'_> {
     fn header(&self, bytes: &mut &[u8]) -> Result<usize, String> {
         let kind = match self {
             Self::Message(_) => " commit ",
+            Self::Tag(_) => " tag ",
             Self::Blob { .. } => " blob ",
         };
         let size = field(bytes, b'\n')?
@@ -334,6 +371,13 @@ impl Object<'_> {
                     .ok_or(SCAN_FAILED)?;
                 if let Some(hit) = scan_text(&bytes[separator + 2..]) {
                     return Err(finding(&commit.ref_name, &commit.oid, None, hit));
+                }
+            }
+            // The header too: it holds the tag's own name. As in a commit's
+            // message, a NUL hides nothing.
+            Self::Tag(tag) => {
+                if let Some(hit) = scan_text(bytes) {
+                    return Err(finding(&tag.ref_name, &tag.oid, None, hit));
                 }
             }
             Self::Blob { commit, path, .. } => {
@@ -462,6 +506,9 @@ impl Scan<'_> {
                     Object::Blob { .. } if size > MAX_BLOB_BYTES => {
                         return Err("secret scan: blob exceeds 2 MiB".into());
                     }
+                    Object::Tag(_) if size > MAX_BLOB_BYTES => {
+                        return Err("secret scan: tag exceeds 2 MiB".into());
+                    }
                     Object::Message(_) if size > MAX_BUFFERED_RESPONSE_BYTES => {
                         return Err(SCAN_FAILED.into());
                     }
@@ -476,6 +523,14 @@ impl Scan<'_> {
     }
 
     fn scan_objects(&self, objects: &[Object<'_>]) -> Result<(), String> {
+        self.read_objects(objects, |object, body| object.scan(body))
+    }
+
+    fn read_objects(
+        &self,
+        objects: &[Object<'_>],
+        mut read: impl FnMut(&Object<'_>, &[u8]) -> Result<(), String>,
+    ) -> Result<(), String> {
         let checked = self.check_sizes(objects)?;
         let mut pending = checked.as_slice();
         while !pending.is_empty() {
@@ -504,7 +559,7 @@ impl Scan<'_> {
                 }
                 let (body, tail) = bytes.split_at_checked(item.size).ok_or(SCAN_FAILED)?;
                 bytes = tail.strip_prefix(b"\n").ok_or(SCAN_FAILED)?;
-                item.object.scan(body)?;
+                read(item.object, body)?;
                 self.check_time()?;
             }
             if !bytes.is_empty() {
@@ -518,6 +573,64 @@ impl Scan<'_> {
     fn messages(&self, commits: &[Commit]) -> Result<(), String> {
         let messages: Vec<_> = commits.iter().map(Object::Message).collect();
         self.scan_objects(&messages)
+    }
+
+    // Which of these objects are annotated tags. Git says it, not a tag's own header.
+    fn only_tags<'a>(&self, named: &'a [Commit]) -> Result<Vec<Object<'a>>, String> {
+        let mut tags = Vec::new();
+        for chunk in named.chunks(BATCH_OBJECTS) {
+            let input = request(chunk.iter().map(|n| n.oid.as_str()));
+            let raw = self.git(
+                &["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+                &input,
+                chunk.len() * BATCH_FRAMING,
+            )?;
+            let mut bytes = raw.as_slice();
+            for item in chunk {
+                let kind = field(&mut bytes, b'\n')?
+                    .strip_prefix(item.oid.as_bytes())
+                    .ok_or(SCAN_FAILED)?;
+                match kind {
+                    b" tag" => tags.push(Object::Tag(item)),
+                    b" commit" | b" tree" | b" blob" => (),
+                    _ => return Err(SCAN_FAILED.into()),
+                }
+            }
+            if !bytes.is_empty() {
+                return Err(SCAN_FAILED.into());
+            }
+        }
+        Ok(tags)
+    }
+
+    // Read every annotated tag from these refs down, one level of all chains at a time.
+    fn tags(&self, mut found: Commits) -> Result<(), String> {
+        let mut start = 0;
+        let mut depth = 0;
+        loop {
+            let tags = self.only_tags(&found.ordered[start..])?;
+            if tags.is_empty() {
+                return Ok(());
+            }
+            if depth == MAX_TAG_DEPTH {
+                return Err("secret scan: too many nested tags".into());
+            }
+            let mut targets = Vec::with_capacity(tags.len());
+            self.read_objects(&tags, |object, body| {
+                object.scan(body)?;
+                if let Object::Tag(tag) = object {
+                    let mut rest = body.strip_prefix(b"object ").ok_or(SCAN_FAILED)?;
+                    let target = full_oid(field(&mut rest, b'\n')?)?;
+                    targets.push((tag.ref_name.clone(), target.to_owned()));
+                }
+                Ok(())
+            })?;
+            start = found.ordered.len();
+            depth += 1;
+            for (name, target) in targets {
+                found.add(&name, target.as_bytes())?;
+            }
+        }
     }
 
     fn incoming(&self, updates: &[ProposedRefUpdate]) -> Result<Vec<Commit>, String> {
@@ -558,13 +671,14 @@ impl Scan<'_> {
                 "diff-tree",
                 "--stdin",
                 "-r",
+                "-t",
                 "--root",
                 "-m",
                 "--raw",
                 "-z",
                 "--no-abbrev",
                 "--no-renames",
-                "--diff-filter=AMT",
+                "--diff-filter=ADMT",
                 "--always",
             ],
             &input,
@@ -600,7 +714,8 @@ impl Scan<'_> {
         Ok(())
     }
 
-    fn all_tips(&self) -> Result<Vec<Commit>, String> {
+    // The commits at the tips, and what the refs themselves name.
+    fn all_tips(&self) -> Result<(Vec<Commit>, Commits), String> {
         let refs = self.git(
             &[
                 "for-each-ref",
@@ -610,6 +725,7 @@ impl Scan<'_> {
             MAX_BUFFERED_RESPONSE_BYTES,
         )?;
         let mut commits = Commits::default();
+        let mut named = Commits::default();
         let mut bytes = refs.as_slice();
         while !bytes.is_empty() {
             let mut line = field(&mut bytes, b'\n')?;
@@ -618,6 +734,7 @@ impl Scan<'_> {
             let oid = full_oid(field(&mut line, 0)?)?;
             let kind = field(&mut line, 0)?;
             let peeled = field(&mut line, 0)?;
+            named.add(name, oid.as_bytes())?;
             match (kind, line) {
                 (b"commit", b"") if peeled.is_empty() => commits.add(name, oid.as_bytes())?,
                 (b"tag", b"commit") => commits.add(name, peeled)?,
@@ -630,10 +747,10 @@ impl Scan<'_> {
                 _ => return Err(SCAN_FAILED.into()),
             }
         }
-        Ok(commits.ordered)
+        Ok((commits.ordered, named))
     }
 
-    fn explicit_tips(&self, specs: &[String]) -> Result<Vec<Commit>, String> {
+    fn explicit_tips(&self, specs: &[String]) -> Result<(Vec<Commit>, Commits), String> {
         let mut names = Vec::new();
         for spec in specs {
             let (source, _) = spec.split_once(':').ok_or(SCAN_FAILED)?;
@@ -643,33 +760,35 @@ impl Scan<'_> {
                 names.push(name);
             }
         }
-        // Bound argv and require exactly one full commit per source. In
-        // particular --revs-only must not silently skip a missing name.
+        // Bound argv and require exactly one full object and commit per source.
+        // In particular --revs-only must not silently skip a missing name.
         let mut commits = Commits::default();
+        let mut named = Commits::default();
         for chunk in names.chunks(BATCH_REVISIONS) {
             let revs: Vec<_> = chunk
                 .iter()
-                .map(|name| format!("{name}^{{commit}}"))
+                .flat_map(|name| [(*name).to_owned(), format!("{name}^{{commit}}")])
                 .collect();
             let mut args = vec!["rev-parse", "--revs-only"];
             args.extend(revs.iter().map(String::as_str));
-            let raw = self.git(&args, "", chunk.len() * 65)?;
+            let raw = self.git(&args, "", revs.len() * 65)?;
             let mut bytes = raw.as_slice();
             for name in chunk {
+                named.add(name, field(&mut bytes, b'\n')?)?;
                 commits.add(name, field(&mut bytes, b'\n')?)?;
             }
             if !bytes.is_empty() {
                 return Err(SCAN_FAILED.into());
             }
         }
-        Ok(commits.ordered)
+        Ok((commits.ordered, named))
     }
 
     // No remote negotiation: even unchanged files in the tip can be new to
     // the destination. Walk the snapshot, not just the last diff.
     fn snapshot<'a>(&self, commit: &'a Commit, blobs: &mut Blobs<'a>) -> Result<(), String> {
         let tree = self.git(
-            &["ls-tree", "-r", "-z", &commit.oid],
+            &["ls-tree", "-r", "-t", "-z", &commit.oid],
             "",
             MAX_BUFFERED_RESPONSE_BYTES,
         )?;
@@ -679,10 +798,10 @@ impl Scan<'_> {
             let mut header = field(&mut path, b'\t')?;
             let mode = field(&mut header, b' ')?;
             let kind = field(&mut header, b' ')?;
-            let expected: &[u8] = if mode == b"160000" {
-                b"commit"
-            } else {
-                b"blob"
+            let expected: &[u8] = match mode {
+                b"040000" => b"tree",
+                b"160000" => b"commit",
+                _ => b"blob",
             };
             if kind != expected {
                 return Err(SCAN_FAILED.into());
@@ -703,10 +822,17 @@ pub(crate) fn scan_quarantined_push_for_secrets(
         quarantine: quarantine_obj_dir,
         deadline: Some(Instant::now() + PUSH_SCAN_TIMEOUT),
     };
+    let mut named = Commits::default();
+    for update in updates {
+        if update.kind != RefUpdateKind::Delete {
+            named.add(&update.ref_name, update.new_oid.as_bytes())?;
+        }
+    }
+    scan.tags(named)?;
     let commits = scan.incoming(updates)?;
     scan.messages(&commits)?;
     let mut blobs = Blobs::default();
-    for chunk in commits.chunks(BATCH_REVISIONS) {
+    for chunk in commits.chunks(BATCH_DIFFS) {
         scan.changes(chunk, &mut blobs)?;
     }
     scan.scan_objects(&blobs.ordered)
@@ -722,11 +848,12 @@ pub(crate) fn scan_mirror_refs_for_secrets(
         quarantine: None,
         deadline: None,
     };
-    let commits = if resolved_refspecs.is_empty() {
+    let (commits, named) = if resolved_refspecs.is_empty() {
         scan.all_tips()?
     } else {
         scan.explicit_tips(resolved_refspecs)?
     };
+    scan.tags(named)?;
     scan.messages(&commits)?;
     let mut blobs = Blobs::default();
     for commit in &commits {

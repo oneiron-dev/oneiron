@@ -318,6 +318,12 @@ impl Pair {
         self.local(name, worktree)
     }
 
+    /// The door alone takes it, where the two no longer hold the same.
+    fn door_takes(&self, who: &str, args: &[&str]) {
+        let out = self.door.run(who, "work", args);
+        assert!(out.status.success(), "{args:?} as {who}: {}", said(&out));
+    }
+
     fn door_ref(&self, name: &str) -> Option<String> {
         self.door.state().refs.get(name).cloned()
     }
@@ -347,6 +353,14 @@ fn literal_object(work: &Path, kind: &str, body: &[u8]) -> String {
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "write a literal {kind}");
     String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+/// One line of a tree object.
+fn entry(mode: &str, name: &str, oid: &str) -> Vec<u8> {
+    let raw = (0..oid.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(&oid[at..at + 2], 16).unwrap());
+    [format!("{mode} {name}\0").into_bytes(), raw.collect()].concat()
 }
 
 /// Every file of a checkout: its mode and the SHA-256 of its bytes.
@@ -1255,12 +1269,6 @@ fn pnd001_binary_blobs_nul_high_bytes_and_late_nul_parity() {
 /// Objects made past Git's own checks. Stock `receive-pack` checks nothing unless it is told to; the door always does.
 #[test]
 fn pnd001_http_fsck_rejects_malformed_objects_and_dotgit() {
-    fn entry(mode: &str, name: &str, oid: &str) -> Vec<u8> {
-        let raw = (0..oid.len())
-            .step_by(2)
-            .map(|at| u8::from_str_radix(&oid[at..at + 2], 16).unwrap());
-        [format!("{mode} {name}\0").into_bytes(), raw.collect()].concat()
-    }
     /// A commit whose root tree is `tree`.
     fn commit_of(work: &Path, tree: &str) -> String {
         git(work, &["commit-tree", tree, "-p", "HEAD", "-m", "hostile"])
@@ -1393,7 +1401,7 @@ fn credentials() -> [(&'static str, String); 7] {
 }
 
 #[test]
-fn pnd001_secret_scan_blocks_push_and_mirror_and_tests_commit_and_tag_messages() {
+fn pnd001_secret_scan_blocks_push_and_mirror_of_files_and_commit_messages() {
     use ExpectedDivergence::SecretScan;
     let push = ["push", "-q", "origin", "main"];
     for (family, secret) in credentials() {
@@ -1463,34 +1471,183 @@ fn pnd001_secret_scan_blocks_push_and_mirror_and_tests_commit_and_tag_messages()
             .unwrap();
         assert!(stock.status.success(), "{SecretScan:?}: {}", said(&stock));
     }
+}
 
-    // THE GAP THIS SUITE FOUND. The scan reads the messages of commits and the contents of files. An annotated TAG's
-    // message and a file's NAME are content a client sends as well, and no scan reads them: the door and the mirror
-    // both let such a credential through, as stock Git does. This asserts what IS. When the scan learns to read
-    // them, these two parities fail and become `diverges(SecretScan, ..)`.
-    let (_, secret) = credentials().into_iter().nth(1).unwrap();
+/// The refusal names the family and the place, and repeats no piece of the credential: no run of six characters.
+fn assert_told_without_secret(told: &str, family: &str, place: &str, secret: &str) {
+    assert!(
+        told.contains(family),
+        "the family is named: {family}, {place}"
+    );
+    assert!(
+        told.contains(place),
+        "the place is named: {family}, {place}"
+    );
+    for at in 0..=secret.len() - 6 {
+        assert!(
+            !told.contains(&secret[at..at + 6]),
+            "a piece of the credential is repeated: {family}, {place}"
+        );
+    }
+}
+
+/// The mirror out of the client's own repository, which holds `name`: refused before the remote is contacted,
+/// whether it mirrors everything or that ref alone.
+fn assert_mirror_refuses(pair: &Pair, name: &str, family: &str, place: &str, secret: &str) {
+    let folder = TempDir::new_in(pair.root.path()).unwrap();
+    let (work, source) = (pair.door.home.join("work"), folder.path().join("leaky.git"));
+    git_stdout(folder.path(), &["init", "-q", "--bare", "leaky.git"]);
+    let spec = format!("{name}:{name}");
+    git_stdout(
+        &source,
+        &["fetch", "-q", "--no-tags", work.to_str().unwrap(), &spec],
+    );
+    let started = pair.server.spawn_count();
+    let admin = MirrorCredentials::new("admin", "admin");
+    for refs in [Vec::new(), vec![name.to_owned()]] {
+        let error =
+            mirror_refs(&source, &pair.door.remote, &refs, Some(&admin)).expect_err("the mirror");
+        assert_told_without_secret(&format!("{error} {error:?}"), family, place, secret);
+    }
+    assert_eq!(pair.server.spawn_count(), started);
+}
+
+#[test]
+fn pnd001_secret_scan_blocks_push_and_mirror_of_annotated_and_nested_tag_messages() {
+    use ExpectedDivergence::SecretScan;
     let pair = Pair::seeded();
     pair.clone_as("writer", "work");
-    pair.local("work", |work| {
-        git(
-            work,
-            &["tag", "-a", "release", "-m", &format!("notes\n\n{secret}")],
-        )
+    for (i, (family, secret)) in credentials().into_iter().enumerate() {
+        let (inner, outer, outermost) = (
+            format!("inner-{i}"),
+            format!("outer-{i}"),
+            format!("top-{i}"),
+        );
+        let oid = pair.local("work", |work| {
+            let message = format!("notes\n\n{secret}");
+            git(work, &["tag", "-a", &inner, "-m", &message]);
+            git(work, &["tag", "-a", &outer, "-m", "clean", &inner]);
+            git(work, &["tag", "-a", &outermost, "-m", "clean", &outer]);
+            git(work, &["rev-parse", &inner])
+        });
+        // The tag itself, and a clean tag of a clean tag of it. Four lines of header and an empty one come first.
+        for tag in [&inner, &outermost] {
+            let name = format!("refs/tags/{tag}");
+            let place = format!("line 8, {} on {name}", &oid[..12]);
+            let told = pair.diverges(
+                SecretScan,
+                "writer",
+                "work",
+                &["push", "-q", "origin", &name],
+            );
+            assert_told_without_secret(&told, family, &place, &secret);
+            assert_mirror_refuses(&pair, &name, family, &place, &secret);
+        }
+    }
+
+    // A NUL makes no tag unread, and a chain the scan does not follow to its end is refused.
+    let (family, secret) = credentials().into_iter().nth(1).unwrap();
+    let oid = pair.local("work", |work| {
+        let head = git(work, &["rev-parse", "HEAD"]);
+        let body = format!(
+            "object {head}\ntype commit\ntag nul\ntagger A <a@example.com> {DATE}\n\n\0\n{secret}\n"
+        );
+        let oid = literal_object(work, "tag", body.as_bytes());
+        git(work, &["update-ref", "refs/tags/nul", &oid]);
+        oid
     });
-    pair.parity(true, "writer", "work", &["push", "-q", "origin", "release"]);
-    assert!(git_stdout(&pair.door.bare, &["cat-file", "tag", "release"]).contains(&secret));
+    let place = format!("line 7, {} on refs/tags/nul", &oid[..12]);
+    let told = pair.diverges(
+        SecretScan,
+        "writer",
+        "work",
+        &["push", "-q", "origin", "nul"],
+    );
+    assert_told_without_secret(&told, family, &place, &secret);
+    assert_mirror_refuses(&pair, "refs/tags/nul", family, &place, &secret);
+
     pair.local("work", |work| {
-        let name = format!("{secret}.txt");
-        fs::write(work.join(&name), "the name says it\n").unwrap();
-        git(work, &["add", &name]);
-        git(work, &["commit", "-qm", "a file with a telling name"])
+        git(work, &["tag", "-a", "deep-1", "-m", "clean"]);
+        for i in 2..=17 {
+            let (tag, of) = (format!("deep-{i}"), format!("deep-{}", i - 1));
+            git(work, &["tag", "-a", &tag, "-m", "clean", &of]);
+        }
     });
-    pair.parity(true, "writer", "work", &push);
-    git_stdout(pair.root.path(), &["init", "-q", "--bare", "copy.git"]);
-    let copy = pair.root.path().join("copy.git");
-    mirror_refs(&pair.door.bare, copy.to_str().unwrap(), &[], None)
-        .expect("the mirror reads no tag message and no name");
-    assert!(git_stdout(&copy, &["cat-file", "tag", "release"]).contains(&secret));
+    pair.door_takes("writer", &["push", "-q", "origin", "deep-16"]);
+    let told = pair.diverges(
+        SecretScan,
+        "writer",
+        "work",
+        &["push", "-q", "origin", "deep-17"],
+    );
+    assert!(told.contains("too many nested tags"), "{told}");
+}
+
+#[test]
+fn pnd001_secret_scan_blocks_push_and_mirror_of_file_and_folder_names() {
+    use ExpectedDivergence::SecretScan;
+    const HIDDEN: &str = ":<path containing secret>";
+    let pair = Pair::seeded();
+    pair.clone_as("writer", "work");
+    let clean = pair.local("work", |work| git(work, &["rev-parse", "HEAD"]));
+    for (i, (family, secret)) in credentials().into_iter().enumerate() {
+        // A file (of content the vault already holds), a submodule, a folder with a file, and a folder with nothing.
+        for kind in ["file", "submodule", "folder", "empty"] {
+            let name = format!("refs/heads/{kind}-{i}");
+            let oid = pair.local("work", |work| {
+                let readme = git(work, &["rev-parse", "HEAD:README.md"]);
+                let empty = git(work, &["hash-object", "-w", "-t", "tree", "/dev/null"]);
+                let file = literal_object(work, "tree", &entry("100644", "a.txt", &readme));
+                let (mode, leaf, oid) = match kind {
+                    "file" => ("100644", format!("{secret}.txt"), &readme),
+                    "submodule" => ("160000", secret.clone(), &clean),
+                    "folder" => ("40000", secret.clone(), &file),
+                    _ => ("40000", secret.clone(), &empty),
+                };
+                let notes = literal_object(work, "tree", &entry(mode, &leaf, oid));
+                let tree = literal_object(work, "tree", &entry("40000", "notes", &notes));
+                let commit = git(work, &["commit-tree", "-p", &clean, "-m", "a name", &tree]);
+                git(work, &["update-ref", &name, &commit]);
+                commit
+            });
+            let place = format!("line 1, {} on {name}{HIDDEN}", &oid[..12]);
+            let told = pair.diverges(
+                SecretScan,
+                "writer",
+                "work",
+                &["push", "-q", "origin", &name],
+            );
+            assert_told_without_secret(&told, family, &place, &secret);
+            assert_mirror_refuses(&pair, &name, family, &place, &secret);
+        }
+    }
+
+    // A name the vault already holds: a push that renames or deletes it touches it, and is refused too.
+    let (family, secret) = credentials().into_iter().nth(1).unwrap();
+    let leaky = format!("{secret}.txt");
+    for args in [vec!["rm", "-q", &leaky], vec!["mv", &leaky, "clean.txt"]] {
+        let pair = Pair::with(
+            |seed| {
+                commit(seed, &leaky, "the name says it\n");
+            },
+            |registration| registration,
+            |_| {},
+        );
+        pair.clone_as("writer", "work");
+        let oid = pair.local("work", |work| {
+            git(work, &args);
+            git(work, &["commit", "-qm", "take the name out"]);
+            git(work, &["rev-parse", "HEAD"])
+        });
+        let told = pair.diverges(
+            SecretScan,
+            "writer",
+            "work",
+            &["push", "-q", "origin", "main"],
+        );
+        let place = format!("line 1, {} on {MAIN}{HIDDEN}", &oid[..12]);
+        assert_told_without_secret(&told, family, &place, &secret);
+    }
 }
 
 #[test]
