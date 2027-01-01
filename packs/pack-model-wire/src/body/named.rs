@@ -4,7 +4,7 @@
 use super::{WireBody, answered, bounded, embedded, failed, send_refused};
 use crate::forms::{
     Failure, FailureClass, Message, Part, Route, SlotAnswer, SlotRequest, StreamEvent, Terminal,
-    WireReply, WireResult,
+    WireResult,
 };
 use crate::requests::{SERVERS, generation_path, servers_path};
 use crate::wire_common::{EventData, EventRecord, fail};
@@ -351,16 +351,7 @@ const REFUSAL_BYTES: usize = crate::declaration::defaults::CHAT_REFUSAL_MESSAGE_
 
 fn whole(wire: Wire, far: &FarAnswer, json: &Json, mode: ReplyMode) -> SlotAnswer {
     if !(200..300).contains(&far.status) {
-        let reply = WireReply {
-            status: far.status,
-            headers: &far.headers,
-            body: &far.body,
-        };
-        let failure = match wire {
-            Wire::Messages => messages::classify_status(reply),
-            _ => chat::classify_status(reply),
-        };
-        return SlotAnswer::Failed(bounded(failure));
+        return super::status_failure(wire, far);
     }
     if let ReplyMode::Embed {
         shape,
@@ -379,10 +370,7 @@ fn whole(wire: Wire, far: &FarAnswer, json: &Json, mode: ReplyMode) -> SlotAnswe
         Wire::Responses => responses::parse_output(json),
         _ => unreachable!("only generation wires parse whole generation replies"),
     };
-    match served {
-        Ok((parts, terminal)) => SlotAnswer::Served { parts, terminal },
-        Err(failure) => SlotAnswer::Failed(bounded(failure)),
-    }
+    super::settled(served)
 }
 
 fn price(json: &Json) -> Option<Price> {

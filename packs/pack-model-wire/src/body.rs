@@ -1,11 +1,5 @@
-//! The body of one wire: the entries that fill `model.slot` (and, for the hosted speech wire, `agentvoice.cloner`).
-//! The core runs an entry only after the Gate has judged the call; the entry is handed the caller's request as the
-//! `args` of its frame, at the caller's place, with its own Settings and view. It is handed no row of the caller's
-//! pack: everything it needs is in the request (`route`).
-//!
-//! `serve` sends ONCE and answers `Served` or ONE `Failed` of the closed list; it never sends again and never walks.
-//! The old rule kept (`crates/oneiron-llm/src/{anthropic,openai_compat}/backend.rs`, `gemini/mod.rs`): a request is
-//! checked before it is built; a status becomes one failure class; one request for one attempt.
+//! A wire receives its route in the slot request. The Gate controls the
+//! settings and view, and only the hub decides whether to try another offer.
 
 mod chain;
 mod named;
@@ -26,6 +20,7 @@ use crate::{
     chat, embed, gemini, image_request, keys, kinds, media, messages, ports, rerank, responses,
     words,
 };
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::secret::Destination;
 use core_pack_api::decls::setting::Value;
@@ -273,15 +268,6 @@ impl WireBody {
         }
     }
 
-    /// The fixed-endpoint window codec can rebuild only ordinary requests. Never
-    /// reinterpret a named target as one, even if their host names coincide.
-    fn admit(&self, cx: &ActContext, request: &SlotRequest) -> Result<String, SlotAnswer> {
-        match self.target(cx, request, None)? {
-            Target::Legacy(host) => Ok(host),
-            Target::Named(_) => Err(failed(FailureClass::RouteRefused, "named route")),
-        }
-    }
-
     /// A bound-login row requires a login; the broker checks the destination. Named
     /// servers are checked separately against the selected entry, never as fixed hosts.
     fn target<'a>(
@@ -411,21 +397,8 @@ impl WireBody {
 
     /// The far side's answer as the port's: a status of success is read by the codec, any other is classed.
     fn settle(&self, cx: &ActContext, request: &SlotRequest, far: &FarAnswer) -> SlotAnswer {
-        // The headers the core hands on (`retry-after`, the rate-limit family, `content-type`): a 429's reset is read
-        // from them by the codec's classing.
-        let reply = WireReply {
-            status: far.status,
-            headers: &far.headers,
-            body: &far.body,
-        };
         if !(200..300).contains(&far.status) {
-            let failure = match self.wire {
-                Wire::Messages => messages::classify_status(reply),
-                Wire::Gemini | Wire::ImageGemini => gemini::classify_status(reply),
-                Wire::ImageOpenrouter => image_request::openrouter_classify_image_status(reply),
-                _ => chat::classify_status(reply),
-            };
-            return SlotAnswer::Failed(bounded(failure));
+            return status_failure(self.wire, far);
         }
         if self.wire == Wire::SystemOne {
             return self.tag_answer(cx, request, far);
@@ -433,16 +406,10 @@ impl WireBody {
         if self.wire == Wire::SpeechHosted && request.kind == CallKind::Speak {
             // A spoken answer is audio, not JSON.
             let spoken = match hosted(&request.route.codec) {
-                HostedWire::OpenAi => speech_hosted::parse_encoded_speech(request, reply),
-                wire => speech_hosted::parse_speech(wire, reply),
+                HostedWire::OpenAi => speech_hosted::parse_encoded_speech(request, reply(far)),
+                wire => speech_hosted::parse_speech(wire, reply(far)),
             };
-            return match spoken {
-                Ok(part) => SlotAnswer::Served {
-                    parts: vec![part],
-                    terminal: counted(None),
-                },
-                Err(failure) => SlotAnswer::Failed(bounded(failure)),
-            };
+            return settled(spoken.map(|part| (vec![part], counted(None))));
         }
         let Ok(json) = serde_json::from_slice::<serde_json::Value>(&far.body) else {
             return failed(FailureClass::Empty, "answer is not JSON");
@@ -460,24 +427,12 @@ impl WireBody {
             Wire::ImageOpenai => image_request::openai_prepare_image(request, &request.model)
                 .and_then(|prepared| media::openai_image_answer(json, &prepared.fields)),
             Wire::ImageOpenrouter => {
-                image_request::openrouter_parse_image_response(&json, &request.model).map(|parts| {
-                    (
-                        parts,
-                        Terminal {
-                            finish: crate::forms::Finish::Stop,
-                            usage: None,
-                            model_answered: None,
-                            partial: None,
-                        },
-                    )
-                })
+                image_request::openrouter_parse_image_response(&json, &request.model)
+                    .map(|parts| (parts, counted(None)))
             }
             _ => Err(Failure::of(FailureClass::Unsupported)),
         };
-        match served {
-            Ok((parts, terminal)) => SlotAnswer::Served { parts, terminal },
-            Err(failure) => SlotAnswer::Failed(bounded(failure)),
-        }
+        settled(served)
     }
 
     /// Sends one request of this call through the wire's own port and answers the far side's answer, or the act's
@@ -748,9 +703,8 @@ impl WireBody {
         Ok(chain.finish(cx, &request, id.as_deref(), &answer))
     }
 
-    /// An embedding call (PORT of `embed_released` of the old `crates/oneiron-llm/src/openai_compat/media.rs`): the
-    /// whole call is checked before its first batch is sent. Each batch answers in index
-    /// order, all vectors of one width; tokens are unknown if no batch counted them.
+    /// Validate the whole call before the first batch. Width is checked
+    /// across batches and token usage stays unknown if no batch counted it.
     fn serve_embed(
         &self,
         request: &SlotRequest,
@@ -777,36 +731,23 @@ impl WireBody {
                 }
                 Err(answer) => return answer,
             };
-            if !(200..300).contains(&far.status) {
-                return Ok(answered(&SlotAnswer::Failed(bounded(
-                    chat::classify_status(WireReply {
-                        status: far.status,
-                        headers: &far.headers,
-                        body: &far.body,
-                    }),
-                ))));
-            }
-            let reply = serde_json::from_slice::<serde_json::Value>(&far.body).unwrap_or_default();
-            let Some(got) = shape.vectors(&reply, document.count) else {
-                return Ok(answered(&failed(FailureClass::Empty, "vectors")));
+            let (got, counted) = match read_vectors(shape, document.count, &far) {
+                Ok(read) => read,
+                Err(failure) => return Ok(answered(&SlotAnswer::Failed(bounded(failure)))),
             };
             if !split {
-                let dimensions = request.params.get("dimensions").map(String::as_str);
-                return Ok(answered(&embedded(got, shape.tokens(&reply), dimensions)));
+                vectors = got;
+            } else {
+                vectors.extend(got);
             }
-            vectors.extend(got);
-            if let Some(more) = shape.tokens(&reply) {
-                tokens = Some(tokens.unwrap_or(0).saturating_add(more));
-            }
+            add_usage(&mut tokens, counted);
         }
         let dimensions = request.params.get("dimensions").map(String::as_str);
         Ok(answered(&embedded(vectors, tokens, dimensions)))
     }
 
-    /// A rerank call (PORT of `generate` of the old `crates/oneiron-server/src/models/rerank.rs`): the whole call is
-    /// checked before its first batch is sent; the documents go in batches of the Setting
-    /// `wire_rerank.batch_documents`, in order, each one request; every document is scored once, at its own place;
-    /// the tokens summed, none when no answer counted any.
+    /// Preserve earlier scores as a partial answer if a later batch fails.
+    /// A held request still waits. An unconfirmed send is never retried.
     fn serve_rerank(
         &self,
         cx: &ActContext,
@@ -818,11 +759,9 @@ impl WireBody {
             Ok(read) => read,
             Err(failure) => return Ok(answered(&SlotAnswer::Failed(bounded(failure)))),
         };
-        let size =
-            usize::try_from(self.number(cx, &keys::RERANK_BATCH_DOCUMENTS)).unwrap_or(usize::MAX);
-        let (mut scores, mut tokens, mut stopped) =
-            (vec![None; documents.len()], None::<u64>, None::<Failure>);
-        for batch in rerank::batches(&documents, size) {
+        let mut scores = Scores::new(documents.len());
+        let mut stopped = None;
+        for batch in rerank::batches(&documents, self.rerank_size(cx)) {
             let built = rerank::batch_request(&request.model, query, &batch);
             let built = Self::under_base(&request.route, built);
             let more = batch.offset + batch.documents.len() < documents.len();
@@ -833,9 +772,7 @@ impl WireBody {
             };
             let far = match result {
                 Ok(far) => far,
-                // Old FIX 11228: keep earlier scores when a later batch fails. A hold still
-                // waits. Neither a missing answer nor an unconfirmed send is safe to retry.
-                Err(answer) if scores.iter().all(Option::is_none) => return answer,
+                Err(answer) if batch.offset == 0 => return answer,
                 Err(Ok(answer)) => {
                     // An awaited refusal is a typed failure, not a hold. Keep
                     // the scores of earlier batches even on that path.
@@ -858,40 +795,135 @@ impl WireBody {
                     break;
                 }
             };
-            // Old FIX 11228: a batch that fails ends the call there; what the batches before it scored is answered
-            // as a partial (`rerank::ended`), never as a full list. A batch the provider answered is counted,
-            // whatever it answered.
-            let read = rerank::batch_answer(
-                WireReply {
-                    status: far.status,
-                    headers: &far.headers,
-                    body: &far.body,
-                },
-                batch.documents.len(),
-            )
-            .and_then(|(answered_scores, more)| {
-                if let Some(more) = more {
-                    tokens = Some(tokens.unwrap_or(0).saturating_add(more));
-                }
-                rerank::merge(&mut scores, &batch, answered_scores).ok_or_else(|| Failure {
-                    detail: "scores".into(),
-                    ..Failure::of(FailureClass::Empty)
-                })
-            });
-            if let Err(failure) = read {
+            if let Err(failure) = scores.read(&batch, &far) {
                 stopped = Some(bounded(failure));
                 break;
             }
         }
-        match rerank::ended(&scores, stopped) {
-            Ok((parts, partial)) => Ok(answered(&SlotAnswer::Served {
+        let served = rerank::ended(&scores.rows, stopped).map(|(parts, partial)| {
+            (
                 parts,
-                terminal: Terminal {
+                Terminal {
                     partial,
-                    ..counted(tokens)
+                    ..counted(scores.tokens)
                 },
-            })),
-            Err(failure) => Ok(answered(&SlotAnswer::Failed(bounded(failure)))),
+            )
+        });
+        Ok(answered(&settled(served)))
+    }
+
+    fn rerank_size(&self, cx: &ActContext) -> usize {
+        usize::try_from(self.number(cx, &keys::RERANK_BATCH_DOCUMENTS)).unwrap_or(usize::MAX)
+    }
+}
+
+fn reply(far: &FarAnswer) -> WireReply<'_> {
+    WireReply {
+        status: far.status,
+        headers: &far.headers,
+        body: &far.body,
+    }
+}
+
+fn status_failure(wire: Wire, far: &FarAnswer) -> SlotAnswer {
+    let reply = reply(far);
+    let failure = match wire {
+        Wire::Messages => messages::classify_status(reply),
+        Wire::Gemini | Wire::ImageGemini => gemini::classify_status(reply),
+        Wire::ImageOpenrouter => image_request::openrouter_classify_image_status(reply),
+        _ => chat::classify_status(reply),
+    };
+    SlotAnswer::Failed(bounded(failure))
+}
+
+fn settled(served: WireResult<Served>) -> SlotAnswer {
+    match served {
+        Ok((parts, terminal)) => SlotAnswer::Served { parts, terminal },
+        Err(failure) => SlotAnswer::Failed(bounded(failure)),
+    }
+}
+
+fn add_usage(total: &mut Option<u64>, more: Option<u64>) {
+    if let Some(n) = more {
+        *total = Some(total.unwrap_or(0).saturating_add(n));
+    }
+}
+
+fn read_vectors(
+    shape: embed::EmbedShape,
+    count: usize,
+    far: &FarAnswer,
+) -> WireResult<(Vec<Vec<f32>>, Option<u64>)> {
+    if !(200..300).contains(&far.status) {
+        return Err(chat::classify_status(reply(far)));
+    }
+    let json = serde_json::from_slice(&far.body).unwrap_or_default();
+    let vectors = shape
+        .vectors(&json, count)
+        .ok_or_else(|| crate::wire_common::fail(FailureClass::Empty, "vectors"))?;
+    Ok((vectors, shape.tokens(&json)))
+}
+
+struct Scores {
+    rows: Vec<Option<f32>>,
+    tokens: Option<u64>,
+}
+
+impl Scores {
+    fn new(count: usize) -> Self {
+        Self {
+            rows: vec![None; count],
+            tokens: None,
+        }
+    }
+
+    fn read(&mut self, batch: &rerank::Batch<'_>, far: &FarAnswer) -> WireResult<()> {
+        let (scores, tokens) = rerank::batch_answer(reply(far), batch.documents.len())?;
+        add_usage(&mut self.tokens, tokens);
+        rerank::merge(&mut self.rows, batch, scores)
+            .ok_or_else(|| crate::wire_common::fail(FailureClass::Empty, "scores"))
+    }
+}
+
+/// Neither vendor promises that a missing voice on a page proves absence.
+struct VoicePages {
+    vendor: HostedWire,
+    marker: String,
+    after: Option<String>,
+    seen: BTreeSet<String>,
+}
+
+impl VoicePages {
+    fn new(vendor: HostedWire, look: &CloneLook) -> Self {
+        Self {
+            vendor,
+            marker: speech_hosted::act_marker(&look.act),
+            after: None,
+            seen: BTreeSet::new(),
+        }
+    }
+
+    fn request(&self, route: &Route) -> WireResult<WireRequest> {
+        let built = speech_hosted::look_request(self.vendor, self.after.as_deref())?;
+        Ok(WireBody::under_base(route, built))
+    }
+
+    /// Only a successful page with a fresh continuation cursor permits another GET.
+    fn read(&mut self, far: &FarAnswer) -> Option<CloneSeen> {
+        if !(200..300).contains(&far.status) {
+            return Some(CloneSeen::CannotTell);
+        }
+        let json = serde_json::from_slice(&far.body).unwrap_or_default();
+        match speech_hosted::voices_page(self.vendor, &json, &self.marker) {
+            (Some(voice), _) => Some(CloneSeen::Made {
+                provider_voice_id: voice.provider_voice_id,
+                state: voice.state,
+            }),
+            (None, Some(next)) if self.seen.insert(next.clone()) => {
+                self.after = Some(next);
+                None
+            }
+            _ => Some(CloneSeen::CannotTell),
         }
     }
 }
@@ -942,10 +974,26 @@ impl WireBody {
         }
     }
 
-    /// `agentvoice.cloner.make`: ONE request that makes the voice, its description the make's act id. A request
-    /// journalled to leave at the commit is not answered inside the act: Making, with no id (the look finds it).
-    // The make's act id waits in a `clone_sent` row under the request's key: the core tells the request's end under
-    // that key, not under the make's act id, and the outcome entry tells the offerer under the act id.
+    /// A journalled write keeps the offerer's act id under the outgoing
+    /// request key. A missing inline answer has the same pending result.
+    fn clone_reply(
+        &self,
+        cx: &ActContext,
+        act: Id,
+        answer: PortAnswer,
+        pending: impl Serialize,
+    ) -> Result<FarAnswer, Result<Answer, Refusal>> {
+        if let PortAnswer::Journalled(key) = answer {
+            return Err(self.sent(cx, key, act, answered(&pending)));
+        }
+        match self.far_answer(answer) {
+            Err(Err(r)) if r.word == self.wire.name(words::ANSWER_NOT_AT_HAND) => {
+                Err(Ok(answered(&pending)))
+            }
+            other => other,
+        }
+    }
+
     fn clone_make(
         &self,
         cx: &ActContext,
@@ -963,35 +1011,21 @@ impl WireBody {
         .map_err(|failure| {
             self.refusal(words::NOT_CARRIED, format!("the make: {}", failure.detail))
         })?;
-        let far = match self.call_out(
+        let sent = self.call_out(
             &make.route,
             &host,
             ports::OP_CLONE_MAKE,
             Self::under_base(&make.route, built),
             None,
             core,
-        ) {
-            PortAnswer::Journalled(key) => {
-                return self.sent(
-                    cx,
-                    key,
-                    make.act,
-                    answered(&CloneMade {
-                        provider_voice_id: None,
-                        state: TargetState::Making,
-                    }),
-                );
-            }
-            answer => match self.far_answer(answer) {
-                Ok(far) => far,
-                Err(Err(refusal)) if refusal.word == self.wire.name(words::ANSWER_NOT_AT_HAND) => {
-                    return Ok(answered(&CloneMade {
-                        provider_voice_id: None,
-                        state: TargetState::Making,
-                    }));
-                }
-                Err(answer) => return answer,
-            },
+        );
+        let pending = CloneMade {
+            provider_voice_id: None,
+            state: TargetState::Making,
+        };
+        let far = match self.clone_reply(cx, make.act, sent, pending) {
+            Ok(far) => far,
+            Err(answer) => return answer,
         };
         if !(200..300).contains(&far.status) {
             return Err(self.refusal(
@@ -1008,10 +1042,6 @@ impl WireBody {
         }))
     }
 
-    /// `agentvoice.cloner.look`: the account's own voices, page after page until the list ends or the Setting
-    /// `wire_speech_hosted.clone_look_pages_max` stops it, the voice found by the make's act id. A voice on no page
-    /// read, a page that does not read, a cursor the list already gave, or a list longer than the bound is
-    /// CannotTell: neither vendor documents a list as proof that a voice is not there.
     fn clone_look(
         &self,
         cx: &ActContext,
@@ -1019,46 +1049,24 @@ impl WireBody {
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
         let (vendor, host) = self.cloner_route(&look.route)?;
-        let marker = speech_hosted::act_marker(&look.act);
-        let mut after: Option<String> = None;
-        let mut given = BTreeSet::new();
+        let mut pages = VoicePages::new(vendor, &look);
         for _ in 0..self.cap(cx, &keys::CLONE_LOOK_PAGES_MAX) {
-            let built = speech_hosted::look_request(vendor, after.as_deref())
+            let built = pages
+                .request(&look.route)
                 .map_err(|failure| self.refusal(words::NOT_CARRIED, failure.detail))?;
-            let far = match self.request_out(
-                &look.route,
-                &host,
-                ports::OP_READ,
-                Self::under_base(&look.route, built),
-                core,
-            ) {
+            let far = match self.request_out(&look.route, &host, ports::OP_READ, built, core) {
                 Ok(far) => far,
                 Err(answer) => return answer,
             };
-            if !(200..300).contains(&far.status) {
-                break;
-            }
-            let json = serde_json::from_slice::<serde_json::Value>(&far.body).unwrap_or_default();
-            match speech_hosted::voices_page(vendor, &json, &marker) {
-                (Some(voice), _) => {
-                    return Ok(answered(&CloneSeen::Made {
-                        provider_voice_id: voice.provider_voice_id,
-                        state: voice.state,
-                    }));
-                }
-                (None, Some(next)) if given.insert(next.clone()) => after = Some(next),
-                (None, _) => break,
+            if let Some(result) = pages.read(&far) {
+                return Ok(answered(&result));
             }
         }
         Ok(answered(&CloneSeen::CannotTell))
     }
 
-    /// `agentvoice.cloner.delete`: ONE delete of the voice at the provider. `deleted` is true only when the provider
-    /// answered the delete with success inside the act. `deleted: false` means NOT KNOWN YET: a delete journalled
-    /// to leave at the commit (need MW-1), or an answer that proves neither end (`delete_end`). A refusal is "not
-    /// deleted": the provider refused the request, so the voice stands as it stood.
-    // The offerer reads `false` as "not known yet" (`deleted: None`), never "not deleted"; the outcome entry tells
-    // the end of a journalled delete under the drop's act id, kept in a `clone_sent` row as the make's is.
+    /// The offerer reads `deleted: false` as unknown. A provider refusal
+    /// instead proves that the voice still stands.
     fn clone_delete(
         &self,
         cx: &ActContext,
@@ -1068,29 +1076,18 @@ impl WireBody {
         let (vendor, host) = self.cloner_route(&delete.route)?;
         let built = speech_hosted::delete_request(vendor, &delete.provider_voice_id)
             .map_err(|failure| self.refusal(words::NOT_CARRIED, failure.detail))?;
-        let far = match self.call_out(
+        let sent = self.call_out(
             &delete.route,
             &host,
             ports::OP_DELETE,
             Self::under_base(&delete.route, built),
             None,
             core,
-        ) {
-            PortAnswer::Journalled(key) => {
-                return self.sent(
-                    cx,
-                    key,
-                    delete.act,
-                    answered(&CloneDeleted { deleted: false }),
-                );
-            }
-            answer => match self.far_answer(answer) {
-                Ok(far) => far,
-                Err(Err(refusal)) if refusal.word == self.wire.name(words::ANSWER_NOT_AT_HAND) => {
-                    return Ok(answered(&CloneDeleted { deleted: false }));
-                }
-                Err(answer) => return answer,
-            },
+        );
+        let pending = CloneDeleted { deleted: false };
+        let far = match self.clone_reply(cx, delete.act, sent, pending) {
+            Ok(far) => far,
+            Err(answer) => return answer,
         };
         match delete_end(far.status) {
             Some(deleted) if deleted => Ok(answered(&CloneDeleted { deleted })),
@@ -1132,7 +1129,7 @@ fn delete_end_confirms_only_success_or_a_definite_client_error() {
 
 /// The key of the row that keeps the offerer's act id of a request journalled to leave at the commit: the request
 /// key the core tells that request's end under (`OutcomeTold::act`, `OutcomeTold::request`).
-fn sent_key(act: core_pack_api::base::fingerprint::Id, request: u32) -> RowKey {
+fn sent_key(act: Id, request: u32) -> RowKey {
     RowKey::new(
         kinds::CLONE_SENT,
         postcard::to_allocvec(&(act, request)).expect("plain data"),
@@ -1146,7 +1143,7 @@ impl WireBody {
         &self,
         cx: &ActContext,
         key: core_pack_api::RequestKey,
-        act: core_pack_api::base::fingerprint::Id,
+        act: Id,
         answer: Answer,
     ) -> Result<Answer, Refusal> {
         let row_key = sent_key(key.act, key.number);
