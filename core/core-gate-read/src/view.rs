@@ -1488,7 +1488,7 @@ impl NarrowedView {
         if !self.gives_as(&BodyOf::Pack(pack.clone()), key, &row, None) || !admits(&row) {
             return None;
         }
-        self.record(key, &row);
+        self.record_given(key, &row);
         if row.readers.is_some() {
             self.held_from_helper.set(true);
         }
@@ -1498,12 +1498,6 @@ impl NarrowedView {
     /// A nested request can carry read revisions but not a held picture's readers.
     pub fn held_from_helper(&self) -> bool {
         self.held_from_helper.get()
-    }
-
-    /// A row a door of this view gives the body from the whole store (an archived row of the pack's own kind) is
-    /// recorded as served, its readers field with it (the served floor, D4): the floor sees every row the body was given.
-    pub(crate) fn record_given(&self, key: &RowKey, row: &Row) {
-        self.record(key, row);
     }
 
     fn served_row(key: &RowKey, row: &Row) -> ServedRow {
@@ -1517,7 +1511,8 @@ impl NarrowedView {
         }
     }
 
-    fn record(&self, key: &RowKey, row: &Row) {
+    /// The served floor includes readers on archived rows supplied directly by a door.
+    pub(crate) fn record_given(&self, key: &RowKey, row: &Row) {
         // Only held rows contribute to a kept sum. They must be saved even on a repeat.
         let summing = self.summing.borrow().is_some();
         if summing && row.readers.is_none() {
@@ -3202,7 +3197,7 @@ impl NarrowedView {
     fn hand_out(&self, rows: Vec<(RowKey, Row)>) -> Vec<core_rows::memory::Seen> {
         let mut seen = Vec::with_capacity(rows.len());
         for (key, row) in rows {
-            self.record(&key, &row);
+            self.record_given(&key, &row);
             let row = self.handed(&key, row);
             seen.push(core_rows::memory::Seen { key, row });
         }
@@ -3214,7 +3209,7 @@ impl NarrowedView {
     fn narrowed(&self, table: &Name, rows: Vec<(Vec<u8>, Row)>) -> Vec<(Vec<u8>, Row)> {
         let out = self.given(table, rows);
         for (k, row) in &out {
-            self.record(&RowKey::new(table.clone(), k.clone()), row);
+            self.record_given(&RowKey::new(table.clone(), k.clone()), row);
         }
         out.into_iter()
             .map(|(k, row)| (k.clone(), self.handed(&RowKey::new(table.clone(), k), row)))
@@ -3260,7 +3255,7 @@ impl NarrowedView {
                 let key = RowKey::new(TABLE_EDGE, k);
                 let Some(entry) = row.read::<EdgeEntry>() else { continue };
                 if self.gives(&key, &row) {
-                    self.record(&key, &row);
+                    self.record_given(&key, &row);
                     if entry.of.place.is_inside_one_of(inside) {
                         each(&entry.of.row, entry.other, entry.outward, entry.weight);
                     }
@@ -3432,7 +3427,7 @@ impl NarrowedView {
             }
         };
         for (k, row) in &given {
-            self.record(&RowKey::new(table.clone(), k.clone()), row);
+            self.record_given(&RowKey::new(table.clone(), k.clone()), row);
         }
         (given, total)
     }
@@ -3515,7 +3510,7 @@ impl View for NarrowedView {
         if !self.gives(key, &row) {
             return None;
         }
-        self.record(key, &row);
+        self.record_given(key, &row);
         Some(self.handed(key, row))
     }
 
@@ -3545,7 +3540,7 @@ impl View for NarrowedView {
         {
             return None;
         }
-        self.record(key, &row);
+        self.record_given(key, &row);
         Some(self.handed(key, row))
     }
 
@@ -3884,7 +3879,7 @@ impl View for NarrowedView {
         }
         out.truncate(limit);
         for (_, k, row) in &out {
-            self.record(&RowKey::new(table.clone(), k.clone()), row);
+            self.record_given(&RowKey::new(table.clone(), k.clone()), row);
         }
         Some(
             out.into_iter()
@@ -3927,7 +3922,7 @@ impl View for NarrowedView {
             .take(limit)
             .map(|(k, row)| {
                 let key = RowKey::new(table.clone(), k);
-                self.record(&key, &row);
+                self.record_given(&key, &row);
                 let row = self.handed(&key, row);
                 (key.key, row)
             })
