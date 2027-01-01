@@ -1,5 +1,4 @@
-//! The second mend of Secret (the second reading of the mend after the renewal piece): the lines on the deposit and
-//! on a wrapping key's handle, each with the test that shows it.
+//! A failed deposit leaves existing keys and all saved indexes intact.
 
 use super::*;
 use crate::custody::{deposit_from, put_deposited};
@@ -7,9 +6,6 @@ use crate::custody::{deposit_from, put_deposited};
 const FIRST: &str = "stand-in-value-0001";
 const SECOND: &str = "stand-in-value-0002";
 
-/// MED (`keystore.rs:385`): a wrapping key's handle that is occupied is refused, never replaced. A draw that
-/// repeats the seed of a handle gives no second key under it: the deposit is refused, and the key kept under the
-/// handle, with the deposit sealed under it, stays whole (a rollback of the refused deposit reaches neither).
 #[test]
 fn a_draw_that_repeats_the_seed_of_a_kept_wrapping_handle_is_refused_and_the_kept_key_stays() {
     let mut ks = Keystore::in_memory();
@@ -49,9 +45,6 @@ fn a_draw_that_repeats_the_seed_of_a_kept_wrapping_handle_is_refused_and_the_kep
     );
 }
 
-/// MED (`deposit.rs:129`): a deposit whose keystore file cannot be sealed gives no handle, so nothing of it may
-/// stay staged for a later save: the wrapping key, the pending deposit and the entry of the index of known values
-/// are rolled back. Shown with a draw that ends at every point of the deposit, the file's seal among them.
 #[test]
 fn a_deposit_whose_file_seal_cannot_be_made_leaves_nothing_staged_for_a_later_save() {
     let folder = tempfile::tempdir().unwrap();

@@ -1,16 +1,15 @@
 use super::*;
 use crate::envelope::{
-    ENVELOPE_FORMAT, Envelope, FOR_A_MACHINE, ReceivingKey, SEAL_ID_LEN, Sealing, associated_data,
-    header, seal_for, seal_for_from, seal_parts_with_secret, seal_with_from, stream,
+    DrawRng, ENVELOPE_FORMAT, Envelope, FOR_A_MACHINE, SEAL_ID_LEN, Sealing, associated_data,
+    header,
+    list_form_tests::{BETWEEN, EVERY_ROW, Machine, machine, revision_2, settled},
+    seal_for, seal_for_from, seal_parts_with_secret, seal_with_from, stream,
 };
-use crate::inventory::{
-    ActiveKeyRecords, CapsuleContext, HandedKeyRecord, KeyRecordsToOpen, NamedRecord, OpenContext,
-    Protects, key_record_reference,
-};
+use crate::inventory::{CapsuleContext, Protects};
 use crate::keystore::PURPOSE_FILE_PIECE;
-use crate::policy::{self, CapsuleClass, Policy, PolicyRead, PolicyStanding, Span};
-use crate::{AlgorithmId, Keystore};
+use crate::policy::{self, CapsuleClass, PolicyRead};
 use core_base::fingerprint::{Id, Purpose};
+use leaf_crypto::{self as leaf, SealKey, SealParams, SuiteId};
 use std::hint::black_box;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -18,189 +17,100 @@ use std::time::{Duration, Instant};
 const TEST_PURPOSE_A: Purpose = Purpose::new("test.hedge.purpose_a");
 const TEST_PURPOSE_B: Purpose = Purpose::new("test.hedge.purpose_b");
 const REPLAY_PURPOSE: Purpose = Purpose::new("test.hedge.replayed");
-const RECEIVES: &str = "test.hedge.receives";
-const BETWEEN: CapsuleClass = CapsuleClass::BetweenYourMachines;
-const PAIR_LIST: [AlgorithmId; 2] = [AlgorithmId::X25519, AlgorithmId::ML_KEM_1024];
-const EVERY_ROW: [AlgorithmId; 4] = [
-    AlgorithmId::X25519,
-    AlgorithmId::ML_KEM_1024,
-    AlgorithmId::FRODO_KEM_1344_AES,
-    AlgorithmId::HQC_5,
-];
 
-/// Deterministic generator that replays the exact same byte stream when reset to `Replayed(0)`,
-/// modeling a machine or VM restored twice from one snapshot.
-#[derive(Clone)]
-struct Replayed(u64);
+const PAIR: SuiteId = SuiteId::KEM_X25519_MLKEM1024_V1;
+const A: [u8; 32] = *b"the first data key, 32 bytes lng";
+const B: [u8; 32] = *b"another data key, also 32 bytes!";
 
-impl rand_core::TryRng for Replayed {
-    type Error = leaf_crypto::Error;
-
-    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-        let mut b = [0u8; 4];
-        self.try_fill_bytes(&mut b)?;
-        Ok(u32::from_le_bytes(b))
-    }
-
-    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-        let mut b = [0u8; 8];
-        self.try_fill_bytes(&mut b)?;
-        Ok(u64::from_le_bytes(b))
-    }
-
-    fn try_fill_bytes(&mut self, out: &mut [u8]) -> Result<(), Self::Error> {
+// A reset returns the same sequence of draws, as after restoring a snapshot.
+fn replayed_draw(mut start: u64) -> impl FnMut(&mut [u8]) -> Result<(), leaf::Error> {
+    move |out| {
         for chunk in out.chunks_mut(32) {
-            self.0 += 1;
-            let digest = Id::of(REPLAY_PURPOSE, &[&self.0.to_be_bytes()]);
+            start += 1;
+            let digest = Id::of(REPLAY_PURPOSE, &[&start.to_be_bytes()]);
             chunk.copy_from_slice(&digest.as_bytes()[..chunk.len()]);
         }
         Ok(())
     }
 }
 
-impl TryCryptoRng for Replayed {}
-
-fn replayed_draw(start: u64) -> impl FnMut(&mut [u8]) -> Result<(), leaf_crypto::Error> {
-    let mut rng = Replayed(start);
-    move |bytes| rand_core::TryRng::try_fill_bytes(&mut rng, bytes)
-}
-
-struct FailingRng;
-
-impl rand_core::TryRng for FailingRng {
-    type Error = leaf_crypto::Error;
-
-    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-        Err(leaf_crypto::Error::Rng)
-    }
-
-    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-        Err(leaf_crypto::Error::Rng)
-    }
-
-    fn try_fill_bytes(&mut self, _out: &mut [u8]) -> Result<(), Self::Error> {
-        Err(leaf_crypto::Error::Rng)
+fn pair_key(recipient: &leaf::HybridPublicKey) -> SealKey<'_> {
+    SealKey::Hybrid {
+        recipient,
+        kem_suite: PAIR,
     }
 }
 
-impl TryCryptoRng for FailingRng {}
-
-#[derive(Clone)]
-struct TestRecord {
-    id: Id,
-    recipient: Id,
-    purpose: &'static str,
-    algorithm: AlgorithmId,
-    public: Vec<u8>,
+struct Form<'a> {
+    policy: PolicyRead,
+    context: CapsuleContext<'a>,
+    class: Option<CapsuleClass>,
 }
 
-struct TestRecords(Vec<TestRecord>);
+fn forms(m: &Machine) -> [Form<'_>; 2] {
+    [
+        Form {
+            policy: PolicyRead::never_changed(),
+            context: CapsuleContext::between_machines(Protects::Payload),
+            class: None,
+        },
+        Form {
+            policy: settled(&revision_2(&EVERY_ROW)),
+            context: m.sealing(),
+            class: Some(BETWEEN),
+        },
+    ]
+}
 
-impl ActiveKeyRecords for TestRecords {
-    fn active_set(&self, recipient: Id, purpose: &str) -> Vec<HandedKeyRecord<'_>> {
-        self.0
-            .iter()
-            .filter(|r| r.recipient == recipient && r.purpose == purpose)
-            .map(|r| HandedKeyRecord {
-                id: r.id,
-                recipient: r.recipient,
-                purpose: r.purpose,
-                algorithm: r.algorithm,
-                public: &r.public,
-            })
-            .collect()
+impl Form<'_> {
+    fn replay(&self, m: &Machine, binding: &[u8], payload: &[u8]) -> Envelope {
+        seal_for_from(
+            &self.policy,
+            &self.context,
+            &m.receiving,
+            TEST_PURPOSE_A,
+            binding,
+            payload,
+            &mut replayed_draw(0),
+        )
+        .and_then(Sealing::sealed)
+        .unwrap()
+        .into_parts()
+        .0
     }
-}
 
-impl KeyRecordsToOpen for TestRecords {
-    fn record_named(&self, recipient: Id, reference: [u8; 16]) -> NamedRecord<'_> {
-        match self
-            .0
-            .iter()
-            .find(|r| r.recipient == recipient && key_record_reference(&r.id) == reference)
-        {
-            Some(r) => NamedRecord::Opens(HandedKeyRecord {
-                id: r.id,
-                recipient: r.recipient,
-                purpose: r.purpose,
-                algorithm: r.algorithm,
-                public: &r.public,
-            }),
-            None => NamedRecord::NotTheRecipients,
-        }
-    }
-}
-
-struct TestMachine {
-    keystore: Keystore,
-    receiving: ReceivingKey,
-    id: Id,
-    records: TestRecords,
-}
-
-fn make_machine(name: &str, list: &[AlgorithmId]) -> TestMachine {
-    let mut keystore = Keystore::in_memory();
-    let receiving = keystore.receiving_key().unwrap();
-    let id = Id::of(TEST_PURPOSE_A, &[name.as_bytes()]);
-    let mut os = |bytes: &mut [u8]| {
-        bytes.copy_from_slice(&Keystore::random(bytes.len()));
-        Ok(())
-    };
-    let records = list
-        .iter()
-        .map(|algorithm| {
-            let public = match receiving
-                .parts()
-                .into_iter()
-                .find(|(of, _)| of == algorithm)
-            {
-                Some((_, public)) => public,
-                None => keystore.make_part_key(*algorithm, &mut os).unwrap().1,
-            };
-            let record_id = Id::of(
+    fn open(&self, m: &Machine, binding: &[u8], capsule: &Envelope) -> Vec<u8> {
+        match self.class {
+            None => m.keystore.open_sealed_for_this_machine(
+                &self.policy,
                 TEST_PURPOSE_A,
-                &[name.as_bytes(), &algorithm.0.to_be_bytes(), &public],
-            );
-            TestRecord {
-                id: record_id,
-                recipient: id,
-                purpose: RECEIVES,
-                algorithm: *algorithm,
-                public,
-            }
-        })
-        .collect();
-    TestMachine {
-        keystore,
-        receiving,
-        id,
-        records: TestRecords(records),
+                binding,
+                capsule,
+            ),
+            Some(_) => m.keystore.open_sealed_to_key_records(
+                &self.policy,
+                &m.opening(),
+                TEST_PURPOSE_A,
+                binding,
+                capsule,
+            ),
+        }
+        .unwrap()
     }
 }
 
-fn revision_2_policy(written: &[AlgorithmId]) -> PolicyRead {
-    let mut pol = Policy::default_of_the_build().next_revision();
-    for class in &mut pol.classes {
-        class.written = written.to_vec();
-        class.read = vec![
-            Span {
-                list: PAIR_LIST.to_vec(),
-                from: 1,
-                to: 1,
-            },
-            Span {
-                list: written.to_vec(),
-                from: 2,
-                to: 2,
-            },
-        ];
-    }
-    PolicyRead {
-        value: pol.to_value(),
-        standing: PolicyStanding::Settled,
-        restored_copy: false,
-        heads: Vec::new(),
-    }
+fn stream_seal(key: &[u8; 32], piece: u64, payload: &[u8]) -> Envelope {
+    let mut out = Vec::new();
+    stream::seal(
+        key,
+        piece,
+        payload.len(),
+        &mut out,
+        |w| w.write_all(payload),
+        &mut DrawRng(&mut replayed_draw(0)),
+    )
+    .unwrap();
+    Envelope::from_bytes(out).unwrap()
 }
 
 fn xor(a: &[u8], b: &[u8]) -> Vec<u8> {
@@ -208,14 +118,13 @@ fn xor(a: &[u8], b: &[u8]) -> Vec<u8> {
 }
 
 fn ciphertext_body(leaf_bytes: &[u8], payload_len: usize) -> Vec<u8> {
-    let tag_len = leaf_crypto::TAG_LEN;
+    let tag_len = leaf::TAG_LEN;
     leaf_bytes[leaf_bytes.len() - payload_len - tag_len..leaf_bytes.len() - tag_len].to_vec()
 }
 
-fn kdf_salt(env: &leaf_crypto::Envelope) -> [u8; 32] {
+fn kdf_salt(env: &leaf::Envelope) -> [u8; 32] {
     match env.header().kdf {
-        leaf_crypto::Kdf::HkdfSha256 { salt }
-        | leaf_crypto::Kdf::Argon2idHkdfSha256 { salt, .. } => salt,
+        leaf::Kdf::HkdfSha256 { salt } | leaf::Kdf::Argon2idHkdfSha256 { salt, .. } => salt,
     }
 }
 
@@ -223,7 +132,7 @@ fn kdf_salt(env: &leaf_crypto::Envelope) -> [u8; 32] {
 fn unpack_single_part(
     env: &Envelope,
     list_class: Option<CapsuleClass>,
-) -> ([u8; SEAL_ID_LEN], Vec<u8>, leaf_crypto::Envelope) {
+) -> ([u8; SEAL_ID_LEN], Vec<u8>, leaf::Envelope) {
     let raw = env.as_bytes();
     assert_eq!(raw[0], ENVELOPE_FORMAT);
     let seal_id: [u8; SEAL_ID_LEN] = raw[1..1 + SEAL_ID_LEN].try_into().unwrap();
@@ -235,8 +144,8 @@ fn unpack_single_part(
     let leaf_bytes = raw[1 + SEAL_ID_LEN + 4..].to_vec();
     assert_eq!(leaf_bytes.len(), len);
     let parsed = match list_class {
-        Some(class) => leaf_crypto::Envelope::parse_as_class(&leaf_bytes, class, &[]).unwrap(),
-        None => leaf_crypto::Envelope::parse(&leaf_bytes).unwrap(),
+        Some(class) => leaf::Envelope::parse_as_class(&leaf_bytes, class, &[]).unwrap(),
+        None => leaf::Envelope::parse(&leaf_bytes).unwrap(),
     };
     (seal_id, leaf_bytes, parsed)
 }
@@ -247,7 +156,7 @@ fn assert_distinct_leaf_parts(
     b: &Envelope,
     list_class: Option<CapsuleClass>,
     payload_len: usize,
-) {
+) -> (Vec<u8>, Vec<u8>) {
     let (id_a, raw_a, env_a) = unpack_single_part(a, list_class);
     let (id_b, raw_b, env_b) = unpack_single_part(b, list_class);
     assert_ne!(id_a, id_b, "{label}: seal_id must differ");
@@ -268,6 +177,9 @@ fn assert_distinct_leaf_parts(
     );
     let enc_a = env_a.header().wrap_params.encapsulations();
     let enc_b = env_b.header().wrap_params.encapsulations();
+    if list_class.is_some() {
+        assert_eq!((enc_a.len(), enc_b.len()), (4, 4));
+    }
     if enc_a.len() == enc_b.len() {
         for ((alg_a, bytes_a), (alg_b, bytes_b)) in enc_a.iter().zip(&enc_b) {
             if alg_a == alg_b {
@@ -278,42 +190,35 @@ fn assert_distinct_leaf_parts(
             }
         }
     }
+    (raw_a, raw_b)
 }
 
-/// Proof (a): repeated deterministic RNG source with the SAME kept machine secret.
-///
-/// Covers BOTH default pair (`0x0101`) AND 4-part list (`SealKey::Parts`), includes the negative
-/// control proving unhedged `leaf_crypto::seal` breaks with `xor(ct_a, ct_b) == xor(a, b)`,
-/// verifies every bound field and kept machine secret independently perturbs key/nonce/capsule,
-/// covers streaming seals, and proves fail-closed behavior on RNG error.
 #[test]
 fn hedged_repeated_draw_protects_pair_and_list_and_bound_fields() {
-    let (a, b) = (
-        *b"the first data key, 32 bytes lng",
-        *b"another data key, also 32 bytes!",
-    );
-    assert_eq!(a.len(), b.len());
-
-    let m = make_machine("receiver", &EVERY_ROW);
-    let m_other = make_machine("other-receiver", &EVERY_ROW);
-    let pair_policy = PolicyRead::never_changed();
-    let list_policy = revision_2_policy(&EVERY_ROW);
-
-    // ---- 1. Default pair (0x0101): negative control + hedged proof ----
-    let hybrid_pk = leaf_crypto::HybridPublicKey::from_bytes(m.receiving.as_bytes()).unwrap();
+    let (a, b) = (A, B);
+    let m = machine("receiver", &EVERY_ROW);
+    let hybrid_pk = leaf::HybridPublicKey::from_bytes(m.receiving.as_bytes()).unwrap();
     let pair_leaf_params = header(
         FOR_A_MACHINE,
         policy::REVISION_1_PAYLOAD_CIPHER,
         policy::REVISION_1,
     );
-    let pair_key = || leaf_crypto::SealKey::Hybrid {
-        recipient: &hybrid_pk,
-        kem_suite: leaf_crypto::SuiteId::KEM_X25519_MLKEM1024_V1,
-    };
-
-    // Negative control: bare unhedged `leaf_crypto::seal` with Replayed(0) leaks a XOR b!
-    let bare_a = leaf_crypto::seal(&pair_leaf_params, pair_key(), &a, &mut Replayed(0)).unwrap();
-    let bare_b = leaf_crypto::seal(&pair_leaf_params, pair_key(), &b, &mut Replayed(0)).unwrap();
+    let hybrid = || pair_key(&hybrid_pk);
+    // The existing bare-seal controls exercise both wire formats.
+    let bare_a = leaf_crypto::seal(
+        &pair_leaf_params,
+        hybrid(),
+        &a,
+        &mut DrawRng(&mut replayed_draw(0)),
+    )
+    .unwrap();
+    let bare_b = leaf_crypto::seal(
+        &pair_leaf_params,
+        hybrid(),
+        &b,
+        &mut DrawRng(&mut replayed_draw(0)),
+    )
+    .unwrap();
     assert_eq!(
         bare_a.header().nonce,
         bare_b.header().nonce,
@@ -333,85 +238,27 @@ fn hedged_repeated_draw_protects_pair_and_list_and_bound_fields() {
         "negative control (pair): unhedged replayed draw leaks payload XOR"
     );
 
-    // Positive hedged proof through `core-secret`'s public `seal_for_from` (same kept secret).
-    let pair_ctx = CapsuleContext::between_machines(Protects::Payload);
-    let (hedged_pair_a, _) = seal_for_from(
-        &pair_policy,
-        &pair_ctx,
-        &m.receiving,
-        TEST_PURPOSE_A,
-        b"bind-1",
-        &a,
-        &mut replayed_draw(0),
-    )
-    .and_then(Sealing::sealed)
-    .unwrap()
-    .into_parts();
-    let (hedged_pair_b, _) = seal_for_from(
-        &pair_policy,
-        &pair_ctx,
-        &m.receiving,
-        TEST_PURPOSE_A,
-        b"bind-1",
-        &b,
-        &mut replayed_draw(0),
-    )
-    .and_then(Sealing::sealed)
-    .unwrap()
-    .into_parts();
-    assert_distinct_leaf_parts(
-        "pair distinct payloads",
-        &hedged_pair_a,
-        &hedged_pair_b,
-        None,
-        a.len(),
-    );
-    let (_, raw_pa, _) = unpack_single_part(&hedged_pair_a, None);
-    let (_, raw_pb, _) = unpack_single_part(&hedged_pair_b, None);
-    assert_ne!(
-        xor(
-            &ciphertext_body(&raw_pa, a.len()),
-            &ciphertext_body(&raw_pb, b.len())
-        ),
-        xor(&a, &b),
-        "hedged pair must not share keystream under replayed draw"
-    );
-    assert_eq!(
-        m.keystore
-            .open_sealed_for_this_machine(&pair_policy, TEST_PURPOSE_A, b"bind-1", &hedged_pair_a)
-            .unwrap(),
-        a
-    );
-    assert_eq!(
-        m.keystore
-            .open_sealed_for_this_machine(&pair_policy, TEST_PURPOSE_A, b"bind-1", &hedged_pair_b)
-            .unwrap(),
-        b
-    );
-
-    // ---- 2. Four-part list (SealKey::Parts): negative control + hedged proof ----
-    let rows: Vec<_> = EVERY_ROW
-        .iter()
-        .map(|id| leaf_crypto::algorithm(*id).unwrap())
-        .collect();
-    let part_recipients: Vec<leaf_crypto::PartRecipient<'_>> = rows
-        .iter()
-        .zip(&m.records.0)
-        .map(|(part, rec)| leaf_crypto::PartRecipient {
-            part,
-            public_key: &rec.public,
-            key_record: key_record_reference(&rec.id),
-        })
-        .collect();
+    let part_recipients = m.recipients();
     let list_leaf_params = header(FOR_A_MACHINE, policy::REVISION_1_PAYLOAD_CIPHER, 2);
     let list_key = || leaf_crypto::SealKey::Parts {
         class: BETWEEN,
         recipients: &part_recipients,
     };
 
-    // Negative control: bare unhedged `leaf_crypto::seal` on 4-part list leaks a XOR b!
-    let bare_la = leaf_crypto::seal(&list_leaf_params, list_key(), &a, &mut Replayed(0)).unwrap();
-    let bare_lb = leaf_crypto::seal(&list_leaf_params, list_key(), &b, &mut Replayed(0)).unwrap();
+    let bare_la = leaf_crypto::seal(
+        &list_leaf_params,
+        list_key(),
+        &a,
+        &mut DrawRng(&mut replayed_draw(0)),
+    )
+    .unwrap();
+    let bare_lb = leaf_crypto::seal(
+        &list_leaf_params,
+        list_key(),
+        &b,
+        &mut DrawRng(&mut replayed_draw(0)),
+    )
+    .unwrap();
     assert_eq!(
         bare_la.header().nonce,
         bare_lb.header().nonce,
@@ -426,275 +273,131 @@ fn hedged_repeated_draw_protects_pair_and_list_and_bound_fields() {
         "negative control (4-part list): unhedged replayed draw leaks payload XOR"
     );
 
-    // Positive hedged proof through `core-secret`'s public `seal_for_from` for 4-part list.
-    let list_ctx = CapsuleContext {
-        key_records: Some(&m.records),
-        expected_slot: Some((m.id, RECEIVES)),
-        ..CapsuleContext::between_machines(Protects::Payload)
-    };
-    let (hedged_list_a, _) = seal_for_from(
-        &list_policy,
-        &list_ctx,
-        &m.receiving,
-        TEST_PURPOSE_A,
-        b"bind-1",
-        &a,
-        &mut replayed_draw(0),
-    )
-    .and_then(Sealing::sealed)
-    .unwrap()
-    .into_parts();
-    let (hedged_list_b, _) = seal_for_from(
-        &list_policy,
-        &list_ctx,
-        &m.receiving,
-        TEST_PURPOSE_A,
-        b"bind-1",
-        &b,
-        &mut replayed_draw(0),
-    )
-    .and_then(Sealing::sealed)
-    .unwrap()
-    .into_parts();
-    assert_distinct_leaf_parts(
-        "4-part list distinct payloads",
-        &hedged_list_a,
-        &hedged_list_b,
-        Some(BETWEEN),
-        a.len(),
-    );
-    let (_, raw_la, env_la) = unpack_single_part(&hedged_list_a, Some(BETWEEN));
-    let (_, raw_lb, env_lb) = unpack_single_part(&hedged_list_b, Some(BETWEEN));
-    assert_eq!(env_la.header().wrap_params.encapsulations().len(), 4);
-    assert_eq!(env_lb.header().wrap_params.encapsulations().len(), 4);
-    assert_ne!(
-        xor(
-            &ciphertext_body(&raw_la, a.len()),
-            &ciphertext_body(&raw_lb, b.len())
-        ),
-        xor(&a, &b),
-        "hedged 4-part list must not share keystream under replayed draw"
-    );
-    let open_ctx = OpenContext {
-        by_role: BETWEEN,
-        declared: None,
-        key_records: &m.records,
-        slot: (m.id, RECEIVES),
-    };
-    assert_eq!(
-        m.keystore
-            .open_sealed_to_key_records(
-                &list_policy,
-                &open_ctx,
-                TEST_PURPOSE_A,
-                b"bind-1",
-                &hedged_list_a
-            )
-            .unwrap(),
-        a
-    );
-    assert_eq!(
-        m.keystore
-            .open_sealed_to_key_records(
-                &list_policy,
-                &open_ctx,
-                TEST_PURPOSE_A,
-                b"bind-1",
-                &hedged_list_b
-            )
-            .unwrap(),
-        b
-    );
+    for form in forms(&m) {
+        let binding = b"bind-1";
+        let first = form.replay(&m, binding, &a);
+        let second = form.replay(&m, binding, &b);
+        let (raw_a, raw_b) =
+            assert_distinct_leaf_parts("distinct payloads", &first, &second, form.class, a.len());
+        assert_ne!(
+            xor(
+                &ciphertext_body(&raw_a, a.len()),
+                &ciphertext_body(&raw_b, b.len())
+            ),
+            xor(&a, &b),
+        );
+        assert_eq!(form.open(&m, binding, &first), a);
+        assert_eq!(form.open(&m, binding, &second), b);
+    }
 
-    // ---- 3. Changing ANY bound field or the kept machine secret perturbs key/nonce/capsule ----
-    let secret_1 = [9u8; 32];
-    let secret_2 = [10u8; 32];
-    let base_params = leaf_crypto::SealParams {
-        suite: leaf_crypto::SuiteId::XCHACHA20POLY1305_V1,
+    let secret = [9; 32];
+    let params = SealParams {
+        suite: SuiteId::XCHACHA20POLY1305_V1,
         purpose: FOR_A_MACHINE,
         epoch: 2,
         key_id: b"key-1",
         recipient: b"rcpt-1",
         vault_id: b"vault-1",
     };
-    let seal_pair = |params: &leaf_crypto::SealParams<'_>,
-                     pk: &leaf_crypto::HybridPublicKey,
-                     purpose: Purpose,
-                     binding: &[u8],
-                     secret: &[u8; 32]| {
+    let seal = |params: &SealParams<'_>,
+                pk: &leaf::HybridPublicKey,
+                purpose,
+                binding: &[u8],
+                secret: &[u8; 32]| {
         seal_parts_with_secret(
             params,
-            &|| leaf_crypto::SealKey::Hybrid {
-                recipient: pk,
-                kem_suite: leaf_crypto::SuiteId::KEM_X25519_MLKEM1024_V1,
-            },
+            &|| pair_key(pk),
             purpose,
             binding,
             &a,
-            leaf_crypto::MAX_PLAINTEXT_LEN,
+            leaf::MAX_PLAINTEXT_LEN,
             secret,
-            &mut Replayed(0),
+            &mut DrawRng(&mut replayed_draw(0)),
         )
         .unwrap()
     };
-    let base = seal_pair(
-        &base_params,
-        &hybrid_pk,
-        TEST_PURPOSE_A,
-        b"bind-1",
-        &secret_1,
-    );
-    let other_hybrid_pk =
-        leaf_crypto::HybridPublicKey::from_bytes(m_other.receiving.as_bytes()).unwrap();
-
-    let pair_variants: [(&str, Envelope); 9] = [
+    let default_header =
+        |header: &SealParams<'_>| seal(header, &hybrid_pk, TEST_PURPOSE_A, b"bind-1", &secret);
+    let base = default_header(&params);
+    for (name, variant) in [
         (
-            "machine_secret",
-            seal_pair(
-                &base_params,
-                &hybrid_pk,
-                TEST_PURPOSE_A,
-                b"bind-1",
-                &secret_2,
-            ),
-        ),
-        (
-            "suite (cipher)",
-            seal_pair(
-                &leaf_crypto::SealParams {
-                    suite: leaf_crypto::SuiteId::AES256GCM_V1,
-                    ..base_params
-                },
-                &hybrid_pk,
-                TEST_PURPOSE_A,
-                b"bind-1",
-                &secret_1,
-            ),
+            "suite",
+            SealParams {
+                suite: SuiteId::AES256GCM_V1,
+                ..params
+            },
         ),
         (
             "leaf purpose",
-            seal_pair(
-                &leaf_crypto::SealParams {
-                    purpose: leaf_crypto::Purpose::EscrowRecipient,
-                    ..base_params
-                },
-                &hybrid_pk,
-                TEST_PURPOSE_A,
-                b"bind-1",
-                &secret_1,
-            ),
+            SealParams {
+                purpose: leaf::Purpose::EscrowRecipient,
+                ..params
+            },
+        ),
+        ("epoch", SealParams { epoch: 3, ..params }),
+        (
+            "key id",
+            SealParams {
+                key_id: b"key-2",
+                ..params
+            },
         ),
         (
-            "epoch (policy revision)",
-            seal_pair(
-                &leaf_crypto::SealParams {
-                    epoch: 3,
-                    ..base_params
-                },
-                &hybrid_pk,
-                TEST_PURPOSE_A,
-                b"bind-1",
-                &secret_1,
-            ),
+            "recipient",
+            SealParams {
+                recipient: b"rcpt-2",
+                ..params
+            },
         ),
         (
-            "header key_id",
-            seal_pair(
-                &leaf_crypto::SealParams {
-                    key_id: b"key-2",
-                    ..base_params
-                },
-                &hybrid_pk,
-                TEST_PURPOSE_A,
-                b"bind-1",
-                &secret_1,
-            ),
+            "vault",
+            SealParams {
+                vault_id: b"vault-2",
+                ..params
+            },
         ),
-        (
-            "header recipient",
-            seal_pair(
-                &leaf_crypto::SealParams {
-                    recipient: b"rcpt-2",
-                    ..base_params
-                },
-                &hybrid_pk,
-                TEST_PURPOSE_A,
-                b"bind-1",
-                &secret_1,
-            ),
-        ),
-        (
-            "header vault_id",
-            seal_pair(
-                &leaf_crypto::SealParams {
-                    vault_id: b"vault-2",
-                    ..base_params
-                },
-                &hybrid_pk,
-                TEST_PURPOSE_A,
-                b"bind-1",
-                &secret_1,
-            ),
-        ),
-        (
-            "Secret purpose",
-            seal_pair(
-                &base_params,
-                &hybrid_pk,
-                TEST_PURPOSE_B,
-                b"bind-1",
-                &secret_1,
-            ),
-        ),
-        (
-            "binding",
-            seal_pair(
-                &base_params,
-                &hybrid_pk,
-                TEST_PURPOSE_A,
-                b"bind-2",
-                &secret_1,
-            ),
-        ),
-    ];
-    for (label, variant) in &pair_variants {
-        assert_distinct_leaf_parts(label, &base, variant, None, a.len());
+    ] {
+        assert_distinct_leaf_parts(name, &base, &default_header(&variant), None, a.len());
     }
-    let other_rcpt = seal_pair(
-        &base_params,
-        &other_hybrid_pk,
-        TEST_PURPOSE_A,
-        b"bind-1",
-        &secret_1,
-    );
-    assert_distinct_leaf_parts("receiving public key", &base, &other_rcpt, None, a.len());
+    let other = machine("other-receiver", &EVERY_ROW);
+    let alternate = leaf::HybridPublicKey::from_bytes(other.receiving.as_bytes()).unwrap();
+    for (name, recipient, purpose, binding, kept) in [
+        (
+            "machine secret",
+            &hybrid_pk,
+            TEST_PURPOSE_A,
+            b"bind-1",
+            &[10; 32],
+        ),
+        ("purpose", &hybrid_pk, TEST_PURPOSE_B, b"bind-1", &secret),
+        ("binding", &hybrid_pk, TEST_PURPOSE_A, b"bind-2", &secret),
+        (
+            "receiving key",
+            &alternate,
+            TEST_PURPOSE_A,
+            b"bind-1",
+            &secret,
+        ),
+    ] {
+        let variant = seal(&params, recipient, purpose, binding, kept);
+        assert_distinct_leaf_parts(name, &base, &variant, None, a.len());
+    }
 
-    // List-specific bound fields: CapsuleClass and key_record reference.
-    let base_list = seal_parts_with_secret(
-        &list_leaf_params,
-        &list_key,
-        TEST_PURPOSE_A,
-        b"bind-1",
-        &a,
-        leaf_crypto::MAX_PLAINTEXT_LEN,
-        &secret_1,
-        &mut Replayed(0),
-    )
-    .unwrap();
-    let other_class_list = seal_parts_with_secret(
-        &list_leaf_params,
-        &|| leaf_crypto::SealKey::Parts {
-            class: CapsuleClass::KeptForYears,
-            recipients: &part_recipients,
-        },
-        TEST_PURPOSE_A,
-        b"bind-1",
-        &a,
-        leaf_crypto::MAX_PLAINTEXT_LEN,
-        &secret_1,
-        &mut Replayed(0),
-    )
-    .unwrap();
+    let list = |class, recipients: &[leaf::PartRecipient<'_>]| {
+        seal_parts_with_secret(
+            &list_leaf_params,
+            &|| SealKey::Parts { class, recipients },
+            TEST_PURPOSE_A,
+            b"bind-1",
+            &a,
+            leaf::MAX_PLAINTEXT_LEN,
+            &secret,
+            &mut DrawRng(&mut replayed_draw(0)),
+        )
+        .unwrap()
+    };
+    let base_list = list(BETWEEN, &part_recipients);
+    let other_class_list = list(CapsuleClass::KeptForYears, &part_recipients);
     let (id_bl, raw_bl, env_bl) = unpack_single_part(&base_list, Some(BETWEEN));
     let (id_oc, raw_oc, env_oc) =
         unpack_single_part(&other_class_list, Some(CapsuleClass::KeptForYears));
@@ -708,61 +411,32 @@ fn hedged_repeated_draw_protects_pair_and_list_and_bound_fields() {
 
     let mut alt_recipients = part_recipients.clone();
     alt_recipients[0].key_record[0] ^= 0xff;
-    let other_key_rec_list = seal_parts_with_secret(
-        &list_leaf_params,
-        &|| leaf_crypto::SealKey::Parts {
-            class: BETWEEN,
-            recipients: &alt_recipients,
-        },
-        TEST_PURPOSE_A,
-        b"bind-1",
-        &a,
-        leaf_crypto::MAX_PLAINTEXT_LEN,
-        &secret_1,
-        &mut Replayed(0),
-    )
-    .unwrap();
+
+    let other_key_rec_list = list(BETWEEN, &alt_recipients);
     assert_distinct_leaf_parts(
-        "list key_record reference",
+        "record",
         &base_list,
         &other_key_rec_list,
         Some(BETWEEN),
         a.len(),
     );
+}
 
-    // Symmetric KEK bound field + streaming seal with Replayed(0).
+#[test]
+fn symmetric_and_streaming_seals_bind_keys_pieces_and_payloads() {
     let (k1, k2) = ([1u8; 32], [2u8; 32]);
-    let sym_1 = seal_with_from(
-        &k1,
-        PURPOSE_FILE_PIECE,
-        &1u64.to_le_bytes(),
-        &a,
-        &mut Replayed(0),
-    )
-    .unwrap();
-    let sym_2 = seal_with_from(
-        &k2,
-        PURPOSE_FILE_PIECE,
-        &1u64.to_le_bytes(),
-        &a,
-        &mut Replayed(0),
-    )
-    .unwrap();
-    assert_distinct_leaf_parts("symmetric KEK", &sym_1, &sym_2, None, a.len());
-
-    let stream_seal = |key: &[u8; 32], piece: u64, payload: &[u8]| {
-        let mut out = Vec::new();
-        stream::seal(
-            key,
-            piece,
-            payload.len(),
-            &mut out,
-            |w| w.write_all(payload),
-            &mut Replayed(0),
+    let (a, b) = (A, B);
+    let sym = |k| {
+        seal_with_from(
+            k,
+            PURPOSE_FILE_PIECE,
+            &1u64.to_le_bytes(),
+            &a,
+            &mut DrawRng(&mut replayed_draw(0)),
         )
-        .unwrap();
-        Envelope::from_bytes(out).unwrap()
+        .unwrap()
     };
+    assert_distinct_leaf_parts("symmetric KEK", &sym(&k1), &sym(&k2), None, a.len());
     let st_a = stream_seal(&k1, 7, &a);
     let st_b = stream_seal(&k1, 7, &b);
     let st_piece = stream_seal(&k1, 8, &a);
@@ -788,30 +462,21 @@ fn hedged_repeated_draw_protects_pair_and_list_and_bound_fields() {
     let mp_params = crate::envelope::under_a_key();
     let mp_kek = leaf_crypto::Kek::from_bytes_ref(&k1);
     let mp_key_ctx = KeyContext::symmetric(&k1);
-    let mp_env_a = crate::envelope::seal_parts_with_context(
-        &mp_params,
-        &mp_key_ctx,
-        &|| leaf_crypto::SealKey::SymmetricKek(&mp_kek),
-        PURPOSE_FILE_PIECE,
-        &7u64.to_le_bytes(),
-        &mp_a,
-        16,
-        &secret_1,
-        &mut Replayed(0),
-    )
-    .unwrap();
-    let mp_env_b = crate::envelope::seal_parts_with_context(
-        &mp_params,
-        &mp_key_ctx,
-        &|| leaf_crypto::SealKey::SymmetricKek(&mp_kek),
-        PURPOSE_FILE_PIECE,
-        &7u64.to_le_bytes(),
-        &mp_b,
-        16,
-        &secret_1,
-        &mut Replayed(0),
-    )
-    .unwrap();
+
+    let multi = |payload: &[u8]| {
+        crate::envelope::seal_parts_with_context(
+            &mp_params,
+            &mp_key_ctx,
+            &|| SealKey::SymmetricKek(&mp_kek),
+            PURPOSE_FILE_PIECE,
+            &7u64.to_le_bytes(),
+            payload,
+            16,
+            &[9; 32],
+            &mut DrawRng(&mut replayed_draw(0)),
+        )
+        .unwrap()
+    };
     let split_two = |env: &Envelope| {
         let raw = env.as_bytes();
         let len0 = u32::from_le_bytes(
@@ -825,8 +490,8 @@ fn hedged_repeated_draw_protects_pair_and_list_and_bound_fields() {
         let parsed1 = leaf_crypto::Envelope::parse(&part1).unwrap();
         (part1, parsed1)
     };
-    let (p1_raw_a, p1_env_a) = split_two(&mp_env_a);
-    let (p1_raw_b, p1_env_b) = split_two(&mp_env_b);
+    let (p1_raw_a, p1_env_a) = split_two(&multi(&mp_a));
+    let (p1_raw_b, p1_env_b) = split_two(&multi(&mp_b));
     assert_ne!(kdf_salt(&p1_env_a), kdf_salt(&p1_env_b));
     assert_ne!(p1_env_a.header().nonce, p1_env_b.header().nonce);
     assert_ne!(
@@ -837,186 +502,81 @@ fn hedged_repeated_draw_protects_pair_and_list_and_bound_fields() {
         xor(&mp_a[16..], &mp_b[16..]),
         "multi-part part 1 must not share keystream under replayed draw"
     );
+}
 
-    // ---- 4. Fail-closed on RNG error ----
+#[test]
+fn all_seals_refuse_a_failed_draw() {
+    let m = machine("failure", &EVERY_ROW);
+    let mut fail = |_: &mut [u8]| Err(leaf::Error::Rng);
     assert!(matches!(
-        draw_raw(&mut FailingRng),
-        Err(leaf_crypto::Error::Rng)
+        draw_raw(&mut DrawRng(&mut fail)),
+        Err(leaf::Error::Rng)
     ));
+    let key = [1; 32];
     assert!(matches!(
-        seal_with_from(&k1, TEST_PURPOSE_A, b"bind", &a, &mut FailingRng),
-        Err(leaf_crypto::Error::Rng)
+        seal_with_from(&key, TEST_PURPOSE_A, b"bind", &A, &mut DrawRng(&mut fail)),
+        Err(leaf::Error::Rng)
     ));
-    let mut failing_draw = |_: &mut [u8]| Err(leaf_crypto::Error::Rng);
-    assert!(
-        seal_for_from(
-            &pair_policy,
-            &pair_ctx,
-            &m.receiving,
-            TEST_PURPOSE_A,
-            b"bind",
-            &a,
-            &mut failing_draw,
-        )
-        .is_err()
-    );
+    for form in forms(&m) {
+        assert!(
+            seal_for_from(
+                &form.policy,
+                &form.context,
+                &m.receiving,
+                TEST_PURPOSE_A,
+                b"bind",
+                &A,
+                &mut fail
+            )
+            .is_err()
+        );
+    }
     assert!(
         stream::seal(
-            &k1,
+            &key,
             1,
-            a.len(),
+            A.len(),
             &mut Vec::new(),
-            |w| w.write_all(&a),
-            &mut FailingRng
+            |w| w.write_all(&A),
+            &mut DrawRng(&mut fail),
         )
         .is_err()
     );
 }
 
-/// Proof (b): identical `(replayed_draw, machine_secret, bound_fields, payload)` yields identical
-/// capsule bytes — the one thing a repeated draw still discloses (documented in `NOTES.md`).
 #[test]
 fn hedged_equal_inputs_repeat_produces_identical_capsule() {
-    let payload = *b"the first data key, 32 bytes lng";
-    let secret = [42u8; 32];
-    let m = make_machine("equal-inputs", &EVERY_ROW);
-    let pair_policy = PolicyRead::never_changed();
-    let list_policy = revision_2_policy(&EVERY_ROW);
-
-    // Default pair (0x0101): through public `seal_for_from` and with explicit machine secret.
-    let pair_ctx = CapsuleContext::between_machines(Protects::Payload);
-    let p1 = seal_for_from(
-        &pair_policy,
-        &pair_ctx,
-        &m.receiving,
-        TEST_PURPOSE_A,
-        b"same-bind",
-        &payload,
-        &mut replayed_draw(0),
-    )
-    .and_then(Sealing::sealed)
-    .unwrap()
-    .into_parts()
-    .0;
-    let p2 = seal_for_from(
-        &pair_policy,
-        &pair_ctx,
-        &m.receiving,
-        TEST_PURPOSE_A,
-        b"same-bind",
-        &payload,
-        &mut replayed_draw(0),
-    )
-    .and_then(Sealing::sealed)
-    .unwrap()
-    .into_parts()
-    .0;
-    assert_eq!(p1.as_bytes(), p2.as_bytes());
-
-    let hybrid_pk = leaf_crypto::HybridPublicKey::from_bytes(m.receiving.as_bytes()).unwrap();
+    let same = |seal: &dyn Fn() -> Envelope| assert_eq!(seal().as_bytes(), seal().as_bytes());
+    let m = machine("equal-inputs", &EVERY_ROW);
+    for form in forms(&m) {
+        same(&|| form.replay(&m, b"same-bind", &A));
+    }
+    let public = leaf::HybridPublicKey::from_bytes(m.receiving.as_bytes()).unwrap();
     let params = header(
         FOR_A_MACHINE,
         policy::REVISION_1_PAYLOAD_CIPHER,
         policy::REVISION_1,
     );
-    let e1 = seal_parts_with_secret(
-        &params,
-        &|| leaf_crypto::SealKey::Hybrid {
-            recipient: &hybrid_pk,
-            kem_suite: leaf_crypto::SuiteId::KEM_X25519_MLKEM1024_V1,
-        },
-        TEST_PURPOSE_A,
-        b"same-bind",
-        &payload,
-        leaf_crypto::MAX_PLAINTEXT_LEN,
-        &secret,
-        &mut Replayed(0),
-    )
-    .unwrap();
-    let e2 = seal_parts_with_secret(
-        &params,
-        &|| leaf_crypto::SealKey::Hybrid {
-            recipient: &hybrid_pk,
-            kem_suite: leaf_crypto::SuiteId::KEM_X25519_MLKEM1024_V1,
-        },
-        TEST_PURPOSE_A,
-        b"same-bind",
-        &payload,
-        leaf_crypto::MAX_PLAINTEXT_LEN,
-        &secret,
-        &mut Replayed(0),
-    )
-    .unwrap();
-    assert_eq!(e1.as_bytes(), e2.as_bytes());
-
-    // Four-part list (`SealKey::Parts`).
-    let list_ctx = CapsuleContext {
-        key_records: Some(&m.records),
-        expected_slot: Some((m.id, RECEIVES)),
-        ..CapsuleContext::between_machines(Protects::Payload)
-    };
-    let l1 = seal_for_from(
-        &list_policy,
-        &list_ctx,
-        &m.receiving,
-        TEST_PURPOSE_A,
-        b"same-bind",
-        &payload,
-        &mut replayed_draw(0),
-    )
-    .and_then(Sealing::sealed)
-    .unwrap()
-    .into_parts()
-    .0;
-    let l2 = seal_for_from(
-        &list_policy,
-        &list_ctx,
-        &m.receiving,
-        TEST_PURPOSE_A,
-        b"same-bind",
-        &payload,
-        &mut replayed_draw(0),
-    )
-    .and_then(Sealing::sealed)
-    .unwrap()
-    .into_parts()
-    .0;
-    assert_eq!(l1.as_bytes(), l2.as_bytes());
-
-    // Symmetric KEK & stream.
-    let key = [7u8; 32];
-    let mut s1 = Vec::new();
-    let mut s2 = Vec::new();
-    stream::seal(
-        &key,
-        5,
-        payload.len(),
-        &mut s1,
-        |w| w.write_all(&payload),
-        &mut Replayed(0),
-    )
-    .unwrap();
-    stream::seal(
-        &key,
-        5,
-        payload.len(),
-        &mut s2,
-        |w| w.write_all(&payload),
-        &mut Replayed(0),
-    )
-    .unwrap();
-    assert_eq!(s1, s2);
+    same(&|| {
+        seal_parts_with_secret(
+            &params,
+            &|| pair_key(&public),
+            TEST_PURPOSE_A,
+            b"same-bind",
+            &A,
+            leaf::MAX_PLAINTEXT_LEN,
+            &[42; 32],
+            &mut DrawRng(&mut replayed_draw(0)),
+        )
+        .unwrap()
+    });
+    same(&|| stream_seal(&[7; 32], 5, &A));
 }
 
-/// Proof (c): bidirectional wire compatibility between bare `leaf-crypto` and hedged `core-secret`
-/// for BOTH default pair (`0x0101`) AND 4-part list (`SealKey::Parts`).
 #[test]
 fn hedged_capsules_are_bidirectionally_compatible_with_bare_leaf_crypto() {
     let payload = b"bidirectional compatibility payload";
-    let m = make_machine("compat", &EVERY_ROW);
-    let pair_policy = PolicyRead::never_changed();
-    let list_policy = revision_2_policy(&EVERY_ROW);
-
+    let m = machine("compat", &EVERY_ROW);
     let frame_one = |seal_id: &[u8; SEAL_ID_LEN], leaf_bytes: &[u8]| {
         let mut out = Vec::with_capacity(1 + SEAL_ID_LEN + 4 + leaf_bytes.len());
         out.push(ENVELOPE_FORMAT);
@@ -1026,225 +586,100 @@ fn hedged_capsules_are_bidirectionally_compatible_with_bare_leaf_crypto() {
         Envelope::from_bytes(out).unwrap()
     };
 
-    // ---- 1. Default pair (0x0101) ----
-    let hybrid_pk = leaf_crypto::HybridPublicKey::from_bytes(m.receiving.as_bytes()).unwrap();
-    let hybrid_sk = m.keystore.receiving_secret().unwrap();
-    let pair_params = header(
-        FOR_A_MACHINE,
-        policy::REVISION_1_PAYLOAD_CIPHER,
-        policy::REVISION_1,
-    );
-    let leaf_pair_open_policy = leaf_crypto::OpenPolicy {
-        purpose: FOR_A_MACHINE,
-        vault_id: pair_params.vault_id,
-        recipient: pair_params.recipient,
-        key_id: pair_params.key_id,
-        wraps: &[leaf_crypto::WrapType::HybridCapsule],
-        aead_suites: &[policy::REVISION_1_PAYLOAD_CIPHER],
-        kem_suites: &[leaf_crypto::SuiteId::KEM_X25519_MLKEM1024_V1],
-        min_epoch: policy::REVISION_1,
-        argon2_max: leaf_crypto::Argon2Cost::RFC9106_SECOND,
-    };
-
-    // Before -> After: bare unhedged `leaf_crypto::seal_with_aad` opens cleanly in `core-secret`.
-    let seal_id_before = [0x33u8; SEAL_ID_LEN];
-    let aad_before = associated_data(&seal_id_before, TEST_PURPOSE_A, b"compat-pair", 0, 1);
-    let bare_pair = leaf_crypto::seal_with_aad(
-        &pair_params,
-        leaf_crypto::SealKey::Hybrid {
-            recipient: &hybrid_pk,
-            kem_suite: leaf_crypto::SuiteId::KEM_X25519_MLKEM1024_V1,
-        },
-        payload,
-        &aad_before,
-        &mut Replayed(11),
-    )
-    .unwrap();
-    let wrapped_before = frame_one(&seal_id_before, &bare_pair.to_bytes());
-    assert_eq!(
-        m.keystore
-            .open_sealed_for_this_machine(
-                &pair_policy,
-                TEST_PURPOSE_A,
-                b"compat-pair",
-                &wrapped_before
-            )
-            .unwrap(),
-        payload
-    );
-
-    // After -> Bare leaf: `core-secret`'s hedged capsule opens cleanly with bare `leaf_crypto`.
-    let (hedged_pair, _) = seal_for(
-        &pair_policy,
-        &CapsuleContext::between_machines(Protects::Payload),
-        &m.receiving,
-        TEST_PURPOSE_A,
-        b"compat-pair",
-        payload,
-    )
-    .and_then(Sealing::sealed)
-    .unwrap()
-    .into_parts();
-    let (hedged_pair_id, _, parsed_pair) = unpack_single_part(&hedged_pair, None);
-    let hedged_pair_aad = associated_data(&hedged_pair_id, TEST_PURPOSE_A, b"compat-pair", 0, 1);
-    let opened_pair = parsed_pair
-        .open_with_aad(
-            leaf_crypto::OpenKey::Hybrid(&hybrid_sk),
-            &leaf_pair_open_policy,
-            &hedged_pair_aad,
-        )
-        .unwrap();
-    assert_eq!(&*opened_pair, payload);
-
-    // Direct `leaf_crypto::seal` + `HedgedRng` opens with bare `leaf_crypto::Envelope::open`.
-    let mut direct_pair_rng = HedgedRng::from_draw([5u8; 32], &[6u8; 32], &[payload]);
-    let direct_pair = leaf_crypto::seal(
-        &pair_params,
-        leaf_crypto::SealKey::Hybrid {
-            recipient: &hybrid_pk,
-            kem_suite: leaf_crypto::SuiteId::KEM_X25519_MLKEM1024_V1,
-        },
-        payload,
-        &mut direct_pair_rng,
-    )
-    .unwrap();
-    assert_eq!(
-        &*leaf_crypto::Envelope::parse(&direct_pair.to_bytes())
-            .unwrap()
-            .open(
-                leaf_crypto::OpenKey::Hybrid(&hybrid_sk),
-                &leaf_pair_open_policy
-            )
-            .unwrap(),
-        payload
-    );
-
-    // ---- 2. Four-part list (`SealKey::Parts`) ----
-    let rows: Vec<_> = EVERY_ROW
+    let public = leaf::HybridPublicKey::from_bytes(m.receiving.as_bytes()).unwrap();
+    let private = m.keystore.receiving_secret().unwrap();
+    let recipients = m.recipients();
+    let secrets: Vec<_> = recipients
         .iter()
-        .map(|id| leaf_crypto::algorithm(*id).unwrap())
-        .collect();
-    let recipients: Vec<leaf_crypto::PartRecipient<'_>> = rows
-        .iter()
-        .zip(&m.records.0)
-        .map(|(part, rec)| leaf_crypto::PartRecipient {
-            part,
-            public_key: &rec.public,
-            key_record: key_record_reference(&rec.id),
+        .map(|r| {
+            m.keystore
+                .part_secret(r.part.facts.id, r.public_key)
+                .unwrap()
         })
         .collect();
-    let part_secrets: Vec<leaf_crypto::PartSecret> = m
-        .records
-        .0
+    let keys: Vec<_> = recipients
         .iter()
-        .map(|rec| m.keystore.part_secret(rec.algorithm, &rec.public).unwrap())
-        .collect();
-    let part_keys: Vec<leaf_crypto::PartKey<'_>> = rows
-        .iter()
-        .zip(&m.records.0)
-        .zip(&part_secrets)
-        .map(|((part, rec), secret)| leaf_crypto::PartKey {
-            part,
+        .zip(&secrets)
+        .map(|(r, secret)| leaf::PartKey {
+            part: r.part,
             secret_key: secret,
-            public_key: &rec.public,
+            public_key: r.public_key,
         })
         .collect();
-    let list_params = header(FOR_A_MACHINE, policy::REVISION_1_PAYLOAD_CIPHER, 2);
-    let leaf_list_open_policy = leaf_crypto::OpenPolicy {
-        kem_suites: &[leaf_crypto::CapsuleList::EXCHANGE],
-        ..leaf_pair_open_policy
-    };
 
-    // Before -> After: bare unhedged `leaf_crypto::seal_with_aad` (list) opens in `core-secret`.
-    let seal_id_list = [0x44u8; SEAL_ID_LEN];
-    let aad_list = associated_data(&seal_id_list, TEST_PURPOSE_A, b"compat-list", 0, 1);
-    let bare_list = leaf_crypto::seal_with_aad(
-        &list_params,
-        leaf_crypto::SealKey::Parts {
-            class: BETWEEN,
-            recipients: &recipients,
-        },
-        payload,
-        &aad_list,
-        &mut Replayed(22),
-    )
-    .unwrap();
-    let wrapped_list_before = frame_one(&seal_id_list, &bare_list.to_bytes());
-    let open_ctx = OpenContext {
-        by_role: BETWEEN,
-        declared: None,
-        key_records: &m.records,
-        slot: (m.id, RECEIVES),
-    };
-    assert_eq!(
-        m.keystore
-            .open_sealed_to_key_records(
-                &list_policy,
-                &open_ctx,
-                TEST_PURPOSE_A,
-                b"compat-list",
-                &wrapped_list_before,
-            )
-            .unwrap(),
-        payload
-    );
-
-    // After -> Bare leaf: hedged list capsule from `core-secret` opens with bare `leaf_crypto`.
-    let list_ctx = CapsuleContext {
-        key_records: Some(&m.records),
-        expected_slot: Some((m.id, RECEIVES)),
-        ..CapsuleContext::between_machines(Protects::Payload)
-    };
-    let (hedged_list, _) = seal_for(
-        &list_policy,
-        &list_ctx,
-        &m.receiving,
-        TEST_PURPOSE_A,
-        b"compat-list",
-        payload,
-    )
-    .and_then(Sealing::sealed)
-    .unwrap()
-    .into_parts();
-    let (hedged_list_id, _, parsed_list) = unpack_single_part(&hedged_list, Some(BETWEEN));
-    let hedged_list_aad = associated_data(&hedged_list_id, TEST_PURPOSE_A, b"compat-list", 0, 1);
-    let opened_list = parsed_list
-        .open_with_aad(
-            leaf_crypto::OpenKey::Parts {
-                class: BETWEEN,
-                keys: &part_keys,
+    for form in forms(&m) {
+        let (binding, epoch, exchange, seal_id, seed, draw) = match form.class {
+            None => (b"compat-pair", policy::REVISION_1, PAIR, 0x33, 11, 5),
+            Some(_) => (b"compat-list", 2, leaf::CapsuleList::EXCHANGE, 0x44, 22, 7),
+        };
+        let seal_key = || match form.class {
+            None => pair_key(&public),
+            Some(class) => SealKey::Parts {
+                class,
+                recipients: &recipients,
             },
-            &leaf_list_open_policy,
-            &hedged_list_aad,
+        };
+        let open_key = || match form.class {
+            None => leaf::OpenKey::Hybrid(&private),
+            Some(class) => leaf::OpenKey::Parts { class, keys: &keys },
+        };
+        let params = header(FOR_A_MACHINE, policy::REVISION_1_PAYLOAD_CIPHER, epoch);
+        let allowed = leaf::OpenPolicy {
+            purpose: FOR_A_MACHINE,
+            vault_id: params.vault_id,
+            recipient: params.recipient,
+            key_id: params.key_id,
+            wraps: &[leaf::WrapType::HybridCapsule],
+            aead_suites: &[policy::REVISION_1_PAYLOAD_CIPHER],
+            kem_suites: &[exchange],
+            min_epoch: policy::REVISION_1,
+            argon2_max: leaf::Argon2Cost::RFC9106_SECOND,
+        };
+
+        let aad = |id: &[u8; SEAL_ID_LEN]| associated_data(id, TEST_PURPOSE_A, binding, 0, 1);
+        let id = [seal_id; SEAL_ID_LEN];
+        let bare = leaf::seal_with_aad(
+            &params,
+            seal_key(),
+            payload,
+            &aad(&id),
+            &mut DrawRng(&mut replayed_draw(seed)),
         )
         .unwrap();
-    assert_eq!(&*opened_list, payload);
+        assert_eq!(
+            form.open(&m, binding, &frame_one(&id, &bare.to_bytes())),
+            payload
+        );
 
-    // Direct `leaf_crypto::seal` (list) + `HedgedRng` opens with bare `leaf_crypto::Envelope::open`.
-    let mut direct_list_rng = HedgedRng::from_draw([7u8; 32], &[8u8; 32], &[payload]);
-    let direct_list = leaf_crypto::seal(
-        &list_params,
-        leaf_crypto::SealKey::Parts {
-            class: BETWEEN,
-            recipients: &recipients,
-        },
-        payload,
-        &mut direct_list_rng,
-    )
-    .unwrap();
-    assert_eq!(
-        &*leaf_crypto::Envelope::parse_as_class(&direct_list.to_bytes(), BETWEEN, &[])
+        let hedged = seal_for(
+            &form.policy,
+            &form.context,
+            &m.receiving,
+            TEST_PURPOSE_A,
+            binding,
+            payload,
+        )
+        .and_then(Sealing::sealed)
+        .unwrap()
+        .into_parts()
+        .0;
+        let (id, _, parsed) = unpack_single_part(&hedged, form.class);
+        let opened = parsed
+            .open_with_aad(open_key(), &allowed, &aad(&id))
+            .unwrap();
+        assert_eq!(&*opened, payload);
+
+        let mut rng = HedgedRng::from_draw([draw; 32], &[draw + 1; 32], &[payload]);
+        let direct = leaf::seal(&params, seal_key(), payload, &mut rng)
             .unwrap()
-            .open(
-                leaf_crypto::OpenKey::Parts {
-                    class: BETWEEN,
-                    keys: &part_keys,
-                },
-                &leaf_list_open_policy,
-            )
-            .unwrap(),
-        payload
-    );
+            .to_bytes();
+        let parsed = match form.class {
+            Some(class) => leaf::Envelope::parse_as_class(&direct, class, &[]),
+            None => leaf::Envelope::parse(&direct),
+        }
+        .unwrap();
+        assert_eq!(&*parsed.open(open_key(), &allowed).unwrap(), payload);
+    }
 }
 
 fn collect_rs_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -1267,302 +702,188 @@ fn is_test_only_file(rel: &str) -> bool {
         || rel == "scan/phrase_layouts.rs"
 }
 
-fn is_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_'
-}
+// Use Rust tokens so whitespace, doc comments and literal contents cannot
+// disguise a call. Keep the lexical owner even inside a nested block.
+fn production_scopes(source: &str) -> Vec<(String, String)> {
+    use proc_macro2::{Delimiter, TokenStream, TokenTree::*};
 
-/// Replaces Rust comments and string/char literal bodies with spaces while preserving newlines.
-fn mask_comments_and_literals(src: &str) -> String {
-    let b = src.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        // Line comment.
-        if b[i] == b'/' && b.get(i + 1) == Some(&b'/') {
-            while i < b.len() && b[i] != b'\n' {
-                out.push(b' ');
-                i += 1;
-            }
-            continue;
-        }
-        // Block comment (possibly nested).
-        if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
-            let mut depth = 1usize;
-            out.extend_from_slice(b"  ");
-            i += 2;
-            while i < b.len() && depth > 0 {
-                if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
-                    depth += 1;
-                    out.extend_from_slice(b"  ");
-                    i += 2;
-                } else if b[i] == b'*' && b.get(i + 1) == Some(&b'/') {
-                    depth -= 1;
-                    out.extend_from_slice(b"  ");
-                    i += 2;
-                } else {
-                    out.push(if b[i] == b'\n' { b'\n' } else { b' ' });
-                    i += 1;
-                }
-            }
-            continue;
-        }
-        // Raw string literal: `r#*"..."#*` or `br#*"..."#*` (not preceded by ident char).
-        let prev_ident = i > 0 && is_ident_byte(b[i - 1]);
-        if !prev_ident && (b[i] == b'r' || (b[i] == b'b' && b.get(i + 1) == Some(&b'r'))) {
-            let r_at = if b[i] == b'b' { i + 1 } else { i };
-            let mut j = r_at + 1;
-            while j < b.len() && b[j] == b'#' {
-                j += 1;
-            }
-            if b.get(j) == Some(&b'"') {
-                let hashes = j - (r_at + 1);
-                while i <= j {
-                    out.push(b' ');
-                    i += 1;
-                }
-                while i < b.len() {
-                    if b[i] == b'"'
-                        && b[i + 1..].iter().take(hashes).all(|&c| c == b'#')
-                        && b.len() - (i + 1) >= hashes
-                    {
-                        for _ in 0..=hashes {
-                            out.push(b' ');
-                            i += 1;
-                        }
-                        break;
-                    }
-                    out.push(if b[i] == b'\n' { b'\n' } else { b' ' });
-                    i += 1;
-                }
-                continue;
-            }
-        }
-        // Normal or byte string literal.
-        if b[i] == b'"' || (!prev_ident && b[i] == b'b' && b.get(i + 1) == Some(&b'"')) {
-            if b[i] == b'b' {
-                out.push(b' ');
-                i += 1;
-            }
-            out.push(b' ');
-            i += 1;
-            while i < b.len() {
-                if b[i] == b'\\' && i + 1 < b.len() {
-                    out.push(b' ');
-                    out.push(if b[i + 1] == b'\n' { b'\n' } else { b' ' });
-                    i += 2;
-                } else if b[i] == b'"' {
-                    out.push(b' ');
-                    i += 1;
-                    break;
-                } else {
-                    out.push(if b[i] == b'\n' { b'\n' } else { b' ' });
-                    i += 1;
-                }
-            }
-            continue;
-        }
-        // Character/byte literal (distinguished from lifetime `'a`).
-        if b[i] == b'\'' {
-            let is_char = match (b.get(i + 1), b.get(i + 2)) {
-                (Some(b'\\'), _) => true,
-                (Some(_), Some(b'\'')) => true,
-                _ => false,
-            };
-            if is_char {
-                out.push(b' ');
-                i += 1;
-                while i < b.len() {
-                    if b[i] == b'\\' && i + 1 < b.len() {
-                        out.extend_from_slice(b"  ");
-                        i += 2;
-                    } else if b[i] == b'\'' {
-                        out.push(b' ');
-                        i += 1;
-                        break;
-                    } else {
-                        out.push(b' ');
-                        i += 1;
-                    }
-                }
-                continue;
-            }
-        }
-        out.push(b[i]);
-        i += 1;
-    }
-    String::from_utf8(out).unwrap()
-}
-
-/// Removes every `#[cfg(test)]`-gated item from already-masked Rust code, preserving line numbers.
-fn strip_cfg_test_items(masked: &str) -> String {
-    let mut out = masked.as_bytes().to_vec();
-    let marker = b"#[cfg(test)]";
-    let mut i = 0;
-    while i + marker.len() <= out.len() {
-        if &out[i..i + marker.len()] != marker {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        i += marker.len();
-        // Advance through following attributes and header until top-level `;` or `{ ... }`.
-        let mut paren = 0usize;
-        let mut bracket = 0usize;
-        while i < out.len() {
-            match out[i] {
-                b'(' => paren += 1,
-                b')' => paren = paren.saturating_sub(1),
-                b'[' => bracket += 1,
-                b']' => bracket = bracket.saturating_sub(1),
-                b';' if paren == 0 && bracket == 0 => {
-                    i += 1;
-                    break;
-                }
-                b'{' if paren == 0 && bracket == 0 => {
-                    let mut brace = 1usize;
-                    i += 1;
-                    while i < out.len() && brace > 0 {
-                        match out[i] {
-                            b'{' => brace += 1,
-                            b'}' => brace -= 1,
+    fn visit(stream: TokenStream, parent: usize, scopes: &mut Vec<(String, String)>) {
+        let mut input = stream.into_iter().peekable();
+        let mut owner = parent;
+        while let Some(token) = input.next() {
+            match token {
+                Punct(hash)
+                    if hash.as_char() == '#'
+                        && matches!(input.peek(),
+                    Some(Group(attr)) if attr.delimiter() == Delimiter::Bracket
+                        && attr.stream().to_string().replace(' ', "") == "cfg(test)") =>
+                {
+                    // The next item ends at its body, a semicolon, or a field comma.
+                    input.next();
+                    for t in input.by_ref() {
+                        match t {
+                            Group(g) if g.delimiter() == Delimiter::Brace => break,
+                            Punct(p) if matches!(p.as_char(), ';' | ',') => break,
                             _ => {}
                         }
-                        i += 1;
                     }
-                    break;
                 }
-                _ => {}
-            }
-            i += 1;
-        }
-        for byte in &mut out[start..i] {
-            if *byte != b'\n' {
-                *byte = b' ';
-            }
-        }
-    }
-    String::from_utf8(out).unwrap()
-}
-
-/// Returns the name of the enclosing `fn <name>` at `target_line` (1-indexed), if any.
-fn enclosing_fn_name(prod: &str, target_line: usize) -> Option<String> {
-    let mut best = None;
-    for (idx, line) in prod.lines().enumerate() {
-        let lineno = idx + 1;
-        if lineno > target_line {
-            break;
-        }
-        if let Some(pos) = line.find("fn ")
-            && (pos == 0 || !is_ident_byte(line.as_bytes()[pos - 1]))
-        {
-            let after = &line[pos + 3..];
-            let name: String = after
-                .chars()
-                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_')
-                .collect();
-            if !name.is_empty() {
-                best = Some(name);
+                Ident(keyword) if keyword == "fn" && matches!(input.peek(), Some(Ident(_))) => {
+                    owner = scopes.len();
+                    scopes.push((input.peek().unwrap().to_string(), "fn ".into()));
+                }
+                Ident(id) => scopes[owner]
+                    .1
+                    .push_str(id.to_string().trim_start_matches("r#")),
+                Punct(p) => {
+                    scopes[owner].1.push(p.as_char());
+                    if p.as_char() == ';' {
+                        owner = parent;
+                    }
+                }
+                Group(group) => {
+                    let (start, end) = match group.delimiter() {
+                        Delimiter::Parenthesis => ('(', ')'),
+                        Delimiter::Bracket => ('[', ']'),
+                        Delimiter::Brace => ('{', '}'),
+                        Delimiter::None => (' ', ' '),
+                    };
+                    scopes[owner].1.push(start);
+                    visit(group.stream(), owner, scopes);
+                    scopes[owner].1.push(end);
+                    if start == '{' {
+                        owner = parent;
+                    }
+                }
+                Literal(_) => scopes[owner].1.push(' '),
             }
         }
     }
-    best
+
+    let mut scopes = vec![(String::new(), String::new())];
+    visit(source.parse().unwrap(), 0, &mut scopes);
+    scopes
 }
 
-/// Proof (d): single-choke-point structural enforcement and zeroization verification.
-///
-/// Scans every production Rust file in `core/core-secret/src/` to assert:
-/// 1. Only `envelope/hedge.rs` calls `leaf_crypto::seal*` / `seal_with_aad*`, and every wrapper
-///    there accepts ONLY `&mut HedgedRng`.
-/// 2. Zero seal/save/deposit paths outside `envelope/hedge.rs` reference `getrandom::SysRng` or
-///    `getrandom::fill`.
-/// 3. Both `envelope.rs` and `envelope/stream.rs` route sealing through `hedge::HedgedRng`.
-/// 4. `HedgedRng` implements `ZeroizeOnDrop` and wipes `seed` & `counter` cleanly.
+fn seal_violation(location: (&str, &str), code: &str) -> Option<&'static str> {
+    if (code.contains("getrandom") || code.contains("SysRng"))
+        && !matches!(
+            location,
+            ("envelope/hedge.rs", _)
+                | ("envelope.rs", "fill_random")
+                | ("lib.rs", "sign_with")
+                | ("keystore.rs", "sign_for_use")
+        )
+    {
+        return Some("bare RNG");
+    }
+    if code.contains("leaf_crypto::seal") || code.contains("seal_with_aad") {
+        if !matches!(
+            location,
+            ("envelope/hedge.rs", "seal_part" | "seal_part_in_place")
+        ) {
+            return Some("leaf seal outside the wrapper");
+        }
+        if !code.contains("rng:&mutHedgedRng") {
+            return Some("unhedged RNG");
+        }
+    }
+    None
+}
+
+#[test]
+fn the_guard_distinguishes_literals_and_test_items_from_calls_in_nested_functions() {
+    let scopes = production_scopes(
+        r##"
+        /// getrandom::fill
+        fn fill_random() {
+            /* outer /* SysRng */ leaf_crypto::seal */
+            let _ = r#"seal_with_aad"#;
+            fn inner() {
+                relay!(r#leaf_crypto /* here */ ::
+                    seal_with_aad(getrandom :: SysRng));
+            }
+        }
+        #[cfg(test)] #[allow(dead_code)] fn fake() { getrandom::fill(); }
+        fn after() { getrandom::fill(); }
+        fn seal_part(rng: &mut OtherRng) { leaf_crypto::seal_with_aad(rng); }
+    "##,
+    );
+    let violations = |file| {
+        scopes
+            .iter()
+            .map(|(owner, code)| seal_violation((file, owner), code))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        violations("envelope.rs"),
+        [
+            None,
+            None,
+            Some("bare RNG"),
+            Some("bare RNG"),
+            Some("leaf seal outside the wrapper")
+        ]
+    );
+    assert_eq!(
+        violations("envelope/hedge.rs"),
+        [
+            None,
+            None,
+            Some("leaf seal outside the wrapper"),
+            None,
+            Some("unhedged RNG")
+        ]
+    );
+}
+
 #[test]
 fn hedged_single_choke_point_blocks_bare_rng_in_all_seal_paths() {
     let src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     collect_rs_files(&src_root, &mut files);
     files.sort();
-    assert!(!files.is_empty());
-
-    let mut saw_hedge = false;
-    let mut saw_envelope = false;
-    let mut saw_stream = false;
-
+    let mut required = vec![
+        (
+            "envelope/hedge.rs",
+            "seal_part",
+            "leaf_crypto::seal_with_aad(",
+        ),
+        (
+            "envelope/hedge.rs",
+            "seal_part_in_place",
+            "leaf_crypto::Envelope::seal_with_aad_in_place(",
+        ),
+        ("envelope.rs", "", "hedge::HedgedRng::for_part_with_secret("),
+        ("envelope.rs", "", "hedge::seal_part("),
+        (
+            "envelope/stream.rs",
+            "",
+            "hedge::HedgedRng::for_part_from_draw(",
+        ),
+        ("envelope/stream.rs", "", "hedge::seal_part_in_place("),
+    ];
     for path in files {
         let rel = path
             .strip_prefix(&src_root)
             .unwrap()
-            .to_string_lossy()
+            .to_str()
+            .unwrap()
             .replace('\\', "/");
         if is_test_only_file(&rel) {
             continue;
         }
-        let raw = std::fs::read_to_string(&path).unwrap();
-        let prod = strip_cfg_test_items(&mask_comments_and_literals(&raw));
-
-        // 1. Leaf sealing calls must exist ONLY in `envelope/hedge.rs`.
-        for needle in [
-            "leaf_crypto::seal",
-            "seal_with_aad",
-            "seal_with_aad_into",
-            "seal_with_aad_in_place",
-        ] {
-            if rel != "envelope/hedge.rs" {
-                assert!(
-                    !prod.contains(needle),
-                    "{rel}: production code must not call `{needle}` outside envelope/hedge.rs"
-                );
-            }
-        }
-
-        // 2. No bare `getrandom` or `SysRng` in any seal/save/deposit path outside `envelope/hedge.rs`.
-        for (idx, line) in prod.lines().enumerate() {
-            let lineno = idx + 1;
-            if line.contains("getrandom") || line.contains("SysRng") {
-                let func = enclosing_fn_name(&prod, lineno).unwrap_or_default();
-                let allowed_non_seal = match rel.as_str() {
-                    "envelope/hedge.rs" => true,
-                    "envelope.rs" => func == "fill_random",
-                    "lib.rs" => func == "sign_with",
-                    "keystore.rs" => func == "sign_for_use",
-                    _ => false,
-                };
-                assert!(
-                    allowed_non_seal,
-                    "{rel}:{lineno} (fn {func}): bare `getrandom` is forbidden in seal paths"
-                );
-            }
-        }
-
-        if rel == "envelope/hedge.rs" {
-            saw_hedge = true;
-            assert!(prod.contains("fn seal_part(") && prod.contains("rng: &mut HedgedRng"));
-            assert!(prod.contains("fn seal_part_in_place("));
-            // Verify every `seal_with_aad` call inside `hedge.rs` lives in `seal_part*`.
-            for (idx, line) in prod.lines().enumerate() {
-                if line.contains("seal_with_aad") {
-                    let func = enclosing_fn_name(&prod, idx + 1).unwrap_or_default();
-                    assert!(
-                        func == "seal_part" || func == "seal_part_in_place",
-                        "envelope/hedge.rs:{}: unexpected leaf seal in fn {func}",
-                        idx + 1
-                    );
-                }
-            }
-        } else if rel == "envelope.rs" {
-            saw_envelope = true;
-            assert!(prod.contains("hedge::HedgedRng::for_part_with_secret"));
-            assert!(prod.contains("hedge::seal_part("));
-        } else if rel == "envelope/stream.rs" {
-            saw_stream = true;
-            assert!(prod.contains("hedge::HedgedRng::for_part_from_draw"));
-            assert!(prod.contains("hedge::seal_part_in_place("));
+        let source = std::fs::read_to_string(&path).unwrap();
+        for (owner, code) in production_scopes(&source) {
+            let location = (rel.as_str(), owner.as_str());
+            assert_eq!(seal_violation(location, &code), None, "{location:?}");
+            required.retain(|&(file, function, call)| {
+                file != rel || (!function.is_empty() && function != owner) || !code.contains(call)
+            });
         }
     }
-    assert!(saw_hedge && saw_envelope && saw_stream);
+    assert!(required.is_empty(), "missing seal paths: {required:?}");
 
-    // 4. Compile-time `ZeroizeOnDrop` bound + runtime zeroization check + non-leaking Debug.
     fn assert_zeroize_on_drop<T: ZeroizeOnDrop>() {}
     assert_zeroize_on_drop::<HedgedRng>();
     assert_zeroize_on_drop::<KeyContext>();
@@ -1578,8 +899,7 @@ fn hedged_single_choke_point_blocks_bare_rng_in_all_seal_paths() {
     assert_eq!(rng.counter, 0);
 }
 
-/// Proof (e): hedged generator's own cost for 256 bytes of draws is under 10 microseconds
-/// (median of 2,001 iterations, enforced under release builds).
+/// The release-build budget covers 256 bytes of draws, measured at the median.
 #[test]
 fn hedged_generator_under_ten_microseconds_per_seal() {
     let draw = *Id::of(TEST_PURPOSE_A, &[b"bench-draw"]).as_bytes();

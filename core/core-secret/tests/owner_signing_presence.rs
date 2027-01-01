@@ -3,7 +3,8 @@ use core_secret::OwnerActClass::{Identity, Ordinary};
 use core_secret::OwnerConfirmError::{MissingKey, Presence};
 use core_secret::SignatureUse::FrequentAct;
 use core_secret::{
-    ConfirmedOwnerSignature, KeyHandle, Keystore, OwnerActClass, OwnerConfirmError, verify,
+    ConfirmedOwnerSignature, KeyHandle, Keystore, LocalConfirmMethod, LocalConfirmStatus,
+    OwnerActClass, OwnerConfirmError, verify,
 };
 use leaf_keystore::PresenceConfirmation::{Prompted, WithinWindow};
 use leaf_keystore::PresenceError::{NoPrompt, PinRequired, ScreenLocked, TooManyTries, WrongPin};
@@ -137,4 +138,51 @@ fn an_identity_act_requires_a_fresh_pin_even_after_a_correct_pin() {
     assert!(verify(&public, PURPOSE, MESSAGE, &switch.signature));
     assert_eq!(device.secrets_checked(), 2);
     assert_eq!(sign(Identity), Err(Presence(PinRequired)));
+}
+
+#[test]
+fn window_opens_on_confirm_and_expires_after_fifteen_minutes() {
+    use LocalConfirmMethod::{LocalFallback, OsPrompt};
+    for (method, device) in [
+        (OsPrompt, ScriptedPresence::new([Ok(()), Ok(())])),
+        (
+            LocalFallback { set: true },
+            ScriptedPresence::with_device_pin(Some(PIN)),
+        ),
+    ] {
+        let clock = ManualPresenceClock::new(1_000_000, 5_000);
+        let gate = Arc::new(PresenceGate::new(
+            Arc::new(device),
+            PresenceWindow::new(clock.clone()),
+        ));
+        let keys = Keystore::in_memory().with_presence_gate(gate);
+        let check = |window_open| {
+            assert_eq!(
+                keys.local_confirm_status(),
+                LocalConfirmStatus {
+                    method,
+                    window_open,
+                    window_secs: 900
+                },
+            )
+        };
+        let confirm = || {
+            let gate = keys.presence_gate();
+            if method == OsPrompt {
+                assert_eq!(gate.confirm("approve owner act"), Ok(Prompted));
+            } else {
+                assert_eq!(gate.confirm_with_secret(PIN), Ok(()));
+            }
+            check(true);
+        };
+        check(false);
+        confirm();
+        clock.advance(899_999);
+        check(true);
+        clock.advance(1);
+        check(false);
+        confirm();
+        keys.presence_gate().end_window();
+        check(false);
+    }
 }

@@ -12,10 +12,10 @@ use crate::{AlgorithmId, Keystore};
 
 const SEALED: Purpose = Purpose::new("test.list_form.sealed");
 const RECEIVES: &str = "test.list_form.receives_sealed";
-const BETWEEN: CapsuleClass = CapsuleClass::BetweenYourMachines;
+pub(super) const BETWEEN: CapsuleClass = CapsuleClass::BetweenYourMachines;
 const PAIR_LIST: [AlgorithmId; 2] = [AlgorithmId::X25519, AlgorithmId::ML_KEM_1024];
 const TRIPLE: [AlgorithmId; 3] = [AlgorithmId::X25519, AlgorithmId::ML_KEM_1024, AlgorithmId::HQC_5];
-const EVERY_ROW: [AlgorithmId; 4] = [AlgorithmId::X25519, AlgorithmId::ML_KEM_1024, AlgorithmId::FRODO_KEM_1344_AES, AlgorithmId::HQC_5];
+pub(super) const EVERY_ROW: [AlgorithmId; 4] = [AlgorithmId::X25519, AlgorithmId::ML_KEM_1024, AlgorithmId::FRODO_KEM_1344_AES, AlgorithmId::HQC_5];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
@@ -60,12 +60,44 @@ impl KeyRecordsToOpen for Records {
     }
 }
 
-/// One machine: its keystore, its receiving key, its id in the notion that holds records, and its records.
-struct Machine {
-    keystore: Keystore,
-    receiving: ReceivingKey,
+impl Records {
+    fn opening(&self, recipient: Id) -> OpenContext<'_> {
+        OpenContext {
+            by_role: BETWEEN,
+            declared: None,
+            key_records: self,
+            slot: (recipient, RECEIVES),
+        }
+    }
+}
+
+pub(super) struct Machine {
+    pub(super) keystore: Keystore,
+    pub(super) receiving: ReceivingKey,
     id: Id,
     records: Records,
+}
+
+impl Machine {
+    pub(super) fn sealing(&self) -> CapsuleContext<'_> {
+        CapsuleContext {
+            key_records: Some(&self.records),
+            expected_slot: Some((self.id, RECEIVES)),
+            ..CapsuleContext::between_machines(Protects::Payload)
+        }
+    }
+
+    pub(super) fn opening(&self) -> OpenContext<'_> {
+        self.records.opening(self.id)
+    }
+
+    pub(super) fn recipients(&self) -> Vec<leaf_crypto::PartRecipient<'_>> {
+        self.records.0.iter().map(|record| leaf_crypto::PartRecipient {
+            part: leaf_crypto::algorithm(record.algorithm).unwrap(),
+            public_key: &record.public,
+            key_record: key_record_reference(&record.id),
+        }).collect()
+    }
 }
 
 fn draw(bytes: &mut [u8]) -> Result<(), leaf_crypto::Error> {
@@ -75,7 +107,7 @@ fn draw(bytes: &mut [u8]) -> Result<(), leaf_crypto::Error> {
 
 /// A machine with an active record of every algorithm of `list`: generation 1 of the receiving key's two parts,
 /// and a key of its own for every other algorithm.
-fn machine(name: &str, list: &[AlgorithmId]) -> Machine {
+pub(super) fn machine(name: &str, list: &[AlgorithmId]) -> Machine {
     let mut keystore = Keystore::in_memory();
     let receiving = keystore.receiving_key().unwrap();
     let id = Id::of(SEALED, &[name.as_bytes()]);
@@ -92,12 +124,12 @@ fn machine(name: &str, list: &[AlgorithmId]) -> Machine {
     Machine { keystore, receiving, id, records: Records(records) }
 }
 
-fn settled(policy: &Policy) -> PolicyRead {
+pub(super) fn settled(policy: &Policy) -> PolicyRead {
     PolicyRead { value: policy.to_value(), standing: PolicyStanding::Settled, restored_copy: false, heads: Vec::new() }
 }
 
 /// Revision 2: every class writes `written`, and reads the pair at revision 1 and `written` at revision 2.
-fn revision_2(written: &[AlgorithmId]) -> Policy {
+pub(super) fn revision_2(written: &[AlgorithmId]) -> Policy {
     let mut policy = Policy::default_of_the_build().next_revision();
     for class in &mut policy.classes {
         class.written = written.to_vec();
@@ -107,8 +139,7 @@ fn revision_2(written: &[AlgorithmId]) -> Policy {
 }
 
 fn seal_to(policy: &PolicyRead, to: &Machine, plain: &[u8]) -> Result<Sealing, Refusal> {
-    let context = CapsuleContext { key_records: Some(&to.records), expected_slot: Some((to.id, RECEIVES)), ..CapsuleContext::between_machines(Protects::Payload) };
-    seal_for(policy, &context, &to.receiving, SEALED, b"bound", plain)
+    seal_for(policy, &to.sealing(), &to.receiving, SEALED, b"bound", plain)
 }
 
 fn sealed(policy: &PolicyRead, to: &Machine, plain: &[u8]) -> (Envelope, Registration) {
@@ -116,7 +147,7 @@ fn sealed(policy: &PolicyRead, to: &Machine, plain: &[u8]) -> (Envelope, Registr
 }
 
 fn open_on(policy: &PolicyRead, at: &Machine, records: &Records, capsule: &Envelope) -> Result<Vec<u8>, Refusal> {
-    let context = OpenContext { by_role: BETWEEN, declared: None, key_records: records, slot: (at.id, RECEIVES) };
+    let context = OpenContext { key_records: records, ..at.opening() };
     at.keystore.open_sealed_to_key_records(policy, &context, SEALED, b"bound", capsule)
 }
 
@@ -165,7 +196,7 @@ fn a_capsule_of_three_or_four_parts_is_sealed_in_the_list_form_on_one_machine_an
         // The sealing machine holds no private half of the other's records; the pair's door takes no list.
         assert_eq!(word(open_on(&policy, &here, &there.records, &capsule)), words::KEY_RECORD_NOT_THE_RECIPIENTS);
         assert_eq!(there.keystore.open_sealed_for_this_machine(&policy, SEALED, b"bound", &capsule).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
-        let claims_the_other = OpenContext { by_role: BETWEEN, declared: None, key_records: &there.records, slot: (there.id, RECEIVES) };
+        let claims_the_other = there.opening();
         assert_eq!(here.keystore.open_sealed_to_key_records(&policy, &claims_the_other, SEALED, b"bound", &capsule).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE);
     }
     // A list-form seal names an active record for every part: with no state of records handed, or with a part
@@ -299,7 +330,7 @@ fn a_list_form_capsule_whose_header_the_leafs_open_refuses_asks_for_no_private_h
     let recipients: Vec<leaf_crypto::PartRecipient<'_>> = rows.iter().zip(&there.records.0).map(|(part, record)| leaf_crypto::PartRecipient { part, public_key: &record.public, key_record: key_record_reference(&record.id) }).collect();
     let sealed_in = |cipher| seal_parts(&header(FOR_A_MACHINE, cipher, 2), &|| leaf_crypto::SealKey::Parts { class: BETWEEN, recipients: &recipients }, SEALED, b"bound", b"plain", leaf_crypto::MAX_PLAINTEXT_LEN, &mut getrandom::SysRng).unwrap();
     let asked = std::cell::Cell::new(0);
-    let context = OpenContext { by_role: BETWEEN, declared: None, key_records: &there.records, slot: (there.id, RECEIVES) };
+    let context = there.opening();
     let parts_of = |list: &leaf_crypto::CapsuleList| {
         asked.set(asked.get() + 1);
         let judged = records_to_open(list, &context).ok()?;
@@ -327,7 +358,7 @@ fn the_world_key_and_a_custody_deposit_seal_to_key_records_under_a_three_part_li
     assert_eq!(crate::world_key::seal_world_key(&policy, &there.receiving, &binding, &key, &pad), Ok(Sealing::Waits(WaitsFor::NotBuilt)), "the old door waits");
     let (wrap, registration) = crate::world_key::seal_world_key_to_records(&policy, &records, &there.receiving, &binding, &key, &pad).and_then(Sealing::sealed).expect("sealed").into_parts();
     assert_eq!((wrap.stamped_class(), registration.list.len(), registration.kind), (Some(Some(BETWEEN)), 3, crate::StoredKind::KeyWrap));
-    let open = OpenContext { by_role: BETWEEN, declared: None, key_records: &there.records, slot: (there.id, RECEIVES) };
+    let open = there.records.opening(there.id);
     assert_eq!(there.keystore.open_world_key_by_records(&policy, &open, &binding, &wrap, &pad).map(|opened| opened.commitment()), Ok(key.commitment()));
     assert_eq!(there.keystore.open_world_key(&policy, &binding, &wrap, &pad).unwrap_err().word, words::WORLD_KEY_UNOPENED, "the old open takes no list");
 
@@ -335,10 +366,8 @@ fn the_world_key_and_a_custody_deposit_seal_to_key_records_under_a_three_part_li
     assert_eq!(crate::custody::seal_value_for_custody(&policy, &there.receiving, &value, b"request"), Ok(Sealing::Waits(WaitsFor::NotBuilt)), "the old door waits");
     let (sealed_value, _) = crate::custody::seal_value_for_custody_to_records(&policy, &records, &there.receiving, &value, b"request").and_then(Sealing::sealed).expect("sealed").into_parts();
     assert_eq!(sealed_value.stamped_class(), Some(Some(BETWEEN)));
-    let open = OpenContext { by_role: BETWEEN, declared: None, key_records: &there.records, slot: (there.id, RECEIVES) };
-    let mut keystore = std::mem::replace(&mut there.keystore, Keystore::in_memory());
-    assert_eq!(crate::custody::deposit_travelled(&mut keystore, &policy, &sealed_value, b"request", None).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE, "the old open takes no list");
-    assert!(crate::custody::deposit_travelled_by_records(&mut keystore, &policy, &open, &sealed_value, b"request", None).is_ok(), "deposited on the other machine");
+    assert_eq!(crate::custody::deposit_travelled(&mut there.keystore, &policy, &sealed_value, b"request", None).unwrap_err().word, words::NOT_SEALED_FOR_THIS_MACHINE, "the old open takes no list");
+    assert!(crate::custody::deposit_travelled_by_records(&mut there.keystore, &policy, &open, &sealed_value, b"request", None).is_ok(), "deposited on the other machine");
 }
 
 /// The second reading of the first run (MED world_key.rs:118 and custody/deposit.rs:99): the two added doors take
@@ -356,7 +385,7 @@ fn the_world_key_and_a_custody_value_seal_between_machines_whatever_class_the_re
     let policy = settled(&moved);
     let between = CapsuleContext { key_records: Some(&there.records), expected_slot: Some((there.id, RECEIVES)), ..CapsuleContext::between_machines(Protects::Payload) };
     let elsewhere = CapsuleContext { by_role: CapsuleClass::KeptForYears, declared: Some(CapsuleClass::KeptForYears), ..between };
-    let open = OpenContext { by_role: BETWEEN, declared: None, key_records: &there.records, slot: (there.id, RECEIVES) };
+    let open = there.records.opening(there.id);
     let (key, pad) = (WorldKey::fresh(), WorldKeyPad::fresh());
     let binding = WorldKeyBinding { vault: Id::of(SEALED, &[b"vault"]), world: Id::of(SEALED, &[b"world"]), generation: 1, owner: Id::of(SEALED, &[b"owner"]), policy_revision: Id::of(SEALED, &[b"revision 2"]), commitment: key.commitment() };
     let (wrap, registration) = crate::world_key::seal_world_key_to_records(&policy, &elsewhere, &there.receiving, &binding, &key, &pad).and_then(Sealing::sealed).expect("sealed").into_parts();

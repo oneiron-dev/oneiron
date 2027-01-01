@@ -1,5 +1,4 @@
-//! The fifth mend of Secret (the reading of the fourth mend): the final check of a released answer reads every
-//! spelling the masking reads, through ONE decoder; a refusal's sentence carries no value. Each line with its test.
+//! An error message can reveal just as much as a successful reply.
 
 use super::*;
 use crate::broker::{
@@ -7,23 +6,16 @@ use crate::broker::{
 };
 use core_base::register::Refusal;
 
-fn owner_puts() -> PutAsk {
-    PutAsk { place: world_place(), bindings: vec![binding()], placement: Placement::BearerHeader, paid: false, by: PutBy::Owner(id("owner")), now: Moment(10) }
-}
-
-/// MED (`broker.rs:550`, `:620`): the sentence and the word of a refusal are bytes that leave too. A kept value
-/// that stands in Secret's own sentence of a withheld answer leaves that sentence empty; a port's word or
-/// sentence that holds a value is not handed on.
 #[test]
 fn a_refusal_of_a_withheld_answer_carries_no_kept_value_in_its_sentence_or_word() {
     let mut ks = Keystore::in_memory();
     put(
         &mut ks,
         SecretValue::from_text("the answer from outside"),
-        owner_puts(),
+        put_ask(),
     )
     .unwrap();
-    put(&mut ks, SecretValue::new(vec![0xa9]), owner_puts()).unwrap();
+    put(&mut ks, SecretValue::new(vec![0xa9]), put_ask()).unwrap();
     let refused = release_all(&ks, None, &[], "caf\u{e9}".as_bytes()).unwrap_err();
     assert_eq!(
         (refused.word, refused.why.as_str()),
@@ -40,31 +32,15 @@ fn a_refusal_of_a_withheld_answer_carries_no_kept_value_in_its_sentence_or_word(
     put(
         &mut ks,
         SecretValue::from_text("stand-in.kept-0007"),
-        owner_puts(),
+        put_ask(),
     )
     .unwrap();
-    let admitted = || {
-        admit_use(
-            &record,
-            UseAsk {
-                granted: Some(binding()),
-                request: OutsideRequest {
-                    host: binding().destination.host.clone(),
-                    method: "GET".into(),
-                    path: "/messages".into(),
-                },
-                hold: None,
-            },
-            &RequestTable::default(),
-        )
-        .unwrap()
-    };
     // The port's word is a name the port made: one that holds a kept value is replaced by Secret's word.
     let word = core_base::register::Name::parse("stand-in.kept-0007").unwrap();
     let refused = use_through(
         &ks,
         &record,
-        admitted(),
+        admitted(&record),
         &mut Refuses(Some(Refusal::new(word, "no route"))),
     )
     .unwrap_err();
@@ -78,7 +54,7 @@ fn a_refusal_of_a_withheld_answer_carries_no_kept_value_in_its_sentence_or_word(
     let refused = use_through(
         &ks,
         &record,
-        admitted(),
+        admitted(&record),
         &mut Refuses(Some(Refusal::new(words::EMPTY_VALUE, spelled))),
     )
     .unwrap_err();
@@ -88,10 +64,6 @@ fn a_refusal_of_a_withheld_answer_carries_no_kept_value_in_its_sentence_or_word(
     );
 }
 
-/// MED (`broker.rs:920`, `:953`): a stream of valid text is never cut inside one of its characters, whatever the
-/// sizes of its parts (a kept value that is the second byte of a character: the part that holds it and the rest
-/// are withheld, and what left before is whole characters); and the stream's check is the whole answer's, so a
-/// spelling under an escape that no mark covered withholds the rest too.
 #[test]
 fn a_stream_never_cuts_a_character_and_ends_in_the_check_of_the_whole_answer() {
     let mut ks = Keystore::in_memory();
@@ -108,24 +80,15 @@ fn a_stream_never_cuts_a_character_and_ends_in_the_check_of_the_whole_answer() {
         SecretValue::new(vec![0xa9]),
         PutAsk {
             placement,
-            ..owner_puts()
+            ..put_ask()
         },
     )
     .unwrap()
     .record;
-    let ask = UseAsk {
-        granted: Some(binding()),
-        request: OutsideRequest {
-            host: binding().destination.host.clone(),
-            method: "GET".into(),
-            path: "/messages".into(),
-        },
-        hold: None,
-    };
     let placed = crate::broker::place_renewed(
         &ks,
         &record,
-        admit_use(&record, ask, &RequestTable::default()).unwrap(),
+        admitted(&record),
         b"stand-in-placed-0012",
     )
     .unwrap();
@@ -163,19 +126,10 @@ fn a_stream_never_cuts_a_character_and_ends_in_the_check_of_the_whole_answer() {
     // and the stream's end says that it was withheld.
     let mut ks = Keystore::in_memory();
     let record = keep(&mut ks, "stand-in/placed+0013", false);
-    let ask = UseAsk {
-        granted: Some(binding()),
-        request: OutsideRequest {
-            host: binding().destination.host.clone(),
-            method: "GET".into(),
-            path: "/messages".into(),
-        },
-        hold: None,
-    };
     let placed = crate::broker::place(
         &ks,
         &record,
-        admit_use(&record, ask, &RequestTable::default()).unwrap(),
+        admitted(&record),
     )
     .unwrap();
     let twice = crate::broker::percent_encoded(
@@ -192,15 +146,13 @@ fn a_stream_never_cuts_a_character_and_ends_in_the_check_of_the_whole_answer() {
         String::from_utf8_lossy(&out)
     );
 }
-/// The decoder reads an escape to the UTF-8 of its character; a far side that writes a value that is NO text into
-/// JSON byte by byte spells each byte from 0x80 up as the character of that number, with an escape or without.
-/// The final check reads each layer that way too, so such an answer is withheld (no mark is written for it).
+// Some peers encode binary data as one JSON character per byte.
 #[test]
 fn an_answer_that_spells_a_value_that_is_no_text_byte_by_byte_is_withheld() {
     let u = |digits: &str| format!("{}u{digits}", '\\');
     let kept = [b's', b't', 0xe9, 0xff, 0x80, b'-', b'0', b'0', b'1', b'4'];
     let mut ks = Keystore::in_memory();
-    put(&mut ks, SecretValue::new(kept.to_vec()), owner_puts()).unwrap();
+    put(&mut ks, SecretValue::new(kept.to_vec()), put_ask()).unwrap();
     for spelled in [format!("st{}{}{}-0014", u("00e9"), u("00ff"), u("0080")), "st\u{e9}\u{ff}\u{80}-0014".to_string()] {
         let answer = format!("{{\"echo\":\"{spelled}\"}}");
         assert_eq!(release_all(&ks, None, &[], answer.as_bytes()).expect_err(&spelled).word, words::ANSWER_WITHHELD);

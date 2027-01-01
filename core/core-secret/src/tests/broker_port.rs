@@ -42,65 +42,35 @@ fn a_use_sends_through_the_hosts_port_and_nothing_of_any_version_comes_back() {
         Moment(30),
     )
     .unwrap();
-    let table = RequestTable::default();
-    let ask = || UseAsk {
-        granted: Some(binding()),
-        request: OutsideRequest {
-            host: binding().destination.host.clone(),
-            method: "POST".into(),
-            path: "/v1/send".into(),
-        },
-        hold: None,
-    };
 
+    let ask = |record| {
+        admit_use(
+            record,
+            request("POST", "/v1/send"),
+            &RequestTable::default(),
+        )
+        .unwrap()
+    };
     let mut port = Echo {
         old: v1.clone(),
         fail: false,
         sent: 0,
     };
-    let answer = String::from_utf8(
-        use_through(
-            &ks,
-            &rotated,
-            admit_use(&rotated, ask(), &table).unwrap(),
-            &mut port,
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(port.sent, 1, "one admission, one request");
+    let answer = use_through(&ks, &rotated, ask(&rotated), &mut port).unwrap();
+    let answer = String::from_utf8(answer).unwrap();
+    assert_eq!(port.sent, 1);
     assert!(!answer.contains(&v2) && !answer.contains(&v1), "{answer}");
-    assert!(
-        answer.contains(&kept.handle().text()),
-        "the rotated value is masked by its handle"
-    );
+    assert!(answer.contains(&kept.handle().text()));
 
-    let mut port = Echo {
-        old: v1.clone(),
-        fail: true,
-        sent: 0,
-    };
-    let refused = use_through(
-        &ks,
-        &rotated,
-        admit_use(&rotated, ask(), &table).unwrap(),
-        &mut port,
-    )
-    .unwrap_err();
-    assert!(
-        !refused.why.contains(&v2) && !refused.why.contains(&v1),
-        "a refusal of the port carries no value"
-    );
+    port.fail = true;
+    let refused = use_through(&ks, &rotated, ask(&rotated), &mut port).unwrap_err();
+    assert_eq!(port.sent, 2);
+    assert!(!refused.why.contains(&v2) && !refused.why.contains(&v1));
 
     // A value whose stripping could not be sure is never placed (the old broker's watchable rule).
     let short = keep(&mut ks, "abc1234", false);
-    let refused = use_through(
-        &ks,
-        &short,
-        admit_use(&short, ask(), &table).unwrap(),
-        &mut port,
-    )
-    .unwrap_err();
+    let refused = use_through(&ks, &short, ask(&short), &mut port).unwrap_err();
+    assert_eq!(port.sent, 2);
     assert_eq!(refused.word, words::VALUE_NOT_WATCHABLE);
 }
 
@@ -110,15 +80,7 @@ fn a_use_sends_through_the_hosts_port_and_nothing_of_any_version_comes_back() {
 fn a_use_whose_path_is_not_plain_is_refused_before_the_value_is_read() {
     let mut ks = Keystore::in_memory();
     let record = keep(&mut ks, &fake_openai_key('p'), false);
-    let ask = |path: &str| UseAsk {
-        granted: Some(binding()),
-        request: OutsideRequest {
-            host: binding().destination.host.clone(),
-            method: "POST".into(),
-            path: path.into(),
-        },
-        hold: None,
-    };
+    let ask = |path: &str| request("POST", path);
     for path in [
         "/v1/../admin",
         "/v1/./send",

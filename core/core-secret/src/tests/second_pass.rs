@@ -1,6 +1,4 @@
-//! The second pass: the erase in two phases, the witness of a commit, the ports for lent and
-//! revealed bytes, the owner's export, the seals of an image and an archive, the draw of random
-//! bytes, the file key's name, the bound use.
+//! A store commit must precede destructive erasure or transfer of bytes.
 
 use super::*;
 use crate::custody::{
@@ -102,7 +100,6 @@ fn owners_yes() -> RevealAsk {
     RevealAsk { to: id("model"), why: "debug a login".into(), basis: Some(RevealBasis::OwnerYes(id("yes"))) }
 }
 
-// ---- item 1: a refused erase loses nothing -------------------------------------------------
 
 #[test]
 fn se_6_a_finished_erase_cannot_be_opened() {
@@ -121,75 +118,37 @@ fn se_6_a_finished_erase_cannot_be_opened() {
     .unwrap();
     let other = keep(&mut ks, &fake_openai_key('T'), false);
 
-    // A commit that did not put the erased record, a liar, a borrowed witness: nothing is retired.
     let unrelated = writer.commit(&[digest(&other)]);
-    let ticket = || prepare_erase(&record, &[]).unwrap().ticket;
-    assert_eq!(
-        finish_erase(&mut ks, ticket(), &unrelated)
-            .unwrap_err()
-            .word,
-        words::NOT_COMMITTED
-    );
-    assert_eq!(
-        finish_erase(&mut ks, ticket(), &SaysYes).unwrap_err().word,
-        words::WITNESS_MISSING
-    );
-    assert_eq!(
-        finish_erase(
-            &mut ks,
-            ticket(),
-            &BorrowedWitness(unrelated.witness.clone())
-        )
-        .unwrap_err()
-        .word,
-        words::NOT_COMMITTED
-    );
-    assert!(
-        record
-            .versions
-            .iter()
-            .all(|v| ks.holds_wrapping_key(&v.wrap))
-    );
+    let borrowed = BorrowedWitness(unrelated.witness.clone());
+    let refusals: [(&dyn CommitProof, Name); 3] = [
+        (&unrelated, words::NOT_COMMITTED),
+        (&SaysYes, words::WITNESS_MISSING),
+        (&borrowed, words::NOT_COMMITTED),
+    ];
+    for (proof, word) in refusals {
+        let prepared = prepare_erase(&record, &[]).unwrap();
+        assert_refused(finish_erase(&mut ks, prepared.ticket, proof), word);
+        for version in &record.versions {
+            assert!(ks.holds_wrapping_key(&version.wrap));
+        }
+    }
 
     let prepared = prepare_erase(&record, &[]).unwrap();
-    let commit = writer.commit(&[digest(&prepared.closed.record)]);
+    let erased = &prepared.closed.record;
+    let commit = writer.commit(&[digest(erased)]);
     let done = finish_erase(&mut ks, prepared.ticket, &commit).unwrap();
-    assert_eq!(
-        done,
-        KeysRetired {
-            secret: record.id,
-            retired: 2
-        }
-    );
-    assert!(
-        record
-            .versions
-            .iter()
-            .all(|v| !ks.holds_wrapping_key(&v.wrap))
-    );
-    assert_eq!(
-        open_version(&ks, &record, 1).unwrap_err().word,
-        words::CANNOT_OPEN,
-        "a copy's sealed bytes open nowhere"
-    );
-    assert_eq!(
-        open_version(&ks, &record, 2).unwrap_err().word,
-        words::CANNOT_OPEN
-    );
+    assert_eq!(done, KeysRetired { secret: record.id, retired: 2 });
+    assert_eq!(record.versions.len(), 2);
+    for (index, version) in record.versions.iter().enumerate() {
+        assert!(!ks.holds_wrapping_key(&version.wrap));
+        assert_refused(open_version(&ks, &record, index as u32 + 1), words::CANNOT_OPEN);
+    }
     assert_eq!(ks.known_value_count(&record.id), 0);
-    assert_eq!(
-        ks.mask_known_values(&v1),
-        v1,
-        "no fingerprint is left to find it by (SE-6)"
-    );
+    assert_eq!(ks.mask_known_values(&v1), v1);
     assert_eq!(ks.known_value_count(&other.id), 1);
-    assert_eq!(
-        lend(&prepared.closed.record, lend_ask(100))
-            .unwrap_err()
-            .word,
-        words::NOT_KEPT
-    );
+    assert_refused(lend(erased, lend_ask(100)), words::NOT_KEPT);
 }
+
 #[test]
 fn se_6_a_crash_between_the_commit_and_the_finish_is_completed_by_resume_erases() {
     let dir = tempfile::tempdir().unwrap();
@@ -218,7 +177,6 @@ fn se_6_a_crash_between_the_commit_and_the_finish_is_completed_by_resume_erases(
     assert_eq!(resume_erases(&mut ks, &[erased]).unwrap(), vec![KeysRetired { secret: record.id, retired: 0 }], "idempotent");
 }
 
-// ---- item 2: the witness of a commit (store-15) --------------------------------------------
 
 #[test]
 fn se_7_store_15_only_the_holder_of_the_witness_key_proves_a_commit() {
@@ -227,42 +185,46 @@ fn se_7_store_15_only_the_holder_of_the_witness_key_proves_a_commit() {
     let record = keep(&mut ks, &value, false);
     let mut sandbox = RecordingSandbox::default();
 
-    // Before the keystore gives its witness key the door believes no proof that only says yes.
-    let opened = lend(&record, lend_ask(100)).unwrap();
-    assert_eq!(hand_over_to(&mut sandbox, &ks, &opened.record, &opened.lend, opened.pending, &SaysYes).unwrap_err().word, words::WITNESS_MISSING);
-
+    let no_witness = |ks: &Keystore, sandbox: &mut RecordingSandbox| {
+        let opened = lend(&record, lend_ask(100)).unwrap();
+        assert_refused(deliver(ks, sandbox, opened, &SaysYes), words::WITNESS_MISSING);
+        assert!(sandbox.taken.is_empty());
+    };
+    no_witness(&ks, &mut sandbox);
     let mut writer = WitnessingWriter::open(&mut ks);
     assert_eq!(ks.witnessed_store(), Some(id("store")));
-    assert_eq!(ks.commit_witness_key(id("another store")).unwrap_err().word, words::WITNESS_ALREADY_GIVEN, "one holder");
+    assert_refused(ks.commit_witness_key(id("another store")), words::WITNESS_ALREADY_GIVEN);
+    no_witness(&ks, &mut sandbox);
 
-    // Once the key is given, the same.
-    let opened = lend(&record, lend_ask(100)).unwrap();
-    assert_eq!(hand_over_to(&mut sandbox, &ks, &opened.record, &opened.lend, opened.pending, &SaysYes).unwrap_err().word, words::WITNESS_MISSING);
-
-    // A witness under another keystore's key, for a store of the same name.
+    // Same store name, different keystore.
     let mut elsewhere = Keystore::in_memory();
     let mut forger = WitnessingWriter::open(&mut elsewhere);
     let opened = lend(&record, lend_ask(100)).unwrap();
     let forged = forger.commit(&[digest(&opened.lend)]);
-    assert_eq!(hand_over_to(&mut sandbox, &ks, &opened.record, &opened.lend, opened.pending, &forged).unwrap_err().word, words::WITNESS_INVALID);
+    assert_refused(deliver(&ks, &mut sandbox, opened, &forged), words::WITNESS_INVALID);
 
-    // A real witness of another commit, in a proof that says yes to every body.
     let opened = lend(&record, lend_ask(100)).unwrap();
-    let other_commit = writer.commit(&[digest(&record)]);
-    let borrowed = BorrowedWitness(other_commit.witness.clone());
-    assert_eq!(hand_over_to(&mut sandbox, &ks, &opened.record, &opened.lend, opened.pending, &borrowed).unwrap_err().word, words::NOT_COMMITTED);
-    assert!(sandbox.taken.is_empty(), "no byte left on any of these");
+    let borrowed = BorrowedWitness(writer.commit(&[digest(&record)]).witness);
+    assert_refused(deliver(&ks, &mut sandbox, opened, &borrowed), words::NOT_COMMITTED);
+    assert!(sandbox.taken.is_empty());
 
-    // The holder of the key: the bytes go, and the answer says which store and which commit.
     let opened = lend(&record, lend_ask(100)).unwrap();
+    let id_issued = opened.lend.id;
     let commit = writer.commit(&[digest(&opened.lend), digest(&opened.record)]);
-    let handed = hand_over_to(&mut sandbox, &ks, &opened.record, &opened.lend, opened.pending, &commit).unwrap();
+    let handed = deliver(&ks, &mut sandbox, opened, &commit).unwrap();
     assert_eq!(handed.commit, WitnessedCommit { store: id("store"), seq: commit.witness.seq() });
-    assert_eq!(sandbox.taken, [(opened.lend.id, value.as_bytes().to_vec())]);
     assert!(!format!("{:?} {:?}", commit.witness, writer.key).contains(&value));
+    assert_eq!(sandbox.taken, [(id_issued, value.into_bytes())]);
 }
 
-// ---- item 5: the ports for lent and revealed bytes (gate-j1-3) -----------------------------
+fn deliver(
+    ks: &Keystore,
+    sandbox: &mut dyn Sandbox,
+    opened: LendOpened,
+    proof: &dyn CommitProof,
+) -> Result<LendHandedOver, Refusal> {
+    hand_over_to(sandbox, ks, &opened.record, &opened.lend, opened.pending, proof)
+}
 
 #[test]
 fn se_7_a_lend_hands_its_bytes_to_a_sandbox_and_never_to_the_caller() {
@@ -271,114 +233,38 @@ fn se_7_a_lend_hands_its_bytes_to_a_sandbox_and_never_to_the_caller() {
     let value = fake_openai_key('X');
     let record = keep(&mut ks, &value, false);
     let mut sandbox = RecordingSandbox::default();
+    let issue = || lend(&record, lend_ask(100)).unwrap();
 
-    let opened = lend(&record, lend_ask(100)).unwrap();
+    let opened = issue();
     let commit = writer.commit(&[digest(&opened.lend), digest(&opened.record)]);
-    assert_eq!(
-        hand_over_to(
-            &mut NoSandbox,
-            &ks,
-            &opened.record,
-            &opened.lend,
-            opened.pending,
-            &commit
-        )
-        .unwrap_err()
-        .word,
-        words::NO_SANDBOX
-    );
-
-    // The lend row not yet committed: the sandbox is never reached.
-    let opened = lend(&record, lend_ask(100)).unwrap();
+    assert_refused(deliver(&ks, &mut NoSandbox, opened, &commit), words::NO_SANDBOX);
     let before = writer.commit(&[digest(&record)]);
-    assert_eq!(
-        hand_over_to(
-            &mut sandbox,
-            &ks,
-            &opened.record,
-            &opened.lend,
-            opened.pending,
-            &before
-        )
-        .unwrap_err()
-        .word,
-        words::NOT_COMMITTED
-    );
-    // A lend row other than the one the ticket was made for.
-    let opened = lend(&record, lend_ask(100)).unwrap();
-    let commit = writer.commit(&[digest(&opened.lend)]);
-    let changed = LendRecord {
-        until: Moment(999),
-        ..opened.lend.clone()
-    };
-    assert_eq!(
-        hand_over_to(
-            &mut sandbox,
-            &ks,
-            &opened.record,
-            &changed,
-            opened.pending,
-            &commit
-        )
-        .unwrap_err()
-        .word,
-        words::NOT_COMMITTED
-    );
+    assert_refused(deliver(&ks, &mut sandbox, issue(), &before), words::NOT_COMMITTED);
+
+    let mut changed = issue();
+    let commit = writer.commit(&[digest(&changed.lend)]);
+    changed.lend.until = Moment(999);
+    assert_refused(deliver(&ks, &mut sandbox, changed, &commit), words::NOT_COMMITTED);
     assert!(sandbox.taken.is_empty());
 
-    let opened = lend(
-        &record,
-        LendAsk {
-            target: LendTarget::File("/run/agent/token".into()),
-            ..lend_ask(100)
-        },
-    )
-    .unwrap();
+    let target = LendTarget::File("/run/agent/token".into());
+    let opened = lend(&record, LendAsk { target, ..lend_ask(100) }).unwrap();
     let commit = writer.commit(&[digest(&opened.lend), digest(&opened.record)]);
     let handed = hand_over_to(
-        &mut sandbox,
-        &ks,
-        &opened.record,
-        &opened.lend,
-        opened.pending,
-        &commit,
-    )
-    .unwrap();
+        &mut sandbox, &ks, &opened.record, &opened.lend, opened.pending, &commit,
+    ).unwrap();
     assert_eq!((handed.lend, handed.version), (opened.lend.id, 1));
-    assert_eq!(
-        sandbox.taken,
-        vec![(opened.lend.id, value.as_bytes().to_vec())],
-        "the bytes are in the sandbox the lend names"
-    );
-    assert!(
-        !format!("{handed:?}").contains(&value),
-        "the caller holds a receipt, not the bytes"
-    );
+    assert!(!format!("{handed:?}").contains(&value));
+    assert_eq!(sandbox.taken, [(opened.lend.id, value.into_bytes())]);
 
-    // The end, and its clean-up seen through the same port.
     let (_, ended, _) = end(&opened.record, &opened.lend, EndReason::WorkEnded).unwrap();
-    assert_eq!(
-        cleanup_seen_by(&mut sandbox, &ended).unwrap_err().word,
-        words::CLEANUP_NOT_SEEN
-    );
-    assert_eq!(
-        cleanup_seen_by(&mut NoSandbox, &ended).unwrap_err().word,
-        words::CLEANUP_NOT_SEEN
-    );
+    assert_refused(cleanup_seen_by(&mut sandbox, &ended), words::CLEANUP_NOT_SEEN);
+    assert_refused(cleanup_seen_by(&mut NoSandbox, &ended), words::CLEANUP_NOT_SEEN);
     sandbox.torn_down.insert(ended.id);
-    assert!(
-        !cleanup_seen_by(&mut sandbox, &ended)
-            .unwrap()
-            .cleanup_owed()
-    );
-    assert_eq!(
-        cleanup_seen_by(&mut sandbox, &opened.lend)
-            .unwrap_err()
-            .word,
-        words::LEND_NOT_OPEN,
-        "an open lend is not cleaned up"
-    );
+    assert!(!cleanup_seen_by(&mut sandbox, &ended).unwrap().cleanup_owed());
+    assert_refused(cleanup_seen_by(&mut sandbox, &opened.lend), words::LEND_NOT_OPEN);
 }
+
 #[test]
 fn se_1_a_reveal_hands_its_bytes_to_a_recipient_only_after_its_counted_record_is_committed() {
     let mut ks = Keystore::in_memory();
@@ -386,25 +272,29 @@ fn se_1_a_reveal_hands_its_bytes_to_a_recipient_only_after_its_counted_record_is
     let value = fake_openai_key('a');
     let record = keep(&mut ks, &value, false);
     let mut recipient = RecordingRecipient::default();
+    let issue = || reveal(&record, owners_yes()).unwrap();
 
-    let opened = reveal(&record, owners_yes()).unwrap();
+    let opened = issue();
     let commit = writer.commit(&[digest(&opened.record)]);
-    assert_eq!(hand_reveal_to(&mut NoRecipient, &ks, &opened.record, opened.pending, &commit).unwrap_err().word, words::NO_RECIPIENT);
-    let opened = reveal(&record, owners_yes()).unwrap();
+    let missing = hand_reveal_to(&mut NoRecipient, &ks, &opened.record, opened.pending, &commit);
+    assert_refused(missing, words::NO_RECIPIENT);
+
+    let opened = issue();
     let commit = writer.commit(&[digest(&opened.record)]);
-    assert_eq!(hand_reveal_to(&mut recipient, &ks, &record, opened.pending, &commit).unwrap_err().word, words::NOT_COMMITTED, "the uncounted record");
-    let opened = reveal(&record, owners_yes()).unwrap();
-    assert_eq!(hand_reveal_to(&mut recipient, &ks, &opened.record, opened.pending, &SaysYes).unwrap_err().word, words::WITNESS_MISSING);
+    let uncounted = hand_reveal_to(&mut recipient, &ks, &record, opened.pending, &commit);
+    assert_refused(uncounted, words::NOT_COMMITTED);
+
+    let opened = issue();
+    let claimed = hand_reveal_to(&mut recipient, &ks, &opened.record, opened.pending, &SaysYes);
+    assert_refused(claimed, words::WITNESS_MISSING);
     assert!(recipient.taken.is_empty());
 
-    let opened = reveal(&record, owners_yes()).unwrap();
+    let opened = issue();
     let commit = writer.commit(&[digest(&opened.record)]);
     let handed = hand_reveal_to(&mut recipient, &ks, &opened.record, opened.pending, &commit).unwrap();
     assert_eq!((handed.secret, handed.version), (record.id, 1));
-    assert_eq!(recipient.taken, vec![(record.id, 1, value.as_bytes().to_vec())]);
+    assert_eq!(recipient.taken, [(record.id, 1, value.into_bytes())]);
 }
-
-// ---- item 3: his own export carries his secrets (gate-j1-8, gate-j1-9) ---------------------
 
 #[test]
 fn se_1_an_export_carries_the_owners_values_sealed_and_counts_each_as_a_reveal() {
@@ -461,9 +351,7 @@ fn se_1_an_export_carries_the_owners_values_sealed_and_counts_each_as_a_reveal()
     assert_eq!(recipient.taken[0].2, va.as_bytes(), "the value came back whole");
 }
 
-// ---- item 3 and replica-copies-7: seals of their own ---------------------------------------
 
-// ---- item 4: random bytes and the file key's name (gate-g6-1, gate-g6-2) -------------------
 
 #[test]
 fn a_file_key_is_found_by_its_name_beside_the_store_before_the_store_opens() {
@@ -518,7 +406,6 @@ fn sealed_image_fix_hold_keystore_lists_file_key_names() {
     assert_eq!(read_only.file_key_names(), expected);
 }
 
-// ---- item 6: what a use is bound to (gate-g7-11, gate-g7-12) -------------------------------
 
 #[test]
 fn se_3_a_use_is_bound_to_the_grants_binding_and_the_purpose_its_verb_declared() {

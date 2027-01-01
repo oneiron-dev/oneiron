@@ -1,22 +1,19 @@
-//! What the keystore's own file holds after an erase and after a dropped deposit (the second
-//! reader's HIGH and MED lines on `keystore.rs`). Each test opens the sealed file with the
-//! machine key, as an attacker holding the folder would.
+//! Inspect sealed contents directly to catch remnants that no public lookup returns.
 
 use super::second_pass::{WitnessingWriter, digest};
 use super::*;
 use crate::custody::{deposit, prepare_erase, put_deposited, sweep_deposits};
 use crate::keystore::{CONTENTS_VERSION, MACHINE_KEY_FILE, PURPOSE_KEYSTORE_FILE, SEALED_FILE};
 use core_base::register::Refusal;
+use zeroize::Zeroizing;
 
-/// The plain contents of the keystore file in `folder`, as the disk holds them now.
-pub(super) fn keystore_file_contents(folder: &std::path::Path) -> Vec<u8> {
-    let key: [u8; 32] = std::fs::read(folder.join(MACHINE_KEY_FILE)).unwrap().try_into().unwrap();
+// Compare with assert! to avoid printing the file's private keys on a mismatch.
+pub(super) fn keystore_file_contents(folder: &std::path::Path) -> Zeroizing<Vec<u8>> {
+    let bytes = Zeroizing::new(std::fs::read(folder.join(MACHINE_KEY_FILE)).unwrap());
+    let key = bytes.as_slice().try_into().unwrap();
     let sealed = std::fs::read(folder.join(SEALED_FILE)).unwrap();
-    crate::envelope::open_with(&key, PURPOSE_KEYSTORE_FILE, &[CONTENTS_VERSION], &sealed).unwrap()
-}
-
-fn put_ask() -> PutAsk {
-    PutAsk { place: world_place(), bindings: vec![binding()], placement: Placement::BearerHeader, paid: false, by: PutBy::Owner(id("owner")), now: Moment(10) }
+    let plain = crate::envelope::open_with(key, PURPOSE_KEYSTORE_FILE, &[CONTENTS_VERSION], &sealed);
+    Zeroizing::new(plain.unwrap())
 }
 
 #[test]

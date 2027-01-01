@@ -16,8 +16,6 @@ mod recovery_phrase;
 mod wordlist;
 #[cfg(test)]
 mod phrase_layouts;
-#[cfg(test)]
-pub(crate) use recovery_phrase::phrase_of;
 
 pub use on_put::{
     KEY_SCAN_ALLOWS_PATTERN, SCAN_ALLOWS_NO_PATTERN, SCAN_WINDOW_BYTES, SCAN_WINDOW_OVERLAP_BYTES,

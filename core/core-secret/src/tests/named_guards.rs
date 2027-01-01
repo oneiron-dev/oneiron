@@ -1,5 +1,4 @@
-//! Guards of the Five-Loss Guard List (NOTES.md) whose guarantee no other test asks. Each is small and named by what
-//! it holds. The three fixed values were made by an earlier build and are never made again to fit a change.
+//! Compatibility fixtures come from an earlier build. Regenerating them would hide format changes.
 
 use super::keystore_file::keystore_file_contents;
 use super::*;
@@ -7,49 +6,39 @@ use crate::broker::release;
 use crate::envelope::{Secret32, open_with};
 use crate::renewal::{RenewalAnswer, read_renewal_answer};
 use crate::session_evidence::{locate_spans, open_span, seal_span};
+use core_base::hex;
 use core_rows::store::{Row, RowKey, Stamp};
-
-fn unhex(text: &str) -> Vec<u8> {
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
-        .collect()
-}
 
 #[test]
 fn an_envelope_an_earlier_build_sealed_still_opens() {
-    let sealed = unhex(
+    let sealed = hex::decode_vec(
         "02c1aced8510c3875be460721e687617099e0000004f4e45560001000101001400000000000000010b636f72652d7365637265740b636f72652d7365637265740b636f72652d736563726574017cfd859c602f68f917b060168252ee55884dc610f665cd8a52a0122f277467fb7ef31e51b3a3e4cfad859bb7be1a7467ead7bf24916ff58a0000002ab98f065481eb55684e1b732009f058a930d1ddb892c2b7e13b7410a2d0191ab00b01700da21f1608ca56",
-    );
+    ).unwrap();
     let opened = open_with(&[7; 32], T, b"the binding", &sealed);
     assert_eq!(opened.as_deref(), Some(&b"sealed by an earlier build"[..]));
 }
 
-/// A printed kit gives the keys it gave when it was printed, and a kept seed the post-quantum keys a vault has pinned.
 #[test]
 fn a_kit_and_a_kept_seed_give_the_keys_an_earlier_build_made_of_them() {
     let mut ks = Keystore::in_memory();
     let (authority, second) = ks.hold_kit(&[7; 32]);
     assert_eq!(
-        authority.0.to_stored()[..],
-        unhex("01bfb1168fbc79a86369a1bb244304bf699c0fa37f2f534b5e271a1d6e4b17a3e9")
+        hex::encode(&authority.0.to_stored()),
+        "01bfb1168fbc79a86369a1bb244304bf699c0fa37f2f534b5e271a1d6e4b17a3e9"
     );
     assert_eq!(
-        second.0.to_stored()[..],
-        unhex("01a89ee61af7c07708593750cf037d137e330b09e523fdd18baae7e3325ae9ba38")
+        hex::encode(&second.0.to_stored()),
+        "01a89ee61af7c07708593750cf037d137e330b09e523fdd18baae7e3325ae9ba38"
     );
     let keys = ks.signer_keys(&authority).unwrap();
-    let text = |key: &Option<Vec<u8>>| {
-        key.as_ref()
-            .map(|key| key.iter().map(|b| format!("{b:02x}")).collect::<String>())
-    };
+    let text = |key: &Option<Vec<u8>>| key.as_deref().map(hex::encode);
     let pinned = Id::of(
         T,
         &[format!("{:?}", (text(&keys.lattice), text(&keys.hash_based))).as_bytes()],
     );
     assert_eq!(
-        pinned.to_stored()[..],
-        unhex("018ebf16b6339c74b5249e643c0237c34bb7fdf76fcfd6374de4de62105261988c")
+        hex::encode(&pinned.to_stored()),
+        "018ebf16b6339c74b5249e643c0237c34bb7fdf76fcfd6374de4de62105261988c"
     );
 }
 
@@ -266,21 +255,7 @@ fn an_admission_for_one_kept_value_places_no_other() {
         keep(&mut ks, &fake_openai_key('1'), false),
         keep(&mut ks, &fake_openai_key('2'), false),
     );
-    let request = OutsideRequest {
-        host: binding().destination.host,
-        method: "GET".into(),
-        path: "/v1".into(),
-    };
-    let admitted = admit_use(
-        &one,
-        UseAsk {
-            granted: Some(binding()),
-            request,
-            hold: None,
-        },
-        &RequestTable::default(),
-    )
-    .unwrap();
+    let admitted = admit_use(&one, request("GET", "/v1"), &RequestTable::default()).unwrap();
     assert!(place(&ks, &other, admitted).is_err());
 }
 

@@ -1,6 +1,4 @@
-//! Card T27: every move of custody has two phases in one order. Each test calls the two phases
-//! apart and stops between them. Cards T26 (sealed for a machine) and the joins (one binary, one
-//! id rule) are at the end.
+//! Exercise crash recovery by stopping between deposit, commit and retirement.
 
 use super::second_pass::{WitnessingWriter, digest};
 use super::*;
@@ -11,14 +9,9 @@ use crate::custody::{
 };
 use core_base::register::Refusal;
 
-fn put_ask() -> PutAsk {
-    PutAsk { place: world_place(), bindings: vec![binding()], placement: Placement::BearerHeader, paid: false, by: PutBy::Owner(id("owner")), now: Moment(10) }
-}
-
 fn no_record(_: &SecretId) -> Result<Option<CustodyRecord>, Refusal> {
     Ok(None)
 }
-// ---- a move that adds: saved first as pending, named by the commit after ---------------------
 
 #[test]
 fn t27_a_held_put_that_is_refused_leaves_no_row_and_no_key() {
@@ -28,59 +21,29 @@ fn t27_a_held_put_that_is_refused_leaves_no_row_and_no_key() {
     // Phase one, before `call`: the host deposits; the act's input carries the handle alone.
     let pending = deposit(&mut ks, SecretValue::from_text(&value), None).unwrap();
     let act_input = postcard::to_allocvec(&pending).unwrap();
-    assert!(
-        !contains(&act_input, value.as_bytes()),
-        "a held put holds a handle, never the value"
-    );
-    assert!(
-        ks.is_saved() && ks.holds_wrapping_key(&pending.0),
-        "the key is saved before any row names it"
-    );
-    assert_eq!(
-        ks.mask_known_values(&value),
-        Handle(pending.secret_of_put()).text(),
-        "masked from the deposit on"
-    );
+    assert!(!contains(&act_input, value.as_bytes()));
+    assert!(ks.is_saved() && ks.holds_wrapping_key(&pending.0));
+    let secret = pending.secret_of_put();
+    assert_eq!(ks.mask_known_values(&value), Handle(secret).text());
 
-    // The put is held for an ask: the deposit waits for as long as an open act names it.
     let held: BTreeSet<_> = [pending].into();
-    assert_eq!(
-        sweep_deposits(&mut ks, &held, &no_record).unwrap().waiting,
-        1
-    );
+    let swept = sweep_deposits(&mut ks, &held, &no_record).unwrap();
+    assert_eq!(swept.waiting, 1);
     assert!(ks.holds_wrapping_key(&pending.0));
-    // A failed read of the Store drops nothing.
-    let unreadable = |_: &SecretId| {
-        Err(Refusal::new(
-            words::KEYSTORE_IO,
-            "the store cannot be read now",
-        ))
-    };
+    let unreadable = |_: &SecretId| Err(Refusal::new(words::KEYSTORE_IO, "unreadable"));
     assert!(sweep_deposits(&mut ks, &BTreeSet::new(), &unreadable).is_err());
     assert!(ks.holds_wrapping_key(&pending.0));
 
-    // The ask is refused: no commit, so no row; no open act names the deposit any more.
     let swept = sweep_deposits(&mut ks, &BTreeSet::new(), &no_record).unwrap();
     assert_eq!((swept.dropped, swept.kept, swept.waiting), (1, 0, 0));
     assert!(!ks.holds_wrapping_key(&pending.0), "no key");
     assert!(ks.pending_deposits().is_empty());
-    assert_eq!(
-        ks.known_value_count(&pending.secret_of_put()),
-        0,
-        "no fingerprint"
-    );
+    assert_eq!(ks.known_value_count(&secret), 0);
     assert_eq!(ks.mask_known_values(&value), value);
-    assert_eq!(
-        put_deposited(&ks, pending, put_ask()).unwrap_err().word,
-        words::NO_DEPOSIT,
-        "a put tried again after the sweep is refused"
-    );
+    assert_refused(put_deposited(&ks, pending, put_ask()), words::NO_DEPOSIT);
     drop(ks);
     let again = Keystore::open(folder.path()).unwrap();
-    assert!(
-        !again.holds_wrapping_key(&pending.0) && again.pending_deposits().is_empty(),
-        "also on disk"
-    );
+    assert!(!again.holds_wrapping_key(&pending.0) && again.pending_deposits().is_empty());
 }
 
 #[test]
@@ -88,49 +51,27 @@ fn t27_a_refused_rotation_leaves_the_record_and_its_value_as_they_were() {
     let mut ks = Keystore::in_memory();
     let (old, new) = (fake_openai_key('r'), fake_openai_key('s'));
     let record = keep(&mut ks, &old, false);
-    let record_now = record.clone();
-    let read = move |_: &SecretId| Ok(Some(record_now.clone()));
-    sweep_deposits(&mut ks, &BTreeSet::new(), &read).unwrap();
+    let read = |_: &SecretId| Ok(Some(record.clone()));
+    let sweep = |ks: &mut Keystore| sweep_deposits(ks, &BTreeSet::new(), &read).unwrap();
+    sweep(&mut ks);
 
     let pending = deposit(&mut ks, SecretValue::from_text(&new), Some(record.id)).unwrap();
-    assert_eq!(
-        put_deposited(&ks, pending, put_ask()).unwrap_err().word,
-        words::WRONG_SECRET,
-        "a deposit for a rotation is no put"
-    );
-    let (rotated, receipt) =
-        rotate_deposited(&ks, &record, pending, id("owner"), Moment(30)).unwrap();
-    assert!(matches!(
-        receipt,
-        CustodyReceipt::Rotated { from: 1, to: 2, .. }
-    ));
-    assert_eq!(
-        rotate_deposited(&ks, &rotated, pending, id("owner"), Moment(31))
-            .unwrap_err()
-            .word,
-        words::DEPOSIT_ALREADY_NAMED
-    );
-    // The rotation's commit is refused: the committed record is still the old one.
-    assert_eq!(
-        sweep_deposits(&mut ks, &BTreeSet::new(), &read)
-            .unwrap()
-            .dropped,
-        1
-    );
-    assert!(!ks.holds_wrapping_key(&pending.0) && ks.holds_wrapping_key(&record.versions[0].wrap));
-    assert_eq!(
-        ks.mask_known_values(&old),
-        record.handle().text(),
-        "the old value is kept and masked"
-    );
-    assert_eq!(
-        ks.mask_known_values(&new),
-        new,
-        "the refused value left no fingerprint"
-    );
+    assert_refused(put_deposited(&ks, pending, put_ask()), words::WRONG_SECRET);
+    let rotate = |row: &CustodyRecord, at| {
+        rotate_deposited(&ks, row, pending, id("owner"), Moment(at))
+    };
+    let (rotated, receipt) = rotate(&record, 30).unwrap();
+    assert!(matches!(receipt, CustodyReceipt::Rotated { from: 1, to: 2, .. }));
+    assert_refused(rotate(&rotated, 31), words::DEPOSIT_ALREADY_NAMED);
+
+    // The refused rotation never became the committed row read by the sweep.
+    assert_eq!(sweep(&mut ks).dropped, 1);
+    assert!(!ks.holds_wrapping_key(&pending.0));
+    assert!(ks.holds_wrapping_key(&record.versions[0].wrap));
+    assert_eq!(ks.mask_known_values(&old), record.handle().text());
+    assert_eq!(ks.mask_known_values(&new), new);
     assert_eq!(open_version(&ks, &record, 1).unwrap(), old.as_bytes());
 }
-// ---- a move that destroys: the intent commits first, the keys go after it -------------------------
 
 #[test]
 fn t27_a_take_back_retires_its_keys_only_after_its_commit_and_an_older_record_then_opens_nothing() {
@@ -167,45 +108,22 @@ fn t27_the_old_key_of_a_rotation_goes_after_its_commit_also_when_a_stop_cut_the_
     // Nothing is lost, the step is owed.
     assert_eq!(open_version(&ks, &kept, 1).unwrap(), old.as_bytes());
     // At the next open the record of an older image asks for no live key; the committed one retires the old key.
-    assert_eq!(
-        resume_retires(&mut ks, std::slice::from_ref(&kept)).unwrap()[0].retired,
-        0
-    );
-    assert_eq!(
-        resume_retires(&mut ks, std::slice::from_ref(&rotated)).unwrap()[0].retired,
-        1
-    );
-    assert_eq!(
-        open_version(&ks, &rotated, 2).unwrap(),
-        new.as_bytes(),
-        "the newest version opens"
-    );
-    assert_eq!(
-        open_version(&ks, &kept, 1).unwrap_err().word,
-        words::CANNOT_OPEN,
-        "no check-out of the old value through an old record"
-    );
-    assert_eq!(
-        ks.mask_known_values(&old),
-        kept.handle().text(),
-        "the rotated value stays masked (SE-4)"
-    );
-    assert_eq!(
-        resume_retires(&mut ks, std::slice::from_ref(&kept)).unwrap()[0].retired,
-        0,
-        "an older record never retires the newest key"
-    );
-    assert_eq!(open_version(&ks, &rotated, 2).unwrap(), new.as_bytes());
+    let resume = |ks: &mut Keystore, row: &CustodyRecord| {
+        resume_retires(ks, std::slice::from_ref(row)).unwrap()[0].retired
+    };
+    let only_new = |ks: &Keystore| {
+        assert_refused(open_version(ks, &kept, 1), words::CANNOT_OPEN);
+        assert_eq!(open_version(ks, &rotated, 2).unwrap(), new.as_bytes());
+        assert_eq!(ks.mask_known_values(&old), kept.handle().text());
+    };
+    assert_eq!(resume(&mut ks, &kept), 0);
+    assert_eq!(resume(&mut ks, &rotated), 1);
+    only_new(&ks);
+    assert_eq!(resume(&mut ks, &kept), 0);
+    only_new(&ks);
     drop(ks);
-    let ks = Keystore::open(folder.path()).unwrap();
-    assert_eq!(
-        open_version(&ks, &kept, 1).unwrap_err().word,
-        words::CANNOT_OPEN,
-        "the retire is on disk"
-    );
-    assert_eq!(open_version(&ks, &rotated, 2).unwrap(), new.as_bytes());
+    only_new(&Keystore::open(folder.path()).unwrap());
 }
-// ---- a move that lets bytes out: the Owner's archive --------------------------------------------
 
 #[derive(Default)]
 struct Taken(Vec<(Handle, Option<CarriedCustody>, Option<Vec<u8>>)>);
@@ -263,94 +181,48 @@ fn t27_an_archive_taken_out_and_brought_back_keeps_every_binding() {
     assert!(handles.0.iter().all(|(_, custody, value)| custody.is_some() && value.is_none()));
 }
 
-// ---- card T26: what leaves a machine is sealed for its reader ----------------------------------
 
 #[test]
 fn t26_what_is_sealed_for_a_machine_opens_only_in_that_machines_keystore() {
     let folder = tempfile::tempdir().unwrap();
     let mut b = Keystore::open(folder.path()).unwrap();
     let to_b = b.receiving_key().unwrap();
-    assert_eq!(
-        b.receiving_key().unwrap(),
-        to_b,
-        "one receiving key for the machine's life"
-    );
+    assert_eq!(b.receiving_key().unwrap(), to_b);
     let profile = postcard::to_allocvec(&to_b).unwrap();
     let to_b: ReceivingKey = postcard::from_bytes(&profile).unwrap();
-    let sealed = seal_for_machine(
-        &crate::PolicyRead::never_changed(),
-        &to_b,
-        PURPOSE_IMAGE_SEAL,
-        b"hand-over 1",
-        b"the rows B lacks",
-    )
-    .unwrap()
-    .sealed()
-    .unwrap()
-    .into_parts()
-    .0;
-    assert!(!contains(sealed.as_bytes(), b"the rows B lacks"));
+    let policy = crate::PolicyRead::never_changed();
+    let rows = b"the rows B lacks";
+    let binding = b"hand-over 1";
+    let sealing = seal_for_machine(&policy, &to_b, PURPOSE_IMAGE_SEAL, binding, rows).unwrap();
+    let (sealed, _) = sealing.sealed().unwrap().into_parts();
+    assert!(!contains(sealed.as_bytes(), rows));
     drop(b);
+
+    let open = |ks: &Keystore, purpose, binding: &[u8]| {
+        ks.open_sealed_for_this_machine(&policy, purpose, binding, &sealed)
+    };
     let b = Keystore::open(folder.path()).unwrap();
-    assert_eq!(
-        b.open_sealed_for_this_machine(
-            &crate::PolicyRead::never_changed(),
-            PURPOSE_IMAGE_SEAL,
-            b"hand-over 1",
-            &sealed
-        )
-        .unwrap(),
-        b"the rows B lacks"
+    assert_eq!(open(&b, PURPOSE_IMAGE_SEAL, binding).unwrap(), rows);
+    assert_refused(
+        open(&b, PURPOSE_IMAGE_SEAL, b"hand-over 2"),
+        words::NOT_SEALED_FOR_THIS_MACHINE,
     );
-    assert_eq!(
-        b.open_sealed_for_this_machine(
-            &crate::PolicyRead::never_changed(),
-            PURPOSE_IMAGE_SEAL,
-            b"hand-over 2",
-            &sealed
-        )
-        .unwrap_err()
-        .word,
-        words::NOT_SEALED_FOR_THIS_MACHINE
-    );
-    assert_eq!(
-        b.open_sealed_for_this_machine(
-            &crate::PolicyRead::never_changed(),
-            PURPOSE_ARCHIVE_SEAL,
-            b"hand-over 1",
-            &sealed
-        )
-        .unwrap_err()
-        .word,
-        words::NOT_SEALED_FOR_THIS_MACHINE
+    assert_refused(
+        open(&b, PURPOSE_ARCHIVE_SEAL, binding),
+        words::NOT_SEALED_FOR_THIS_MACHINE,
     );
     let mut c = Keystore::in_memory();
-    assert_eq!(
-        c.open_sealed_for_this_machine(
-            &crate::PolicyRead::never_changed(),
-            PURPOSE_IMAGE_SEAL,
-            b"hand-over 1",
-            &sealed
-        )
-        .unwrap_err()
-        .word,
-        words::NOT_SEALED_FOR_THIS_MACHINE
+    assert_refused(
+        open(&c, PURPOSE_IMAGE_SEAL, binding),
+        words::NOT_SEALED_FOR_THIS_MACHINE,
     );
     c.receiving_key().unwrap();
-    assert_eq!(
-        c.open_sealed_for_this_machine(
-            &crate::PolicyRead::never_changed(),
-            PURPOSE_IMAGE_SEAL,
-            b"hand-over 1",
-            &sealed
-        )
-        .unwrap_err()
-        .word,
-        words::NOT_SEALED_FOR_THIS_MACHINE
+    assert_refused(
+        open(&c, PURPOSE_IMAGE_SEAL, binding),
+        words::NOT_SEALED_FOR_THIS_MACHINE,
     );
     assert!(ReceivingKey::from_bytes(&[7; 40]).is_none());
 }
-// ---- the joins: one binary in a stored row, one id rule for a public key ------------------------
 
 #[test]
 fn a_public_key_a_signature_and_an_envelope_write_themselves_as_one_binary() {
