@@ -1,23 +1,25 @@
 # Untangle scoreboard
 
-At `162f9b2322`, the branch has removed **7,493 test lines (0.88%)** and **15,549 production and other Rust lines** since `6bc42dd2fb`. Net change across tracked Rust is **23.042 KLOC removed**. The target is 45–55% fewer test lines.
+At `6f81322543`, the branch has removed **14,412 test lines (1.70%)** and **17,294 production and other Rust lines** since `6bc42dd2fb`. Net change across tracked Rust is **31.706 KLOC removed**. The target is 45–55% fewer test lines.
 
-Beyond Rust, the diff totals +421 Lean lines, +188 Python lines and +94 other text lines, excluding this scoreboard. The net change across all those files is **-22,339 lines**.
+Beyond Rust, the diff totals +747 Lean lines, +200 Python lines and +108 other text lines, excluding this scoreboard. The net change across all those files is **-30,651 lines**.
 
 | Area | Prod before | Prod now | Test before | Test now | Test lines cut | Test attributes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| leaves | 29,981 | 29,367 | 12,310 | 10,333 | 1,977 | 206 → 203 |
-| core | 334,197 | 326,040 | 319,331 | 316,109 | 3,222 | 3,331 → 3,322 |
-| packs | 310,233 | 306,903 | 218,038 | 218,171 | -133 | 3,695 → 3,695 |
-| hosts | 202,288 | 201,361 | 234,104 | 234,222 | -118 | 2,385 → 2,386 |
+| leaves | 29,981 | 29,357 | 12,310 | 9,968 | 2,342 | 206 → 192 |
+| core | 334,197 | 324,965 | 319,331 | 310,447 | 8,884 | 3,331 → 3,306 |
+| packs | 310,233 | 306,902 | 218,038 | 216,191 | 1,847 | 3,695 → 3,669 |
+| hosts | 202,288 | 200,702 | 234,104 | 235,310 | -1,206 | 2,385 → 2,387 |
 | proofs | 0 | 0 | 36,883 | 36,883 | 0 | 108 → 108 |
 | components | 42,063 | 39,542 | 25,670 | 23,125 | 2,545 | 438 → 352 |
 | import | 2,758 | 2,758 | 1,742 | 1,742 | 0 | 46 → 46 |
 | tools | 0 | 0 | 43 | 43 | 0 | 0 → 0 |
 | workspace-hack | 1 | 1 | 0 | 0 | 0 | 0 → 0 |
-| **All Rust** | 921,521 | 905,972 | 848,121 | 840,628 | 7,493 | 10,209 → 10,112 |
+| **All Rust** | 921,521 | 904,227 | 848,121 | 833,709 | 14,412 | 10,209 → 10,060 |
 
 ## Verification in progress
+
+The counts above cover committed work only. The 06:45 UTC working tree had 696,015 test lines and 895,108 other Rust lines. That is 152,106 fewer test lines and 26,413 fewer production lines including drafts. Some of these drafts failed runtime checks and are being corrected. They do not count as accepted changes.
 
 | Wave | Change | Evidence |
 | --- | --- | --- |
@@ -35,14 +37,18 @@ Beyond Rust, the diff totals +421 Lean lines, +188 Python lines and +94 other te
 | Pack CLI and forms | Board and Notes use shared lookups for reads and edits. Extraction and consolidation share evidence checks. | The first 30-pack run had 2,792 passes, one ignore, four CLI failures from the missing program and four interrupted documentation targets. With a binary built from the same tree, all 487 tests across the seven selected packs passed, including the four CLI cases. These totals overlap. |
 | Keystore and Secret | Secret shares writer preparation, JSON spans and session persistence. | All 245 original Secret tests passed. The revised tests are under review. |
 | Neon child crates | Four child crates share checks for layout, dimensions, replay and device parity. Tests went from 7,463 to 4,909 lines. | Default and full-feature runs each passed 98 tests. Both manual tests passed in separate runs. Apple Silicon startup matched all 34 reference choices. |
+| Core rewrites | Run checks recovery, closed spans and replay using stored observations. Schedule uses one retry rule. Temporal parsing uses shrinking laws. | In the second group, 2,174 tests passed, 74 failed and 15 stayed ignored. Failures affected Gate, Gate Read, Machine and the Pack API. Test setup fixes are being rerun. Temporal also passed 65,536 generated cases per law. |
+| Shared Rust declarations | The test selector now finds sibling crates that compile the same source. Separate Rust type identities and public names remain available. | All 48 selector self-checks passed. Six real-file probes covered shared forms in Board, Tasks and Talk, shared agent helpers, an ordinary Gate source and the recall embedding implementation. |
+| Neon index | A release comparison exercised four seeds and 552 vaults. | All 756,000 exact lookups matched the independent index across 318,384 engine steps and 53,363 updates. |
+| macOS host diagnostics | A Linux process session now has an explicit test fixture on Mac. Home also checks the installed clock's platform refusal. A separate listener fix checks the macOS socket record when the native socket option is unavailable. | The ten session scenarios passed against the fixed snapshot. A full run is pending. The second snapshot's program stamp covers all 2,041 distinct Rust and build inputs from Cargo. |
 
 ### Guard evidence
 
 The base checker finds 680 valid edit locations. A second heading in the consolidation pack hid two more. Merging the headings brings the list to 682 valid locations in 75 crates. Sixteen base guard references point to tests now in shared binaries. Two point to absent crates. Of the 1,032 non-documentation trial names, 469 are absent and three match only unrelated paths at the base. Source comparison against all 1,885 protected selectors found no new losses at this checkpoint.
 
-On macOS, 37 of 38 guards across rows, declarations, machines, projects, schedules and lines caught three successive breaks at `5f261c9`. A project refactor introduced another `None` before the intended one, making the broken build fail to compile. Commit `3b04e2e` bound the edit to the non-convergence return. The correct guard then passed on plain code and failed on all three breaks. These checks cover the tested revisions only.
+On macOS, 37 of 38 guards across rows, declarations, machines, projects, schedules and lines caught three successive breaks at `5f261c9`. A project refactor introduced another `None` before the intended one, making the broken build fail to compile. Commit `3b04e2e` bound the edit to the non-convergence return. The correct guard then passed on plain code and failed on all three breaks. A second run of this guard at `10904cc` also caught all three breaks. These checks cover the tested revisions only.
 
-At `635cec7`, 18 Replica, 17 Memory and eight Setting guards each caught three faulty runs after a successful unmodified run. These were structural pass checks. A subsequent review found a missing edge case in how Replica handles a malformed companion holder. The corrected implementation still needs another run.
+At `635cec7`, all 58 guards across Replica, Memory, Setting and Scope each caught three faulty runs after a successful unmodified run. These were structural pass checks. A subsequent review found a missing edge case in how Replica handles a malformed companion holder. The corrected implementation still needs another run.
 
 ### Linux proof replay
 
@@ -70,52 +76,56 @@ The table includes crates with committed Rust changes. A negative cut means the 
 | `components/neon-decode` | 39,665 | 37,144 | 25,670 | 23,125 | 2,545 | 438 → 352 |
 | `core/core-base` | 1,267 | 1,231 | 717 | 531 | 186 | 27 → 24 |
 | `core/core-base-derive` | 411 | 387 | 0 | 0 | 0 | 0 → 0 |
-| `core/core-checkin` | 6,264 | 6,096 | 6,132 | 6,132 | 0 | 94 → 94 |
-| `core/core-decls` | 2,767 | 2,719 | 669 | 669 | 0 | 29 → 29 |
+| `core/core-checkin` | 6,264 | 6,095 | 6,132 | 3,425 | 2,707 | 94 → 90 |
+| `core/core-decls` | 2,767 | 2,719 | 669 | 569 | 100 | 29 → 27 |
 | `core/core-gate` | 112,648 | 108,834 | 87,535 | 87,616 | -81 | 548 → 548 |
+| `core/core-gate-bodies` | 27,332 | 26,515 | 20,417 | 20,436 | -19 | 195 → 195 |
 | `core/core-gate-read` | 33,214 | 30,990 | 37,989 | 38,117 | -128 | 238 → 238 |
 | `core/core-gate-tests` | 11 | 11 | 57,445 | 57,067 | 378 | 444 → 444 |
 | `core/core-grant` | 10,401 | 10,352 | 7,758 | 7,758 | 0 | 97 → 97 |
-| `core/core-line` | 1,996 | 1,966 | 1,343 | 1,343 | 0 | 40 → 40 |
+| `core/core-line` | 1,996 | 1,965 | 1,343 | 1,087 | 256 | 40 → 40 |
 | `core/core-machine` | 4,613 | 4,430 | 2,796 | 2,796 | 0 | 62 → 62 |
+| `core/core-pack` | 6,720 | 6,453 | 7,284 | 7,288 | -4 | 141 → 141 |
 | `core/core-pack-api` | 12,540 | 12,479 | 4,248 | 4,248 | 0 | 66 → 66 |
-| `core/core-people` | 5,149 | 5,090 | 2,689 | 2,691 | -2 | 63 → 63 |
+| `core/core-people` | 5,149 | 5,088 | 2,689 | 1,969 | 720 | 63 → 61 |
 | `core/core-project` | 2,708 | 2,666 | 2,060 | 1,433 | 627 | 48 → 43 |
-| `core/core-replica` | 16,677 | 15,740 | 20,538 | 20,538 | 0 | 212 → 212 |
-| `core/core-rows` | 5,336 | 5,326 | 1,319 | 1,319 | 0 | 46 → 46 |
-| `core/core-run` | 5,858 | 5,832 | 2,387 | 2,387 | 0 | 55 → 55 |
-| `core/core-schedule` | 2,083 | 2,063 | 921 | 921 | 0 | 34 → 34 |
-| `core/core-scope` | 5,585 | 5,513 | 3,830 | 3,830 | 0 | 86 → 86 |
+| `core/core-replica` | 16,677 | 15,756 | 20,538 | 20,538 | 0 | 212 → 212 |
+| `core/core-rows` | 5,336 | 5,326 | 1,319 | 1,008 | 311 | 46 → 40 |
+| `core/core-run` | 5,858 | 5,830 | 2,387 | 1,964 | 423 | 55 → 56 |
+| `core/core-schedule` | 2,083 | 2,063 | 921 | 841 | 80 | 34 → 35 |
+| `core/core-scope` | 5,585 | 5,513 | 3,830 | 2,964 | 866 | 86 → 85 |
 | `core/core-secret` | 15,722 | 15,502 | 13,041 | 13,040 | 1 | 245 → 245 |
 | `core/core-setting` | 6,437 | 6,352 | 6,942 | 4,701 | 2,241 | 105 → 104 |
-| `core/core-vault` | 2,664 | 2,615 | 1,135 | 1,135 | 0 | 35 → 35 |
-| `hosts` | 0 | 107 | 0 | 0 | 0 | 0 → 0 |
-| `hosts/node` | 145,472 | 144,438 | 101,960 | 102,078 | -118 | 1,214 → 1,215 |
-| `leaves/leaf-analyzer` | 4,765 | 4,361 | 921 | 921 | 0 | 18 → 18 |
+| `core/core-vault` | 2,664 | 2,614 | 1,135 | 915 | 220 | 35 → 32 |
+| `hosts` | 0 | 107 | 0 | 76 | -76 | 0 → 0 |
+| `hosts/built-from` | 537 | 536 | 0 | 0 | 0 | 0 → 0 |
+| `hosts/home` | 18,415 | 17,718 | 104,025 | 105,037 | -1,012 | 811 → 812 |
+| `hosts/node` | 145,472 | 144,477 | 101,960 | 102,078 | -118 | 1,214 → 1,215 |
+| `leaves/leaf-analyzer` | 4,765 | 4,351 | 921 | 692 | 229 | 18 → 11 |
 | `leaves/leaf-crypto` | 11,687 | 11,654 | 6,094 | 4,352 | 1,742 | 70 → 70 |
 | `leaves/leaf-cuda` | 1,553 | 1,531 | 427 | 190 | 237 | 11 → 8 |
 | `leaves/leaf-keystore` | 5,471 | 5,290 | 3,899 | 3,901 | -2 | 85 → 85 |
-| `leaves/leaf-temporal` | 1,023 | 1,049 | 367 | 367 | 0 | 12 → 12 |
-| `packs` | 0 | 57 | 219 | 219 | 0 | 0 → 0 |
+| `leaves/leaf-temporal` | 1,023 | 1,049 | 367 | 231 | 136 | 12 → 8 |
+| `packs` | 0 | 57 | 219 | 570 | -351 | 0 → 0 |
 | `packs/forms-model-call` | 1,201 | 1,042 | 918 | 918 | 0 | 8 → 8 |
 | `packs/forms-recall-ranking` | 1,136 | 1,137 | 176 | 176 | 0 | 3 → 3 |
 | `packs/pack-agent-definitions` | 6,349 | 6,286 | 4,526 | 4,526 | 0 | 56 → 56 |
 | `packs/pack-agent-dispatch` | 5,645 | 5,305 | 10,888 | 11,006 | -118 | 62 → 62 |
 | `packs/pack-agent-loop` | 5,590 | 5,513 | 4,943 | 4,943 | 0 | 75 → 75 |
-| `packs/pack-app-runtime` | 1,384 | 1,387 | 460 | 460 | 0 | 7 → 7 |
+| `packs/pack-app-runtime` | 1,384 | 1,387 | 460 | 440 | 20 | 7 → 7 |
 | `packs/pack-budget-presets` | 1,543 | 1,524 | 1,835 | 1,835 | 0 | 31 → 31 |
 | `packs/pack-claim-extraction` | 5,620 | 5,566 | 4,546 | 4,546 | 0 | 73 → 73 |
-| `packs/pack-code-mode` | 4,490 | 4,402 | 3,582 | 3,582 | 0 | 80 → 80 |
+| `packs/pack-code-mode` | 4,490 | 4,402 | 3,582 | 2,648 | 934 | 80 → 67 |
 | `packs/pack-context-board` | 6,839 | 6,851 | 4,812 | 4,812 | 0 | 88 → 88 |
 | `packs/pack-context-folding` | 8,497 | 8,340 | 3,606 | 3,606 | 0 | 88 → 88 |
-| `packs/pack-document-editing` | 5,577 | 5,483 | 4,068 | 4,068 | 0 | 74 → 74 |
+| `packs/pack-document-editing` | 5,577 | 5,482 | 4,068 | 3,394 | 674 | 74 → 66 |
 | `packs/pack-entity-resolution` | 2,521 | 2,484 | 2,504 | 2,504 | 0 | 44 → 44 |
 | `packs/pack-experiment-loop` | 10,535 | 10,431 | 4,422 | 4,422 | 0 | 93 → 93 |
 | `packs/pack-gpu-jobs` | 30,727 | 30,409 | 22,828 | 22,828 | 0 | 228 → 228 |
 | `packs/pack-grant-slate` | 1,717 | 1,709 | 577 | 577 | 0 | 22 → 22 |
 | `packs/pack-hubs` | 4,483 | 4,497 | 2,429 | 2,429 | 0 | 65 → 65 |
 | `packs/pack-lane-economy` | 5,132 | 4,998 | 1,331 | 1,331 | 0 | 42 → 42 |
-| `packs/pack-linux-scope` | 711 | 697 | 1,610 | 1,610 | 0 | 17 → 17 |
+| `packs/pack-linux-scope` | 711 | 697 | 1,610 | 907 | 703 | 17 → 12 |
 | `packs/pack-memory-consolidation` | 4,492 | 4,488 | 3,352 | 3,352 | 0 | 80 → 80 |
 | `packs/pack-model-routing` | 5,738 | 5,602 | 6,143 | 6,143 | 0 | 122 → 122 |
 | `packs/pack-model-training` | 17,624 | 17,583 | 8,111 | 8,111 | 0 | 99 → 99 |
