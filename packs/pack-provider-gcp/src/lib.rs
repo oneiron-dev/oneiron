@@ -24,11 +24,13 @@ pub use declaration::declaration;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = forms_compute::names::provider::GCP;
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> body::ProviderBody {
-    body::ProviderBody::new()
+    body::ProviderBody {
+        declaration: declaration(),
+    }
 }
 
 /// Walks every form the declaration names, once each.
@@ -64,9 +66,10 @@ pub mod kinds {
     use core_pack_api::base::register::Name;
     /// An account and the handle of its kept login (never a value).
     pub const ACCOUNT: Name = Name::new("provider.gcp.account");
-    /// A request that left and was not told yet: what it was about, under the request's own key.
+    /// A request that left, under the create's key, the id of the end or its own: what it was about, and what the core
+    /// said of it.
     pub const REQUEST: Name = Name::new("provider.gcp.request");
-    /// The last cost figure a message told, by project.
+    /// The last cost figure of each budget, as a message told it, by account.
     pub const READOUT: Name = Name::new("provider.gcp.readout");
 }
 
@@ -75,6 +78,9 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// The image a machine boots. RISKY: the host on it pairs and is then sent the vault's rows.
     pub const BOOT_IMAGE: Name = Name::new("provider.gcp.boot_image");
+    /// What may be made, where, and what it costs: Google's price list as the Owner wrote it down, in US dollars, in yen
+    /// or in both. Empty: nothing is offered.
+    pub const CLASSES: Name = Name::new("provider.gcp.classes");
     /// When the job `collect` runs.
     pub const COLLECT_EVERY: Name = Name::new("provider.gcp.collect_every");
 }
@@ -116,7 +122,11 @@ pub mod purposes {
     pub const BINDING: Purpose = Purpose::new("provider.gcp.binding.v1");
     /// An answer of Google Cloud, kept by its digest.
     pub const EVIDENCE: Purpose = Purpose::new("provider.gcp.evidence.v1");
-    pub const ALL: [Purpose; 4] = [ACCOUNT, REQUEST, BINDING, EVIDENCE];
+    /// The id Google keeps one of our requests by.
+    pub const REQUEST_ID: Purpose = Purpose::new("provider.gcp.request_id.v1");
+    /// The rates of one class.
+    pub const TARIFF: Purpose = Purpose::new("provider.gcp.tariff.v1");
+    pub const ALL: [Purpose; 6] = [ACCOUNT, REQUEST, BINDING, EVIDENCE, REQUEST_ID, TARIFF];
 }
 
 /// Its words: what its entries refuse with, and what they tell the scheduler.
@@ -129,34 +139,29 @@ pub mod words {
     pub const NO_SUCH_ACCOUNT: Name = Name::new("provider.gcp.no_such_account");
     /// The port is answered to the pack `compute` alone.
     pub const NOT_THE_SCHEDULER: Name = Name::new("provider.gcp.not_the_scheduler");
-    /// The body of this entry is not written yet.
-    pub const NOT_BUILT: Name = Name::new("provider.gcp.not_built");
     /// Google Cloud refused the login: connect the account again.
     pub const LOGIN_REFUSED: Name = Name::new("provider.gcp.login_refused");
     /// Google Cloud refused for its quota, and made nothing.
     pub const QUOTA: Name = Name::new("provider.gcp.quota");
     /// The project is on another billing account than the one enrolled.
     pub const BILLING_ACCOUNT_CHANGED: Name = Name::new("provider.gcp.billing_account_changed");
-    /// Billing is off for the project: nothing is made, and nothing here switches it on.
-    pub const BILLING_OFF: Name = Name::new("provider.gcp.billing_off");
-    /// A cost stands that no credit covers.
-    pub const UNCOVERED_COST: Name = Name::new("provider.gcp.uncovered_cost");
     /// The credit does not pay for this kind of machine.
     pub const SKU_NOT_COVERED: Name = Name::new("provider.gcp.sku_not_covered");
     /// `provider.gcp.boot_image` is not set: no machine is asked for.
     pub const NO_BOOT_IMAGE: Name = Name::new("provider.gcp.no_boot_image");
-    pub const ALL: [Name; 12] = [
-        UNREADABLE,
-        NO_SUCH_ENTRY,
-        NO_SUCH_ACCOUNT,
-        NOT_THE_SCHEDULER,
-        NOT_BUILT,
-        LOGIN_REFUSED,
-        QUOTA,
-        BILLING_ACCOUNT_CHANGED,
-        BILLING_OFF,
-        UNCOVERED_COST,
-        SKU_NOT_COVERED,
-        NO_BOOT_IMAGE,
+    /// The request names an account, or an enrolment of it, that this pack does not hold.
+    pub const WRONG_ACCOUNT: Name = Name::new("provider.gcp.wrong_account");
+    /// Google refused, and made nothing.
+    pub const PROVIDER_REFUSED: Name = Name::new("provider.gcp.provider_refused");
+    /// What stands there carries another tag, or is another one under the same name.
+    pub const NOT_ITS_OWN: Name = Name::new("provider.gcp.not_its_own");
+    /// The request could not leave in time.
+    pub const TOO_LATE: Name = Name::new("provider.gcp.too_late");
+    /// The create's key does not follow from the offer and the effect.
+    pub const WRONG_KEYS: Name = Name::new("provider.gcp.wrong_keys");
+    #[rustfmt::skip]
+    pub const ALL: [Name; 14] = [
+        UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ACCOUNT, NOT_THE_SCHEDULER, LOGIN_REFUSED, QUOTA, BILLING_ACCOUNT_CHANGED,
+        SKU_NOT_COVERED, NO_BOOT_IMAGE, WRONG_ACCOUNT, PROVIDER_REFUSED, NOT_ITS_OWN, TOO_LATE, WRONG_KEYS,
     ];
 }

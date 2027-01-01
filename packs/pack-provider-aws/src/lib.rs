@@ -12,6 +12,7 @@ pub mod forms;
 pub mod guard;
 pub mod price;
 pub mod wire;
+mod xml;
 
 #[cfg(test)]
 mod tests;
@@ -24,11 +25,13 @@ pub use declaration::declaration;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = forms_compute::names::provider::AWS;
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> body::ProviderBody {
-    body::ProviderBody::new()
+    body::ProviderBody {
+        declaration: declaration(),
+    }
 }
 
 /// Walks every form the declaration names, once each.
@@ -62,7 +65,7 @@ pub mod kinds {
     use core_pack_api::base::register::Name;
     /// An account and the handle of its kept login (never a value).
     pub const ACCOUNT: Name = Name::new("provider.aws.account");
-    /// A request that left and was not told yet: what it was about, under the request's own key.
+    /// A request that left, under the create's key or the id of the end: what it was about, and what the core said of it.
     pub const REQUEST: Name = Name::new("provider.aws.request");
 }
 
@@ -71,6 +74,9 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// The image a machine boots. RISKY: the host on it pairs and is then sent the vault's rows.
     pub const BOOT_IMAGE: Name = Name::new("provider.aws.boot_image");
+    /// What may be made, where, and what it costs: Amazon's price list as the Owner wrote it down. Empty: nothing is
+    /// offered.
+    pub const CLASSES: Name = Name::new("provider.aws.classes");
 }
 
 /// The port to AWS, and its operations.
@@ -83,8 +89,6 @@ pub mod ports {
     pub const CREATE: Name = Name::new("provider.aws.api.create");
     /// The stop or the delete of a box, a volume or a disk (an effect outside).
     pub const END: Name = Name::new("provider.aws.api.end");
-    /// The schedule that ends a box (an effect outside).
-    pub const SCHEDULE: Name = Name::new("provider.aws.api.schedule");
 }
 
 /// The effects its verbs declare.
@@ -108,7 +112,11 @@ pub mod purposes {
     pub const BINDING: Purpose = Purpose::new("provider.aws.binding.v1");
     /// An answer of AWS, kept by its digest.
     pub const EVIDENCE: Purpose = Purpose::new("provider.aws.evidence.v1");
-    pub const ALL: [Purpose; 4] = [ACCOUNT, REQUEST, BINDING, EVIDENCE];
+    /// The token EC2 knows a create by.
+    pub const CLIENT_TOKEN: Purpose = Purpose::new("provider.aws.client_token.v1");
+    /// The rates of one class.
+    pub const TARIFF: Purpose = Purpose::new("provider.aws.tariff.v1");
+    pub const ALL: [Purpose; 6] = [ACCOUNT, REQUEST, BINDING, EVIDENCE, CLIENT_TOKEN, TARIFF];
 }
 
 /// Its words: what its entries refuse with, and what they tell the scheduler.
@@ -121,18 +129,18 @@ pub mod words {
     pub const NO_SUCH_ACCOUNT: Name = Name::new("provider.aws.no_such_account");
     /// The port is answered to the pack `compute` alone.
     pub const NOT_THE_SCHEDULER: Name = Name::new("provider.aws.not_the_scheduler");
-    /// The body of this entry is not written yet.
-    pub const NOT_BUILT: Name = Name::new("provider.aws.not_built");
     /// AWS refused the login: connect the account again.
     pub const LOGIN_REFUSED: Name = Name::new("provider.aws.login_refused");
-    /// AWS refused for its quota, and made nothing.
-    pub const QUOTA: Name = Name::new("provider.aws.quota");
     /// A request to AWS must be signed, and the core signs none yet (need G5): nothing leaves.
     pub const NOT_SIGNED: Name = Name::new("provider.aws.not_signed");
     /// The key is of another account than the one enrolled.
     pub const WRONG_ACCOUNT: Name = Name::new("provider.aws.wrong_account");
-    /// AWS counts a cost that no credit covers.
-    pub const NET_COST: Name = Name::new("provider.aws.net_cost");
+    /// What stands there is of another create, or nobody here knows who made it.
+    pub const NOT_ITS_OWN: Name = Name::new("provider.aws.not_its_own");
+    /// The request could not leave in time.
+    pub const TOO_LATE: Name = Name::new("provider.aws.too_late");
+    /// The create's key does not follow from the offer and the effect.
+    pub const WRONG_KEYS: Name = Name::new("provider.aws.wrong_keys");
     /// `provider.aws.boot_image` is not set: no machine is asked for.
     pub const NO_BOOT_IMAGE: Name = Name::new("provider.aws.no_boot_image");
     pub const ALL: [Name; 11] = [
@@ -140,12 +148,12 @@ pub mod words {
         NO_SUCH_ENTRY,
         NO_SUCH_ACCOUNT,
         NOT_THE_SCHEDULER,
-        NOT_BUILT,
         LOGIN_REFUSED,
-        QUOTA,
         NOT_SIGNED,
         WRONG_ACCOUNT,
-        NET_COST,
+        NOT_ITS_OWN,
+        TOO_LATE,
+        WRONG_KEYS,
         NO_BOOT_IMAGE,
     ];
 }

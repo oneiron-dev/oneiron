@@ -24,11 +24,13 @@ pub use declaration::declaration;
 /// The pack's own name: every name it declares sits under it.
 pub const PACK: Name = forms_compute::names::provider::AGENT37;
 
-pub const VERSION: Version = Version::new(0, 1, 0);
+pub const VERSION: Version = Version::new(0, 2, 0);
 
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> body::ProviderBody {
-    body::ProviderBody::new()
+    body::ProviderBody {
+        declaration: declaration(),
+    }
 }
 
 /// Walks every form the declaration names, once each.
@@ -62,8 +64,15 @@ pub mod kinds {
     use core_pack_api::base::register::Name;
     /// An account and the handle of its kept login (never a value).
     pub const ACCOUNT: Name = Name::new("provider.agent37.account");
-    /// A request that left and was not told yet: what it was about, under the request's own key.
+    /// A request that left, under the create's key or the id of the end: what it was about, and what the core said of it.
     pub const REQUEST: Name = Name::new("provider.agent37.request");
+}
+
+/// Its Setting keys.
+pub mod keys {
+    use core_pack_api::base::register::Name;
+    /// The template an instance starts from, by Agent37's id. Empty: Agent37's own. RISKY: what stands in it runs.
+    pub const TEMPLATE: Name = Name::new("provider.agent37.template");
 }
 
 /// The port to Agent37, and its operations.
@@ -99,7 +108,9 @@ pub mod purposes {
     pub const BINDING: Purpose = Purpose::new("provider.agent37.binding.v1");
     /// An answer of Agent37, kept by its digest.
     pub const EVIDENCE: Purpose = Purpose::new("provider.agent37.evidence.v1");
-    pub const ALL: [Purpose; 4] = [ACCOUNT, REQUEST, BINDING, EVIDENCE];
+    /// The rates a price is worked out from.
+    pub const TARIFF: Purpose = Purpose::new("provider.agent37.tariff.v1");
+    pub const ALL: [Purpose; 5] = [ACCOUNT, REQUEST, BINDING, EVIDENCE, TARIFF];
 }
 
 /// Its words: what its entries refuse with, and what they tell the scheduler.
@@ -112,25 +123,37 @@ pub mod words {
     pub const NO_SUCH_ACCOUNT: Name = Name::new("provider.agent37.no_such_account");
     /// The port is answered to the pack `compute` alone.
     pub const NOT_THE_SCHEDULER: Name = Name::new("provider.agent37.not_the_scheduler");
-    /// The body of this entry is not written yet.
-    pub const NOT_BUILT: Name = Name::new("provider.agent37.not_built");
+    /// The name of a quota: the memory of everything awake, in GB.
+    pub const AWAKE_MEMORY_GB: Name = Name::new("provider.agent37.awake_memory_gb");
     /// Agent37 refused the login: connect the account again.
     pub const LOGIN_REFUSED: Name = Name::new("provider.agent37.login_refused");
-    /// Agent37 refused for its quota, and made nothing.
-    pub const QUOTA: Name = Name::new("provider.agent37.quota");
     /// The account buys more credit by itself, or does not say that it does not: nothing is made.
     pub const AUTO_TOP_UP_ON: Name = Name::new("provider.agent37.auto_top_up_on");
     /// The account owes money: nothing is made.
     pub const PAST_DUE: Name = Name::new("provider.agent37.past_due");
-    pub const ALL: [Name; 9] = [
+    /// What is left in the wallet does not cover the most the box may cost.
+    pub const BALANCE_TOO_LOW: Name = Name::new("provider.agent37.balance_too_low");
+    /// The request names an account, or an enrolment of it, that this pack does not hold.
+    pub const WRONG_ACCOUNT: Name = Name::new("provider.agent37.wrong_account");
+    /// What stands there is of another create, or nobody here knows who made it.
+    pub const NOT_ITS_OWN: Name = Name::new("provider.agent37.not_its_own");
+    /// The request could not leave in time.
+    pub const TOO_LATE: Name = Name::new("provider.agent37.too_late");
+    /// The create's key does not follow from the offer and the effect.
+    pub const WRONG_KEYS: Name = Name::new("provider.agent37.wrong_keys");
+    pub const ALL: [Name; 13] = [
         UNREADABLE,
         NO_SUCH_ENTRY,
         NO_SUCH_ACCOUNT,
         NOT_THE_SCHEDULER,
-        NOT_BUILT,
+        AWAKE_MEMORY_GB,
         LOGIN_REFUSED,
-        QUOTA,
         AUTO_TOP_UP_ON,
         PAST_DUE,
+        BALANCE_TOO_LOW,
+        WRONG_ACCOUNT,
+        NOT_ITS_OWN,
+        TOO_LATE,
+        WRONG_KEYS,
     ];
 }
