@@ -34,8 +34,8 @@ use core_rows::store::{Batch, BlobHash, ByteRange, Draft, Expected, RowKey, View
 use core_secret::WrapKeyHandle;
 use core_secret::envelope::Envelope;
 use core_secret::session_evidence::{
-    SealedSessionSpan, build_parse_stream, kept_snapshot_tag, locate_spans, mask_raw, open_span,
-    open_upload_piece, retire_keys, seal_span, seal_upload_piece, span_id, splice_range,
+    LocatedSpan, SealedSessionSpan, build_parse_stream, kept_snapshot_tag, locate_spans, mask_raw,
+    open_span, open_upload_piece, retire_keys, seal_span, seal_upload_piece, span_id, splice_range,
     try_kept_snapshot_tag, try_upload_prefix_id, upload_prefix_id,
 };
 use json::{Json, json_escape_inner, locate_in_serialized_json};
@@ -69,28 +69,108 @@ pub(crate) struct CommitWraps {
 }
 
 impl CommitWraps {
-    fn is_empty(&self) -> bool {
-        self.retire_on_commit.is_empty()
-            && self.retire_on_rollback.is_empty()
-            && self.cleanup_on_refusal.is_empty()
-            && self.retire_after_refusal_cleanup.is_empty()
+    fn schedule(self, gate: &mut Gate, call: CallId) {
+        if !self.retire_on_commit.is_empty()
+            || !self.retire_on_rollback.is_empty()
+            || !self.cleanup_on_refusal.is_empty()
+            || !self.retire_after_refusal_cleanup.is_empty()
+        {
+            gate.session_commit_wraps.insert(call, self);
+        }
     }
 }
 
-/// Active span custody records prepared by `import.session` for its nested `talk.session.ingest`.
+enum IncomingSpan<'a> {
+    Direct(&'a LocatedSpan),
+    Staged(&'a StagedUploadSpan),
+}
+
+/// Active span custody records prepared by `import.session` or `import.run` for nested `talk.session.ingest`.
 #[derive(Debug)]
 pub(crate) struct PendingSessionSpans {
     place: Place,
     span_drafts: Vec<(RowKey, Draft)>,
-    spans_meta: BTreeMap<Id, SpanLengths>,
+    outer_lengths: BTreeMap<Id, Option<u64>>,
     newly_sealed_wraps: Vec<WrapKeyHandle>,
     committed_by_ingest: bool,
     ingested_session: Option<(Id, Id)>,
 }
 
-#[derive(Clone, Copy, Debug)]
-struct SpanLengths {
-    outer_decoded_length: Option<u64>,
+impl PendingSessionSpans {
+    fn new(place: Place) -> Self {
+        Self {
+            place,
+            span_drafts: Vec::new(),
+            outer_lengths: BTreeMap::new(),
+            newly_sealed_wraps: Vec::new(),
+            committed_by_ingest: false,
+            ingested_session: None,
+        }
+    }
+
+    /// Every occurrence has an ingress marker, but only the first missing reference needs a seal.
+    fn prepare_span(
+        &mut self,
+        keystore: &mut core_secret::Keystore,
+        read: &ReadState,
+        ingester: Id,
+        source: IncomingSpan<'_>,
+        marker: String,
+    ) -> Result<GateIngressSpan, Refusal> {
+        let staged = matches!(&source, IncomingSpan::Staged(_));
+        let (offset, raw, decoded, outer) = match source {
+            IncomingSpan::Direct(s) => (
+                s.start as u64,
+                &s.raw_bytes,
+                &s.decoded_bytes,
+                s.outer_decoded_bytes.as_deref(),
+            ),
+            IncomingSpan::Staged(s) => (
+                s.start,
+                &s.raw_bytes,
+                &s.decoded_bytes,
+                s.outer_decoded_bytes.as_deref(),
+            ),
+        };
+        let reference = span_id(keystore, self.place, raw, decoded, outer).inspect_err(|_| {
+            if staged {
+                let _ = retire_keys(keystore, &self.newly_sealed_wraps);
+            }
+        })?;
+        let outer_decoded_length = outer.map(|b| b.len() as u64);
+        let key = span_key(self.place, reference);
+        let missing = read.snapshot.get(&key).is_none();
+        let first = self
+            .outer_lengths
+            .insert(reference, outer_decoded_length)
+            .is_none();
+        if missing && first {
+            let record = seal_span(
+                keystore, reference, self.place, ingester, raw, decoded, outer,
+            )
+            .inspect_err(|_| {
+                let _ = retire_keys(keystore, &self.newly_sealed_wraps);
+            })?;
+            let draft = Draft::in_form(key.clone(), KIND_SESSION_SPAN, self.place, &record)
+                .map_err(|_| {
+                    if staged {
+                        let _ = retire_keys(keystore, &[record.wrap]);
+                        let _ = retire_keys(keystore, &self.newly_sealed_wraps);
+                    }
+                    invalid_input("failed to encode sealed span")
+                })?;
+            self.span_drafts.push((key, draft));
+            self.newly_sealed_wraps.push(record.wrap);
+        }
+        Ok(GateIngressSpan {
+            reference,
+            offset,
+            raw_length: raw.len() as u64,
+            decoded_length: decoded.len() as u64,
+            outer_decoded_length,
+            marker,
+        })
+    }
 }
 
 struct Wiped(Vec<u8>);
@@ -1137,6 +1217,28 @@ fn adjust_bound_descriptors(
     changed
 }
 
+/// Only the innermost import can hand spans to Talk. A plain session must also hide
+/// any outer custody while its body runs.
+fn run_with_session_evidence(
+    gate: &mut Gate,
+    f: &Flight,
+    judged: &Judged,
+    times: Times,
+    input: &[u8],
+    pending: Option<PendingSessionSpans>,
+) -> (Result<Ran, Refusal>, Option<(Id, Id)>) {
+    let outer = std::mem::replace(&mut gate.pending_session_evidence, pending);
+    let ran = run_body_with_input(gate, f, judged, times, input);
+    let finished = std::mem::replace(&mut gate.pending_session_evidence, outer);
+    let ingested_session = finished.as_ref().and_then(|p| p.ingested_session);
+    if let Some(pending) = finished
+        && !pending.committed_by_ingest
+    {
+        let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
+    }
+    (ran, ingested_session)
+}
+
 // ---- `import.session` ingress -----------------------------------------------------------------
 
 fn run_import_session(
@@ -1155,23 +1257,15 @@ fn run_import_session(
 
     let place = judged.input.place;
     let ingester = judged.actor.holder().id;
-    let orig_harness = args.harness.clone();
-    let orig_native = args.native.clone();
-    let orig_room = args.room.clone();
-    let orig_turn = args.turn.clone();
-    let piece_version: Option<(String, u64)> = args.snapshot.clone().zip(args.total);
-    let was_piecewise = args.snapshot.is_some();
     let mut upload_cleanup = Batch::new();
     let mut retire_on_commit = Vec::new();
 
-    // 1. Answer a carried-log ask before running the body, or reassemble piecewise uploads under
-    //    keystore AEAD custody before scanning.
-    let full_raw: Wiped = if let Some(snapshot) = args.snapshot.clone() {
+    let full_raw = if let Some(snapshot) = args.snapshot.as_deref() {
         let Some(total) = args.total else {
             return Err(invalid_input("piecewise import.session requires total"));
         };
         let Some(offset) = args.offset else {
-            return answer_session_ask(gate, read, place, ingester, &args, &snapshot, total);
+            return answer_session_ask(gate, read, place, ingester, &args, snapshot, total);
         };
         let piece_len = args.bytes.len() as u64;
         let Some(piece_end) = offset.checked_add(piece_len) else {
@@ -1186,11 +1280,10 @@ fn run_import_session(
             ingester,
             &args.harness,
             &args.native,
-            &snapshot,
+            snapshot,
             total,
         )?
-        .to_stored()
-        .to_vec();
+        .to_stored();
         let existing: Vec<(RowKey, UploadChunkRow)> = read
             .snapshot
             .scan(&TABLE_SESSION_UPLOAD, &prefix)
@@ -1228,19 +1321,14 @@ fn run_import_session(
             let draft = Draft::in_form(key.clone(), KIND_SESSION_UPLOAD, place, &row)
                 .map_err(|_| invalid_input("failed to encode upload piece"))?;
             let bound = Batch::new().expect(key, Expected::Absent).put(draft);
-            gate.session_commit_wraps.insert(
-                f.call,
-                CommitWraps {
-                    retire_on_commit: Vec::new(),
-                    retire_on_rollback: vec![wrap],
-                    cleanup_on_refusal: Batch::new(),
-                    retire_after_refusal_cleanup: Vec::new(),
-                },
-            );
+            CommitWraps {
+                retire_on_rollback: vec![wrap],
+                ..CommitWraps::default()
+            }
+            .schedule(gate, f.call);
             return Ok(Ran::Answered(piece_ack_out(new_received, bound)));
         }
 
-        // Final piece reached: reassemble the intact byte stream in memory.
         let total_usize =
             usize::try_from(total).map_err(|_| invalid_input("total exceeds platform size"))?;
         let mut combined = Vec::with_capacity(total_usize);
@@ -1263,73 +1351,29 @@ fn run_import_session(
         Wiped(std::mem::take(&mut args.bytes))
     };
 
-    // Clear piece metadata before handing the intact stream to `pack-source-import`.
-    args.snapshot = None;
+    let piece_version = args.snapshot.take().zip(args.total.take());
     args.offset = None;
-    args.total = None;
 
-    // 2. Locate Secret matches on the intact byte stream and JSON-decoded fields.
     let located = locate_spans(&full_raw.0);
-    let mut span_drafts = Vec::new();
-    let mut spans_meta = BTreeMap::new();
-    let mut newly_sealed_wraps = Vec::new();
-    let mut seen_refs: BTreeMap<Id, ()> = BTreeMap::new();
-    let mut ingress_spans = Vec::with_capacity(located.len());
+    let mut pending = PendingSessionSpans::new(place);
 
-    let delivery_input = if located.is_empty() {
+    let (delivery_input, args) = if located.is_empty() {
         args.bytes = full_raw.0.clone();
         let mut frame = orig_frame;
         frame.args = postcard::to_allocvec(&args).expect("session args encode");
-        frame.encode()
+        (frame.encode(), args)
     } else {
         let masked_raw = mask_raw(&full_raw.0, &located);
         let (parse_bytes, markers) = build_parse_stream(&full_raw.0, &located, &gate.keystore)?;
+        let mut ingress_spans = Vec::with_capacity(located.len());
         for (loc, marker) in located.iter().zip(markers) {
-            let ref_id = span_id(
+            ingress_spans.push(pending.prepare_span(
                 &mut gate.keystore,
-                place,
-                &loc.raw_bytes,
-                &loc.decoded_bytes,
-                loc.outer_decoded_bytes.as_deref(),
-            )?;
-            let skey = span_key(place, ref_id);
-            if read.snapshot.get(&skey).is_none() && seen_refs.insert(ref_id, ()).is_none() {
-                match seal_span(
-                    &mut gate.keystore,
-                    ref_id,
-                    place,
-                    ingester,
-                    &loc.raw_bytes,
-                    &loc.decoded_bytes,
-                    loc.outer_decoded_bytes.as_deref(),
-                ) {
-                    Ok(record) => {
-                        let wrap = record.wrap;
-                        let draft = Draft::in_form(skey.clone(), KIND_SESSION_SPAN, place, &record)
-                            .map_err(|_| invalid_input("failed to encode sealed span"))?;
-                        span_drafts.push((skey, draft));
-                        newly_sealed_wraps.push(wrap);
-                    }
-                    Err(err) => {
-                        let _ = retire_keys(&mut gate.keystore, &newly_sealed_wraps);
-                        return Err(err);
-                    }
-                }
-            }
-            spans_meta.insert(
-                ref_id,
-                SpanLengths {
-                    outer_decoded_length: loc.outer_decoded_bytes.as_ref().map(|b| b.len() as u64),
-                },
-            );
-            ingress_spans.push(GateIngressSpan {
-                reference: ref_id,
-                offset: loc.start as u64,
-                raw_length: loc.raw_bytes.len() as u64,
-                decoded_length: loc.decoded_bytes.len() as u64,
-                outer_decoded_length: loc.outer_decoded_bytes.as_ref().map(|b| b.len() as u64),
+                read,
+                ingester,
+                IncomingSpan::Direct(loc),
                 marker,
-            });
+            )?);
         }
         args.bytes = masked_raw;
         let env = GateSessionEnvelope {
@@ -1339,64 +1383,32 @@ fn run_import_session(
         };
         let mut frame = orig_frame;
         frame.args = encode_gate_envelope(&env);
-        frame.encode()
+        (frame.encode(), env.args)
     };
 
-    // Clear plaintext from memory before entering the pack body.
+    drop(args.bytes);
     drop(full_raw);
 
-    let forbid_wait = !located.is_empty() || was_piecewise;
-    let prev_pending = gate.pending_session_evidence.take();
-    if forbid_wait {
-        gate.pending_session_evidence = Some(PendingSessionSpans {
-            place,
-            span_drafts,
-            spans_meta,
-            newly_sealed_wraps,
-            committed_by_ingest: false,
-            ingested_session: None,
-        });
-    }
-
-    let ran = run_body_with_input(gate, f, judged, times, &delivery_input);
-    let finished_pending = gate.pending_session_evidence.take();
-    gate.pending_session_evidence = prev_pending;
-
-    let schedule_refusal_cleanup =
-        |gate: &mut Gate, upload_cleanup: Batch, retire_on_commit: Vec<WrapKeyHandle>| {
-            if !upload_cleanup.is_empty() || !retire_on_commit.is_empty() {
-                gate.session_commit_wraps.insert(
-                    f.call,
-                    CommitWraps {
-                        retire_on_commit: Vec::new(),
-                        retire_on_rollback: Vec::new(),
-                        cleanup_on_refusal: upload_cleanup,
-                        retire_after_refusal_cleanup: retire_on_commit,
-                    },
-                );
-            }
-        };
+    let forbid_wait = !located.is_empty() || piece_version.is_some();
+    let pending = forbid_wait.then_some(pending);
+    let (ran, ingested_session) =
+        run_with_session_evidence(gate, f, judged, times, &delivery_input, pending);
+    let ran = match ran {
+        Ok(Ran::WaitsOn(..)) if forbid_wait => Err(Refusal::new(
+            super::words::VALUE_NEVER_HELD,
+            "import.session carries secret evidence or piecewise bytes and cannot wait on a held inner act",
+        )),
+        other => other,
+    };
 
     match ran {
         Ok(Ran::Answered(mut out)) => {
-            let wraps = CommitWraps {
-                retire_on_commit,
-                retire_on_rollback: Vec::new(),
-                cleanup_on_refusal: Batch::new(),
-                retire_after_refusal_cleanup: Vec::new(),
-            };
-            let ingested_session = finished_pending.as_ref().and_then(|p| p.ingested_session);
-            if let Some(pending) = finished_pending
-                && !pending.committed_by_ingest
-            {
-                let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
-            }
             if let Some((snapshot, total)) = piece_version
                 && let Ok(imported) = postcard::from_bytes::<SessionImportedWire>(&out.output)
                 && let Some(session_id) = imported.session
             {
                 let post_snap = gate.store.snapshot();
-                let kkey = kept_log_key(place, ingester, &orig_harness, &orig_native);
+                let kkey = kept_log_key(place, ingester, &args.harness, &args.native);
                 let prev_kept: Option<KeptVersionRow> =
                     post_snap.get(&kkey).and_then(|r| r.read_in_form().ok());
                 if let Some(conversation) = resolve_live_session_conversation(
@@ -1406,15 +1418,15 @@ fn run_import_session(
                     prev_kept.as_ref(),
                 ) {
                     let requested_turn =
-                        parse_optional_turn(orig_room.as_deref(), orig_turn.as_deref())
+                        parse_optional_turn(args.room.as_deref(), args.turn.as_deref())
                             .ok()
                             .flatten();
                     let tag = kept_snapshot_tag(
                         &mut gate.keystore,
                         place,
                         ingester,
-                        &orig_harness,
-                        &orig_native,
+                        &args.harness,
+                        &args.native,
                         &snapshot,
                         total,
                     )?;
@@ -1432,37 +1444,23 @@ fn run_import_session(
                 }
             }
             out.bound = out.bound.and(upload_cleanup);
-            if !wraps.is_empty() {
-                gate.session_commit_wraps.insert(f.call, wraps);
+            CommitWraps {
+                retire_on_commit,
+                ..CommitWraps::default()
             }
+            .schedule(gate, f.call);
             Ok(Ran::Answered(out))
         }
-        Ok(Ran::WaitsOn(held, random, awaited, program_answer)) => {
-            if let Some(pending) = finished_pending
-                && !pending.committed_by_ingest
-            {
-                let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
+        Err(err) if err.word == super::words::VALUE_NEVER_HELD => {
+            CommitWraps {
+                cleanup_on_refusal: upload_cleanup,
+                retire_after_refusal_cleanup: retire_on_commit,
+                ..CommitWraps::default()
             }
-            if forbid_wait {
-                schedule_refusal_cleanup(gate, upload_cleanup, retire_on_commit);
-                return Err(Refusal::new(
-                    super::words::VALUE_NEVER_HELD,
-                    "import.session carries secret evidence or piecewise bytes and cannot wait on a held inner act",
-                ));
-            }
-            Ok(Ran::WaitsOn(held, random, awaited, program_answer))
-        }
-        Err(err) => {
-            if let Some(pending) = finished_pending
-                && !pending.committed_by_ingest
-            {
-                let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
-            }
-            if err.word == super::words::VALUE_NEVER_HELD {
-                schedule_refusal_cleanup(gate, upload_cleanup, retire_on_commit);
-            }
+            .schedule(gate, f.call);
             Err(err)
         }
+        other => other,
     }
 }
 
@@ -1673,15 +1671,11 @@ fn run_import_upload_put(
                 }
             };
             out.bound = out.bound.expect(ukey, Expected::Absent).put(draft);
-            gate.session_commit_wraps.insert(
-                f.call,
-                CommitWraps {
-                    retire_on_commit: Vec::new(),
-                    retire_on_rollback: vec![wrap],
-                    cleanup_on_refusal: Batch::new(),
-                    retire_after_refusal_cleanup: Vec::new(),
-                },
-            );
+            CommitWraps {
+                retire_on_rollback: vec![wrap],
+                ..CommitWraps::default()
+            }
+            .schedule(gate, f.call);
             Ok(Ran::Answered(out))
         }
         Ok(Ran::WaitsOn(..)) => {
@@ -1741,71 +1735,17 @@ fn run_import_run(
     let ingester = staged.ingester;
     let marker_prefix = format!("~os~{}~", hex::encode(&core_secret::Keystore::random(16)));
 
-    let mut span_drafts = Vec::new();
-    let mut spans_meta = BTreeMap::new();
-    let mut newly_sealed_wraps = Vec::new();
-    let mut seen_refs: BTreeMap<Id, ()> = BTreeMap::new();
+    let mut pending = PendingSessionSpans::new(place);
     let mut ingress_spans = Vec::with_capacity(located.len());
 
     for (idx, loc) in located.iter().enumerate() {
-        let ref_id = match span_id(
+        ingress_spans.push(pending.prepare_span(
             &mut gate.keystore,
-            place,
-            &loc.raw_bytes,
-            &loc.decoded_bytes,
-            loc.outer_decoded_bytes.as_deref(),
-        ) {
-            Ok(id) => id,
-            Err(err) => {
-                let _ = retire_keys(&mut gate.keystore, &newly_sealed_wraps);
-                return Err(err);
-            }
-        };
-        let skey = span_key(place, ref_id);
-        if read.snapshot.get(&skey).is_none() && seen_refs.insert(ref_id, ()).is_none() {
-            match seal_span(
-                &mut gate.keystore,
-                ref_id,
-                place,
-                ingester,
-                &loc.raw_bytes,
-                &loc.decoded_bytes,
-                loc.outer_decoded_bytes.as_deref(),
-            ) {
-                Ok(record) => {
-                    let wrap = record.wrap;
-                    let draft =
-                        match Draft::in_form(skey.clone(), KIND_SESSION_SPAN, place, &record) {
-                            Ok(draft) => draft,
-                            Err(_) => {
-                                let _ = retire_keys(&mut gate.keystore, &[wrap]);
-                                let _ = retire_keys(&mut gate.keystore, &newly_sealed_wraps);
-                                return Err(invalid_input("failed to encode sealed span"));
-                            }
-                        };
-                    span_drafts.push((skey, draft));
-                    newly_sealed_wraps.push(wrap);
-                }
-                Err(err) => {
-                    let _ = retire_keys(&mut gate.keystore, &newly_sealed_wraps);
-                    return Err(err);
-                }
-            }
-        }
-        spans_meta.insert(
-            ref_id,
-            SpanLengths {
-                outer_decoded_length: loc.outer_decoded_bytes.as_ref().map(|b| b.len() as u64),
-            },
-        );
-        ingress_spans.push(GateIngressSpan {
-            reference: ref_id,
-            offset: loc.start,
-            raw_length: loc.raw_bytes.len() as u64,
-            decoded_length: loc.decoded_bytes.len() as u64,
-            outer_decoded_length: loc.outer_decoded_bytes.as_ref().map(|b| b.len() as u64),
-            marker: format!("{marker_prefix}{idx}~"),
-        });
+            read,
+            ingester,
+            IncomingSpan::Staged(loc),
+            format!("{marker_prefix}{idx}~"),
+        )?);
     }
 
     // Wipe plaintext span records before entering the pack body.
@@ -1822,27 +1762,10 @@ fn run_import_run(
     frame.args = encode_gate_run_envelope(&env);
     let delivery_input = frame.encode();
 
-    let prev_pending = gate.pending_session_evidence.take();
-    gate.pending_session_evidence = Some(PendingSessionSpans {
-        place,
-        span_drafts,
-        spans_meta,
-        newly_sealed_wraps,
-        committed_by_ingest: false,
-        ingested_session: None,
-    });
-
-    let ran = run_body_with_input(gate, f, judged, times, &delivery_input);
-    let finished_pending = gate.pending_session_evidence.take();
-    gate.pending_session_evidence = prev_pending;
-
-    match ran {
-        Ok(Ran::Answered(mut out)) => {
-            if let Some(pending) = finished_pending
-                && !pending.committed_by_ingest
-            {
-                let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
-            }
+    let (ran, _) =
+        run_with_session_evidence(gate, f, judged, times, &delivery_input, Some(pending));
+    match ran? {
+        Ran::Answered(mut out) => {
             let upload_stored = upload_id.to_stored();
             let deleted = out
                 .batch
@@ -1851,37 +1774,18 @@ fn run_import_run(
                 .any(|w| matches!(w, Want::Delete(k) if k.key.as_slice() == upload_stored));
             if deleted {
                 out.bound = std::mem::replace(&mut out.bound, Batch::new()).delete(ukey);
-                gate.session_commit_wraps.insert(
-                    f.call,
-                    CommitWraps {
-                        retire_on_commit: vec![staged.wrap],
-                        retire_on_rollback: Vec::new(),
-                        cleanup_on_refusal: Batch::new(),
-                        retire_after_refusal_cleanup: Vec::new(),
-                    },
-                );
+                CommitWraps {
+                    retire_on_commit: vec![staged.wrap],
+                    ..CommitWraps::default()
+                }
+                .schedule(gate, f.call);
             }
             Ok(Ran::Answered(out))
         }
-        Ok(Ran::WaitsOn(..)) => {
-            if let Some(pending) = finished_pending
-                && !pending.committed_by_ingest
-            {
-                let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
-            }
-            Err(Refusal::new(
-                super::words::VALUE_NEVER_HELD,
-                "import.run carries secret evidence and cannot wait on a held inner act",
-            ))
-        }
-        Err(err) => {
-            if let Some(pending) = finished_pending
-                && !pending.committed_by_ingest
-            {
-                let _ = retire_keys(&mut gate.keystore, &pending.newly_sealed_wraps);
-            }
-            Err(err)
-        }
+        Ran::WaitsOn(..) => Err(Refusal::new(
+            super::words::VALUE_NEVER_HELD,
+            "import.run carries secret evidence and cannot wait on a held inner act",
+        )),
     }
 }
 
@@ -1988,9 +1892,10 @@ fn run_talk_session_ingest(
 
     for span in &ingest.spans {
         let outer_len = pending
-            .spans_meta
+            .outer_lengths
             .get(&span.reference)
-            .and_then(|m| m.outer_decoded_length);
+            .copied()
+            .flatten();
         for (ptr, offset, length) in &span.fields {
             let kind = if outer_len == Some(*length) {
                 SpanKind::OuterDecoded
@@ -2133,17 +2038,11 @@ fn run_talk_session_ingest(
 
     let rollback_wraps = std::mem::take(&mut pending.newly_sealed_wraps);
     pending.committed_by_ingest = true;
-    if !rollback_wraps.is_empty() {
-        gate.session_commit_wraps.insert(
-            f.call,
-            CommitWraps {
-                retire_on_commit: Vec::new(),
-                retire_on_rollback: rollback_wraps,
-                cleanup_on_refusal: Batch::new(),
-                retire_after_refusal_cleanup: Vec::new(),
-            },
-        );
+    CommitWraps {
+        retire_on_rollback: rollback_wraps,
+        ..CommitWraps::default()
     }
+    .schedule(gate, f.call);
     out.bound = out.bound.and(bound);
     Ok(Ran::Answered(out))
 }

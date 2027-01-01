@@ -90,21 +90,26 @@ pub(crate) struct SendProof {
     read_bytes: bool,
 }
 
+fn shown_sources(
+    sources: &core_scope::reader::Sources,
+) -> Option<Vec<(Id, Place, core_rows::scope::Moment, u8)>> {
+    match sources {
+        core_scope::reader::Sources::Proved(all) => Some(
+            all.iter()
+                .map(|source| {
+                    let s = source.shown;
+                    (s.row, s.place, s.written, s.level)
+                })
+                .collect(),
+        ),
+        core_scope::reader::Sources::Unproved => None,
+    }
+}
+
 impl SendProof {
     pub(super) fn of(sources: core_scope::reader::Sources, read_bytes: bool) -> Self {
-        let sources = match sources {
-            core_scope::reader::Sources::Proved(all) => Some(
-                all.into_iter()
-                    .map(|source| {
-                        let s = source.shown;
-                        (s.row, s.place, s.written, s.level)
-                    })
-                    .collect(),
-            ),
-            core_scope::reader::Sources::Unproved => None,
-        };
         Self {
-            sources,
+            sources: shown_sources(&sources),
             read_bytes,
         }
     }
@@ -136,25 +141,10 @@ impl Handed {
         if let crate::types::Origin::Nested { read: above, .. } = origin {
             read.extend(above.iter().cloned());
         }
-        let sources = match sources {
-            core_scope::reader::Sources::Proved(all) => Some(
-                all.iter()
-                    .map(|source| {
-                        (
-                            source.shown.row,
-                            source.shown.place,
-                            source.shown.written,
-                            source.shown.level,
-                        )
-                    })
-                    .collect(),
-            ),
-            core_scope::reader::Sources::Unproved => None,
-        };
         Handed {
             answer,
             read: read.into_iter().collect(),
-            sources,
+            sources: shown_sources(sources),
             read_bytes,
         }
     }
@@ -616,30 +606,16 @@ fn keep_under(
     }
     // GA-4, GA-9: the answer of an act resumed from its own ask is spent here, expecting the ask as
     // read, and its held row leaves: of two resumes one lands, and the act is admitted once.
-    let by_standing = gate
-        .quoted_call
-        .as_ref()
-        .is_some_and(|a| a.call == f.call && a.by_standing);
     let before = match &f.resumed {
         None => before,
         Some((held, version)) => {
-            let ask_close = if by_standing {
-                core_checkin::close_covered_by_standing(
-                    view,
-                    held.ask,
-                    held.id.0,
-                    held.effect,
-                    &super::here(gate, times),
-                )
-            } else {
-                core_checkin::spend(
-                    view,
-                    held.ask,
-                    held.id.0,
-                    held.effect,
-                    &super::here(gate, times),
-                )
-            };
+            let ask_close = core_checkin::spend(
+                view,
+                held.ask,
+                held.id.0,
+                held.effect,
+                &super::here(gate, times),
+            );
             match ask_close {
                 Ok(spent) => {
                     let own_row = super::held_key(&held.id);
