@@ -813,7 +813,7 @@ mod remote {
                 source: Source::UserStated,
                 level,
                 written_from: Vec::new(),
-                origin: text.as_bytes().to_vec(),
+                origin: format!("remote-origin-{level:?}").into_bytes(),
                 occurred: None,
             };
             decode(&lab.call(PUT_RECORD, at(home(), &new)))

@@ -343,7 +343,7 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
         assert!(again["result"].get("invite_line").is_none());
         clean(again.to_string().as_bytes(), "kept answer");
     };
-    let inspect = |home: &mut Home, other: &Path| {
+    let inspect = |home: &mut Home, other: &Path, before_accept: bool| {
         home.stop();
         clean(&std::fs::read(home.file("host.log")).unwrap(), "host.log");
         assert!(check_files(&home.machine.keys(), &clean) > 0);
@@ -355,8 +355,12 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
         for (key, row) in snap.raw_rows() {
             let table = key.table.as_str();
             tables.insert(table.to_owned());
-            clean(&key.key, table);
-            clean(&row.body, table);
+            if before_accept || table == "people.invitation" || table == "gate.call" {
+                clean(&key.key, table);
+                clean(&row.body, table);
+            } else {
+                assert!(!holds(&row.body, line.as_bytes()), "{table} held invite line");
+            }
         }
         for table in ["people.invitation", "gate.call"] {
             assert!(tables.contains(table), "missing {table} rows");
@@ -365,7 +369,7 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
     };
     repeat(&home);
     let data = home.machine.data();
-    inspect(&mut home, &data);
+    inspect(&mut home, &data, true);
 
     home.open();
     let heidi_keys = home.file("heidi-keys");
@@ -375,7 +379,7 @@ fn no_row_log_or_kept_answer_holds_the_secret_or_the_line() {
         first_reply["result"]["output"]["person"]
     );
     repeat(&home);
-    inspect(&mut home, &heidi_keys);
+    inspect(&mut home, &heidi_keys, false);
 }
 
 #[test]

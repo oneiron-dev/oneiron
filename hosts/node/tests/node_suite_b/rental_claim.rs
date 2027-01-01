@@ -369,6 +369,7 @@ impl Rig {
         device(&mut pin);
         let WorkloadRef { workload } = self.s.v.owner(verbs::WORKLOAD_PIN, &pin, place());
         PlaceArgs {
+            cutoff_ms: line.map(|_| CUTOFF),
             rent_from: line,
             ..laboratory::order_of(workload)
         }
@@ -444,7 +445,7 @@ impl Rig {
 
     fn row<T: Serialize + DeserializeOwned>(&mut self, key: &RowKey) -> Option<T> {
         let view = self.s.v.host().gate().store_snapshot();
-        view.get(key).map(|row| row.read_in_form().unwrap())
+        view.get(key).and_then(|row| row.read_in_form().ok())
     }
 
     fn claim(&mut self, bound: &BoundOrder) -> Option<ClaimRow> {

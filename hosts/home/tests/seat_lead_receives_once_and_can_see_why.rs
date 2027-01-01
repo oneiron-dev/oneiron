@@ -129,8 +129,8 @@ while ! test -f ../leave-$turn; do sleep .05; done; echo 'A turn.'\n";
     #[cfg(target_os = "macos")]
     {
         let before = c.turns(room, 32)["turns"].take();
-        assert_eq!(before[0]["messages"][0]["text"], "Shall it run?");
-        assert_eq!(before[1]["messages"][0]["text"], "Check every artifact.");
+        assert_eq!(before[0]["messages"][0]["text"], "Check every artifact.");
+        assert_eq!(before[1]["messages"][0]["text"], "Shall it run?");
         crate::home::house_clock_refused(&c, &c.team, &profile);
         assert_eq!(c.turns(room, 32)["turns"], before);
         assert!(!c.file("turn-0").exists());

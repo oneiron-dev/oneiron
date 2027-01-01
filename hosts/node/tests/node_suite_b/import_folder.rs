@@ -259,7 +259,8 @@ fn a_changed_import_pack_waits_for_the_owners_accept_upgrade() {
             opening.bodies.push(Arc::new(pack_source_import::body()));
             opening.forms.push(pack_source_import::forms);
         } else {
-            let old = Declaration::new(Name::new("import"), Version::new(0, 8, 0));
+            let mut old = Declaration::new(Name::new("import"), Version::new(0, 8, 0));
+            old.kinds = pack_source_import::declaration().kinds;
             opening.compiled.push(old);
         }
     });
