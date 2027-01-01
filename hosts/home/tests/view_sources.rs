@@ -1,19 +1,19 @@
 //! Exercise `codemode.view` through the Gate with native task forms and the JavaScript guest.
 //! The probe pack tests nested writes, out-of-vault reads and implicit places.
 
+use crate::support_lab::stub_body;
 use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
 use core_gate::words::READ_WROTE;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, Reach, pack_holder, powers};
 use core_pack_api::rows::memory::{Source, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Place, level};
-use core_pack_api::rows::store::{RowKey, View};
+use core_pack_api::rows::store::RowKey;
 use core_pack_api::runner::FENCE_JS_IN_PROGRAM;
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, FormNames,
-    FormWalker, GrantAsked, HookOutcome, HookPoint, InnerCall, Pin, PlaceFrom, PortDecl,
-    PortOperation, Reach as PortReach, VerbDecl, Version,
+    ActInput, Answer, BodyForm, CompiledBody, Declaration, FormNames, FormWalker, GrantAsked,
+    InnerCall, PlaceFrom, PortDecl, PortOperation, Reach as PortReach, VerbDecl, Version,
 };
 use host_node::forms::Forms;
 use pack_code_mode::forms::{Question, ReadRole};
@@ -75,21 +75,8 @@ fn probe_forms(w: &mut Forms) {
     w.form::<String>(WORD);
 }
 
-struct Probe;
-
-impl CompiledBody for Probe {
-    fn pin(&self) -> Pin {
-        probe().pin()
-    }
-
-    fn call(
-        &self,
-        verb: &Name,
-        cx: &ActContext,
-        _: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
+fn probe_body() -> impl CompiledBody + Send + Sync {
+    stub_body(&probe(), move |verb, cx, _, input, core| {
         let output = if verb == &WHERE {
             encode(&cx.place)
         } else {
@@ -112,17 +99,7 @@ impl CompiledBody for Probe {
             output,
             ..Answer::default()
         })
-    }
-
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        unreachable!("the pack declares no hook")
-    }
+    })
 }
 
 fn packs() -> [Declaration; 3] {
@@ -149,7 +126,7 @@ fn vault() -> Vault {
     let build = Build::default()
         .with_pack(tasks, pack_tasks::body())
         .with_pack(code_mode, pack_code_mode::body())
-        .with_pack(probe, Probe)
+        .with_pack(probe, probe_body())
         .with_pack(caller, calls)
         .with_in_program_runner(FENCE_JS_IN_PROGRAM, crate::quickjs::fence(forms()));
     let mut v = Vault::open(build);

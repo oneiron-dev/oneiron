@@ -1,4 +1,4 @@
-use crate::kept::{Desk, Kept, Log, open_turn};
+use crate::kept::{Desk, Kept, Log, elsewhere, open_turn};
 use host_mcp::START_FIELD;
 use host_node::hook::{
     CUT, DIED, ENDED_WITHOUT_END_MARK, HARNESS_DIED, NOT_KEPT_WHOLE, ROOM_VAR, utc_text,
@@ -141,13 +141,6 @@ impl Harness {
             "- another session of yours ({s}) has its turn open in room {room} since {since}, asked: {asked}"
         )
     }
-}
-
-fn elsewhere(shown: &str) -> Vec<&str> {
-    shown
-        .lines()
-        .filter(|line| line.contains("another session of yours"))
-        .collect()
 }
 
 #[test]

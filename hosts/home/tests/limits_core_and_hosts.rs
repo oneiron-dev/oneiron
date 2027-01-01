@@ -1,5 +1,6 @@
 //! Defaults and tighter limits through the Gate, the card sampler and a supplied door.
 //! A scheduled import must still be judged as outside work, even on the Owner's machine.
+use crate::support_lab::stub_body;
 use core_gate::core_body::part_a::setting::{
     CLEAR, READ, RowSlot, RowSlotValue, SET_AT_ROW, Slot, ValueInForce,
 };
@@ -17,10 +18,10 @@ use core_pack_api::rows::memory::{
     WriteContext, Writer, WriterClass,
 };
 use core_pack_api::rows::scope::{Moment, Place, Window, level};
-use core_pack_api::rows::store::{Batch, BlobHash, Draft, KindDecl, RowKey, Shape, View};
+use core_pack_api::rows::store::{Batch, BlobHash, Draft, KindDecl, RowKey, Shape};
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version, armed_about,
+    ActInput, Answer, BodyForm, CompiledBody, Declaration, EffectDecl, Undo, VerbDecl, Version,
+    armed_about,
 };
 use host_node::door;
 use host_node::outside::peaks::{Sampler, card_tool_wait_in_force};
@@ -132,22 +133,10 @@ fn answer(value: impl Serialize, batch: Batch) -> Answer {
     }
 }
 
-struct ProbeBody(Declaration);
-impl CompiledBody for ProbeBody {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
+fn probe_body(own: Declaration) -> impl CompiledBody + Send + Sync {
+    stub_body(&own.clone(), move |name, cx, view, input, core| {
         let bad = || Refusal::new(Name::new("probe.bad_input"), "bad probe input");
-        let kind = |name: Name| self.0.kinds.iter().find(|k| k.name == name).unwrap();
+        let kind = |name: Name| own.kinds.iter().find(|k| k.name == name).unwrap();
         let author = |class| WriteContext {
             writer: Writer {
                 id: cx.actor.id,
@@ -225,21 +214,12 @@ impl CompiledBody for ProbeBody {
             return Ok(answer(&key, Batch::new().put(draft)).arming(VERB_SYNC, key, cx.at));
         }
         Err(bad())
-    }
-    fn hook(
-        &self,
-        _hook: &Name,
-        _cx: &ActContext,
-        _view: &dyn View,
-        _point: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
+    })
 }
 
 fn open_probe_vault() -> Vault {
     let decl = probe_decl();
-    let mut vault = Vault::open(Build::default().with_pack(decl.clone(), ProbeBody(decl.clone())));
+    let mut vault = Vault::open(Build::default().with_pack(decl.clone(), probe_body(decl.clone())));
     vault.install(&decl);
     vault
 }

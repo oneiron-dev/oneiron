@@ -4,7 +4,7 @@
 use crate::code::{example, finished, program, written};
 use crate::seat_window_support::{
     DoorSession, SCRIPTED_OFFER, SCRIPTED_SLOT_PACK, ScriptedSlot, scripted_slot_declaration,
-    text_joined,
+    slot_body, text_joined,
 };
 use core_pack_api::decls::grant::pack_holder;
 use host_home::linked::linked;
@@ -93,7 +93,7 @@ impl Yard {
         let filler = model.clone();
         let home = Served::changed(linked, PACKS, move |opening| {
             opening.compiled.push(scripted_slot_declaration());
-            opening.bodies.push(Arc::new(filler.clone()));
+            opening.bodies.push(Arc::new(slot_body(filler.clone())));
             runs_programs(opening);
         });
         let crew = crew(&home);

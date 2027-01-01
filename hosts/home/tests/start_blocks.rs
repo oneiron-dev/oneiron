@@ -1,6 +1,7 @@
 //! Compare the real hook with the pre-block protocol and with a live owner seat.
 //! The recording predates board.frame.peek. On fallback it needs the five
 //! board settings by name. An unfinished turn now also requires talk.read.turn.
+use crate::kept::give_in_vault;
 use crate::lead_start::{
     lead_input,
     lead_start::{Input, open},
@@ -783,13 +784,7 @@ fn conduct_delivery_changes_only_under_a_grant() {
     let attempt = home.call_as(&editor, &home.place, "setting.set", each.clone());
     assert_ne!(attempt["result"]["answer"], "done", "{attempt}");
     assert_eq!(home.setting(key), "first");
-    home.owner(
-        "grant.give",
-        json!({
-            "holder": editor.holder(), "role": null, "powers": ["setting.set"],
-            "reach": "Vault", "kind": "Ordinary", "line_maxima": {}, "widens": null,
-        }),
-    );
+    give_in_vault(&home, &editor, &["setting.set"]);
     home.by(&editor, "setting.set", each);
     assert_eq!(home.setting(key), "each");
     for _ in 0..2 {

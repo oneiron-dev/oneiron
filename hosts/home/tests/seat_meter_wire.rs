@@ -10,6 +10,10 @@ mod inference;
 mod chat_fixture;
 use chat_fixture::{CHAT as WIRE, install, now, provider, register, role_call, text_part};
 
+#[path = "support_lab/mod.rs"]
+mod support_lab;
+use support_lab::stub_body;
+
 use core_gate::core_body::part_b::line::{LineArgs, LineSeen, READ as LINE_READ};
 use core_gate::effect::{
     Beside, IntentKey, IntentOutcome, LookUp, OutsidePort, RequestFrame, SendOutcome, WireRequest,
@@ -27,9 +31,9 @@ use core_pack_api::decls::setting::{Loss, Value};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::View;
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, InnerCall, MoneyOut, PayerLine, Pin, PortCall, PortDecl, PortOperation,
-    Quote as Price, Reach as PortReach, Undo, VerbDecl, Version,
+    ActInput, Answer, BodyForm, CompiledBody, Declaration, EffectDecl, InnerCall, MoneyOut,
+    PayerLine, PortCall, PortDecl, PortOperation, Quote as Price, Reach as PortReach, Undo,
+    VerbDecl, Version,
 };
 
 use pack_model_routing::forms::{CallAnswered, PaidBy, Prices};
@@ -418,21 +422,8 @@ fn declaration() -> Declaration {
     d
 }
 
-struct Body;
-
-impl CompiledBody for Body {
-    fn pin(&self) -> Pin {
-        declaration().pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
+fn body() -> impl CompiledBody + Send + Sync {
+    stub_body(&declaration(), move |name, _, _, input, core| {
         let args = decode::<ActInput>(input).args;
         let mut answer = Answer {
             output: b"started".to_vec(),
@@ -449,23 +440,13 @@ impl CompiledBody for Body {
             InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {}
         }
         Ok(answer)
-    }
-
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(vec![])
-    }
+    })
 }
 
 fn build(far: &Arc<Far>) -> Build {
     chat_fixture::linked(far.clone())
         .with_outside(PORT, far.clone())
-        .with_pack(declaration(), Body)
+        .with_pack(declaration(), body())
 }
 
 fn put_offers(v: &mut Vault) {

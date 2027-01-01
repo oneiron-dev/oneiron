@@ -1,5 +1,6 @@
 //! One reservation per send, including a stream that breaks after visible text.
 use crate::inference;
+use crate::kept::refused_with;
 
 use core_gate::effect::{IntentKey, LookUp, OutsidePort, SendOutcome};
 use core_gate::host::named::Job;
@@ -18,7 +19,7 @@ use pack_model_routing::forms::{CallAnswered, StreamEvent};
 use pack_model_wire::Wire;
 use proofs_host::program::{read, wait_for, with};
 use proofs_host::seats::{Served, id};
-use proofs_host::{Answer, Authority, Route, Service, decode, done, frame, owner_call, refused};
+use proofs_host::{Answer, Authority, Route, Service, decode, done, frame, owner_call};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
@@ -438,16 +439,13 @@ fn disconnect_after_visible_text_never_replays_or_gives_back_the_take() {
     assert!(matches!(desk.again(&asked), CallAnswer::Held { .. }));
     disconnect();
     let (answer, events) = desk.end(&asked, &heard);
-    assert_eq!(
-        refused(answer).word,
-        pack_model_routing::words::NOT_CONFIRMED
-    );
+    refused_with(answer, pack_model_routing::words::NOT_CONFIRMED.as_str());
     assert_eq!(said(&events), "");
     desk.home.reopen();
     (0..3).for_each(|_| desk.turn());
-    assert_eq!(
-        refused(desk.again(&asked)).word,
-        pack_model_routing::words::NOT_CONFIRMED
+    refused_with(
+        desk.again(&asked),
+        pack_model_routing::words::NOT_CONFIRMED.as_str(),
     );
     assert_eq!(desk.credit(key), (Stage::Unknown, TAKE, 0));
 }

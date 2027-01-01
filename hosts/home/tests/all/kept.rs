@@ -1,4 +1,5 @@
 //! Observe real hook events through transcript files, CLI output and stored turns.
+use core_gate::CallAnswer;
 use host_node::door::DOOR_VAR;
 use host_node::hook::{CUT, OPEN_TURNS, REPLY_VIEW_VAR, SESSION_VAR, WROTE};
 use proofs_host::program::{Home, Seat, fed, note, said, text, with, world};
@@ -299,4 +300,24 @@ pub(crate) fn told<'s>(shown: &'s str, turn: &str) -> Option<&'s str> {
     shown
         .lines()
         .find(|line| line.starts_with("- your turn ") && line.contains(turn))
+}
+
+pub(crate) fn elsewhere(shown: &str) -> Vec<&str> {
+    shown
+        .lines()
+        .filter(|line| line.contains("another session of yours"))
+        .collect()
+}
+
+#[track_caller]
+pub(crate) fn refused_with(answer: CallAnswer, word: &str) {
+    assert_eq!(proofs_host::refused(answer).word.as_str(), word);
+}
+
+pub(crate) fn give_in_vault(home: &Home, seat: &Seat, powers: &[&str]) {
+    let grant = json!({
+        "holder": seat.holder(), "role": null, "powers": powers, "reach": "Vault",
+        "kind": "Ordinary", "line_maxima": {}, "widens": null,
+    });
+    home.owner("grant.give", grant);
 }

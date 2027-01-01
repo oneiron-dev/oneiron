@@ -16,5 +16,7 @@ mod recall;
 mod sandbox;
 #[path = "../seat_window_support/mod.rs"]
 mod seat_window_support;
+#[path = "../support_lab/mod.rs"]
+mod support_lab;
 
 proofs_home_all::modules!();

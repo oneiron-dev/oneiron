@@ -2,6 +2,7 @@
 
 pub use host_home::linked;
 
+use crate::support_lab::stub_body;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
@@ -10,8 +11,7 @@ use core_pack_api::decls::grant::Reach;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
+    ActInput, Answer, BodyForm, CompiledBody, Declaration, EffectDecl, Undo, VerbDecl, Version,
 };
 use host_node::{Host, Opening, door, forms::Forms};
 use pack_agent_dispatch::forms::{Advance, Advanced, Cause, WakeArgs, Woken};
@@ -199,21 +199,11 @@ fn answered(value: &impl Serialize) -> Answer {
     }
 }
 
-impl CompiledBody for ScriptedSlot {
-    fn pin(&self) -> Pin {
-        scripted_slot_declaration().pin()
-    }
-    fn call(
-        &self,
-        name: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        input: &[u8],
-        _: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
+pub fn slot_body(slot: ScriptedSlot) -> impl CompiledBody + Send + Sync {
+    stub_body(&scripted_slot_declaration(), move |name, _, _, input, _| {
         let bad = |_| Refusal::new(UNREADABLE, "scripted_slot input does not decode");
         let args = postcard::from_bytes::<ActInput>(input).map_err(bad)?.args;
-        let mut script = self.0.lock().unwrap();
+        let mut script = slot.0.lock().unwrap();
         if name == &DESCRIBE {
             let here = ModelHere {
                 ready: script.offline.is_none(),
@@ -260,16 +250,7 @@ impl CompiledBody for ScriptedSlot {
                 partial: None,
             },
         }))
-    }
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
+    })
 }
 
 pub fn scripted_catalogue() -> (Provider, Model, OfferRow, Season) {
@@ -397,7 +378,7 @@ impl SeatWindowVault {
     pub fn build_opening(&self) -> Opening {
         let mut opening = Self::linked(&self.machine);
         opening.compiled.push(scripted_slot_declaration());
-        opening.bodies.push(Arc::new(self.slot.clone()));
+        opening.bodies.push(Arc::new(slot_body(self.slot.clone())));
         opening
     }
 

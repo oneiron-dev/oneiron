@@ -1,8 +1,8 @@
 //! A child can change one block of its parent's view. Derivations must survive
 //! later edits and explain which layer set each field and which ceiling applied.
 use crate::seat_window_support::{
-    CapturedSlotRequest, ScriptedSlot, scripted_catalogue, scripted_slot_declaration, test_id,
-    text_joined, verified_forms,
+    CapturedSlotRequest, ScriptedSlot, scripted_catalogue, scripted_slot_declaration, slot_body,
+    test_id, text_joined, verified_forms,
 };
 use core_gate::core_body::part_a::setting;
 use core_gate::kinds::TABLE_RECEIPT;
@@ -318,7 +318,7 @@ fn opened(slot: &ScriptedSlot, handed: &Handed, heard: &Hearing) -> Vault {
             pack_agent_dispatch::declaration(),
             pack_agent_dispatch::body(),
         )
-        .with_pack(scripted_slot_declaration(), slot.clone());
+        .with_pack(scripted_slot_declaration(), slot_body(slot.clone()));
     let packs = build.compiled.clone();
     let mut vault = Vault::open(build);
     for pack in &packs {

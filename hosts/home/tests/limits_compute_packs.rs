@@ -1,18 +1,15 @@
 //! Default and owner-set limits on a fenced Code Mode import and a GPU order.
+use crate::support_lab::stub_body;
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Reach, pack_holder};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::View;
 use core_pack_api::runner;
 #[path = "local_job/fence.rs"]
 mod fence;
 use core_pack_api::FormWalker;
-use core_pack_api::{
-    ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
-    Pin, VerbDecl, Version,
-};
+use core_pack_api::{Answer, BodyForm, CompiledBody, Declaration, VerbDecl, Version};
 use host_home as _;
 use pack_code_mode::forms::{CodeSource, Execute, RunAnswer, RunState};
 use pack_code_mode::typed_prepare::ProgramLanguage;
@@ -35,49 +32,27 @@ fn declaration() -> Declaration {
     d
 }
 
-#[derive(Clone, Default)]
-struct Sample(Arc<Mutex<Vec<Duration>>>);
+type Waits = Arc<Mutex<Vec<Duration>>>;
 
-impl CompiledBody for Sample {
-    fn pin(&self) -> Pin {
-        declaration().pin()
-    }
-
-    fn call(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &[u8],
-        _: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
+fn sample_body(waits: Waits) -> impl CompiledBody + Send + Sync {
+    stub_body(&declaration(), move |_, _, _, _, _| {
         let left = runner::limit_wait(FIVE_MINUTES);
-        self.0.lock().unwrap().push(left);
+        waits.lock().unwrap().push(left);
         // Only the deadline case needs real elapsed time.
         if left < FIVE_MINUTES {
             std::thread::sleep(left);
         }
         Ok(Answer::default())
-    }
-
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        unreachable!("no hooks")
-    }
+    })
 }
 
 fn place() -> Place {
     Place::whole_world(Id::of(Purpose::new("sample.tests"), &[b"place"]))
 }
 
-fn vault(folder: &tempfile::TempDir, sample: Sample) -> Vault {
+fn vault(folder: &tempfile::TempDir, waits: Waits) -> Vault {
     let build = Build::default()
-        .with_pack(declaration(), sample)
+        .with_pack(declaration(), sample_body(waits))
         .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
         .with_pack(pack_gpu_jobs::declaration(), pack_gpu_jobs::body());
     let mut v = Vault::open(fence::runner(build, folder, |forms| {
@@ -127,12 +102,12 @@ fn job(arguments: usize) -> WorkloadPin {
 #[test]
 fn the_owner_can_shorten_the_default_code_deadline() {
     let folder = tempfile::tempdir().unwrap();
-    let sample = Sample::default();
-    let mut v = vault(&folder, sample.clone());
+    let waited = Waits::default();
+    let mut v = vault(&folder, waited.clone());
     let answer = run(&mut v);
     assert_eq!(answer.state, RunState::Finished);
     assert_eq!(answer.output, b"done\n");
-    let waits = || std::mem::take(&mut *sample.0.lock().unwrap());
+    let waits = || std::mem::take(&mut *waited.lock().unwrap());
     assert_eq!(waits(), [FIVE_MINUTES]);
     v.put_setting(pack_code_mode::keys::RUN_DEADLINE_MS, Value::Int(1_000));
     assert_eq!(run(&mut v).state, RunState::Expired);
@@ -147,7 +122,7 @@ fn the_owner_can_shorten_the_default_code_deadline() {
 #[test]
 fn a_workload_accepts_a_hundred_arguments_until_the_owner_sets_a_limit() {
     let folder = tempfile::tempdir().unwrap();
-    let mut v = vault(&folder, Sample::default());
+    let mut v = vault(&folder, Waits::default());
     let pinned: WorkloadRef = v.owner(pack_gpu_jobs::verbs::WORKLOAD_PIN, &job(100), place());
     let order = PlaceArgs {
         workload: pinned.workload,

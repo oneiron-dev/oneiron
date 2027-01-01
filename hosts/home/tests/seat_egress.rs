@@ -5,6 +5,7 @@ use crate::seat_window_support::chat::{
     CHAT, chat_call, completion, install, linked, measured, now as times_now, provider, register,
     role_call, text_part,
 };
+use crate::support_lab::stub_body;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use core_gate::core_body::part_b::checkin::{self, AnswerArgs};
 use core_gate::core_body::part_b::line::{LineArgs, LineSeen, READ as LINE_READ};
@@ -40,9 +41,9 @@ use proofs_host::openings::plain;
 mod fence;
 use core_pack_api::FormWalker;
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    FarAnswer, HookOutcome, HookPoint, InnerCall, LoginUse, MoneyOut, PayerLine, Pin, PortCall,
-    PortDecl, PortOperation, Quote as PackQuote, Reach as PortReach, Undo, VerbDecl, Version,
+    ActInput, Answer, BodyForm, CompiledBody, Declaration, EffectDecl, FarAnswer, InnerCall,
+    LoginUse, MoneyOut, PayerLine, PortCall, PortDecl, PortOperation, Quote as PackQuote,
+    Reach as PortReach, Undo, VerbDecl, Version,
 };
 use pack_budget_presets::policy::{
     Change, Class, Entry, Kind, Limit, LineKey, Scope as PolicyScope, Snapshot,
@@ -570,85 +571,65 @@ fn fixture_declaration(with_schedule: bool) -> Declaration {
     d
 }
 
-struct FixtureBody(bool);
+fn fixture_body(scheduled: bool) -> impl CompiledBody + Send + Sync {
+    stub_body(
+        &fixture_declaration(scheduled),
+        move |name, _cx, _view, input, core| {
+            let frame: ActInput = postcard::from_bytes(input)
+                .map_err(|_| Refusal::new(Name::new("egressfix.bad"), "bad frame"))?;
+            if *name == FIX_COMPACT {
+                let asked = chat_call(Bind::Purpose("compaction".into()), "compact this span");
 
-impl CompiledBody for FixtureBody {
-    fn pin(&self) -> Pin {
-        fixture_declaration(self.0).pin()
-    }
-
-    fn call(
-        &self,
-        name: &Name,
-        _cx: &ActContext,
-        _view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let frame: ActInput = postcard::from_bytes(input)
-            .map_err(|_| Refusal::new(Name::new("egressfix.bad"), "bad frame"))?;
-        if *name == FIX_COMPACT {
-            let asked = chat_call(Bind::Purpose("compaction".into()), "compact this span");
-
-            let inner_in = plain(&asked).encode();
-            return match core.call_verb(&model_verbs::GENERATE_UNKEPT, &inner_in) {
-                InnerCall::Done(bytes) => Ok(Answer {
-                    output: bytes,
-                    ..Answer::default()
-                }),
-                InnerCall::Held(h) => Ok(Answer::waiting_on(h)),
-                InnerCall::Refused(r) => Err(r),
-                InnerCall::DoneNotAtHand(_) => Err(Refusal::new(
-                    Name::new("egressfix.bad"),
-                    "compaction answer not at hand",
-                )),
+                let inner_in = plain(&asked).encode();
+                return match core.call_verb(&model_verbs::GENERATE_UNKEPT, &inner_in) {
+                    InnerCall::Done(bytes) => Ok(Answer {
+                        output: bytes,
+                        ..Answer::default()
+                    }),
+                    InnerCall::Held(h) => Ok(Answer::waiting_on(h)),
+                    InnerCall::Refused(r) => Err(r),
+                    InnerCall::DoneNotAtHand(_) => Err(Refusal::new(
+                        Name::new("egressfix.bad"),
+                        "compaction answer not at hand",
+                    )),
+                };
+            }
+            let (path, login) = if *name == FIX_SCHED_JOB {
+                ("/send".to_string(), None)
+            } else {
+                let parsed: FixArgs = postcard::from_bytes(&frame.args)
+                    .map_err(|_| Refusal::new(Name::new("egressfix.bad"), "bad args"))?;
+                let login = parsed.login.map(|h| LoginUse {
+                    login: h.login,
+                    account: h.account,
+                    destination: core_pack_api::decls::secret::Destination {
+                        host: FIX_HOST.into(),
+                        subdomains: false,
+                    },
+                });
+                (parsed.path, login)
             };
-        }
-        let (path, login) = if *name == FIX_SCHED_JOB {
-            ("/send".to_string(), None)
-        } else {
-            let parsed: FixArgs = postcard::from_bytes(&frame.args)
-                .map_err(|_| Refusal::new(Name::new("egressfix.bad"), "bad args"))?;
-            let login = parsed.login.map(|h| LoginUse {
-                login: h.login,
-                account: h.account,
-                destination: core_pack_api::decls::secret::Destination {
-                    host: FIX_HOST.into(),
-                    subdomains: false,
-                },
-            });
-            (parsed.path, login)
-        };
-        let req = RequestFrame {
-            host: FIX_HOST.into(),
-            method: "POST".into(),
-            path,
-            body: b"fixture-egress-payload".to_vec(),
-            login,
-            ..Default::default()
-        };
-        let op = if *name == FIX_METERED_NO_HOLD {
-            FIX_OP_METERED
-        } else {
-            FIX_OP_SEND
-        };
-        core.call_port(&PortCall::new(FIX_PORT, op), &req.encode(), None)
-            .journalled()?;
-        Ok(Answer {
-            output: b"queued".to_vec(),
-            ..Answer::default()
-        })
-    }
-
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(vec![])
-    }
+            let req = RequestFrame {
+                host: FIX_HOST.into(),
+                method: "POST".into(),
+                path,
+                body: b"fixture-egress-payload".to_vec(),
+                login,
+                ..Default::default()
+            };
+            let op = if *name == FIX_METERED_NO_HOLD {
+                FIX_OP_METERED
+            } else {
+                FIX_OP_SEND
+            };
+            core.call_port(&PortCall::new(FIX_PORT, op), &req.encode(), None)
+                .journalled()?;
+            Ok(Answer {
+                output: b"queued".to_vec(),
+                ..Answer::default()
+            })
+        },
+    )
 }
 
 fn named_server_entry(p: &Provider) -> Value {
@@ -663,6 +644,10 @@ fn named_server_entry(p: &Provider) -> Value {
         map.insert("account".into(), Value::Text(h.account.to_hex()));
     }
     Value::Map(map)
+}
+
+fn own_server(v: &mut Vault, host: &str) {
+    v.put_setting(wire_keys::CHAT_OWN_SERVER, Value::Text(host.into()));
 }
 
 fn put_servers(v: &mut Vault, providers: &[&Provider]) {
@@ -714,9 +699,9 @@ fn open_egress_vault(fixture: Fixture<'_>) -> (Vault, Arc<RecordingPort>) {
     let build = linked(port.clone()).with_outside(FIX_PORT, port.clone());
     let build = match fixture {
         Fixture::Models => build,
-        Fixture::Charges => build.with_pack(fixture_declaration(false), FixtureBody(false)),
+        Fixture::Charges => build.with_pack(fixture_declaration(false), fixture_body(false)),
         Fixture::Scheduled(runs) => fence::runner(
-            build.with_pack(fixture_declaration(true), FixtureBody(true)),
+            build.with_pack(fixture_declaration(true), fixture_body(true)),
             runs,
             |forms| forms.bytes(FIX_FORM),
         ),
@@ -846,10 +831,7 @@ fn free_and_plan_calls_run_with_no_allowance_and_hold_when_allowance_is_used_up(
     let free_prov = provider("free-box", "127.0.0.1:18002", None);
     let legacy_free_prov = provider("legacy-free", "own-free.invalid", None);
     put_servers(&mut v, &[&plan_prov, &free_prov]);
-    v.put_setting(
-        wire_keys::CHAT_OWN_SERVER,
-        Value::Text("own-free.invalid".into()),
-    );
+    own_server(&mut v, "own-free.invalid");
     model(
         &mut v,
         place,
@@ -966,10 +948,7 @@ fn pay_by_use_without_live_take_sends_zero_bytes_at_all_three_exits() {
     );
     let openai_paid_prov = provider("openai-paid", "api.openai.com", Some(paid_login));
     put_servers(&mut v, &[&paid_prov, &cash_named_prov]);
-    v.put_setting(
-        wire_keys::CHAT_OWN_SERVER,
-        Value::Text("own-cash.invalid".into()),
-    );
+    own_server(&mut v, "own-cash.invalid");
     model(
         &mut v,
         place,
@@ -1676,7 +1655,7 @@ fn exit2_awaited_metered_send_rechecks_limits_line_cap_and_quote_at_dispatch() {
         (host_credit.into(), credit_line),
         (host_cash.into(), cash_line),
     ]);
-    v.put_setting(wire_keys::CHAT_OWN_SERVER, Value::Text(host_credit.into()));
+    own_server(&mut v, host_credit);
     let routes = [
         ("tight", host_credit),
         ("pause", host_credit),
@@ -1776,7 +1755,7 @@ fn exit2_awaited_metered_send_rechecks_limits_line_cap_and_quote_at_dispatch() {
     assert_eq!(denied.word, Some(Name::new("gate.meter_unavailable")));
     port.script().fail_quote = false;
 
-    v.put_setting(wire_keys::CHAT_OWN_SERVER, Value::Text(host_cash.into()));
+    own_server(&mut v, host_cash);
     let cash_auth = cash_limit(host_cash, owner.0, place, 50, Kind::Authority, "cash-auth");
     let cash_rev1 = post_limits(&mut v, "exit2-cash", place, None, vec![cash_auth.clone()]);
     let queued = queue_legacy(&mut v, "exit2-cash-revoke", "cash-rev", cash_line);
@@ -1825,10 +1804,7 @@ fn sealed_egress_decision_room_and_shortfall_cover_pause_cash_ceiling_and_projec
         (legacy_cash_host.into(), cash_line),
     ]);
     put_servers(&mut v, &[&named_prov]);
-    v.put_setting(
-        wire_keys::CHAT_OWN_SERVER,
-        Value::Text(legacy_credit_host.into()),
-    );
+    own_server(&mut v, legacy_credit_host);
     model(
         &mut v,
         place,
@@ -1870,10 +1846,7 @@ fn sealed_egress_decision_room_and_shortfall_cover_pause_cash_ceiling_and_projec
     denied(&mut v, "named", "pause-named", 0);
     denied(&mut v, "leg-credit", "pause-legacy", 0);
 
-    v.put_setting(
-        wire_keys::CHAT_OWN_SERVER,
-        Value::Text(legacy_cash_host.into()),
-    );
+    own_server(&mut v, legacy_cash_host);
     let cash_ceiling_only = cash_limit(
         legacy_cash_host,
         owner.0,
@@ -1892,10 +1865,7 @@ fn sealed_egress_decision_room_and_shortfall_cover_pause_cash_ceiling_and_projec
     set_item_cap(&mut v, cash_line, 200);
     denied(&mut v, "leg-cash", "cash-ceiling-only-call", 0);
 
-    v.put_setting(
-        wire_keys::CHAT_OWN_SERVER,
-        Value::Text(legacy_credit_host.into()),
-    );
+    own_server(&mut v, legacy_credit_host);
     let scope = |v: &mut Vault, previous: &Entry, cap| {
         let mut limits = Vec::new();
         for provider in credits {

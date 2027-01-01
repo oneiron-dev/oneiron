@@ -1,7 +1,9 @@
 //! Only the Owner's decision about this exact quoted act can release a metered send.
 //! The port records actual dispatches, including ones for which it loses the answer.
 
+use crate::kept::refused_with;
 use crate::seat_window_support::chat;
+use crate::support_lab::stub_body;
 use core_gate::core_body::part_b::{
     checkin::{
         self, ANSWER, AnswerArgs, AskArgs, Author, Mode as CheckinMode, ModeChange, ModeRow,
@@ -19,17 +21,17 @@ use core_gate::tick::{TickBudget, TickReport};
 use core_gate::types::{CallAnswer, CallId, CallReq, ReceiptEnd};
 use core_line::{HeldFor, HoldStage, KEY_CAP, LineId, Unit, UnitClass, cap_place};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::{Loss, Value as SettingValue};
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{RowKey, View};
+use core_pack_api::rows::store::RowKey;
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    FarAnswer, HookOutcome, HookPoint, MoneyOut, PayerLine, Pin, PortCall, PortDecl, PortOperation,
-    Quote as DeclQuote, Reach as PortReach, Undo, VerbDecl, Version,
+    ActInput, Answer, BodyForm, CompiledBody, Declaration, EffectDecl, FarAnswer, MoneyOut,
+    PayerLine, PortCall, PortDecl, PortOperation, Quote as DeclQuote, Reach as PortReach, Undo,
+    VerbDecl, Version,
 };
 use pack_notes::forms::{CreateArgs as NoteCreateArgs, Created as NoteCreated};
 use pack_tasks::forms::{
@@ -103,30 +105,8 @@ fn bill_declaration() -> Declaration {
 const BUY_CREDIT: Name = Name::new("bill.buy_credit");
 const BUY_COMPUTE: Name = Name::new("bill.buy_compute");
 
-struct BillBody;
-impl CompiledBody for BillBody {
-    fn pin(&self) -> Pin {
-        bill_declaration().pin()
-    }
-
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(vec![])
-    }
-
-    fn call(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
+fn bill_body() -> impl CompiledBody + Send + Sync {
+    stub_body(&bill_declaration(), move |_, _, _, input, core| {
         let frame: ActInput = decode(input);
         core.call_port(&PortCall::new(WIRE, SEND), &frame.args, None)
             .journalled()?;
@@ -134,7 +114,7 @@ impl CompiledBody for BillBody {
             output: b"dispatched".to_vec(),
             ..Answer::default()
         })
-    }
+    })
 }
 
 #[derive(Default)]
@@ -198,7 +178,7 @@ fn open_vault() -> (Vault, Arc<Recorder>) {
     let (filing, files) = large_files::filing();
     let build = Build::default()
         .with_pack(filing.clone(), files)
-        .with_pack(bill_declaration(), BillBody)
+        .with_pack(bill_declaration(), bill_body())
         .with_pack(pack_notes::declaration(), pack_notes::body())
         .with_pack(pack_tasks::declaration(), pack_tasks::body())
         .with_outside(WIRE, recorder.clone());
@@ -505,10 +485,7 @@ fn hold_within_cap_single_open_ask_repeated_ticks_and_reopen_preserves_quote_fac
     let mut forged = terms.clone();
     forged.price_revision = id("forged-price-rev");
     let again = repeat(&mut v);
-    assert_eq!(
-        refused(v.host().call_quoted(again, &forged)).word.as_str(),
-        "gate.meter_conflict"
-    );
+    refused_with(v.host().call_quoted(again, &forged), "gate.meter_conflict");
     let mut changed = repeat(&mut v);
     changed.input = input(cash.line, ceiling, b"tampered-hyperparams");
     refused(v.host().call_quoted(changed, &terms));
@@ -522,17 +499,12 @@ fn hold_within_cap_single_open_ask_repeated_ticks_and_reopen_preserves_quote_fac
         presented: v.proof_of(other, &bob.key),
         ..req.clone()
     };
-    assert_eq!(
-        refused(v.host().call_quoted(other_req, &reused))
-            .word
-            .as_str(),
-        "gate.meter_conflict"
+    refused_with(
+        v.host().call_quoted(other_req, &reused),
+        "gate.meter_conflict",
     );
     let plain = repeat(&mut v);
-    assert_eq!(
-        refused(v.host().call(plain)).word.as_str(),
-        "gate.meter_conflict"
-    );
+    refused_with(v.host().call(plain), "gate.meter_conflict");
 
     v.give(
         Holder::person(bob.person),
@@ -701,10 +673,7 @@ fn yes_is_not_a_cap_raise_tightened_cap_competing_hold_restrictions_and_one_book
     over.terms.tariff_duration_ms = None;
     over.terms.expiry = Moment(v.now() + 10_000);
     over.terms.absolute_end = Moment(v.now() + 30_000);
-    assert_eq!(
-        refused(over.submit(&mut v)).word.as_str(),
-        "gate.meter_no_room"
-    );
+    refused_with(over.submit(&mut v), "gate.meter_no_room");
     assert!(quote_asks(&mut v).is_empty());
     for review in v.open_asks() {
         assert!(review.quote.is_none());
@@ -748,10 +717,7 @@ fn yes_is_not_a_cap_raise_tightened_cap_competing_hold_restrictions_and_one_book
 
     let mut alias = cash.order(&mut v, &price, "alias", 10);
     alias.terms.quote.provider = "acme-gpu-eu-alias".into();
-    assert_eq!(
-        refused(alias.submit(&mut v)).word.as_str(),
-        "gate.meter_unavailable"
-    );
+    refused_with(alias.submit(&mut v), "gate.meter_unavailable");
     assert!(quote_asks(&mut v).is_empty());
     assert_eq!(recorder.sends(), 0);
     v.host()
@@ -815,16 +781,14 @@ fn mismatched_quote_price_revision_expired_revoked_denied_cancelled_vetoed_and_f
         effect: ask_b.effect,
         ..yes.clone()
     };
-    assert_eq!(
-        refused(v.owner_answer(ANSWER, &wrong, home()))
-            .word
-            .as_str(),
-        "checkin.other_effect"
+    refused_with(
+        v.owner_answer(ANSWER, &wrong, home()),
+        "checkin.other_effect",
     );
     let stop = answer(&ask_a, Reply::StopAsking);
-    assert_eq!(
-        refused(v.owner_answer(ANSWER, &stop, home())).word.as_str(),
-        "gate.quote_answer_only"
+    refused_with(
+        v.owner_answer(ANSWER, &stop, home()),
+        "gate.quote_answer_only",
     );
     v.give(
         Holder::person(charlie.person),
@@ -840,11 +804,9 @@ fn mismatched_quote_price_revision_expired_revoked_denied_cancelled_vetoed_and_f
     );
 
     for who in [bob, charlie] {
-        assert_eq!(
-            refused(v.call_as(&who.key, ANSWER, &yes, home()))
-                .word
-                .as_str(),
-            "gate.quote_owner_only"
+        refused_with(
+            v.call_as(&who.key, ANSWER, &yes, home()),
+            "gate.quote_owner_only",
         );
     }
     let forged_row = permission(
@@ -939,10 +901,7 @@ fn mismatched_quote_price_revision_expired_revoked_denied_cancelled_vetoed_and_f
     let before = expiring(&mut v, "expired-before-answer");
     v.machine.later(2_500);
     let late = answer(&before, Reply::ApproveOnce);
-    assert_eq!(
-        refused(v.owner_answer(ANSWER, &late, home())).word.as_str(),
-        "checkin.closed"
-    );
+    refused_with(v.owner_answer(ANSWER, &late, home()), "checkin.closed");
     v.tick_after(100);
     v.tick_after(100);
     assert!(quote_asks(&mut v).is_empty());

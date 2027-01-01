@@ -1,6 +1,8 @@
 //! A proposal binds the exact edit and current approving holder. It grants no
 //! authority to the caller, the guest, or any pack in the call chain.
 
+use crate::kept::refused_with;
+use crate::support_lab::stub_body;
 use core_gate::core_body::{
     part_a::{
         pack::{self, VerbListed},
@@ -28,11 +30,11 @@ use core_pack_api::rows::memory::{
     NewRecord, RecordId, Source, TABLE_RECORD, WriteContext, Writer, WriterClass, record_key,
 };
 use core_pack_api::rows::scope::{Place, level};
-use core_pack_api::rows::store::{KindDecl, Shape, View};
+use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::runner::{FENCE_JS_IN_PROGRAM, InProgramFence};
 use core_pack_api::{
-    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, InnerCall, Pin, RolePreset, Undo, VerbDecl, Version,
+    ActInput, Answer, BodyForm, CompiledBody, Declaration, EffectDecl, InnerCall, RolePreset, Undo,
+    VerbDecl, Version,
 };
 use core_setting::{ChangeRow, TABLE_CHANGE};
 use host_node::forms::Forms;
@@ -160,22 +162,9 @@ enum RelayOut {
     Held(HeldId),
 }
 
-struct Body(Declaration);
-
-impl CompiledBody for Body {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-
-    fn call(
-        &self,
-        verb: &Name,
-        cx: &ActContext,
-        view: &dyn View,
-        input: &[u8],
-        core: &dyn CoreCalls,
-    ) -> Result<Answer, Refusal> {
-        let bad = |why| Refusal::new(self.0.words.error_words[0].clone(), why);
+fn body(own: Declaration) -> impl CompiledBody + Send + std::marker::Sync {
+    stub_body(&own.clone(), move |verb, cx, view, input, core| {
+        let bad = |why| Refusal::new(own.words.error_words[0].clone(), why);
         let frame: ActInput =
             postcard::from_bytes(input).map_err(|_| bad("unreadable input frame"))?;
         let write = WriteContext {
@@ -199,7 +188,7 @@ impl CompiledBody for Body {
             };
             let (RecordId(id), batch) =
                 core.memory()
-                    .put_record(view, &self.0.kinds[0], &write, record)?;
+                    .put_record(view, &own.kinds[0], &write, record)?;
             answer.batch = batch;
             answer.output = postcard::to_allocvec(&id).unwrap();
         } else if [ARCHIVE, DROP].contains(verb) {
@@ -231,17 +220,7 @@ impl CompiledBody for Body {
             return Err(bad("unknown verb"));
         }
         Ok(answer)
-    }
-
-    fn hook(
-        &self,
-        _: &Name,
-        _: &ActContext,
-        _: &dyn View,
-        _: &HookPoint,
-    ) -> Result<Vec<HookOutcome>, Refusal> {
-        unreachable!("no hook declared")
-    }
+    })
 }
 
 const NAMESPACE: Purpose = Purpose::new("claim_settings_take_proposals");
@@ -264,7 +243,7 @@ fn setup() -> Vault {
         .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
         .with_in_program_runner(FENCE_JS_IN_PROGRAM, fence.clone());
     for pack in &packs {
-        build = build.with_pack(pack.clone(), Body(pack.clone()));
+        build = build.with_pack(pack.clone(), body(pack.clone()));
     }
     let mut v = Vault::open(build);
     v.install(&pack_code_mode::declaration());
@@ -738,15 +717,15 @@ fn rejects_unrelated_risky_keys_forged_lookalikes_import_settles_and_unseen_sour
     let relayed = refused(v.owner_answer(RELAY_SET, &import, home()));
     assert_eq!(relayed.word, Name::new("gate.admission_not_own_act"));
     let trusted = feed.set("trusted");
-    assert_eq!(
-        refused(v.owner_answer(RELAY_SET, &trusted, home())).word,
-        owner_only
+    refused_with(
+        v.owner_answer(RELAY_SET, &trusted, home()),
+        owner_only.as_str(),
     );
 
     for actor in [outsider, other_only] {
-        assert_eq!(
-            refused(v.call_as(&actor.key, SET_AT_ROW, &trusted, home())).word,
-            missing_power
+        refused_with(
+            v.call_as(&actor.key, SET_AT_ROW, &trusted, home()),
+            missing_power.as_str(),
         );
     }
     let missing = Feed(Id::of(NAMESPACE, &[b"missing-row"]));

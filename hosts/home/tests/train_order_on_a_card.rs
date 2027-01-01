@@ -1,5 +1,6 @@
 //! The fake two-card driver chooses a device. The staged training program runs on CPU.
 //! See train_order_on_a_card.sh for the run on a real card.
+use crate::kept::give_in_vault;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::{CompareRule, PlaceKind, SetBy, Sync, Value as SettingValue};
 use host_home::linked::linked;
@@ -89,18 +90,7 @@ fn the_setting_says_every_unit_of_every_orderer_on_this_machine_reads_these() {
 
     let shared = "/opt/owner-shared";
     let paths = json!({"List": [{"Text": shared}]});
-    lab.c.owner(
-        "grant.give",
-        json!({
-            "holder": lab.c.team.lead.holder(),
-            "role": null,
-            "powers": ["setting.set"],
-            "reach": "Vault",
-            "kind": "Ordinary",
-            "line_maxima": {},
-            "widens": null,
-        }),
-    );
+    give_in_vault(&lab.c, &lab.c.team.lead, &["setting.set"]);
     let refused = lab.c.call_as(
         &lab.c.team.lead,
         &Value::Null,

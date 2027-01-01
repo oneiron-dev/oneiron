@@ -1,3 +1,4 @@
+use crate::kept::give_in_vault;
 use core_gate::core_body::part_b::people::WhoIsIn;
 use core_pack_api::decls::people::{PersonId, PersonKind};
 use core_pack_api::rows::store::View;
@@ -530,11 +531,7 @@ fn a_bind_the_caller_may_not_make_is_told_by_the_landed_word_and_the_seat_stands
     assert_eq!(root_lead(&home), Some(nova));
     assert_eq!(bound(&home), BTreeMap::new());
 
-    let power = json!({
-        "holder": admin.holder(), "role": null, "powers": [BIND], "reach": "Vault",
-        "kind": "Ordinary", "line_maxima": {}, "widens": null,
-    });
-    home.owner("grant.give", power);
+    give_in_vault(&home, &admin, &[BIND]);
     assert_eq!(run(), did(nova, caller, BOUND));
     let to_bea = ["--agent", text(&agent.id), "--behind", text(&person.id)];
     let named = step(&home, &admin, to_bea);

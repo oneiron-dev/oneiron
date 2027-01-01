@@ -1,5 +1,5 @@
 //! Forks share one seat and key folder. Each session owns its turn and the notes it writes.
-use crate::kept::{Kept, open_turn, write_note};
+use crate::kept::{Kept, elsewhere, open_turn, write_note};
 use host_home::linked::linked;
 use host_node::hook::{REPLY_VIEW_VAR, WROTE, utc_text};
 use proofs_host::program::{Seat, fed, note, said, text, with};
@@ -145,13 +145,6 @@ impl Desk {
             assert!(shown.contains(&part), "{part}\n{shown}");
         }
     }
-}
-
-fn elsewhere(shown: &str) -> Vec<&str> {
-    shown
-        .lines()
-        .filter(|line| line.contains("another session of yours"))
-        .collect()
 }
 
 #[test]

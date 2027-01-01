@@ -1,5 +1,6 @@
 //! Compare the running host's WebSocket and Unix doors before and after a live rebind.
 
+use crate::kept::give_in_vault;
 use crate::mcp_wire::{connect, free_loopback_addr};
 use core_pack_api::base::hex;
 use host_node::door::{self, OwnKey, RawAnswer, ws_client};
@@ -64,21 +65,6 @@ fn rebind_explicit(home: &mut Home, restart: bool) -> String {
     panic!("explicit WebSocket port taken on all five attempts");
 }
 
-fn give_vault_powers(home: &Home, seat: &Seat, powers: &[&str]) {
-    home.owner(
-        "grant.give",
-        json!({
-            "holder": seat.holder(),
-            "role": null,
-            "powers": powers,
-            "reach": "Vault",
-            "kind": "Ordinary",
-            "line_maxima": {},
-            "widens": null,
-        }),
-    );
-}
-
 fn ws_call<S: Read + Write>(
     wire: &mut ws_client::Wire<S>,
     key: &OwnKey,
@@ -124,7 +110,7 @@ fn default_listener_serves_without_flags_or_setting_and_matches_unix_door() {
     assert_eq!(setting["mark"], json!("Risky"));
 
     let mia = home.seat("mia");
-    give_vault_powers(&home, &mia, &["memory.read", "memory.write"]);
+    give_in_vault(&home, &mia, &["memory.read", "memory.write"]);
     home.never_ask();
     let mia_key = mia.key();
 
@@ -179,7 +165,7 @@ fn default_listener_serves_without_flags_or_setting_and_matches_unix_door() {
     // Home normally passes optional flags to `run`.
     let mut bare = Home::of_its_own(&[]);
     let bare_seat = bare.seat("bare");
-    give_vault_powers(&bare, &bare_seat, &["memory.read"]);
+    give_in_vault(&bare, &bare_seat, &["memory.read"]);
 
     bare.stop();
     let mut bare_proc = bare
@@ -212,7 +198,7 @@ fn live_setting_change_rebinds_without_restart_and_persists_across_restart() {
     let initial_addr = home.ws_door();
     let mia = home.seat("mia");
     // Give Mia `setting.set` too: `machine.ws_listen` is Risky, so she must still be refused.
-    give_vault_powers(&home, &mia, &["memory.read", "memory.write", "setting.set"]);
+    give_in_vault(&home, &mia, &["memory.read", "memory.write", "setting.set"]);
     let mia_key = mia.key();
 
     let attempted = home.call_as(
@@ -317,7 +303,7 @@ fn unverified_upgrades_get_http_401_and_concurrent_connections_do_not_block() {
     let mia = home.seat("mia");
     let bob = home.seat("bob");
     for seat in [&mia, &bob] {
-        give_vault_powers(&home, seat, &["memory.read", "memory.write"]);
+        give_in_vault(&home, seat, &["memory.read", "memory.write"]);
     }
     home.never_ask();
     let mia_key = mia.key();
