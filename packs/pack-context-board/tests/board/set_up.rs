@@ -53,7 +53,7 @@ pub enum Fills {
     Refuses,
 }
 
-pub fn shelf(pack: Name, fills: Fills) -> (Declaration, impl CompiledBody) {
+pub fn shelf(pack: Name, fills: Fills, kind: Name) -> (Declaration, impl CompiledBody) {
     let entry = under(&pack, "board_section");
     let open = under(&pack, "open");
     let form = under(&pack, "form.open");
@@ -78,7 +78,7 @@ pub fn shelf(pack: Name, fills: Fills) -> (Declaration, impl CompiledBody) {
             .map(|word| word.trim_end_matches('?'))
             .filter(|word| !word.is_empty());
         let filter = Filter {
-            kinds: vec![proofs_test_client::kinds::NOTE],
+            kinds: vec![kind.clone()],
             inside: Some(call.cx.place),
             written: Window::ALWAYS,
         };
@@ -150,7 +150,7 @@ pub fn shelf(pack: Name, fills: Fills) -> (Declaration, impl CompiledBody) {
 pub fn vault(fillers: &[(Name, Fills)]) -> Vault {
     let mut build = build(pack_context_board::body());
     for (pack, fills) in fillers {
-        let (declaration, body) = shelf(pack.clone(), *fills);
+        let (declaration, body) = shelf(pack.clone(), *fills, proofs_test_client::kinds::NOTE);
         build = build.with_pack(declaration, body);
     }
     installed(build)

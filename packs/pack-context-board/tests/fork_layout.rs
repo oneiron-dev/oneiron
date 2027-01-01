@@ -1,5 +1,5 @@
-//! Real dispatch children. The seat queues actions and records each public reply.
-//! The filler independently records which layout the board sent for that run.
+//! A dispatch seat can read its own replies, but forwarding a child's act is blind.
+//! Observe the real board and spawn replies separately, under the run proved by the Gate.
 
 #[path = "fork_layout/context.rs"]
 mod context;
@@ -20,7 +20,7 @@ use core_pack_api::decls::grant::powers;
 use core_pack_api::decls::people::PersonId;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::RowKey;
-use core_pack_api::{ActInput, CompiledBody, Declaration, InnerCall, Narrowing};
+use core_pack_api::{ActInput, AnswerNotAtHand, CompiledBody, Declaration, InnerCall, Narrowing};
 use core_pack_api::{BodyForm, EffectDecl, Undo, VerbDecl, Version};
 use pack_agent_definitions::forms::{
     AdmitArgs, Bound, Definition, MadeFromArgs, MadeSeen, SaveArgs, Saved,
@@ -35,12 +35,11 @@ use pack_context_board::forms::{
 };
 use pack_context_board::{kinds, layout::Layout, verbs as board};
 use proofs_host::{
-    Vault, decode,
+    Build, Vault, decode,
     openings::{overlaid, plain},
 };
 use serde::{Serialize, de::DeserializeOwned};
-use set_up::{Fills, SHELF, home, note, shelf, step};
-use std::collections::VecDeque;
+use set_up::{Fills, SHELF, home, section, shelf, step};
 use std::sync::{Arc, Mutex};
 use support::{answer, probe};
 
@@ -61,8 +60,8 @@ struct Act {
 #[derive(Default)]
 struct Script {
     child: Option<Id>,
-    pending: VecDeque<Act>,
-    last: Option<Result<Vec<u8>, Refusal>>,
+    pending: Option<Act>,
+    direct: Option<Vec<u8>>,
     section: Option<SectionRequest>,
 }
 
@@ -116,27 +115,28 @@ fn desk(queue: Arc<Mutex<Script>>) -> (Declaration, impl CompiledBody) {
         let next = {
             let mut script = queue.lock().unwrap();
             if script.child == Some(run.id) {
-                script.pending.pop_front()
+                script.pending.take()
             } else {
                 None
             }
         };
         if let Some(act) = next {
-            let outcome = if act.by_the_seat {
-                call.core.call_verb(&act.verb, &act.input)
+            if act.by_the_seat {
+                let reply = call.core.call_verb(&act.verb, &act.input);
+                let InnerCall::Done(bytes) = reply else {
+                    panic!("{} did not complete: {reply:?}", act.verb);
+                };
+                queue.lock().unwrap().direct = Some(bytes);
             } else {
                 let scope = Narrowing {
                     verbs: None,
                     place: Some(home()),
                 };
-                call.core.forward(&act.verb, &act.input, &scope)
-            };
-            let mut script = queue.lock().unwrap();
-            script.last = Some(match outcome {
-                InnerCall::Done(bytes) => Ok(bytes),
-                InnerCall::Refused(why) if script.pending.is_empty() => Err(why),
-                other => panic!("{} did not complete: {other:?}", act.verb),
-            });
+                assert_eq!(
+                    call.core.forward(&act.verb, &act.input, &scope),
+                    InnerCall::DoneNotAtHand(AnswerNotAtHand::Withheld)
+                );
+            }
         }
         let steps: u64 = run.left.map_or(0, |left| decode(&left));
         let left = postcard::to_allocvec(&(steps + 1)).expect("plain data");
@@ -148,6 +148,45 @@ fn desk(queue: Arc<Mutex<Script>>) -> (Declaration, impl CompiledBody) {
         }))
     });
     (d, body)
+}
+
+struct Target {
+    child: Id,
+    verb: Name,
+    reply: Option<Result<Vec<u8>, Refusal>>,
+}
+
+type Watch = Arc<Mutex<Option<Target>>>;
+
+fn watched(
+    declaration: Declaration,
+    body: impl CompiledBody,
+    watch: Watch,
+) -> (Declaration, impl CompiledBody) {
+    let body = overlaid(
+        &declaration,
+        body,
+        move |body, name, cx, view, input, core| {
+            let run = core.agent_run()?;
+            let answer = body.call(name, cx, view, input, core);
+            if let Some(target) = watch.lock().unwrap().as_mut()
+                && target.child == run.id
+                && &target.verb == name
+            {
+                let reply = answer
+                    .as_ref()
+                    .map(|a| a.output.clone())
+                    .map_err(Refusal::clone);
+                assert!(
+                    target.reply.replace(reply).is_none(),
+                    "duplicate {name} in {}",
+                    run.id
+                );
+            }
+            Some(answer)
+        },
+    );
+    (declaration, body)
 }
 
 fn view_of(frame: &Frame, section: &str) -> Option<SectionView> {
@@ -162,6 +201,7 @@ fn view_of(frame: &Frame, section: &str) -> Option<SectionView> {
 struct World {
     vault: Vault,
     script: Arc<Mutex<Script>>,
+    target: Watch,
     saved: Saved,
     prompt: RowKey,
 }
@@ -189,7 +229,8 @@ impl World {
     fn open() -> World {
         let script = Arc::new(Mutex::new(Script::default()));
         let watch = script.clone();
-        let (shelf, body) = shelf(SHELF, Fills::Notes);
+        // The test Notes pack owns the notes prefix but lacks Dispatch's notes.create and notes.list.
+        let (shelf, body) = shelf(SHELF, Fills::Notes, Name::new("memory.record"));
         let body = overlaid(&shelf, body, move |_, name, _, _, input, core| {
             if *name == SHELF_FILLS
                 && let Some(run) = core.agent_run()
@@ -202,20 +243,29 @@ impl World {
             None
         });
         let (desk, seat) = desk(script.clone());
-        let build = fixtures::build(pack_context_board::body())
+        let target = Watch::default();
+        let (board, board_body) = watched(
+            pack_context_board::declaration(),
+            pack_context_board::body(),
+            target.clone(),
+        );
+        let (dispatch, dispatch_body) = watched(
+            pack_agent_dispatch::declaration(),
+            pack_agent_dispatch::body(),
+            target.clone(),
+        );
+        let build = Build::default()
+            .with_pack(board, board_body)
             .with_pack(shelf, body)
             .with_pack(
                 pack_agent_definitions::declaration(),
                 pack_agent_definitions::body(),
             )
-            .with_pack(
-                pack_agent_dispatch::declaration(),
-                pack_agent_dispatch::body(),
-            )
+            .with_pack(dispatch, dispatch_body)
             .with_pack(desk, seat);
         let mut vault = support::installed(build);
         vault.never_ask_for_reversible_work();
-        let prompt = note(&mut vault, "the child's brief", home());
+        let prompt = vault.keep_record("the child's brief", home());
         let bound = [
             board::FRAME_BUILD,
             board::FRAME_PEEK,
@@ -226,7 +276,6 @@ impl World {
             dispatch::SPAWN,
             agentdef::GET,
             agentdef::SEAT_OF,
-            proofs_test_client::verbs::PUT,
             powers::READ,
         ];
         let fields = Definition {
@@ -261,6 +310,7 @@ impl World {
         World {
             vault,
             script,
+            target,
             saved,
             prompt,
         }
@@ -286,22 +336,45 @@ impl World {
 
     /// Each tick advances the scripted child by at most one forwarded action.
     fn run(&mut self, child: Id, acts: impl IntoIterator<Item = Act>) -> Result<Vec<u8>, Refusal> {
-        let pending: VecDeque<_> = acts.into_iter().collect();
-        let limit = 12 * pending.len();
         *self.script.lock().unwrap() = Script {
             child: Some(child),
-            pending,
             ..Script::default()
         };
-        for _ in 0..limit {
-            self.vault.tick_reports(1);
-            let mut script = self.script.lock().unwrap();
-            if script.pending.is_empty() {
-                script.child = None;
-                return script.last.take().expect("the seat received a reply");
+        let mut acts = acts.into_iter().peekable();
+        while let Some(act) = acts.next() {
+            let verb = act.verb.clone();
+            let direct = act.by_the_seat;
+            *self.target.lock().unwrap() = Some(Target {
+                child,
+                verb: verb.clone(),
+                reply: None,
+            });
+            self.script.lock().unwrap().pending = Some(act);
+            for _ in 0..12 {
+                self.vault.tick_reports(1);
+                if self.script.lock().unwrap().pending.is_none() {
+                    break;
+                }
             }
+            let mut script = self.script.lock().unwrap();
+            assert!(
+                script.pending.is_none(),
+                "child {child} did not submit {verb}"
+            );
+            let target = self.target.lock().unwrap().take().unwrap();
+            let reply = target
+                .reply
+                .unwrap_or_else(|| panic!("child {child} never reached {verb}"));
+            if direct {
+                assert_eq!(script.direct.take().unwrap(), *reply.as_ref().unwrap());
+            }
+            if acts.peek().is_none() {
+                script.child = None;
+                return reply;
+            }
+            reply.unwrap_or_else(|why| panic!("{verb} refused: {why:?}"));
         }
-        panic!("child {child} did not consume every step")
+        panic!("expected at least one child act")
     }
 
     fn read<T: DeserializeOwned>(&mut self, child: Id, acts: impl IntoIterator<Item = Act>) -> T {
@@ -313,7 +386,7 @@ impl World {
 #[test]
 fn the_seats_own_look_at_the_board_in_a_child_is_laid_out_as_the_child_is() {
     let mut w = World::open();
-    let first = note(&mut w.vault, "the first turn", home());
+    let first = w.vault.keep_record("the first turn", home());
     let layout = LayoutEdits {
         edits: vec![
             LayoutEdit::Fold {
@@ -328,9 +401,16 @@ fn the_seats_own_look_at_the_board_in_a_child_is_laid_out_as_the_child_is() {
         ],
     };
     let _: LayoutStaged = w.vault.owner(board::LAYOUT_SET, &layout, home());
-    let _: Frame = w
+    let parent: Frame = w
         .vault
         .owner(board::FRAME_BUILD, &of_turn("parent one", &first), home());
+    let shelf = section(&parent, "shelf");
+    assert!(
+        shelf
+            .lines
+            .iter()
+            .any(|line| line.row.as_ref() == Some(&first))
+    );
     let child = w.child("one");
     let check = |w: &mut World, expected| {
         let frame: Frame = w.read(

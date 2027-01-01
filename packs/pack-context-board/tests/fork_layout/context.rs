@@ -133,7 +133,7 @@ impl World {
             value: FieldValue::Folded(true),
         };
         let (edits, plain) = making(fold, "its own", turn);
-        // No filler: its section is made from every note here, what the child was asked too.
+        // The filler would include the prompt in its own sources and mask a missing view dependency.
         let plain = BuildArgs {
             filler: None,
             ..plain
@@ -193,7 +193,7 @@ impl World {
 #[test]
 fn a_change_goes_on_to_the_childs_own_child_and_into_the_first_edit_of_its_view() {
     let mut w = World::open();
-    let first = note(&mut w.vault, "the first turn", home());
+    let first = w.vault.keep_record("the first turn", home());
     let one = w.child_in("one", saying("mine", BEDS));
     assert_eq!(w.says(one, [BEDS, GATE]), [1, 0]);
     let two = w.grandchild_in(one, "two", saying("theirs", GATE));
@@ -231,8 +231,8 @@ fn a_change_goes_on_to_the_childs_own_child_and_into_the_first_edit_of_its_view(
 #[test]
 fn a_change_made_on_a_version_of_a_view_is_laid_on_that_version() {
     let mut w = World::open();
-    let first = note(&mut w.vault, "the first turn", home());
-    let second = note(&mut w.vault, "the second turn", home());
+    let first = w.vault.keep_record("the first turn", home());
+    let second = w.vault.keep_record("the second turn", home());
     let put = Edit::Put {
         block: Block::new("mine", BlockKind::Text).with(FieldValue::Text(BEDS.into())),
         after: None,
@@ -260,7 +260,7 @@ fn a_change_made_on_a_version_of_a_view_is_laid_on_that_version() {
 #[test]
 fn a_child_whose_change_was_erased_is_shown_no_view() {
     let mut w = World::open();
-    let first = note(&mut w.vault, "the first turn", home());
+    let first = w.vault.keep_record("the first turn", home());
     let brief = w.prompt.clone();
     let child = w.child_in("one", saying("mine", BEDS));
     assert_eq!(w.says(child, [BEDS]), [1]);
@@ -289,7 +289,7 @@ fn a_child_whose_change_was_erased_is_shown_no_view() {
 #[test]
 fn a_view_a_child_has_made_goes_with_what_its_start_was_asked() {
     let mut w = World::open();
-    let first = note(&mut w.vault, "the first turn", home());
+    let first = w.vault.keep_record("the first turn", home());
     let brief = w.prompt.clone();
     let child = w.child_in("one", saying("mine", BEDS));
     w.goes_with(child, &first, &brief);
@@ -299,7 +299,7 @@ fn a_view_a_child_has_made_goes_with_what_its_start_was_asked() {
 #[test]
 fn a_view_a_child_has_made_goes_with_the_version_that_keeps_its_words() {
     let mut w = World::open();
-    let first = note(&mut w.vault, "the first turn", home());
+    let first = w.vault.keep_record("the first turn", home());
     let save = SaveInput::Context {
         definition: w.saved.made.definition,
         after: Some(w.saved.made.version),
@@ -325,8 +325,8 @@ fn a_view_a_child_has_made_goes_with_the_version_that_keeps_its_words() {
 #[test]
 fn a_view_a_child_has_made_is_not_shown_once_its_words_were_erased_elsewhere() {
     let mut w = World::open();
-    let first = note(&mut w.vault, "the first turn", home());
-    let brief = note(&mut w.vault, "a brief of another world", elsewhere());
+    let first = w.vault.keep_record("the first turn", home());
+    let brief = w.vault.keep_record("a brief of another world", elsewhere());
     w.prompt = brief.clone();
     let child = w.child_in("one", saying("mine", BEDS));
     w.child_folds(child, &first);
