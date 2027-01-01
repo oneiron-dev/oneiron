@@ -1,4 +1,5 @@
 use crate::MemoryGraph;
+use crate::terms::phrase_matcher;
 use std::collections::BTreeMap;
 
 pub(crate) fn millis(seconds: &[u64], n: usize) -> Vec<u64> {
@@ -21,74 +22,79 @@ pub(crate) fn chronology(times: &[u64], active: &[bool]) -> Vec<usize> {
     order
 }
 
-/// The first flag indicates an ordering question, the second a request for a summary.
-fn query_intent_flags(question: &str) -> [f64; 2] {
-    let ql = question.to_lowercase();
-    let asks_order = (ql.contains("order in which")
-        || ql.contains("in order")
-        || ql.contains("chronolog")
-        || ql.contains("walk me through")
-        || ql.contains("brought up different")
-        || ql.contains("sequence of")
-        || ql.contains("timeline")
-        || ql.contains("progression")) as u8 as f64;
-    let asks_summary = (ql.contains("summary")
-        || ql.contains("summarize")
-        || ql.contains("over time")
-        || ql.contains("past few months")
-        || ql.contains("throughout our")
-        || ql.contains("progressed")) as u8 as f64;
-    [asks_order, asks_summary]
+fn query_intent_flags(question: &str) -> (bool, bool) {
+    let q = question.to_lowercase();
+    let asks = phrase_matcher(&q);
+    let order = asks(&[
+        "order in which",
+        "in order",
+        "chronolog",
+        "walk me through",
+        "brought up different",
+        "sequence of",
+        "timeline",
+        "progression",
+    ]);
+    let summary = !order
+        && asks(&[
+            "summary",
+            "summarize",
+            "over time",
+            "past few months",
+            "throughout our",
+            "progressed",
+        ]);
+    (order, summary)
+}
+
+pub(crate) const MONTHS: &[&str] = &[
+    "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+];
+
+pub(crate) const SHORT_USER_CHARS: usize = 420;
+
+pub(crate) fn directive_flags(lower: &str) -> (bool, bool) {
+    let mentions = phrase_matcher(lower);
+    let directive = lower.starts_with("always ")
+        || lower.starts_with("never ")
+        || mentions(&[
+            "always use ",
+            "always format ",
+            "always maintain ",
+            "when i ask about ",
+            "from now on",
+            "make sure to always",
+        ]);
+    let preference = mentions(&[
+        "i prefer",
+        "my preference",
+        "rather than",
+        "prefer using",
+        "prefer editing",
+    ]);
+    (directive, preference)
 }
 
 /// Return indicators for short text, long text, directives, preferences and dates or quantities,
 /// followed by the normalized position in the visible corpus.
 pub fn doc_structural_features(text: &str, idx: usize, n_docs: usize) -> [f64; 6] {
     let char_len = text.chars().count();
-    let is_short_user = if char_len <= 420 { 1.0 } else { 0.0 };
-    let is_long_reply = if char_len >= 900 { 1.0 } else { 0.0 };
-    let tl = text.to_lowercase();
-    let has_directive = (tl.starts_with("always ")
-        || tl.starts_with("never ")
-        || tl.contains("always use ")
-        || tl.contains("always format ")
-        || tl.contains("always maintain ")
-        || tl.contains("when i ask about ")
-        || tl.contains("from now on")
-        || tl.contains("make sure to always")) as u8 as f64;
-    let has_preference = (tl.contains("i prefer")
-        || tl.contains("like i prefer")
-        || tl.contains("my preference")
-        || tl.contains("rather than")
-        || tl.contains("prefer using")
-        || tl.contains("prefer editing")) as u8 as f64;
-    let has_date_or_metric = (text.chars().any(|c| c.is_ascii_digit())
-        && (tl.contains("202")
-            || tl.contains('%')
-            || tl.contains('$')
-            || tl.contains("jan")
-            || tl.contains("feb")
-            || tl.contains("mar")
-            || tl.contains("apr")
-            || tl.contains("may")
-            || tl.contains("jun")
-            || tl.contains("jul")
-            || tl.contains("aug")
-            || tl.contains("sep")
-            || tl.contains("oct")
-            || tl.contains("nov")
-            || tl.contains("dec"))) as u8 as f64;
+    let lower = text.to_lowercase();
+    let mentions = phrase_matcher(&lower);
+    let (directive, preference) = directive_flags(&lower);
+    let has_date_or_metric = text.bytes().any(|b| b.is_ascii_digit())
+        && (mentions(&["202", "%", "$"]) || mentions(MONTHS));
     let epoch_pos = if n_docs > 1 {
         (idx as f64) / ((n_docs - 1) as f64)
     } else {
         0.5
     };
     [
-        is_short_user,
-        is_long_reply,
-        has_directive,
-        has_preference,
-        has_date_or_metric,
+        f64::from(char_len <= SHORT_USER_CHARS),
+        f64::from(char_len >= 900),
+        f64::from(directive),
+        f64::from(preference),
+        f64::from(has_date_or_metric),
         epoch_pos,
     ]
 }
@@ -141,9 +147,7 @@ pub(crate) fn run_temporal_strata_ppr_excluding(
             is_excluded[id] = true;
         }
     }
-    let qf = query_intent_flags(question);
-    let asks_order = qf[0] > 0.5;
-    let asks_summary = qf[1] > 0.5 && !asks_order;
+    let (asks_order, asks_summary) = query_intent_flags(question);
 
     let mut score_map: BTreeMap<usize, f64> = BTreeMap::new();
     let max_b = base_scores

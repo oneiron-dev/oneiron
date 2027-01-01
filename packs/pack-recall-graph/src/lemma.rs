@@ -1,6 +1,7 @@
-use crate::temporal::doc_structural_features;
+use crate::temporal::{SHORT_USER_CHARS, directive_flags};
 use crate::terms::{
-    lemmatize_en, tokenize_content_positions, tokenize_lemmas, within_edit_distance_1,
+    lemmatize_en, phrase_matcher, tokenize_content_positions, tokenize_lemmas,
+    within_edit_distance_1,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -173,149 +174,131 @@ impl LemmaSpanIndex {
         self.root_idf = idfs(&self.root_df, self.n_active);
     }
 
+    fn corrections(&self, lemma: &str) -> Vec<(&str, f64)> {
+        if lemma.chars().nth(3).is_none() {
+            return Vec::new();
+        }
+        let mut candidates = BTreeSet::new();
+        for ids in trigrams(lemma).filter_map(|tri| self.tri_to_vocab.get(tri)) {
+            candidates.extend(ids.iter().copied());
+        }
+        let mut matches: Vec<_> = candidates
+            .into_iter()
+            .map(|id| self.vocab[id].as_str())
+            .filter(|&word| {
+                self.lemma_df.get(word).copied().unwrap_or(0) > 0
+                    && within_edit_distance_1(lemma, word)
+            })
+            .map(|word| (word, self.lemma_idf.get(word).copied().unwrap_or(2.0)))
+            .collect();
+        matches.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+        matches.truncate(3);
+        matches
+    }
+
+    fn term_weights<'a>(
+        &'a self,
+        postings: &'a [(usize, u32)],
+    ) -> impl Iterator<Item = (usize, f64)> + 'a {
+        let k1 = 1.2_f64;
+        let b = 0.62_f64;
+        postings
+            .iter()
+            .filter(|&&(id, _)| self.active[id])
+            .map(move |&(id, tf)| {
+                let tf = f64::from(tf);
+                let denom = tf + k1 * (1.0 - b + b * (self.doc_lens[id] / self.avg_doc_len));
+                (id, tf * (k1 + 1.0) / denom)
+            })
+    }
+
     /// Score lemmas with BM25+, falling back to morphological roots and single-edit corrections.
     pub fn search_lemma_fuzzy(&self, question: &str, rows: usize) -> Vec<(usize, f32)> {
         let q_seq = tokenize_content_positions(question);
         if q_seq.is_empty() {
             return Vec::new();
         }
-        let mut salient: BTreeSet<String> = BTreeSet::new();
-        let mut cur = String::new();
-        let mut is_sal = false;
-        for ch in question.chars() {
-            if ch.is_alphanumeric() {
-                if ch.is_uppercase() || ch.is_ascii_digit() {
-                    is_sal = true;
-                }
-                cur.push(ch);
-            } else {
-                if is_sal && cur.len() >= 2 {
-                    salient.insert(lemmatize_en(&cur.to_lowercase()));
-                }
-                cur.clear();
-                is_sal = false;
+        let mut salient = BTreeSet::new();
+        for word in question.split(|ch: char| !ch.is_alphanumeric()) {
+            if word.len() >= 2
+                && word
+                    .chars()
+                    .any(|ch| ch.is_uppercase() || ch.is_ascii_digit())
+            {
+                salient.insert(lemmatize_en(&word.to_lowercase()));
             }
         }
-        if is_sal && cur.len() >= 2 {
-            salient.insert(lemmatize_en(&cur.to_lowercase()));
-        }
 
-        let k1 = 1.2_f64;
-        let b = 0.62_f64;
-        let mut scores: BTreeMap<usize, f64> = BTreeMap::new();
-        let mut matched_idf: BTreeMap<usize, f64> = BTreeMap::new();
+        let mut scores = BTreeMap::<usize, (f64, f64)>::new();
+        let mut add = |id, score, matched_idf| {
+            let (sum, matched) = scores.entry(id).or_default();
+            *sum += score;
+            *matched += matched_idf;
+        };
         let mut total_q_idf = 0.0;
-        let mut resolved_lems: Vec<String> = Vec::with_capacity(q_seq.len());
-        let mut seen_q: BTreeSet<&str> = BTreeSet::new();
-
-        for (lem, root) in &q_seq {
+        let mut resolved_lems: Vec<&str> = Vec::with_capacity(q_seq.len());
+        let mut seen_q = BTreeSet::new();
+        for (idx, (lem, root)) in q_seq.iter().enumerate() {
+            resolved_lems.push(lem);
             if !seen_q.insert(lem.as_str()) {
-                resolved_lems.push(lem.clone());
                 continue;
             }
-            let sal_m = if salient.contains(lem) { 1.42 } else { 1.0 };
-            if self.lemma_df.get(lem).copied().unwrap_or(0) > 0 {
-                let list = &self.lemma_postings[lem];
-                let idf_v = self.lemma_idf.get(lem).copied().unwrap_or(1.5) * sal_m;
-                total_q_idf += idf_v;
-                for &(doc_id, tf) in list {
-                    if !self.active[doc_id] {
-                        continue;
-                    }
-                    let tf_f = f64::from(tf);
-                    let denom =
-                        tf_f + k1 * (1.0 - b + b * (self.doc_lens[doc_id] / self.avg_doc_len));
-                    let s = idf_v * (tf_f * (k1 + 1.0) / denom);
-                    *scores.entry(doc_id).or_insert(0.0) += s;
-                    *matched_idf.entry(doc_id).or_insert(0.0) += idf_v;
-                }
-                resolved_lems.push(lem.clone());
-                if root != lem && root.len() >= 4 {
-                    let rdf = self.root_df.get(root).copied().unwrap_or(0);
-                    if rdf > 0 && rdf <= 350 {
-                        if let Some(rdocs) = self.root_postings.get(root) {
-                            let ridf = self.root_idf.get(root).copied().unwrap_or(2.0) * 0.42;
-                            for &doc_id in rdocs {
-                                if self.active[doc_id] {
-                                    *scores.entry(doc_id).or_insert(0.0) += ridf;
-                                }
-                            }
-                        }
-                    }
+            let salience = if salient.contains(lem) { 1.42 } else { 1.0 };
+            let exact = self.lemma_df.get(lem).copied().unwrap_or(0) > 0;
+            if exact {
+                let idf = self.lemma_idf.get(lem).copied().unwrap_or(1.5) * salience;
+                total_q_idf += idf;
+                for (id, weight) in self.term_weights(&self.lemma_postings[lem]) {
+                    add(id, idf * weight, idf);
                 }
             } else {
-                let mut found_fuzzy = false;
-                if lem.chars().count() >= 4 {
-                    let mut candidates = BTreeSet::new();
-                    for tri in trigrams(lem) {
-                        if let Some(vids) = self.tri_to_vocab.get(tri) {
-                            candidates.extend(vids.iter().copied());
-                        }
-                    }
-                    let mut fuzzy: Vec<(&str, f64)> = candidates
-                        .into_iter()
-                        .filter_map(|vi| {
-                            let w = self.vocab[vi].as_str();
-                            if self.lemma_df.get(w).copied().unwrap_or(0) > 0
-                                && within_edit_distance_1(lem, w)
-                            {
-                                Some((w, self.lemma_idf.get(w).copied().unwrap_or(2.0)))
-                            } else {
-                                None
-                            }
-                        })
-                        .collect();
-                    fuzzy.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(b.0)));
-                    fuzzy.truncate(3);
-                    if let Some(&(best_w, best_idf)) = fuzzy.first() {
-                        found_fuzzy = true;
-                        resolved_lems.push(best_w.to_string());
-                        let eff_idf = 0.88 * best_idf * sal_m;
-                        total_q_idf += eff_idf;
-                        let mut doc_best: BTreeMap<usize, f64> = BTreeMap::new();
-                        for (rm, &(mw, midf)) in fuzzy.iter().enumerate() {
-                            let wm = if rm == 0 { 0.90 } else { 0.55 };
-                            if let Some(list) = self.lemma_postings.get(mw) {
-                                for &(doc_id, tf) in list {
-                                    if !self.active[doc_id] {
-                                        continue;
-                                    }
-                                    let tf_f = f64::from(tf);
-                                    let denom = tf_f
-                                        + k1 * (1.0 - b
-                                            + b * (self.doc_lens[doc_id] / self.avg_doc_len));
-                                    let s = wm * midf * sal_m * (tf_f * (k1 + 1.0) / denom);
-                                    let e = doc_best.entry(doc_id).or_insert(0.0);
-                                    if s > *e {
-                                        *e = s;
-                                    }
-                                }
+                let corrections = self.corrections(lem);
+                if let Some(&(best, best_idf)) = corrections.first() {
+                    resolved_lems[idx] = best;
+                    let idf = 0.88 * best_idf * salience;
+                    total_q_idf += idf;
+                    let mut doc_best = BTreeMap::<usize, f64>::new();
+                    for (rank, (word, word_idf)) in corrections.into_iter().enumerate() {
+                        let Some(list) = self.lemma_postings.get(word) else {
+                            continue;
+                        };
+                        let discount = if rank == 0 { 0.90 } else { 0.55 };
+                        for (id, weight) in self.term_weights(list) {
+                            let score = discount * word_idf * salience * weight;
+                            let current = doc_best.entry(id).or_default();
+                            if score > *current {
+                                *current = score;
                             }
                         }
-                        for (doc_id, s) in doc_best {
-                            *scores.entry(doc_id).or_insert(0.0) += s;
-                            *matched_idf.entry(doc_id).or_insert(0.0) += eff_idf;
-                        }
                     }
+                    for (id, score) in doc_best {
+                        add(id, score, idf);
+                    }
+                    continue;
                 }
-                if !found_fuzzy && root.len() >= 4 {
-                    let rdf = self.root_df.get(root).copied().unwrap_or(0);
-                    if rdf > 0 && rdf <= 350 {
-                        if let Some(rdocs) = self.root_postings.get(root) {
-                            let ridf =
-                                self.root_idf.get(root).copied().unwrap_or(2.2) * 0.72 * sal_m;
-                            total_q_idf += ridf;
-                            for &doc_id in rdocs {
-                                if self.active[doc_id] {
-                                    *scores.entry(doc_id).or_insert(0.0) += ridf;
-                                    *matched_idf.entry(doc_id).or_insert(0.0) += ridf;
-                                }
-                            }
-                        }
-                    }
-                    resolved_lems.push(lem.clone());
-                } else if !found_fuzzy {
-                    resolved_lems.push(lem.clone());
+            }
+
+            if root.len() < 4
+                || (exact && root == lem)
+                || !matches!(self.root_df.get(root), Some(1..=350))
+            {
+                continue;
+            }
+            let Some(docs) = self.root_postings.get(root) else {
+                continue;
+            };
+            let idf = self.root_idf.get(root).copied();
+            // A root supplements an exact match but earns coverage only as a fallback.
+            let bonus = if exact {
+                idf.unwrap_or(2.0) * 0.42
+            } else {
+                idf.unwrap_or(2.2) * 0.72 * salience
+            };
+            let matched = if exact { 0.0 } else { bonus };
+            total_q_idf += matched;
+            for &id in docs {
+                if self.active[id] {
+                    add(id, bonus, matched);
                 }
             }
         }
@@ -323,28 +306,25 @@ impl LemmaSpanIndex {
         for win in resolved_lems.windows(2) {
             let bi = format!("{}\x1f{}", win[0], win[1]);
             if let Some(list) = self.lemma_bigrams.get(&bi) {
-                let idf_bi = (self.lemma_idf.get(&win[0]).copied().unwrap_or(2.0)
-                    + self.lemma_idf.get(&win[1]).copied().unwrap_or(2.0))
+                let idf_bi = (self.lemma_idf.get(win[0]).copied().unwrap_or(2.0)
+                    + self.lemma_idf.get(win[1]).copied().unwrap_or(2.0))
                     * 0.48;
                 for &doc_id in list {
                     if self.active[doc_id] {
-                        *scores.entry(doc_id).or_insert(0.0) += idf_bi;
+                        add(doc_id, idf_bi, 0.0);
                     }
                 }
             }
         }
 
-        if total_q_idf > 1e-6 {
-            for (doc_id, sc) in &mut scores {
-                let cov = matched_idf.get(doc_id).copied().unwrap_or(0.0) / total_q_idf;
-                *sc *= 1.0 + 0.72 * cov;
-            }
-        }
-
-        let mut ranked: Vec<(usize, f32)> = scores
+        let mut ranked: Vec<_> = scores
             .into_iter()
-            .filter(|&(_, s)| s > 0.0)
-            .map(|(k, s)| (k, s as f32))
+            .filter_map(|(id, (mut score, matched))| {
+                if total_q_idf > 1e-6 {
+                    score *= 1.0 + 0.72 * (matched / total_q_idf);
+                }
+                (score > 0.0).then_some((id, score as f32))
+            })
             .collect();
         ranked.sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         ranked.truncate(rows);
@@ -462,49 +442,50 @@ pub fn run_directive_rule_arm(
     rows: usize,
 ) -> Vec<(usize, f32)> {
     let ql = question.to_lowercase();
+    let asks = phrase_matcher(&ql);
     let q_lems: BTreeSet<String> = tokenize_lemmas(question).into_iter().collect();
 
-    let q_date_time = ql.starts_with("when ")
-        || ql.contains("date")
-        || ql.contains("timeline")
-        || ql.contains("deadline")
-        || ql.contains("month")
-        || ql.contains("year");
-    let q_format_design = ql.contains("format")
-        || ql.contains("organize")
-        || ql.contains("structure")
-        || ql.contains("design")
-        || ql.contains("desing")
-        || ql.contains("style")
-        || ql.contains("layout")
-        || ql.contains("template");
-    let q_schedule_work = ql.contains("schedule")
-        || ql.contains("session")
-        || ql.contains("break up")
-        || ql.contains("breaking up")
-        || ql.contains("pace")
-        || ql.contains("plan");
-    let q_suggest_pref = ql.contains("suggest")
-        || ql.contains("recommend")
-        || ql.contains("how should")
-        || ql.contains("what type")
-        || ql.contains("add")
-        || ql.contains("include")
-        || ql.contains("prefer");
+    let q_date_time =
+        ql.starts_with("when ") || asks(&["date", "timeline", "deadline", "month", "year"]);
+    let q_format_design = asks(&[
+        "format",
+        "organize",
+        "structure",
+        "design",
+        "desing",
+        "style",
+        "layout",
+        "template",
+    ]);
+    let q_schedule_work = asks(&[
+        "schedule",
+        "session",
+        "break up",
+        "breaking up",
+        "pace",
+        "plan",
+    ]);
+    let q_suggest_pref = asks(&[
+        "suggest",
+        "recommend",
+        "how should",
+        "what type",
+        "add",
+        "include",
+        "prefer",
+    ]);
 
     let mut out: Vec<(usize, f32)> = Vec::new();
     for (doc_id, txt) in texts.iter().enumerate() {
         if doc_id >= active.len() || !active[doc_id] {
             continue;
         }
-        let sf = doc_structural_features(txt, doc_id, texts.len());
-        let is_dir = sf[2] > 0.5;
-        let is_pref = sf[3] > 0.5;
+        let tl = txt.to_lowercase();
+        let mentions = phrase_matcher(&tl);
+        let (is_dir, is_pref) = directive_flags(&tl);
         if !is_dir && !is_pref {
             continue;
         }
-        let tl = txt.to_lowercase();
-        let mut score = 0.0_f64;
 
         let mut overlap_idf = 0.0;
         let mut seen_d: BTreeSet<&str> = BTreeSet::new();
@@ -513,48 +494,39 @@ pub fn run_directive_rule_arm(
                 overlap_idf += lemma_idx.lemma_idf.get(dl).copied().unwrap_or(2.0);
             }
         }
-        score += 0.45 * overlap_idf;
+        let mut score = 0.45 * overlap_idf;
 
         if is_dir {
-            if q_date_time
-                && (tl.contains("date") || tl.contains("timeline") || tl.contains("month"))
-            {
+            if q_date_time && mentions(&["date", "timeline", "month"]) {
                 score += 2.6;
             }
             if q_format_design
-                && (tl.contains("format")
-                    || tl.contains("bullet")
-                    || tl.contains("minimalist")
-                    || tl.contains("heading")
-                    || tl.contains("design")
-                    || tl.contains("style")
-                    || tl.contains("structur"))
+                && mentions(&[
+                    "format",
+                    "bullet",
+                    "minimalist",
+                    "heading",
+                    "design",
+                    "style",
+                    "structur",
+                ])
             {
                 score += 2.2;
             }
-            if q_schedule_work
-                && (tl.contains("schedule") || tl.contains("session") || tl.contains("time"))
-            {
+            if q_schedule_work && mentions(&["schedule", "session", "time"]) {
                 score += 1.8;
             }
-            if sf[0] > 0.5 {
+            if txt.chars().nth(SHORT_USER_CHARS).is_none() {
                 score += 0.35;
             }
         }
 
         if is_pref && (q_suggest_pref || q_format_design || q_schedule_work) {
             score += 0.95 + 0.35 * overlap_idf;
-            if q_schedule_work
-                && (tl.contains("burst")
-                    || tl.contains("minute")
-                    || tl.contains("session")
-                    || tl.contains("pace"))
-            {
+            if q_schedule_work && mentions(&["burst", "minute", "session", "pace"]) {
                 score += 1.4;
             }
-            if q_format_design
-                && (tl.contains("style") || tl.contains("standard") || tl.contains("format"))
-            {
+            if q_format_design && mentions(&["style", "standard", "format"]) {
                 score += 1.2;
             }
         }

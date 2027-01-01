@@ -1,5 +1,9 @@
 include!("../../recall_terms.rs");
 
+pub(crate) fn phrase_matcher(lower: &str) -> impl Fn(&[&str]) -> bool + '_ {
+    move |phrases| phrases.iter().any(|&phrase| lower.contains(phrase))
+}
+
 pub fn tokenize_content_raw(text: &str) -> Vec<String> {
     content(text).collect()
 }
