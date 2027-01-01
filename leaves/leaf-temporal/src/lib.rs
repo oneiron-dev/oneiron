@@ -8,8 +8,6 @@
 //! [`TemporalReference`]. With [`TemporalReference::utc`] every range is the old reader's (UTC, weeks from Monday).
 
 mod calendar;
-#[cfg(test)]
-mod edge_tests;
 mod grammar;
 mod steps;
 #[cfg(test)]

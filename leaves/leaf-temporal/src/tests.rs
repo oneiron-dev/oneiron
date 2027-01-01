@@ -1,87 +1,24 @@
-// PORTED FROM crates/oneiron-contracts/src/temporal.rs @ fc850abbb26
-//! The old file's cases (lines 1033 to 1323), then the promises of the values the old reader took from the clock.
-
 use proptest::prelude::*;
 
-use super::TemporalHintStatus::{Unresolved, Used};
 use super::{
-    OpenPhrase, QueryTemporalHints, TEMPORAL_MAX_PHRASE_BYTES, TEMPORAL_MAX_REFERENCE_SECS,
-    TEMPORAL_MAX_TEXT_BYTES, TemporalReference, TemporalRefusal, TimeRange,
-    parse_temporal_expression, temporal_hints_from_query, temporal_phrase_spans,
-    temporal_phrase_steps,
+    OpenPhrase, TEMPORAL_MAX_PHRASE_BYTES, TEMPORAL_MAX_PHRASES, TEMPORAL_MAX_REFERENCE_SECS,
+    TEMPORAL_MAX_TEXT_BYTES,
+    TemporalHintStatus::{Future, Unresolved, Used},
+    TemporalPhraseSpan, TemporalReference,
+    TemporalRefusal::*,
+    TimeRange, parse_temporal_expression as resolve, temporal_hints_from_query as query,
+    temporal_phrase_spans as spans, temporal_phrase_steps as steps,
 };
 
-const FROZEN_NOW: u64 = 1_710_504_000; // 2024-03-15T12:00:00Z, a Friday
-const UTC: TemporalReference = TemporalReference::utc(FROZEN_NOW);
+const UTC: TemporalReference = TemporalReference::utc(1_710_504_000); // Friday, 2024-03-15 12:00 UTC
 
-fn hints(query: &str) -> QueryTemporalHints {
-    temporal_hints_from_query(query, UTC).expect("a short query is read")
+fn range(start: u64, end: u64) -> TimeRange {
+    TimeRange { start, end }
 }
 
-#[test]
-fn query_hints_ignore_words_that_only_look_temporal() {
-    for query in [
-        "last commit",
-        "my last note",
-        "last update",
-        "show me last",
-        "next steps",
-        "last 2 commits",
-        "this second attempt",
-        "last minute changes",
-        "a week of notes",
-    ] {
-        assert_eq!(hints(query), QueryTemporalHints::default(), "{query}");
-    }
-}
-
-#[test]
-fn query_hints_skip_what_they_cannot_resolve_and_cover_the_rest() {
-    for (query, phrase) in [
-        ("notes from the last several weeks", "last several weeks"),
-        ("the agreement from half a year ago", "half a year ago"),
-        (
-            "the agreement from half of a year ago",
-            "half of a year ago",
-        ),
-        ("the deployment from 0.5 days ago", "0.5 days ago"),
-        ("the deployment from .5 days ago", ".5 days ago"),
-    ] {
-        let read = hints(query);
-        assert_eq!(read.range, None, "{query}");
-        assert_eq!(read.hints.len(), 1, "{query}");
-        assert_eq!(read.hints[0].phrase, phrase);
-        assert_eq!(read.hints[0].status, Unresolved);
-    }
-    let read = hints("recent notes from yesterday");
-    let phrases: Vec<_> = read
-        .hints
-        .iter()
-        .map(|hint| (hint.phrase.as_str(), hint.status))
-        .collect();
-    assert_eq!(phrases, [("recent", Used), ("yesterday", Used)]);
-    assert_eq!(
-        read.range,
-        Some(TimeRange {
-            start: 1_709_899_200,
-            end: FROZEN_NOW
-        })
-    );
-    let read = hints("rollout tomorrow, decided yesterday");
-    assert_eq!(
-        read.range,
-        Some(TimeRange {
-            start: 1_710_374_400,
-            end: 1_710_460_799
-        })
-    );
-}
-
-/// F30 (H56): the direct door refuses a reference moment past year 9999 with a typed refusal for every expression
-/// kind; it never panics in calendar conversion.
 #[test]
 fn direct_resolve_refuses_an_out_of_range_reference_time_f30() {
-    for expression in [
+    for phrase in [
         "recent",
         "yesterday",
         "last week",
@@ -92,106 +29,201 @@ fn direct_resolve_refuses_an_out_of_range_reference_time_f30() {
         "last 2 weeks",
         "next 3 hours",
     ] {
-        for now in [u64::MAX, TEMPORAL_MAX_REFERENCE_SECS + 1] {
-            let refused = parse_temporal_expression(expression, TemporalReference::utc(now));
-            assert_eq!(
-                refused,
-                Err(TemporalRefusal::ReferenceOutOfRange),
-                "{expression}"
-            );
+        let at = |now| resolve(phrase, TemporalReference::utc(now));
+        let last = TEMPORAL_MAX_REFERENCE_SECS;
+        assert!(at(last).is_ok(), "{phrase}");
+        for now in [last + 1, u64::MAX] {
+            assert_eq!(at(now), Err(ReferenceOutOfRange), "{phrase}");
         }
-        let last = TemporalReference::utc(TEMPORAL_MAX_REFERENCE_SECS);
-        assert!(
-            parse_temporal_expression(expression, last).is_ok(),
-            "{expression} at the last supported second"
-        );
     }
 }
 
 #[test]
-fn standalone_expression_is_one_resolvable_phrase() {
-    let range = parse_temporal_expression("last 2 weeks", UTC).unwrap();
-    assert_eq!(
-        range,
-        TimeRange {
-            start: 1_709_294_400,
-            end: FROZEN_NOW
-        }
-    );
-    for expression in ["last several weeks", "yesterday at noon", "next steps"] {
-        let refused = parse_temporal_expression(expression, UTC);
-        assert!(
-            matches!(refused, Err(TemporalRefusal::Unsupported { .. })),
-            "{expression}"
-        );
+fn standalone_phrases_and_calendar_boundaries() {
+    let read = |s| resolve(s, UTC);
+    assert_eq!(read("last 2 weeks"), Ok(range(1_709_294_400, UTC.now)));
+    assert_eq!(read(" "), Err(Empty));
+    for phrase in ["last several weeks", "yesterday at noon", "next steps"] {
+        let expression = phrase.to_owned();
+        assert_eq!(read(phrase), Err(Unsupported { expression }));
     }
-    assert_eq!(
-        parse_temporal_expression(" ", UTC),
-        Err(TemporalRefusal::Empty)
-    );
+    for phrase in ["60 years ago", "10,000 weeks ago", "300 quarters ago"] {
+        assert_eq!(read(phrase), Err(BeforeEpoch), "{phrase}");
+    }
+    // Only Thursday through Sunday of this week fall in 1970.
+    assert_eq!(read("2828 weeks ago"), Ok(range(0, 4 * 86_400 - 1)));
 }
 
 #[test]
-fn a_phrase_or_a_text_over_its_ceiling_is_refused_by_name() {
+fn friday_at_0200_utc_is_still_thursday_in_the_west() {
+    let now = TemporalReference::utc(1_710_468_000);
+    let local_day = |text, offset| {
+        let mut zone = now;
+        zone.utc_offset_secs = offset;
+        resolve(text, zone)
+    };
+    let friday = range(1_710_478_800, 1_710_565_199);
+    let west = -5 * 3_600;
+    let thursday = range(1_710_392_400, 1_710_478_799);
+    let following = range(1_711_065_600, 1_711_151_999);
+    assert_eq!(local_day("next friday", west), Ok(friday));
+    assert_eq!(local_day("this friday", west), Ok(friday));
+    assert_eq!(local_day("today", west), Ok(thursday));
+    assert_eq!(local_day("next friday", 0), Ok(following));
+    for offset in [-64_801, 64_801] {
+        assert_eq!(local_day("today", offset), Err(ZoneOutOfRange));
+    }
+    let invalid = TemporalReference {
+        week_start: 7,
+        ..now
+    };
+    assert_eq!(resolve("today", invalid), Err(WeekStartOutOfRange));
+}
+
+#[test]
+fn which_phrases_affect_the_query_window() {
+    for text in [
+        "last commit",
+        "my last note",
+        "last update",
+        "show me last",
+        "next steps",
+        "last 2 commits",
+        "this second attempt",
+        "last minute changes",
+        "a week of notes",
+    ] {
+        assert_eq!(query(text, UTC), Ok(Default::default()), "{text}");
+    }
+    for phrase in [
+        "last several weeks",
+        "half a year ago",
+        "half of a year ago",
+        "0.5 days ago",
+        ".5 days ago",
+    ] {
+        let report = query(&format!("notes from {phrase}"), UTC).unwrap();
+        assert_eq!(report.range, None);
+        assert_eq!(report.hints.len(), 1);
+        let hint = &report.hints[0];
+        assert_eq!((hint.phrase.as_str(), hint.status), (phrase, Unresolved));
+    }
+    let yesterday = range(1_710_374_400, 1_710_460_799);
+    for (prefix, status, window) in [
+        ("60 years ago", Unresolved, yesterday),
+        ("tomorrow", Future, yesterday),
+        ("recent", Used, range(1_709_899_200, UTC.now)),
+    ] {
+        let report = query(&format!("{prefix}, decided yesterday"), UTC).unwrap();
+        let [first, second] = report.hints.as_slice() else {
+            panic!("{report:?}")
+        };
+        assert_eq!((first.phrase.as_str(), first.status), (prefix, status));
+        assert_eq!(first.start.is_none(), status == Unresolved);
+        assert_eq!((second.phrase.as_str(), second.status), ("yesterday", Used));
+        assert_eq!(second.start, Some(yesterday.start));
+        assert_eq!(report.range, Some(window));
+    }
+}
+
+#[test]
+fn text_phrase_and_count_limits() {
     let phrase = format!("last {} weeks", "1".repeat(TEMPORAL_MAX_PHRASE_BYTES));
-    assert_eq!(
-        parse_temporal_expression(&phrase, UTC),
-        Err(TemporalRefusal::PhraseTooLong)
-    );
+    assert_eq!(resolve(&phrase, UTC), Err(PhraseTooLong));
     let text = "a".repeat(TEMPORAL_MAX_TEXT_BYTES + 1);
+    assert_eq!(query(&text, UTC), Err(TextTooLong));
+    assert_eq!(spans(&text), Err(TextTooLong));
+    let partial = |s: &str| steps(s, 0, 64, OpenPhrase::default(), true);
+    assert_eq!(partial(&text), Err(TextTooLong));
+
+    let text = "one hundred and one ".repeat(TEMPORAL_MAX_TEXT_BYTES / 24) + "days ago";
+    let clamped = query(&text, UTC).unwrap();
+    let expected = resolve("ten thousand days ago", UTC).unwrap();
+    assert_eq!(clamped.hints.len(), 1);
+    let hint = &clamped.hints[0];
+    assert_eq!(hint.status, Used);
     assert_eq!(
-        temporal_hints_from_query(&text, UTC),
-        Err(TemporalRefusal::TextTooLong)
+        hint.start.zip(hint.end),
+        Some((expected.start, expected.end))
     );
-    assert_eq!(
-        temporal_phrase_spans(&text),
-        Err(TemporalRefusal::TextTooLong)
-    );
+    assert_eq!(clamped.range, Some(expected));
+
+    let full = "today ".repeat(TEMPORAL_MAX_PHRASES);
+    assert_eq!(spans(&full).unwrap().len(), TEMPORAL_MAX_PHRASES);
+    assert_eq!(query(&full, UTC).unwrap().hints.len(), TEMPORAL_MAX_PHRASES);
+    let over = full + "today";
+    assert_eq!(spans(&over), Err(TooManyPhrases));
+    assert_eq!(query(&over, UTC), Err(TooManyPhrases));
+    let parts = partial(&over).unwrap();
+    let count = parts.iter().filter(|s| s.phrase.is_some()).count();
+    assert_eq!(count, TEMPORAL_MAX_PHRASES + 1);
 }
 
-/// A count of number words as long as the ceiling allows reads in one pass: it clamps and never restarts inside.
-#[test]
-fn a_long_run_of_number_words_reads_once_and_clamps() {
-    let text = format!(
-        "{}days ago",
-        "one hundred and one ".repeat(TEMPORAL_MAX_TEXT_BYTES / 24)
-    );
-    let read = temporal_hints_from_query(&text, UTC).unwrap();
-    let clamped = parse_temporal_expression("ten thousand days ago", UTC).unwrap();
-    assert_eq!(read.hints.len(), 1);
-    assert_eq!(
-        (read.hints[0].status, read.hints[0].start, read.hints[0].end),
-        (Used, Some(clamped.start), Some(clamped.end))
-    );
+fn word() -> impl Strategy<Value = &'static str> {
+    let vocabulary = "last past this next a an half of few couple several two hundred and \
+                      3 1,000 .5 0.5 days week month years ago friday night today Tomorrow \
+                      YESTERDAY recent notes from the";
+    prop::sample::select(vocabulary.split_ascii_whitespace().collect::<Vec<_>>())
 }
 
-fn temporal_text() -> impl Strategy<Value = String> {
-    let words = [
-        "last", "past", "this", "next", "a", "an", "half", "of", "few", "couple", "several", "two",
-        "hundred", "and", "3", "1,000", "0.5", "days", "week", "month", "ago", "friday", "night",
-        "notes", "from", "the",
-    ];
-    prop::collection::vec(prop::sample::select(words.to_vec()), 0..24)
-        .prop_map(|words| words.join(" "))
+fn text() -> impl Strategy<Value = String> {
+    let piece = prop_oneof![3 => word().prop_map(str::to_owned), 1 => "\\PC{0,4}"];
+    let gap = prop::sample::select(vec![" ", "", ", ", ".", "-", "é", "  "]);
+    prop::collection::vec((piece, gap), 0..32)
+        .prop_map(|parts| parts.into_iter().map(|(word, gap)| word + gap).collect())
 }
 
 proptest! {
-    /// The step reader's promise: a reading bounded to a few bytes a step reports only phrases a reading of the
-    /// whole text reports, and a reading resumed where a step ends, inside the phrase it leaves open, gives the
-    /// steps a reading from the start gives from there.
     #[test]
-    fn bounded_steps_agree_with_the_whole_reading(text in temporal_text(), max_bytes in 1usize..40) {
-        let whole = temporal_phrase_spans(&text).unwrap();
-        let steps = temporal_phrase_steps(&text, 0, max_bytes, OpenPhrase::default(), true).unwrap();
-        for step in &steps {
-            if let Some(resolved) = step.phrase {
-                prop_assert!(whole.iter().any(|span| span.start == step.start && span.end == step.end
-                    && span.resolved == resolved));
+    fn bounded_steps_agree_with_the_whole_reading(
+        words in prop::collection::vec(word(), 0..24),
+        budget in 1usize..40
+    ) {
+        let text = words.join(" ");
+        let whole = spans(&text).unwrap();
+        for width in [budget, text.len()] {
+            let parts = steps(&text, 0, width, OpenPhrase::default(), true).unwrap();
+            let reported: Vec<_> = parts.iter().filter_map(|s| Some(TemporalPhraseSpan {
+                start: s.start, end: s.end, resolved: s.phrase?,
+            })).collect();
+            if width >= text.len() {
+                prop_assert_eq!(&reported, &whole);
+            }
+            prop_assert!(reported.iter().all(|span| whole.contains(span)));
+            for (at, step) in parts.iter().enumerate() {
+                let resumed = steps(&text, step.end, width, step.open, true).unwrap();
+                prop_assert_eq!(&resumed[..], &parts[at+1..]);
             }
         }
-        for (at, step) in steps.iter().enumerate() {
-            let resumed = temporal_phrase_steps(&text, step.end, max_bytes, step.open, true).unwrap();
-            prop_assert_eq!(&resumed[..], &steps[at + 1..]);
+    }
+
+    #[test]
+    fn each_span_reads_the_same_in_isolation(text in text()) {
+        let found = spans(&text).unwrap();
+        let report = query(&text, UTC).unwrap();
+        prop_assert_eq!(&found, &spans(&text).unwrap());
+        prop_assert_eq!(&report, &query(&text, UTC).unwrap());
+        prop_assert_eq!(report.hints.len(), found.len());
+        let mut end = 0;
+        for (span, hint) in found.iter().zip(&report.hints) {
+            prop_assert!(end <= span.start && span.start < span.end);
+            let slice = &text[span.start..span.end];
+            prop_assert_eq!(query(slice, UTC).unwrap().hints, std::slice::from_ref(hint));
+            end = span.end;
         }
+    }
+
+    #[test]
+    fn the_window_covers_every_used_range(text in text(), utc_offset_secs in -64_800..=64_800i32) {
+        let report = query(&text, TemporalReference { utc_offset_secs, ..UTC }).unwrap();
+        for hint in &report.hints {
+            prop_assert_eq!(hint.start.is_none(), hint.status == Unresolved);
+            prop_assert_eq!(hint.end.is_none(), hint.status == Unresolved);
+            prop_assert!(hint.start <= hint.end);
+        }
+        let used = report.hints.iter().filter(|hint| hint.status == Used);
+        let start = used.clone().filter_map(|h| h.start).min();
+        let end = used.filter_map(|h| h.end).max();
+        prop_assert_eq!(report.range, start.zip(end).map(|(lo, hi)| range(lo, hi)));
     }
 }
