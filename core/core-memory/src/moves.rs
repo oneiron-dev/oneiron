@@ -341,13 +341,10 @@ pub fn put_entity(
     written_from: &[RowKey],
 ) -> Result<Batch, Refusal> {
     let mut ix = Upkeep::new(view);
-    let batch = put_entity_in(view, &mut ix, kind, cx, id, place, body, written_from, None)?;
+    let batch = put_entity_in(view, &mut ix, kind, cx, id, place, body, written_from)?;
     Ok(batch.and(ix.finish()))
 }
 
-/// [`put_entity`] with the batch's upkeep handed in (a contact and its first address), and with
-/// one edit of the entity's document written in the same batch (`crate::body_moves`): the edit's
-/// row and lineage, and the entity's index entry made from the document as it will read.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn put_entity_in(
     view: &dyn View,
@@ -358,7 +355,6 @@ pub(crate) fn put_entity_in(
     place: Place,
     body: &EntityBody,
     written_from: &[RowKey],
-    edit: Option<&DocumentEdit>,
 ) -> Result<Batch, Refusal> {
     put_entity_read(
         view,
@@ -369,13 +365,13 @@ pub(crate) fn put_entity_in(
         place,
         body,
         written_from,
-        edit,
+        None,
         &|from| lineage_for(view, from),
     )
 }
 
-/// [`put_entity_in`] with the lineage of the sources made by `read` (`crate::source_in_batch` reads a row of the
-/// calling pack's own plain table there).
+/// A document edit affects the index in this same batch. The provided reader
+/// can include sources from a calling pack’s own rows.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn put_entity_read(
     view: &dyn View,

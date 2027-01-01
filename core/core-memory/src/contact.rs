@@ -61,17 +61,7 @@ pub fn add_contact(
     let mut body = EntityBody::new(KIND_CONTACT, new.label);
     body.level = new.level;
     let mut ix = Upkeep::new(view);
-    let entity = put_entity_in(
-        view,
-        &mut ix,
-        contact_kind,
-        cx,
-        id,
-        new.place,
-        &body,
-        &[],
-        None,
-    )?;
+    let entity = put_entity_in(view, &mut ix, contact_kind, cx, id, new.place, &body, &[])?;
     let claim = NewClaim {
         subject: id,
         predicate: PREDICATE_ADDRESS,

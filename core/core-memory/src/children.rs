@@ -123,7 +123,7 @@ impl<'a> Tree<'a> {
                 None => body.fields.remove(self.field),
             };
             let (kind, id) = (kinds.get(&row.kind).ok_or_else(not_an_entity)?, Id::from_stored(&child.key).ok_or_else(not_an_entity)?);
-            batch = batch.and(put_entity_in(view, ix, kind, cx, EntityId(id), row.place, &body, &[], None)?);
+            batch = batch.and(put_entity_in(view, ix, kind, cx, EntityId(id), row.place, &body, &[])?);
         }
         Ok(batch)
     }
