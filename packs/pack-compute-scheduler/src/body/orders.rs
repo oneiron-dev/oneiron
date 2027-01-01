@@ -2,6 +2,7 @@
 //! ([`super::place`]): a submit writes one waiting attempt and asks nobody.
 
 use super::book::Book;
+use super::home_gpu::may_run_at_home;
 use super::offers::Work;
 use super::{Cut, Entry, Settings, answer, not_found, refuse, written};
 use crate::forms::kit::{idem, whole};
@@ -15,7 +16,7 @@ use crate::forms::{
 };
 use crate::names::{verb, words};
 use crate::permit::{self, Move};
-use crate::{purposes, spec};
+use crate::{ORDER_HOME, purposes, spec};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Place;
@@ -139,8 +140,11 @@ impl Entry<'_> {
             rejected: Vec::new(),
             cancel: None,
         };
-        let batch = permit.over(key.place, None);
-        Ok(written(key.order, words::PLACED, batch))
+        let said = written(key.order, words::PLACED, permit.over(key.place, None));
+        Ok(match may_run_at_home(&Work::of(&permit)) {
+            Ok(()) => said.arming(ORDER_HOME, permit.row_key(), self.cx.at),
+            Err(_) => said,
+        })
     }
 
     /// Takes the order back. Where nobody was asked it is over at once; else what stands is ended first.
@@ -242,12 +246,15 @@ impl Entry<'_> {
             .effect
             .map(|effect| stored::box_usage(&idem::create_key(&effect)));
         let ends = made.filter(|_| permit::may_stand(permit.phase));
-        let end = |about| ArmMove::Arm {
-            job: verb::LEASE_EXPIRE,
+        let ends = ends.map(|about| (verb::LEASE_EXPIRE, about));
+        let home = permit.phase == AttemptPhase::LocalChosen;
+        let home = home.then(|| (ORDER_HOME, permit.row_key()));
+        let now = |(job, about)| ArmMove::Arm {
+            job,
             about,
             due_at: self.cx.at,
         };
-        Ok((batch, ends.map(end).into_iter().collect()))
+        Ok((batch, ends.into_iter().chain(home).map(now).collect()))
     }
 }
 
@@ -267,6 +274,7 @@ impl<'a> Work<'a> {
     pub fn of(permit: &'a PermitRow) -> Work<'a> {
         Work {
             place: &permit.key.place,
+            workload: &permit.work.workload_pin,
             spec: &permit.work.spec,
             trust: permit.trust,
             class: permit.work.class,

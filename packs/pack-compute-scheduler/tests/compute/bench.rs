@@ -1,6 +1,7 @@
 //! A vault with the scheduler, the pack `gpu` and the stand-in provider, two accounts of it, and what the Owner enrols.
 
 use crate::far::StandIn;
+use crate::owned::{Fleet, Owned};
 use core_gate::core_body::part_b::secret::{PutArgs, PutDone};
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
@@ -24,6 +25,7 @@ use pack_provider_standin::{verbs as far_verbs, wire};
 use proofs_host::models::id;
 use proofs_host::{Build, KeyHandle, LineId, Unit, UnitClass, Vault, log_place};
 use serde::Serialize;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub const STANDIN: Name = pack_provider_standin::PACK;
 pub const HOUR: u64 = 3_600_000;
@@ -48,6 +50,7 @@ pub struct Bench {
     pub v: Vault,
     pub far: StandIn,
     pub accounts: Vec<Account>,
+    fleet: Arc<Mutex<Fleet>>,
 }
 
 /// One connected account, and the line the Owner opened for it.
@@ -73,6 +76,7 @@ pub fn word_of(answer: CallAnswer) -> Name {
 impl Bench {
     /// The packs installed and both accounts connected; the scheduler is off, and knows of none.
     pub fn bare() -> Bench {
+        let fleet = Arc::default();
         let far = StandIn::start(&WORKSPACES.map(|(_, login)| login));
         let packs = [
             pack_gpu_jobs::declaration(),
@@ -81,7 +85,7 @@ impl Bench {
             crate::spoof::declaration(),
         ];
         let build = Build::default()
-            .with_pack(packs[0].clone(), pack_gpu_jobs::body())
+            .with_pack(packs[0].clone(), Owned::of(&fleet))
             .with_pack(packs[1].clone(), pack_compute_scheduler::body())
             .with_pack(packs[2].clone(), pack_provider_standin::body())
             .with_pack(packs[3].clone(), crate::spoof::Spoof)
@@ -102,6 +106,7 @@ impl Bench {
             v,
             far,
             accounts: Vec::new(),
+            fleet,
         };
         bench.accounts = WORKSPACES
             .iter()
@@ -152,6 +157,10 @@ impl Bench {
         }
     }
 
+    pub fn gpu(&self) -> MutexGuard<'_, Fleet> {
+        self.fleet.lock().unwrap()
+    }
+
     /// The service's clock goes with the vault's.
     pub fn together(&mut self) {
         self.far.far().now = self.v.now();
@@ -167,7 +176,7 @@ impl Bench {
         word_of(self.v.call_as(who, verb, args, home()))
     }
 
-    fn stored(&mut self, table: Name) -> Vec<(RowKey, Row)> {
+    pub fn stored(&mut self, table: Name) -> Vec<(RowKey, Row)> {
         self.v.with_gate(|gate, _| {
             let rows = gate.store_snapshot().scan(&table, b"").into_iter();
             rows.map(|(key, row)| (RowKey::new(table.clone(), key), row))

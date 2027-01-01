@@ -4,6 +4,7 @@
 //! the keys they stand under.
 
 pub mod catalog;
+pub mod gpu;
 pub mod stored;
 pub mod work;
 

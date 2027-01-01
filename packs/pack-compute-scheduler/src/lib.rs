@@ -34,6 +34,9 @@ pub const PACK: Name = names::PACK_COMPUTE;
 
 pub const VERSION: Version = Version::new(0, 2, 0);
 
+/// The job that attends to one attempt an owned machine may take, at the attempt's own place.
+pub const ORDER_HOME: Name = Name::new("compute.order.home");
+
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> body::ComputeBody {
     body::ComputeBody::new()
@@ -47,6 +50,7 @@ pub fn forms<W: FormWalker>(w: &mut W) {
 /// The verbs of the pack `gpu` by which work reaches an owned machine: spelled from that pack's published names.
 pub mod gpu {
     use core_pack_api::base::register::Name;
+    pub const PACK: Name = Name::new("gpu");
     /// Which machine an order would take now.
     pub const MACHINE_PICK: Name = Name::new("gpu.machine.pick");
     pub const ORDER_PLACE: Name = Name::new("gpu.order.place");
@@ -54,6 +58,9 @@ pub mod gpu {
     pub const ORDER_PLACE_OPEN: Name = Name::new("gpu.order.place_open");
     pub const ORDER_CANCEL: Name = Name::new("gpu.order.cancel");
     pub const ORDER_READ: Name = Name::new("gpu.order.read");
+    /// Its words: no order of this id is here, and the workload opens a network.
+    pub const NO_SUCH_ORDER: Name = Name::new("gpu.no_such_order");
+    pub const NEEDS_PLACE_OPEN: Name = Name::new("gpu.needs_place_open");
     pub const ALL: [Name; 5] = [
         MACHINE_PICK,
         ORDER_PLACE,

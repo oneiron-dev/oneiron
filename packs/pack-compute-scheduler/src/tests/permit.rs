@@ -83,6 +83,8 @@ enum Ev {
     AskCash(u8),
     Withdraw,
     Deny,
+    /// The order of the owned machine is read as over, and nothing had started it.
+    NeverStarted,
     Request,
     RequestOnAYes,
     Told(UpOutcome),
@@ -107,6 +109,7 @@ fn ev() -> impl Strategy<Value = Ev> {
         1 => (0u8..3).prop_map(Ev::AskCash),
         1 => Just(Ev::Withdraw),
         2 => Just(Ev::Deny),
+        1 => Just(Ev::NeverStarted),
         3 => Just(Ev::Request),
         1 => Just(Ev::RequestOnAYes),
         3 => told.prop_map(Ev::Told),
@@ -137,7 +140,7 @@ impl Ev {
                 effect: ids("effect", n),
             },
             Ev::Withdraw => Move::Withdraw,
-            Ev::Deny => Move::Deny(denial(permit.round)),
+            Ev::Deny | Ev::NeverStarted => Move::Deny(denial(permit.round)),
             Ev::Request => Move::Request {
                 meter: meter(),
                 yes: None,
@@ -170,6 +173,9 @@ proptest! {
         let (mut asked, mut nothing_stands) = (false, false);
         let mut asked_in = Vec::new();
         for (n, event) in events.into_iter().enumerate() {
+            if matches!(event, Ev::Deny) && permit.phase == AttemptPhase::LocalChosen {
+                continue;
+            }
             let now = Moment(NOW.0 + n as u64);
             let what = event.of(&permit);
             let Ok(next) = step(&permit, what, now) else { continue };
@@ -185,7 +191,9 @@ proptest! {
                 }
                 Ev::Gone => nothing_stands = true,
                 Ev::Stands => nothing_stands = false,
-                Ev::Deny if asked => {
+                // `Deny` is the word of a provider's hold; of an owned machine it is only said on that proof.
+                Ev::NeverStarted if permit.phase == AttemptPhase::LocalChosen => asked = false,
+                Ev::Deny | Ev::NeverStarted if asked => {
                     prop_assert!(nothing_stands, "a hold was given back on no proof");
                     asked = false;
                 }
@@ -254,7 +262,6 @@ fn a_word_frees_no_money_and_a_doubt_asks_nobody_else() {
         P::Ending,
         P::Finished,
         P::Cancelled,
-        P::LocalChosen,
     ] {
         assert_eq!(to(phase, Move::Deny(denial(0))), Err(Stuck), "{phase:?}");
     }

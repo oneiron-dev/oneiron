@@ -34,6 +34,7 @@ pub(super) const QUOTES_MAX: usize = 32;
 #[derive(Clone, Copy)]
 pub(super) struct Work<'a> {
     pub place: &'a Place,
+    pub workload: &'a Id,
     pub spec: &'a ComputeSpec,
     pub trust: CodeTrust,
     pub class: OrderClass,
@@ -96,6 +97,10 @@ impl Entry<'_> {
         let settings = Settings(self.cx);
         let most = settings.candidates_max();
         let mut bids = self.bids(work, book, quotes, false);
+        // Another pack is asked at the act's own place alone.
+        if self.cx.place == *work.place {
+            bids.extend(self.home_bids(work, book));
+        }
         let free = decide(&bids, view, most, self.cx.at);
         // A cash price is asked for only where it will be shown.
         if free.pick.is_some() && view == FundingView::NonCash {

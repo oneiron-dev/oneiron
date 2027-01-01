@@ -2,7 +2,7 @@
 
 use crate::body::METER_EVERY_MS;
 use crate::names::{RENT, effect, form, key, kind, op, unit, verb, words};
-use crate::{PACK, VERSION, gpu, purposes};
+use crate::{ORDER_HOME, PACK, VERSION, gpu, purposes};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{
     BILLING, DELETE_ITEMS, OUTBOUND_SEND, REVERSIBLE_WORK, SPEND_ABOVE_CAP, STANDING_GRANT_WORK,
@@ -46,12 +46,13 @@ const DIRECT: [Name; 14] = [
 ];
 
 /// The work no person starts.
-const OWN: [Name; 7] = [
+const OWN: [Name; 8] = [
     verb::LOOP_PLACE,
     verb::LOOP_METER,
     verb::LOOP_SWEEP,
     verb::METER_ACCOUNT,
     verb::LEASE_EXPIRE,
+    ORDER_HOME,
     verb::RENT_TOLD,
     verb::EXEC_TOLD,
 ];
@@ -318,6 +319,8 @@ fn jobs() -> Vec<VerbDecl> {
         )),
         // One account a firing: what one provider fails at stops no other account.
         renting(pass(verb::METER_ACCOUNT, form::ARMED), &[op::METER]),
+        // One attempt that an owned machine may take, at its own place: a call of the pack `gpu` runs there alone.
+        money_seen(renting(pass(ORDER_HOME, form::ARMED), &[op::QUOTE])),
         deleting(expire),
     ]
 }
@@ -362,6 +365,7 @@ fn declared_jobs() -> Vec<JobDecl> {
         every(verb::LOOP_METER, key::LOOP_METER_EVERY),
         every(verb::LOOP_SWEEP, key::LOOP_SWEEP_EVERY),
         armed(verb::METER_ACCOUNT),
+        armed(ORDER_HOME),
         armed(verb::LEASE_EXPIRE),
     ]
 }

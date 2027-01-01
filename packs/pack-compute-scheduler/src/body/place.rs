@@ -4,6 +4,7 @@
 //! the hold: given back, it is chosen for again; charged, it is over.
 
 use super::book::Book;
+use super::home_gpu::may_run_at_home;
 use super::offers::{Quotes, Work};
 use super::{Entry, Settings, answer};
 use crate::forms::kit::{idem, moment};
@@ -24,11 +25,17 @@ const NO_ROOM_MS: u64 = 600_000;
 const NOT_TAKEN_UP_MS: u64 = 60_000;
 
 /// What became of one attempt in a pass.
-enum Now {
+pub(super) enum Now {
     Left,
     Moved,
     /// It could not be looked at.
     Missed(Name),
+}
+
+/// What an attempt goes on with.
+enum Chosen {
+    Rented(Move),
+    Owned { machine: Id, round: u32 },
 }
 
 impl Entry<'_> {
@@ -71,19 +78,29 @@ impl Entry<'_> {
             let waits = matches!(permit.phase, AttemptPhase::Waiting | AttemptPhase::AwaitYes);
             (waits, class, permit.submitted_at, permit.key)
         });
-        let quotes = Quotes::default();
         let mut seen = PassSeen {
             v: V1,
             looked_at: 0,
             moved: 0,
             missed: Vec::new(),
         };
+        self.advance_all(due, &mut book, &mut seen);
+        let batch = book.writes();
+        if batch.is_empty() && seen.missed.is_empty() {
+            return Ok(Answer::default());
+        }
+        Ok(answer(&seen, batch))
+    }
+
+    /// Moves each of these attempts as far as it goes now.
+    pub(super) fn advance_all(&self, due: Vec<PermitRow>, book: &mut Book, seen: &mut PassSeen) {
+        let quotes = Quotes::default();
         for mut permit in due {
             seen.looked_at += 1;
             let mut moved = false;
             // What was denied is chosen again at once.
             loop {
-                match self.advance(&permit, &mut book, &quotes) {
+                match self.advance(&permit, book, &quotes) {
                     Now::Left => break,
                     Now::Missed(word) => {
                         seen.missed.push((permit.key.order, word));
@@ -100,11 +117,6 @@ impl Entry<'_> {
             }
             seen.moved += u32::from(moved);
         }
-        let batch = book.writes();
-        if batch.is_empty() && seen.missed.is_empty() {
-            return Ok(Answer::default());
-        }
-        Ok(answer(&seen, batch))
     }
 
     fn advance(&self, permit: &PermitRow, book: &mut Book, quotes: &Quotes) -> Now {
@@ -128,15 +140,26 @@ impl Entry<'_> {
             rule: rule.as_ref(),
             ..Work::of(permit)
         };
+        // What an owned machine may take is attended to at its own place.
+        if self.cx.place != permit.key.place && may_run_at_home(&work).is_ok() {
+            return Now::Left;
+        }
         let plan = self.plan_for(work, book, FundingView::NonCash, Some(quotes));
         match self.choice(permit, plan, book) {
-            Some(what) => self.moved(permit, what, book),
+            Some(Chosen::Rented(what)) => self.moved(permit, what, book),
+            Some(Chosen::Owned { machine, round }) => {
+                let moved = self.moved(permit, Move::TakeOwned, book);
+                if matches!(moved, Now::Moved) {
+                    book.put_route(self.route_home(permit, round, machine));
+                }
+                moved
+            }
             None => Now::Left,
         }
     }
 
     /// Writes the move into the book, and frees what the attempt no longer draws on.
-    fn moved(&self, permit: &PermitRow, what: Move, book: &mut Book) -> Now {
+    pub(super) fn moved(&self, permit: &PermitRow, what: Move, book: &mut Book) -> Now {
         let Ok(next) = permit::step(permit, what, self.cx.at) else {
             return Now::Missed(words::BUSY);
         };
@@ -159,17 +182,21 @@ impl Entry<'_> {
     }
 
     /// What to do with an attempt nobody was asked for: the pick, or the one offer that waits for the Owner's yes.
-    fn choice(&self, permit: &PermitRow, plan: Plan, book: &Book) -> Option<Move> {
+    fn choice(&self, permit: &PermitRow, plan: Plan, book: &Book) -> Option<Chosen> {
         let round = permit::next_round(permit)?;
         let effect =
             |offer: &ComputeOffer| idem::effect_id(&permit.key, round, &idem::offer_digest(offer));
-        if let Some(Take::Remote { offer }) = plan.pick.map(|pick| pick.take) {
+        let take = plan.pick.map(|pick| pick.take);
+        if let Some(Take::Local { machine, .. }) = take {
+            return Some(Chosen::Owned { machine, round });
+        }
+        if let Some(Take::Remote { offer }) = take {
             let account = book.account(&offer.provider, &offer.account)?;
-            return Some(Move::Choose {
+            return Some(Chosen::Rented(Move::Choose {
                 effect: effect(&offer),
                 domains: permit::domains_of(account),
                 offer,
-            });
+            }));
         }
         let waits = permit.phase == AttemptPhase::AwaitYes;
         let stands = permit
@@ -180,13 +207,14 @@ impl Entry<'_> {
             return None;
         }
         let cash = plan.cash.into_iter().find(|one| one.blocked.is_empty());
-        match cash {
+        let what = match cash {
             Some(one) => Some(Move::AskCash {
                 effect: effect(&one.offer),
                 offer: Box::new(one.offer),
             }),
             None => waits.then_some(Move::Withdraw),
-        }
+        };
+        what.map(Chosen::Rented)
     }
 
     /// An attempt that was asked for, and whose hold the issuer may have closed since. Only a hold that was given back

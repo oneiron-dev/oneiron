@@ -9,6 +9,7 @@ mod cash;
 mod catalog;
 mod end;
 mod exec;
+mod home_gpu;
 mod lease;
 mod leased;
 mod meter;
@@ -28,7 +29,7 @@ use crate::forms::stored::Kept;
 use crate::forms::{V1, Versioned, encode, read_whole};
 use crate::names::unit::{JPY_MICRO, SECOND, USD_MICRO};
 use crate::names::{op, verb as verbs, words};
-use crate::{PACK, declaration};
+use crate::{ORDER_HOME, PACK, declaration};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Place;
@@ -115,6 +116,7 @@ impl CompiledBody for ComputeBody {
             n if n == &verbs::ORDER_CANCEL => entry.cancel_order(),
             n if n == &verbs::ORDER_STATUS => entry.order_status(),
             n if n == &verbs::LOOP_PLACE => entry.place_pass(),
+            n if n == &ORDER_HOME => entry.attend_order(),
             n if n == &verbs::LEASE_RENT_CREDIT_USD => entry.rent_credit(USD_MICRO),
             n if n == &verbs::LEASE_RENT_CREDIT_JPY => entry.rent_credit(JPY_MICRO),
             n if n == &verbs::LEASE_RENT_SECONDS => entry.rent_credit(SECOND),

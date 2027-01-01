@@ -93,7 +93,7 @@ pub fn step(permit: &PermitRow, what: Move, now: Moment) -> Result<PermitRow, St
             clear(&mut next)?;
             P::Waiting
         }
-        (P::Issuing | P::AwaitInvoice, Move::Deny(denial)) => {
+        (P::LocalChosen | P::Issuing | P::AwaitInvoice, Move::Deny(denial)) => {
             clear(&mut next)?;
             next.rejected.push(denial);
             let old = next.rejected.len().saturating_sub(DENIALS_KEPT);

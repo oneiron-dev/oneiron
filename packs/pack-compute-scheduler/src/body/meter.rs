@@ -2,6 +2,7 @@
 //! not at all; what failed is a row beside the last one that was whole, which grows old by itself.
 
 use super::book::Book;
+use super::home_gpu::next_on;
 use super::{Cut, Entry, Settings, answer};
 use crate::forms::kit::label;
 use crate::forms::rent::{
@@ -106,7 +107,7 @@ impl Entry<'_> {
             return Ok(Answer::default());
         };
         let next = Settings(self.cx).meter_every_ms();
-        let next = Moment(self.cx.at.0.saturating_add(next));
+        let next = next_on(next, self.cx.at);
         let said = if Settings(self.cx).enabled() {
             self.read_account(&row, &account)
         } else {

@@ -299,6 +299,8 @@ fn the_loop_holds_each_order_to_what_stands_now() {
         };
         let seen: OrderStatusSeen = b.v.owner(verb::ORDER_STATUS, &asked, home());
         let mut words: Vec<_> = seen.blocked.into_iter().map(|why| why.word).collect();
+        // The work is fenced in, so no owned machine takes it.
+        words.retain(|word| *word != words::ISOLATION);
         words.dedup();
         (words, b.far.asked(On::Quote))
     };

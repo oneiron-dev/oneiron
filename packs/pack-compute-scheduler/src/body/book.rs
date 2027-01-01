@@ -41,6 +41,7 @@ pub(super) struct Book {
     changed_boxes: BTreeSet<Id>,
     /// The routes of attempts that may go another way after all.
     dropped_routes: Vec<(RowKey, Id)>,
+    new_routes: Vec<RouteRow>,
 }
 
 fn forms<T>(rows: Vec<(Row, T)>) -> Vec<T> {
@@ -72,6 +73,7 @@ impl Book {
             changed_permits: BTreeSet::new(),
             changed_boxes: BTreeSet::new(),
             dropped_routes: Vec::new(),
+            new_routes: Vec::new(),
         }
     }
 
@@ -299,6 +301,16 @@ impl Book {
             .extend(route.map(|(row, _)| (at, row.version())));
     }
 
+    pub fn put_route(&mut self, new: RouteRow) {
+        self.new_routes.push(new);
+    }
+
+    pub fn permit(&self, key: &AttemptKey) -> Option<&PermitRow> {
+        self.permits()
+            .map(|(_, one)| one)
+            .find(|one| one.key == *key)
+    }
+
     /// Every changed row, each once and over the version that was read: a pass whose ground moved writes nothing.
     pub fn writes(&self) -> Batch {
         let mut batch = Batch::new();
@@ -320,6 +332,9 @@ impl Book {
         for (at, version) in &self.dropped_routes {
             let is = Expected::Version(*version);
             batch = batch.expect(at.clone(), is).delete(at.clone());
+        }
+        for new in &self.new_routes {
+            batch = batch.and(new.over(new.key.place, None));
         }
         batch
     }
