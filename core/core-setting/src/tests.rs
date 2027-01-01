@@ -52,6 +52,10 @@ fn roles(entries: &[(&str, &[&str])]) -> Value {
     Value::Map(entries.iter().map(|(r, ps)| (r.to_string(), list(ps))).collect())
 }
 
+fn model_preference(name: Name) -> KeyDecl {
+    KeyDecl::new(name, text("local"), text("none"), CompareRule::NotComparable)
+}
+
 fn decls() -> Vec<(Name, KeyDecl)> {
     use PlaceKind::*;
     vec![
@@ -64,7 +68,7 @@ fn decls() -> Vec<(Name, KeyDecl)> {
         ),
         (CORE, KeyDecl::new(WAIT, Value::Int(60), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&[Vault, Project])),
         (CORE, KeyDecl::new(SWITCH, Value::Bool(true), Value::Bool(false), CompareRule::FalseIsStricter).at(&[Vault, Project, Person])),
-        (CORE, KeyDecl::new(MODEL, text("local"), text("none"), CompareRule::NotComparable).at(&[Vault, Project])),
+        (CORE, model_preference(MODEL).at(&[Vault, Project])),
         (
             GRANT,
             KeyDecl::new(ROLES, roles(&[("admin", &["read", "write"]), ("guest", &["read"])]), roles(&[]), CompareRule::SubsetPerEntryIsStricter),
@@ -320,7 +324,7 @@ fn a_family_key_holds_one_value_per_item_and_each_items_row_meets_the_vaults() {
     let places = [PlaceKind::Vault, PlaceKind::Item];
     let keys = build_adding(vec![
         KeyDecl::new(LIMIT, Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter).at(&places),
-        KeyDecl::new(MODE, text("local"), text("none"), CompareRule::NotComparable).at(&places),
+        model_preference(MODE).at(&places),
     ]);
     let mut s = Settings::new(&keys);
     let (a, b) = (id("line a"), id("line b"));
@@ -615,6 +619,10 @@ fn owner() -> Caller<'static> {
     Caller { is_owner: true, owner_grants: &[] }
 }
 
+fn non_owner(owner_grants: &[OwnerGrant]) -> Caller<'_> {
+    Caller { is_owner: false, owner_grants }
+}
+
 #[test]
 fn a_confirmation_key_is_sayable_and_a_lost_or_unreadable_row_reads_not_confirmed() {
     let (store, mut w, keys) = marked();
@@ -651,12 +659,12 @@ fn a_risky_key_is_changed_by_the_owner_or_under_a_standing_grant_of_the_owners_t
     assert_eq!(mark, SetBy::Risky);
     assert_eq!(may_change(&GUARD, mark, &owner()), Ok(MayChange::Owner));
     let names_it = [OwnerGrant { grant: id("grant for the guard"), keys: vec![GUARD] }];
-    let agent = Caller { is_owner: false, owner_grants: &names_it };
+    let agent = non_owner(&names_it);
     assert_eq!(may_change(&GUARD, mark, &agent), Ok(MayChange::UnderOwnerGrant(id("grant for the guard"))));
     // A Grant of the Owner's that names another key, or none (a Grant taken back is not handed in): refused, naming the key.
     let other = [OwnerGrant { grant: id("grant for the cap"), keys: vec![CAP] }];
     for grants in [&other[..], &[][..]] {
-        let refused = may_change(&GUARD, mark, &Caller { is_owner: false, owner_grants: grants }).unwrap_err();
+        let refused = may_change(&GUARD, mark, &non_owner(grants)).unwrap_err();
         assert_eq!(refused.word, words::RISKY_NEEDS_OWNER);
         assert!(refused.why.contains(GUARD.as_str()), "the refusal names the Setting that would let it through");
     }
@@ -664,24 +672,24 @@ fn a_risky_key_is_changed_by_the_owner_or_under_a_standing_grant_of_the_owners_t
     let (g1, g2) = (OwnerGrant { grant: id("g1"), keys: vec![GUARD] }, OwnerGrant { grant: id("g2"), keys: vec![CAP, GUARD] });
     let first = id("g1").min(id("g2"));
     for both in [[g1.clone(), g2.clone()], [g2, g1]] {
-        assert_eq!(may_change(&GUARD, mark, &Caller { is_owner: false, owner_grants: &both }), Ok(MayChange::UnderOwnerGrant(first)));
+        assert_eq!(may_change(&GUARD, mark, &non_owner(&both)), Ok(MayChange::UnderOwnerGrant(first)));
     }
     // A normal key: the ordinary check of the Gate decides.
     let normal = mark_in_force(&store.snapshot(), &keys, &CAP).unwrap();
-    assert_eq!(may_change(&CAP, normal, &Caller { is_owner: false, owner_grants: &[] }), Ok(MayChange::Ordinary));
+    assert_eq!(may_change(&CAP, normal, &non_owner(&[])), Ok(MayChange::Ordinary));
 }
 
 #[test]
 fn the_owner_alone_moves_the_mark_both_ways_and_each_move_is_one_row_in_the_list_of_changes() {
     let (store, mut w, keys) = marked();
     let names_it = [OwnerGrant { grant: id("grant for the guard"), keys: vec![GUARD] }];
-    let refused = move_mark(&store.snapshot(), &keys, &GUARD, SetBy::Normal, &Caller { is_owner: false, owner_grants: &names_it }).unwrap_err();
+    let refused = move_mark(&store.snapshot(), &keys, &GUARD, SetBy::Normal, &non_owner(&names_it)).unwrap_err();
     assert_eq!(refused.word, words::MARK_NEEDS_OWNER);
     // Risky to normal: one row of `setting.mark`; whoever holds the ordinary Grant now changes the key.
     apply(&mut w, move_mark(&store.snapshot(), &keys, &GUARD, SetBy::Normal, &owner()).unwrap(), "the owner relaxes the mark");
     assert!(store.snapshot().get(&mark_row_key(&GUARD)).is_some());
     let mark = mark_in_force(&store.snapshot(), &keys, &GUARD).unwrap();
-    assert_eq!(may_change(&GUARD, mark, &Caller { is_owner: false, owner_grants: &[] }), Ok(MayChange::Ordinary));
+    assert_eq!(may_change(&GUARD, mark, &non_owner(&[])), Ok(MayChange::Ordinary));
     // The same move again writes nothing (SG17); and back to risky.
     assert!(move_mark(&store.snapshot(), &keys, &GUARD, SetBy::Normal, &owner()).unwrap().is_empty());
     apply(&mut w, move_mark(&store.snapshot(), &keys, &GUARD, SetBy::Risky, &owner()).unwrap(), "the owner makes it risky again");
@@ -1116,7 +1124,7 @@ fn the_absent_value_stands_at_the_end_of_the_order_its_key_declares() {
 fn a_risky_key_with_no_order_is_relaxed_only_by_its_mark() {
     let mut all = decls();
     all.retain(|(_, d)| d.name != MODEL);
-    all.push((CORE, KeyDecl::new(MODEL, text("local"), text("none"), CompareRule::NotComparable).at(&[PlaceKind::Vault]).risky()));
+    all.push((CORE, model_preference(MODEL).at(&[PlaceKind::Vault]).risky()));
     let (store, mut w, keys) = opened_with(KeyTable::build(all).unwrap());
     let of = value_change(&store.snapshot(), &keys, &MODEL, SettingPlace::Vault, Some(&text("remote"))).unwrap();
     assert!(matches!(of, ChangeOf::Value { direction: Direction::Changed, .. }), "the list says changed");
@@ -1132,7 +1140,7 @@ fn circle_keys(combination: Combination) -> KeyTable {
     let places = [Vault, Circle, Project, Person];
     let cap = KeyDecl::new(CAP, Value::Int(100), Value::Int(0), CompareRule::SmallerIsStricter)
         .at(&places).combination(combination).risky();
-    let mode = table().require(&MODEL).unwrap().clone().at(&places).risky();
+    let mode = model_preference(MODEL).at(&places).risky();
     let switch = KeyDecl::new(SWITCH, Value::Bool(false), Value::Bool(false), CompareRule::FalseIsStricter).risky();
     KeyTable::build([(CORE, cap), (CORE, mode), (CORE, switch)]).unwrap()
 }
@@ -1173,47 +1181,39 @@ fn p07_preference_conflict_neutral_choices_and_circle_visibility_redaction() {
     let (store, mut w, _) = opened();
     let keys = circle_keys(Combination::StrictestWithinArea);
     let (scope, [_, a, b]) = circles();
-    let person = id("owner");
     let area = circle_area("work");
-    let mut cx = ReadContext::new(Some(id("vault")), area, Some(person), &scope);
+    let mut cx = circle_context(&scope, area);
     let reader = circle_reader("work");
+    let model = || cx.explain(&store.snapshot(), &keys, &MODEL, &reader).unwrap();
     for (circle, mode) in [(a, "first"), (b, "second")] {
         set_now(&store, &mut w, &keys, &MODEL, circle, text(mode));
     }
-    let result = cx
-        .explain(&store.snapshot(), &keys, &MODEL, &reader)
-        .unwrap();
+    let result = model();
     assert_eq!(result.effective.source, Source::Conflict);
     assert_eq!(result.effective.value, text("none"));
     let choices = result.conflict.unwrap();
-    assert_eq!(choices.for_person, Some(SettingPlace::Person(person)));
+    assert_eq!(choices.for_person, Some(SettingPlace::Person(id("owner"))));
     assert_eq!(choices.for_scope, Some(project("work")));
     for (target, mode) in [(choices.for_scope, "both"), (choices.for_person, "just me")] {
-        set_now(&store, &mut w, &keys, &MODEL, target.unwrap(), text(mode));
-        let settled = cx
-            .explain(&store.snapshot(), &keys, &MODEL, &reader)
-            .unwrap();
+        let target = target.unwrap();
+        set_now(&store, &mut w, &keys, &MODEL, target, text(mode));
+        let settled = model();
         assert!(settled.conflict.is_none());
         assert_eq!(settled.effective.value, text(mode));
-        assert_eq!(settled.sources, [Source::Row(target.unwrap())]);
+        assert_eq!(settled.sources, [Source::Row(target)]);
     }
     set_now(&store, &mut w, &keys, &CAP, a, Value::Int(5));
-    for visibility in [false, true] {
-        for inspect in [false, true] {
-            cx.access = CircleAccess {
-                visibility,
-                inspect,
-            };
-            let result = cx.explain(&store.snapshot(), &keys, &CAP, &reader).unwrap();
-            assert_eq!((result.area, result.effective.value), (area, Value::Int(5)));
-            let expected = if visibility && inspect {
-                Source::Row(a)
-            } else {
-                Source::HiddenCircle
-            };
-            assert_eq!(result.effective.source, expected);
-            assert_eq!(result.sources, [expected, Source::Default]);
-        }
+    for (visibility, inspect, expected) in [
+        (false, false, Source::HiddenCircle),
+        (false, true, Source::HiddenCircle),
+        (true, false, Source::HiddenCircle),
+        (true, true, Source::Row(a)),
+    ] {
+        cx.access = CircleAccess { visibility, inspect };
+        let result = cx.explain(&store.snapshot(), &keys, &CAP, &reader).unwrap();
+        assert_eq!((result.area, result.effective.value), (area, Value::Int(5)));
+        assert_eq!(result.effective.source, expected, "visibility={visibility}, inspect={inspect}");
+        assert_eq!(result.sources, [expected, Source::Default]);
     }
 }
 
@@ -1222,8 +1222,7 @@ fn p07_policy_seed_authorized_override_and_unauthorized_attempt_evidence() {
     let (store, mut w, _) = opened();
     let keys = circle_keys(Combination::GovernedAlternative { switch: SWITCH });
     let (scope, [_, a, b]) = circles();
-    let actor = id("owner");
-    let mut cx = ReadContext::new(Some(id("vault")), circle_area("work"), Some(actor), &scope);
+    let mut cx = circle_context(&scope, circle_area("work"));
     let reader = circle_reader("work");
     let explain = |cx: &ReadContext<'_>, key: &Name| {
         cx.explain(&store.snapshot(), &keys, key, &reader).unwrap()
@@ -1233,26 +1232,19 @@ fn p07_policy_seed_authorized_override_and_unauthorized_attempt_evidence() {
         grant: id("grant"),
         keys: vec![CAP, SWITCH, MODEL],
     }];
-    let allowed = Caller {
-        is_owner: false,
-        owner_grants: &grants,
-    };
-    let refused = Caller {
-        is_owner: false,
-        owner_grants: &[],
-    };
-    let change = |w: &mut WriteHandle, caller, key: &Name, slot, value| {
+    let mut change = |caller, key: &Name, slot, value| {
         let mark = mark_in_force(&store.snapshot(), &keys, key).unwrap();
         let verdict = may_change(key, mark, &caller)?;
-        set_now(&store, w, &keys, key, slot, value);
+        set_now(&store, &mut w, &keys, key, slot, value);
         Ok::<_, core_base::register::Refusal>(verdict)
     };
     for (peer, limit, mode) in [(a, 4, "one"), (b, 7, "two")] {
-        change(&mut w, owner(), &CAP, peer, Value::Int(limit)).unwrap();
-        change(&mut w, owner(), &MODEL, peer, text(mode)).unwrap();
+        assert_eq!(change(owner(), &CAP, peer, Value::Int(limit)), Ok(MayChange::Owner));
+        assert_eq!(change(owner(), &MODEL, peer, text(mode)), Ok(MayChange::Owner));
     }
-    assert_eq!(explain(&cx, &CAP).effective.value, Value::Int(4));
-    assert_eq!(explain(&cx, &CAP).alternative, None);
+    let seed = explain(&cx, &CAP);
+    assert_eq!(seed.effective.value, Value::Int(4));
+    assert_eq!(seed.alternative, None);
     assert!(explain(&cx, &MODEL).conflict.is_some());
     for (key, slot, value) in [
         (CAP, a, Value::Int(3)),
@@ -1260,10 +1252,10 @@ fn p07_policy_seed_authorized_override_and_unauthorized_attempt_evidence() {
         (MODEL, project("work"), text("together")),
     ] {
         let before = explain(&cx, &key);
-        let denied = change(&mut w, refused, &key, slot, value.clone()).unwrap_err();
+        let denied = change(non_owner(&[]), &key, slot, value.clone()).unwrap_err();
         assert_eq!(denied.word, words::RISKY_NEEDS_OWNER);
         assert_eq!(explain(&cx, &key), before);
-        let proof = change(&mut w, allowed, &key, slot, value).unwrap();
+        let proof = change(non_owner(&grants), &key, slot, value).unwrap();
         assert_eq!(proof, MayChange::UnderOwnerGrant(id("grant")));
         assert_ne!(explain(&cx, &key), before);
     }
@@ -1294,10 +1286,11 @@ fn late_subjects_use_only_the_proved_role_and_round_trip_with_the_combination() 
     let area = circle_area("work");
     let row = store.snapshot().get(&default_row_key(&CAP)).unwrap();
     let audience = core_decls::grant::Holder::person(id("owner"));
-    for role in [
-        SubjectRole::Acting,
-        SubjectRole::Audience,
-        SubjectRole::Contributor,
+    let other = || ReadContext::new(Some(id("vault")), area, Some(id("other")), &scope);
+    for (role, proved) in [
+        (SubjectRole::Acting, circle_context(&scope, area)),
+        (SubjectRole::Audience, other().for_audience(&audience)),
+        (SubjectRole::Contributor, other().contributed_by(&row)),
     ] {
         let decl = keys
             .require(&CAP)
@@ -1309,20 +1302,10 @@ fn late_subjects_use_only_the_proved_role_and_round_trip_with_the_combination() 
         assert_eq!(decode::<KeyDecl>(&encode(&decl).unwrap()).unwrap(), decl);
         let roles = KeyTable::build([(CORE, decl)]).unwrap();
         set_now(&store, &mut w, &roles, &CAP, a, Value::Int(1));
-        let read = |context: ReadContext<'_>| {
-            context
-                .value_in_force(&store.snapshot(), &roles, &CAP, &reader)
-                .unwrap()
-                .value
-        };
-        let context = |actor| ReadContext::new(Some(id("vault")), area, Some(actor), &scope);
-        assert_eq!(read(context(id("other"))), Value::Int(10));
-        let proved = match role {
-            SubjectRole::Acting => context(id("owner")),
-            SubjectRole::Audience => context(id("other")).for_audience(&audience),
-            SubjectRole::Contributor => context(id("other")).contributed_by(&row),
-        };
-        assert_eq!(read(proved), Value::Int(1));
+        for (context, expected) in [(other(), 10), (proved, 1)] {
+            let got = context.value_in_force(&store.snapshot(), &roles, &CAP, &reader).unwrap();
+            assert_eq!(got.value, Value::Int(expected), "{role:?}");
+        }
     }
 }
 
@@ -1391,14 +1374,11 @@ fn p07_preference_conflict_omits_wider_vault_scope_when_circles_disagree() {
     const LOCAL: Name = Name::new("test.circle_project");
     const PERSONAL: Name = Name::new("test.circle_person");
     const DEVICE: Name = Name::new("test.device");
-    let mode = |key, places: &[PlaceKind]| {
-        (CORE, KeyDecl::new(key, text("local"), text("none"), CompareRule::NotComparable).at(places))
-    };
     let keys = KeyTable::build([
-        mode(SHARED, &[Vault, Circle]),
-        mode(LOCAL, &[Vault, Project, Circle]),
-        mode(PERSONAL, &[Vault, Person, Circle]),
-        mode(DEVICE, &[Vault, Project, Person, Machine]),
+        (CORE, model_preference(SHARED).at(&[Vault, Circle])),
+        (CORE, model_preference(LOCAL).at(&[Vault, Project, Circle])),
+        (CORE, model_preference(PERSONAL).at(&[Vault, Person, Circle])),
+        (CORE, model_preference(DEVICE).at(&[Vault, Project, Person, Machine])),
     ]).unwrap();
     let person = id("owner");
     let target = SettingPlace::Person(person);
